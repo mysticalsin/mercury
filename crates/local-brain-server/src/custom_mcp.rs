@@ -105,6 +105,7 @@ pub async fn probe_remote_tools(
 ) -> Result<Vec<RemoteMcpTool>, String> {
     let safe_url = validate_mcp_url(url).await?;
     let client = Client::builder()
+        .user_agent("Mercury/1.0 (+https://github.com/mysticalsin/mercury)")
         .timeout(Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -214,6 +215,7 @@ pub async fn invoke_custom_mcp_tool(
         .ok_or_else(|| format!("Custom MCP server '{server_id}' not found."))?;
     let safe_url = validate_mcp_url(&server.url).await?;
     let client = Client::builder()
+        .user_agent("Mercury/1.0 (+https://github.com/mysticalsin/mercury)")
         .timeout(Duration::from_secs(12))
         .redirect(reqwest::redirect::Policy::none())
         .build()

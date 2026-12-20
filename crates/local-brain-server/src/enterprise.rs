@@ -210,6 +210,7 @@ pub fn disconnect_enterprise(vault_root: &Path) -> Result<(), String> {
 
 fn build_http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        .user_agent("Mercury/1.0 (+https://github.com/mysticalsin/mercury)")
         .timeout(Duration::from_secs(12))
         .redirect(reqwest::redirect::Policy::none())
         .build()
