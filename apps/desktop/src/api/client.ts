@@ -1,0 +1,818 @@
+// Typed client for the embedded Rust Rain Local Brain server (works identically in Tauri & browser).
+
+export interface WorkspaceManifest {
+  id: string;
+  name: string;
+  format_version: number;
+  created: string;
+  updated: string;
+  department?: string | null;
+  enabled_plugins: string[];
+}
+
+export interface NoteAttachment {
+  id: string;
+  name: string;
+  mime: string;
+  path: string;
+  size_bytes: number;
+}
+
+export interface NoteItem {
+  id: string;
+  path: string;
+  title: string;
+  folder: string;
+  category: string;
+  tags: string[];
+  aliases: string[];
+  department?: string | null;
+  author?: string | null;
+  pinned: boolean;
+  locked: boolean;
+  source_app?: string | null;
+  source_ref?: string | null;
+  attachments: NoteAttachment[];
+  created: string;
+  updated: string;
+  body: string;
+  raw_markdown: string;
+  word_count: number;
+  outgoing_links: string[];
+}
+
+export interface SmartFolder {
+  id: string;
+  name: string;
+  icon: string;
+  tags: string[];
+  sourceApp?: string | null;
+  department?: string | null;
+  pinnedOnly: boolean;
+  hasChecklist: boolean;
+}
+
+export interface MeetingActionItem {
+  text: string;
+  owner?: string | null;
+  due?: string | null;
+  done: boolean;
+}
+
+export interface MeetingOntologyCandidate {
+  typeId: string;
+  title: string;
+  snippet: string;
+}
+
+export interface MeetingRecord {
+  id: string;
+  path: string;
+  title: string;
+  date: string;
+  durationMinutes: number;
+  department?: string | null;
+  attendees: string[];
+  summary: string;
+  decisions: string[];
+  actionItems: MeetingActionItem[];
+  risks: string[];
+  ontologyCandidates: MeetingOntologyCandidate[];
+  transcript: string;
+  pushedTo?: string | null;
+  created: string;
+  updated: string;
+}
+
+export interface ProactiveInsight {
+  id: string;
+  kind: "deadline" | "enterprise_push" | "meeting_followup" | "knowledge_bridge" | "security" | string;
+  urgency: "high" | "medium" | "low" | string;
+  title: string;
+  detail: string;
+  actionLabel: string;
+  targetTab: string;
+  itemId?: string | null;
+}
+
+export interface DailyBrief {
+  generatedAt: string;
+  headline: string;
+  dueSoonCount: number;
+  unpushedEnterpriseCount: number;
+  meetingActionsCount: number;
+  unlinkedBridgesCount: number;
+  insights: ProactiveInsight[];
+}
+
+export interface TaskItem {
+  id: string;
+  path: string;
+  title: string;
+  status: "todo" | "in-progress" | "done" | "cancelled";
+  priority: "low" | "medium" | "high" | "urgent";
+  assignee?: string | null;
+  due?: string | null;
+  source?: string | null;
+  orb?: string | null;
+  tags: string[];
+  created: string;
+  updated: string;
+  body: string;
+}
+
+export interface OrbToolCall {
+  tool: string;
+  summary: string;
+  ok: boolean;
+}
+
+export interface OrbItem {
+  id: string;
+  folder: string;
+  path: string;
+  name: string;
+  avatar: string;
+  color: string;
+  effort: "off" | "low" | "medium" | "high";
+  tools: string[];
+  reads: string[];
+  triggers: string[];
+  paused: boolean;
+  instructions: string;
+  memory_md: string;
+  heartbeat_md: string;
+  created: string;
+  updated: string;
+}
+
+export interface OrbRunItem {
+  id: string;
+  path: string;
+  orb_id: string;
+  orb_name: string;
+  started_by: string;
+  trigger: string;
+  trigger_key?: string | null;
+  status: string;
+  quiet: boolean;
+  tool_calls: OrbToolCall[];
+  summary: string;
+  tasks_created: number;
+  latency_ms: number;
+  created: string;
+}
+
+export interface SkillItem {
+  id: string;
+  slug: string;
+  path: string;
+  name: string;
+  description: string;
+  department?: string | null;
+  rainmaker?: string | null;
+  version: string;
+  status: string;
+  body: string;
+}
+
+export interface SavedView {
+  id: string;
+  slug: string;
+  title: string;
+  prompt: string;
+  lens: string;
+  created: string;
+}
+
+export interface GraphNode {
+  id: string;
+  kind: "note" | "task" | "orb" | "skill" | string;
+  label: string;
+  path?: string | null;
+  group: string;
+  degree: number;
+  fx: number;
+  fy: number;
+  meta: string;
+}
+
+export interface GraphEdge {
+  from: string;
+  to: string;
+  kind: "wikilink" | "unlinked_mention" | "task_source" | "orb_owner" | string;
+  label?: string | null;
+}
+
+export interface KnowledgeGraph {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  layout_ms: number;
+}
+
+export interface MentionRecord {
+  source_note_id: string;
+  source_title: string;
+  source_path: string;
+  target_note_id: string;
+  target_title: string;
+  matched_text: string;
+  excerpt: string;
+}
+
+export interface BrainHealth {
+  score: number;
+  status: "healthy" | "attention" | "critical";
+  link_density_pct: number;
+  task_completion_pct: number;
+  orphan_notes: number;
+  unlinked_opportunities: number;
+  active_orbs: number;
+  recommendations: string[];
+}
+
+export interface VaultOverview {
+  workspace_path: string;
+  manifest: WorkspaceManifest;
+  notes: NoteItem[];
+  folders: string[];
+  smart_folders: SmartFolder[];
+  meetings: MeetingRecord[];
+  insights: DailyBrief;
+  tasks: TaskItem[];
+  orbs: OrbItem[];
+  runs: OrbRunItem[];
+  skills: SkillItem[];
+  saved_views: SavedView[];
+  graph: KnowledgeGraph;
+  unlinked_mentions: MentionRecord[];
+  health: BrainHealth;
+}
+
+export interface GenUiBlock {
+  id: string;
+  component: string;
+  title: string;
+  subtitle?: string | null;
+  span: "full" | "half";
+  data: Record<string, unknown>;
+}
+
+export interface GenUiDocument {
+  id: string;
+  prompt: string;
+  title: string;
+  summary: string;
+  lens: string;
+  generated_at: string;
+  planner: string;
+  blocks: GenUiBlock[];
+}
+
+export interface SearchHit {
+  kind: string;
+  id: string;
+  path: string;
+  title: string;
+  snippet: string;
+  score: number;
+  tags: string[];
+}
+
+export interface NoteMentionsView {
+  note_id: string;
+  title: string;
+  backlinks: { note_id: string; title: string; path: string; excerpt: string }[];
+  unlinked: MentionRecord[];
+}
+
+export interface ConnectorDescriptor {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  readOnly: boolean;
+  requiresFda: boolean;
+  defaultPath?: string | null;
+  effectivePath?: string | null;
+  detectedOnDisk: boolean;
+  enabled: boolean;
+  paused: boolean;
+  watchedFolders: string[];
+  selectedChats: string[];
+  lastSyncedAt?: string | null;
+  syncedCount: number;
+  lastError?: string | null;
+}
+
+export interface AgentCitation {
+  index: number;
+  kind: string;
+  id: string;
+  title: string;
+  source: string;
+  excerpt: string;
+}
+
+export interface AgentToolTrace {
+  tool: string;
+  summary: string;
+  ok: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant" | string;
+  text: string;
+  createdAt: string;
+  planner?: string | null;
+  citations: AgentCitation[];
+  toolCalls: AgentToolTrace[];
+}
+
+export interface ChatThread {
+  id: string;
+  title: string;
+  updatedAt: string;
+  messages: ChatMessage[];
+}
+
+export interface PrivacySettings {
+  storageMode: "this_mac" | "enterprise_connected" | string;
+  modelMode: "on_device_only" | "cloud_enabled" | string;
+  mcpSafeAppendOnly: boolean;
+}
+
+export interface CustomMcpServer {
+  id: string;
+  name: string;
+  url: string;
+  hasToken: boolean;
+  tools: { name: string; description: string }[];
+  status: string;
+  lastProbedAt?: string | null;
+}
+
+export interface DepartmentRoutingRule {
+  id: string;
+  name: string;
+  matchField: "folder" | "tag" | "source" | "keyword" | "department" | string;
+  matchValue: string;
+  targetBrainId: string;
+  targetLabel: string;
+  pushMode: string;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface RoutingSuggestion {
+  itemKind: "note" | "meeting" | string;
+  itemId: string;
+  itemTitle: string;
+  folder: string;
+  targetBrainId: string;
+  targetLabel: string;
+  matchedRule: string;
+  pushMode: string;
+}
+
+export interface ConnectStatus {
+  vaultPath: string;
+  binaryPath: string;
+  mcpHttpUrl: string;
+  clients: {
+    id: string;
+    name: string;
+    transport: string;
+    config_path?: string | null;
+    detected: boolean;
+    installed: boolean;
+    one_click_supported: boolean;
+    cli_command: string;
+    snippet_json: string;
+  }[];
+  localLlms: {
+    id: string;
+    name: string;
+    endpoint: string;
+    online: boolean;
+    models: string[];
+  }[];
+  activeLlm: {
+    provider: string;
+    endpoint?: string | null;
+    model?: string | null;
+    hasApiKey: boolean;
+  };
+}
+
+export interface EnterpriseTarget {
+  brainId: string;
+  label: string;
+  type: string;
+  publication: string;
+  canDirectPublish: boolean;
+  restricted: boolean;
+}
+
+export interface EnterprisePushReceipt {
+  id: string;
+  noteId?: string | null;
+  noteTitle: string;
+  targetBrainId: string;
+  targetLabel: string;
+  route: string;
+  proposalId?: string | null;
+  createdObjectsCount: number;
+  excludedPrivateCount: number;
+  pushedAt: string;
+}
+
+export interface EnterpriseStatus {
+  connected: boolean;
+  serverUrl?: string | null;
+  email?: string | null;
+  tenantId?: string | null;
+  tokenHint?: string | null;
+  targets: EnterpriseTarget[];
+  recentPushes: EnterprisePushReceipt[];
+}
+
+export interface EnterprisePushResult {
+  dryRun: boolean;
+  targetBrainId: string;
+  targetLabel: string;
+  route: string;
+  willQueueForReview: boolean;
+  proposalId?: string | null;
+  createdObjects: { id: string; typeId: string; title: string }[];
+  createdLinksCount: number;
+  retainedMemoriesCount: number;
+  firewall: {
+    cleanTitle: string;
+    cleanText: string;
+    excludedSegments: { line: number; category: string; excerpt: string }[];
+    redactedSecrets: string[];
+    blockedBySecrets: boolean;
+    contactsMaskedCount: number;
+    sensitivityFlags: { type: string; label: string; excerpt: string }[];
+  };
+  structured: {
+    records: { typeId: string; title: string; props: Record<string, unknown> }[];
+    memoryNotes: string[];
+    warnings: string[];
+  };
+}
+
+export interface BatchPushOutcome {
+  itemId: string;
+  targetBrainId: string;
+  ok: boolean;
+  result?: EnterprisePushResult | null;
+  error?: string | null;
+}
+
+declare global {
+  interface Window {
+    __RAIN_API_BASE__?: string;
+  }
+}
+
+export function apiUrl(path: string): string {
+  const base = typeof window !== "undefined" ? (window.__RAIN_API_BASE__ ?? "") : "";
+  return `${base}${path}`;
+}
+
+async function apiReq<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(apiUrl(path), {
+    headers: {
+      ...(init.body && !(init.body instanceof Uint8Array) ? { "Content-Type": "application/json" } : {}),
+      ...(init.headers ?? {}),
+    },
+    ...init,
+  });
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { error: text.slice(0, 160) };
+    }
+  }
+  if (!res.ok) {
+    const msg =
+      data && typeof data === "object" && "error" in data
+        ? String((data as { error: unknown }).error)
+        : `HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+  return data as T;
+}
+
+export const client = {
+  overview: () => apiReq<VaultOverview>("/api/overview"),
+  search: (q: string) => apiReq<{ query: string; results: SearchHit[] }>(`/api/search?q=${encodeURIComponent(q)}`),
+  switchVault: (path: string, name?: string) =>
+    apiReq<{ ok: boolean; overview: VaultOverview }>("/api/vault/switch", {
+      method: "POST",
+      body: JSON.stringify({ path, name }),
+    }),
+  genui: (prompt: string) =>
+    apiReq<GenUiDocument>("/api/genui", {
+      method: "POST",
+      body: JSON.stringify({ prompt }),
+    }),
+  saveView: (title: string, prompt: string, lens: string) =>
+    apiReq<{ ok: boolean; view: SavedView }>("/api/views", {
+      method: "POST",
+      body: JSON.stringify({ title, prompt, lens }),
+    }),
+  // Apple Notes Studio API
+  upsertNote: (body: {
+    id?: string;
+    title: string;
+    body: string;
+    category?: string;
+    department?: string;
+    tags?: string[];
+    folder?: string;
+    pinned?: boolean;
+  }) =>
+    apiReq<{ ok: boolean; note: NoteItem }>("/api/notes", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteNote: (id: string) =>
+    apiReq<{ ok: boolean }>(`/api/notes/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  pinNote: (id: string, pinned: boolean) =>
+    apiReq<{ ok: boolean; note: NoteItem }>(`/api/notes/${encodeURIComponent(id)}/pin`, {
+      method: "POST",
+      body: JSON.stringify({ pinned }),
+    }),
+  moveNoteFolder: (id: string, folder: string) =>
+    apiReq<{ ok: boolean; note: NoteItem }>(`/api/notes/${encodeURIComponent(id)}/folder`, {
+      method: "POST",
+      body: JSON.stringify({ folder }),
+    }),
+  lockNote: (id: string, passphrase: string) =>
+    apiReq<{ ok: boolean; note: NoteItem }>(`/api/notes/${encodeURIComponent(id)}/lock`, {
+      method: "POST",
+      body: JSON.stringify({ passphrase }),
+    }),
+  unlockNote: (id: string, passphrase: string, persistUnlocked = false) =>
+    apiReq<{ ok: boolean; note: NoteItem }>(`/api/notes/${encodeURIComponent(id)}/unlock`, {
+      method: "POST",
+      body: JSON.stringify({ passphrase, persistUnlocked }),
+    }),
+  toggleCheckbox: (id: string, index: number) =>
+    apiReq<{ ok: boolean; note: NoteItem }>(`/api/notes/${encodeURIComponent(id)}/checklist/toggle`, {
+      method: "POST",
+      body: JSON.stringify({ index }),
+    }),
+  addAttachment: (id: string, filename: string, mime: string, contentBase64: string) =>
+    apiReq<{ ok: boolean; note: NoteItem; attachment: NoteAttachment }>(
+      `/api/notes/${encodeURIComponent(id)}/attachments`,
+      {
+        method: "POST",
+        body: JSON.stringify({ filename, mime, contentBase64 }),
+      },
+    ),
+  createFolder: (name: string) =>
+    apiReq<{ ok: boolean; folders: string[] }>("/api/folders", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+  saveSmartFolder: (folder: SmartFolder) =>
+    apiReq<{ ok: boolean; smartFolders: SmartFolder[] }>("/api/smart-folders", {
+      method: "POST",
+      body: JSON.stringify(folder),
+    }),
+  noteMentions: (id: string) =>
+    apiReq<NoteMentionsView>(`/api/notes/${encodeURIComponent(id)}/mentions`),
+  linkMention: (targetNoteId: string, sourceNoteId: string) =>
+    apiReq<{ ok: boolean; matched_text: string }>(
+      `/api/notes/${encodeURIComponent(targetNoteId)}/link-mention`,
+      { method: "POST", body: JSON.stringify({ source_note_id: sourceNoteId }) },
+    ),
+  // Halos Mac On-Device Connectors
+  connectors: () => apiReq<{ platform: string; connectors: ConnectorDescriptor[] }>("/api/connectors"),
+  updateConnector: (
+    id: string,
+    body: {
+      enabled?: boolean;
+      paused?: boolean;
+      customPath?: string;
+      watchedFolders?: string[];
+      selectedChats?: string[];
+    },
+  ) =>
+    apiReq<{ ok: boolean; connector: ConnectorDescriptor }>(`/api/connectors/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  syncConnector: (id: string, customPath?: string) =>
+    apiReq<{ ok: boolean; report: { syncedNotes: number; skipped: number; removedStale: number; message: string } }>(
+      `/api/connectors/${encodeURIComponent(id)}/sync`,
+      {
+        method: "POST",
+        body: JSON.stringify(customPath ? { customPath } : {}),
+      },
+    ),
+  disconnectConnector: (id: string, removeSyncedCopies = false) =>
+    apiReq<{ ok: boolean; removedCopies: number }>(
+      `/api/connectors/${encodeURIComponent(id)}/disconnect`,
+      {
+        method: "POST",
+        body: JSON.stringify({ removeSyncedCopies }),
+      },
+    ),
+  // Halos Pro Meetings
+  meetings: () => apiReq<{ meetings: MeetingRecord[] }>("/api/meetings"),
+  createMeeting: (body: {
+    title: string;
+    transcript: string;
+    attendees?: string[];
+    department?: string;
+    durationMinutes?: number;
+    date?: string;
+  }) =>
+    apiReq<{ ok: boolean; meeting: MeetingRecord }>("/api/meetings", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteMeeting: (id: string) =>
+    apiReq<{ ok: boolean }>(`/api/meetings/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  meetingActionsToTasks: (id: string) =>
+    apiReq<{ ok: boolean; createdCount: number; tasks: TaskItem[] }>(
+      `/api/meetings/${encodeURIComponent(id)}/actions-to-tasks`,
+      { method: "POST" },
+    ),
+  // Halos Pro Personal Agent ("Ask your Mind")
+  agentThreads: () => apiReq<{ threads: ChatThread[] }>("/api/agent/threads"),
+  askMind: (body: { prompt: string; threadId?: string; includeEnterprise?: boolean }) =>
+    apiReq<{ ok: boolean; thread: ChatThread; reply: ChatMessage }>("/api/agent/ask", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteThread: (id: string) =>
+    apiReq<{ ok: boolean }>(`/api/agent/threads/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  // Privacy & Custom Remote MCP
+  privacy: () => apiReq<PrivacySettings>("/api/privacy"),
+  setPrivacy: (body: PrivacySettings) =>
+    apiReq<{ ok: boolean; privacy: PrivacySettings }>("/api/privacy", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  customMcpList: () => apiReq<{ servers: CustomMcpServer[] }>("/api/custom-mcp"),
+  addCustomMcp: (body: { name: string; url: string; bearerToken?: string }) =>
+    apiReq<{ ok: boolean; server: CustomMcpServer }>("/api/custom-mcp", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteCustomMcp: (id: string) =>
+    apiReq<{ ok: boolean }>(`/api/custom-mcp/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  invokeCustomMcp: (id: string, tool: string, args: Record<string, unknown> = {}) =>
+    apiReq<{ ok: boolean; result: unknown }>(`/api/custom-mcp/${encodeURIComponent(id)}/invoke`, {
+      method: "POST",
+      body: JSON.stringify({ tool, arguments: args }),
+    }),
+  // Tasks & Orbs
+  createTask: (body: {
+    title: string;
+    body?: string;
+    status?: string;
+    priority?: string;
+    assignee?: string;
+    due?: string;
+    source?: string;
+    tags?: string[];
+  }) =>
+    apiReq<{ ok: boolean; task: TaskItem }>("/api/tasks", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  patchTask: (id: string, body: Partial<Pick<TaskItem, "title" | "body" | "status" | "priority" | "assignee" | "due">>) =>
+    apiReq<{ ok: boolean; task: TaskItem }>(`/api/tasks/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteTask: (id: string) =>
+    apiReq<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  orbsCatalog: () =>
+    apiReq<{ orbs: OrbItem[]; runs: OrbRunItem[]; toolCatalog: { id: string; description: string }[] }>("/api/orbs"),
+  createOrb: (body: {
+    name: string;
+    instructions: string;
+    heartbeat?: string;
+    effort: string;
+    tools: string[];
+    triggers: string[];
+    avatar?: string;
+    color?: string;
+  }) =>
+    apiReq<{ ok: boolean; orb: OrbItem }>("/api/orbs", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  setOrbPaused: (id: string, paused: boolean) =>
+    apiReq<{ ok: boolean; orb: OrbItem }>(`/api/orbs/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ paused }),
+    }),
+  deleteOrb: (id: string) =>
+    apiReq<{ ok: boolean }>(`/api/orbs/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  runOrb: (
+    id: string,
+    body: { prompt?: string; heartbeat?: boolean; trigger_key?: string; manual?: boolean } = {},
+  ) =>
+    apiReq<{ ok: boolean; deduplicated: boolean; run: OrbRunItem; created_tasks: TaskItem[] }>(
+      `/api/orbs/${encodeURIComponent(id)}/run`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  connectStatus: () => apiReq<ConnectStatus>("/api/connect/status"),
+  installClient: (clientId: string) =>
+    apiReq<{ ok: boolean; message: string; config_path: string }>("/api/connect/install", {
+      method: "POST",
+      body: JSON.stringify({ client_id: clientId }),
+    }),
+  setLlmConfig: (cfg: { provider: string; endpoint?: string; model?: string; api_key?: string }) =>
+    apiReq<{ ok: boolean }>("/api/connect/llm", {
+      method: "POST",
+      body: JSON.stringify(cfg),
+    }),
+  testMcpTools: () =>
+    apiReq<{ result?: { tools?: { name: string; description: string }[] } }>("/mcp", {
+      method: "POST",
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    }),
+  importNouraZip: async (bytes: Uint8Array) => {
+    const res = await fetch(apiUrl("/api/import/noura"), {
+      method: "POST",
+      headers: { "Content-Type": "application/zip" },
+      body: bytes as unknown as BodyInit,
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    return data as { ok: boolean; report: { imported_files: number; scrubbed_secrets: number } };
+  },
+  // Enterprise Department Brain Gateway
+  enterpriseStatus: () => apiReq<EnterpriseStatus>("/api/enterprise/status"),
+  enterpriseConnect: (serverUrl: string, token: string) =>
+    apiReq<EnterpriseStatus>("/api/enterprise/connect", {
+      method: "POST",
+      body: JSON.stringify({ serverUrl, token }),
+    }),
+  enterpriseDisconnect: () =>
+    apiReq<{ ok: boolean }>("/api/enterprise/disconnect", { method: "POST" }),
+  enterprisePush: (body: {
+    noteId?: string;
+    title?: string;
+    content?: string;
+    targetBrainId: string;
+    dryRun?: boolean;
+    acknowledgedFlags?: boolean;
+    includePage?: boolean;
+    includeStructured?: boolean;
+  }) =>
+    apiReq<EnterprisePushResult>("/api/enterprise/push", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  enterpriseBatchPush: (body: {
+    items: { noteId?: string; meetingId?: string; targetBrainId: string; acknowledgedFlags?: boolean }[];
+    dryRun?: boolean;
+  }) =>
+    apiReq<{ ok: boolean; outcomes: BatchPushOutcome[] }>("/api/enterprise/batch-push", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  enterprisePullSkills: () =>
+    apiReq<{ ok: boolean; report: { pulledCount: number; departments: string[]; skills: string[] } }>(
+      "/api/enterprise/pull-skills",
+      { method: "POST" },
+    ),
+  enterpriseOntologies: () =>
+    apiReq<{ brains?: { brainId: string; label: string; objectCount?: number; typeCount?: number }[] }>(
+      "/api/enterprise/ontologies",
+    ),
+  gatewayRules: () => apiReq<{ rules: DepartmentRoutingRule[] }>("/api/gateway/rules"),
+  createGatewayRule: (body: {
+    name: string;
+    matchField: string;
+    matchValue: string;
+    targetBrainId: string;
+    targetLabel: string;
+    pushMode?: string;
+  }) =>
+    apiReq<{ ok: boolean; rule: DepartmentRoutingRule }>("/api/gateway/rules", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteGatewayRule: (id: string) =>
+    apiReq<{ ok: boolean }>(`/api/gateway/rules/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  gatewaySuggestions: () =>
+    apiReq<{ connected: boolean; rules: DepartmentRoutingRule[]; suggestions: RoutingSuggestion[] }>(
+      "/api/gateway/suggestions",
+    ),
+};

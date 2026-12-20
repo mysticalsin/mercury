@@ -1,0 +1,450 @@
+//! Noura Workspace Format v1 data models, YAML frontmatter parser/serializer,
+//! Windows/macOS/Linux safe filenames, and atomic disk persistence.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use uuid::Uuid;
+
+#[derive(Debug, Error)]
+pub enum FormatError {
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("yaml error: {0}")]
+    Yaml(#[from] serde_yaml_ng::Error),
+    #[error("invalid path outside workspace: {0}")]
+    UnsafePath(String),
+    #[error("validation error: {0}")]
+    Validation(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceManifest {
+    pub id: String,
+    pub name: String,
+    pub format_version: u32,
+    pub created: String,
+    pub updated: String,
+    #[serde(default)]
+    pub department: Option<String>,
+    #[serde(default)]
+    pub enabled_plugins: Vec<String>,
+    #[serde(default)]
+    pub ignore: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteAttachment {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    pub path: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteItem {
+    pub id: String,
+    pub path: String,
+    pub title: String,
+    #[serde(default = "default_note_folder")]
+    pub folder: String,
+    pub category: String,
+    pub tags: Vec<String>,
+    pub aliases: Vec<String>,
+    pub department: Option<String>,
+    pub author: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted_blob: Option<String>,
+    #[serde(default)]
+    pub source_app: Option<String>,
+    #[serde(default)]
+    pub source_ref: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<NoteAttachment>,
+    pub created: String,
+    pub updated: String,
+    pub body: String,
+    pub raw_markdown: String,
+    pub word_count: usize,
+    pub outgoing_links: Vec<String>,
+}
+
+fn default_note_folder() -> String {
+    "Notes".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskItem {
+    pub id: String,
+    pub path: String,
+    pub title: String,
+    pub status: String,   // todo | in-progress | done | cancelled
+    pub priority: String, // low | medium | high | urgent
+    pub assignee: Option<String>,
+    pub due: Option<String>,
+    pub source: Option<String>,
+    pub orb: Option<String>,
+    pub tags: Vec<String>,
+    pub created: String,
+    pub updated: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrbItem {
+    pub id: String,
+    pub folder: String,
+    pub path: String,
+    pub name: String,
+    pub avatar: String,
+    pub color: String,
+    pub effort: String,
+    pub tools: Vec<String>,
+    pub reads: Vec<String>,
+    pub triggers: Vec<String>,
+    pub paused: bool,
+    pub instructions: String,
+    pub memory_md: String,
+    pub heartbeat_md: String,
+    pub created: String,
+    pub updated: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrbToolCall {
+    pub tool: String,
+    pub summary: String,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrbRunItem {
+    pub id: String,
+    pub path: String,
+    pub orb_id: String,
+    pub orb_name: String,
+    pub started_by: String,
+    pub trigger: String,
+    pub trigger_key: Option<String>,
+    pub status: String, // completed | quiet | failed
+    pub quiet: bool,
+    pub tool_calls: Vec<OrbToolCall>,
+    pub summary: String,
+    pub tasks_created: usize,
+    pub latency_ms: u64,
+    pub created: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillItem {
+    pub id: String,
+    pub slug: String,
+    pub path: String,
+    pub name: String,
+    pub description: String,
+    pub department: Option<String>,
+    pub rainmaker: Option<String>,
+    pub version: String,
+    pub status: String,
+    pub body: String,
+}
+
+const RESERVED_WIN: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Noura Workspace Format v1 safe cross-platform filename sanitizer.
+pub fn safe_filename(raw: &str, fallback: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(80));
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        let illegal = ch.is_control()
+            || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*');
+        if illegal || ch.is_whitespace() {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+        if out.len() >= 80 {
+            break;
+        }
+    }
+    let mut trimmed = out.trim().trim_matches('.').trim().to_string();
+    if trimmed.is_empty() {
+        trimmed = fallback.to_string();
+    }
+    if RESERVED_WIN.contains(&trimmed.to_ascii_uppercase().as_str()) {
+        trimmed.push_str("_note");
+    }
+    trimmed
+}
+
+/// Ensures a relative path inside a workspace cannot escape via `..` or absolute prefixes.
+pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, FormatError> {
+    if rel.is_empty() || rel.starts_with('/') || rel.starts_with('\\') || rel.contains(':') {
+        return Err(FormatError::UnsafePath(rel.into()));
+    }
+    let mut out = root.to_path_buf();
+    for comp in Path::new(rel).components() {
+        match comp {
+            std::path::Component::Normal(seg) => out.push(seg),
+            std::path::Component::CurDir => {}
+            _ => return Err(FormatError::UnsafePath(rel.into())),
+        }
+    }
+    Ok(out)
+}
+
+/// Atomic disk write: writes to sibling temp file, flushes, and renames over target.
+pub fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), FormatError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp_name = format!(
+        ".{}.{}.tmp",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
+        Uuid::new_v4().simple()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    {
+        let mut f = fs::File::create(&tmp_path)?;
+        f.write_all(contents)?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp_path, path)?;
+    Ok(())
+}
+
+/// Splits optional YAML frontmatter (`---\n...\n---\n`) from Markdown body.
+pub fn split_frontmatter(raw: &str) -> (BTreeMap<String, serde_yaml_ng::Value>, String) {
+    let normalized = raw.replace("\r\n", "\n");
+    if let Some(rest) = normalized.strip_prefix("---\n")
+        && let Some(end_idx) = rest.find("\n---") {
+            let yaml_str = &rest[..end_idx];
+            let after = &rest[end_idx + 4..];
+            let body = after.strip_prefix('\n').unwrap_or(after).to_string();
+            if let Ok(map) = serde_yaml_ng::from_str::<BTreeMap<String, serde_yaml_ng::Value>>(yaml_str) {
+                return (map, body);
+            }
+        }
+    (BTreeMap::new(), normalized)
+}
+
+pub fn fm_str(map: &BTreeMap<String, serde_yaml_ng::Value>, key: &str) -> Option<String> {
+    map.get(key).and_then(|v| match v {
+        serde_yaml_ng::Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() { None } else { Some(t.to_string()) }
+        }
+        serde_yaml_ng::Value::Number(n) => Some(n.to_string()),
+        serde_yaml_ng::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    })
+}
+
+pub fn fm_bool(map: &BTreeMap<String, serde_yaml_ng::Value>, key: &str) -> Option<bool> {
+    map.get(key).and_then(|v| v.as_bool())
+}
+
+pub fn fm_str_list(map: &BTreeMap<String, serde_yaml_ng::Value>, key: &str) -> Vec<String> {
+    match map.get(key) {
+        Some(serde_yaml_ng::Value::Sequence(seq)) => seq
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty())
+            .collect(),
+        Some(serde_yaml_ng::Value::String(s)) => s
+            .split(',')
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn yaml_scalar(s: &str) -> String {
+    serde_json::to_string(&s.replace(['\r', '\n'], " ")).unwrap_or_else(|_| "\"\"".into())
+}
+
+fn render_yaml_list(key: &str, items: &[String]) -> String {
+    if items.is_empty() {
+        format!("{key}: []\n")
+    } else {
+        let mut s = format!("{key}:\n");
+        for item in items {
+            s.push_str(&format!("  - {}\n", yaml_scalar(item)));
+        }
+        s
+    }
+}
+
+pub fn render_note_markdown(note: &NoteItem) -> String {
+    let mut fm = String::from("---\n");
+    fm.push_str(&format!("id: {}\n", yaml_scalar(&note.id)));
+    fm.push_str("type: \"note\"\n");
+    fm.push_str(&format!("title: {}\n", yaml_scalar(&note.title)));
+    fm.push_str(&format!("folder: {}\n", yaml_scalar(&note.folder)));
+    fm.push_str(&format!("category: {}\n", yaml_scalar(&note.category)));
+    fm.push_str(&render_yaml_list("tags", &note.tags));
+    if !note.aliases.is_empty() {
+        fm.push_str(&render_yaml_list("aliases", &note.aliases));
+    }
+    if let Some(dept) = &note.department {
+        fm.push_str(&format!("department: {}\n", yaml_scalar(dept)));
+    }
+    if let Some(author) = &note.author {
+        fm.push_str(&format!("author: {}\n", yaml_scalar(author)));
+    }
+    if note.pinned {
+        fm.push_str("pinned: true\n");
+    }
+    if note.locked {
+        fm.push_str("locked: true\n");
+    }
+    if let Some(blob) = &note.encrypted_blob {
+        fm.push_str(&format!("encrypted_blob: {}\n", yaml_scalar(blob)));
+    }
+    if let Some(src) = &note.source_app {
+        fm.push_str(&format!("source_app: {}\n", yaml_scalar(src)));
+    }
+    if let Some(sref) = &note.source_ref {
+        fm.push_str(&format!("source_ref: {}\n", yaml_scalar(sref)));
+    }
+    if !note.attachments.is_empty()
+        && let Ok(att_json) = serde_json::to_string(&note.attachments)
+    {
+        fm.push_str(&format!("attachments_json: {}\n", yaml_scalar(&att_json)));
+    }
+    fm.push_str(&format!("created: {}\n", yaml_scalar(&note.created)));
+    fm.push_str(&format!("updated: {}\n", yaml_scalar(&note.updated)));
+    fm.push_str("---\n\n");
+    if note.locked {
+        fm.push_str("[Locked Note: unlock with passphrase in Rain Local Brain]\n");
+    } else {
+        fm.push_str(note.body.trim_end());
+        fm.push('\n');
+    }
+    fm
+}
+
+pub fn render_task_markdown(task: &TaskItem) -> String {
+    let mut fm = String::from("---\n");
+    fm.push_str(&format!("id: {}\n", yaml_scalar(&task.id)));
+    fm.push_str("type: \"task\"\n");
+    fm.push_str(&format!("title: {}\n", yaml_scalar(&task.title)));
+    fm.push_str(&format!("status: {}\n", yaml_scalar(&task.status)));
+    fm.push_str(&format!("priority: {}\n", yaml_scalar(&task.priority)));
+    if let Some(a) = &task.assignee {
+        fm.push_str(&format!("assignee: {}\n", yaml_scalar(a)));
+    }
+    if let Some(d) = &task.due {
+        fm.push_str(&format!("due: {}\n", yaml_scalar(d)));
+    }
+    if let Some(s) = &task.source {
+        fm.push_str(&format!("source: {}\n", yaml_scalar(s)));
+    }
+    if let Some(o) = &task.orb {
+        fm.push_str(&format!("orb: {}\n", yaml_scalar(o)));
+    }
+    fm.push_str(&render_yaml_list("tags", &task.tags));
+    fm.push_str(&format!("created: {}\n", yaml_scalar(&task.created)));
+    fm.push_str(&format!("updated: {}\n", yaml_scalar(&task.updated)));
+    fm.push_str("---\n\n");
+    let body = if task.body.trim().is_empty() {
+        format!("# {}\n", task.title)
+    } else {
+        task.body.trim_end().to_string()
+    };
+    fm.push_str(&body);
+    fm.push('\n');
+    fm
+}
+
+pub fn render_orb_markdown(orb: &OrbItem) -> String {
+    let mut fm = String::from("---\n");
+    fm.push_str(&format!("id: {}\n", yaml_scalar(&orb.id)));
+    fm.push_str("type: \"orb\"\n");
+    fm.push_str(&format!("name: {}\n", yaml_scalar(&orb.name)));
+    fm.push_str(&format!("avatar: {}\n", yaml_scalar(&orb.avatar)));
+    fm.push_str(&format!("color: {}\n", yaml_scalar(&orb.color)));
+    fm.push_str(&format!("effort: {}\n", yaml_scalar(&orb.effort)));
+    fm.push_str(&render_yaml_list("tools", &orb.tools));
+    fm.push_str(&render_yaml_list("reads", &orb.reads));
+    fm.push_str("memory: \"[[Memory]]\"\n");
+    fm.push_str(&render_yaml_list("triggers", &orb.triggers));
+    fm.push_str(&format!("paused: {}\n", orb.paused));
+    fm.push_str(&format!("created: {}\n", yaml_scalar(&orb.created)));
+    fm.push_str(&format!("updated: {}\n", yaml_scalar(&orb.updated)));
+    fm.push_str("---\n\n");
+    fm.push_str(orb.instructions.trim_end());
+    fm.push('\n');
+    fm
+}
+
+pub fn render_orb_run_markdown(run: &OrbRunItem) -> String {
+    let mut fm = String::from("---\n");
+    fm.push_str(&format!("id: {}\n", yaml_scalar(&run.id)));
+    fm.push_str("type: \"orb-run\"\n");
+    fm.push_str(&format!("orb_id: {}\n", yaml_scalar(&run.orb_id)));
+    fm.push_str(&format!("orb: {}\n", yaml_scalar(&format!("[[{}]]", run.orb_name))));
+    fm.push_str(&format!("started_by: {}\n", yaml_scalar(&run.started_by)));
+    fm.push_str(&format!("trigger: {}\n", yaml_scalar(&run.trigger)));
+    if let Some(tk) = &run.trigger_key {
+        fm.push_str(&format!("trigger_key: {}\n", yaml_scalar(tk)));
+    }
+    fm.push_str(&format!("status: {}\n", yaml_scalar(&run.status)));
+    fm.push_str(&format!("quiet: {}\n", run.quiet));
+    fm.push_str(&format!("tasks_created: {}\n", run.tasks_created));
+    fm.push_str(&format!("latency_ms: {}\n", run.latency_ms));
+    fm.push_str(&format!("created: {}\n", yaml_scalar(&run.created)));
+    fm.push_str("---\n\n");
+    fm.push_str(&format!("# {} Run\n\n{}\n", run.orb_name, run.summary.trim()));
+    if !run.tool_calls.is_empty() {
+        fm.push_str("\n## Tool Call Trace\n");
+        for tc in &run.tool_calls {
+            fm.push_str(&format!(
+                "- `{}` ({}): {}\n",
+                tc.tool,
+                if tc.ok { "ok" } else { "error" },
+                tc.summary.replace(['\r', '\n'], " ")
+            ));
+        }
+    }
+    fm
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_windows_reserved_and_unsafe_paths() {
+        assert_eq!(safe_filename("CON", "x"), "CON_note");
+        assert_eq!(safe_filename("Bid: <Q4> / Plan?", "x"), "Bid Q4 Plan");
+        assert!(safe_join(Path::new("/tmp/ws"), "../etc/passwd").is_err());
+        assert!(safe_join(Path::new("/tmp/ws"), "Notes/Plan.md").is_ok());
+    }
+
+    #[test]
+    fn roundtrips_yaml_frontmatter() {
+        let md = "---\nid: \"n1\"\ntitle: \"Hello\"\ntags:\n  - rain\n  - local\n---\n\nBody text.\n";
+        let (fm, body) = split_frontmatter(md);
+        assert_eq!(fm_str(&fm, "title").as_deref(), Some("Hello"));
+        assert_eq!(fm_str_list(&fm, "tags"), vec!["rain", "local"]);
+        assert_eq!(body.trim(), "Body text.");
+    }
+}

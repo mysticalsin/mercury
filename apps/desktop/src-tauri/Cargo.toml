@@ -1,0 +1,23 @@
+[package]
+name = "rain-local-brain-desktop"
+version = "0.1.0"
+edition = "2024"
+description = "Rain Local Brain native desktop application for macOS, Windows, and Linux"
+license = "MIT"
+
+# Separate workspace boundary so headless `cargo test --workspace` at repo root
+# does not require GTK/WebKit system headers on non-desktop CI runners.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+axum = "0.8"
+local-brain-server = { path = "../../../crates/local-brain-server" }
+workspace-core = { path = "../../../crates/workspace-core" }
+directories = "6.0"
+tauri = { version = "2", features = [] }
+tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "net"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
