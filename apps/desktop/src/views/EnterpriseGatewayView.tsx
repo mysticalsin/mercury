@@ -285,8 +285,8 @@ export function EnterpriseGatewayView({
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
               Sign in with your scoped Personal Access Token from{" "}
-              <strong>Rain Enterprise -&gt; My Mind -&gt; Connect Mac App</strong>. You will ONLY see
-              and push into departments you are authorized for.
+              <strong>Rain Enterprise -&gt; Connect Mercury</strong>. You will ONLY see and push
+              into departments you are authorized for.
             </p>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8 }}>
               <input

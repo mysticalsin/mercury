@@ -33,8 +33,8 @@ Mercury is intentionally split from `mysticalsin/secondary` (your Cloudflare Wor
 
 ## Connect Mercury to Rain Enterprise on Cloudflare
 
-1. Sign in at `https://secondary-api-dev.tony-walteur.workers.dev/my-mind`
-2. Click **Connect Desktop App -> Generate Desktop Token (30d)**
+1. Sign in at `https://secondary-api-dev.tony-walteur.workers.dev/` (Rain Enterprise Second Brain, `mysticalsin/secondary`)
+2. Click **Connect Mercury -> Generate Mercury Token (30d)** (also available under **Connectors** and **Settings -> Security**)
 3. Open **Mercury -> Enterprise Gateway**, keep `https://secondary-mcp-dev.tony-walteur.workers.dev/bridge`, paste your `sec_pat_...` token, and click **Sign In** (stored in macOS Keychain under `dev.rain.mercury`).
 
 ---
