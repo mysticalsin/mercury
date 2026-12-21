@@ -2,10 +2,12 @@
 //! Powers both the native Tauri v2 Desktop App (macOS & Windows) and headless CLI mode.
 
 pub mod agent;
+pub mod cloud_sync;
 pub mod custom_mcp;
 pub mod enterprise;
 pub mod keychain;
 pub mod llm;
+pub mod oauth;
 pub mod privacy;
 pub mod routes_gateway;
 pub mod security;
@@ -36,6 +38,7 @@ use crate::enterprise::{
     load_enterprise_status, push_to_enterprise,
 };
 use crate::llm::{LlmConfig, maybe_synthesize_summary, probe_local_llms};
+use crate::oauth::{PendingOAuthStore, new_pending_oauth_store};
 use crate::privacy::load_privacy_settings;
 
 #[derive(Clone)]
@@ -44,6 +47,7 @@ pub struct AppState {
     pub binary_path: String,
     pub public_url: String,
     pub llm_config: Arc<RwLock<LlmConfig>>,
+    pub pending_oauth: PendingOAuthStore,
 }
 
 impl AppState {
@@ -53,6 +57,7 @@ impl AppState {
             binary_path,
             public_url,
             llm_config: Arc::new(RwLock::new(LlmConfig::default())),
+            pending_oauth: new_pending_oauth_store(),
         }
     }
 
@@ -139,8 +144,13 @@ fn default_search_limit() -> usize {
 }
 
 async fn api_search(State(st): State<AppState>, Query(p): Query<SearchParams>) -> Json<Value> {
-    let hits = st.current_vault().search(&p.q, p.limit.clamp(1, 50));
-    Json(json!({ "query": p.q, "results": hits }))
+    let (hits, elapsed_ms) = st.current_vault().search_timed(&p.q, p.limit.clamp(1, 50));
+    Json(json!({
+        "query": p.q,
+        "engine": "hybrid-rrf",
+        "elapsedMs": elapsed_ms,
+        "results": hits
+    }))
 }
 
 #[derive(Deserialize)]

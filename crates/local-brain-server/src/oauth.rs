@@ -1,0 +1,1240 @@
+//! Pure-Rust RFC 8252 Native App OAuth 2.0 + PKCE (S256) Engine for Mercury Brain.
+//!
+//! Enables zero-API-key, one-click browser sign-in for:
+//! - Google Gmail, Google Calendar, Google Drive
+//! - Microsoft 365 (Outlook Mail & Calendar)
+//! - GitHub, Linear, Slack, Notion
+//! - Rain Enterprise Brain 1-click browser pairing
+//!
+//! Security Invariants:
+//! - CSPRNG 256-bit PKCE `code_verifier` + SHA-256 `S256` `code_challenge`.
+//! - Single-use cryptographic `state` with 10-minute TTL (prevents CSRF & replay).
+//! - All access tokens, refresh tokens, and optional OAuth client secrets are sealed via
+//!   `keychain::seal_secret` (macOS Keychain `dev.rain.mercury` / AES-256-GCM fallback).
+//! - Zero plaintext tokens ever touch `.rain/oauth_connections.json`.
+//! - Every outbound token exchange passes `security::validate_outbound_url_ssrf` with redirects disabled.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::{DateTime, Utc};
+use reqwest::Client;
+use ring::digest::{SHA256, digest};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::keychain::{delete_secret, open_secret, seal_secret};
+use crate::security::validate_outbound_url_ssrf;
+
+const CONNECTIONS_FILE: &str = ".rain/oauth_connections.json";
+const APP_CONFIGS_FILE: &str = ".rain/oauth_apps.json";
+const PENDING_TTL_SECS: i64 = 600;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OAuthProvider {
+    GoogleGmail,
+    GoogleCalendar,
+    GoogleDrive,
+    Microsoft365,
+    Github,
+    Linear,
+    Slack,
+    Notion,
+}
+
+impl OAuthProvider {
+    pub const ALL: &'static [OAuthProvider] = &[
+        OAuthProvider::GoogleGmail,
+        OAuthProvider::GoogleCalendar,
+        OAuthProvider::GoogleDrive,
+        OAuthProvider::Microsoft365,
+        OAuthProvider::Github,
+        OAuthProvider::Linear,
+        OAuthProvider::Slack,
+        OAuthProvider::Notion,
+    ];
+
+    pub fn from_str_id(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "google_gmail" | "gmail" => Some(Self::GoogleGmail),
+            "google_calendar" | "calendar" => Some(Self::GoogleCalendar),
+            "google_drive" | "drive" => Some(Self::GoogleDrive),
+            "microsoft_365" | "microsoft" | "outlook" => Some(Self::Microsoft365),
+            "github" => Some(Self::Github),
+            "linear" => Some(Self::Linear),
+            "slack" => Some(Self::Slack),
+            "notion" => Some(Self::Notion),
+            _ => None,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::GoogleGmail => "google_gmail",
+            Self::GoogleCalendar => "google_calendar",
+            Self::GoogleDrive => "google_drive",
+            Self::Microsoft365 => "microsoft_365",
+            Self::Github => "github",
+            Self::Linear => "linear",
+            Self::Slack => "slack",
+            Self::Notion => "notion",
+        }
+    }
+
+    /// Credential family key so Gmail, Calendar & Drive share one Google OAuth App registration.
+    pub fn app_family(self) -> &'static str {
+        match self {
+            Self::GoogleGmail | Self::GoogleCalendar | Self::GoogleDrive => "google",
+            Self::Microsoft365 => "microsoft",
+            Self::Github => "github",
+            Self::Linear => "linear",
+            Self::Slack => "slack",
+            Self::Notion => "notion",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::GoogleGmail => "Gmail",
+            Self::GoogleCalendar => "Google Calendar",
+            Self::GoogleDrive => "Google Drive",
+            Self::Microsoft365 => "Microsoft 365",
+            Self::Github => "GitHub",
+            Self::Linear => "Linear",
+            Self::Slack => "Slack",
+            Self::Notion => "Notion",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::GoogleGmail => "Sync inbox threads into local Markdown with read-only Gmail OAuth.",
+            Self::GoogleCalendar => "Feed Today's live Schedule and meeting prep directly from Google Calendar.",
+            Self::GoogleDrive => "Index recently modified Google Docs locally with incremental watermarks.",
+            Self::Microsoft365 => "Connect Outlook mail and calendar with Microsoft Entra ID PKCE.",
+            Self::Github => "Sync assigned issues, PRs, and code reviews into Tasks & Notes.",
+            Self::Linear => "Bring assigned Linear issues and cycle priorities into Mercury Brain.",
+            Self::Slack => "Import unread channel discussions into searchable local memory.",
+            Self::Notion => "Sync Notion pages into local Markdown notes and the Hindsight graph.",
+        }
+    }
+
+    pub fn category(self) -> &'static str {
+        match self {
+            Self::GoogleGmail | Self::GoogleCalendar | Self::GoogleDrive => "Google Workspace",
+            Self::Microsoft365 => "Microsoft",
+            Self::Github | Self::Linear => "Engineering",
+            Self::Slack | Self::Notion => "Collaboration",
+        }
+    }
+
+    pub fn authorize_url(self) -> &'static str {
+        match self {
+            Self::GoogleGmail | Self::GoogleCalendar | Self::GoogleDrive => {
+                "https://accounts.google.com/o/oauth2/v2/auth"
+            }
+            Self::Microsoft365 => "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+            Self::Github => "https://github.com/login/oauth/authorize",
+            Self::Linear => "https://linear.app/oauth/authorize",
+            Self::Slack => "https://slack.com/oauth/v2/authorize",
+            Self::Notion => "https://api.notion.com/v1/oauth/authorize",
+        }
+    }
+
+    pub fn token_url(self) -> &'static str {
+        match self {
+            Self::GoogleGmail | Self::GoogleCalendar | Self::GoogleDrive => {
+                "https://oauth2.googleapis.com/token"
+            }
+            Self::Microsoft365 => "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+            Self::Github => "https://github.com/login/oauth/access_token",
+            Self::Linear => "https://api.linear.app/oauth/token",
+            Self::Slack => "https://slack.com/api/oauth.v2.access",
+            Self::Notion => "https://api.notion.com/v1/oauth/token",
+        }
+    }
+
+    pub fn scopes(self) -> &'static [&'static str] {
+        match self {
+            Self::GoogleGmail => &[
+                "https://www.googleapis.com/auth/gmail.readonly",
+                "https://www.googleapis.com/auth/userinfo.email",
+            ],
+            Self::GoogleCalendar => &[
+                "https://www.googleapis.com/auth/calendar.readonly",
+                "https://www.googleapis.com/auth/userinfo.email",
+            ],
+            Self::GoogleDrive => &[
+                "https://www.googleapis.com/auth/drive.readonly",
+                "https://www.googleapis.com/auth/userinfo.email",
+            ],
+            Self::Microsoft365 => &[
+                "openid",
+                "profile",
+                "email",
+                "offline_access",
+                "Mail.Read",
+                "Calendars.Read",
+                "User.Read",
+            ],
+            Self::Github => &["read:user", "repo"],
+            Self::Linear => &["read"],
+            Self::Slack => &["channels:history", "channels:read", "users:read"],
+            Self::Notion => &["read_content"],
+        }
+    }
+
+    pub fn env_client_id_var(self) -> &'static str {
+        match self.app_family() {
+            "google" => "MERCURY_GOOGLE_CLIENT_ID",
+            "microsoft" => "MERCURY_MICROSOFT_CLIENT_ID",
+            "github" => "MERCURY_GITHUB_CLIENT_ID",
+            "linear" => "MERCURY_LINEAR_CLIENT_ID",
+            "slack" => "MERCURY_SLACK_CLIENT_ID",
+            "notion" => "MERCURY_NOTION_CLIENT_ID",
+            _ => "MERCURY_OAUTH_CLIENT_ID",
+        }
+    }
+
+    pub fn env_client_secret_var(self) -> &'static str {
+        match self.app_family() {
+            "google" => "MERCURY_GOOGLE_CLIENT_SECRET",
+            "microsoft" => "MERCURY_MICROSOFT_CLIENT_SECRET",
+            "github" => "MERCURY_GITHUB_CLIENT_SECRET",
+            "linear" => "MERCURY_LINEAR_CLIENT_SECRET",
+            "slack" => "MERCURY_SLACK_CLIENT_SECRET",
+            "notion" => "MERCURY_NOTION_CLIENT_SECRET",
+            _ => "MERCURY_OAUTH_CLIENT_SECRET",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingOAuthFlow {
+    pub state: String,
+    pub provider: OAuthProvider,
+    pub code_verifier: String,
+    pub redirect_uri: String,
+    pub token_url_override: Option<String>,
+    pub use_broker_url: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+pub type PendingOAuthStore = Arc<RwLock<HashMap<String, PendingOAuthFlow>>>;
+
+pub fn new_pending_oauth_store() -> PendingOAuthStore {
+    Arc::new(RwLock::new(HashMap::new()))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct OAuthAppSecretRecord {
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret_sealed: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct OAuthAppsDisk {
+    #[serde(default)]
+    pub broker_url: Option<String>,
+    #[serde(default)]
+    pub families: HashMap<String, OAuthAppSecretRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthAppFamilyStatus {
+    pub family: String,
+    pub label: String,
+    pub configured: bool,
+    pub source: String, // broker | env | settings | unconfigured
+    pub client_id_hint: Option<String>,
+    pub has_client_secret: bool,
+    pub env_var_hint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthAppsSummary {
+    pub broker_url: Option<String>,
+    pub families: Vec<OAuthAppFamilyStatus>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveOAuthAppRequest {
+    pub family: String,
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub client_secret: Option<String>,
+    #[serde(default)]
+    pub broker_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredOAuthConnection {
+    pub provider: OAuthProvider,
+    pub connected: bool,
+    pub account_email: Option<String>,
+    pub account_name: Option<String>,
+    pub scopes: Vec<String>,
+    pub access_token_sealed: Option<String>,
+    pub refresh_token_sealed: Option<String>,
+    pub expires_at: Option<String>,
+    pub watermark: Option<String>,
+    pub synced_count: usize,
+    pub last_sync_at: Option<String>,
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default = "default_interval")]
+    pub sync_interval_mins: u32,
+    pub connected_at: String,
+}
+
+fn default_interval() -> u32 {
+    30
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthProviderView {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub family: String,
+    pub description: String,
+    pub scopes: Vec<String>,
+    pub redirect_uri: String,
+    pub ready_for_one_click: bool,
+    pub client_source: String,
+    pub connected: bool,
+    pub pending_browser_auth: bool,
+    pub account_email: Option<String>,
+    pub account_name: Option<String>,
+    pub synced_count: usize,
+    pub last_sync_at: Option<String>,
+    pub last_error: Option<String>,
+    pub watermark: Option<String>,
+    pub paused: bool,
+    pub sync_interval_mins: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartOAuthResponse {
+    pub ok: bool,
+    pub provider: String,
+    pub state: String,
+    pub authorize_url: String,
+    pub redirect_uri: String,
+    pub launched_browser: bool,
+}
+
+/// Cryptographically random PKCE verifier + S256 challenge (RFC 7636).
+pub fn generate_pkce_pair() -> Result<(String, String), String> {
+    let mut raw = [0u8; 32];
+    SystemRandom::new()
+        .fill(&mut raw)
+        .map_err(|_| "CSPRNG failure generating PKCE verifier".to_string())?;
+    let verifier = URL_SAFE_NO_PAD.encode(raw);
+    let hash = digest(&SHA256, verifier.as_bytes());
+    let challenge = URL_SAFE_NO_PAD.encode(hash.as_ref());
+    Ok((verifier, challenge))
+}
+
+pub fn generate_oauth_state() -> Result<String, String> {
+    let mut raw = [0u8; 24];
+    SystemRandom::new()
+        .fill(&mut raw)
+        .map_err(|_| "CSPRNG failure generating OAuth state".to_string())?;
+    Ok(URL_SAFE_NO_PAD.encode(raw))
+}
+
+pub fn url_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    for &b in input.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                out.push('%');
+                out.push_str(&format!("{b:02X}"));
+            }
+        }
+    }
+    out
+}
+
+fn load_apps_disk(vault_root: &Path) -> OAuthAppsDisk {
+    let p = vault_root.join(APP_CONFIGS_FILE);
+    fs::read(&p)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_apps_disk(vault_root: &Path, cfg: &OAuthAppsDisk) -> Result<(), String> {
+    let p = vault_root.join(APP_CONFIGS_FILE);
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let bytes = serde_json::to_vec_pretty(cfg).map_err(|e| e.to_string())?;
+    fs::write(&p, bytes).map_err(|e| e.to_string())
+}
+
+pub fn load_all_connections(vault_root: &Path) -> HashMap<String, StoredOAuthConnection> {
+    let p = vault_root.join(CONNECTIONS_FILE);
+    fs::read(&p)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_all_connections(
+    vault_root: &Path,
+    map: &HashMap<String, StoredOAuthConnection>,
+) -> Result<(), String> {
+    let p = vault_root.join(CONNECTIONS_FILE);
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let bytes = serde_json::to_vec_pretty(map).map_err(|e| e.to_string())?;
+    fs::write(&p, bytes).map_err(|e| e.to_string())
+}
+
+fn resolve_broker_url(vault_root: &Path) -> Option<String> {
+    if let Ok(env_url) = std::env::var("MERCURY_OAUTH_BROKER_URL")
+        && !env_url.trim().is_empty()
+    {
+        return Some(env_url.trim().trim_end_matches('/').to_string());
+    }
+    load_apps_disk(vault_root)
+        .broker_url
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn resolve_provider_client(
+    vault_root: &Path,
+    provider: OAuthProvider,
+) -> (Option<String>, Option<String>, &'static str) {
+    // 1. Check Rain Edge OAuth Broker first (zero client IDs needed on desktop!)
+    if resolve_broker_url(vault_root).is_some() {
+        return (Some("broker".into()), None, "broker");
+    }
+    // 2. Check Settings-stored OAuth app credentials (sealed in Keychain)
+    let disk = load_apps_disk(vault_root);
+    if let Some(rec) = disk.families.get(provider.app_family())
+        && !rec.client_id.trim().is_empty()
+    {
+        let sec = rec
+            .client_secret_sealed
+            .as_deref()
+            .and_then(|s| open_secret(vault_root, s).ok())
+            .filter(|s| !s.trim().is_empty());
+        return (Some(rec.client_id.trim().to_string()), sec, "settings");
+    }
+    // 3. Check environment variables
+    if let Ok(cid) = std::env::var(provider.env_client_id_var())
+        && !cid.trim().is_empty()
+    {
+        let sec = std::env::var(provider.env_client_secret_var())
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        return (Some(cid.trim().to_string()), sec, "env");
+    }
+    (None, None, "unconfigured")
+}
+
+pub fn get_oauth_apps_summary(vault_root: &Path) -> OAuthAppsSummary {
+    let broker_url = resolve_broker_url(vault_root);
+    let families_meta: &[(&str, &str, OAuthProvider)] = &[
+        ("google", "Google (Gmail, Calendar, Drive)", OAuthProvider::GoogleGmail),
+        ("microsoft", "Microsoft 365 (Outlook & Calendar)", OAuthProvider::Microsoft365),
+        ("github", "GitHub", OAuthProvider::Github),
+        ("linear", "Linear", OAuthProvider::Linear),
+        ("slack", "Slack", OAuthProvider::Slack),
+        ("notion", "Notion", OAuthProvider::Notion),
+    ];
+    let families = families_meta
+        .iter()
+        .map(|(fam, label, sample_prov)| {
+            let (cid, sec, src) = resolve_provider_client(vault_root, *sample_prov);
+            let hint = cid.as_deref().map(|c| {
+                if c == "broker" {
+                    "Rain Edge Broker".to_string()
+                } else if c.len() > 14 {
+                    format!("{}…{}", &c[..8], &c[c.len() - 4..])
+                } else {
+                    c.to_string()
+                }
+            });
+            OAuthAppFamilyStatus {
+                family: (*fam).to_string(),
+                label: (*label).to_string(),
+                configured: cid.is_some(),
+                source: src.to_string(),
+                client_id_hint: hint,
+                has_client_secret: sec.is_some(),
+                env_var_hint: sample_prov.env_client_id_var().to_string(),
+            }
+        })
+        .collect();
+    OAuthAppsSummary {
+        broker_url,
+        families,
+    }
+}
+
+pub async fn save_oauth_app_config(
+    vault_root: &Path,
+    req: SaveOAuthAppRequest,
+) -> Result<OAuthAppsSummary, String> {
+    let mut disk = load_apps_disk(vault_root);
+    if let Some(broker) = req.broker_url {
+        let trimmed = broker.trim().to_string();
+        if trimmed.is_empty() {
+            disk.broker_url = None;
+        } else {
+            let validated = validate_outbound_url_ssrf(&trimmed, true).await?;
+            disk.broker_url = Some(validated);
+        }
+    }
+    let fam = req.family.trim().to_ascii_lowercase();
+    if matches!(fam.as_str(), "google" | "microsoft" | "github" | "linear" | "slack" | "notion") {
+        let cid = req.client_id.unwrap_or_default().trim().to_string();
+        if cid.is_empty() {
+            disk.families.remove(&fam);
+            delete_secret(&format!("oauth_app_{fam}_secret"));
+        } else {
+            let sealed_sec = match req.client_secret.map(|s| s.trim().to_string()) {
+                Some(s) if !s.is_empty() => {
+                    Some(seal_secret(vault_root, &format!("oauth_app_{fam}_secret"), &s)?)
+                }
+                _ => disk
+                    .families
+                    .get(&fam)
+                    .and_then(|r| r.client_secret_sealed.clone()),
+            };
+            disk.families.insert(
+                fam,
+                OAuthAppSecretRecord {
+                    client_id: cid,
+                    client_secret_sealed: sealed_sec,
+                },
+            );
+        }
+    }
+    save_apps_disk(vault_root, &disk)?;
+    Ok(get_oauth_apps_summary(vault_root))
+}
+
+pub fn list_oauth_providers(
+    vault_root: &Path,
+    public_url: &str,
+    pending: &PendingOAuthStore,
+) -> Vec<OAuthProviderView> {
+    let conns = load_all_connections(vault_root);
+    let now = Utc::now();
+    let pending_providers: std::collections::HashSet<OAuthProvider> = pending
+        .read()
+        .map(|g| {
+            g.values()
+                .filter(|f| (now - f.created_at).num_seconds() <= PENDING_TTL_SECS)
+                .map(|f| f.provider)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    OAuthProvider::ALL
+        .iter()
+        .map(|&p| {
+            let (cid, _, src) = resolve_provider_client(vault_root, p);
+            let stored = conns.get(p.id());
+            let redirect_uri = format!(
+                "{}/api/oauth/{}/callback",
+                public_url.trim_end_matches('/'),
+                p.id()
+            );
+            OAuthProviderView {
+                id: p.id().to_string(),
+                name: p.display_name().to_string(),
+                category: p.category().to_string(),
+                family: p.app_family().to_string(),
+                description: p.description().to_string(),
+                scopes: p.scopes().iter().map(|s| (*s).to_string()).collect(),
+                redirect_uri,
+                ready_for_one_click: cid.is_some(),
+                client_source: src.to_string(),
+                connected: stored.map(|s| s.connected).unwrap_or(false),
+                pending_browser_auth: pending_providers.contains(&p),
+                account_email: stored.and_then(|s| s.account_email.clone()),
+                account_name: stored.and_then(|s| s.account_name.clone()),
+                synced_count: stored.map(|s| s.synced_count).unwrap_or(0),
+                last_sync_at: stored.and_then(|s| s.last_sync_at.clone()),
+                last_error: stored.and_then(|s| s.last_error.clone()),
+                watermark: stored.and_then(|s| s.watermark.clone()),
+                paused: stored.map(|s| s.paused).unwrap_or(false),
+                sync_interval_mins: stored.map(|s| s.sync_interval_mins).unwrap_or(30),
+            }
+        })
+        .collect()
+}
+
+/// Launches the user's real OS browser to complete OAuth consent (never blocks).
+pub fn launch_system_browser(url: &str) -> bool {
+    if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1") && !url.starts_with("http://localhost") {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return std::process::Command::new("open").arg(url).spawn().is_ok();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var("DISPLAY").is_err() && std::env::var("WAYLAND_DISPLAY").is_err() {
+            return false;
+        }
+        return std::process::Command::new("xdg-open").arg(url).spawn().is_ok();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+            .is_ok();
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Starts a real RFC 8252 PKCE OAuth 2.0 flow and opens the provider consent screen in the browser.
+pub fn start_oauth_flow(
+    vault_root: &Path,
+    public_url: &str,
+    pending: &PendingOAuthStore,
+    provider: OAuthProvider,
+    open_browser: bool,
+    token_url_override: Option<String>,
+) -> Result<StartOAuthResponse, String> {
+    let broker_url = resolve_broker_url(vault_root);
+    let (client_id_opt, _, _) = resolve_provider_client(vault_root, provider);
+    let client_id = client_id_opt.ok_or_else(|| {
+        format!(
+            "{} OAuth app is not configured yet. Add your {} Desktop OAuth Client ID once in Settings → OAuth Apps (or set {} / MERCURY_OAUTH_BROKER_URL) to enable 1-click browser sign-in.",
+            provider.display_name(),
+            provider.category(),
+            provider.env_client_id_var()
+        )
+    })?;
+
+    let (code_verifier, code_challenge) = generate_pkce_pair()?;
+    let state = generate_oauth_state()?;
+    let redirect_uri = format!(
+        "{}/api/oauth/{}/callback",
+        public_url.trim_end_matches('/'),
+        provider.id()
+    );
+
+    let authorize_url = if let Some(ref broker) = broker_url {
+        format!(
+            "{}/start/{}?redirect_uri={}&state={}&code_challenge={}&code_challenge_method=S256",
+            broker,
+            provider.id(),
+            url_encode(&redirect_uri),
+            url_encode(&state),
+            url_encode(&code_challenge),
+        )
+    } else {
+        let scope_sep = if matches!(provider, OAuthProvider::Slack) { "," } else { " " };
+        let scopes = provider.scopes().join(scope_sep);
+        let mut url = format!(
+            "{}?client_id={}&redirect_uri={}&response_type=code&state={}&code_challenge={}&code_challenge_method=S256",
+            provider.authorize_url(),
+            url_encode(&client_id),
+            url_encode(&redirect_uri),
+            url_encode(&state),
+            url_encode(&code_challenge),
+        );
+        if matches!(provider, OAuthProvider::Slack) {
+            url.push_str(&format!("&user_scope={}", url_encode(&scopes)));
+        } else if !matches!(provider, OAuthProvider::Notion) {
+            url.push_str(&format!("&scope={}", url_encode(&scopes)));
+        }
+        if matches!(
+            provider,
+            OAuthProvider::GoogleGmail | OAuthProvider::GoogleCalendar | OAuthProvider::GoogleDrive
+        ) {
+            url.push_str("&access_type=offline&prompt=consent");
+        }
+        if matches!(provider, OAuthProvider::Notion) {
+            url.push_str("&owner=user");
+        }
+        url
+    };
+
+    // Prune expired pending states and store this single-use state
+    if let Ok(mut guard) = pending.write() {
+        let now = Utc::now();
+        guard.retain(|_, f| (now - f.created_at).num_seconds() <= PENDING_TTL_SECS);
+        guard.insert(
+            state.clone(),
+            PendingOAuthFlow {
+                state: state.clone(),
+                provider,
+                code_verifier,
+                redirect_uri: redirect_uri.clone(),
+                token_url_override,
+                use_broker_url: broker_url,
+                created_at: now,
+            },
+        );
+    }
+
+    let launched_browser = if open_browser {
+        launch_system_browser(&authorize_url)
+    } else {
+        false
+    };
+
+    Ok(StartOAuthResponse {
+        ok: true,
+        provider: provider.id().to_string(),
+        state,
+        authorize_url,
+        redirect_uri,
+        launched_browser,
+    })
+}
+
+fn hardened_http_client() -> Result<Client, String> {
+    Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("Mercury-by-Rain/0.2")
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))
+}
+
+/// Handles `GET /api/oauth/{provider}/callback?code=...&state=...`:
+/// validates single-use CSRF state, exchanges code + PKCE verifier for real tokens,
+/// seals them in Keychain, and saves connection metadata.
+pub async fn complete_oauth_callback(
+    vault_root: &Path,
+    pending: &PendingOAuthStore,
+    provider: OAuthProvider,
+    code: &str,
+    state: &str,
+) -> Result<StoredOAuthConnection, String> {
+    if code.trim().is_empty() || state.trim().is_empty() {
+        return Err("Missing authorization code or state parameter.".into());
+    }
+
+    let flow = {
+        let mut guard = pending
+            .write()
+            .map_err(|_| "Pending OAuth lock poisoned".to_string())?;
+        guard.remove(state)
+    }
+    .ok_or_else(|| "OAuth state expired, invalid, or already consumed. Start the connection again.".to_string())?;
+
+    if flow.provider != provider {
+        return Err("OAuth callback provider mismatch (rejected for CSRF safety).".into());
+    }
+    if (Utc::now() - flow.created_at).num_seconds() > PENDING_TTL_SECS {
+        return Err("OAuth authorization session expired after 10 minutes. Please retry.".into());
+    }
+
+    let (client_id_opt, client_secret_opt, _) = resolve_provider_client(vault_root, provider);
+    let token_endpoint = if let Some(ref ov) = flow.token_url_override {
+        ov.clone()
+    } else if let Some(ref broker) = flow.use_broker_url {
+        format!("{broker}/exchange/{}", provider.id())
+    } else {
+        provider.token_url().to_string()
+    };
+
+    // Allow loopback token endpoint ONLY when explicitly injected by tests
+    let allow_loopback = flow.token_url_override.is_some() || flow.use_broker_url.is_some();
+    let validated_token_url = validate_outbound_url_ssrf(&token_endpoint, allow_loopback).await?;
+
+    let client = hardened_http_client()?;
+    let mut form: Vec<(&str, String)> = vec![
+        ("grant_type", "authorization_code".to_string()),
+        ("code", code.trim().to_string()),
+        ("redirect_uri", flow.redirect_uri.clone()),
+        ("code_verifier", flow.code_verifier.clone()),
+    ];
+    if flow.use_broker_url.is_none()
+        && let Some(ref cid) = client_id_opt
+    {
+        form.push(("client_id", cid.clone()));
+    }
+    if flow.use_broker_url.is_none()
+        && let Some(ref sec) = client_secret_opt
+        && !matches!(provider, OAuthProvider::Notion)
+    {
+        form.push(("client_secret", sec.clone()));
+    }
+
+    let resp = if matches!(provider, OAuthProvider::Notion) && flow.use_broker_url.is_none() {
+        let cid = client_id_opt.as_deref().unwrap_or("");
+        let sec = client_secret_opt.as_deref().unwrap_or("");
+        let basic = base64::engine::general_purpose::STANDARD.encode(format!("{cid}:{sec}"));
+        client
+            .post(&validated_token_url)
+            .header("Authorization", format!("Basic {basic}"))
+            .header("Accept", "application/json")
+            .json(&serde_json::json!({
+                "grant_type": "authorization_code",
+                "code": code.trim(),
+                "redirect_uri": flow.redirect_uri,
+            }))
+            .send()
+            .await
+            .map_err(|e| format!("Token exchange network error: {e}"))?
+    } else {
+        client
+            .post(&validated_token_url)
+            .header("Accept", "application/json")
+            .form(&form)
+            .send()
+            .await
+            .map_err(|e| format!("Token exchange network error: {e}"))?
+    };
+
+    let status = resp.status();
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|_| format!("Provider token endpoint returned non-JSON response ({status})"))?;
+    if !status.is_success() || body.get("error").is_some() {
+        let msg = body
+            .get("error_description")
+            .or_else(|| body.get("error"))
+            .and_then(Value::as_str)
+            .unwrap_or("OAuth token exchange rejected");
+        return Err(format!("OAuth exchange failed ({status}): {msg}"));
+    }
+
+    // Slack v2 puts user token under `authed_user.access_token`
+    let access_token = body
+        .pointer("/authed_user/access_token")
+        .or_else(|| body.get("access_token"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "OAuth response missing access_token".to_string())?
+        .to_string();
+
+    let refresh_token = body
+        .pointer("/authed_user/refresh_token")
+        .or_else(|| body.get("refresh_token"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from);
+
+    let expires_at = body
+        .get("expires_in")
+        .and_then(Value::as_i64)
+        .map(|secs| (Utc::now() + chrono::Duration::seconds(secs)).to_rfc3339());
+
+    // Fetch identity best-effort from token response or provider profile endpoint
+    let mut account_email = body
+        .get("email")
+        .or_else(|| body.pointer("/owner/user/person/email"))
+        .and_then(Value::as_str)
+        .map(String::from);
+    let mut account_name = body
+        .get("workspace_name")
+        .or_else(|| body.pointer("/team/name"))
+        .or_else(|| body.get("name"))
+        .and_then(Value::as_str)
+        .map(String::from);
+
+    if account_email.is_none() && flow.token_url_override.is_none() {
+        let (em, nm) = fetch_provider_identity(&client, provider, &access_token).await;
+        if account_email.is_none() {
+            account_email = em;
+        }
+        if account_name.is_none() {
+            account_name = nm;
+        }
+    }
+
+    let access_sealed = seal_secret(vault_root, &format!("oauth_{}_access", provider.id()), &access_token)?;
+    let refresh_sealed = match refresh_token {
+        Some(rt) => Some(seal_secret(
+            vault_root,
+            &format!("oauth_{}_refresh", provider.id()),
+            &rt,
+        )?),
+        None => None,
+    };
+
+    let mut conns = load_all_connections(vault_root);
+    let existing = conns.get(provider.id());
+    let rec = StoredOAuthConnection {
+        provider,
+        connected: true,
+        account_email,
+        account_name,
+        scopes: provider.scopes().iter().map(|s| (*s).to_string()).collect(),
+        access_token_sealed: Some(access_sealed),
+        refresh_token_sealed: refresh_sealed.or_else(|| existing.and_then(|e| e.refresh_token_sealed.clone())),
+        expires_at,
+        watermark: existing.and_then(|e| e.watermark.clone()),
+        synced_count: existing.map(|e| e.synced_count).unwrap_or(0),
+        last_sync_at: existing.and_then(|e| e.last_sync_at.clone()),
+        last_error: None,
+        paused: false,
+        sync_interval_mins: existing.map(|e| e.sync_interval_mins).unwrap_or(30),
+        connected_at: Utc::now().to_rfc3339(),
+    };
+    conns.insert(provider.id().to_string(), rec.clone());
+    save_all_connections(vault_root, &conns)?;
+    Ok(rec)
+}
+
+async fn fetch_provider_identity(
+    client: &Client,
+    provider: OAuthProvider,
+    access_token: &str,
+) -> (Option<String>, Option<String>) {
+    match provider {
+        OAuthProvider::GoogleGmail | OAuthProvider::GoogleCalendar | OAuthProvider::GoogleDrive => {
+            if let Ok(r) = client
+                .get("https://www.googleapis.com/oauth2/v2/userinfo")
+                .bearer_auth(access_token)
+                .send()
+                .await
+                && let Ok(v) = r.json::<Value>().await
+            {
+                return (
+                    v.get("email").and_then(Value::as_str).map(String::from),
+                    v.get("name").and_then(Value::as_str).map(String::from),
+                );
+            }
+        }
+        OAuthProvider::Microsoft365 => {
+            if let Ok(r) = client
+                .get("https://graph.microsoft.com/v1.0/me")
+                .bearer_auth(access_token)
+                .send()
+                .await
+                && let Ok(v) = r.json::<Value>().await
+            {
+                let em = v
+                    .get("mail")
+                    .or_else(|| v.get("userPrincipalName"))
+                    .and_then(Value::as_str)
+                    .map(String::from);
+                let nm = v.get("displayName").and_then(Value::as_str).map(String::from);
+                return (em, nm);
+            }
+        }
+        OAuthProvider::Github => {
+            if let Ok(r) = client
+                .get("https://api.github.com/user")
+                .bearer_auth(access_token)
+                .header("Accept", "application/vnd.github+json")
+                .send()
+                .await
+                && let Ok(v) = r.json::<Value>().await
+            {
+                return (
+                    v.get("email")
+                        .and_then(Value::as_str)
+                        .or_else(|| v.get("login").and_then(Value::as_str))
+                        .map(String::from),
+                    v.get("name")
+                        .or_else(|| v.get("login"))
+                        .and_then(Value::as_str)
+                        .map(String::from),
+                );
+            }
+        }
+        OAuthProvider::Linear => {
+            if let Ok(r) = client
+                .post("https://api.linear.app/graphql")
+                .bearer_auth(access_token)
+                .json(&serde_json::json!({"query": "{ viewer { name email } }"}))
+                .send()
+                .await
+                && let Ok(v) = r.json::<Value>().await
+            {
+                return (
+                    v.pointer("/data/viewer/email").and_then(Value::as_str).map(String::from),
+                    v.pointer("/data/viewer/name").and_then(Value::as_str).map(String::from),
+                );
+            }
+        }
+        _ => {}
+    }
+    (None, None)
+}
+
+/// Opens a fresh access token from Keychain, transparently refreshing it via `refresh_token` if expired.
+pub async fn ensure_fresh_access_token(
+    vault_root: &Path,
+    provider: OAuthProvider,
+) -> Result<String, String> {
+    let mut conns = load_all_connections(vault_root);
+    let rec = conns
+        .get(provider.id())
+        .filter(|c| c.connected)
+        .cloned()
+        .ok_or_else(|| format!("{} is not connected. Click Connect to sign in via browser.", provider.display_name()))?;
+
+    let needs_refresh = rec
+        .expires_at
+        .as_deref()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|exp| exp.with_timezone(&Utc) <= Utc::now() + chrono::Duration::seconds(60))
+        .unwrap_or(false);
+
+    if !needs_refresh
+        && let Some(ref sealed) = rec.access_token_sealed
+        && let Ok(tok) = open_secret(vault_root, sealed)
+        && !tok.trim().is_empty()
+    {
+        return Ok(tok);
+    }
+
+    // Attempt transparent refresh using refresh_token
+    if let Some(ref rt_sealed) = rec.refresh_token_sealed
+        && let Ok(rt) = open_secret(vault_root, rt_sealed)
+    {
+        let broker_url = resolve_broker_url(vault_root);
+        let (cid_opt, sec_opt, _) = resolve_provider_client(vault_root, provider);
+        let refresh_url = if let Some(ref b) = broker_url {
+            format!("{b}/refresh/{}", provider.id())
+        } else {
+            provider.token_url().to_string()
+        };
+        let validated = validate_outbound_url_ssrf(&refresh_url, broker_url.is_some()).await?;
+        let client = hardened_http_client()?;
+        let mut form: Vec<(&str, String)> = vec![
+            ("grant_type", "refresh_token".to_string()),
+            ("refresh_token", rt),
+        ];
+        if broker_url.is_none()
+            && let Some(cid) = cid_opt
+        {
+            form.push(("client_id", cid));
+        }
+        if broker_url.is_none()
+            && let Some(sec) = sec_opt
+        {
+            form.push(("client_secret", sec));
+        }
+        if let Ok(resp) = client
+            .post(&validated)
+            .header("Accept", "application/json")
+            .form(&form)
+            .send()
+            .await
+            && resp.status().is_success()
+            && let Ok(body) = resp.json::<Value>().await
+            && let Some(new_access) = body.get("access_token").and_then(Value::as_str)
+        {
+            let sealed_new = seal_secret(
+                vault_root,
+                &format!("oauth_{}_access", provider.id()),
+                new_access,
+            )?;
+            let mut updated = rec.clone();
+            updated.access_token_sealed = Some(sealed_new);
+            if let Some(secs) = body.get("expires_in").and_then(Value::as_i64) {
+                updated.expires_at =
+                    Some((Utc::now() + chrono::Duration::seconds(secs)).to_rfc3339());
+            }
+            updated.last_error = None;
+            conns.insert(provider.id().to_string(), updated);
+            let _ = save_all_connections(vault_root, &conns);
+            return Ok(new_access.to_string());
+        }
+    }
+
+    // Fall back to existing access token if refresh wasn't supported
+    if let Some(ref sealed) = rec.access_token_sealed
+        && let Ok(tok) = open_secret(vault_root, sealed)
+    {
+        return Ok(tok);
+    }
+
+    Err(format!(
+        "{} session expired. Click Reconnect to sign in again.",
+        provider.display_name()
+    ))
+}
+
+pub fn update_oauth_connection_settings(
+    vault_root: &Path,
+    provider: OAuthProvider,
+    paused: Option<bool>,
+    sync_interval_mins: Option<u32>,
+) -> Result<(), String> {
+    let mut conns = load_all_connections(vault_root);
+    let rec = conns
+        .get_mut(provider.id())
+        .ok_or_else(|| format!("{} is not connected.", provider.display_name()))?;
+    if let Some(p) = paused {
+        rec.paused = p;
+    }
+    if let Some(mins) = sync_interval_mins {
+        rec.sync_interval_mins = mins.clamp(0, 1440);
+    }
+    save_all_connections(vault_root, &conns)
+}
+
+pub fn disconnect_oauth_provider(
+    vault_root: &Path,
+    provider: OAuthProvider,
+) -> Result<(), String> {
+    delete_secret(&format!("oauth_{}_access", provider.id()));
+    delete_secret(&format!("oauth_{}_refresh", provider.id()));
+    let mut conns = load_all_connections(vault_root);
+    conns.remove(provider.id());
+    save_all_connections(vault_root, &conns)
+}
+
+/// Renders a polished Obsidian-dark HTML completion page for the loopback OAuth callback tab.
+pub fn render_callback_html(title: &str, detail: &str, ok: bool) -> String {
+    let accent = if ok { "#C7DF4E" } else { "#FF9A62" };
+    let safe_title = title.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let safe_detail = detail.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!(
+        r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>{safe_title} · Mercury Brain</title>
+<style>
+  body {{ margin:0; min-height:100vh; display:grid; place-items:center; background:#0b1216; color:#e9eeea; font-family:Inter,-apple-system,sans-serif; }}
+  .card {{ max-width:440px; padding:32px; border-radius:20px; background:#131e24; border:1px solid rgba(233,238,234,0.12); box-shadow:0 24px 60px rgba(0,0,0,0.45); }}
+  .dot {{ width:10px; height:10px; border-radius:99px; background:{accent}; display:inline-block; margin-right:8px; box-shadow:0 0 14px {accent}; }}
+  h1 {{ margin:14px 0 8px; font-size:22px; letter-spacing:-0.02em; }}
+  p {{ margin:0; color:#a4b5bc; line-height:1.55; font-size:14px; }}
+  .foot {{ margin-top:20px; font-size:12px; color:#778b94; }}
+</style></head>
+<body><div class="card">
+  <div style="font-size:12px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:{accent}"><span class="dot"></span>Mercury Brain</div>
+  <h1>{safe_title}</h1>
+  <p>{safe_detail}</p>
+  <p class="foot">Credentials sealed in local Keychain · You may safely close this tab and return to Mercury.</p>
+</div>
+<script>try {{ if (window.opener) window.opener.postMessage({{ type: "mercury:oauth:complete", ok: {ok} }}, "*"); }} catch (e) {{}}</script>
+</body></html>"#
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Json, Router, routing::post};
+    use tempfile::tempdir;
+
+    #[test]
+    fn pkce_s256_challenge_matches_rfc7636_sha256() {
+        let (verifier, challenge) = generate_pkce_pair().unwrap();
+        assert!(verifier.len() >= 43);
+        let expected = URL_SAFE_NO_PAD.encode(digest(&SHA256, verifier.as_bytes()).as_ref());
+        assert_eq!(challenge, expected);
+    }
+
+    #[tokio::test]
+    async fn oauth_pkce_callback_exchanges_code_seals_tokens_and_rejects_replay() {
+        // Spin up a real local mock OAuth token server
+        let app = Router::new().route(
+            "/token",
+            post(|| async {
+                Json(serde_json::json!({
+                    "access_token": "ya29.test_live_gmail_token_999",
+                    "refresh_token": "1//0g_test_refresh_secret_777",
+                    "expires_in": 3600,
+                    "email": "tony@mercury.local",
+                    "name": "Tony Walteur"
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempdir().unwrap();
+        let pending = new_pending_oauth_store();
+
+        // Save Google OAuth client ID in Settings
+        save_oauth_app_config(
+            dir.path(),
+            SaveOAuthAppRequest {
+                family: "google".into(),
+                client_id: Some("123456-test.apps.googleusercontent.com".into()),
+                client_secret: None,
+                broker_url: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let started = start_oauth_flow(
+            dir.path(),
+            "http://127.0.0.1:47200",
+            &pending,
+            OAuthProvider::GoogleGmail,
+            false,
+            Some(format!("http://{addr}/token")),
+        )
+        .unwrap();
+        assert!(started.authorize_url.contains("accounts.google.com/o/oauth2/v2/auth"));
+        assert!(started.authorize_url.contains("code_challenge_method=S256"));
+        assert!(started.authorize_url.contains("gmail.readonly"));
+
+        // Complete callback -> exchanges code & seals tokens off plaintext disk!
+        let conn = complete_oauth_callback(
+            dir.path(),
+            &pending,
+            OAuthProvider::GoogleGmail,
+            "auth_code_xyz",
+            &started.state,
+        )
+        .await
+        .unwrap();
+        assert!(conn.connected);
+        assert_eq!(conn.account_email.as_deref(), Some("tony@mercury.local"));
+
+        // Verify ZERO plaintext token leaked to disk JSON
+        let raw_disk = fs::read_to_string(dir.path().join(CONNECTIONS_FILE)).unwrap();
+        assert!(!raw_disk.contains("ya29.test_live_gmail_token_999"));
+        assert!(!raw_disk.contains("1//0g_test_refresh_secret_777"));
+
+        // Verify ensure_fresh_access_token unseals the exact token
+        let token = ensure_fresh_access_token(dir.path(), OAuthProvider::GoogleGmail)
+            .await
+            .unwrap();
+        assert_eq!(token, "ya29.test_live_gmail_token_999");
+
+        // Verify single-use CSRF state blocks replay attack
+        let replay = complete_oauth_callback(
+            dir.path(),
+            &pending,
+            OAuthProvider::GoogleGmail,
+            "auth_code_xyz",
+            &started.state,
+        )
+        .await;
+        assert!(replay.is_err());
+    }
+}

@@ -461,6 +461,48 @@ pub fn seed_starter_vault(root: &Path, workspace_name: &str) -> Result<bool, For
                 now = now_iso
             ),
         ),
+        (
+            "Meetings/2026-12-20 Frankfurt Bank DORA Steering Sync.md",
+            format!(
+                concat!(
+                    "---\n",
+                    "id: \"mtg_frankfurt_dora\"\n",
+                    "type: \"meeting\"\n",
+                    "title: \"Frankfurt Bank DORA Steering Sync\"\n",
+                    "date: \"{today}\"\n",
+                    "duration_minutes: 35\n",
+                    "department: \"Bid & Pre-sales\"\n",
+                    "attendees:\n  - \"Claire Martin\"\n  - \"Marc Dupont\"\n  - \"Principal Engineer\"\n",
+                    "summary: \"Confirmed 485k EUR deal floor, 28% gross margin guardrail, and 48h DORA incident SLA for Frankfurt Bank.\"\n",
+                    "created: \"{now}\"\n",
+                    "updated: \"{now}\"\n",
+                    "---\n\n",
+                    "# Frankfurt Bank DORA Steering Sync\n\n",
+                    "## Summary\n\n",
+                    "Confirmed 485k EUR deal floor, 28% gross margin guardrail, and 48h DORA incident SLA for Frankfurt Bank.\n\n",
+                    "## Decisions\n",
+                    "- Decision: Hold the 485k EUR deal floor and 28% gross margin guardrail on all DORA migration tracks.\n",
+                    "- Decision: Ship local-first desktop demo with zero cloud audio upload and AES-256-GCM locked notes.\n\n",
+                    "## Action Items\n",
+                    "- [ ] @claire will send the final DORA addendum redline by {due}.\n",
+                    "- [ ] @marc will prepare the Frankfurt Bank executive architecture slide deck.\n\n",
+                    "## Risks\n",
+                    "- Risk: German legal review of sub-processor annexes could slip Q1 signature by 10 days.\n\n",
+                    "## Transcript\n\n",
+                    "Attendees: Claire Martin, Marc Dupont, Principal Engineer\n",
+                    "Account: Frankfurt Bank AG\n",
+                    "Claire Martin: Reviewing the DORA modernization bid ahead of steering committee.\n",
+                    "Decision: Hold the 485k EUR deal floor and 28% gross margin guardrail on all DORA migration tracks.\n",
+                    "Decision: Ship local-first desktop demo with zero cloud audio upload and AES-256-GCM locked notes.\n",
+                    "Action: @claire will send the final DORA addendum redline by {due}.\n",
+                    "Action: @marc will prepare the Frankfurt Bank executive architecture slide deck.\n",
+                    "Risk: German legal review of sub-processor annexes could slip Q1 signature by 10 days.\n"
+                ),
+                today = today,
+                due = due_soon,
+                now = now_iso
+            ),
+        ),
     ];
 
     for (rel, content) in files {

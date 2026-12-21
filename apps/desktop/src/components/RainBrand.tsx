@@ -1,6 +1,6 @@
-// Official Mercury (by Rain) brand mark & lockup:
+// Official Mercury Brain (by Rain) brand mark & lockup:
 // Three vertical Rain strokes of graduated heights + rising Éclaircie (#FF9A62) dot
-// paired with the Mercury wordmark.
+// paired with the Mercury Brain sovereign local wordmark.
 
 interface RainMarkProps {
   size?: number;
@@ -20,12 +20,18 @@ export function RainMark({ size = 26, variant = "dark" }: RainMarkProps) {
   );
 }
 
-export function RainLockup({ subtitle = "by rain" }: { subtitle?: string }) {
+export function RainLockup({
+  title = "Mercury Brain",
+  subtitle = "by rain",
+}: {
+  title?: string;
+  subtitle?: string;
+}) {
   return (
     <span className="rain-lockup">
       <RainMark size={26} variant="dark" />
       <span className="rain-lockup-text">
-        <span className="rain-wordmark">mercury</span>
+        <span className="rain-wordmark">{title}</span>
         <span className="rain-submark">{subtitle}</span>
       </span>
     </span>

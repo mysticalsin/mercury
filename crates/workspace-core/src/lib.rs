@@ -3,6 +3,7 @@
 //! indexes them with embedded SQLite FTS5, runs prose-only unlinked mention
 //! detection, computes 2D Knowledge Graph force layouts, and compiles GenUI views.
 
+pub mod alerts;
 pub mod apple_connectors;
 pub mod archive;
 pub mod crypto;
@@ -11,6 +12,7 @@ pub mod fast_index;
 pub mod format;
 pub mod gateway;
 pub mod genui;
+pub mod hindsight;
 pub mod index;
 pub mod insights;
 pub mod links;
@@ -25,13 +27,22 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub use alerts::{
+    AlertEvalContext, AlertPreferences, AlertsPersistedState, OnboardingState, ProactiveAlert,
+    ProactiveAlertsPayload, dismiss_alert, evaluate_proactive_alerts, load_alerts_state,
+    load_onboarding_state, restore_dismissed_alerts, save_onboarding_state, snooze_alert,
+    update_alert_preferences,
+};
 pub use apple_connectors::{
     ConnectorDescriptor, ConnectorUpdateInput, SyncConnectorReport, disconnect_connector,
     list_connectors, sync_connector, update_connector,
 };
 pub use archive::{ZipImportReport, export_noura_zip, import_noura_zip};
 pub use crypto::{decrypt_note_body, encrypt_note_body};
-pub use defense::{DefenseResult, ThreatFinding, count_invisible_smuggling, scan_prompt_threats, scrub_secrets};
+pub use defense::{
+    DefenseResult, ExcludedPassage, LocalFirewallPreview, ThreatFinding, count_invisible_smuggling,
+    preview_privacy_firewall, scan_prompt_threats, scrub_secrets,
+};
 pub use fast_index::{IndexSyncStats, PersistentSearchIndex};
 pub use format::{
     FormatError, NoteAttachment, NoteItem, OrbItem, OrbRunItem, OrbToolCall, SkillItem, TaskItem,
@@ -45,6 +56,12 @@ pub use gateway::{
     load_smart_folders, save_smart_folder,
 };
 pub use genui::{GenUiBlock, GenUiDocument, SavedView, VaultSnapshot, compile_genui};
+pub use hindsight::{
+    HindsightEntity, HindsightEvidenceRef, HindsightGraphEdge, HindsightGraphNode,
+    HindsightGraphPayload, HindsightMentalModel, HindsightObservation, HindsightStats,
+    OntologyLabelGroup, OntologyLabelValue, OntologyLabelsConfig, build_hindsight_graph,
+    load_ontology_labels, run_hindsight_reflect, save_ontology_labels,
+};
 pub use index::{
     BrainHealth, GraphEdge, GraphNode, KnowledgeGraph, MentionRecord, SearchHit, SearchIndex,
     build_knowledge_graph, compute_brain_health, scan_all_unlinked_mentions,
@@ -59,9 +76,38 @@ pub use meetings::{
     analyze_transcript, create_meeting, delete_meeting, load_meetings,
 };
 
+/// Best-effort local device name (e.g., "Tony's MacBook Pro" on macOS, or hostname fallback).
+pub fn detect_device_name() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("scutil")
+            .args(["--get", "ComputerName"])
+            .output()
+            && out.status.success()
+        {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    if let Ok(name) = std::env::var("MERCURY_DEVICE_NAME")
+        && !name.trim().is_empty()
+    {
+        return name.trim().to_string();
+    }
+    if let Ok(host) = std::env::var("HOSTNAME")
+        && !host.trim().is_empty()
+    {
+        return host.trim().to_string();
+    }
+    "This Mac".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultOverview {
     pub workspace_path: String,
+    pub device_name: String,
     pub manifest: WorkspaceManifest,
     pub notes: Vec<NoteItem>,
     pub folders: Vec<String>,
@@ -525,6 +571,7 @@ impl WorkspaceVault {
         let insights = generate_proactive_insights(&notes, &tasks, &meetings, &unlinked_mentions);
         VaultOverview {
             workspace_path: self.root.display().to_string(),
+            device_name: detect_device_name(),
             manifest,
             notes,
             folders,
@@ -542,8 +589,30 @@ impl WorkspaceVault {
         }
     }
 
+    pub fn hindsight_graph(&self) -> HindsightGraphPayload {
+        let notes = self.load_notes();
+        let meetings = self.load_meetings();
+        let tasks = self.load_tasks();
+        let (orbs, _) = self.load_orbs();
+        let skills = self.load_skills();
+        build_hindsight_graph(&self.root, &notes, &meetings, &tasks, &orbs, &skills)
+    }
+
+    pub fn reflect_hindsight(&self) -> Result<HindsightGraphPayload, String> {
+        let notes = self.load_notes();
+        let meetings = self.load_meetings();
+        let tasks = self.load_tasks();
+        let (orbs, _) = self.load_orbs();
+        let skills = self.load_skills();
+        run_hindsight_reflect(&self.root, &notes, &meetings, &tasks, &orbs, &skills)
+    }
+
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
         PersistentSearchIndex::for_vault(&self.root).search(&self.root, query, limit)
+    }
+
+    pub fn search_timed(&self, query: &str, limit: usize) -> (Vec<SearchHit>, f64) {
+        PersistentSearchIndex::for_vault(&self.root).search_timed(&self.root, query, limit)
     }
 
     pub fn generate_genui(

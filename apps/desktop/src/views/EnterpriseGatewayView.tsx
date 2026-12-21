@@ -1,12 +1,16 @@
 import {
+  AlertTriangle,
   Building2,
   CheckCircle2,
   Cloud,
   Download,
+  ExternalLink,
+  Lock,
   LogOut,
   Plus,
   Route,
   Send,
+  Shield,
   ShieldCheck,
   Trash2,
 } from "lucide-react";
@@ -16,6 +20,7 @@ import {
   type BatchPushOutcome,
   type DepartmentRoutingRule,
   type EnterpriseStatus,
+  type LocalFirewallPreview,
   type RoutingSuggestion,
   type VaultOverview,
 } from "../api/client";
@@ -27,6 +32,12 @@ interface EnterpriseGatewayViewProps {
   onRefresh: () => void;
   say: (msg: string) => void;
 }
+
+const SAMPLE_FIREWALL_NOTE = `Decision: Hold the 485k EUR deal floor and 28% gross margin guardrail for Frankfurt Bank.
+Action: @claire will deliver the DORA compliance addendum by Friday.
+Private: pick up the kids after dentist appointment at 4:30 PM.
+Note: personal mortgage refinance call moved to Thursday.
+Staging key to rotate: sk-ant-api03-exampleRedactedTokenValue123456`;
 
 export function EnterpriseGatewayView({
   overview,
@@ -56,7 +67,26 @@ export function EnterpriseGatewayView({
 
   const [pullingSkills, setPullingSkills] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
+  const [batchPreviewed, setBatchPreviewed] = useState(false);
   const [batchResults, setBatchResults] = useState<BatchPushOutcome[] | null>(null);
+
+  // On-device Privacy Firewall simulator (real Rust /api/firewall/preview)
+  const [simText, setSimText] = useState(SAMPLE_FIREWALL_NOTE);
+  const [simResult, setSimResult] = useState<LocalFirewallPreview | null>(null);
+  const [simBusy, setSimBusy] = useState(false);
+
+  const runFirewallSim = async (text = simText) => {
+    if (!text.trim()) return;
+    setSimBusy(true);
+    try {
+      const res = await client.localFirewallPreview("Frankfurt Bid Notes", text);
+      setSimResult(res.firewall);
+    } catch {
+      // keep silent on initial load if offline
+    } finally {
+      setSimBusy(false);
+    }
+  };
 
   const loadGateway = async () => {
     try {
@@ -87,7 +117,21 @@ export function EnterpriseGatewayView({
 
   useEffect(() => {
     void loadGateway();
+    void runFirewallSim(SAMPLE_FIREWALL_NOTE);
   }, []);
+
+  const openBrowserPairing = async () => {
+    if (!entUrl.trim()) return;
+    try {
+      const res = await client.enterpriseBrowserStart(entUrl.trim(), true);
+      if (!res.launchedBrowser) {
+        window.open(res.pairingUrl, "_blank", "noopener,noreferrer");
+      }
+      say("Opened Enterprise Brain pairing page in your browser.");
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not launch Enterprise Brain pairing");
+    }
+  };
 
   const signIn = async () => {
     if (!entUrl.trim() || !entToken.trim()) return;
@@ -97,10 +141,10 @@ export function EnterpriseGatewayView({
       onEnterpriseChange(res);
       setEntToken("");
       if (res.targets[0]) setRuleTargetBrain(res.targets[0].brainId);
-      say(`Connected to Rain Enterprise as ${res.email} (${res.targets.length} authorized department brain(s)).`);
+      say(`Connected to Enterprise Brain as ${res.email} (${res.targets.length} authorized departments)`);
       await loadGateway();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Rain Enterprise sign-in failed.");
+      say(ex instanceof Error ? ex.message : "Enterprise Brain sign-in failed");
     } finally {
       setEntBusy(false);
     }
@@ -113,9 +157,9 @@ export function EnterpriseGatewayView({
       onEnterpriseChange({ connected: false, targets: [], recentPushes: [] });
       setOntologies([]);
       setSuggestions([]);
-      say("Signed out of Rain Enterprise Cloud. Everything remains local on your Mac.");
+      say("Signed out of Enterprise Brain. Everything remains local inside Mercury Brain on this Mac.");
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Sign out failed.");
+      say(ex instanceof Error ? ex.message : "Sign out failed");
     } finally {
       setEntBusy(false);
     }
@@ -134,20 +178,20 @@ export function EnterpriseGatewayView({
       });
       setRuleName("");
       setMatchValue("");
-      say(`Added department routing rule for ${target?.label ?? ruleTargetBrain}.`);
+      say(`Added routing rule for ${target?.label ?? ruleTargetBrain}`);
       await loadGateway();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not add routing rule.");
+      say(ex instanceof Error ? ex.message : "Could not add routing rule");
     }
   };
 
   const deleteRule = async (id: string) => {
     try {
       await client.deleteGatewayRule(id);
-      say("Removed routing rule.");
+      say("Removed routing rule");
       await loadGateway();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not delete rule.");
+      say(ex instanceof Error ? ex.message : "Could not delete rule");
     }
   };
 
@@ -156,11 +200,11 @@ export function EnterpriseGatewayView({
     try {
       const res = await client.enterprisePullSkills();
       say(
-        `Synced ${res.report.pulledCount} authorized department skill(s) into local Skills/ (${res.report.departments.join(", ") || "Enterprise"}).`,
+        `Synced ${res.report.pulledCount} authorized department skills into local Skills/ (${res.report.departments.join(", ") || "Enterprise Brain"})`,
       );
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not pull Enterprise skills.");
+      say(ex instanceof Error ? ex.message : "Could not pull Enterprise Brain skills");
     } finally {
       setPullingSkills(false);
     }
@@ -169,7 +213,7 @@ export function EnterpriseGatewayView({
   const runBatchPush = async (dryRun: boolean) => {
     const chosen = suggestions.filter((s) => selectedIds[`${s.itemKind}:${s.itemId}`]);
     if (chosen.length === 0) {
-      say("Select at least one queued note or meeting to push.");
+      say("Select at least one queued note or meeting first");
       return;
     }
     setBatchBusy(true);
@@ -185,64 +229,62 @@ export function EnterpriseGatewayView({
       });
       setBatchResults(res.outcomes);
       const okCount = res.outcomes.filter((o) => o.ok).length;
-      say(
-        dryRun
-          ? `Privacy Firewall preview complete for ${okCount}/${res.outcomes.length} item(s).`
-          : `Pushed ${okCount}/${res.outcomes.length} item(s) through the Privacy Firewall into Department Brains.`,
-      );
-      if (!dryRun) {
+      if (dryRun) {
+        setBatchPreviewed(true);
+        say(`Privacy Firewall preview cleared for ${okCount}/${res.outcomes.length} items — click Confirm & Send when ready`);
+      } else {
+        setBatchPreviewed(false);
         setSelectedIds({});
+        say(`Confirmed & sent ${okCount}/${res.outcomes.length} items to Enterprise Brain`);
         await loadGateway();
       }
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Batch push failed.");
+      say(ex instanceof Error ? ex.message : "Batch send failed");
     } finally {
       setBatchBusy(false);
     }
   };
 
   const syncedEnterpriseSkills = overview.skills.filter((s) => s.status === "enterprise-synced");
+  const deviceLabel = overview.device_name || "This Mac";
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }} data-testid="lb-gateway-view">
-      <section className="rain-hero">
-        <div className="rain-hero-inner">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: 12 }}>
-            <div>
-              <h1>Enterprise Department Brain Gateway</h1>
-              <p className="rain-hero-sub">
-                Bridge each employee's private Mac Mind to their strictly authorized company
-                Department Brains via the Privacy Firewall, routing rules, structured Ontology
-                extraction, and bidirectional Rainmaker Skills sync.
-              </p>
-            </div>
-            {enterprise?.connected ? (
-              <button
-                type="button"
-                className="btn pousse"
-                disabled={pullingSkills}
-                onClick={() => void pullDepartmentSkills()}
-                data-testid="lb-pull-skills-btn"
-              >
-                <Download size={14} />{" "}
-                {pullingSkills ? "Pulling Skills..." : `Pull Department Skills (${syncedEnterpriseSkills.length} local)`}
-              </button>
-            ) : null}
-          </div>
+    <div className="lb-page" data-testid="lb-gateway-view">
+      <header className="view-header">
+        <div>
+          <h1>Enterprise Brain</h1>
+          <p className="view-header-sub">
+            Everything in <strong>Mercury Brain</strong> stays strictly on {deviceLabel} until you
+            inspect the fail-closed Privacy Firewall diff and explicitly confirm sending to an
+            authorized department in <strong>Enterprise Brain</strong>.
+          </p>
         </div>
-      </section>
+        <div className="view-header-actions">
+          {enterprise?.connected ? (
+            <button
+              type="button"
+              className="btn pousse sm"
+              disabled={pullingSkills}
+              onClick={() => void pullDepartmentSkills()}
+              data-testid="lb-pull-skills-btn"
+            >
+              <Download size={13} />{" "}
+              {pullingSkills ? "Pulling Skills…" : `Pull Department Skills (${syncedEnterpriseSkills.length} local)`}
+            </button>
+          ) : (
+            <span className="chip pousse">Local Only · Explicit Confirm Required</span>
+          )}
+        </div>
+      </header>
 
       {/* Sign-In / Connected Principal Card */}
       <section className="panel-card" data-testid="lb-enterprise-cloud-card">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <Cloud size={17} />
-            <h2 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: 16 }}>
-              Rain Enterprise Cloud Bridge
-            </h2>
-          </div>
+        <div className="panel-head">
+          <h2 className="panel-title">
+            <Cloud size={15} /> Mercury Brain → Enterprise Brain Bridge
+          </h2>
           <span className={`chip ${enterprise?.connected ? "pousse" : ""}`}>
-            {enterprise?.connected ? `Signed in · ${enterprise.email}` : "Local Only"}
+            {enterprise?.connected ? `Signed in · ${enterprise.email}` : "Disconnected (Local Mac Only)"}
           </span>
         </div>
 
@@ -250,15 +292,14 @@ export function EnterpriseGatewayView({
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, fontSize: 12.5 }}>
               <span style={{ color: "var(--ink-muted)" }}>
-                Cloudflare Edge Bridge: <code>{enterprise.serverUrl}</code> · Token:{" "}
+                Enterprise Brain Endpoint: <code>{enterprise.serverUrl}</code> · Token:{" "}
                 <code>{enterprise.tokenHint}</code>
               </span>
-              <button type="button" className="btn ghost sm" disabled={entBusy} onClick={() => void signOut()}>
+              <button type="button" className="btn sm" disabled={entBusy} onClick={() => void signOut()}>
                 <LogOut size={13} /> Sign Out
               </button>
             </div>
 
-            {/* Department Brain Isolation Matrix */}
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 10 }}>
               {enterprise.targets.map((t) => {
                 const ont = ontologies.find((o) => o.brainId === t.brainId);
@@ -282,56 +323,154 @@ export function EnterpriseGatewayView({
             </div>
           </div>
         ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
-              Sign in with your scoped Personal Access Token from{" "}
-              <strong>Rain Enterprise -&gt; Connect Mercury</strong>. You will ONLY see and push
-              into departments you are authorized for.
-            </p>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8 }}>
-              <input
-                type="url"
-                className="input"
-                aria-label="Rain Enterprise Server URL"
-                placeholder="https://secondary-mcp-dev.tony-walteur.workers.dev/bridge"
-                value={entUrl}
-                onChange={(e) => setEntUrl(e.target.value)}
-              />
-              <input
-                type="password"
-                className="input"
-                aria-label="Rain Personal Access Token"
-                placeholder="sec_pat_..."
-                value={entToken}
-                onChange={(e) => setEntToken(e.target.value)}
-              />
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+              <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)", maxWidth: 640 }}>
+                Connect to Rain Enterprise Brain in your browser to receive a scoped department
+                session, or enter your <code>sec_pat_…</code> token below. Credentials seal into
+                macOS Keychain.
+              </p>
+              <button type="button" className="btn pousse sm" onClick={() => void openBrowserPairing()}>
+                <ExternalLink size={13} /> Sign in via Browser
+              </button>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr auto", gap: 10, alignItems: "end" }}>
+              <label className="field">
+                <span className="field-label">Enterprise Brain URL</span>
+                <input
+                  type="url"
+                  className="input"
+                  spellCheck={false}
+                  aria-label="Rain Enterprise Server URL"
+                  placeholder="https://secondary-mcp-dev.tony-walteur.workers.dev/bridge"
+                  value={entUrl}
+                  onChange={(e) => setEntUrl(e.target.value)}
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">Scoped Access Token (sec_pat_…)</span>
+                <input
+                  type="password"
+                  className="input"
+                  spellCheck={false}
+                  aria-label="Rain Personal Access Token"
+                  placeholder="sec_pat_…"
+                  value={entToken}
+                  onChange={(e) => setEntToken(e.target.value)}
+                />
+              </label>
               <button
                 type="button"
-                className="btn pousse sm"
+                className="btn primary"
                 disabled={entBusy || !entUrl.trim() || !entToken.trim()}
                 onClick={() => void signIn()}
                 data-testid="lb-enterprise-signin-btn"
               >
-                {entBusy ? "Signing in..." : "Sign In"}
+                {entBusy ? "Connecting…" : "Connect Enterprise Brain"}
               </button>
             </div>
           </div>
         )}
       </section>
 
+      {/* Interactive Local Privacy Firewall Preview (Real Rust Engine — Works Even Before Sign-In) */}
+      {!enterprise?.connected ? (
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.35fr) minmax(280px, 0.75fr)", gap: 14 }}>
+          <section className="panel-card" data-testid="lb-local-firewall-sandbox">
+            <div className="panel-head">
+              <h2 className="panel-title">
+                <ShieldCheck size={15} /> Live On-Device Privacy Firewall Preview
+              </h2>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={simBusy || !simText.trim()}
+                onClick={() => void runFirewallSim()}
+              >
+                {simBusy ? "Scanning…" : "Scan Draft"}
+              </button>
+            </div>
+            <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
+              Test how Mercury inspects a local note in Rust before anything ever leaves your device:
+              personal health, finance, and family lines stay local while leaked tokens are blocked.
+            </p>
+            <textarea
+              className="textarea"
+              rows={6}
+              style={{ fontFamily: "var(--font-mono)", fontSize: 12.5, minHeight: 132 }}
+              value={simText}
+              onChange={(e) => setSimText(e.target.value)}
+              aria-label="Privacy Firewall test note"
+            />
+            {simResult ? (
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <div className="item-row" style={{ flexDirection: "column", gap: 6 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, display: "inline-flex", alignItems: "center", gap: 5 }}>
+                    <Lock size={12} /> Stays Local ({simResult.excludedSegments.length})
+                  </span>
+                  {simResult.blockedBySecrets ? (
+                    <span className="chip danger">
+                      <AlertTriangle size={11} /> Blocked secrets: {simResult.redactedSecrets.join(", ")}
+                    </span>
+                  ) : null}
+                  {simResult.excludedSegments.length > 0 ? (
+                    simResult.excludedSegments.map((seg, i) => (
+                      <div key={i} style={{ fontSize: 12, color: "var(--ink-muted)" }}>
+                        <span className="chip">{seg.category}</span> {seg.excerpt}
+                      </div>
+                    ))
+                  ) : (
+                    <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>No personal passages detected.</span>
+                  )}
+                </div>
+                <div className="item-row" style={{ flexDirection: "column", gap: 6 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600 }}>Clean Enterprise Payload</span>
+                  <pre className="code-block" style={{ width: "100%", maxHeight: 180 }}>
+                    {simResult.cleanText}
+                  </pre>
+                </div>
+              </div>
+            ) : null}
+          </section>
+
+          <section className="panel-card">
+            <h2 className="panel-title">
+              <Shield size={15} /> Three-Step Pairing
+            </h2>
+            <ol style={{ margin: 0, paddingLeft: 18, display: "flex", flexDirection: "column", gap: 10, fontSize: 12.5, color: "var(--ink-secondary)" }}>
+              <li>
+                Open your Rain Enterprise control plane and select <strong>Connect Mercury</strong>.
+              </li>
+              <li>
+                Generate a 30-day scoped <code>sec_pat_...</code> token bound to your department
+                permissions.
+              </li>
+              <li>
+                Paste the token above and click <strong>Connect Enterprise Brain</strong>. Only your
+                authorized Department Brains appear for routing and skill sync.
+              </li>
+            </ol>
+            <div className="item-row" style={{ marginTop: "auto", flexDirection: "column", gap: 4 }}>
+              <span style={{ fontSize: 12, fontWeight: 600 }}>Fail-Closed Guarantees</span>
+              <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>
+                Locked AES-256-GCM notes are excluded from routing rules, batch pushes, FTS5, and
+                MCP. Every outbound URL is checked against SSRF IP blocks.
+              </span>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
       {/* Department Routing Rules + Batch Privacy-Firewalled Queue */}
       {enterprise?.connected ? (
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1.2fr", gap: 14 }}>
           <section className="panel-card">
-            <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-              <Route size={16} />
-              <h2 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: 16 }}>
-                Department Routing Rules
-              </h2>
-            </div>
+            <h2 className="panel-title">
+              <Route size={15} /> Department Routing Rules
+            </h2>
             <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
-              Automatically match local folders, tags, or Apple connectors to your authorized
-              Department Brains. Locked notes are always excluded.
+              Automatically match local folders, tags, or connectors to your authorized Department
+              Brains. Locked notes are always excluded.
             </p>
 
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
@@ -386,10 +525,10 @@ export function EnterpriseGatewayView({
                     <div>
                       <strong style={{ fontSize: 13 }}>{r.name}</strong>
                       <div style={{ fontSize: 11.5, color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>
-                        {r.matchField} = "{r.matchValue}" -&gt; {r.targetLabel}
+                        {r.matchField} = "{r.matchValue}" → {r.targetLabel}
                       </div>
                     </div>
-                    <button type="button" className="btn ghost sm" onClick={() => void deleteRule(r.id)}>
+                    <button type="button" className="btn ghost sm icon-only" onClick={() => void deleteRule(r.id)}>
                       <Trash2 size={13} />
                     </button>
                   </li>
@@ -399,13 +538,10 @@ export function EnterpriseGatewayView({
           </section>
 
           <section className="panel-card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-                <ShieldCheck size={16} />
-                <h2 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: 16 }}>
-                  Matched Gateway Queue ({suggestions.length})
-                </h2>
-              </div>
+            <div className="panel-head">
+              <h2 className="panel-title">
+                <ShieldCheck size={15} /> Enterprise Brain Staged Queue ({suggestions.length})
+              </h2>
               <div style={{ display: "flex", gap: 6 }}>
                 <button
                   type="button"
@@ -413,15 +549,20 @@ export function EnterpriseGatewayView({
                   disabled={batchBusy || suggestions.length === 0}
                   onClick={() => void runBatchPush(true)}
                 >
-                  Preview Firewall
+                  1. Preview Firewall
                 </button>
                 <button
                   type="button"
                   className="btn pousse sm"
-                  disabled={batchBusy || suggestions.length === 0}
+                  disabled={batchBusy || suggestions.length === 0 || !batchPreviewed}
                   onClick={() => void runBatchPush(false)}
+                  title={
+                    batchPreviewed
+                      ? "Explicitly confirm sending clean redacted payload to Enterprise Brain"
+                      : "Run Privacy Firewall preview first before confirming send"
+                  }
                 >
-                  <Send size={12} /> {batchBusy ? "Pushing..." : "Batch Push Selected"}
+                  <Send size={12} /> {batchBusy ? "Sending…" : "2. Confirm & Send to Enterprise Brain"}
                 </button>
               </div>
             </div>
@@ -448,7 +589,7 @@ export function EnterpriseGatewayView({
                         <div>
                           <strong style={{ fontSize: 13 }}>{s.itemTitle}</strong>
                           <div style={{ fontSize: 11.5, color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>
-                            {s.itemKind} ({s.folder}) -&gt; {s.targetLabel} · {s.matchedRule}
+                            {s.itemKind} ({s.folder}) → {s.targetLabel} · {s.matchedRule}
                           </div>
                         </div>
                       </label>
@@ -465,7 +606,7 @@ export function EnterpriseGatewayView({
                   <div key={`${b.itemId}-${b.targetBrainId}`} className="item-row" style={{ fontSize: 12 }}>
                     <span>
                       {b.ok ? <CheckCircle2 size={13} style={{ verticalAlign: "-2px", marginRight: 4 }} /> : null}
-                      {b.itemId} -&gt; {b.targetBrainId}
+                      {b.itemId} → {b.targetBrainId}
                     </span>
                     <span className="chip pousse">
                       {b.ok
@@ -483,16 +624,14 @@ export function EnterpriseGatewayView({
       {/* Audit Trail of Recent Push Receipts */}
       {enterprise?.connected && enterprise.recentPushes.length > 0 ? (
         <section className="panel-card">
-          <h2 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: 16 }}>
-            Enterprise Push Receipts ({enterprise.recentPushes.length})
-          </h2>
+          <h2 className="panel-title">Enterprise Push Receipts ({enterprise.recentPushes.length})</h2>
           <ul className="item-list">
             {enterprise.recentPushes.map((p) => (
               <li key={p.id} className="item-row">
                 <div>
                   <strong style={{ fontSize: 13 }}>{p.noteTitle}</strong>
                   <div style={{ fontSize: 11.5, color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>
-                    -&gt; {p.targetLabel} ({p.route}) · {p.createdObjectsCount} ontology objects ·{" "}
+                    → {p.targetLabel} ({p.route}) · {p.createdObjectsCount} ontology objects ·{" "}
                     {p.excludedPrivateCount} private stripped
                   </div>
                 </div>

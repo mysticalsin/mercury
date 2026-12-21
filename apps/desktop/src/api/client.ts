@@ -233,6 +233,7 @@ export interface BrainHealth {
 
 export interface VaultOverview {
   workspace_path: string;
+  device_name?: string;
   manifest: WorkspaceManifest;
   notes: NoteItem[];
   folders: string[];
@@ -510,9 +511,21 @@ async function apiReq<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+export interface LocalFirewallPreview {
+  cleanTitle: string;
+  cleanText: string;
+  excludedSegments: { line: number; category: string; excerpt: string }[];
+  redactedSecrets: string[];
+  blockedBySecrets: boolean;
+  promptThreats: { rule_id: string; severity: string; title: string }[];
+}
+
 export const client = {
   overview: () => apiReq<VaultOverview>("/api/overview"),
-  search: (q: string) => apiReq<{ query: string; results: SearchHit[] }>(`/api/search?q=${encodeURIComponent(q)}`),
+  search: (q: string) =>
+    apiReq<{ query: string; engine?: string; elapsedMs?: number; results: SearchHit[] }>(
+      `/api/search?q=${encodeURIComponent(q)}`,
+    ),
   switchVault: (path: string, name?: string) =>
     apiReq<{ ok: boolean; overview: VaultOverview }>("/api/vault/switch", {
       method: "POST",
@@ -815,4 +828,352 @@ export const client = {
     apiReq<{ connected: boolean; rules: DepartmentRoutingRule[]; suggestions: RoutingSuggestion[] }>(
       "/api/gateway/suggestions",
     ),
+  captureLink: (body: { url: string; title?: string; note?: string; tags?: string[] }) =>
+    apiReq<{ ok: boolean; note: NoteItem }>("/api/capture/link", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  localFirewallPreview: (title: string, content: string) =>
+    apiReq<{ ok: boolean; firewall: LocalFirewallPreview }>("/api/firewall/preview", {
+      method: "POST",
+      body: JSON.stringify({ title, content }),
+    }),
+  attachmentUrl: (noteId: string, attId: string) =>
+    apiUrl(`/api/notes/${encodeURIComponent(noteId)}/attachments/${encodeURIComponent(attId)}`),
+  // Hindsight Cognitive Ontology & Knowledge Graph
+  hindsightGraph: () => apiReq<HindsightGraphPayload>("/api/hindsight/graph"),
+  hindsightReflect: () =>
+    apiReq<{ ok: boolean; graph: HindsightGraphPayload }>("/api/hindsight/reflect", {
+      method: "POST",
+    }),
+  hindsightLabels: () => apiReq<OntologyLabelsConfig>("/api/hindsight/labels"),
+  saveHindsightLabels: (cfg: OntologyLabelsConfig) =>
+    apiReq<{ ok: boolean; labels: OntologyLabelsConfig }>("/api/hindsight/labels", {
+      method: "POST",
+      body: JSON.stringify(cfg),
+    }),
+  // RFC 8252 Browser OAuth 2.0 + PKCE Cloud Connectors
+  oauthProviders: () =>
+    apiReq<{ providers: OAuthProviderView[]; apps: OAuthAppsSummary }>("/api/oauth/providers"),
+  oauthApps: () => apiReq<OAuthAppsSummary>("/api/oauth/apps"),
+  saveOAuthApp: (body: {
+    family: string;
+    clientId?: string;
+    clientSecret?: string;
+    brokerUrl?: string;
+  }) =>
+    apiReq<{ ok: boolean; apps: OAuthAppsSummary }>("/api/oauth/apps", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  oauthStart: (provider: string, openBrowser = true) =>
+    apiReq<StartOAuthResponse>(`/api/oauth/${encodeURIComponent(provider)}/start`, {
+      method: "POST",
+      body: JSON.stringify({ openBrowser }),
+    }),
+  oauthSync: (provider: string) =>
+    apiReq<{ ok: boolean; report: CloudSyncReport }>(
+      `/api/oauth/${encodeURIComponent(provider)}/sync`,
+      { method: "POST" },
+    ),
+  oauthUpdate: (provider: string, body: { paused?: boolean; syncIntervalMins?: number }) =>
+    apiReq<{ ok: boolean; providers: OAuthProviderView[] }>(
+      `/api/oauth/${encodeURIComponent(provider)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      },
+    ),
+  oauthDisconnect: (provider: string, purgeCopies = false) =>
+    apiReq<{ ok: boolean; removedCopies: number; providers: OAuthProviderView[] }>(
+      `/api/oauth/${encodeURIComponent(provider)}/disconnect`,
+      {
+        method: "POST",
+        body: JSON.stringify({ purgeCopies }),
+      },
+    ),
+  enterpriseBrowserStart: (serverUrl: string, openBrowser = true) =>
+    apiReq<{ ok: boolean; pairingUrl: string; launchedBrowser: boolean }>(
+      "/api/enterprise/browser-connect/start",
+      {
+        method: "POST",
+        body: JSON.stringify({ serverUrl, openBrowser }),
+      },
+    ),
+  // Proactive Alerts & Plug-and-Play Onboarding
+  alerts: () => apiReq<ProactiveAlertsPayload>("/api/alerts"),
+  dismissAlert: (id: string) =>
+    apiReq<{ ok: boolean; alerts: ProactiveAlertsPayload }>(
+      `/api/alerts/${encodeURIComponent(id)}/dismiss`,
+      { method: "POST" },
+    ),
+  snoozeAlert: (id: string, minutes = 240) =>
+    apiReq<{ ok: boolean; alerts: ProactiveAlertsPayload }>(
+      `/api/alerts/${encodeURIComponent(id)}/snooze`,
+      {
+        method: "POST",
+        body: JSON.stringify({ minutes }),
+      },
+    ),
+  restoreAlerts: () =>
+    apiReq<{ ok: boolean; alerts: ProactiveAlertsPayload }>("/api/alerts/restore", {
+      method: "POST",
+    }),
+  alertPreferences: () => apiReq<{ preferences: AlertPreferences }>("/api/alerts/preferences"),
+  saveAlertPreferences: (prefs: AlertPreferences) =>
+    apiReq<{ ok: boolean; preferences: AlertPreferences; alerts?: ProactiveAlertsPayload }>(
+      "/api/alerts/preferences",
+      {
+        method: "POST",
+        body: JSON.stringify(prefs),
+      },
+    ),
+  onboardingStatus: () => apiReq<OnboardingState>("/api/onboarding"),
+  completeOnboarding: (body: { skipped?: boolean; selectedPosture?: string } = {}) =>
+    apiReq<{ ok: boolean; onboarding: OnboardingState }>("/api/onboarding/complete", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  resetOnboarding: () =>
+    apiReq<{ ok: boolean; onboarding: OnboardingState }>("/api/onboarding/reset", {
+      method: "POST",
+    }),
 };
+
+export interface OntologyLabelValue {
+  value: string;
+  description: string;
+}
+
+export interface OntologyLabelGroup {
+  key: string;
+  description: string;
+  kind: string;
+  values: OntologyLabelValue[];
+}
+
+export interface OntologyLabelsConfig {
+  attributes: OntologyLabelGroup[];
+  updatedAt: string;
+}
+
+export interface HindsightEvidenceRef {
+  sourceId: string;
+  sourceKind: string;
+  title: string;
+  factType: string;
+  excerpt: string;
+  occurredAt: string;
+}
+
+export interface HindsightEntity {
+  id: string;
+  canonicalName: string;
+  entityType: string;
+  aliases: string[];
+  mentionCount: number;
+  coOccurring: string[];
+  tags: string[];
+  firstSeen: string;
+  lastSeen: string;
+  summary: string;
+  memories: HindsightEvidenceRef[];
+}
+
+export interface HindsightObservation {
+  id: string;
+  title: string;
+  text: string;
+  clusterKey: string;
+  entities: string[];
+  tags: string[];
+  proofCount: number;
+  confidence: number;
+  basedOn: HindsightEvidenceRef[];
+  updatedAt: string;
+}
+
+export interface HindsightMentalModel {
+  id: string;
+  name: string;
+  domain: string;
+  summary: string;
+  confidence: number;
+  status: string;
+  entities: string[];
+  contradictions: string[];
+  basedOn: HindsightEvidenceRef[];
+  refreshedAt: string;
+}
+
+export interface HindsightGraphNode {
+  id: string;
+  sourceId: string;
+  sourceKind: string;
+  factType: "world" | "experience" | "observation" | "mental_model" | string;
+  entityType?: string | null;
+  label: string;
+  snippet: string;
+  path?: string | null;
+  clusterKey: string;
+  clusterLabel: string;
+  entities: string[];
+  tags: string[];
+  degree: number;
+  proofCount: number;
+  confidence: number;
+  connectivityHeat: number;
+  recencyHeat: number;
+  occurredAt: string;
+  mentionedAt: string;
+  fx: number;
+  fy: number;
+}
+
+export interface HindsightGraphEdge {
+  from: string;
+  to: string;
+  linkType: "entity" | "semantic" | "temporal" | "causal" | string;
+  weight: number;
+  entityName?: string | null;
+  label?: string | null;
+}
+
+export interface HindsightStats {
+  worldCount: number;
+  experienceCount: number;
+  observationCount: number;
+  mentalModelCount: number;
+  entityCount: number;
+  edgeCounts: Record<string, number>;
+  lockedNotesExcluded: number;
+  layoutMs: number;
+  lastReflectedAt?: string | null;
+}
+
+export interface HindsightGraphPayload {
+  nodes: HindsightGraphNode[];
+  edges: HindsightGraphEdge[];
+  entities: HindsightEntity[];
+  observations: HindsightObservation[];
+  mentalModels: HindsightMentalModel[];
+  labels: OntologyLabelsConfig;
+  stats: HindsightStats;
+}
+
+export interface OAuthAppFamilyStatus {
+  family: string;
+  label: string;
+  configured: boolean;
+  source: string;
+  clientIdHint?: string | null;
+  hasClientSecret: boolean;
+  envVarHint: string;
+}
+
+export interface OAuthAppsSummary {
+  brokerUrl?: string | null;
+  families: OAuthAppFamilyStatus[];
+}
+
+export interface OAuthProviderView {
+  id: string;
+  name: string;
+  category: string;
+  family: string;
+  description: string;
+  scopes: string[];
+  redirectUri: string;
+  readyForOneClick: boolean;
+  clientSource: string;
+  connected: boolean;
+  pendingBrowserAuth: boolean;
+  accountEmail?: string | null;
+  accountName?: string | null;
+  syncedCount: number;
+  lastSyncAt?: string | null;
+  lastError?: string | null;
+  watermark?: string | null;
+  paused: boolean;
+  syncIntervalMins: number;
+}
+
+export interface StartOAuthResponse {
+  ok: boolean;
+  provider: string;
+  state: string;
+  authorizeUrl: string;
+  redirectUri: string;
+  launchedBrowser: boolean;
+}
+
+export interface CloudSyncReport {
+  provider: string;
+  syncedNew: number;
+  updatedExisting: number;
+  quarantined: number;
+  watermark?: string | null;
+  message: string;
+}
+
+export interface AlertPreferences {
+  enabled: boolean;
+  desktopNotifications: boolean;
+  overdueTaskAlerts: boolean;
+  meetingPrepAlerts: boolean;
+  ontologyDriftAlerts: boolean;
+  connectorNudges: boolean;
+  securityAlerts: boolean;
+  knowledgeBridgeAlerts: boolean;
+  quietHoursEnabled: boolean;
+}
+
+export interface ProactiveAlert {
+  id: string;
+  severity: "critical" | "attention" | "info" | string;
+  category:
+    | "task_due"
+    | "meeting_risk"
+    | "ontology_drift"
+    | "security"
+    | "connector"
+    | "knowledge_bridge"
+    | string;
+  sourceApp: string;
+  title: string;
+  detail: string;
+  actionLabel: string;
+  actionKind:
+    | "complete_task"
+    | "open_task"
+    | "prep_meeting"
+    | "open_graph"
+    | "open_connections"
+    | "open_onboarding"
+    | "link_mention"
+    | "open_note"
+    | string;
+  targetId?: string | null;
+  secondaryId?: string | null;
+  createdAt: string;
+}
+
+export interface ProactiveAlertsPayload {
+  alerts: ProactiveAlert[];
+  unreadCount: number;
+  criticalCount: number;
+  attentionCount: number;
+  dismissedCount: number;
+  snoozedCount: number;
+  preferences: AlertPreferences;
+  evaluatedAt: string;
+}
+
+export interface OnboardingState {
+  completed: boolean;
+  skipped: boolean;
+  completedAt?: string | null;
+  selectedPosture: string;
+}
+
+

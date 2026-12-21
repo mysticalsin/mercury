@@ -17,6 +17,21 @@ interface OrbsConsoleProps {
   say: (msg: string) => void;
 }
 
+function cleanOrbInstructions(raw: string, orbName: string): string {
+  const lines = raw
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => {
+      if (!l) return false;
+      if (l.startsWith("# ") && l.slice(2).trim().toLowerCase() === orbName.trim().toLowerCase()) {
+        return false;
+      }
+      return true;
+    })
+    .map((l) => l.replace(/^#{1,6}\s+/, ""));
+  return lines.join(" ");
+}
+
 export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState("");
@@ -51,10 +66,10 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
       });
       setName("");
       setShowCreate(false);
-      say(`Created Autonomous Orb in Orbs/${name.trim()}/.`);
+      say(`Created Autonomous Orb in Orbs/${name.trim()}/`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not create Orb.");
+      say(ex instanceof Error ? ex.message : "Could not create Orb");
     }
   };
 
@@ -68,66 +83,75 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
       });
       say(
         res.run.quiet
-          ? `${orb.name}: HEARTBEAT_OK (quiet check logged to ${res.run.path}).`
-          : `${orb.name} completed (${res.created_tasks.length} task(s), receipt ${res.run.path}).`,
+          ? `${orb.name}: HEARTBEAT_OK (quiet check logged to ${res.run.path})`
+          : `${orb.name} completed (${res.created_tasks.length} tasks, receipt ${res.run.path})`,
       );
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Orb run failed.");
+      say(ex instanceof Error ? ex.message : "Orb run failed");
     } finally {
       setBusyId(null);
     }
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <div
-        className="panel-card"
-        style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}
-      >
+    <div className="lb-page">
+      <header className="view-header">
         <div>
-          <h1 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: 21 }}>
-            Autonomous Local Orbs
-          </h1>
-          <div style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>
-            Plain YAML+Markdown agents in <code>Orbs/&lt;Name&gt;/</code> with explicit allowlists,
-            quiet heartbeats, bounded Memory.md, and immutable Run receipts.
-          </div>
+          <h1>Autonomous Local Orbs</h1>
+          <p className="view-header-sub">
+            Plain YAML+Markdown agents in <code>Orbs/&lt;Name&gt;/</code> with explicit tool
+            allowlists, quiet heartbeats, bounded Memory.md, and immutable Run receipts.
+          </p>
         </div>
-        <button type="button" className="btn pousse" onClick={() => setShowCreate((v) => !v)}>
-          <Plus size={14} aria-hidden /> {showCreate ? "Close Form" : "New Local Orb"}
-        </button>
-      </div>
+        <div className="view-header-actions">
+          <button type="button" className="btn pousse sm" onClick={() => setShowCreate((v) => !v)}>
+            <Plus size={13} aria-hidden /> {showCreate ? "Close Form" : "New Local Orb"}
+          </button>
+        </div>
+      </header>
 
       {showCreate ? (
         <form className="panel-card" onSubmit={create}>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 160px 1fr", gap: 8 }}>
-            <input
-              type="text"
-              className="input"
-              placeholder="Orb Name (e.g. Client Risk Watch)"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-            <select className="select" value={effort} onChange={(e) => setEffort(e.target.value)}>
-              <option value="low">effort: low</option>
-              <option value="medium">effort: medium</option>
-              <option value="high">effort: high</option>
-            </select>
-            <input
-              type="text"
-              className="input"
-              placeholder="Trigger (schedule >= 5m or event)"
-              value={trigger}
-              onChange={(e) => setTrigger(e.target.value)}
-            />
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 160px 1fr", gap: 10 }}>
+            <label className="field">
+              <span className="field-label">Orb name</span>
+              <input
+                type="text"
+                className="input"
+                placeholder="e.g. Client Risk Watch"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </label>
+            <label className="field">
+              <span className="field-label">Reasoning effort</span>
+              <select className="select" value={effort} onChange={(e) => setEffort(e.target.value)}>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+              </select>
+            </label>
+            <label className="field">
+              <span className="field-label">Trigger (cron ≥ 5m or event)</span>
+              <input
+                type="text"
+                className="input"
+                placeholder="schedule */15 * * * *"
+                value={trigger}
+                onChange={(e) => setTrigger(e.target.value)}
+              />
+            </label>
           </div>
-          <textarea
-            className="textarea"
-            rows={3}
-            value={instructions}
-            onChange={(e) => setInstructions(e.target.value)}
-          />
+          <label className="field">
+            <span className="field-label">Instructions</span>
+            <textarea
+              className="textarea"
+              rows={3}
+              value={instructions}
+              onChange={(e) => setInstructions(e.target.value)}
+            />
+          </label>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             {TOOL_IDS.map((id) => (
               <button
@@ -148,16 +172,18 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
         </form>
       ) : null}
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(330px, 1fr))", gap: 14 }}>
+      <div className="orbs-grid">
         {overview.orbs.map((orb) => (
-          <article key={orb.id} className="panel-card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <Compass size={18} aria-hidden />
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: 15 }}>{orb.name}</div>
+          <article key={orb.id} className="panel-card orb-card">
+            <div className="panel-head">
+              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                <Compass size={16} aria-hidden style={{ flexShrink: 0, color: "var(--ink-secondary)" }} />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 600, fontSize: 14.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {orb.name}
+                  </div>
                   <div style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}>
-                    effort: {orb.effort} {orb.paused ? "· PAUSED" : ""}
+                    effort: {orb.effort} {orb.paused ? "· paused" : "· active"}
                   </div>
                 </div>
               </div>
@@ -170,64 +196,66 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
               </button>
             </div>
 
-            <p style={{ margin: 0, fontSize: 13, color: "var(--ink-muted)" }}>{orb.instructions}</p>
+            <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)", lineHeight: 1.5 }}>
+              {cleanOrbInstructions(orb.instructions, orb.name)}
+            </p>
 
             <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
               {orb.tools.map((tl) => (
-                <span key={tl} className="chip">
-                  {tl}
-                </span>
+                <span key={tl} className="chip">{tl}</span>
               ))}
             </div>
 
-            <input
-              type="text"
-              className="input"
-              placeholder="Optional action mission for this run..."
-              value={runPrompt[orb.id] ?? ""}
-              onChange={(e) => setRunPrompt((m) => ({ ...m, [orb.id]: e.target.value }))}
-            />
+            <div className="orb-card-footer">
+              <input
+                type="text"
+                className="input"
+                placeholder="Optional mission for this run…"
+                value={runPrompt[orb.id] ?? ""}
+                onChange={(e) => setRunPrompt((m) => ({ ...m, [orb.id]: e.target.value }))}
+              />
 
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className="btn primary sm"
-                disabled={busyId === orb.id}
-                onClick={() => void run(orb, false)}
-              >
-                <Play size={12} aria-hidden /> Run Orb
-              </button>
-              <button
-                type="button"
-                className="btn sm"
-                disabled={busyId === orb.id}
-                onClick={() => void run(orb, true)}
-              >
-                Heartbeat
-              </button>
-              <button
-                type="button"
-                className="btn ghost sm"
-                onClick={async () => {
-                  await client.setOrbPaused(orb.id, !orb.paused);
-                  onRefresh();
-                }}
-              >
-                <Pause size={12} aria-hidden /> {orb.paused ? "Resume" : "Pause"}
-              </button>
-              <button
-                type="button"
-                className="btn ghost sm"
-                style={{ marginLeft: "auto" }}
-                onClick={async () => {
-                  await client.deleteOrb(orb.id);
-                  say(`Removed Orb ${orb.name}.`);
-                  onRefresh();
-                }}
-                aria-label={`Delete ${orb.name}`}
-              >
-                <Trash2 size={13} aria-hidden />
-              </button>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                <button
+                  type="button"
+                  className="btn primary sm"
+                  disabled={busyId === orb.id}
+                  onClick={() => void run(orb, false)}
+                >
+                  <Play size={12} aria-hidden /> Run Orb
+                </button>
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={busyId === orb.id}
+                  onClick={() => void run(orb, true)}
+                >
+                  Heartbeat
+                </button>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={async () => {
+                    await client.setOrbPaused(orb.id, !orb.paused);
+                    onRefresh();
+                  }}
+                >
+                  <Pause size={12} aria-hidden /> {orb.paused ? "Resume" : "Pause"}
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost sm icon-only"
+                  style={{ marginLeft: "auto" }}
+                  onClick={async () => {
+                    await client.deleteOrb(orb.id);
+                    say(`Removed Orb ${orb.name}`);
+                    onRefresh();
+                  }}
+                  aria-label={`Delete ${orb.name}`}
+                >
+                  <Trash2 size={13} aria-hidden />
+                </button>
+              </div>
             </div>
           </article>
         ))}
@@ -235,7 +263,7 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
 
       {inspectOrb ? (
         <section className="panel-card" aria-label="Orb Markdown Inspector">
-          <h2 style={{ margin: 0, fontSize: 15 }}>
+          <h2 className="panel-title">
             {inspectOrb.path} + Memory.md + Heartbeat.md
           </h2>
           <pre className="code-block">
@@ -245,19 +273,18 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
       ) : null}
 
       <section className="panel-card" aria-label="Immutable Orb Run Receipts">
-        <h2 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: 16 }}>
-          Immutable Run Receipts ({overview.runs.length})
-        </h2>
+        <h2 className="panel-title">Immutable Run Receipts ({overview.runs.length})</h2>
         {overview.runs.length === 0 ? (
-          <p style={{ margin: 0, fontSize: 13, color: "var(--ink-muted)" }}>
-            Run any Orb above to write an immutable <code>Orbs/&lt;Name&gt;/Runs/YYYY-MM-DD/*.md</code> receipt.
+          <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
+            Run any Orb above to write an immutable{" "}
+            <code>Orbs/&lt;Name&gt;/Runs/YYYY-MM-DD/*.md</code> receipt.
           </p>
         ) : (
           <ul className="item-list">
             {overview.runs.slice(0, 12).map((rn) => (
               <li key={rn.id} className="item-row" style={{ flexDirection: "column", gap: 6 }}>
                 <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                  <b>{rn.orb_name}</b>
+                  <strong>{rn.orb_name}</strong>
                   <span className={`chip ${rn.quiet ? "" : "pousse"}`}>
                     {rn.quiet ? "HEARTBEAT_OK" : rn.status}
                   </span>

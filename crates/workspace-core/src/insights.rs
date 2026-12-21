@@ -63,14 +63,19 @@ pub fn generate_proactive_insights(
                 insights.push(ProactiveInsight {
                     id: format!("ins_task_{}", t.id),
                     kind: "deadline".into(),
-                    urgency: if t.priority == "urgent" { "high" } else { "medium" }.into(),
+                    urgency: if t.priority == "urgent" || t.priority == "high" {
+                        "high"
+                    } else {
+                        "medium"
+                    }
+                    .into(),
                     title: t.title.clone(),
                     detail: format!(
                         "Priority: {}{}",
                         t.priority,
                         t.due
                             .as_deref()
-                            .map(|d| format!(" | Due: {d}"))
+                            .map(|d| format!(" · Due {d}"))
                             .unwrap_or_default()
                     ),
                     action_label: "Open Tasks".into(),
@@ -103,7 +108,7 @@ pub fn generate_proactive_insights(
                     urgency: "medium".into(),
                     title: format!("Ready for Enterprise: {}", n.title),
                     detail: format!(
-                        "Department: {} | {} words in {}",
+                        "{} · {} words in {}",
                         n.department.as_deref().unwrap_or("Cross-Department"),
                         n.word_count,
                         n.folder
@@ -122,11 +127,13 @@ pub fn generate_proactive_insights(
         let open_actions: Vec<_> = m.action_items.iter().filter(|a| !a.done).collect();
         meeting_actions_count += open_actions.len();
         if !open_actions.is_empty() && insights.iter().filter(|i| i.kind == "meeting_followup").count() < 2 {
+            let count = open_actions.len();
+            let noun = if count == 1 { "follow-up" } else { "follow-ups" };
             insights.push(ProactiveInsight {
                 id: format!("ins_mtg_{}", m.id),
                 kind: "meeting_followup".into(),
                 urgency: "high".into(),
-                title: format!("{} follow-up(s) from {}", open_actions.len(), m.title),
+                title: format!("{count} {noun} from {}", m.title),
                 detail: open_actions[0].text.chars().take(120).collect(),
                 action_label: "Open Meeting".into(),
                 target_tab: "meetings".into(),
@@ -137,11 +144,13 @@ pub fn generate_proactive_insights(
 
     // 4. Unlinked knowledge bridges
     if let Some(first_unlinked) = unlinked.first() {
+        let count = unlinked.len();
+        let noun = if count == 1 { "mention" } else { "mentions" };
         insights.push(ProactiveInsight {
             id: format!("ins_link_{}", first_unlinked.source_note_id),
             kind: "knowledge_bridge".into(),
             urgency: "low".into(),
-            title: format!("{} unlinked mention(s) found", unlinked.len()),
+            title: format!("{count} unlinked {noun} found"),
             detail: format!(
                 "{} references '{}' without a [[wikilink]].",
                 first_unlinked.source_title, first_unlinked.target_title
@@ -170,8 +179,14 @@ pub fn generate_proactive_insights(
         }
     }
 
+    let plural = |n: usize, one: &str, many: &str| {
+        if n == 1 { format!("{n} {one}") } else { format!("{n} {many}") }
+    };
     let headline = format!(
-        "{due_soon_count} priority task(s), {unpushed_enterprise_count} enterprise-ready note(s), {meeting_actions_count} meeting action(s)"
+        "{}, {}, {}",
+        plural(due_soon_count, "priority task", "priority tasks"),
+        plural(unpushed_enterprise_count, "enterprise-ready note", "enterprise-ready notes"),
+        plural(meeting_actions_count, "meeting action", "meeting actions"),
     );
 
     DailyBrief {

@@ -3,6 +3,7 @@ import {
   CheckSquare,
   CloudUpload,
   Code,
+  Columns2,
   Eye,
   FileText,
   Folder,
@@ -12,6 +13,7 @@ import {
   Link2,
   Lock,
   Paperclip,
+  PenLine,
   Pin,
   Plus,
   Save,
@@ -20,7 +22,7 @@ import {
   Trash2,
   Unlock,
 } from "lucide-react";
-import { type ChangeEvent, useEffect, useMemo, useState } from "react";
+import { type ChangeEvent, type DragEvent, type ReactNode, useEffect, useMemo, useState } from "react";
 import {
   client,
   type EnterpriseStatus,
@@ -46,6 +48,223 @@ type FilterMode =
   | { kind: "smart"; id: string }
   | { kind: "tag"; tag: string };
 
+type ViewMode = "edit" | "split" | "preview";
+
+function stripMarkdownPreview(body: string, title: string): string {
+  const lines = body
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => {
+      if (!l || l === "---") return false;
+      // Skip duplicate H1 repeating the note title
+      if (l.startsWith("# ") && l.slice(2).trim().toLowerCase() === title.trim().toLowerCase()) {
+        return false;
+      }
+      return true;
+    })
+    .map((l) =>
+      l
+        .replace(/^#{1,6}\s+/, "")
+        .replace(/^- \[[ xX]\]\s+/, "")
+        .replace(/^[-*]\s+/, "")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target, alias) => alias || target),
+    );
+  return lines.join(" ").slice(0, 140) || "Empty note";
+}
+
+function formatShortDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function renderInlineMarkdown(
+  text: string,
+  allNotes: NoteItem[],
+  onJumpNote: (id: string) => void,
+): ReactNode[] {
+  const parts = text.split(/(\[\[[^\]]+\]\]|\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("[[") && part.endsWith("]]")) {
+      const inner = part.slice(2, -2);
+      const [targetName, alias] = inner.split("|");
+      const target = allNotes.find(
+        (n) =>
+          n.title.toLowerCase() === targetName.trim().toLowerCase() ||
+          n.aliases.some((a) => a.toLowerCase() === targetName.trim().toLowerCase()),
+      );
+      return (
+        <button
+          key={idx}
+          type="button"
+          className="wikilink-btn"
+          onClick={() => target && onJumpNote(target.id)}
+          title={target ? `Open ${target.title}` : `Unresolved link: ${targetName}`}
+        >
+          {alias || targetName}
+        </button>
+      );
+    }
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return <strong key={idx}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          style={{
+            padding: "1px 5px",
+            borderRadius: 4,
+            background: "var(--surface)",
+            border: "1px solid var(--border)",
+          }}
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
+
+function RichMarkdownPreview({
+  body,
+  allNotes,
+  onToggleCheckbox,
+  onJumpNote,
+}: {
+  body: string;
+  allNotes: NoteItem[];
+  onToggleCheckbox: (idx: number) => void;
+  onJumpNote: (noteId: string) => void;
+}) {
+  const lines = body.split("\n");
+  const blocks: ReactNode[] = [];
+  let checkboxCounter = 0;
+  let i = 0;
+
+  while (i < lines.length) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+
+    // Fenced code block
+    if (trimmed.startsWith("```")) {
+      const codeLines: string[] = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      blocks.push(
+        <pre key={`code-${i}`} className="code-block" style={{ margin: "8px 0" }}>
+          {codeLines.join("\n")}
+        </pre>,
+      );
+      i++;
+      continue;
+    }
+
+    // Markdown pipe table
+    if (
+      trimmed.startsWith("|") &&
+      trimmed.endsWith("|") &&
+      i + 1 < lines.length &&
+      lines[i + 1].trim().startsWith("|") &&
+      lines[i + 1].includes("---")
+    ) {
+      const parseRow = (r: string) =>
+        r
+          .trim()
+          .replace(/^\|/, "")
+          .replace(/\|$/, "")
+          .split("|")
+          .map((c) => c.trim());
+      const headers = parseRow(trimmed);
+      const rows: string[][] = [];
+      i += 2;
+      while (i < lines.length && lines[i].trim().startsWith("|")) {
+        rows.push(parseRow(lines[i]));
+        i++;
+      }
+      blocks.push(
+        <table key={`tbl-${i}`}>
+          <thead>
+            <tr>
+              {headers.map((h, hi) => (
+                <th key={hi}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r, ri) => (
+              <tr key={ri}>
+                {r.map((c, ci) => (
+                  <td key={ci}>{renderInlineMarkdown(c, allNotes, onJumpNote)}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>,
+      );
+      continue;
+    }
+
+    // Interactive checklist item
+    if (trimmed.startsWith("- [ ] ") || trimmed.startsWith("- [x] ") || trimmed.startsWith("- [X] ")) {
+      const checked = !trimmed.startsWith("- [ ] ");
+      const label = trimmed.slice(6);
+      const thisIdx = checkboxCounter++;
+      blocks.push(
+        <label key={`chk-${i}`} className="apple-checklist-row">
+          <input
+            type="checkbox"
+            checked={checked}
+            onChange={() => onToggleCheckbox(thisIdx)}
+          />
+          <span
+            style={{
+              textDecoration: checked ? "line-through" : "none",
+              opacity: checked ? 0.6 : 1,
+            }}
+          >
+            {renderInlineMarkdown(label, allNotes, onJumpNote)}
+          </span>
+        </label>,
+      );
+      i++;
+      continue;
+    }
+
+    if (trimmed.startsWith("# ")) {
+      blocks.push(<h1 key={`h1-${i}`} style={{ fontSize: 20 }}>{trimmed.slice(2)}</h1>);
+    } else if (trimmed.startsWith("## ")) {
+      blocks.push(<h2 key={`h2-${i}`} style={{ fontSize: 16.5 }}>{trimmed.slice(3)}</h2>);
+    } else if (trimmed.startsWith("### ")) {
+      blocks.push(<h3 key={`h3-${i}`} style={{ fontSize: 14.5 }}>{trimmed.slice(4)}</h3>);
+    } else if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+      blocks.push(
+        <div key={`li-${i}`} style={{ display: "flex", gap: 8, padding: "2px 0 2px 6px" }}>
+          <span style={{ color: "var(--ink-muted)" }}>·</span>
+          <div>{renderInlineMarkdown(trimmed.slice(2), allNotes, onJumpNote)}</div>
+        </div>,
+      );
+    } else if (!trimmed) {
+      blocks.push(<div key={`sp-${i}`} style={{ height: 8 }} />);
+    } else {
+      blocks.push(
+        <p key={`p-${i}`} style={{ margin: "4px 0" }}>
+          {renderInlineMarkdown(raw, allNotes, onJumpNote)}
+        </p>,
+      );
+    }
+    i++;
+  }
+
+  return <>{blocks}</>;
+}
+
 export function NotesStudio({
   overview,
   selectedNoteId,
@@ -57,6 +276,7 @@ export function NotesStudio({
   const [listQuery, setListQuery] = useState("");
   const [newFolderName, setNewFolderName] = useState("");
   const [creatingFolder, setCreatingFolder] = useState(false);
+  const [showAllTags, setShowAllTags] = useState(false);
 
   const [title, setTitle] = useState("");
   const [folder, setFolder] = useState("Notes");
@@ -65,8 +285,9 @@ export function NotesStudio({
   const [tagsText, setTagsText] = useState("");
   const [body, setBody] = useState("");
   const [isNew, setIsNew] = useState(false);
-  const [previewMode, setPreviewMode] = useState(false);
+  const [viewMode, setViewMode] = useState<ViewMode>("edit");
   const [saving, setSaving] = useState(false);
+  const [draggingFile, setDraggingFile] = useState(false);
   const [mentions, setMentions] = useState<NoteMentionsView | null>(null);
   const [showMentions, setShowMentions] = useState(false);
   const [armedDelete, setArmedDelete] = useState(false);
@@ -95,7 +316,7 @@ export function NotesStudio({
         counts.set(t, (counts.get(t) ?? 0) + 1);
       }
     }
-    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 18);
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
   }, [overview.notes]);
 
   const filteredNotes = useMemo(() => {
@@ -152,13 +373,13 @@ export function NotesStudio({
 
   const startNew = () => {
     setIsNew(true);
-    setPreviewMode(false);
+    setViewMode("edit");
     setTitle("");
     setFolder(filter.kind === "folder" ? filter.name : "Notes");
     setCategory("note");
     setDepartment("");
     setTagsText("");
-    setBody("# New Note\n\n- [ ] First checklist item\n");
+    setBody("- [ ] First checklist item\n");
     setMentions(null);
   };
 
@@ -181,10 +402,10 @@ export function NotesStudio({
       });
       setIsNew(false);
       onSelectNote(res.note.id);
-      say(`Saved "${res.note.title}" in ${res.note.folder}.`);
+      say(`Saved "${res.note.title}" in ${res.note.folder}`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not save note.");
+      say(ex instanceof Error ? ex.message : "Could not save note");
     } finally {
       setSaving(false);
     }
@@ -198,10 +419,10 @@ export function NotesStudio({
       setNewFolderName("");
       setCreatingFolder(false);
       setFilter({ kind: "folder", name: clean });
-      say(`Created folder "${clean}".`);
+      say(`Created folder "${clean}"`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not create folder.");
+      say(ex instanceof Error ? ex.message : "Could not create folder");
     }
   };
 
@@ -209,10 +430,10 @@ export function NotesStudio({
     if (!active || isNew) return;
     try {
       const res = await client.pinNote(active.id, !active.pinned);
-      say(res.note.pinned ? `Pinned "${res.note.title}".` : `Unpinned "${res.note.title}".`);
+      say(res.note.pinned ? `Pinned "${res.note.title}"` : `Unpinned "${res.note.title}"`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not toggle pin.");
+      say(ex instanceof Error ? ex.message : "Could not toggle pin");
     }
   };
 
@@ -226,7 +447,7 @@ export function NotesStudio({
           delete copy[rawActive.id];
           return copy;
         });
-        say(`Encrypted "${rawActive.title}" with AES-256-GCM.`);
+        say(`Encrypted "${rawActive.title}" with AES-256-GCM`);
         onRefresh();
       } else if (lockModalMode === "unlock") {
         const res = await client.unlockNote(rawActive.id, passphrase, persistUnlock);
@@ -240,13 +461,13 @@ export function NotesStudio({
         } else {
           setUnlockedCache((prev) => ({ ...prev, [rawActive.id]: res.note }));
         }
-        say(`Unlocked "${res.note.title}".`);
+        say(`Unlocked "${res.note.title}"`);
       }
       setLockModalMode(null);
       setPassphrase("");
       setPersistUnlock(false);
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Passphrase rejected.");
+      say(ex instanceof Error ? ex.message : "Passphrase rejected");
     }
   };
 
@@ -257,30 +478,42 @@ export function NotesStudio({
       setBody(res.note.body);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not toggle checklist item.");
+      say(ex instanceof Error ? ex.message : "Could not toggle checklist item");
     }
   };
 
-  const handleAttachFile = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !active || isNew) return;
+  const uploadAttachmentFile = async (file: File) => {
+    if (!active || isNew) return;
     try {
       const buf = new Uint8Array(await file.arrayBuffer());
       let bin = "";
       for (const b of buf) bin += String.fromCharCode(b);
       const b64 = btoa(bin);
       const res = await client.addAttachment(active.id, file.name, file.type || "application/octet-stream", b64);
-      say(`Attached "${res.attachment.name}" (${res.attachment.size_bytes} bytes).`);
+      say(`Attached "${res.attachment.name}" (${Math.max(1, Math.round(res.attachment.size_bytes / 1024))} KB)`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Attachment upload failed.");
-    } finally {
-      e.target.value = "";
+      say(ex instanceof Error ? ex.message : "Attachment upload failed");
+    }
+  };
+
+  const handleAttachFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) await uploadAttachmentFile(file);
+    e.target.value = "";
+  };
+
+  const handleDrop = async (e: DragEvent) => {
+    e.preventDefault();
+    setDraggingFile(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file && active && !isNew && !isLockedView) {
+      await uploadAttachmentFile(file);
     }
   };
 
   const appendSnippet = (snippet: string) => {
-    setPreviewMode(false);
+    if (viewMode === "preview") setViewMode("edit");
     setBody((prev) => (prev.endsWith("\n") || !prev ? `${prev}${snippet}` : `${prev}\n${snippet}`));
   };
 
@@ -294,10 +527,10 @@ export function NotesStudio({
       await client.deleteNote(active.id);
       setArmedDelete(false);
       onSelectNote(null);
-      say(`Deleted "${active.title}".`);
+      say(`Deleted "${active.title}"`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not delete note.");
+      say(ex instanceof Error ? ex.message : "Could not delete note");
     }
   };
 
@@ -305,35 +538,35 @@ export function NotesStudio({
     if (!active) return;
     try {
       const res = await client.linkMention(active.id, sourceId);
-      say(`Linked "${res.matched_text}" in ${sourceTitle} to [[${active.title}]].`);
+      say(`Linked "${res.matched_text}" in ${sourceTitle} to [[${active.title}]]`);
       onRefresh();
       const refreshed = await client.noteMentions(active.id);
       setMentions(refreshed);
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not link mention.");
+      say(ex instanceof Error ? ex.message : "Could not link mention");
     }
   };
 
   const pinnedNotes = filteredNotes.filter((n) => n.pinned);
   const regularNotes = filteredNotes.filter((n) => !n.pinned);
-
-  let checkboxCounter = 0;
+  const wordCount = body.trim() ? body.trim().split(/\s+/).length : 0;
+  const readMins = Math.max(1, Math.round(wordCount / 220));
+  const visibleTags = showAllTags ? allTags : allTags.slice(0, 8);
 
   return (
     <div className="apple-notes-3pane" data-testid="lb-notes-studio">
-      {/* Pane 1: Apple Notes Folders, Smart Folders & Tags */}
+      {/* Pane 1: Folders, Smart Folders & Compact Tags */}
       <aside className="panel-card apple-pane-folders" aria-label="Folders and Smart Folders">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <strong style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: "0.06em", color: "var(--ink-muted)" }}>
-            Library
-          </strong>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0 4px" }}>
+          <span style={{ fontSize: 12, fontWeight: 600, color: "var(--ink-secondary)" }}>Library</span>
           <button
             type="button"
-            className="btn ghost sm"
+            className="btn ghost sm icon-only"
             onClick={() => setCreatingFolder((v) => !v)}
-            title="New Folder"
+            title="New folder"
+            aria-label="New folder"
           >
-            <FolderPlus size={13} />
+            <FolderPlus size={14} />
           </button>
         </div>
 
@@ -342,7 +575,8 @@ export function NotesStudio({
             <input
               type="text"
               className="input"
-              placeholder="Folder name..."
+              style={{ height: 30 }}
+              placeholder="Folder name…"
               value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && void createFolder()}
@@ -411,14 +645,31 @@ export function NotesStudio({
 
         {allTags.length > 0 ? (
           <>
-            <div className="folder-section-title">Tags</div>
-            <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
-              {allTags.map(([tag]) => (
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingRight: 4 }}>
+              <div className="folder-section-title">Tags</div>
+              {allTags.length > 8 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAllTags((v) => !v)}
+                  style={{
+                    background: "transparent",
+                    border: 0,
+                    fontSize: 11,
+                    color: "var(--ink-muted)",
+                    cursor: "pointer",
+                    marginTop: 8,
+                  }}
+                >
+                  {showAllTags ? "Less" : `+${allTags.length - 8}`}
+                </button>
+              ) : null}
+            </div>
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", padding: "0 4px" }}>
+              {visibleTags.map(([tag]) => (
                 <button
                   key={tag}
                   type="button"
-                  className={`chip ${filter.kind === "tag" && filter.tag === tag ? "pousse" : ""}`}
-                  style={{ cursor: "pointer" }}
+                  className={`chip clickable ${filter.kind === "tag" && filter.tag === tag ? "pousse" : ""}`}
                   onClick={() =>
                     setFilter(filter.kind === "tag" && filter.tag === tag ? { kind: "all" } : { kind: "tag", tag })
                   }
@@ -432,13 +683,14 @@ export function NotesStudio({
         ) : null}
       </aside>
 
-      {/* Pane 2: Apple Notes List (Pinned + Regular) */}
+      {/* Pane 2: Notes List */}
       <aside className="panel-card apple-pane-list" aria-label="Notes list">
         <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
           <input
             type="search"
             className="input"
-            placeholder="Filter notes..."
+            style={{ height: 30 }}
+            placeholder="Filter notes…"
             value={listQuery}
             onChange={(e) => setListQuery(e.target.value)}
           />
@@ -450,7 +702,7 @@ export function NotesStudio({
         <div style={{ overflowY: "auto", display: "flex", flexDirection: "column", gap: 6, flex: 1 }}>
           {pinnedNotes.length > 0 ? (
             <>
-              <div className="folder-section-title" style={{ marginTop: 2 }}>Pinned</div>
+              <div className="folder-section-title" style={{ marginTop: 2, paddingLeft: 2 }}>Pinned</div>
               {pinnedNotes.map((n) => (
                 <NoteListCard
                   key={n.id}
@@ -467,7 +719,9 @@ export function NotesStudio({
 
           {regularNotes.length > 0 ? (
             <>
-              {pinnedNotes.length > 0 ? <div className="folder-section-title">Notes</div> : null}
+              {pinnedNotes.length > 0 ? (
+                <div className="folder-section-title" style={{ paddingLeft: 2 }}>Notes</div>
+              ) : null}
               {regularNotes.map((n) => (
                 <NoteListCard
                   key={n.id}
@@ -483,21 +737,35 @@ export function NotesStudio({
           ) : null}
 
           {filteredNotes.length === 0 ? (
-            <p style={{ fontSize: 12.5, color: "var(--ink-muted)", textAlign: "center", padding: 16 }}>
-              No notes in this view yet.
-            </p>
+            <div className="empty-state" style={{ padding: 20 }}>
+              <FileText size={20} />
+              <p>No notes match this filter.</p>
+            </div>
           ) : null}
         </div>
       </aside>
 
-      {/* Pane 3: Apple Notes Rich Editor & Formatting Studio */}
-      <section className="panel-card apple-pane-editor" aria-label="Apple Notes editor">
+      {/* Pane 3: Writing Studio (Edit | Split | Preview) */}
+      <section
+        className="panel-card apple-pane-editor"
+        aria-label="Apple Notes editor"
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDraggingFile(true);
+        }}
+        onDragLeave={() => setDraggingFile(false)}
+        onDrop={(e) => void handleDrop(e)}
+        style={{
+          borderColor: draggingFile ? "var(--pousse-border)" : undefined,
+        }}
+      >
         {isLockedView && rawActive ? (
-          <div style={{ margin: "auto", textAlign: "center", maxWidth: 360, display: "flex", flexDirection: "column", gap: 12, alignItems: "center" }}>
-            <Lock size={34} />
-            <h2 style={{ margin: 0, fontFamily: "var(--font-display)" }}>{rawActive.title}</h2>
-            <p style={{ margin: 0, fontSize: 13, color: "var(--ink-muted)" }}>
-              This note is encrypted on disk with AES-256-GCM and excluded from search and Enterprise pushes.
+          <div className="empty-state">
+            <Lock size={28} />
+            <h3>{rawActive.title}</h3>
+            <p>
+              Encrypted on disk with AES-256-GCM + PBKDF2-HMAC-SHA256. Excluded from FTS5,
+              vectors, MCP responses, and Enterprise pushes.
             </p>
             <button
               type="button"
@@ -510,15 +778,28 @@ export function NotesStudio({
           </div>
         ) : (
           <>
-            {/* Top Action Row */}
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            {/* Header Row */}
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "nowrap" }}>
               <input
                 type="text"
                 className="input"
-                style={{ flex: 1, fontWeight: 700, fontSize: 15.5, minWidth: 180 }}
-                placeholder="Note title..."
+                style={{
+                  flex: 1,
+                  fontFamily: "var(--font-display)",
+                  fontWeight: 600,
+                  fontSize: 16,
+                  height: 36,
+                  minWidth: 160,
+                }}
+                placeholder="Note title…"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+                    e.preventDefault();
+                    void save();
+                  }
+                }}
               />
               <button
                 type="button"
@@ -526,7 +807,7 @@ export function NotesStudio({
                 disabled={saving || !title.trim()}
                 onClick={() => void save()}
               >
-                <Save size={13} /> {saving ? "Saving..." : "Save"}
+                <Save size={13} /> {saving ? "Saving…" : "Save"}
               </button>
               <button
                 type="button"
@@ -534,7 +815,7 @@ export function NotesStudio({
                 disabled={!title.trim() || !body.trim()}
                 onClick={() => {
                   if (!enterprise?.connected) {
-                    say("Sign in to Rain Enterprise from Enterprise Gateway first.");
+                    say("Sign in to Enterprise Brain first");
                     return;
                   }
                   setPushOpen(true);
@@ -547,70 +828,99 @@ export function NotesStudio({
                 <>
                   <button
                     type="button"
-                    className={`btn sm ${rawActive.pinned ? "pousse" : "ghost"}`}
+                    className={`btn sm icon-only ${rawActive.pinned ? "pousse" : "ghost"}`}
                     onClick={() => void togglePin()}
-                    title={rawActive.pinned ? "Unpin note" : "Pin note to top"}
+                    title={rawActive.pinned ? "Unpin note" : "Pin note"}
+                    aria-label={rawActive.pinned ? "Unpin note" : "Pin note"}
                   >
                     <Pin size={13} />
                   </button>
                   <button
                     type="button"
-                    className="btn sm ghost"
+                    className="btn sm ghost icon-only"
                     onClick={() => setLockModalMode("lock")}
-                    title="Lock note with AES-256-GCM encryption"
+                    title="Lock note with AES-256-GCM"
+                    aria-label="Lock note"
                     data-testid="lb-lock-note-btn"
                   >
                     <Lock size={13} />
                   </button>
                   <button
                     type="button"
-                    className={`btn sm ${armedDelete ? "danger" : "ghost"}`}
+                    className={`btn sm ${armedDelete ? "danger" : "ghost icon-only"}`}
                     onClick={() => void remove()}
                     title="Delete note"
+                    aria-label="Delete note"
                   >
-                    <Trash2 size={13} /> {armedDelete ? "Confirm?" : ""}
+                    <Trash2 size={13} /> {armedDelete ? "Confirm" : ""}
                   </button>
                 </>
               ) : null}
             </div>
 
-            {/* Apple Notes Formatting Toolbar */}
+            {/* Single-Row Formatting & View Mode Toolbar */}
             <div className="apple-toolbar">
-              <button type="button" className="btn ghost sm" onClick={() => appendSnippet("## Section\n")} title="Insert Heading">
-                <Heading2 size={13} />
-              </button>
-              <button type="button" className="btn ghost sm" onClick={() => appendSnippet("- [ ] ")} title="Insert Checklist Item">
-                <CheckSquare size={13} /> Checklist
-              </button>
-              <button
-                type="button"
-                className="btn ghost sm"
-                onClick={() => appendSnippet("| Column A | Column B |\n| --- | --- |\n| Value 1 | Value 2 |\n")}
-                title="Insert Table"
-              >
-                <Table size={13} /> Table
-              </button>
-              <button type="button" className="btn ghost sm" onClick={() => appendSnippet("**bold text**")} title="Bold">
-                <Bold size={13} />
-              </button>
-              <button type="button" className="btn ghost sm" onClick={() => appendSnippet("```\ncode\n```\n")} title="Code block">
-                <Code size={13} />
-              </button>
-              {!isNew && active ? (
-                <label className="btn ghost sm" style={{ cursor: "pointer" }} title="Attach File">
-                  <Paperclip size={13} /> Attach
-                  <input type="file" onChange={handleAttachFile} hidden />
-                </label>
-              ) : null}
-              <div style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+              <div className="apple-toolbar-group">
+                <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("## Section\n")} title="Insert Heading" aria-label="Insert Heading">
+                  <Heading2 size={14} />
+                </button>
+                <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("- [ ] ")} title="Insert Checklist Item" aria-label="Insert Checklist">
+                  <CheckSquare size={14} />
+                </button>
                 <button
                   type="button"
-                  className={`btn sm ${previewMode ? "pousse" : "ghost"}`}
-                  onClick={() => setPreviewMode((v) => !v)}
-                  data-testid="lb-notes-preview-toggle"
+                  className="btn ghost sm icon-only"
+                  onClick={() => appendSnippet("| Column A | Column B |\n| --- | --- |\n| Value 1 | Value 2 |\n")}
+                  title="Insert Table"
+                  aria-label="Insert Table"
                 >
-                  <Eye size={13} /> {previewMode ? "Edit" : "Interactive View"}
+                  <Table size={14} />
                 </button>
+                <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("**bold text**")} title="Bold" aria-label="Bold">
+                  <Bold size={14} />
+                </button>
+                <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("```\ncode\n```\n")} title="Code block" aria-label="Code block">
+                  <Code size={14} />
+                </button>
+                {!isNew && active ? (
+                  <label className="btn ghost sm icon-only" style={{ cursor: "pointer" }} title="Attach file or drop anywhere" aria-label="Attach file">
+                    <Paperclip size={14} />
+                    <input type="file" onChange={handleAttachFile} hidden />
+                  </label>
+                ) : null}
+              </div>
+
+              <div className="apple-toolbar-group">
+                <div className="seg-tabs" role="tablist" aria-label="Editor view mode">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={viewMode === "edit"}
+                    className={`seg-tab ${viewMode === "edit" ? "active" : ""}`}
+                    onClick={() => setViewMode("edit")}
+                  >
+                    <PenLine size={12} /> Edit
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={viewMode === "split"}
+                    className={`seg-tab ${viewMode === "split" ? "active" : ""}`}
+                    onClick={() => setViewMode("split")}
+                  >
+                    <Columns2 size={12} /> Split
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={viewMode === "preview"}
+                    className={`seg-tab ${viewMode === "preview" ? "active" : ""}`}
+                    onClick={() => setViewMode(viewMode === "preview" ? "edit" : "preview")}
+                    data-testid="lb-notes-preview-toggle"
+                  >
+                    <Eye size={12} /> Preview
+                  </button>
+                </div>
                 <button
                   type="button"
                   className={`btn sm ${showMentions ? "pousse" : "ghost"}`}
@@ -621,101 +931,135 @@ export function NotesStudio({
               </div>
             </div>
 
-            {/* Metadata strip */}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1.2fr", gap: 8 }}>
-              <select
-                className="select"
-                aria-label="Folder"
-                value={folder}
-                onChange={(e) => setFolder(e.target.value)}
-              >
-                {overview.folders.map((f) => (
-                  <option key={f} value={f}>{f}</option>
-                ))}
-                {!overview.folders.includes(folder) && <option value={folder}>{folder}</option>}
-              </select>
-              <input
-                type="text"
-                className="input"
-                placeholder="Department"
-                value={department}
-                onChange={(e) => setDepartment(e.target.value)}
-              />
-              <input
-                type="text"
-                className="input"
-                placeholder="Tags (comma separated)"
-                value={tagsText}
-                onChange={(e) => setTagsText(e.target.value)}
-              />
+            {/* Labeled Metadata Strip */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1.3fr", gap: 8, flexShrink: 0 }}>
+              <label className="field">
+                <span className="field-label">Folder</span>
+                <select
+                  className="select"
+                  style={{ height: 30, fontSize: 12.5 }}
+                  aria-label="Folder"
+                  value={folder}
+                  onChange={(e) => setFolder(e.target.value)}
+                >
+                  {overview.folders.map((f) => (
+                    <option key={f} value={f}>{f}</option>
+                  ))}
+                  {!overview.folders.includes(folder) && <option value={folder}>{folder}</option>}
+                </select>
+              </label>
+              <label className="field">
+                <span className="field-label">Department</span>
+                <input
+                  type="text"
+                  className="input"
+                  style={{ height: 30, fontSize: 12.5 }}
+                  placeholder="Optional department"
+                  value={department}
+                  onChange={(e) => setDepartment(e.target.value)}
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">Tags</span>
+                <input
+                  type="text"
+                  className="input"
+                  style={{ height: 30, fontSize: 12.5 }}
+                  placeholder="Comma separated tags"
+                  value={tagsText}
+                  onChange={(e) => setTagsText(e.target.value)}
+                />
+              </label>
             </div>
 
-            {/* Attachments Strip */}
+            {/* Attachments & Inline Image Previews */}
             {!isNew && active && active.attachments.length > 0 ? (
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                {active.attachments.map((att) => (
-                  <span key={att.id} className="chip">
-                    <Paperclip size={11} /> {att.name} ({Math.max(1, Math.round(att.size_bytes / 1024))} KB)
-                  </span>
-                ))}
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", flexShrink: 0 }}>
+                {active.attachments.map((att) =>
+                  att.mime.startsWith("image/") ? (
+                    <a
+                      key={att.id}
+                      href={client.attachmentUrl(active.id, att.id)}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 6,
+                        padding: 4,
+                        borderRadius: 8,
+                        border: "1px solid var(--border)",
+                        background: "var(--surface-2)",
+                        textDecoration: "none",
+                        color: "var(--ink)",
+                        fontSize: 11.5,
+                      }}
+                    >
+                      <img
+                        src={client.attachmentUrl(active.id, att.id)}
+                        alt={att.name}
+                        style={{ width: 32, height: 32, objectFit: "cover", borderRadius: 5 }}
+                      />
+                      <span>{att.name}</span>
+                    </a>
+                  ) : (
+                    <a
+                      key={att.id}
+                      href={client.attachmentUrl(active.id, att.id)}
+                      download={att.name}
+                      className="chip clickable"
+                      style={{ textDecoration: "none" }}
+                    >
+                      <Paperclip size={11} /> {att.name} ({Math.max(1, Math.round(att.size_bytes / 1024))} KB)
+                    </a>
+                  ),
+                )}
               </div>
             ) : null}
 
-            {/* Interactive Checklist Preview OR Raw Markdown Editor */}
-            {previewMode ? (
-              <div className="apple-preview-pane" data-testid="lb-notes-interactive-preview">
-                {body.split("\n").map((line, i) => {
-                  const trimmed = line.trim();
-                  if (trimmed.startsWith("- [ ] ") || trimmed.startsWith("- [x] ") || trimmed.startsWith("- [X] ")) {
-                    const checked = !trimmed.startsWith("- [ ] ");
-                    const label = trimmed.slice(6);
-                    const thisIdx = checkboxCounter++;
-                    return (
-                      <label key={i} className="apple-checklist-row">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => void toggleChecklistLine(thisIdx)}
-                        />
-                        <span style={{ textDecoration: checked ? "line-through" : "none", opacity: checked ? 0.6 : 1 }}>
-                          {label}
-                        </span>
-                      </label>
-                    );
-                  }
-                  if (trimmed.startsWith("# ")) return <h2 key={i} style={{ margin: "10px 0 6px" }}>{trimmed.slice(2)}</h2>;
-                  if (trimmed.startsWith("## ")) return <h3 key={i} style={{ margin: "10px 0 4px" }}>{trimmed.slice(3)}</h3>;
-                  if (!trimmed) return <div key={i} style={{ height: 8 }} />;
-                  return <p key={i} style={{ margin: "4px 0" }}>{line}</p>;
-                })}
-              </div>
-            ) : (
-              <textarea
-                className="textarea"
-                style={{
-                  flex: 1,
-                  minHeight: 360,
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 13,
-                  lineHeight: 1.65,
-                }}
-                value={body}
-                onChange={(e) => setBody(e.target.value)}
-              />
-            )}
+            {/* Editor / Split / Rich Preview Surface */}
+            <div className={`apple-editor-body${viewMode === "split" ? " split" : ""}`}>
+              {viewMode !== "preview" ? (
+                <textarea
+                  className="note-sheet-textarea"
+                  value={body}
+                  onChange={(e) => setBody(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+                      e.preventDefault();
+                      void save();
+                    }
+                  }}
+                  placeholder="Write Markdown, [[wikilinks]], or - [ ] checklists…"
+                />
+              ) : null}
+
+              {viewMode !== "edit" ? (
+                <div className="apple-preview-pane" data-testid="lb-notes-interactive-preview">
+                  <RichMarkdownPreview
+                    body={body}
+                    allNotes={overview.notes}
+                    onToggleCheckbox={(idx) => void toggleChecklistLine(idx)}
+                    onJumpNote={(nid) => {
+                      setIsNew(false);
+                      onSelectNote(nid);
+                    }}
+                  />
+                </div>
+              ) : null}
+            </div>
 
             {/* Collapsible Backlinks & Unlinked Mentions Drawer */}
             {showMentions && mentions ? (
-              <div className="item-row" style={{ flexDirection: "column", gap: 8 }}>
-                <strong style={{ fontSize: 12.5 }}>
-                  Backlinks ({mentions.backlinks.length}) · Unlinked Mentions ({mentions.unlinked.length})
-                </strong>
+              <div className="item-row" style={{ flexDirection: "column", gap: 8, flexShrink: 0, maxHeight: 160, overflowY: "auto" }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>
+                  Backlinks ({mentions.backlinks.length}) · Unlinked mentions ({mentions.unlinked.length})
+                </span>
                 {mentions.backlinks.map((b) => (
                   <button
                     key={b.note_id}
                     type="button"
-                    className="btn ghost sm"
-                    style={{ justifyContent: "flex-start" }}
+                    className="btn ghost sm ellipsis-btn"
                     onClick={() => {
                       setIsNew(false);
                       onSelectNote(b.note_id);
@@ -727,7 +1071,7 @@ export function NotesStudio({
                 {mentions.unlinked.map((u) => (
                   <div key={u.source_note_id} style={{ display: "flex", justifyContent: "space-between", width: "100%", gap: 8, alignItems: "center" }}>
                     <span style={{ fontSize: 12 }}>
-                      <b>{u.source_title}</b>: {u.excerpt}
+                      <strong>{u.source_title}</strong>: {u.excerpt}
                     </span>
                     <button type="button" className="btn pousse sm" onClick={() => void linkOne(u.source_note_id, u.source_title)}>
                       Link
@@ -736,38 +1080,37 @@ export function NotesStudio({
                 ))}
               </div>
             ) : null}
+
+            {/* Quiet Document Telemetry Bar */}
+            <div className="note-status-bar">
+              <span>
+                {wordCount} words · {readMins} min read{active && !isNew ? ` · ${active.path}` : ""}
+              </span>
+              <span>
+                {active && !isNew ? `Updated ${formatShortDate(active.updated)}` : "Unsaved draft"} ·{" "}
+                <span className="kbd">⌘S</span> save
+              </span>
+            </div>
           </>
         )}
       </section>
 
       {/* Lock / Unlock AES-256-GCM Passphrase Dialog */}
       {lockModalMode ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(22, 35, 42, 0.55)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            zIndex: 110,
-          }}
-        >
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
           <div className="panel-card" style={{ width: 380 }}>
-            <h3 style={{ margin: 0, fontFamily: "var(--font-display)" }}>
+            <h3 className="panel-title">
               {lockModalMode === "lock" ? "Lock Note (AES-256-GCM)" : "Unlock Encrypted Note"}
             </h3>
             <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
               {lockModalMode === "lock"
-                ? "Encrypts note content on disk using PBKDF2-HMAC-SHA256 + AES-256-GCM and removes it from search."
+                ? "Encrypts note content on disk using PBKDF2-HMAC-SHA256 + AES-256-GCM and excludes it from FTS5, vectors, MCP, and Enterprise."
                 : "Enter your passphrase to decrypt this note locally."}
             </p>
             <input
               type="password"
               className="input"
-              placeholder="Passphrase (min 4 chars)..."
+              placeholder="Passphrase (min 4 characters)"
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && void submitLock()}
@@ -803,16 +1146,11 @@ export function NotesStudio({
       {pushOpen && enterprise?.connected ? (
         <EnterprisePushModal
           noteId={isNew ? undefined : active?.id}
-          noteTitle={title.trim()}
+          noteTitle={title}
           noteBody={body}
           enterprise={enterprise}
           onClose={() => setPushOpen(false)}
-          onPushed={() => {
-            void client
-              .enterpriseStatus()
-              .then(setEnterprise)
-              .catch(() => {});
-          }}
+          onPushed={onRefresh}
           say={say}
         />
       ) : null}
@@ -830,42 +1168,39 @@ function NoteListCard({
   onSelect: () => void;
 }) {
   const preview = note.locked
-    ? "Encrypted note"
-    : note.body
-        .split("\n")
-        .find((l) => l.trim() && !l.trim().startsWith("#"))
-        ?.trim()
-        .slice(0, 70) ?? "";
-
+    ? "Encrypted with AES-256-GCM"
+    : stripMarkdownPreview(note.body, note.title);
   return (
     <button
       type="button"
-      className="item-row"
-      style={{
-        width: "100%",
-        textAlign: "left",
-        cursor: "pointer",
-        flexDirection: "column",
-        gap: 4,
-        borderColor: selected ? "var(--averse)" : undefined,
-        background: selected ? "var(--surface)" : undefined,
-      }}
       onClick={onSelect}
+      className={`note-list-card ${selected ? "selected" : ""}`}
     >
-      <div style={{ display: "flex", justifyContent: "space-between", width: "100%", gap: 6, alignItems: "center" }}>
-        <strong style={{ fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {note.locked ? "🔒 " : ""}
-          {note.title}
-        </strong>
-        {note.source_app ? <span className="chip">{note.source_app}</span> : null}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+        <span className="note-list-title">{note.title}</span>
+        <span style={{ display: "inline-flex", gap: 4, color: "var(--ink-muted)", flexShrink: 0 }}>
+          {note.pinned ? <Pin size={11} /> : null}
+          {note.locked ? <Lock size={11} /> : null}
+          {note.attachments.length > 0 ? <Paperclip size={11} /> : null}
+        </span>
       </div>
-      {preview ? (
-        <div style={{ fontSize: 11.5, color: "var(--ink-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", width: "100%" }}>
-          {preview}
-        </div>
-      ) : null}
-      <div style={{ fontSize: 10.5, color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>
-        {note.folder} · {note.word_count}w{note.department ? ` · ${note.department}` : ""}
+      <div className="note-list-excerpt">{preview}</div>
+      <div className="note-list-meta">
+        <span>{formatShortDate(note.updated)}</span>
+        <span>·</span>
+        <span>{note.folder}</span>
+        {note.department ? (
+          <>
+            <span>·</span>
+            <span>{note.department}</span>
+          </>
+        ) : null}
+        {note.source_app ? (
+          <>
+            <span>·</span>
+            <span>{note.source_app.replace(/_/g, " ")}</span>
+          </>
+        ) : null}
       </div>
     </button>
   );

@@ -3,6 +3,7 @@ import {
   Compass,
   Link2,
   Play,
+  RefreshCw,
   Sparkles,
 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
@@ -54,17 +55,21 @@ export function GenUiStudio({
 }: GenUiStudioProps) {
   const [prompt, setPrompt] = useState("Visualize my entire Second Brain");
   const [doc, setDoc] = useState<GenUiDocument | null>(null);
+  const [compileError, setCompileError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [linkingKey, setLinkingKey] = useState<string | null>(null);
   const [runningOrbId, setRunningOrbId] = useState<string | null>(null);
 
   const compile = async (nextPrompt: string) => {
     setBusy(true);
+    setCompileError(null);
     try {
       const res = await client.genui(nextPrompt);
       setDoc(res);
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not generate GenUI canvas.");
+      const msg = ex instanceof Error ? ex.message : "Could not generate GenUI canvas";
+      setCompileError(msg);
+      say(msg);
     } finally {
       setBusy(false);
     }
@@ -72,7 +77,6 @@ export function GenUiStudio({
 
   useEffect(() => {
     void compile(prompt);
-    // Re-hydrate live GenUI canvas when vault changes on disk
   }, [overview.notes.length, overview.tasks.length, overview.unlinked_mentions.length, overview.runs.length]);
 
   const onSubmit = (e: FormEvent) => {
@@ -84,10 +88,10 @@ export function GenUiStudio({
     if (!doc) return;
     try {
       await client.saveView(doc.title.slice(0, 64), doc.prompt, doc.lens);
-      say(`Pinned "${doc.title}" into Views/ on disk.`);
+      say(`Pinned "${doc.title}" into Views/ on disk`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not save GenUI view.");
+      say(ex instanceof Error ? ex.message : "Could not save GenUI view");
     }
   };
 
@@ -96,11 +100,11 @@ export function GenUiStudio({
     setLinkingKey(key);
     try {
       await client.linkMention(m.target_note_id, m.source_note_id);
-      say(`Linked "${m.matched_text}" in ${m.source_title} to [[${m.target_title}]].`);
+      say(`Linked "${m.matched_text}" in ${m.source_title} to [[${m.target_title}]]`);
       onRefresh();
       void compile(prompt);
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not link mention.");
+      say(ex instanceof Error ? ex.message : "Could not link mention");
     } finally {
       setLinkingKey(null);
     }
@@ -110,11 +114,11 @@ export function GenUiStudio({
     const next = NEXT_STATUS[task.status];
     try {
       await client.patchTask(task.id, { status: next });
-      say(`Marked "${task.title.slice(0, 40)}" as ${next}.`);
+      say(`Marked "${task.title.slice(0, 40)}" as ${next}`);
       onRefresh();
       void compile(prompt);
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not update task.");
+      say(ex instanceof Error ? ex.message : "Could not update task");
     }
   };
 
@@ -124,13 +128,13 @@ export function GenUiStudio({
       const res = await client.runOrb(orb.id, { heartbeat, manual: !heartbeat });
       say(
         res.run.quiet
-          ? `${orb.name}: HEARTBEAT_OK (quiet, zero noise).`
-          : `${orb.name} completed (${res.created_tasks.length} task(s) created).`,
+          ? `${orb.name}: HEARTBEAT_OK (quiet, zero noise)`
+          : `${orb.name} completed (${res.created_tasks.length} tasks created)`,
       );
       onRefresh();
       void compile(prompt);
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not run Orb.");
+      say(ex instanceof Error ? ex.message : "Could not run Orb");
     } finally {
       setRunningOrbId(null);
     }
@@ -142,26 +146,32 @@ export function GenUiStudio({
         const items = (block.data.items as {
           label: string;
           value: string | number;
-          meta: string;
+          meta?: string;
+          hint?: string;
           tone: string;
         }[]) ?? [];
         return (
           <div className="kpi-strip">
-            {items.map((item) => (
-              <div key={item.label} className="kpi-cell">
-                <span className="kpi-label">{item.label}</span>
-                <span className="kpi-value">{item.value}</span>
-                <span className="kpi-meta">
-                  {item.tone === "pousse" ? (
-                    <span className="chip pousse">{item.meta}</span>
-                  ) : item.tone === "eclaircie" ? (
-                    <span className="chip eclaircie">{item.meta}</span>
-                  ) : (
-                    item.meta
-                  )}
-                </span>
-              </div>
-            ))}
+            {items.map((item) => {
+              const subtitle = item.meta ?? item.hint ?? "";
+              return (
+                <div key={item.label} className="kpi-cell">
+                  <span className="kpi-label">{item.label}</span>
+                  <span className="kpi-value">{item.value}</span>
+                  {subtitle ? (
+                    <span className="kpi-meta">
+                      {item.tone === "pousse" ? (
+                        <span className="chip pousse">{subtitle}</span>
+                      ) : item.tone === "eclaircie" ? (
+                        <span className="chip eclaircie">{subtitle}</span>
+                      ) : (
+                        subtitle
+                      )}
+                    </span>
+                  ) : null}
+                </div>
+              );
+            })}
           </div>
         );
       }
@@ -195,15 +205,15 @@ export function GenUiStudio({
         const dash = (pct / 100) * circ;
         return (
           <div style={{ display: "flex", gap: 18, alignItems: "center", flexWrap: "wrap" }}>
-            <svg width="96" height="96" viewBox="0 0 96 96" aria-label={`Brain health ${pct}%`}>
-              <circle cx="48" cy="48" r="38" fill="none" stroke="var(--border)" strokeWidth="8" />
+            <svg width="92" height="92" viewBox="0 0 96 96" aria-label={`Brain health ${pct}%`}>
+              <circle cx="48" cy="48" r="38" fill="none" stroke="var(--border-strong)" strokeWidth="7" />
               <circle
                 cx="48"
                 cy="48"
                 r="38"
                 fill="none"
                 stroke={pct >= 80 ? "#C7DF4E" : "#FF9A62"}
-                strokeWidth="8"
+                strokeWidth="7"
                 strokeDasharray={`${dash} ${circ}`}
                 strokeLinecap="round"
                 transform="rotate(-90 48 48)"
@@ -214,7 +224,7 @@ export function GenUiStudio({
                 textAnchor="middle"
                 fill="var(--ink)"
                 fontFamily="var(--font-display)"
-                fontWeight="800"
+                fontWeight="600"
                 fontSize="20"
               >
                 {pct}%
@@ -243,7 +253,7 @@ export function GenUiStudio({
           <ul className="item-list">
             {tasks.slice(0, 6).map((tk) => (
               <li key={tk.id} className="item-row">
-                <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
                   <div style={{ fontWeight: 600, fontSize: 13 }}>{tk.title}</div>
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                     <span className={`chip ${tk.priority === "urgent" || tk.priority === "high" ? "eclaircie" : ""}`}>
@@ -287,7 +297,7 @@ export function GenUiStudio({
                 <li key={key} className="item-row">
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontWeight: 600, fontSize: 13 }}>
-                      {m.source_title} -&gt; <code>[[{m.target_title}]]</code>
+                      {m.source_title} → <code>[[{m.target_title}]]</code>
                     </div>
                     <div style={{ fontSize: 12, color: "var(--ink-muted)", marginTop: 2 }}>
                       {m.excerpt}
@@ -300,7 +310,7 @@ export function GenUiStudio({
                     onClick={() => void linkOneMention(m)}
                   >
                     <Link2 size={13} aria-hidden />
-                    {linkingKey === key ? "Linking..." : "Link"}
+                    {linkingKey === key ? "Linking…" : "Link"}
                   </button>
                 </li>
               );
@@ -318,7 +328,7 @@ export function GenUiStudio({
               {orbs.map((o) => (
                 <li key={o.id} className="item-row">
                   <div>
-                    <div style={{ fontWeight: 700, fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
+                    <div style={{ fontWeight: 600, fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
                       <Compass size={14} aria-hidden /> {o.name}
                       <span className="chip">{o.effort}</span>
                     </div>
@@ -349,7 +359,7 @@ export function GenUiStudio({
             </ul>
             {runs.length > 0 ? (
               <div style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-                Latest run: <b>{runs[0]?.orb_name}</b> ({runs[0]?.status}) · {runs[0]?.summary}
+                Latest run: <strong>{runs[0]?.orb_name}</strong> ({runs[0]?.status}) · {runs[0]?.summary}
               </div>
             ) : null}
           </div>
@@ -363,13 +373,13 @@ export function GenUiStudio({
             {skills.map((sk) => (
               <li key={sk.id} className="item-row">
                 <div>
-                  <div style={{ fontWeight: 700, fontSize: 13 }}>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>
                     {sk.name} <span className="chip pousse">v{sk.version}</span>
                   </div>
                   <div style={{ fontSize: 12, color: "var(--ink-muted)", marginTop: 3 }}>
                     {sk.description}
                   </div>
-                  <div style={{ display: "flex", gap: 6, marginTop: 5, flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
                     {sk.rainmaker ? (
                       <span className="chip">
                         <span className="rainmaker-dot" /> {sk.rainmaker}
@@ -402,7 +412,7 @@ export function GenUiStudio({
                   <button
                     type="button"
                     className="btn ghost sm"
-                    style={{ padding: 0, height: "auto", fontWeight: 700 }}
+                    style={{ padding: 0, height: "auto", fontWeight: 600, color: "var(--ink)" }}
                     onClick={() => onOpenNote(n.id)}
                   >
                     {n.title}
@@ -428,7 +438,7 @@ export function GenUiStudio({
         const rows = (block.data.rows as Record<string, string | number>[]) ?? [];
         return (
           <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, fontVariantNumeric: "tabular-nums" }}>
               <thead>
                 <tr>
                   {cols.map((c) => (
@@ -440,6 +450,7 @@ export function GenUiStudio({
                         borderBottom: "1px solid var(--border-strong)",
                         fontFamily: "var(--font-mono)",
                         fontSize: 11,
+                        fontWeight: 500,
                         color: "var(--ink-muted)",
                       }}
                     >
@@ -472,74 +483,92 @@ export function GenUiStudio({
   };
 
   return (
-    <div>
-      <section className="rain-hero" aria-label="GenUI Visualization Studio">
-        <div className="rain-hero-inner">
-          <div>
-            <h1>{doc?.title ?? "Rain Local Brain · GenUI Canvas"}</h1>
-            <p className="rain-hero-sub">
-              {doc?.summary ??
-                "Rain falls. Expertise rises. Ask anything to synthesize live interactive visual views directly from your local Markdown files."}
-            </p>
-          </div>
+    <div className="lb-page" aria-label="GenUI Visualization Studio">
+      <header className="view-header">
+        <div>
+          <h1>{doc?.title ?? "GenUI Canvas"}</h1>
+          <p className="view-header-sub">
+            {doc?.summary ??
+              "Synthesize live interactive visual views directly from your local Markdown vault."}
+          </p>
+        </div>
+        <div className="view-header-actions">
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => void pinCurrentView()}
+            disabled={!doc}
+          >
+            <BookmarkPlus size={13} aria-hidden /> Pin View
+          </button>
+        </div>
+      </header>
 
-          <form className="genui-prompt-form" onSubmit={onSubmit}>
-            <input
-              type="text"
-              className="genui-prompt-input"
-              aria-label="GenUI visualization prompt"
-              placeholder="Ask Local Brain to visualize anything (e.g. 'DORA RFP risks', 'orphan notes', 'urgent tasks')..."
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-            />
-            <button type="submit" className="btn pousse" disabled={busy}>
-              <Sparkles size={14} aria-hidden /> {busy ? "Visualizing..." : "Visualize"}
-            </button>
+      <section className="genui-prompt-card">
+        <form className="genui-prompt-form" onSubmit={onSubmit}>
+          <input
+            type="text"
+            className="input"
+            style={{ flex: 1, minWidth: 240, height: 36 }}
+            aria-label="GenUI visualization prompt"
+            placeholder="Ask Mercury to visualize anything (e.g. 'DORA RFP risks', 'orphan notes', 'urgent tasks')…"
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+          />
+          <button type="submit" className="btn pousse" disabled={busy}>
+            <Sparkles size={14} aria-hidden /> {busy ? "Visualizing…" : "Visualize"}
+          </button>
+        </form>
+
+        <div className="genui-lens-bar" role="group" aria-label="GenUI preset lenses">
+          {QUICK_LENSES.map((l) => (
             <button
+              key={l.label}
               type="button"
-              className="btn"
-              style={{ background: "rgba(255,255,255,0.1)", color: "#fff", borderColor: "rgba(255,255,255,0.2)" }}
-              onClick={() => void pinCurrentView()}
-              disabled={!doc}
+              className={`lens-pill${prompt === l.prompt ? " active" : ""}`}
+              onClick={() => {
+                setPrompt(l.prompt);
+                void compile(l.prompt);
+              }}
             >
-              <BookmarkPlus size={14} aria-hidden /> Pin View
+              {l.label}
             </button>
-          </form>
-
-          <div className="genui-lens-bar" role="group" aria-label="GenUI preset lenses">
-            {QUICK_LENSES.map((l) => (
+          ))}
+          {overview.saved_views
+            .filter((sv) => !QUICK_LENSES.some((q) => q.prompt === sv.prompt))
+            .map((sv) => (
               <button
-                key={l.label}
+                key={sv.id}
                 type="button"
-                className={`lens-pill${prompt === l.prompt ? " active" : ""}`}
+                className={`lens-pill${prompt === sv.prompt ? " active" : ""}`}
                 onClick={() => {
-                  setPrompt(l.prompt);
-                  void compile(l.prompt);
+                  setPrompt(sv.prompt);
+                  void compile(sv.prompt);
                 }}
               >
-                {l.label}
+                Pinned: {sv.title}
               </button>
             ))}
-            {overview.saved_views
-              .filter((sv) => !QUICK_LENSES.some((q) => q.prompt === sv.prompt))
-              .map((sv) => (
-                <button
-                  key={sv.id}
-                  type="button"
-                  className={`lens-pill${prompt === sv.prompt ? " active" : ""}`}
-                  onClick={() => {
-                    setPrompt(sv.prompt);
-                    void compile(sv.prompt);
-                  }}
-                >
-                  Pinned: {sv.title}
-                </button>
-              ))}
-          </div>
         </div>
       </section>
 
-      {doc ? (
+      {compileError && !doc ? (
+        <div className="panel-card" style={{ borderColor: "var(--danger-border)" }}>
+          <div className="panel-head">
+            <strong style={{ color: "var(--danger)" }}>Could not compile GenUI canvas</strong>
+            <button type="button" className="btn sm" onClick={() => void compile(prompt)}>
+              <RefreshCw size={12} /> Retry
+            </button>
+          </div>
+          <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>{compileError}</p>
+        </div>
+      ) : busy && !doc ? (
+        <div className="panel-card">
+          <p style={{ margin: 0, fontSize: 13, color: "var(--ink-muted)" }}>
+            Compiling live GenUI view directly from local Markdown files...
+          </p>
+        </div>
+      ) : doc ? (
         <div className="genui-grid">
           {doc.blocks.map((block) => (
             <section

@@ -193,8 +193,8 @@ pub fn analyze_transcript(
                 decisions.push(text.clone());
                 candidates.push(MeetingOntologyCandidate {
                     type_id: "decision".into(),
-                    title: text.chars().take(80).collect(),
-                    snippet: stripped.chars().take(160).collect(),
+                    title: clip_words(&text, 64),
+                    snippet: clip_words(stripped, 140),
                 });
             }
             continue;
@@ -252,8 +252,8 @@ pub fn analyze_transcript(
                 risks.push(text.clone());
                 candidates.push(MeetingOntologyCandidate {
                     type_id: "risk".into(),
-                    title: text.chars().take(80).collect(),
-                    snippet: stripped.chars().take(160).collect(),
+                    title: clip_words(&text, 64),
+                    snippet: clip_words(stripped, 140),
                 });
             }
             continue;
@@ -293,6 +293,30 @@ pub fn analyze_transcript(
     };
 
     (summary, attendees, decisions, actions, risks, candidates)
+}
+
+fn clip_words(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut out = String::new();
+    for word in trimmed.split_whitespace() {
+        let next_len = out.chars().count() + word.chars().count() + usize::from(!out.is_empty());
+        if next_len + 1 > max_chars {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    if out.is_empty() {
+        let cut: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{cut}…")
+    } else {
+        format!("{out}…")
+    }
 }
 
 fn extract_owner(text: &str) -> Option<String> {

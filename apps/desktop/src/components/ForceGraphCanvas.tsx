@@ -41,17 +41,19 @@ export function ForceGraphCanvas({
     canvas.height = Math.round(height * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // Subtle Rain Averse depth canvas
-    const grad = ctx.createLinearGradient(0, 0, width, height);
-    grad.addColorStop(0, "#121e24");
-    grad.addColorStop(1, "#18272f");
-    ctx.fillStyle = grad;
+    // Seamless Rain Averse depth canvas
+    ctx.fillStyle = "#111c22";
     ctx.fillRect(0, 0, width, height);
 
-    const sx = (width / 1040) * zoom;
-    const sy = (height / 600) * zoom;
-    const ox = (width * (1 - zoom)) / 2;
-    const oy = (height * (1 - zoom)) / 2;
+    const padX = 26;
+    const padTop = 10;
+    const padBottom = 46;
+    const usableW = Math.max(200, width - padX * 2);
+    const usableH = Math.max(180, height - padTop - padBottom);
+    const sx = (usableW / 1040) * zoom;
+    const sy = (usableH / 600) * zoom;
+    const ox = padX + (usableW * (1 - zoom)) / 2;
+    const oy = padTop + (usableH * (1 - zoom)) / 2;
 
     const toScreen = (x: number, y: number) => [x * sx + ox, y * sy + oy] as const;
     const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -75,13 +77,13 @@ export function ForceGraphCanvas({
       ctx.beginPath();
       if (e.kind === "unlinked_mention") {
         ctx.setLineDash([5, 4]);
-        ctx.strokeStyle = active ? "#FF9A62" : "rgba(255, 154, 98, 0.5)";
-        ctx.lineWidth = active ? 2 : 1.3;
+        ctx.strokeStyle = active ? "#FF9A62" : "rgba(255, 154, 98, 0.48)";
+        ctx.lineWidth = active ? 2 : 1.25;
       } else if (e.kind === "orb_owner") {
-        ctx.strokeStyle = active ? "#C7DF4E" : "rgba(199, 223, 78, 0.42)";
+        ctx.strokeStyle = active ? "#C7DF4E" : "rgba(199, 223, 78, 0.4)";
         ctx.lineWidth = active ? 1.8 : 1.1;
       } else {
-        ctx.strokeStyle = active ? "#E9EEEA" : "rgba(233, 238, 234, 0.25)";
+        ctx.strokeStyle = active ? "#E9EEEA" : "rgba(233, 238, 234, 0.24)";
         ctx.lineWidth = active ? 2 : 1.1;
       }
       ctx.moveTo(x1, y1);
@@ -93,7 +95,7 @@ export function ForceGraphCanvas({
     // Draw nodes
     for (const n of nodes) {
       const [x, y] = toScreen(n.fx, n.fy);
-      const r = Math.min(14, 6 + Math.sqrt(n.degree + 1) * 1.9);
+      const r = Math.min(13, 6 + Math.sqrt(n.degree + 1) * 1.8);
       const isFocus = n.id === selectedId || n.id === hovered?.id || hiSet.has(n.id);
       const color = NODE_COLORS[n.kind] ?? "#E9EEEA";
 
@@ -109,16 +111,16 @@ export function ForceGraphCanvas({
       ctx.fillStyle = color;
       ctx.fill();
       ctx.lineWidth = isFocus ? 2 : 1.2;
-      ctx.strokeStyle = "#101b21";
+      ctx.strokeStyle = "#111c22";
       ctx.stroke();
 
       // Label with crisp translucent Averse backing pill
-      ctx.font = `${isFocus ? "600 11px" : "500 10px"} Inter, system-ui, sans-serif`;
-      const short = n.label.length > 22 ? `${n.label.slice(0, 20)}...` : n.label;
+      ctx.font = `${isFocus ? "600 11px" : "500 10.5px"} Inter, system-ui, sans-serif`;
+      const short = n.label.length > 24 ? `${n.label.slice(0, 22).trimEnd()}…` : n.label;
       const tw = ctx.measureText(short).width;
-      const ly = y + r + 13;
-      ctx.fillStyle = isFocus ? "rgba(16, 27, 33, 0.92)" : "rgba(16, 27, 33, 0.72)";
-      ctx.fillRect(x - tw / 2 - 4, ly - 10, tw + 8, 14);
+      const ly = y + r + 14;
+      ctx.fillStyle = isFocus ? "rgba(14, 23, 28, 0.94)" : "rgba(14, 23, 28, 0.74)";
+      ctx.fillRect(x - tw / 2 - 5, ly - 10, tw + 10, 15);
       ctx.fillStyle = isFocus ? "#FFFFFF" : "rgba(233, 238, 234, 0.9)";
       ctx.textAlign = "center";
       ctx.fillText(short, x, ly);
@@ -133,10 +135,15 @@ export function ForceGraphCanvas({
     const my = clientY - rect.top;
     const width = rect.width || 720;
     const height = rect.height || (tall ? 540 : 340);
-    const sx = (width / 1040) * zoom;
-    const sy = (height / 600) * zoom;
-    const ox = (width * (1 - zoom)) / 2;
-    const oy = (height * (1 - zoom)) / 2;
+    const padX = 26;
+    const padTop = 10;
+    const padBottom = 46;
+    const usableW = Math.max(200, width - padX * 2);
+    const usableH = Math.max(180, height - padTop - padBottom);
+    const sx = (usableW / 1040) * zoom;
+    const sy = (usableH / 600) * zoom;
+    const ox = padX + (usableW * (1 - zoom)) / 2;
+    const oy = padTop + (usableH * (1 - zoom)) / 2;
 
     for (let i = nodes.length - 1; i >= 0; i--) {
       const n = nodes[i];
@@ -146,6 +153,13 @@ export function ForceGraphCanvas({
       if (Math.hypot(mx - x, my - y) <= 16) return n;
     }
     return null;
+  };
+
+  const controlStyle = {
+    background: "rgba(14, 23, 28, 0.88)",
+    color: "#e9eeea",
+    borderColor: "rgba(233, 238, 234, 0.16)",
+    boxShadow: "none",
   };
 
   return (
@@ -180,6 +194,7 @@ export function ForceGraphCanvas({
         <button
           type="button"
           className="btn sm"
+          style={controlStyle}
           onClick={() => setZoom((z) => Math.min(1.8, Number((z + 0.15).toFixed(2))))}
           aria-label="Zoom in graph"
         >
@@ -188,12 +203,13 @@ export function ForceGraphCanvas({
         <button
           type="button"
           className="btn sm"
+          style={controlStyle}
           onClick={() => setZoom((z) => Math.max(0.7, Number((z - 0.15).toFixed(2))))}
           aria-label="Zoom out graph"
         >
-          -
+          −
         </button>
-        <button type="button" className="btn sm" onClick={() => setZoom(1)}>
+        <button type="button" className="btn sm" style={controlStyle} onClick={() => setZoom(1)}>
           Reset
         </button>
       </div>
