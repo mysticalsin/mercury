@@ -361,6 +361,9 @@ async fn links_are_kept_without_what_does_not_belong_in_a_note() {
 async fn another_vault_can_be_opened() {
     let mercury = Mercury::open().await;
     mercury.note("Only here", "one").await;
+    let own = directories::ProjectDirs::from("dev", "rain", "mercury").unwrap().data_local_dir().to_path_buf();
+    let (status, _) = mercury.ask(Method::POST, "/api/vault/switch", json!({ "path": own })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "a vault may not hold Mercury's own database");
     let (status, refusal) = mercury.ask(Method::POST, "/api/vault/switch", json!({ "path": "notes" })).await;
     assert_eq!(status, 422, "{refusal}");
     let path = mercury.dir.path().join("second");

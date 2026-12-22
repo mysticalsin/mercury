@@ -148,7 +148,7 @@ fn holds(folder: &Path, file: &Path) -> bool {
 }
 
 /// Where `serve` keeps the workspace. A synced vault would copy it while it is in use.
-fn workspace_file(vault: &Path) -> Result<PathBuf> {
+pub(crate) fn workspace_file(vault: &Path) -> Result<PathBuf> {
     let dirs = ProjectDirs::from("dev", "rain", "mercury");
     let dirs = dirs.ok_or_else(|| Error::new(500, "The application support folder is unavailable."))?;
     let file = dirs.data_local_dir().join("workspace.sqlite");

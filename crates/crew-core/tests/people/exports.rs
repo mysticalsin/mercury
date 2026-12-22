@@ -1,7 +1,8 @@
 //! Snapshot, expiry, cancellation and identity checks for account-wide downloads.
 
 use std::io::{Cursor, Read};
-use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crew_core::exports::{self, ARCHIVE_LIMIT, BLOCK, Dispatcher};
@@ -182,7 +183,7 @@ fn preparing_recovers_after_restart_failure_retry_and_expiry() {
 #[test]
 fn the_dispatcher_builds_requests_until_stopped() {
     let case = Case::new();
-    let dispatcher = Dispatcher::start(case.store.clone());
+    let dispatcher = Dispatcher::start(case.store.clone(), || true);
     let until = Instant::now() + Duration::from_secs(20);
     case.request(OWNER, "").unwrap();
     while case.status(OWNER)["state"] != "ready" {
@@ -195,4 +196,22 @@ fn the_dispatcher_builds_requests_until_stopped() {
     case.request(OWNER, "").unwrap();
     std::thread::sleep(Duration::from_millis(1200));
     assert_eq!(case.status(OWNER)["state"], "queued");
+}
+
+#[test]
+fn exports_wait_until_this_process_does_the_background_work() {
+    let case = Case::new();
+    let leading = Arc::new(AtomicBool::new(false));
+    let leads = leading.clone();
+    let dispatcher = Dispatcher::start(case.store.clone(), move || leads.load(Ordering::Relaxed));
+    case.request(OWNER, "").unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(case.status(OWNER)["state"], "queued");
+    leading.store(true, Ordering::Relaxed);
+    let until = Instant::now() + Duration::from_secs(20);
+    while case.status(OWNER)["state"] != "ready" {
+        assert!(Instant::now() < until, "{}", case.status(OWNER));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    dispatcher.stop();
 }

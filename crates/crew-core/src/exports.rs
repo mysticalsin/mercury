@@ -2,7 +2,6 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::thread::{self, JoinHandle};
@@ -350,18 +349,13 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
-    pub fn start(store: Arc<Store>) -> Self {
+    /// Several local servers can share this database. `leading` says whether this one does the work.
+    pub fn start(store: Arc<Store>, leading: impl Fn() -> bool + Send + 'static) -> Self {
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = stopped.clone();
         let run = move || {
-            // Several local servers can share this database. One of them does the work.
-            let Ok(lock) = File::create(lock_path(store.path())) else {
-                return tracing::error!("exports are off because the lock file can’t be written");
-            };
-            let mut held = false;
             while !stop.load(Ordering::Relaxed) {
-                held = held || lock.try_lock().is_ok();
-                match step_if(held, &store, &stop) {
+                match step_if(leading(), &store, &stop) {
                     Err(error) if error.ended.is_some() => return,
                     Err(error) => tracing::error!("export: {error}"),
                     Ok(_) => {}
@@ -382,12 +376,6 @@ impl Dispatcher {
     }
 }
 
-fn step_if(held: bool, store: &Store, stopped: &AtomicBool) -> Result<bool> {
-    if held { step(store, now(), ARCHIVE_LIMIT, stopped) } else { Ok(false) }
-}
-
-fn lock_path(database: &Path) -> std::path::PathBuf {
-    let mut path = database.as_os_str().to_owned();
-    path.push(".exports");
-    path.into()
+fn step_if(leading: bool, store: &Store, stopped: &AtomicBool) -> Result<bool> {
+    if leading { step(store, now(), ARCHIVE_LIMIT, stopped) } else { Ok(false) }
 }

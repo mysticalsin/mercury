@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -91,6 +92,7 @@ pub struct Worker {
     state: Mutex<State>,
     stopping: CancellationToken,
     thread: Mutex<Option<JoinHandle<()>>>,
+    leading: AtomicBool,
 }
 
 /// A panic in one feature becomes an error there and never ends the dispatcher.
@@ -117,7 +119,13 @@ impl Worker {
             state: Mutex::default(),
             stopping: CancellationToken::new(),
             thread: Mutex::default(),
+            leading: AtomicBool::new(false),
         })
+    }
+
+    /// Whether this process does the background work of its database. Exports follow it.
+    pub fn leading(&self) -> bool {
+        self.leading.load(Ordering::Relaxed)
     }
 
     /// Dispatch on a thread of its own. Another process with the same database waits its turn.
@@ -140,6 +148,7 @@ impl Worker {
             thread.thread().unpark();
             let _ = thread.join();
         }
+        self.leading.store(false, Ordering::Relaxed);
     }
 
     /// Apply finished work, move every running job one phase and start queued ones.
@@ -319,6 +328,7 @@ fn run(worker: &Weak<Worker>, path: PathBuf) {
             return;
         }
         locked = locked || file.try_lock().is_ok();
+        worker.leading.store(locked, Ordering::Relaxed);
         let pause = if !locked {
             500
         } else {

@@ -141,7 +141,8 @@ impl CrewState {
     pub fn start(&self, models: Arc<dyn Models>) -> Background {
         let worker = Worker::new(self.store.clone(), models);
         worker.start();
-        Background { exports: Dispatcher::start(self.store.clone()), worker }
+        let leader = worker.clone();
+        Background { exports: Dispatcher::start(self.store.clone(), move || leader.leading()), worker }
     }
 
     /// Ends open streams and this local session.
