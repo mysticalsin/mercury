@@ -125,12 +125,16 @@ pub(crate) fn size(what: &str, count: usize, min: usize, max: usize) -> Check {
     Ok(())
 }
 
-pub(crate) fn choice(options: &[&str]) -> String {
-    let quoted: Vec<_> = options.iter().map(|o| format!("'{o}'")).collect();
-    match quoted.split_last() {
+/// `words` as a person lists them: `a, b or c`.
+pub(crate) fn expected(words: &[String]) -> String {
+    match words.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("Input should be {} or {last}", rest.join(", ")),
-        _ => format!("Input should be {}", quoted.join("")),
+        _ => format!("Input should be {}", words.join("")),
     }
+}
+
+pub(crate) fn choice(options: &[&str]) -> String {
+    expected(&options.iter().map(|o| format!("'{o}'")).collect::<Vec<_>>())
 }
 
 /// 422 for one named field, for example `Name: Field required`.

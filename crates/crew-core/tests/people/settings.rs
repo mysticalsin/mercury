@@ -112,6 +112,16 @@ fn undo_rechecks_saved_fields_and_membership() {
 }
 
 #[test]
+fn a_refused_value_says_what_is_possible() {
+    let case = Case::new();
+    let why = |values| denied(422, case.set("personal", values));
+    assert_eq!(why(json!({"scale": 98})), "Scale: Input should be 90, 100, 110 or 125");
+    assert_eq!(why(json!({"look": "x"})), "Look: Input should be 'Graphite', 'Harbor', 'Umber', 'Dusk' or 'Light'");
+    assert_eq!(why(json!({"pause": -1})), "Pause: Input should be greater than or equal to 0");
+    assert_eq!(why(json!({"unknown": true})), "Unknown: Extra inputs are not permitted");
+}
+
+#[test]
 fn layout_and_pins_are_checked_and_defaults_are_complete() {
     let case = Case::new();
     let hired = case.hire("Specialist", json!({}));

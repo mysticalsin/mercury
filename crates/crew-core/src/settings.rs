@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::error::{Error, Result, require, stale, valid};
-use crate::fields::{choice, length, parse, refuse, size, within};
+use crate::fields::{choice, expected, length, parse, refuse, size, within};
 use crate::module::{Action, Module};
 use crate::store::Ctx;
 use crate::{links, web};
@@ -204,8 +204,8 @@ impl Rule {
             One(options) => one(value, options),
             Number(options) => {
                 let known = value.as_i64().filter(|n| options.contains(n));
-                let words = || options.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
-                known.map(Value::from).ok_or_else(|| format!("Input should be one of {}", words()))
+                let words = || options.iter().map(i64::to_string).collect::<Vec<_>>();
+                known.map(Value::from).ok_or_else(|| expected(&words()))
             }
             Range(min, max) => number(value, *min, *max),
             Flag => value.as_bool().map(Value::from).ok_or_else(|| "Input should be a valid boolean".into()),
