@@ -1,0 +1,5 @@
+.mind-page-list {width:256px}
+.mind-page>.library-title {gap:16px;justify-content:space-between}
+.mind {flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+@media(max-width:1030px){.mind-page-list {width:190px}}
+@media(max-width:720px){.mind-page-list {width:148px}.mind-page>.library-title {padding:0 12px;gap:8px}.mind-page .segment {overflow-x:auto;flex-shrink:1}}

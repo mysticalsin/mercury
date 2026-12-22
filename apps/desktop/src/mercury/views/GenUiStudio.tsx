@@ -21,6 +21,7 @@ import {
   type TaskItem,
   type VaultOverview,
 } from "../api/client";
+import type { Place } from "../places";
 import { ForceGraphCanvas } from "../components/ForceGraphCanvas";
 
 const QUICK_LENSES = [
@@ -42,7 +43,7 @@ interface GenUiStudioProps {
   overview: VaultOverview;
   onRefresh: () => void;
   onOpenNote: (noteId: string) => void;
-  onNavigate: (tab: "genui" | "graph" | "notes" | "tasks" | "orbs" | "connect") => void;
+  onNavigate: (place: Place) => void;
   say: (msg: string) => void;
 }
 

@@ -1,5 +1,6 @@
 import {reading,discoveryStatus} from './discovery.js'
 import {atPosition} from './roster.js'
+import {searchVault,vaultHits} from './mind.js'
 import {api,download} from './api.js'
 import {s,action,all,runs,waiting,afterDraw,agents,lead,get,mainThread,navigate,switchWorkspace} from './state.js'
 import {$,$$,dialog,dismiss,footer,h,button,ib,field,area,row,menu,guard,on,fire,searchField,selected,empty} from './ui.js'
@@ -9,6 +10,16 @@ export const accents={Default:'#f5f5f4',Iris:'#b4aaf9',Sky:'#98c1fa',Lagoon:'#88
 export const appIcons={Graphite:'#1f1f1e',Paper:'#f5f5f4',Harbor:'#a4c2ec',Umber:'#c3a483',Dusk:'#c0b7f2',Sage:'#99bea2'}
 const nav=[['Bot','Agents'],['LayoutDashboard','Canvas'],['Brain','Brain'],['Shapes','Artifacts'],['Store','Marketplace']]
 export const destinations=nav.map(([,name])=>name)
+// The person's own notes, meetings and tasks. Drawn by the React section in ../mercury.
+export const mindViews={
+  notes:{icon:'FileText',label:'Notes',tabs:[['','Notes'],['vault','Vault']]},
+  meetings:{icon:'AudioLines',label:'Meetings'},
+  tasks:{icon:'ListChecks',label:'Tasks'},
+  graph:{icon:'Network',label:'Mind graph',tabs:[['','Graph'],['brain','Living brain'],['ask','Ask'],['canvas','Canvas']]},
+  automations:{icon:'Repeat',label:'Automations',tabs:[['','Automations'],['alerts','Alerts']]},
+  connections:{icon:'Plug',label:'Connections',tabs:[['','Apps'],['models','Models'],['sign-in','Sign-in setup']]},
+  enterprise:{icon:'Building2',label:'Enterprise'}
+}
 export const settingsMap={
   'You':{profile:'Profile',appearance:'Appearance',notifications:'Notifications',devices:'Devices',privacy:'Privacy'},
   'Agents':{mercury:'Mercury',notch:'Notch',plans:'Plans and keys',run:'How agents run',connected:'Connected agents',dock:'Agent dock'},
@@ -47,6 +58,7 @@ function navigation() {
       const chosen=s.page===key || (key==='artifacts'&&s.page==='pages') || (key==='agents' && s.page==='rooms')
       return ib(glyph,name,'go',key,selected(chosen),18,chosen?'aria-current="page"':'')
     }).join('')}
+    ${ib('Waypoints','Mercury mind','go','mind',selected(s.page==='mind'),18,s.page==='mind'?'aria-current="page"':'')}
     <div class="fill"></div>
     ${ib('Bug','Report a bug','support','','',17)}
     ${ib('Settings','Settings','go','settings/profile',selected(s.page==='settings'),17)}
@@ -115,6 +127,7 @@ on('support',()=>{
 function searchable() {
   const targets=[
     ...destinations.map((v,i)=>[v,'go',v.toLowerCase(),nav[i][0]]),
+    ...Object.entries(mindViews).map(([k,v])=>[v.label,'go','mind/'+k,v.icon,'Mercury mind','Mercury mind']),
     ...Object.values(settingsMap).flatMap(group=>Object.entries(group).map(([k,v])=>[v,'go','settings/'+k,'Settings'])),
     ['New room','room-form','','Plus'],['New agent','hire','','Plus','Hire an agent'],
     ...(s.ws.admin?[['Invite people','invite','','UserPlus','Invite a teammate']]:[]),
@@ -142,7 +155,7 @@ on('search',()=>{
   function match(keep=false){
     const targets=searchable()
     const q=input.value.toLocaleLowerCase().trim()
-    const matches=targets.filter(([name,,,,context])=>(name+' '+(context||'')).toLocaleLowerCase().includes(q))
+    const matches=[...targets.filter(([name,,,,context])=>(name+' '+(context||'')).toLocaleLowerCase().includes(q)),...vaultHits(q)]
     const html=(q?row('Sparkles','Ask Mercury about “'+input.value.slice(0,100)+'”','ask-search'):'')+
       matches.slice(0,40).map(([label,cmd,id,glyph,,hint])=>row(glyph,label,cmd,id,hint?'<small>'+h(hint)+'</small>':'')).join('')
     const status=$('#match-count',box)
@@ -160,7 +173,11 @@ on('search',()=>{
       ;(next||input).focus()
     }
   }
-  input.oninput=()=>{box.requestID=null;match()}
+  input.oninput=()=>{
+    box.requestID=null
+    match()
+    searchVault(input.value.toLocaleLowerCase().trim())
+  }
   list.updateMatches=()=>match(true)
   box.addEventListener('keydown',e=>{
     if(e.isComposing)return

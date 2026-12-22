@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ConnectStatus,
@@ -7,8 +7,8 @@ import type {
   OAuthAppsSummary,
   OAuthProviderView,
   VaultOverview,
-} from "../api/client";
-import { App } from "../App";
+} from "../mercury/api/client";
+import { type Host, Section } from "../mercury/Section";
 
 const MOCK_OVERVIEW: VaultOverview = {
   workspace_path: "/Users/rainmaker/Mercury",
@@ -506,11 +506,20 @@ function makeJsonResponse(body: unknown) {
   );
 }
 
-function openAccordionSection(groupId: "daily" | "knowledge" | "automation") {
-  const grp = screen.getByTestId(`lb-acc-${groupId}`);
-  const trigger = grp.querySelector<HTMLButtonElement>(".lb-acc-trigger");
-  if (!trigger) throw new Error(`Missing trigger for accordion group ${groupId}`);
-  fireEvent.click(trigger);
+/** Shows a place in the section. Moving on from there works as it does in the shell. */
+function open(route: string) {
+  const element = (at: string) => {
+    const [view, sub = ""] = at.split("/");
+    return <Section view={view} sub={decodeURIComponent(sub)} host={host} />;
+  };
+  const host = {
+    say: vi.fn(),
+    alerts: vi.fn(),
+    open: vi.fn(),
+    go: vi.fn((next: string) => page.rerender(element(next))),
+  } satisfies Host;
+  const page = render(element(route));
+  return host;
 }
 
 const MOCK_ALERT_PREFS = {
@@ -563,12 +572,10 @@ const MOCK_ALERTS = {
   evaluatedAt: "2026-12-20T00:00:00Z",
 };
 
-describe("Mercury Brain v2 Sovereign Desktop App", () => {
-  let mockOnboardingCompleted = true;
-
+describe("Mercury section", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    mockOnboardingCompleted = true;
+    localStorage.clear();
     vi.spyOn(window, "open").mockImplementation(() => null);
     let enterpriseState: Record<string, unknown> = {
       connected: false,
@@ -581,30 +588,7 @@ describe("Mercury Brain v2 Sovereign Desktop App", () => {
       const method = init?.method ?? "GET";
 
       if (url === "/api/overview") return makeJsonResponse(MOCK_OVERVIEW);
-      if (url === "/api/onboarding") {
-        return makeJsonResponse({
-          completed: mockOnboardingCompleted,
-          skipped: false,
-          completedAt: mockOnboardingCompleted ? "2026-12-20T00:00:00Z" : null,
-          selectedPosture: "on_device_only",
-        });
-      }
-      if (url === "/api/onboarding/complete" && method === "POST") {
-        mockOnboardingCompleted = true;
-        return makeJsonResponse({
-          ok: true,
-          onboarding: {
-            completed: true,
-            skipped: false,
-            completedAt: "2026-12-20T00:01:00Z",
-            selectedPosture: "on_device_only",
-          },
-        });
-      }
       if (url === "/api/alerts") return makeJsonResponse(alertsState);
-      if (url === "/api/alerts/preferences" && method === "GET") {
-        return makeJsonResponse({ preferences: alertsState.preferences });
-      }
       if (url === "/api/alerts/preferences" && method === "POST") {
         const parsed = init?.body ? JSON.parse(String(init.body)) : MOCK_ALERT_PREFS;
         alertsState = { ...alertsState, preferences: parsed };
@@ -637,6 +621,9 @@ describe("Mercury Brain v2 Sovereign Desktop App", () => {
       if (url === "/api/oauth/providers") {
         return makeJsonResponse({ providers: MOCK_OAUTH_PROVIDERS, apps: MOCK_OAUTH_APPS });
       }
+      if (url === "/api/oauth/apps" && method === "POST") {
+        return makeJsonResponse({ ok: true, apps: MOCK_OAUTH_APPS });
+      }
       if (url === "/api/oauth/apps") return makeJsonResponse(MOCK_OAUTH_APPS);
       if (url === "/api/oauth/google_gmail/start" && method === "POST") {
         return makeJsonResponse({
@@ -649,6 +636,14 @@ describe("Mercury Brain v2 Sovereign Desktop App", () => {
         });
       }
       if (url === "/api/agent/threads") return makeJsonResponse({ threads: [] });
+      if (url === "/api/privacy" && method === "POST") {
+        return makeJsonResponse({ ok: true, privacy: JSON.parse(String(init?.body)) });
+      }
+      if (url === "/api/vault/switch") return makeJsonResponse({ ok: true, overview: MOCK_OVERVIEW });
+      if (url === "/api/import/noura") {
+        return makeJsonResponse({ ok: true, report: { imported_files: 3, scrubbed_secrets: 1 } });
+      }
+      if (url === "/api/connect/llm") return makeJsonResponse({ ok: true });
       if (url === "/api/privacy") {
         return makeJsonResponse({ storageMode: "this_mac", modelMode: "on_device_only", mcpSafeAppendOnly: true });
       }
@@ -798,96 +793,70 @@ describe("Mercury Brain v2 Sovereign Desktop App", () => {
     });
   });
 
-  it("lands on Today with Mercury Brain branding, logical 3-group exclusive accordion, and Living Brain right under Today", async () => {
-    render(<App />);
-
-    expect(await screen.findByTestId("lb-today-view")).toBeInTheDocument();
-    expect(screen.getByText("Mercury Brain")).toBeInTheDocument();
-    expect(screen.getAllByText("Tony's MacBook Pro").length).toBeGreaterThanOrEqual(1);
-    // Daily accordion is open by default while Knowledge is collapsed
-    expect(screen.getByTestId("lb-acc-daily")).toHaveClass("open");
-    expect(screen.getByTestId("lb-acc-knowledge")).not.toHaveClass("open");
-    // Proactive Radar strip surfaces live Rust alerts on Today
-    expect(screen.getByTestId("lb-today-proactive-strip")).toBeInTheDocument();
-
-    // Click Living Brain right under Today
-    fireEvent.click(screen.getByTestId("lb-nav-brain"));
+  it("opens the Living brain, lights what a search finds and remembers the motion setting", async () => {
+    open("graph/brain");
     expect(await screen.findByTestId("lb-brain-studio")).toBeInTheDocument();
     expect(screen.getByText("Mercury Living Brain")).toBeInTheDocument();
 
-    // Opening Knowledge accordion smoothly closes Daily (exclusive zero-scroll accordion!)
-    openAccordionSection("knowledge");
-    expect(screen.getByTestId("lb-acc-knowledge")).toHaveClass("open");
-    expect(screen.getByTestId("lb-acc-daily")).not.toHaveClass("open");
+    fireEvent.change(screen.getByPlaceholderText(/ask/i), { target: { value: "dora" } });
+    expect(await screen.findByText(/lit · 0\.4ms/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Motion"), { target: { value: "reduced" } });
+    expect(screen.getByLabelText("Motion")).toHaveValue("reduced");
+    expect(localStorage.getItem("mercury:motion")).toBe("reduced");
   });
 
-  it("launches 3-step Plug-and-Play Onboarding on first run with real app brand logos and completes into Today", async () => {
-    mockOnboardingCompleted = false;
-    render(<App />);
+  it("shows where the vault is, switches it and imports a zip", async () => {
+    const host = open("notes/vault");
+    expect(await screen.findByText(/on\s+Tony's MacBook Pro/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Export the vault" })).toHaveAttribute("href", "/api/export/noura");
 
-    expect(await screen.findByTestId("lb-onboarding-view")).toBeInTheDocument();
-    expect(screen.getByText(/Your private cognitive brain/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Folder"), { target: { value: "/tmp/other" } });
+    fireEvent.click(screen.getByRole("button", { name: "Use this folder" }));
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith("Using the vault in /Users/rainmaker/Mercury"));
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "/api/vault/switch",
+      expect.objectContaining({ body: JSON.stringify({ path: "/tmp/other" }) }),
+    );
 
-    // Step 1 -> Step 2 (Plug & Play Apps with official brand logos)
-    fireEvent.click(screen.getByTestId("lb-onboarding-next-1"));
-    expect(await screen.findByTestId("lb-onboard-oauth-google_gmail")).toBeInTheDocument();
-    expect(document.querySelector('[data-brand-logo="google_gmail"]')).not.toBeNull();
-
-    // Switch to On This Mac tab in onboarding and verify Apple Notes brand logo
-    fireEvent.click(screen.getByRole("tab", { name: /on this mac/i }));
-    expect(await screen.findByTestId("lb-onboard-mac-apple_notes")).toBeInTheDocument();
-    expect(document.querySelector('[data-brand-logo="apple_notes"]')).not.toBeNull();
-
-    // Step 2 -> Step 3 (Proactive Alerts) -> Finish into Today
-    fireEvent.click(screen.getByTestId("lb-onboarding-next-2"));
-    expect(await screen.findByText(/Make Mercury proactive with smart alerts/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("lb-onboarding-finish"));
-
-    expect(await screen.findByTestId("lb-today-view")).toBeInTheDocument();
+    const zip = new File(["PK"], "vault.zip");
+    zip.arrayBuffer = () => Promise.resolve(new Uint8Array([80, 75]).buffer);
+    fireEvent.change(screen.getByLabelText("Import a zip"), { target: { files: [zip] } });
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith("Imported 3 files and removed 1 secrets"));
   });
 
-  it("opens Proactive Alerts Center from topbar bell, shows real app logos, and executes/dismisses alerts", async () => {
-    render(<App />);
-    await screen.findByTestId("lb-today-view");
-
-    fireEvent.click(screen.getByTestId("lb-alerts-bell"));
-    expect(await screen.findByTestId("lb-alerts-drawer")).toBeInTheDocument();
-    expect(screen.getByTestId("lb-alert-card-task_due")).toBeInTheDocument();
+  it("lists alerts with app logos, runs and dismisses them, and saves what to watch", async () => {
+    const host = open("automations/alerts");
+    expect(await screen.findByTestId("lb-alert-card-task_due")).toBeInTheDocument();
     expect(screen.getByTestId("lb-alert-card-connector")).toBeInTheDocument();
+    expect(document.querySelector('[data-brand-logo="google_gmail"]')).not.toBeNull();
+    expect(host.alerts).toHaveBeenCalledWith(expect.objectContaining({ unreadCount: 2 }));
 
-    // Dismiss connector alert
-    fireEvent.click(screen.getAllByRole("button", { name: /dismiss connect gmail/i })[0]);
-    await waitFor(() => {
-      expect(globalThis.fetch).toHaveBeenCalledWith(
-        expect.stringContaining("/dismiss"),
-        expect.objectContaining({ method: "POST" }),
-      );
-    });
+    fireEvent.click(screen.getByRole("button", { name: "Complete Now" }));
+    await waitFor(() =>
+      expect(globalThis.fetch).toHaveBeenCalledWith("/api/tasks/task-1", expect.objectContaining({ method: "PATCH" })),
+    );
 
-    // Escape closes the Proactive Alerts Drawer cleanly
-    fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => {
-      expect(screen.queryByTestId("lb-alerts-drawer")).not.toBeInTheDocument();
-    });
+    fireEvent.click(screen.getByRole("button", { name: /dismiss connect gmail/i }));
+    await waitFor(() => expect(screen.queryByTestId("lb-alert-card-connector")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Restore 1 hidden" })).toBeInTheDocument();
 
-    // Collapsed accordion nav items are removed from keyboard Tab order and skip-link exists
-    expect(document.querySelector('a.skip-link[href="#main-content"]')).not.toBeNull();
-    const collapsedKnowledgeBtn = screen
-      .getByTestId("lb-acc-knowledge")
-      .querySelector<HTMLButtonElement>(".lb-nav-btn");
-    expect(collapsedKnowledgeBtn).toHaveAttribute("tabindex", "-1");
+    fireEvent.click(screen.getByRole("switch", { name: /^Meetings/ }));
+    await waitFor(() => expect(screen.getByRole("switch", { name: /^Meetings/ })).not.toBeChecked());
+
+    fireEvent.click(screen.getByRole("button", { name: /snooze/i }));
+    expect(await screen.findByText("Nothing needs you")).toBeInTheDocument();
   });
 
-  it("houses Connections & Apps and Proactive Alerts cleanly inside Settings with real brand logos and 1-click OAuth", async () => {
-    render(<App />);
-    await screen.findByTestId("lb-today-view");
+  it("opens Connections from an alert about an account", async () => {
+    const host = open("automations/alerts");
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Apps" }));
+    expect(host.go).toHaveBeenCalledWith("connections");
+    expect(await screen.findByTestId("lb-oauth-google_gmail")).toBeInTheDocument();
+  });
 
-    fireEvent.click(screen.getByTestId("lb-nav-settings"));
-    expect(await screen.findByTestId("lb-settings-view")).toBeInTheDocument();
-    expect(screen.getByText(/Mercury Brain Identity/i)).toBeInTheDocument();
-
-    // Connections & Apps tab inside Settings
-    fireEvent.click(screen.getByTestId("lb-settings-connections-tab"));
+  it("connects online accounts, shows apps on this Mac and tests the MCP tools", async () => {
+    open("connections");
     expect(await screen.findByTestId("lb-oauth-google_gmail")).toBeInTheDocument();
     expect(document.querySelector('[data-brand-logo="google_gmail"]')).not.toBeNull();
 
@@ -899,33 +868,48 @@ describe("Mercury Brain v2 Sovereign Desktop App", () => {
       );
     });
 
-    // Switch to On This Mac tab & verify Apple Notes logo
     fireEvent.click(screen.getByRole("tab", { name: /on this mac/i }));
     expect(await screen.findByText("Apple Notes")).toBeInTheDocument();
     expect(document.querySelector('[data-brand-logo="apple_notes"]')).not.toBeNull();
 
-    // Switch to MCP Clients tab and run 18-tool self-test
     fireEvent.click(screen.getByRole("tab", { name: /mcp clients/i }));
     expect(await screen.findByText("Claude Desktop")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /test 18 live mcp tools/i }));
     await waitFor(() => {
       expect(screen.getByText(/ask_mind/i)).toBeInTheDocument();
     });
-
-    // Proactive Alerts tab inside Settings
-    fireEvent.click(screen.getByTestId("lb-settings-alerts-tab"));
-    expect(await screen.findByTestId("lb-settings-alerts-panel")).toBeInTheDocument();
-
-    // OAuth & Enterprise tab inside Settings
-    fireEvent.click(screen.getByRole("button", { name: /OAuth & Enterprise/i }));
-    expect(await screen.findByText(/Plug-and-Play Browser OAuth Setup/i)).toBeInTheDocument();
   });
 
-  it("renders Mind & Ask, Link Capture, and answers via Personal Agent with citations", async () => {
-    render(<App />);
-    await screen.findByTestId("lb-today-view");
+  it("opens the tab of Connections that its address names", async () => {
+    open("connections/mcp");
+    expect(await screen.findByText("Claude Desktop")).toBeInTheDocument();
+  });
 
-    fireEvent.click(screen.getByTestId("lb-nav-mind"));
+  it("keeps the on-device lock and the model in Connections", async () => {
+    const host = open("connections/models");
+    const lock = await screen.findByRole("switch", { name: /Only use models on this computer/ });
+    expect(lock).toBeChecked();
+    fireEvent.click(lock);
+    await waitFor(() => expect(lock).not.toBeChecked());
+    expect(await screen.findByText("Ollama: running, 1 models")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Runs on"), { target: { value: "ollama" } });
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "qwen2.5:1.5b" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith("Model saved"));
+  });
+
+  it("saves the sign-in client of a provider", async () => {
+    const host = open("connections/sign-in");
+    expect(await screen.findByLabelText("Client ID")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Client ID"), { target: { value: "client-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith("Sign-in setup saved"));
+    expect(screen.getByLabelText("Client ID")).toHaveValue("");
+  });
+
+  it("captures a link and answers a question with citations", async () => {
+    open("graph/ask");
     expect(await screen.findByText("Your Mind, Sovereign on Disk")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: /link/i }));
@@ -949,34 +933,14 @@ describe("Mercury Brain v2 Sovereign Desktop App", () => {
     expect(screen.getByText(/search_local_mind/i)).toBeInTheDocument();
   });
 
-  it("opens Spotlight Cmd+K command palette with Hybrid RRF latency results", async () => {
-    render(<App />);
-    await screen.findByTestId("lb-today-view");
-
-    fireEvent.click(screen.getByTestId("lb-spotlight-trigger"));
-    expect(await screen.findByTestId("lb-command-palette")).toBeInTheDocument();
-
-    fireEvent.change(screen.getByLabelText(/Spotlight search and command input/i), {
-      target: { value: "dora" },
-    });
-    expect(await screen.findByText(/0\.42 ms · RRF/i)).toBeInTheDocument();
-    expect(screen.getAllByText("DORA Margin Guardrail").length).toBeGreaterThanOrEqual(2);
-  });
-
-  it("renders Hindsight Knowledge Graph with Constellation, Entities & Ontology, and CARA Reflect", async () => {
-    render(<App />);
-    await screen.findByTestId("lb-today-view");
-
-    openAccordionSection("knowledge");
-    fireEvent.click(screen.getByRole("button", { name: /knowledge graph/i }));
+  it("draws the knowledge graph, its entities and ontology, and reflects", async () => {
+    open("graph");
     expect(await screen.findByTestId("lb-graph-view")).toBeInTheDocument();
     expect(screen.getByText("Hindsight Knowledge Graph")).toBeInTheDocument();
 
-    // Switch to Entities & Ontology tab
     fireEvent.click(screen.getByRole("tab", { name: /entities & ontology/i }));
     expect(await screen.findByText("Controlled Ontology Vocabulary")).toBeInTheDocument();
 
-    // Trigger Hindsight Reflect
     fireEvent.click(screen.getByTestId("lb-hindsight-reflect-btn"));
     await waitFor(() => {
       expect(globalThis.fetch).toHaveBeenCalledWith(
@@ -986,12 +950,8 @@ describe("Mercury Brain v2 Sovereign Desktop App", () => {
     });
   });
 
-  it("shows Enterprise Brain Firewall preview, connects, pulls skills, and enforces explicit confirmation modal", async () => {
-    render(<App />);
-    await screen.findByTestId("lb-today-view");
-
-    openAccordionSection("automation");
-    fireEvent.click(screen.getByTestId("lb-nav-gateway"));
+  it("previews the firewall, connects, pulls skills and asks before sending a note", async () => {
+    const host = open("enterprise");
     expect(await screen.findByTestId("lb-enterprise-cloud-card")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Enterprise Brain" })).toBeInTheDocument();
     expect(await screen.findByTestId("lb-local-firewall-sandbox")).toBeInTheDocument();
@@ -1011,13 +971,9 @@ describe("Mercury Brain v2 Sovereign Desktop App", () => {
       );
     });
 
-    // Open Notes Studio -> Push note -> Mandatory Privacy Firewall preview -> Explicit Confirm & Send
-    openAccordionSection("knowledge");
-    fireEvent.click(screen.getAllByRole("button", { name: /notes studio/i })[0]);
-    const pushBtn = await screen.findByTestId("lb-notes-push-enterprise-btn");
-    fireEvent.click(pushBtn);
-
-    expect(await screen.findByTestId("lb-enterprise-push-modal")).toBeInTheDocument();
+    act(() => host.go("notes"));
+    fireEvent.click(await screen.findByTestId("lb-notes-push-enterprise-btn"));
+    expect(await screen.findByTestId("lb-enterprise-push-modal")).toHaveAttribute("open");
     expect(await screen.findByTestId("lb-firewall-preview")).toBeInTheDocument();
     expect(screen.getByText(/knee checkup/i)).toBeInTheDocument();
 
@@ -1026,16 +982,11 @@ describe("Mercury Brain v2 Sovereign Desktop App", () => {
     expect(screen.getByText(/Queued in Waiting/i)).toBeInTheDocument();
   });
 
-  it("renders Notes Studio checklists, Meetings Studio risks, and GenUI Canvas", async () => {
-    render(<App />);
-    await screen.findByTestId("lb-today-view");
-
-    openAccordionSection("knowledge");
-    fireEvent.click(screen.getAllByRole("button", { name: /notes studio/i })[0]);
+  it("ticks a checklist in Notes and puts the open note in the address", async () => {
+    const host = open("notes");
     expect(await screen.findByTestId("lb-notes-studio")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("lb-notes-preview-toggle"));
-    const checkbox = await screen.findByRole("checkbox");
-    fireEvent.click(checkbox);
+    fireEvent.click(await screen.findByRole("checkbox"));
     await waitFor(() => {
       expect(globalThis.fetch).toHaveBeenCalledWith(
         "/api/notes/note-dora/checklist/toggle",
@@ -1043,12 +994,37 @@ describe("Mercury Brain v2 Sovereign Desktop App", () => {
       );
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /meetings/i }));
+    fireEvent.click(document.querySelector(".note-list-card") as HTMLElement);
+    expect(host.open).toHaveBeenCalledWith("note-dora");
+  });
+
+  it("shows the risks of the meeting in the address", async () => {
+    open("meetings/open:mtg-1");
     expect(await screen.findByTestId("lb-meetings-view")).toBeInTheDocument();
     expect(screen.getByText("German legal review timing")).toBeInTheDocument();
+  });
 
-    openAccordionSection("automation");
-    fireEvent.click(screen.getByRole("button", { name: /genui canvas/i }));
+  it("draws the canvas from the vault", async () => {
+    open("graph/canvas");
     expect(await screen.findByText("Mercury Brain Overview")).toBeInTheDocument();
+  });
+
+  it("shows tasks and automations", async () => {
+    const host = open("tasks");
+    expect(await screen.findByText("Verify DORA pricing floor")).toBeInTheDocument();
+    act(() => host.go("automations"));
+    expect(await screen.findByRole("region", { name: "Immutable Orb Run Receipts" })).toBeInTheDocument();
+  });
+
+  it("sends the local header, and says why the vault could not be read", async () => {
+    vi.mocked(globalThis.fetch).mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ detail: "Sign in first." }), { status: 401 })),
+    );
+    open("notes");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sign in first.");
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "/api/overview",
+      expect.objectContaining({ headers: expect.objectContaining({ "X-Mercury": "local" }) }),
+    );
   });
 });

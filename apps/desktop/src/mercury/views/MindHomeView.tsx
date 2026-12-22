@@ -23,20 +23,7 @@ import {
   type PrivacySettings,
   type VaultOverview,
 } from "../api/client";
-
-export type AppTabId =
-  | "today"
-  | "brain"
-  | "mind"
-  | "notes"
-  | "meetings"
-  | "connections"
-  | "gateway"
-  | "genui"
-  | "graph"
-  | "tasks"
-  | "orbs"
-  | "settings";
+import type { Place } from "../places";
 
 interface MindHomeViewProps {
   overview: VaultOverview;
@@ -47,7 +34,7 @@ interface MindHomeViewProps {
   onConsumePendingPrompt?: () => void;
   onRefresh: () => void;
   onOpenNote: (noteId: string) => void;
-  onNavigate: (tab: AppTabId) => void;
+  onNavigate: (place: Place) => void;
   say: (msg: string) => void;
 }
 
@@ -670,7 +657,7 @@ export function MindHomeView({
                     className="btn sm"
                     onClick={() => {
                       if (ins.targetTab === "notes" && ins.itemId) onOpenNote(ins.itemId);
-                      else onNavigate(ins.targetTab as AppTabId);
+                      else onNavigate(ins.targetTab as Place);
                     }}
                   >
                     {ins.actionLabel} <ArrowRight size={12} />

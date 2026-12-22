@@ -1,0 +1,146 @@
+import { Cpu } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { client, type ConnectStatus, type PrivacySettings } from "../api/client";
+
+interface ModelsViewProps {
+  privacy: PrivacySettings;
+  onToggleLock: () => void;
+  say: (message: string) => void;
+}
+
+/** The model that answers questions about your vault, and the on-device lock. */
+export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
+  const [status, setStatus] = useState<ConnectStatus | null>(null);
+  const [provider, setProvider] = useState("rust-local");
+  const [endpoint, setEndpoint] = useState("http://127.0.0.1:11434");
+  const [model, setModel] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const next = await client.connectStatus();
+      setStatus(next);
+      setProvider(next.activeLlm.provider || "rust-local");
+      if (next.activeLlm.endpoint) setEndpoint(next.activeLlm.endpoint);
+      setModel(next.activeLlm.model ?? "");
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Couldn’t read the model setup.");
+    }
+  }, [say]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      await client.setLlmConfig({
+        provider,
+        endpoint: endpoint.trim() || undefined,
+        model: model.trim() || undefined,
+        api_key: apiKey.trim() || undefined,
+      });
+      setApiKey("");
+      say("Model saved");
+      await load();
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Couldn’t save the model.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="lb-page" data-testid="lb-models-view">
+      <section className="panel-card">
+        <label className="item-row">
+          <span>
+            <strong>Only use models on this computer</strong>
+            <span style={{ display: "block", color: "var(--ink-muted)" }}>
+              While this is on, the local server refuses every request to a cloud model.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={privacy.modelMode === "on_device_only"}
+            onChange={onToggleLock}
+          />
+        </label>
+      </section>
+      <form
+        className="panel-card"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void save();
+        }}
+      >
+        <h2 className="panel-title">
+          <Cpu size={15} /> Model for questions about your vault
+        </h2>
+        {status?.localLlms.length ? (
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {status.localLlms.map((server) => (
+              <span key={server.id} className={`chip ${server.online ? "pousse" : ""}`}>
+                {server.name}: {server.online ? `running, ${server.models.length} models` : "not running"}
+              </span>
+            ))}
+          </div>
+        ) : null}
+        <div className="field-grid">
+          <label className="field">
+            <span className="field-label">Runs on</span>
+            <select className="select" value={provider} onChange={(event) => setProvider(event.target.value)}>
+              <option value="rust-local">Built-in search answers, no model</option>
+              <option value="ollama">Ollama</option>
+              <option value="lmstudio">LM Studio</option>
+              <option value="anthropic">Anthropic</option>
+              <option value="custom">Another OpenAI-compatible server</option>
+            </select>
+          </label>
+          {provider !== "rust-local" ? (
+            <>
+              <label className="field">
+                <span className="field-label">Model</span>
+                <input
+                  type="text"
+                  className="input"
+                  spellCheck={false}
+                  value={model}
+                  onChange={(event) => setModel(event.target.value)}
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">Address</span>
+                <input
+                  type="text"
+                  className="input"
+                  spellCheck={false}
+                  value={endpoint}
+                  onChange={(event) => setEndpoint(event.target.value)}
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">API key (kept in your keychain)</span>
+                <input
+                  type="password"
+                  className="input"
+                  autoComplete="off"
+                  placeholder={status?.activeLlm.hasApiKey ? "Saved. Leave blank to keep it." : ""}
+                  value={apiKey}
+                  onChange={(event) => setApiKey(event.target.value)}
+                />
+              </label>
+            </>
+          ) : null}
+        </div>
+        <div>
+          <button type="submit" className="btn primary sm" disabled={busy}>
+            {busy ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

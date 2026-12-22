@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { BrainMotionMode } from "../views/SettingsView";
+import type { BrainMotionMode } from "../places";
 
 export interface NeuralNode {
   id: string;

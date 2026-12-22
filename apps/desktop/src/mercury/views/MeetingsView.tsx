@@ -22,6 +22,7 @@ import { EnterprisePushModal } from "./EnterprisePushModal";
 interface MeetingsViewProps {
   overview: VaultOverview;
   enterprise: EnterpriseStatus | null;
+  openId?: string | null;
   onRefresh: () => void;
   say: (msg: string) => void;
 }
@@ -52,8 +53,8 @@ function formatTimer(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-export function MeetingsView({ overview, enterprise, onRefresh, say }: MeetingsViewProps) {
-  const [selectedId, setSelectedId] = useState<string | null>(overview.meetings[0]?.id ?? null);
+export function MeetingsView({ overview, enterprise, openId = null, onRefresh, say }: MeetingsViewProps) {
+  const [selectedId, setSelectedId] = useState<string | null>(openId ?? overview.meetings[0]?.id ?? null);
   const [creating, setCreating] = useState(overview.meetings.length === 0);
 
   const [title, setTitle] = useState("");
@@ -75,6 +76,12 @@ export function MeetingsView({ overview, enterprise, onRefresh, say }: MeetingsV
       if (timerRef.current) window.clearInterval(timerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!openId) return;
+    setSelectedId(openId);
+    setCreating(false);
+  }, [openId]);
 
   const active = overview.meetings.find((m) => m.id === selectedId) ?? overview.meetings[0] ?? null;
 

@@ -4,7 +4,9 @@ import {pageChat} from './page-chat.js'
 import {artifactPage} from './artifacts.js'
 import {settingsPage} from './settings.js'
 import {canvasPage} from './canvas.js'
+import {mindPage} from './mind.js'
 import './editor.js'
+import './live.js'
 import './import-agent.js'
 import {dock} from "./dock.js"
 import {s,start} from './state.js'
@@ -13,7 +15,7 @@ import {guard} from './ui.js'
 import {shell,welcome,applyTheme} from './shell.js'
 import {chatPage} from './agents.js'
 
-const pages={pages:pageChat,marketplace:marketplacePage,brain:brainPage,artifacts:artifactPage,settings:settingsPage,canvas:canvasPage,agents:chatPage, rooms:chatPage}
+const pages={pages:pageChat,marketplace:marketplacePage,brain:brainPage,artifacts:artifactPage,settings:settingsPage,canvas:canvasPage,mind:mindPage,agents:chatPage, rooms:chatPage}
 function render() {
   if(!s.ws || s.busy) return welcome()
   if(host) {

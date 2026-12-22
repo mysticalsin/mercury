@@ -24,7 +24,7 @@ import {
   ConstellationCanvas,
   type ConstellationColorMode,
 } from "../components/ConstellationCanvas";
-import type { BrainMotionMode } from "./SettingsView";
+import type { BrainMotionMode } from "../places";
 
 interface GraphExplorerProps {
   overview: VaultOverview;

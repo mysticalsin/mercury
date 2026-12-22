@@ -473,24 +473,14 @@ export interface BatchPushOutcome {
   error?: string | null;
 }
 
-declare global {
-  interface Window {
-    __RAIN_API_BASE__?: string;
-  }
-}
-
-export function apiUrl(path: string): string {
-  const base = typeof window !== "undefined" ? (window.__RAIN_API_BASE__ ?? "") : "";
-  return `${base}${path}`;
-}
-
 async function apiReq<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await fetch(apiUrl(path), {
-    headers: {
-      ...(init.body && !(init.body instanceof Uint8Array) ? { "Content-Type": "application/json" } : {}),
-      ...(init.headers ?? {}),
-    },
+  const res = await fetch(path, {
     ...init,
+    headers: {
+      "X-Mercury": "local",
+      ...(init.body && !(init.body instanceof Uint8Array) ? { "Content-Type": "application/json" } : {}),
+      ...init.headers,
+    },
   });
   const text = await res.text();
   let data: unknown = null;
@@ -502,11 +492,8 @@ async function apiReq<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
   }
   if (!res.ok) {
-    const msg =
-      data && typeof data === "object" && "error" in data
-        ? String((data as { error: unknown }).error)
-        : `HTTP ${res.status}`;
-    throw new Error(msg);
+    const { detail, error } = (data ?? {}) as { detail?: string; error?: string };
+    throw new Error(detail || error || `The local server answered ${res.status}.`);
   }
   return data as T;
 }
@@ -608,7 +595,7 @@ export const client = {
       `/api/notes/${encodeURIComponent(targetNoteId)}/link-mention`,
       { method: "POST", body: JSON.stringify({ source_note_id: sourceNoteId }) },
     ),
-  // Halos Mac On-Device Connectors
+  // Apps on this Mac
   connectors: () => apiReq<{ platform: string; connectors: ConnectorDescriptor[] }>("/api/connectors"),
   updateConnector: (
     id: string,
@@ -640,7 +627,7 @@ export const client = {
         body: JSON.stringify({ removeSyncedCopies }),
       },
     ),
-  // Halos Pro Meetings
+  // Meetings
   meetings: () => apiReq<{ meetings: MeetingRecord[] }>("/api/meetings"),
   createMeeting: (body: {
     title: string;
@@ -661,7 +648,7 @@ export const client = {
       `/api/meetings/${encodeURIComponent(id)}/actions-to-tasks`,
       { method: "POST" },
     ),
-  // Halos Pro Personal Agent ("Ask your Mind")
+  // Questions about the vault
   agentThreads: () => apiReq<{ threads: ChatThread[] }>("/api/agent/threads"),
   askMind: (body: { prompt: string; threadId?: string; includeEnterprise?: boolean }) =>
     apiReq<{ ok: boolean; thread: ChatThread; reply: ChatMessage }>("/api/agent/ask", {
@@ -759,16 +746,11 @@ export const client = {
       method: "POST",
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
     }),
-  importNouraZip: async (bytes: Uint8Array) => {
-    const res = await fetch(apiUrl("/api/import/noura"), {
-      method: "POST",
-      headers: { "Content-Type": "application/zip" },
-      body: bytes as unknown as BodyInit,
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-    return data as { ok: boolean; report: { imported_files: number; scrubbed_secrets: number } };
-  },
+  importNouraZip: (bytes: Uint8Array) =>
+    apiReq<{ ok: boolean; report: { imported_files: number; scrubbed_secrets: number } }>(
+      "/api/import/noura",
+      { method: "POST", headers: { "Content-Type": "application/zip" }, body: bytes as BodyInit },
+    ),
   // Enterprise Department Brain Gateway
   enterpriseStatus: () => apiReq<EnterpriseStatus>("/api/enterprise/status"),
   enterpriseConnect: (serverUrl: string, token: string) =>
@@ -839,7 +821,7 @@ export const client = {
       body: JSON.stringify({ title, content }),
     }),
   attachmentUrl: (noteId: string, attId: string) =>
-    apiUrl(`/api/notes/${encodeURIComponent(noteId)}/attachments/${encodeURIComponent(attId)}`),
+    `/api/notes/${encodeURIComponent(noteId)}/attachments/${encodeURIComponent(attId)}`,
   // Hindsight Cognitive Ontology & Knowledge Graph
   hindsightGraph: () => apiReq<HindsightGraphPayload>("/api/hindsight/graph"),
   hindsightReflect: () =>
@@ -900,7 +882,7 @@ export const client = {
         body: JSON.stringify({ serverUrl, openBrowser }),
       },
     ),
-  // Proactive Alerts & Plug-and-Play Onboarding
+  // Alerts
   alerts: () => apiReq<ProactiveAlertsPayload>("/api/alerts"),
   dismissAlert: (id: string) =>
     apiReq<{ ok: boolean; alerts: ProactiveAlertsPayload }>(
@@ -919,7 +901,6 @@ export const client = {
     apiReq<{ ok: boolean; alerts: ProactiveAlertsPayload }>("/api/alerts/restore", {
       method: "POST",
     }),
-  alertPreferences: () => apiReq<{ preferences: AlertPreferences }>("/api/alerts/preferences"),
   saveAlertPreferences: (prefs: AlertPreferences) =>
     apiReq<{ ok: boolean; preferences: AlertPreferences; alerts?: ProactiveAlertsPayload }>(
       "/api/alerts/preferences",
@@ -928,16 +909,6 @@ export const client = {
         body: JSON.stringify(prefs),
       },
     ),
-  onboardingStatus: () => apiReq<OnboardingState>("/api/onboarding"),
-  completeOnboarding: (body: { skipped?: boolean; selectedPosture?: string } = {}) =>
-    apiReq<{ ok: boolean; onboarding: OnboardingState }>("/api/onboarding/complete", {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
-  resetOnboarding: () =>
-    apiReq<{ ok: boolean; onboarding: OnboardingState }>("/api/onboarding/reset", {
-      method: "POST",
-    }),
 };
 
 export interface OntologyLabelValue {
@@ -1149,7 +1120,6 @@ export interface ProactiveAlert {
     | "prep_meeting"
     | "open_graph"
     | "open_connections"
-    | "open_onboarding"
     | "link_mention"
     | "open_note"
     | string;
@@ -1168,12 +1138,3 @@ export interface ProactiveAlertsPayload {
   preferences: AlertPreferences;
   evaluatedAt: string;
 }
-
-export interface OnboardingState {
-  completed: boolean;
-  skipped: boolean;
-  completedAt?: string | null;
-  selectedPosture: string;
-}
-
-

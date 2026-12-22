@@ -25,9 +25,8 @@ import {
   type NeuralLink,
   type NeuralNode,
 } from "../components/NeuralBrainCanvas";
+import type { BrainMotionMode, Place } from "../places";
 import { EnterprisePushModal } from "./EnterprisePushModal";
-import type { AppTabId } from "./MindHomeView";
-import type { BrainMotionMode } from "./SettingsView";
 
 type BrainViewMode = "neural" | "orbit" | "matrix";
 type KindFilter = "all" | "note" | "meeting" | "task" | "observation" | "mental_model" | "skill";
@@ -36,8 +35,9 @@ interface BrainStudioViewProps {
   overview: VaultOverview;
   enterprise: EnterpriseStatus | null;
   motionMode: BrainMotionMode;
+  onChangeMotion: (mode: BrainMotionMode) => void;
   onOpenNote: (noteId: string) => void;
-  onNavigate: (tab: AppTabId) => void;
+  onNavigate: (place: Place) => void;
   onAskMind: (prompt: string) => void;
   onRefresh: () => void;
   say: (msg: string) => void;
@@ -62,6 +62,7 @@ export function BrainStudioView({
   overview,
   enterprise,
   motionMode,
+  onChangeMotion,
   onOpenNote,
   onNavigate,
   onAskMind,
@@ -280,6 +281,19 @@ export function BrainStudioView({
               ))}
             </div>
           ) : null}
+
+          <label className="motion-field">
+            Motion
+            <select
+              className="select"
+              value={motionMode}
+              onChange={(event) => onChangeMotion(event.target.value as BrainMotionMode)}
+            >
+              <option value="balanced">Balanced</option>
+              <option value="high">High</option>
+              <option value="reduced">Reduced</option>
+            </select>
+          </label>
 
           <button
             type="button"

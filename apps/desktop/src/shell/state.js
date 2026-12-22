@@ -38,8 +38,27 @@ export const draft=id=>{
   if (!s.drafts.has(id)) s.drafts.set(id,{text:'',attachments:[],delegate:'',skill:'',handoff:''})
   return s.drafts.get(id)
 }
-let renderer, settingUp=false, epoch=0, checking=false, lastUser=0, nextWelcomeCheck=0
+let renderer, settingUp=false, epoch=0, checking=false, writing=0, pushed=false, nextPoll=0, lastUser=0, nextWelcomeCheck=0
 export function afterDraw(fn) {s.callbacks.push(fn)}
+// A React root lives in [data-live]. Its page is redrawn around it. Detaching the
+// root would lose its focus, scroll positions and half-typed text.
+function paint(app,html) {
+  const live=$('[data-live]',app)
+  const next=document.createElement('template')
+  if(live)next.innerHTML=html
+  const slot=$('[data-live]',next.content)
+  if(slot)redrawAround(app,next.content,live,slot)
+  else app.innerHTML=html
+}
+function redrawAround(old,next,live,slot) {
+  if(old===live)return
+  const kept=[...old.children].find(el=>el.contains(live))
+  const nodes=[...next.childNodes], twin=nodes.find(el=>el.contains(slot)), at=nodes.indexOf(twin)
+  for(const el of [...old.childNodes])if(el!==kept)el.remove()
+  kept.before(...nodes.slice(0,at))
+  kept.after(...nodes.slice(at+1))
+  redrawAround(kept,twin,live,slot)
+}
 export function draw(reset=false) {
   if (!renderer) return
   const app=$('#app')
@@ -55,7 +74,7 @@ export function draw(reset=false) {
     scroll.set(el.dataset.scroll,[bottom?Infinity:el.scrollTop,el.scrollLeft])
   }
   $('#tip').hidden=true
-  app.innerHTML=renderer()
+  paint(app,renderer())
   s.renders++
   for (const el of $$('[data-scroll]',app)) {
     const prior=scroll.get(el.dataset.scroll)
@@ -151,6 +170,7 @@ export async function refresh(includeSession=false, background=false) {
 }
 export async function action(op, data, {nonce,session=false,reload=true}={}) {
   const wid=s.ws.id, generation=epoch
+  writing++
   try {
     const result=await api(path()+'/action/'+op,data,nonce)
     if(generation!==epoch)return result
@@ -161,7 +181,21 @@ export async function action(op, data, {nonce,session=false,reload=true}={}) {
     if (err.status===409) await refresh()
     if (err.status===0) offline(true)
     throw err
+  } finally {
+    writing--
+    settle()
   }
+}
+// The server announced a change. A command or check in flight reads it anyway,
+// so wait for that instead of loading the same workspace twice.
+export function changed() {
+  pushed=true
+  settle()
+}
+function settle() {
+  if(!pushed||writing||checking)return
+  pushed=false
+  check()
 }
 export function preference(group, values) {
   const previous=Object.fromEntries(Object.keys(values).map(k=>[k,s.ws[group][k]]))
@@ -289,7 +323,16 @@ async function check() {
     if (err.status===404) await switchWorkspace()
     else if (err.status===0) offline(true)
     else fail(err)
-  } finally {checking=false}
+  } finally {
+    checking=false
+    settle()
+  }
+}
+// Polling covers a missing stream, and changes made by another local server.
+function poll() {
+  if(s.streaming && performance.now()<nextPoll)return
+  nextPoll=performance.now()+1500
+  check()
 }
 export async function start(view) {
   renderer=view
@@ -311,4 +354,4 @@ window.addEventListener('hashchange',applyRoute)
 window.addEventListener('online',()=>s.ws?check():start(renderer))
 window.addEventListener('offline',()=>offline(true))
 document.addEventListener('visibilitychange',check)
-setInterval(check,380)
+setInterval(poll,380)

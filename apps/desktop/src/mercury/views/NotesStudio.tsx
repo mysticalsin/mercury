@@ -30,6 +30,7 @@ import {
   type NoteMentionsView,
   type VaultOverview,
 } from "../api/client";
+import { Modal } from "../components/Modal";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 
 interface NotesStudioProps {
@@ -1097,50 +1098,51 @@ export function NotesStudio({
 
       {/* Lock / Unlock AES-256-GCM Passphrase Dialog */}
       {lockModalMode ? (
-        <div className="modal-backdrop" role="dialog" aria-modal="true">
-          <div className="panel-card" style={{ width: 380 }}>
-            <h3 className="panel-title">
-              {lockModalMode === "lock" ? "Lock Note (AES-256-GCM)" : "Unlock Encrypted Note"}
-            </h3>
-            <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
-              {lockModalMode === "lock"
-                ? "Encrypts note content on disk using PBKDF2-HMAC-SHA256 + AES-256-GCM and excludes it from FTS5, vectors, MCP, and Enterprise."
-                : "Enter your passphrase to decrypt this note locally."}
-            </p>
-            <input
-              type="password"
-              className="input"
-              placeholder="Passphrase (min 4 characters)"
-              value={passphrase}
-              onChange={(e) => setPassphrase(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && void submitLock()}
-              autoFocus
-            />
-            {lockModalMode === "unlock" ? (
-              <label style={{ display: "flex", gap: 6, fontSize: 12 }}>
-                <input
-                  type="checkbox"
-                  checked={persistUnlock}
-                  onChange={(e) => setPersistUnlock(e.target.checked)}
-                />
-                <span>Remove lock permanently on disk</span>
-              </label>
-            ) : null}
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-              <button type="button" className="btn ghost sm" onClick={() => setLockModalMode(null)}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn primary sm"
-                disabled={passphrase.length < 4}
-                onClick={() => void submitLock()}
-              >
-                {lockModalMode === "lock" ? "Encrypt & Lock" : "Unlock"}
-              </button>
-            </div>
+        <Modal
+          label={lockModalMode === "lock" ? "Lock note" : "Unlock note"}
+          onClose={() => setLockModalMode(null)}
+        >
+          <h3 className="panel-title">
+            {lockModalMode === "lock" ? "Lock Note (AES-256-GCM)" : "Unlock Encrypted Note"}
+          </h3>
+          <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
+            {lockModalMode === "lock"
+              ? "Encrypts note content on disk using PBKDF2-HMAC-SHA256 + AES-256-GCM and excludes it from FTS5, vectors, MCP, and Enterprise."
+              : "Enter your passphrase to decrypt this note locally."}
+          </p>
+          <input
+            type="password"
+            className="input"
+            placeholder="Passphrase (min 4 characters)"
+            value={passphrase}
+            onChange={(e) => setPassphrase(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && void submitLock()}
+            autoFocus
+          />
+          {lockModalMode === "unlock" ? (
+            <label style={{ display: "flex", gap: 6, fontSize: 12 }}>
+              <input
+                type="checkbox"
+                checked={persistUnlock}
+                onChange={(e) => setPersistUnlock(e.target.checked)}
+              />
+              <span>Remove lock permanently on disk</span>
+            </label>
+          ) : null}
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <button type="button" className="btn ghost sm" onClick={() => setLockModalMode(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn primary sm"
+              disabled={passphrase.length < 4}
+              onClick={() => void submitLock()}
+            >
+              {lockModalMode === "lock" ? "Encrypt & Lock" : "Unlock"}
+            </button>
           </div>
-        </div>
+        </Modal>
       ) : null}
 
       {pushOpen && enterprise?.connected ? (

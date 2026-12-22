@@ -1,3 +1,4 @@
+import {liveReply,replying} from './live.js'
 import {invoiceCard,invoiceReference,invoiceCanRetry} from './invoices.js'
 import {roomLink} from './room-review.js'
 import {assign,roomTaskCard} from './room-tasks.js'
@@ -159,6 +160,7 @@ function responseText(j){
   return prose(j.result)
 }
 function progress(j){
+  if(replying(j.id))return 'Replying…'
   if(j.status==='running')return 'Thinking…'
   return ({
     chat:'Waiting for the previous reply in this chat.',
@@ -186,7 +188,7 @@ function runCard(j,kind) {
     ${j.answer?`<div class="bubble">${h(j.asked||j.question)}</div><div class="bubble sent">${h(j.answer)}</div>`:''}
     ${showSteps?steps(j):''}
     ${running?`<div class="thinking flex" role="status">${face(get(j.agent),18)}<span>${progress(j)}</span>
-      ${mine(j)?ib('Square','Stop','stop',j.id,'',13):''}</div>`:''}
+      ${mine(j)?ib('Square','Stop','stop',j.id,'',13):''}</div>${liveReply(j.id)}`:''}
     ${workCards(j)}
     ${browseProgress(j)}
     ${j.status==='waiting'?requestCard(j):''}

@@ -28,7 +28,6 @@ import { AppBrandTile } from "../components/BrandIcons";
 interface ConnectionsViewProps {
   onRefresh: () => void;
   onOpenSettings?: () => void;
-  embedded?: boolean;
   initialSection?: "oauth" | "mac" | "mcp";
   say: (msg: string) => void;
 }
@@ -45,7 +44,6 @@ function formatPlatform(os: string): string {
 export function ConnectionsView({
   onRefresh,
   onOpenSettings,
-  embedded = false,
   initialSection = "oauth",
   say,
 }: ConnectionsViewProps) {
@@ -369,40 +367,7 @@ export function ConnectionsView({
   const connectedOAuthCount = oauthProviders.filter((p) => p.connected).length;
 
   return (
-    <div className={embedded ? "connections-embedded" : "lb-page"} data-testid="lb-connections-view">
-      {embedded ? (
-        <div className="panel-head" style={{ flexWrap: "wrap", gap: 10 }}>
-          <div className="seg-tabs" role="tablist" aria-label="Connections categories">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={section === "oauth"}
-              className={`seg-tab ${section === "oauth" ? "active" : ""}`}
-              onClick={() => setSection("oauth")}
-            >
-              Online Accounts ({connectedOAuthCount}/{oauthProviders.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={section === "mac"}
-              className={`seg-tab ${section === "mac" ? "active" : ""}`}
-              onClick={() => setSection("mac")}
-            >
-              On This Mac ({connectors.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={section === "mcp"}
-              className={`seg-tab ${section === "mcp" ? "active" : ""}`}
-              onClick={() => setSection("mcp")}
-            >
-              MCP Clients
-            </button>
-          </div>
-        </div>
-      ) : (
+    <div className="lb-page" data-testid="lb-connections-view">
         <header className="view-header">
           <div>
             <h1>Plug-and-Play Connections</h1>
@@ -444,7 +409,7 @@ export function ConnectionsView({
             </div>
             {onOpenSettings ? (
               <button type="button" className="btn sm" onClick={onOpenSettings}>
-                <Settings size={13} /> OAuth &amp; Models
+                <Settings size={13} /> Sign-in setup
               </button>
             ) : null}
             <button type="button" className="btn sm" onClick={() => void load()}>
@@ -452,7 +417,6 @@ export function ConnectionsView({
             </button>
           </div>
         </header>
-      )}
 
       {loadError ? (
         <div className="panel-card" style={{ borderColor: "var(--danger-border)" }}>
