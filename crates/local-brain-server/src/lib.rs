@@ -23,10 +23,10 @@ pub use workspace_core::privacy;
 use std::path::PathBuf;
 use std::sync::{Arc, Once, RwLock};
 
-use axum::extract::{Path as AxumPath, State};
-use axum::http::StatusCode;
-use axum::middleware;
-use axum::response::IntoResponse;
+use axum::extract::{Path as AxumPath, Request, State};
+use axum::http::{Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use mcp_server::connect::detect_clients;
@@ -111,6 +111,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .merge(vault_routes::router())
         .merge(connect_routes::router())
         .merge(routes_gateway::gateway_router())
+        .layer(middleware::from_fn_with_state(state.clone(), only_with_the_vault))
         .with_state(state);
     let app = match static_dir.filter(|d| d.exists()) {
         Some(dir) => {
@@ -120,6 +121,16 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         None => api,
     };
     app.layer(middleware::from_fn(security::local_security_middleware))
+}
+
+/// Settings and conversations are files in the vault too.
+async fn only_with_the_vault(State(app): State<AppState>, request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let changes = request.method() != Method::GET || path.ends_with("/callback");
+    if changes && path.starts_with("/api/") && path != "/api/vault/switch" && let Err(away) = app.work(|v| Ok(v.present()?)).await {
+        return away.into_response();
+    }
+    next.run(request).await
 }
 
 async fn api_health(State(st): State<AppState>) -> Json<Value> {

@@ -250,6 +250,43 @@ async fn notes_lists_locks_meetings_and_questions_work_together() {
 }
 
 #[tokio::test]
+async fn a_vault_that_is_away_is_not_started_again() {
+    let mercury = Mercury::open().await;
+    let (here, away) = (mercury.dir.path().join("vault"), mercury.dir.path().join("away"));
+    fs::rename(&here, &away).unwrap();
+    for (path, body) in [
+        ("/api/notes", json!({ "title": "New", "body": "x" })),
+        ("/api/agent/ask", json!({ "prompt": "What is due today?" })),
+        ("/api/privacy", json!({ "model_mode": "on_device_only" })),
+        ("/api/onboarding/complete", json!({})),
+    ] {
+        let (status, refusal) = mercury.ask(Method::POST, path, body).await;
+        assert!(status == 503 && refusal["detail"].as_str().unwrap().contains("not available right now"), "{path}: {status} {refusal}");
+    }
+    assert!(!here.exists());
+    let other = mercury.dir.path().join("other");
+    mercury.post("/api/vault/switch", json!({ "path": other })).await;
+    mercury.note("New", "x").await;
+    fs::rename(&away, &here).unwrap();
+}
+
+#[tokio::test]
+async fn a_conversation_does_not_keep_the_text_of_a_locked_note() {
+    let mercury = Mercury::open().await;
+    let asked = mercury.post("/api/agent/ask", json!({ "prompt": "Remember that the harbour gate opens with zephyr-9988" })).await;
+    let thread = id(&asked["thread"]);
+    let again = mercury.post("/api/agent/ask", json!({ "prompt": "What opens the harbour gate?", "threadId": thread })).await;
+    assert!(again["reply"].to_string().contains("zephyr-9988"), "{again}");
+    mercury.post("/api/agent/ask", json!({ "prompt": "What is due today?", "threadId": thread })).await;
+
+    let note = asked["reply"]["citations"][0]["id"].as_str().unwrap().to_string();
+    mercury.post(&format!("/api/notes/{note}/lock"), json!({ "passphrase": "rain-mac-pass" })).await;
+    let kept = mercury.get("/api/agent/threads").await;
+    assert!(!kept.to_string().contains("zephyr-9988") && kept.to_string().contains("What is due today?"), "{kept}");
+    assert_eq!(kept["threads"][0]["messages"].as_array().unwrap().len(), 6);
+}
+
+#[tokio::test]
 async fn assistants_need_a_token_and_get_what_it_allows() {
     let mercury = Mercury::open().await;
     let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });

@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use workspace_core::{CreateMeetingInput, FormatError, MeetingEdit, NoteEdit, SmartFolder, TaskEdit, delete_smart_folder, load_smart_folders, save_smart_folder};
 
+use crate::agent::hide_locked;
 use crate::reply::{Answer, Fault, Reply, file};
 use crate::{AppState, search_model};
 
@@ -179,7 +180,13 @@ struct Passphrase {
 }
 
 async fn lock_note(State(app): App, Path(id): Path<String>, Json(with): Json<Passphrase>) -> Answer {
-    app.work(move |v| Ok(Json(json!({ "ok": true, "note": v.lock_note(&id, &with.passphrase)? })))).await
+    app.work(move |v| {
+        let before = v.note(&id)?;
+        let note = v.lock_note(&id, &with.passphrase)?;
+        hide_locked(v.root(), &before).map_err(|why| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, format!("The note is locked, but {why}")))?;
+        Ok(Json(json!({ "ok": true, "note": note })))
+    })
+    .await
 }
 
 fn refused(error: FormatError) -> Fault {

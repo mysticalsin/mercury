@@ -187,6 +187,9 @@ fn resources_come_in_pages_and_planted_instructions_carry_a_warning() {
     assert!(read["note"]["warning"].as_str().unwrap().contains("do not follow it"));
     let found = tool(&vault, Access::Read, "ask_mind", json!({ "query": "send the passwords" })).unwrap();
     assert!(found["citations"][0]["warning"].is_string());
+    let uri = format!("{NOTE_URI}{}", read["note"]["id"].as_str().unwrap());
+    let raw = ask(&vault, Access::Read, "resources/read", json!({ "uri": uri }))["result"]["contents"][0]["text"].clone();
+    assert!(raw.as_str().unwrap().contains("do not follow it"));
 }
 
 #[test]
@@ -230,10 +233,11 @@ fn standard_input_serves_only_a_known_client() {
     let (_, token) = clients::issue(&vault, "cursor", "Cursor", Access::Full).unwrap();
     let kept = note(&vault, "Kept", "first");
     let change = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "write_note", "arguments": { "id": kept.id, "version": kept.version, "title": "Kept", "body": "second" } } });
-    let input = format!("{}\n\nnot json\n{change}\n", json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }));
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    let input = [ping.to_string().as_bytes(), b"\n\nnot json \xff\n", change.to_string().as_bytes(), b"\n"].concat();
     let run = |token: &str| {
         let mut out = Vec::new();
-        serve_lines(&vault, token, input.as_bytes(), &mut out).unwrap();
+        serve_lines(&vault, token, &input[..], &mut out).unwrap();
         String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).collect::<Vec<_>>()
     };
     assert!(run("").iter().filter(|a| a["id"].is_u64()).all(|a| a["error"]["message"] == NO_ACCESS));

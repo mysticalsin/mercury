@@ -264,7 +264,8 @@ fn explained(status: u16, answer: &Value) -> Fault {
         ("payload_too_large", _) | (_, 413) => "This text is too long for the department server. Send a shorter part of it.".into(),
         ("nothing_left_after_firewall", _) => "The privacy check removed every line, so nothing was sent.".into(),
         ("sensitivity_flags_pending", _) => "The privacy check found passages that may be sensitive. Look at them and confirm before you send.".into(),
-        ("invalid_target_brain", _) | (_, 404) => "This department brain is not open to you any more.".into(),
+        ("invalid_target_brain", _) => "This department brain is not open to you any more.".into(),
+        (_, 404) if reason.is_none() => "This department brain is not open to you any more.".into(),
         (_, 429) => "The department server is receiving too many requests. Wait a minute and try again.".into(),
         _ => reason.map_or_else(|| format!("The department server refused this ({}).", if code.is_empty() { status.to_string() } else { code.into() }), str::to_string),
     };
@@ -404,6 +405,12 @@ pub async fn push_to_enterprise(vault: &WorkspaceVault, req: EnterprisePushReque
     let mut answer = call(&config.server_url, &token, Method::POST, "/v1/personal/push-to-enterprise", Some(body)).await?;
     if let Some(excluded) = answer["firewall"]["excludedSegments"].as_array_mut() {
         excluded.splice(0..0, checked.excluded_segments.iter().map(|s| json!(s)));
+    }
+    let made = |list: &Value| list.as_array().is_some_and(|l| !l.is_empty());
+    if !req.dry_run && answer["proposalId"].is_null() && !made(&answer["createdObjects"]) && answer["retainedMemoriesCount"].as_u64().unwrap_or(0) == 0 {
+        let reasons: Vec<String> = answer["structured"]["warnings"].as_array().into_iter().flatten().filter_map(|w| Some(w.as_str()?.replace('_', " "))).collect();
+        let why = if reasons.is_empty() { "It may already have this text".into() } else { reasons.join(". ") };
+        return Err(refuse(format!("The department server took the text but added nothing: {why}.")).with("code", "nothing_created"));
     }
     if !req.dry_run {
         let text = |key: &str| answer[key].as_str().map(str::to_string);

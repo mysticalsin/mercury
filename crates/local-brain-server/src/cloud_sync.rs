@@ -27,7 +27,7 @@ pub struct CloudSyncReport {
     pub synced_new: usize,
     pub updated_existing: usize,
     pub removed: usize,
-    /// Copies with text that reads like orders to an assistant. Assistants are not shown it.
+    /// Copies with text that reads like orders to an assistant.
     pub quarantined: usize,
     pub watermark: Option<String>,
     pub message: String,
@@ -130,7 +130,7 @@ async fn sync_with(vault: &WorkspaceVault, provider: OAuthProvider, api: &Api) -
     let report = outcome?;
     let mut message = format!("{}: {}", provider.display_name(), report.message);
     if quarantined > 0 {
-        message += &format!(" {quarantined} with text that reads like orders to an assistant. Assistants are not shown it.");
+        message += &format!(" {quarantined} with text that reads like orders to an assistant. Ask leaves it out, and connected assistants get a warning with it.");
     }
     if more {
         message += " There is more. The next sync goes on from here.";
