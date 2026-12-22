@@ -87,7 +87,8 @@ pub fn run() {
         .expect("Mercury could not start");
     app.run(|app, event| match event {
         #[cfg(target_os = "macos")]
-        RunEvent::Reopen { has_visible_windows: false, .. } => windows::show_main(app),
+        // The dock and notch windows count as visible, so macOS would leave the workspace closed.
+        RunEvent::Reopen { .. } => windows::show_main(app),
         // Closing the last window leaves Mercury in the menu bar.
         RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
         RunEvent::Exit => shell(app).save(),
