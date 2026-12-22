@@ -150,14 +150,18 @@ impl Splitter {
         self.speaking.then_some(&self.audio)
     }
 
-    pub fn finish(&mut self) -> Option<Piece> {
+    /// What is left, which can be two pieces when the last frame fills one.
+    pub fn finish(&mut self) -> Vec<Piece> {
         let mut rest = std::mem::take(&mut self.rest);
-        let mut last = None;
+        let mut out = vec![];
         if !rest.is_empty() {
             rest.resize(FRAME, 0.0);
-            last = self.frame(&rest);
+            out.extend(self.frame(&rest));
         }
-        last.or_else(|| self.speaking.then(|| self.cut(self.levels.len(), false)))
+        if self.speaking {
+            out.push(self.cut(self.levels.len(), false));
+        }
+        out
     }
 }
 
@@ -217,6 +221,14 @@ mod tests {
             assert!((4.55..=4.7).contains(&into), "cut {into} s into a sentence");
         }
         assert!(pieces.last().unwrap().1 > 93.9);
+    }
+
+    #[test]
+    fn the_last_words_are_kept_when_they_fill_a_piece() {
+        // The last, shorter frame makes this speech exactly as long as a piece may be.
+        let rest = MEETING.most as f64 / 50.0 - 24.1 - 0.005;
+        let pieces = split(MEETING, &[noise(24.0, -20.0), noise(0.1, -40.0), noise(rest, -20.0)]);
+        assert!(pieces.last().unwrap().1 > 27.99, "{pieces:?}");
     }
 
     #[test]

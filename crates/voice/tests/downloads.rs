@@ -182,6 +182,21 @@ async fn a_stopped_download_reports_progress_and_continues_after_a_restart() {
 }
 
 #[tokio::test]
+async fn a_download_waits_for_a_check_that_was_just_stopped() {
+    let (base, _) = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    // The check of a large file holds it a moment longer than the person who stopped it waits.
+    let held = std::fs::File::create(dir.path().join("steady.part")).unwrap();
+    held.lock().unwrap();
+    let models = Models::from_source(dir.path(), catalogue("steady", None), &base);
+    models.download("test").unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    drop(held);
+    let last = settle(&models).await;
+    assert_eq!(last.status, Status::Installed, "{:?}", last.error);
+}
+
+#[tokio::test]
 async fn deleting_removes_a_model_and_a_running_download() {
     let (base, _) = server().await;
     let dir = tempfile::tempdir().unwrap();

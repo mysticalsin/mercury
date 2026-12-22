@@ -18,6 +18,8 @@ use crate::split::{Detector, FRAME, MEETING, Piece, Splitter, level};
 
 const PER_MS: u64 = RATE as u64 / 1000;
 const DAY: u64 = 24 * 3600 * RATE as u64;
+/// The most sound a power failure may cost.
+const FLUSH: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -225,6 +227,8 @@ struct Inner {
     /// Position of the last voice, in samples.
     voice: u64,
     told: Option<Instant>,
+    /// Tells a second process that this recording is alive. The system lets go of it after a crash.
+    lock: Option<File>,
 }
 
 impl Inner {
@@ -240,6 +244,9 @@ impl Inner {
     }
 
     fn refresh(&mut self) {
+        if matches!(self.state.status, Status::Done | Status::Failed) {
+            return;
+        }
         let samples = self.tracks.iter().map(|t| t.samples).max().unwrap_or(0);
         self.state.recorded = samples / PER_MS;
         self.state.lines = self.lines.len();
@@ -257,11 +264,9 @@ struct Meeting {
     dir: PathBuf,
     inner: Mutex<Inner>,
     wake: Condvar,
-    /// Cancelled when the recording is deleted. Nothing is written afterwards.
+    /// Cancelled when the recording is deleted or Mercury quits. Only sound that already arrived is written afterwards.
     gone: CancellationToken,
     notify: Notify,
-    /// Tells a second process that this recording is alive. The system lets go of it after a crash.
-    _lock: File,
 }
 
 impl Meeting {
@@ -275,15 +280,20 @@ impl Meeting {
         inner.state.clone()
     }
 
-    /// Saves and announces a change of status.
-    fn publish(&self, inner: &mut Inner) -> Result<State> {
+    /// Saves and announces a change of status. An older state on disk does no harm: until the end every status there
+    /// means that the recording can be recovered.
+    fn publish(&self, inner: &mut Inner) -> State {
         inner.refresh();
-        save(&self.dir, &inner.state)?;
-        (self.notify)(Event::Meeting(inner.state.clone()));
-        Ok(inner.state.clone())
+        if !self.gone.is_cancelled() {
+            if let Err(error) = save(&self.dir, &inner.state) {
+                tracing::error!("meeting {}: {error}", inner.state.id);
+            }
+            (self.notify)(Event::Meeting(inner.state.clone()));
+        }
+        inner.state.clone()
     }
 
-    fn end(&self, inner: &mut Inner, by: Ending) -> Result<State> {
+    fn end(&self, inner: &mut Inner, by: Ending) -> State {
         for i in 0..2 {
             if let Some((_, mut resampler)) = inner.tracks[i].input.take() {
                 let _ = inner.tracks[i].write(&resampler.finish());
@@ -297,13 +307,20 @@ impl Meeting {
         self.publish(inner)
     }
 
-    fn end_if_silent(&self, inner: &mut Inner) -> Result<()> {
+    fn end_if_silent(&self, inner: &mut Inner) {
         inner.refresh();
         let limit = inner.state.stop_after_silence.unwrap_or(u64::MAX);
         if inner.state.status == Status::Recording && inner.state.silent >= limit {
-            self.end(inner, Ending::Silence)?;
+            self.end(inner, Ending::Silence);
         }
-        Ok(())
+    }
+
+    /// Lets go of the recording without finishing it.
+    fn abandon(&self) {
+        // Taking the lock first means no write is under way.
+        let _inner = self.lock();
+        self.gone.cancel();
+        self.wake.notify_all();
     }
 
     /// `at` is where this audio starts in recorded milliseconds. Without it the arrival time decides.
@@ -331,8 +348,10 @@ impl Meeting {
         let start = at.map_or(inner.elapsed() - length, |at| at as f64);
         let track = &mut inner.tracks[speaker as usize];
         let gap = start - track.next;
-        let gap = if gap > if at.is_some() { 100.0 } else { 1_000.0 } { (gap * PER_MS as f64) as u64 } else { 0 };
-        if track.samples.saturating_add(gap) + samples.len() as u64 > DAY {
+        // Arrival times vary, except that nothing can delay the first sound of a source but the source itself.
+        let slack = if at.is_some() || track.samples == 0 { 100.0 } else { 1_000.0 };
+        let gap = if gap > slack { (gap * PER_MS as f64) as u64 } else { 0 };
+        if track.samples.saturating_add(gap).saturating_add(samples.len() as u64) > DAY {
             return Err(Error::Invalid("A recording can be at most 24 hours long.".into()));
         }
         if track.input.as_ref().is_none_or(|(rate, _)| *rate != shape.rate) {
@@ -346,7 +365,7 @@ impl Meeting {
         });
         if let Err(error) = written {
             inner.state.error = Some(format!("The recording stopped because the audio could not be saved: {error}."));
-            return self.end(inner, Ending::Disk);
+            return Ok(self.end(inner, Ending::Disk));
         }
         track.next += length + if gap > 0 { start - track.next } else { 0.0 };
         track.rest.extend_from_slice(&audio);
@@ -359,7 +378,7 @@ impl Meeting {
             }
         }
         inner.state.levels[speaker as usize] = (1.0 + level(samples) / 60.0).clamp(0.0, 1.0);
-        self.end_if_silent(inner)?;
+        self.end_if_silent(inner);
         self.wake.notify_all();
         if inner.told.is_none_or(|t| t.elapsed() > Duration::from_millis(500)) {
             inner.told = Some(Instant::now());
@@ -385,40 +404,58 @@ impl Meeting {
             inner.since = Some(Instant::now());
         }
         inner.state.status = to;
-        self.publish(&mut inner)
+        Ok(self.publish(&mut inner))
     }
 
-    fn work(&self, engine: &dyn Engine) {
-        let result = self.listen(engine);
+    /// Saves the outcome and lets go of the files. None when nobody wants it any more.
+    fn close(&self, result: Result<()>) -> Option<State> {
         let mut inner = self.lock();
         if self.gone.is_cancelled() {
-            return;
+            return None;
         }
         inner.refresh();
-        match result {
-            Ok(()) => {
-                inner.state.transcribed = inner.state.recorded;
-                inner.state.status = Status::Done;
-                if !inner.state.keep_audio {
-                    erase(&self.dir);
-                    for track in &mut inner.tracks {
-                        track.samples = 0;
-                    }
-                    let recorded = inner.state.recorded;
-                    inner.refresh();
-                    inner.state.recorded = recorded;
+        inner.state.status = Status::Done;
+        let result = result.and_then(|()| {
+            inner.state.transcribed = inner.state.recorded;
+            save(&self.dir, &inner.state)?;
+            // Only now can nothing need the audio again.
+            if !inner.state.keep_audio {
+                erase(&self.dir)?;
+                inner.state.audio_bytes = 0;
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            inner.state.status = Status::Failed;
+            inner.state.error = Some(error.to_string());
+            if let Err(error) = save(&self.dir, &inner.state) {
+                tracing::error!("meeting {}: {error}", inner.state.id);
+            }
+        }
+        inner.lock = None;
+        Some(inner.state.clone())
+    }
+
+    /// Flushes the audio every few seconds, in case the power fails. A slow model can keep the worker busy for minutes,
+    /// so this has a thread of its own.
+    fn flush(&self) {
+        let recording = |inner: &mut Inner| {
+            matches!(inner.state.status, Status::Recording | Status::Paused) && !self.gone.is_cancelled()
+        };
+        let mut inner = self.lock();
+        let files: Vec<File> = inner.tracks.iter().filter_map(|t| t.file.try_clone().ok()).collect();
+        let mut more = true;
+        while more {
+            inner = self.wake.wait_timeout_while(inner, FLUSH, recording).expect("meeting").0;
+            more = recording(&mut inner);
+            drop(inner);
+            for file in &files {
+                if let Err(error) = file.sync_data() {
+                    tracing::error!("meeting audio: {error}");
                 }
             }
-            Err(error) => {
-                inner.state.status = Status::Failed;
-                inner.state.error = Some(error.to_string());
-            }
+            inner = self.lock();
         }
-        let state = inner.state.clone();
-        if let Err(error) = save(&self.dir, &state) {
-            tracing::error!("meeting {}: {error}", state.id);
-        }
-        (self.notify)(Event::Meeting(state));
     }
 
     /// Reads both sides from disk until the recording has ended and nothing is left.
@@ -428,7 +465,7 @@ impl Meeting {
             let inner = self.lock();
             for speaker in Speaker::ALL {
                 let path = self.dir.join(speaker.file());
-                let file = OpenOptions::new().read(true).write(true).open(path).map_err(unreadable)?;
+                let file = File::open(path).map_err(unreadable)?;
                 let from = inner.tracks[speaker as usize].through;
                 readers.push(Reader { speaker, file, at: from, splitter: Splitter::new(MEETING, from) });
             }
@@ -446,14 +483,7 @@ impl Meeting {
             Ok(())
         };
         let mut result = Ok(());
-        let mut synced = Instant::now();
         loop {
-            if synced.elapsed() > Duration::from_secs(5) {
-                for reader in &readers {
-                    let _ = reader.file.sync_data();
-                }
-                synced = Instant::now();
-            }
             let (side, count) = match self.next(&readers)? {
                 Step::Wait => continue,
                 Step::Read(side, count) => (side, count),
@@ -473,7 +503,7 @@ impl Meeting {
         result?;
         for reader in &mut readers {
             let last = reader.splitter.finish();
-            say(reader, last.into_iter().collect())?;
+            say(reader, last)?;
         }
         Ok(())
     }
@@ -498,7 +528,7 @@ impl Meeting {
             let (guard, timeout) = self.wake.wait_timeout(inner, Duration::from_secs(1)).expect("meeting");
             inner = guard;
             if timeout.timed_out() {
-                self.end_if_silent(&mut inner)?;
+                self.end_if_silent(&mut inner);
                 return Ok(Step::Wait);
             }
         }
@@ -577,10 +607,16 @@ fn save(dir: &Path, state: &State) -> Result<()> {
     write().map_err(|e| Error::io("The recording could not be saved", e))
 }
 
-fn erase(dir: &Path) {
+fn erase(dir: &Path) -> Result<()> {
     for speaker in Speaker::ALL {
-        let _ = fs::remove_file(dir.join(speaker.file()));
+        match fs::remove_file(dir.join(speaker.file())) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(Error::io("The audio could not be deleted", e));
+            }
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 /// Lines, how far each side is transcribed and the length of the file up to the last complete record.
@@ -596,9 +632,26 @@ fn read_transcript(dir: &Path) -> (Vec<Line>, [u64; 2], u64) {
     (lines, through, length)
 }
 
+fn lock_file(dir: &Path) -> Option<File> {
+    OpenOptions::new().create(true).append(true).open(dir.join("lock")).ok()
+}
+
+/// A recorder keeps its lock. Whoever only looks holds it for an instant, which is worth waiting for.
 fn take_lock(dir: &Path) -> Option<File> {
-    let file = OpenOptions::new().create(true).append(true).open(dir.join("lock")).ok()?;
-    file.try_lock().ok().map(|()| file)
+    let file = lock_file(dir)?;
+    let started = Instant::now();
+    while file.try_lock().is_err() {
+        if started.elapsed() > Duration::from_millis(300) {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Some(file)
+}
+
+/// True when no process works on this recording. The lock is shared, so two that look never take each other for one.
+fn idle(dir: &Path) -> bool {
+    lock_file(dir).is_some_and(|file| file.try_lock_shared().is_ok())
 }
 
 /// Every recording in one folder.
@@ -709,25 +762,44 @@ impl Meetings {
         }
         let id = state.id.clone();
         let since = (state.status == Status::Recording).then(Instant::now);
-        let inner = Inner { state, lines, tracks, clock: Duration::ZERO, since, voice: 0, told: None };
+        let inner = Inner { state, lines, tracks, clock: Duration::ZERO, since, voice: 0, told: None, lock: Some(lock) };
         let meeting = Arc::new(Meeting {
             dir,
             inner: Mutex::new(inner),
             wake: Condvar::new(),
             gone: CancellationToken::new(),
             notify: self.notify.clone(),
-            _lock: lock,
         });
-        let state = meeting.publish(&mut meeting.lock())?;
+        let state = {
+            let mut inner = meeting.lock();
+            inner.refresh();
+            save(&meeting.dir, &inner.state)?;
+            (self.notify)(Event::Meeting(inner.state.clone()));
+            inner.state.clone()
+        };
         live.insert(id.clone(), meeting.clone());
-        let (me, engine) = (self.me.clone(), self.engine.clone());
+        let (me, engine, audio) = (self.me.clone(), self.engine.clone(), meeting.clone());
+        spawn("voice-disk", move || audio.flush())?;
         spawn("voice-meeting", move || {
-            meeting.work(&*engine);
-            if let Some(me) = me.upgrade() {
-                me.live.lock().expect("meetings").remove(&id);
+            let result = meeting.listen(&*engine);
+            // Whoever hears that it is done may delete or recover it at once, so it leaves the list first.
+            let me = me.upgrade();
+            let mut live = me.as_ref().map(|me| me.live.lock().expect("meetings"));
+            let state = meeting.close(result);
+            if let Some(live) = &mut live {
+                live.remove(&id);
+            }
+            drop(live);
+            if let Some(state) = state {
+                (meeting.notify)(Event::Meeting(state));
             }
         })?;
         Ok(state)
+    }
+
+    /// Lets go of every recording without finishing it. The audio is on disk and [`Meetings::recover`] does the rest.
+    pub fn close(&self) {
+        self.live.lock().expect("meetings").drain().for_each(|(_, meeting)| meeting.abandon());
     }
 
     pub fn append(&self, id: &str, speaker: Speaker, shape: Shape, bytes: &[u8], at: Option<u64>) -> Result<State> {
@@ -748,7 +820,7 @@ impl Meetings {
         let meeting = self.running(id)?;
         let mut inner = meeting.lock();
         match inner.state.status {
-            Status::Recording | Status::Paused => meeting.end(&mut inner, Ending::Person),
+            Status::Recording | Status::Paused => Ok(meeting.end(&mut inner, Ending::Person)),
             _ => Ok(inner.state.clone()),
         }
     }
@@ -781,7 +853,7 @@ impl Meetings {
         let (mut state, _) = load(&dir)?;
         let _lock = take_lock(&dir)
             .ok_or_else(|| Error::Conflict("Another Mercury window is working on this recording.".into()))?;
-        erase(&dir);
+        erase(&dir)?;
         state.audio_bytes = 0;
         if state.status == Status::Interrupted {
             state.status = Status::Failed;
@@ -795,10 +867,7 @@ impl Meetings {
         let mut live = self.live.lock().expect("meetings");
         let dir = self.dir(id)?;
         if let Some(meeting) = live.remove(id) {
-            // Taking the lock first means no write is under way when the folder goes.
-            let _inner = meeting.lock();
-            meeting.gone.cancel();
-            meeting.wake.notify_all();
+            meeting.abandon();
         } else if take_lock(&dir).is_none() {
             return Err(Error::Conflict("Another Mercury window is working on this recording.".into()));
         }
@@ -814,7 +883,7 @@ fn load(dir: &Path) -> Result<(State, Vec<Line>)> {
     let bytes = Speaker::ALL.map(|s| fs::metadata(dir.join(s.file())).map_or(0, |m| m.len()));
     state.audio_bytes = bytes.iter().sum();
     state.lines = lines.len();
-    if matches!(state.status, Status::Recording | Status::Paused | Status::Transcribing) && take_lock(dir).is_some() {
+    if matches!(state.status, Status::Recording | Status::Paused | Status::Transcribing) && idle(dir) {
         state.status = Status::Interrupted;
         state.recorded = bytes.iter().max().unwrap_or(&0) / 2 / PER_MS;
         state.transcribed = through.iter().max().unwrap_or(&0) / PER_MS;

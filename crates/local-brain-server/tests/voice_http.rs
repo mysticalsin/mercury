@@ -4,6 +4,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -13,7 +14,7 @@ use futures::StreamExt;
 use local_brain_server::{AppState, build_router};
 use reqwest::Client;
 use serde_json::{Value, json};
-use voice::{Models, Voice, Whisper, models::Model};
+use voice::{CancellationToken, Models, Voice, Whisper, models::Model};
 use workspace_core::WorkspaceVault;
 
 struct Server {
@@ -24,12 +25,17 @@ struct Server {
 
 async fn serve(models: Option<Arc<Models>>) -> Server {
     let dir = tempfile::tempdir().unwrap();
+    let models = models.unwrap_or_else(|| Models::new(dir.path().join("models")));
+    let voice = Voice::with(dir.path().join("voice"), models.clone(), Whisper::new(models));
+    serve_voice(dir, voice).await
+}
+
+async fn serve_voice(dir: tempfile::TempDir, voice: Arc<Voice>) -> Server {
     let vault = WorkspaceVault::open_or_init(dir.path().join("vault"), "Test").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let mut state = AppState::new(vault, "local-brain".into(), base.clone());
-    let models = models.unwrap_or_else(|| Models::new(dir.path().join("models")));
-    state.voice = Voice::with(dir.path().join("voice"), models.clone(), Whisper::new(models));
+    state.voice = voice;
     tokio::spawn(async move { axum::serve(listener, build_router(state, None)).await.unwrap() });
     Server { base, http: Client::new(), dir }
 }
@@ -114,6 +120,47 @@ async fn a_clip_a_dictation_and_a_meeting() {
     assert_eq!(server.call("GET", &format!("meetings/{id}"), "").await.0, 404);
 }
 
+/// Counts the pieces it hears and takes a while for each.
+struct Counting(Arc<AtomicUsize>);
+
+impl voice::Engine for Counting {
+    fn choose(&self, _: Option<&str>) -> voice::Result<String> {
+        Ok("counting".into())
+    }
+    fn open(&self, _: &str, _: &str, stop: CancellationToken) -> voice::Result<Box<dyn voice::Recognizer>> {
+        Ok(Box::new(Counter(self.0.clone(), stop)))
+    }
+}
+
+struct Counter(Arc<AtomicUsize>, CancellationToken);
+
+impl voice::Recognizer for Counter {
+    fn hear(&mut self, _: &[f32], _: bool) -> voice::Result<Vec<voice::Span>> {
+        std::thread::sleep(Duration::from_millis(300));
+        if self.1.is_cancelled() {
+            return Err(voice::Error::Cancelled);
+        }
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(vec![])
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_the_connection_stops_the_work() {
+    let heard = Arc::new(AtomicUsize::new(0));
+    let dir = tempfile::tempdir().unwrap();
+    let voice = Voice::with(dir.path().into(), Models::new(dir.path()), Arc::new(Counting(heard.clone())));
+    let server = serve_voice(dir, voice).await;
+    let clip = common::kennedy().repeat(20);
+    let work = server.call("POST", "transcribe?rate=16000", clip);
+    assert!(tokio::time::timeout(Duration::from_secs(2), work).await.is_err(), "the clip was too short");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let count = heard.load(Ordering::Relaxed);
+    assert!(count > 0);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(heard.load(Ordering::Relaxed), count, "nobody waits for these words any more");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_model_is_listed_downloaded_stopped_and_deleted() {
     const SIZE: u64 = 4_000_000;
@@ -176,7 +223,13 @@ async fn requests_that_cannot_work_are_refused_with_a_reason() {
     assert_eq!(from("Origin", "https://example.com").await, 403);
     assert_eq!(from("Host", "example.com").await, 403);
     assert_eq!(from("Origin", "tauri://localhost").await, 200);
-    let large = http.post(format!("{}/api/voice/dictation/x/audio?rate=16000", server.base)).body(vec![0; 5 << 20]);
-    assert_eq!(large.send().await.unwrap().status(), 413);
+    refused("POST", "dictation/x/audio?rate=16000", vec![0; 5 << 20], 413, "too long").await;
+    // Without the header of the app nothing starts, whatever sends the request.
+    for path in ["models/tiny.en/download", "meetings", "dictation"] {
+        let answer = http.post(format!("{}/api/voice/{path}", server.base)).send().await.unwrap();
+        assert_eq!(answer.status(), 403, "{path}");
+        assert_eq!(answer.json::<Value>().await.unwrap()["detail"], "Open the app to make changes.");
+    }
+    assert!(!server.dir.path().join("models").exists(), "nothing was downloaded");
     assert!(!server.dir.path().join("voice").exists(), "refusals leave nothing on disk");
 }

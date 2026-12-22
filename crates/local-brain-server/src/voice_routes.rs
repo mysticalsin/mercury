@@ -4,8 +4,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, FromRef, Path, Query, State};
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{DefaultBodyLimit, FromRef, Path, Query, Request, State};
 use axum::http::{StatusCode, Uri};
+use axum::middleware::{Next, from_fn};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -54,39 +56,58 @@ where
         .route("/api/voice/meetings/{id}/resume", post(resume))
         .route("/api/voice/meetings/{id}/stop", post(stop))
         .route("/api/voice/meetings/{id}/recover", post(recover))
+        .route_layer(from_fn(only_from_the_app))
 }
 
-struct Refusal(Error);
+/// A page elsewhere cannot send this header without asking first, so it can never start a download or a recording.
+async fn only_from_the_app(request: Request, next: Next) -> Response {
+    let known = request.headers().get("x-mercury").is_some_and(|value| value == "local");
+    if known || request.method().is_safe() {
+        return next.run(request).await;
+    }
+    Refusal(StatusCode::FORBIDDEN, "Open the app to make changes.".into()).into_response()
+}
+
+struct Refusal(StatusCode, String);
 
 impl From<Error> for Refusal {
     fn from(error: Error) -> Self {
-        Self(error)
+        Self(StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), error.to_string())
+    }
+}
+
+impl From<BytesRejection> for Refusal {
+    fn from(error: BytesRejection) -> Self {
+        let large = error.status() == StatusCode::PAYLOAD_TOO_LARGE;
+        let detail = if large { "This sound is too long to send at once.".into() } else { error.body_text() };
+        Self(error.status(), detail)
     }
 }
 
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
-        let status = StatusCode::from_u16(self.0.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        (status, Json(json!({ "detail": self.0.to_string() }))).into_response()
+        (self.0, Json(json!({ "detail": self.1 }))).into_response()
     }
 }
 
 type Answer = Result<Json<Value>, Refusal>;
 type Speech = State<Arc<Voice>>;
+type Body = Result<Bytes, BytesRejection>;
 
 fn answer(value: impl serde::Serialize) -> Answer {
-    serde_json::to_value(value).map(Json).map_err(|e| Refusal(Error::Failed(e.to_string())))
+    serde_json::to_value(value).map(Json).map_err(|e| Error::Failed(e.to_string()).into())
 }
 
 fn query<T: DeserializeOwned>(uri: &Uri) -> Result<T, Refusal> {
-    Query::try_from_uri(uri).map(|q| q.0).map_err(|e| Refusal(Error::Invalid(format!("Check the request: {}.", e.body_text()))))
+    Query::try_from_uri(uri).map(|q| q.0).map_err(|e| Error::Invalid(format!("Check the request: {}.", e.body_text())).into())
 }
 
-fn body<T: DeserializeOwned + Default>(bytes: &Bytes) -> Result<T, Refusal> {
+fn body<T: DeserializeOwned + Default>(bytes: Body) -> Result<T, Refusal> {
+    let bytes = bytes?;
     if bytes.is_empty() {
         return Ok(T::default());
     }
-    serde_json::from_slice(bytes).map_err(|e| Refusal(Error::Invalid(format!("Check the request: {e}."))))
+    serde_json::from_slice(&bytes).map_err(|e| Error::Invalid(format!("Check the request: {e}.")).into())
 }
 
 /// File work stays off the threads that answer requests.
@@ -156,8 +177,8 @@ fn auto() -> String {
     "auto".into()
 }
 
-async fn transcribe(State(voice): Speech, uri: Uri, bytes: Bytes) -> Answer {
-    let (listen, pcm): (Listen, Pcm) = (query(&uri)?, query(&uri)?);
+async fn transcribe(State(voice): Speech, uri: Uri, bytes: Body) -> Answer {
+    let (listen, pcm, bytes): (Listen, Pcm, Bytes) = (query(&uri)?, query(&uri)?, bytes?);
     let speech = tokio::task::spawn_blocking(move || match pcm.rate {
         Some(_) => audio::speech(pcm.shape()?, &bytes),
         None => audio::wav(&bytes).and_then(|(shape, data)| audio::speech(shape, data)),
@@ -167,8 +188,8 @@ async fn transcribe(State(voice): Speech, uri: Uri, bytes: Bytes) -> Answer {
     answer(json!({ "text": voice::engine::join(&spans), "spans": spans }))
 }
 
-async fn dictate(State(voice): Speech, bytes: Bytes) -> Answer {
-    let listen: Listen = body(&bytes)?;
+async fn dictate(State(voice): Speech, bytes: Body) -> Answer {
+    let listen: Listen = body(bytes)?;
     answer(voice.dictate(listen.model.as_deref(), &listen.language)?.heard())
 }
 
@@ -176,8 +197,8 @@ async fn dictation(State(voice): Speech, Path(id): Path<String>) -> Answer {
     answer(voice.dictation(&id)?.heard())
 }
 
-async fn hear(State(voice): Speech, Path(id): Path<String>, uri: Uri, bytes: Bytes) -> Answer {
-    let pcm: Pcm = query(&uri)?;
+async fn hear(State(voice): Speech, Path(id): Path<String>, uri: Uri, bytes: Body) -> Answer {
+    let (pcm, bytes): (Pcm, Bytes) = (query(&uri)?, bytes?);
     let shape = pcm.shape()?;
     blocking(move || voice.dictation(&id)?.push(shape, &bytes, pcm.at)).await
 }
@@ -196,8 +217,8 @@ async fn meetings(State(voice): Speech) -> Answer {
     blocking(move || Ok(json!({ "meetings": voice.meetings.list() }))).await
 }
 
-async fn start_meeting(State(voice): Speech, bytes: Bytes) -> Answer {
-    let options: Options = body(&bytes)?;
+async fn start_meeting(State(voice): Speech, bytes: Body) -> Answer {
+    let options: Options = body(bytes)?;
     blocking(move || voice.meetings.start(options)).await
 }
 
@@ -226,8 +247,8 @@ struct Source {
     speaker: Speaker,
 }
 
-async fn append(State(voice): Speech, Path(id): Path<String>, uri: Uri, bytes: Bytes) -> Answer {
-    let (source, pcm): (Source, Pcm) = (query(&uri)?, query(&uri)?);
+async fn append(State(voice): Speech, Path(id): Path<String>, uri: Uri, bytes: Body) -> Answer {
+    let (source, pcm, bytes): (Source, Pcm, Bytes) = (query(&uri)?, query(&uri)?, bytes?);
     let shape = pcm.shape()?;
     blocking(move || voice.meetings.append(&id, source.speaker, shape, &bytes, pcm.at)).await
 }

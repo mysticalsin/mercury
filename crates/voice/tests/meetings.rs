@@ -4,7 +4,7 @@ mod common;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::{Echo, SPEECH, eventually, tone};
@@ -85,6 +85,38 @@ async fn repeated_dictation_is_heard_once() {
     put(&[said(0.1), said(0.2)].concat(), 0);
     put(&said(0.3), 10_000);
     assert_eq!(dictation.finish().await.unwrap().text, "10 20 30");
+}
+
+#[tokio::test]
+async fn sound_repeated_after_a_gap_is_heard_once() {
+    let dictation = Dictation::start(Arc::new(Echo), None, "en").unwrap();
+    dictation.push(SPEECH, &said(0.1), Some(0)).unwrap();
+    for _ in 0..2 {
+        dictation.push(SPEECH, &said(0.2), Some(9_000)).unwrap();
+    }
+    assert_eq!(dictation.finish().await.unwrap().text, "10 20");
+}
+
+#[test]
+fn a_source_that_opens_slowly_is_not_moved_to_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = open(dir.path());
+    let id = meetings.start(Options::default()).unwrap().id;
+    std::thread::sleep(Duration::from_millis(700));
+    let state = meetings.append(&id, Speaker::Others, SPEECH, &tone(16_000, 0.25, 0.2), None).unwrap();
+    assert!((650..=1_500).contains(&state.recorded), "{state:?}");
+}
+
+#[test]
+fn an_impossible_position_is_refused_and_the_recording_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = open(dir.path());
+    let id = meetings.start(Options::default()).unwrap().id;
+    for at in [u64::MAX, u64::MAX / 32, 25 * 3_600_000] {
+        let answer = meetings.append(&id, Speaker::You, SPEECH, &said(0.1), Some(at));
+        assert!(matches!(answer, Err(Error::Invalid(_))), "{at}: {answer:?}");
+    }
+    assert_eq!(meetings.append(&id, Speaker::You, SPEECH, &said(0.1), Some(0)).unwrap().recorded, 5_000);
 }
 
 #[test]
@@ -217,6 +249,98 @@ fn a_failing_model_never_costs_the_recording() {
     assert_eq!(voice::transcript(&lines), "You: 10 20");
 }
 
+#[tokio::test]
+async fn a_dictation_that_failed_says_why() {
+    let broken = Arc::new(AtomicBool::new(true));
+    let dictation = Dictation::start(Arc::new(Fragile(broken)), None, "en").unwrap();
+    common::eventually_async(|| dictation.heard().error.is_some()).await;
+    assert_eq!(dictation.push(SPEECH, &said(0.1), Some(0)).unwrap_err().to_string(), "no model");
+}
+
+/// A folder in the way of the file that `save` writes, as a full disk would be.
+fn block(dir: &Path, id: &str) -> std::path::PathBuf {
+    let path = dir.join(id).join("state.json.next");
+    std::fs::create_dir(&path).unwrap();
+    path
+}
+
+#[test]
+fn a_state_that_cannot_be_saved_costs_neither_the_controls_nor_the_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = open(dir.path());
+    let id = meetings.start(Options { keep_audio: false, ..Options::default() }).unwrap().id;
+    meetings.append(&id, Speaker::You, SPEECH, &said(0.1), None).unwrap();
+    let blocked = block(dir.path(), &id);
+    assert_eq!(meetings.pause(&id).unwrap().status, Status::Paused);
+    assert_eq!(meetings.resume(&id).unwrap().status, Status::Recording);
+    assert_eq!(meetings.stop(&id).unwrap().status, Status::Transcribing);
+    let (state, _) = settle(&meetings, &id);
+    assert_eq!((state.status, state.audio_bytes), (Status::Interrupted, 160_000));
+    std::fs::remove_dir(blocked).unwrap();
+    meetings.recover(&id).unwrap();
+    let (state, lines) = settle(&meetings, &id);
+    assert_eq!((state.status, state.audio_bytes, lines.len()), (Status::Done, 0, 1));
+}
+
+#[test]
+fn a_finished_recording_can_be_changed_as_soon_as_it_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let slot: Arc<OnceLock<Arc<Meetings>>> = Arc::default();
+    let shared = slot.clone();
+    let notify = move |event| {
+        if let Event::Meeting(state) = event
+            && state.status == Status::Done
+        {
+            let meetings = shared.get().unwrap().clone();
+            send.send(std::thread::spawn(move || meetings.delete_audio(&state.id)).join().unwrap()).unwrap();
+        }
+    };
+    let meetings = slot.get_or_init(|| Meetings::new(dir.path(), Arc::new(Echo), Arc::new(notify)));
+    let id = meetings.start(Options::default()).unwrap().id;
+    meetings.append(&id, Speaker::You, SPEECH, &said(0.1), None).unwrap();
+    meetings.stop(&id).unwrap();
+    assert_eq!(receive.recv_timeout(Duration::from_secs(30)).unwrap().map(|s| s.audio_bytes), Ok(0));
+}
+
+#[test]
+fn looking_at_a_recording_never_gets_in_the_way_of_recovering_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = {
+        let meetings = open(dir.path());
+        let id = meetings.start(Options::default()).unwrap().id;
+        meetings.append(&id, Speaker::You, SPEECH, &said(0.1), None).unwrap();
+        meetings.stop(&id).unwrap();
+        settle(&meetings, &id);
+        id
+    };
+    let path = dir.path().join(&id).join("state.json");
+    let done = std::fs::read_to_string(&path).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let readers: Vec<_> = (0..3)
+        .map(|_| {
+            let (meetings, stop) = (open(dir.path()), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    drop(meetings.list());
+                }
+            })
+        })
+        .collect();
+    let result = std::panic::catch_unwind(|| {
+        for _ in 0..200 {
+            std::fs::write(&path, done.replace("\"done\"", "\"recording\"")).unwrap();
+            let meetings = open(dir.path());
+            assert_eq!(meetings.get(&id).unwrap().0.status, Status::Interrupted);
+            assert_eq!(meetings.recover(&id).map(|s| s.status), Ok(Status::Transcribing));
+            settle(&meetings, &id);
+        }
+    });
+    stop.store(true, Ordering::Relaxed);
+    readers.into_iter().for_each(|r| r.join().unwrap());
+    result.unwrap();
+}
+
 /// Takes ten seconds per piece unless it is cancelled, as a large model can.
 struct Slow;
 
@@ -269,6 +393,9 @@ fn audio_can_be_deleted_and_the_transcript_stays() {
     assert_eq!((state.recorded, state.audio_bytes, lines.len()), (3_000, 0, 1));
     assert!(!dir.path().join(&id).join("you.pcm").exists());
     assert!(matches!(meetings.recover(&id), Err(Error::Conflict(_))));
+    // Something in its place that cannot be removed: success may not be claimed.
+    std::fs::create_dir(dir.path().join(&id).join("you.pcm")).unwrap();
+    assert!(matches!(meetings.delete_audio(&id), Err(Error::Failed(_))));
     meetings.delete(&id).unwrap();
     assert!(meetings.list().is_empty());
     for id in ["..", "", "../../etc", "0123456789abcdef0123456789abcdef"] {

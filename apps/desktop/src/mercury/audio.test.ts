@@ -151,6 +151,29 @@ describe("meetings", () => {
     await expect(recording.stop()).rejects.toThrow("already ended");
   });
 
+  it("keeps listening when the server did not pause", async () => {
+    const recording = await recordMeeting({}, () => {}, () => {});
+    const works = answer;
+    answer = (method, path) => (path.endsWith("pause") ? { refuse: 500, detail: "Not now." } : works(method, path));
+    await expect(recording.pause()).rejects.toThrow("Not now.");
+    expect(muted).toEqual([true, false]);
+    sound();
+    await vi.waitFor(() => expect(sent("audio")).toHaveLength(1));
+  });
+
+  it("ends a recording whose microphone was unplugged while it started", async () => {
+    const lost = vi.fn();
+    const works = answer;
+    answer = (method, path) => {
+      if (path === "meetings") track.onended?.();
+      return works(method, path);
+    };
+    const recording = await recordMeeting({}, () => {}, lost);
+    await vi.waitFor(() => expect(requests.at(-1)!.path).toBe("meetings/abc/stop"));
+    expect(lost).toHaveBeenCalledTimes(1);
+    await expect(recording.stop()).rejects.toThrow("already ended");
+  });
+
   it("turns the microphone off when the server ends the recording because of silence", async () => {
     const states: Meeting[] = [];
     await recordMeeting({}, (m) => states.push(m), () => {});
@@ -174,12 +197,13 @@ it("decodes a sound file here and sends plain samples", async () => {
     decodeAudioData = async () => ({
       numberOfChannels: 2,
       sampleRate: 16_000,
-      getChannelData: (i: number) => Float32Array.from([i, 0.5, -1]),
+      // A decoded MP3 can go beyond full volume.
+      getChannelData: (i: number) => Float32Array.from([i, 0.5, -1, 1.2]),
     });
   });
-  expect(await transcribeFile(new Blob(["mp3"]), { language: "fr" })).toBe("Hello.");
+  expect(await transcribeFile(new Blob(["mp3"]), { model: undefined, language: "fr" })).toBe("Hello.");
   expect(requests[0].query.toString()).toBe("rate=16000&language=fr");
-  expect([...new Int16Array(requests[0].body as ArrayBuffer)]).toEqual([16_383, 16_383, -32_767]);
+  expect([...new Int16Array(requests[0].body as ArrayBuffer)]).toEqual([16_383, 16_383, -32_767, 32_767]);
 });
 
 it("reads and changes models and recordings on the local server", async () => {

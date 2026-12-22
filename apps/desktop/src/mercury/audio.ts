@@ -117,8 +117,12 @@ export async function transcribeFile(file: Blob, options: { model?: string; lang
     throw new Refused("This file has no sound Mercury can read.");
   }
   const channels = Array.from({ length: sound.numberOfChannels }, (_, i) => sound.getChannelData(i));
-  const pcm = Int16Array.from(channels[0], (_, i) => (channels.reduce((sum, c) => sum + c[i], 0) / channels.length) * 32767);
-  const query = new URLSearchParams({ rate: String(sound.sampleRate), ...options });
+  // Decoded sound can go beyond full volume, where 16-bit numbers would wrap around.
+  const mono = (i: number) => channels.reduce((sum, c) => sum + c[i], 0) / channels.length;
+  const pcm = Int16Array.from(channels[0], (_, i) => Math.max(-1, Math.min(1, mono(i))) * 32767);
+  const query = new URLSearchParams({ rate: String(sound.sampleRate) });
+  if (options.model) query.set("model", options.model);
+  if (options.language) query.set("language", options.language);
   return (await call<{ text: string }>("POST", `transcribe?${query}`, pcm.buffer)).text;
 }
 
@@ -171,8 +175,8 @@ async function openMicrophone(deliver: (pcm: ArrayBuffer) => void, lost: () => v
 const RETRY_MS = 500;
 /** A server on this computer that is silent for this long is gone. */
 const GONE_MS = 15_000;
-/** The server accepts requests of up to four megabytes. */
-const REQUEST_BYTES = 2_000_000;
+/** Well below what the server accepts in one request. */
+const REQUEST_BYTES = 1_000_000;
 
 /** Sends sound in order, one request at a time, and repeats what a broken connection lost. */
 class Outbox {
@@ -250,10 +254,12 @@ async function connect<T extends { id: string }>(
 ): Promise<Connection<T>> {
   let path = "";
   let live = true;
+  let early: Error | null = null;
   const lose = (error: Error) => {
     if (!live) return;
     end();
-    onLost(error, path);
+    if (path) onLost(error, path);
+    else early = error;
   };
   const outbox = new Outbox(lose);
   const microphone = await openMicrophone(
@@ -273,6 +279,8 @@ async function connect<T extends { id: string }>(
     throw error;
   }
   path = `${kind}/${id(first.id)}`;
+  // The microphone went away before the server had answered. Now there is something to end.
+  if (early) onLost(early, path);
   const { rate } = microphone;
   outbox.start(async (pcm, sample) => {
     const at = Math.round((sample * 1000) / rate);
@@ -362,7 +370,13 @@ export async function recordMeeting(
     id: connection.first.id,
     async pause() {
       await connection.mute(true);
-      return change("pause");
+      try {
+        return await change("pause");
+      } catch (error) {
+        // Still recording, so nothing said from here on may be missed.
+        await connection.mute(false).catch(() => {});
+        throw error;
+      }
     },
     async resume() {
       const state = await change("resume");
