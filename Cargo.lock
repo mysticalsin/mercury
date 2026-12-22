@@ -2722,6 +2722,7 @@ dependencies = [
  "directories",
  "futures",
  "guard",
+ "image",
  "mcp-server",
  "orbs-runtime",
  "percent-encoding",

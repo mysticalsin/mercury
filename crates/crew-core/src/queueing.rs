@@ -6,7 +6,7 @@ use std::sync::Arc;
 use rusqlite::Connection;
 use serde_json::Value;
 
-use crate::{Config, Ctx, Module, Result, jobs, now};
+use crate::{Config, Ctx, Module, Result, jobs, local_tools, now};
 
 /// Running jobs per person across every workspace in the file.
 pub const LIMIT: i64 = 3;
@@ -130,7 +130,7 @@ pub fn start(db: &Connection, config: &Arc<Config>, candidates: &HashSet<String>
         job.set("status", "running").set("started", started);
         let label = match job.text("phase") {
             "browser" => "Resuming public reading",
-            "plan" if job.has("toolCall") => "Preparing local read",
+            _ if local_tools::is_call(&job) => "Preparing local read",
             "plan" => "Thinking",
             _ => "Checking before saving",
         };
