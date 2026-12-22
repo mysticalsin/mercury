@@ -84,7 +84,7 @@ export function ConnectionsView({
   const [mcpTestTools, setMcpTestTools] = useState<string[] | null>(null);
   const pollRef = useRef<number | null>(null);
 
-  const load = async () => {
+  const load = async (done?: string) => {
     try {
       const [oauthRes, connRes, mcpRes, privRes, stRes] = await Promise.all([
         client.oauthProviders().catch(() => ({ providers: [], apps: { families: [] } })),
@@ -108,6 +108,7 @@ export function ConnectionsView({
       setCustomServers(mcpRes.servers);
       setPrivacy(privRes);
       setStatus(stRes);
+      if (done) say(done);
     } catch (ex) {
       const msg = ex instanceof Error ? ex.message : "Could not load Connections";
       setLoadError(msg);
@@ -412,7 +413,7 @@ export function ConnectionsView({
                 <Settings size={13} /> Sign-in setup
               </button>
             ) : null}
-            <button type="button" className="btn sm" onClick={() => void load()}>
+            <button type="button" className="btn sm" onClick={() => void load("Connections checked")}>
               <RefreshCw size={13} /> Refresh
             </button>
           </div>

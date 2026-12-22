@@ -81,6 +81,11 @@
   color: var(--ink);
 }
 
+/* A closed dialog must not take the focus that showModal() is about to remember. */
+.mind .modal:not([open]) {
+  display: none;
+}
+
 .mind .modal::backdrop {
   background: #0008;
 }
@@ -842,6 +847,10 @@
 .mind .apple-pane-folders {
   overflow-y: auto;
   gap: 8px;
+}
+
+.mind .apple-pane-folders > * {
+  flex-shrink: 0;
 }
 
 .mind .folder-section-title {
