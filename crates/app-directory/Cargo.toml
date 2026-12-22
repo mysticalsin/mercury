@@ -24,4 +24,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+# The live check may run behind a company proxy whose certificate only this computer knows.
+reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
 tempfile.workspace = true

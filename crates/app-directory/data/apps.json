@@ -905,6 +905,15 @@
       "category": "HR & recruiting",
       "methods": [
         {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.greenhouse.io/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://support.greenhouse.io/hc/en-us/articles/52096319906971-Set-up-Greenhouse-MCP-with-supported-AI-tools",
+          "note": "A Greenhouse site admin adds Mercury first, in Dev Center > MCP Access > Clients, with the redirect pattern http://127\\.0\\.0\\.1:\\d+/callback. Greenhouse offers this on Core, Plus and Pro."
+        },
+        {
           "id": "client",
           "label": "Harvest V3 credentials",
           "kind": "api",
