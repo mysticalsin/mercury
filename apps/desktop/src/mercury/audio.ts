@@ -1,6 +1,5 @@
 // Microphone capture and speech for Mercury. Sound goes to the server on this computer and nowhere else.
 
-import { apiUrl } from "../api/client";
 import worklet from "./capture.worklet.js?url&no-inline";
 
 export interface SpeechModel {
@@ -76,7 +75,7 @@ export class Refused extends Error {}
 
 async function call<T>(method: string, path: string, body?: ArrayBuffer | object, signal?: AbortSignal): Promise<T> {
   const raw = body === undefined || body instanceof ArrayBuffer;
-  const response = await fetch(apiUrl(`/api/voice/${path}`), {
+  const response = await fetch(`/api/voice/${path}`, {
     method,
     headers: { "X-Mercury": "local", "Content-Type": raw ? "application/octet-stream" : "application/json" },
     body: raw ? body : JSON.stringify(body),

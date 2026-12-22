@@ -100,7 +100,7 @@ beforeAll(async () => {
   location.hash = "#agents";
   await import("../shell/main.js");
   await waitFor(rail);
-});
+}, 60_000); // Loading the whole shell takes a while on a busy machine.
 beforeEach(() => {
   asked.mockClear();
 });
