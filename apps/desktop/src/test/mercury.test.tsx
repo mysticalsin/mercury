@@ -1,0 +1,1380 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  ConnectStatus,
+  GenUiDocument,
+  HindsightGraphPayload,
+  OAuthAppsSummary,
+  OAuthProviderView,
+  VaultOverview,
+} from "../mercury/api/client";
+import { type Host, Section } from "../mercury/Section";
+
+const MOCK_OVERVIEW: VaultOverview = {
+  workspace_path: "/Users/rainmaker/Mercury",
+  device_name: "Tony's MacBook Pro",
+  manifest: {
+    id: "vault-mercury-demo",
+    name: "Mercury Brain",
+    format_version: 1,
+    created: "2026-12-12T00:00:00Z",
+    updated: "2026-12-12T00:00:00Z",
+    department: "Executive",
+    enabled_plugins: ["tasks", "orbs", "skills", "mcp", "genui"],
+  },
+  folders: ["Notes", "Sales & Bids"],
+  smart_folders: [
+    {
+      id: "sf_checklists",
+      name: "Checklists",
+      icon: "check-square",
+      tags: [],
+      sourceApp: null,
+      department: null,
+      pinnedOnly: false,
+      hasChecklist: true,
+    },
+  ],
+  meetings: [
+    {
+      id: "mtg-1",
+      path: "Meetings/2026-12-20 Solara Bid Sync.md",
+      title: "Solara Bid Sync",
+      date: "2026-12-20",
+      durationMinutes: 30,
+      department: "Bid & Pre-sales",
+      attendees: ["Claire Martin"],
+      summary: "Confirmed 48h DORA SLA and 42% margin floor.",
+      decisions: ["Adopt 48h DORA SLA"],
+      actionItems: [{ text: "Send redline by Friday", owner: "claire", due: "2026-12-26", done: false }],
+      risks: ["German legal review timing"],
+      ontologyCandidates: [{ typeId: "decision", title: "Adopt 48h DORA SLA", snippet: "Decision: Adopt 48h DORA SLA" }],
+      transcript: "Decision: Adopt 48h DORA SLA",
+      pushedTo: null,
+      created: "2026-12-20T00:00:00Z",
+      updated: "2026-12-20T00:00:00Z",
+    },
+  ],
+  insights: {
+    generatedAt: "2026-12-20T00:00:00Z",
+    headline: "1 priority task(s), 2 enterprise-ready note(s), 1 meeting action(s)",
+    dueSoonCount: 1,
+    unpushedEnterpriseCount: 2,
+    meetingActionsCount: 1,
+    unlinkedBridgesCount: 1,
+    insights: [
+      {
+        id: "ins_1",
+        kind: "enterprise_push",
+        urgency: "medium",
+        title: "Ready for Enterprise: DORA Margin Guardrail",
+        detail: "Department: Finance | 8 words in Notes",
+        actionLabel: "Review & Push",
+        targetTab: "gateway",
+        itemId: "note-dora",
+      },
+    ],
+  },
+  notes: [
+    {
+      id: "note-dora",
+      path: "Notes/DORA Margin Guardrail.md",
+      title: "DORA Margin Guardrail",
+      folder: "Notes",
+      category: "playbook",
+      tags: ["dora", "rfp"],
+      aliases: ["DORA Guardrail"],
+      department: "Finance",
+      author: "Clara Vance",
+      pinned: true,
+      locked: false,
+      source_app: "apple_notes",
+      source_ref: "apple-note:1",
+      attachments: [],
+      created: "2026-12-12T00:00:00Z",
+      updated: "2026-12-12T00:00:00Z",
+      body: "# DORA Guardrail\n\n- [ ] Protect 42% gross margin on regulated EU deals.",
+      raw_markdown: "---\nid: note-dora\n---\n- [ ] Protect 42% gross margin on regulated EU deals.",
+      word_count: 11,
+      outgoing_links: [],
+    },
+    {
+      id: "note-rfp",
+      path: "Notes/Frankfurt Bank RFP Strategy.md",
+      title: "Frankfurt Bank RFP Strategy",
+      folder: "Sales & Bids",
+      category: "deal",
+      tags: ["rfp", "banking"],
+      aliases: [],
+      department: "Sales",
+      author: "Liam Mercer",
+      pinned: false,
+      locked: false,
+      source_app: null,
+      source_ref: null,
+      attachments: [],
+      created: "2026-12-12T00:00:00Z",
+      updated: "2026-12-12T00:00:00Z",
+      body: "Apply the DORA Margin Guardrail before final pricing approval.",
+      raw_markdown: "---\nid: note-rfp\n---\nApply the DORA Margin Guardrail before final pricing approval.",
+      word_count: 9,
+      outgoing_links: [],
+    },
+  ],
+  tasks: [
+    {
+      id: "task-1",
+      path: "Tasks/Verify DORA pricing floor.md",
+      title: "Verify DORA pricing floor",
+      status: "todo",
+      priority: "urgent",
+      assignee: "Clara",
+      due: "2026-12-20",
+      source: "[[Frankfurt Bank RFP Strategy]]",
+      orb: null,
+      tags: ["rfp"],
+      created: "2026-12-12T00:00:00Z",
+      updated: "2026-12-12T00:00:00Z",
+      body: "Confirm gross margin stays above 42%.",
+    },
+  ],
+  orbs: [
+    {
+      id: "orb-weaver",
+      folder: "Orbs/Graph Weaver",
+      path: "Orbs/Graph Weaver/ORB.md",
+      name: "Graph Weaver",
+      avatar: "GW",
+      color: "#C7DF4E",
+      effort: "medium",
+      tools: ["links__scan_unlinked", "noura__remember"],
+      reads: ["Notes"],
+      triggers: ["schedule */30 * * * *"],
+      paused: false,
+      instructions: "Surface unlinked note mentions across the vault.",
+      memory_md: "# Memory\nReady.",
+      heartbeat_md: "Check unlinked mentions.",
+      created: "2026-12-12T00:00:00Z",
+      updated: "2026-12-12T00:00:00Z",
+    },
+  ],
+  runs: [],
+  skills: [
+    {
+      id: "skill-rfp",
+      slug: "rfp-dora-guardian",
+      path: "Skills/rfp-dora-guardian/SKILL.md",
+      name: "RFP DORA Guardian",
+      description: "Verifies DORA compliance and margin guardrails.",
+      department: "Sales",
+      rainmaker: "Clara Vance",
+      version: "1.0.0",
+      status: "validated",
+      body: "Check margin floor and DORA clauses.",
+    },
+  ],
+  saved_views: [
+    {
+      id: "view-1",
+      slug: "executive-canvas",
+      title: "Executive Canvas",
+      prompt: "Visualize my entire Second Brain",
+      lens: "overview",
+      created: "2026-12-12T00:00:00Z",
+    },
+  ],
+  graph: {
+    nodes: [
+      {
+        id: "note-dora",
+        kind: "note",
+        label: "DORA Margin Guardrail",
+        path: "Notes/DORA Margin Guardrail.md",
+        group: "Finance",
+        degree: 1,
+        fx: 350,
+        fy: 260,
+        meta: "playbook",
+      },
+      {
+        id: "note-rfp",
+        kind: "note",
+        label: "Frankfurt Bank RFP Strategy",
+        path: "Notes/Frankfurt Bank RFP Strategy.md",
+        group: "Sales",
+        degree: 1,
+        fx: 650,
+        fy: 340,
+        meta: "deal",
+      },
+    ],
+    edges: [
+      {
+        from: "note-rfp",
+        to: "note-dora",
+        kind: "unlinked_mention",
+        label: "DORA Margin Guardrail",
+      },
+    ],
+    layout_ms: 1.4,
+  },
+  unlinked_mentions: [
+    {
+      source_note_id: "note-rfp",
+      source_title: "Frankfurt Bank RFP Strategy",
+      source_path: "Notes/Frankfurt Bank RFP Strategy.md",
+      target_note_id: "note-dora",
+      target_title: "DORA Margin Guardrail",
+      matched_text: "DORA Margin Guardrail",
+      excerpt: "Apply the DORA Margin Guardrail before final pricing approval.",
+    },
+  ],
+  health: {
+    score: 84,
+    status: "healthy",
+    link_density_pct: 50,
+    task_completion_pct: 60,
+    orphan_notes: 0,
+    unlinked_opportunities: 1,
+    active_orbs: 1,
+    recommendations: ["Convert 1 unlinked mention into a live wikilink."],
+  },
+};
+
+const MOCK_HINDSIGHT: HindsightGraphPayload = {
+  nodes: [
+    {
+      id: "note:note-dora",
+      sourceId: "note-dora",
+      sourceKind: "note",
+      factType: "world",
+      entityType: null,
+      label: "DORA Margin Guardrail",
+      snippet: "Protect 42% gross margin on regulated EU deals.",
+      path: "Notes/DORA Margin Guardrail.md",
+      clusterKey: "frankfurt bank",
+      clusterLabel: "Frankfurt Bank",
+      entities: ["Frankfurt Bank", "DORA Compliance"],
+      tags: ["dora", "rfp"],
+      degree: 2,
+      proofCount: 1,
+      confidence: 0.92,
+      connectivityHeat: 0.8,
+      recencyHeat: 0.9,
+      occurredAt: "2026-12-12T00:00:00Z",
+      mentionedAt: "2026-12-20T00:00:00Z",
+      fx: 340,
+      fy: 280,
+    },
+    {
+      id: "obs:frankfurt",
+      sourceId: "obs:frankfurt",
+      sourceKind: "observation",
+      factType: "observation",
+      entityType: null,
+      label: "Frankfurt Bank Convergence Pattern",
+      snippet: "Frankfurt Bank recurs across 3 local memories.",
+      path: null,
+      clusterKey: "frankfurt bank",
+      clusterLabel: "Frankfurt Bank",
+      entities: ["Frankfurt Bank"],
+      tags: ["banking"],
+      degree: 1,
+      proofCount: 3,
+      confidence: 0.88,
+      connectivityHeat: 0.6,
+      recencyHeat: 1.0,
+      occurredAt: "2026-12-20T00:00:00Z",
+      mentionedAt: "2026-12-20T00:00:00Z",
+      fx: 420,
+      fy: 310,
+    },
+  ],
+  edges: [
+    {
+      from: "obs:frankfurt",
+      to: "note:note-dora",
+      linkType: "causal",
+      weight: 0.9,
+      entityName: "Frankfurt Bank",
+      label: "synthesized_from",
+    },
+  ],
+  entities: [
+    {
+      id: "ent:account:frankfurt_bank",
+      canonicalName: "Frankfurt Bank",
+      entityType: "Account",
+      aliases: [],
+      mentionCount: 3,
+      coOccurring: ["DORA Compliance"],
+      tags: ["banking", "rfp"],
+      firstSeen: "2026-12-12T00:00:00Z",
+      lastSeen: "2026-12-20T00:00:00Z",
+      summary: "Regulated EU banking RFP with 42% margin guardrail.",
+      memories: [
+        {
+          sourceId: "note-rfp",
+          sourceKind: "note",
+          title: "Frankfurt Bank RFP Strategy",
+          factType: "world",
+          excerpt: "Apply the DORA Margin Guardrail before final pricing approval.",
+          occurredAt: "2026-12-12T00:00:00Z",
+        },
+      ],
+    },
+  ],
+  observations: [
+    {
+      id: "obs:frankfurt",
+      title: "Frankfurt Bank Convergence Pattern",
+      text: "Frankfurt Bank recurs across 3 local memories.",
+      clusterKey: "Frankfurt Bank",
+      entities: ["Frankfurt Bank"],
+      tags: ["banking"],
+      proofCount: 3,
+      confidence: 0.88,
+      basedOn: [],
+      updatedAt: "2026-12-20T00:00:00Z",
+    },
+  ],
+  mentalModels: [
+    {
+      id: "mm:frankfurt",
+      name: "Frankfurt Bank — Operating Model",
+      domain: "Account",
+      summary: "Grounded in 3 local sources with active DORA SLA.",
+      confidence: 0.89,
+      status: "fresh",
+      entities: ["Frankfurt Bank"],
+      contradictions: [],
+      basedOn: [],
+      refreshedAt: "2026-12-20T00:00:00Z",
+    },
+  ],
+  labels: {
+    attributes: [
+      {
+        key: "entity_type",
+        description: "Canonical ontology classes",
+        kind: "value",
+        values: [{ value: "Account", description: "Clients" }],
+      },
+    ],
+    updatedAt: "2026-12-20T00:00:00Z",
+  },
+  stats: {
+    worldCount: 1,
+    experienceCount: 0,
+    observationCount: 1,
+    mentalModelCount: 1,
+    entityCount: 1,
+    edgeCounts: { causal: 1 },
+    lockedNotesExcluded: 0,
+    layoutMs: 0.8,
+    lastReflectedAt: "2026-12-20T00:00:00Z",
+  },
+};
+
+const MOCK_OAUTH_PROVIDERS: OAuthProviderView[] = [
+  {
+    id: "google_gmail",
+    name: "Gmail",
+    category: "Google Workspace",
+    family: "google",
+    description: "Sync inbox threads into local Markdown with read-only Gmail OAuth.",
+    scopes: ["gmail.readonly"],
+    redirectUri: "http://127.0.0.1:47200/api/oauth/google_gmail/callback",
+    readyForOneClick: true,
+    clientSource: "env",
+    connected: false,
+    pendingBrowserAuth: false,
+    syncedCount: 0,
+    paused: false,
+    syncIntervalMins: 30,
+  },
+  {
+    id: "google_calendar",
+    name: "Google Calendar",
+    category: "Google Workspace",
+    family: "google",
+    description: "Feed Today's live Schedule directly from Google Calendar.",
+    scopes: ["calendar.readonly"],
+    redirectUri: "http://127.0.0.1:47200/api/oauth/google_calendar/callback",
+    readyForOneClick: true,
+    clientSource: "env",
+    connected: true,
+    pendingBrowserAuth: false,
+    accountEmail: "tony@mercury.local",
+    syncedCount: 6,
+    paused: false,
+    syncIntervalMins: 30,
+  },
+];
+
+const MOCK_OAUTH_APPS: OAuthAppsSummary = {
+  brokerUrl: null,
+  families: [
+    {
+      family: "google",
+      label: "Google (Gmail, Calendar, Drive)",
+      configured: true,
+      source: "env",
+      clientIdHint: "123456…test",
+      hasClientSecret: false,
+      envVarHint: "MERCURY_GOOGLE_CLIENT_ID",
+    },
+  ],
+};
+
+const MOCK_GENUI: GenUiDocument = {
+  id: "genui-1",
+  prompt: "Visualize my entire Second Brain",
+  title: "Mercury Brain Overview",
+  summary: "Live GenUI visualization synthesized from your local Markdown vault.",
+  lens: "overview",
+  generated_at: "2026-12-12T00:00:00Z",
+  planner: "rust-local-compiler",
+  blocks: [
+    {
+      id: "b-kpi",
+      component: "kpi_strip",
+      title: "Vault Pulse",
+      subtitle: null,
+      span: "full",
+      data: {
+        items: [
+          { label: "Brain Health", value: "84/100", hint: "healthy", tone: "pousse" },
+          { label: "Knowledge Notes", value: "2", hint: "1 unlinked bridge", tone: "ardoise" },
+        ],
+      },
+    },
+    {
+      id: "b-mentions",
+      component: "mention_actions",
+      title: "1-Click Unlinked Bridges",
+      subtitle: "Prose-only matches ready to wire into the graph",
+      span: "half",
+      data: { mentions: MOCK_OVERVIEW.unlinked_mentions },
+    },
+    {
+      id: "b-tasks",
+      component: "task_board",
+      title: "Active Commitments",
+      subtitle: null,
+      span: "half",
+      data: { tasks: MOCK_OVERVIEW.tasks },
+    },
+  ],
+};
+
+const MOCK_CONNECT: ConnectStatus = {
+  vaultPath: "/Users/rainmaker/Mercury",
+  binaryPath: "/usr/local/bin/local-brain",
+  mcpHttpUrl: "http://127.0.0.1:47200/mcp",
+  clients: [
+    {
+      id: "claude-desktop",
+      name: "Claude Desktop",
+      transport: "stdio",
+      config_path: "/Users/rainmaker/Library/Application Support/Claude/claude_desktop_config.json",
+      detected: true,
+      installed: false,
+      one_click_supported: true,
+      cli_command: "local-brain connect --client claude-desktop",
+      snippet_json: '{"mcpServers":{"mercury-brain":{"command":"local-brain","args":["mcp"]}}}',
+    },
+  ],
+  localLlms: [
+    { id: "ollama", name: "Ollama", endpoint: "http://127.0.0.1:11434", online: true, models: ["llama3.2"] },
+  ],
+  activeLlm: { provider: "rust-local", endpoint: null, model: null, hasApiKey: false },
+};
+
+const MOCK_CONNECTORS = [
+  { id: "apple_notes", name: "Apple Notes", category: "apple", description: "Reads NoteStore.sqlite", readOnly: true, requiresFda: true, detectedOnDisk: true, enabled: true, paused: false, watchedFolders: [], selectedChats: [], syncedCount: 1 },
+  { id: "imessage", name: "iMessage & Messages", category: "messaging", description: "Reads chat.db", readOnly: true, requiresFda: true, detectedOnDisk: false, enabled: false, paused: false, watchedFolders: [], selectedChats: [], syncedCount: 0 },
+  { id: "obsidian", name: "Obsidian Vault", category: "knowledge", description: "Syncs Markdown notes", readOnly: true, requiresFda: false, detectedOnDisk: false, enabled: false, paused: false, watchedFolders: [], selectedChats: [], syncedCount: 0 },
+];
+
+function makeJsonResponse(body: unknown) {
+  return Promise.resolve(
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }),
+  );
+}
+
+type Reply = (init?: RequestInit) => unknown;
+
+/** Answers some requests in its own way for one test. */
+function answer(replies: Record<string, Reply>) {
+  const usual = vi.mocked(globalThis.fetch).getMockImplementation() as typeof fetch;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    const reply = replies[`${init?.method ?? "GET"} ${String(input)}`];
+    return reply ? makeJsonResponse(await reply(init)) : usual(input, init);
+  });
+}
+const sent = (path: string) =>
+  vi
+    .mocked(globalThis.fetch)
+    .mock.calls.filter(([url]) => url === path)
+    .map(([, init]) => JSON.parse(String(init?.body)));
+
+/** Shows a place in the section. Moving on from there works as it does in the shell. */
+function open(route: string) {
+  const element = (at: string) => {
+    const [view, sub = ""] = at.split("/");
+    return <Section view={view} sub={decodeURIComponent(sub)} host={host} />;
+  };
+  const host = {
+    say: vi.fn(),
+    alerts: vi.fn(),
+    open: vi.fn(),
+    go: vi.fn((next: string) => page.rerender(element(next))),
+  } satisfies Host;
+  const page = render(element(route));
+  return host;
+}
+
+const MOCK_ALERT_PREFS = {
+  enabled: true,
+  desktopNotifications: true,
+  overdueTaskAlerts: true,
+  meetingPrepAlerts: true,
+  ontologyDriftAlerts: true,
+  connectorNudges: true,
+  securityAlerts: true,
+  knowledgeBridgeAlerts: true,
+  quietHoursEnabled: false,
+};
+
+const MOCK_ALERTS = {
+  alerts: [
+    {
+      id: "task:due:task-1",
+      severity: "critical",
+      category: "task_due",
+      sourceApp: "apple_reminders",
+      title: "Verify DORA pricing floor",
+      detail: "Due today · owner Clara",
+      actionLabel: "Complete Now",
+      actionKind: "complete_task",
+      targetId: "task-1",
+      secondaryId: null,
+      createdAt: "2026-12-20T00:00:00Z",
+    },
+    {
+      id: "conn:nudge:google_workspace",
+      severity: "info",
+      category: "connector",
+      sourceApp: "google_gmail",
+      title: "Connect Gmail & Google Calendar in 1 click",
+      detail: "Stream inbox threads and calendar events locally.",
+      actionLabel: "Connect Apps",
+      actionKind: "open_connections",
+      targetId: "google_gmail",
+      secondaryId: null,
+      createdAt: "2026-12-20T00:00:00Z",
+    },
+  ],
+  unreadCount: 2,
+  criticalCount: 1,
+  attentionCount: 0,
+  dismissedCount: 0,
+  snoozedCount: 0,
+  preferences: MOCK_ALERT_PREFS,
+  evaluatedAt: "2026-12-20T00:00:00Z",
+};
+
+describe("Mercury section", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+    vi.spyOn(window, "open").mockImplementation(() => null);
+    let enterpriseState: Record<string, unknown> = {
+      connected: false,
+      targets: [],
+      recentPushes: [],
+    };
+    let alertsState = structuredClone(MOCK_ALERTS);
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/overview") return makeJsonResponse(MOCK_OVERVIEW);
+      if (url === "/api/alerts") return makeJsonResponse(alertsState);
+      if (url === "/api/alerts/preferences" && method === "POST") {
+        const parsed = init?.body ? JSON.parse(String(init.body)) : MOCK_ALERT_PREFS;
+        alertsState = { ...alertsState, preferences: parsed };
+        return makeJsonResponse({ ok: true, preferences: parsed, alerts: alertsState });
+      }
+      if (url.startsWith("/api/alerts/") && url.endsWith("/dismiss") && method === "POST") {
+        const id = decodeURIComponent(url.replace("/api/alerts/", "").replace("/dismiss", ""));
+        alertsState = {
+          ...alertsState,
+          alerts: alertsState.alerts.filter((a) => a.id !== id),
+          unreadCount: Math.max(0, alertsState.alerts.length - 1),
+          dismissedCount: alertsState.dismissedCount + 1,
+        };
+        return makeJsonResponse({ ok: true, alerts: alertsState });
+      }
+      if (url.startsWith("/api/alerts/") && url.endsWith("/snooze") && method === "POST") {
+        const id = decodeURIComponent(url.replace("/api/alerts/", "").replace("/snooze", ""));
+        alertsState = {
+          ...alertsState,
+          alerts: alertsState.alerts.filter((a) => a.id !== id),
+          unreadCount: Math.max(0, alertsState.alerts.length - 1),
+          snoozedCount: alertsState.snoozedCount + 1,
+        };
+        return makeJsonResponse({ ok: true, alerts: alertsState });
+      }
+      if (url === "/api/hindsight/graph") return makeJsonResponse(MOCK_HINDSIGHT);
+      if (url === "/api/hindsight/reflect" && method === "POST") {
+        return makeJsonResponse({ ok: true, graph: MOCK_HINDSIGHT });
+      }
+      if (url === "/api/oauth/providers") {
+        return makeJsonResponse({ providers: MOCK_OAUTH_PROVIDERS, apps: MOCK_OAUTH_APPS });
+      }
+      if (url === "/api/oauth/apps" && method === "POST") {
+        return makeJsonResponse({ ok: true, apps: MOCK_OAUTH_APPS });
+      }
+      if (url === "/api/oauth/apps") return makeJsonResponse(MOCK_OAUTH_APPS);
+      if (url === "/api/oauth/google_gmail/start" && method === "POST") {
+        return makeJsonResponse({
+          ok: true,
+          provider: "google_gmail",
+          state: "state_123",
+          authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth?client_id=test",
+          redirectUri: "http://127.0.0.1:47200/api/oauth/google_gmail/callback",
+          launchedBrowser: true,
+        });
+      }
+      if (url === "/api/agent/threads") return makeJsonResponse({ threads: [] });
+      if (url === "/api/privacy" && method === "POST") {
+        return makeJsonResponse({ ok: true, privacy: JSON.parse(String(init?.body)) });
+      }
+      if (url === "/api/vault/switch") return makeJsonResponse({ ok: true, overview: MOCK_OVERVIEW });
+      if (url === "/api/import/noura") {
+        return makeJsonResponse({ ok: true, report: { imported_files: 3, scrubbed_secrets: 1 } });
+      }
+      if (url === "/api/connect/llm") return makeJsonResponse({ ok: true });
+      if (url === "/api/privacy") {
+        return makeJsonResponse({ storageMode: "this_mac", modelMode: "on_device_only", mcpSafeAppendOnly: true });
+      }
+      if (url === "/api/agent/ask" && method === "POST") {
+        return makeJsonResponse({
+          ok: true,
+          thread: {
+            id: "chat_1",
+            title: "DORA margin rules",
+            updatedAt: "2026-12-20T00:00:00Z",
+            messages: [
+              { id: "m1", role: "user", text: "What is our DORA floor?", createdAt: "2026-12-20T00:00:00Z", citations: [], toolCalls: [] },
+              {
+                id: "m2",
+                role: "assistant",
+                text: "Grounded answer: Protect 42% gross margin on regulated EU deals [1].",
+                createdAt: "2026-12-20T00:00:01Z",
+                planner: "rust-local",
+                citations: [{ index: 1, kind: "note", id: "note-dora", title: "DORA Margin Guardrail", source: "Notes/DORA Margin Guardrail.md", excerpt: "Protect 42% gross margin" }],
+                toolCalls: [{ tool: "search_local_mind", summary: "SQLite FTS5 returned 1 match", ok: true }],
+              },
+            ],
+          },
+          reply: {
+            id: "m2",
+            role: "assistant",
+            text: "Grounded answer: Protect 42% gross margin on regulated EU deals [1].",
+            createdAt: "2026-12-20T00:00:01Z",
+            citations: [],
+            toolCalls: [{ tool: "search_local_mind", summary: "SQLite FTS5 returned 1 match", ok: true }],
+          },
+        });
+      }
+      if (url === "/api/connectors") return makeJsonResponse({ platform: "macos", connectors: MOCK_CONNECTORS });
+      if (url === "/api/custom-mcp") return makeJsonResponse({ servers: [] });
+      if (url === "/api/gateway/suggestions") return makeJsonResponse({ connected: Boolean(enterpriseState.connected), rules: [], suggestions: [] });
+      if (url === "/api/enterprise/ontologies") return makeJsonResponse({ brains: [{ brainId: "c_bid", label: "Bid & Pre-sales", objectCount: 12, typeCount: 5 }] });
+      if (url === "/api/enterprise/pull-skills" && method === "POST") {
+        return makeJsonResponse({ ok: true, report: { pulledCount: 3, departments: ["Bid & Pre-sales"], skills: ["DORA RFP"] } });
+      }
+      if (url === "/api/genui" && method === "POST") return makeJsonResponse(MOCK_GENUI);
+      if (url.includes("/link-mention") && method === "POST") {
+        return makeJsonResponse({ ok: true, matched_text: "DORA Margin Guardrail" });
+      }
+      if (url.startsWith("/api/tasks/") && method === "PATCH") {
+        return makeJsonResponse({ ok: true, task: { ...MOCK_OVERVIEW.tasks[0], status: "done" } });
+      }
+      if (url.includes("/checklist/toggle") && method === "POST") {
+        return makeJsonResponse({
+          ok: true,
+          note: { ...MOCK_OVERVIEW.notes[0], body: "# DORA Guardrail\n\n- [x] Protect 42% gross margin on regulated EU deals." },
+        });
+      }
+      if (url === "/api/connect/status") return makeJsonResponse(MOCK_CONNECT);
+      if (url === "/api/enterprise/status") return makeJsonResponse(enterpriseState);
+      if (url === "/api/enterprise/connect" && method === "POST") {
+        enterpriseState = {
+          connected: true,
+          serverUrl: "https://secondary-mcp-dev.tony-walteur.workers.dev/bridge",
+          email: "head_bid@corp.example",
+          tenantId: "tenant_demo",
+          tokenHint: "sec_pat_••••cdef",
+          targets: [
+            { brainId: "c_bid", label: "Bid & Pre-sales", type: "team", publication: "review", canDirectPublish: false, restricted: false },
+          ],
+          recentPushes: [],
+        };
+        return makeJsonResponse(enterpriseState);
+      }
+      if (url === "/api/enterprise/push" && method === "POST") {
+        const parsed = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        const dryRun = parsed.dryRun === true;
+        return makeJsonResponse({
+          dryRun,
+          targetBrainId: "c_bid",
+          targetLabel: "Bid & Pre-sales",
+          route: "review_queue",
+          willQueueForReview: true,
+          proposalId: dryRun ? null : "prop_lb_1",
+          createdObjects: dryRun ? [] : [{ id: "obj_1", typeId: "account", title: "Solara Wind BV" }],
+          createdLinksCount: dryRun ? 0 : 1,
+          retainedMemoriesCount: dryRun ? 0 : 1,
+          firewall: {
+            cleanTitle: "DORA Margin Guardrail",
+            cleanText: "Protect 42% gross margin on regulated EU deals.",
+            excludedSegments: [{ line: 2, category: "health", excerpt: "knee checkup" }],
+            redactedSecrets: [],
+            blockedBySecrets: false,
+            contactsMaskedCount: 0,
+            sensitivityFlags: [],
+          },
+          structured: {
+            records: [{ typeId: "account", title: "Solara Wind BV", props: {} }],
+            memoryNotes: [],
+            warnings: [],
+          },
+        });
+      }
+      if (url.startsWith("/api/notes/") && url.endsWith("/mentions")) {
+        return makeJsonResponse({ note_id: "note-dora", title: "DORA Margin Guardrail", backlinks: [], unlinked: [] });
+      }
+      if (url === "/api/search?q=dora") {
+        return makeJsonResponse({
+          query: "dora",
+          engine: "hybrid-rrf",
+          elapsedMs: 0.42,
+          results: [
+            {
+              kind: "note",
+              id: "note-dora",
+              path: "Notes/DORA Margin Guardrail.md",
+              title: "DORA Margin Guardrail",
+              snippet: "Protect 42% gross margin on regulated EU deals.",
+              score: 0.032,
+              tags: ["dora"],
+            },
+          ],
+        });
+      }
+      if (url === "/api/capture/link" && method === "POST") {
+        return makeJsonResponse({
+          ok: true,
+          note: { ...MOCK_OVERVIEW.notes[0], id: "note-link-1", title: "Link: rain.ai", folder: "Links" },
+        });
+      }
+      if (url === "/api/firewall/preview" && method === "POST") {
+        return makeJsonResponse({
+          ok: true,
+          firewall: {
+            cleanTitle: "Frankfurt Bid Notes",
+            cleanText: "Decision: Hold the 485k EUR deal floor.",
+            excludedSegments: [{ line: 3, category: "health", excerpt: "Private: pick up the kids after dentist appointment." }],
+            redactedSecrets: ["anthropic_key"],
+            blockedBySecrets: true,
+            promptThreats: [],
+          },
+        });
+      }
+      if (url === "/mcp" && method === "POST") {
+        return makeJsonResponse({
+          jsonrpc: "2.0",
+          id: 1,
+          result: { tools: [{ name: "brain_overview", description: "Overview" }, { name: "ask_mind", description: "Ask Mind" }] },
+        });
+      }
+      return makeJsonResponse({});
+    });
+  });
+
+  it("opens the Living brain, lights what a search finds and remembers the motion setting", async () => {
+    open("graph/brain");
+    expect(await screen.findByTestId("lb-brain-studio")).toBeInTheDocument();
+    expect(screen.getByText("Mercury Living Brain")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/ask/i), { target: { value: "dora" } });
+    expect(await screen.findByText(/lit · 0\.4ms/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Motion"), { target: { value: "reduced" } });
+    expect(screen.getByLabelText("Motion")).toHaveValue("reduced");
+    expect(localStorage.getItem("mercury:motion")).toBe("reduced");
+  });
+
+  it("shows where the vault is, switches it and imports a zip", async () => {
+    const host = open("notes/vault");
+    expect(await screen.findByText(/on\s+Tony's MacBook Pro/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Export the vault" })).toHaveAttribute("href", "/api/export/noura");
+
+    fireEvent.change(screen.getByLabelText("Folder"), { target: { value: "/tmp/other" } });
+    fireEvent.click(screen.getByRole("button", { name: "Use this folder" }));
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith("Using the vault in /Users/rainmaker/Mercury"));
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "/api/vault/switch",
+      expect.objectContaining({ body: JSON.stringify({ path: "/tmp/other" }) }),
+    );
+
+    const zip = new File(["PK"], "vault.zip");
+    zip.arrayBuffer = () => Promise.resolve(new Uint8Array([80, 75]).buffer);
+    fireEvent.change(screen.getByLabelText("Import a zip"), { target: { files: [zip] } });
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith("Imported 3 files and removed 1 secrets"));
+  });
+
+  it("lists alerts with app logos, runs and dismisses them, and saves what to watch", async () => {
+    const host = open("automations/alerts");
+    expect(await screen.findByTestId("lb-alert-card-task_due")).toBeInTheDocument();
+    expect(screen.getByTestId("lb-alert-card-connector")).toBeInTheDocument();
+    expect(document.querySelector('[data-brand-logo="google_gmail"]')).not.toBeNull();
+    expect(host.alerts).toHaveBeenCalledWith(expect.objectContaining({ unreadCount: 2 }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Complete Now" }));
+    await waitFor(() =>
+      expect(globalThis.fetch).toHaveBeenCalledWith("/api/tasks/task-1", expect.objectContaining({ method: "PATCH" })),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /dismiss connect gmail/i }));
+    await waitFor(() => expect(screen.queryByTestId("lb-alert-card-connector")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Restore 1 hidden" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("switch", { name: /^Meetings/ }));
+    await waitFor(() => expect(screen.getByRole("switch", { name: /^Meetings/ })).not.toBeChecked());
+
+    fireEvent.click(screen.getByRole("button", { name: /snooze/i }));
+    expect(await screen.findByText("Nothing needs you")).toBeInTheDocument();
+  });
+
+  it("opens Connections from an alert about an account", async () => {
+    const host = open("automations/alerts");
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Apps" }));
+    expect(host.go).toHaveBeenCalledWith("connections");
+    expect(await screen.findByTestId("lb-oauth-google_gmail")).toBeInTheDocument();
+  });
+
+  it("connects online accounts, shows apps on this Mac and tests the MCP tools", async () => {
+    open("connections");
+    expect(await screen.findByTestId("lb-oauth-google_gmail")).toBeInTheDocument();
+    expect(document.querySelector('[data-brand-logo="google_gmail"]')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /connect gmail/i }));
+    await waitFor(() => {
+      expect(globalThis.fetch).toHaveBeenCalledWith(
+        "/api/oauth/google_gmail/start",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: /on this mac/i }));
+    expect(await screen.findByText("Apple Notes")).toBeInTheDocument();
+    expect(document.querySelector('[data-brand-logo="apple_notes"]')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("tab", { name: /mcp clients/i }));
+    expect(await screen.findByText("Claude Desktop")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /test 18 live mcp tools/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/ask_mind/i)).toBeInTheDocument();
+    });
+  });
+
+  it("opens the tab of Connections that its address names", async () => {
+    open("connections/mcp");
+    expect(await screen.findByText("Claude Desktop")).toBeInTheDocument();
+  });
+
+  it("keeps the on-device lock and the model in Connections", async () => {
+    const host = open("connections/models");
+    const lock = await screen.findByRole("switch", { name: /Only use models on this computer/ });
+    expect(lock).toBeChecked();
+    fireEvent.click(lock);
+    await waitFor(() => expect(lock).not.toBeChecked());
+    expect(await screen.findByText("Ollama: running, 1 model")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Runs on"), { target: { value: "ollama" } });
+    expect([...document.querySelectorAll("#mind-models option")].map((el) => el.getAttribute("value"))).toEqual(["llama3.2"]);
+    fireEvent.change(screen.getByLabelText("Runs on"), { target: { value: "custom" } });
+    expect(screen.getByLabelText("Address")).toHaveValue("");
+    fireEvent.change(screen.getByLabelText("Runs on"), { target: { value: "ollama" } });
+    expect(screen.getByLabelText("Address")).toHaveValue("http://127.0.0.1:11434");
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "qwen2.5:1.5b" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith("Model saved"));
+    const sent = vi.mocked(globalThis.fetch).mock.calls.find(([url]) => String(url).endsWith("/api/connect/llm"));
+    expect(JSON.parse(String(sent?.[1]?.body))).toMatchObject({
+      provider: "ollama", endpoint: "http://127.0.0.1:11434", model: "qwen2.5:1.5b",
+    });
+  });
+
+  it("saves the sign-in client of a provider", async () => {
+    const host = open("connections/sign-in");
+    expect(await screen.findByLabelText("Client ID")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Client ID"), { target: { value: "client-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith("Sign-in setup saved"));
+    expect(screen.getByLabelText("Client ID")).toHaveValue("");
+  });
+
+  it("captures a link and answers a question with citations", async () => {
+    open("graph/ask");
+    expect(await screen.findByText("Your Mind, Sovereign on Disk")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /link/i }));
+    fireEvent.change(screen.getByTestId("lb-capture-link-url"), {
+      target: { value: "https://rain.ai/docs" },
+    });
+    fireEvent.click(screen.getByTestId("lb-capture-link-btn"));
+    await waitFor(() => {
+      expect(globalThis.fetch).toHaveBeenCalledWith(
+        "/api/capture/link",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+
+    fireEvent.change(screen.getByTestId("lb-mind-ask-input"), {
+      target: { value: "What is our DORA floor?" },
+    });
+    fireEvent.click(screen.getByTestId("lb-mind-ask-submit"));
+
+    expect(await screen.findByText(/Protect 42% gross margin/i)).toBeInTheDocument();
+    expect(screen.getByText(/search_local_mind/i)).toBeInTheDocument();
+  });
+
+  it("draws the knowledge graph, its entities and ontology, and reflects", async () => {
+    open("graph");
+    expect(await screen.findByTestId("lb-graph-view")).toBeInTheDocument();
+    expect(screen.getByText("Hindsight Knowledge Graph")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /entities & ontology/i }));
+    expect(await screen.findByText("Controlled Ontology Vocabulary")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("lb-hindsight-reflect-btn"));
+    await waitFor(() => {
+      expect(globalThis.fetch).toHaveBeenCalledWith(
+        "/api/hindsight/reflect",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+  });
+
+  it("previews the firewall, connects, pulls skills and asks before sending a note", async () => {
+    const host = open("enterprise");
+    expect(await screen.findByTestId("lb-enterprise-cloud-card")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Enterprise Brain" })).toBeInTheDocument();
+    expect(await screen.findByTestId("lb-local-firewall-sandbox")).toBeInTheDocument();
+    expect(await screen.findByText(/Blocked secrets: anthropic_key/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Rain Personal Access Token/i), {
+      target: { value: `sec_pat_demo.${"a".repeat(48)}` },
+    });
+    fireEvent.click(screen.getByTestId("lb-enterprise-signin-btn"));
+    expect(await screen.findByText(/Signed in · head_bid@corp.example/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("lb-pull-skills-btn"));
+    await waitFor(() => {
+      expect(globalThis.fetch).toHaveBeenCalledWith(
+        "/api/enterprise/pull-skills",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+
+    act(() => host.go("notes"));
+    fireEvent.click(await screen.findByTestId("lb-notes-push-enterprise-btn"));
+    expect(await screen.findByTestId("lb-enterprise-push-modal")).toHaveAttribute("open");
+    expect(await screen.findByTestId("lb-firewall-preview")).toBeInTheDocument();
+    expect(screen.getByText(/knee checkup/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("lb-enterprise-confirm-btn"));
+    expect(await screen.findByTestId("lb-enterprise-push-done")).toBeInTheDocument();
+    expect(screen.getByText(/Queued in Waiting/i)).toBeInTheDocument();
+  });
+
+  it("ticks a checklist in Notes and puts the open note in the address", async () => {
+    const host = open("notes");
+    expect(await screen.findByTestId("lb-notes-studio")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("lb-notes-preview-toggle"));
+    fireEvent.click(await screen.findByRole("checkbox"));
+    await waitFor(() => {
+      expect(globalThis.fetch).toHaveBeenCalledWith(
+        "/api/notes/note-dora/checklist/toggle",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+
+    fireEvent.click(document.querySelector(".note-list-card") as HTMLElement);
+    expect(host.open).toHaveBeenCalledWith("note-dora");
+  });
+
+  it("shows the risks of the meeting in the address", async () => {
+    open("meetings/open:mtg-1");
+    expect(await screen.findByTestId("lb-meetings-view")).toBeInTheDocument();
+    expect(screen.getByText("German legal review timing")).toBeInTheDocument();
+  });
+
+  it("draws the canvas from the vault", async () => {
+    open("graph/canvas");
+    expect(await screen.findByText("Mercury Brain Overview")).toBeInTheDocument();
+  });
+
+  it("shows tasks and automations", async () => {
+    const host = open("tasks");
+    expect(await screen.findByText("Verify DORA pricing floor")).toBeInTheDocument();
+    act(() => host.go("automations"));
+    expect(await screen.findByRole("region", { name: "Immutable Orb Run Receipts" })).toBeInTheDocument();
+  });
+
+  it("says why an automation could not be paused or removed", async () => {
+    const host = open("automations");
+    const pause = await screen.findByRole("button", { name: "Pause" });
+    vi.mocked(globalThis.fetch).mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ error: "The file is read only." }), { status: 500 })),
+    );
+    fireEvent.click(pause);
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith("The file is read only."));
+    fireEvent.click(screen.getByRole("button", { name: "Delete Graph Weaver" }));
+    await waitFor(() => expect(host.say).toHaveBeenCalledTimes(2));
+    expect(host.say).not.toHaveBeenCalledWith("Removed Orb Graph Weaver");
+  });
+
+  it("sends the local header, and says why the vault could not be read", async () => {
+    vi.mocked(globalThis.fetch).mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ detail: "Sign in first." }), { status: 401 })),
+    );
+    open("notes");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Sign in first.");
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "/api/overview",
+      expect.objectContaining({ headers: expect.objectContaining({ "X-Mercury": "local" }) }),
+    );
+  });
+
+  describe("a note being written", () => {
+    const [note, ...others] = MOCK_OVERVIEW.notes;
+    const page = () => screen.getByPlaceholderText(/Write Markdown/);
+    const write = (body: string) => fireEvent.change(page(), { target: { value: body } });
+    let stored = note;
+
+    beforeEach(() => {
+      stored = note;
+      answer({ "GET /api/overview": () => ({ ...MOCK_OVERVIEW, notes: [stored, ...others] }) });
+    });
+
+    it("keeps its words when the note changes on disk, and while another page is open", async () => {
+      answer({
+        "POST /api/notes/note-dora/pin": () => {
+          stored = { ...note, pinned: !note.pinned, updated: "2026-12-21T00:00:00Z" };
+          return { ok: true, note: stored };
+        },
+      });
+      const host = open("notes");
+      await screen.findByTestId("lb-notes-studio");
+      write("Half a thought");
+      expect(screen.getByText(/Unsaved changes/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /^(Pin|Unpin) note$/ }));
+      await screen.findByRole("button", { name: note.pinned ? "Pin note" : "Unpin note" });
+      expect(page()).toHaveValue("Half a thought");
+
+      act(() => host.go("tasks"));
+      act(() => host.go("notes"));
+      expect(page()).toHaveValue("Half a thought");
+
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      expect(page()).toHaveValue(note.body);
+      expect(screen.queryByText(/Unsaved changes/)).not.toBeInTheDocument();
+    });
+
+    it("keeps the words typed while it is being saved", async () => {
+      let finish = () => {};
+      answer({
+        "POST /api/notes": async (init) => {
+          stored = { ...note, body: JSON.parse(String(init?.body)).body, updated: "2026-12-21T00:00:00Z" };
+          await new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+          return { ok: true, note: stored };
+        },
+      });
+      const host = open("notes");
+      await screen.findByTestId("lb-notes-studio");
+      write("First");
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(sent("/api/notes")).toHaveLength(1));
+      write("First and second");
+      finish();
+      await waitFor(() => expect(host.open).toHaveBeenCalledWith("note-dora"));
+      expect(page()).toHaveValue("First and second");
+      expect(screen.getByText(/Unsaved changes/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      expect(page()).toHaveValue("First");
+    });
+
+    it("leaves the person where they went while it was being saved", async () => {
+      let finish = () => {};
+      answer({
+        "POST /api/notes": async () => {
+          await new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+          return { ok: true, note };
+        },
+      });
+      const host = open("notes");
+      await screen.findByTestId("lb-notes-studio");
+      write("First");
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(sent("/api/notes")).toHaveLength(1));
+      act(() => host.go(`notes/open:${others[0].id}`));
+      expect(page()).toHaveValue(others[0].body);
+      finish();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+      expect(host.open).not.toHaveBeenCalled();
+      expect(page()).toHaveValue(others[0].body);
+    });
+
+    it("ticks a box in unsaved words without saving them", async () => {
+      open("notes");
+      await screen.findByTestId("lb-notes-studio");
+      write("```\n- [ ] code\n```\n- [ ] one\n- [x] two");
+      fireEvent.click(screen.getByTestId("lb-notes-preview-toggle"));
+      fireEvent.click(screen.getAllByRole("checkbox")[0]);
+      fireEvent.click(screen.getByRole("tab", { name: "Edit" }));
+      expect(page()).toHaveValue("```\n- [ ] code\n```\n- [x] one\n- [x] two");
+      expect(sent("/api/notes/note-dora/checklist/toggle")).toEqual([]);
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    });
+
+    it("can only be read, not changed or sent, while its lock is on", async () => {
+      stored = { ...note, locked: true, body: "[Locked Note]" };
+      answer({
+        "POST /api/notes/note-dora/unlock": () => ({ ok: true, note: { ...stored, body: "The secret" } }),
+      });
+      const host = open("notes");
+      fireEvent.click(await screen.findByTestId("lb-unlock-note-btn"));
+      const passphrase = () => screen.getByPlaceholderText(/Passphrase/);
+      fireEvent.change(passphrase(), { target: { value: "not this one" } });
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      fireEvent.click(screen.getByTestId("lb-unlock-note-btn"));
+      expect(passphrase()).toHaveValue("");
+      fireEvent.change(passphrase(), { target: { value: "open sesame" } });
+      fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+
+      await waitFor(() => expect(page()).toHaveValue("The secret"));
+      expect(page()).toHaveAttribute("readonly");
+      expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+      expect(screen.queryByTestId("lb-notes-push-enterprise-btn")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("lb-lock-note-btn"));
+      expect(await screen.findByTestId("lb-unlock-note-btn")).toBeInTheDocument();
+      expect(host.say).toHaveBeenLastCalledWith(`Locked "${note.title}" again`);
+      expect(sent("/api/notes/note-dora/lock")).toEqual([]);
+    });
+  });
+
+  it("keeps half-written meetings, questions, captures and tasks while another page is open", async () => {
+    const host = open("tasks");
+    const drafts: [string, () => HTMLElement][] = [
+      ["tasks", () => screen.getByPlaceholderText(/Add a local/)],
+      ["graph/ask", () => screen.getByTestId("lb-mind-ask-input")],
+      ["graph/ask", () => screen.getByPlaceholderText("Title (optional)")],
+      ["graph/ask", () => screen.getByPlaceholderText(/Capture a thought/)],
+      ["meetings", () => screen.getByTestId("lb-meeting-title-input")],
+      ["meetings", () => screen.getByTestId("lb-meeting-transcript-input")],
+    ];
+    await screen.findByText("Verify DORA pricing floor");
+    for (const [route, box] of drafts) {
+      act(() => host.go(route));
+      if (route === "meetings" && screen.queryByTestId("lb-new-meeting-btn")) fireEvent.click(screen.getByTestId("lb-new-meeting-btn"));
+      expect(screen.queryByText("Recording")).not.toBeInTheDocument();
+      fireEvent.change(box(), { target: { value: "Half a thought" } });
+      act(() => host.go("notes"));
+      act(() => host.go(route));
+      expect(box()).toHaveValue("Half a thought");
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    act(() => host.go("notes"));
+    act(() => host.go("meetings"));
+    fireEvent.click(screen.getByTestId("lb-new-meeting-btn"));
+    expect(screen.getByTestId("lb-meeting-transcript-input")).toHaveValue("Half a thought");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  });
+
+  it("adds each dictated sentence once", async () => {
+    const ear = { start: vi.fn(), stop: vi.fn(), onresult: (_event: object) => {} };
+    vi.stubGlobal("webkitSpeechRecognition", function Ear() {
+      return ear;
+    });
+    open("meetings");
+    fireEvent.click(await screen.findByTestId("lb-new-meeting-btn"));
+    const box = screen.getByTestId("lb-meeting-transcript-input");
+    fireEvent.change(box, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Live Dictate" }));
+    const said = ["We start.", "We agree."].map((transcript) => ({ 0: { transcript }, isFinal: true }));
+    act(() => ear.onresult({ resultIndex: 0, results: said.slice(0, 1) }));
+    act(() => ear.onresult({ resultIndex: 1, results: said }));
+    expect(box).toHaveValue("We start.\nWe agree.\n");
+    fireEvent.click(screen.getByRole("button", { name: /^Stop/ }));
+    expect(ear.stop).toHaveBeenCalled();
+    fireEvent.change(box, { target: { value: "" } });
+    vi.unstubAllGlobals();
+  });
+
+  it("opens the source of an answer, and shows one without a page as plain text", async () => {
+    const cite = (index: number, kind: string, id: string, title: string) => ({ index, kind, id, title, source: kind, excerpt: "" });
+    answer({
+      "GET /api/agent/threads": () => ({
+        threads: [
+          {
+            id: "chat_1",
+            title: "Sources",
+            updatedAt: "2026-12-20T00:00:00Z",
+            messages: [
+              {
+                id: "m1",
+                role: "assistant",
+                text: "From your vault.",
+                createdAt: "2026-12-20T00:00:00Z",
+                toolCalls: [],
+                citations: [
+                  cite(1, "note", "note-dora", "Margin"),
+                  cite(2, "meeting", "mtg-1", "Bid sync"),
+                  cite(3, "orb", "orb-1", "Weaver"),
+                  cite(4, "skill", "skill-1", "RFP"),
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    const host = open("graph/ask");
+    const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+    expect((await screen.findByText("[4] RFP")).tagName).toBe("SPAN");
+    await press("[2] Bid sync");
+    expect(host.go).toHaveBeenLastCalledWith("meetings/open:mtg-1");
+    act(() => host.go("graph/ask"));
+    await press("[3] Weaver");
+    expect(host.go).toHaveBeenLastCalledWith("automations");
+    act(() => host.go("graph/ask"));
+    await press("[1] Margin");
+    expect(host.go).toHaveBeenLastCalledWith("notes/open:note-dora");
+  });
+
+  it("offers only the names and sources it can open in the graph", async () => {
+    const [entity] = MOCK_HINDSIGHT.entities;
+    answer({ "GET /api/hindsight/graph": () => ({ ...MOCK_HINDSIGHT, entities: [{ ...entity, coOccurring: ["Unknown Ltd", "Frankfurt Bank"] }] }) });
+    open("graph");
+    fireEvent.click(await screen.findByRole("tab", { name: /entities & ontology/i }));
+    expect((await screen.findByText("Unknown Ltd")).tagName).toBe("SPAN");
+    expect(screen.getAllByText("Frankfurt Bank").some((el) => el.tagName === "BUTTON")).toBe(true);
+  });
+
+  it("opens the main tab when the address names an unknown one", async () => {
+    open("graph/nowhere");
+    expect(await screen.findByTestId("lb-graph-view")).toBeInTheDocument();
+  });
+
+  it("says that the vault was read again, and counts in plain words", async () => {
+    const host = open("notes/vault");
+    expect(await screen.findByText(/1 meeting and/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Read the folder again" }));
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith("Read the folder again"));
+
+    host.say.mockClear();
+    vi.mocked(globalThis.fetch).mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ detail: "The folder is gone." }), { status: 500 })),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Read the folder again" }));
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith("The folder is gone."));
+    act(() => host.go("tasks"));
+    await waitFor(() => expect(host.say).toHaveBeenCalledTimes(2));
+    expect(host.say).not.toHaveBeenCalledWith("Read the folder again");
+  });
+
+  describe("with an Enterprise account", () => {
+    const targets = [
+      { brainId: "c_bid", label: "Bid", type: "team", publication: "review", canDirectPublish: false, restricted: false },
+      { brainId: "c_law", label: "Legal", type: "team", publication: "review", canDirectPublish: false, restricted: false },
+    ];
+    const queued = (itemId: string, itemTitle: string) => ({
+      itemKind: "note", itemId, itemTitle, folder: "Notes", targetBrainId: "c_bid", targetLabel: "Bid", matchedRule: "tag", pushMode: "review",
+    });
+    const preview = (label: string) => ({
+      dryRun: true,
+      targetBrainId: "c",
+      targetLabel: label,
+      route: "review_queue",
+      willQueueForReview: true,
+      createdObjects: [],
+      createdLinksCount: 0,
+      retainedMemoriesCount: 0,
+      firewall: {
+        cleanTitle: "", cleanText: `Text for ${label}`, excludedSegments: [], redactedSecrets: [], blockedBySecrets: false,
+        contactsMaskedCount: 0, sensitivityFlags: [{ type: "health", label: "Health", excerpt: "" }],
+      },
+      structured: { records: [], memoryNotes: [], warnings: [] },
+    });
+
+    beforeEach(() => {
+      answer({
+        "GET /api/enterprise/status": () => ({ connected: true, email: "a@corp.example", targets, recentPushes: [] }),
+        "GET /api/gateway/suggestions": () => ({ connected: true, rules: [], suggestions: [queued("n1", "One"), queued("n2", "Two")] }),
+        "POST /api/enterprise/batch-push": () => ({
+          ok: true,
+          outcomes: [{ itemId: "n1", targetBrainId: "c_bid", ok: true, result: preview("Bid"), error: null }],
+        }),
+      });
+    });
+
+    it("sends only what was previewed", async () => {
+      open("enterprise");
+      fireEvent.click(await screen.findByRole("checkbox", { name: /One/ }));
+      const send = screen.getByRole("button", { name: /2\. Confirm/ });
+      expect(send).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "1. Preview Firewall" }));
+      await waitFor(() => expect(send).toBeEnabled());
+      expect(screen.getByText(/check: Health/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("checkbox", { name: /Two/ }));
+      expect(send).toBeDisabled();
+    });
+
+    it("never shows the preview of another department", async () => {
+      const late: (() => void)[] = [];
+      answer({
+        "POST /api/enterprise/push": async (init) => {
+          const { targetBrainId } = JSON.parse(String(init?.body));
+          if (targetBrainId === "c_bid") await new Promise<void>((resolve) => late.push(resolve));
+          return preview(targetBrainId === "c_bid" ? "Bid" : "Legal");
+        },
+      });
+      open("notes");
+      const push = await screen.findByTestId("lb-notes-push-enterprise-btn");
+      const dialog = await waitFor(() => {
+        fireEvent.click(push);
+        return screen.getByTestId("lb-enterprise-push-modal");
+      });
+      fireEvent.change(dialog.querySelector("select") as HTMLElement, { target: { value: "c_law" } });
+      expect(await screen.findByText(/Text for Legal/)).toBeInTheDocument();
+      await act(async () => late.forEach((send) => send()));
+      expect(screen.getByText(/Text for Legal/)).toBeInTheDocument();
+      expect(screen.queryByText(/Text for Bid/)).not.toBeInTheDocument();
+    });
+  });
+});

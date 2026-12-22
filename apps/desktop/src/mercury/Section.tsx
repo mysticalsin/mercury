@@ -1,0 +1,259 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  client,
+  type EnterpriseStatus,
+  type PrivacySettings,
+  type ProactiveAlert,
+  type ProactiveAlertsPayload,
+  type VaultOverview,
+} from "./api/client";
+import { type BrainMotionMode, type Place, places } from "./places";
+import { AlertsView } from "./views/AlertsView";
+import { BrainStudioView } from "./views/BrainStudioView";
+import { ConnectionsView } from "./views/ConnectionsView";
+import { EnterpriseGatewayView } from "./views/EnterpriseGatewayView";
+import { GenUiStudio } from "./views/GenUiStudio";
+import { GraphExplorer } from "./views/GraphExplorer";
+import { MeetingsView } from "./views/MeetingsView";
+import { MindHomeView } from "./views/MindHomeView";
+import { ModelsView } from "./views/ModelsView";
+import { NotesStudio } from "./views/NotesStudio";
+import { OrbsConsole } from "./views/OrbsConsole";
+import { SignInView } from "./views/SignInView";
+import { TasksBoard } from "./views/TasksBoard";
+import { VaultView } from "./views/VaultView";
+
+/** What the shell lends the section. */
+export interface Host {
+  say: (message: string) => void;
+  go: (route: string) => void;
+  /** Put the open note or meeting in the address without leaving the page. */
+  open: (id: string | null) => void;
+  alerts: (payload: ProactiveAlertsPayload) => void;
+}
+
+const FLUSH = ["notes", "meetings", "graph/brain", "graph/ask"];
+const ITEM = "open:";
+const PAGES = new Set<string>(Object.values(places));
+
+function savedMotion(): BrainMotionMode {
+  const saved = localStorage.getItem("mercury:motion");
+  return saved === "high" || saved === "reduced" ? saved : "balanced";
+}
+
+const reason = (error: unknown, fallback: string) =>
+  error instanceof Error ? error.message : fallback;
+
+export function Section({ view, sub, host }: { view: string; sub: string; host: Host }) {
+  const { say } = host;
+  const [overview, setOverview] = useState<VaultOverview | null>(null);
+  const [enterprise, setEnterprise] = useState<EnterpriseStatus | null>(null);
+  const [privacy, setPrivacy] = useState<PrivacySettings | null>(null);
+  const [alerts, setAlerts] = useState<ProactiveAlertsPayload | null>(null);
+  const [busyAlert, setBusyAlert] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [prompt, setPrompt] = useState<string | null>(null);
+  const [motion, setMotion] = useState(savedMotion);
+
+  const page = PAGES.has(`${view}/${sub}`) ? `${view}/${sub}` : view;
+  const item = sub.startsWith(ITEM) ? sub.slice(ITEM.length) : null;
+
+  const showAlerts = useCallback(
+    (payload: ProactiveAlertsPayload) => {
+      setAlerts(payload);
+      host.alerts(payload);
+    },
+    [host],
+  );
+  const loaded = useRef(false);
+  const refresh = useCallback(async () => {
+    try {
+      const [data, status, settings, payload] = await Promise.all([
+        client.overview(),
+        client.enterpriseStatus().catch(() => null),
+        client.privacy(),
+        client.alerts().catch(() => null),
+      ]);
+      setOverview(data);
+      if (status) setEnterprise(status);
+      setPrivacy(settings);
+      if (payload) showAlerts(payload);
+      setError(null);
+      loaded.current = true;
+    } catch (ex) {
+      const message = reason(ex, "Couldn’t read your vault.");
+      setError(message);
+      // Before the first answer the page itself says so.
+      if (loaded.current) host.say(message);
+    }
+  }, [host, showAlerts]);
+
+  // Agents and connectors write to the vault too, so each page starts from fresh data.
+  useEffect(() => {
+    void refresh();
+  }, [refresh, page]);
+
+  const go = (place: Place) => host.go(places[place]);
+  const openNote = (id: string) => host.go(`notes/${ITEM}${encodeURIComponent(id)}`);
+  const ask = (text: string) => {
+    setPrompt(text);
+    go("mind");
+  };
+
+  const changePrivacy = async (patch: Partial<PrivacySettings>, done: string) => {
+    if (!privacy) return;
+    try {
+      const saved = await client.setPrivacy({ ...privacy, ...patch });
+      setPrivacy(saved.privacy);
+      say(done);
+    } catch (ex) {
+      say(reason(ex, "Couldn’t save the setting."));
+    }
+  };
+  const toggleLock = () =>
+    privacy?.modelMode === "on_device_only"
+      ? void changePrivacy({ modelMode: "cloud_enabled" }, "Cloud models are allowed")
+      : void changePrivacy({ modelMode: "on_device_only" }, "Only models on this computer will run");
+
+  const runAlert = async (alert: ProactiveAlert) => {
+    const { actionKind, targetId, secondaryId } = alert;
+    setBusyAlert(alert.id);
+    try {
+      if (actionKind === "complete_task" && targetId) {
+        await client.patchTask(targetId, { status: "done" });
+        say(`Completed “${alert.title}”`);
+        await refresh();
+      } else if (actionKind === "link_mention" && targetId && secondaryId) {
+        await client.linkMention(targetId, secondaryId);
+        say("Linked the two notes");
+        await refresh();
+      } else if (actionKind === "prep_meeting") {
+        ask(`Prepare a short briefing for “${secondaryId || alert.title}”: decisions, open risks and next steps.`);
+      } else if (actionKind === "open_note" && targetId) openNote(targetId);
+      else if (actionKind === "open_graph") go("graph");
+      else if (actionKind === "open_task") go("tasks");
+      else go(targetId === "mac" || targetId === "mcp" ? targetId : "connections");
+    } catch (ex) {
+      say(reason(ex, "Couldn’t finish that action."));
+    } finally {
+      setBusyAlert(null);
+    }
+  };
+  const changeAlert = async (
+    alert: ProactiveAlert,
+    change: () => Promise<{ alerts: ProactiveAlertsPayload }>,
+    done: string,
+  ) => {
+    setBusyAlert(alert.id);
+    try {
+      showAlerts((await change()).alerts);
+      say(done);
+    } catch (ex) {
+      say(reason(ex, "Couldn’t change the alert."));
+    } finally {
+      setBusyAlert(null);
+    }
+  };
+
+  if (!overview || !privacy) {
+    if (!error) return <p role="status" className="mind-note">Reading your vault…</p>;
+    return (
+      <div role="alert" className="mind-note">
+        <h2>Couldn’t read your vault</h2>
+        <p>{error}</p>
+        <button type="button" className="btn" onClick={() => void refresh()}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  const shared = { overview, onRefresh: refresh, say };
+  const body = () => {
+    switch (page) {
+      case "notes/vault":
+        return <VaultView {...shared} />;
+      case "meetings":
+        return <MeetingsView {...shared} enterprise={enterprise} openId={item} />;
+      case "tasks":
+        return <TasksBoard {...shared} />;
+      case "graph":
+        return <GraphExplorer {...shared} motionMode={motion} onOpenNote={openNote} go={host.go} />;
+      case "graph/brain":
+        return (
+          <BrainStudioView
+            {...shared}
+            enterprise={enterprise}
+            motionMode={motion}
+            onChangeMotion={(mode) => {
+              localStorage.setItem("mercury:motion", mode);
+              setMotion(mode);
+            }}
+            onOpenNote={openNote}
+            onNavigate={go}
+            go={host.go}
+            onAskMind={ask}
+          />
+        );
+      case "graph/ask":
+        return (
+          <MindHomeView
+            {...shared}
+            enterprise={enterprise}
+            privacy={privacy}
+            onTogglePrivacy={toggleLock}
+            pendingPrompt={prompt}
+            onConsumePendingPrompt={() => setPrompt(null)}
+            onOpenNote={openNote}
+            onNavigate={go}
+            go={host.go}
+          />
+        );
+      case "graph/canvas":
+        return <GenUiStudio {...shared} onOpenNote={openNote} go={host.go} />;
+      case "automations":
+        return <OrbsConsole {...shared} />;
+      case "automations/alerts":
+        return (
+          <AlertsView
+            payload={alerts}
+            busyId={busyAlert}
+            onExecute={(alert) => void runAlert(alert)}
+            onSnooze={(alert) =>
+              void changeAlert(alert, () => client.snoozeAlert(alert.id, 240), "Snoozed for 4 hours")
+            }
+            onDismiss={(alert) =>
+              void changeAlert(alert, () => client.dismissAlert(alert.id), "Alert dismissed")
+            }
+            onChange={showAlerts}
+            onRefresh={refresh}
+            say={say}
+          />
+        );
+      case "connections/models":
+        return (
+          <ModelsView privacy={privacy} onToggleLock={toggleLock} say={say} />
+        );
+      case "connections/sign-in":
+        return <SignInView say={say} />;
+      case "connections":
+      case "connections/mac":
+      case "connections/mcp":
+        return (
+          <ConnectionsView
+            initialSection={sub === "mac" || sub === "mcp" ? sub : "oauth"}
+            onOpenSettings={() => go("signIn")}
+            onRefresh={refresh}
+            say={say}
+          />
+        );
+      case "enterprise":
+        return (
+          <EnterpriseGatewayView {...shared} enterprise={enterprise} onEnterpriseChange={setEnterprise} />
+        );
+      default:
+        return <NotesStudio {...shared} selectedNoteId={item} onSelectNote={host.open} />;
+    }
+  };
+  return <div className={`lb-scroll${FLUSH.includes(page) ? " flush" : ""}`}>{body()}</div>;
+}
