@@ -39,10 +39,14 @@ impl Home {
 
 pub fn start(ui: PathBuf) -> Result<Home, String> {
     let token = uuid::Uuid::new_v4().simple().to_string();
-    if let Some(base) = development()? {
-        return Ok(Home::new(base, token));
-    }
-    let vault_path = vault();
+    let base = match development()? {
+        Some(base) => base,
+        None => serve(ui, vault())?,
+    };
+    Ok(Home::new(base, token))
+}
+
+fn serve(ui: PathBuf, vault_path: PathBuf) -> Result<Url, String> {
     let vault = WorkspaceVault::open_or_init(&vault_path, "Mercury")
         .map_err(|error| format!("Mercury can’t open its folder {}: {error}", vault_path.display()))?;
     tauri::async_runtime::block_on(async {
@@ -60,8 +64,7 @@ pub fn start(ui: PathBuf) -> Result<Home, String> {
                 tracing::error!("the local server stopped: {error}");
             }
         });
-        let base = Url::parse(&base).map_err(|error| error.to_string())?;
-        Ok(Home::new(base, token))
+        Url::parse(&base).map_err(|error| error.to_string())
     })
 }
 
@@ -84,7 +87,28 @@ fn vault() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
     use super::*;
+
+    #[test]
+    fn the_bundled_interface_is_served_to_this_computer_only() {
+        let (ui, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(ui.path().join("index.html"), "<title>Mercury</title>").unwrap();
+        let base = serve(ui.path().into(), vault.path().join("Mercury")).unwrap();
+        let host = format!("127.0.0.1:{}", base.port().unwrap());
+        let get = |name: &str| {
+            let mut stream = TcpStream::connect(&host).unwrap();
+            write!(stream, "GET / HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n").unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).unwrap();
+            answer
+        };
+        let page = get(&host);
+        assert!(page.starts_with("HTTP/1.1 200") && page.ends_with("<title>Mercury</title>"), "{page}");
+        assert!(get("example.com").starts_with("HTTP/1.1 403"), "a website may not reach it through its own name");
+    }
 
     fn home() -> Home {
         Home::new(Url::parse("http://127.0.0.1:47200/").unwrap(), "secret".into())

@@ -108,7 +108,8 @@ fn floating(label: &str, edge: Edge, screen: &Screen) -> Rect {
     }
 }
 
-fn place(window: &WebviewWindow, rect: Rect) -> tauri::Result<()> {
+fn place(app: &AppHandle, window: &WebviewWindow, rect: Rect) -> tauri::Result<()> {
+    shell(app).surfaces().entry(window.label().to_string()).or_default().frame = rect;
     window.set_size(LogicalSize::new(rect.width, rect.height))?;
     window.set_position(LogicalPosition::new(rect.x, rect.y))
 }
@@ -198,10 +199,7 @@ pub fn open_main(app: &AppHandle) -> tauri::Result<()> {
             api.prevent_close();
             close_main(&app);
         }
-        WindowEvent::Focused(front) => {
-            shell(&app).front.store(*front, Ordering::Relaxed);
-            signal(&app, NOTCH, Signal::Front { front: *front });
-        }
+        WindowEvent::Focused(focused) => attend(&app, *focused),
         WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
             remember(&app, &main);
             let full = main.is_fullscreen().unwrap_or(false);
@@ -212,6 +210,12 @@ pub fn open_main(app: &AppHandle) -> tauri::Result<()> {
         _ => {}
     });
     Ok(())
+}
+
+/// The notch drops no cards while the person is already looking at Mercury.
+fn attend(app: &AppHandle, front: bool) {
+    shell(app).front.store(front, Ordering::Relaxed);
+    signal(app, NOTCH, Signal::Front { front });
 }
 
 fn remember(app: &AppHandle, main: &WebviewWindow) {
@@ -286,6 +290,14 @@ fn overlay(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
         Ok(()) | Err(Error::Unsupported) => {}
         Err(error) => tracing::warn!("{label} may not stay above other apps: {error}"),
     }
+    if label != NOTCH {
+        let app = app.clone();
+        window.on_window_event(move |event| {
+            if let WindowEvent::Focused(focused) = event {
+                attend(&app, *focused);
+            }
+        });
+    }
     if label == ASK {
         let (app, ask) = (app.clone(), window.clone());
         window.on_window_event(move |event| {
@@ -352,7 +364,7 @@ pub fn arrange(app: &AppHandle) -> tauri::Result<()> {
         };
         let known = app.get_webview_window(label).is_some();
         let window = overlay(app, label)?;
-        place(&window, floating(label, edge.unwrap_or(Edge::Right), &screen))?;
+        place(app, &window, floating(label, edge.unwrap_or(Edge::Right), &screen))?;
         if !known {
             reveal(app, &window, false)?;
         }
@@ -368,7 +380,7 @@ pub fn toggle_ask(app: &AppHandle) -> tauri::Result<()> {
     let under_pointer = app.cursor_position().ok().and_then(|at| app.monitor_from_point(at.x, at.y).ok().flatten());
     let screen = under_pointer.map(|monitor| screen(&monitor, &[])).or_else(|| beside_main(app));
     if let Some(screen) = screen {
-        place(&window, floating(ASK, Edge::Right, &screen))?;
+        place(app, &window, floating(ASK, Edge::Right, &screen))?;
     }
     shell(app).asked.fetch_add(1, Ordering::Relaxed);
     reveal(app, &window, true)?;
@@ -403,14 +415,18 @@ pub fn follow_pointer(app: &AppHandle) {
         let (Ok(true), Ok(at), Ok(scale)) = (window.is_visible(), window.inner_position(), window.scale_factor()) else {
             continue;
         };
-        let at = at.to_logical::<f64>(scale);
-        let (x, y) = (pointer.x - at.x, pointer.y - at.y);
-        let (was, now) = {
+        let mut at = at.to_logical::<f64>(scale);
+        let (was, now, x, y) = {
             let shell = shell(app);
             let mut surfaces = shell.surfaces();
             let surface = surfaces.entry(label.to_string()).or_default();
+            if cfg!(target_os = "linux") {
+                // GTK may still report the corner it first opened the window in.
+                at = LogicalPosition::new(surface.frame.x, surface.frame.y);
+            }
+            let (x, y) = (pointer.x - at.x, pointer.y - at.y);
             let now = surface.parts.iter().any(|part| part.contains(x, y)).then_some((x, y));
-            (std::mem::replace(&mut surface.pointer, now), now)
+            (std::mem::replace(&mut surface.pointer, now), now, x, y)
         };
         if was.is_some() != now.is_some() {
             let _ = window.set_ignore_cursor_events(now.is_none());

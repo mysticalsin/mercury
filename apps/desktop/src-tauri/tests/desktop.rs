@@ -169,11 +169,11 @@ fn visible(title: &str) -> Option<String> {
 
 /// x, y, width and height of a window on the screen.
 fn geometry(window: &str) -> [i32; 4] {
-    let shell = out("xdotool", &["getwindowgeometry", "--shell", window]);
+    let info = out("xwininfo", &["-id", window]);
     let field = |name: &str| {
-        shell.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('=')?.parse().ok()).unwrap_or(-9999)
+        info.lines().find_map(|line| line.trim().strip_prefix(name)?.trim().parse().ok()).unwrap_or(-9999)
     };
-    [field("X"), field("Y"), field("WIDTH"), field("HEIGHT")]
+    [field("Absolute upper-left X:"), field("Absolute upper-left Y:"), field("Width:"), field("Height:")]
 }
 
 fn press(keys: &str) {
@@ -464,6 +464,7 @@ fn shortcuts_open_the_notch_and_quick_ask_from_another_app() {
     let ask = until("quick ask", || visible("Ask Mercury"));
     desktop.heard("ask", "asked");
     until("quick ask to have the keyboard", || (out("xdotool", &["getwindowfocus"]) == ask).then_some(()));
+    assert_eq!(desktop.heard("notch", "front")["front"], true);
     let [width, _] = screen();
     assert_eq!(geometry(&ask)[0], (width - 720) / 2);
     press("super+shift+space");
@@ -473,6 +474,7 @@ fn shortcuts_open_the_notch_and_quick_ask_from_another_app() {
     until("quick ask", || visible("Ask Mercury"));
     out("xdotool", &["windowactivate", "--sync", &tester]);
     until("quick ask to close when another app is used", || visible("Ask Mercury").is_none().then_some(()));
+    assert_eq!(desktop.heard("notch", "front")["front"], false);
 
     press("alt+space");
     desktop.heard("notch", "toggle");
@@ -530,6 +532,30 @@ fn the_window_opens_where_it_was_left() {
     let main = until("the workspace", || visible("Mercury"));
     until("the same place", || (geometry(&main) == left).then_some(()));
     drop(desktop);
+}
+
+#[test]
+#[ignore = "needs a display, see scripts/desktop-test.sh"]
+fn the_top_bar_moves_and_zooms_the_window_but_its_buttons_do_not() {
+    let desktop = Desktop::start();
+    let main = until("the workspace", || visible("Mercury"));
+    desktop.run(
+        "main",
+        "document.body.innerHTML = '<header data-tauri-drag-region=\"deep\" style=\"height:40px\"><button style=\"width:200px;height:40px\">Search</button></header>'",
+    );
+    let zoomed = || out("xprop", &["-id", &main, "_NET_WM_STATE"]).contains("MAXIMIZED");
+    let double_click = |x: i32| {
+        let [left, top, ..] = geometry(&main);
+        point(left + x, top + 20);
+        // As slow as a hand, so that the window manager sees each press end.
+        let press = ["mousedown", "1", "sleep", "0.08", "mouseup", "1", "sleep", "0.1"];
+        out("xdotool", &[press, press].concat());
+        std::thread::sleep(Duration::from_millis(400));
+    };
+    double_click(100);
+    assert!(!zoomed(), "on the button");
+    double_click(500);
+    until("the window to zoom", || zoomed().then_some(()));
 }
 
 #[test]

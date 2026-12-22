@@ -1,6 +1,7 @@
 //! Browser windows for agents. Each agent has a data store of its own, and no page in one can reach Mercury.
 
 use std::net::IpAddr;
+#[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
 
 use tauri::webview::{NewWindowResponse, PermissionResponse};
@@ -20,7 +21,9 @@ fn allowed(url: &Url) -> bool {
     let public = match url.host() {
         Some(host) => match host.to_string().trim_matches(['[', ']']).parse::<IpAddr>() {
             Ok(IpAddr::V4(ip)) => {
-                !(ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast())
+                let [first, second, ..] = ip.octets();
+                let shared = first == 100 && (64..128).contains(&second);
+                !(shared || first == 0 || ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_broadcast())
             }
             // Written-out IPv6 addresses are not how anyone names a public website.
             Ok(IpAddr::V6(_)) => false,
@@ -40,6 +43,7 @@ fn parse(url: &str) -> Result<Url, String> {
     if allowed(&url) { Ok(url) } else { Err("Agent browsers open public websites only.".into()) }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn folder(app: &AppHandle, agent: Uuid) -> Result<PathBuf, String> {
     let data = app.path().app_data_dir().map_err(|error| error.to_string())?;
     Ok(data.join("browsers").join(agent.simple().to_string()))
@@ -116,6 +120,7 @@ mod tests {
             "http://10.0.0.8/",
             "http://169.254.169.254/latest/meta-data",
             "http://0.0.0.0/",
+            "http://100.64.0.1/",
             "http://2130706433/",
             "http://[::1]/",
             "http://[::ffff:127.0.0.1]/",

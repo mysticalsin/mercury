@@ -120,7 +120,7 @@ pub enum Signal {
     Pointer { inside: bool, x: f64, y: f64 },
     /// The quick-ask window opened and has the keyboard.
     Asked,
-    /// The workspace window is in front of other apps, or no longer is.
+    /// The person looks at Mercury, or no longer does.
     Front { front: bool },
     /// Displays were added, removed or changed.
     Displays,
@@ -134,7 +134,7 @@ pub struct Shell {
     desk: Mutex<Desk>,
     awake: Mutex<Option<Awake>>,
     surfaces: Mutex<HashMap<String, Surface>>,
-    /// The workspace window has the keyboard.
+    /// The workspace, a dock chat or quick ask has the keyboard.
     pub front: AtomicBool,
     /// How often quick ask was opened.
     pub asked: AtomicU32,
@@ -143,6 +143,8 @@ pub struct Shell {
 /// The parts of a floating window that take clicks. Everything else lets them through.
 #[derive(Debug, Default)]
 pub struct Surface {
+    /// Where Mercury put the window.
+    pub frame: Rect,
     pub parts: Vec<Rect>,
     /// Where the pointer was last, while it was over one of the parts.
     pub pointer: Option<(f64, f64)>,

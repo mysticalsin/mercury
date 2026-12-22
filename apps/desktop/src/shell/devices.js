@@ -68,7 +68,7 @@ function folders(){
   const enabled=folders.length||plans.length
   const label=enabled?open('Manage folders','go','brain/folders',true):muted('No folder access')
   const intro=enabled?`${folders.length} enabled here · ${running.length} active · ${destinations.length} set up to save new files. Sync reads the folders you choose. Every new file needs a separate review.`:
-    'Only files you add are available here. This browser cannot grant general access to your computer. To sync a private folder, start the local server with a dedicated folder enabled and choose its files in Brain. File saves need separate setup and your approval each time.'
+    'Only files you add are available here. '+(outside?'':'This browser cannot grant general access to your computer. ')+'To sync a private folder, start the local server with a dedicated folder enabled and choose its files in Brain. File saves need separate setup and your approval each time.'
   return setting('Use files outside uploads',intro,label,'','HardDrive')
 }
 export function devices(){
