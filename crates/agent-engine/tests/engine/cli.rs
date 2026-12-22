@@ -346,7 +346,8 @@ async fn real_programs_answer_without_tools_of_their_own() {
         let models = cli.models().await;
         println!("{command} models: {:?}", models.as_ref().map(|list| list.iter().map(|m| &m.model).collect::<Vec<_>>()));
         match program {
-            Program::Codex => assert!(matches!(models, Err(EngineError::SignIn { .. })), "nobody is signed in here"),
+            // Nobody is signed in here.
+            Program::Codex | Program::GeminiCli => assert!(matches!(models, Err(EngineError::SignIn { .. }))),
             _ => assert!(!models.unwrap().is_empty(), "{command}"),
         }
         let mut request = request("Weather?");

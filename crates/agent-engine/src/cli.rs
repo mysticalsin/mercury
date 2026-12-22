@@ -100,6 +100,14 @@ fn runnable(path: &Path) -> bool {
     path.is_file()
 }
 
+/// Gemini CLI has no command for this. It writes the chosen sign-in to its settings.
+fn gemini_signed_in(home: &Path) -> bool {
+    std::fs::read(home.join(".gemini/settings.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|settings| settings["security"]["auth"]["selectedType"].is_string())
+}
+
 pub struct Cli {
     name: String,
     program: Program,
@@ -304,11 +312,7 @@ impl Cli {
             Program::Codex => self.lookup(&["login", "status"], "").await?.0 == Some(0),
             Program::GeminiCli => {
                 let home = std::env::var_os("GEMINI_CLI_HOME").or_else(|| std::env::var_os("HOME"));
-                let settings = home.map(|home| PathBuf::from(home).join(".gemini/settings.json"));
-                settings
-                    .and_then(|path| std::fs::read(path).ok())
-                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                    .is_some_and(|settings| settings["security"]["auth"]["selectedType"].is_string())
+                home.is_some_and(|home| gemini_signed_in(Path::new(&home)))
             }
             // It offers models without an account.
             Program::OpenCode => true,
@@ -725,5 +729,32 @@ impl Provider for Cli {
         blocks.extend(answer);
         let stop = progress.stop.unwrap_or(if called { Stop::ToolUse } else { Stop::End });
         Ok(Turn { blocks, stop, usage: progress.usage })
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn gemini_cli_lists_models_and_its_sign_in_is_read_from_its_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!gemini_signed_in(dir.path()));
+        std::fs::create_dir(dir.path().join(".gemini")).unwrap();
+        for (settings, signed_in) in [
+            (r#"{"ui":{}}"#, false),
+            (r#"{"security":{"auth":{"selectedType":"oauth-personal"}}}"#, true),
+        ] {
+            std::fs::write(dir.path().join(".gemini/settings.json"), settings).unwrap();
+            assert_eq!(gemini_signed_in(dir.path()), signed_in);
+        }
+
+        let program = dir.path().join("gemini");
+        std::fs::write(&program, "#!/bin/sh\necho '[{\"id\":\"a\"},{\"id\":\"b\"},{\"id\":\"a\"}]'\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = Cli::new("Gemini CLI", Program::GeminiCli, vec![dir.path().to_owned()], dir.path()).unwrap();
+        assert_eq!(cli.names().await.unwrap(), ["a", "b"]);
     }
 }
