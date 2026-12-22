@@ -29,7 +29,7 @@ use agent_engine::Registry;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::middleware;
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use mcp_server::connect::detect_clients;

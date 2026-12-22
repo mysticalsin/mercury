@@ -71,7 +71,7 @@ fn log_to_stderr() {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> launch::Outcome {
     let cli = Cli::parse();
     let vault = cli.vault.clone();
     let vault_dir = cli.vault.unwrap_or_else(launch::default_vault);
@@ -161,7 +161,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let port = listener.local_addr()?.port();
             let mercury = Mercury::open(vault, bin, port, static_dir).map_err(|error| error.message)?;
             tracing::info!("Mercury listens on http://{host}:{port}");
-            mercury.serve_process(listener).await.map_err(|error| error.to_string())?;
+            mercury.serve_process(listener).await?;
         }
     }
 
