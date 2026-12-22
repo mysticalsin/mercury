@@ -224,6 +224,15 @@ impl Remote {
         }
         let headers = response.headers().clone();
         let body = read(response, self.http.work.size).await?;
+        // The protocol asks for 404 when a session is unknown. Servers built on the official SDKs
+        // up to 1.25 answer 400 and say it in words, in JSON or in plain text.
+        let in_session = matches!(era, Era::Legacy { session, .. } if session.is_some());
+        let forgot = status == 400
+            && in_session
+            && String::from_utf8_lossy(&body)
+                .to_ascii_lowercase()
+                .contains("session id");
+        let status = if forgot { 404 } else { status };
         let found = serde_json::from_slice::<Value>(&body)
             .ok()
             .and_then(|v| mine(v, id, !(200..300).contains(&status)));

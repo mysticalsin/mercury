@@ -325,13 +325,12 @@ mod tests {
 
     #[tokio::test]
     async fn the_resolver_refuses_names_that_point_inside() {
-        assert!(Resolver.resolve("localhost".parse().unwrap()).await.is_ok());
-        // Resolves to 127.0.0.1 like localhost, but is not the name this app allows.
-        assert!(
-            Resolver
-                .resolve("localhost.".parse().unwrap())
-                .await
-                .is_err()
-        );
+        let ask = |name: &str| Resolver.resolve(name.parse().unwrap());
+        assert!(ask("localhost").await.is_ok());
+        assert!(ask("93.184.215.14").await.is_ok());
+        // Any other name that leads here or into a private network is refused.
+        for inside in ["127.0.0.1", "10.0.0.5", "169.254.169.254"] {
+            assert!(ask(inside).await.is_err(), "{inside}");
+        }
     }
 }

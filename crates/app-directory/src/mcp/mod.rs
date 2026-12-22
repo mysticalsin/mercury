@@ -258,19 +258,22 @@ impl Client {
                 )
                 .await?;
             // Neither answer means the request was carried out, so it is safe to send it again.
-            let in_session = matches!(&era, Era::Legacy { session, .. } if session.is_some());
-            let gone = match &outcome {
-                Outcome::Failed {
-                    code: UNSUPPORTED_VERSION,
-                    ..
-                } => true,
-                Outcome::Failed { http: 404, .. } => in_session,
-                // The protocol asks for 404. The official examples send this, and many servers copied them.
-                Outcome::Failed {
-                    http: 400, message, ..
-                } => in_session && message.to_ascii_lowercase().contains("session id"),
-                _ => false,
-            };
+            let gone = matches!(
+                (&era, &outcome),
+                (
+                    Era::Legacy {
+                        session: Some(_),
+                        ..
+                    },
+                    Outcome::Failed { http: 404, .. }
+                ) | (
+                    _,
+                    Outcome::Failed {
+                        code: UNSUPPORTED_VERSION,
+                        ..
+                    }
+                )
+            );
             if !gone || last {
                 return self.finish(outcome);
             }
