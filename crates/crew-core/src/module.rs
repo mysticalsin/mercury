@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use agent_engine::{Risk, ToolSpec};
+use agent_engine::{ChatRequest, Risk, ToolSpec};
 use futures::future::BoxFuture;
 use rusqlite::Connection;
 use serde::de::DeserializeOwned;
@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::entry::Entry;
 use crate::error::{Error, Result};
+use crate::jobs::{Respond, Scope};
 use crate::store::{Config, Ctx, Store};
 
 /// A typed write that the interface or another agent can request by name.
@@ -23,7 +24,10 @@ pub enum Next {
     /// The job was saved as waiting, finished or queued for a later tick.
     Rest,
     /// Work outside a transaction. Its result goes to [`Phase::done`] in a new transaction.
+    /// After a restart `done` receives an error with [`crate::worker::INTERRUPTED`] instead.
     Spawn(BoxFuture<'static, Result<Value>>),
+    /// One reply from the job's model. It goes to [`crate::model_run::received`].
+    Model(Box<ChatRequest>),
 }
 
 /// One state of the job machine, selected by the job's `phase` field.
@@ -37,6 +41,56 @@ pub struct Phase {
 pub struct Command {
     pub name: &'static str,
     pub run: fn(&Ctx, &mut Entry, &Entry, &str) -> Result<Next>,
+}
+
+/// What a feature adds to the jobs it marks. `jobs`, `runner` and `worker` never name a feature.
+/// Matching hooks run in [`MODULES`] order. Write `Hook { on, ..Hook::NONE }`.
+#[allow(clippy::type_complexity)]
+pub struct Hook {
+    /// Selects jobs by the fields the feature stored on them.
+    pub on: fn(&Entry) -> bool,
+    /// Rechecked with every other permission immediately before an effect.
+    pub check: Option<fn(&Ctx, &mut Entry) -> Result<()>>,
+    /// Runs before a job ends without completing.
+    pub failed: Option<fn(&Ctx, &mut Entry) -> Result<()>>,
+    /// Creates the next attempt in place of the standard retry.
+    pub retry: Option<fn(&Ctx, &Entry) -> Result<Entry>>,
+    /// Copies pinned targets from an old job to its standard retry.
+    pub carry: Option<fn(&Ctx, &mut Entry, &mut Entry) -> Result<()>>,
+    /// Decisions offered in place of `approve` and `edit`. Empty keeps those two.
+    pub choices: &'static [&'static str],
+    /// Refuses a decision that no longer fits what was shown.
+    pub decide: Option<fn(&Ctx, &mut Entry, &Respond) -> Result<()>>,
+    /// Replaces the planning phase.
+    pub plan: Option<fn(&Ctx, &mut Entry) -> Result<Next>>,
+    /// Text the job was started with, added to its attachments.
+    pub material: Option<fn(&Ctx, &mut Entry) -> Result<String>>,
+    /// Runs a built-in skill that needs no model.
+    pub skill: Option<fn(&Ctx, &mut Entry, &Scope, &str) -> Result<Next>>,
+    /// Applies an approved proposal in place of saving a page, draft or memory.
+    pub apply: Option<&'static Phase>,
+    /// Uses a model's reply in place of finishing with it.
+    pub reply: Option<fn(&Ctx, &mut Entry, &str) -> Result<()>>,
+    /// Added to `Stopped by you.` while a request is already on its way.
+    pub stopped: &'static str,
+}
+
+impl Hook {
+    pub const NONE: Hook = Hook {
+        on: |_| false,
+        check: None,
+        failed: None,
+        retry: None,
+        carry: None,
+        choices: &[],
+        decide: None,
+        plan: None,
+        material: None,
+        skill: None,
+        apply: None,
+        reply: None,
+        stopped: "",
+    };
 }
 
 pub struct ToolContext {
@@ -82,6 +136,7 @@ impl Tool {
 }
 
 #[derive(Default)]
+#[allow(clippy::type_complexity)]
 pub struct Module {
     pub name: &'static str,
     pub migrations: &'static [(&'static str, &'static str)],
@@ -96,10 +151,20 @@ pub struct Module {
     pub before_commit: Option<fn(&Connection) -> Result<()>>,
     /// Adjusts the workspace snapshot before it is sent to the interface.
     pub present: Option<fn(&Ctx, &mut Vec<Value>) -> Result<()>>,
+    pub hooks: &'static [Hook],
+    /// Turns a plain sentence into one of the registered commands. The first match wins.
+    /// It may also finish the job itself.
+    pub literal: Option<fn(&Ctx, &mut Entry, &Entry, &str) -> Result<Option<(&'static str, String)>>>,
+    /// Pins the page behind a `page` thread to a new job. Arguments: job, thread, agent, page version.
+    pub attach: Option<fn(&Ctx, &mut Entry, &Entry, &Entry, Option<i64>) -> Result<()>>,
+    /// A one-line label when this entry waits for a decision by the current member.
+    pub needs: Option<fn(&Ctx, &Entry) -> Result<Option<String>>>,
+    /// Cards for Needs you that are computed instead of stored.
+    pub notices: Option<fn(&Ctx, &[Entry]) -> Result<Vec<Entry>>>,
 }
 
 impl Module {
-    /// Base for `Module { name, actions, ..Module::NONE }`.
+    /// For statics, where `Default` is not available: `Module { name: "jobs", ..Module::NONE }`.
     pub const NONE: Module = Module {
         name: "",
         migrations: &[],
@@ -110,10 +175,26 @@ impl Module {
         tick: None,
         before_commit: None,
         present: None,
+        hooks: &[],
+        literal: None,
+        attach: None,
+        needs: None,
+        notices: None,
     };
 }
 
+/// Order matters for hooks, ticks and [`Module::literal`]. Page edits come first, then statements,
+/// note requests, room requests and plans.
 pub static MODULES: &[&Module] = &[
+    &crate::jobs::MODULE,
+    &crate::queueing::MODULE,
+    &crate::runner::MODULE,
+    &crate::schedule_review::MODULE,
+    &crate::attention::MODULE,
+    &crate::notch::MODULE,
+    &crate::plans::MODULE,
+    #[cfg(test)]
+    &crate::hook_tests::MODULE,
     &crate::agents::MODULE,
     &crate::first_run::MODULE,
     &crate::org::MODULE,
@@ -126,6 +207,18 @@ pub static MODULES: &[&Module] = &[
 
 pub fn all() -> impl Iterator<Item = &'static Module> {
     MODULES.iter().copied()
+}
+
+pub fn hooks(job: &Entry) -> Vec<&'static Hook> {
+    all().flat_map(|m| m.hooks).filter(|hook| (hook.on)(job)).collect()
+}
+
+pub fn phase(name: &str) -> Option<&'static Phase> {
+    all().flat_map(|m| m.phases).find(|p| p.name == name)
+}
+
+pub fn command(name: &str) -> Option<&'static Command> {
+    all().flat_map(|m| m.commands).find(|c| c.name == name)
 }
 
 /// Decode action input. Unknown and missing fields are refused with 422.

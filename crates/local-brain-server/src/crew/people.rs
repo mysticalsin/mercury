@@ -13,8 +13,8 @@ use crew_core::account_removal::{self, Confirmation};
 use crew_core::catalog::CATALOG;
 use crew_core::fields::{Line, List, Text};
 use crew_core::outside::{self, Card, Message};
-use crew_core::{Ctx, Entry, Error, Result, execute, exports, links, local_sessions, model_status, module, now, org};
-use crew_core::{settings, storage, valid, workspaces};
+use crew_core::{Ctx, Entry, Error, Result, attention, execute, exports, local_sessions, model_status, module, notch};
+use crew_core::{now, org, settings, storage, valid, workspaces};
 use futures::stream::try_unfold;
 use regex::Regex;
 use rusqlite::{OptionalExtension, params};
@@ -192,11 +192,12 @@ fn account_revision(ctx: &Ctx) -> Result<i64> {
 
 /// Everything the interface shows of one workspace.
 fn snapshot(ctx: &Ctx) -> Result<Value> {
-    let entries = ctx.everything()?;
+    let mut entries = ctx.everything()?;
+    entries.extend(attention::notices(ctx, &entries)?);
     Ok(json!({
         "id": ctx.wid, "name": ctx.name, "revision": ctx.revision, "userRevision": account_revision(ctx)?,
-        "role": ctx.role, "admin": ctx.admin, "inbox": links::inbox(ctx, &entries)?,
-        "notch": links::notch(ctx, &entries)?, "actor": ctx.actor, "entries": present(ctx, &entries)?,
+        "role": ctx.role, "admin": ctx.admin, "inbox": attention::summary(ctx, &entries)?,
+        "notch": notch::visible(ctx, &entries)?, "actor": ctx.actor, "entries": present(ctx, &entries)?,
         "members": workspaces::members(ctx)?, "invitations": workspaces::invitations(ctx)?,
         "member": settings::member(ctx)?, "personal": settings::personal(ctx)?, "workspace": settings::workspace(ctx)?,
     }))

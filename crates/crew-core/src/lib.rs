@@ -3,28 +3,46 @@
 
 pub mod account_removal;
 pub mod agents;
+pub mod attention;
+pub mod brain;
 pub mod catalog;
 pub mod entry;
 pub mod error;
 pub mod exports;
+pub mod extract;
 pub mod fields;
 pub mod first_run;
 pub mod headlines;
+pub mod history;
+#[cfg(test)]
+mod hook_tests;
+pub mod jobs;
+pub mod library;
 pub mod links;
 pub mod local_sessions;
+pub mod model_run;
 pub mod model_status;
 pub mod module;
+pub mod notch;
 pub mod org;
 pub mod outside;
+pub mod plans;
+pub mod queueing;
 pub mod read_markers;
+pub mod runner;
+pub mod schedule_review;
+pub mod schedules;
 pub mod settings;
 pub mod skills;
 pub mod storage;
 pub mod store;
 pub mod web;
+pub mod worker;
 pub mod workspaces;
 
 pub use entry::Entry;
 pub use error::{Error, Result, allow, require, stale, valid};
-pub use module::{Action, Command, Module, Next, Phase, Tool, ToolContext, ToolOutput, execute, input};
+pub use model_run::Models;
+pub use module::{Action, Command, Hook, Module, Next, Phase, Tool, ToolContext, ToolOutput, execute, input};
 pub use store::{Config, Ctx, Event, Store, now, uid};
+pub use worker::Worker;

@@ -12,7 +12,7 @@ use crate::error::{Error, Result, allow, stale, valid};
 use crate::fields::{Edit, Line, List, Text, parse};
 use crate::module::{Action, Module};
 use crate::store::{Config, Ctx, now, uid};
-use crate::{agents, links};
+use crate::{agents, jobs, links};
 
 static ADDRESS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[^\s@]{1,80}@[^\s@.]{1,80}(?:\.[^\s@.]{1,50})+$").expect("address"));
@@ -250,7 +250,7 @@ pub fn remove_member(ctx: &Ctx, address: &str) -> Result<()> {
         match item.kind.as_str() {
             "discovery" | "welcome" => departing.delete(&item)?,
             // Stopping one job can already have stopped or changed another.
-            "job" => links::interrupt(&departing, &mut departing.find(&item.id)?, "Membership ended.")?,
+            "job" => jobs::interrupt(&departing, &mut departing.find(&item.id)?, "Membership ended.")?,
             "import" if ["queued", "paused", "failed"].contains(&item.text("status")) => {
                 links::cancel_import(&departing, &mut item)?;
             }

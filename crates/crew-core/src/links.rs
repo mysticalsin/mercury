@@ -14,29 +14,6 @@ use crate::error::{Result, require, valid};
 use crate::store::{Ctx, now, uid};
 use crate::web;
 
-/// `jobs::interrupt`. A finished job is left alone.
-pub fn interrupt(ctx: &Ctx, job: &mut Entry, why: &str) -> Result<()> {
-    if !["queued", "running", "waiting"].contains(&job.text("status")) {
-        return Ok(());
-    }
-    job.update(json!({"status": "cancelled", "result": why, "ended": now(), "wait": "", "phase": "done"}));
-    job.push("steps", json!({"at": now(), "text": "Cancelled", "tool": ""}));
-    job.remove("claim");
-    ctx.save(job)
-}
-
-/// `history::recent`. The last seven completed top-level turns of a conversation, oldest first.
-pub fn recent(ctx: &Ctx, thread: &str) -> Result<Vec<Entry>> {
-    let mut jobs = ctx.select(
-        "workspace=? AND kind='job' AND json_extract(data,'$.thread')=? \
-         AND json_extract(data,'$.status')='completed' AND json_extract(data,'$.parentJob') IS NULL \
-         ORDER BY rowid DESC LIMIT 7",
-        params![ctx.wid, thread],
-    )?;
-    jobs.reverse();
-    Ok(jobs)
-}
-
 /// `updates::cancel_audits`. Drops the daily website check, for one owner or for everyone.
 pub fn cancel_audits(ctx: &Ctx, owner: Option<&str>) -> Result<()> {
     for plan in ctx.all("auditPlan")? {
@@ -170,49 +147,4 @@ pub fn schedule_gaps(ctx: &Ctx, schedule: &str) -> Result<Value> {
         out.push(group);
     }
     Ok(out.into())
-}
-
-/// `attention::summary`. Runs that wait for this member, newest first unless they were reordered.
-pub fn inbox(ctx: &Ctx, entries: &[Entry]) -> Result<Value> {
-    let saved = ctx
-        .db
-        .prepare_cached("SELECT version,positions,weights,expires FROM attention_order WHERE workspace=? AND actor=?")?
-        .query_map(params![ctx.wid, ctx.actor], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))
-        })?
-        .next()
-        .transpose()?;
-    let (version, positions, weights, expires) = saved.unwrap_or((0, "[]".into(), "{}".into(), 0));
-    let expires = if expires > now() { expires } else { 0 };
-    let positions: Vec<String> = if expires > 0 { serde_json::from_str(&positions)? } else { vec![] };
-    let mine = |item: &&Entry| {
-        let decider = if item.text("wait") == "room" { item.text("roomApprover") } else { &item.owner };
-        item.kind == "job" && item.text("status") == "waiting" && decider == ctx.actor && !item.has("parentJob")
-    };
-    let mut waiting: Vec<_> = entries.iter().filter(mine).collect();
-    let rank = |item: &Entry| positions.iter().position(|id| *id == item.id).unwrap_or(positions.len());
-    waiting.sort_by_key(|item| (rank(item), std::cmp::Reverse(item.updated)));
-    let ids: Vec<_> = waiting.iter().map(|item| &item.id).collect();
-    Ok(json!({"ids": ids, "version": version, "expires": expires, "learned": weights != "{}"}))
-}
-
-/// `notch::visible`. Cards this member already dismissed or was reminded of, at their current version.
-pub fn notch(ctx: &Ctx, entries: &[Entry]) -> Result<Value> {
-    let mut states = json!({"dismissed": [], "reminded": []});
-    let mut cards = ctx.db.prepare_cached("SELECT job,version,state FROM notch_cards WHERE workspace=? AND actor=?")?;
-    let cards = cards.query_map(params![ctx.wid, ctx.actor], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
-    })?;
-    for card in cards {
-        let (job, version, state) = card?;
-        let current = |item: &Entry| {
-            item.kind == "job" && item.text("status") == "waiting" && item.id == job && item.version == version
-        };
-        if entries.iter().any(current)
-            && let Some(list) = states[&state].as_array_mut()
-        {
-            list.push(job.into());
-        }
-    }
-    Ok(states)
 }

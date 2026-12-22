@@ -11,7 +11,7 @@ use crate::error::{Error, Result, allow, require, valid};
 use crate::fields::{Edit, Id, Line, List, Target, Text, Version, parse};
 use crate::module::{Action, Module};
 use crate::store::{Ctx, now};
-use crate::{links, skills};
+use crate::{history, jobs, links, skills};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Permission {
@@ -262,7 +262,7 @@ pub fn stop_dependent(ctx: &Ctx, id: &str, reason: &str, room: bool, except_job:
             continue;
         }
         match item.kind.as_str() {
-            "job" => links::interrupt(&origin, &mut item, reason)?,
+            "job" => jobs::interrupt(&origin, &mut item, reason)?,
             "website" => {
                 links::cancel_website(&mut item, reason);
                 origin.save(&mut item)?;
@@ -350,7 +350,7 @@ fn branch(ctx: &Ctx, p: Branch) -> Result<Entry> {
         available(ctx, thread.text("target"))?;
     }
     if p.kind == ThreadType::Side {
-        fork = links::recent(ctx, &thread.id)?.into_iter().map(|job| job.id).collect();
+        fork = history::recent(ctx, &thread.id, "", None)?.into_iter().map(|job| job.id).collect();
         if name.is_empty() {
             name = "Side chat".into();
         }

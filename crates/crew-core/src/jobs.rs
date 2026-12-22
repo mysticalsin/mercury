@@ -1,0 +1,539 @@
+//! Durable job state machine. Only the worker commits approved side effects.
+
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::entry::clip;
+use crate::extract::filename;
+use crate::module::{self, Action, Module, hooks};
+use crate::{Ctx, Entry, Error, Result, agents, brain, history, input, now, require, schedule_review};
+use crate::{schedules, skills, valid};
+
+pub const ACTIVE: [&str; 3] = ["queued", "running", "waiting"];
+pub const TERMINAL: [&str; 4] = ["completed", "failed", "cancelled", "denied"];
+pub const LOCAL: &str = "Local tools";
+pub const UNSUPPORTED: &str = "This version of Mercury cannot continue this run.";
+
+pub static MODULE: Module = Module {
+    name: "jobs",
+    actions: &[
+        Action { name: "job.send", run: |ctx, data| Ok(submit(ctx, input(data)?, Submit::default())?.view()) },
+        Action { name: "job.stop", run: stop },
+        Action { name: "job.retry", run: retry },
+        Action { name: "job.respond", run: respond },
+        Action { name: "job.redirect", run: redirect },
+    ],
+    // The claim is the worker's own token.
+    present: Some(|_, items| {
+        for item in items.iter_mut().filter(|i| i["kind"] == "job") {
+            item.as_object_mut().map(|job| job.shift_remove("claim"));
+        }
+        Ok(())
+    }),
+    needs: Some(needs),
+    ..Module::NONE
+};
+
+pub fn is_active(job: &Entry) -> bool {
+    ACTIVE.contains(&job.text("status"))
+}
+
+/// The tool named by the job's proposal, or an empty string.
+pub fn proposed(job: &Entry) -> &str {
+    job.get("proposal")["tool"].as_str().unwrap_or("")
+}
+
+pub fn step(job: &mut Entry, text: &str, tool: &str) {
+    job.push("steps", json!({"at": now(), "text": text, "tool": tool}));
+}
+
+/// Save the job as waiting for a `question`, an `approval` or a feature's own kind of answer.
+pub fn waiting(ctx: &Ctx, job: &mut Entry, kind: &str, title: &str) -> Result<()> {
+    if kind == "approval" && job.has("schedule") {
+        schedule_review::requested(ctx, job)?;
+    }
+    job.set("status", "waiting").set("wait", kind).set("question", title);
+    step(job, if kind == "question" { "Waiting for an answer" } else { "Waiting for approval" }, "");
+    ctx.save(job)
+}
+
+pub fn finish(ctx: &Ctx, job: &mut Entry, status: &str, text: &str) -> Result<()> {
+    require(TERMINAL.contains(&status) && is_active(job), 500, "This run has already ended.")?;
+    if status != "completed" {
+        for failed in hooks(job).iter().filter_map(|h| h.failed) {
+            failed(ctx, job)?;
+        }
+    }
+    job.set("status", status).set("result", text).set("ended", now()).set("wait", "").set("phase", "done");
+    job.remove("claim");
+    let label = status[..1].to_uppercase() + &status[1..];
+    step(job, &label, "");
+    ctx.save(job)
+}
+
+pub fn interrupt(ctx: &Ctx, job: &mut Entry, why: &str) -> Result<()> {
+    if is_active(job) { finish(ctx, job, "cancelled", why) } else { Ok(()) }
+}
+
+/// The decision a job asks of one person, as a line for the Needs you brief.
+fn needs(ctx: &Ctx, job: &Entry) -> Result<Option<String>> {
+    if job.kind != "job" || job.text("status") != "waiting" || job.has("parentJob") {
+        return Ok(None);
+    }
+    let who = if job.text("wait") == "room" { job.text("roomApprover") } else { &job.owner };
+    if who != ctx.actor {
+        return Ok(None);
+    }
+    let label = match job.text("wait") {
+        "draft" => "Email draft",
+        "room" => "Room access",
+        "approval" => "Approval",
+        "question" => "Question",
+        "browser" => "Browser",
+        _ => "Review",
+    };
+    Ok(Some(format!("{label} · {}", job.text("agentName"))))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    pub id: String,
+    pub version: i64,
+}
+
+fn stop(ctx: &Ctx, data: Value) -> Result<Value> {
+    let p: Edit = input(data)?;
+    let mut job = ctx.own(&p.id, "job")?;
+    // A stop seen during a phase change must still apply to the same job.
+    // Terminal jobs are immutable. Retry always has another identity.
+    crate::allow(p.version <= job.version)?;
+    let mut text = "Stopped by you.".to_string();
+    if job.has("claim") {
+        for hook in hooks(&job).iter().filter(|h| !h.stopped.is_empty()) {
+            text = format!("{text} {}", hook.stopped);
+        }
+    }
+    interrupt(ctx, &mut job, &text)?;
+    Ok(job.view())
+}
+
+/// A message for an agent.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Send {
+    pub thread: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub delegate: String,
+    #[serde(default)]
+    pub attachments: Vec<String>,
+    #[serde(default)]
+    pub skill: String,
+    #[serde(default)]
+    pub handoff: String,
+    #[serde(default, rename = "pageVersion")]
+    pub page_version: Option<i64>,
+}
+
+/// Where a submission came from. All empty for a message typed by a person.
+#[derive(Clone, Debug, Default)]
+pub struct Submit {
+    pub retry: String,
+    pub schedule: String,
+    pub child_of: String,
+}
+
+/// Everyone and everything a job may currently use.
+#[derive(Clone, Debug)]
+pub struct Scope {
+    pub thread: Entry,
+    pub room: Option<Entry>,
+    pub agent: Entry,
+    pub files: Vec<Entry>,
+}
+
+/// The strictest permission of everyone involved.
+fn permission(original: &Entry, agent: &Entry, shared: bool, room: Option<&Entry>) -> &'static str {
+    const LEVELS: [&str; 3] = ["Read only", "Ask me first", "Just do it"];
+    let level = |entry: &Entry| LEVELS.iter().position(|l| *l == entry.text("permission")).unwrap_or(0);
+    let room = room.filter(|r| r.data.contains_key("permission")).map_or(2, level);
+    LEVELS[level(original).min(level(agent)).min(room).min(if shared { 1 } else { 2 })]
+}
+
+fn addressed(text: &str, agent: &Entry) -> bool {
+    let name = regex::escape(agent.text("name"));
+    Regex::new(&format!(r"(?i)^@{name}(?:[:,\s]|$)")).is_ok_and(|mention| mention.is_match(text))
+}
+
+fn participants(ctx: &Ctx, thread: &Entry, send: &Send) -> Result<(Option<Entry>, Entry, Entry)> {
+    let room = if thread.has("room") { Some(ctx.get(thread.text("room"), "room")?) } else { None };
+    let sender = agents::available(ctx, room.as_ref().map_or(thread.text("target"), |r| r.text("lead")))?;
+    let mut target = send.delegate.clone();
+    if send.prompt.starts_with('@') && target.is_empty() {
+        let mut named = ctx.all("agent")?;
+        named.retain(|a| {
+            !a.has("archived")
+                && room.as_ref().is_none_or(|r| r.contains("agents", &a.id))
+                && addressed(&send.prompt, a)
+        });
+        valid(named.len() == 1, "Choose a unique recipient with Delegate.")?;
+        target = named.remove(0).id;
+    }
+    let agent = if target.is_empty() { sender.clone() } else { agents::available(ctx, &target)? };
+    if sender.id != agent.id {
+        valid(sender.contains("tools", "Delegation"), "Delegation is off for this agent.")?;
+    }
+    if let Some(room) = &room {
+        valid(room.contains("agents", &agent.id), "Mention an agent in this room.")?;
+        valid(!room.has("shared") || agent.scope == "workspace", "Private agent.")?;
+    }
+    Ok((room, sender, agent))
+}
+
+/// The attached files, refused unless `agent` may still read every one of them.
+pub fn attachments(ctx: &Ctx, job: &Entry, agent: &Entry) -> Result<Vec<Entry>> {
+    let mut files = Vec::new();
+    for key in job.strings("attachments") {
+        let file = ctx.get(&key, "artifact")?;
+        valid(agent.contains("tools", "Attachments"), "Attachments are off for this agent.")?;
+        let same_room = file.text("room") == job.text("room");
+        valid(!file.has("room") || same_room, "That file belongs to another room.")?;
+        valid(!job.has("room") || file.scope == "workspace" || same_room, "Add a room copy to share this file.")?;
+        valid(!file.has("agent") || file.text("agent") == agent.id, "Choose a file available to the recipient.")?;
+        let limit = if file.text("type") == "Images" { 5 } else { 10 } * 1_000_000;
+        valid(file.int("size") <= limit, "Chat files are limited to 10 MB or 5 MB for images.")?;
+        if let Some(seen) = job.data.get("fileVersions") {
+            valid(
+                seen[&key].as_i64() == Some(file.version),
+                "An attachment changed. Review the latest file and retry.",
+            )?;
+        }
+        files.push(file);
+    }
+    Ok(files)
+}
+
+fn versions(files: &[Entry]) -> Value {
+    Value::Object(files.iter().map(|f| (f.id.clone(), f.version.into())).collect())
+}
+
+pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
+    send.prompt = send.prompt.trim().to_string();
+    valid(!send.prompt.is_empty(), "Write a message first.")?;
+    valid(send.prompt.chars().count() <= 32_000, "Use up to 32,000 characters in one message.")?;
+    valid(send.attachments.len() <= 20, "Attach up to 20 files.")?;
+    let mut thread = ctx.get(&send.thread, "thread")?;
+    valid(!thread.has("closed"), "Reopen this chat before sending.")?;
+    let (mut room, sender, agent) = participants(ctx, &thread, &send)?;
+    let shared = room.as_ref().is_some_and(|r| r.has("shared"));
+    let model = if thread.has("model") { thread.text("model") } else { agent.text("model") }.to_string();
+    let (skill, pinned) = skills::select(ctx, &agent, &send.prompt, &send.skill, &model)?;
+    let mut unique = send.attachments.clone();
+    unique.sort();
+    unique.dedup();
+    valid(unique.len() == send.attachments.len(), "Remove duplicate files.")?;
+    let mut prior = None;
+    if !send.handoff.is_empty() {
+        let job = ctx.get(&send.handoff, "job")?;
+        valid(
+            job.text("thread") == send.thread && job.text("status") == "completed",
+            "Choose a completed result in this chat.",
+        )?;
+        valid(sender.contains("tools", "Delegation"), "Delegation is off for this agent.")?;
+        prior = Some(job);
+    }
+    let delegated = agent.id != sender.id;
+    let ceiling = permission(&sender, &agent, shared || agent.owner != ctx.actor, room.as_ref());
+    let fields = json!({
+        "thread": send.thread, "room": thread.text("room"), "agent": agent.id, "agentName": agent.text("name"),
+        "prompt": send.prompt, "skill": skill, "skillRevision": pinned, "attachments": send.attachments,
+        "delegatedBy": if delegated { &sender.id } else { "" },
+        "model": model, "location": agent.text("location"), "effort": agent.text("effort"),
+        "permission": ceiling, "configVersion": agent.version, "senderVersion": sender.version,
+        "phase": "plan", "status": "queued", "steps": [], "citations": [], "wait": "", "question": "",
+        "started": 0, "ended": 0, "answer": "", "result": "", "output": "", "proposal": null, "decision": "",
+        "retryOf": options.retry, "handoff": send.handoff, "schedule": options.schedule,
+    });
+    let mut job = Entry {
+        id: String::new(),
+        workspace: ctx.wid.clone(),
+        kind: "job".into(),
+        owner: ctx.actor.clone(),
+        scope: thread.scope.clone(),
+        created: now(),
+        updated: 0,
+        version: 0,
+        data: Map::new(),
+    };
+    job.update(fields);
+    if thread.text("type") == "page" {
+        let attach = module::all().find_map(|m| m.attach);
+        let attach = attach.ok_or_else(|| Error::new(422, "Page chat isn’t available here."))?;
+        attach(ctx, &mut job, &thread, &agent, send.page_version)?;
+    } else {
+        valid(send.page_version.is_none(), "Use the page chat for this request.")?;
+    }
+    if let Some(prior) = &prior {
+        history::handoff(ctx, &mut job, prior, &agent, room.as_ref())?;
+    }
+    if !options.child_of.is_empty() {
+        job.set("parentJob", options.child_of.as_str());
+    }
+    let files = attachments(ctx, &job, &agent)?;
+    job.set("fileVersions", versions(&files));
+    if let Some(room) = &mut room {
+        let top = options.child_of.is_empty();
+        if !room.has("goal") && top && thread.text("type") == "main" {
+            room.set("goal", clip(&send.prompt, 4000));
+            ctx.save_with_history(room)?;
+        }
+        if shared && room.owner != ctx.actor && room.text("location") == "Local" && top {
+            job.set("status", "waiting").set("wait", "room").set("roomApprover", room.owner.as_str());
+            job.set("question", "Allow this request to run on the room owner’s computer?");
+            step(&mut job, "Waiting for the room owner to allow this run", "Room");
+        }
+    }
+    if job.text("status") == "queued" {
+        step(&mut job, "Queued", "");
+    }
+    if delegated {
+        step(&mut job, &format!("{} → {}", sender.text("name"), agent.text("name")), "Delegate");
+    }
+    if thread.has("firstJob") && options.schedule.is_empty() && options.child_of.is_empty() {
+        thread.remove("firstJob");
+        ctx.save(&mut thread)?;
+    }
+    ctx.create("job", Value::Object(job.data), &thread.scope)
+}
+
+fn retry(ctx: &Ctx, data: Value) -> Result<Value> {
+    let p: Target = input(data)?;
+    let mut job = ctx.own(&p.id, "job")?;
+    valid(!job.has("parentJob"), "Retry the whole workflow from the lead’s receipt.")?;
+    valid(!job.has("unconfirmed"), "Check the destination. This attempt cannot be retried.")?;
+    valid(matches!(job.text("status"), "denied" | "cancelled" | "failed"), "Only unsuccessful runs can be retried.")?;
+    if proposed(&job) == "email" {
+        valid(!job.has("replacedBy"), "Open the replacement draft.")?;
+        valid(job.text("decision") != "deferred", "Restore this draft before reviewing it.")?;
+    }
+    if let Some(again) = hooks(&job).iter().find_map(|h| h.retry) {
+        return Ok(again(ctx, &job)?.view());
+    }
+    let mut schedule = None;
+    if job.has("schedule") {
+        let item = ctx.own(job.text("schedule"), "schedule")?;
+        schedules::check_manual(ctx, &item)?;
+        schedule = Some(item);
+    }
+    let send = Send {
+        thread: job.text("thread").into(),
+        prompt: job.text("prompt").into(),
+        delegate: job.text("agent").into(),
+        attachments: job.strings("attachments"),
+        skill: job.text("skill").into(),
+        handoff: job.text("handoff").into(),
+        page_version: None,
+    };
+    let from = Submit { retry: p.id, schedule: job.text("schedule").into(), ..Submit::default() };
+    let mut attempt = submit(ctx, send, from)?;
+    if let Some(item) = &mut schedule {
+        if job.has("folderEvent") {
+            attempt.set("folderEvent", true);
+        }
+        schedules::mark_job(ctx, item, &mut attempt, now(), "Retry", None)?;
+        ctx.save(item)?;
+    }
+    for carry in hooks(&job).iter().filter_map(|h| h.carry) {
+        carry(ctx, &mut job, &mut attempt)?;
+        ctx.save(&mut attempt)?;
+    }
+    Ok(attempt.view())
+}
+
+/// An answer to a waiting job.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Respond {
+    pub id: String,
+    pub version: i64,
+    /// `answer`, `approve`, `deny`, `edit`, `forget` or `delete-room`.
+    pub choice: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
+    let mut p: Respond = input(data)?;
+    p.text = p.text.trim().into();
+    p.name = p.name.trim().into();
+    let known = ["answer", "approve", "deny", "edit", "forget", "delete-room"].contains(&p.choice.as_str());
+    valid(known && p.text.chars().count() <= 50_000 && p.name.chars().count() <= 180, "Check your answer.")?;
+    let mut job = ctx.at(&p.id, "job", p.version)?;
+    if job.text("wait") == "room" {
+        let room = ctx.own(job.text("room"), "room")?;
+        crate::allow(job.text("roomApprover") == ctx.actor && room.text("location") == "Local")?;
+        let plain = matches!(p.choice.as_str(), "deny" | "approve") && p.text.is_empty() && p.name.is_empty();
+        valid(plain, "Choose Run once or No.")?;
+        job.set("roomDecision", p.choice.as_str()).set("roomDecidedAt", now());
+        if p.choice == "deny" {
+            finish(ctx, &mut job, "denied", "The room owner declined this run.")?;
+            return Ok(job.view());
+        }
+        job.set("status", "queued").set("wait", "").set("question", "");
+        step(&mut job, "Room owner allowed this run once", "Room");
+        ctx.save(&mut job)?;
+        return Ok(job.view());
+    }
+    crate::allow(job.owner == ctx.actor)?;
+    valid(job.text("status") == "waiting", "This request is no longer waiting.")?;
+    schedule_review::check_deadline(&job)?;
+    valid(job.text("wait") != "browser", "Use the browser controls or Stop.")?;
+    if p.choice == "deny" {
+        job.set("decision", "denied").set("feedback", p.text);
+        let draft = job.text("wait") == "draft";
+        finish(ctx, &mut job, "denied", if draft { "Not sent." } else { "Declined. No changes were made." })?;
+        return Ok(job.view());
+    }
+    if job.text("wait") == "question" {
+        valid(p.choice == "answer" && !p.text.is_empty(), "Answer the question before continuing.")?;
+        let asked = job.text("question").to_string();
+        job.set("answer", p.text).set("answerAt", now()).set("asked", asked).set("phase", "plan");
+        step(&mut job, "Answer received", "");
+    } else {
+        decide(ctx, &mut job, &p)?;
+        if p.choice == "edit" {
+            return Ok(job.view());
+        }
+    }
+    job.set("wait", "").set("status", "queued");
+    ctx.save(&mut job)?;
+    Ok(job.view())
+}
+
+/// Apply an approval or save an edited proposal. The worker performs the approved change later.
+fn decide(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
+    let hooks = hooks(job);
+    let special = hooks.iter().map(|h| h.choices).find(|c| !c.is_empty());
+    valid(
+        matches!(job.text("wait"), "approval" | "draft")
+            && special.unwrap_or(&["approve", "edit"]).contains(&p.choice.as_str()),
+        "Use the approval controls to decide.",
+    )?;
+    for review in hooks.iter().filter_map(|h| h.decide) {
+        validate_job(ctx, job)?;
+        review(ctx, job, p)?;
+    }
+    if job.text("wait") == "draft" {
+        valid(p.choice == "approve", "Use the full draft editor to make changes.")?;
+        validate_job(ctx, job)?;
+    }
+    if p.choice == "edit" {
+        valid(!p.text.is_empty() && !p.name.is_empty(), "Review the title and contents.")?;
+        let page = job.has("pageTarget");
+        let tool = proposed(job).to_string();
+        let name = if page { job.get("proposal")["name"].clone() } else { filename(&p.name)?.into() };
+        if let Some(Value::Object(proposal)) = job.data.get_mut("proposal") {
+            proposal.insert("name".into(), name.clone());
+            proposal.insert("text".into(), p.text.as_str().into());
+        }
+        if !matches!(tool.as_str(), "remember" | "correct" | "revise" | "save") {
+            job.set("question", format!("Save {}?", name.as_str().unwrap_or("")));
+        }
+        job.set("edited", true);
+        step(job, "Proposal edited. Awaiting a new decision.", "");
+        return ctx.save(job);
+    }
+    valid(p.text.is_empty() && (p.name.is_empty() || job.has("confirmedDeletion")), "Save edits before approving.")?;
+    job.set("decision", "approved").set("phase", "apply");
+    step(job, "Approved by the requester", "");
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Redirect {
+    id: String,
+    version: i64,
+    text: String,
+}
+
+/// Replace a proposal with an explicit one-off instruction, never consent.
+fn redirect(ctx: &Ctx, data: Value) -> Result<Value> {
+    let p: Redirect = input(data)?;
+    let mut job = ctx.own_at(&p.id, "job", p.version)?;
+    valid(job.text("status") == "waiting" && job.text("wait") == "approval", "Choose a pending proposal.")?;
+    valid(!job.has("toolCall"), "Decline this request before starting over.")?;
+    schedule_review::check_deadline(&job)?;
+    validate_job(ctx, &mut job)?;
+    // Sending can fail, for instance when the room changed. The entire
+    // transaction rolls back, leaving the original card available.
+    let send = Send {
+        thread: job.text("thread").into(),
+        prompt: p.text,
+        delegate: job.text("agent").into(),
+        ..Send::default()
+    };
+    let text = send.prompt.trim().to_string();
+    let mut follow = submit(ctx, send, Submit::default())?;
+    follow.set("revises", job.id.as_str());
+    if job.has("pageTarget") {
+        follow.set("pageTarget", job.get("pageTarget").clone());
+    }
+    if follow.text("permission") == "Just do it" {
+        follow.set("permission", "Ask me first");
+    }
+    ctx.save(&mut follow)?;
+    job.set("decision", "redirected").set("feedback", text).set("replacedBy", follow.id);
+    step(&mut job, "Requester asked for a different action", "");
+    finish(ctx, &mut job, "cancelled", "Replaced by your new request. This proposal was not saved.")?;
+    Ok(job.view())
+}
+
+/// Recheck both visibility and configuration immediately before a side effect.
+pub fn validate_job(ctx: &Ctx, job: &mut Entry) -> Result<Scope> {
+    let agent = agents::available(ctx, job.text("agent"))?;
+    valid(agent.version == job.int("configVersion"), "Agent settings changed. Please retry.")?;
+    let sender = if job.has("delegatedBy") { agents::available(ctx, job.text("delegatedBy"))? } else { agent.clone() };
+    valid(sender.version == job.int("senderVersion"), "Sender settings changed. Please retry.")?;
+    let thread = ctx.get(job.text("thread"), "thread")?;
+    let room = if job.has("room") { Some(ctx.get(job.text("room"), "room")?) } else { None };
+    valid(!thread.has("closed"), "Chat closed.")?;
+    if let Some(room) = &room {
+        if job.has("roomApprover") {
+            valid(
+                job.text("roomDecision") == "approve" && room.owner == job.text("roomApprover"),
+                "The room owner must approve this run.",
+            )?;
+        }
+        valid(room.contains("agents", &agent.id) && room.contains("agents", &sender.id), "Room participants changed.")?;
+    }
+    for check in hooks(job).iter().filter_map(|h| h.check) {
+        check(ctx, job)?;
+    }
+    skills::validate(ctx, job)?;
+    let evidence = job.get("evidence").as_object().cloned().unwrap_or_default();
+    valid(
+        history::allowed(ctx, &evidence, &agent, room.as_ref())?,
+        "An input from an earlier message changed or became unavailable. Start again with current inputs.",
+    )?;
+    for citation in job.items("citations") {
+        let item = ctx.get(citation["id"].as_str().unwrap_or(""), "knowledge")?;
+        valid(
+            citation["version"].as_i64() == Some(item.version)
+                && brain::permitted(ctx, &item, &agent.id, room.as_ref())?,
+            "A source changed or was withdrawn. Review the latest source before retrying.",
+        )?;
+    }
+    let files = attachments(ctx, job, &agent)?;
+    Ok(Scope { thread, room, agent, files })
+}
