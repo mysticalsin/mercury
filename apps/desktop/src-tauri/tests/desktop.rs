@@ -712,8 +712,11 @@ fn files_are_shown_in_the_file_manager_and_folders_are_picked_in_a_dialog() {
     desktop.run("main", "invoke('pick_folder', { title: 'Choose a folder' }).then(path => { window.picked = path })");
     let dialog = until("the dialog", || visible("Choose a folder"));
     out("xdotool", &["windowactivate", "--sync", &dialog]);
-    out("xdotool", &["type", "--delay", "20", &folder.display().to_string()]);
-    std::thread::sleep(Duration::from_millis(500));
+    // The slash opens the field for the name, and what is typed before the field is there gets lost.
+    for part in ["/", &folder.display().to_string()[1..]] {
+        out("xdotool", &["type", "--delay", "20", part]);
+        std::thread::sleep(Duration::from_millis(500));
+    }
     // The first Return may only finish the name.
     until("the dialog to close", || {
         press("Return");
