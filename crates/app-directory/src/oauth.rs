@@ -94,7 +94,9 @@ pub(crate) fn now() -> i64 {
 
 fn random() -> Result<String> {
     let mut bytes = [0u8; 32];
-    SystemRandom::new().fill(&mut bytes).map_err(|_| Error::Storage("no secure random numbers are available.".into()))?;
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| Error::Storage("no secure random numbers are available.".into()))?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
@@ -135,17 +137,29 @@ fn words(value: &str) -> Vec<String> {
 }
 
 fn list(value: &Value, key: &str) -> Vec<String> {
-    value[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect()
+    value[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect()
 }
 
 fn known(value: &Value, key: &str) -> Option<String> {
-    value[key].as_str().filter(|v| !v.is_empty()).map(String::from)
+    value[key]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .map(String::from)
 }
 
 fn beside(url: &Url, name: &str) -> Vec<Url> {
     let path = url.path().trim_matches('/');
     let mut found = Vec::new();
-    for path in if path.is_empty() { vec![String::new()] } else { vec![format!("/{path}"), String::new()] } {
+    for path in if path.is_empty() {
+        vec![String::new()]
+    } else {
+        vec![format!("/{path}"), String::new()]
+    } {
         let mut at = url.clone();
         at.set_query(None);
         at.set_path(&format!("/.well-known/{name}{path}"));
@@ -177,23 +191,43 @@ pub async fn discover(http: &Http, server: &Url, challenge: &str) -> Result<Opti
         root.set_query(None);
         let origin = root.as_str().trim_end_matches('/').to_string();
         let found = metadata(http, &origin, local).await?;
-        let scopes = parameter(challenge, "scope").map(|s| words(&s)).unwrap_or_default();
-        return Ok(found.map(|server| Target { server, resource: None, scopes }));
+        let scopes = parameter(challenge, "scope")
+            .map(|s| words(&s))
+            .unwrap_or_default();
+        return Ok(found.map(|server| Target {
+            server,
+            resource: None,
+            scopes,
+        }));
     };
     let named = known(&resource, "resource").unwrap_or_else(|| server.to_string());
     if parse(&named)?.origin() != server.origin() {
-        return refuse(format!("{} describes a sign-in for another address, so Mercury stopped.", server.host_str().unwrap_or("This server")));
+        return refuse(format!(
+            "{} describes a sign-in for another address, so Mercury stopped.",
+            server.host_str().unwrap_or("This server")
+        ));
     }
     let issuer = list(&resource, "authorization_servers").swap_remove(0);
     let Some(auth) = metadata(http, &issuer, local).await? else {
-        return refuse(format!("The sign-in service {issuer} publishes no usable metadata."));
+        return refuse(format!(
+            "The sign-in service {issuer} publishes no usable metadata."
+        ));
     };
-    let mut scopes = parameter(challenge, "scope").map(|s| words(&s)).filter(|s| !s.is_empty()).unwrap_or_else(|| list(&resource, "scopes_supported"));
+    let mut scopes = parameter(challenge, "scope")
+        .map(|s| words(&s))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| list(&resource, "scopes_supported"));
     // Without it many servers give no refresh token, and the person would have to sign in every hour.
-    if auth.scopes.iter().any(|s| s == "offline_access") && !scopes.iter().any(|s| s == "offline_access") {
+    if auth.scopes.iter().any(|s| s == "offline_access")
+        && !scopes.iter().any(|s| s == "offline_access")
+    {
         scopes.push("offline_access".into());
     }
-    Ok(Some(Target { server: auth, resource: Some(named), scopes }))
+    Ok(Some(Target {
+        server: auth,
+        resource: Some(named),
+        scopes,
+    }))
 }
 
 async fn metadata(http: &Http, issuer: &str, local: bool) -> Result<Option<Server>> {
@@ -208,13 +242,27 @@ async fn metadata(http: &Http, issuer: &str, local: bool) -> Result<Option<Serve
         places.push(appended);
     }
     for place in places {
-        let Some(found) = http.document(&place, local).await? else { continue };
-        let (Some(authorize), Some(token)) = (known(&found, "authorization_endpoint"), known(&found, "token_endpoint")) else { continue };
+        let Some(found) = http.document(&place, local).await? else {
+            continue;
+        };
+        let (Some(authorize), Some(token)) = (
+            known(&found, "authorization_endpoint"),
+            known(&found, "token_endpoint"),
+        ) else {
+            continue;
+        };
         if found["issuer"].as_str() != Some(issuer) {
-            return refuse(format!("The metadata of {issuer} names a different sign-in service, so Mercury stopped."));
+            return refuse(format!(
+                "The metadata of {issuer} names a different sign-in service, so Mercury stopped."
+            ));
         }
-        if !list(&found, "code_challenge_methods_supported").iter().any(|m| m == "S256") {
-            return refuse(format!("{issuer} does not support PKCE with S256, which Mercury requires."));
+        if !list(&found, "code_challenge_methods_supported")
+            .iter()
+            .any(|m| m == "S256")
+        {
+            return refuse(format!(
+                "{issuer} does not support PKCE with S256, which Mercury requires."
+            ));
         }
         return Ok(Some(Server {
             issuer: issuer.into(),
@@ -235,21 +283,31 @@ impl Server {
     /// Mercury prefers no secret, because it could not keep one private.
     fn style(&self) -> &str {
         let offers = |m: &&str| self.auth.iter().any(|a| a == m);
-        ["none", "client_secret_basic", "client_secret_post"].into_iter().find(offers).unwrap_or("none")
+        ["none", "client_secret_basic", "client_secret_post"]
+            .into_iter()
+            .find(offers)
+            .unwrap_or("none")
     }
 
     /// A client the person created in the vendor's settings.
     pub fn own_client(&self, id: &str, secret: Option<&str>) -> Client {
         let post = self.auth.iter().any(|a| a == "client_secret_post");
         let basic = self.auth.iter().any(|a| a == "client_secret_basic");
-        Client { id: id.into(), secret: secret.map(String::from), basic: basic && !post }
+        Client {
+            id: id.into(),
+            secret: secret.map(String::from),
+            basic: basic && !post,
+        }
     }
 }
 
 /// Dynamic client registration for this one sign-in. Returns the client and the redirect it was given.
 pub async fn register(http: &Http, target: &Target, redirect: &str) -> Result<(Client, String)> {
     let Some(endpoint) = &target.server.register else {
-        return refuse(format!("{} does not let apps register themselves. Use another way to connect.", target.server.issuer));
+        return refuse(format!(
+            "{} does not let apps register themselves. Use another way to connect.",
+            target.server.issuer
+        ));
     };
     let url = parse(endpoint)?;
     // RFC 8252 names 127.0.0.1. Some servers only know the word localhost.
@@ -267,12 +325,29 @@ pub async fn register(http: &Http, target: &Target, redirect: &str) -> Result<(C
         if !target.scopes.is_empty() {
             wish["scope"] = target.scopes.join(" ").into();
         }
-        let reply = http.send(Method::POST, &url, HeaderMap::new(), Body::Json(wish), target.server.local, SMALL).await?;
+        let reply = http
+            .send(
+                Method::POST,
+                &url,
+                HeaderMap::new(),
+                Body::Json(wish),
+                target.server.local,
+                SMALL,
+            )
+            .await?;
         let given = reply.json().unwrap_or_default();
         if let (200 | 201, Some(id)) = (reply.status, known(&given, "client_id")) {
-            let style = known(&given, "token_endpoint_auth_method").unwrap_or_else(|| target.server.style().into());
+            let style = known(&given, "token_endpoint_auth_method")
+                .unwrap_or_else(|| target.server.style().into());
             let secret = known(&given, "client_secret").filter(|_| style != "none");
-            return Ok((Client { id, secret, basic: style != "client_secret_post" }, redirect.into()));
+            return Ok((
+                Client {
+                    id,
+                    secret,
+                    basic: style != "client_secret_post",
+                },
+                redirect.into(),
+            ));
         }
         last = answer(url.host_str().unwrap_or_default(), &reply);
         if reply.status != 400 || !String::from_utf8_lossy(&reply.body).contains("redirect") {
@@ -328,12 +403,22 @@ impl Listener {
     pub async fn open(fixed: Option<&str>) -> Result<Self> {
         let mut url = parse(fixed.unwrap_or("http://127.0.0.1:0/callback"))?;
         let port = url.port().unwrap_or(0);
-        let tcp = TcpListener::bind(("127.0.0.1", port))
-            .await
-            .map_err(|_| Error::Refused(format!("Port {port} is in use by another program. Close it and connect again.")))?;
-        let port = tcp.local_addr().map_err(|e| Error::Storage(e.to_string()))?.port();
-        url.set_port(Some(port)).map_err(|()| Error::Invalid("This redirect address can’t be used.".into()))?;
-        Ok(Self { tcp, path: url.path().into(), redirect: url.into() })
+        let tcp = TcpListener::bind(("127.0.0.1", port)).await.map_err(|_| {
+            Error::Refused(format!(
+                "Port {port} is in use by another program. Close it and connect again."
+            ))
+        })?;
+        let port = tcp
+            .local_addr()
+            .map_err(|e| Error::Storage(e.to_string()))?
+            .port();
+        url.set_port(Some(port))
+            .map_err(|()| Error::Invalid("This redirect address can’t be used.".into()))?;
+        Ok(Self {
+            tcp,
+            path: url.path().into(),
+            redirect: url.into(),
+        })
     }
 
     /// Returns the authorization code. Requests with a wrong state are turned away and the wait goes on.
@@ -352,11 +437,18 @@ impl Listener {
                     continue;
                 }
             };
-            let Ok(url) = Url::parse(&format!("http://127.0.0.1{target}")) else { continue };
+            let Ok(url) = Url::parse(&format!("http://127.0.0.1{target}")) else {
+                continue;
+            };
             let query: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
             let own = url.path() == self.path && query.get("state").is_some_and(|s| s == state);
             if !own {
-                page(&mut stream, "400 Bad Request", "This page does not belong to a sign-in Mercury started.").await;
+                page(
+                    &mut stream,
+                    "400 Bad Request",
+                    "This page does not belong to a sign-in Mercury started.",
+                )
+                .await;
                 continue;
             }
             let result = outcome(&query, server);
@@ -380,10 +472,19 @@ fn outcome(query: &BTreeMap<String, String>, server: &Server) -> Result<String> 
         return refuse("The answer came from a different sign-in service, so Mercury stopped.");
     }
     if let Some(error) = query.get("error") {
-        let why: String = query.get("error_description").unwrap_or(error).chars().take(300).collect();
+        let why: String = query
+            .get("error_description")
+            .unwrap_or(error)
+            .chars()
+            .take(300)
+            .collect();
         return refuse(format!("The sign-in was not completed: {why}"));
     }
-    query.get("code").filter(|c| !c.is_empty()).cloned().ok_or_else(|| Error::Refused("The sign-in service sent no code.".into()))
+    query
+        .get("code")
+        .filter(|c| !c.is_empty())
+        .cloned()
+        .ok_or_else(|| Error::Refused("The sign-in service sent no code.".into()))
 }
 
 async fn request_target(mut stream: TcpStream) -> Option<(TcpStream, String)> {
@@ -398,13 +499,21 @@ async fn request_target(mut stream: TcpStream) -> Option<(TcpStream, String)> {
     }
     let line = String::from_utf8(head).ok()?.lines().next()?.to_string();
     let mut words = line.split(' ');
-    let target = (words.next()? == "GET").then(|| words.next()).flatten().filter(|t| t.starts_with('/'))?;
+    let target = (words.next()? == "GET")
+        .then(|| words.next())
+        .flatten()
+        .filter(|t| t.starts_with('/'))?;
     Some((stream, target.into()))
 }
 
 async fn page(stream: &mut TcpStream, status: &str, words: &str) {
-    let body = format!("<!doctype html><meta charset=\"utf-8\"><title>Mercury</title><body style=\"font:16px system-ui;margin:20vh auto;max-width:28em;text-align:center\"><p>{words}</p>");
-    let head = format!("HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n", body.len());
+    let body = format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>Mercury</title><body style=\"font:16px system-ui;margin:20vh auto;max-width:28em;text-align:center\"><p>{words}</p>"
+    );
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
     let _ = stream.write_all(format!("{head}{body}").as_bytes()).await;
     let _ = stream.shutdown().await;
 }
@@ -424,13 +533,25 @@ fn sign(client: &Client, form: &mut Vec<(String, String)>) -> Result<HeaderMap> 
     Ok(headers)
 }
 
-async fn ask(http: &Http, endpoint: &str, client: &Client, mut form: Vec<(String, String)>, local: bool) -> Result<Value> {
+async fn ask(
+    http: &Http,
+    endpoint: &str,
+    client: &Client,
+    mut form: Vec<(String, String)>,
+    local: bool,
+) -> Result<Value> {
     let url = parse(endpoint)?;
     let headers = sign(client, &mut form)?;
-    let reply = http.send(Method::POST, &url, headers, Body::Form(form), local, SMALL).await?;
+    let reply = http
+        .send(Method::POST, &url, headers, Body::Form(form), local, SMALL)
+        .await?;
     let host = url.host_str().unwrap_or_default();
     let value = reply.json().unwrap_or_default();
-    if matches!(value["error"].as_str(), Some("invalid_grant" | "invalid_client" | "unauthorized_client")) || reply.status == 401 {
+    if matches!(
+        value["error"].as_str(),
+        Some("invalid_grant" | "invalid_client" | "unauthorized_client")
+    ) || reply.status == 401
+    {
         return Err(Error::SignIn(host.into()));
     }
     if !(200..300).contains(&reply.status) || value["error"].is_string() {
@@ -452,22 +573,45 @@ fn grant(answer: &Value, before: Grant) -> Result<Grant> {
     let Some(access) = known(answer, "access_token") else {
         return refuse("The sign-in service sent no access token.");
     };
-    if answer["token_type"].as_str().is_some_and(|t| !t.eq_ignore_ascii_case("bearer")) {
+    if answer["token_type"]
+        .as_str()
+        .is_some_and(|t| !t.eq_ignore_ascii_case("bearer"))
+    {
         return refuse("The sign-in service uses a token type Mercury does not support.");
     }
-    let seconds = answer["expires_in"].as_i64().or_else(|| answer["expires_in"].as_str()?.parse().ok());
+    let seconds = answer["expires_in"]
+        .as_i64()
+        .or_else(|| answer["expires_in"].as_str()?.parse().ok());
     Ok(Grant {
         access,
         refresh: known(answer, "refresh_token").or(before.refresh),
         expires: seconds.map(|s| now() + s.saturating_mul(1000)),
-        scopes: answer["scope"].as_str().map(|s| s.split([' ', ',']).filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or(before.scopes),
+        scopes: answer["scope"]
+            .as_str()
+            .map(|s| {
+                s.split([' ', ','])
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or(before.scopes),
         ..before
     })
 }
 
-pub async fn exchange(http: &Http, request: &Request<'_>, code: &str, verifier: &str) -> Result<Grant> {
+pub async fn exchange(
+    http: &Http,
+    request: &Request<'_>,
+    code: &str,
+    verifier: &str,
+) -> Result<Grant> {
     let server = &request.target.server;
-    let mut form = vec![pair("grant_type", "authorization_code"), pair("code", code), pair("redirect_uri", request.redirect), pair("code_verifier", verifier)];
+    let mut form = vec![
+        pair("grant_type", "authorization_code"),
+        pair("code", code),
+        pair("redirect_uri", request.redirect),
+        pair("code_verifier", verifier),
+    ];
     form.extend(request.target.resource.iter().map(|r| pair("resource", r)));
     let answer = ask(http, &server.token, request.client, form, server.local).await?;
     let before = Grant {
@@ -484,30 +628,69 @@ pub async fn exchange(http: &Http, request: &Request<'_>, code: &str, verifier: 
 /// `local` is whether the connection itself lives on this computer.
 pub async fn refresh(http: &Http, old: &Grant, local: bool) -> Result<Grant> {
     let Some(token) = &old.refresh else {
-        return Err(Error::SignIn(parse(&old.token)?.host_str().unwrap_or_default().into()));
+        return Err(Error::SignIn(
+            parse(&old.token)?.host_str().unwrap_or_default().into(),
+        ));
     };
-    let mut form = vec![pair("grant_type", "refresh_token"), pair("refresh_token", token)];
+    let mut form = vec![
+        pair("grant_type", "refresh_token"),
+        pair("refresh_token", token),
+    ];
     form.extend(old.resource.iter().map(|r| pair("resource", r)));
-    grant(&ask(http, &old.token, &old.client, form, local).await?, old.clone())
+    grant(
+        &ask(http, &old.token, &old.client, form, local).await?,
+        old.clone(),
+    )
 }
 
-pub async fn client_credentials(http: &Http, token: &str, values: &Values, post: bool, local: bool) -> Result<Grant> {
+pub async fn client_credentials(
+    http: &Http,
+    token: &str,
+    values: &Values,
+    post: bool,
+    local: bool,
+) -> Result<Grant> {
     let token = fill(token, values)?;
-    let client = Client { id: fill("{client_id}", values)?, secret: Some(fill("{client_secret}", values)?), basic: !post };
-    let answer = ask(http, &token, &client, vec![pair("grant_type", "client_credentials")], local).await?;
-    grant(&answer, Grant { token, client, ..Grant::default() })
+    let client = Client {
+        id: fill("{client_id}", values)?,
+        secret: Some(fill("{client_secret}", values)?),
+        basic: !post,
+    };
+    let answer = ask(
+        http,
+        &token,
+        &client,
+        vec![pair("grant_type", "client_credentials")],
+        local,
+    )
+    .await?;
+    grant(
+        &answer,
+        Grant {
+            token,
+            client,
+            ..Grant::default()
+        },
+    )
 }
 
 /// RFC 7009. True when the vendor confirmed it.
 pub async fn revoke(http: &Http, grant: &Grant, local: bool) -> Result<bool> {
-    let Some(endpoint) = &grant.revoke else { return Ok(false) };
-    let tokens = [("refresh_token", grant.refresh.as_deref()), ("access_token", Some(grant.access.as_str()))];
+    let Some(endpoint) = &grant.revoke else {
+        return Ok(false);
+    };
+    let tokens = [
+        ("refresh_token", grant.refresh.as_deref()),
+        ("access_token", Some(grant.access.as_str())),
+    ];
     for (hint, token) in tokens {
         let Some(token) = token else { continue };
         let mut form = vec![pair("token", token), pair("token_type_hint", hint)];
         let headers = sign(&grant.client, &mut form)?;
         let url = parse(endpoint)?;
-        let reply = http.send(Method::POST, &url, headers, Body::Form(form), local, SMALL).await?;
+        let reply = http
+            .send(Method::POST, &url, headers, Body::Form(form), local, SMALL)
+            .await?;
         if !(200..300).contains(&reply.status) {
             return Ok(false);
         }

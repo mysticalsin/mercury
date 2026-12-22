@@ -83,8 +83,13 @@ pub enum Auth {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         redirect: Option<String>,
     },
-    Key { headers: BTreeMap<String, String> },
-    Basic { user: String, password: String },
+    Key {
+        headers: BTreeMap<String, String>,
+    },
+    Basic {
+        user: String,
+        password: String,
+    },
     /// Exchanges the person's client id and secret for a short-lived token.
     ClientCredentials {
         token: String,
@@ -96,7 +101,10 @@ pub enum Auth {
         header: Option<String>,
     },
     /// The credential travels inside a JSON document in one form field.
-    Form { field: String, credentials: BTreeMap<String, String> },
+    Form {
+        field: String,
+        credentials: BTreeMap<String, String>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -172,7 +180,9 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn built_in() -> &'static Self {
-        static BUILT_IN: LazyLock<Catalog> = LazyLock::new(|| serde_json::from_str(include_str!("../data/apps.json")).expect("data/apps.json"));
+        static BUILT_IN: LazyLock<Catalog> = LazyLock::new(|| {
+            serde_json::from_str(include_str!("../data/apps.json")).expect("data/apps.json")
+        });
         &BUILT_IN
     }
 
@@ -181,8 +191,13 @@ impl Catalog {
     }
 
     pub fn method(&self, app: &str, method: &str) -> Result<&Method> {
-        let app = self.app(app).ok_or_else(|| Error::Invalid(format!("{app} is not in the app directory.")))?;
-        app.methods.iter().find(|m| m.id == method).ok_or_else(|| Error::Invalid(format!("{} has no such way to connect.", app.name)))
+        let app = self
+            .app(app)
+            .ok_or_else(|| Error::Invalid(format!("{app} is not in the app directory.")))?;
+        app.methods
+            .iter()
+            .find(|m| m.id == method)
+            .ok_or_else(|| Error::Invalid(format!("{} has no such way to connect.", app.name)))
     }
 }
 
@@ -209,7 +224,11 @@ impl Method {
     }
 
     pub fn allowed_hosts(&self, base: &Url) -> Vec<String> {
-        base.host_str().map(String::from).into_iter().chain(self.hosts.iter().cloned()).collect()
+        base.host_str()
+            .map(String::from)
+            .into_iter()
+            .chain(self.hosts.iter().cloned())
+            .collect()
     }
 
     /// Headers for the credential types that need no exchange.
@@ -218,12 +237,16 @@ impl Method {
         match &self.auth {
             Auth::Key { headers: wanted } => {
                 for (name, template) in wanted {
-                    let name = HeaderName::try_from(name).map_err(|_| Error::Invalid(format!("{name} is not a header name.")))?;
+                    let name = HeaderName::try_from(name)
+                        .map_err(|_| Error::Invalid(format!("{name} is not a header name.")))?;
                     headers.insert(name, header(&fill(template, values)?)?);
                 }
             }
             Auth::Basic { user, password } => {
-                headers.insert(AUTHORIZATION, basic(&fill(user, values)?, &fill(password, values)?)?);
+                headers.insert(
+                    AUTHORIZATION,
+                    basic(&fill(user, values)?, &fill(password, values)?)?,
+                );
             }
             _ => {}
         }
@@ -239,14 +262,24 @@ impl Field {
         match self.kind {
             FieldKind::Text | FieldKind::Secret => Ok(value.into()),
             FieldKind::Subdomain => {
-                let plain = !value.starts_with('-') && !value.ends_with('-') && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+                let plain = !value.starts_with('-')
+                    && !value.ends_with('-')
+                    && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
                 if plain && value.len() <= 63 {
                     Ok(value.to_ascii_lowercase())
                 } else {
-                    invalid(format!("Enter only the first part of the address for {}, such as acme.", self.label))
+                    invalid(format!(
+                        "Enter only the first part of the address for {}, such as acme.",
+                        self.label
+                    ))
                 }
             }
-            FieldKind::Site => site(value).ok_or_else(|| Error::Invalid(format!("Enter {} as an address such as https://example.com.", self.label))),
+            FieldKind::Site => site(value).ok_or_else(|| {
+                Error::Invalid(format!(
+                    "Enter {} as an address such as https://example.com.",
+                    self.label
+                ))
+            }),
             FieldKind::Choice => match self.options.iter().find(|o| o.value == value) {
                 Some(option) => Ok(option.value.clone()),
                 None => invalid(format!("Choose {} from the list.", self.label)),
@@ -256,11 +289,19 @@ impl Field {
 }
 
 fn site(value: &str) -> Option<String> {
-    let full = if value.contains("://") { value.to_string() } else { format!("https://{value}") };
+    let full = if value.contains("://") {
+        value.to_string()
+    } else {
+        format!("https://{value}")
+    };
     let url = Url::parse(&full).ok()?;
-    let plain = url.username().is_empty() && url.password().is_none() && url.query().is_none() && url.fragment().is_none();
+    let plain = url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
     let safe = url.scheme() == "https" || (url.scheme() == "http" && is_loopback(&url));
-    (plain && safe && url.host_str().is_some()).then(|| url.as_str().trim_end_matches('/').to_string())
+    (plain && safe && url.host_str().is_some())
+        .then(|| url.as_str().trim_end_matches('/').to_string())
 }
 
 /// Replaces `{id}` with the value of that field. A placeholder without a value is an error.
@@ -268,9 +309,15 @@ pub fn fill(template: &str, values: &Values) -> Result<String> {
     let mut out = String::new();
     let mut rest = template;
     while let Some((before, after)) = rest.split_once('{') {
-        let (id, tail) = after.split_once('}').ok_or_else(|| Error::Invalid("This entry is incomplete.".into()))?;
+        let (id, tail) = after
+            .split_once('}')
+            .ok_or_else(|| Error::Invalid("This entry is incomplete.".into()))?;
         out.push_str(before);
-        out.push_str(values.get(id).ok_or_else(|| Error::Invalid(format!("Enter a value for {id}.")))?);
+        out.push_str(
+            values
+                .get(id)
+                .ok_or_else(|| Error::Invalid(format!("Enter a value for {id}.")))?,
+        );
         rest = tail;
     }
     out.push_str(rest);
@@ -285,36 +332,50 @@ pub fn parse(address: &str) -> Result<Url> {
 }
 
 pub(crate) fn header(value: &str) -> Result<HeaderValue> {
-    let mut value = HeaderValue::from_str(value).map_err(|_| Error::Invalid("This credential has characters that can’t be used.".into()))?;
+    let mut value = HeaderValue::from_str(value)
+        .map_err(|_| Error::Invalid("This credential has characters that can’t be used.".into()))?;
     value.set_sensitive(true);
     Ok(value)
 }
 
 pub(crate) fn one(name: &str, value: &str) -> Result<HeaderMap> {
-    let name = HeaderName::try_from(name).map_err(|_| Error::Invalid(format!("{name} is not a header name.")))?;
+    let name = HeaderName::try_from(name)
+        .map_err(|_| Error::Invalid(format!("{name} is not a header name.")))?;
     Ok(HeaderMap::from_iter([(name, header(value)?)]))
 }
 
 /// The usual `Authorization: Bearer` header.
 pub fn bearer(token: &str) -> Result<HeaderMap> {
-    Ok(HeaderMap::from_iter([(AUTHORIZATION, header(&format!("Bearer {token}"))?)]))
+    Ok(HeaderMap::from_iter([(
+        AUTHORIZATION,
+        header(&format!("Bearer {token}"))?,
+    )]))
 }
 
 pub(crate) fn basic(user: &str, password: &str) -> Result<HeaderValue> {
-    header(&format!("Basic {}", STANDARD.encode(format!("{user}:{password}"))))
+    header(&format!(
+        "Basic {}",
+        STANDARD.encode(format!("{user}:{password}"))
+    ))
 }
 
 /// `POST /people/*/notes` style patterns. A star stands for any text inside one path segment.
 pub fn matches(pattern: &str, method: &str, path: &str) -> bool {
-    let Some((wanted, shape)) = pattern.split_once(' ') else { return false };
+    let Some((wanted, shape)) = pattern.split_once(' ') else {
+        return false;
+    };
     let (shape, path): (Vec<_>, Vec<_>) = (shape.split('/').collect(), path.split('/').collect());
-    wanted == method && shape.len() == path.len() && shape.iter().zip(&path).all(|(s, p)| segment(s, p))
+    wanted == method
+        && shape.len() == path.len()
+        && shape.iter().zip(&path).all(|(s, p)| segment(s, p))
 }
 
 fn segment(shape: &str, text: &str) -> bool {
     match shape.split_once('*') {
         None => shape == text,
-        Some((start, end)) => text.len() > start.len() + end.len() && text.starts_with(start) && text.ends_with(end),
+        Some((start, end)) => {
+            text.len() > start.len() + end.len() && text.starts_with(start) && text.ends_with(end)
+        }
     }
 }
 
@@ -323,20 +384,53 @@ mod tests {
     use super::*;
 
     fn field(kind: FieldKind) -> Field {
-        Field { id: "x".into(), label: "Address".into(), kind, optional: false, hint: None, options: vec![Choice { label: "EU".into(), value: "eu.example.com".into() }] }
+        Field {
+            id: "x".into(),
+            label: "Address".into(),
+            kind,
+            optional: false,
+            hint: None,
+            options: vec![Choice {
+                label: "EU".into(),
+                value: "eu.example.com".into(),
+            }],
+        }
     }
 
     #[test]
     fn typed_values_cannot_move_a_request_to_another_host() {
         let sub = field(FieldKind::Subdomain);
         assert_eq!(sub.accept("Acme").unwrap(), "acme");
-        for bad in ["acme.evil.com/", "a/b", "a@b", "a#", "a?", "a:1", "-a", "..", "ａcme"] {
+        for bad in [
+            "acme.evil.com/",
+            "a/b",
+            "a@b",
+            "a#",
+            "a?",
+            "a:1",
+            "-a",
+            "..",
+            "ａcme",
+        ] {
             assert!(sub.accept(bad).is_err(), "{bad}");
         }
         let site = field(FieldKind::Site);
-        assert_eq!(site.accept("git.example.com/").unwrap(), "https://git.example.com");
-        assert_eq!(site.accept("http://localhost:3000").unwrap(), "http://localhost:3000");
-        for bad in ["http://git.example.com", "https://a:b@example.com", "https://example.com/?x=", "https://example.com/#", "file:///etc", "javascript:alert(1)"] {
+        assert_eq!(
+            site.accept("git.example.com/").unwrap(),
+            "https://git.example.com"
+        );
+        assert_eq!(
+            site.accept("http://localhost:3000").unwrap(),
+            "http://localhost:3000"
+        );
+        for bad in [
+            "http://git.example.com",
+            "https://a:b@example.com",
+            "https://example.com/?x=",
+            "https://example.com/#",
+            "file:///etc",
+            "javascript:alert(1)",
+        ] {
             assert!(site.accept(bad).is_err(), "{bad}");
         }
         let choice = field(FieldKind::Choice);
@@ -355,8 +449,16 @@ mod tests {
 
     #[test]
     fn patterns_stay_inside_one_segment() {
-        assert!(matches("POST /v1/properties/*:runReport", "POST", "/v1/properties/12:runReport"));
-        assert!(!matches("POST /v1/properties/*:runReport", "POST", "/v1/properties/12/x:runReport"));
+        assert!(matches(
+            "POST /v1/properties/*:runReport",
+            "POST",
+            "/v1/properties/12:runReport"
+        ));
+        assert!(!matches(
+            "POST /v1/properties/*:runReport",
+            "POST",
+            "/v1/properties/12/x:runReport"
+        ));
         assert!(!matches("POST /v1/*", "DELETE", "/v1/a"));
         assert!(!matches("POST /v1/*", "POST", "/v1/a/b"));
         assert!(!matches("POST /v1/*", "POST", "/v1/"));

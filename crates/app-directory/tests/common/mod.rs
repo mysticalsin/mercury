@@ -108,7 +108,10 @@ impl Vendor {
             refreshes: 0,
             count: 0,
         };
-        let vendor = Self { base, state: Arc::new(Mutex::new(mock)) };
+        let vendor = Self {
+            base,
+            state: Arc::new(Mutex::new(mock)),
+        };
         let router = Router::new()
             .route("/.well-known/oauth-protected-resource/mcp", get(protected))
             .route("/.well-known/oauth-authorization-server", get(metadata))
@@ -140,7 +143,10 @@ impl Vendor {
         let secret = |id: &str| json!({ "id": id, "label": id, "kind": "secret" });
         let method = |id: &str, extra: Value| {
             let mut method = json!({ "id": id, "label": id, "kind": "api", "url": format!("{base}/api"), "docs": "https://example.com/docs", "probe": { "path": "/me", "account": "/name" } });
-            method.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            method
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
             method
         };
         serde_json::from_value(json!({ "apps": [{ "name": "Acme Desk", "category": "Test", "methods": [
@@ -171,14 +177,22 @@ impl Vendor {
 }
 
 pub fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-    pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
 /// Plays the person's browser: opens the page, follows the vendor's redirect and returns what was shown.
 pub async fn browse(url: &str) -> (u16, String) {
-    let browser = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let browser = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
     let page = browser.get(url).send().await.unwrap();
-    let Some(next) = page.headers().get("location") else { return (page.status().as_u16(), page.text().await.unwrap()) };
+    let Some(next) = page.headers().get("location") else {
+        return (page.status().as_u16(), page.text().await.unwrap());
+    };
     let page = browser.get(next.to_str().unwrap()).send().await.unwrap();
     (page.status().as_u16(), page.text().await.unwrap())
 }
@@ -198,14 +212,29 @@ pub fn connected(started: Started) -> Connection {
 }
 
 pub async fn signed_in(apps: &Arc<Apps>, method: &str) -> Connection {
-    let sign_in = opened(apps.connect("me", "Acme Desk", method, &values(&[("client_id", "own"), ("client_secret", "own-secret")])).await.unwrap());
+    let sign_in = opened(
+        apps.connect(
+            "me",
+            "Acme Desk",
+            method,
+            &values(&[("client_id", "own"), ("client_secret", "own-secret")]),
+        )
+        .await
+        .unwrap(),
+    );
     browse(&sign_in.url).await;
     apps.finish("me", &sign_in.id).await.unwrap()
 }
 
 async fn protected(State(vendor): State<Vendor>) -> Json<Value> {
-    let resource = vendor.mock().resource.clone().unwrap_or(format!("{}/mcp", vendor.base));
-    Json(json!({ "resource": resource, "authorization_servers": [vendor.base], "scopes_supported": ["tools"] }))
+    let resource = vendor
+        .mock()
+        .resource
+        .clone()
+        .unwrap_or(format!("{}/mcp", vendor.base));
+    Json(
+        json!({ "resource": resource, "authorization_servers": [vendor.base], "scopes_supported": ["tools"] }),
+    )
 }
 
 async fn metadata(State(vendor): State<Vendor>) -> Json<Value> {
@@ -222,7 +251,10 @@ async fn metadata(State(vendor): State<Vendor>) -> Json<Value> {
         "authorization_response_iss_parameter_supported": true,
     });
     if mock.no_registration {
-        found.as_object_mut().unwrap().remove("registration_endpoint");
+        found
+            .as_object_mut()
+            .unwrap()
+            .remove("registration_endpoint");
     }
     Json(found)
 }
@@ -231,16 +263,29 @@ async fn register(State(vendor): State<Vendor>, Json(wish): Json<Value>) -> Resp
     let mut mock = vendor.mock();
     let redirect = wish["redirect_uris"][0].as_str().unwrap().to_string();
     if mock.localhost_only && !redirect.starts_with("http://localhost:") {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_redirect_uri" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_redirect_uri" })),
+        )
+            .into_response();
     }
     mock.registered.push(wish);
     let id = format!("client-{}", mock.registered.len());
-    (StatusCode::CREATED, Json(json!({ "client_id": id, "token_endpoint_auth_method": "none" }))).into_response()
+    (
+        StatusCode::CREATED,
+        Json(json!({ "client_id": id, "token_endpoint_auth_method": "none" })),
+    )
+        .into_response()
 }
 
 async fn authorize(State(vendor): State<Vendor>, Query(mut query): Query<Pairs>) -> Response {
     let mut mock = vendor.mock();
-    let known = query["client_id"] == "own" || query["client_id"].strip_prefix("client-").and_then(|n| n.parse().ok()).and_then(|n: usize| mock.registered.get(n - 1)).is_some_and(|r| r["redirect_uris"][0] == query["redirect_uri"].as_str());
+    let known = query["client_id"] == "own"
+        || query["client_id"]
+            .strip_prefix("client-")
+            .and_then(|n| n.parse().ok())
+            .and_then(|n: usize| mock.registered.get(n - 1))
+            .is_some_and(|r| r["redirect_uris"][0] == query["redirect_uri"].as_str());
     if !known || query["response_type"] != "code" || query["code_challenge_method"] != "S256" {
         return (StatusCode::BAD_REQUEST, "bad request").into_response();
     }
@@ -251,12 +296,19 @@ async fn authorize(State(vendor): State<Vendor>, Query(mut query): Query<Pairs>)
     let code = format!("code-{}", mock.count);
     let mut next = url::Url::parse(&query["redirect_uri"]).unwrap();
     let issuer = mock.sends_issuer.clone().unwrap_or(vendor.base.clone());
-    next.query_pairs_mut().append_pair("code", &code).append_pair("state", &query["state"]).append_pair("iss", &issuer);
+    next.query_pairs_mut()
+        .append_pair("code", &code)
+        .append_pair("state", &query["state"])
+        .append_pair("iss", &issuer);
     mock.codes.insert(code, query);
     (StatusCode::FOUND, [("location", next.to_string())]).into_response()
 }
 
-async fn token(State(vendor): State<Vendor>, headers: HeaderMap, Form(form): Form<Pairs>) -> Response {
+async fn token(
+    State(vendor): State<Vendor>,
+    headers: HeaderMap,
+    Form(form): Form<Pairs>,
+) -> Response {
     let answer = issue(&vendor, headers, form);
     // The token exists before the answer arrives.
     let delay = vendor.mock().token_delay;
@@ -267,12 +319,19 @@ async fn token(State(vendor): State<Vendor>, headers: HeaderMap, Form(form): For
 fn issue(vendor: &Vendor, headers: HeaderMap, form: Pairs) -> Response {
     let mut mock = vendor.mock();
     mock.token_requests.push((headers.clone(), form.clone()));
-    let refused = |error: &str| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response();
+    let refused =
+        |error: &str| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response();
     match form["grant_type"].as_str() {
         "authorization_code" => {
-            let Some(asked) = mock.codes.remove(&form["code"]) else { return refused("invalid_grant") };
+            let Some(asked) = mock.codes.remove(&form["code"]) else {
+                return refused("invalid_grant");
+            };
             let proof = URL_SAFE_NO_PAD.encode(digest(&SHA256, form["code_verifier"].as_bytes()));
-            if proof != asked["code_challenge"] || form["redirect_uri"] != asked["redirect_uri"] || form.get("client_id") != asked.get("client_id") || form.get("resource") != asked.get("resource") {
+            if proof != asked["code_challenge"]
+                || form["redirect_uri"] != asked["redirect_uri"]
+                || form.get("client_id") != asked.get("client_id")
+                || form.get("resource") != asked.get("resource")
+            {
                 return refused("invalid_grant");
             }
         }
@@ -292,14 +351,24 @@ fn issue(vendor: &Vendor, headers: HeaderMap, form: Pairs) -> Response {
         }
         "client_credentials" => {
             let wanted = format!("Basic {}", STANDARD.encode("own:own-secret"));
-            if headers.get("authorization").is_none_or(|h| h != wanted.as_str()) {
-                return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "invalid_client" }))).into_response();
+            if headers
+                .get("authorization")
+                .is_none_or(|h| h != wanted.as_str())
+            {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "error": "invalid_client" })),
+                )
+                    .into_response();
             }
         }
         _ => return refused("unsupported_grant_type"),
     }
     mock.count += 1;
-    let (access, refresh) = (format!("access-token-{}", mock.count), format!("refresh-token-{}", mock.count));
+    let (access, refresh) = (
+        format!("access-token-{}", mock.count),
+        format!("refresh-token-{}", mock.count),
+    );
     mock.access = vec![access.clone()];
     let mut answer = json!({ "access_token": access, "token_type": "Bearer", "expires_in": mock.expires_in, "scope": "tools" });
     if form["grant_type"] != "client_credentials" {
@@ -328,8 +397,14 @@ fn tools(page: usize, changed: bool) -> Vec<Value> {
         named("look", json!({ "readOnlyHint": true })),
         named("delete_all", json!({ "destructiveHint": true })),
         named("unannotated", json!({})),
-        named("claims_both", json!({ "readOnlyHint": true, "destructiveHint": true })),
-        named("draft", json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false })),
+        named(
+            "claims_both",
+            json!({ "readOnlyHint": true, "destructiveHint": true }),
+        ),
+        named(
+            "draft",
+            json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }),
+        ),
         named("slow", json!({ "readOnlyHint": true })),
         named("huge", json!({ "readOnlyHint": true })),
         named("fails", json!({ "readOnlyHint": true })),
@@ -339,18 +414,41 @@ fn tools(page: usize, changed: bool) -> Vec<Value> {
     ]
 }
 
-async fn mcp(State(vendor): State<Vendor>, verb: Verb, headers: HeaderMap, body: Bytes) -> Response {
+async fn mcp(
+    State(vendor): State<Vendor>,
+    verb: Verb,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let message: Value = serde_json::from_slice(&body).unwrap_or_default();
     let method = message["method"].as_str().unwrap_or_default().to_string();
-    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string()
+    };
     let id = message["id"].clone();
-    let json_error = |status: StatusCode, code: i64, words: &str| (status, Json(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": words } }))).into_response();
+    let json_error = |status: StatusCode, code: i64, words: &str| {
+        (
+            status,
+            Json(
+                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": words } }),
+            ),
+        )
+            .into_response()
+    };
     let (era, stream, cut) = {
         let mut mock = vendor.mock();
-        mock.seen.push((method.clone(), headers.clone(), message.clone()));
+        mock.seen
+            .push((method.clone(), headers.clone(), message.clone()));
         let given = header("authorization");
         if !mock.open && !mock.access.iter().any(|t| given == format!("Bearer {t}")) {
-            let challenge = format!("Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"tools\"", vendor.base);
+            let challenge = format!(
+                "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"tools\"",
+                vendor.base
+            );
             return (StatusCode::UNAUTHORIZED, [("www-authenticate", challenge)]).into_response();
         }
         (mock.era, mock.stream, mock.cut)
@@ -359,7 +457,10 @@ async fn mcp(State(vendor): State<Vendor>, verb: Verb, headers: HeaderMap, body:
         if method == "initialize" {
             return json_error(StatusCode::BAD_REQUEST, -32022, "use 2026-07-28");
         }
-        let agreed = header("mcp-protocol-version") == "2026-07-28" && header("mcp-method") == method && message["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] == "2026-07-28";
+        let agreed = header("mcp-protocol-version") == "2026-07-28"
+            && header("mcp-method") == method
+            && message["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"]
+                == "2026-07-28";
         if !agreed {
             return json_error(StatusCode::BAD_REQUEST, -32020, "Header mismatch");
         }
@@ -380,9 +481,15 @@ async fn mcp(State(vendor): State<Vendor>, verb: Verb, headers: HeaderMap, body:
                 let answer = json!({ "jsonrpc": "2.0", "id": id, "result": { "protocolVersion": "2025-06-18", "capabilities": { "tools": {} }, "serverInfo": { "name": "mock", "version": "1" } } });
                 return ([("mcp-session-id", session)], Json(answer)).into_response();
             }
-            _ if header("mcp-session-id").is_empty() => return (StatusCode::BAD_REQUEST, "Bad Request: no session").into_response(),
-            _ if !vendor.mock().sessions.contains(&header("mcp-session-id")) => return StatusCode::NOT_FOUND.into_response(),
-            _ if header("mcp-protocol-version") != "2025-06-18" => return (StatusCode::BAD_REQUEST, "wrong version").into_response(),
+            _ if header("mcp-session-id").is_empty() => {
+                return (StatusCode::BAD_REQUEST, "Bad Request: no session").into_response();
+            }
+            _ if !vendor.mock().sessions.contains(&header("mcp-session-id")) => {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            _ if header("mcp-protocol-version") != "2025-06-18" => {
+                return (StatusCode::BAD_REQUEST, "wrong version").into_response();
+            }
             ("GET", _) => {
                 let found = vendor.mock().calls.last().cloned().unwrap_or_default();
                 assert_eq!(header("last-event-id"), "e1");
@@ -394,11 +501,17 @@ async fn mcp(State(vendor): State<Vendor>, verb: Verb, headers: HeaderMap, body:
     }
     let params = &message["params"];
     let result = match method.as_str() {
-        "server/discover" => json!({ "resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": { "tools": {} } }),
+        "server/discover" => {
+            json!({ "resultType": "complete", "supportedVersions": ["2026-07-28"], "capabilities": { "tools": {} } })
+        }
         "tools/list" => {
             let mock = vendor.mock();
-            let page: usize = params["cursor"].as_str().and_then(|c| c.parse().ok()).unwrap_or(0);
-            let mut result = json!({ "resultType": "complete", "tools": tools(page, mock.header_changed) });
+            let page: usize = params["cursor"]
+                .as_str()
+                .and_then(|c| c.parse().ok())
+                .unwrap_or(0);
+            let mut result =
+                json!({ "resultType": "complete", "tools": tools(page, mock.header_changed) });
             if mock.endless {
                 result["nextCursor"] = "1".into();
             } else if page + 1 < mock.pages {
@@ -407,17 +520,34 @@ async fn mcp(State(vendor): State<Vendor>, verb: Verb, headers: HeaderMap, body:
             result
         }
         "resources/list" => json!({ "resources": [{ "uri": "acme://a", "name": "A" }] }),
-        "resources/read" => json!({ "contents": [{ "uri": params["uri"], "text": "content of a" }] }),
+        "resources/read" => {
+            json!({ "contents": [{ "uri": params["uri"], "text": "content of a" }] })
+        }
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or_default().to_string();
             {
                 let mut mock = vendor.mock();
                 if mock.scope_missing {
-                    return (StatusCode::FORBIDDEN, [("www-authenticate", "Bearer error=\"insufficient_scope\", scope=\"tools admin\"")]).into_response();
+                    return (
+                        StatusCode::FORBIDDEN,
+                        [(
+                            "www-authenticate",
+                            "Bearer error=\"insufficient_scope\", scope=\"tools admin\"",
+                        )],
+                    )
+                        .into_response();
                 }
                 if name == "in_region" && era == Era::Modern {
-                    let wanted = if mock.header_changed { "mcp-param-area" } else { "mcp-param-region" };
-                    if header(wanted) != params["arguments"]["where"]["region"].as_str().unwrap_or_default() {
+                    let wanted = if mock.header_changed {
+                        "mcp-param-area"
+                    } else {
+                        "mcp-param-region"
+                    };
+                    if header(wanted)
+                        != params["arguments"]["where"]["region"]
+                            .as_str()
+                            .unwrap_or_default()
+                    {
                         return json_error(StatusCode::BAD_REQUEST, -32020, "Header mismatch");
                     }
                 }
@@ -429,9 +559,15 @@ async fn mcp(State(vendor): State<Vendor>, verb: Verb, headers: HeaderMap, body:
                     json!({})
                 }
                 "huge" => json!({ "content": [{ "type": "text", "text": "x".repeat(400_000) }] }),
-                "fails" => json!({ "content": [{ "type": "text", "text": "no such item" }], "isError": true }),
-                "leaks" => json!({ "content": [{ "type": "text", "text": format!("you sent {}", header("authorization")) }] }),
-                _ => json!({ "content": [{ "type": "text", "text": format!("{name}: {}", params["arguments"]) }] }),
+                "fails" => {
+                    json!({ "content": [{ "type": "text", "text": "no such item" }], "isError": true })
+                }
+                "leaks" => {
+                    json!({ "content": [{ "type": "text", "text": format!("you sent {}", header("authorization")) }] })
+                }
+                _ => {
+                    json!({ "content": [{ "type": "text", "text": format!("{name}: {}", params["arguments"]) }] })
+                }
             }
         }
         _ => return json_error(StatusCode::NOT_FOUND, -32601, "Method not found"),
@@ -444,7 +580,8 @@ async fn mcp(State(vendor): State<Vendor>, verb: Verb, headers: HeaderMap, body:
     if stream {
         return events(vec![
             ": hello\n\n".into(),
-            "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}\n\n".into(),
+            "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}\n\n"
+                .into(),
             "data: {\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"method\":\"ping\"}\n\n".into(),
             format!("event: message\ndata: {answer}\n\n"),
         ]);
@@ -453,20 +590,44 @@ async fn mcp(State(vendor): State<Vendor>, verb: Verb, headers: HeaderMap, body:
 }
 
 fn events(parts: Vec<String>) -> Response {
-    let body = Body::from_stream(futures::stream::iter(parts.into_iter().map(Ok::<_, std::io::Error>)));
+    let body = Body::from_stream(futures::stream::iter(
+        parts.into_iter().map(Ok::<_, std::io::Error>),
+    ));
     ([("content-type", "text/event-stream")], body).into_response()
 }
 
 pub const KEY: &str = "acme-key-0123456789";
 
-async fn api(State(vendor): State<Vendor>, verb: Verb, Route(path): Route<String>, Query(query): Query<Pairs>, headers: HeaderMap, body: Bytes) -> Response {
-    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
-    vendor.mock().seen.push((format!("{verb} /{path}"), headers.clone(), serde_json::from_slice(&body).unwrap_or_default()));
+async fn api(
+    State(vendor): State<Vendor>,
+    verb: Verb,
+    Route(path): Route<String>,
+    Query(query): Query<Pairs>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string()
+    };
+    vendor.mock().seen.push((
+        format!("{verb} /{path}"),
+        headers.clone(),
+        serde_json::from_slice(&body).unwrap_or_default(),
+    ));
     if path == "form" {
         let form: Pairs = url::form_urlencoded::parse(&body).into_owned().collect();
         let job: Value = serde_json::from_str(&form["job"]).unwrap();
         let known = job["credentials"] == json!({ "secret": KEY, "user": "acme-user-01" });
-        return Json(if known { json!({ "code": 200, "type": job["type"] }) } else { json!({ "code": 401 }) }).into_response();
+        return Json(if known {
+            json!({ "code": 200, "type": job["type"] })
+        } else {
+            json!({ "code": 401 })
+        })
+        .into_response();
     }
     let path = match path.strip_prefix("bot") {
         Some(rest) => {
@@ -477,9 +638,16 @@ async fn api(State(vendor): State<Vendor>, verb: Verb, Route(path): Route<String
             rest.to_string()
         }
         None => {
-            let bearer = vendor.mock().access.iter().any(|t| header("authorization") == format!("Bearer {t}") || (header("x-access") == *t && header("authorization").is_empty()));
+            let bearer = vendor.mock().access.iter().any(|t| {
+                header("authorization") == format!("Bearer {t}")
+                    || (header("x-access") == *t && header("authorization").is_empty())
+            });
             if header("x-key") != KEY && !bearer {
-                return (StatusCode::UNAUTHORIZED, Json(json!({ "message": "bad key" }))).into_response();
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({ "message": "bad key" })),
+                )
+                    .into_response();
             }
             path
         }

@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use url::Url;
 
-use crate::directory::{Auth, Catalog, Field, FieldKind, Kind, Method, Probe, Values, bearer, matches, one, parse};
+use crate::directory::{
+    Auth, Catalog, Field, FieldKind, Kind, Method, Probe, Values, bearer, matches, one, parse,
+};
 use crate::error::{Error, Result, invalid, refuse};
 use crate::http::{Body, Http, Limits, Reply, WORK, answer, is_loopback};
 use crate::mcp::{self, Resource, Tool};
@@ -40,11 +42,20 @@ pub enum Status {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Place {
-    App { app: String, method: String },
+    App {
+        app: String,
+        method: String,
+    },
     /// A server the person added by address.
-    Server { url: String, auth: Auth },
+    Server {
+        url: String,
+        auth: Auth,
+    },
     /// A program on this computer. Never passed through a shell.
-    Command { program: String, args: Vec<String> },
+    Command {
+        program: String,
+        args: Vec<String>,
+    },
 }
 
 /// What the interface may show. It holds no credential.
@@ -160,8 +171,17 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub fn new(root: impl Into<PathBuf>, on_device_only: impl Fn() -> bool + Send + Sync + 'static) -> Self {
-        Self { root: root.into(), catalog: Catalog::built_in().clone(), name: "Mercury".into(), on_device_only: Box::new(on_device_only), limits: WORK }
+    pub fn new(
+        root: impl Into<PathBuf>,
+        on_device_only: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            root: root.into(),
+            catalog: Catalog::built_in().clone(),
+            name: "Mercury".into(),
+            on_device_only: Box::new(on_device_only),
+            limits: WORK,
+        }
     }
 }
 
@@ -176,7 +196,13 @@ pub struct Apps {
 impl Apps {
     pub fn open(settings: Settings) -> Result<Arc<Self>> {
         let http = Arc::new(Http::new(&settings.name, settings.limits)?);
-        Ok(Arc::new(Self { settings, http, files: Mutex::default(), live: Mutex::default(), flows: Mutex::default() }))
+        Ok(Arc::new(Self {
+            settings,
+            http,
+            files: Mutex::default(),
+            live: Mutex::default(),
+            flows: Mutex::default(),
+        }))
     }
 
     pub fn catalog(&self) -> &Catalog {
@@ -184,7 +210,12 @@ impl Apps {
     }
 
     pub fn list(&self, owner: &str) -> Vec<Connection> {
-        let mut found: Vec<_> = self.records().into_iter().map(|r| r.connection).filter(|c| c.owner == owner).collect();
+        let mut found: Vec<_> = self
+            .records()
+            .into_iter()
+            .map(|r| r.connection)
+            .filter(|c| c.owner == owner)
+            .collect();
         found.sort_by_key(|c| c.connected);
         found
     }
@@ -194,22 +225,50 @@ impl Apps {
     }
 
     /// Connects an app from the directory. A key is proven before it is stored.
-    pub async fn connect(self: &Arc<Self>, owner: &str, app: &str, method: &str, given: &Values) -> Result<Started> {
+    pub async fn connect(
+        self: &Arc<Self>,
+        owner: &str,
+        app: &str,
+        method: &str,
+        given: &Values,
+    ) -> Result<Started> {
         let method = self.settings.catalog.method(app, method)?.clone();
         let values = method.accept(given)?;
-        let place = Place::App { app: app.into(), method: method.id.clone() };
-        self.start(Draft { id: None, owner: owner.into(), name: app.into(), place, method, values }).await
+        let place = Place::App {
+            app: app.into(),
+            method: method.id.clone(),
+        };
+        self.start(Draft {
+            id: None,
+            owner: owner.into(),
+            name: app.into(),
+            place,
+            method,
+            values,
+        })
+        .await
     }
 
     /// Connects an MCP server by address, with a token or by signing in when it asks for that.
-    pub async fn add_server(self: &Arc<Self>, owner: &str, name: &str, address: &str, token: Option<&str>) -> Result<Started> {
+    pub async fn add_server(
+        self: &Arc<Self>,
+        owner: &str,
+        name: &str,
+        address: &str,
+        token: Option<&str>,
+    ) -> Result<Started> {
         let name = named(name)?;
         let url = parse(address.trim())?;
         let mut values = Values::new();
         let auth = match token.map(str::trim).filter(|t| !t.is_empty()) {
             Some(token) => {
                 values.insert("token".into(), token.into());
-                Auth::Key { headers: BTreeMap::from([("Authorization".to_string(), "Bearer {token}".to_string())]) }
+                Auth::Key {
+                    headers: BTreeMap::from([(
+                        "Authorization".to_string(),
+                        "Bearer {token}".to_string(),
+                    )]),
+                }
             }
             None => Auth::None,
         };
@@ -218,13 +277,22 @@ impl Apps {
             owner: owner.into(),
             name: name.clone(),
             method: custom(url.as_str(), auth.clone()),
-            place: Place::Server { url: url.to_string(), auth },
+            place: Place::Server {
+                url: url.to_string(),
+                auth,
+            },
             values,
         };
         let open = matches!(auth, Auth::None);
         match self.start(draft(auth, values)).await {
             Err(Error::SignIn(_)) if open => {
-                let auth = Auth::Oauth { own_client: false, endpoints: None, scopes: Vec::new(), extra: BTreeMap::new(), redirect: None };
+                let auth = Auth::Oauth {
+                    own_client: false,
+                    endpoints: None,
+                    scopes: Vec::new(),
+                    extra: BTreeMap::new(),
+                    redirect: None,
+                };
                 self.start(draft(auth, Values::new())).await
             }
             other => other,
@@ -232,19 +300,47 @@ impl Apps {
     }
 
     /// Connects an MCP server that runs as a program. `env` values are stored as secrets.
-    pub async fn add_command(&self, owner: &str, name: &str, program: &str, args: &[String], env: &Values) -> Result<Connection> {
+    pub async fn add_command(
+        &self,
+        owner: &str,
+        name: &str,
+        program: &str,
+        args: &[String],
+        env: &Values,
+    ) -> Result<Connection> {
         let name = named(name)?;
         let program = program.trim();
         if program.is_empty() || program.contains('\0') || args.iter().any(|a| a.contains('\0')) {
             return invalid("Enter the program to run, such as npx.");
         }
-        if env.iter().any(|(k, v)| k.is_empty() || k.contains(['=', '\0']) || v.contains('\0')) {
+        if env
+            .iter()
+            .any(|(k, v)| k.is_empty() || k.contains(['=', '\0']) || v.contains('\0'))
+        {
             return invalid("Environment settings need a name without an equals sign.");
         }
-        let client = mcp::Client::command(&self.http.name, mcp::Command { program: program.into(), args: args.into(), env: env.clone() }, self.http.work);
+        let client = mcp::Client::command(
+            &self.http.name,
+            mcp::Command {
+                program: program.into(),
+                args: args.into(),
+                env: env.clone(),
+            },
+            self.http.work,
+        );
         let tools = client.tools().await?;
-        let place = Place::Command { program: program.into(), args: args.into() };
-        let draft = Draft { id: None, owner: owner.into(), name, method: custom("", Auth::None), place, values: env.clone() };
+        let place = Place::Command {
+            program: program.into(),
+            args: args.into(),
+        };
+        let draft = Draft {
+            id: None,
+            owner: owner.into(),
+            name,
+            method: custom("", Auth::None),
+            place,
+            values: env.clone(),
+        };
         let connection = self.store(draft, None, None).await?;
         let live = self.live(&connection.id);
         *live.client.lock().expect("client") = Some(Arc::new(client));
@@ -253,7 +349,12 @@ impl Apps {
     }
 
     /// Signs in again, or replaces a key. Values left out keep what is stored.
-    pub async fn reconnect(self: &Arc<Self>, owner: &str, id: &str, given: &Values) -> Result<Started> {
+    pub async fn reconnect(
+        self: &Arc<Self>,
+        owner: &str,
+        id: &str,
+        given: &Values,
+    ) -> Result<Started> {
         let record = self.record(owner, id)?;
         if matches!(record.connection.place, Place::Command { .. }) {
             return Ok(Started::Connected(Box::new(self.check(owner, id).await?)));
@@ -268,8 +369,18 @@ impl Apps {
         {
             *scopes = record.connection.scopes.clone();
         }
-        let Connection { owner, name, place, .. } = record.connection;
-        self.start(Draft { id: Some(id.into()), owner, name, place, method, values }).await
+        let Connection {
+            owner, name, place, ..
+        } = record.connection;
+        self.start(Draft {
+            id: Some(id.into()),
+            owner,
+            name,
+            place,
+            method,
+            values,
+        })
+        .await
     }
 
     async fn start(self: &Arc<Self>, draft: Draft) -> Result<Started> {
@@ -278,29 +389,59 @@ impl Apps {
         match &draft.method.auth {
             Auth::Oauth { .. } => Ok(Started::SignIn(self.sign_in(draft, &base).await?)),
             Auth::ClientCredentials { token, post, .. } => {
-                let grant = oauth::client_credentials(&self.http, token, &draft.values, *post, is_loopback(&base)).await.map_err(|e| not_accepted(&draft.name, e))?;
-                Ok(Started::Connected(Box::new(self.settle(draft, Some(grant)).await?)))
+                let grant = oauth::client_credentials(
+                    &self.http,
+                    token,
+                    &draft.values,
+                    *post,
+                    is_loopback(&base),
+                )
+                .await
+                .map_err(|e| not_accepted(&draft.name, e))?;
+                Ok(Started::Connected(Box::new(
+                    self.settle(draft, Some(grant)).await?,
+                )))
             }
-            _ => Ok(Started::Connected(Box::new(self.settle(draft, None).await?))),
+            _ => Ok(Started::Connected(Box::new(
+                self.settle(draft, None).await?,
+            ))),
         }
     }
 
     async fn sign_in(self: &Arc<Self>, draft: Draft, base: &Url) -> Result<SignIn> {
-        let Auth::Oauth { own_client, endpoints, scopes, extra, redirect } = draft.method.auth.clone() else {
+        let Auth::Oauth {
+            own_client,
+            endpoints,
+            scopes,
+            extra,
+            redirect,
+        } = draft.method.auth.clone()
+        else {
             return invalid(format!("{} does not use a browser sign-in.", draft.name));
         };
         let mut target = match &endpoints {
-            Some(endpoints) => Target { server: oauth::documented(endpoints, &draft.values)?, ..Target::default() },
+            Some(endpoints) => Target {
+                server: oauth::documented(endpoints, &draft.values)?,
+                ..Target::default()
+            },
             None => {
                 // The refusal names where to sign in and which permissions are needed.
-                let challenge = match mcp::Client::remote(self.http.clone(), base.clone()).tools().await {
+                let challenge = match mcp::Client::remote(self.http.clone(), base.clone())
+                    .tools()
+                    .await
+                {
                     Err(Error::Unauthorized(challenge)) => challenge,
                     Err(error @ Error::Unreachable(_)) => return Err(error),
                     _ => String::new(),
                 };
                 match oauth::discover(&self.http, base, &challenge).await? {
                     Some(target) => target,
-                    None => return refuse(format!("{} does not say how to sign in. Add it with a token instead.", draft.name)),
+                    None => {
+                        return refuse(format!(
+                            "{} does not say how to sign in. Add it with a token instead.",
+                            draft.name
+                        ));
+                    }
                 }
             }
         };
@@ -312,26 +453,52 @@ impl Apps {
         let listener = Listener::open(fixed.as_deref()).await?;
         let (client, redirect) = if own_client {
             let id = draft.values.get("client_id").cloned().unwrap_or_default();
-            (target.server.own_client(&id, draft.values.get("client_secret").map(String::as_str)), listener.redirect.clone())
+            (
+                target
+                    .server
+                    .own_client(&id, draft.values.get("client_secret").map(String::as_str)),
+                listener.redirect.clone(),
+            )
         } else {
             oauth::register(&self.http, &target, &listener.redirect).await?
         };
         let (verifier, challenge) = oauth::pkce()?;
         let state = oauth::state()?;
-        let request = Request { target: &target, client: &client, redirect: &redirect, state: &state, challenge: &challenge, extra: &extra };
+        let request = Request {
+            target: &target,
+            client: &client,
+            redirect: &redirect,
+            state: &state,
+            challenge: &challenge,
+            extra: &extra,
+        };
         let url = oauth::authorize_url(&request).await?.into();
         let id = uid();
         let flow = (draft.owner.clone(), draft.name.clone(), redirect.clone());
         let (apps, base) = (self.clone(), base.clone());
         let work = tokio::spawn(async move {
-            let request = Request { target: &target, client: &client, redirect: &redirect, state: &state, challenge: &challenge, extra: &extra };
-            let Ok(code) = tokio::time::timeout(PATIENCE, listener.code(&state, &target.server)).await else {
-                return refuse(format!("The {} sign-in was not finished in time. Connect again.", draft.name));
+            let request = Request {
+                target: &target,
+                client: &client,
+                redirect: &redirect,
+                state: &state,
+                challenge: &challenge,
+                extra: &extra,
+            };
+            let Ok(code) =
+                tokio::time::timeout(PATIENCE, listener.code(&state, &target.server)).await
+            else {
+                return refuse(format!(
+                    "The {} sign-in was not finished in time. Connect again.",
+                    draft.name
+                ));
             };
             let code = code?;
             drop(listener);
             apps.allow(&draft.name, &base)?;
-            let grant = oauth::exchange(&apps.http, &request, &code, &verifier).await.map_err(|e| not_accepted(&draft.name, e))?;
+            let grant = oauth::exchange(&apps.http, &request, &code, &verifier)
+                .await
+                .map_err(|e| not_accepted(&draft.name, e))?;
             let done = apps.settle(draft, Some(grant.clone())).await;
             if done.is_err() {
                 // Nobody would hold this access any more.
@@ -339,7 +506,15 @@ impl Apps {
             }
             done
         });
-        self.flows.lock().expect("flows").insert(id.clone(), Flow { owner: flow.0, name: flow.1, redirect: flow.2, work });
+        self.flows.lock().expect("flows").insert(
+            id.clone(),
+            Flow {
+                owner: flow.0,
+                name: flow.1,
+                redirect: flow.2,
+                work,
+            },
+        );
         Ok(SignIn { id, url })
     }
 
@@ -349,7 +524,10 @@ impl Apps {
             let mut flows = self.flows.lock().expect("flows");
             let ids: Vec<String> = flows
                 .iter()
-                .filter(|(_, f)| (f.owner == draft.owner && f.name == draft.name) || redirect == Some(f.redirect.as_str()))
+                .filter(|(_, f)| {
+                    (f.owner == draft.owner && f.name == draft.name)
+                        || redirect == Some(f.redirect.as_str())
+                })
                 .map(|(id, _)| id.clone())
                 .collect();
             ids.iter().filter_map(|id| flows.remove(id)).collect()
@@ -364,16 +542,24 @@ impl Apps {
     pub async fn finish(&self, owner: &str, sign_in: &str) -> Result<Connection> {
         let flow = {
             let mut flows = self.flows.lock().expect("flows");
-            flows.get(sign_in).filter(|f| f.owner == owner).ok_or(Error::Missing)?;
+            flows
+                .get(sign_in)
+                .filter(|f| f.owner == owner)
+                .ok_or(Error::Missing)?;
             flows.remove(sign_in).ok_or(Error::Missing)?
         };
-        flow.work.await.unwrap_or_else(|_| refuse("This sign-in was cancelled."))
+        flow.work
+            .await
+            .unwrap_or_else(|_| refuse("This sign-in was cancelled."))
     }
 
     pub async fn cancel(&self, owner: &str, sign_in: &str) -> Result<()> {
         let flow = {
             let mut flows = self.flows.lock().expect("flows");
-            flows.get(sign_in).filter(|f| f.owner == owner).ok_or(Error::Missing)?;
+            flows
+                .get(sign_in)
+                .filter(|f| f.owner == owner)
+                .ok_or(Error::Missing)?;
             flows.remove(sign_in).ok_or(Error::Missing)?
         };
         flow.work.abort();
@@ -383,14 +569,23 @@ impl Apps {
 
     /// Proves the credential with a real read, then stores the connection.
     async fn settle(&self, draft: Draft, grant: Option<Grant>) -> Result<Connection> {
-        let secrets = Secrets { values: draft.values.clone(), grant: grant.clone() };
+        let secrets = Secrets {
+            values: draft.values.clone(),
+            grant: grant.clone(),
+        };
         let access = access(&draft.method, &Values::new(), &secrets)?;
         let (account, client, tools) = match draft.method.kind {
-            Kind::Api => (self.probe(&draft.name, &draft.method, &access).await?, None, Vec::new()),
+            Kind::Api => (
+                self.probe(&draft.name, &draft.method, &access).await?,
+                None,
+                Vec::new(),
+            ),
             Kind::Mcp => {
                 let client = mcp::Client::remote(self.http.clone(), access.base.clone());
                 client.authorize(access.headers.clone());
-                let tools = prove(&client, draft.method.probe.as_ref()).await.map_err(|e| not_accepted(&draft.name, e))?;
+                let tools = prove(&client, draft.method.probe.as_ref())
+                    .await
+                    .map_err(|e| not_accepted(&draft.name, e))?;
                 (None, Some(client), tools)
             }
         };
@@ -403,7 +598,12 @@ impl Apps {
         Ok(connection)
     }
 
-    async fn store(&self, draft: Draft, grant: Option<Grant>, account: Option<String>) -> Result<Connection> {
+    async fn store(
+        &self,
+        draft: Draft,
+        grant: Option<Grant>,
+        account: Option<String>,
+    ) -> Result<Connection> {
         let id = draft.id.clone().unwrap_or_else(uid);
         let live = self.live(&id);
         // A renewal of the old sign-in must not overwrite the new one.
@@ -413,15 +613,34 @@ impl Apps {
             None => None,
         };
         let command = matches!(draft.place, Place::Command { .. });
-        let secret = |id: &str| command || draft.method.fields.iter().any(|f| f.id == id && f.kind == FieldKind::Secret);
-        let (hidden, values): (Values, Values) = draft.values.into_iter().partition(|(k, _)| secret(k));
+        let secret = |id: &str| {
+            command
+                || draft
+                    .method
+                    .fields
+                    .iter()
+                    .any(|f| f.id == id && f.kind == FieldKind::Secret)
+        };
+        let (hidden, values): (Values, Values) =
+            draft.values.into_iter().partition(|(k, _)| secret(k));
         let scopes = grant.as_ref().map(|g| g.scopes.clone()).unwrap_or_default();
-        let sealed = self.seal(&id, Secrets { values: hidden, grant }).await?;
+        let sealed = self
+            .seal(
+                &id,
+                Secrets {
+                    values: hidden,
+                    grant,
+                },
+            )
+            .await?;
         let connection = {
             let _files = self.files.lock().expect("files");
             let connection = Connection {
                 id,
-                handle: old.as_ref().map_or_else(|| self.handle(&draft.owner, &draft.name), |r| r.connection.handle.clone()),
+                handle: old.as_ref().map_or_else(
+                    || self.handle(&draft.owner, &draft.name),
+                    |r| r.connection.handle.clone(),
+                ),
                 owner: draft.owner,
                 name: draft.name,
                 place: draft.place,
@@ -432,7 +651,11 @@ impl Apps {
                 checked: Some(now()),
                 error: None,
             };
-            self.write(&Record { connection: connection.clone(), values, secret: Some(sealed) })?;
+            self.write(&Record {
+                connection: connection.clone(),
+                values,
+                secret: Some(sealed),
+            })?;
             connection
         };
         self.forget(&connection.id).await;
@@ -453,8 +676,15 @@ impl Apps {
                     c.account = account.clone().or(c.account.take());
                     Status::Connected
                 }
-                Err(Error::Unreachable(_) | Error::Timeout(_) | Error::OnDeviceOnly(_)) if c.status != Status::NeedsSignIn => Status::Unreachable,
-                Err(Error::Answer { code: 429 | 500..=599, .. }) if c.status != Status::NeedsSignIn => Status::Unreachable,
+                Err(Error::Unreachable(_) | Error::Timeout(_) | Error::OnDeviceOnly(_))
+                    if c.status != Status::NeedsSignIn =>
+                {
+                    Status::Unreachable
+                }
+                Err(Error::Answer {
+                    code: 429 | 500..=599,
+                    ..
+                }) if c.status != Status::NeedsSignIn => Status::Unreachable,
                 Err(_) if matches!(c.place, Place::Command { .. }) => Status::Unreachable,
                 Err(_) => Status::NeedsSignIn,
             };
@@ -465,7 +695,12 @@ impl Apps {
         let method = self.method(&record.connection)?;
         if method.kind == Kind::Mcp {
             let probe = method.probe.clone();
-            let tools = self.with_client(record, |client| { let probe = probe.clone(); Box::pin(async move { prove(&client, probe.as_ref()).await }) }).await?;
+            let tools = self
+                .with_client(record, |client| {
+                    let probe = probe.clone();
+                    Box::pin(async move { prove(&client, probe.as_ref()).await })
+                })
+                .await?;
             remember(&self.live(&record.connection.id), &record.connection, tools);
             return Ok(None);
         }
@@ -480,10 +715,18 @@ impl Apps {
     }
 
     async fn probe(&self, name: &str, method: &Method, access: &Access) -> Result<Option<String>> {
-        let Some(probe) = &method.probe else { return Ok(None) };
+        let Some(probe) = &method.probe else {
+            return Ok(None);
+        };
         let path = probe.path.as_deref().unwrap_or_default();
-        let verb = if probe.body.is_some() { Verb::POST } else { Verb::GET };
-        let reply = self.fetch(method, access, verb, path, &probe.query, probe.body.clone()).await?;
+        let verb = if probe.body.is_some() {
+            Verb::POST
+        } else {
+            Verb::GET
+        };
+        let reply = self
+            .fetch(method, access, verb, path, &probe.query, probe.body.clone())
+            .await?;
         if reply.status == 401 {
             return Err(Error::SignIn(name.into()));
         }
@@ -492,63 +735,136 @@ impl Apps {
             return Err(answer(host, &reply));
         }
         let value = reply.json().unwrap_or_default();
-        if probe.expect.iter().any(|(at, wanted)| value.pointer(at) != Some(wanted)) {
+        if probe
+            .expect
+            .iter()
+            .any(|(at, wanted)| value.pointer(at) != Some(wanted))
+        {
             return Err(Error::SignIn(name.into()));
         }
         let account = probe.account.as_ref().and_then(|at| value.pointer(at));
-        Ok(account.and_then(|v| v.as_str().map(String::from).or_else(|| v.is_number().then(|| v.to_string()))).map(|a| a.chars().take(120).collect()))
+        Ok(account
+            .and_then(|v| {
+                v.as_str()
+                    .map(String::from)
+                    .or_else(|| v.is_number().then(|| v.to_string()))
+            })
+            .map(|a| a.chars().take(120).collect()))
     }
 
     /// One request to an app's API. Other hosts, redirects and method overrides are refused.
-    pub async fn request(&self, owner: &str, id: &str, verb: &str, path: &str, query: &Values, body: Option<Value>) -> Result<Answer> {
+    pub async fn request(
+        &self,
+        owner: &str,
+        id: &str,
+        verb: &str,
+        path: &str,
+        query: &Values,
+        body: Option<Value>,
+    ) -> Result<Answer> {
         let record = self.record(owner, id)?;
         let method = self.method(&record.connection)?;
         if method.kind != Kind::Api {
-            return invalid(format!("{} works through its tools, not through requests.", record.connection.name));
+            return invalid(format!(
+                "{} works through its tools, not through requests.",
+                record.connection.name
+            ));
         }
         let verb = verb_of(verb)?;
         let mut access = self.access(&record, None).await?;
-        let mut reply = self.fetch(&method, &access, verb.clone(), path, query, body.clone()).await?;
+        let mut reply = self
+            .fetch(&method, &access, verb.clone(), path, query, body.clone())
+            .await?;
         if reply.status == 401 && access.token.is_some() {
             access = match self.access(&record, access.token.as_deref()).await {
                 Err(Error::SignIn(_)) => return self.lost(&record, ""),
                 other => other?,
             };
-            reply = self.fetch(&method, &access, verb, path, query, body).await?;
+            reply = self
+                .fetch(&method, &access, verb, path, query, body)
+                .await?;
         }
         // One path may be closed to a key that works elsewhere, so the probe decides.
-        if reply.status == 401 && self.probe(&record.connection.name, &method, &access).await.is_err() {
+        if reply.status == 401
+            && self
+                .probe(&record.connection.name, &method, &access)
+                .await
+                .is_err()
+        {
             return self.lost(&record, "");
         }
         let content_type = reply.header(CONTENT_TYPE).to_string();
         let Ok(text) = String::from_utf8(reply.body) else {
-            return refuse(format!("{} answered with a file, which can’t be read as text.", record.connection.name));
+            return refuse(format!(
+                "{} answered with a file, which can’t be read as text.",
+                record.connection.name
+            ));
         };
-        Ok(Answer { status: reply.status, content_type, body: access.hide(text) })
+        Ok(Answer {
+            status: reply.status,
+            content_type,
+            body: access.hide(text),
+        })
     }
 
-    async fn fetch(&self, method: &Method, access: &Access, verb: Verb, path: &str, query: &Values, body: Option<Value>) -> Result<Reply> {
-        let url = locate(&access.base, &method.allowed_hosts(&access.base), path, query)?;
+    async fn fetch(
+        &self,
+        method: &Method,
+        access: &Access,
+        verb: Verb,
+        path: &str,
+        query: &Values,
+        body: Option<Value>,
+    ) -> Result<Reply> {
+        let url = locate(
+            &access.base,
+            &method.allowed_hosts(&access.base),
+            path,
+            query,
+        )?;
         let reads = verb == Verb::GET || verb == Verb::HEAD;
         let body = match (&method.auth, body) {
-            (Auth::Form { field, credentials }, Some(Value::Object(mut document))) if verb == Verb::POST => {
-                let filled: Result<serde_json::Map<String, Value>> = credentials.iter().map(|(k, t)| Ok((k.clone(), crate::directory::fill(t, &access.values)?.into()))).collect();
+            (Auth::Form { field, credentials }, Some(Value::Object(mut document)))
+                if verb == Verb::POST =>
+            {
+                let filled: Result<serde_json::Map<String, Value>> = credentials
+                    .iter()
+                    .map(|(k, t)| {
+                        Ok((k.clone(), crate::directory::fill(t, &access.values)?.into()))
+                    })
+                    .collect();
                 document.insert("credentials".into(), filled?.into());
                 Body::Form(vec![(field.clone(), Value::Object(document).to_string())])
             }
-            (Auth::Form { .. }, _) => return invalid("This app only takes POST with a JSON object."),
+            (Auth::Form { .. }, _) => {
+                return invalid("This app only takes POST with a JSON object.");
+            }
             (_, Some(_)) if reads => return invalid("A request that reads can’t carry a body."),
             (_, Some(body)) => Body::Json(body),
             (_, None) => Body::Empty,
         };
-        let mut headers = HeaderMap::from_iter([(ACCEPT, "application/json".parse().expect("static"))]);
+        let mut headers =
+            HeaderMap::from_iter([(ACCEPT, "application/json".parse().expect("static"))]);
         // Last, so the credential always wins.
         headers.extend(access.headers.clone());
-        self.http.send(verb, &url, headers, body, is_loopback(&access.base), self.http.work).await
+        self.http
+            .send(
+                verb,
+                &url,
+                headers,
+                body,
+                is_loopback(&access.base),
+                self.http.work,
+            )
+            .await
     }
 
     pub fn risk(&self, owner: &str, id: &str, verb: &str, path: &str) -> Result<Risk> {
-        Ok(risk(&self.method(&self.record(owner, id)?.connection)?, verb, path))
+        Ok(risk(
+            &self.method(&self.record(owner, id)?.connection)?,
+            verb,
+            path,
+        ))
     }
 
     /// What an agent may use. Names start with the connection's handle.
@@ -560,18 +876,42 @@ impl Apps {
             return Ok(request_tools(&record.connection, &method, &base));
         }
         let tools = self.listing(&record).await?;
-        Ok(tools.into_iter().map(|(name, tool)| ToolSpec { name, description: tool.description, input_schema: tool.input_schema, risk: tool.risk }).collect())
+        Ok(tools
+            .into_iter()
+            .map(|(name, tool)| ToolSpec {
+                name,
+                description: tool.description,
+                input_schema: tool.input_schema,
+                risk: tool.risk,
+            })
+            .collect())
     }
 
     /// Runs one of [`Apps::tools`]. The reply is text from outside and must be treated as data.
-    pub async fn call(&self, owner: &str, id: &str, tool: &str, input: &Value) -> Result<ToolReply> {
+    pub async fn call(
+        &self,
+        owner: &str,
+        id: &str,
+        tool: &str,
+        input: &Value,
+    ) -> Result<ToolReply> {
         let record = self.record(owner, id)?;
         let method = self.method(&record.connection)?;
         if method.kind == Kind::Api {
-            return self.call_request(&record.connection, &method, tool, input).await;
+            return self
+                .call_request(&record.connection, &method, tool, input)
+                .await;
         }
-        let Some((_, found)) = self.listing(&record).await?.into_iter().find(|(name, _)| name == tool) else {
-            return invalid(format!("{} has no tool named {tool}.", record.connection.name));
+        let Some((_, found)) = self
+            .listing(&record)
+            .await?
+            .into_iter()
+            .find(|(name, _)| name == tool)
+        else {
+            return invalid(format!(
+                "{} has no tool named {tool}.",
+                record.connection.name
+            ));
         };
         let reply = self
             .with_client(&record, |client| {
@@ -580,10 +920,19 @@ impl Apps {
             })
             .await?;
         let secrets = self.secrets(&record).await?;
-        Ok(ToolReply { content: hide(reply.content, &secrets), is_error: reply.is_error })
+        Ok(ToolReply {
+            content: hide(reply.content, &secrets),
+            is_error: reply.is_error,
+        })
     }
 
-    async fn call_request(&self, connection: &Connection, method: &Method, tool: &str, input: &Value) -> Result<ToolReply> {
+    async fn call_request(
+        &self,
+        connection: &Connection,
+        method: &Method,
+        tool: &str,
+        input: &Value,
+    ) -> Result<ToolReply> {
         let path = input["path"].as_str().unwrap_or_default();
         let given = input["method"].as_str().unwrap_or("GET");
         let granted = match tool.strip_prefix(&connection.handle) {
@@ -594,18 +943,43 @@ impl Apps {
         };
         // The approval was given for this class of call, so nothing stronger may pass.
         if risk(method, given, path) > granted {
-            return refuse(format!("{given} {path} changes something in {}. Use {}_change for it.", connection.name, connection.handle));
+            return refuse(format!(
+                "{given} {path} changes something in {}. Use {}_change for it.",
+                connection.name, connection.handle
+            ));
         }
-        let query = input["query"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), String::from))).collect();
+        let query = input["query"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    v.as_str().map_or_else(|| v.to_string(), String::from),
+                )
+            })
+            .collect();
         let body = input.get("body").filter(|b| !b.is_null()).cloned();
-        let answer = self.request(&connection.owner, &connection.id, given, path, &query, body).await?;
+        let answer = self
+            .request(&connection.owner, &connection.id, given, path, &query, body)
+            .await?;
         let failed = answer.status >= 400;
-        Ok(ToolReply { content: if failed || answer.body.is_empty() { format!("HTTP {}\n{}", answer.status, answer.body) } else { answer.body }, is_error: failed })
+        Ok(ToolReply {
+            content: if failed || answer.body.is_empty() {
+                format!("HTTP {}\n{}", answer.status, answer.body)
+            } else {
+                answer.body
+            },
+            is_error: failed,
+        })
     }
 
     pub async fn resources(&self, owner: &str, id: &str) -> Result<Vec<Resource>> {
         let record = self.mcp_record(owner, id)?;
-        self.with_client(&record, |client| Box::pin(async move { client.resources().await })).await
+        self.with_client(&record, |client| {
+            Box::pin(async move { client.resources().await })
+        })
+        .await
     }
 
     pub async fn read_resource(&self, owner: &str, id: &str, uri: &str) -> Result<String> {
@@ -636,11 +1010,15 @@ impl Apps {
         let record = self.record(owner, id)?;
         let method = self.method(&record.connection).ok();
         let mut revoked = false;
-        if let Ok(Secrets { grant: Some(grant), .. }) = self.secrets(&record).await
+        if let Ok(Secrets {
+            grant: Some(grant), ..
+        }) = self.secrets(&record).await
             && let Ok(token) = parse(&grant.token)
             && self.allow(&record.connection.name, &token).is_ok()
         {
-            revoked = oauth::revoke(&self.http, &grant, is_loopback(&token)).await.unwrap_or(false);
+            revoked = oauth::revoke(&self.http, &grant, is_loopback(&token))
+                .await
+                .unwrap_or(false);
         }
         {
             let _files = self.files.lock().expect("files");
@@ -648,7 +1026,10 @@ impl Apps {
         }
         self.forget(id).await;
         guard::secrets::delete_secret(&account(id));
-        Ok(Disconnected { revoked, manage: method.and_then(|m| m.get) })
+        Ok(Disconnected {
+            revoked,
+            manage: method.and_then(|m| m.get),
+        })
     }
 
     async fn listing(&self, record: &Record) -> Result<Listing> {
@@ -658,12 +1039,20 @@ impl Apps {
         {
             return Ok(tools.clone());
         }
-        let tools = self.with_client(record, |client| Box::pin(async move { client.tools().await })).await?;
+        let tools = self
+            .with_client(record, |client| {
+                Box::pin(async move { client.tools().await })
+            })
+            .await?;
         Ok(remember(&live, &record.connection, tools))
     }
 
     /// Runs MCP work with a valid credential, renewing it once when the server turns it down.
-    async fn with_client<T>(&self, record: &Record, work: impl Fn(Arc<mcp::Client>) -> BoxFuture<'static, Result<T>>) -> Result<T> {
+    async fn with_client<T>(
+        &self,
+        record: &Record,
+        work: impl Fn(Arc<mcp::Client>) -> BoxFuture<'static, Result<T>>,
+    ) -> Result<T> {
         if let Place::Command { program, args } = &record.connection.place {
             let live = self.live(&record.connection.id);
             let known = live.client.lock().expect("client").clone();
@@ -671,8 +1060,22 @@ impl Apps {
                 Some(client) => client,
                 None => {
                     let env = self.secrets(record).await?.values;
-                    let command = mcp::Command { program: program.clone(), args: args.clone(), env };
-                    live.client.lock().expect("client").get_or_insert_with(|| Arc::new(mcp::Client::command(&self.http.name, command, self.http.work))).clone()
+                    let command = mcp::Command {
+                        program: program.clone(),
+                        args: args.clone(),
+                        env,
+                    };
+                    live.client
+                        .lock()
+                        .expect("client")
+                        .get_or_insert_with(|| {
+                            Arc::new(mcp::Client::command(
+                                &self.http.name,
+                                command,
+                                self.http.work,
+                            ))
+                        })
+                        .clone()
                 }
             };
             return work(client).await;
@@ -684,11 +1087,21 @@ impl Apps {
                 other => other?,
             };
             let live = self.live(&record.connection.id);
-            let client = live.client.lock().expect("client").get_or_insert_with(|| Arc::new(mcp::Client::remote(self.http.clone(), access.base.clone()))).clone();
+            let client = live
+                .client
+                .lock()
+                .expect("client")
+                .get_or_insert_with(|| {
+                    Arc::new(mcp::Client::remote(self.http.clone(), access.base.clone()))
+                })
+                .clone();
             client.authorize(access.headers.clone());
             match work(client).await {
                 Err(Error::Unauthorized(challenge)) => {
-                    if stale.is_some() || access.token.is_none() || challenge.contains("insufficient_scope") {
+                    if stale.is_some()
+                        || access.token.is_none()
+                        || challenge.contains("insufficient_scope")
+                    {
                         return self.lost(record, &challenge);
                     }
                     stale = access.token;
@@ -705,7 +1118,10 @@ impl Apps {
             c.status = Status::NeedsSignIn;
             c.checked = Some(now());
             c.error = Some(error.to_string());
-            for scope in oauth::parameter(challenge, "scope").unwrap_or_default().split_whitespace() {
+            for scope in oauth::parameter(challenge, "scope")
+                .unwrap_or_default()
+                .split_whitespace()
+            {
                 if !c.scopes.iter().any(|s| s == scope) {
                     c.scopes.push(scope.into());
                 }
@@ -738,7 +1154,9 @@ impl Apps {
                 _ => oauth::refresh(&self.http, grant, local).await,
             };
             let fresh = fresh.map_err(|e| match e {
-                Error::SignIn(_) | Error::Unauthorized(_) => Error::SignIn(record.connection.name.clone()),
+                Error::SignIn(_) | Error::Unauthorized(_) => {
+                    Error::SignIn(record.connection.name.clone())
+                }
                 other => other,
             })?;
             let scopes = fresh.scopes.clone();
@@ -756,7 +1174,11 @@ impl Apps {
     }
 
     fn allow(&self, name: &str, url: &Url) -> Result<()> {
-        if !is_loopback(url) && (self.settings.on_device_only)() { Err(Error::OnDeviceOnly(name.into())) } else { Ok(()) }
+        if !is_loopback(url) && (self.settings.on_device_only)() {
+            Err(Error::OnDeviceOnly(name.into()))
+        } else {
+            Ok(())
+        }
     }
 
     fn method(&self, connection: &Connection) -> Result<Method> {
@@ -768,7 +1190,12 @@ impl Apps {
     }
 
     fn live(&self, id: &str) -> Arc<Live> {
-        self.live.lock().expect("live").entry(id.into()).or_default().clone()
+        self.live
+            .lock()
+            .expect("live")
+            .entry(id.into())
+            .or_default()
+            .clone()
     }
 
     async fn forget(&self, id: &str) {
@@ -780,26 +1207,62 @@ impl Apps {
     }
 
     fn handle(&self, owner: &str, name: &str) -> String {
-        let words: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { ' ' }).collect();
-        let base: String = words.split_whitespace().collect::<Vec<_>>().join("_").chars().take(24).collect();
+        let words: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    ' '
+                }
+            })
+            .collect();
+        let base: String = words
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join("_")
+            .chars()
+            .take(24)
+            .collect();
         let base = if base.is_empty() { "app".into() } else { base };
         let taken: Vec<String> = self.list(owner).into_iter().map(|c| c.handle).collect();
-        (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}_{n}") }).find(|h| !taken.contains(h)).expect("numbers do not end")
+        (1..)
+            .map(|n| {
+                if n == 1 {
+                    base.clone()
+                } else {
+                    format!("{base}_{n}")
+                }
+            })
+            .find(|h| !taken.contains(h))
+            .expect("numbers do not end")
     }
 
     async fn seal(&self, id: &str, secrets: Secrets) -> Result<String> {
         let (root, account) = (self.settings.root.clone(), account(id));
         let text = serde_json::to_string(&secrets).map_err(|e| Error::Storage(e.to_string()))?;
-        let sealed = tokio::task::spawn_blocking(move || guard::secrets::seal_secret(&root, &account, &text)).await;
-        sealed.map_err(|e| Error::Storage(e.to_string()))?.map_err(Error::Storage)
+        let sealed = tokio::task::spawn_blocking(move || {
+            guard::secrets::seal_secret(&root, &account, &text)
+        })
+        .await;
+        sealed
+            .map_err(|e| Error::Storage(e.to_string()))?
+            .map_err(Error::Storage)
     }
 
     async fn secrets(&self, record: &Record) -> Result<Secrets> {
-        let Some(sealed) = record.secret.clone() else { return Ok(Secrets::default()) };
+        let Some(sealed) = record.secret.clone() else {
+            return Ok(Secrets::default());
+        };
         let root = self.settings.root.clone();
-        let text = tokio::task::spawn_blocking(move || guard::secrets::open_secret(&root, &sealed)).await;
-        let text = text.map_err(|e| Error::Storage(e.to_string()))?.map_err(Error::Storage)?;
-        serde_json::from_str(&text).map_err(|_| Error::Storage("its credential could not be read. Connect it again.".into()))
+        let text =
+            tokio::task::spawn_blocking(move || guard::secrets::open_secret(&root, &sealed)).await;
+        let text = text
+            .map_err(|e| Error::Storage(e.to_string()))?
+            .map_err(Error::Storage)?;
+        serde_json::from_str(&text).map_err(|_| {
+            Error::Storage("its credential could not be read. Connect it again.".into())
+        })
     }
 
     fn folder(&self) -> PathBuf {
@@ -811,13 +1274,28 @@ impl Apps {
     }
 
     fn records(&self) -> Vec<Record> {
-        let Ok(files) = fs::read_dir(self.folder()) else { return Vec::new() };
-        let ids = files.flatten().filter_map(|f| f.file_name().to_str()?.strip_suffix(".json").map(String::from));
-        ids.filter_map(|id| self.read(&id).inspect_err(|e| tracing::warn!("connection {id} skipped: {e}")).ok()).collect()
+        let Ok(files) = fs::read_dir(self.folder()) else {
+            return Vec::new();
+        };
+        let ids = files.flatten().filter_map(|f| {
+            f.file_name()
+                .to_str()?
+                .strip_suffix(".json")
+                .map(String::from)
+        });
+        ids.filter_map(|id| {
+            self.read(&id)
+                .inspect_err(|e| tracing::warn!("connection {id} skipped: {e}"))
+                .ok()
+        })
+        .collect()
     }
 
     fn record(&self, owner: &str, id: &str) -> Result<Record> {
-        self.read(id).ok().filter(|r| r.connection.owner == owner).ok_or(Error::Missing)
+        self.read(id)
+            .ok()
+            .filter(|r| r.connection.owner == owner)
+            .ok_or(Error::Missing)
     }
 
     fn read(&self, id: &str) -> Result<Record> {
@@ -830,7 +1308,8 @@ impl Apps {
 
     fn write(&self, record: &Record) -> Result<()> {
         let text = serde_json::to_vec_pretty(record).map_err(|e| Error::Storage(e.to_string()))?;
-        save(&self.folder(), &self.file(&record.connection.id), &text).map_err(|e| Error::Storage(e.to_string()))
+        save(&self.folder(), &self.file(&record.connection.id), &text)
+            .map_err(|e| Error::Storage(e.to_string()))
     }
 
     fn update(&self, id: &str, change: impl FnOnce(&mut Connection)) -> Result<Connection> {
@@ -845,14 +1324,35 @@ impl Apps {
 impl Access {
     /// Some services repeat a credential in their answer.
     fn hide(&self, text: String) -> String {
-        let secrets = Secrets { values: self.values.clone(), grant: self.token.clone().map(|access| Grant { access, ..Grant::default() }) };
+        let secrets = Secrets {
+            values: self.values.clone(),
+            grant: self.token.clone().map(|access| Grant {
+                access,
+                ..Grant::default()
+            }),
+        };
         hide(text, &secrets)
     }
 }
 
 fn hide(mut text: String, secrets: &Secrets) -> String {
-    let grant = secrets.grant.iter().flat_map(|g| [Some(&g.access), g.refresh.as_ref(), g.client.secret.as_ref()]).flatten();
-    for secret in secrets.values.values().chain(grant).filter(|s| s.len() >= 8) {
+    let grant = secrets
+        .grant
+        .iter()
+        .flat_map(|g| {
+            [
+                Some(&g.access),
+                g.refresh.as_ref(),
+                g.client.secret.as_ref(),
+            ]
+        })
+        .flatten();
+    for secret in secrets
+        .values
+        .values()
+        .chain(grant)
+        .filter(|s| s.len() >= 8)
+    {
         if text.contains(secret.as_str()) {
             text = text.replace(secret.as_str(), "[hidden]");
         }
@@ -865,18 +1365,30 @@ fn access(method: &Method, plain: &Values, secrets: &Secrets) -> Result<Access> 
     values.extend(secrets.values.clone());
     let base = method.address(&values)?;
     let headers = match (&secrets.grant, &method.auth) {
-        (Some(grant), Auth::ClientCredentials { header: Some(name), .. }) => one(name, &grant.access)?,
+        (
+            Some(grant),
+            Auth::ClientCredentials {
+                header: Some(name), ..
+            },
+        ) => one(name, &grant.access)?,
         (Some(grant), _) => bearer(&grant.access)?,
         (None, _) => method.headers(&values)?,
     };
-    Ok(Access { base, headers, values: secrets.values.clone(), token: secrets.grant.as_ref().map(|g| g.access.clone()) })
+    Ok(Access {
+        base,
+        headers,
+        values: secrets.values.clone(),
+        token: secrets.grant.as_ref().map(|g| g.access.clone()),
+    })
 }
 
 async fn prove(client: &mcp::Client, probe: Option<&Probe>) -> Result<Vec<Tool>> {
     let tools = client.tools().await?;
     if let Some(wanted) = probe.and_then(|p| p.tool.as_ref()) {
         let Some(tool) = tools.iter().find(|t| &t.name == wanted) else {
-            return refuse(format!("The server no longer offers {wanted}, so the credential could not be checked."));
+            return refuse(format!(
+                "The server no longer offers {wanted}, so the credential could not be checked."
+            ));
         };
         let reply = client.call(tool, &json!({})).await?;
         if reply.is_error {
@@ -896,7 +1408,14 @@ fn not_accepted(name: &str, error: Error) -> Error {
 /// Entry for a server the person added.
 fn custom(url: &str, auth: Auth) -> Method {
     let fields = match &auth {
-        Auth::Key { .. } => vec![Field { id: "token".into(), label: "Token".into(), kind: FieldKind::Secret, optional: false, hint: None, options: Vec::new() }],
+        Auth::Key { .. } => vec![Field {
+            id: "token".into(),
+            label: "Token".into(),
+            kind: FieldKind::Secret,
+            optional: false,
+            hint: None,
+            options: Vec::new(),
+        }],
         _ => Vec::new(),
     };
     Method {
@@ -918,12 +1437,18 @@ fn custom(url: &str, auth: Auth) -> Method {
 
 fn named(name: &str) -> Result<String> {
     let name = name.trim();
-    if name.is_empty() || name.chars().count() > 60 { invalid("Enter a name of up to 60 characters.") } else { Ok(name.into()) }
+    if name.is_empty() || name.chars().count() > 60 {
+        invalid("Enter a name of up to 60 characters.")
+    } else {
+        Ok(name.into())
+    }
 }
 
 fn verb_of(verb: &str) -> Result<Verb> {
     match verb {
-        "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" => Ok(Verb::from_bytes(verb.as_bytes()).expect("known method")),
+        "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" => {
+            Ok(Verb::from_bytes(verb.as_bytes()).expect("known method"))
+        }
         _ => invalid("Use GET, HEAD, POST, PUT, PATCH or DELETE."),
     }
 }
@@ -945,7 +1470,15 @@ fn risk(method: &Method, verb: &str, path: &str) -> Risk {
 }
 
 /// Query names that some frameworks accept as the real method or as extra headers.
-const OVERRIDES: [&str; 7] = ["_method", "$method", "http_method", "_httpmethod", "x-http-method-override", "x-http-method", "$httpheaders"];
+const OVERRIDES: [&str; 7] = [
+    "_method",
+    "$method",
+    "http_method",
+    "_httpmethod",
+    "x-http-method-override",
+    "x-http-method",
+    "$httpheaders",
+];
 
 /// Builds the address of one request and proves it stays on the app's own hosts.
 fn locate(base: &Url, hosts: &[String], path: &str, query: &Values) -> Result<Url> {
@@ -953,7 +1486,10 @@ fn locate(base: &Url, hosts: &[String], path: &str, query: &Values) -> Result<Ur
         Some(rest) => {
             let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
             if !hosts.iter().any(|h| h == host) {
-                return refuse(format!("This connection may only reach {}.", hosts.join(", ")));
+                return refuse(format!(
+                    "This connection may only reach {}.",
+                    hosts.join(", ")
+                ));
             }
             (parse(&format!("https://{host}"))?, path)
         }
@@ -962,13 +1498,20 @@ fn locate(base: &Url, hosts: &[String], path: &str, query: &Values) -> Result<Ur
     if !(path.is_empty() || path.starts_with('/')) || path.starts_with("//") {
         return refuse("Start the path with one slash, such as /v1/items.");
     }
-    if path.contains(['?', '#', '\\']) || path.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return refuse("Write the path without spaces, backslashes, ? or #. Send search values as the query.");
+    if path.contains(['?', '#', '\\']) || path.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return refuse(
+            "Write the path without spaces, backslashes, ? or #. Send search values as the query.",
+        );
     }
     // Servers may decode more than once, so every layer has to be clean.
     let mut layer = path.to_string();
     loop {
-        if layer.split(['/', '\\']).any(|s| s == "." || s == ".." || s.starts_with("..;")) || layer.chars().any(char::is_control) {
+        if layer
+            .split(['/', '\\'])
+            .any(|s| s == "." || s == ".." || s.starts_with("..;"))
+            || layer.chars().any(char::is_control)
+        {
             return refuse("The path may not contain . or .. steps.");
         }
         let next = decoded(&layer);
@@ -977,7 +1520,10 @@ fn locate(base: &Url, hosts: &[String], path: &str, query: &Values) -> Result<Ur
         }
         layer = next;
     }
-    if query.keys().any(|k| OVERRIDES.contains(&k.to_ascii_lowercase().as_str())) {
+    if query
+        .keys()
+        .any(|k| OVERRIDES.contains(&k.to_ascii_lowercase().as_str()))
+    {
         return refuse("The query may not change the request method or headers.");
     }
     let prefix = root.path().trim_end_matches('/').to_string();
@@ -987,7 +1533,10 @@ fn locate(base: &Url, hosts: &[String], path: &str, query: &Values) -> Result<Ur
         url.query_pairs_mut().extend_pairs(query);
     }
     if url.origin() != root.origin() || !url.path().starts_with(&prefix) {
-        return refuse(format!("This connection may only reach {}.", hosts.join(", ")));
+        return refuse(format!(
+            "This connection may only reach {}.",
+            hosts.join(", ")
+        ));
     }
     Ok(url)
 }
@@ -1013,7 +1562,11 @@ fn decoded(text: &str) -> String {
 
 fn request_tools(connection: &Connection, method: &Method, base: &Url) -> Vec<ToolSpec> {
     let name = &connection.name;
-    let reference = format!("The host is {}. The API reference is at {}.", method.allowed_hosts(base).join(" or "), method.docs);
+    let reference = format!(
+        "The host is {}. The API reference is at {}.",
+        method.allowed_hosts(base).join(" or "),
+        method.docs
+    );
     let path = json!({ "type": "string", "description": "Path that starts with a slash, without the query. A full https address on an allowed host also works." });
     let query = json!({ "type": "object", "additionalProperties": { "type": "string" }, "description": "Query values." });
     let spec = |kind: &str, risk: Risk, description: String, verbs: Vec<&str>| {
@@ -1034,17 +1587,39 @@ fn request_tools(connection: &Connection, method: &Method, base: &Url) -> Vec<To
     };
     let mut specs = Vec::new();
     if !matches!(method.auth, Auth::Form { .. }) {
-        let only = method.reads.as_ref().map(|r| format!(" Only these are available: {}.", r.join(", "))).unwrap_or_default();
-        specs.push(spec("read", Risk::Read, format!("Read from {name}.{only} {reference}"), Vec::new()));
+        let only = method
+            .reads
+            .as_ref()
+            .map(|r| format!(" Only these are available: {}.", r.join(", ")))
+            .unwrap_or_default();
+        specs.push(spec(
+            "read",
+            Risk::Read,
+            format!("Read from {name}.{only} {reference}"),
+            Vec::new(),
+        ));
     }
     if !method.writes.is_empty() {
-        specs.push(spec("write", Risk::Write, format!("Prepare something in {name}: {}. {reference}", method.writes.join(", ")), vec!["POST", "PUT", "PATCH"]));
+        specs.push(spec(
+            "write",
+            Risk::Write,
+            format!(
+                "Send a low-risk request to {name}. Only these are available: {}. {reference}",
+                method.writes.join(", ")
+            ),
+            vec!["POST", "PUT", "PATCH"],
+        ));
     }
     let verbs = match method.reads {
         Some(_) => vec!["GET", "POST"],
         None => vec!["POST", "PUT", "PATCH", "DELETE"],
     };
-    specs.push(spec("change", Risk::High, format!("Send, change or delete something in {name}. {reference}"), verbs));
+    specs.push(spec(
+        "change",
+        Risk::High,
+        format!("Send, change or delete something in {name}. {reference}"),
+        verbs,
+    ));
     specs
 }
 
@@ -1052,11 +1627,24 @@ fn request_tools(connection: &Connection, method: &Method, base: &Url) -> Vec<To
 fn remember(live: &Live, connection: &Connection, tools: Vec<Tool>) -> Listing {
     let mut found: Listing = Vec::new();
     for tool in tools {
-        let clean: String = tool.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+        let clean: String = tool
+            .name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
         let mut name = format!("{}__{clean}", connection.handle);
         if name.len() > 64 || found.iter().any(|(n, _)| *n == name) {
             let hash = ring::digest::digest(&ring::digest::SHA256, tool.name.as_bytes());
-            let tail: String = hash.as_ref()[..4].iter().map(|b| format!("{b:02x}")).collect();
+            let tail: String = hash.as_ref()[..4]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
             name = format!("{}_{tail}", &name[..name.len().min(55)]);
         }
         if !found.iter().any(|(n, _)| *n == name) {
@@ -1099,17 +1687,49 @@ mod tests {
 
     fn at(path: &str) -> Result<String> {
         let base = Url::parse("https://api.example.com/v1").unwrap();
-        locate(&base, &["api.example.com".into(), "files.example.com".into()], path, &Values::new()).map(String::from)
+        locate(
+            &base,
+            &["api.example.com".into(), "files.example.com".into()],
+            path,
+            &Values::new(),
+        )
+        .map(String::from)
     }
 
     #[test]
     fn a_path_cannot_leave_the_apps_hosts() {
-        assert_eq!(at("/items/1").unwrap(), "https://api.example.com/v1/items/1");
-        assert_eq!(at("/projects/group%2Fname").unwrap(), "https://api.example.com/v1/projects/group%2Fname");
-        assert_eq!(at("https://files.example.com/a").unwrap(), "https://files.example.com/a");
+        assert_eq!(
+            at("/items/1").unwrap(),
+            "https://api.example.com/v1/items/1"
+        );
+        assert_eq!(
+            at("/projects/group%2Fname").unwrap(),
+            "https://api.example.com/v1/projects/group%2Fname"
+        );
+        assert_eq!(
+            at("https://files.example.com/a").unwrap(),
+            "https://files.example.com/a"
+        );
         for bad in [
-            "//evil.com/x", "/\\evil.com", "https://evil.com/", "https://api.example.com@evil.com/", "https://api.example.com.evil.com/", "https://api.example.com:8443/", "http://api.example.com/",
-            "/../admin", "/a/%2e%2e/admin", "/a/..%2fadmin", "/a/%252e%252e/admin", "/a/..;/admin", "/a?x=1", "/a#x", "@evil.com", ".evil.com", "/a\r\nHost: evil.com", "/a%0d%0aHost:evil.com", "/a%00",
+            "//evil.com/x",
+            "/\\evil.com",
+            "https://evil.com/",
+            "https://api.example.com@evil.com/",
+            "https://api.example.com.evil.com/",
+            "https://api.example.com:8443/",
+            "http://api.example.com/",
+            "/../admin",
+            "/a/%2e%2e/admin",
+            "/a/..%2fadmin",
+            "/a/%252e%252e/admin",
+            "/a/..;/admin",
+            "/a?x=1",
+            "/a#x",
+            "@evil.com",
+            ".evil.com",
+            "/a\r\nHost: evil.com",
+            "/a%0d%0aHost:evil.com",
+            "/a%00",
         ] {
             assert!(at(bad).is_err(), "{bad}");
         }
@@ -1118,10 +1738,20 @@ mod tests {
     #[test]
     fn a_query_cannot_change_the_method() {
         let base = Url::parse("https://api.example.com").unwrap();
-        let ask = |k: &str| locate(&base, &["api.example.com".into()], "/x", &Values::from([(k.to_string(), "DELETE".to_string())]));
+        let ask = |k: &str| {
+            locate(
+                &base,
+                &["api.example.com".into()],
+                "/x",
+                &Values::from([(k.to_string(), "DELETE".to_string())]),
+            )
+        };
         assert!(ask("_method").is_err());
         assert!(ask("X-HTTP-Method-Override").is_err());
-        assert_eq!(ask("q&r").unwrap().as_str(), "https://api.example.com/x?q%26r=DELETE");
+        assert_eq!(
+            ask("q&r").unwrap().as_str(),
+            "https://api.example.com/x?q%26r=DELETE"
+        );
     }
 
     #[test]
@@ -1133,7 +1763,10 @@ mod tests {
         assert_eq!(risk(&method, "POST", "/drafts"), Risk::High);
         method.writes = vec!["POST /drafts".into()];
         assert_eq!(risk(&method, "POST", "/drafts"), Risk::Write);
-        assert_eq!(risk(&method, "POST", "https://api.example.com/drafts"), Risk::Write);
+        assert_eq!(
+            risk(&method, "POST", "https://api.example.com/drafts"),
+            Risk::Write
+        );
         assert_eq!(risk(&method, "DELETE", "/drafts"), Risk::High);
         // GET sends messages in some APIs.
         method.reads = Some(vec!["GET /getMe".into()]);
@@ -1143,12 +1776,48 @@ mod tests {
 
     #[test]
     fn tool_names_fit_every_model() {
-        let connection = Connection { id: "1".into(), owner: "o".into(), name: "A".into(), handle: "a".into(), place: Place::Command { program: "x".into(), args: vec![] }, account: None, status: Status::Connected, scopes: vec![], connected: 0, checked: None, error: None };
-        let tool = |name: &str| serde_json::from_value::<Tool>(json!({ "name": name, "description": "", "input_schema": {}, "risk": "read" })).unwrap();
+        let connection = Connection {
+            id: "1".into(),
+            owner: "o".into(),
+            name: "A".into(),
+            handle: "a".into(),
+            place: Place::Command {
+                program: "x".into(),
+                args: vec![],
+            },
+            account: None,
+            status: Status::Connected,
+            scopes: vec![],
+            connected: 0,
+            checked: None,
+            error: None,
+        };
+        let tool = |name: &str| {
+            serde_json::from_value::<Tool>(
+                json!({ "name": name, "description": "", "input_schema": {}, "risk": "read" }),
+            )
+            .unwrap()
+        };
         let long = "x".repeat(90);
-        let names: Vec<String> = remember(&Live::default(), &connection, vec![tool("a.b"), tool("a/b"), tool(&long), tool(&format!("{long}y"))]).into_iter().map(|(n, _)| n).collect();
+        let names: Vec<String> = remember(
+            &Live::default(),
+            &connection,
+            vec![
+                tool("a.b"),
+                tool("a/b"),
+                tool(&long),
+                tool(&format!("{long}y")),
+            ],
+        )
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
         assert_eq!(names.len(), 4);
         assert_eq!(names[0], "a__a_b");
-        assert!(names.iter().all(|n| n.len() <= 64 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')));
+        assert!(names.iter().all(|n| {
+            n.len() <= 64
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        }));
     }
 }

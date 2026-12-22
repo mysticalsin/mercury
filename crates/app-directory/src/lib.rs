@@ -9,6 +9,8 @@ pub mod http;
 pub mod mcp;
 pub mod oauth;
 
-pub use connections::{Answer, Apps, Connection, Disconnected, Place, Settings, SignIn, Started, Status};
+pub use connections::{
+    Answer, Apps, Connection, Disconnected, Place, Settings, SignIn, Started, Status,
+};
 pub use directory::{App, Auth, Catalog, Field, FieldKind, Kind, Method};
 pub use error::{Error, Result};

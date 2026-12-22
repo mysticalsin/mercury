@@ -22,7 +22,11 @@ pub enum Error {
     #[error("{0} no longer accepts this sign-in. Connect it again.")]
     SignIn(String),
     #[error("{from} answered {code}: {message}")]
-    Answer { from: String, code: i64, message: String },
+    Answer {
+        from: String,
+        code: i64,
+        message: String,
+    },
     #[error("This connection was not found.")]
     Missing,
     #[error("Mercury could not store this connection: {0}")]

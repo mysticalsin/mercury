@@ -22,7 +22,10 @@ pub struct Limits {
 
 impl Limits {
     pub const fn new(seconds: u64, size: usize) -> Self {
-        Self { time: Duration::from_secs(seconds), size }
+        Self {
+            time: Duration::from_secs(seconds),
+            size,
+        }
     }
 }
 
@@ -54,7 +57,10 @@ impl Reply {
 }
 
 pub(crate) fn text(headers: &HeaderMap, name: impl reqwest::header::AsHeaderName) -> &str {
-    headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default()
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
 }
 
 /// Checks the address again at connect time, so a name cannot change its answer after the first check.
@@ -63,8 +69,12 @@ struct Resolver;
 impl Resolve for Resolver {
     fn resolve(&self, name: Name) -> Resolving {
         Box::pin(async move {
-            let found: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
-            if found.iter().any(|a| is_blocked_ssrf_ip(a.ip(), name.as_str() == "localhost")) {
+            let found: Vec<SocketAddr> =
+                tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            if found
+                .iter()
+                .any(|a| is_blocked_ssrf_ip(a.ip(), name.as_str() == "localhost"))
+            {
                 return Err("private address".into());
             }
             Ok(Box::new(found.into_iter()) as Addrs)
@@ -90,11 +100,23 @@ impl Http {
             .referer(false)
             .build()
             .map_err(|e| Error::Storage(e.to_string()))?;
-        Ok(Self { client, name: name.into(), work })
+        Ok(Self {
+            client,
+            name: name.into(),
+            work,
+        })
     }
 
     /// Sends one request and returns once the headers arrive. `local` permits this computer's own address.
-    pub async fn open(&self, method: Method, url: &Url, headers: HeaderMap, body: Body, local: bool, time: Duration) -> Result<Response> {
+    pub async fn open(
+        &self,
+        method: Method,
+        url: &Url,
+        headers: HeaderMap,
+        body: Body,
+        local: bool,
+        time: Duration,
+    ) -> Result<Response> {
         let host = url.host_str().unwrap_or("This address").to_string();
         check(url, local).await?;
         let mut request = self.client.request(method, url.clone()).timeout(time);
@@ -104,40 +126,73 @@ impl Http {
             Body::Form(pairs) => request.form(&pairs),
         };
         // Set last, so nothing above can replace a credential.
-        let response = request.headers(headers).send().await.map_err(|e| failure(&host, &e))?;
+        let response = request
+            .headers(headers)
+            .send()
+            .await
+            .map_err(|e| failure(&host, &e))?;
         if response.status().is_redirection() {
             return Err(Error::Redirected(host));
         }
         Ok(response)
     }
 
-    pub async fn send(&self, method: Method, url: &Url, headers: HeaderMap, body: Body, local: bool, limits: Limits) -> Result<Reply> {
+    pub async fn send(
+        &self,
+        method: Method,
+        url: &Url,
+        headers: HeaderMap,
+        body: Body,
+        local: bool,
+        limits: Limits,
+    ) -> Result<Reply> {
         let host = url.host_str().unwrap_or("This address").to_string();
         let answer = async {
-            let response = self.open(method, url, headers, body, local, limits.time).await?;
+            let response = self
+                .open(method, url, headers, body, local, limits.time)
+                .await?;
             let (status, headers) = (response.status().as_u16(), response.headers().clone());
-            Ok(Reply { status, headers, body: read(response, limits.size).await? })
+            Ok(Reply {
+                status,
+                headers,
+                body: read(response, limits.size).await?,
+            })
         };
-        tokio::time::timeout(limits.time, answer).await.unwrap_or(Err(Error::Timeout(host)))
+        tokio::time::timeout(limits.time, answer)
+            .await
+            .unwrap_or(Err(Error::Timeout(host)))
     }
 
     /// `None` when the address holds no JSON document.
     pub async fn document(&self, url: &Url, local: bool) -> Result<Option<Value>> {
         let headers = HeaderMap::from_iter([(ACCEPT, "application/json".parse().expect("static"))]);
-        let reply = match self.send(Method::GET, url, headers, Body::Empty, local, SMALL).await {
+        let reply = match self
+            .send(Method::GET, url, headers, Body::Empty, local, SMALL)
+            .await
+        {
             Err(Error::Redirected(_)) => return Ok(None),
             other => other?,
         };
-        Ok(reply.json().filter(|v| reply.status == 200 && v.is_object()))
+        Ok(reply
+            .json()
+            .filter(|v| reply.status == 200 && v.is_object()))
     }
 }
 
 pub(crate) fn failure(host: &str, error: &reqwest::Error) -> Error {
-    if error.is_timeout() { Error::Timeout(host.into()) } else { Error::Unreachable(host.into()) }
+    if error.is_timeout() {
+        Error::Timeout(host.into())
+    } else {
+        Error::Unreachable(host.into())
+    }
 }
 
 pub(crate) async fn read(response: Response, limit: usize) -> Result<Vec<u8>> {
-    let host = response.url().host_str().unwrap_or("This address").to_string();
+    let host = response
+        .url()
+        .host_str()
+        .unwrap_or("This address")
+        .to_string();
     let mut body = Vec::new();
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
@@ -178,7 +233,10 @@ pub async fn check(url: &Url, local: bool) -> Result<()> {
         Ok(_) => Ok(()),
         Err(reason) => {
             tracing::warn!("outbound address refused: {reason}");
-            refuse(format!("{} is a private or reserved address. Mercury only connects to public addresses and to this computer.", url.host_str().unwrap_or("This")))
+            refuse(format!(
+                "{} is a private or reserved address. Mercury only connects to public addresses and to this computer.",
+                url.host_str().unwrap_or("This")
+            ))
         }
     }
 }
@@ -188,18 +246,39 @@ pub(crate) fn answer(host: &str, reply: &Reply) -> Error {
     if reply.status == 401 {
         return Error::Unauthorized(reply.header(WWW_AUTHENTICATE).into());
     }
-    let mut message = reply.json().as_ref().and_then(reason).unwrap_or_else(|| "no explanation was given.".into());
+    let mut message = reply
+        .json()
+        .as_ref()
+        .and_then(reason)
+        .unwrap_or_else(|| "no explanation was given.".into());
     if reply.status == 429 {
         let wait = reply.header(RETRY_AFTER);
-        message = if wait.is_empty() { "too many requests. Try again later.".into() } else { format!("too many requests. Try again in {wait} seconds.") };
+        message = if wait.is_empty() {
+            "too many requests. Try again later.".into()
+        } else {
+            format!("too many requests. Try again in {wait} seconds.")
+        };
     }
-    Error::Answer { from: host.into(), code: reply.status.into(), message }
+    Error::Answer {
+        from: host.into(),
+        code: reply.status.into(),
+        message,
+    }
 }
 
 fn reason(value: &Value) -> Option<String> {
-    let found = ["/error_description", "/error/message", "/message", "/errors/0/message", "/errors/0/detail", "/detail", "/title", "/error"]
-        .iter()
-        .find_map(|at| value.pointer(at).and_then(Value::as_str))?;
+    let found = [
+        "/error_description",
+        "/error/message",
+        "/message",
+        "/errors/0/message",
+        "/errors/0/detail",
+        "/detail",
+        "/title",
+        "/error",
+    ]
+    .iter()
+    .find_map(|at| value.pointer(at).and_then(Value::as_str))?;
     Some(found.chars().take(300).collect())
 }
 
@@ -213,7 +292,15 @@ mod tests {
 
     #[tokio::test]
     async fn only_public_https_and_this_computer() {
-        for url in ["http://example.com/", "https://10.0.0.5/", "https://169.254.169.254/", "https://[::ffff:10.0.0.1]/", "https://[fd00::1]/", "https://me@example.com/", "ftp://example.com/"] {
+        for url in [
+            "http://example.com/",
+            "https://10.0.0.5/",
+            "https://169.254.169.254/",
+            "https://[::ffff:10.0.0.1]/",
+            "https://[fd00::1]/",
+            "https://me@example.com/",
+            "ftp://example.com/",
+        ] {
             assert!(refused(url, true).await, "{url}");
         }
         assert!(!refused("http://127.0.0.1:9/", true).await);
@@ -226,6 +313,11 @@ mod tests {
     async fn the_resolver_refuses_names_that_point_inside() {
         assert!(Resolver.resolve("localhost".parse().unwrap()).await.is_ok());
         // Resolves to 127.0.0.1 like localhost, but is not the name this app allows.
-        assert!(Resolver.resolve("localhost.".parse().unwrap()).await.is_err());
+        assert!(
+            Resolver
+                .resolve("localhost.".parse().unwrap())
+                .await
+                .is_err()
+        );
     }
 }

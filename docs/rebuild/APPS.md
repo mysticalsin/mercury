@@ -17,11 +17,17 @@ Checked on 22 December 2026 with `cargo run -p app-directory --example live_chec
 - For a sign-in: the server refuses a call without a token, and its metadata has a matching issuer, PKCE with S256 and a registration address. Apps that need your own client are not expected to register one.
 - For a key: the request that proves a credential is refused without one.
 
-Not checked, because it needs an account at each vendor: registering a client, signing in, renewing access, and the real answers of tools and APIs. These steps are proven only against the mock vendor in `crates/app-directory/tests`.
+Not checked, because it needs an account at each vendor: registering a client, signing in, renewing access, and the real answers of tools and APIs. These steps are proven against two other kinds of server:
+
+- the mock vendor in `crates/app-directory/tests`, which can also misbehave on purpose;
+- the servers published by the authors of the protocol, `@modelcontextprotocol/server-everything` 1.0.0 (over HTTP and as a local program) and the sign-in example in `@modelcontextprotocol/sdk` 1.32.3, which registers the client and accepts only tokens issued for its own address. The two tests for them are ignored by default and say how to run them.
+
+Two apps have no result:
 
 - **GitHub** was not asked. The network of the build machine adds a GitHub sign-in to every request, so the check would have run with a credential.
 - **BambooHR** is not proven. It answers 404 for every company name that is not a customer, so the refusal can only be seen with a real one. The address and the key format come from its documentation.
-- Apps at a person's own address were checked against a public address of the vendor. GitLab (self-managed) was checked on gitlab.com, which runs the same software.
+
+Apps at a person's own address were checked against a public address of the vendor. GitLab (self-managed) was checked on gitlab.com, which runs the same software.
 
 Documentation that did not open for an automated reader. The facts come from excerpts in search results and from the live answers below: Superhuman, Coda, Recharge, Salesforce and Kustomer. The ActiveCampaign page confirms a remote server, and the address comes from the entry ActiveCampaign published in the MCP registry. The PostHog page was read as the source file in its repository.
 
