@@ -168,7 +168,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let listener = tokio::net::TcpListener::bind(format!("{host}:{port}")).await?;
             let port = listener.local_addr()?.port();
             let public_url = format!("http://{host}:{port}");
-            let (crew, workspace, token) = launch::beside_vault(vault.root(), port, static_dir)?;
+            let beside = launch::beside_vault(vault.root(), port, static_dir);
+            let (crew, workspace, token) = beside.map_err(|error| error.message)?;
             let state = AppState::new(vault, bin, public_url.clone());
             let providers = Providers::new({
                 let state = state.clone();
