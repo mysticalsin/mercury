@@ -10,19 +10,31 @@ pub fn is_blocked_ssrf_ip(ip: IpAddr, allow_loopback: bool) -> bool {
     match ip {
         IpAddr::V4(v4) => is_blocked_ipv4(v4, allow_loopback),
         IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_blocked_ipv4(mapped, allow_loopback);
-            }
             if v6.is_loopback() {
                 return !allow_loopback;
             }
-            let seg0 = v6.segments()[0];
-            v6.is_unspecified()
-                || v6.is_multicast()
-                || (seg0 & 0xfe00) == 0xfc00 // Unique Local Address (fc00::/7)
-                || (seg0 & 0xffc0) == 0xfe80 // Link-local (fe80::/10)
+            if let Some(inner) = inner_ipv4(v6) {
+                return is_blocked_ipv4(inner, allow_loopback);
+            }
+            let seg = v6.segments();
+            v6.is_multicast()
+                || (seg[0] & 0xfe00) == 0xfc00 // Unique Local Address (fc00::/7)
+                || (seg[0] & 0xffc0) == 0xfe80 // Link-local (fe80::/10)
+                || (seg[0] & 0xffc0) == 0xfec0 // Old site-local (fec0::/10)
+                || seg[..3] == [0x64, 0xff9b, 1] // NAT64 inside one network (64:ff9b:1::/48)
         }
     }
+}
+
+/// The IPv4 address a mapped, compatible, NAT64 or 6to4 address leads to.
+fn inner_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
+    let (high, low) = match v6.segments() {
+        [0, 0, 0, 0, 0, 0 | 0xffff, high, low]
+        | [0x64, 0xff9b, 0, 0, 0, 0, high, low]
+        | [0x2002, high, low, ..] => (high, low),
+        _ => return None,
+    };
+    Some(Ipv4Addr::from(u32::from(high) << 16 | u32::from(low)))
 }
 
 fn is_blocked_ipv4(v4: Ipv4Addr, allow_loopback: bool) -> bool {
@@ -33,7 +45,8 @@ fn is_blocked_ipv4(v4: Ipv4Addr, allow_loopback: bool) -> bool {
     v4.is_private()
         || v4.is_link_local() // 169.254.0.0/16 (AWS/GCP/Azure metadata!)
         || v4.is_broadcast()
-        || v4.is_unspecified()
+        || oct[0] == 0 // This network (0.0.0.0/8)
+        || oct[0] >= 240 // Reserved (240.0.0.0/4)
         || v4.is_multicast()
         || (oct[0] == 100 && (oct[1] & 0xc0) == 64) // CGNAT 100.64.0.0/10
         || (oct[0] == 192 && oct[1] == 0 && oct[2] == 0)
@@ -170,5 +183,25 @@ mod tests {
             }
         }
         assert!(GuardedDns.resolve("localhost".parse().unwrap()).await.is_ok());
+    }
+
+    #[test]
+    fn private_addresses_are_found_in_every_form_that_carries_them() {
+        for inside in [
+            "0.1.2.3",
+            "240.0.0.1",
+            "::10.0.0.1",
+            "64:ff9b::a9fe:a9fe", // 169.254.169.254 through NAT64
+            "64:ff9b:1::1",
+            "2002:a00:1::1", // 10.0.0.1 through 6to4
+            "fec0::1",
+        ] {
+            assert!(is_blocked_ssrf_ip(inside.parse().unwrap(), true), "{inside}");
+        }
+        for outside in ["1.1.1.1", "64:ff9b::101:101", "2606:4700:4700::1111"] {
+            assert!(!is_blocked_ssrf_ip(outside.parse().unwrap(), false), "{outside}");
+        }
+        assert!(!is_blocked_ssrf_ip("::1".parse().unwrap(), true));
+        assert!(is_blocked_ssrf_ip("::1".parse().unwrap(), false));
     }
 }

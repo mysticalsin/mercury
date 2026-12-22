@@ -19,11 +19,24 @@ pub(crate) fn verb_of(verb: &str) -> Result<Verb> {
 }
 
 pub(crate) fn risk(method: &Method, verb: &str, path: &str) -> Risk {
+    // Entries name paths below their base address, or whole paths on their other hosts.
     let path = match path.strip_prefix("https://") {
-        Some(rest) => rest.find('/').map_or("/", |at| &rest[at..]),
-        None => path,
+        Some(rest) => {
+            let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            if method.hosts.iter().any(|h| h == host) {
+                Some(path)
+            } else {
+                method.url.split_once("://").and_then(|(_, base)| {
+                    let root = base.find('/').map_or("", |at| &base[at..]);
+                    path.strip_prefix(root.trim_end_matches('/'))
+                })
+            }
+        }
+        None => Some(path),
     };
-    let listed = |patterns: &[String]| patterns.iter().any(|p| matches(p, verb, path));
+    let listed = |patterns: &[String]| {
+        path.is_some_and(|path| patterns.iter().any(|p| matches(p, verb, path)))
+    };
     match verb {
         "GET" | "HEAD" => match &method.reads {
             Some(reads) if !listed(reads) => Risk::High,
@@ -264,7 +277,7 @@ mod tests {
 
     #[test]
     fn only_reading_is_low_risk() {
-        let mut method = custom("https://api.example.com", Auth::None);
+        let mut method = custom("https://api.example.com", Auth::None, false);
         assert_eq!(risk(&method, "GET", "/a"), Risk::Read);
         assert_eq!(risk(&method, "HEAD", "/a"), Risk::Read);
         assert_eq!(risk(&method, "get", "/a"), Risk::High);
@@ -276,6 +289,22 @@ mod tests {
             Risk::Write
         );
         assert_eq!(risk(&method, "DELETE", "/drafts"), Risk::High);
+        // A full address is judged by where it goes, not by how its path ends up looking.
+        method.url = "https://api.example.com/v1".into();
+        method.hosts = vec!["data.example.com".into()];
+        for (full, class) in [
+            ("https://api.example.com/v1/drafts", Risk::Write),
+            ("https://data.example.com/drafts", Risk::Write),
+            ("https://api.example.com/drafts", Risk::High),
+            ("https://data.example.com/v1/drafts", Risk::High),
+        ] {
+            assert_eq!(risk(&method, "POST", full), class, "{full}");
+        }
+        method.url = "{site}/v1".into();
+        assert_eq!(
+            risk(&method, "POST", "https://own.example.com/drafts"),
+            Risk::High
+        );
         // GET sends messages in some APIs.
         method.reads = Some(vec!["GET /getMe".into()]);
         assert_eq!(risk(&method, "GET", "/getMe"), Risk::Read);

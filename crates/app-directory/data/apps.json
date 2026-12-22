@@ -400,11 +400,20 @@
       "methods": [
         {
           "id": "sign-in",
-          "label": "Sign in",
+          "label": "Sign in with your own app",
           "kind": "mcp",
           "url": "https://mcp.dropbox.com/mcp",
-          "auth": {"type": "oauth"},
-          "docs": "https://help.dropbox.com/integrations/connect-dropbox-mcp-server"
+          "auth": {
+            "type": "oauth",
+            "own_client": true,
+            "scopes": ["account_info.read", "files.metadata.read", "files.content.read", "files.content.write", "sharing.read", "sharing.write", "file_requests.read", "file_requests.write"],
+            "extra": {"token_access_type": "offline"},
+            "redirect": "http://localhost:47219/callback"
+          },
+          "fields": [{"id": "client_id", "label": "App key", "kind": "text"}],
+          "get": "https://www.dropbox.com/developers/console/apps",
+          "docs": "https://help.dropbox.com/integrations/connect-dropbox-mcp-server",
+          "note": "Create a Dropbox app with scoped access and full Dropbox. Turn on account_info.read, files.metadata.read, files.content.read, files.content.write, sharing.read, sharing.write, file_requests.read and file_requests.write under Permissions, and add the redirect address http://localhost:47219/callback under Settings."
         }
       ]
     },
@@ -501,9 +510,10 @@
           "id": "sign-in",
           "label": "Sign in",
           "kind": "mcp",
-          "url": "https://coda.io/apis/mcp",
+          "url": "https://docs.superhuman.com/apis/mcp",
           "auth": {"type": "oauth"},
-          "docs": "https://help.superhuman.com/hc/en-us/articles/46210076980365-Connect-to-the-Coda-MCP"
+          "docs": "https://help.superhuman.com/hc/en-us/articles/46210076980365-Connect-to-the-Superhuman-Docs-MCP",
+          "note": "Coda is now called Superhuman Docs."
         }
       ]
     },
@@ -546,7 +556,8 @@
           "kind": "mcp",
           "url": "https://mcp.klaviyo.com/mcp",
           "auth": {"type": "oauth"},
-          "docs": "https://developers.klaviyo.com/en/docs/connect_to_the_klaviyo_mcp_server"
+          "docs": "https://developers.klaviyo.com/en/docs/connect_to_the_klaviyo_mcp_server",
+          "note": "The first time a company uses this, a Klaviyo administrator approves it under Integrations. Your role has to be Owner, Admin or Manager."
         }
       ]
     },
@@ -585,7 +596,8 @@
           "kind": "mcp",
           "url": "https://mcp.instantly.ai",
           "auth": {"type": "oauth"},
-          "docs": "https://help.instantly.ai/en/articles/12980002-instantly-mcp-model-context-protocol"
+          "docs": "https://help.instantly.ai/en/articles/12980002-instantly-mcp-model-context-protocol",
+          "note": "Instantly offers this on its Outbound and Bundle plans."
         }
       ]
     },
@@ -626,7 +638,8 @@
               ]
             }
           ],
-          "docs": "https://docs.mixpanel.com/docs/mcp"
+          "docs": "https://docs.mixpanel.com/docs/mcp",
+          "note": "In accounts created before August 2026, a Mixpanel organization administrator turns MCP on first, in Settings > Org > AI Settings."
         }
       ]
     },
@@ -969,7 +982,8 @@
           "kind": "mcp",
           "url": "https://mcp.teamtailor.com/mcp",
           "auth": {"type": "oauth"},
-          "docs": "https://support.teamtailor.com/en/articles/15842409"
+          "docs": "https://support.teamtailor.com/en/articles/15842409",
+          "note": "A Teamtailor company administrator turns on the MCP feature first."
         }
       ]
     },
@@ -1195,7 +1209,7 @@
             }
           ],
           "docs": "https://www.braze.com/docs/user_guide/brazeai/mcp_server",
-          "note": "A Braze company administrator may have to approve the connection."
+          "note": "A Braze company administrator turns on MCP OAuth access first and approves the redirect address http://127.0.0.1/callback, in Settings > Admin Settings > External Connections."
         }
       ]
     },
@@ -1217,7 +1231,8 @@
               "options": [{"label": "United States", "value": "mcp.customer.io"}, {"label": "Europe", "value": "mcp-eu.customer.io"}]
             }
           ],
-          "docs": "https://docs.customer.io/ai/mcp/get-started/"
+          "docs": "https://docs.customer.io/ai/mcp/get-started/",
+          "note": "A Customer.io administrator turns MCP on for the account first."
         }
       ]
     },
@@ -1307,7 +1322,8 @@
               ]
             }
           ],
-          "docs": "https://support.pendo.io/hc/en-us/articles/41102236924955-Connect-to-the-Pendo-MCP-server"
+          "docs": "https://support.pendo.io/hc/en-us/articles/41102236924955-Connect-to-the-Pendo-MCP-server",
+          "note": "A Pendo subscription administrator turns the MCP server on first, in Settings > Subscription settings > AI access."
         }
       ]
     },
@@ -1366,7 +1382,8 @@
           "kind": "mcp",
           "url": "https://mcp.incident.io/mcp",
           "auth": {"type": "oauth"},
-          "docs": "https://docs.incident.io/ai/remote-mcp"
+          "docs": "https://docs.incident.io/ai/remote-mcp",
+          "note": "An incident.io administrator allows the redirect domain 127.0.0.1 first, in Settings > MCP server. incident.io offers this on Team, Pro and Enterprise."
         }
       ]
     },
@@ -1484,7 +1501,7 @@
           "id": "sign-in",
           "label": "Sign in",
           "kind": "mcp",
-          "url": "https://mcp.app-us1.com/mcp",
+          "url": "https://mcp.app-us1.com/http",
           "auth": {"type": "oauth"},
           "docs": "https://developers.activecampaign.com/page/mcp"
         }

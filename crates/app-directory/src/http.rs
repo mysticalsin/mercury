@@ -84,26 +84,33 @@ impl Resolve for Resolver {
 
 pub struct Http {
     client: Client,
+    /// Ignores proxy settings, which could carry a request to this computer elsewhere.
+    home: Client,
     /// How this app introduces itself: user agent, MCP client name and OAuth client name.
     pub name: String,
     /// For app requests and tool calls.
     pub work: Limits,
+    /// Read before every request. While true, nothing leaves this computer.
+    pub on_device_only: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl Http {
     pub fn new(name: &str, work: Limits) -> Result<Self> {
-        let client = Client::builder()
-            .user_agent(format!("{name}/{}", env!("CARGO_PKG_VERSION")))
-            .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(Arc::new(Resolver))
-            .connect_timeout(Duration::from_secs(10))
-            .referer(false)
-            .build()
-            .map_err(|e| Error::Storage(e.to_string()))?;
+        let builder = || {
+            Client::builder()
+                .user_agent(format!("{name}/{}", env!("CARGO_PKG_VERSION")))
+                .redirect(reqwest::redirect::Policy::none())
+                .dns_resolver(Arc::new(Resolver))
+                .connect_timeout(Duration::from_secs(10))
+                .referer(false)
+        };
+        let built = |e: reqwest::Error| Error::Storage(e.to_string());
         Ok(Self {
-            client,
+            client: builder().build().map_err(built)?,
+            home: builder().no_proxy().build().map_err(built)?,
             name: name.into(),
             work,
+            on_device_only: Arc::new(|| false),
         })
     }
 
@@ -118,8 +125,15 @@ impl Http {
         time: Duration,
     ) -> Result<Response> {
         let host = url.host_str().unwrap_or("This address").to_string();
+        let client = if is_loopback(url) {
+            &self.home
+        } else if (self.on_device_only)() {
+            return Err(Error::OnDeviceOnly(host));
+        } else {
+            &self.client
+        };
         check(url, local).await?;
-        let mut request = self.client.request(method, url.clone()).timeout(time);
+        let mut request = client.request(method, url.clone()).timeout(time);
         request = match body {
             Body::Empty => request,
             Body::Json(value) => request.json(&value),

@@ -51,6 +51,9 @@ pub enum Place {
     Server {
         url: String,
         auth: Auth,
+        /// The address carries a key, so all of it is sealed and `url` shows the rest.
+        #[serde(default)]
+        sealed: bool,
     },
     /// A program on this computer. Never passed through a shell.
     Command {
@@ -167,7 +170,7 @@ pub struct Settings {
     /// How Mercury introduces itself to vendors.
     pub name: String,
     /// Read before every request, so the setting takes effect at once.
-    pub on_device_only: Box<dyn Fn() -> bool + Send + Sync>,
+    pub on_device_only: Arc<dyn Fn() -> bool + Send + Sync>,
     pub limits: Limits,
 }
 
@@ -180,7 +183,7 @@ impl Settings {
             root: root.into(),
             catalog: Catalog::built_in().clone(),
             name: "Mercury".into(),
-            on_device_only: Box::new(on_device_only),
+            on_device_only: Arc::new(on_device_only),
             limits: WORK,
         }
     }
@@ -196,10 +199,11 @@ pub struct Apps {
 
 impl Apps {
     pub fn open(settings: Settings) -> Result<Arc<Self>> {
-        let http = Arc::new(Http::new(&settings.name, settings.limits)?);
+        let mut http = Http::new(&settings.name, settings.limits)?;
+        http.on_device_only = settings.on_device_only.clone();
         Ok(Arc::new(Self {
             settings,
-            http,
+            http: Arc::new(http),
             files: Mutex::default(),
             live: Mutex::default(),
             flows: Mutex::default(),
@@ -260,7 +264,10 @@ impl Apps {
     ) -> Result<Started> {
         let name = named(name)?;
         let url = parse(address.trim())?;
-        let mut values = Values::new();
+        let shown = shown(&url);
+        let sealed = shown != url.as_str();
+        let whole = sealed.then(|| ("address".to_string(), url.to_string()));
+        let mut values = Values::from_iter(whole.clone());
         let auth = match token.map(str::trim).filter(|t| !t.is_empty()) {
             Some(token) => {
                 values.insert("token".into(), token.into());
@@ -277,10 +284,11 @@ impl Apps {
             id: None,
             owner: owner.into(),
             name: name.clone(),
-            method: custom(url.as_str(), auth.clone()),
+            method: custom(&shown, auth.clone(), sealed),
             place: Place::Server {
-                url: url.to_string(),
+                url: shown.clone(),
                 auth,
+                sealed,
             },
             values,
         };
@@ -294,7 +302,7 @@ impl Apps {
                     extra: BTreeMap::new(),
                     redirect: None,
                 };
-                self.start(draft(auth, Values::new())).await
+                self.start(draft(auth, Values::from_iter(whole))).await
             }
             other => other,
         }
@@ -329,7 +337,11 @@ impl Apps {
             },
             self.http.work,
         );
-        let tools = client.tools().await?;
+        let secrets = Secrets {
+            values: env.clone(),
+            grant: None,
+        };
+        let tools = client.tools().await.map_err(|e| quiet(e, &secrets))?;
         let place = Place::Command {
             program: program.into(),
             args: args.into(),
@@ -338,9 +350,9 @@ impl Apps {
             id: None,
             owner: owner.into(),
             name,
-            method: custom("", Auth::None),
+            method: custom("", Auth::None, false),
             place,
-            values: env.clone(),
+            values: secrets.values,
         };
         let connection = self.store(draft, None, None).await?;
         let live = self.live(&connection.id);
@@ -398,7 +410,7 @@ impl Apps {
                     is_loopback(&base),
                 )
                 .await
-                .map_err(|e| not_accepted(&draft.name, e))?;
+                .map_err(|e| draft.explain(e))?;
                 Ok(Started::Connected(Box::new(
                     self.settle(draft, Some(grant)).await?,
                 )))
@@ -473,7 +485,8 @@ impl Apps {
             challenge: &challenge,
             extra: &extra,
         };
-        let url = oauth::authorize_url(&request).await?.into();
+        let url = oauth::authorize_url(&request).await?;
+        self.allow(&draft.name, &url)?;
         let id = uid();
         let flow = (draft.owner.clone(), draft.name.clone(), redirect.clone());
         let (apps, base) = (self.clone(), base.clone());
@@ -499,7 +512,7 @@ impl Apps {
             apps.allow(&draft.name, &base)?;
             let grant = oauth::exchange(&apps.http, &request, &code, &verifier)
                 .await
-                .map_err(|e| not_accepted(&draft.name, e))?;
+                .map_err(|e| draft.explain(e))?;
             let done = apps.settle(draft, Some(grant.clone())).await;
             if done.is_err() {
                 // Nobody would hold this access any more.
@@ -516,7 +529,10 @@ impl Apps {
                 work,
             },
         );
-        Ok(SignIn { id, url })
+        Ok(SignIn {
+            id,
+            url: url.into(),
+        })
     }
 
     /// A person who closed the page and starts over must not find the port taken.
@@ -586,7 +602,7 @@ impl Apps {
                 client.authorize(access.headers.clone());
                 let tools = prove(&client, draft.method.probe.as_ref())
                     .await
-                    .map_err(|e| not_accepted(&draft.name, e))?;
+                    .map_err(|e| quiet(not_accepted(&draft.name, e), &secrets))?;
                 (None, Some(client), tools)
             }
         };
@@ -733,7 +749,7 @@ impl Apps {
         }
         let host = access.base.host_str().unwrap_or(name);
         if !(200..300).contains(&reply.status) {
-            return Err(answer(host, &reply));
+            return Err(quiet(answer(host, &reply), &access.secrets()));
         }
         let value = reply.json().unwrap_or_default();
         if probe
@@ -1079,7 +1095,10 @@ impl Apps {
                         .clone()
                 }
             };
-            return work(client).await;
+            return match work(client).await {
+                Err(error) => Err(quiet(error, &self.secrets(record).await?)),
+                done => done,
+            };
         }
         let mut stale = None;
         loop {
@@ -1105,9 +1124,9 @@ impl Apps {
                     {
                         return self.lost(record, &challenge);
                     }
-                    stale = access.token;
+                    stale = access.token.clone();
                 }
-                other => return other,
+                other => return other.map_err(|e| quiet(e, &access.secrets())),
             }
         }
     }
@@ -1158,7 +1177,7 @@ impl Apps {
                 Error::SignIn(_) | Error::Unauthorized(_) => {
                     Error::SignIn(record.connection.name.clone())
                 }
-                other => other,
+                other => quiet(other, &secrets),
             })?;
             let scopes = fresh.scopes.clone();
             secrets.grant = Some(fresh);
@@ -1175,7 +1194,7 @@ impl Apps {
     }
 
     fn allow(&self, name: &str, url: &Url) -> Result<()> {
-        if !is_loopback(url) && (self.settings.on_device_only)() {
+        if !is_loopback(url) && (self.http.on_device_only)() {
             Err(Error::OnDeviceOnly(name.into()))
         } else {
             Ok(())
@@ -1185,8 +1204,8 @@ impl Apps {
     fn method(&self, connection: &Connection) -> Result<Method> {
         match &connection.place {
             Place::App { app, method } => self.settings.catalog.method(app, method).cloned(),
-            Place::Server { url, auth } => Ok(custom(url, auth.clone())),
-            Place::Command { .. } => Ok(custom("", Auth::None)),
+            Place::Server { url, auth, sealed } => Ok(custom(url, auth.clone(), *sealed)),
+            Place::Command { .. } => Ok(custom("", Auth::None, false)),
         }
     }
 
@@ -1322,18 +1341,68 @@ impl Apps {
     }
 }
 
-impl Access {
-    /// Some services repeat a credential in their answer.
-    fn hide(&self, text: String) -> String {
+impl Draft {
+    fn explain(&self, error: Error) -> Error {
         let secrets = Secrets {
+            values: self.values.clone(),
+            grant: None,
+        };
+        quiet(not_accepted(&self.name, error), &secrets)
+    }
+}
+
+impl Access {
+    fn secrets(&self) -> Secrets {
+        Secrets {
             values: self.values.clone(),
             grant: self.token.clone().map(|access| Grant {
                 access,
                 ..Grant::default()
             }),
-        };
-        hide(text, &secrets)
+        }
     }
+
+    /// Some services repeat a credential in their answer.
+    fn hide(&self, text: String) -> String {
+        hide(text, &self.secrets())
+    }
+}
+
+/// Explanations are stored and shown, so they may not repeat a credential.
+fn quiet(error: Error, secrets: &Secrets) -> Error {
+    match error {
+        Error::Answer {
+            from,
+            code,
+            message,
+        } => Error::Answer {
+            from,
+            code,
+            message: hide(message, secrets),
+        },
+        Error::Refused(message) => Error::Refused(hide(message, secrets)),
+        other => other,
+    }
+}
+
+/// The parts of an address that can be a key: query values and long steps in the path.
+fn keys(url: &Url) -> Vec<String> {
+    let steps = url.path().split('/').filter(|s| s.len() >= 20);
+    url.query_pairs()
+        .map(|(_, v)| v.into_owned())
+        .chain(steps.map(String::from))
+        .collect()
+}
+
+/// An address without anything that can be a key.
+fn shown(url: &Url) -> String {
+    let mut plain = url.clone();
+    plain.set_query(None);
+    plain.set_fragment(None);
+    keys(url)
+        .iter()
+        .filter(|k| k.len() >= 20)
+        .fold(plain.to_string(), |text, key| text.replace(key, "…"))
 }
 
 fn hide(mut text: String, secrets: &Secrets) -> String {
@@ -1348,10 +1417,17 @@ fn hide(mut text: String, secrets: &Secrets) -> String {
             ]
         })
         .flatten();
+    let inside: Vec<String> = secrets
+        .values
+        .get("address")
+        .and_then(|a| Url::parse(a).ok())
+        .map(|a| keys(&a))
+        .unwrap_or_default();
     for secret in secrets
         .values
         .values()
         .chain(grant)
+        .chain(&inside)
         .filter(|s| s.len() >= 8)
     {
         if text.contains(secret.as_str()) {
@@ -1407,23 +1483,31 @@ fn not_accepted(name: &str, error: Error) -> Error {
 }
 
 /// Entry for a server the person added.
-pub(crate) fn custom(url: &str, auth: Auth) -> Method {
-    let fields = match &auth {
-        Auth::Key { .. } => vec![Field {
-            id: "token".into(),
-            label: "Token".into(),
-            kind: FieldKind::Secret,
-            optional: false,
-            hint: None,
-            options: Vec::new(),
-        }],
-        _ => Vec::new(),
+pub(crate) fn custom(url: &str, auth: Auth, sealed: bool) -> Method {
+    let secret = |id: &str, label: &str| Field {
+        id: id.into(),
+        label: label.into(),
+        kind: FieldKind::Secret,
+        optional: false,
+        hint: None,
+        options: Vec::new(),
     };
+    let mut fields = Vec::new();
+    if matches!(auth, Auth::Key { .. }) {
+        fields.push(secret("token", "Token"));
+    }
+    if sealed {
+        fields.push(secret("address", "Address"));
+    }
     Method {
         id: "custom".into(),
         label: "Custom server".into(),
         kind: Kind::Mcp,
-        url: url.replace(['{', '}'], ""),
+        url: if sealed {
+            "{address}".into()
+        } else {
+            url.replace(['{', '}'], "")
+        },
         hosts: Vec::new(),
         auth,
         fields,

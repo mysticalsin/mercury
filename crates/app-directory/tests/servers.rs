@@ -294,6 +294,54 @@ async fn a_server_added_by_address() {
 }
 
 #[tokio::test]
+async fn a_key_inside_an_address_is_sealed() {
+    let key = "k3y-0123456789-abcdefgh";
+    for (place, shown, sign_in) in [
+        (format!("/mcp?key={key}&team=1"), "/mcp", false),
+        (format!("/{key}/mcp"), "/…/mcp", false),
+        (format!("/mcp?key={key}"), "/mcp", true),
+    ] {
+        let vendor = Vendor::start(Era::Modern).await;
+        vendor.mock().open = !sign_in;
+        let dir = tempfile::tempdir().unwrap();
+        let apps = vendor.apps(dir.path());
+        let started = apps
+            .add_server("me", "Near", &format!("{}{place}", vendor.base), None)
+            .await
+            .unwrap();
+        let connection = match started {
+            Started::Connected(connection) => *connection,
+            Started::SignIn(sign_in) => {
+                browse(&sign_in.url).await;
+                apps.finish("me", &sign_in.id).await.unwrap()
+            }
+        };
+        let file = dir
+            .path()
+            .join(format!(".rain/connections/{}.json", connection.id));
+        for text in [
+            serde_json::to_string(&connection).unwrap(),
+            std::fs::read_to_string(file).unwrap(),
+        ] {
+            assert!(!text.contains(key), "{text}");
+            assert!(
+                text.contains(&format!("{}{shown}\"", vendor.base)),
+                "{text}"
+            );
+        }
+        // A new process still uses the whole address.
+        let later = vendor.apps(dir.path());
+        assert!(
+            later
+                .call("me", &connection.id, "near__look", &json!({}))
+                .await
+                .is_ok()
+        );
+        assert!(vendor.mock().addresses.iter().all(|a| *a == place));
+    }
+}
+
+#[tokio::test]
 async fn addresses_that_reach_inside_are_refused() {
     let vendor = Vendor::start(Era::Modern).await;
     let dir = tempfile::tempdir().unwrap();

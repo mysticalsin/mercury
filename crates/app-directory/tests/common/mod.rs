@@ -11,7 +11,7 @@ use app_directory::http::Limits;
 use app_directory::*;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path as Route, Query, State};
-use axum::http::{HeaderMap, Method as Verb, StatusCode};
+use axum::http::{HeaderMap, Method as Verb, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Form, Json, Router};
@@ -49,6 +49,12 @@ pub struct Mock {
     pub wrong_challenge: bool,
     pub header_changed: bool,
     pub scope_missing: bool,
+    /// Repeats the credential in every explanation.
+    pub chatty: bool,
+    /// One address in the metadata that points away from this computer.
+    pub elsewhere: Option<&'static str>,
+    /// Path and query of every MCP request.
+    pub addresses: Vec<String>,
     pub registered: Vec<Value>,
     pub codes: HashMap<String, Pairs>,
     pub access: Vec<String>,
@@ -93,6 +99,9 @@ impl Vendor {
             wrong_challenge: false,
             header_changed: false,
             scope_missing: false,
+            chatty: false,
+            elsewhere: None,
+            addresses: vec![],
             registered: vec![],
             codes: HashMap::new(),
             access: vec![],
@@ -120,6 +129,7 @@ impl Vendor {
             .route("/token", post(token))
             .route("/revoke", post(revoke))
             .route("/mcp", any(mcp))
+            .route("/{key}/mcp", any(mcp))
             .route("/api/{*path}", any(api))
             .with_state(vendor.clone());
         tokio::spawn(async move { axum::serve(tcp, router).await.unwrap() });
@@ -236,10 +246,17 @@ async fn protected(State(vendor): State<Vendor>) -> Json<Value> {
         .resource
         .clone()
         .unwrap_or(format!("{}/mcp", vendor.base));
+    let service = match vendor.mock().elsewhere {
+        Some("authorization_servers") => ELSEWHERE.into(),
+        _ => vendor.base.clone(),
+    };
     Json(
-        json!({ "resource": resource, "authorization_servers": [vendor.base], "scopes_supported": ["tools"] }),
+        json!({ "resource": resource, "authorization_servers": [service], "scopes_supported": ["tools"] }),
     )
 }
+
+/// Reserved, so a request that gets through goes nowhere.
+const ELSEWHERE: &str = "https://sign-in.invalid";
 
 async fn metadata(State(vendor): State<Vendor>) -> Json<Value> {
     let (base, mock) = (&vendor.base, vendor.mock());
@@ -259,6 +276,9 @@ async fn metadata(State(vendor): State<Vendor>) -> Json<Value> {
             .as_object_mut()
             .unwrap()
             .remove("registration_endpoint");
+    }
+    if let Some(name) = mock.elsewhere {
+        found[name] = ELSEWHERE.into();
     }
     Json(found)
 }
@@ -325,6 +345,17 @@ fn issue(vendor: &Vendor, headers: HeaderMap, form: Pairs) -> Response {
     mock.token_requests.push((headers.clone(), form.clone()));
     let refused =
         |error: &str| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response();
+    if mock.chatty {
+        let basic = headers.get("authorization").and_then(|h| h.to_str().ok());
+        let sent = basic.and_then(|h| STANDARD.decode(h.strip_prefix("Basic ")?).ok());
+        let words = format!(
+            "{} and {:?} were refused",
+            String::from_utf8(sent.unwrap_or_default()).unwrap(),
+            form.get("refresh_token")
+        );
+        let answer = json!({ "error": "invalid_request", "error_description": words });
+        return (StatusCode::BAD_REQUEST, Json(answer)).into_response();
+    }
     match form["grant_type"].as_str() {
         "authorization_code" => {
             let Some(asked) = mock.codes.remove(&form["code"]) else {
@@ -420,6 +451,7 @@ fn tools(page: usize, changed: bool) -> Vec<Value> {
 
 async fn mcp(
     State(vendor): State<Vendor>,
+    uri: Uri,
     verb: Verb,
     headers: HeaderMap,
     body: Bytes,
@@ -445,6 +477,7 @@ async fn mcp(
     };
     let (era, stream, cut) = {
         let mut mock = vendor.mock();
+        mock.addresses.push(uri.to_string());
         mock.seen
             .push((method.clone(), headers.clone(), message.clone()));
         let given = header("authorization");
@@ -454,6 +487,9 @@ async fn mcp(
                 vendor.base
             );
             return (StatusCode::UNAUTHORIZED, [("www-authenticate", challenge)]).into_response();
+        }
+        if mock.chatty {
+            return json_error(StatusCode::OK, -32000, &format!("{given} has no plan"));
         }
         (mock.era, mock.stream, mock.cut)
     };
@@ -656,6 +692,10 @@ async fn api(
             path
         }
     };
+    if vendor.mock().chatty {
+        let words = format!("key {} is blocked", header("x-key"));
+        return (StatusCode::FORBIDDEN, Json(json!({ "message": words }))).into_response();
+    }
     match path.as_str() {
         "me" => Json(json!({ "ok": true, "name": "Ada" })).into_response(),
         "echo" => Json(json!({ "method": verb.as_str(), "query": query, "key": header("x-key"), "accept": header("accept") })).into_response(),
