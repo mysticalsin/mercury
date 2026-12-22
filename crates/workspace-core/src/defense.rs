@@ -93,6 +93,72 @@ pub fn findings(text: &str) -> Findings {
     Findings { secrets: scrubbed.redacted_count, classes: scrubbed.classes, threats }
 }
 
+/// Prefix, class and shortest length. Longer prefixes come first.
+const TOKENS: &[(&str, &str, usize)] = &[
+    ("sec_pat_", "secondary_pat", 16),
+    ("github_pat_", "github_pat", 18),
+    ("ghp_", "github_token", 14),
+    ("gho_", "github_token", 14),
+    ("ghs_", "github_token", 14),
+    ("ghu_", "github_token", 14),
+    ("ghr_", "github_token", 14),
+    ("glpat-", "gitlab_token", 20),
+    ("sk-ant-", "anthropic_key", 16),
+    ("sk-proj-", "api_key", 16),
+    ("sk-", "api_key", 23),
+    ("gsk_", "api_key", 24),
+    ("hf_", "api_key", 23),
+    ("sk_live_", "stripe_key", 14),
+    ("sk_test_", "stripe_key", 14),
+    ("rk_live_", "stripe_key", 14),
+    ("rk_test_", "stripe_key", 14),
+    ("whsec_", "stripe_key", 20),
+    ("xoxb-", "slack_token", 12),
+    ("xoxp-", "slack_token", 12),
+    ("xoxe.", "slack_token", 12),
+    ("xapp-", "slack_token", 12),
+    ("AIzaSy", "google_api_key", 16),
+    ("ya29.", "google_token", 20),
+    ("GOCSPX-", "google_token", 20),
+    ("AKIA", "aws_access_key", 16),
+    ("ASIA", "aws_access_key", 16),
+    ("eyJ", "signed_token", 40),
+];
+
+const PEM: &str = "-----BEGIN ";
+
+/// The length of the private key that `text` starts with. Certificates and public keys are
+/// not secret, and what a person wrote after a key is not part of it.
+fn private_key(text: &str) -> Option<usize> {
+    let label = text[PEM.len()..].lines().next()?.split_once("-----")?.0;
+    let kind = label.strip_suffix("PRIVATE KEY").or_else(|| label.strip_suffix("PRIVATE KEY BLOCK"))?;
+    if !kind.bytes().all(|b| b.is_ascii_uppercase() || b == b' ') {
+        return None;
+    }
+    let body = PEM.len() + label.len() + 5;
+    let next = text[body..].find(PEM).map_or(text.len(), |at| body + at);
+    let last = format!("-----END {label}-----");
+    if let Some(at) = text[body..next].find(&last) {
+        return Some(body + at + last.len());
+    }
+    // The last line is missing. The lines that look like a key still go.
+    let encoded = |line: &str| {
+        let sign = |b: u8| matches!(b, b'0'..=b'9' | b'+' | b'/' | b'=');
+        !line.is_empty() && line.bytes().all(|b| b.is_ascii_alphabetic() || sign(b)) && (line.len() >= 16 || line.bytes().any(sign))
+    };
+    let mut end = body;
+    let mut at = body;
+    for line in text[body..].split_inclusive('\n') {
+        at += line.len();
+        if encoded(line.trim()) {
+            end = at;
+        } else if end > body || !line.trim().is_empty() {
+            break;
+        }
+    }
+    Some(end)
+}
+
 /// Scrubs sensitive credentials and private keys from text before persistence or export.
 pub fn scrub_secrets(input: &str) -> DefenseResult {
     let mut out = input.to_string();
@@ -100,62 +166,43 @@ pub fn scrub_secrets(input: &str) -> DefenseResult {
     let mut redacted_count = 0usize;
 
     // 1. PEM private keys (multiline)
-    while let Some(start) = out.find("-----BEGIN ") {
-        if let Some(rel_end) = out[start..].find("PRIVATE KEY-----") {
-            let mut end = start + rel_end + "PRIVATE KEY-----".len();
-            if let Some(tail) = out[end..].find("-----END ")
-                && let Some(close) = out[end + tail..].find("-----") {
-                    end = end + tail + close + 5;
-                    if let Some(final_close) = out[end..].find("-----") {
-                        end = end + final_close + 5;
-                    }
-                }
-            out.replace_range(start..end, "[REDACTED:PRIVATE_KEY]");
+    let mut from = 0;
+    while let Some(start) = out[from..].find(PEM).map(|at| from + at) {
+        from = start + PEM.len();
+        if let Some(length) = private_key(&out[start..]) {
+            out.replace_range(start..start + length, "[REDACTED:PRIVATE_KEY]");
             redacted_count += 1;
             if !classes.iter().any(|c| c == "private_key") {
                 classes.push("private_key".into());
             }
-        } else {
-            break;
         }
     }
 
-    // 2. Prefix-based token patterns
-    let token_prefixes: &[(&str, &str, usize)] = &[
-        ("sec_pat_", "secondary_pat", 16),
-        ("ghp_", "github_token", 14),
-        ("github_pat_", "github_pat", 18),
-        ("sk-ant-", "anthropic_key", 16),
-        ("sk-proj-", "api_key", 16),
-        ("sk_live_", "stripe_key", 14),
-        ("xoxb-", "slack_token", 12),
-        ("AIzaSy", "google_api_key", 16),
-        ("AKIA", "aws_access_key", 16),
-    ];
-
-    for &(prefix, label, min_len) in token_prefixes {
+    // 2. Tokens that start with a known prefix
+    for &(prefix, label, min_len) in TOKENS {
         let mut cursor = 0usize;
         while let Some(rel) = out[cursor..].find(prefix) {
             let start = cursor + rel;
-            let bytes = out.as_bytes();
-            let mut end = start + prefix.len();
-            while end < bytes.len()
-                && (bytes[end].is_ascii_alphanumeric()
-                    || matches!(bytes[end], b'_' | b'-' | b'.'))
-            {
-                end += 1;
-            }
-            if end - start >= min_len {
-                let replacement = format!("[REDACTED:{}]", label.to_ascii_uppercase());
-                out.replace_range(start..end, &replacement);
-                redacted_count += 1;
-                if !classes.iter().any(|c| c == label) {
-                    classes.push(label.into());
-                }
-                cursor = start + replacement.len();
-            } else {
+            let end = start + out[start..].bytes().take_while(|b| b.is_ascii_alphanumeric() || b"_-.".contains(b)).count();
+            let token = &out[start..end];
+            let whole = !out[..start].bytes().next_back().is_some_and(|b| b.is_ascii_alphanumeric());
+            // Short prefixes also begin ordinary words, so the rest must look random.
+            let random = prefix.len() > 4 || token.bytes().any(|b| b.is_ascii_digit());
+            let real = match prefix {
+                "eyJ" => token.split('.').filter(|part| part.len() > 9).count() > 2,
+                _ => whole && random,
+            };
+            if token.len() < min_len || !real {
                 cursor = end;
+                continue;
             }
+            let replacement = format!("[REDACTED:{}]", label.to_ascii_uppercase());
+            out.replace_range(start..end, &replacement);
+            redacted_count += 1;
+            if !classes.iter().any(|c| c == label) {
+                classes.push(label.into());
+            }
+            cursor = start + replacement.len();
         }
     }
 
@@ -300,6 +347,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn removes_every_known_key_and_leaves_words_alone() {
+        let tail = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4";
+        for (prefix, _, _) in TOKENS {
+            let key = if *prefix == "eyJ" { format!("eyJ{tail}.eyJ{tail}.{tail}") } else { format!("{prefix}{tail}") };
+            for text in [format!("key={key}"), format!("({key})"), format!("Bearer {key}\nnext line")] {
+                let found = scrub_secrets(&text);
+                assert!(!found.clean && !found.redacted_text.contains(tail), "{prefix}: {}", found.redacted_text);
+            }
+        }
+        for words in [
+            "A risk-based-approach-for-2026-budgets works.",
+            "We visited ASIA in 2026 and ASIAPACIFICREGIONS too.",
+            "sk-learn-pipelines-and-other-words",
+            "Open chf_2026_forecast_for_the_board.xlsx.",
+            "eyJ is how signed tokens begin.",
+        ] {
+            assert_eq!(scrub_secrets(words).redacted_text, words);
+        }
+    }
+
+    #[test]
+    fn removes_a_private_key_that_lost_its_last_line() {
+        let key = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+        let text = format!("Before\n-----BEGIN PRIVATE KEY-----\n{key}\nThe meeting is at noon.");
+        let found = scrub_secrets(&text);
+        assert_eq!(found.redacted_text, "Before\n[REDACTED:PRIVATE_KEY]The meeting is at noon.");
+        let whole = scrub_secrets(&format!("A\n-----BEGIN PRIVATE KEY-----\n{key}\n-----END PRIVATE KEY-----\nB"));
+        assert_eq!(whole.redacted_text, "A\n[REDACTED:PRIVATE_KEY]\nB");
+    }
+
+    #[test]
     fn scrubs_secrets_and_preserves_clean_prose() {
         let clean = "Mercury stores plain Markdown on disk.";
         let res = scrub_secrets(clean);
@@ -345,5 +423,18 @@ mod tests {
         assert!(preview.clean_text.contains("28% gross margin"));
         assert!(!preview.clean_text.contains("dentist"));
         assert!(!preview.clean_text.contains("sk-ant-"));
+    }
+
+    #[test]
+    fn only_the_key_itself_is_taken_out() {
+        let key = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\nabc\n-----END RSA PRIVATE KEY-----";
+        let certificate = "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----";
+        let text = format!("Start\n{certificate}\nPages of notes.\n{key}\nMore notes.\n{key}\nEnd");
+        let found = scrub_secrets(&text);
+        assert_eq!(found.redacted_text, format!("Start\n{certificate}\nPages of notes.\n[REDACTED:PRIVATE_KEY]\nMore notes.\n[REDACTED:PRIVATE_KEY]\nEnd"));
+        assert_eq!(found.redacted_count, 2);
+        let cut = scrub_secrets("-----BEGIN PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\nq9Zk+/=\n\nMy own words.");
+        assert_eq!(cut.redacted_text, "[REDACTED:PRIVATE_KEY]\nMy own words.", "a key without its last line still goes");
+        assert_eq!(scrub_secrets("Search for -----BEGIN in the file. PRIVATE KEY----- marks a key.").redacted_count, 0);
     }
 }

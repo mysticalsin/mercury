@@ -6,8 +6,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::crypto;
+use crate::files::{ReadError, Reader, away, settings};
 use crate::format::*;
-use crate::vault::{WorkspaceVault, new_id, now};
+use crate::vault::{WorkspaceVault, new_id, now, taken};
 
 const TRASH: &str = ".rain/trash";
 
@@ -33,6 +35,9 @@ pub struct TrashItem {
 
 impl WorkspaceVault {
     fn discard(&self, mut item: TrashItem) -> Result<TrashItem> {
+        if item.files.iter().any(|rel| away(&self.root().join(rel))) {
+            return Err(FormatError::Unavailable("This item is still in the cloud, not on this computer. Download it in Finder, then delete it.".into()));
+        }
         item.files.retain(|rel| safe_join(self.root(), rel).is_ok_and(|p| p.exists()));
         let folder = self.root().join(TRASH).join(&item.id);
         let text = serde_json::to_vec_pretty(&item).map_err(|e| FormatError::Validation(e.to_string()))?;
@@ -133,7 +138,8 @@ impl WorkspaceVault {
 
     pub fn list_trash(&self) -> Vec<TrashItem> {
         let folders = fs::read_dir(self.root().join(TRASH)).into_iter().flatten().flatten();
-        let read = |folder: &Path| serde_json::from_slice(&fs::read(folder.join("item.json")).ok()?).ok();
+        // The id is used as a path, and a vault can come from somewhere else.
+        let read = |folder: &Path| settings(&folder.join("item.json")).ok()?.filter(|item: &TrashItem| folder.file_name().is_some_and(|name| name == item.id.as_str()));
         let mut out: Vec<TrashItem> = folders.filter_map(|f| read(&f.path())).collect();
         out.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at));
         out
@@ -158,12 +164,15 @@ impl WorkspaceVault {
             None => None,
         };
         let folder = self.root().join(TRASH).join(&item.id);
+        if (0..item.files.len()).any(|place| away(&folder.join(place.to_string()))) {
+            return Err(FormatError::Unavailable("This item is still in the cloud, not on this computer. Download the vault folder in Finder, then restore it.".into()));
+        }
         for (place, rel) in item.files.clone().iter().enumerate() {
             let kept = folder.join(place.to_string());
             if !kept.exists() {
                 continue;
             }
-            let rel = match self.root().join(rel).exists() {
+            let rel = match taken(&self.root().join(rel)) {
                 true => beside(self.root(), rel),
                 false => rel.clone(),
             };
@@ -183,6 +192,28 @@ impl WorkspaceVault {
         fs::remove_dir_all(&folder)?;
         self.sync_index()?;
         Ok(item)
+    }
+
+    /// Encrypts the files of a note that are in the trash, for when the note itself is locked.
+    pub(crate) fn seal_trashed(&self, note: &str, passphrase: &str) -> Result<()> {
+        for mut item in self.list_trash() {
+            let Some((owner, file)) = &mut item.attachment else { continue };
+            if owner != note || file.path.ends_with(".locked") {
+                continue;
+            }
+            let folder = self.root().join(TRASH).join(&item.id);
+            let content = match Reader::default().read(&folder.join("0")) {
+                Ok(content) => content,
+                Err(ReadError::Gone) => continue,
+                Err(ReadError::Skipped(reason)) => return Err(FormatError::Unavailable(format!("A deleted file of this note is in the trash and cannot be encrypted. {reason}"))),
+            };
+            let sealed = crypto::encrypt_bytes(&content, passphrase).map_err(FormatError::Validation)?;
+            file.path += ".locked";
+            (item.path, item.files) = (file.path.clone(), vec![file.path.clone()]);
+            atomic_write(&folder.join("0"), sealed.as_bytes())?;
+            atomic_write(&folder.join("item.json"), &serde_json::to_vec_pretty(&item).map_err(|e| FormatError::Validation(e.to_string()))?)?;
+        }
+        Ok(())
     }
 
     /// Deletes one item for good.
@@ -205,5 +236,5 @@ fn beside(root: &Path, rel: &str) -> String {
         Some((stem, ending)) if !ending.contains('/') => (stem, format!(".{ending}")),
         _ => (rel, String::new()),
     };
-    (2..).map(|n| format!("{stem} {n}{ending}")).find(|rel| !root.join(rel).exists()).expect("an endless range")
+    (2..).map(|n| format!("{stem} {n}{ending}")).find(|rel| !taken(&root.join(rel))).expect("an endless range")
 }

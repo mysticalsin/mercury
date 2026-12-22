@@ -69,6 +69,14 @@ pub struct MentionRecord {
     pub excerpt: String,
 }
 
+/// The search for mentions stops here, so a count of this many says "at least".
+pub(crate) const MOST_MENTIONS: usize = 60;
+
+pub(crate) fn at_least(mentions: usize, one: &str, many: &str) -> String {
+    let found = crate::insights::counted(mentions, one, many);
+    if mentions == MOST_MENTIONS { format!("At least {found}") } else { found }
+}
+
 /// Finds notes that name another note in plain text without linking to it.
 pub fn scan_all_unlinked_mentions(notes: &[NoteItem], most: usize) -> Vec<MentionRecord> {
     mentions(notes, None, most)
@@ -469,7 +477,7 @@ pub fn compute_brain_health(notes: &[NoteItem], tasks: &[TaskItem], orbs: &[OrbI
     let count = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let mut recommendations = Vec::new();
     if !unlinked.is_empty() {
-        recommendations.push(format!("{} could become links.", count(unlinked.len(), "plain mention", "plain mentions")));
+        recommendations.push(format!("{} could become links.", at_least(unlinked.len(), "plain mention", "plain mentions")));
     }
     if orphan_notes > 0 {
         recommendations.push(format!("{} no link to or from another note.", count(orphan_notes, "note has", "notes have")));

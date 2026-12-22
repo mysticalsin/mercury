@@ -609,3 +609,171 @@ fn a_file_changed_during_the_sync_is_read_next_time() {
     fs::File::options().write(true).open(&path).unwrap().set_modified(SystemTime::now() + Duration::from_secs(5)).unwrap();
     assert_eq!(s.sync("obsidian", &root).updated, 1);
 }
+
+#[test]
+fn a_note_without_its_text_was_not_deleted() {
+    let s = setup();
+    let path = s.data.join("NoteStore.sqlite");
+    let db = app(&path, NOTES);
+    let day = apple(2026, 1, 5, 9);
+    add_note(&db, 11, 1, "Rigging", Some(plain("Rigging", "New ropes")), day);
+    add_note(&db, 12, 1, "Shopping", Some(plain("Shopping", "Paint")), day);
+    s.sync("apple_notes", &path);
+    // Notes fetches the text from iCloud again and has only the entry until then.
+    db.execute("DELETE FROM ZICNOTEDATA WHERE ZNOTE = 11", []).unwrap();
+    db.execute("UPDATE ZICCLOUDSYNCINGOBJECT SET Z_OPT = Z_OPT + 1 WHERE Z_PK = 11", []).unwrap();
+    let report = s.sync("apple_notes", &path);
+    assert_eq!((counts(&report), report.problems.len(), s.copies("apple_notes").len()), ([0, 0, 1, 0], 1, 2), "{report:?}");
+}
+
+#[test]
+fn edits_survive_disconnecting() {
+    let s = setup();
+    let root = s.data.join("Log");
+    put(root.join("One.md"), "first");
+    s.sync("obsidian", &root);
+    s.vault.save_note(NoteEdit { id: Some(s.copy("obsidian", "One").id), body: Some("my own words".into()), ..Default::default() }).unwrap();
+    disconnect_connector(&s.vault, "obsidian", false).unwrap();
+    put(root.join("One.md"), "second text");
+    s.sync("obsidian", &root);
+    assert_eq!(s.copy("obsidian", "One").body.trim(), "second text");
+    assert!(s.vault.load_notes().iter().any(|n| n.title == "One (your edits)" && n.body.trim() == "my own words"));
+}
+
+#[test]
+fn a_title_chosen_by_a_person_stays() {
+    let s = setup();
+    let root = s.data.join("Log");
+    put(root.join("One.md"), "first");
+    s.sync("obsidian", &root);
+    let rename = |title: &str| s.vault.save_note(NoteEdit { id: Some(s.copies("obsidian")[0].id.clone()), title: Some(title.into()), ..Default::default() }).unwrap();
+    rename("Mine");
+    for text in ["second", "third"] {
+        put(root.join("One.md"), text);
+        assert_eq!(s.sync("obsidian", &root).updated, 1);
+        assert_eq!(s.copy("obsidian", "Mine").body.trim(), text);
+    }
+    assert_eq!(s.copies("obsidian").len(), 1);
+    // A title nobody changed follows the app.
+    rename("One");
+    put(root.join("One.md"), "---\ntitle: Two\n---\nfourth");
+    s.sync("obsidian", &root);
+    assert_eq!(s.copy("obsidian", "Two").body.trim(), "fourth");
+}
+
+#[test]
+fn one_empty_folder_of_several_keeps_its_copies() {
+    let s = setup();
+    let (home, away) = (s.data.join("Home"), s.data.join("Away"));
+    for path in [home.join("a.txt"), home.join("b.txt"), away.join("c.txt"), away.join("in/d.txt")] {
+        put(path, "text");
+    }
+    let folders = Some(vec![home.display().to_string(), away.display().to_string()]);
+    update_connector(&s.vault, "local_folders", ConnectorUpdateInput { watched_folders: folders, ..Default::default() }).unwrap();
+    let sync = || sync_connector(&s.vault, "local_folders", None).unwrap();
+    assert_eq!(sync().added, 4);
+    // One disk was unmounted. At the same time a file was deleted in the other folder.
+    fs::remove_dir_all(&away).unwrap();
+    fs::create_dir(&away).unwrap();
+    fs::remove_file(home.join("b.txt")).unwrap();
+    let report = sync();
+    assert_eq!((report.removed_stale, s.copies("local_folders").len()), (1, 3), "{report:?}");
+    assert!(report.problems[0].reason.contains("is empty now") && report.problems[0].path.ends_with("Away"), "{report:?}");
+}
+
+#[test]
+fn an_unreadable_vault_file_never_leads_to_a_second_copy() {
+    let s = setup();
+    let root = s.data.join("Log");
+    put(root.join("One.md"), "first");
+    put(root.join("Two.md"), "first");
+    s.sync("obsidian", &root);
+
+    // The manifest says which vault the progress belongs to.
+    let manifest = s.vault.root().join(".noura/workspace.yaml");
+    let known = fs::read(&manifest).unwrap();
+    fs::write(&manifest, [0xff, 0xfe]).unwrap();
+    assert!(sync_connector(&s.vault, "obsidian", None).is_err());
+    fs::write(&manifest, known).unwrap();
+
+    let copy = s.vault.root().join(s.copy("obsidian", "One").path);
+    let kept = fs::read(&copy).unwrap();
+    fs::write(&copy, [0xff, 0xfe]).unwrap();
+    s.vault.restart();
+    put(root.join("One.md"), "second");
+    put(root.join("Two.md"), "second");
+    let report = s.sync("obsidian", &root);
+    assert_eq!((counts(&report), report.skipped), ([0, 1, 0, 0], 1), "{report:?}");
+    fs::write(&copy, kept).unwrap();
+    assert_eq!(counts(&s.sync("obsidian", &root)), [0, 1, 1, 0], "{:?}", s.copies("obsidian"));
+    assert_eq!(s.copies("obsidian").len(), 2);
+}
+
+#[test]
+fn an_edit_made_during_the_sync_is_not_overwritten() {
+    let s = setup();
+    let root = s.data.join("Log");
+    put(root.join("One.md"), "first");
+    s.sync("obsidian", &root);
+    let before = s.copy("obsidian", "One");
+    s.vault.save_note(NoteEdit { id: Some(before.id.clone()), body: Some("typed just now".into()), ..Default::default() }).unwrap();
+    let text = Text { title: "One".into(), body: "second".into(), ..Default::default() };
+    assert!(matches!(save(&s.vault, "obsidian", "obsidian:Log/One.md", text, Some(&before), false), Err(FormatError::Conflict(_))));
+    assert_eq!(s.copy("obsidian", "One").body.trim(), "typed just now");
+}
+
+#[test]
+fn a_second_computer_with_the_same_vault_keeps_edits_and_copies() {
+    let s = setup();
+    let (first, second) = (s.data.join("first/Log"), s.data.join("second/Log"));
+    for (root, own) in [(&first, "Here"), (&second, "There")] {
+        put(root.join("One.md"), "text");
+        put(root.join("Two.md"), "text");
+        put(root.join(format!("{own}.md")), "text");
+    }
+    s.sync("obsidian", &first);
+    let edit = |title: &str, to: Option<&str>, body: Option<&str>| s.vault.save_note(NoteEdit { id: Some(s.copy("obsidian", title).id), title: to.map(String::from), body: body.map(String::from), ..Default::default() }).unwrap();
+    edit("One", None, Some("my own words"));
+    edit("Two", Some("Mine"), None);
+    // The other computer has the vault through a cloud folder, and knows nothing of this sync.
+    fs::remove_file(progress_file(&s.vault, "obsidian")).unwrap();
+    put(second.join("One.md"), "newer");
+    put(second.join("Two.md"), "newer");
+    let report = s.sync("obsidian", &second);
+    assert_eq!(counts(&report), [1, 2, 0, 0], "{report:?}");
+    let mut titles: Vec<String> = s.vault.load_notes().into_iter().filter(|n| n.body.contains("newer") || n.body.contains("own words") || n.title.contains("ere")).map(|n| n.title).collect();
+    titles.sort();
+    assert_eq!(titles, ["Here", "Mine", "One", "One (your edits)", "There"]);
+    // The first computer reads the same newer text and has nothing to add.
+    fs::remove_file(progress_file(&s.vault, "obsidian")).unwrap();
+    assert_eq!(counts(&s.sync("obsidian", &second)), [0, 0, 3, 0]);
+}
+
+#[test]
+fn choices_that_cannot_be_read_stop_a_sync() {
+    let s = setup();
+    let root = s.data.join("Log");
+    put(root.join("One.md"), "first");
+    s.sync("obsidian", &root);
+    let file = s.vault.state_dir().join("connectors.json");
+    fs::write(&file, "[{\"id\": \"obsid").unwrap();
+    assert!(sync_connector(&s.vault, "obsidian", root.to_str()).unwrap_err().message.contains("damaged"));
+    assert!(update_connector(&s.vault, "obsidian", Default::default()).is_err() && disconnect_connector(&s.vault, "obsidian", true).is_err());
+    assert_eq!((fs::read_to_string(&file).unwrap().as_str(), s.copies("obsidian").len()), ("[{\"id\": \"obsid", 1));
+}
+
+#[test]
+fn one_item_that_cannot_be_saved_does_not_lose_the_others() {
+    let s = setup();
+    let item = |id: &str, body: &str| (format!("x:{id}"), body.to_string(), Text { title: id.into(), folder: "X".into(), body: body.into(), category: "email", ..Default::default() });
+    let send = |body: &str| save_account_items(&s.vault, "x", "X", vec![item("a", body), item("b", body)], &[]);
+    assert_eq!(send("first").unwrap().added, 2);
+    let path = s.vault.root().join(s.copy("x", "a").path);
+    let kept = fs::read(&path).unwrap();
+    fs::write(&path, [0xff, 0xfe]).unwrap();
+    assert!(send("second").is_err());
+    assert_eq!(s.copy("x", "b").body.trim(), "second");
+    assert_eq!(account_items(&s.vault, "x"), BTreeMap::from([("x:a".into(), "first".into()), ("x:b".into(), "second".into())]));
+    fs::write(&path, kept).unwrap();
+    assert_eq!(send("second").unwrap().updated, 1);
+}

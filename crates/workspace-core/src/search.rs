@@ -196,6 +196,9 @@ impl Index {
         if stats.changed + stats.removed + stats.embedded > 0 {
             next_generation(&db)?;
         }
+        if stats.removed > 0 {
+            empty_log(&db)?;
+        }
         let generation = generation(&db)?;
         drop(db);
         if self.postings.read().expect("posting lock").generation != generation || self.engine() == "hybrid" && model.is_none() {
@@ -244,7 +247,7 @@ impl Index {
         remove(&tx, row)?;
         let generation = next_generation(&tx)?;
         tx.commit()?;
-        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        empty_log(&db)?;
         drop(db);
         {
             let mut postings = self.postings.write().expect("posting lock");
@@ -522,6 +525,11 @@ fn connect(file: &Path) -> Result<Connection> {
     Ok(db)
 }
 
+/// The write-ahead log still holds the pages from before a removal.
+fn empty_log(db: &Connection) -> Result<()> {
+    db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+}
+
 fn row_of(db: &Connection, path: &str) -> Result<Option<i64>> {
     db.prepare_cached("SELECT id FROM docs WHERE path = ?1")?.query_row([path], |r| r.get(0)).optional()
 }
@@ -742,6 +750,12 @@ mod tests {
         index.remove("Notes/s.md").unwrap();
         assert!(!bytes().contains("heliotrop") && !bytes().contains("zanzibar"));
         assert!(index.search("heliotropecanary", 5).results.is_empty());
+        // The same when a sync finds that the note is gone or locked.
+        let secret = doc("s", "Zanzibarplan", "the heliotropecanary word");
+        index.sync(&[doc("a", "Plain", "nothing"), secret], |_| false).unwrap();
+        assert!(bytes().contains("heliotropecanary"));
+        index.sync(&[doc("a", "Plain", "nothing")], |_| false).unwrap();
+        assert!(!bytes().contains("heliotrop") && !bytes().contains("zanzibar"));
     }
 
     #[test]

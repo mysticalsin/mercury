@@ -8,10 +8,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::format::{NoteItem, OrbItem, OrbRunItem, SkillItem, TaskItem};
-use crate::graph::{BrainHealth, KnowledgeGraph, MentionRecord};
+use crate::graph::{BrainHealth, KnowledgeGraph, MentionRecord, at_least};
 use crate::insights::counted;
 use crate::search::SearchHit;
 use crate::vault::due_date;
+
+/// How many of the best matches a page is made from.
+pub(crate) const MOST_HITS: usize = 12;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GenUiBlock {
@@ -93,7 +96,7 @@ pub fn compile_genui(prompt: &str, snap: &VaultSnapshot<'_>, planner: &str, summ
         let subtitle = format!("{size}, {}", counted(snap.graph.edges.len(), "link", "links"));
         block("graph", "force_graph", span, "Graph", subtitle, json!({ "nodes": snap.graph.nodes, "edges": snap.graph.edges, "highlightIds": lit }))
     };
-    let mentions = || block("mentions", "mention_actions", "half", "Mentions that could be links", counted(snap.unlinked.len(), "mention", "mentions"), json!({ "mentions": snap.unlinked }));
+    let mentions = || block("mentions", "mention_actions", "half", "Mentions that could be links", at_least(snap.unlinked.len(), "mention", "mentions"), json!({ "mentions": snap.unlinked }));
     let health = || block("health", "health_radar", "half", "How connected your notes are", String::new(), json!(snap.health));
     let orbs = || {
         let subtitle = format!("{}, {}", counted(snap.health.active_orbs, "active", "active"), counted(snap.runs.len(), "run", "runs"));
@@ -115,9 +118,10 @@ pub fn compile_genui(prompt: &str, snap: &VaultSnapshot<'_>, planner: &str, summ
             let related: Vec<&TaskItem> = task_ids.iter().filter_map(|id| snap.tasks.iter().find(|t| t.id == *id)).collect();
             let body = summary.clone().unwrap_or_else(|| match snap.hits.len() {
                 0 => format!("Nothing in this vault matches \"{prompt}\"."),
+                MOST_HITS => format!("The {MOST_HITS} best matches for \"{prompt}\"."),
                 n => format!("{} \"{prompt}\".", counted(n, "item matches", "items match")),
             });
-            blocks.push(block("answer", "callout", "full", prompt, counted(snap.hits.len(), "match", "matches"), json!({ "body": body, "recommendations": [] })));
+            blocks.push(block("answer", "callout", "full", prompt, if snap.hits.len() == MOST_HITS { format!("{MOST_HITS} best matches") } else { counted(snap.hits.len(), "match", "matches") }, json!({ "body": body, "recommendations": [] })));
             if !notes.is_empty() {
                 let lit = notes.iter().map(|n| format!("note:{}", n.id)).collect();
                 blocks.push(graph("half", lit));
@@ -159,7 +163,7 @@ fn numbers(snap: &VaultSnapshot<'_>, open: &[&TaskItem]) -> Value {
     let tone = |bad: bool| if bad { "eclaircie" } else { "neutral" };
     json!({ "items": [
         { "label": "Notes", "value": snap.notes.len(), "meta": "", "tone": "neutral" },
-        { "label": "Linked notes", "value": share(snap.health.link_density_pct), "meta": counted(snap.unlinked.len(), "possible link", "possible links"), "tone": "neutral" },
+        { "label": "Linked notes", "value": share(snap.health.link_density_pct), "meta": at_least(snap.unlinked.len(), "possible link", "possible links"), "tone": "neutral" },
         { "label": "Open tasks", "value": open.len(), "meta": format!("{late} overdue"), "tone": tone(late > 0) },
         { "label": "Tasks done", "value": share(snap.health.task_completion_pct), "meta": "", "tone": "neutral" },
         { "label": "Active automations", "value": snap.health.active_orbs, "meta": counted(snap.runs.len(), "run", "runs"), "tone": "neutral" },
@@ -224,6 +228,22 @@ mod tests {
         assert_eq!(doc.lens, "topic_deep_dive");
         assert_eq!(doc.blocks.iter().map(|b| b.component.as_str()).collect::<Vec<_>>(), ["kpi_strip", "callout"]);
         assert_eq!(doc.blocks[1].data["body"], "Nothing in this vault matches \"quarterly harbour\".");
+    }
+
+    #[test]
+    fn a_count_that_was_cut_off_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = crate::WorkspaceVault::open_or_init(dir.path(), "Mine").unwrap();
+        vault.upsert_note(None, "Harbour plan", "x", None, None, vec![]).unwrap();
+        for n in 0..70 {
+            vault.upsert_note(None, &format!("Day {n}"), "We talked about the harbour plan.", None, None, vec![]).unwrap();
+        }
+        let shown = |prompt: &str| serde_json::to_string(&vault.generate_genui(prompt, "vault", None)).unwrap();
+        assert!(shown("").contains("At least 60 possible links") && shown("").contains("At least 60 mentions"));
+        assert!(shown("harbour plan").contains("The 12 best matches for"));
+        let brief = vault.overview(false);
+        assert!(brief.insights.insights.iter().any(|i| i.title == "At least 60 mentions could be links"));
+        assert!(brief.health.recommendations.iter().any(|r| r.starts_with("At least 60 plain mentions")));
     }
 
     #[test]

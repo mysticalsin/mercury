@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, UNIX_EPOCH};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 const READ_WAIT: Duration = Duration::from_secs(2);
@@ -113,14 +114,30 @@ impl Reader {
         let (load, target) = (self.load, path.to_path_buf());
         match self.run(self.wait, move || load(&target)) {
             Some(Ok(content)) => Ok(content),
-            Some(Err(e)) if e.kind() == io::ErrorKind::NotFound => Err(ReadError::Gone),
-            Some(Err(e)) => Err(ReadError::Skipped(reason(&e))),
-            None => Err(ReadError::Skipped(NOT_HERE.into())),
+            Some(Err(e)) if e.kind() == io::ErrorKind::NotFound && !away(path) => Err(ReadError::Gone),
+            Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => Err(ReadError::Skipped(reason(&e))),
+            _ => Err(ReadError::Skipped(NOT_HERE.into())),
         }
     }
 
     pub fn text(&mut self, path: &Path) -> Result<String, ReadError> {
         String::from_utf8(self.read(path)?).map_err(|_| ReadError::Skipped("This file is not UTF-8 text.".into()))
+    }
+}
+
+/// True when iCloud keeps a file in the cloud and only its marker, `.Name.md.icloud`, here.
+pub fn away(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| path.with_file_name(format!(".{}.icloud", name.to_string_lossy())).exists())
+}
+
+/// A settings file, or `None` when there is none. One that cannot be read is an error, so
+/// that a change is never saved over settings nobody has seen.
+pub fn settings<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    match Reader::default().read(path) {
+        Ok(content) => serde_json::from_slice(&content).map(Some).map_err(|_| format!("The file {name} in this vault is damaged. Repair or delete it, then try again.")),
+        Err(ReadError::Gone) => Ok(None),
+        Err(ReadError::Skipped(reason)) => Err(format!("The file {name} in this vault cannot be read right now. {reason}")),
     }
 }
 
@@ -200,7 +217,7 @@ fn look(folder: &PathBuf, endings: &[&str]) -> io::Result<Vec<Found>> {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if let Some(hidden) = name.strip_prefix('.') {
-            // iCloud keeps `.Name.md.icloud` in place of a file it has moved to the cloud.
+            // What `away` looks for.
             if let Some(real) = hidden.strip_suffix(".icloud").filter(|real| wanted(real)) {
                 out.push(Found::Problem(real.into(), NOT_HERE.into()));
             }

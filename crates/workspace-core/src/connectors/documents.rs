@@ -55,6 +55,9 @@ impl Source for Folders {
             let listing = list(root, &[""], if self.obsidian { NOTES } else { FILES }, &mut self.reader);
             let place = |rel: &str| if rel.is_empty() { key.clone() } else { format!("{key}/{rel}") };
             out.problems.extend(listing.problems.into_iter().map(|p| Problem { path: place(&p.path), reason: p.reason }));
+            if listing.files.is_empty() {
+                out.empty.push(key.clone());
+            }
             let real = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
             for (rel, stamp) in listing.files {
                 if real.join(&rel).starts_with(&self.vault) || rel.split('/').any(|part| GENERATED.contains(&part)) {

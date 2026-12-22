@@ -69,6 +69,7 @@ impl WorkspaceVault {
         }
         let mut report = ZipImportReport::default();
         let mut left = MOST_UNPACKED;
+        let mut reader = Reader::default();
         let lock = self.lock()?;
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i).map_err(broken)?;
@@ -113,7 +114,10 @@ impl WorkspaceVault {
                 }
             }
             // The first of `Plan.md`, `Plan 2.md`, ... that is free, unless one of them is this file.
-            let place = numbered(&name).map(|path| (std::fs::read(self.root().join(&path)), path)).find(|(here, _)| here.as_ref().map_or(true, |c| *c == content));
+            let place = numbered(&name).map(|path| (reader.read(&self.root().join(&path)), path)).find(|(here, _)| match here {
+                Ok(here) => *here == content,
+                Err(why) => *why == ReadError::Gone,
+            });
             let (here, free) = place.expect("an endless range");
             if here.is_ok() {
                 report.unchanged_files += 1;
@@ -275,6 +279,16 @@ mod tests {
         assert_eq!(fs::read(dir.path().join(".noura/workspace.yaml")).unwrap(), manifest);
         assert!(!dir.path().join(".rain/privacy.json").exists() && !dir.path().parent().unwrap().join("out.md").exists());
         assert!(vault.import_zip(b"not a zip").is_err());
+    }
+
+    #[test]
+    fn an_import_does_not_take_the_place_of_a_file_it_cannot_read() {
+        let (dir, vault) = vault();
+        let marker = dir.path().join("Notes/.Plan.md.icloud");
+        fs::write(&marker, "x").unwrap();
+        let report = vault.import_zip(&zip_of(&[("Notes/Plan.md", b"from the archive")])).unwrap();
+        assert_eq!(report.paths, ["Notes/Plan 2.md"]);
+        assert!(marker.exists() && !dir.path().join("Notes/Plan.md").exists());
     }
 
     #[test]

@@ -6,6 +6,7 @@
 
 mod cron;
 
+use std::fs::File;
 use std::time::Instant;
 
 use chrono::{DateTime, Duration, Local, SecondsFormat, Utc};
@@ -21,6 +22,7 @@ use workspace_core::{
 pub const ORB_MAX_MEMORY_CHARS: usize = 20_000;
 pub const ORB_MAX_RUNS_PER_HOUR: usize = 20;
 const MOST_MENTIONS: usize = 500;
+const MOST_HITS: usize = 50;
 
 pub const ALLOWED_TOOLS: &[(&str, &str)] = &[
     ("notes__search", "Search notes for the words of the request, or list the notes that changed since the last run"),
@@ -288,6 +290,9 @@ fn some(count: usize, one: &str) -> String {
 
 pub fn run_orb(vault: &WorkspaceVault, id: &str, req: RunOrbRequest) -> Result<RunOrbResponse> {
     let begun = Instant::now();
+    // One run at a time, also of another window, so that none misses the receipt of the last.
+    let turn = File::create(vault.state_dir().join("automations.lock")).map_err(FormatError::from)?;
+    turn.lock().map_err(FormatError::from)?;
     let (orbs, runs) = vault.load_orbs();
     let orb = orbs.into_iter().find(|o| o.id == id).ok_or_else(|| OrbError::NotFound(id.into()))?;
     let trigger = req.trigger.unwrap_or_else(|| if req.heartbeat { "heartbeat" } else { "manual" }.into());
@@ -326,9 +331,10 @@ pub fn run_orb(vault: &WorkspaceVault, id: &str, req: RunOrbRequest) -> Result<R
         if !may("Notes") {
             call("notes__search", false, refused("Notes"));
         } else if let Some(prompt) = &prompt {
-            let hits = vault.search(prompt, 50);
+            let hits = vault.search(prompt, MOST_HITS);
             let titles: Vec<&str> = hits.iter().filter_map(|h| notes.iter().find(|n| n.path == h.path)).map(|n| n.title.as_str()).collect();
-            call("notes__search", true, format!("{} match \"{prompt}\".", some(titles.len(), "note")));
+            let more = if hits.len() == MOST_HITS { "At least " } else { "" };
+            call("notes__search", true, format!("{more}{} match \"{prompt}\".", some(titles.len(), "note")));
             if !titles.is_empty() {
                 findings.push(format!("Notes about this: {}.", names(&titles)));
             }
@@ -514,6 +520,23 @@ mod tests {
         assert_eq!(runs.len(), 2);
         assert_eq!(runs.iter().find(|r| r.id == first.run.id).unwrap().tool_calls.len(), 3);
         assert_eq!(orbs[0].memory_md.matches("(manual)").count(), 2);
+    }
+
+    #[test]
+    fn two_windows_run_one_event_once() {
+        let (_dir, vault) = vault();
+        orb(&vault, "Watch", &["tasks__create"], &["event task.created"]);
+        let windows: Vec<WorkspaceVault> = (0..6).map(|_| WorkspaceVault::open_or_init(vault.root(), "Test").unwrap()).collect();
+        let start = std::sync::Barrier::new(windows.len());
+        let ran: usize = std::thread::scope(|s| {
+            let work = |vault| {
+                start.wait();
+                run_event(vault, "task.created", "tsk_1").into_iter().filter(|r| !r.as_ref().unwrap().deduplicated).count()
+            };
+            let running: Vec<_> = windows.iter().map(|vault| s.spawn(move || work(vault))).collect();
+            running.into_iter().map(|w| w.join().unwrap()).sum()
+        });
+        assert_eq!((ran, vault.load_orbs().1.len()), (1, 1));
     }
 
     #[test]

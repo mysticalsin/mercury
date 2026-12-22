@@ -78,6 +78,9 @@ pub struct NoteItem {
     pub source_app: Option<String>,
     #[serde(default)]
     pub source_ref: Option<String>,
+    /// Marks the text and title that came from the app, to notice what a person changed since.
+    #[serde(skip)]
+    pub source_copy: Option<String>,
     #[serde(default)]
     pub attachments: Vec<NoteAttachment>,
     /// The department this note was last sent to.
@@ -402,6 +405,9 @@ pub fn render_note_markdown(note: &NoteItem) -> String {
     }
     if let Some(sref) = &note.source_ref {
         fm.push_str(&format!("source_ref: {}\n", yaml_scalar(sref)));
+    }
+    if let Some(mark) = &note.source_copy {
+        fm.push_str(&format!("source_copy: {}\n", yaml_scalar(mark)));
     }
     if !note.attachments.is_empty()
         && let Ok(att_json) = serde_json::to_string(&note.attachments)
