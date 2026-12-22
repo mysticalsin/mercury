@@ -295,7 +295,8 @@ pub(crate) fn one(name: &str, value: &str) -> Result<HeaderMap> {
     Ok(HeaderMap::from_iter([(name, header(value)?)]))
 }
 
-pub(crate) fn bearer(token: &str) -> Result<HeaderMap> {
+/// The usual `Authorization: Bearer` header.
+pub fn bearer(token: &str) -> Result<HeaderMap> {
     Ok(HeaderMap::from_iter([(AUTHORIZATION, header(&format!("Bearer {token}"))?)]))
 }
 

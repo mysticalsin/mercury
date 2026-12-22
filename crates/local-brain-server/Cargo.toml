@@ -9,6 +9,7 @@ name = "local-brain"
 path = "src/main.rs"
 
 [dependencies]
+app-directory.workspace = true
 axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
