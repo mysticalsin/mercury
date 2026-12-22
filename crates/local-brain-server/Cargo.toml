@@ -9,6 +9,7 @@ name = "local-brain"
 path = "src/main.rs"
 
 [dependencies]
+agent-engine.workspace = true
 axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
@@ -35,5 +36,6 @@ uuid.workspace = true
 workspace-core = { path = "../workspace-core" }
 
 [dev-dependencies]
+async-trait.workspace = true
 tempfile.workspace = true
 zip.workspace = true

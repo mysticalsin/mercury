@@ -1,0 +1,760 @@
+//! Subscription programs already installed on this computer: Claude Code, Codex, Gemini CLI and
+//! OpenCode. Each runs in its documented headless JSON mode, in an empty private folder, with its
+//! own file, shell and web tools taken away. Mercury's permissions stay the only way to act.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, Command};
+use tokio::sync::OnceCell;
+use tokio_util::sync::CancellationToken;
+
+use crate::decode::{Decoder, Format};
+use crate::prompted::{Reader, conversation, instructions};
+use crate::types::*;
+use crate::wire::u;
+
+/// Longest silence before a run is given up.
+const SILENCE: Duration = Duration::from_secs(600);
+const LOOKUP: Duration = Duration::from_secs(40);
+
+/// What a program may know about the person's setup: where its own sign-in lives and how to reach
+/// the network. API keys and everything else in Mercury's environment stay out.
+const PASSED: [&str; 28] = [
+    "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+    "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME",
+    "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "CODEX_CA_CERTIFICATE", "NIX_SSL_CERT_FILE",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Program {
+    ClaudeCode,
+    Codex,
+    GeminiCli,
+    OpenCode,
+}
+
+impl Program {
+    pub const ALL: [Self; 4] = [Self::ClaudeCode, Self::Codex, Self::GeminiCli, Self::OpenCode];
+
+    fn command(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude",
+            Self::Codex => "codex",
+            Self::GeminiCli => "gemini",
+            Self::OpenCode => "opencode",
+        }
+    }
+
+    fn sign_in(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude auth login",
+            Self::Codex => "codex login",
+            Self::GeminiCli => "gemini",
+            Self::OpenCode => "opencode auth login",
+        }
+    }
+}
+
+/// Where these programs are installed. An app opened from the Dock does not get the shell's PATH.
+pub fn search_path() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> =
+        std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let places = [
+            ".local/bin", ".claude/local", ".npm-global/bin", ".bun/bin", ".opencode/bin", ".volta/bin",
+            "Library/pnpm", ".local/share/pnpm",
+        ];
+        out.extend(places.iter().map(|place| home.join(place)));
+        let versions = std::fs::read_dir(home.join(".nvm/versions/node")).into_iter().flatten().flatten();
+        out.extend(versions.map(|version| version.path().join("bin")));
+    }
+    out.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    out.retain(|place| place.is_absolute());
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|place| seen.insert(place.clone()));
+    out
+}
+
+pub fn find(program: Program, places: &[PathBuf]) -> Option<PathBuf> {
+    places.iter().map(|place| place.join(program.command())).find(|path| runnable(path))
+}
+
+#[cfg(unix)]
+fn runnable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata().is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn runnable(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// Gemini CLI has no command for this. It writes the chosen sign-in to its settings.
+fn gemini_signed_in(home: &Path) -> bool {
+    std::fs::read(home.join(".gemini/settings.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|settings| settings["security"]["auth"]["selectedType"].is_string())
+}
+
+pub struct Cli {
+    name: String,
+    program: Program,
+    binary: PathBuf,
+    places: Vec<PathBuf>,
+    /// Holds one private folder per run.
+    root: PathBuf,
+    /// Codex only: its model list with every tool removed.
+    catalog: OnceCell<Value>,
+}
+
+struct Job {
+    args: Vec<OsString>,
+    env: Vec<(&'static str, OsString)>,
+    input: String,
+    folder: TempDir,
+}
+
+impl Job {
+    fn file(&self, name: &str, content: &str) -> std::io::Result<PathBuf> {
+        let path = self.folder.path().join(name);
+        std::fs::write(&path, content)?;
+        Ok(path)
+    }
+
+    fn args<const N: usize>(&mut self, args: [&str; N]) {
+        self.args.extend(args.map(OsString::from));
+    }
+
+    fn pair(&mut self, flag: &str, value: impl Into<OsString>) {
+        self.args.push(flag.into());
+        self.args.push(value.into());
+    }
+}
+
+/// Ends the program and everything it started, however the run ends.
+struct Group(Child);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.0.id().and_then(|id| rustix::process::Pid::from_raw(id as i32)) {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+        let _ = self.0.start_kill();
+    }
+}
+
+struct Ended {
+    code: Option<i32>,
+    /// The end of what it wrote to its error output.
+    errors: String,
+}
+
+impl Cli {
+    pub fn new(name: &str, program: Program, places: Vec<PathBuf>, root: &Path) -> Option<Self> {
+        let binary = find(program, &places)?;
+        Some(Self { name: name.into(), program, binary, places, root: root.into(), catalog: OnceCell::new() })
+    }
+
+    fn fail(&self, message: impl Into<String>, retryable: bool) -> EngineError {
+        let message: String = message.into().trim().trim_end_matches('.').chars().take(500).collect();
+        EngineError::Provider { provider: self.name.clone(), message, retryable }
+    }
+
+    fn signed_out(&self) -> EngineError {
+        EngineError::SignIn { provider: self.name.clone(), command: self.program.sign_in().into() }
+    }
+
+    /// These programs report most failures as prose.
+    fn explain(&self, message: &str) -> EngineError {
+        let lower = message.to_lowercase();
+        let said = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+        if said(&["401", "unauthorized", "not logged in", "authentication_failed", "set an auth method", "/login", "oauth token"]) {
+            return self.signed_out();
+        }
+        self.fail(if message.trim().is_empty() { "it stopped without an answer" } else { message }, false)
+    }
+
+    fn job(&self) -> Result<Job, EngineError> {
+        let folder = std::fs::create_dir_all(&self.root)
+            .and_then(|()| tempfile::Builder::new().prefix("run-").tempdir_in(&self.root))
+            .map_err(|error| self.fail(format!("its working folder could not be made: {error}"), false))?;
+        Ok(Job { args: Vec::new(), env: Vec::new(), input: String::new(), folder })
+    }
+
+    fn spawn(&self, job: &Job) -> Result<Group, EngineError> {
+        // The program may start `node` or its own helper from beside it.
+        let beside = self.binary.parent().map(Path::to_owned);
+        let path = std::env::join_paths(beside.into_iter().chain(self.places.iter().cloned())).unwrap_or_default();
+        let mut command = Command::new(&self.binary);
+        command
+            .args(&job.args)
+            .env_clear()
+            .envs(PASSED.iter().filter_map(|name| Some((name, std::env::var_os(name)?))))
+            .env("PATH", path)
+            .env("TERM", "dumb")
+            .env("NO_COLOR", "1")
+            .envs(job.env.iter().map(|(name, value)| (name, value)))
+            .current_dir(job.folder.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+        command.spawn().map(Group).map_err(|error| self.fail(format!("it could not be started: {error}"), false))
+    }
+
+    /// Runs the program and hands every JSON line to `read` as it arrives.
+    async fn execute(
+        &self,
+        job: &Job,
+        cancel: &CancellationToken,
+        mut read: impl FnMut(Value) -> Result<(), EngineError>,
+    ) -> Result<Ended, EngineError> {
+        let mut group = self.spawn(job)?;
+        let mut stdin = group.0.stdin.take().expect("piped");
+        let mut stdout = group.0.stdout.take().expect("piped");
+        let mut stderr = group.0.stderr.take().expect("piped");
+        let input = job.input.clone().into_bytes();
+        // Written beside the reading, or a long prompt and a chatty program block each other.
+        tokio::spawn(async move {
+            let _ = stdin.write_all(&input).await;
+        });
+        let errors = tokio::spawn(async move {
+            let mut kept = Vec::new();
+            let mut chunk = [0; 4096];
+            while let Ok(count @ 1..) = stderr.read(&mut chunk).await {
+                kept.extend_from_slice(&chunk[..count]);
+                let extra = kept.len().saturating_sub(4096);
+                kept.drain(..extra);
+            }
+            String::from_utf8_lossy(&kept).into_owned()
+        });
+        let mut decoder = Decoder::new(Format::Lines);
+        let mut chunk = vec![0; 16 * 1024];
+        loop {
+            let count = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+                count = tokio::time::timeout(SILENCE, stdout.read(&mut chunk)) => match count {
+                    Ok(count) => count.unwrap_or(0),
+                    Err(_) => return Err(self.fail("it stopped responding", true)),
+                }
+            };
+            decoder.push(&chunk[..count]);
+            if decoder.overflowed() {
+                return Err(self.fail("it sent a line that is too large", false));
+            }
+            let mut line = decoder.next();
+            if count == 0 {
+                line = decoder.finish();
+            }
+            while let Some(text) = line {
+                // Update notices and the like are not JSON.
+                if let Ok(event) = serde_json::from_str(&text) {
+                    read(event)?;
+                }
+                line = decoder.next();
+            }
+            if count == 0 {
+                break;
+            }
+        }
+        let status = tokio::select! {
+            _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+            status = group.0.wait() => status.ok(),
+        };
+        drop(group);
+        let errors = tokio::time::timeout(Duration::from_secs(1), errors).await;
+        let errors = errors.ok().and_then(Result::ok).unwrap_or_default();
+        Ok(Ended { code: status.and_then(|status| status.code()), errors })
+    }
+
+    /// Runs a short lookup that prints everything at once.
+    async fn lookup(&self, args: &[&str], input: &str) -> Result<(Option<i32>, String), EngineError> {
+        let mut job = self.job()?;
+        job.args = args.iter().map(OsString::from).collect();
+        let mut group = self.spawn(&job)?;
+        let mut stdin = group.0.stdin.take().expect("piped");
+        let mut stdout = group.0.stdout.take().expect("piped");
+        drop(group.0.stderr.take());
+        let work = async {
+            let _ = stdin.write_all(input.as_bytes()).await;
+            drop(stdin);
+            let mut out = Vec::new();
+            let _ = stdout.read_to_end(&mut out).await;
+            let code = group.0.wait().await.ok().and_then(|status| status.code());
+            (code, String::from_utf8_lossy(&out).into_owned())
+        };
+        tokio::time::timeout(LOOKUP, work).await.map_err(|_| self.fail("it did not answer in time", true))
+    }
+
+    /// Asks the program itself whether someone is signed in. Never starts a sign-in.
+    async fn signed_in(&self) -> Result<bool, EngineError> {
+        Ok(match self.program {
+            Program::ClaudeCode => {
+                let (_, out) = self.lookup(&["auth", "status"], "").await?;
+                serde_json::from_str::<Value>(&out).is_ok_and(|status| status["loggedIn"] == true)
+            }
+            Program::Codex => self.lookup(&["login", "status"], "").await?.0 == Some(0),
+            Program::GeminiCli => {
+                let home = std::env::var_os("GEMINI_CLI_HOME").or_else(|| std::env::var_os("HOME"));
+                home.is_some_and(|home| gemini_signed_in(Path::new(&home)))
+            }
+            // It offers models without an account.
+            Program::OpenCode => true,
+        })
+    }
+
+    async fn catalog(&self) -> Result<&Value, EngineError> {
+        self.catalog
+            .get_or_try_init(|| async {
+                let (_, out) = self.lookup(&["debug", "models"], "").await?;
+                let mut catalog: Value = serde_json::from_str(&out)
+                    .map_err(|_| self.fail("this version does not list its models. Update it", false))?;
+                for model in catalog["models"].as_array_mut().into_iter().flatten() {
+                    for (field, value) in [
+                        ("apply_patch_tool_type", Value::Null),
+                        ("shell_type", json!("disabled")),
+                        ("tool_mode", Value::Null),
+                        ("experimental_supported_tools", json!([])),
+                        ("supports_search_tool", json!(false)),
+                        ("multi_agent_version", Value::Null),
+                    ] {
+                        model[field] = value;
+                    }
+                }
+                Ok(catalog)
+            })
+            .await
+    }
+
+    async fn names(&self) -> Result<Vec<String>, EngineError> {
+        let names: Vec<String> = match self.program {
+            Program::ClaudeCode => {
+                let ask = json!({ "type": "control_request", "request_id": "models", "request": { "subtype": "initialize" } });
+                let args = [
+                    "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--tools",
+                    "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
+                    "--no-session-persistence",
+                ];
+                let (_, out) = self.lookup(&args, &format!("{ask}\n")).await?;
+                out.lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .filter(|event| event["type"] == "control_response")
+                    .flat_map(|event| event["response"]["response"]["models"].as_array().cloned().unwrap_or_default())
+                    // The exact model, because an alias moves to another one with an update.
+                    .filter_map(|model| {
+                        model["resolvedModel"].as_str().or_else(|| model["value"].as_str()).map(str::to_owned)
+                    })
+                    .collect()
+            }
+            Program::Codex => {
+                let models = self.catalog().await?["models"].as_array().cloned().unwrap_or_default();
+                let listed = models.iter().filter(|model| model["visibility"] == "list");
+                listed.filter_map(|model| model["slug"].as_str().map(str::to_owned)).collect()
+            }
+            Program::GeminiCli => {
+                let (_, out) = self.lookup(&["models", "list", "-o", "json"], "").await?;
+                let models: Vec<Value> = serde_json::from_str(&out).unwrap_or_default();
+                models.iter().filter_map(|model| model["id"].as_str().map(str::to_owned)).collect()
+            }
+            Program::OpenCode => {
+                let (_, out) = self.lookup(&["models"], "").await?;
+                let line = |line: &str| line.contains('/') && !line.contains(char::is_whitespace);
+                out.lines().map(str::trim).filter(|text| line(text)).map(str::to_owned).collect()
+            }
+        };
+        let mut out = Vec::new();
+        for name in names {
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+        if out.is_empty() {
+            return Err(self.fail("this version does not list its models. Update it", false));
+        }
+        Ok(out)
+    }
+
+    async fn prepare(&self, request: &ChatRequest) -> Result<Job, EngineError> {
+        let mut job = self.job()?;
+        let broken = |error: std::io::Error| self.fail(format!("its working folder is not writable: {error}"), false);
+        let effort = crate::openai::effort(request.effort);
+        let system = job.file("instructions.md", &instructions(&request.system, &request.tools)).map_err(broken)?;
+        job.input = conversation(&request.messages);
+        match self.program {
+            Program::ClaudeCode => {
+                job.args([
+                    "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                    "--include-partial-messages", "--strict-mcp-config", "--disable-slash-commands",
+                    "--no-session-persistence", "--no-chrome",
+                ]);
+                job.pair("--tools", "");
+                job.pair("--setting-sources", "");
+                job.pair("--model", &request.model);
+                job.pair("--system-prompt-file", system);
+                if let Some(effort) = effort {
+                    job.pair("--effort", effort);
+                }
+                let mut content = vec![json!({ "type": "text", "text": job.input })];
+                for block in request.messages.iter().flat_map(|message| &message.blocks) {
+                    if let Block::Image { media_type, data } = block {
+                        content.push(json!({ "type": "image", "source": { "type": "base64", "media_type": media_type, "data": data } }));
+                    }
+                }
+                let message = json!({ "type": "user", "message": { "role": "user", "content": content } });
+                job.input = format!("{message}\n");
+            }
+            Program::Codex => {
+                let catalog = job.file("models.json", &self.catalog().await?.to_string()).map_err(broken)?;
+                job.args([
+                    "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+                    "--sandbox", "read-only",
+                ]);
+                job.pair("-m", &request.model);
+                let quoted = |path: &Path| json!(path.to_string_lossy()).to_string();
+                job.pair("-c", format!("model_catalog_json={}", quoted(&catalog)));
+                job.pair("-c", format!("model_instructions_file={}", quoted(&system)));
+                if let Some(effort) = effort {
+                    job.pair("-c", format!("model_reasoning_effort={effort:?}"));
+                }
+                for setting in [
+                    "web_search=\"disabled\"",
+                    "approval_policy=\"never\"",
+                    "skills.include_instructions=false",
+                    "skills.bundled.enabled=false",
+                    "project_doc_max_bytes=0",
+                ] {
+                    job.pair("-c", setting);
+                }
+                for feature in [
+                    "shell_tool", "unified_exec", "view_image", "multi_agent", "apps", "plugins", "image_generation",
+                    "goals", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "hooks",
+                    "sleep_tool", "tool_suggest", "skill_mcp_dependency_install",
+                ] {
+                    job.pair("-c", format!("features.{feature}=false"));
+                }
+                job.args(["-"]);
+            }
+            Program::GeminiCli => {
+                let settings = json!({
+                    "tools": { "core": [] },
+                    "mcp": { "allowed": [] },
+                    "mcpServers": {},
+                    "skills": { "enabled": false },
+                    "hooksConfig": { "enabled": false },
+                    "privacy": { "usageStatisticsEnabled": false },
+                    "telemetry": { "enabled": false },
+                    "general": { "enableAutoUpdate": false, "enableAutoUpdateNotification": false },
+                });
+                let settings = job.file("settings.json", &settings.to_string()).map_err(broken)?;
+                let policy = "[[rule]]\ntoolName = \"*\"\ndecision = \"deny\"\npriority = 999\n";
+                let policy = job.file("policy.toml", policy).map_err(broken)?;
+                job.args(["-p", "", "-o", "stream-json", "--skip-trust", "-e", "none"]);
+                job.pair("-m", &request.model);
+                job.pair("--admin-policy", policy);
+                job.env = vec![
+                    ("GEMINI_CLI_SYSTEM_SETTINGS_PATH", settings.into()),
+                    ("GEMINI_SYSTEM_MD", system.into()),
+                ];
+            }
+            Program::OpenCode => {
+                let config = json!({
+                    "share": "disabled",
+                    "autoupdate": false,
+                    "agent": { "mercury": {
+                        "mode": "primary",
+                        "prompt": format!("{{file:{}}}", system.display()),
+                        "permission": { "*": "deny" },
+                    }},
+                });
+                job.args(["run", "--pure", "--format", "json", "--title", "Mercury", "--agent", "mercury"]);
+                job.pair("-m", &request.model);
+                job.pair("--dir", job.folder.path().as_os_str().to_owned());
+                job.env = vec![
+                    ("OPENCODE_CONFIG_CONTENT", config.to_string().into()),
+                    ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".into()),
+                    ("OPENCODE_DB", ":memory:".into()),
+                ];
+            }
+        }
+        Ok(job)
+    }
+}
+
+/// What a run has said so far.
+#[derive(Default)]
+struct Progress {
+    usage: Usage,
+    stop: Option<Stop>,
+    finished: bool,
+    /// The latest failure the program mentioned. It counts only if no answer follows.
+    trouble: String,
+}
+
+/// One event of a program, reduced to what matters here.
+enum Said {
+    Nothing,
+    Text(String),
+    Thinking(String),
+    /// It reached for a tool of its own although it was given none.
+    Acted(String),
+    Failed(EngineError),
+}
+
+impl Cli {
+    fn read(&self, event: &Value, progress: &mut Progress) -> Said {
+        let kind = event["type"].as_str().unwrap_or_default();
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        match self.program {
+            Program::ClaudeCode => match kind {
+                "system" if event["subtype"] == "init" => {
+                    let has = |field: &str| event[field].as_array().is_none_or(|list| !list.is_empty());
+                    if has("tools") || has("mcp_servers") {
+                        return Said::Acted("its own tools".into());
+                    }
+                }
+                "system" if event["subtype"] == "api_retry" && event["error"] == "authentication_failed" => {
+                    return Said::Failed(self.signed_out());
+                }
+                "rate_limit_event" if event["rate_limit_info"]["status"] == "rejected" => {
+                    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
+                    let seconds = u(&event["rate_limit_info"]["resetsAt"]).saturating_sub(now).max(1);
+                    return Said::Failed(EngineError::RateLimited { provider: self.name.clone(), seconds });
+                }
+                "stream_event" => {
+                    let delta = &event["event"]["delta"];
+                    match delta["type"].as_str() {
+                        Some("text_delta") => return Said::Text(text(&delta["text"])),
+                        Some("thinking_delta") => return Said::Thinking(text(&delta["thinking"])),
+                        _ => {}
+                    }
+                }
+                "result" => {
+                    if event["is_error"] == true {
+                        return Said::Failed(self.explain(event["result"].as_str().unwrap_or_default()));
+                    }
+                    let seen = &event["usage"];
+                    let cached = u(&seen["cache_read_input_tokens"]);
+                    progress.usage = Usage {
+                        input: u(&seen["input_tokens"]) + cached + u(&seen["cache_creation_input_tokens"]),
+                        output: u(&seen["output_tokens"]),
+                        cached,
+                    };
+                    progress.stop = match event["stop_reason"].as_str() {
+                        Some("max_tokens") => Some(Stop::MaxTokens),
+                        Some("refusal") => Some(Stop::Refused),
+                        _ => None,
+                    };
+                    progress.finished = true;
+                }
+                _ => {}
+            },
+            Program::Codex => match kind {
+                "item.started" | "item.updated" | "item.completed" => {
+                    let item = &event["item"];
+                    match item["type"].as_str().unwrap_or_default() {
+                        "agent_message" if kind == "item.completed" => return Said::Text(text(&item["text"])),
+                        "reasoning" if kind == "item.completed" => return Said::Thinking(text(&item["text"])),
+                        "error" => progress.trouble = text(&item["message"]),
+                        "agent_message" | "reasoning" | "todo_list" => {}
+                        other => return Said::Acted(other.into()),
+                    }
+                }
+                "turn.completed" => {
+                    let seen = &event["usage"];
+                    progress.usage = Usage {
+                        input: u(&seen["input_tokens"]),
+                        output: u(&seen["output_tokens"]),
+                        cached: u(&seen["cached_input_tokens"]),
+                    };
+                    progress.finished = true;
+                }
+                // Also used while it is still reconnecting.
+                "error" => progress.trouble = text(&event["message"]),
+                "turn.failed" => {
+                    let message = event["error"]["message"].as_str().unwrap_or(&progress.trouble);
+                    return Said::Failed(self.explain(message));
+                }
+                _ => {}
+            },
+            Program::GeminiCli => match kind {
+                "message" if event["role"] == "assistant" => return Said::Text(text(&event["content"])),
+                "tool_use" | "tool_result" => return Said::Acted(text(&event["tool_name"])),
+                "error" => progress.trouble = text(&event["message"]),
+                "result" if event["status"] == "success" => {
+                    let seen = &event["stats"];
+                    progress.usage = Usage {
+                        input: u(&seen["input_tokens"]),
+                        output: u(&seen["output_tokens"]),
+                        cached: u(&seen["cached"]),
+                    };
+                    progress.finished = true;
+                }
+                "result" => {
+                    let message = event["error"]["message"].as_str().unwrap_or(&progress.trouble);
+                    return Said::Failed(self.explain(message));
+                }
+                _ => {}
+            },
+            Program::OpenCode => match kind {
+                "text" => return Said::Text(text(&event["part"]["text"])),
+                "reasoning" => return Said::Thinking(text(&event["part"]["text"])),
+                "tool_use" => return Said::Acted(text(&event["part"]["tool"])),
+                "step_finish" => {
+                    let seen = &event["part"]["tokens"];
+                    let cached = u(&seen["cache"]["read"]);
+                    progress.usage += Usage {
+                        input: u(&seen["input"]) + cached + u(&seen["cache"]["write"]),
+                        output: u(&seen["output"]) + u(&seen["reasoning"]),
+                        cached,
+                    };
+                    if event["part"]["reason"] == "length" {
+                        progress.stop = Some(Stop::MaxTokens);
+                    }
+                    progress.finished = true;
+                }
+                "error" => {
+                    let error = &event["error"];
+                    let message = error["data"]["message"].as_str().or(error["name"].as_str()).unwrap_or_default();
+                    return Said::Failed(self.explain(message));
+                }
+                _ => {}
+            },
+        }
+        Said::Nothing
+    }
+}
+
+#[async_trait]
+impl Provider for Cli {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The program runs here, but it sends every question to its provider.
+    fn on_device(&self) -> bool {
+        false
+    }
+
+    async fn models(&self) -> Result<Vec<ModelInfo>, EngineError> {
+        if !self.signed_in().await? {
+            return Err(self.signed_out());
+        }
+        let info = |model: String| ModelInfo {
+            label: format!("{} · {model}", self.name),
+            provider: self.name.clone(),
+            model,
+            on_device: false,
+            tools: true,
+            images: self.program == Program::ClaudeCode,
+        };
+        Ok(self.names().await?.into_iter().map(info).collect())
+    }
+
+    async fn stream(
+        &self,
+        request: &ChatRequest,
+        sink: &(dyn Fn(Delta) + Send + Sync),
+        cancel: &CancellationToken,
+    ) -> Result<Turn, EngineError> {
+        if request.model.is_empty() || request.model.starts_with('-') {
+            return Err(EngineError::UnknownModel { provider: self.name.clone(), model: request.model.clone() });
+        }
+        let pictures = request.messages.iter().flat_map(|message| &message.blocks);
+        if self.program != Program::ClaudeCode && pictures.into_iter().any(|b| matches!(b, Block::Image { .. })) {
+            return Err(self.fail("it cannot be shown images here. Choose another model or remove the image", false));
+        }
+        let job = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+            job = self.prepare(request) => job?,
+        };
+        let mut reader = Reader::new(!request.tools.is_empty());
+        let mut thinking = String::new();
+        let mut progress = Progress::default();
+        let ended = self
+            .execute(&job, cancel, |event| {
+                match self.read(&event, &mut progress) {
+                    Said::Nothing => {}
+                    Said::Text(piece) => {
+                        let shown = reader.push(&piece);
+                        if !shown.is_empty() {
+                            sink(Delta::Text(shown));
+                        }
+                    }
+                    Said::Thinking(piece) => {
+                        thinking.push_str(&piece);
+                        sink(Delta::Thinking(piece));
+                    }
+                    Said::Acted(tool) => {
+                        let message = format!("it tried to use {tool}, which Mercury does not allow. The run was stopped");
+                        return Err(self.fail(message, false));
+                    }
+                    Said::Failed(error) => return Err(error),
+                }
+                Ok(())
+            })
+            .await?;
+        if !progress.finished || ended.code != Some(0) {
+            if self.program == Program::GeminiCli && ended.code == Some(41) {
+                return Err(self.signed_out());
+            }
+            let last = ended.errors.lines().map(str::trim).rfind(|line| !line.is_empty()).unwrap_or_default();
+            return Err(self.explain(if progress.trouble.is_empty() { last } else { &progress.trouble }));
+        }
+        let (answer, held) = reader.finish();
+        if !held.is_empty() {
+            sink(Delta::Text(held));
+        }
+        let mut blocks = Vec::new();
+        if !thinking.is_empty() {
+            blocks.push(Block::Thinking { text: thinking, signature: String::new() });
+        }
+        let called = answer.iter().any(|block| matches!(block, Block::ToolUse { .. }));
+        blocks.extend(answer);
+        let stop = progress.stop.unwrap_or(if called { Stop::ToolUse } else { Stop::End });
+        Ok(Turn { blocks, stop, usage: progress.usage })
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn gemini_cli_lists_models_and_its_sign_in_is_read_from_its_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!gemini_signed_in(dir.path()));
+        std::fs::create_dir(dir.path().join(".gemini")).unwrap();
+        for (settings, signed_in) in [
+            (r#"{"ui":{}}"#, false),
+            (r#"{"security":{"auth":{"selectedType":"oauth-personal"}}}"#, true),
+        ] {
+            std::fs::write(dir.path().join(".gemini/settings.json"), settings).unwrap();
+            assert_eq!(gemini_signed_in(dir.path()), signed_in);
+        }
+
+        let program = dir.path().join("gemini");
+        std::fs::write(&program, "#!/bin/sh\necho '[{\"id\":\"a\"},{\"id\":\"b\"},{\"id\":\"a\"}]'\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = Cli::new("Gemini CLI", Program::GeminiCli, vec![dir.path().to_owned()], dir.path()).unwrap();
+        assert_eq!(cli.names().await.unwrap(), ["a", "b"]);
+    }
+}

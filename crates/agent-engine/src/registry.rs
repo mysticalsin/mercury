@@ -1,0 +1,590 @@
+//! The person's model providers: what is set up, whether it works and which one a label means.
+//! Keys live only in `guard::secrets`. On-device only is enforced here, before a request exists.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+
+use async_trait::async_trait;
+use futures::future::join_all;
+use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
+
+use crate::anthropic::Anthropic;
+use crate::cli::{Cli, Program, find, search_path};
+use crate::compat::{Compat, Flavor};
+use crate::gemini::Gemini;
+use crate::http::is_loopback;
+use crate::ollama::Ollama;
+use crate::openai::OpenAi;
+use crate::types::*;
+
+const FILE: &str = ".rain/providers.json";
+const BETWEEN: &str = " · ";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind {
+    Ollama,
+    LmStudio,
+    Anthropic,
+    #[serde(rename = "openai")]
+    OpenAi,
+    Gemini,
+    #[serde(rename = "openrouter")]
+    OpenRouter,
+    Xai,
+    Groq,
+    #[serde(rename = "deepseek")]
+    DeepSeek,
+    Mistral,
+    /// Any address that speaks Chat Completions.
+    Custom,
+    ClaudeCode,
+    Codex,
+    GeminiCli,
+    #[serde(rename = "opencode")]
+    OpenCode,
+}
+
+impl Kind {
+    pub const ALL: [Self; 15] = [
+        Self::Ollama, Self::LmStudio, Self::Anthropic, Self::OpenAi, Self::Gemini, Self::OpenRouter, Self::Xai,
+        Self::Groq, Self::DeepSeek, Self::Mistral, Self::Custom, Self::ClaudeCode, Self::Codex, Self::GeminiCli,
+        Self::OpenCode,
+    ];
+
+    /// The name people see and its usual address.
+    pub fn defaults(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Ollama => ("Ollama", "http://127.0.0.1:11434"),
+            Self::LmStudio => ("LM Studio", "http://127.0.0.1:1234/v1"),
+            Self::Anthropic => ("Anthropic", "https://api.anthropic.com"),
+            Self::OpenAi => ("OpenAI", "https://api.openai.com/v1"),
+            Self::Gemini => ("Google Gemini", "https://generativelanguage.googleapis.com/v1beta"),
+            Self::OpenRouter => ("OpenRouter", "https://openrouter.ai/api/v1"),
+            Self::Xai => ("xAI", "https://api.x.ai/v1"),
+            Self::Groq => ("Groq", "https://api.groq.com/openai/v1"),
+            Self::DeepSeek => ("DeepSeek", "https://api.deepseek.com"),
+            Self::Mistral => ("Mistral", "https://api.mistral.ai/v1"),
+            Self::Custom => ("Custom", ""),
+            Self::ClaudeCode => ("Claude Code", ""),
+            Self::Codex => ("Codex", ""),
+            Self::GeminiCli => ("Gemini CLI", ""),
+            Self::OpenCode => ("OpenCode", ""),
+        }
+    }
+
+    pub fn program(self) -> Option<Program> {
+        match self {
+            Self::ClaudeCode => Some(Program::ClaudeCode),
+            Self::Codex => Some(Program::Codex),
+            Self::GeminiCli => Some(Program::GeminiCli),
+            Self::OpenCode => Some(Program::OpenCode),
+            _ => None,
+        }
+    }
+
+    pub fn needs_key(self) -> bool {
+        self.program().is_none() && !matches!(self, Self::Ollama | Self::LmStudio | Self::Custom)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Saved {
+    id: String,
+    kind: Kind,
+    name: String,
+    endpoint: String,
+    enabled: bool,
+    order: u32,
+    /// A `guard::secrets` reference, never the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
+}
+
+/// One provider as the settings page sees it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderView {
+    pub id: String,
+    pub kind: Kind,
+    pub name: String,
+    pub endpoint: String,
+    pub enabled: bool,
+    pub order: u32,
+    pub has_key: bool,
+    pub needs_key: bool,
+    pub on_device: bool,
+}
+
+/// A new provider, or changes to the one with this `id`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProviderInput {
+    pub id: Option<String>,
+    pub kind: Option<Kind>,
+    pub name: Option<String>,
+    pub endpoint: Option<String>,
+    pub enabled: Option<bool>,
+    /// An empty string removes the saved key.
+    pub key: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Connected,
+    WrongKey,
+    NoKey,
+    NotRunning,
+    Limited,
+    SignedOut,
+    NotInstalled,
+    /// On-device only is on, so nothing was sent to find out.
+    OnDeviceOnly,
+    Off,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Status {
+    pub id: String,
+    pub name: String,
+    pub state: State,
+    /// One sentence for the person.
+    pub detail: String,
+    pub models: Vec<ModelInfo>,
+}
+
+/// Read before every request, so a change in Settings applies to the next one.
+pub type OnDeviceOnly = Arc<dyn Fn() -> bool + Send + Sync>;
+
+pub struct Registry {
+    root: PathBuf,
+    on_device_only: OnDeviceOnly,
+    places: Vec<PathBuf>,
+    saved: RwLock<Vec<Saved>>,
+    /// Kept between requests because each remembers what its models accept.
+    built: Mutex<HashMap<String, Arc<dyn Provider>>>,
+}
+
+/// Checks the rule at the moment of use. A provider handed out earlier cannot get around it.
+struct Gated {
+    inner: Arc<dyn Provider>,
+    on_device_only: OnDeviceOnly,
+}
+
+impl Gated {
+    fn refusal(&self) -> EngineError {
+        EngineError::OnDeviceOnly { provider: self.inner.name().into() }
+    }
+
+    fn check(&self) -> Result<(), EngineError> {
+        if (self.on_device_only)() && !self.inner.on_device() { Err(self.refusal()) } else { Ok(()) }
+    }
+}
+
+#[async_trait]
+impl Provider for Gated {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn on_device(&self) -> bool {
+        self.inner.on_device()
+    }
+
+    async fn model_on_device(&self, model: &str) -> Result<bool, EngineError> {
+        self.check()?;
+        self.inner.model_on_device(model).await
+    }
+
+    async fn models(&self) -> Result<Vec<ModelInfo>, EngineError> {
+        self.check()?;
+        self.inner.models().await
+    }
+
+    async fn stream(
+        &self,
+        request: &ChatRequest,
+        sink: &(dyn Fn(Delta) + Send + Sync),
+        cancel: &CancellationToken,
+    ) -> Result<Turn, EngineError> {
+        self.check()?;
+        if (self.on_device_only)() {
+            let on_device = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+                on_device = self.inner.model_on_device(&request.model) => on_device?,
+            };
+            if !on_device {
+                return Err(self.refusal());
+            }
+        }
+        self.inner.stream(request, sink, cancel).await
+    }
+}
+
+fn invalid(message: impl Into<String>) -> String {
+    message.into()
+}
+
+fn origin(endpoint: &str) -> Option<url::Origin> {
+    url::Url::parse(endpoint).ok().map(|url| url.origin())
+}
+
+impl Registry {
+    /// `root` is the workspace folder. Without a saved list, the two local servers are set up.
+    pub fn open(root: &Path, on_device_only: OnDeviceOnly) -> Result<Self, String> {
+        Self::open_with(root, on_device_only, search_path())
+    }
+
+    /// Like [`Registry::open`], looking for installed programs only in `places`.
+    pub fn open_with(root: &Path, on_device_only: OnDeviceOnly, places: Vec<PathBuf>) -> Result<Self, String> {
+        let saved = match std::fs::read(root.join(FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|error| format!("The saved model providers could not be read: {error}"))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => [Kind::Ollama, Kind::LmStudio]
+                .into_iter()
+                .zip(0..)
+                .map(|(kind, order)| {
+                    let (name, endpoint) = kind.defaults();
+                    let id = name.to_lowercase().replace(' ', "-");
+                    Saved { id, kind, name: name.into(), endpoint: endpoint.into(), enabled: true, order, key: None }
+                })
+                .collect(),
+            Err(error) => return Err(format!("The saved model providers could not be read: {error}")),
+        };
+        Ok(Self {
+            root: root.into(),
+            on_device_only,
+            places,
+            saved: RwLock::new(saved),
+            built: Mutex::default(),
+        })
+    }
+
+    fn snapshot(&self) -> Vec<Saved> {
+        let mut saved = self.saved.read().expect("providers").clone();
+        saved.sort_by_key(|entry| entry.order);
+        saved
+    }
+
+    /// Writes the list and only then shows it to anyone else.
+    fn store(&self, list: Vec<Saved>, slot: &mut Vec<Saved>) -> Result<(), String> {
+        let path = self.root.join(FILE);
+        let folder = path.parent().expect("inside the workspace");
+        let write = || -> std::io::Result<()> {
+            std::fs::create_dir_all(folder)?;
+            let mut file = tempfile::NamedTempFile::new_in(folder)?;
+            serde_json::to_writer_pretty(&mut file, &list)?;
+            file.as_file().sync_all()?;
+            file.persist(&path)?;
+            Ok(())
+        };
+        write().map_err(|error| format!("The model providers could not be saved: {error}"))?;
+        *slot = list;
+        self.built.lock().expect("built").clear();
+        Ok(())
+    }
+
+    fn view(entry: &Saved) -> ProviderView {
+        ProviderView {
+            id: entry.id.clone(),
+            kind: entry.kind,
+            name: entry.name.clone(),
+            endpoint: entry.endpoint.clone(),
+            enabled: entry.enabled,
+            order: entry.order,
+            has_key: entry.key.is_some(),
+            needs_key: entry.kind.needs_key(),
+            on_device: entry.kind.program().is_none() && is_loopback(&entry.endpoint),
+        }
+    }
+
+    pub fn list(&self) -> Vec<ProviderView> {
+        self.snapshot().iter().map(Self::view).collect()
+    }
+
+    /// Subscription programs found on this computer. Finding one runs nothing.
+    pub fn installed(&self) -> Vec<Kind> {
+        let present = |kind: &Kind| kind.program().is_some_and(|program| find(program, &self.places).is_some());
+        Kind::ALL.into_iter().filter(present).collect()
+    }
+
+    /// Adds or changes a provider. The error is a sentence for the person.
+    pub async fn save(&self, input: ProviderInput) -> Result<ProviderView, String> {
+        let before = match &input.id {
+            Some(id) => {
+                let known = self.snapshot().into_iter().find(|entry| entry.id == *id);
+                Some(known.ok_or_else(|| invalid("This provider no longer exists."))?)
+            }
+            None => None,
+        };
+        let kind = match (&before, input.kind) {
+            (Some(entry), _) => entry.kind,
+            (None, kind) => kind.ok_or_else(|| invalid("Choose a provider."))?,
+        };
+        let (default_name, default_endpoint) = kind.defaults();
+        let text = |new: &Option<String>, old: Option<&String>, usual: &str| {
+            let new = new.as_deref().map(str::trim).filter(|text| !text.is_empty());
+            new.map(str::to_owned).or_else(|| old.cloned()).unwrap_or_else(|| usual.into())
+        };
+        let name = text(&input.name, before.as_ref().map(|entry| &entry.name), default_name);
+        if name.chars().count() > 40 || name.contains('·') || name.chars().any(char::is_control) {
+            return Err(invalid("Use a name of at most 40 characters without the · sign."));
+        }
+        if name.eq_ignore_ascii_case("Local tools") {
+            return Err(invalid("That name is taken by the built-in tools."));
+        }
+        let endpoint = if kind.program().is_some() {
+            String::new()
+        } else {
+            let endpoint = text(&input.endpoint, before.as_ref().map(|entry| &entry.endpoint), default_endpoint);
+            if endpoint.is_empty() {
+                return Err(invalid("Enter the address of the server."));
+            }
+            guard::net::validate_outbound_url_ssrf(&endpoint, true).await?;
+            endpoint.trim_end_matches('/').to_owned()
+        };
+
+        let mut slot = self.saved.write().expect("providers");
+        let mut list = slot.clone();
+        // Looked up again: the address check above gave other changes time to happen.
+        let at = input.id.as_ref().and_then(|id| list.iter().position(|entry| entry.id == *id));
+        if input.id.is_some() && at.is_none() {
+            return Err(invalid("This provider no longer exists."));
+        }
+        let taken = list
+            .iter()
+            .enumerate()
+            .any(|(index, entry)| Some(index) != at && entry.name.to_lowercase() == name.to_lowercase());
+        if taken {
+            return Err(format!("{name} is already set up. Choose another name."));
+        }
+        let mut entry = match at {
+            Some(index) => list[index].clone(),
+            None => {
+                let base = serde_json::to_value(kind).ok().and_then(|kind| kind.as_str().map(str::to_owned));
+                let base = base.unwrap_or_default();
+                let free = |id: &String| list.iter().all(|entry| entry.id != *id);
+                let id = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))).find(free);
+                let order = list.iter().map(|entry| entry.order + 1).max().unwrap_or(0);
+                Saved { id: id.expect("endless"), kind, name: String::new(), endpoint: endpoint.clone(), enabled: true, order, key: None }
+            }
+        };
+        // A saved key belongs to the server it was entered for.
+        if origin(&entry.endpoint) != origin(&endpoint) && entry.key.is_some() && input.key.is_none() {
+            entry.key = None;
+            guard::secrets::delete_secret(&account(&entry.id));
+        }
+        entry.name = name;
+        entry.endpoint = endpoint;
+        entry.enabled = input.enabled.unwrap_or(entry.enabled);
+        match input.key.as_deref().map(str::trim) {
+            Some("") => {
+                entry.key = None;
+                guard::secrets::delete_secret(&account(&entry.id));
+            }
+            Some(key) => entry.key = Some(guard::secrets::seal_secret(&self.root, &account(&entry.id), key)?),
+            None => {}
+        }
+        let view = Self::view(&entry);
+        match at {
+            Some(index) => list[index] = entry,
+            None => list.push(entry),
+        }
+        self.store(list, &mut slot)?;
+        Ok(view)
+    }
+
+    pub fn remove(&self, id: &str) -> Result<(), String> {
+        let mut slot = self.saved.write().expect("providers");
+        let mut list = slot.clone();
+        list.retain(|entry| entry.id != id);
+        if list.len() == slot.len() {
+            return Err(invalid("This provider no longer exists."));
+        }
+        self.store(list, &mut slot)?;
+        guard::secrets::delete_secret(&account(id));
+        Ok(())
+    }
+
+    /// Puts the providers in this order. Ones that are not named keep their place after them.
+    pub fn reorder(&self, ids: &[String]) -> Result<(), String> {
+        let mut slot = self.saved.write().expect("providers");
+        let mut list = slot.clone();
+        list.sort_by_key(|entry| (ids.iter().position(|id| *id == entry.id).unwrap_or(usize::MAX), entry.order));
+        for (entry, order) in list.iter_mut().zip(0..) {
+            entry.order = order;
+        }
+        self.store(list, &mut slot)
+    }
+
+    fn build(&self, entry: &Saved) -> Result<Arc<dyn Provider>, EngineError> {
+        if let Some(known) = self.built.lock().expect("built").get(&entry.id) {
+            return Ok(known.clone());
+        }
+        let key = match &entry.key {
+            Some(sealed) => Some(
+                guard::secrets::open_secret(&self.root, sealed)
+                    .map_err(|_| EngineError::Auth { provider: entry.name.clone() })?,
+            ),
+            None => None,
+        };
+        let (name, base) = (entry.name.as_str(), entry.endpoint.as_str());
+        let inner: Arc<dyn Provider> = match entry.kind {
+            Kind::Ollama => Arc::new(Ollama::new(name, base, key)?),
+            Kind::Anthropic => Arc::new(Anthropic::new(name, base, key)?),
+            Kind::OpenAi => Arc::new(OpenAi::new(name, base, key)?),
+            Kind::Gemini => Arc::new(Gemini::new(name, base, key)?),
+            Kind::LmStudio => Arc::new(Compat::new(name, base, key, Flavor::LmStudio)?),
+            Kind::OpenRouter => Arc::new(Compat::new(name, base, key, Flavor::OpenRouter)?),
+            Kind::Xai | Kind::Groq | Kind::DeepSeek | Kind::Mistral | Kind::Custom => {
+                Arc::new(Compat::new(name, base, key, Flavor::Plain)?)
+            }
+            Kind::ClaudeCode | Kind::Codex | Kind::GeminiCli | Kind::OpenCode => {
+                let program = entry.kind.program().expect("a program");
+                let cli = Cli::new(name, program, self.places.clone(), &self.root.join(".rain/runs"));
+                Arc::new(cli.ok_or_else(|| EngineError::NotConfigured { label: name.into() })?)
+            }
+        };
+        let gated: Arc<dyn Provider> = Arc::new(Gated { inner, on_device_only: self.on_device_only.clone() });
+        self.built.lock().expect("built").insert(entry.id.clone(), gated.clone());
+        Ok(gated)
+    }
+
+    /// The provider and model a label such as `Ollama · qwen3:0.6b` stands for. Nothing is sent.
+    pub fn provider(&self, label: &str) -> Result<(Arc<dyn Provider>, String), EngineError> {
+        let unknown = || EngineError::NotConfigured { label: label.into() };
+        let (name, model) = label.split_once(BETWEEN).ok_or_else(unknown)?;
+        let entry = self.snapshot().into_iter().find(|entry| entry.enabled && entry.name == name);
+        let provider = self.build(&entry.ok_or_else(unknown)?)?;
+        if (self.on_device_only)() && !provider.on_device() {
+            return Err(EngineError::OnDeviceOnly { provider: name.into() });
+        }
+        Ok((provider, model.into()))
+    }
+
+    async fn check(&self, entry: &Saved) -> Status {
+        let status = |state, detail: String, models| Status {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            state,
+            detail,
+            models,
+        };
+        if !entry.enabled {
+            return status(State::Off, format!("{} is off.", entry.name), vec![]);
+        }
+        if entry.kind.needs_key() && entry.key.is_none() {
+            return status(State::NoKey, format!("Add a key to use {}.", entry.name), vec![]);
+        }
+        let found = match self.build(entry) {
+            Ok(provider) => provider.models().await,
+            Err(error) => Err(error),
+        };
+        match found {
+            Ok(models) if (self.on_device_only)() => {
+                let kept: Vec<_> = models.into_iter().filter(|model| model.on_device).collect();
+                status(State::Connected, count(kept.len()), kept)
+            }
+            Ok(models) => status(State::Connected, count(models.len()), models),
+            Err(error) => {
+                let state = match &error {
+                    EngineError::Auth { .. } => State::WrongKey,
+                    EngineError::Unreachable { .. } => State::NotRunning,
+                    EngineError::RateLimited { .. } => State::Limited,
+                    EngineError::SignIn { .. } => State::SignedOut,
+                    EngineError::NotConfigured { .. } => State::NotInstalled,
+                    EngineError::OnDeviceOnly { .. } => State::OnDeviceOnly,
+                    _ => State::Failed,
+                };
+                status(state, error.to_string(), vec![])
+            }
+        }
+    }
+
+    /// Asks one provider for its models, which also proves the key. No prompt is sent.
+    pub async fn status(&self, id: &str) -> Option<Status> {
+        let entry = self.snapshot().into_iter().find(|entry| entry.id == id)?;
+        Some(self.check(&entry).await)
+    }
+
+    /// Every provider's status, in the person's order.
+    pub async fn statuses(&self) -> Vec<Status> {
+        let saved = self.snapshot();
+        join_all(saved.iter().map(|entry| self.check(entry))).await
+    }
+
+    /// Every model that can be chosen now, in the person's order.
+    pub async fn models(&self) -> Vec<ModelInfo> {
+        self.statuses().await.into_iter().flat_map(|status| status.models).collect()
+    }
+}
+
+fn account(id: &str) -> String {
+    format!("model_provider_{id}")
+}
+
+fn count(models: usize) -> String {
+    match models {
+        0 => "Connected, but it has no models.".into(),
+        1 => "Connected with 1 model.".into(),
+        many => format!("Connected with {many} models."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// A remote provider that counts how often it is reached at all.
+    #[derive(Default)]
+    struct Remote(AtomicUsize);
+
+    #[async_trait]
+    impl Provider for Remote {
+        fn name(&self) -> &str {
+            "Remote"
+        }
+        fn on_device(&self) -> bool {
+            false
+        }
+        async fn models(&self) -> Result<Vec<ModelInfo>, EngineError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![])
+        }
+        async fn stream(
+            &self,
+            _: &ChatRequest,
+            _: &(dyn Fn(Delta) + Send + Sync),
+            _: &CancellationToken,
+        ) -> Result<Turn, EngineError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(EngineError::Cancelled)
+        }
+    }
+
+    #[tokio::test]
+    async fn on_device_only_never_reaches_a_remote_provider() {
+        let remote = Arc::new(Remote::default());
+        let request = ChatRequest {
+            model: "m".into(),
+            system: String::new(),
+            messages: vec![],
+            tools: vec![],
+            effort: Effort::Auto,
+            max_tokens: 1,
+        };
+        for (only, reached) in [(true, 0), (false, 2)] {
+            let gated = Gated { inner: remote.clone(), on_device_only: Arc::new(move || only) };
+            let _ = gated.models().await;
+            let _ = gated.stream(&request, &|_| {}, &CancellationToken::new()).await;
+            assert_eq!(remote.0.load(Ordering::SeqCst), reached);
+        }
+    }
+}

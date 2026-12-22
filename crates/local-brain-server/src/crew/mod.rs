@@ -3,6 +3,7 @@
 mod events;
 mod guard;
 pub mod launch;
+pub mod models;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,6 +17,8 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use crew_core::exports::Dispatcher;
 use crew_core::local_sessions::{self, Client, Contact};
+use crew_core::model_run::Models;
+use crew_core::worker::Worker;
 use crew_core::{Config, Ctx, Error, Result, Store, workspaces};
 use rusqlite::Connection;
 use serde::de::DeserializeOwned;
@@ -135,8 +138,10 @@ impl CrewState {
     }
 
     /// Work that continues between requests.
-    pub fn start(&self) -> Background {
-        Background { exports: Dispatcher::start(self.store.clone()), worker: start_worker(self.store.clone()) }
+    pub fn start(&self, models: Arc<dyn Models>) -> Background {
+        let worker = Worker::new(self.store.clone(), models);
+        worker.start();
+        Background { exports: Dispatcher::start(self.store.clone()), worker }
     }
 
     /// Ends open streams and this local session.
@@ -150,20 +155,14 @@ impl CrewState {
 
 pub struct Background {
     exports: Dispatcher,
-    worker: Box<dyn FnOnce() + Send>,
+    worker: Arc<Worker>,
 }
 
 impl Background {
     pub fn stop(self) {
-        (self.worker)();
+        self.worker.stop();
         self.exports.stop();
     }
-}
-
-/// Runs queued jobs and returns what stops them. Connect the worker here:
-/// `let worker = Worker::new(store, models); worker.start(); Box::new(move || worker.stop())`.
-fn start_worker(_store: Arc<Store>) -> Box<dyn FnOnce() + Send> {
-    Box::new(|| {})
 }
 
 /// The workspace routes and, for every other path, the interface files. Everything needs the token.

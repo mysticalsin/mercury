@@ -110,7 +110,7 @@ export function SettingsView({
   // LLM config
   const [provider, setProvider] = useState("rust-local");
   const [endpoint, setEndpoint] = useState("http://127.0.0.1:11434");
-  const [model, setModel] = useState("llama3.2");
+  const [model, setModel] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [savingLlm, setSavingLlm] = useState(false);
 
@@ -583,7 +583,15 @@ export function SettingsView({
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                 <label className="field">
                   <span className="field-label">Inference engine</span>
-                  <select className="select" value={provider} onChange={(e) => setProvider(e.target.value)}>
+                  <select
+                    className="select"
+                    value={provider}
+                    onChange={(e) => {
+                      setProvider(e.target.value);
+                      const local = status?.localLlms.find((l) => l.id === e.target.value);
+                      if (local) setEndpoint(local.endpoint);
+                    }}
+                  >
                     <option value="rust-local">Rust Local Engine (100% Offline)</option>
                     <option value="ollama">Ollama (On-Device Local Models)</option>
                     <option value="lmstudio">LM Studio (Local OpenAI-Compatible)</option>
@@ -597,10 +605,14 @@ export function SettingsView({
                     type="text"
                     className="input"
                     spellCheck={false}
-                    placeholder="qwen2.5, llama3.2, claude-3-7-sonnet-latest"
+                    placeholder="Exact name of the model"
+                    list="known-models"
                     value={model}
                     onChange={(e) => setModel(e.target.value)}
                   />
+                  <datalist id="known-models">
+                    {status?.localLlms.find((l) => l.id === provider)?.models.map((m) => <option key={m} value={m} />)}
+                  </datalist>
                 </label>
               </div>
 

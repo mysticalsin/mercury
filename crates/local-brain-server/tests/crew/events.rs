@@ -7,10 +7,10 @@ use tokio::time::timeout;
 
 use crate::case::{Case, OTHER, OWNER, Server};
 
-struct Feed(Response, String);
+pub struct Feed(Response, String);
 
 impl Feed {
-    async fn open(server: &Server) -> Self {
+    pub async fn open(server: &Server) -> Self {
         let reply = server.try_get("/api/events").await;
         assert_eq!(reply.headers()["content-type"], "text/event-stream");
         let mut feed = Self(reply, String::new());
@@ -19,7 +19,7 @@ impl Feed {
     }
 
     /// The next event, or `None` when the stream ended.
-    async fn next(&mut self) -> Option<(String, Value)> {
+    pub async fn next(&mut self) -> Option<(String, Value)> {
         loop {
             if let Some((frame, rest)) = self.1.split_once("\n\n") {
                 let field = |name: &str| frame.lines().find_map(|line| line.strip_prefix(name)).map(str::trim);

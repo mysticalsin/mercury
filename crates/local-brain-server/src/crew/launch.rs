@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 
 use axum::Router;
 use base64::Engine;
@@ -17,7 +17,9 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::json;
 use tokio::net::TcpListener;
 
+use super::models::Providers;
 use super::{CrewState, router};
+use crate::llm::open_registry;
 
 #[derive(Args, Debug)]
 pub struct Flags {
@@ -92,9 +94,13 @@ fn origins(urls: &[String]) -> Result<Vec<String>> {
     urls.iter().map(|url| validate_address(url)).collect()
 }
 
-/// Ollama models named in `MERCURY_OLLAMA_MODELS`, separated by commas.
+/// Ollama models named in `MERCURY_OLLAMA_MODELS`, separated by commas. Without it, Mercury looks for models itself.
+pub(super) fn named_models() -> Option<String> {
+    std::env::var("MERCURY_OLLAMA_MODELS").ok()
+}
+
 fn models() -> Vec<String> {
-    model_status::labels(std::env::var("MERCURY_OLLAMA_MODELS").unwrap_or_default().split(','))
+    model_status::labels(named_models().unwrap_or_default().split(','))
 }
 
 impl Flags {
@@ -164,16 +170,19 @@ pub fn beside_vault(vault: &Path, port: u16, ui: Option<PathBuf>) -> Result<(Cre
 }
 
 pub async fn run(flags: Flags, vault: Option<PathBuf>) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let config = flags.config(vault).map_err(|error| error.message)?;
-    let db = match flags.db {
+    let db = match flags.db.clone() {
         Some(path) => path,
         None => home().map_err(|error| error.message)?.join(".mercury-local/workspace.sqlite"),
     };
+    let root = vault.clone().or_else(|| db.parent().map(Path::to_path_buf)).unwrap_or_default();
+    let config = flags.config(vault).map_err(|error| error.message)?;
+    let registry = Arc::new(open_registry(&root)?);
+    let providers = Providers::new(move || Ok(registry.clone()));
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, flags.port)).await?;
     let port = listener.local_addr()?.port();
     let token = token().map_err(|error| error.message)?;
     let state = CrewState::open(db, config, port, &token).map_err(|error| error.message)?;
-    serve(listener, router(state.clone(), flags.ui_dir), state, &token).await
+    serve(listener, router(state.clone(), flags.ui_dir), state, providers, &token).await
 }
 
 /// Serve until the process is asked to stop. Prints the address to open once requests are answered.
@@ -181,9 +190,12 @@ pub async fn serve(
     listener: TcpListener,
     app: Router,
     state: CrewState,
+    providers: Arc<Providers>,
     token: &str,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let background = state.start();
+    let background = state.start(providers.clone());
+    let store = state.store.clone();
+    tokio::spawn(async move { providers.refresh(&store.config).await });
     let port = listener.local_addr()?.port();
     println!("{}", json!({"url": format!("http://127.0.0.1:{port}/?k={token}")}));
     let closing = state.clone();

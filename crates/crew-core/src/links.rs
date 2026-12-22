@@ -5,7 +5,6 @@
 
 use std::collections::HashSet;
 
-use rusqlite::params;
 use serde_json::{Value, json};
 use url::Url;
 

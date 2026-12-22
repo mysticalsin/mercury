@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use local_brain_server::crew::launch;
+use local_brain_server::crew::models::Providers;
 use local_brain_server::{AppState, build_router};
 use mcp_server::connect::{detect_clients, install_client_config};
 use mcp_server::run_stdio_server;
@@ -128,7 +129,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &vault.root().display().to_string(),
                 "http://127.0.0.1:47200",
             );
-            let llms = local_brain_server::llm::probe_local_llms().await;
+            let registry = local_brain_server::llm::open_registry(vault.root())?;
+            let llms = local_brain_server::llm::probe_local_llms(&registry).await;
             println!("=== Rain Local Brain Doctor ===");
             println!("Vault   : {}", ov.workspace_path);
             println!(
@@ -168,10 +170,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let public_url = format!("http://{host}:{port}");
             let (crew, workspace, token) = launch::beside_vault(vault.root(), port, static_dir)?;
             let state = AppState::new(vault, bin, public_url.clone());
+            let providers = Providers::new({
+                let state = state.clone();
+                move || state.registry()
+            });
             let app = build_router(state, None).merge(workspace);
             tracing::info!("Rain Local Brain listening on {public_url}");
             tracing::info!("Streamable HTTP MCP endpoint: {public_url}/mcp");
-            launch::serve(listener, app, crew, &token).await?;
+            launch::serve(listener, app, crew, providers, &token).await?;
         }
     }
 

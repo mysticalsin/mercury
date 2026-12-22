@@ -6,11 +6,13 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 pub const OLLAMA: &str = "http://127.0.0.1:11434";
+/// Answers from saved sources without a model.
+pub const LOCAL: &str = "Local tools";
 const PREFIX: &str = "Ollama · ";
 
 /// The model labels offered to agents: `Local tools`, then each named Ollama model once.
 pub fn labels<'a>(ollama: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut labels = vec!["Local tools".to_string()];
+    let mut labels = vec![LOCAL.to_string()];
     for name in ollama.into_iter().map(str::trim).filter(|name| !name.is_empty()) {
         let label = format!("{PREFIX}{name}");
         if !labels.contains(&label) {

@@ -389,8 +389,11 @@ async fn api_ask_mind(
     Json(req): Json<AskMindRequest>,
 ) -> Response {
     let vault = st.current_vault();
-    let llm_cfg = st.llm_config.read().expect("llm lock").clone();
-    match ask_mind(&vault, &llm_cfg, req).await {
+    let answered = match st.registry() {
+        Ok(registry) => ask_mind(&vault, &registry, req).await,
+        Err(error) => Err(error),
+    };
+    match answered {
         Ok((thread, reply)) => Json(json!({ "ok": true, "thread": thread, "reply": reply })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
