@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crew_core::{Entry, Worker, jobs};
-use jobs_base::{Crew, FIXTURE, Scripted, rev};
+use jobs_base::{Crew, FIXTURE, Reply, Scripted, rev};
 use serde_json::{Value, json};
 
 /// A repeatable sequence, different for every window.
@@ -31,12 +31,11 @@ struct Studio {
 }
 
 impl Studio {
-    /// One random step of one window. A refusal, for instance of a stale card, is an ordinary outcome.
-    fn act(&self, dice: &mut Dice) {
+    /// One random step of a window that shows `seen`, which may be out of date. A refusal is then right.
+    fn act(&self, dice: &mut Dice, seen: &[Entry]) {
         let c = &self.c;
-        let all = c.items("job");
         let pick = |dice: &mut Dice, wanted: &dyn Fn(&Entry) -> bool| {
-            let found: Vec<&Entry> = all.iter().filter(|job| wanted(job)).collect();
+            let found: Vec<&Entry> = seen.iter().filter(|job| wanted(job)).collect();
             (!found.is_empty()).then(|| found[dice.roll(found.len())].clone())
         };
         let card = |job: &Entry| job.text("status") == "waiting";
@@ -103,6 +102,9 @@ fn random_decisions_stops_and_restarts_only_ever_apply_what_was_approved() {
     threads.extend((0..5).map(|n| c.hire(&format!("Analyst {n}"), json!({"model": FIXTURE})).1));
     let studio = Studio { c, threads, names: AtomicU64::new(0), approved: Mutex::default(), done: AtomicBool::new(false) };
     let c = &studio.c;
+    // Every other call stays out until it is stopped or the dispatcher restarts.
+    let replies = (0..200).map(|n| if n % 2 == 0 { Reply::Hang } else { Reply::Text("Done") });
+    c.script.replies.lock().unwrap().extend(replies);
     let mut worker = c.worker.clone();
     worker.start();
     std::thread::scope(|scope| {
@@ -112,12 +114,20 @@ fn random_decisions_stops_and_restarts_only_ever_apply_what_was_approved() {
                 let studio = &studio;
                 scope.spawn(move || {
                     let mut dice = Dice(seed);
-                    (0..60).for_each(|_| studio.act(&mut dice));
+                    for _ in 0..15 {
+                        let seen = studio.c.items("job");
+                        (0..4).for_each(|_| studio.act(&mut dice, &seen));
+                    }
                 })
             })
             .collect();
-        while windows.iter().any(|window| !window.is_finished()) {
+        let mut last = false;
+        while !last {
             std::thread::sleep(Duration::from_millis(150));
+            last = windows.iter().all(|window| window.is_finished());
+            if last {
+                c.script.replies.lock().unwrap().clear();
+            }
             worker.stop();
             worker = Worker::new(c.store.clone(), Arc::new(Scripted(c.script.clone())));
             worker.start();

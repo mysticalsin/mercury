@@ -155,3 +155,17 @@ fn a_decision_no_feature_can_apply_is_refused_instead_of_saved_as_a_page() {
     }
     assert!(c.items("artifact").is_empty());
 }
+
+#[test]
+fn a_save_needs_the_decision_that_its_permission_asks_for() {
+    let c = Crew::new();
+    for (permission, decision) in
+        [("Ask me first", ""), ("Ask me first", "policy"), ("Ask me first", "denied"), ("Read only", "approved")]
+    {
+        let card = c.advance(&c.send("/page Trail | Text"));
+        let fields = json!({"permission": permission, "decision": decision, "phase": "apply", "status": "running"});
+        let done = c.advance(&c.change(&card, fields));
+        assert_eq!((done.text("status"), done.text("result")), ("failed", "Approval required."));
+    }
+    assert!(c.items("artifact").is_empty());
+}
