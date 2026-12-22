@@ -72,11 +72,24 @@ async fn a_real_model_calls_a_tool_waits_for_approval_and_uses_the_result() {
     let limits = Limits { answer: 200, ..Limits::default() };
     let cancel = CancellationToken::new();
     let system = "Use the weather tool to answer questions about the weather. Then answer in one sentence.";
-    let mut transcript =
-        Transcript { messages: vec![Message::text(Role::User, "What is the weather in Paris?")], ..Transcript::default() };
-    let outcome =
-        run(&provider, system, "qwen2.5:1.5b", Effort::Auto, &mut transcript, &host, &limits, &cancel).await;
-    let Outcome::NeedsApproval(call) = outcome else { panic!("{outcome:?}") };
+    // This small model often says it will look and then sends no call, also without Mercury in
+    // between. That is its choice, so it is asked again, a few times at most.
+    let mut asked = None;
+    for _ in 0..8 {
+        let mut transcript = Transcript {
+            messages: vec![Message::text(Role::User, "What is the weather in Paris?")],
+            ..Transcript::default()
+        };
+        match run(&provider, system, "qwen2.5:1.5b", Effort::Auto, &mut transcript, &host, &limits, &cancel).await {
+            Outcome::NeedsApproval(call) => {
+                asked = Some((transcript, call));
+                break;
+            }
+            Outcome::Done(text) => println!("no call from the model: {text:?}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    let (transcript, call) = asked.expect("a call within eight tries");
     println!("asks for {call:?}");
     let mut transcript: Transcript = serde_json::from_str(&serde_json::to_string(&transcript).unwrap()).unwrap();
     approve(&call.id, &mut transcript, &host, &limits, &cancel).await.unwrap();
