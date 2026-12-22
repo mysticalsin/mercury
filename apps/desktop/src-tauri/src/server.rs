@@ -45,11 +45,11 @@ impl Home {
 pub struct Running(Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>>);
 
 impl Running {
-    /// Lets running work save its state. The app does not wait for longer than a few seconds.
+    /// Lets running work save its state. A speech model needs up to 10 seconds to let go, and the app waits a little longer than that.
     pub fn stop(&self) {
         let Some((stop, served)) = self.0.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
         let _ = stop.send(());
-        let ended = async { tokio::time::timeout(Duration::from_secs(5), served).await };
+        let ended = async { tokio::time::timeout(Duration::from_secs(12), served).await };
         if tauri::async_runtime::block_on(ended).is_err() {
             tracing::warn!("the local server did not stop in time");
         }

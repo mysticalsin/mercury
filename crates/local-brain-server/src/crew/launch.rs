@@ -16,6 +16,7 @@ use regex::Regex;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::json;
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 use workspace_core::WorkspaceVault;
 
 use super::models::Providers;
@@ -174,6 +175,8 @@ pub struct Mercury {
     app: Router,
     state: CrewState,
     providers: Arc<Providers>,
+    /// Speech comes with the vault.
+    voice: Option<Arc<voice::Voice>>,
     token: String,
 }
 
@@ -193,8 +196,9 @@ impl Mercury {
             let vault = vault.clone();
             move || vault.registry()
         });
+        let voice = Some(vault.voice.clone());
         let app = behind_sign_in(&state, build_router(vault, None)).merge(router(state.clone(), ui));
-        Ok(Self { app, state, providers, token })
+        Ok(Self { app, state, providers, voice, token })
     }
 
     pub fn token(&self) -> &str {
@@ -203,17 +207,23 @@ impl Mercury {
 
     /// Serves until `stop` resolves, then lets the background work end.
     pub async fn serve(self, listener: TcpListener, stop: impl Future<Output = ()> + Send + 'static) -> Outcome {
-        let Self { app, state, providers, .. } = self;
+        let Self { app, state, providers, voice, .. } = self;
         let background = state.start(providers.clone());
         let store = state.store.clone();
         tokio::spawn(async move { providers.refresh(&store.config).await });
+        let (silent, speech) = oneshot::channel();
         let stop = async move {
             stop.await;
+            // First, because an answer still being heard would keep the server open.
+            let _ = silent.send(tokio::task::spawn_blocking(move || voice.inspect(|voice| voice.close())));
             // Streams end here, so the server does not wait for them.
             state.close();
         };
         let served = axum::serve(listener, app).with_graceful_shutdown(stop).await;
         tokio::task::spawn_blocking(move || background.stop()).await?;
+        if let Ok(speech) = speech.await {
+            speech.await?;
+        }
         Ok(served?)
     }
 
@@ -240,7 +250,7 @@ pub async fn run(flags: Flags, vault: Option<PathBuf>) -> Outcome {
     let token = token().map_err(|error| error.message)?;
     let state = CrewState::open(db, config, port, &token).map_err(|error| error.message)?;
     let app = router(state.clone(), flags.ui_dir);
-    Mercury { app, state, providers, token }.serve_process(listener).await
+    Mercury { app, state, providers, voice: None, token }.serve_process(listener).await
 }
 
 async fn stopped() {
@@ -262,6 +272,8 @@ async fn stopped() {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
 
     fn folder(specs: &[&str]) -> Result<BTreeMap<String, PathBuf>> {
@@ -311,6 +323,41 @@ mod tests {
         assert!(file.is_absolute());
         let refused = workspace_file(file.parent().unwrap().parent().unwrap()).unwrap_err();
         assert_eq!(refused.message, "Choose a vault outside the application support folder.");
+    }
+
+    /// Remembers that it was closed.
+    struct Ear(Arc<AtomicBool>);
+
+    impl voice::Engine for Ear {
+        fn choose(&self, _: Option<&str>, _: &str) -> voice::Result<String> {
+            Err(voice::Error::Cancelled)
+        }
+        fn open(&self, _: &str, _: &str, _: voice::CancellationToken) -> voice::Result<Box<dyn voice::Recognizer>> {
+            Err(voice::Error::Cancelled)
+        }
+        fn close(&self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[tokio::test]
+    async fn stopping_frees_the_speech_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config = Config { user: workspaces::LOCAL.into(), ..Config::default() };
+        let closed = Arc::new(AtomicBool::new(false));
+        let models = voice::Models::new(dir.path().join("models"));
+        let speech = voice::Voice::with(dir.path().join("voice"), models, Arc::new(Ear(closed.clone())));
+        let mercury = Mercury {
+            app: Router::new(),
+            state: CrewState::open(dir.path().join("workspace.sqlite"), config, port, "token").unwrap(),
+            providers: Providers::new(|| Err("No models here.".into())),
+            voice: Some(speech),
+            token: "token".into(),
+        };
+        mercury.serve(listener, async {}).await.unwrap();
+        assert!(closed.load(Ordering::Relaxed));
     }
 
     #[cfg(unix)]
