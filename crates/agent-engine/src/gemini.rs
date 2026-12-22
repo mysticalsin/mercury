@@ -194,7 +194,7 @@ impl Provider for Gemini {
         let mut open: BTreeMap<u64, Step> = BTreeMap::new();
         while let Some(event) = frames.next().await? {
             match event["event_type"].as_str().unwrap_or_default() {
-                "step.start" => {
+                "step.start" if event["step"].is_object() => {
                     let step = Step { value: event["step"].clone(), text: String::new(), arguments: String::new() };
                     open.insert(u(&event["index"]), step);
                 }

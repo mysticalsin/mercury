@@ -81,9 +81,10 @@ pub async fn run(
                 transcript.steps
             ));
         }
-        let used = transcript.usage.input + transcript.usage.output;
+        let used = transcript.usage.input + transcript.usage.output + transcript.unreported;
         if used >= limits.tokens {
-            return limit(format!("Stopped after using {used} tokens, the limit for one run."));
+            let about = if transcript.unreported > 0 { "about " } else { "" };
+            return limit(format!("Stopped after using {about}{used} tokens, the limit for one run."));
         }
         let request = ChatRequest {
             model: model.into(),
@@ -99,11 +100,25 @@ pub async fn run(
         };
         transcript.steps += 1;
         transcript.usage += turn.usage;
+        if turn.usage == Usage::default() {
+            transcript.unreported += guess(&request, &turn);
+        }
         host.event(RunEvent::Usage(transcript.usage));
         if let Some(outcome) = take(provider.name(), turn, transcript) {
             return outcome;
         }
     }
+}
+
+/// Tokens read and written, at about four bytes each. Pictures do not count by their size.
+fn guess(request: &ChatRequest, turn: &Turn) -> u64 {
+    let size = |blocks: &[Block]| -> usize {
+        let written = blocks.iter().filter(|block| !matches!(block, Block::Image { .. }));
+        written.map(|block| json!(block).to_string().len()).sum()
+    };
+    let read: usize = request.messages.iter().map(|message| size(&message.blocks)).sum();
+    let bytes = request.system.len() + json!(request.tools).to_string().len() + read + size(&turn.blocks);
+    bytes as u64 / 4
 }
 
 /// Adds a finished turn to the transcript. Returns the outcome unless tools have to run first.
