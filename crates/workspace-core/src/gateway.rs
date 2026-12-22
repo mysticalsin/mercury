@@ -1,7 +1,5 @@
-//! Enterprise Department Routing Rules & Apple Notes Smart Folders.
-//! Persisted cleanly under `.rain/routing_rules.json` and `.rain/smart_folders.json`.
-//! Strictly matches notes and meetings against ONLY the caller's authorized Enterprise
-//! department brain IDs so cross-department routing leaks are impossible.
+//! Rules that suggest a department brain for a note or meeting, and smart folders. A rule
+//! can only suggest a brain the signed-in person may contribute to.
 
 use std::fs;
 use std::path::Path;
@@ -10,7 +8,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::format::NoteItem;
+use crate::format::{NoteItem, atomic_write};
 use crate::meetings::MeetingRecord;
 
 const RULES_PATH: &str = ".rain/routing_rules.json";
@@ -93,12 +91,8 @@ pub fn load_routing_rules(vault_root: &Path) -> Vec<DepartmentRoutingRule> {
 }
 
 pub fn save_routing_rules(vault_root: &Path, rules: &[DepartmentRoutingRule]) -> Result<(), String> {
-    let p = vault_root.join(RULES_PATH);
-    if let Some(parent) = p.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Failed creating .rain dir: {e}"))?;
-    }
     let bytes = serde_json::to_vec_pretty(rules).map_err(|e| e.to_string())?;
-    fs::write(&p, bytes).map_err(|e| e.to_string())
+    atomic_write(&vault_root.join(RULES_PATH), &bytes).map_err(|e| e.to_string())
 }
 
 pub fn add_routing_rule(
@@ -108,14 +102,17 @@ pub fn add_routing_rule(
     let name = input.name.trim();
     let val = input.match_value.trim();
     if name.is_empty() || val.is_empty() || input.target_brain_id.trim().is_empty() {
-        return Err("Rule name, match value, and target department brain are required.".into());
+        return Err("A rule needs a name, a value to match and a department.".into());
     }
     let field = match input.match_field.trim().to_ascii_lowercase().as_str() {
         "folder" | "tag" | "source" | "keyword" | "department" => {
             input.match_field.trim().to_ascii_lowercase()
         }
-        _ => return Err("matchField must be folder, tag, source, keyword, or department.".into()),
+        _ => return Err("A rule matches a folder, tag, source, keyword or department.".into()),
     };
+    if !matches!(input.push_mode.as_str(), "meeting_notes" | "table") {
+        return Err("A rule sends text as notes or as a table.".into());
+    }
     let rule = DepartmentRoutingRule {
         id: format!("rule_{}", &Uuid::new_v4().simple().to_string()[..8]),
         name: name.to_string(),
@@ -194,7 +191,15 @@ fn matches_meeting(rule: &DepartmentRoutingRule, m: &MeetingRecord) -> bool {
     }
 }
 
-/// Evaluates routing rules + natural department name matching against ONLY authorized target brain IDs.
+/// True when every word of the shorter name is a word of the longer one.
+fn same_department(a: &str, b: &str) -> bool {
+    let words = |s: &str| -> Vec<String> { s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect() };
+    let (a, b) = (words(a), words(b));
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    !short.is_empty() && short.iter().all(|w| long.contains(w))
+}
+
+/// Suggests a department for each unlocked note and meeting that has not been sent yet.
 pub fn compute_routing_suggestions(
     rules: &[DepartmentRoutingRule],
     authorized_targets: &[(String, String)], // (brain_id, label)
@@ -233,12 +238,8 @@ pub fn compute_routing_suggestions(
             continue;
         }
         // Fallback: match note.department against an authorized target label
-        if let Some(dept) = note.department.as_deref() {
-            let dlow = dept.to_ascii_lowercase();
-            if let Some((bid, blabel)) = authorized_targets.iter().find(|(_, lbl)| {
-                let l = lbl.to_ascii_lowercase();
-                l.contains(&dlow) || dlow.contains(&l)
-            }) {
+        if let Some(dept) = note.department.as_deref()
+            && let Some((bid, blabel)) = authorized_targets.iter().find(|(_, label)| same_department(dept, label)) {
                 out.push(RoutingSuggestion {
                     item_kind: "note".into(),
                     item_id: note.id.clone(),
@@ -246,11 +247,10 @@ pub fn compute_routing_suggestions(
                     folder: note.folder.clone(),
                     target_brain_id: bid.clone(),
                     target_label: blabel.clone(),
-                    matched_rule: format!("Department match ({dept})"),
+                    matched_rule: format!("Department: {dept}"),
                     push_mode: "meeting_notes".into(),
                 });
             }
-        }
     }
 
     for mtg in meetings {
@@ -273,12 +273,8 @@ pub fn compute_routing_suggestions(
             });
             continue;
         }
-        if let Some(dept) = mtg.department.as_deref() {
-            let dlow = dept.to_ascii_lowercase();
-            if let Some((bid, blabel)) = authorized_targets.iter().find(|(_, lbl)| {
-                let l = lbl.to_ascii_lowercase();
-                l.contains(&dlow) || dlow.contains(&l)
-            }) {
+        if let Some(dept) = mtg.department.as_deref()
+            && let Some((bid, blabel)) = authorized_targets.iter().find(|(_, label)| same_department(dept, label)) {
                 out.push(RoutingSuggestion {
                     item_kind: "meeting".into(),
                     item_id: mtg.id.clone(),
@@ -286,71 +282,58 @@ pub fn compute_routing_suggestions(
                     folder: "Meetings".into(),
                     target_brain_id: bid.clone(),
                     target_label: blabel.clone(),
-                    matched_rule: format!("Department match ({dept})"),
+                    matched_rule: format!("Department: {dept}"),
                     push_mode: "meeting_notes".into(),
                 });
             }
-        }
     }
 
     out
 }
 
 pub fn load_smart_folders(vault_root: &Path) -> Vec<SmartFolder> {
-    let p = vault_root.join(SMART_FOLDERS_PATH);
-    if let Ok(bytes) = fs::read(&p)
-        && let Ok(list) = serde_json::from_slice::<Vec<SmartFolder>>(&bytes)
-        && !list.is_empty()
-    {
+    let saved = fs::read(vault_root.join(SMART_FOLDERS_PATH)).ok();
+    if let Some(list) = saved.and_then(|b| serde_json::from_slice::<Vec<SmartFolder>>(&b).ok()) {
         return list;
     }
+    let folder = |id: &str, name: &str, icon: &str| SmartFolder {
+        id: id.into(),
+        name: name.into(),
+        icon: icon.into(),
+        tags: vec![],
+        source_app: None,
+        department: None,
+        pinned_only: false,
+        has_checklist: false,
+    };
     vec![
-        SmartFolder {
-            id: "sf_checklists".into(),
-            name: "Checklists".into(),
-            icon: "check-square".into(),
-            tags: vec![],
-            source_app: None,
-            department: None,
-            pinned_only: false,
-            has_checklist: true,
-        },
-        SmartFolder {
-            id: "sf_apple_imports".into(),
-            name: "Synced from Mac".into(),
-            icon: "laptop".into(),
-            tags: vec![],
-            source_app: Some("mac-synced".into()),
-            department: None,
-            pinned_only: false,
-            has_checklist: false,
-        },
-        SmartFolder {
-            id: "sf_enterprise_ready".into(),
-            name: "Enterprise Ready".into(),
-            icon: "building".into(),
-            tags: vec!["rfp".into(), "playbook".into(), "decision".into(), "dora".into()],
-            source_app: None,
-            department: None,
-            pinned_only: false,
-            has_checklist: false,
-        },
+        SmartFolder { has_checklist: true, ..folder("sf_checklists", "Checklists", "check-square") },
+        SmartFolder { source_app: Some("mac-synced".into()), ..folder("sf_apple_imports", "Synced from this Mac", "laptop") },
     ]
 }
 
+fn store_smart_folders(vault_root: &Path, list: &[SmartFolder]) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
+    atomic_write(&vault_root.join(SMART_FOLDERS_PATH), &bytes).map_err(|e| e.to_string())
+}
+
 pub fn save_smart_folder(vault_root: &Path, folder: SmartFolder) -> Result<Vec<SmartFolder>, String> {
+    if folder.name.trim().is_empty() {
+        return Err("Give the smart folder a name.".into());
+    }
     let mut list = load_smart_folders(vault_root);
-    if let Some(pos) = list.iter().position(|f| f.id == folder.id) {
-        list[pos] = folder;
-    } else {
-        list.push(folder);
+    match list.iter_mut().find(|f| f.id == folder.id) {
+        Some(old) => *old = folder,
+        None => list.push(folder),
     }
-    let p = vault_root.join(SMART_FOLDERS_PATH);
-    if let Some(parent) = p.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    fs::write(&p, serde_json::to_vec_pretty(&list).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    store_smart_folders(vault_root, &list)?;
+    Ok(list)
+}
+
+pub fn delete_smart_folder(vault_root: &Path, id: &str) -> Result<Vec<SmartFolder>, String> {
+    let mut list = load_smart_folders(vault_root);
+    list.retain(|f| f.id != id);
+    store_smart_folders(vault_root, &list)?;
     Ok(list)
 }
 
@@ -387,28 +370,11 @@ mod tests {
         )
         .unwrap();
 
-        let make_note = |id: &str, locked: bool| NoteItem {
-            id: id.into(),
-            path: format!("Notes/{id}.md"),
-            title: format!("Note {id}"),
-            folder: "Work".into(),
-            category: "note".into(),
-            tags: vec!["rfp".into()],
-            aliases: vec![],
-            department: None,
-            author: None,
-            pinned: false,
-            locked,
-            encrypted_blob: if locked { Some("rain-lock-v1:x:y:z".into()) } else { None },
-            source_app: None,
-            source_ref: None,
-            attachments: vec![],
-            created: "2026-12-20T00:00:00Z".into(),
-            updated: "2026-12-20T00:00:00Z".into(),
-            body: "DORA margin guidance".into(),
-            raw_markdown: String::new(),
-            word_count: 3,
-            outgoing_links: vec![],
+        let make_note = |id: &str, locked: bool| {
+            let mut note = crate::vault::tests::note(id, &format!("Note {id}"), "Margin guidance");
+            note.tags = vec!["rfp".into()];
+            note.locked = locked;
+            note
         };
 
         let notes = vec![make_note("n_open", false), make_note("n_locked", true)];
@@ -424,5 +390,25 @@ mod tests {
         assert_eq!(suggestions.len(), 1);
         assert_eq!(suggestions[0].item_id, "n_open");
         assert_eq!(suggestions[0].target_brain_id, "c_bid");
+    }
+
+    #[test]
+    fn a_department_matches_by_whole_words() {
+        let mut note = crate::vault::tests::note("n", "Plan", "text");
+        note.department = Some("IT".into());
+        let suggest = |label: &str| compute_routing_suggestions(&[], &[("b".into(), label.into())], std::slice::from_ref(&note), &[], &[]).len();
+        assert_eq!((suggest("IT Operations"), suggest("Recruiting"), suggest("it")), (1, 0, 1));
+    }
+
+    #[test]
+    fn smart_folders_can_be_changed_and_deleted() {
+        let dir = tempdir().unwrap();
+        let mut list = load_smart_folders(dir.path());
+        assert!(list.iter().all(|f| f.tags.is_empty()));
+        list[0].name = "To tick off".into();
+        let saved = save_smart_folder(dir.path(), list[0].clone()).unwrap();
+        assert_eq!((saved.len(), saved[0].name.as_str()), (2, "To tick off"));
+        assert_eq!(delete_smart_folder(dir.path(), &list[0].id).unwrap().len(), 1);
+        assert_eq!(load_smart_folders(dir.path()).len(), 1);
     }
 }

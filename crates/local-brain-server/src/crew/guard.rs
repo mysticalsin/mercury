@@ -69,15 +69,28 @@ fn signed_in(state: &CrewState, headers: &HeaderMap) -> bool {
         .any(|(key, token)| key == name && state.token.matches(token))
 }
 
-/// `entering` is true when the address itself carried the token.
-fn admit(state: &CrewState, request: &Request, entering: bool) -> std::result::Result<(), Refusal> {
+/// Sent to this computer by its own name.
+fn addressed(headers: &HeaderMap) -> std::result::Result<(), Refusal> {
     static HOST: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^(localhost|127\.0\.0\.1)(:\d{1,5})?$").expect("host"));
-    let headers = request.headers();
+    require(HOST.is_match(text(headers, "host").unwrap_or("")), 403, "Use the local app window.")?;
+    Ok(())
+}
+
+/// Not sent by a page of another site, or of another program on this computer.
+fn own_page(headers: &HeaderMap) -> std::result::Result<(), Refusal> {
+    addressed(headers)?;
     let host = text(headers, "host").unwrap_or("");
     let same_origin = text(headers, "origin").is_none_or(|origin| origin == format!("http://{host}"));
     let other_site = matches!(text(headers, "sec-fetch-site"), Some("cross-site" | "same-site"));
-    require(HOST.is_match(host) && same_origin && !other_site, 403, "Use the local app window.")?;
+    require(same_origin && !other_site, 403, "Use the local app window.")?;
+    Ok(())
+}
+
+/// `entering` is true when the address itself carried the token.
+fn admit(state: &CrewState, request: &Request, entering: bool) -> std::result::Result<(), Refusal> {
+    let headers = request.headers();
+    own_page(headers)?;
     let known = entering || signed_in(state, headers);
     require(known, 401, "Open Mercury from the app, or from the address it shows when it starts.")?;
     let same_account = text(headers, "x-account-instance").is_none_or(|instance| instance == state.instance);
@@ -92,12 +105,21 @@ fn admit(state: &CrewState, request: &Request, entering: bool) -> std::result::R
     require(readable, 404, "Not Found")?;
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         require(text(headers, "x-mercury") == Some("local"), 403, "Open the app to make changes.")?;
-        let limit = if request.uri().path().ends_with("/upload") { UPLOAD_LIMIT } else { REQUEST_LIMIT };
-        let size = text(headers, "content-length").filter(|size| size.bytes().all(|b| b.is_ascii_digit()));
-        let fits = size.and_then(|size| size.parse::<u64>().ok()).is_some_and(|size| size <= limit);
-        let sized = fits && !headers.contains_key(header::TRANSFER_ENCODING);
-        require(sized, 413, "Request is missing a valid size or is too large.")?;
     }
+    Ok(())
+}
+
+/// The declared size of a write to the workspace.
+fn fits(request: &Request) -> std::result::Result<(), Refusal> {
+    if matches!(*request.method(), Method::GET | Method::HEAD) {
+        return Ok(());
+    }
+    let headers = request.headers();
+    let limit = if request.uri().path().ends_with("/upload") { UPLOAD_LIMIT } else { REQUEST_LIMIT };
+    let size = text(headers, "content-length").filter(|size| size.bytes().all(|b| b.is_ascii_digit()));
+    let fits = size.and_then(|size| size.parse::<u64>().ok()).is_some_and(|size| size <= limit);
+    let sized = fits && !headers.contains_key(header::TRANSFER_ENCODING);
+    require(sized, 413, "Request is missing a valid size or is too large.")?;
     Ok(())
 }
 
@@ -114,7 +136,8 @@ fn enter(state: &CrewState, request: &Request) -> Option<Response> {
 
 pub async fn check(State(state): State<CrewState>, request: Request, next: Next) -> Response {
     let entering = enter(&state, &request);
-    let mut response = match (admit(&state, &request, entering.is_some()), entering) {
+    let admitted = admit(&state, &request, entering.is_some()).and_then(|()| fits(&request));
+    let mut response = match (admitted, entering) {
         (Err(refusal), _) => refusal.into_response(),
         (Ok(()), Some(response)) => response,
         (Ok(()), None) => next.run(request).await,
@@ -123,4 +146,26 @@ pub async fn check(State(state): State<CrewState>, request: Request, next: Next)
         response.headers_mut().insert(*name, HeaderValue::from_static(value));
     }
     response
+}
+
+/// The same sign-in for the vault's routes, which set their own size limits. Two callers cannot hold
+/// the session: an assistant brings a token of its own to `/mcp`, and a provider sends the browser
+/// back to an address that is checked against the sign-in it answers.
+pub async fn check_vault(State(state): State<CrewState>, request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let returning = request.method() == Method::GET && path.starts_with("/api/oauth/") && path.ends_with("/callback");
+    let admitted = if returning {
+        addressed(request.headers())
+    } else if path == "/mcp" {
+        own_page(request.headers())
+    } else {
+        match admit(&state, &request, false) {
+            Ok(()) => state.read(|_, _| Ok(())).await,
+            refused => refused,
+        }
+    };
+    match admitted {
+        Ok(()) => next.run(request).await,
+        Err(refusal) => refusal.into_response(),
+    }
 }

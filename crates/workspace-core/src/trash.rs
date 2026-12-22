@@ -1,0 +1,209 @@
+//! Deleting moves files to `.rain/trash` inside the vault, where they stay until a person
+//! restores or empties them. Nothing else in Mercury removes a person's file.
+
+use std::fs;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::format::*;
+use crate::vault::{WorkspaceVault, new_id, now};
+
+const TRASH: &str = ".rain/trash";
+
+type Result<T> = std::result::Result<T, FormatError>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashItem {
+    pub id: String,
+    /// note, task, meeting, orb, view or attachment
+    pub kind: String,
+    pub title: String,
+    /// Where it was, relative to the vault.
+    pub path: String,
+    pub deleted_at: String,
+    /// "you", or the name of the app whose sync removed it.
+    pub deleted_by: String,
+    /// Original paths. Each is stored in the item's folder under its position in this list.
+    files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attachment: Option<(String, NoteAttachment)>,
+}
+
+impl WorkspaceVault {
+    fn discard(&self, mut item: TrashItem) -> Result<TrashItem> {
+        item.files.retain(|rel| safe_join(self.root(), rel).is_ok_and(|p| p.exists()));
+        let folder = self.root().join(TRASH).join(&item.id);
+        let text = serde_json::to_vec_pretty(&item).map_err(|e| FormatError::Validation(e.to_string()))?;
+        atomic_write(&folder.join("item.json"), &text)?;
+        for (place, rel) in item.files.iter().enumerate() {
+            let from = safe_join(self.root(), rel)?;
+            fs::rename(&from, folder.join(place.to_string()))?;
+            // An empty attachment folder has no further use. A folder in use is refused.
+            if rel.starts_with("Attachments/") {
+                let _ = from.parent().map(fs::remove_dir);
+            }
+            self.forget(rel);
+        }
+        Ok(item)
+    }
+
+    fn entry(&self, kind: &str, title: &str, path: &str, by: &str) -> TrashItem {
+        TrashItem {
+            id: new_id("trash"),
+            kind: kind.into(),
+            title: title.into(),
+            path: path.into(),
+            deleted_at: now(),
+            deleted_by: by.into(),
+            files: vec![path.to_string()],
+            attachment: None,
+        }
+    }
+
+    pub fn delete_note(&self, id: &str) -> Result<bool> {
+        self.trash_note(id, "you")
+    }
+
+    pub(crate) fn trash_note(&self, id: &str, by: &str) -> Result<bool> {
+        let _lock = self.lock()?;
+        let note = match self.note(id) {
+            Err(FormatError::NotFound(_)) => return Ok(false),
+            note => note?,
+        };
+        let mut item = self.entry("note", &note.title, &note.path, by);
+        item.files.extend(note.attachments.iter().map(|f| f.path.clone()));
+        self.discard(item).map(|_| true)
+    }
+
+    pub fn delete_task(&self, id: &str) -> Result<bool> {
+        self.trash_task(id, "you")
+    }
+
+    pub(crate) fn trash_task(&self, id: &str, by: &str) -> Result<bool> {
+        let _lock = self.lock()?;
+        match self.task(id) {
+            Err(FormatError::NotFound(_)) => Ok(false),
+            task => {
+                let task = task?;
+                self.discard(self.entry("task", &task.title, &task.path, by)).map(|_| true)
+            }
+        }
+    }
+
+    pub fn delete_meeting(&self, id: &str) -> Result<bool> {
+        let _lock = self.lock()?;
+        match self.meeting(id) {
+            Err(FormatError::NotFound(_)) => Ok(false),
+            meeting => {
+                let meeting = meeting?;
+                self.discard(self.entry("meeting", &meeting.title, &meeting.path, "you")).map(|_| true)
+            }
+        }
+    }
+
+    /// Moves an orb with its memory and run receipts to the trash.
+    pub fn delete_orb(&self, id: &str) -> Result<bool> {
+        let _lock = self.lock()?;
+        let Some(orb) = self.load_orbs().0.into_iter().find(|o| o.id == id) else { return Ok(false) };
+        self.discard(self.entry("orb", &orb.name, &format!("Orbs/{}", orb.folder), "you")).map(|_| true)
+    }
+
+    pub fn delete_view(&self, id: &str) -> Result<bool> {
+        let _lock = self.lock()?;
+        let Some(view) = self.load_saved_views().into_iter().find(|v| v.id == id) else { return Ok(false) };
+        self.discard(self.entry("view", &view.title, &format!("Views/{}.yaml", view.slug), "you")).map(|_| true)
+    }
+
+    pub fn delete_attachment(&self, note_id: &str, file_id: &str) -> Result<NoteItem> {
+        let _lock = self.lock()?;
+        let mut note = self.note(note_id)?;
+        let Some(place) = note.attachments.iter().position(|f| f.id == file_id) else {
+            return Err(FormatError::NotFound("This attachment no longer exists.".into()));
+        };
+        let file = note.attachments.remove(place);
+        note.updated = now();
+        let saved = self.put_note(&note)?;
+        let mut item = self.entry("attachment", &file.name, &file.path, "you");
+        item.attachment = Some((note.id, file));
+        self.discard(item)?;
+        Ok(saved)
+    }
+
+    pub fn list_trash(&self) -> Vec<TrashItem> {
+        let folders = fs::read_dir(self.root().join(TRASH)).into_iter().flatten().flatten();
+        let read = |folder: &Path| serde_json::from_slice(&fs::read(folder.join("item.json")).ok()?).ok();
+        let mut out: Vec<TrashItem> = folders.filter_map(|f| read(&f.path())).collect();
+        out.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at));
+        out
+    }
+
+    fn trashed(&self, id: &str) -> Result<TrashItem> {
+        self.list_trash().into_iter().find(|t| t.id == id).ok_or_else(|| FormatError::NotFound("This item is no longer in the trash.".into()))
+    }
+
+    /// Puts an item back where it was, beside anything that has taken its name since.
+    pub fn restore(&self, id: &str) -> Result<TrashItem> {
+        let _lock = self.lock()?;
+        let mut item = self.trashed(id)?;
+        let owner = match &item.attachment {
+            Some((note, _)) => {
+                let note = self.note(note).map_err(|_| FormatError::Conflict("The note this file belonged to is gone. Restore the note first.".into()))?;
+                if note.locked != item.path.ends_with(".locked") {
+                    return Err(FormatError::Conflict("The note this file belonged to was locked or unlocked since. Change it back first.".into()));
+                }
+                Some(note)
+            }
+            None => None,
+        };
+        let folder = self.root().join(TRASH).join(&item.id);
+        for (place, rel) in item.files.clone().iter().enumerate() {
+            let kept = folder.join(place.to_string());
+            if !kept.exists() {
+                continue;
+            }
+            let rel = match self.root().join(rel).exists() {
+                true => beside(self.root(), rel),
+                false => rel.clone(),
+            };
+            let target = safe_join(self.root(), &rel)?;
+            fs::create_dir_all(target.parent().expect("a file in a folder"))?;
+            fs::rename(&kept, &target)?;
+            if place == 0 {
+                item.path = rel;
+            }
+        }
+        if let (Some(mut note), Some((_, mut file))) = (owner, item.attachment.clone()) {
+            file.path = item.path.clone();
+            note.attachments.push(file);
+            note.updated = now();
+            self.put_note(&note)?;
+        }
+        fs::remove_dir_all(&folder)?;
+        self.sync_index()?;
+        Ok(item)
+    }
+
+    /// Deletes one item for good.
+    pub fn purge(&self, id: &str) -> Result<()> {
+        let _lock = self.lock()?;
+        let item = self.trashed(id)?;
+        Ok(fs::remove_dir_all(self.root().join(TRASH).join(item.id))?)
+    }
+
+    pub fn empty_trash(&self) -> Result<usize> {
+        let items = self.list_trash();
+        items.iter().try_for_each(|item| self.purge(&item.id))?;
+        Ok(items.len())
+    }
+}
+
+/// A free path next to one that is taken: `Plan 2.md` for `Plan.md`.
+fn beside(root: &Path, rel: &str) -> String {
+    let (stem, ending) = match rel.rsplit_once('.') {
+        Some((stem, ending)) if !ending.contains('/') => (stem, format!(".{ending}")),
+        _ => (rel, String::new()),
+    };
+    (2..).map(|n| format!("{stem} {n}{ending}")).find(|rel| !root.join(rel).exists()).expect("an endless range")
+}

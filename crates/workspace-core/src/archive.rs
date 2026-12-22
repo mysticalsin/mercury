@@ -1,7 +1,6 @@
-//! Guarded Noura Workspace Format v1 `.zip` importer and exporter.
-//! Fully compatible with Secondary Enterprise Brain's `/v1/brains/:id/export/noura` `.zip` archives.
+//! Export to a zip file and import from one. The archive holds the vault's own folders, so it
+//! also opens in Rain Enterprise and in any text editor.
 
-use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
@@ -10,153 +9,297 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::defense::scrub_secrets;
-use crate::format::{FormatError, atomic_write, safe_join};
+use crate::files::{Problem, ReadError, Reader, list};
+use crate::format::{FormatError, NoteItem, atomic_write, safe_join};
+use crate::vault::WorkspaceVault;
 
-const MAX_ZIP_BYTES: usize = 25 * 1024 * 1024;
-const MAX_ENTRIES: usize = 500;
-const MAX_ENTRY_BYTES: usize = 512 * 1024;
-const MAX_TOTAL_BYTES: usize = 40 * 1024 * 1024;
+/// Settings, tokens and rules are not in here: an archive must never change them.
+const FOLDERS: &[&str] = &["Notes", "Memory", "Tasks", "Meetings", "Orbs", "Skills", "Views", "Attachments"];
+const TEXT: &[&str] = &[".md", ".yaml", ".yml", ".json"];
+const MOST_BYTES: usize = 200 * 1024 * 1024;
+const MOST_UNPACKED: u64 = 1024 * 1024 * 1024;
+const MOST_ENTRIES: usize = 100_000;
+const MOST_TEXT: u64 = 5 * 1024 * 1024;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ZipImportReport {
     pub imported_files: usize,
+    /// Files that are already here with the same content.
+    pub unchanged_files: usize,
     pub skipped_files: usize,
     pub scrubbed_secrets: usize,
     pub paths: Vec<String>,
+    /// What was skipped or saved under another name, and why.
+    pub problems: Vec<Problem>,
 }
 
-/// Safely imports a Noura Workspace Format v1 `.zip` archive into `root`.
-/// Refuses path traversal, oversized entries, and scrubs any raw secrets on import.
-pub fn import_noura_zip(root: &Path, archive_bytes: &[u8]) -> Result<ZipImportReport, FormatError> {
-    if archive_bytes.len() > MAX_ZIP_BYTES {
-        return Err(FormatError::Validation("zip archive exceeds 25 MB limit".into()));
-    }
-    let reader = Cursor::new(archive_bytes);
-    let mut zip = ZipArchive::new(reader)
-        .map_err(|e| FormatError::Validation(format!("invalid zip archive: {e}")))?;
+/// One file ready to be saved by the person.
+#[derive(Debug, Clone)]
+pub struct Export {
+    pub filename: String,
+    pub mime: &'static str,
+    pub content: Vec<u8>,
+    pub problems: Vec<Problem>,
+}
 
-    if zip.len() > MAX_ENTRIES {
-        return Err(FormatError::Validation(format!(
-            "zip contains too many entries (max {MAX_ENTRIES})"
-        )));
-    }
+fn broken(error: impl std::fmt::Display) -> FormatError {
+    FormatError::Validation(format!("This zip file could not be read: {error}"))
+}
 
-    let mut imported_files = 0usize;
-    let mut skipped_files = 0usize;
-    let mut scrubbed_secrets = 0usize;
-    let mut total_bytes = 0usize;
-    let mut paths = Vec::new();
+fn is_text(path: &str) -> bool {
+    !path.starts_with("Attachments/") && TEXT.iter().any(|e| path.to_lowercase().ends_with(e))
+}
 
-    for i in 0..zip.len() {
-        let mut entry = zip
-            .by_index(i)
-            .map_err(|e| FormatError::Validation(format!("corrupt zip entry: {e}")))?;
-        let name = entry.name().replace('\\', "/");
-        if name.ends_with('/') || name.is_empty() {
-            continue;
+fn unpacked(content: Vec<u8>) -> Result<(Vec<u8>, usize), FormatError> {
+    let text = String::from_utf8(content).map_err(|_| FormatError::Validation("This file is not UTF-8 text.".into()))?;
+    let clean = scrub_secrets(&text);
+    Ok((clean.redacted_text.into_bytes(), clean.redacted_count))
+}
+
+impl WorkspaceVault {
+    /// Adds the files of an archive. A file that is here with other content is kept, and the
+    /// one from the archive is saved next to it.
+    pub fn import_zip(&self, bytes: &[u8]) -> Result<ZipImportReport, FormatError> {
+        if bytes.len() > MOST_BYTES {
+            return Err(FormatError::Validation("This zip file is larger than 200 MB.".into()));
         }
-        // Only import safe text/markdown/yaml/json workspace files
-        let allowed_ext = name.ends_with(".md")
-            || name.ends_with(".yaml")
-            || name.ends_with(".yml")
-            || name.ends_with(".json");
-        if !allowed_ext {
-            skipped_files += 1;
-            continue;
+        let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(broken)?;
+        if zip.len() > MOST_ENTRIES {
+            return Err(FormatError::Validation("This zip file holds more than 100,000 files.".into()));
         }
-        let target = match safe_join(root, &name) {
-            Ok(p) => p,
-            Err(_) => {
-                skipped_files += 1;
+        let mut report = ZipImportReport::default();
+        let mut left = MOST_UNPACKED;
+        let lock = self.lock()?;
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i).map_err(broken)?;
+            let name = entry.name().replace('\\', "/");
+            if entry.is_dir() || name.ends_with('/') {
                 continue;
             }
-        };
-
-        let mut buf = Vec::new();
-        let mut limited = (&mut entry).take((MAX_ENTRY_BYTES + 1) as u64);
-        limited.read_to_end(&mut buf)?;
-        if buf.len() > MAX_ENTRY_BYTES {
-            skipped_files += 1;
-            continue;
-        }
-        total_bytes += buf.len();
-        if total_bytes > MAX_TOTAL_BYTES {
-            return Err(FormatError::Validation("unpacked archive exceeds 40 MB budget".into()));
-        }
-
-        let text = String::from_utf8_lossy(&buf);
-        let defense = scrub_secrets(&text);
-        scrubbed_secrets += defense.redacted_count;
-
-        atomic_write(&target, defense.redacted_text.as_bytes())?;
-        imported_files += 1;
-        paths.push(name);
-    }
-
-    Ok(ZipImportReport {
-        imported_files,
-        skipped_files,
-        scrubbed_secrets,
-        paths,
-    })
-}
-
-/// Exports the local workspace in Noura Workspace Format v1 `.zip`, scrubbing any secrets.
-pub fn export_noura_zip(root: &Path) -> Result<Vec<u8>, FormatError> {
-    let mut buf = Cursor::new(Vec::new());
-    {
-        let mut writer = ZipWriter::new(&mut buf);
-        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-        collect_dir_to_zip(root, root, &mut writer, opts)?;
-        writer
-            .finish()
-            .map_err(|e| FormatError::Validation(format!("zip finalize failed: {e}")))?;
-    }
-    Ok(buf.into_inner())
-}
-
-fn collect_dir_to_zip(
-    root: &Path,
-    dir: &Path,
-    writer: &mut ZipWriter<&mut Cursor<Vec<u8>>>,
-    opts: SimpleFileOptions,
-) -> Result<(), FormatError> {
-    if !dir.exists() {
-        return Ok(());
-    }
-    let mut entries: Vec<_> = fs::read_dir(dir)?.flatten().collect();
-    entries.sort_by_key(|e| e.file_name());
-
-    for entry in entries {
-        let path = entry.path();
-        let fname = entry.file_name();
-        let fname_str = fname.to_string_lossy();
-        // Skip VCS/temp dirs, allow `.noura`
-        if fname_str.starts_with('.') && fname_str != ".noura" {
-            continue;
-        }
-        if path.is_dir() {
-            collect_dir_to_zip(root, &path, writer, opts)?;
-        } else if path.is_file() {
-            let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            if !(rel.ends_with(".md")
-                || rel.ends_with(".yaml")
-                || rel.ends_with(".yml")
-                || rel.ends_with(".json"))
-            {
+            let mut skip = |reason: &str| report.problems.push(Problem { path: name.clone(), reason: reason.into() });
+            let hidden = name.split('/').any(|part| part.starts_with('.'));
+            if name == ".noura/workspace.yaml" {
                 continue;
             }
-            let raw = fs::read_to_string(&path).unwrap_or_default();
-            let clean = scrub_secrets(&raw).redacted_text;
-            writer
-                .start_file(rel, opts)
-                .map_err(|e| FormatError::Validation(format!("zip write failed: {e}")))?;
-            writer.write_all(clean.as_bytes())?;
+            if hidden || !FOLDERS.contains(&name.split('/').next().unwrap_or_default()) || !(is_text(&name) || name.starts_with("Attachments/")) {
+                skip("Not a vault file.");
+                continue;
+            }
+            let Ok(target) = safe_join(self.root(), &name) else {
+                skip("This path is not allowed.");
+                continue;
+            };
+            let most = if is_text(&name) { MOST_TEXT } else { left };
+            let mut content = Vec::new();
+            (&mut entry).take(most.min(left) + 1).read_to_end(&mut content).map_err(broken)?;
+            if content.len() as u64 > left {
+                return Err(FormatError::Validation("This zip file unpacks to more than 1 GB. The files before this point were imported.".into()));
+            }
+            if content.len() as u64 > most {
+                skip("This text file is larger than 5 MB.");
+                continue;
+            }
+            left -= content.len() as u64;
+            if is_text(&name) {
+                match unpacked(content) {
+                    Ok((clean, removed)) => {
+                        content = clean;
+                        report.scrubbed_secrets += removed;
+                    }
+                    Err(e) => {
+                        skip(&e.to_string());
+                        continue;
+                    }
+                }
+            }
+            // The first of `Plan.md`, `Plan 2.md`, ... that is free, unless one of them is this file.
+            let place = numbered(&name).map(|path| (std::fs::read(self.root().join(&path)), path)).find(|(here, _)| here.as_ref().map_or(true, |c| *c == content));
+            let (here, free) = place.expect("an endless range");
+            if here.is_ok() {
+                report.unchanged_files += 1;
+                continue;
+            }
+            if free != name {
+                skip(&format!("A different file with this name is here. The one from the archive is saved as {free}."));
+            }
+            atomic_write(&target.with_file_name(Path::new(&free).file_name().unwrap_or_default()), &content)?;
+            report.paths.push(free);
+            report.imported_files += 1;
         }
+        report.skipped_files = report.problems.iter().filter(|p| !report.paths.iter().any(|path| p.reason.contains(path.as_str()))).count();
+        drop(lock);
+        self.sync_index()?;
+        Ok(report)
     }
-    Ok(())
+
+    /// The whole vault as a zip file. Files that cannot be read are listed, not written empty.
+    pub fn export_zip(&self) -> Result<Export, FormatError> {
+        let mut reader = Reader::default();
+        let listing = list(self.root(), FOLDERS, &[""], &mut reader);
+        let mut problems = listing.problems;
+        let mut out = Cursor::new(Vec::new());
+        let mut zip = ZipWriter::new(&mut out);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let failed = |e: zip::result::ZipError| FormatError::Validation(format!("The export could not be written: {e}"));
+        let paths = listing.files.into_iter().map(|(path, _)| path).chain([".noura/workspace.yaml".to_string()]);
+        for path in paths {
+            let mut content = match reader.read(&self.root().join(&path)) {
+                Ok(content) => content,
+                Err(ReadError::Gone) => continue,
+                Err(ReadError::Skipped(reason)) => {
+                    problems.push(Problem { path, reason });
+                    continue;
+                }
+            };
+            if is_text(&path) {
+                match unpacked(content) {
+                    Ok((clean, _)) => content = clean,
+                    Err(e) => {
+                        problems.push(Problem { path, reason: e.to_string() });
+                        continue;
+                    }
+                }
+            }
+            zip.start_file(&path, options).map_err(failed)?;
+            zip.write_all(&content)?;
+        }
+        if !problems.is_empty() {
+            let list: Vec<String> = problems.iter().map(|p| format!("{}: {}", p.path, p.reason)).collect();
+            zip.start_file("Not exported.txt", options).map_err(failed)?;
+            zip.write_all(list.join("\n").as_bytes())?;
+        }
+        zip.finish().map_err(failed)?;
+        Ok(Export { filename: "mercury-vault.zip".into(), mime: "application/zip", content: out.into_inner(), problems })
+    }
+
+    /// One note as a Markdown file, or as a zip file with its attachments. A locked note is
+    /// exported as the encrypted file it is.
+    pub fn export_note(&self, id: &str) -> Result<Export, FormatError> {
+        let note: NoteItem = self.note(id)?;
+        let raw = Reader::default().text(&self.root().join(&note.path)).map_err(|e| match e {
+            ReadError::Gone => FormatError::NotFound("This note no longer exists.".into()),
+            ReadError::Skipped(reason) => FormatError::Unavailable(reason),
+        })?;
+        let name = Path::new(&note.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if note.locked || note.attachments.is_empty() {
+            return Ok(Export { filename: name, mime: "text/markdown; charset=utf-8", content: raw.into_bytes(), problems: vec![] });
+        }
+        let mut out = Cursor::new(Vec::new());
+        let mut zip = ZipWriter::new(&mut out);
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let failed = |e: zip::result::ZipError| FormatError::Validation(format!("The export could not be written: {e}"));
+        zip.start_file(&name, options).map_err(failed)?;
+        zip.write_all(raw.as_bytes())?;
+        for file in &note.attachments {
+            let (file, content) = self.read_attachment(id, &file.id, None)?;
+            zip.start_file(&file.path, options).map_err(failed)?;
+            zip.write_all(&content)?;
+        }
+        zip.finish().map_err(failed)?;
+        Ok(Export { filename: format!("{}.zip", name.trim_end_matches(".md")), mime: "application/zip", content: out.into_inner(), problems: vec![] })
+    }
+}
+
+/// `Notes/Plan.md`, `Notes/Plan 2.md` and so on.
+fn numbered(name: &str) -> impl Iterator<Item = String> + '_ {
+    let (stem, ending) = name.rsplit_once('.').filter(|(stem, _)| !stem.ends_with('/')).unwrap_or((name, ""));
+    let dot = if ending.is_empty() { "" } else { "." };
+    std::iter::once(name.to_string()).chain((2..).map(move |n| format!("{stem} {n}{dot}{ending}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn vault() -> (tempfile::TempDir, WorkspaceVault) {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+        (dir, vault)
+    }
+
+    fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Cursor::new(Vec::new());
+        let mut zip = ZipWriter::new(&mut out);
+        for (name, content) in files {
+            zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(content).unwrap();
+        }
+        zip.finish().unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn a_vault_moves_to_another_computer_whole() {
+        let (_a, from) = vault();
+        let note = from.upsert_note(None, "Plan", "Body with key ghp_1234567890abcdefghij", None, None, vec!["x".into()]).unwrap();
+        from.add_note_attachment(&note.id, "pic.png", "image/png", &[0, 159, 146, 150]).unwrap();
+        let secret = from.upsert_note(None, "Secret", "hidden words", None, None, vec![]).unwrap();
+        from.lock_note(&secret.id, "passphrase").unwrap();
+        from.save_task(crate::TaskEdit { title: Some("Call".into()), ..Default::default() }).unwrap();
+        atomic_write(&from.root().join(".rain/privacy.json"), b"{}").unwrap();
+        let export = from.export_zip().unwrap();
+        assert!(export.problems.is_empty());
+        let names: Vec<String> = { ZipArchive::new(Cursor::new(&export.content)).unwrap().file_names().map(str::to_string).collect() };
+        assert!(!names.iter().any(|n| n.starts_with(".rain")), "{names:?}");
+
+        let (_b, to) = vault();
+        let report = to.import_zip(&export.content).unwrap();
+        assert_eq!((report.imported_files, report.skipped_files), (5, 0), "{report:?}");
+        let moved = to.note(&note.id).unwrap();
+        assert_eq!(to.read_attachment(&moved.id, &moved.attachments[0].id, None).unwrap().1, [0, 159, 146, 150]);
+        assert!(!moved.body.contains("ghp_"));
+        assert!(to.unlock_note(&secret.id, "passphrase", false).unwrap().body.contains("hidden words"));
+        assert_eq!(to.search("Plan", 5)[0].id, note.id);
+        assert_eq!(to.import_zip(&export.content).unwrap().imported_files, 0, "a second import changes nothing");
+    }
+
+    #[test]
+    fn an_archive_cannot_change_settings_or_overwrite_notes() {
+        let (dir, vault) = vault();
+        let before = fs::read(dir.path().join("Notes/Welcome to Mercury.md")).unwrap();
+        let manifest = fs::read(dir.path().join(".noura/workspace.yaml")).unwrap();
+        let zip = zip_of(&[
+            (".rain/privacy.json", b"{}"),
+            (".noura/workspace.yaml", b"id: other"),
+            ("Notes/../../out.md", b"x"),
+            ("Notes/.hidden.md", b"x"),
+            ("script.sh", b"x"),
+            ("Notes/Welcome to Mercury.md", b"other text"),
+            ("Notes/New.md", b"new text"),
+        ]);
+        let report = vault.import_zip(&zip).unwrap();
+        assert_eq!(report.paths, ["Notes/Welcome to Mercury 2.md", "Notes/New.md"]);
+        assert_eq!((report.imported_files, report.skipped_files), (2, 4), "{report:?}");
+        assert_eq!(fs::read(dir.path().join("Notes/Welcome to Mercury.md")).unwrap(), before);
+        assert_eq!(fs::read(dir.path().join(".noura/workspace.yaml")).unwrap(), manifest);
+        assert!(!dir.path().join(".rain/privacy.json").exists() && !dir.path().parent().unwrap().join("out.md").exists());
+        assert!(vault.import_zip(b"not a zip").is_err());
+    }
+
+    #[test]
+    fn an_unreadable_file_is_listed_and_not_exported_empty() {
+        let (dir, vault) = vault();
+        fs::write(dir.path().join("Notes/.Away.md.icloud"), "x").unwrap();
+        let export = vault.export_zip().unwrap();
+        assert_eq!(export.problems.len(), 1);
+        let mut zip = ZipArchive::new(Cursor::new(export.content)).unwrap();
+        assert!(zip.by_name("Notes/Away.md").is_err());
+        assert!(zip.by_name("Not exported.txt").is_ok());
+    }
+
+    #[test]
+    fn one_note_can_be_exported() {
+        let (_dir, vault) = vault();
+        let note = vault.upsert_note(None, "Plan", "text", None, None, vec![]).unwrap();
+        let export = vault.export_note(&note.id).unwrap();
+        assert_eq!((export.filename.as_str(), export.mime), ("Plan.md", "text/markdown; charset=utf-8"));
+        assert!(String::from_utf8(export.content).unwrap().trim_end().ends_with("text"));
+        vault.add_note_attachment(&note.id, "a.txt", "text/plain", b"file").unwrap();
+        let export = vault.export_note(&note.id).unwrap();
+        assert_eq!((export.filename.as_str(), ZipArchive::new(Cursor::new(export.content)).unwrap().len()), ("Plan.zip", 2));
+        vault.lock_note(&note.id, "passphrase").unwrap();
+        let locked = String::from_utf8(vault.export_note(&note.id).unwrap().content).unwrap();
+        assert!(locked.contains("rain-lock-v1:") && !locked.contains("text\n"));
+    }
 }

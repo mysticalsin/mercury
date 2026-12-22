@@ -1,3 +1,5 @@
 [env]
 # whisper.cpp tunes itself for the build machine by default. A release has to start on every Mac.
 GGML_NATIVE = "OFF"
+# Tests must never touch the real application-support folder.
+MERCURY_STATE_DIR = { value = "target/state", relative = true }

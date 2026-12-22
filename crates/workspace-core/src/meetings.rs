@@ -1,19 +1,14 @@
-//! Halos Pro Meeting Notes & Transcript Intelligence Engine.
-//! Persists structured meetings as plain Markdown files under `Meetings/*.md`
-//! and deterministically extracts Summary, Attendees, Decisions, Action Items,
-//! Risks, and Enterprise Ontology candidates from live dictation or transcripts.
+//! Meetings as Markdown files under `Meetings/`. Attendees, decisions, actions, risks and a
+//! summary are read from the transcript by fixed rules, never guessed.
 
-use std::fs;
 use std::path::Path;
 
-use chrono::Utc;
+use chrono::Local;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::defense::scrub_secrets;
-use crate::format::{
-    FormatError, atomic_write, fm_str, fm_str_list, safe_filename, safe_join, split_frontmatter,
-};
+use crate::format::{Extra, FormatError, fm_extra, fm_str, fm_str_list, render_extra, split_frontmatter, version_of};
 use crate::slugify;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,6 +18,12 @@ pub struct MeetingActionItem {
     pub owner: Option<String>,
     pub due: Option<String>,
     pub done: bool,
+}
+
+impl MeetingActionItem {
+    fn new(text: &str, done: bool) -> Self {
+        Self { owner: extract_owner(text), due: extract_due_hint(text), text: text.to_string(), done }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,7 +41,8 @@ pub struct MeetingRecord {
     pub path: String,
     pub title: String,
     pub date: String,
-    pub duration_minutes: u32,
+    /// Unknown unless it was recorded or entered.
+    pub duration_minutes: Option<u32>,
     pub department: Option<String>,
     pub attendees: Vec<String>,
     pub summary: String,
@@ -52,6 +54,92 @@ pub struct MeetingRecord {
     pub pushed_to: Option<String>,
     pub created: String,
     pub updated: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(skip)]
+    pub extra: Extra,
+}
+
+/// Changes to a meeting. A field that is `None` stays as it is.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MeetingEdit {
+    pub title: Option<String>,
+    pub date: Option<String>,
+    pub duration_minutes: Option<u32>,
+    pub department: Option<String>,
+    pub attendees: Option<Vec<String>>,
+    pub summary: Option<String>,
+    pub decisions: Option<Vec<String>>,
+    pub action_items: Option<Vec<ActionEdit>>,
+    pub risks: Option<Vec<String>>,
+    pub transcript: Option<String>,
+    /// The version this edit was made from.
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ActionEdit {
+    pub text: String,
+    #[serde(default)]
+    pub done: bool,
+}
+
+impl MeetingRecord {
+    pub(crate) fn apply(&mut self, edit: MeetingEdit) -> Result<(), FormatError> {
+        let lines = |items: Vec<String>| -> Vec<String> {
+            items.iter().map(|i| scrub_secrets(&i.split_whitespace().collect::<Vec<_>>().join(" ")).redacted_text).filter(|i| !i.is_empty()).collect()
+        };
+        if let Some(title) = edit.title {
+            if title.trim().is_empty() {
+                return Err(FormatError::Validation("Give the meeting a title.".into()));
+            }
+            self.title = title.trim().to_string();
+        }
+        if let Some(date) = edit.date {
+            let date = date.trim();
+            if chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() {
+                return Err(FormatError::Validation("Write the date as year-month-day, for example 2026-03-09.".into()));
+            }
+            self.date = date.to_string();
+        }
+        if let Some(transcript) = edit.transcript {
+            self.transcript = scrub_secrets(&transcript).redacted_text;
+        }
+        self.duration_minutes = edit.duration_minutes.or(self.duration_minutes);
+        if let Some(department) = edit.department {
+            self.department = Some(department.trim().to_string()).filter(|d| !d.is_empty());
+        }
+        if let Some(summary) = edit.summary {
+            self.summary = scrub_secrets(summary.trim()).redacted_text;
+        }
+        if let Some(attendees) = edit.attendees {
+            self.attendees = lines(attendees);
+        }
+        if let Some(decisions) = edit.decisions {
+            self.decisions = lines(decisions);
+        }
+        if let Some(risks) = edit.risks {
+            self.risks = lines(risks);
+        }
+        if let Some(actions) = edit.action_items {
+            let done: Vec<bool> = actions.iter().filter(|a| !a.text.trim().is_empty()).map(|a| a.done).collect();
+            let texts = lines(actions.into_iter().map(|a| a.text).collect());
+            self.action_items = texts.iter().zip(done).map(|(text, done)| MeetingActionItem::new(text, done)).collect();
+        }
+        Ok(())
+    }
+}
+
+/// What the fixed rules find in a transcript.
+#[derive(Debug, Default)]
+pub struct TranscriptFacts {
+    pub summary: String,
+    pub attendees: Vec<String>,
+    pub decisions: Vec<String>,
+    pub actions: Vec<MeetingActionItem>,
+    pub risks: Vec<String>,
+    pub candidates: Vec<MeetingOntologyCandidate>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -69,19 +157,7 @@ pub struct CreateMeetingInput {
     pub date: Option<String>,
 }
 
-/// Deterministically extracts structured intelligence from raw meeting transcripts or notes.
-pub fn analyze_transcript(
-    title: &str,
-    raw_transcript: &str,
-    explicit_attendees: &[String],
-) -> (
-    String,
-    Vec<String>,
-    Vec<String>,
-    Vec<MeetingActionItem>,
-    Vec<String>,
-    Vec<MeetingOntologyCandidate>,
-) {
+pub fn analyze_transcript(title: &str, raw_transcript: &str, explicit_attendees: &[String]) -> TranscriptFacts {
     let clean = scrub_secrets(raw_transcript).redacted_text;
     let mut attendees: Vec<String> = explicit_attendees
         .iter()
@@ -222,15 +298,8 @@ pub fn analyze_transcript(
                 })
                 .map(|(_, v)| v.trim().to_string())
                 .unwrap_or_else(|| stripped.to_string());
-            let owner = extract_owner(&body);
-            let due = extract_due_hint(&body);
             if !body.is_empty() {
-                actions.push(MeetingActionItem {
-                    text: body,
-                    owner,
-                    due,
-                    done,
-                });
+                actions.push(MeetingActionItem::new(&body, done));
             }
             continue;
         }
@@ -264,35 +333,15 @@ pub fn analyze_transcript(
         }
     }
 
-    let summary = if !decisions.is_empty() || !actions.is_empty() {
-        let mut parts = Vec::new();
-        parts.push(format!(
-            "{title}: captured {} decision(s), {} action item(s), and {} risk(s)",
-            decisions.len(),
-            actions.len(),
-            risks.len()
-        ));
-        if let Some(first_dec) = decisions.first() {
-            parts.push(format!("Key decision: {first_dec}"));
-        } else if let Some(first_prose) = prose_lines.first() {
-            parts.push(first_prose.chars().take(180).collect());
-        }
-        parts.join(". ")
-    } else if !prose_lines.is_empty() {
-        prose_lines
-            .iter()
-            .take(2)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(260)
-            .collect()
-    } else {
-        format!("Meeting record captured for {title}.")
-    };
-
-    (summary, attendees, decisions, actions, risks, candidates)
+    // Attendees set by a person survive an edited transcript, and the lead lines are quoted.
+    let mut lead = decisions.first().map(|d| format!("Decision: {d}")).into_iter().collect::<Vec<_>>();
+    lead.extend(prose_lines.iter().take(2).cloned());
+    let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    if !decisions.is_empty() || !actions.is_empty() || !risks.is_empty() {
+        lead.push(format!("{title}: {}, {}, {}.", count(decisions.len(), "decision"), count(actions.len(), "action"), count(risks.len(), "risk")));
+    }
+    let summary = clip_words(&lead.join(" "), 320);
+    TranscriptFacts { summary, attendees, decisions, actions, risks, candidates }
 }
 
 fn clip_words(text: &str, max_chars: usize) -> String {
@@ -362,14 +411,16 @@ fn extract_due_hint(text: &str) -> Option<String> {
     None
 }
 
-fn render_meeting_markdown(m: &MeetingRecord) -> String {
+pub(crate) fn render_meeting_markdown(m: &MeetingRecord) -> String {
     let esc = |s: &str| serde_json::to_string(&s.replace(['\r', '\n'], " ")).unwrap_or_else(|_| "\"\"".into());
     let mut out = String::from("---\n");
     out.push_str(&format!("id: {}\n", esc(&m.id)));
     out.push_str("type: \"meeting\"\n");
     out.push_str(&format!("title: {}\n", esc(&m.title)));
     out.push_str(&format!("date: {}\n", esc(&m.date)));
-    out.push_str(&format!("duration_minutes: {}\n", m.duration_minutes));
+    if let Some(minutes) = m.duration_minutes {
+        out.push_str(&format!("duration_minutes: {minutes}\n"));
+    }
     if let Some(dept) = &m.department {
         out.push_str(&format!("department: {}\n", esc(dept)));
     }
@@ -387,6 +438,7 @@ fn render_meeting_markdown(m: &MeetingRecord) -> String {
     out.push_str(&format!("summary: {}\n", esc(&m.summary)));
     out.push_str(&format!("created: {}\n", esc(&m.created)));
     out.push_str(&format!("updated: {}\n", esc(&m.updated)));
+    out.push_str(&render_extra(&m.extra));
     out.push_str("---\n\n");
     out.push_str(&format!("# {}\n\n", m.title));
     out.push_str("## Summary\n\n");
@@ -420,173 +472,178 @@ fn render_meeting_markdown(m: &MeetingRecord) -> String {
     out
 }
 
-pub fn load_meetings(vault_root: &Path) -> Vec<MeetingRecord> {
-    let dir = vault_root.join("Meetings");
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if p.extension().and_then(|s| s.to_str()) != Some("md") {
-            continue;
+const KNOWN: &[&str] = &[
+    "id", "type", "title", "date", "duration_minutes", "department", "pushed_to", "attendees", "summary", "created", "updated",
+];
+
+/// Reads a meeting file. Sections that Mercury wrote, or a person edited, win over a fresh
+/// analysis of the transcript, so a ticked action stays ticked.
+pub(crate) fn parse_meeting(rel: &str, raw: &str, created_at: &str, changed_at: &str) -> MeetingRecord {
+    let (fm, body) = split_frontmatter(raw);
+    let stem = Path::new(rel).file_stem().and_then(|s| s.to_str()).unwrap_or("Meeting");
+    let title = fm_str(&fm, "title").unwrap_or_else(|| stem.to_string());
+    let parts = sections(&body);
+    let part = |name: &str| parts.iter().find(|p| p.0.eq_ignore_ascii_case(name)).map(|p| p.1.trim());
+    let transcript = part("Transcript").unwrap_or(body.trim()).to_string();
+    let found = analyze_transcript(&title, &transcript, &fm_str_list(&fm, "attendees"));
+    let written = part("Transcript").is_some();
+    let list = |name: &str, label: &str, found: Vec<String>| {
+        if !written {
+            return found;
         }
-        let Ok(raw) = fs::read_to_string(&p) else {
-            continue;
-        };
-        let rel = p
-            .strip_prefix(vault_root)
-            .unwrap_or(&p)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let (fm, body) = split_frontmatter(&raw);
-        let stem = p
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Meeting")
-            .to_string();
-        let title = fm_str(&fm, "title").unwrap_or_else(|| stem.clone());
-        let id = fm_str(&fm, "id").unwrap_or_else(|| format!("mtg_{}", slugify(&stem)));
-        let now = Utc::now().to_rfc3339();
-        let date = fm_str(&fm, "date").unwrap_or_else(|| now[..10].to_string());
-        let duration_minutes = fm_str(&fm, "duration_minutes")
-            .and_then(|s| s.parse::<u32>().ok())
-            .unwrap_or(30);
-        let department = fm_str(&fm, "department");
-        let pushed_to = fm_str(&fm, "pushed_to");
-        let fm_attendees = fm_str_list(&fm, "attendees");
-        let created = fm_str(&fm, "created").unwrap_or_else(|| now.clone());
-        let updated = fm_str(&fm, "updated").unwrap_or_else(|| created.clone());
-
-        let transcript = body
-            .split_once("## Transcript")
-            .map(|(_, rest)| rest.trim().to_string())
-            .unwrap_or_else(|| body.trim().to_string());
-
-        let (calc_summary, attendees, decisions, action_items, risks, ontology_candidates) =
-            analyze_transcript(&title, &transcript, &fm_attendees);
-        let summary = fm_str(&fm, "summary").unwrap_or(calc_summary);
-
-        out.push(MeetingRecord {
-            id,
-            path: rel,
-            title,
-            date,
-            duration_minutes,
-            department,
-            attendees,
-            summary,
-            decisions,
-            action_items,
-            risks,
-            ontology_candidates,
-            transcript,
-            pushed_to,
-            created,
-            updated,
-        });
-    }
-    out.sort_by(|a, b| b.updated.cmp(&a.updated));
-    out
-}
-
-pub fn create_meeting(
-    vault_root: &Path,
-    input: CreateMeetingInput,
-) -> Result<MeetingRecord, FormatError> {
-    let clean_title = input.title.trim();
-    if clean_title.is_empty() {
-        return Err(FormatError::Validation("meeting title cannot be empty".into()));
-    }
-    if input.transcript.trim().is_empty() {
-        return Err(FormatError::Validation("meeting transcript cannot be empty".into()));
-    }
-    let clean_transcript = scrub_secrets(&input.transcript).redacted_text;
-    let (summary, attendees, decisions, action_items, risks, ontology_candidates) =
-        analyze_transcript(clean_title, &clean_transcript, &input.attendees);
-    let now = Utc::now().to_rfc3339();
-    let date = input
-        .date
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| now[..10].to_string());
-    let id = format!("mtg_{}", &Uuid::new_v4().simple().to_string()[..8]);
-    let fname = safe_filename(&format!("{date} {clean_title}"), "Meeting");
-    let rel = format!("Meetings/{fname}.md");
-
-    let record = MeetingRecord {
-        id: id.clone(),
-        path: rel.clone(),
-        title: clean_title.to_string(),
-        date,
-        duration_minutes: input.duration_minutes.unwrap_or(30),
-        department: input.department.filter(|s| !s.trim().is_empty()),
-        attendees,
-        summary,
+        let items = part(name).unwrap_or("").lines().filter_map(|l| l.trim().strip_prefix("- "));
+        items.map(|l| l.strip_prefix(label).unwrap_or(l).trim().to_string()).filter(|l| !l.is_empty()).collect()
+    };
+    let decisions = list("Decisions", "Decision:", found.decisions);
+    let risks = list("Risks", "Risk:", found.risks);
+    let action_items = if written {
+        let lines = part("Action Items").unwrap_or("").lines().map(str::trim);
+        lines
+            .filter_map(|l| {
+                let (done, text) = match l.strip_prefix("- [ ] ") {
+                    Some(text) => (false, text),
+                    None => (true, l.strip_prefix("- [x] ").or_else(|| l.strip_prefix("- [X] "))?),
+                };
+                Some(MeetingActionItem::new(text.trim(), done))
+            })
+            .collect()
+    } else {
+        found.actions
+    };
+    let created = fm_str(&fm, "created").unwrap_or_else(|| created_at.to_string());
+    MeetingRecord {
+        id: fm_str(&fm, "id").unwrap_or_else(|| format!("mtg_{}", slugify(stem))),
+        path: rel.to_string(),
+        title,
+        date: fm_str(&fm, "date").unwrap_or_else(|| created.chars().take(10).collect()),
+        duration_minutes: fm_str(&fm, "duration_minutes").and_then(|s| s.parse().ok()),
+        department: fm_str(&fm, "department"),
+        attendees: if fm.contains_key("attendees") { fm_str_list(&fm, "attendees") } else { found.attendees },
+        summary: fm_str(&fm, "summary").unwrap_or(found.summary),
         decisions,
         action_items,
         risks,
-        ontology_candidates,
-        transcript: clean_transcript,
-        pushed_to: None,
-        created: now.clone(),
-        updated: now,
-    };
-    let md = render_meeting_markdown(&record);
-    let abs = safe_join(vault_root, &rel)?;
-    atomic_write(&abs, md.as_bytes())?;
-    Ok(record)
+        ontology_candidates: found.candidates,
+        transcript,
+        pushed_to: fm_str(&fm, "pushed_to"),
+        updated: fm_str(&fm, "updated").unwrap_or_else(|| changed_at.to_string()),
+        created,
+        version: version_of(raw.as_bytes()),
+        extra: fm_extra(&fm, KNOWN),
+    }
 }
 
-pub fn delete_meeting(vault_root: &Path, id: &str) -> Result<bool, FormatError> {
-    let Some(m) = load_meetings(vault_root).into_iter().find(|x| x.id == id) else {
-        return Ok(false);
-    };
-    let abs = safe_join(vault_root, &m.path)?;
-    if abs.exists() {
-        fs::remove_file(abs)?;
+/// The `## Heading` sections of a Markdown body.
+fn sections(body: &str) -> Vec<(&str, &str)> {
+    let mut out: Vec<(&str, &str)> = Vec::new();
+    let mut at = 0;
+    let mut open: Option<(&str, usize)> = None;
+    for line in body.split_inclusive('\n') {
+        // The transcript is last and may contain headings of its own.
+        let inside_transcript = open.is_some_and(|o| o.0.eq_ignore_ascii_case("Transcript"));
+        if let Some(name) = line.strip_prefix("## ").filter(|_| !inside_transcript) {
+            if let Some((name, from)) = open {
+                out.push((name, &body[from..at]));
+            }
+            open = Some((name.trim(), at + line.len()));
+        }
+        at += line.len();
     }
-    Ok(true)
+    if let Some((name, from)) = open {
+        out.push((name, &body[from..]));
+    }
+    out
+}
+
+/// Builds a meeting from its transcript. Nothing is written yet.
+pub(crate) fn new_meeting(input: CreateMeetingInput, now: &str) -> Result<MeetingRecord, FormatError> {
+    let title = input.title.trim();
+    if title.is_empty() {
+        return Err(FormatError::Validation("Give the meeting a title.".into()));
+    }
+    if input.transcript.trim().is_empty() {
+        return Err(FormatError::Validation("The meeting has no transcript or notes yet.".into()));
+    }
+    let transcript = scrub_secrets(&input.transcript).redacted_text;
+    let found = analyze_transcript(title, &transcript, &input.attendees);
+    let date = input.date.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string());
+    Ok(MeetingRecord {
+        id: format!("mtg_{}", &Uuid::new_v4().simple().to_string()[..8]),
+        path: String::new(),
+        title: title.to_string(),
+        date,
+        duration_minutes: input.duration_minutes,
+        department: input.department.filter(|s| !s.trim().is_empty()),
+        attendees: found.attendees,
+        summary: found.summary,
+        decisions: found.decisions,
+        action_items: found.actions,
+        risks: found.risks,
+        ontology_candidates: found.candidates,
+        transcript,
+        pushed_to: None,
+        created: now.to_string(),
+        updated: now.to_string(),
+        version: String::new(),
+        extra: Default::default(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
+
+    const TRANSCRIPT: &str = "\
+Attendees: Ada Moreau, Ben Ito
+Account: Northwind
+Ada Moreau: Let's settle the support addendum before Friday.
+Decision: Offer a 48-hour incident response.
+Action: @ada will prepare the redline by 2026-12-28.
+Risk: The legal review could slip.
+";
+
+    fn input(transcript: &str) -> CreateMeetingInput {
+        CreateMeetingInput {
+            title: "Contract review".into(),
+            transcript: transcript.into(),
+            attendees: vec![],
+            department: Some("Sales".into()),
+            duration_minutes: None,
+            date: Some("2026-12-20".into()),
+        }
+    }
 
     #[test]
-    fn extracts_decisions_actions_risks_and_ontology_from_transcript() {
-        let dir = tempdir().unwrap();
-        let transcript = "\
-Attendees: Claire Martin, Marc Dupont
-Account: Solara Wind BV
-Claire Martin: Let's finalize the DORA compliance addendum before Friday.
-Decision: Standardize 48-hour incident SLA across all EU grid bids.
-Action: @claire will prepare the redline addendum by 2026-12-28.
-Risk: Delay in German legal review could slip Q1 signing.
-";
-        let rec = create_meeting(
-            dir.path(),
-            CreateMeetingInput {
-                title: "Solara Wind Bid Review".into(),
-                transcript: transcript.into(),
-                attendees: vec![],
-                department: Some("Bid & Pre-sales".into()),
-                duration_minutes: Some(45),
-                date: Some("2026-12-20".into()),
-            },
-        )
+    fn facts_come_from_the_transcript() {
+        let m = new_meeting(input(TRANSCRIPT), "2026-12-20T10:00:00Z").unwrap();
+        assert_eq!(m.attendees, ["Ada Moreau", "Ben Ito"]);
+        assert_eq!(m.decisions, ["Offer a 48-hour incident response."]);
+        assert_eq!(m.action_items[0].owner.as_deref(), Some("ada"));
+        assert_eq!(m.action_items[0].due.as_deref(), Some("2026-12-28"));
+        assert_eq!(m.risks.len(), 1);
+        assert_eq!(m.duration_minutes, None, "an unknown length is not guessed");
+        assert!(m.summary.contains("1 decision, 1 action, 1 risk."), "{}", m.summary);
+        assert!(new_meeting(input("  "), "").is_err());
+    }
+
+    #[test]
+    fn a_saved_meeting_reads_back_with_its_edits() {
+        let mut m = new_meeting(input(TRANSCRIPT), "2026-12-20T10:00:00Z").unwrap();
+        m.path = "Meetings/x.md".into();
+        m.apply(MeetingEdit {
+            action_items: Some(vec![ActionEdit { text: "Send the redline".into(), done: true }]),
+            decisions: Some(vec![]),
+            summary: Some("Short.".into()),
+            ..Default::default()
+        })
         .unwrap();
-
-        assert_eq!(rec.attendees.len(), 2);
-        assert_eq!(rec.decisions.len(), 1);
-        assert_eq!(rec.action_items.len(), 1);
-        assert_eq!(rec.action_items[0].owner.as_deref(), Some("claire"));
-        assert_eq!(rec.action_items[0].due.as_deref(), Some("2026-12-28"));
-        assert_eq!(rec.risks.len(), 1);
-        assert!(rec.ontology_candidates.len() >= 3);
-
-        let reloaded = load_meetings(dir.path());
-        assert_eq!(reloaded.len(), 1);
-        assert_eq!(reloaded[0].id, rec.id);
+        m.extra.insert("room".into(), "B2".into());
+        let raw = render_meeting_markdown(&m);
+        let back = parse_meeting("Meetings/x.md", &raw, "", "");
+        assert!(back.action_items[0].done && back.action_items.len() == 1);
+        assert!(back.decisions.is_empty(), "a removed decision does not come back from the transcript");
+        assert_eq!((back.summary.as_str(), back.risks.len()), ("Short.", 1));
+        assert_eq!(render_meeting_markdown(&back), raw);
+        assert!(m.apply(MeetingEdit { date: Some("soon".into()), ..Default::default() }).is_err());
     }
 }

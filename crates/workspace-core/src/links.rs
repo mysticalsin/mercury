@@ -1,4 +1,4 @@
-//! Noura-spec wikilinks, tags, and prose-only unlinked mentions scanner in pure Rust.
+//! Wikilinks, tags, and prose-only unlinked mentions scanner in pure Rust.
 //! Skips YAML frontmatter, fenced code blocks, inline code, `[[links]]`, `![[embeds]]`,
 //! escaped `\[[...]]`, `{src:...}` citations, `[label](url)`, URLs, `#tags`, and HTML tags.
 

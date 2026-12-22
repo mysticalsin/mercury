@@ -1,5 +1,5 @@
-//! Noura Workspace Format v1 data models, YAML frontmatter parser/serializer,
-//! Windows/macOS/Linux safe filenames, and atomic disk persistence.
+//! The vault's file format (Noura Workspace Format v1): models, YAML front matter,
+//! filenames that are safe on every system, and atomic writes.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -12,15 +12,24 @@ use uuid::Uuid;
 
 #[derive(Debug, Error)]
 pub enum FormatError {
-    #[error("io error: {0}")]
+    #[error("A file in the vault could not be read or written: {0}")]
     Io(#[from] std::io::Error),
-    #[error("yaml error: {0}")]
+    #[error("The settings at the top of this file cannot be read: {0}")]
     Yaml(#[from] serde_yaml_ng::Error),
-    #[error("invalid path outside workspace: {0}")]
+    #[error("This path is not inside the vault: {0}")]
     UnsafePath(String),
-    #[error("validation error: {0}")]
+    #[error("{0}")]
     Validation(String),
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Conflict(String),
+    #[error("{0}")]
+    Unavailable(String),
 }
+
+/// Front matter keys Mercury does not know. They are written back untouched.
+pub type Extra = BTreeMap<String, serde_yaml_ng::Value>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceManifest {
@@ -62,7 +71,8 @@ pub struct NoteItem {
     pub pinned: bool,
     #[serde(default)]
     pub locked: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Stays on disk. It is never sent to a window or an assistant.
+    #[serde(default, skip_serializing)]
     pub encrypted_blob: Option<String>,
     #[serde(default)]
     pub source_app: Option<String>,
@@ -70,12 +80,22 @@ pub struct NoteItem {
     pub source_ref: Option<String>,
     #[serde(default)]
     pub attachments: Vec<NoteAttachment>,
+    /// The department this note was last sent to.
+    #[serde(default)]
+    pub pushed_to: Option<String>,
     pub created: String,
     pub updated: String,
     pub body: String,
     pub raw_markdown: String,
     pub word_count: usize,
     pub outgoing_links: Vec<String>,
+    #[serde(skip)]
+    pub findings: crate::defense::Findings,
+    /// Changes with the file. Send it back with an edit to detect a second window.
+    #[serde(default)]
+    pub version: String,
+    #[serde(skip)]
+    pub extra: Extra,
 }
 
 fn default_note_folder() -> String {
@@ -97,6 +117,10 @@ pub struct TaskItem {
     pub created: String,
     pub updated: String,
     pub body: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(skip)]
+    pub extra: Extra,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,6 +141,10 @@ pub struct OrbItem {
     pub heartbeat_md: String,
     pub created: String,
     pub updated: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(skip)]
+    pub extra: Extra,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,9 +181,12 @@ pub struct SkillItem {
     pub description: String,
     pub department: Option<String>,
     pub rainmaker: Option<String>,
+    /// The version number its author gave it.
     pub version: String,
     pub status: String,
     pub body: String,
+    #[serde(skip)]
+    pub version_of: String,
 }
 
 const RESERVED_WIN: &[&str] = &[
@@ -163,7 +194,7 @@ const RESERVED_WIN: &[&str] = &[
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
-/// Noura Workspace Format v1 safe cross-platform filename sanitizer.
+/// A filename that is valid on macOS, Windows and Linux.
 pub fn safe_filename(raw: &str, fallback: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(80));
     let mut prev_space = false;
@@ -220,28 +251,68 @@ pub fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), FormatError> {
         Uuid::new_v4().simple()
     );
     let tmp_path = path.with_file_name(tmp_name);
-    {
-        let mut f = fs::File::create(&tmp_path)?;
+    let write = || {
+        let mut f = fs::File::create_new(&tmp_path)?;
+        // A file only its owner may read must stay that way.
+        if let Ok(old) = fs::metadata(path) {
+            f.set_permissions(old.permissions())?;
+        }
         f.write_all(contents)?;
         f.sync_all()?;
-    }
-    fs::rename(&tmp_path, path)?;
+        fs::rename(&tmp_path, path)
+    };
+    write().inspect_err(|_| drop(fs::remove_file(&tmp_path)))?;
     Ok(())
 }
 
-/// Splits optional YAML frontmatter (`---\n...\n---\n`) from Markdown body.
+/// `atomic_write` for a file only its owner may read.
+pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), FormatError> {
+    #[cfg(unix)]
+    if !path.exists() {
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::File::options().write(true).create(true).truncate(false).mode(0o600).open(path)?;
+    }
+    atomic_write(path, contents)
+}
+
+/// Splits optional YAML front matter from the Markdown body. The one blank line that
+/// Mercury writes between them belongs to neither.
 pub fn split_frontmatter(raw: &str) -> (BTreeMap<String, serde_yaml_ng::Value>, String) {
     let normalized = raw.replace("\r\n", "\n");
-    if let Some(rest) = normalized.strip_prefix("---\n")
-        && let Some(end_idx) = rest.find("\n---") {
-            let yaml_str = &rest[..end_idx];
-            let after = &rest[end_idx + 4..];
-            let body = after.strip_prefix('\n').unwrap_or(after).to_string();
-            if let Ok(map) = serde_yaml_ng::from_str::<BTreeMap<String, serde_yaml_ng::Value>>(yaml_str) {
-                return (map, body);
-            }
+    let normalized = normalized.strip_prefix('\u{feff}').map(String::from).unwrap_or(normalized);
+    let Some(rest) = normalized.strip_prefix("---\n") else {
+        return (BTreeMap::new(), normalized);
+    };
+    let mut at = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.trim_end() == "---" {
+            let after = &rest[at + line.len()..];
+            return match serde_yaml_ng::from_str(&rest[..at]) {
+                Ok(map) => (map, after.strip_prefix('\n').unwrap_or(after).to_string()),
+                Err(_) => (BTreeMap::new(), normalized),
+            };
         }
+        at += line.len();
+    }
     (BTreeMap::new(), normalized)
+}
+
+/// The front matter keys that are not in `known`.
+pub fn fm_extra(map: &BTreeMap<String, serde_yaml_ng::Value>, known: &[&str]) -> Extra {
+    map.iter().filter(|(key, _)| !known.contains(&key.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+pub(crate) fn render_extra(extra: &Extra) -> String {
+    if extra.is_empty() { String::new() } else { serde_yaml_ng::to_string(extra).unwrap_or_default() }
+}
+
+/// A short fingerprint of a file's content.
+pub fn version_of(content: &[u8]) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, content);
+    digest.as_ref()[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn fm_str(map: &BTreeMap<String, serde_yaml_ng::Value>, key: &str) -> Option<String> {
@@ -295,7 +366,9 @@ fn render_yaml_list(key: &str, items: &[String]) -> String {
 pub fn render_note_markdown(note: &NoteItem) -> String {
     let mut fm = String::from("---\n");
     fm.push_str(&format!("id: {}\n", yaml_scalar(&note.id)));
-    fm.push_str("type: \"note\"\n");
+    if !note.extra.contains_key("type") {
+        fm.push_str("type: \"note\"\n");
+    }
     fm.push_str(&format!("title: {}\n", yaml_scalar(&note.title)));
     fm.push_str(&format!("folder: {}\n", yaml_scalar(&note.folder)));
     fm.push_str(&format!("category: {}\n", yaml_scalar(&note.category)));
@@ -329,11 +402,15 @@ pub fn render_note_markdown(note: &NoteItem) -> String {
     {
         fm.push_str(&format!("attachments_json: {}\n", yaml_scalar(&att_json)));
     }
+    if let Some(pushed) = &note.pushed_to {
+        fm.push_str(&format!("pushed_to: {}\n", yaml_scalar(pushed)));
+    }
     fm.push_str(&format!("created: {}\n", yaml_scalar(&note.created)));
     fm.push_str(&format!("updated: {}\n", yaml_scalar(&note.updated)));
+    fm.push_str(&render_extra(&note.extra));
     fm.push_str("---\n\n");
     if note.locked {
-        fm.push_str("[Locked Note: unlock with passphrase in Rain Local Brain]\n");
+        fm.push_str("[Locked note. Open it in Mercury with its passphrase.]\n");
     } else {
         fm.push_str(note.body.trim_end());
         fm.push('\n');
@@ -363,6 +440,7 @@ pub fn render_task_markdown(task: &TaskItem) -> String {
     fm.push_str(&render_yaml_list("tags", &task.tags));
     fm.push_str(&format!("created: {}\n", yaml_scalar(&task.created)));
     fm.push_str(&format!("updated: {}\n", yaml_scalar(&task.updated)));
+    fm.push_str(&render_extra(&task.extra));
     fm.push_str("---\n\n");
     let body = if task.body.trim().is_empty() {
         format!("# {}\n", task.title)
@@ -389,6 +467,7 @@ pub fn render_orb_markdown(orb: &OrbItem) -> String {
     fm.push_str(&format!("paused: {}\n", orb.paused));
     fm.push_str(&format!("created: {}\n", yaml_scalar(&orb.created)));
     fm.push_str(&format!("updated: {}\n", yaml_scalar(&orb.updated)));
+    fm.push_str(&render_extra(&orb.extra));
     fm.push_str("---\n\n");
     fm.push_str(orb.instructions.trim_end());
     fm.push('\n');
@@ -439,6 +518,24 @@ mod tests {
         assert!(safe_join(Path::new("/tmp/ws"), "Notes/Plan.md").is_ok());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_file_keeps_who_may_read_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (secret, open) = (dir.path().join("a/secret.json"), dir.path().join("open.md"));
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        write_private(&secret, b"1").unwrap();
+        fs::write(&open, "1").unwrap();
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o640)).unwrap();
+        for path in [&secret, &open] {
+            atomic_write(path, b"2").unwrap();
+            assert_eq!(fs::read(path).unwrap(), b"2");
+        }
+        assert_eq!((mode(&secret), mode(&open)), (0o600, 0o640));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "no temporary file stays");
+    }
+
     #[test]
     fn roundtrips_yaml_frontmatter() {
         let md = "---\nid: \"n1\"\ntitle: \"Hello\"\ntags:\n  - rain\n  - local\n---\n\nBody text.\n";
@@ -446,5 +543,12 @@ mod tests {
         assert_eq!(fm_str(&fm, "title").as_deref(), Some("Hello"));
         assert_eq!(fm_str_list(&fm, "tags"), vec!["rain", "local"]);
         assert_eq!(body.trim(), "Body text.");
+    }
+
+    #[test]
+    fn a_rule_inside_the_body_does_not_end_the_front_matter() {
+        let (fm, body) = split_frontmatter("---\ntitle: \"A\"\nnote: |\n  ----\n---\nOne\n\n---\n\nTwo\n");
+        assert_eq!(fm_str(&fm, "note").as_deref(), Some("----"));
+        assert_eq!(body, "One\n\n---\n\nTwo\n");
     }
 }

@@ -1,24 +1,23 @@
-//! Pure-Rust Proactive Alerts & Plug-and-Play Onboarding state engine for Mercury Brain.
-//!
-//! Zero fake alerts: every alert is computed from real local Markdown tasks, meetings,
-//! Hindsight mental models, unlinked mention bridges, unlocked-note secret/prompt-injection
-//! hygiene scans, and connector health.
-//!
-//! Security Invariant #5: AES-256-GCM locked notes (`note.locked == true`) are strictly
-//! skipped and never scanned or referenced in proactive alerts.
+//! Alerts, computed from the tasks, meetings, notes and connections that exist now. Locked
+//! notes are never looked at.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, Local, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::defense::{scan_prompt_threats, scrub_secrets};
 use crate::format::{NoteItem, TaskItem, atomic_write};
 use crate::hindsight::HindsightMentalModel;
-use crate::index::MentionRecord;
+use crate::graph::MentionRecord;
+use crate::insights::{counted, when};
 use crate::meetings::MeetingRecord;
+use crate::vault::due_date;
+
+/// Open actions of older meetings are listed with the meeting, not raised as an alert.
+const MEETING_DAYS: i64 = 30;
+const MOST: usize = 50;
 
 const ALERTS_STATE_PATH: &str = ".rain/alerts_state.json";
 const ONBOARDING_STATE_PATH: &str = ".rain/onboarding.json";
@@ -238,74 +237,44 @@ fn severity_rank(s: &str) -> u8 {
     }
 }
 
-pub fn evaluate_proactive_alerts(
-    vault_root: &Path,
-    ctx: &AlertEvalContext<'_>,
-) -> ProactiveAlertsPayload {
+pub fn evaluate_proactive_alerts(vault_root: &Path, ctx: &AlertEvalContext<'_>) -> ProactiveAlertsPayload {
+    evaluate_on(Local::now().date_naive(), vault_root, ctx)
+}
+
+fn evaluate_on(today: NaiveDate, vault_root: &Path, ctx: &AlertEvalContext<'_>) -> ProactiveAlertsPayload {
     let now = Utc::now();
     let now_rfc = now.to_rfc3339();
-    let today_iso = now.format("%Y-%m-%d").to_string();
     let state = load_alerts_state(vault_root);
     let prefs = state.preferences.clone();
+    let mut alerts: Vec<ProactiveAlert> = Vec::new();
 
-    if !prefs.enabled {
-        return ProactiveAlertsPayload {
-            alerts: Vec::new(),
-            unread_count: 0,
-            critical_count: 0,
-            attention_count: 0,
-            dismissed_count: state.dismissed_ids.len(),
-            snoozed_count: state.snoozed_until.len(),
-            preferences: prefs,
-            evaluated_at: now_rfc,
-        };
-    }
-
-    let mut raw: Vec<ProactiveAlert> = Vec::new();
-
-    // 1. Security hygiene: scan ONLY unlocked notes for accidental secrets or prompt-injection lures
-    if prefs.security_alerts {
+    if prefs.enabled && prefs.security_alerts {
         for note in ctx.notes.iter().filter(|n| !n.locked) {
-            let scrubbed = scrub_secrets(&note.body);
-            if scrubbed.redacted_count > 0 {
-                raw.push(ProactiveAlert {
+            let source = note.source_app.clone().unwrap_or_else(|| "mercury".into());
+            let found = &note.findings;
+            if found.secrets > 0 {
+                alerts.push(ProactiveAlert {
                     id: format!("sec:secret:{}", note.id),
                     severity: "critical".into(),
                     category: "security".into(),
-                    source_app: note
-                        .source_app
-                        .clone()
-                        .unwrap_or_else(|| "mercury".into()),
-                    title: format!("Unredacted secret detected in \"{}\"", note.title),
-                    detail: format!(
-                        "{} credential pattern(s) ({}) found in an unlocked local note. Lock it with AES-256-GCM or redact it.",
-                        scrubbed.redacted_count,
-                        scrubbed.classes.join(", ")
-                    ),
-                    action_label: "Open & Lock Note".into(),
+                    source_app: source,
+                    title: format!("{} contains a credential", note.title),
+                    detail: format!("Found: {}. Remove it from the note, or lock the note.", found.classes.join(", ").replace('_', " ")),
+                    action_label: "Open note".into(),
                     action_kind: "open_note".into(),
                     target_id: Some(note.id.clone()),
                     secondary_id: None,
                     created_at: note.updated.clone(),
                 });
-                continue;
-            }
-            let threats = scan_prompt_threats(&note.body);
-            if !threats.is_empty() {
-                raw.push(ProactiveAlert {
+            } else if let Some(threat) = found.threats.first() {
+                alerts.push(ProactiveAlert {
                     id: format!("sec:inject:{}", note.id),
                     severity: "attention".into(),
                     category: "security".into(),
-                    source_app: note
-                        .source_app
-                        .clone()
-                        .unwrap_or_else(|| "mercury".into()),
-                    title: format!("Prompt-injection pattern quarantined in \"{}\"", note.title),
-                    detail: format!(
-                        "Mercury's Prompt Defense detected {} untrusted instruction pattern(s) before LLM assembly.",
-                        threats.len()
-                    ),
-                    action_label: "Inspect Note".into(),
+                    source_app: source,
+                    title: format!("{} tries to instruct an AI", note.title),
+                    detail: format!("It contains {threat}. Agents treat this note as text and do not follow it."),
+                    action_label: "Open note".into(),
                     action_kind: "open_note".into(),
                     target_id: Some(note.id.clone()),
                     secondary_id: None,
@@ -315,400 +284,244 @@ pub fn evaluate_proactive_alerts(
         }
     }
 
-    // 2. OAuth connector errors (critical) & Plug-and-Play connection nudges (info)
-    if prefs.connector_nudges {
-        for (pid, pname, err) in ctx.oauth_errors {
-            raw.push(ProactiveAlert {
-                id: format!("conn:err:{pid}"),
+    if prefs.enabled && prefs.connector_nudges {
+        for (id, name, error) in ctx.oauth_errors {
+            alerts.push(ProactiveAlert {
+                id: format!("conn:err:{id}"),
                 severity: "critical".into(),
                 category: "connector".into(),
-                source_app: pid.clone(),
-                title: format!("{pname} sync needs re-authentication"),
-                detail: err.clone(),
-                action_label: format!("Reconnect {pname}"),
+                source_app: id.clone(),
+                title: format!("{name} stopped syncing"),
+                detail: error.clone(),
+                action_label: format!("Reconnect {name}"),
                 action_kind: "open_connections".into(),
-                target_id: Some(pid.clone()),
+                target_id: Some(id.clone()),
                 secondary_id: None,
                 created_at: now_rfc.clone(),
             });
         }
-
-        if ctx.connected_oauth_count == 0 {
-            raw.push(ProactiveAlert {
-                id: "conn:nudge:google_workspace".into(),
-                severity: "info".into(),
-                category: "connector".into(),
-                source_app: "google_gmail".into(),
-                title: "Connect Gmail & Google Calendar in 1 click".into(),
-                detail: "Stream real inbox threads and live calendar events directly into Today and your 3D Living Brain — Keychain-sealed, read-only.".into(),
-                action_label: "Connect Apps".into(),
-                action_kind: "open_connections".into(),
-                target_id: Some("google_gmail".into()),
-                secondary_id: None,
-                created_at: now_rfc.clone(),
-            });
-        }
-
-        if ctx.connected_mac_count == 0 {
-            raw.push(ProactiveAlert {
-                id: "conn:nudge:mac_local".into(),
-                severity: "info".into(),
-                category: "connector".into(),
-                source_app: "apple_notes".into(),
-                title: "Import Apple Notes, Obsidian & iMessage locally".into(),
-                detail: "Read-only WAL snapshots keep your original Mac apps untouched while lighting up your Hindsight Knowledge Graph.".into(),
-                action_label: "Sync Mac Apps".into(),
-                action_kind: "open_connections".into(),
-                target_id: Some("mac".into()),
-                secondary_id: None,
-                created_at: now_rfc.clone(),
-            });
-        }
-    }
-
-    // 3. Overdue, due-today, and urgent open tasks
-    if prefs.overdue_task_alerts {
-        for task in ctx
-            .tasks
-            .iter()
-            .filter(|t| t.status != "done" && t.status != "cancelled")
-        {
-            let due_str = task.due.as_deref().unwrap_or("");
-            let is_overdue = !due_str.is_empty() && due_str < today_iso.as_str();
-            let is_due_today = !due_str.is_empty() && due_str == today_iso.as_str();
-            let is_urgent = matches!(task.priority.as_str(), "urgent" | "high");
-
-            if is_overdue || is_due_today || is_urgent {
-                let severity = if is_overdue || task.priority == "urgent" {
-                    "critical"
-                } else {
-                    "attention"
-                };
-                let timing = if is_overdue {
-                    format!("Overdue since {due_str}")
-                } else if is_due_today {
-                    "Due today".to_string()
-                } else if !due_str.is_empty() {
-                    format!("Priority {} · due {due_str}", task.priority)
-                } else {
-                    format!("Priority {} task", task.priority)
-                };
-                raw.push(ProactiveAlert {
-                    id: format!("task:due:{}", task.id),
-                    severity: severity.into(),
-                    category: "task_due".into(),
-                    source_app: "apple_reminders".into(),
-                    title: task.title.clone(),
-                    detail: format!(
-                        "{timing}{}",
-                        task.assignee
-                            .as_ref()
-                            .map(|a| format!(" · owner {a}"))
-                            .unwrap_or_default()
-                    ),
-                    action_label: "Complete Now".into(),
-                    action_kind: "complete_task".into(),
-                    target_id: Some(task.id.clone()),
+        let nudges = [
+            (ctx.connected_oauth_count, "conn:nudge:google_workspace", "google_gmail", "google_gmail", "Connect Gmail and Google Calendar", "Mercury can then answer from your mail and events. It only reads them."),
+            (ctx.connected_mac_count, "conn:nudge:mac_local", "apple_notes", "mac", "Bring in Apple Notes, Reminders or Obsidian", "Mercury copies what you choose into this vault and never changes the originals."),
+        ];
+        for (connected, id, icon, target, title, detail) in nudges {
+            if connected == 0 {
+                alerts.push(ProactiveAlert {
+                    id: id.into(),
+                    severity: "info".into(),
+                    category: "connector".into(),
+                    source_app: icon.into(),
+                    title: title.into(),
+                    detail: detail.into(),
+                    action_label: "Open connections".into(),
+                    action_kind: "open_connections".into(),
+                    target_id: Some(target.into()),
                     secondary_id: None,
-                    created_at: task.updated.clone(),
+                    created_at: now_rfc.clone(),
                 });
             }
         }
     }
 
-    // 4. Meetings with unresolved risks or open action items
-    if prefs.meeting_prep_alerts {
-        for mtg in ctx.meetings.iter().take(4) {
-            let open_actions = mtg.action_items.iter().filter(|a| !a.done).count();
-            if !mtg.risks.is_empty() || open_actions > 0 {
-                let detail = if let Some(first_risk) = mtg.risks.first() {
-                    format!(
-                        "Risk flagged: {first_risk}{}",
-                        if open_actions > 0 {
-                            format!(" · {open_actions} open follow-up(s)")
-                        } else {
-                            String::new()
-                        }
-                    )
-                } else {
-                    format!("{open_actions} open follow-up action(s) from {}", mtg.date)
-                };
-                raw.push(ProactiveAlert {
-                    id: format!("mtg:risk:{}", mtg.id),
-                    severity: "attention".into(),
-                    category: "meeting_risk".into(),
-                    source_app: "google_calendar".into(),
-                    title: format!("Prep & follow-up: {}", mtg.title),
-                    detail,
-                    action_label: "Generate Prep Brief".into(),
-                    action_kind: "prep_meeting".into(),
-                    target_id: Some(mtg.id.clone()),
-                    secondary_id: Some(mtg.title.clone()),
-                    created_at: mtg.updated.clone(),
-                });
+    if prefs.enabled && prefs.overdue_task_alerts {
+        for task in ctx.tasks.iter().filter(|t| t.status != "done" && t.status != "cancelled") {
+            let due = task.due.as_deref().and_then(due_date);
+            let overdue = due.is_some_and(|d| d < today);
+            let pressing = matches!(task.priority.as_str(), "urgent" | "high");
+            if !overdue && due != Some(today) && !pressing {
+                continue;
             }
+            let mut detail = vec![due.map_or_else(|| "No due date".to_string(), |d| when(d, today))];
+            if pressing {
+                detail.push(format!("{} priority", task.priority));
+            }
+            detail.extend(task.assignee.clone());
+            alerts.push(ProactiveAlert {
+                // A new due date is a new alert, also when the old one was dismissed.
+                id: format!("task:due:{}:{}", task.id, task.due.as_deref().unwrap_or("none")),
+                severity: if overdue || task.priority == "urgent" { "critical" } else { "attention" }.into(),
+                category: "task_due".into(),
+                source_app: "mercury".into(),
+                title: task.title.clone(),
+                detail: detail.join(", "),
+                action_label: "Mark done".into(),
+                action_kind: "complete_task".into(),
+                target_id: Some(task.id.clone()),
+                secondary_id: None,
+                created_at: task.updated.clone(),
+            });
         }
     }
 
-    // 5. Hindsight mental model contradictions & attention flags
-    if prefs.ontology_drift_alerts {
-        for mm in ctx.mental_models {
-            if !mm.contradictions.is_empty() || mm.status == "attention" {
-                let detail = mm
-                    .contradictions
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| mm.summary.clone());
-                raw.push(ProactiveAlert {
-                    id: format!("hs:drift:{}", mm.id),
-                    severity: "attention".into(),
-                    category: "ontology_drift".into(),
-                    source_app: "mercury".into(),
-                    title: format!("Hindsight alert: {}", mm.name),
-                    detail,
-                    action_label: "Inspect Model".into(),
-                    action_kind: "open_graph".into(),
-                    target_id: Some(mm.id.clone()),
-                    secondary_id: None,
-                    created_at: mm.refreshed_at.clone(),
-                });
+    if prefs.enabled && prefs.meeting_prep_alerts {
+        for meeting in ctx.meetings {
+            let recent = due_date(&meeting.date).is_some_and(|d| d >= today - Duration::days(MEETING_DAYS));
+            let actions = meeting.action_items.iter().filter(|a| !a.done).count();
+            if !recent || meeting.risks.is_empty() && actions == 0 {
+                continue;
             }
+            let mut detail = Vec::new();
+            detail.extend(meeting.risks.first().map(|r| format!("Risk: {r}")));
+            if actions > 0 {
+                detail.push(counted(actions, "open action", "open actions"));
+            }
+            alerts.push(ProactiveAlert {
+                id: format!("mtg:risk:{}", meeting.id),
+                severity: "attention".into(),
+                category: "meeting_risk".into(),
+                source_app: "mercury".into(),
+                title: format!("{}, {}", meeting.title, meeting.date),
+                detail: detail.join(". "),
+                action_label: "Prepare follow-up".into(),
+                action_kind: "prep_meeting".into(),
+                target_id: Some(meeting.id.clone()),
+                secondary_id: Some(meeting.title.clone()),
+                created_at: meeting.updated.clone(),
+            });
         }
     }
 
-    // 6. Top unlinked knowledge bridge
-    if prefs.knowledge_bridge_alerts
-        && let Some(bridge) = ctx.unlinked_mentions.first()
+    if prefs.enabled && prefs.ontology_drift_alerts {
+        for model in ctx.mental_models.iter().filter(|m| !m.contradictions.is_empty()) {
+            alerts.push(ProactiveAlert {
+                id: format!("hs:drift:{}", model.id),
+                severity: "attention".into(),
+                category: "ontology_drift".into(),
+                source_app: "mercury".into(),
+                title: format!("Your notes disagree about {}", model.name),
+                detail: model.contradictions[0].clone(),
+                action_label: "Show in graph".into(),
+                action_kind: "open_graph".into(),
+                target_id: Some(model.id.clone()),
+                secondary_id: None,
+                created_at: model.refreshed_at.clone(),
+            });
+        }
+    }
+
+    if prefs.enabled
+        && prefs.knowledge_bridge_alerts
+        && let Some(found) = ctx.unlinked_mentions.first()
     {
-        raw.push(ProactiveAlert {
-            id: format!("bridge:{}:{}", bridge.source_note_id, bridge.target_note_id),
+        alerts.push(ProactiveAlert {
+            id: format!("bridge:{}:{}", found.source_note_id, found.target_note_id),
             severity: "info".into(),
             category: "knowledge_bridge".into(),
-            source_app: "obsidian".into(),
-            title: format!(
-                "Unlinked synapse: {} → [[{}]]",
-                bridge.source_title, bridge.target_title
-            ),
-            detail: format!(
-                "\"{}\" mentions \"{}\" in prose. Link it to strengthen your Living Brain graph.",
-                bridge.source_title, bridge.matched_text
-            ),
-            action_label: format!("Link [[{}]]", bridge.target_title),
+            source_app: "mercury".into(),
+            title: format!("{} mentions {}", found.source_title, found.target_title),
+            detail: "The mention is plain text. Make it a link to connect the two notes.".into(),
+            action_label: "Make it a link".into(),
             action_kind: "link_mention".into(),
-            target_id: Some(bridge.target_note_id.clone()),
-            secondary_id: Some(bridge.source_note_id.clone()),
+            target_id: Some(found.target_note_id.clone()),
+            secondary_id: Some(found.source_note_id.clone()),
             created_at: now_rfc.clone(),
         });
     }
 
-    // Filter out dismissed & active snoozed alerts
-    let active: Vec<ProactiveAlert> = raw
-        .into_iter()
-        .filter(|a| {
-            !state.dismissed_ids.iter().any(|d| d == &a.id) && !is_snoozed(&state, &a.id, now)
-        })
-        .collect();
-
-    let mut alerts = active;
-    alerts.sort_by(|a, b| {
-        severity_rank(&a.severity)
-            .cmp(&severity_rank(&b.severity))
-            .then_with(|| b.created_at.cmp(&a.created_at))
-    });
-    alerts.truncate(12);
-
-    let critical_count = alerts.iter().filter(|a| a.severity == "critical").count();
-    let attention_count = alerts.iter().filter(|a| a.severity == "attention").count();
-    let unread_count = alerts.len();
-
+    alerts.retain(|a| !state.dismissed_ids.contains(&a.id) && !is_snoozed(&state, &a.id, now));
+    alerts.sort_by(|a, b| severity_rank(&a.severity).cmp(&severity_rank(&b.severity)).then_with(|| b.created_at.cmp(&a.created_at)));
+    let count = |severity: &str| alerts.iter().filter(|a| a.severity == severity).count();
     ProactiveAlertsPayload {
-        alerts,
-        unread_count,
-        critical_count,
-        attention_count,
+        unread_count: alerts.len(),
+        critical_count: count("critical"),
+        attention_count: count("attention"),
         dismissed_count: state.dismissed_ids.len(),
-        snoozed_count: state
-            .snoozed_until
-            .keys()
-            .filter(|id| is_snoozed(&state, id, now))
-            .count(),
+        snoozed_count: state.snoozed_until.keys().filter(|id| is_snoozed(&state, id, now)).count(),
         preferences: prefs,
         evaluated_at: now_rfc,
+        alerts: alerts.into_iter().take(MOST).collect(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::meetings::MeetingActionItem;
+    use crate::vault::tests::{meeting, note, task};
     use tempfile::tempdir;
 
-    fn sample_note(id: &str, title: &str, body: &str, locked: bool) -> NoteItem {
-        NoteItem {
-            id: id.into(),
-            path: format!("Notes/{title}.md"),
-            title: title.into(),
-            folder: "Notes".into(),
-            category: "note".into(),
-            tags: vec![],
-            aliases: vec![],
-            department: None,
-            author: None,
-            pinned: false,
-            locked,
-            encrypted_blob: None,
-            source_app: None,
-            source_ref: None,
-            attachments: vec![],
-            created: "2026-12-20T00:00:00Z".into(),
-            updated: "2026-12-20T00:00:00Z".into(),
-            body: body.into(),
-            raw_markdown: body.into(),
-            word_count: body.split_whitespace().count(),
-            outgoing_links: vec![],
-        }
+    struct Data {
+        notes: Vec<NoteItem>,
+        tasks: Vec<TaskItem>,
+        meetings: Vec<MeetingRecord>,
+        connected: usize,
     }
 
-    #[test]
-    fn proactive_alerts_detect_urgent_tasks_meeting_risks_and_connectors() {
-        let dir = tempdir().expect("tempdir");
-        let task = TaskItem {
-            id: "t1".into(),
-            path: "Tasks/t1.md".into(),
-            title: "Confirm DORA floor".into(),
-            status: "todo".into(),
-            priority: "urgent".into(),
-            assignee: Some("Tony".into()),
-            due: Some("2026-12-01".into()),
-            source: None,
-            orb: None,
-            tags: vec![],
-            created: "2026-12-01T00:00:00Z".into(),
-            updated: "2026-12-20T00:00:00Z".into(),
-            body: "Check 42% margin".into(),
+    fn alerts(dir: &Path, data: &Data) -> ProactiveAlertsPayload {
+        let ctx = AlertEvalContext {
+            notes: &data.notes,
+            tasks: &data.tasks,
+            meetings: &data.meetings,
+            unlinked_mentions: &[],
+            mental_models: &[],
+            connected_oauth_count: data.connected,
+            connected_mac_count: data.connected,
+            oauth_errors: &[],
         };
-        let mtg = MeetingRecord {
-            id: "m1".into(),
-            path: "Meetings/m1.md".into(),
-            title: "Frankfurt Bank Sync".into(),
-            date: "2026-12-20".into(),
-            duration_minutes: 30,
-            department: None,
-            attendees: vec!["Claire".into()],
-            summary: "Summary".into(),
-            decisions: vec![],
-            action_items: vec![MeetingActionItem {
-                text: "Send redline".into(),
-                owner: Some("claire".into()),
-                due: None,
-                done: false,
-            }],
-            risks: vec!["Legal delay".into()],
-            ontology_candidates: vec![],
-            transcript: "".into(),
-            pushed_to: None,
-            created: "2026-12-20T00:00:00Z".into(),
-            updated: "2026-12-20T00:00:00Z".into(),
-        };
+        evaluate_on("2026-03-09".parse().unwrap(), dir, &ctx)
+    }
 
-        let payload = evaluate_proactive_alerts(
-            dir.path(),
-            &AlertEvalContext {
-                notes: &[],
-                tasks: &[task],
-                meetings: &[mtg],
-                unlinked_mentions: &[],
-                mental_models: &[],
-                connected_oauth_count: 0,
-                connected_mac_count: 0,
-                oauth_errors: &[],
-            },
-        );
-
-        assert!(payload.alerts.iter().any(|a| a.id == "task:due:t1" && a.severity == "critical"));
-        assert!(payload.alerts.iter().any(|a| a.id == "mtg:risk:m1" && a.severity == "attention"));
-        assert!(payload.alerts.iter().any(|a| a.id == "conn:nudge:google_workspace"));
-        assert!(payload.critical_count >= 1);
+    fn data() -> Data {
+        Data { notes: vec![], tasks: vec![], meetings: vec![], connected: 1 }
     }
 
     #[test]
-    fn proactive_alerts_respect_dismiss_and_snooze_persistence() {
-        let dir = tempdir().expect("tempdir");
-        dismiss_alert(dir.path(), "conn:nudge:google_workspace").expect("dismiss");
-        snooze_alert(dir.path(), "conn:nudge:mac_local", 120).expect("snooze");
-
-        let payload = evaluate_proactive_alerts(
-            dir.path(),
-            &AlertEvalContext {
-                notes: &[],
-                tasks: &[],
-                meetings: &[],
-                unlinked_mentions: &[],
-                mental_models: &[],
-                connected_oauth_count: 0,
-                connected_mac_count: 0,
-                oauth_errors: &[],
-            },
-        );
-
-        assert!(!payload.alerts.iter().any(|a| a.id == "conn:nudge:google_workspace"));
-        assert!(!payload.alerts.iter().any(|a| a.id == "conn:nudge:mac_local"));
-        assert_eq!(payload.dismissed_count, 1);
-        assert_eq!(payload.snoozed_count, 1);
-
-        restore_dismissed_alerts(dir.path()).expect("restore");
-        let after = evaluate_proactive_alerts(
-            dir.path(),
-            &AlertEvalContext {
-                notes: &[],
-                tasks: &[],
-                meetings: &[],
-                unlinked_mentions: &[],
-                mental_models: &[],
-                connected_oauth_count: 0,
-                connected_mac_count: 0,
-                oauth_errors: &[],
-            },
-        );
-        assert!(after.alerts.iter().any(|a| a.id == "conn:nudge:google_workspace"));
+    fn alerts_say_only_what_is_in_the_vault() {
+        let dir = tempdir().unwrap();
+        assert!(alerts(dir.path(), &data()).alerts.is_empty());
+        let mut recent = meeting("new", "Review", "Action: Send it\nRisk: Late\n");
+        recent.date = "2026-03-01".into();
+        let mut old = recent.clone();
+        (old.id, old.date) = ("old".into(), "2025-03-01".into());
+        let tasks = vec![task("late", "todo", Some("2026-03-08")), task("today", "todo", Some("2026-03-09")), task("next", "todo", Some("2026-03-10")), task("done", "done", Some("2026-01-01"))];
+        let found = alerts(dir.path(), &Data { tasks, meetings: vec![recent, old], ..data() });
+        let seen: Vec<_> = found.alerts.iter().map(|a| (a.id.as_str(), a.severity.as_str(), a.detail.as_str(), a.source_app.as_str())).collect();
+        assert_eq!(seen, [
+            ("task:due:late:2026-03-08", "critical", "Due yesterday", "mercury"),
+            ("task:due:today:2026-03-09", "attention", "Due today", "mercury"),
+            ("mtg:risk:new", "attention", "Risk: Late. 1 open action", "mercury"),
+        ]);
+        assert_eq!((found.unread_count, found.critical_count, found.attention_count), (3, 1, 2));
     }
 
     #[test]
-    fn proactive_alerts_never_scan_locked_notes() {
-        let dir = tempdir().expect("tempdir");
-        let locked_secret_note = sample_note(
-            "locked-1",
-            "Private Vault Keys",
-            "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-            true,
-        );
-        let payload = evaluate_proactive_alerts(
-            dir.path(),
-            &AlertEvalContext {
-                notes: &[locked_secret_note],
-                tasks: &[],
-                meetings: &[],
-                unlinked_mentions: &[],
-                mental_models: &[],
-                connected_oauth_count: 1,
-                connected_mac_count: 1,
-                oauth_errors: &[],
-            },
-        );
-        assert!(payload.alerts.is_empty(), "Locked notes must never be scanned or surfaced in alerts");
+    fn counts_cover_alerts_beyond_the_list() {
+        let dir = tempdir().unwrap();
+        let tasks = (0..70).map(|i| task(&i.to_string(), "todo", Some("2026-03-01"))).collect();
+        let found = alerts(dir.path(), &Data { tasks, ..data() });
+        assert_eq!((found.alerts.len(), found.unread_count, found.critical_count), (MOST, 70, 70));
     }
 
     #[test]
-    fn onboarding_state_roundtrip_persists_to_disk() {
-        let dir = tempdir().expect("tempdir");
-        let initial = load_onboarding_state(dir.path());
-        assert!(!initial.completed);
-        let saved = save_onboarding_state(dir.path(), true, false, Some("on_device_only"))
-            .expect("save onboarding");
-        assert!(saved.completed);
-        assert!(saved.completed_at.is_some());
-        let reloaded = load_onboarding_state(dir.path());
-        assert!(reloaded.completed);
-        assert_eq!(reloaded.selected_posture, "on_device_only");
+    fn dismissed_and_snoozed_alerts_stay_away_until_restored() {
+        let dir = tempdir().unwrap();
+        let data = Data { connected: 0, ..data() };
+        dismiss_alert(dir.path(), "conn:nudge:google_workspace").unwrap();
+        snooze_alert(dir.path(), "conn:nudge:mac_local", 120).unwrap();
+        let found = alerts(dir.path(), &data);
+        assert!(found.alerts.is_empty());
+        assert_eq!((found.dismissed_count, found.snoozed_count), (1, 1));
+        restore_dismissed_alerts(dir.path()).unwrap();
+        assert_eq!(alerts(dir.path(), &data).alerts.len(), 2);
+        update_alert_preferences(dir.path(), AlertPreferences { enabled: false, ..Default::default() }).unwrap();
+        assert!(alerts(dir.path(), &data).alerts.is_empty());
+    }
+
+    #[test]
+    fn locked_notes_are_never_looked_at() {
+        let dir = tempdir().unwrap();
+        let open = note("a", "Keys", "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        let mut locked = open.clone();
+        locked.locked = true;
+        assert_eq!(alerts(dir.path(), &Data { notes: vec![open], ..data() }).alerts[0].severity, "critical");
+        assert!(alerts(dir.path(), &Data { notes: vec![locked], ..data() }).alerts.is_empty());
+    }
+
+    #[test]
+    fn onboarding_state_is_kept() {
+        let dir = tempdir().unwrap();
+        assert!(!load_onboarding_state(dir.path()).completed);
+        assert!(save_onboarding_state(dir.path(), true, false, Some("on_device_only")).unwrap().completed_at.is_some());
+        let again = load_onboarding_state(dir.path());
+        assert!(again.completed && again.selected_posture == "on_device_only");
     }
 }

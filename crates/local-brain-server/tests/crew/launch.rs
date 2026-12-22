@@ -144,7 +144,8 @@ async fn serve_offers_the_workspace_next_to_the_vault() {
     let vault = home.path().join("vault");
     let program = Program::start(command(home.path(), &["--vault", vault.to_str().unwrap(), "serve", "--port", "0"]));
     let base = program.url.split_once("/?k=").unwrap().0;
-    let health: Value = client().get(format!("{base}/api/health")).send().await.unwrap().json().await.unwrap();
+    let health = client().get(format!("{base}/api/health")).bearer_auth(program.token()).send().await.unwrap();
+    let health: Value = health.json().await.unwrap();
     assert_eq!(health["workspacePath"], vault.to_str().unwrap());
     assert_eq!(health["mcpEndpoint"], format!("{base}/mcp"));
     assert_eq!(program.session().await["user"]["name"], "You");
@@ -154,6 +155,45 @@ async fn serve_offers_the_workspace_next_to_the_vault() {
         fs::read_dir(folder).unwrap().flatten().any(|f| f.file_name().to_string_lossy().contains("sqlite"))
     };
     assert!(!inside(&vault));
+    program.terminate();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_vault_answers_only_the_signed_in_app() {
+    let home = tempfile::tempdir().unwrap();
+    let program = Program::start(command(home.path(), &["--vault", "vault", "serve", "--port", "0"]));
+    let base = program.url.split_once("/?k=").unwrap().0;
+    let note = json!({"title": "Harbour plan", "body": "Row out at six."});
+    let write = |path: &str| client().post(format!("{base}{path}")).header("x-mercury", "local").json(&note);
+    let read = |path: &str| client().get(format!("{base}{path}"));
+    let status = async |request: reqwest::RequestBuilder| request.send().await.unwrap().status().as_u16();
+
+    for path in ["/api/health", "/api/overview", "/api/search?q=plan", "/api/export/noura", "/api/voice/models"] {
+        assert_eq!(status(read(path)).await, 401, "{path}");
+        assert_eq!(status(read(path).bearer_auth("guess")).await, 401, "{path}");
+        assert_eq!(status(read(path).bearer_auth(program.token())).await, 200, "{path}");
+    }
+    assert_eq!(status(write("/api/notes")).await, 401);
+    let bare = client().post(format!("{base}/api/notes")).bearer_auth(program.token()).json(&note);
+    assert_eq!(status(bare).await, 403, "a form on another page cannot add the header");
+    let other = |request: reqwest::RequestBuilder| {
+        request.bearer_auth(program.token()).header("origin", "http://localhost:9999")
+    };
+    assert_eq!(status(other(write("/api/notes"))).await, 403);
+    let refused = other(read("/api/overview")).send().await.unwrap();
+    assert_eq!(refused.status(), 403);
+    assert!(!refused.headers().contains_key("access-control-allow-origin"));
+    let overview: Value = read("/api/overview").bearer_auth(program.token()).send().await.unwrap().json().await.unwrap();
+    assert!(!overview.to_string().contains("Harbour plan"));
+    assert_eq!(status(write("/api/notes").bearer_auth(program.token())).await, 201);
+
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    let ask = || client().post(format!("{base}/mcp")).json(&list);
+    assert_eq!(status(ask()).await, 401, "an assistant needs the token it was given");
+    assert_eq!(status(ask().header("origin", "http://localhost:9999")).await, 403);
+    let back = read("/api/oauth/github/callback?code=a&state=b").header("sec-fetch-site", "cross-site");
+    assert!(![401, 403].contains(&status(back).await), "a provider can send the browser back");
     program.terminate();
 }
 

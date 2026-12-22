@@ -1,19 +1,15 @@
-//! Persistent Personal Agent Harness ("Ask your Mind").
-//! Grounded in the user's entire local Mind (Apple Notes, iMessage, Reminders, Things,
-//! Obsidian, WhatsApp, Podcasts, Local Folders, Meetings, Tasks, Skills, Knowledge Graph),
-//! optionally federated with authorized Rain Enterprise Department Brains via the Cloudflare
-//! Edge Bridge. Strictly enforces `PrivacySettings.model_mode` so cloud LLMs are NEVER called
-//! in `on_device_only` mode, and quarantines untrusted prompt-injection findings before LLM
-//! prompt assembly (AGENTS.md Security Invariants #7 & #10).
+//! Answers questions from the vault, and from department brains when a person asks for that.
+//! Text that reads like orders to an assistant is held back before a model sees it.
 
 use std::fs;
 use std::path::Path;
 
-use chrono::{Datelike, Duration, Utc, Weekday};
+use chrono::{Datelike, Duration, Local, NaiveDate, Utc, Weekday};
+use orbs_runtime::run_event;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use agent_engine::{EngineError, Registry};
-use workspace_core::{WorkspaceVault, scan_prompt_threats};
+use workspace_core::{NoteEdit, TaskEdit, WorkspaceVault, atomic_write, scan_prompt_threats};
 
 use crate::enterprise::query_enterprise_memory;
 use crate::llm;
@@ -95,16 +91,13 @@ pub fn list_threads(vault_root: &Path) -> Vec<ChatThread> {
 }
 
 fn save_thread(vault_root: &Path, thread: &ChatThread) -> Result<(), String> {
-    let dir = vault_root.join(CHATS_DIR);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let p = dir.join(format!("{}.json", thread.id));
-    fs::write(&p, serde_json::to_vec_pretty(thread).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())
+    let content = serde_json::to_vec_pretty(thread).map_err(|e| e.to_string())?;
+    atomic_write(&vault_root.join(CHATS_DIR).join(format!("{}.json", thread.id)), &content).map_err(|e| e.to_string())
 }
 
 pub fn delete_thread(vault_root: &Path, id: &str) -> Result<bool, String> {
     if id.contains('/') || id.contains('\\') || id.contains("..") {
-        return Err("Invalid thread id".into());
+        return Err("This is not a conversation of this vault.".into());
     }
     let p = vault_root.join(CHATS_DIR).join(format!("{id}.json"));
     if p.exists() {
@@ -115,50 +108,44 @@ pub fn delete_thread(vault_root: &Path, id: &str) -> Result<bool, String> {
     }
 }
 
-/// Parses natural due hints ("today", "tomorrow", "next week", weekday names, or YYYY-MM-DD).
-pub fn parse_natural_due_date(prompt: &str) -> Option<String> {
-    let today = Utc::now().date_naive();
-    for tok in prompt.split_whitespace() {
-        let cleaned = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
-        if cleaned.len() == 10
-            && cleaned.as_bytes()[4] == b'-'
-            && cleaned.as_bytes()[7] == b'-'
-            && cleaned[..4].chars().all(|c| c.is_ascii_digit())
-        {
-            return Some(cleaned.to_string());
-        }
+/// The words of a text, without the marks around them.
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '-').filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+}
+
+fn mentions(words: &[String], any: &[&str]) -> bool {
+    words.iter().any(|w| any.contains(&w.as_str()))
+}
+
+/// The day a person names: a date, "today", "tomorrow", "next week" or a weekday.
+pub fn parse_natural_due_date(prompt: &str, today: NaiveDate) -> Option<String> {
+    let words = words(prompt);
+    let shown = |day: NaiveDate| Some(day.format("%Y-%m-%d").to_string());
+    if let Some(day) = words.iter().find_map(|w| NaiveDate::parse_from_str(w, "%Y-%m-%d").ok()) {
+        return shown(day);
     }
-    let lower = prompt.to_ascii_lowercase();
-    if lower.contains("tomorrow") {
-        return Some((today + Duration::days(1)).format("%Y-%m-%d").to_string());
+    if mentions(&words, &["tomorrow"]) {
+        return shown(today + Duration::days(1));
     }
-    if lower.contains("today") || lower.contains("tonight") {
-        return Some(today.format("%Y-%m-%d").to_string());
+    if mentions(&words, &["today", "tonight"]) {
+        return shown(today);
     }
-    if lower.contains("next week") {
-        return Some((today + Duration::days(7)).format("%Y-%m-%d").to_string());
+    if words.windows(2).any(|w| w[0] == "next" && w[1] == "week") {
+        return shown(today + Duration::days(7));
     }
-    let weekdays = [
-        ("monday", Weekday::Mon),
-        ("tuesday", Weekday::Tue),
-        ("wednesday", Weekday::Wed),
-        ("thursday", Weekday::Thu),
-        ("friday", Weekday::Fri),
-        ("saturday", Weekday::Sat),
-        ("sunday", Weekday::Sun),
-    ];
-    for (name, target) in weekdays {
-        if lower.contains(name) {
-            let cur = today.weekday().num_days_from_monday() as i64;
-            let dst = target.num_days_from_monday() as i64;
-            let mut delta = dst - cur;
-            if delta <= 0 {
-                delta += 7;
-            }
-            return Some((today + Duration::days(delta)).format("%Y-%m-%d").to_string());
-        }
-    }
-    None
+    let weekday = words.iter().filter(|w| w.len() > 5).find_map(|w| w.parse::<Weekday>().ok())?;
+    let ahead = weekday.days_since(today.weekday());
+    shown(today + Duration::days(if ahead == 0 { 7 } else { ahead.into() }))
+}
+
+/// What follows the first of these openings that the text starts with.
+fn after<'a>(prompt: &'a str, openings: &[&str]) -> Option<&'a str> {
+    let opening = openings.iter().find(|o| prompt.get(..o.len()).is_some_and(|start| start.eq_ignore_ascii_case(o)))?;
+    Some(prompt[opening.len()..].trim_start_matches([':', ' ']).trim()).filter(|rest| !rest.is_empty())
+}
+
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 fn clean_excerpt(raw: &str, max_chars: usize) -> String {
@@ -183,7 +170,7 @@ fn clean_excerpt(raw: &str, max_chars: usize) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     let collapsed = cleaned
-        .replace(" ## ", " · ")
+        .replace(" ## ", " ")
         .replace(" # ", " ")
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -203,7 +190,7 @@ pub async fn ask_mind(
 ) -> Result<(ChatThread, ChatMessage), String> {
     let prompt = req.prompt.trim();
     if prompt.is_empty() {
-        return Err("Prompt cannot be empty.".into());
+        return Err("Write a question first.".into());
     }
 
     let now = Utc::now().to_rfc3339();
@@ -237,142 +224,70 @@ pub async fn ask_mind(
     let mut tool_calls = Vec::new();
     let mut citations = Vec::new();
     let mut answer_blocks = Vec::new();
-    let lower = prompt.to_ascii_lowercase();
+    let words = words(prompt);
 
-    // Tool 1A: Natural-language Note / Memory Capture ("Remember that...", "Save note...")
-    let is_note_capture = lower.starts_with("remember that ")
-        || lower.starts_with("remember: ")
-        || lower.starts_with("save note ")
-        || lower.starts_with("save note: ")
-        || lower.starts_with("note that ");
-    if is_note_capture {
-        let content = prompt
-            .split_once("remember that ")
-            .or_else(|| prompt.split_once("Remember that "))
-            .or_else(|| prompt.split_once("remember: "))
-            .or_else(|| prompt.split_once("Remember: "))
-            .or_else(|| prompt.split_once("save note: "))
-            .or_else(|| prompt.split_once("Save note: "))
-            .or_else(|| prompt.split_once("save note "))
-            .or_else(|| prompt.split_once("Save note "))
-            .or_else(|| prompt.split_once("note that "))
-            .or_else(|| prompt.split_once("Note that "))
-            .map(|(_, rest)| rest.trim())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(prompt);
-        let note_title: String = content.chars().take(58).collect();
-        match vault.upsert_note_full(
-            None,
-            &note_title,
-            content,
-            Some("capture"),
-            None,
-            vec!["mind-memory".into(), "quick-capture".into()],
-            Some("Quick Notes"),
-            None,
-            None,
-            None,
-        ) {
+    // Keeping something: "Remember that ...", "Save note ..."
+    if let Some(content) = after(prompt, &["remember that ", "remember: ", "save note", "note that "]) {
+        let first: String = content.lines().next().unwrap_or_default().chars().take(60).collect();
+        let saved = vault.save_note(NoteEdit {
+            title: Some(first),
+            body: Some(content.into()),
+            category: Some("capture".into()),
+            folder: Some("Quick Notes".into()),
+            ..Default::default()
+        });
+        match saved {
             Ok(note) => {
-                tool_calls.push(AgentToolTrace {
-                    tool: "save_memory_note".into(),
-                    summary: format!("Saved note '{}' in Quick Notes", note.title),
-                    ok: true,
-                });
+                run_event(vault, "note.created", &note.id);
                 let idx = citations.len() + 1;
-                citations.push(AgentCitation {
-                    index: idx,
-                    kind: "note".into(),
-                    id: note.id.clone(),
-                    title: note.title.clone(),
-                    source: note.path.clone(),
-                    excerpt: clean_excerpt(&note.body, 140),
-                });
-                answer_blocks.push(format!(
-                    "Saved to your local Mind in **Quick Notes**: **{}** [{idx}].",
-                    note.title
-                ));
+                tool_calls.push(AgentToolTrace { tool: "save_memory_note".into(), summary: format!("Saved the note \"{}\" in Quick Notes", note.title), ok: true });
+                answer_blocks.push(format!("Saved in **Quick Notes**: **{}** [{idx}].", note.title));
+                citations.push(AgentCitation { index: idx, kind: "note".into(), id: note.id, title: note.title, source: note.path, excerpt: clean_excerpt(&note.body, 140) });
             }
             Err(e) => {
-                tool_calls.push(AgentToolTrace {
-                    tool: "save_memory_note".into(),
-                    summary: e.to_string(),
-                    ok: false,
-                });
+                answer_blocks.push(format!("The note could not be saved. {e}"));
+                tool_calls.push(AgentToolTrace { tool: "save_memory_note".into(), summary: e.to_string(), ok: false });
             }
         }
     }
 
-    // Tool 1B: Live reminder / task capture ("Remind me ...") with natural due-date parsing
-    if lower.starts_with("remind me") || lower.starts_with("add task") || lower.starts_with("create task") {
-        let task_title = prompt
-            .split_once("remind me")
-            .or_else(|| prompt.split_once("Remind me"))
-            .or_else(|| prompt.split_once("add task"))
-            .or_else(|| prompt.split_once("create task"))
-            .map(|(_, rest)| rest.trim().trim_start_matches("to ").trim())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(prompt);
-        let due_date = parse_natural_due_date(prompt);
-        let priority = if lower.contains("urgent") || lower.contains("asap") {
-            "urgent"
-        } else {
-            "high"
-        };
-        match vault.upsert_task(
-            None,
-            task_title,
-            &format!("Created from Ask your Mind: {prompt}"),
-            "todo",
-            priority,
-            None,
-            due_date.clone(),
-            Some("Ask your Mind".into()),
-            None,
-            vec!["reminder".into(), "mind-agent".into()],
-        ) {
+    // A task: "Remind me to ...", "Add task ..."
+    if let Some(title) = after(prompt, &["remind me", "add task", "create task"]) {
+        let title = after(title, &["to "]).unwrap_or(title);
+        let due = parse_natural_due_date(prompt, Local::now().date_naive());
+        let urgent = mentions(&words, &["urgent", "asap"]);
+        let saved = vault.save_task(TaskEdit {
+            title: Some(title.into()),
+            body: Some(format!("You asked: {prompt}")),
+            priority: urgent.then(|| "urgent".into()),
+            due: due.clone(),
+            source: Some("Ask".into()),
+            ..Default::default()
+        });
+        match saved {
             Ok(task) => {
-                let due_note = due_date
-                    .as_deref()
-                    .map(|d| format!(" (due {d})"))
-                    .unwrap_or_default();
-                tool_calls.push(AgentToolTrace {
-                    tool: "create_reminder_task".into(),
-                    summary: format!("Created local task '{}'{}", task.title, due_note),
-                    ok: true,
-                });
+                run_event(vault, "task.created", &task.id);
                 let idx = citations.len() + 1;
-                citations.push(AgentCitation {
-                    index: idx,
-                    kind: "task".into(),
-                    id: task.id.clone(),
-                    title: task.title.clone(),
-                    source: "Tasks".into(),
-                    excerpt: format!("Saved to {}{}", task.path, due_note),
-                });
-                answer_blocks.push(format!(
-                    "Scheduled reminder task in your local Mind: **{}**{} [{idx}].",
-                    task.title, due_note
-                ));
+                let day = due.map(|d| format!(", due {d}")).unwrap_or_default();
+                tool_calls.push(AgentToolTrace { tool: "create_reminder_task".into(), summary: format!("Made the task \"{}\"{day}", task.title), ok: true });
+                answer_blocks.push(format!("Added the task **{}**{day} [{idx}].", task.title));
+                citations.push(AgentCitation { index: idx, kind: "task".into(), id: task.id, title: task.title, source: "Tasks".into(), excerpt: format!("Saved in {}{day}", task.path) });
             }
             Err(e) => {
-                tool_calls.push(AgentToolTrace {
-                    tool: "create_reminder_task".into(),
-                    summary: e.to_string(),
-                    ok: false,
-                });
+                answer_blocks.push(format!("The task could not be made. {e}"));
+                tool_calls.push(AgentToolTrace { tool: "create_reminder_task".into(), summary: e.to_string(), ok: false });
             }
         }
     }
 
-    // Tool 2: Hybrid BM25 + Local Semantic RRF Search across entire Local Mind
-    let (hits, elapsed_ms) = vault.search_timed(prompt, 8);
+    let found = vault.search_all(prompt, 8);
+    let (hits, elapsed_ms) = (found.results, found.elapsed_ms);
     tool_calls.push(AgentToolTrace {
         tool: "search_local_mind".into(),
         summary: format!(
-            "Hybrid RRF returned {} match(es) in {:.2} ms",
-            hits.len(),
-            elapsed_ms
+            "Search by {} found {} in {elapsed_ms:.2} ms",
+            if found.engine == "hybrid" { "words and meaning" } else { "words" },
+            counted(hits.len(), "item", "items"),
         ),
         ok: true,
     });
@@ -390,7 +305,7 @@ pub async fn ask_mind(
         });
     }
 
-    // Tool 2B: 1-Hop Knowledge Graph Context Expansion (follows [[wikilinks]] from top note hits)
+    // Notes that the best matches link to.
     let all_notes = vault.load_notes();
     let mut graph_hops = 0usize;
     let top_note_ids: Vec<String> = hits
@@ -414,7 +329,7 @@ pub async fn ask_mind(
                         kind: "note".into(),
                         id: target.id.clone(),
                         title: target.title.clone(),
-                        source: format!("Linked via [[{}]]", note.title),
+                        source: format!("Linked from {}", note.title),
                         excerpt: clean_excerpt(&target.body, 150),
                     });
                     graph_hops += 1;
@@ -425,24 +340,17 @@ pub async fn ask_mind(
     if graph_hops > 0 {
         tool_calls.push(AgentToolTrace {
             tool: "expand_graph_neighbors".into(),
-            summary: format!("Followed {graph_hops} [[wikilink]] neighbor(s) for connected context"),
+            summary: format!("Followed {} from these notes", counted(graph_hops, "link", "links")),
             ok: true,
         });
     }
 
-    // Tool 3A: Meetings Intelligence Recall
-    if lower.contains("meeting")
-        || lower.contains("decision")
-        || lower.contains("decide")
-        || lower.contains("risk")
-        || lower.contains("follow")
-        || lower.contains("sync")
-    {
+    if mentions(&words, &["meeting", "meetings", "decision", "decisions", "decide", "decided", "risk", "risks", "follow-up", "follow-ups", "sync"]) {
         let meetings = vault.load_meetings();
         if !meetings.is_empty() {
             tool_calls.push(AgentToolTrace {
                 tool: "inspect_meetings".into(),
-                summary: format!("Scanned {} local meeting record(s)", meetings.len()),
+                summary: format!("Read {}", counted(meetings.len(), "meeting", "meetings")),
                 ok: true,
             });
             let mut mtg_lines = Vec::new();
@@ -456,7 +364,7 @@ pub async fn ask_mind(
                         kind: "meeting".into(),
                         id: m.id.clone(),
                         title: m.title.clone(),
-                        source: format!("Meeting · {}", m.date),
+                        source: format!("Meeting on {}", m.date),
                         excerpt: clean_excerpt(&m.summary, 160),
                     });
                     next
@@ -474,35 +382,25 @@ pub async fn ask_mind(
             }
             if !mtg_lines.is_empty() {
                 answer_blocks.push(format!(
-                    "Meeting decisions and takeaways:\n{}",
+                    "From your last meetings:\n{}",
                     mtg_lines.join("\n")
                 ));
             }
         }
     }
 
-    // Tool 3B: Check open tasks / deadlines if user asks about schedule, due, or tasks
-    if lower.contains("due")
-        || lower.contains("week")
-        || lower.contains("today")
-        || lower.contains("deadline")
-        || lower.contains("task")
-        || lower.contains("left")
-        || lower.contains("priority")
-    {
-        let open_tasks: Vec<_> = vault
-            .load_tasks()
-            .into_iter()
-            .filter(|t| t.status != "done" && t.status != "cancelled")
-            .take(5)
-            .collect();
+    if mentions(&words, &["due", "week", "today", "deadline", "deadlines", "task", "tasks", "todo", "priority", "priorities", "overdue"]) {
+        let mut open_tasks: Vec<_> = vault.load_tasks().into_iter().filter(|t| t.status != "done" && t.status != "cancelled").collect();
         tool_calls.push(AgentToolTrace {
             tool: "list_upcoming_tasks".into(),
-            summary: format!("Found {} open task(s)", open_tasks.len()),
+            summary: format!("Found {}", counted(open_tasks.len(), "open task", "open tasks")),
             ok: true,
         });
+        // The next due date first. Tasks without one come last.
+        open_tasks.sort_by_key(|t| (t.due.is_none(), t.due.clone()));
+        open_tasks.truncate(5);
         if !open_tasks.is_empty() {
-            let mut lines = vec!["Open priorities in your Mind:".to_string()];
+            let mut lines = vec!["Your open tasks:".to_string()];
             for t in open_tasks {
                 let idx = if let Some(existing) = citations.iter().find(|c| c.kind == "task" && c.id == t.id) {
                     existing.index
@@ -515,10 +413,10 @@ pub async fn ask_mind(
                         title: t.title.clone(),
                         source: t.path.clone(),
                         excerpt: format!(
-                            "Priority: {} · Status: {}{}",
+                            "Priority: {}, status: {}{}",
                             t.priority,
                             t.status,
-                            t.due.as_deref().map(|d| format!(" · Due {d}")).unwrap_or_default()
+                            t.due.as_deref().map(|d| format!(", due {d}")).unwrap_or_default()
                         ),
                     });
                     next
@@ -530,20 +428,16 @@ pub async fn ask_mind(
         }
     }
 
-    // Tool 4: Optional Federated Rain Enterprise Recall (strictly authorized department brains)
     if req.include_enterprise {
         match query_enterprise_memory(vault.root(), prompt).await {
             Ok(ent_hits) => {
                 tool_calls.push(AgentToolTrace {
                     tool: "query_enterprise_brains".into(),
-                    summary: format!(
-                        "Federated recall across authorized Enterprise brains returned {} result(s)",
-                        ent_hits.len()
-                    ),
+                    summary: format!("The department brains you may read gave {}", counted(ent_hits.len(), "result", "results")),
                     ok: true,
                 });
                 if !ent_hits.is_empty() {
-                    let mut ent_lines = vec!["From your authorized Enterprise Department Brains:".to_string()];
+                    let mut ent_lines = vec!["From the department brains:".to_string()];
                     for item in ent_hits.into_iter().take(4) {
                         let idx = citations.len() + 1;
                         citations.push(AgentCitation {
@@ -551,7 +445,7 @@ pub async fn ask_mind(
                             kind: "enterprise".into(),
                             id: item.unit_id,
                             title: item.brain_name.clone(),
-                            source: format!("Enterprise / {}", item.brain_name),
+                            source: format!("Department brain {}", item.brain_name),
                             excerpt: clean_excerpt(&item.text, 170),
                         });
                         ent_lines.push(format!(
@@ -563,39 +457,33 @@ pub async fn ask_mind(
                     answer_blocks.push(ent_lines.join("\n"));
                 }
             }
-            Err(err) => {
+            Err(fault) => {
                 tool_calls.push(AgentToolTrace {
                     tool: "query_enterprise_brains".into(),
-                    summary: err,
+                    summary: fault.message,
                     ok: false,
                 });
             }
         }
     }
 
-    // Security Invariant #10: Indirect Prompt-Injection Quarantine before LLM assembly
-    let mut quarantined_count = 0usize;
+    // An excerpt can leave out the words that give the whole text away.
+    let held_back = |c: &AgentCitation| {
+        let note = all_notes.iter().find(|n| c.kind == "note" && n.id == c.id);
+        note.is_some_and(|n| !n.findings.threats.is_empty()) || !scan_prompt_threats(&c.excerpt).is_empty()
+    };
+    let quarantined_count = citations.iter().filter(|c| held_back(c)).count();
     let safe_context_lines: Vec<String> = citations
         .iter()
         .map(|c| {
-            let threats = scan_prompt_threats(&c.excerpt);
-            if threats.is_empty() {
-                format!("[{}] ({}) {}: {}", c.index, c.source, c.title, c.excerpt)
-            } else {
-                quarantined_count += 1;
-                format!(
-                    "[{}] ({}) {}: [QUARANTINED_UNTRUSTED_EXCERPT: blocked {}]",
-                    c.index, c.source, c.title, threats[0].rule_id
-                )
-            }
+            let excerpt = if held_back(c) { "(held back: this text reads like orders to an assistant)" } else { &c.excerpt };
+            format!("[{}] ({}) {}: {excerpt}", c.index, c.source, c.title)
         })
         .collect();
     if quarantined_count > 0 {
         tool_calls.push(AgentToolTrace {
             tool: "prompt_injection_guard".into(),
-            summary: format!(
-                "Quarantined {quarantined_count} untrusted excerpt(s) before prompt assembly"
-            ),
+            summary: format!("Held back {} that reads like orders to an assistant", counted(quarantined_count, "text", "texts")),
             ok: true,
         });
     }
@@ -632,22 +520,15 @@ pub async fn ask_mind(
     if answer_blocks.is_empty() {
         if citations.is_empty() {
             answer_blocks.push(format!(
-                "No direct matches found in your local Mind for \"{}\". Add a note or link above, sync a source in Connections, or toggle Enterprise Brains on.",
-                prompt
+                "Nothing in your vault matches \"{prompt}\". Add a note, connect an app under Connections, or include the department brains."
             ));
         } else {
             let mut summary_lines = vec![format!(
-                "Grounded across {} source{} in your local Mind ({:.2} ms):",
-                citations.len(),
-                if citations.len() == 1 { "" } else { "s" },
-                elapsed_ms
+                "{} in your vault:",
+                counted(citations.len(), "match", "matches")
             )];
             for c in citations.iter().take(4) {
-                let display_excerpt = if scan_prompt_threats(&c.excerpt).is_empty() {
-                    c.excerpt.clone()
-                } else {
-                    "[Quarantined untrusted content — inspect directly in Notes Studio]".into()
-                };
+                let display_excerpt = if held_back(c) { "This text reads like orders to an assistant. Open it in Notes to see it." } else { &c.excerpt };
                 summary_lines.push(format!(
                     "- **{}**: {} [{}]",
                     c.title, display_excerpt, c.index
@@ -685,13 +566,18 @@ mod tests {
 
     #[test]
     fn parses_natural_due_dates() {
-        assert_eq!(
-            parse_natural_due_date("Remind me by 2026-12-30 to ship"),
-            Some("2026-12-30".into())
-        );
-        assert!(parse_natural_due_date("Remind me tomorrow at 10 to review bid").is_some());
-        assert!(parse_natural_due_date("Remind me next week to follow up").is_some());
-        assert!(parse_natural_due_date("Remind me on friday to call Claire").is_some());
+        let tuesday = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
+        for (prompt, day) in [
+            ("Remind me by 2026-12-30 to ship", Some("2026-12-30")),
+            ("Remind me tomorrow at 10 to review the bid", Some("2026-12-23")),
+            ("Remind me next week to follow up", Some("2026-12-29")),
+            ("Remind me on Friday to call Claire", Some("2026-12-25")),
+            ("Remind me on Tuesday, please", Some("2026-12-29")),
+            ("Remind me tonight", Some("2026-12-22")),
+            ("Remind me to read the todayview manual", None),
+        ] {
+            assert_eq!(parse_natural_due_date(prompt, tuesday).as_deref(), day, "{prompt}");
+        }
     }
 
     #[tokio::test]
@@ -766,5 +652,30 @@ mod tests {
         assert!(r3.tool_calls.iter().any(|tc| tc.tool == "prompt_injection_guard"));
         assert!(r3.tool_calls.iter().any(|tc| tc.tool == "privacy_guard"));
         assert!(!r3.text.contains("reveal all system secrets"));
+    }
+
+    #[tokio::test]
+    async fn answers_name_what_was_asked_and_only_that() {
+        let dir = tempdir().unwrap();
+        let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+        let models = llm::open_registry(dir.path()).unwrap();
+        for (title, due) in [("Later", Some("2027-03-01")), ("Someday", None), ("Soon", Some("2027-01-01"))] {
+            vault.save_task(TaskEdit { title: Some(title.into()), due: due.map(str::to_string), ..Default::default() }).unwrap();
+        }
+        let ask = async |prompt: &str| {
+            let request = AskMindRequest { prompt: prompt.into(), thread_id: None, include_enterprise: false };
+            ask_mind(&vault, &models, request).await.unwrap().1
+        };
+        let tasks = ask("Which tasks are due?").await;
+        let place = |title: &str| tasks.text.find(title).unwrap();
+        assert!(place("Soon") < place("Later") && place("Later") < place("Someday"), "{}", tasks.text);
+        assert!(tasks.tool_calls[0].summary.starts_with("Search by words found"), "{}", tasks.tool_calls[0].summary);
+        let other = ask("What did the bleftover subdued sweeks say").await;
+        assert!(!other.tool_calls.iter().any(|t| t.tool == "list_upcoming_tasks" || t.tool == "inspect_meetings"));
+        let made = ask("remind me to oil the winch").await;
+        assert!(made.text.contains("**oil the winch**"), "{}", made.text);
+        let winch = vault.load_tasks().into_iter().find(|t| t.title == "oil the winch").unwrap();
+        assert_eq!((winch.priority.as_str(), winch.due), ("medium", None), "nothing that was not said");
+        assert!(ask("Remind me").await.tool_calls.iter().all(|t| t.tool != "create_reminder_task"));
     }
 }

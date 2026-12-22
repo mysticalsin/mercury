@@ -1,0 +1,425 @@
+use std::fs;
+
+use reqwest::Method;
+use tempfile::{TempDir, tempdir};
+use workspace_core::NoteEdit;
+
+use super::*;
+
+/// The whole server with a vault of its own, asked over HTTP like the interface does.
+pub(crate) struct Mercury {
+    pub http: reqwest::Client,
+    pub base: String,
+    pub state: AppState,
+    dir: TempDir,
+}
+
+impl Mercury {
+    pub async fn open() -> Self {
+        let dir = tempdir().unwrap();
+        let vault = WorkspaceVault::open_or_init(dir.path().join("vault"), "Test").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let state = AppState::new(vault, "/opt/mercury".into(), base.clone());
+        let app = build_router(state.clone(), None);
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        Self { http: reqwest::Client::new(), base, state, dir }
+    }
+
+    pub async fn ask(&self, method: Method, path: &str, body: Value) -> (u16, Value) {
+        let request = self.http.request(method, format!("{}{path}", self.base));
+        let answer = if body.is_null() { request.send().await } else { request.json(&body).send().await }.unwrap();
+        (answer.status().as_u16(), answer.json().await.unwrap_or_default())
+    }
+
+    async fn get(&self, path: &str) -> Value {
+        let (status, body) = self.ask(Method::GET, path, Value::Null).await;
+        assert_eq!(status, 200, "{path}: {body}");
+        body
+    }
+
+    pub async fn post(&self, path: &str, body: Value) -> Value {
+        let (status, body) = self.ask(Method::POST, path, body).await;
+        assert!((200..=202).contains(&status), "{path}: {status} {body}");
+        body
+    }
+
+    async fn note(&self, title: &str, body: &str) -> Value {
+        self.post("/api/notes", json!({ "title": title, "body": body })).await["note"].clone()
+    }
+
+    pub fn get_note(&self, id: &str) -> Value {
+        json!(self.vault().note(id).unwrap())
+    }
+
+    pub fn vault(&self) -> WorkspaceVault {
+        self.state.current_vault()
+    }
+}
+
+fn id(item: &Value) -> &str {
+    item["id"].as_str().unwrap()
+}
+
+#[tokio::test]
+async fn a_new_vault_is_empty_and_leaves_as_an_archive() {
+    let mercury = Mercury::open().await;
+    let health = mercury.get("/api/health").await;
+    assert_eq!((health["ok"].as_bool(), health["app"].as_str()), (Some(true), Some("mercury")));
+    let overview = mercury.get("/api/overview").await;
+    let count = |key: &str| overview[key].as_array().unwrap().len();
+    assert_eq!((count("notes"), count("tasks"), count("meetings"), count("orbs"), count("skills")), (1, 0, 0, 0, 0));
+    for path in ["/api/insights", "/api/alerts", "/api/privacy", "/api/hindsight/graph", "/api/hindsight/labels", "/api/onboarding", "/api/connectors", "/api/smart-folders", "/api/oauth/providers", "/api/custom-mcp", "/api/gateway/rules", "/api/gateway/suggestions", "/api/enterprise/status", "/api/agent/threads", "/api/connect/status"] {
+        mercury.get(path).await;
+    }
+
+    mercury.note("Harbor", "The mooring costs 40 a month.").await;
+    let page = mercury.post("/api/genui", json!({ "prompt": "mooring" })).await;
+    assert!(page["blocks"].to_string().contains("Harbor"), "{page}");
+
+    let answer = mercury.http.get(format!("{}/api/export/noura", mercury.base)).send().await.unwrap();
+    assert!(answer.headers()["content-disposition"].to_str().unwrap().contains("mercury-vault.zip"));
+    let zip = answer.bytes().await.unwrap();
+    let other = Mercury::open().await;
+    let answer = other.http.post(format!("{}/api/import/noura", other.base)).body(zip).send().await.unwrap();
+    let report: Value = answer.json().await.unwrap();
+    assert_eq!(report["ok"], true, "{report}");
+    let found = other.get("/api/search?q=mooring").await;
+    assert_eq!((found["results"][0]["title"].as_str(), found["engine"].as_str()), (Some("Harbor"), Some("keyword")));
+    let (status, refusal) = other.ask(Method::POST, "/api/import/noura", json!("no archive")).await;
+    assert_eq!(status, 422, "{refusal}");
+}
+
+#[tokio::test]
+async fn two_windows_cannot_overwrite_each_other() {
+    let mercury = Mercury::open().await;
+    let note = mercury.note("Plan", "- [ ] pack\n- [ ] sail").await;
+    let edit = |body: &str| json!({ "id": note["id"], "body": body, "version": note["version"] });
+    let (status, saved) = mercury.ask(Method::POST, "/api/notes", edit("first window")).await;
+    assert_eq!((status, saved["note"]["title"].as_str()), (200, Some("Plan")));
+    let (status, refusal) = mercury.ask(Method::POST, "/api/notes", edit("second window")).await;
+    assert_eq!(status, 409, "{refusal}");
+    assert_eq!(refusal["detail"], refusal["error"]);
+    let toggle = json!({ "index": 0, "version": note["version"] });
+    assert_eq!(mercury.ask(Method::POST, &format!("/api/notes/{}/checklist/toggle", id(&note)), toggle).await.0, 409);
+    assert_eq!(mercury.get(&format!("/api/notes/{}", id(&note))).await["note"]["body"], "first window\n");
+
+    let task = mercury.post("/api/tasks", json!({ "id": "", "title": "Paint the hull", "due": "2026-12-30", "assignee": "Kim" })).await["task"].clone();
+    let path = format!("/api/tasks/{}", id(&task));
+    let changed = mercury.ask(Method::PATCH, &path, json!({ "status": "in-progress", "version": task["version"] })).await.1["task"].clone();
+    assert_eq!((changed["due"].as_str(), changed["assignee"].as_str()), (Some("2026-12-30"), Some("Kim")));
+    let cleared = mercury.ask(Method::PATCH, &path, json!({ "due": null, "version": changed["version"] })).await.1["task"].clone();
+    assert!(cleared["due"].is_null() && cleared["assignee"] == "Kim", "{cleared}");
+    assert_eq!(mercury.ask(Method::PATCH, &path, json!({ "status": "done", "version": task["version"] })).await.0, 409);
+
+    let meeting = mercury.post("/api/meetings", json!({ "title": "Crew", "transcript": "Decision: sail on Friday." })).await["meeting"].clone();
+    let path = format!("/api/meetings/{}", id(&meeting));
+    let edit = json!({ "title": "Crew meeting", "version": meeting["version"] });
+    assert_eq!(mercury.ask(Method::PATCH, &path, edit.clone()).await.1["meeting"]["title"], "Crew meeting");
+    assert_eq!(mercury.ask(Method::PATCH, &path, edit).await.0, 409);
+
+    let orb = mercury.post("/api/orbs", json!({ "name": "Watch", "instructions": "Look for weather notes.", "tools": ["notes__search"] })).await["orb"].clone();
+    let path = format!("/api/orbs/{}", id(&orb));
+    let edit = json!({ "instructions": "Look for tides.", "version": orb["version"] });
+    assert_eq!(mercury.ask(Method::PATCH, &path, edit.clone()).await.1["orb"]["instructions"], "Look for tides.");
+    assert_eq!(mercury.ask(Method::PATCH, &path, edit).await.0, 409);
+    assert_eq!(mercury.ask(Method::PATCH, &path, json!({ "paused": true })).await.1["orb"]["paused"], true);
+    assert_eq!(mercury.ask(Method::POST, &format!("{path}/run"), json!({ "manual": false, "heartbeat": true })).await.0, 409);
+}
+
+#[tokio::test]
+async fn what_is_deleted_can_come_back() {
+    let mercury = Mercury::open().await;
+    let note = mercury.note("Rigging", "New ropes").await;
+    let task = mercury.post("/api/tasks", json!({ "title": "Buy rope" })).await["task"].clone();
+    let view = mercury.post("/api/views", json!({ "title": "Ropes", "prompt": "rope", "lens": "topic" })).await["view"].clone();
+    let meeting = mercury.post("/api/meetings", json!({ "title": "Crew", "transcript": "We sail." })).await["meeting"].clone();
+    for (path, item) in [("notes", &note), ("tasks", &task), ("views", &view), ("meetings", &meeting)] {
+        let path = format!("/api/{path}/{}", id(item));
+        assert_eq!(mercury.ask(Method::DELETE, &path, Value::Null).await.0, 200, "{path}");
+        assert_eq!(mercury.ask(Method::DELETE, &path, Value::Null).await.0, 404, "{path}");
+    }
+    assert_eq!(mercury.ask(Method::GET, &format!("/api/notes/{}", id(&note)), Value::Null).await.0, 404);
+    let trash = mercury.get("/api/trash").await["items"].clone();
+    let trash = trash.as_array().unwrap();
+    assert_eq!(trash.len(), 4);
+    let of = |kind: &str| id(trash.iter().find(|t| t["kind"] == kind).unwrap());
+    mercury.post(&format!("/api/trash/{}/restore", of("note")), Value::Null).await;
+    assert_eq!(mercury.get(&format!("/api/notes/{}", id(&note))).await["note"]["title"], "Rigging");
+    assert_eq!(mercury.ask(Method::DELETE, &format!("/api/trash/{}", of("task")), Value::Null).await.0, 200);
+    assert_eq!(mercury.ask(Method::POST, &format!("/api/trash/{}/restore", of("task")), Value::Null).await.0, 404);
+    assert_eq!(mercury.ask(Method::DELETE, "/api/trash", Value::Null).await.1["deletedCount"], 2);
+    assert_eq!(mercury.get("/api/trash").await["items"], json!([]));
+}
+
+#[tokio::test]
+async fn folders_change_without_losing_notes() {
+    let mercury = Mercury::open().await;
+    mercury.post("/api/folders", json!({ "name": "Boat" })).await;
+    let note = mercury.post("/api/notes", json!({ "title": "Keel", "body": "Lead", "folder": "Boat" })).await["note"].clone();
+    let path = format!("/api/notes/{}", id(&note));
+    let (status, renamed) = mercury.ask(Method::PATCH, "/api/folders", json!({ "from": "Boat", "to": "Ship/Hull" })).await;
+    assert_eq!(status, 200, "{renamed}");
+    assert_eq!(mercury.get(&path).await["note"]["folder"], "Ship/Hull");
+    assert_eq!(mercury.ask(Method::PATCH, "/api/folders", json!({ "from": "Nowhere", "to": "Else" })).await.0, 404);
+    let (status, left) = mercury.ask(Method::DELETE, "/api/folders?name=Ship%2FHull", Value::Null).await;
+    assert_eq!(status, 200, "{left}");
+    assert!(!left["folders"].as_array().unwrap().contains(&json!("Ship/Hull")));
+    assert_eq!(mercury.get(&path).await["note"]["title"], "Keel");
+
+    mercury.post("/api/smart-folders", json!({ "id": "sf_1", "name": "Pinned", "icon": "pin", "pinnedOnly": true })).await;
+    assert_eq!(mercury.ask(Method::DELETE, "/api/smart-folders/sf_1", Value::Null).await.0, 200);
+    assert!(!mercury.get("/api/smart-folders").await.to_string().contains("sf_1"));
+}
+
+#[tokio::test]
+async fn notes_and_tasks_are_duplicated_and_a_note_is_exported() {
+    let mercury = Mercury::open().await;
+    let note = mercury.note("Überfahrt 🚢", "Take the *early* ferry.").await;
+    let copy = mercury.post(&format!("/api/notes/{}/duplicate", id(&note)), Value::Null).await["note"].clone();
+    assert_ne!(copy["id"], note["id"]);
+    assert_eq!(copy["body"], note["body"]);
+    let task = mercury.post("/api/tasks", json!({ "title": "Book" })).await["task"].clone();
+    assert_ne!(mercury.post(&format!("/api/tasks/{}/duplicate", id(&task)), Value::Null).await["task"]["id"], task["id"]);
+
+    let answer = mercury.http.get(format!("{}/api/notes/{}/export", mercury.base, id(&note))).send().await.unwrap();
+    let named = answer.headers()["content-disposition"].to_str().unwrap().to_string();
+    assert!(named.starts_with("attachment;") && named.contains("filename*=UTF-8''%C3%9Cberfahrt"), "{named}");
+    assert!(answer.text().await.unwrap().contains("Take the *early* ferry."));
+}
+
+#[tokio::test]
+async fn attachments_are_kept_opened_and_locked_with_the_note() {
+    let mercury = Mercury::open().await;
+    let note = mercury.note("Chart", "See the map.").await;
+    let path = format!("/api/notes/{}", id(&note));
+    let content = vec![7u8; 9 * 1024 * 1024];
+    let encode = |b: &[u8]| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b);
+    let made = mercury.post(&format!("{path}/attachments"), json!({ "filename": "Küste.png", "mime": "image/png", "contentBase64": encode(&content) })).await;
+    let file = format!("{path}/attachments/{}", id(&made["attachment"]));
+    let answer = mercury.http.get(format!("{}{file}", mercury.base)).send().await.unwrap();
+    let named = answer.headers()["content-disposition"].to_str().unwrap().to_string();
+    assert!(named.starts_with("inline;") && named.contains("K%C3%BCste.png"), "{named}");
+    assert_eq!(answer.bytes().await.unwrap(), content);
+
+    let page = mercury.post(&format!("{path}/attachments"), json!({ "filename": "a.svg", "mime": "image/svg+xml", "contentBase64": encode(b"<svg onload=alert(1)>") })).await;
+    let answer = mercury.http.get(format!("{}{path}/attachments/{}", mercury.base, id(&page["attachment"]))).send().await.unwrap();
+    assert!(answer.headers()["content-disposition"].to_str().unwrap().starts_with("attachment;"));
+    assert_eq!(answer.headers()["content-type"], "application/octet-stream");
+
+    mercury.post(&format!("{path}/lock"), json!({ "passphrase": "seven seas" })).await;
+    assert_eq!(mercury.ask(Method::GET, &file, Value::Null).await.0, 422);
+    assert_eq!(mercury.ask(Method::POST, &file, json!({ "passphrase": "wrong seas" })).await.0, 401);
+    let answer = mercury.http.post(format!("{}{file}", mercury.base)).json(&json!({ "passphrase": "seven seas" })).send().await.unwrap();
+    assert_eq!(answer.bytes().await.unwrap(), content);
+    mercury.post(&format!("{path}/unlock"), json!({ "passphrase": "seven seas", "persistUnlocked": true })).await;
+    let (status, left) = mercury.ask(Method::DELETE, &file, Value::Null).await;
+    assert_eq!((status, left["note"]["attachments"].as_array().unwrap().len()), (200, 1));
+    assert_eq!(mercury.ask(Method::GET, &file, Value::Null).await.0, 404);
+}
+
+#[tokio::test]
+async fn notes_lists_locks_meetings_and_questions_work_together() {
+    let mercury = Mercury::open().await;
+    let created = mercury.post("/api/notes", json!({ "title": "Board Checklist", "folder": "Office", "pinned": true, "body": "- [ ] Approve budget\n- [ ] Secret token zephyr-9988\n", "tags": ["board"] })).await["note"].clone();
+    assert_eq!((created["pinned"].as_bool(), created["folder"].as_str()), (Some(true), Some("Office")));
+    let path = format!("/api/notes/{}", id(&created));
+    let toggled = mercury.post(&format!("{path}/checklist/toggle"), json!({ "index": 0 })).await;
+    assert!(toggled["note"]["body"].as_str().unwrap().contains("- [x] Approve budget"));
+
+    assert_eq!(mercury.get("/api/search?q=zephyr-9988").await["results"].as_array().unwrap().len(), 1);
+    let locked = mercury.post(&format!("{path}/lock"), json!({ "passphrase": "rain-mac-pass" })).await;
+    assert_eq!(locked["note"]["locked"], true);
+    assert_eq!(mercury.get("/api/search?q=zephyr-9988").await["results"], json!([]));
+    assert_eq!(mercury.ask(Method::POST, &format!("{path}/unlock"), json!({ "passphrase": "wrong-password" })).await.0, 401);
+    let opened = mercury.post(&format!("{path}/unlock"), json!({ "passphrase": "rain-mac-pass", "persistUnlocked": false })).await;
+    assert!(opened["note"]["body"].as_str().unwrap().contains("zephyr-9988"));
+
+    let meeting = mercury.post("/api/meetings", json!({ "title": "Cache", "transcript": "Decision: Ship the edge cache.\nAction: @alex will verify latency by 2026-12-30." })).await["meeting"].clone();
+    assert_eq!(meeting["decisions"].as_array().unwrap().len(), 1);
+    let tasks = format!("/api/meetings/{}/actions-to-tasks", id(&meeting));
+    let first = mercury.post(&tasks, Value::Null).await;
+    assert_eq!((first["createdCount"].as_u64(), first["tasks"][0]["priority"].as_str()), (Some(1), Some("medium")));
+    assert_eq!(mercury.post(&tasks, Value::Null).await["createdCount"], 0, "the button may be pressed twice");
+
+    let asked = mercury.post("/api/agent/ask", json!({ "prompt": "Remind me to send the proposal tomorrow at 10" })).await;
+    assert!(asked["reply"]["toolCalls"].as_array().unwrap().iter().any(|t| t["tool"] == "create_reminder_task" && t["ok"] == true));
+    let thread = format!("/api/agent/threads/{}", id(&asked["thread"]));
+    assert_eq!(mercury.ask(Method::DELETE, &thread, Value::Null).await.0, 200);
+    assert_eq!(mercury.ask(Method::DELETE, &thread, Value::Null).await.0, 404);
+}
+
+#[tokio::test]
+async fn assistants_need_a_token_and_get_what_it_allows() {
+    let mercury = Mercury::open().await;
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
+    let answer = mercury.http.post(format!("{}/mcp", mercury.base)).json(&list).send().await.unwrap();
+    assert_eq!((answer.status().as_u16(), answer.headers()["www-authenticate"].to_str().unwrap()), (401, "Bearer"));
+
+    let made = mercury.post("/api/connect/clients", json!({ "name": "My script", "access": "full" })).await;
+    let token = made["token"].as_str().unwrap();
+    let count = async || {
+        let answer = mercury.http.post(format!("{}/mcp", mercury.base)).bearer_auth(token).json(&list).send().await.unwrap();
+        let body: Value = answer.json().await.unwrap();
+        body["result"]["tools"].as_array().map(Vec::len)
+    };
+    assert_eq!(count().await, Some(16), "the switch for safe assistants is on in a new vault");
+    let privacy = mercury.get("/api/privacy").await;
+    let mut open = privacy.clone();
+    let switch = open.as_object().unwrap().keys().find(|k| k.to_lowercase().contains("append")).unwrap().clone();
+    open[&switch] = false.into();
+    mercury.post("/api/privacy", open).await;
+    assert_eq!(count().await, Some(18));
+    let client = format!("/api/connect/clients/{}", id(&made["client"]));
+    assert_eq!(mercury.ask(Method::PATCH, &client, json!({ "access": "read" })).await.0, 200);
+    assert_eq!(count().await, Some(13));
+    let listed = mercury.get("/api/connect/clients").await;
+    assert!(listed["clients"][0]["name"] == "My script" && !listed.to_string().contains(token), "{listed}");
+    assert_eq!(mercury.get("/api/connect/tools").await["tools"].as_array().unwrap().len(), 18);
+
+    // Mercury as a server for another Mercury.
+    let added = mercury.post("/api/custom-mcp", json!({ "name": "Loopback", "url": format!("{}/mcp", mercury.base), "bearerToken": token })).await;
+    assert_eq!((added["server"]["status"].as_str(), added["server"]["tools"].as_array().unwrap().len()), (Some("connected"), 13), "{added}");
+
+    assert_eq!(mercury.ask(Method::DELETE, &client, Value::Null).await.0, 200);
+    assert_eq!(count().await, None);
+    assert_eq!(mercury.ask(Method::DELETE, &client, Value::Null).await.0, 404);
+    assert_eq!(mercury.ask(Method::POST, "/api/connect/install", json!({ "client_id": "nobody" })).await.0, 400);
+}
+
+#[tokio::test]
+async fn automations_start_from_events_and_from_the_clock() {
+    let mercury = Mercury::open().await;
+    let make = |name: &str, how: Value| {
+        let mut body = json!({ "name": name, "instructions": "Look for sails.", "tools": ["notes__search"] });
+        body.as_object_mut().unwrap().extend(how.as_object().unwrap().clone());
+        body
+    };
+    mercury.post("/api/orbs", make("On notes", json!({ "triggers": ["event note.created"] }))).await;
+    mercury.post("/api/orbs", make("Often", json!({ "triggers": ["schedule */5 * * * *"] }))).await;
+    mercury.note("Sails", "Two sails").await;
+    for _ in 0..100 {
+        if !mercury.get("/api/orbs").await["runs"].as_array().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let after_note = mercury.get("/api/orbs").await["runs"].clone();
+    assert_eq!(after_note.as_array().unwrap().len(), 1, "{after_note}");
+
+    let now = chrono::Local::now();
+    background::tick(&mercury.state, now - chrono::Duration::minutes(5), now).await;
+    assert_eq!(mercury.get("/api/orbs").await["runs"].as_array().unwrap().len(), 2);
+    background::tick(&mercury.state, now - chrono::Duration::minutes(5), now).await;
+    assert_eq!(mercury.get("/api/orbs").await["runs"].as_array().unwrap().len(), 2, "the same time runs once");
+}
+
+#[tokio::test]
+async fn connected_folders_are_read_again_and_refusals_say_what_to_do() {
+    let mercury = Mercury::open().await;
+    let folder = mercury.dir.path().join("Obsidian");
+    fs::create_dir_all(folder.join(".obsidian")).unwrap();
+    fs::write(folder.join("Tide.md"), "High water at six.").unwrap();
+    let synced = mercury.post("/api/connectors/obsidian/sync", json!({ "customPath": folder })).await;
+    assert_eq!(synced["report"]["added"], 1, "{synced}");
+    assert_eq!(mercury.get("/api/search?q=high+water").await["results"][0]["title"], "Tide");
+
+    let (status, refusal) = mercury.ask(Method::POST, "/api/connectors/messages/sync", json!({ "customPath": mercury.dir.path().join("none.db") })).await;
+    assert_eq!((status, refusal["kind"].as_str()), (400, Some("missing")), "{refusal}");
+    assert!(refusal["detail"].is_string() && refusal["settingsPath"].is_null());
+    assert_eq!(mercury.ask(Method::PATCH, "/api/connectors/obsidian", json!({ "paused": true })).await.0, 200);
+    assert_eq!(mercury.ask(Method::POST, "/api/connectors/obsidian/sync", Value::Null).await.1["kind"], "paused");
+    let left = mercury.post("/api/connectors/obsidian/disconnect", json!({ "removeSyncedCopies": true })).await;
+    assert_eq!(left["removedCopies"], 1);
+    assert_eq!(mercury.get("/api/trash").await["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_search_model_is_downloaded_only_after_a_yes() {
+    let mercury = Mercury::open().await;
+    let status = mercury.get("/api/search/model").await;
+    assert_eq!((status["engine"].as_str(), status["installed"].as_bool(), status["downloading"].as_bool()), (Some("keyword"), Some(false), Some(false)));
+    assert!(status["totalBytes"].as_u64().unwrap() > 20_000_000 && status["license"] == "MIT", "{status}");
+    for answer in [json!({}), json!({ "agreed": false })] {
+        assert_eq!(mercury.ask(Method::POST, "/api/search/model", answer).await.0, 422);
+    }
+    assert_eq!(mercury.get("/api/search/model").await["downloading"], false);
+}
+
+#[tokio::test]
+async fn links_are_kept_without_what_does_not_belong_in_a_note() {
+    let mercury = Mercury::open().await;
+    let saved = mercury.post("/api/capture/link", json!({ "url": "https://kim:secret@www.example.org/tides?day=1", "note": "Tide table" })).await["note"].clone();
+    assert_eq!((saved["title"].as_str(), saved["folder"].as_str()), (Some("Link: example.org"), Some("Links")));
+    assert!(saved["body"].as_str().unwrap().contains("https://www.example.org/tides?day=1") && !saved.to_string().contains("secret"), "{saved}");
+    for url in ["file:///etc/passwd", "javascript:alert(1)", "tides"] {
+        assert_eq!(mercury.ask(Method::POST, "/api/capture/link", json!({ "url": url })).await.0, 422, "{url}");
+    }
+}
+
+#[tokio::test]
+async fn another_vault_can_be_opened() {
+    let mercury = Mercury::open().await;
+    mercury.note("Only here", "one").await;
+    let (status, refusal) = mercury.ask(Method::POST, "/api/vault/switch", json!({ "path": "notes" })).await;
+    assert_eq!(status, 422, "{refusal}");
+    let path = mercury.dir.path().join("second");
+    let opened = mercury.post("/api/vault/switch", json!({ "path": path, "name": "Second" })).await;
+    assert_eq!(opened["overview"]["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(mercury.get("/api/search?q=only+here").await["results"], json!([]));
+    mercury.vault().save_note(NoteEdit { title: Some("There".into()), ..Default::default() }).unwrap();
+    assert_eq!(mercury.get("/api/overview").await["notes"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn security_middleware_blocks_dns_rebinding_csrf_and_ssrf_and_seals_pat() {
+    let mercury = Mercury::open().await;
+    let (client, base) = (&mercury.http, &mercury.base);
+
+    // 1. Malicious website Origin header -> 403 Forbidden
+    let csrf = client
+        .get(format!("{base}/api/overview"))
+        .header("Origin", "https://evil.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(csrf.status(), StatusCode::FORBIDDEN);
+
+    // 2. DNS-rebinding Host header -> 403 Forbidden
+    let rebind = client
+        .get(format!("{base}/api/overview"))
+        .header("Host", "attacker.evil:47200")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rebind.status(), StatusCode::FORBIDDEN);
+
+    // 3. Valid Tauri Origin -> 200 OK + hardened security headers
+    let ok = client
+        .get(format!("{base}/api/health"))
+        .header("Origin", "tauri://localhost")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert_eq!(
+        ok.headers().get("x-frame-options").and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    assert_eq!(
+        ok.headers().get("x-content-type-options").and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+
+    // 4. SSRF attempt to cloud metadata via Custom MCP -> rejected
+    let ssrf = client
+        .post(format!("{base}/api/custom-mcp"))
+        .json(&json!({
+            "name": "Metadata Probe",
+            "url": "https://169.254.169.254/latest/meta-data"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ssrf.status(), StatusCode::BAD_REQUEST);
+}

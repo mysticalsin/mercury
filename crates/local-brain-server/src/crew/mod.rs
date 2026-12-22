@@ -184,6 +184,11 @@ pub fn router(state: CrewState, ui: Option<PathBuf>) -> Router {
         .with_state(state)
 }
 
+/// The vault's routes behind the sign-in of the workspace they are served with.
+pub fn behind_sign_in(state: &CrewState, vault: Router) -> Router {
+    vault.layer(from_fn_with_state(state.clone(), guard::check_vault))
+}
+
 /// A refusal as the interface reads it: `{"detail": "..."}`.
 #[derive(Debug)]
 pub struct Refusal(pub Error);
