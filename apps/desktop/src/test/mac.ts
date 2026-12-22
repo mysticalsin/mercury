@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 // Loads the interface as one window of the Mac app, with a recorded native side and a small server.
-import { expect, vi } from "vitest";
+import { afterAll, expect, vi } from "vitest";
 import page from "../../index.html?raw";
 import fixture from "./workspace.json";
 
@@ -55,6 +55,12 @@ function answer(path: string): unknown {
   if (path === "w/studio/revision")
     return { workspace: workspace.revision, user: workspace.userRevision, archive: { state: "none" }, listener: 1 };
 }
+
+// An open window keeps asking the server for news. The page is gone after the last test, so close it first.
+afterAll(async () => {
+  const { s } = await import("../shell/state.js");
+  Object.assign(s, { closed: true });
+});
 
 /** Something changed on the server. The window reads it at once. */
 export async function change(update: () => void) {
