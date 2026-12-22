@@ -1,0 +1,1604 @@
+{
+  "apps": [
+    {
+      "name": "HubSpot",
+      "category": "CRM, sales & calls",
+      "methods": [
+        {
+          "id": "token",
+          "label": "Private app token",
+          "kind": "api",
+          "url": "https://api.hubapi.com",
+          "auth": {"type": "key", "headers": {"Authorization": "Bearer {token}"}},
+          "fields": [{"id": "token", "label": "Private app access token", "kind": "secret"}],
+          "probe": {"path": "/account-info/2026-09/details", "account": "/portalId"},
+          "writes": ["POST /crm/objects/2026-09/*/search", "POST /crm/v3/objects/*/search"],
+          "get": "https://developers.hubspot.com/docs/apps/legacy-apps/private-apps/overview",
+          "docs": "https://developers.hubspot.com/docs/api-reference/latest/account/account-information/guide",
+          "note": "A super admin creates the private app and chooses what it may read and change."
+        }
+      ]
+    },
+    {
+      "name": "Slack",
+      "category": "Messaging & social",
+      "methods": [
+        {
+          "id": "token",
+          "label": "App token",
+          "kind": "api",
+          "url": "https://slack.com/api",
+          "auth": {"type": "key", "headers": {"Authorization": "Bearer {token}"}},
+          "fields": [{"id": "token", "label": "Bot or user token", "kind": "secret", "hint": "Starts with xoxb- or xoxp-"}],
+          "probe": {"path": "/auth.test", "expect": {"/ok": true}, "account": "/team"},
+          "reads": [
+            "GET /auth.test",
+            "GET /team.info",
+            "GET /users.list",
+            "GET /users.info",
+            "GET /users.conversations",
+            "GET /users.profile.get",
+            "GET /conversations.list",
+            "GET /conversations.info",
+            "GET /conversations.history",
+            "GET /conversations.replies",
+            "GET /conversations.members",
+            "GET /files.list",
+            "GET /files.info",
+            "GET /search.messages",
+            "GET /pins.list",
+            "GET /reactions.get",
+            "GET /bookmarks.list",
+            "GET /emoji.list",
+            "GET /usergroups.list"
+          ],
+          "get": "https://docs.slack.dev/authentication/tokens",
+          "docs": "https://docs.slack.dev/apis/web-api/",
+          "note": "Slack only signs in through an https redirect address, so create an app in your workspace and paste its token."
+        }
+      ]
+    },
+    {
+      "name": "Outlook",
+      "category": "Email & calendar",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in with your own app",
+          "kind": "api",
+          "url": "https://graph.microsoft.com/v1.0",
+          "auth": {
+            "type": "oauth",
+            "own_client": true,
+            "endpoints": {
+              "authorize": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+              "token": "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+            },
+            "scopes": ["offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite"],
+            "redirect": "http://localhost:47219/callback"
+          },
+          "fields": [{"id": "client_id", "label": "Application (client) ID", "kind": "text"}],
+          "probe": {"path": "/me", "account": "/userPrincipalName"},
+          "writes": ["POST /me/messages"],
+          "get": "https://learn.microsoft.com/en-us/graph/auth-register-app-v2",
+          "docs": "https://learn.microsoft.com/en-us/graph/auth-v2-user",
+          "note": "Register an app in Microsoft Entra, add the platform Mobile and desktop applications, and enter the redirect address http://localhost/callback."
+        }
+      ]
+    },
+    {
+      "name": "Superhuman",
+      "category": "Email & calendar",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.mail.superhuman.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://help.superhuman.com/hc/en-us/articles/49810745762067",
+          "note": "Superhuman offers this on its Business plan."
+        }
+      ]
+    },
+    {
+      "name": "Gmail",
+      "category": "Email & calendar",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in with your own client",
+          "kind": "api",
+          "url": "https://gmail.googleapis.com",
+          "auth": {
+            "type": "oauth",
+            "own_client": true,
+            "endpoints": {
+              "authorize": "https://accounts.google.com/o/oauth2/v2/auth",
+              "token": "https://oauth2.googleapis.com/token",
+              "revoke": "https://oauth2.googleapis.com/revoke",
+              "issuer": "https://accounts.google.com"
+            },
+            "scopes": ["https://www.googleapis.com/auth/gmail.modify"],
+            "extra": {"access_type": "offline", "prompt": "consent"},
+            "redirect": "http://127.0.0.1:0/"
+          },
+          "fields": [{"id": "client_id", "label": "Client ID", "kind": "text"}, {"id": "client_secret", "label": "Client secret", "kind": "secret"}],
+          "probe": {"path": "/gmail/v1/users/me/profile", "account": "/emailAddress"},
+          "get": "https://developers.google.com/identity/protocols/oauth2/native-app",
+          "writes": ["POST /gmail/v1/users/me/drafts"],
+          "docs": "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users/getProfile",
+          "note": "In Google Cloud, turn on the Gmail API and create an OAuth client of the type Desktop app."
+        }
+      ]
+    },
+    {
+      "name": "Notion",
+      "category": "Docs, files & knowledge",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.notion.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://developers.notion.com/guides/mcp/get-started-with-mcp"
+        }
+      ]
+    },
+    {
+      "name": "Google Calendar",
+      "category": "Email & calendar",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in with your own client",
+          "kind": "api",
+          "url": "https://www.googleapis.com",
+          "auth": {
+            "type": "oauth",
+            "own_client": true,
+            "endpoints": {
+              "authorize": "https://accounts.google.com/o/oauth2/v2/auth",
+              "token": "https://oauth2.googleapis.com/token",
+              "revoke": "https://oauth2.googleapis.com/revoke",
+              "issuer": "https://accounts.google.com"
+            },
+            "scopes": ["https://www.googleapis.com/auth/calendar"],
+            "extra": {"access_type": "offline", "prompt": "consent"},
+            "redirect": "http://127.0.0.1:0/"
+          },
+          "fields": [{"id": "client_id", "label": "Client ID", "kind": "text"}, {"id": "client_secret", "label": "Client secret", "kind": "secret"}],
+          "probe": {"path": "/calendar/v3/users/me/calendarList", "query": {"maxResults": "1"}, "account": "/items/0/id"},
+          "get": "https://developers.google.com/identity/protocols/oauth2/native-app",
+          "docs": "https://developers.google.com/workspace/calendar/api/v3/reference/calendarList/list",
+          "note": "In Google Cloud, turn on the Google Calendar API and create an OAuth client of the type Desktop app."
+        }
+      ]
+    },
+    {
+      "name": "Stripe",
+      "category": "Finance & commerce",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.stripe.com",
+          "auth": {"type": "oauth"},
+          "docs": "https://docs.stripe.com/mcp"
+        }
+      ]
+    },
+    {
+      "name": "Linear",
+      "category": "Projects & code",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.linear.app/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://linear.app/docs/mcp"
+        }
+      ]
+    },
+    {
+      "name": "Intercom",
+      "category": "Customer support",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://{region}/mcp",
+          "auth": {"type": "oauth"},
+          "fields": [
+            {
+              "id": "region",
+              "label": "Data region",
+              "kind": "choice",
+              "options": [{"label": "United States", "value": "mcp.intercom.com"}, {"label": "Europe", "value": "mcp.eu.intercom.com"}]
+            }
+          ],
+          "docs": "https://developers.intercom.com/docs/guides/mcp"
+        }
+      ]
+    },
+    {
+      "name": "Google Drive",
+      "category": "Docs, files & knowledge",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in with your own client",
+          "kind": "api",
+          "url": "https://www.googleapis.com",
+          "auth": {
+            "type": "oauth",
+            "own_client": true,
+            "endpoints": {
+              "authorize": "https://accounts.google.com/o/oauth2/v2/auth",
+              "token": "https://oauth2.googleapis.com/token",
+              "revoke": "https://oauth2.googleapis.com/revoke",
+              "issuer": "https://accounts.google.com"
+            },
+            "scopes": ["https://www.googleapis.com/auth/drive"],
+            "extra": {"access_type": "offline", "prompt": "consent"},
+            "redirect": "http://127.0.0.1:0/"
+          },
+          "fields": [{"id": "client_id", "label": "Client ID", "kind": "text"}, {"id": "client_secret", "label": "Client secret", "kind": "secret"}],
+          "probe": {"path": "/drive/v3/about", "query": {"fields": "user"}, "account": "/user/emailAddress"},
+          "get": "https://developers.google.com/identity/protocols/oauth2/native-app",
+          "docs": "https://developers.google.com/workspace/drive/api/reference/rest/v3/about/get",
+          "note": "In Google Cloud, turn on the Google Drive API and create an OAuth client of the type Desktop app."
+        }
+      ]
+    },
+    {
+      "name": "GitHub",
+      "category": "Projects & code",
+      "methods": [
+        {
+          "id": "token",
+          "label": "Personal access token",
+          "kind": "api",
+          "url": "https://api.github.com",
+          "auth": {"type": "key", "headers": {"Authorization": "Bearer {token}"}},
+          "fields": [{"id": "token", "label": "Personal access token", "kind": "secret"}],
+          "probe": {"path": "/user", "account": "/login"},
+          "get": "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens",
+          "docs": "https://docs.github.com/en/rest/users/users"
+        }
+      ]
+    },
+    {
+      "name": "X (Twitter)",
+      "category": "Messaging & social",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in with your own app",
+          "kind": "mcp",
+          "url": "https://api.x.com/mcp",
+          "auth": {
+            "type": "oauth",
+            "own_client": true,
+            "scopes": ["tweet.read", "tweet.write", "users.read", "bookmark.read", "bookmark.write", "offline.access"]
+          },
+          "fields": [{"id": "client_id", "label": "OAuth 2.0 client ID", "kind": "text"}],
+          "get": "https://docs.x.com/tools/mcp",
+          "docs": "https://docs.x.com/tools/mcp",
+          "note": "Create an X app with OAuth 2.0 as a native app and register the redirect address http://127.0.0.1:47219/callback."
+        }
+      ]
+    },
+    {
+      "name": "LinkedIn",
+      "category": "Messaging & social",
+      "methods": [
+        {
+          "id": "token",
+          "label": "Access token",
+          "kind": "api",
+          "url": "https://api.linkedin.com",
+          "auth": {"type": "key", "headers": {"Authorization": "Bearer {token}"}},
+          "fields": [{"id": "token", "label": "Access token", "kind": "secret"}],
+          "probe": {"path": "/v2/userinfo", "account": "/name"},
+          "get": "https://learn.microsoft.com/en-us/linkedin/shared/authentication/developer-portal-tools",
+          "docs": "https://learn.microsoft.com/en-us/linkedin/consumer/integrations/self-serve/sign-in-with-linkedin-v2",
+          "note": "Create the token with the token generator in the LinkedIn developer portal and include the scopes openid and profile. It ends after about 60 days."
+        }
+      ]
+    },
+    {
+      "name": "Jira",
+      "category": "Projects & code",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.atlassian.com/v2/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/",
+          "note": "The same sign-in covers Jira and Confluence."
+        }
+      ]
+    },
+    {
+      "name": "Jira Data Center",
+      "category": "Projects & code",
+      "methods": [
+        {
+          "id": "token",
+          "label": "Personal access token",
+          "kind": "api",
+          "url": "{site}",
+          "auth": {"type": "key", "headers": {"Authorization": "Bearer {token}"}},
+          "fields": [
+            {"id": "site", "label": "Jira address", "kind": "site", "hint": "https://jira.example.com"},
+            {"id": "token", "label": "Personal access token", "kind": "secret"}
+          ],
+          "probe": {"path": "/rest/api/2/myself", "account": "/displayName"},
+          "get": "https://confluence.atlassian.com/enterprise/using-personal-access-tokens-1026032365.html",
+          "writes": ["POST /rest/api/2/search"],
+          "docs": "https://docs.atlassian.com/software/jira/docs/api/REST/9.12.0/"
+        }
+      ]
+    },
+    {
+      "name": "Confluence",
+      "category": "Docs, files & knowledge",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.atlassian.com/v2/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/",
+          "note": "The same sign-in covers Jira and Confluence."
+        }
+      ]
+    },
+    {
+      "name": "Asana",
+      "category": "Projects & code",
+      "methods": [
+        {
+          "id": "token",
+          "label": "Personal access token",
+          "kind": "api",
+          "url": "https://app.asana.com/api/1.0",
+          "auth": {"type": "key", "headers": {"Authorization": "Bearer {token}"}},
+          "fields": [{"id": "token", "label": "Personal access token", "kind": "secret"}],
+          "probe": {"path": "/users/me", "account": "/data/name"},
+          "get": "https://developers.asana.com/docs/personal-access-token",
+          "docs": "https://developers.asana.com/docs/personal-access-token"
+        }
+      ]
+    },
+    {
+      "name": "Attio",
+      "category": "CRM, sales & calls",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.attio.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://docs.attio.com/mcp/overview"
+        }
+      ]
+    },
+    {
+      "name": "Dropbox",
+      "category": "Docs, files & knowledge",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.dropbox.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://help.dropbox.com/integrations/connect-dropbox-mcp-server"
+        }
+      ]
+    },
+    {
+      "name": "Airtable",
+      "category": "Docs, files & knowledge",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.airtable.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://support.airtable.com/articles/9897799762-using-the-airtable-mcp-server"
+        }
+      ]
+    },
+    {
+      "name": "Gong",
+      "category": "CRM, sales & calls",
+      "methods": [
+        {
+          "id": "key",
+          "label": "API key",
+          "kind": "api",
+          "url": "https://{company}.api.gong.io",
+          "auth": {"type": "basic", "user": "{key}", "password": "{secret}"},
+          "fields": [
+            {"id": "company", "label": "First part of your API base URL", "kind": "subdomain", "hint": "us-12345 in https://us-12345.api.gong.io"},
+            {"id": "key", "label": "Access key", "kind": "secret"},
+            {"id": "secret", "label": "Access key secret", "kind": "secret"}
+          ],
+          "probe": {"path": "/v2/users"},
+          "get": "https://help.gong.io/docs/receive-access-to-the-api",
+          "writes": ["POST /v2/calls/transcript", "POST /v2/calls/extensive", "POST /v2/users/extensive"],
+          "docs": "https://help.gong.io/apidocs/gong-api-overview",
+          "note": "A Gong technical administrator creates the key and sees the base URL on the same page."
+        }
+      ]
+    },
+    {
+      "name": "Fireflies",
+      "category": "CRM, sales & calls",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://api.fireflies.ai/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://guide.fireflies.ai/articles/8272956938"
+        }
+      ]
+    },
+    {
+      "name": "Granola",
+      "category": "CRM, sales & calls",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.granola.ai/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://docs.granola.ai/help-center/sharing/integrations/mcp"
+        }
+      ]
+    },
+    {
+      "name": "Freshdesk",
+      "category": "Customer support",
+      "methods": [
+        {
+          "id": "key",
+          "label": "API key",
+          "kind": "api",
+          "url": "https://{subdomain}.freshdesk.com",
+          "auth": {"type": "basic", "user": "{token}", "password": "X"},
+          "fields": [
+            {"id": "subdomain", "label": "Freshdesk subdomain", "kind": "subdomain", "hint": "acme in acme.freshdesk.com"},
+            {"id": "token", "label": "API key", "kind": "secret"}
+          ],
+          "probe": {"path": "/api/v2/agents/me", "account": "/contact/name"},
+          "get": "https://developers.freshdesk.com/api/",
+          "docs": "https://developers.freshdesk.com/api/"
+        }
+      ]
+    },
+    {
+      "name": "Coda",
+      "category": "Docs, files & knowledge",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://coda.io/apis/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://help.superhuman.com/hc/en-us/articles/46210076980365-Connect-to-the-Coda-MCP"
+        }
+      ]
+    },
+    {
+      "name": "Ashby",
+      "category": "HR & recruiting",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.ashbyhq.com/mcp/v1",
+          "auth": {"type": "oauth"},
+          "docs": "https://docs.ashbyhq.com/ashby-mcp-server-beta",
+          "note": "An Ashby administrator turns the MCP server on first."
+        }
+      ]
+    },
+    {
+      "name": "Apollo",
+      "category": "CRM, sales & calls",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.apollo.io/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://docs.apollo.io/docs/apollo-mcp"
+        }
+      ]
+    },
+    {
+      "name": "Klaviyo",
+      "category": "Marketing & email",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.klaviyo.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://developers.klaviyo.com/en/docs/connect_to_the_klaviyo_mcp_server"
+        }
+      ]
+    },
+    {
+      "name": "SendGrid",
+      "category": "Marketing & email",
+      "methods": [
+        {
+          "id": "key",
+          "label": "API key",
+          "kind": "api",
+          "url": "https://{region}",
+          "auth": {"type": "key", "headers": {"Authorization": "Bearer {token}"}},
+          "fields": [
+            {
+              "id": "region",
+              "label": "Data region",
+              "kind": "choice",
+              "options": [{"label": "Global", "value": "api.sendgrid.com"}, {"label": "Europe", "value": "api.eu.sendgrid.com"}]
+            },
+            {"id": "token", "label": "API key", "kind": "secret"}
+          ],
+          "probe": {"path": "/v3/scopes"},
+          "get": "https://www.twilio.com/docs/sendgrid/ui/account-and-settings/api-keys",
+          "docs": "https://www.twilio.com/docs/sendgrid/api-reference/api-key-permissions/retrieve-a-list-of-scopes-for-which-this-user-has-access"
+        }
+      ]
+    },
+    {
+      "name": "Instantly",
+      "category": "Marketing & email",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.instantly.ai",
+          "auth": {"type": "oauth"},
+          "docs": "https://help.instantly.ai/en/articles/12980002-instantly-mcp-model-context-protocol"
+        }
+      ]
+    },
+    {
+      "name": "Kustomer",
+      "category": "Customer support",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://server.mcp.kustomerapp.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://help.kustomer.com/en_us/kustomer-mcp-server-HJsPzR56ee",
+          "note": "A Kustomer administrator installs the Kustomer MCP server app first."
+        }
+      ]
+    },
+    {
+      "name": "Mixpanel",
+      "category": "Analytics & SEO",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://{region}/mcp",
+          "auth": {"type": "oauth"},
+          "fields": [
+            {
+              "id": "region",
+              "label": "Data region",
+              "kind": "choice",
+              "options": [
+                {"label": "United States", "value": "mcp.mixpanel.com"},
+                {"label": "Europe", "value": "mcp-eu.mixpanel.com"},
+                {"label": "India", "value": "mcp-in.mixpanel.com"}
+              ]
+            }
+          ],
+          "docs": "https://docs.mixpanel.com/docs/mcp"
+        }
+      ]
+    },
+    {
+      "name": "Amplitude",
+      "category": "Analytics & SEO",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://{region}/mcp",
+          "auth": {"type": "oauth"},
+          "fields": [
+            {
+              "id": "region",
+              "label": "Data region",
+              "kind": "choice",
+              "options": [{"label": "United States", "value": "mcp.amplitude.com"}, {"label": "Europe", "value": "mcp.eu.amplitude.com"}]
+            }
+          ],
+          "docs": "https://amplitude.com/docs/amplitude-ai/amplitude-mcp"
+        }
+      ]
+    },
+    {
+      "name": "PostHog",
+      "category": "Analytics & SEO",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.posthog.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://github.com/PostHog/posthog/blob/master/services/mcp/README.md"
+        }
+      ]
+    },
+    {
+      "name": "Metabase",
+      "category": "Analytics & SEO",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "{site}/api/metabase-mcp",
+          "auth": {"type": "oauth"},
+          "fields": [{"id": "site", "label": "Metabase address", "kind": "site", "hint": "https://metabase.example.com"}],
+          "docs": "https://www.metabase.com/docs/latest/ai/mcp"
+        },
+        {
+          "id": "key",
+          "label": "API key",
+          "kind": "api",
+          "url": "{site}",
+          "auth": {"type": "key", "headers": {"X-API-Key": "{token}"}},
+          "fields": [
+            {"id": "site", "label": "Metabase address", "kind": "site", "hint": "https://metabase.example.com"},
+            {"id": "token", "label": "API key", "kind": "secret"}
+          ],
+          "probe": {"path": "/api/user/current", "account": "/common_name"},
+          "get": "https://www.metabase.com/docs/latest/people-and-groups/api-keys",
+          "docs": "https://www.metabase.com/docs/latest/api"
+        }
+      ]
+    },
+    {
+      "name": "Datadog",
+      "category": "Developer & ops",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://{region}/v1/mcp",
+          "auth": {"type": "oauth"},
+          "fields": [
+            {
+              "id": "region",
+              "label": "Datadog site",
+              "kind": "choice",
+              "options": [
+                {"label": "US1", "value": "mcp.datadoghq.com"},
+                {"label": "US3", "value": "mcp.us3.datadoghq.com"},
+                {"label": "US5", "value": "mcp.us5.datadoghq.com"},
+                {"label": "EU1", "value": "mcp.datadoghq.eu"},
+                {"label": "AP1", "value": "mcp.ap1.datadoghq.com"},
+                {"label": "AP2", "value": "mcp.ap2.datadoghq.com"},
+                {"label": "UK1", "value": "mcp.uk1.datadoghq.com"}
+              ]
+            }
+          ],
+          "docs": "https://docs.datadoghq.com/mcp_server/setup/"
+        }
+      ]
+    },
+    {
+      "name": "Expensify",
+      "category": "Finance & commerce",
+      "methods": [
+        {
+          "id": "key",
+          "label": "Partner credentials",
+          "kind": "api",
+          "url": "https://integrations.expensify.com/Integration-Server/ExpensifyIntegrations",
+          "auth": {"type": "form", "field": "requestJobDescription", "credentials": {"partnerUserID": "{user}", "partnerUserSecret": "{secret}"}},
+          "fields": [{"id": "user", "label": "Partner user ID", "kind": "secret"}, {"id": "secret", "label": "Partner user secret", "kind": "secret"}],
+          "probe": {"body": {"type": "get", "inputSettings": {"type": "policyList"}}, "expect": {"/responseCode": 200}},
+          "get": "https://www.expensify.com/tools/integrations/",
+          "docs": "https://integrations.expensify.com/Integration-Server/doc/"
+        }
+      ]
+    },
+    {
+      "name": "Make",
+      "category": "Automation",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.make.com/v2",
+          "auth": {"type": "oauth"},
+          "docs": "https://developers.make.com/mcp-server"
+        }
+      ]
+    },
+    {
+      "name": "Cal.com",
+      "category": "Email & calendar",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.cal.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://cal.com/docs/mcp-server"
+        }
+      ]
+    },
+    {
+      "name": "Shortcut",
+      "category": "Projects & code",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.shortcut.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://www.shortcut.com/help/integrations/mcp-server/"
+        }
+      ]
+    },
+    {
+      "name": "Luma",
+      "category": "Email & calendar",
+      "methods": [
+        {
+          "id": "key",
+          "label": "API key",
+          "kind": "api",
+          "url": "https://public-api.luma.com",
+          "auth": {"type": "key", "headers": {"x-luma-api-key": "{token}"}},
+          "fields": [{"id": "token", "label": "API key", "kind": "secret"}],
+          "probe": {"path": "/v1/api-keys/get-self"},
+          "get": "https://luma.com/calendar/manage/api-keys",
+          "docs": "https://docs.luma.com/reference/getting-started-with-your-api",
+          "note": "Luma offers its API on the Luma Plus plan. Each key covers one calendar."
+        }
+      ]
+    },
+    {
+      "name": "Twilio",
+      "category": "Messaging & social",
+      "methods": [
+        {
+          "id": "key",
+          "label": "API key",
+          "kind": "api",
+          "url": "https://api.twilio.com",
+          "auth": {"type": "basic", "user": "{sid}", "password": "{secret}"},
+          "fields": [
+            {"id": "sid", "label": "API key SID or account SID", "kind": "text"},
+            {"id": "secret", "label": "API key secret or auth token", "kind": "secret"}
+          ],
+          "probe": {"path": "/2010-04-01/Accounts.json", "account": "/accounts/0/friendly_name"},
+          "get": "https://www.twilio.com/docs/iam/api-keys",
+          "docs": "https://www.twilio.com/docs/usage/requests-to-twilio",
+          "note": "Use a main API key. Twilio does not let standard keys read the account list."
+        }
+      ]
+    },
+    {
+      "name": "Discourse",
+      "category": "Messaging & social",
+      "methods": [
+        {
+          "id": "key",
+          "label": "API key",
+          "kind": "api",
+          "url": "{site}",
+          "auth": {"type": "key", "headers": {"Api-Key": "{token}", "Api-Username": "{username}"}},
+          "fields": [
+            {"id": "site", "label": "Forum address", "kind": "site", "hint": "https://forum.example.com"},
+            {"id": "username", "label": "User name", "kind": "text"},
+            {"id": "token", "label": "API key", "kind": "secret"}
+          ],
+          "probe": {"path": "/notifications.json"},
+          "get": "https://meta.discourse.org/t/22706",
+          "docs": "https://docs.discourse.org/"
+        }
+      ]
+    },
+    {
+      "name": "Chargebee",
+      "category": "Finance & commerce",
+      "methods": [
+        {
+          "id": "key",
+          "label": "API key",
+          "kind": "api",
+          "url": "https://{subdomain}.chargebee.com",
+          "auth": {"type": "basic", "user": "{token}", "password": ""},
+          "fields": [
+            {"id": "subdomain", "label": "Chargebee site", "kind": "subdomain", "hint": "acme in acme.chargebee.com"},
+            {"id": "token", "label": "API key", "kind": "secret"}
+          ],
+          "probe": {"path": "/api/v2/customers", "query": {"limit": "1"}},
+          "get": "https://apidocs.chargebee.com/docs/api/auth",
+          "docs": "https://apidocs.chargebee.com/docs/api/auth"
+        }
+      ]
+    },
+    {
+      "name": "WooCommerce",
+      "category": "Finance & commerce",
+      "methods": [
+        {
+          "id": "key",
+          "label": "API key",
+          "kind": "api",
+          "url": "{site}",
+          "auth": {"type": "basic", "user": "{key}", "password": "{secret}"},
+          "fields": [
+            {"id": "site", "label": "Shop address", "kind": "site", "hint": "https://shop.example.com"},
+            {"id": "key", "label": "Consumer key", "kind": "secret"},
+            {"id": "secret", "label": "Consumer secret", "kind": "secret"}
+          ],
+          "probe": {"path": "/wp-json/wc/v3/orders", "query": {"per_page": "1"}},
+          "get": "https://woocommerce.com/document/woocommerce-rest-api/",
+          "docs": "https://woocommerce.github.io/woocommerce-rest-api-docs/"
+        }
+      ]
+    },
+    {
+      "name": "Recharge",
+      "category": "Finance & commerce",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.rechargeapps.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://support.getrecharge.com/hc/en-us/articles/43339934359319-Recharge-Analytics-MCP-Early-Adopter-Program",
+          "note": "Recharge offers this to stores in its early adopter program."
+        }
+      ]
+    },
+    {
+      "name": "Greenhouse",
+      "category": "HR & recruiting",
+      "methods": [
+        {
+          "id": "client",
+          "label": "Harvest V3 credentials",
+          "kind": "api",
+          "url": "https://harvest.greenhouse.io",
+          "auth": {"type": "client_credentials", "token": "https://auth.greenhouse.io/token"},
+          "fields": [{"id": "client_id", "label": "Client ID", "kind": "text"}, {"id": "client_secret", "label": "Client secret", "kind": "secret"}],
+          "probe": {"path": "/v3/jobs", "query": {"per_page": "1"}},
+          "get": "https://support.greenhouse.io/hc/en-us/articles/5888163769883-Create-Harvest-API-credentials-for-an-integration",
+          "docs": "https://harvestdocs.greenhouse.io/docs/authentication",
+          "note": "Create Harvest V3 (OAuth) credentials with permission to list jobs."
+        }
+      ]
+    },
+    {
+      "name": "HiBob",
+      "category": "HR & recruiting",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.hibob.com/mcp/public",
+          "auth": {"type": "oauth"},
+          "docs": "https://apidocs.hibob.com/changelog/developer-docs-update-bob-mcp-server-now-uses-oauth",
+          "note": "A Bob administrator turns the MCP server on first."
+        }
+      ]
+    },
+    {
+      "name": "Lattice",
+      "category": "HR & recruiting",
+      "methods": [
+        {
+          "id": "key",
+          "label": "API key",
+          "kind": "api",
+          "url": "https://api.latticehq.com",
+          "auth": {"type": "key", "headers": {"Authorization": "Bearer {token}"}},
+          "fields": [{"id": "token", "label": "API key", "kind": "secret"}],
+          "probe": {"path": "/v1/me", "account": "/name"},
+          "get": "https://developers.lattice.com/reference/authentication",
+          "docs": "https://developers.lattice.com/reference/authentication"
+        }
+      ]
+    },
+    {
+      "name": "Teamtailor",
+      "category": "HR & recruiting",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.teamtailor.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://support.teamtailor.com/en/articles/15842409"
+        }
+      ]
+    },
+    {
+      "name": "Workable",
+      "category": "HR & recruiting",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.workable.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://workable.readme.io/reference/workable-mcp-server"
+        }
+      ]
+    },
+    {
+      "name": "Salesforce",
+      "category": "CRM, sales & calls",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in with your own app",
+          "kind": "mcp",
+          "url": "https://api.salesforce.com/platform/mcp/v1/{server}",
+          "auth": {"type": "oauth", "own_client": true, "scopes": ["mcp_api", "refresh_token"], "redirect": "http://localhost:47219/callback"},
+          "fields": [
+            {"id": "client_id", "label": "Consumer key", "kind": "text"},
+            {
+              "id": "server",
+              "label": "Access",
+              "kind": "choice",
+              "options": [
+                {"label": "Read, create and change records", "value": "platform/sobject-all"},
+                {"label": "Sandbox: read, create and change records", "value": "sandbox/platform/sobject-all"}
+              ]
+            }
+          ],
+          "get": "https://developer.salesforce.com/docs/platform/hosted-mcp-servers/guide/create-external-client-app.html",
+          "docs": "https://developer.salesforce.com/docs/platform/hosted-mcp-servers/guide/client-connection-overview.html",
+          "note": "Create an External Client App with the scopes mcp_api and refresh_token and the callback address http://localhost:47219/callback, and activate the server in Setup."
+        }
+      ]
+    },
+    {
+      "name": "Calendly",
+      "category": "Email & calendar",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.calendly.com",
+          "auth": {"type": "oauth"},
+          "docs": "https://developer.calendly.com/docs/mcp/calendly-mcp-server"
+        }
+      ]
+    },
+    {
+      "name": "GitLab",
+      "category": "Projects & code",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://gitlab.com/api/v4/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://docs.gitlab.com/user/model_context_protocol/mcp_server/"
+        },
+        {
+          "id": "token",
+          "label": "Access token",
+          "kind": "api",
+          "url": "https://gitlab.com/api/v4",
+          "auth": {"type": "key", "headers": {"PRIVATE-TOKEN": "{token}"}},
+          "fields": [{"id": "token", "label": "Access token", "kind": "secret"}],
+          "probe": {"path": "/user", "account": "/username"},
+          "get": "https://docs.gitlab.com/user/profile/personal_access_tokens/",
+          "docs": "https://docs.gitlab.com/api/rest/authentication/"
+        }
+      ]
+    },
+    {
+      "name": "GitLab (self-managed)",
+      "category": "Projects & code",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "{site}/api/v4/mcp",
+          "auth": {"type": "oauth"},
+          "fields": [{"id": "site", "label": "GitLab address", "kind": "site", "hint": "https://gitlab.example.com"}],
+          "docs": "https://docs.gitlab.com/user/model_context_protocol/mcp_server/",
+          "note": "An administrator allows the MCP server for the instance first."
+        },
+        {
+          "id": "token",
+          "label": "Access token",
+          "kind": "api",
+          "url": "{site}/api/v4",
+          "auth": {"type": "key", "headers": {"PRIVATE-TOKEN": "{token}"}},
+          "fields": [
+            {"id": "site", "label": "GitLab address", "kind": "site", "hint": "https://gitlab.example.com"},
+            {"id": "token", "label": "Access token", "kind": "secret"}
+          ],
+          "probe": {"path": "/user", "account": "/username"},
+          "get": "https://docs.gitlab.com/user/profile/personal_access_tokens/",
+          "docs": "https://docs.gitlab.com/api/rest/authentication/"
+        }
+      ]
+    },
+    {
+      "name": "Front",
+      "category": "Customer support",
+      "methods": [
+        {
+          "id": "token",
+          "label": "API token",
+          "kind": "api",
+          "url": "https://api2.frontapp.com",
+          "auth": {"type": "key", "headers": {"Authorization": "Bearer {token}"}},
+          "fields": [{"id": "token", "label": "API token", "kind": "secret"}],
+          "probe": {"path": "/me", "account": "/name"},
+          "get": "https://dev.frontapp.com/docs/create-and-revoke-api-tokens",
+          "docs": "https://dev.frontapp.com/reference/api-token-details"
+        }
+      ]
+    },
+    {
+      "name": "SHOPLINE",
+      "category": "Finance & commerce",
+      "methods": [
+        {
+          "id": "token",
+          "label": "Private app token",
+          "kind": "api",
+          "url": "https://{store}.myshopline.com/admin/openapi/v20260901",
+          "auth": {"type": "key", "headers": {"Authorization": "Bearer {token}"}},
+          "fields": [
+            {"id": "store", "label": "Store handle", "kind": "subdomain", "hint": "open001 in open001.myshopline.com"},
+            {"id": "token", "label": "Access token", "kind": "secret"}
+          ],
+          "probe": {"path": "/merchants/shop.json"},
+          "get": "https://developer.shopline.com/docs/apps/api-instructions-for-use/rest-admin-api/overview",
+          "docs": "https://developer.shopline.com/docs/admin-rest-api/store/query-store-information",
+          "note": "The token needs the permission read_store_information."
+        }
+      ]
+    },
+    {
+      "name": "Shopify",
+      "category": "Finance & commerce",
+      "methods": [
+        {
+          "id": "client",
+          "label": "App client ID and secret",
+          "kind": "api",
+          "url": "https://{store}.myshopify.com/admin",
+          "auth": {
+            "type": "client_credentials",
+            "token": "https://{store}.myshopify.com/admin/oauth/access_token",
+            "post": true,
+            "header": "X-Shopify-Access-Token"
+          },
+          "fields": [
+            {"id": "store", "label": "Store name", "kind": "subdomain", "hint": "acme in acme.myshopify.com"},
+            {"id": "client_id", "label": "Client ID", "kind": "text"},
+            {"id": "client_secret", "label": "Client secret", "kind": "secret"}
+          ],
+          "probe": {"path": "/oauth/access_scopes.json"},
+          "get": "https://shopify.dev/docs/apps/build/authentication-authorization/client-credentials-grant",
+          "docs": "https://shopify.dev/docs/apps/build/authentication-authorization/client-credentials-grant",
+          "note": "Create an app in the Shopify Dev Dashboard and install it on your store."
+        },
+        {
+          "id": "token",
+          "label": "Existing custom app token",
+          "kind": "api",
+          "url": "https://{store}.myshopify.com/admin",
+          "auth": {"type": "key", "headers": {"X-Shopify-Access-Token": "{token}"}},
+          "fields": [
+            {"id": "store", "label": "Store name", "kind": "subdomain", "hint": "acme in acme.myshopify.com"},
+            {"id": "token", "label": "Admin API access token", "kind": "secret"}
+          ],
+          "probe": {"path": "/oauth/access_scopes.json"},
+          "docs": "https://shopify.dev/docs/apps/build/authentication-authorization/access-tokens/generate-app-access-tokens-admin"
+        }
+      ]
+    },
+    {
+      "name": "Brevo",
+      "category": "Marketing & email",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.brevo.com/v1/brevo/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://developers.brevo.com/docs/mcp-protocol"
+        }
+      ]
+    },
+    {
+      "name": "Braze",
+      "category": "Marketing & email",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://{region}/mcp",
+          "auth": {"type": "oauth"},
+          "fields": [
+            {
+              "id": "region",
+              "label": "Data region",
+              "kind": "choice",
+              "options": [{"label": "United States", "value": "mcp.braze.com"}, {"label": "Europe", "value": "mcp.braze.eu"}]
+            }
+          ],
+          "docs": "https://www.braze.com/docs/user_guide/brazeai/mcp_server",
+          "note": "A Braze company administrator may have to approve the connection."
+        }
+      ]
+    },
+    {
+      "name": "Customer.io",
+      "category": "Marketing & email",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://{region}/mcp",
+          "auth": {"type": "oauth"},
+          "fields": [
+            {
+              "id": "region",
+              "label": "Data region",
+              "kind": "choice",
+              "options": [{"label": "United States", "value": "mcp.customer.io"}, {"label": "Europe", "value": "mcp-eu.customer.io"}]
+            }
+          ],
+          "docs": "https://docs.customer.io/ai/mcp/get-started/"
+        }
+      ]
+    },
+    {
+      "name": "Loops",
+      "category": "Marketing & email",
+      "methods": [
+        {
+          "id": "key",
+          "label": "API key",
+          "kind": "api",
+          "url": "https://app.loops.so/api/v1",
+          "auth": {"type": "key", "headers": {"Authorization": "Bearer {token}"}},
+          "fields": [{"id": "token", "label": "API key", "kind": "secret"}],
+          "probe": {"path": "/api-key", "expect": {"/success": true}, "account": "/teamName"},
+          "get": "https://loops.so/docs/api-reference/intro",
+          "docs": "https://loops.so/docs/api-reference/api-key"
+        }
+      ]
+    },
+    {
+      "name": "Canny",
+      "category": "Customer support",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://api.canny.io/api/mcp/v1",
+          "auth": {"type": "oauth"},
+          "docs": "https://help.canny.io/en/articles/13063190-canny-mcp-server"
+        }
+      ]
+    },
+    {
+      "name": "Plain",
+      "category": "Customer support",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.plain.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://help.plain.com/article/mcp-server"
+        }
+      ]
+    },
+    {
+      "name": "Crisp",
+      "category": "Customer support",
+      "methods": [
+        {
+          "id": "token",
+          "label": "MCP server token",
+          "kind": "mcp",
+          "url": "https://api.crisp.chat/mcp/",
+          "auth": {"type": "key", "headers": {"Authorization": "Bearer {token}"}},
+          "fields": [{"id": "token", "label": "MCP server token", "kind": "secret"}],
+          "probe": {"tool": "get_website_information"},
+          "get": "https://docs.crisp.chat/guides/mcp-server/quickstart/",
+          "docs": "https://docs.crisp.chat/guides/mcp-server/quickstart/"
+        }
+      ]
+    },
+    {
+      "name": "Pendo",
+      "category": "Analytics & SEO",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://{region}/mcp/v0/shttp",
+          "auth": {"type": "oauth"},
+          "fields": [
+            {
+              "id": "region",
+              "label": "Pendo address",
+              "kind": "choice",
+              "options": [
+                {"label": "app.pendo.io", "value": "app.pendo.io"},
+                {"label": "us1.app.pendo.io", "value": "us1.app.pendo.io"},
+                {"label": "app.eu.pendo.io", "value": "app.eu.pendo.io"},
+                {"label": "app.jpn.pendo.io", "value": "app.jpn.pendo.io"},
+                {"label": "app.au.pendo.io", "value": "app.au.pendo.io"}
+              ]
+            }
+          ],
+          "docs": "https://support.pendo.io/hc/en-us/articles/41102236924955-Connect-to-the-Pendo-MCP-server"
+        }
+      ]
+    },
+    {
+      "name": "Grafana",
+      "category": "Developer & ops",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.grafana.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://grafana.com/docs/grafana-cloud/ai-tools/mcp-servers/cloud-mcp/"
+        }
+      ]
+    },
+    {
+      "name": "Cloudflare",
+      "category": "Developer & ops",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.cloudflare.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/"
+        }
+      ]
+    },
+    {
+      "name": "Vercel",
+      "category": "Developer & ops",
+      "methods": [
+        {
+          "id": "token",
+          "label": "Access token",
+          "kind": "api",
+          "url": "https://api.vercel.com",
+          "auth": {"type": "key", "headers": {"Authorization": "Bearer {token}"}},
+          "fields": [{"id": "token", "label": "Access token", "kind": "secret"}],
+          "probe": {"path": "/v2/user", "account": "/user/username"},
+          "get": "https://vercel.com/docs/rest-api",
+          "docs": "https://vercel.com/docs/rest-api/user/get-the-user"
+        }
+      ]
+    },
+    {
+      "name": "incident.io",
+      "category": "Developer & ops",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.incident.io/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://docs.incident.io/ai/remote-mcp"
+        }
+      ]
+    },
+    {
+      "name": "Telegram",
+      "category": "Messaging & social",
+      "methods": [
+        {
+          "id": "token",
+          "label": "Bot token",
+          "kind": "api",
+          "url": "https://api.telegram.org/bot{token}",
+          "auth": {"type": "key", "headers": {}},
+          "fields": [{"id": "token", "label": "Bot token", "kind": "secret", "hint": "From @BotFather"}],
+          "probe": {"path": "/getMe", "expect": {"/ok": true}, "account": "/result/username"},
+          "reads": [
+            "GET /getMe",
+            "GET /getChat",
+            "GET /getChatAdministrators",
+            "GET /getChatMemberCount",
+            "GET /getChatMember",
+            "GET /getMyCommands",
+            "GET /getMyName",
+            "GET /getMyDescription",
+            "GET /getWebhookInfo",
+            "GET /getFile"
+          ],
+          "get": "https://core.telegram.org/bots/features#botfather",
+          "docs": "https://core.telegram.org/bots/api"
+        }
+      ]
+    },
+    {
+      "name": "Paddle",
+      "category": "Finance & commerce",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.paddle.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://developer.paddle.com/sdks/ai/paddle-mcp/"
+        }
+      ]
+    },
+    {
+      "name": "Google Search Console",
+      "category": "Analytics & SEO",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in with your own client",
+          "kind": "api",
+          "url": "https://www.googleapis.com",
+          "auth": {
+            "type": "oauth",
+            "own_client": true,
+            "endpoints": {
+              "authorize": "https://accounts.google.com/o/oauth2/v2/auth",
+              "token": "https://oauth2.googleapis.com/token",
+              "revoke": "https://oauth2.googleapis.com/revoke",
+              "issuer": "https://accounts.google.com"
+            },
+            "scopes": ["https://www.googleapis.com/auth/webmasters.readonly"],
+            "extra": {"access_type": "offline", "prompt": "consent"},
+            "redirect": "http://127.0.0.1:0/"
+          },
+          "fields": [{"id": "client_id", "label": "Client ID", "kind": "text"}, {"id": "client_secret", "label": "Client secret", "kind": "secret"}],
+          "probe": {"path": "/webmasters/v3/sites", "account": "/siteEntry/0/siteUrl"},
+          "get": "https://developers.google.com/identity/protocols/oauth2/native-app",
+          "writes": ["POST /webmasters/v3/sites/*/searchAnalytics/query"],
+          "docs": "https://developers.google.com/webmaster-tools/v1/sites/list",
+          "note": "In Google Cloud, turn on the Google Search Console API and create an OAuth client of the type Desktop app."
+        }
+      ]
+    },
+    {
+      "name": "Google Analytics",
+      "category": "Analytics & SEO",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in with your own client",
+          "kind": "api",
+          "url": "https://analyticsadmin.googleapis.com",
+          "auth": {
+            "type": "oauth",
+            "own_client": true,
+            "endpoints": {
+              "authorize": "https://accounts.google.com/o/oauth2/v2/auth",
+              "token": "https://oauth2.googleapis.com/token",
+              "revoke": "https://oauth2.googleapis.com/revoke",
+              "issuer": "https://accounts.google.com"
+            },
+            "scopes": ["https://www.googleapis.com/auth/analytics.readonly"],
+            "extra": {"access_type": "offline", "prompt": "consent"},
+            "redirect": "http://127.0.0.1:0/"
+          },
+          "fields": [{"id": "client_id", "label": "Client ID", "kind": "text"}, {"id": "client_secret", "label": "Client secret", "kind": "secret"}],
+          "probe": {"path": "/v1beta/accountSummaries", "account": "/accountSummaries/0/displayName"},
+          "get": "https://developers.google.com/identity/protocols/oauth2/native-app",
+          "hosts": ["analyticsdata.googleapis.com"],
+          "writes": ["POST /v1beta/properties/*:runReport"],
+          "docs": "https://developers.google.com/analytics/devguides/config/admin/v1/rest/v1beta/accountSummaries/list",
+          "note": "In Google Cloud, turn on the Google Analytics Admin API and the Google Analytics Data API and create an OAuth client of the type Desktop app."
+        }
+      ]
+    },
+    {
+      "name": "ActiveCampaign",
+      "category": "Marketing & email",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.app-us1.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://developers.activecampaign.com/page/mcp"
+        }
+      ]
+    },
+    {
+      "name": "Gorgias",
+      "category": "Customer support",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.gorgias.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://docs.gorgias.com/en-US/connect-your-ai-assistant-to-the-gorgias-mcp-6310546"
+        }
+      ]
+    },
+    {
+      "name": "Lever",
+      "category": "HR & recruiting",
+      "methods": [
+        {
+          "id": "key",
+          "label": "API key",
+          "kind": "api",
+          "url": "https://api.lever.co/v1",
+          "auth": {"type": "basic", "user": "{token}", "password": ""},
+          "fields": [{"id": "token", "label": "API key", "kind": "secret"}],
+          "probe": {"path": "/users", "query": {"limit": "1"}},
+          "get": "https://hire.lever.co/developer/documentation",
+          "docs": "https://hire.lever.co/developer/documentation"
+        }
+      ]
+    },
+    {
+      "name": "BambooHR",
+      "category": "HR & recruiting",
+      "methods": [
+        {
+          "id": "key",
+          "label": "API key",
+          "kind": "api",
+          "url": "https://{subdomain}.bamboohr.com",
+          "auth": {"type": "basic", "user": "{token}", "password": "x"},
+          "fields": [
+            {"id": "subdomain", "label": "BambooHR subdomain", "kind": "subdomain", "hint": "acme in acme.bamboohr.com"},
+            {"id": "token", "label": "API key", "kind": "secret"}
+          ],
+          "probe": {"path": "/api/v1/company_information", "account": "/displayName"},
+          "get": "https://documentation.bamboohr.com/docs/getting-started",
+          "docs": "https://documentation.bamboohr.com/docs/getting-started"
+        }
+      ]
+    },
+    {
+      "name": "Copper",
+      "category": "CRM, sales & calls",
+      "methods": [
+        {
+          "id": "key",
+          "label": "API key",
+          "kind": "api",
+          "url": "https://api.copper.com/developer_api/v1",
+          "auth": {"type": "key", "headers": {"X-PW-AccessToken": "{token}", "X-PW-Application": "developer_api", "X-PW-UserEmail": "{email}"}},
+          "fields": [{"id": "email", "label": "Email address of the key owner", "kind": "text"}, {"id": "token", "label": "API key", "kind": "secret"}],
+          "probe": {"path": "/account", "account": "/name"},
+          "get": "https://developer.copper.com/introduction/authentication.html",
+          "writes": ["POST /*/search"],
+          "docs": "https://developer.copper.com/introduction/requests.html"
+        }
+      ]
+    },
+    {
+      "name": "PandaDoc",
+      "category": "Docs, files & knowledge",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://{region}/v1/mcp",
+          "auth": {"type": "oauth"},
+          "fields": [
+            {
+              "id": "region",
+              "label": "Data region",
+              "kind": "choice",
+              "options": [{"label": "Global", "value": "mcp.pandadoc.com"}, {"label": "Europe", "value": "mcp.pandadoc.eu"}]
+            }
+          ],
+          "docs": "https://developers.pandadoc.com/docs/pandadoc-mcp"
+        }
+      ]
+    },
+    {
+      "name": "Supabase",
+      "category": "Developer & ops",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.supabase.com/mcp",
+          "auth": {"type": "oauth"},
+          "docs": "https://supabase.com/docs/guides/ai-tools/mcp"
+        }
+      ]
+    },
+    {
+      "name": "Jotform",
+      "category": "Docs, files & knowledge",
+      "methods": [
+        {
+          "id": "sign-in",
+          "label": "Sign in",
+          "kind": "mcp",
+          "url": "https://mcp.jotform.com",
+          "auth": {"type": "oauth"},
+          "docs": "https://www.jotform.com/developers/mcp/"
+        }
+      ]
+    }
+  ]
+}
