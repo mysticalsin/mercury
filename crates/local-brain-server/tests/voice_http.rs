@@ -24,7 +24,7 @@ struct Server {
 
 async fn serve(models: Option<Arc<Models>>) -> Server {
     let dir = tempfile::tempdir().unwrap();
-    let vault = WorkspaceVault::open_or_init(&dir.path().join("vault"), "Test").unwrap();
+    let vault = WorkspaceVault::open_or_init(dir.path().join("vault"), "Test").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let mut state = AppState::new(vault, "local-brain".into(), base.clone());
@@ -72,11 +72,13 @@ async fn a_clip_a_dictation_and_a_meeting() {
 
     let id = server.ok("POST", "dictation", r#"{"model":"tiny.en","language":"en"}"#).await["id"].clone();
     let id = id.as_str().unwrap();
-    for (i, block) in common::kennedy().chunks(64_000).enumerate() {
-        // Every request is sent twice, as after a lost answer. The words must appear once.
-        for _ in 0..2 {
-            let path = format!("dictation/{id}/audio?rate=16000&at={}", i * 2_000);
-            assert_eq!(server.ok("POST", &path, block.to_vec()).await["status"], "listening");
+    let speech = common::kennedy();
+    for start in (0..speech.len()).step_by(64_000) {
+        // Repeated with a second of newer sound, as after a lost answer. The words must appear once.
+        for length in [64_000, 64_000, 96_000] {
+            let path = format!("dictation/{id}/audio?rate=16000&at={}", start / 32);
+            let block = speech[start..speech.len().min(start + length)].to_vec();
+            assert_eq!(server.ok("POST", &path, block).await["status"], "listening");
         }
     }
     let heard = server.ok("POST", &format!("dictation/{id}/stop"), "").await;

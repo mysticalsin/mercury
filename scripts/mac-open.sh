@@ -15,6 +15,11 @@ if ! command -v cargo >/dev/null 2>&1; then
   exit 1
 fi
 
+if ! command -v cmake >/dev/null 2>&1; then
+  echo "CMake not found. The speech engine is built with it. Install it with: brew install cmake"
+  exit 1
+fi
+
 if ! command -v pnpm >/dev/null 2>&1; then
   if command -v corepack >/dev/null 2>&1; then
     corepack enable pnpm || true

@@ -7,7 +7,7 @@ use serde::Serialize;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::audio::{RATE, Resampler, Shape};
+use crate::audio::{RATE, Resampler, Shape, unheard};
 use crate::engine::{Engine, check_language, join, spawn};
 use crate::error::{Error, Result};
 use crate::split::{DICTATION, Splitter, level};
@@ -121,8 +121,8 @@ impl Dictation {
         if input.ended || self.heard().status != Phase::Listening {
             return Err(Error::Conflict("This dictation has ended.".into()));
         }
-        let length = samples.len() as f64 * 1000.0 / f64::from(shape.rate);
-        if at.is_some_and(|at| at as f64 + length <= input.next + 1.0) {
+        let samples = at.map_or(&samples[..], |at| unheard(&samples, shape.rate, at as f64, input.next));
+        if samples.is_empty() {
             return Ok(self.heard());
         }
         if input.waiting.len() > BACKLOG {
@@ -131,13 +131,13 @@ impl Dictation {
         if input.resampler.as_ref().is_none_or(|(rate, _)| *rate != shape.rate) {
             input.resampler = Some((shape.rate, Resampler::new(shape.rate)));
         }
-        let audio = input.resampler.as_mut().expect("resampler").1.push(&samples);
+        let audio = input.resampler.as_mut().expect("resampler").1.push(samples);
         input.waiting.extend(audio);
-        input.next += length;
+        input.next += samples.len() as f64 * 1000.0 / f64::from(shape.rate);
         input.last = Instant::now();
         self.shared.wake.notify_all();
         drop(input);
-        self.shared.heard.send_modify(|h| h.level = (1.0 + level(&samples) / 60.0).clamp(0.0, 1.0));
+        self.shared.heard.send_modify(|h| h.level = (1.0 + level(samples) / 60.0).clamp(0.0, 1.0));
         Ok(self.heard())
     }
 

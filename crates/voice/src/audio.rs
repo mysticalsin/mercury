@@ -212,6 +212,14 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     lanes.iter().sum::<f32>() + a_rest.iter().zip(b_rest).map(|(x, y)| x * y).sum::<f32>()
 }
 
+/// Samples that start at `at` milliseconds, without those before `next`, which arrived earlier.
+pub(crate) fn unheard(samples: &[f32], rate: u32, at: f64, next: f64) -> &[f32] {
+    let repeated = next - at;
+    // Positions are rounded to a millisecond, so a smaller overlap is none.
+    let skip = if repeated > 1.0 { (repeated * f64::from(rate) / 1000.0).round() as usize } else { 0 };
+    samples.get(skip..).unwrap_or_default()
+}
+
 /// A whole clip as 16 kHz mono.
 pub fn speech(shape: Shape, bytes: &[u8]) -> Result<Vec<f32>> {
     let samples = shape.decode(bytes)?;
@@ -229,6 +237,16 @@ mod tests {
         (0..(f64::from(rate) * seconds) as usize)
             .map(|i| (std::f64::consts::TAU * hz * i as f64 / f64::from(rate)).sin() as f32 * 0.5)
             .collect()
+    }
+
+    #[test]
+    fn only_samples_that_did_not_arrive_before_are_kept() {
+        let samples = tone(48_000, 440.0, 0.5);
+        assert_eq!(unheard(&samples, 48_000, 1_000.0, 1_000.5).len(), 24_000);
+        assert_eq!(unheard(&samples, 48_000, 1_000.0, 900.0).len(), 24_000);
+        assert_eq!(unheard(&samples, 48_000, 1_000.0, 1_250.0), &samples[12_000..]);
+        assert!(unheard(&samples, 48_000, 1_000.0, 1_500.0).is_empty());
+        assert!(unheard(&samples, 48_000, 1_000.0, 9_000.0).is_empty());
     }
 
     fn resample(rate: u32, input: &[f32], block: usize) -> Vec<f32> {

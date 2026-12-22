@@ -1,4 +1,4 @@
-//! Recording, merging, pausing, silence and recovery, with a stand-in for the model.
+//! Recording, merging, pausing, silence, recovery and repeated requests, with a stand-in for the model.
 
 mod common;
 
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use common::{Echo, SPEECH, eventually, tone};
 use voice::meeting::{Ending, Line, Status};
-use voice::{CancellationToken, Engine, Error, Event, Format, Meetings, Options, Recognizer, Result, Shape, Speaker, Span, State};
+use voice::{CancellationToken, Dictation, Engine, Error, Event, Format, Meetings, Options, Recognizer, Result, Shape, Speaker, Span, State};
 
 fn open(dir: &Path) -> Arc<Meetings> {
     Meetings::new(dir, Arc::new(Echo), Arc::new(|_| {}))
@@ -66,11 +66,25 @@ fn a_side_that_starts_late_or_misses_audio_keeps_its_place_in_time() {
     put(Speaker::You, 0.3, 12_000);
     // A repeated request must not say it twice.
     assert_eq!(put(Speaker::You, 0.3, 12_000).recorded, 17_000);
+    // Nor may one that repeats sound and adds more, as after a lost answer.
+    let more = [said(0.3), said(0.4)].concat();
+    assert_eq!(meetings.append(&id, Speaker::You, SPEECH, &more, Some(12_000)).unwrap().recorded, 22_000);
     meetings.stop(&id).unwrap();
     let (state, lines) = settle(&meetings, &id);
-    assert_eq!(voice::transcript(&lines), "You: 10\nOthers: 20\nYou: 30");
+    assert_eq!(voice::transcript(&lines), "You: 10\nOthers: 20\nYou: 30 40");
     assert!(voice::merge(&lines)[1].span.start.abs_diff(5_700) <= 100);
-    assert_eq!(state.recorded, 17_000);
+    assert_eq!(state.recorded, 22_000);
+}
+
+#[tokio::test]
+async fn repeated_dictation_is_heard_once() {
+    let dictation = Dictation::start(Arc::new(Echo), None, "en").unwrap();
+    let put = |sound: &[u8], at| dictation.push(SPEECH, sound, Some(at)).unwrap();
+    put(&said(0.1), 0);
+    put(&said(0.1), 0);
+    put(&[said(0.1), said(0.2)].concat(), 0);
+    put(&said(0.3), 10_000);
+    assert_eq!(dictation.finish().await.unwrap().text, "10 20 30");
 }
 
 #[test]

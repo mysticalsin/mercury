@@ -150,11 +150,6 @@ impl Splitter {
         self.speaking.then_some(&self.audio)
     }
 
-    /// Everything before this position has been returned or was silent.
-    pub fn settled(&self) -> u64 {
-        self.start()
-    }
-
     pub fn finish(&mut self) -> Option<Piece> {
         let mut rest = std::mem::take(&mut self.rest);
         let mut last = None;

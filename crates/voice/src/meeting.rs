@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use crate::audio::{RATE, Resampler, Shape};
+use crate::audio::{RATE, Resampler, Shape, unheard};
 use crate::engine::{Engine, Recognizer, Span, check_language, spawn};
 use crate::error::{Error, Result};
 use crate::split::{Detector, FRAME, MEETING, Piece, Splitter, level};
@@ -319,14 +319,17 @@ impl Meeting {
             }
             _ => return Err(Error::Conflict("This recording has ended.".into())),
         }
+        let mut samples = &samples[..];
+        if let Some(at) = at {
+            samples = unheard(samples, shape.rate, at as f64, inner.tracks[speaker as usize].next);
+            if samples.is_empty() {
+                inner.refresh();
+                return Ok(inner.state.clone());
+            }
+        }
         let length = samples.len() as f64 * 1000.0 / f64::from(shape.rate);
         let start = at.map_or(inner.elapsed() - length, |at| at as f64);
         let track = &mut inner.tracks[speaker as usize];
-        if at.is_some() && start + length <= track.next + 1.0 {
-            // A repeated request. This audio is already on disk.
-            inner.refresh();
-            return Ok(inner.state.clone());
-        }
         let gap = start - track.next;
         let gap = if gap > if at.is_some() { 100.0 } else { 1_000.0 } { (gap * PER_MS as f64) as u64 } else { 0 };
         if track.samples.saturating_add(gap) + samples.len() as u64 > DAY {
@@ -335,7 +338,7 @@ impl Meeting {
         if track.input.as_ref().is_none_or(|(rate, _)| *rate != shape.rate) {
             track.input = Some((shape.rate, Resampler::new(shape.rate)));
         }
-        let audio = track.input.as_mut().expect("resampler").1.push(&samples);
+        let audio = track.input.as_mut().expect("resampler").1.push(samples);
         // Silence is a hole in the file, which takes no room on disk.
         let written = track.file.set_len((track.samples + gap) * 2).and_then(|()| {
             track.samples += gap;
@@ -355,7 +358,7 @@ impl Meeting {
                 inner.voice = inner.voice.max(track.samples);
             }
         }
-        inner.state.levels[speaker as usize] = (1.0 + level(&samples) / 60.0).clamp(0.0, 1.0);
+        inner.state.levels[speaker as usize] = (1.0 + level(samples) / 60.0).clamp(0.0, 1.0);
         self.end_if_silent(inner)?;
         self.wake.notify_all();
         if inner.told.is_none_or(|t| t.elapsed() > Duration::from_millis(500)) {
