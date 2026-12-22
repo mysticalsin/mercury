@@ -174,7 +174,14 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
       case "notes/vault":
         return <VaultView {...shared} />;
       case "meetings":
-        return <MeetingsView {...shared} enterprise={enterprise} openId={item} />;
+        return (
+          <MeetingsView
+            {...shared}
+            enterprise={enterprise}
+            onDevice={privacy.modelMode === "on_device_only"}
+            openId={item}
+          />
+        );
       case "tasks":
         return <TasksBoard {...shared} />;
       case "graph":

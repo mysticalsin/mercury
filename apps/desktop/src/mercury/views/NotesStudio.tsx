@@ -133,16 +133,20 @@ function renderInlineMarkdown(
           n.title.toLowerCase() === targetName.trim().toLowerCase() ||
           n.aliases.some((a) => a.toLowerCase() === targetName.trim().toLowerCase()),
       );
-      return (
+      return target ? (
         <button
           key={idx}
           type="button"
           className="wikilink-btn"
-          onClick={() => target && onJumpNote(target.id)}
-          title={target ? `Open ${target.title}` : `Unresolved link: ${targetName}`}
+          onClick={() => onJumpNote(target.id)}
+          title={`Open ${target.title}`}
         >
           {alias || targetName}
         </button>
+      ) : (
+        <span key={idx} title={`No note is called ${targetName}`}>
+          {alias || targetName}
+        </span>
       );
     }
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
@@ -382,8 +386,15 @@ export function NotesStudio({
     });
   }, [overview.notes, overview.smart_folders, filter, listQuery]);
 
+  // The list is sorted by its newest change. A note that is open stays open when another one moves up.
+  const onScreen = useRef<string | null>(null);
   const rawActive =
-    overview.notes.find((n) => n.id === selectedNoteId) ?? filteredNotes[0] ?? overview.notes[0] ?? null;
+    overview.notes.find((n) => n.id === selectedNoteId) ??
+    filteredNotes.find((n) => n.id === onScreen.current) ??
+    filteredNotes[0] ??
+    overview.notes[0] ??
+    null;
+  onScreen.current = rawActive?.id ?? null;
   const active = rawActive && unlockedCache[rawActive.id] ? unlockedCache[rawActive.id] : rawActive;
   const isLockedView = Boolean(rawActive?.locked && !unlockedCache[rawActive.id]);
 

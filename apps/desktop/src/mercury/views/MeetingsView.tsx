@@ -23,6 +23,7 @@ import { EnterprisePushModal } from "./EnterprisePushModal";
 interface MeetingsViewProps {
   overview: VaultOverview;
   enterprise: EnterpriseStatus | null;
+  onDevice: boolean;
   openId?: string | null;
   onRefresh: () => void;
   say: (msg: string) => void;
@@ -54,7 +55,7 @@ function formatTimer(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-export function MeetingsView({ overview, enterprise, openId = null, onRefresh, say }: MeetingsViewProps) {
+export function MeetingsView({ overview, enterprise, onDevice, openId = null, onRefresh, say }: MeetingsViewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(openId ?? overview.meetings[0]?.id ?? null);
   const [title, setTitle] = useKept("meeting.title");
   const [department, setDepartment] = useKept("meeting.department");
@@ -93,6 +94,10 @@ export function MeetingsView({ overview, enterprise, openId = null, onRefresh, s
       setRecording(false);
       if (timerRef.current) window.clearInterval(timerRef.current);
       say("Stopped live dictation");
+      return;
+    }
+    if (onDevice) {
+      say("Live dictation uses your browser, which may send the audio to its maker. Turn off “Only use models on this computer” to allow that, or paste or upload a transcript.");
       return;
     }
     const w = window as unknown as {
@@ -238,9 +243,11 @@ export function MeetingsView({ overview, enterprise, openId = null, onRefresh, s
               Dictate live, upload a `.vtt`/`.txt` transcript, or load a sample to extract
               decisions, owners, due dates, and risks offline.
             </p>
-            <button type="button" className="btn sm" onClick={loadSample}>
-              <FileText size={12} /> Try sample transcript
-            </button>
+            {transcript.trim() ? null : (
+              <button type="button" className="btn sm" onClick={loadSample}>
+                <FileText size={12} /> Try sample transcript
+              </button>
+            )}
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 6, overflowY: "auto", flex: 1 }}>
@@ -301,9 +308,11 @@ export function MeetingsView({ overview, enterprise, openId = null, onRefresh, s
                   <Upload size={13} /> Upload .txt / .vtt
                   <input type="file" accept=".txt,.md,.vtt,.srt" onChange={uploadTranscriptFile} hidden />
                 </label>
-                <button type="button" className="btn sm" onClick={loadSample}>
-                  Sample
-                </button>
+                {transcript.trim() ? null : (
+                  <button type="button" className="btn sm" onClick={loadSample}>
+                    Sample
+                  </button>
+                )}
               </div>
             </div>
 

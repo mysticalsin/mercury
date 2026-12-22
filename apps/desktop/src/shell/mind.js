@@ -48,7 +48,8 @@ async function open(box) {
     box.innerHTML=`<div class="load">${empty('WifiOff','Couldn’t open Mercury','Check that the local server is running.',button('Retry','mind-retry','','btn'))}</div>`
   } finally {opening=null}
 }
-on('mind-retry',()=>open($('[data-live=mind]')))
+// Files that failed once are not asked for again by an open page.
+on('mind-retry',()=>location.reload())
 afterDraw(()=>{
   if(s.ws && !watching && !window.mercuryCompanion) {
     watching=setInterval(checkAlerts,60000)

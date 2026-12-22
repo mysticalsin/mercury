@@ -62,8 +62,15 @@ export function ConnectionsView({
   const [connectors, setConnectors] = useState<ConnectorDescriptor[]>([]);
   const [platform, setPlatform] = useState("macos");
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Only what the person typed. Reading the connectors again must not replace it.
   const [pathDrafts, setPathDrafts] = useState<Record<string, string>>({});
   const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
+  const pathOf = (c: ConnectorDescriptor) => pathDrafts[c.id] ?? c.effectivePath ?? c.defaultPath ?? "";
+  const chatsOf = (c: ConnectorDescriptor) => chatDrafts[c.id] ?? c.selectedChats.join(", ");
+  const forgetDrafts = (id: string) => {
+    setPathDrafts(({ [id]: _, ...others }) => others);
+    setChatDrafts(({ [id]: _, ...others }) => others);
+  };
   const [syncingId, setSyncingId] = useState<string | null>(null);
 
   const [customServers, setCustomServers] = useState<CustomMcpServer[]>([]);
@@ -97,14 +104,6 @@ export function ConnectionsView({
       setOauthProviders(oauthRes.providers);
       setConnectors(connRes.connectors);
       setPlatform(connRes.platform);
-      const drafts: Record<string, string> = {};
-      const chats: Record<string, string> = {};
-      for (const c of connRes.connectors) {
-        drafts[c.id] = c.effectivePath ?? c.defaultPath ?? "";
-        chats[c.id] = c.selectedChats.join(", ");
-      }
-      setPathDrafts(drafts);
-      setChatDrafts(chats);
       setCustomServers(mcpRes.servers);
       setPrivacy(privRes);
       setStatus(stRes);
@@ -162,6 +161,7 @@ export function ConnectionsView({
             if (pollRef.current) window.clearInterval(pollRef.current);
             pollRef.current = null;
             setConnectingProvider(null);
+            say(`${p.name} is not connected yet. Open the sign-in page again to finish.`);
           }
         } catch {
           // keep polling
@@ -237,8 +237,8 @@ export function ConnectionsView({
   const syncOne = async (c: ConnectorDescriptor) => {
     setSyncingId(c.id);
     try {
-      const customPath = pathDrafts[c.id]?.trim();
-      const chats = (chatDrafts[c.id] ?? "")
+      const customPath = pathOf(c).trim();
+      const chats = chatsOf(c)
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
@@ -250,6 +250,7 @@ export function ConnectionsView({
       const res = await client.syncConnector(c.id, customPath || undefined);
       say(res.report.message);
       await load();
+      forgetDrafts(c.id);
       onRefresh();
     } catch (ex) {
       say(ex instanceof Error ? ex.message : `Sync failed for ${c.name}`);
@@ -278,6 +279,7 @@ export function ConnectionsView({
           : `Disconnected ${c.name}`,
       );
       await load();
+      forgetDrafts(c.id);
       onRefresh();
     } catch (ex) {
       say(ex instanceof Error ? ex.message : "Disconnect failed");
@@ -570,12 +572,11 @@ export function ConnectionsView({
                         <button
                           type="button"
                           className="btn pousse sm"
-                          disabled={isWaiting}
                           onClick={() => void startBrowserOAuth(p)}
                         >
                           <ExternalLink size={12} />
                           {isWaiting
-                            ? "Finish sign-in in browser…"
+                            ? "Open the sign-in page again"
                             : `Connect ${p.name}`}
                         </button>
                       )}
@@ -641,7 +642,7 @@ export function ConnectionsView({
                     spellCheck={false}
                     aria-label={`${c.name} path`}
                     placeholder={c.defaultPath ?? "Custom DB or folder path…"}
-                    value={pathDrafts[c.id] ?? ""}
+                    value={pathOf(c)}
                     onChange={(e) => setPathDrafts((prev) => ({ ...prev, [c.id]: e.target.value }))}
                   />
                 </label>
@@ -653,7 +654,7 @@ export function ConnectionsView({
                       type="text"
                       className="input"
                       placeholder="Comma separated contact names (blank for all)"
-                      value={chatDrafts[c.id] ?? ""}
+                      value={chatsOf(c)}
                       onChange={(e) => setChatDrafts((prev) => ({ ...prev, [c.id]: e.target.value }))}
                     />
                   </label>

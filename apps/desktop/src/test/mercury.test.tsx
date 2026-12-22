@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ConnectStatus,
@@ -866,6 +866,26 @@ describe("Mercury section", () => {
     expect(await screen.findByText("Nothing needs you")).toBeInTheDocument();
   });
 
+  it("turns desktop notifications on only when the system allows them", async () => {
+    const ask = vi.fn(async () => "denied");
+    vi.stubGlobal("Notification", Object.assign(vi.fn(), { permission: "default", requestPermission: ask }));
+    const host = open("automations/alerts");
+    const notify = await screen.findByRole("switch", { name: /^Desktop notifications/ });
+    expect(notify).not.toBeChecked();
+    fireEvent.click(notify);
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith(expect.stringContaining("system settings")));
+    expect(notify).not.toBeChecked();
+
+    ask.mockImplementation(async () => {
+      Object.assign(Notification, { permission: "granted" });
+      return "granted";
+    });
+    fireEvent.click(notify);
+    await waitFor(() => expect(notify).toBeChecked());
+    expect(sent("/api/alerts/preferences")).toEqual([expect.objectContaining({ desktopNotifications: true })]);
+    vi.unstubAllGlobals();
+  });
+
   it("opens Connections from an alert about an account", async () => {
     const host = open("automations/alerts");
     fireEvent.click(await screen.findByRole("button", { name: "Connect Apps" }));
@@ -896,6 +916,26 @@ describe("Mercury section", () => {
     await waitFor(() => {
       expect(screen.getByText(/ask_mind/i)).toBeInTheDocument();
     });
+  });
+
+  it("keeps a typed folder while another connector changes, and lets a sign-in be opened again", async () => {
+    answer({
+      "PATCH /api/connectors/imessage": () => ({ ok: true }),
+      "GET /api/oauth/providers": () => ({
+        providers: MOCK_OAUTH_PROVIDERS.map((p) => ({ ...p, pendingBrowserAuth: true })),
+        apps: MOCK_OAUTH_APPS,
+      }),
+    });
+    const host = open("connections/mac");
+    const folder = await screen.findByLabelText("Obsidian Vault path");
+    fireEvent.change(folder, { target: { value: "/Users/rainmaker/Second" } });
+    fireEvent.click(within(screen.getByTestId("lb-connector-imessage")).getByRole("button", { name: "Pause" }));
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith(expect.stringContaining("Paused")));
+    expect(folder).toHaveValue("/Users/rainmaker/Second");
+
+    fireEvent.click(screen.getByRole("tab", { name: /online accounts/i }));
+    fireEvent.click(within(await screen.findByTestId("lb-oauth-google_gmail")).getByRole("button", { name: "Open the sign-in page again" }));
+    await waitFor(() => expect(sent("/api/oauth/google_gmail/start")).toHaveLength(1));
   });
 
   it("opens the tab of Connections that its address names", async () => {
@@ -1038,6 +1078,38 @@ describe("Mercury section", () => {
     expect(styles).not.toMatch(/\.apple-pane-folders \{[^}]*display: none/);
   });
 
+  it("keeps the next question typed while the last one is answered", async () => {
+    let finish = () => {};
+    const usual = await (await fetch("/api/agent/ask", { method: "POST" })).json();
+    vi.mocked(globalThis.fetch).mockClear();
+    answer({
+      "POST /api/agent/ask": async () => {
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        return usual;
+      },
+    });
+    const host = open("graph/ask");
+    const box = () => screen.getByTestId("lb-mind-ask-input");
+    await screen.findByTestId("lb-mind-ask-input");
+    fireEvent.change(box(), { target: { value: "What is due?" } });
+    fireEvent.click(screen.getByTestId("lb-mind-ask-submit"));
+    await waitFor(() => expect(sent("/api/agent/ask")).toHaveLength(1));
+    fireEvent.change(box(), { target: { value: "And next week?" } });
+    finish();
+    await screen.findByText(/Grounded answer/);
+    expect(box()).toHaveValue("And next week?");
+
+    // An answer that arrives while another page is open still clears its own question.
+    fireEvent.click(screen.getByTestId("lb-mind-ask-submit"));
+    await waitFor(() => expect(sent("/api/agent/ask")).toHaveLength(2));
+    act(() => host.go("notes"));
+    await act(async () => finish());
+    act(() => host.go("graph/ask"));
+    expect(box()).toHaveValue("");
+  });
+
   it("draws the canvas from the vault", async () => {
     open("graph/canvas");
     expect(await screen.findByText("Mercury Brain Overview")).toBeInTheDocument();
@@ -1048,6 +1120,28 @@ describe("Mercury section", () => {
     expect(await screen.findByText("Verify DORA pricing floor")).toBeInTheDocument();
     act(() => host.go("automations"));
     expect(await screen.findByRole("region", { name: "Immutable Orb Run Receipts" })).toBeInTheDocument();
+  });
+
+  it("shows the files of an automation as they are now, and closes them with it", async () => {
+    let orbs = MOCK_OVERVIEW.orbs;
+    answer({
+      "GET /api/overview": () => ({ ...MOCK_OVERVIEW, orbs }),
+      "PATCH /api/orbs/orb-weaver": () => {
+        orbs = [{ ...orbs[0], memory_md: "- Learned something new" }];
+        return { ok: true };
+      },
+      "DELETE /api/orbs/orb-weaver": () => {
+        orbs = [];
+        return { ok: true };
+      },
+    });
+    open("automations");
+    fireEvent.click(await screen.findByRole("button", { name: /Inspect/ }));
+    const files = screen.getByRole("region", { name: "Orb Markdown Inspector" });
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    await waitFor(() => expect(files).toHaveTextContent("Learned something new"));
+    fireEvent.click(screen.getByRole("button", { name: "Delete Graph Weaver" }));
+    await waitFor(() => expect(files).not.toBeInTheDocument());
   });
 
   it("says why an automation could not be paused or removed", async () => {
@@ -1108,6 +1202,30 @@ describe("Mercury section", () => {
       fireEvent.click(screen.getByRole("button", { name: "Discard" }));
       expect(page()).toHaveValue(note.body);
       expect(screen.queryByText(/Unsaved changes/)).not.toBeInTheDocument();
+    });
+
+    it("stays open when another note moves to the top of the list", async () => {
+      let notes = [note, ...others];
+      answer({
+        "GET /api/overview": () => ({ ...MOCK_OVERVIEW, notes }),
+        "POST /api/notes/note-dora/pin": () => {
+          notes = [...others, { ...note, pinned: false }];
+          return { ok: true, note: notes.at(-1) };
+        },
+      });
+      open("notes");
+      fireEvent.click(await screen.findByRole("button", { name: "Unpin note" }));
+      await screen.findByRole("button", { name: "Pin note" });
+      expect(screen.getByPlaceholderText("Note title…")).toHaveValue(note.title);
+    });
+
+    it("shows a link to a note that does not exist as text", async () => {
+      stored = { ...note, body: "See [[Frankfurt Bank RFP Strategy]] and [[Nowhere]]." };
+      open("notes");
+      fireEvent.click(await screen.findByTestId("lb-notes-preview-toggle"));
+      const shown = within(screen.getByTestId("lb-notes-interactive-preview"));
+      expect(shown.getByRole("button", { name: "Frankfurt Bank RFP Strategy" })).toBeInTheDocument();
+      expect(shown.getByText("Nowhere").tagName).toBe("SPAN");
     });
 
     it("keeps the words typed while it is being saved", async () => {
@@ -1225,7 +1343,34 @@ describe("Mercury section", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   });
 
+  it("does not dictate through the browser while only models on this computer may run", async () => {
+    const start = vi.fn();
+    vi.stubGlobal("webkitSpeechRecognition", function Ear() {
+      return { start };
+    });
+    const host = open("meetings");
+    fireEvent.click(await screen.findByTestId("lb-new-meeting-btn"));
+    fireEvent.click(screen.getByRole("button", { name: "Live Dictate" }));
+    expect(start).not.toHaveBeenCalled();
+    expect(host.say).toHaveBeenCalledWith(expect.stringContaining("Only use models on this computer"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    vi.unstubAllGlobals();
+  });
+
+  it("offers the sample transcript only while nothing is written", async () => {
+    open("meetings");
+    fireEvent.click(await screen.findByTestId("lb-new-meeting-btn"));
+    const box = screen.getByTestId("lb-meeting-transcript-input");
+    fireEvent.change(box, { target: { value: "" } });
+    expect(screen.getByRole("button", { name: "Sample" })).toBeInTheDocument();
+    fireEvent.change(box, { target: { value: "My own notes" } });
+    expect(screen.queryByRole("button", { name: "Sample" })).not.toBeInTheDocument();
+    fireEvent.change(box, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  });
+
   it("adds each dictated sentence once", async () => {
+    answer({ "GET /api/privacy": () => ({ storageMode: "this_mac", modelMode: "cloud_enabled", mcpSafeAppendOnly: true }) });
     const ear = { start: vi.fn(), stop: vi.fn(), onresult: (_event: object) => {} };
     vi.stubGlobal("webkitSpeechRecognition", function Ear() {
       return ear;
