@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
-use crate::mock::Mock;
+use crate::mock::{Mock, fail, ok};
 use crate::providers::weather;
 
 /// A stand-in program that notes how it was started and then plays back `body`.
@@ -202,6 +202,53 @@ async fn a_program_that_acts_on_its_own_is_stopped() {
     }
 }
 
+/// Shapes recorded from the real programs when the chosen model declined or was out of quota.
+#[tokio::test]
+async fn an_answer_from_another_model_is_not_passed_off_as_the_chosen_one() {
+    let switched = json!({ "type": "system", "subtype": "model_refusal_fallback", "original_model": "m1", "fallback_model": "m2" });
+    let rerouted = json!({ "type": "item.completed", "item": { "id": "0", "type": "error", "message": "model rerouted: m1 -> m2 (HighRiskCyberActivity)" } });
+    for (command, program, mut events) in answers() {
+        match program {
+            Program::ClaudeCode => events.insert(1, switched.clone()),
+            Program::Codex => events.insert(2, rerouted.clone()),
+            Program::GeminiCli => {
+                events.last_mut().unwrap()["stats"]["models"] =
+                    json!({ "m1": { "output_tokens": 0 }, "m2": { "output_tokens": 12 } });
+            }
+            // It has no such switch.
+            Program::OpenCode => continue,
+        }
+        let fake = Fake::new(command, &with_catalog(program, say(&events)));
+        let error = ask(&fake.cli(command, program), &request("Hi")).await.0.expect_err(command).to_string();
+        assert!(error.contains("m2") && error.contains("instead of m1"), "{command}: {error}");
+        if program == Program::ClaudeCode {
+            let env = fake.noted("env");
+            for name in ["REFUSAL_FALLBACK", "MODEL_ACCESS_FALLBACK", "LEGACY_MODEL_REMAP"] {
+                assert!(env.contains(&format!("CLAUDE_CODE_DISABLE_{name}=1\n")), "{name}");
+            }
+        }
+    }
+    let (command, program, mut events) = answers().remove(2);
+    events.last_mut().unwrap()["stats"]["models"] = json!({ "m1": { "output_tokens": 10 }, "helper": { "output_tokens": 2 } });
+    let fake = Fake::new(command, &say(&events));
+    ask(&fake.cli(command, program), &request("Hi")).await.0.expect("a helper beside the chosen model is no switch");
+}
+
+#[tokio::test]
+async fn folders_left_by_a_crash_are_removed_after_a_day() {
+    let fake = Fake::new("claude", "");
+    let runs = fake.dir.path().join("runs");
+    for (name, hours) in [("run-old", 30), ("run-now", 1), ("mine", 30)] {
+        std::fs::create_dir_all(runs.join(name)).unwrap();
+        std::fs::write(runs.join(name).join("instructions.md"), "private").unwrap();
+        let then = std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
+        std::fs::File::open(runs.join(name)).unwrap().set_modified(then).unwrap();
+    }
+    fake.cli("claude", Program::ClaudeCode);
+    let left = |name: &str| runs.join(name).exists();
+    assert_eq!((left("run-old"), left("run-now"), left("mine")), (false, true, true));
+}
+
 #[tokio::test]
 async fn failures_are_told_apart() {
     let case = |command: &'static str, program, event: Value, code: u8| async move {
@@ -302,35 +349,40 @@ fn programs_are_found_only_where_they_can_run() {
 
 /// The real programs against the mock server. They get an empty home, a made-up key and no proxy,
 /// so nothing reaches a real provider.
-/// `MERCURY_TEST_CLIS=<folder with the programs> cargo test -p agent-engine real_programs -- --ignored --nocapture`
-#[tokio::test]
-#[ignore = "needs claude, codex, gemini and opencode in MERCURY_TEST_CLIS"]
-async fn real_programs_answer_without_tools_of_their_own() {
-    let real = PathBuf::from(std::env::var("MERCURY_TEST_CLIS").expect("MERCURY_TEST_CLIS"));
-    let mock = Mock::start().await;
-    crate::shapes::for_programs(&mock, CALL);
-    let base = &mock.url;
-    // The home must be private. Gemini CLI ignores settings below a folder others can write to.
-    let home = tempfile::Builder::new().prefix("mercury-cli-").tempdir_in(std::env::var("HOME").unwrap()).unwrap();
-    let here = home.path();
-    std::fs::create_dir_all(here.join(".codex")).unwrap();
-    std::fs::create_dir_all(here.join(".gemini")).unwrap();
-    std::fs::write(here.join(".gemini/settings.json"), r#"{"security":{"auth":{"selectedType":"gemini-api-key"}}}"#).unwrap();
-    std::fs::create_dir_all(here.join(".config/opencode")).unwrap();
-    let config = json!({ "provider": { "mock": { "npm": "@ai-sdk/openai-compatible",
-        "options": { "baseURL": format!("{base}/v1"), "apiKey": "dummy" }, "models": { "m1": {} } } } });
-    std::fs::write(here.join(".config/opencode/opencode.json"), config.to_string()).unwrap();
-    let codex = format!(
-        "export MOCK_KEY=dummy\nif [ \"$1\" = exec ]; then shift; set -- exec -c 'model_provider=\"mock\"' \
-         -c 'model_providers.mock={{name=\"mock\",base_url=\"{base}/v1\",wire_api=\"responses\",env_key=\"MOCK_KEY\"}}' \"$@\"; fi"
-    );
-    let setups = [
-        ("claude", Program::ClaudeCode, "claude-opus-5-6", format!("export ANTHROPIC_BASE_URL={base} ANTHROPIC_API_KEY=sk-ant-dummy")),
-        ("codex", Program::Codex, "gpt-6.3-astra", codex),
-        ("gemini", Program::GeminiCli, "gemini-2.5-pro", format!("export GEMINI_API_KEY=dummy GOOGLE_GEMINI_BASE_URL={base}")),
-        ("opencode", Program::OpenCode, "mock/m1", String::new()),
-    ];
-    for (command, program, model, setup) in setups {
+/// `MERCURY_TEST_CLIS=<folder with the programs> cargo test -p agent-engine real_ -- --ignored --nocapture`
+struct Real {
+    home: TempDir,
+    mock: Mock,
+}
+
+impl Real {
+    async fn new() -> Self {
+        // The home must be private. Gemini CLI ignores settings below a folder others can write to.
+        let home = tempfile::Builder::new().prefix("mercury-cli-").tempdir_in(std::env::var("HOME").unwrap()).unwrap();
+        let mock = Mock::start().await;
+        let here = home.path();
+        std::fs::create_dir_all(here.join(".codex")).unwrap();
+        std::fs::create_dir_all(here.join(".gemini")).unwrap();
+        std::fs::write(here.join(".gemini/settings.json"), r#"{"security":{"auth":{"selectedType":"gemini-api-key"}}}"#).unwrap();
+        std::fs::create_dir_all(here.join(".config/opencode")).unwrap();
+        let config = json!({ "provider": { "mock": { "npm": "@ai-sdk/openai-compatible",
+            "options": { "baseURL": format!("{}/v1", mock.url), "apiKey": "dummy" }, "models": { "m1": {} } } } });
+        std::fs::write(here.join(".config/opencode/opencode.json"), config.to_string()).unwrap();
+        Self { home, mock }
+    }
+
+    fn cli(&self, command: &str, program: Program) -> Cli {
+        let real = PathBuf::from(std::env::var("MERCURY_TEST_CLIS").expect("MERCURY_TEST_CLIS"));
+        let (here, base) = (self.home.path(), &self.mock.url);
+        let setup = match program {
+            Program::ClaudeCode => format!("export ANTHROPIC_BASE_URL={base} ANTHROPIC_API_KEY=sk-ant-dummy"),
+            Program::Codex => format!(
+                "export MOCK_KEY=dummy\nif [ \"$1\" = exec ]; then shift; set -- exec -c 'model_provider=\"mock\"' \
+                 -c 'model_providers.mock={{name=\"mock\",base_url=\"{base}/v1\",wire_api=\"responses\",env_key=\"MOCK_KEY\"}}' \"$@\"; fi"
+            ),
+            Program::GeminiCli => format!("export GEMINI_API_KEY=dummy GOOGLE_GEMINI_BASE_URL={base}"),
+            Program::OpenCode => String::new(),
+        };
         let bin = here.join(format!("bin-{command}"));
         std::fs::create_dir_all(&bin).unwrap();
         let script = format!(
@@ -342,7 +394,24 @@ async fn real_programs_answer_without_tools_of_their_own() {
         std::fs::write(bin.join(command), script).unwrap();
         std::fs::set_permissions(bin.join(command), std::fs::Permissions::from_mode(0o755)).unwrap();
         let places = [bin].into_iter().chain(search_path()).collect();
-        let cli = Cli::new(command, program, places, &here.join("runs")).unwrap();
+        Cli::new(command, program, places, &here.join("runs")).unwrap()
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs claude, codex, gemini and opencode in MERCURY_TEST_CLIS"]
+async fn real_programs_answer_without_tools_of_their_own() {
+    let real = Real::new().await;
+    let mock = &real.mock;
+    crate::shapes::for_programs(mock, CALL);
+    let programs = [
+        ("claude", Program::ClaudeCode, "claude-opus-5-6"),
+        ("codex", Program::Codex, "gpt-6.3-astra"),
+        ("gemini", Program::GeminiCli, "gemini-2.5-pro"),
+        ("opencode", Program::OpenCode, "mock/m1"),
+    ];
+    for (command, program, model) in programs {
+        let cli = real.cli(command, program);
         let models = cli.models().await;
         println!("{command} models: {:?}", models.as_ref().map(|list| list.iter().map(|m| &m.model).collect::<Vec<_>>()));
         match program {
@@ -375,4 +444,40 @@ async fn real_programs_answer_without_tools_of_their_own() {
             assert!(names.iter().all(|name| program == Program::Codex && *name == "message_user"), "{command}: {names:?}");
         }
     }
+}
+
+#[tokio::test]
+#[ignore = "needs claude and gemini in MERCURY_TEST_CLIS"]
+async fn real_programs_do_not_switch_models_in_silence() {
+    let real = Real::new().await;
+    let mock = &real.mock;
+    let events = |events: &[Value]| {
+        let body: String = events.iter().map(|event| format!("event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap_or("message"))).collect();
+        ok(body).header("content-type", "text/event-stream")
+    };
+    let path = "/v1/messages?beta=true";
+    mock.on(path, [events(&[
+        json!({ "type": "message_start", "message": { "id": "msg_1", "type": "message", "role": "assistant", "content": [],
+            "model": "claude-opus-5-5", "stop_reason": null, "usage": { "input_tokens": 5, "output_tokens": 1 } } }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "refusal", "stop_details": { "type": "refusal", "category": "cyber", "explanation": "x" } }, "usage": { "output_tokens": 3 } }),
+        json!({ "type": "message_stop" }),
+    ])]);
+    let asked = ChatRequest { model: "claude-opus-5-5".into(), ..request("Hi") };
+    let turn = ask(&real.cli("claude", Program::ClaudeCode), &asked).await.0;
+    println!("claude: {turn:?}");
+    assert!(!matches!(&turn, Ok(turn) if turn.stop != Stop::Refused));
+    let models: Vec<_> = mock.seen(path).iter().map(|seen| seen.body["model"].clone()).collect();
+    assert!(!models.is_empty() && models.iter().all(|model| model == "claude-opus-5-5"), "{models:?}");
+
+    let full = json!({ "error": { "code": 429, "message": "You exceeded your current quota.", "status": "RESOURCE_EXHAUSTED", "details": [{
+        "@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{ "quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }] }] } });
+    let answer = json!({ "candidates": [{ "content": { "role": "model", "parts": [{ "text": "Hello from another model" }] }, "index": 0, "finishReason": "STOP" }],
+        "usageMetadata": { "promptTokenCount": 5, "candidatesTokenCount": 3, "totalTokenCount": 8 } });
+    let at = |model: &str| format!("/v1beta/models/{model}:streamGenerateContent?alt=sse");
+    mock.on(&at("gemini-3.5-flash-lite"), [fail(429, full.to_string()).header("content-type", "application/json")]);
+    mock.on(&at("gemini-3.8-flash"), [events(&[answer])]);
+    let asked = ChatRequest { model: "gemini-3.5-flash-lite".into(), ..request("Hi") };
+    let error = ask(&real.cli("gemini", Program::GeminiCli), &asked).await.0.unwrap_err().to_string();
+    println!("gemini: {error}");
+    assert!(error.contains("gemini-3.8-flash instead of gemini-3.5-flash-lite"), "{error}");
 }

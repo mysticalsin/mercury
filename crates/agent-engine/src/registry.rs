@@ -118,8 +118,9 @@ pub struct ProviderView {
     pub on_device: bool,
 }
 
-/// A new provider, or changes to the one with this `id`.
-#[derive(Clone, Debug, Default, Deserialize)]
+/// A new provider, or changes to the one with this `id`. It holds a key as typed, so it cannot be
+/// printed.
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProviderInput {
     pub id: Option<String>,
@@ -346,6 +347,9 @@ impl Registry {
                 return Err(invalid("Enter the address of the server."));
             }
             guard::net::validate_outbound_url_ssrf(&endpoint, true).await?;
+            if endpoint.contains(['?', '#']) {
+                return Err(invalid("Enter the address without ? and #. A key belongs in the key field."));
+            }
             endpoint.trim_end_matches('/').to_owned()
         };
 
@@ -426,6 +430,8 @@ impl Registry {
         if let Some(known) = self.built.lock().expect("built").get(&entry.id) {
             return Ok(known.clone());
         }
+        // Held to the end, so no change to the key or address falls between reading and keeping it.
+        let saved = self.saved.read().expect("providers");
         let key = match &entry.key {
             Some(sealed) => Some(
                 guard::secrets::open_secret(&self.root, sealed)
@@ -451,7 +457,9 @@ impl Registry {
             }
         };
         let gated: Arc<dyn Provider> = Arc::new(Gated { inner, on_device_only: self.on_device_only.clone() });
-        self.built.lock().expect("built").insert(entry.id.clone(), gated.clone());
+        if saved.contains(entry) {
+            self.built.lock().expect("built").insert(entry.id.clone(), gated.clone());
+        }
         Ok(gated)
     }
 
@@ -460,9 +468,13 @@ impl Registry {
         let unknown = || EngineError::NotConfigured { label: label.into() };
         let (name, model) = label.split_once(BETWEEN).ok_or_else(unknown)?;
         let entry = self.snapshot().into_iter().find(|entry| entry.enabled && entry.name == name);
-        let provider = self.build(&entry.ok_or_else(unknown)?)?;
+        let entry = entry.ok_or_else(unknown)?;
+        let provider = self.build(&entry)?;
         if (self.on_device_only)() && !provider.on_device() {
             return Err(EngineError::OnDeviceOnly { provider: name.into() });
+        }
+        if entry.kind.needs_key() && entry.key.is_none() {
+            return Err(EngineError::NoKey { provider: name.into() });
         }
         Ok((provider, model.into()))
     }
@@ -567,6 +579,18 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
             Err(EngineError::Cancelled)
         }
+    }
+
+    /// A status check that started before a change must not bring the old address or key back.
+    #[tokio::test]
+    async fn a_provider_made_from_old_settings_is_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::open_with(dir.path(), Arc::new(|| false), vec![]).unwrap();
+        let old = registry.snapshot().remove(0);
+        let input = ProviderInput { id: Some(old.id.clone()), name: Some("New".into()), ..ProviderInput::default() };
+        registry.save(input).await.unwrap();
+        assert_eq!(registry.build(&old).unwrap().name(), "Ollama");
+        assert_eq!(registry.provider("New · m").unwrap().0.name(), "New");
     }
 
     #[tokio::test]

@@ -1,13 +1,14 @@
 //! The approval-aware tool loop. Every way out leaves a [`Transcript`] that can be saved, and
 //! calling [`run`] again continues from it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use futures::future::join_all;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::types::*;
+use crate::wire::call_id;
 
 /// A call that failed this often with the same input is not made again.
 const SAME_FAILURES: usize = 2;
@@ -112,6 +113,22 @@ fn take(provider: &str, turn: Turn, transcript: &mut Transcript) -> Option<Outco
         // A call the model did not finish has no result, and every provider refuses to replay one.
         blocks.retain(|block| !matches!(block, Block::ToolUse { .. }));
     }
+    if stop == Stop::MaxTokens {
+        // The same goes for reasoning without the text or call it led to.
+        while !matches!(blocks.last(), None | Some(Block::Text { .. })) {
+            blocks.pop();
+        }
+    }
+    // Some servers repeat ids or send none. An approval must never fit a second call.
+    let before = transcript.messages.iter().flat_map(|message| &message.blocks);
+    let mut used: HashSet<String> = before.filter_map(id_of).collect();
+    for block in &mut blocks {
+        if let Block::ToolUse { id, .. } = block
+            && (id.is_empty() || !used.insert(id.clone()))
+        {
+            *id = call_id();
+        }
+    }
     let text = blocks
         .iter()
         .filter_map(|block| match block {
@@ -130,7 +147,7 @@ fn take(provider: &str, turn: Turn, transcript: &mut Transcript) -> Option<Outco
             _ => None,
         })
         .collect();
-    if !text.is_empty() || !calls.is_empty() {
+    if stop != Stop::Refused && (!text.is_empty() || !calls.is_empty()) {
         transcript.messages.push(Message { role: Role::Assistant, blocks });
     }
     let failed = |message: &str, retryable| {
@@ -150,6 +167,10 @@ fn take(provider: &str, turn: Turn, transcript: &mut Transcript) -> Option<Outco
         _ if text.is_empty() => failed("the answer was empty", true),
         _ => Some(Outcome::Done(text)),
     }
+}
+
+fn id_of(block: &Block) -> Option<String> {
+    if let Block::ToolUse { id, .. } = block { Some(id.clone()) } else { None }
 }
 
 /// What is known about a call before anyone is asked or anything runs.
@@ -231,7 +252,7 @@ async fn work(
                     break;
                 }
                 Check::Stop(outcome) => {
-                    settled = Some(Settled::Out(outcome));
+                    settled = Some(Settled::Stop(outcome));
                     break;
                 }
             };
@@ -267,6 +288,13 @@ async fn work(
         }
         match settled? {
             Settled::Out(outcome) => return Some(outcome),
+            Settled::Stop(outcome) => {
+                // No provider accepts a conversation with a call that has no result.
+                while !transcript.pending.is_empty() {
+                    settle(transcript, host, error("This call was not made because the run was stopped."));
+                }
+                return Some(outcome);
+            }
             Settled::Reply(reply) => settle(transcript, host, reply),
             Settled::Run => {
                 let reply = perform(&transcript.pending[0].clone(), host, limits, cancel).await;
@@ -281,6 +309,7 @@ enum Settled {
     Run,
     Reply(ToolReply),
     Out(Outcome),
+    Stop(Outcome),
 }
 
 async fn perform(call: &ToolCall, host: &dyn ToolHost, limits: &Limits, cancel: &CancellationToken) -> ToolReply {
@@ -323,6 +352,9 @@ pub async fn approve(
     cancel: &CancellationToken,
 ) -> Result<(), EngineError> {
     let call = waiting(transcript, id)?.clone();
+    if cancel.is_cancelled() {
+        return Err(EngineError::Cancelled);
+    }
     let reply = perform(&call, host, limits, cancel).await;
     settle(transcript, host, reply);
     Ok(())

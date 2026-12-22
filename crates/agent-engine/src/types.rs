@@ -149,6 +149,8 @@ pub enum Delta {
 pub enum EngineError {
     #[error("{provider} rejected the saved key. Add a working key in Settings.")]
     Auth { provider: String },
+    #[error("{provider} has no key. Add one in Settings.")]
+    NoKey { provider: String },
     #[error("{provider} is not reachable. Check that it is running and retry.")]
     Unreachable { provider: String },
     #[error("{provider} is limiting requests. Try again in {}.", span(*seconds))]
