@@ -119,6 +119,7 @@ export function MindHomeView({
   const [capturing, setCapturing] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const question = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     void client
@@ -294,7 +295,10 @@ export function MindHomeView({
             <button
               type="button"
               className="btn sm"
-              onClick={() => setActiveThreadId(null)}
+              onClick={() => {
+                setActiveThreadId(null);
+                question.current?.focus();
+              }}
               title="Start a new thread"
             >
               <MessageSquarePlus size={13} /> New chat
@@ -563,6 +567,7 @@ export function MindHomeView({
         >
           <div className="mind-composer-row">
             <input
+              ref={question}
               type="text"
               className="input"
               style={{ height: 38 }}

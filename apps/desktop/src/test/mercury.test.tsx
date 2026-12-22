@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -9,6 +10,7 @@ import type {
   VaultOverview,
 } from "../mercury/api/client";
 import { type Host, Section } from "../mercury/Section";
+import styles from "../mercury/styles/rain.css?raw";
 
 const MOCK_OVERVIEW: VaultOverview = {
   workspace_path: "/Users/rainmaker/Mercury",
@@ -952,6 +954,10 @@ describe("Mercury section", () => {
 
     expect(await screen.findByText(/Protect 42% gross margin/i)).toBeInTheDocument();
     expect(screen.getByText(/search_local_mind/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    expect(screen.queryByText(/search_local_mind/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId("lb-mind-ask-input")).toHaveFocus();
   });
 
   it("draws the knowledge graph, its entities and ontology, and reflects", async () => {
@@ -1023,6 +1029,13 @@ describe("Mercury section", () => {
     open("meetings/open:mtg-1");
     expect(await screen.findByTestId("lb-meetings-view")).toBeInTheDocument();
     expect(screen.getByText("German legal review timing")).toBeInTheDocument();
+  });
+
+  it("hides a closed dialog, so that closing it returns the focus, and never hides the folders", () => {
+    // jsdom has no layout. These are the two rules that a browser check showed to matter.
+    expect(styles).toMatch(/\.modal:not\(\[open\]\) \{\s*display: none/);
+    expect(styles).toMatch(/\.apple-pane-folders > \* \{\s*flex-shrink: 0/);
+    expect(styles).not.toMatch(/\.apple-pane-folders \{[^}]*display: none/);
   });
 
   it("draws the canvas from the vault", async () => {
