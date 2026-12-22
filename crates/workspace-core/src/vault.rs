@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use crate::files::{Problem, ReadError, Reader, Stamp, list};
@@ -90,7 +90,8 @@ pub struct BacklinkEntry {
 }
 
 /// Changes to a note, or a new one when `id` is `None`. A field that is `None` stays as it is.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct NoteEdit {
     pub id: Option<String>,
     pub title: Option<String>,
@@ -100,28 +101,41 @@ pub struct NoteEdit {
     pub tags: Option<Vec<String>>,
     pub folder: Option<String>,
     pub pinned: Option<bool>,
+    #[serde(skip)]
     pub source_app: Option<String>,
+    #[serde(skip)]
     pub source_ref: Option<String>,
+    #[serde(skip)]
     pub created: Option<String>,
+    #[serde(skip)]
     pub updated: Option<String>,
     /// The version this edit was made from.
     pub version: Option<String>,
 }
 
 /// Changes to a task, or a new one when `id` is `None`. An empty text clears a field.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct TaskEdit {
     pub id: Option<String>,
     pub title: Option<String>,
     pub body: Option<String>,
     pub status: Option<String>,
     pub priority: Option<String>,
+    #[serde(deserialize_with = "cleared")]
     pub assignee: Option<String>,
+    #[serde(deserialize_with = "cleared")]
     pub due: Option<String>,
     pub source: Option<String>,
+    #[serde(skip)]
     pub orb: Option<String>,
     pub tags: Option<Vec<String>>,
     pub version: Option<String>,
+}
+
+/// `null` clears the field. A field that is not there stays as it is.
+fn cleared<'de, D: Deserializer<'de>>(field: D) -> std::result::Result<Option<String>, D::Error> {
+    Ok(Some(Option::deserialize(field)?.unwrap_or_default()))
 }
 
 pub(crate) fn now() -> String {

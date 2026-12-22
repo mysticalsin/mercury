@@ -1,21 +1,35 @@
-//! Rain Enterprise Cloud Login & Privacy-Firewalled Push Bridge for Rain Local Brain.
-//! Authenticates via a scoped Personal Access Token (`sec_pat_...`), discovers the signed-in
-//! user's authorized Enterprise department brains via `GET /v1/personal/hub`, and pushes local
-//! Markdown notes through `POST /v1/personal/push-to-enterprise` with dry-run Privacy Firewall
-//! previews and local push receipts.
+//! The bridge to a company's department brains. A person signs in with a token made there,
+//! and sends chosen notes and meetings through its privacy check. Mercury talks to one
+//! server only, and only over the routes under `/bridge/v1`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use axum::http::StatusCode;
 use chrono::Utc;
+use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use workspace_core::WorkspaceVault;
+use uuid::Uuid;
+use workspace_core::embed::sha256_hex;
+use workspace_core::{MeetingRecord, WorkspaceVault, compute_routing_suggestions, load_routing_rules, preview_privacy_firewall, scrub_secrets, write_private};
 
-const CONFIG_REL_PATH: &str = ".rain/enterprise.json";
+use crate::keychain::{delete_secret, open_secret, seal_secret};
+use crate::reply::Fault;
+use crate::security::validate_outbound_url_ssrf;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+const CONFIG: &str = ".rain/enterprise.json";
+const SITE: &str = ".tony-walteur.workers.dev";
+/// The bridge refuses larger requests.
+const MOST_BYTES: usize = 48 * 1024;
+const MOST_CHARS: usize = 48_000;
+const MOST_QUERY: usize = 500;
+const KEPT_RECEIPTS: usize = 25;
+
+type Result<T> = std::result::Result<T, Fault>;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnterpriseTarget {
     pub brain_id: String,
@@ -32,9 +46,12 @@ pub struct EnterpriseTarget {
 pub struct EnterprisePushReceipt {
     pub id: String,
     pub note_id: Option<String>,
+    #[serde(default)]
+    pub meeting_id: Option<String>,
     pub note_title: String,
     pub target_brain_id: String,
     pub target_label: String,
+    /// "review_queue" or "direct_publish"
     pub route: String,
     pub proposal_id: Option<String>,
     pub created_objects_count: usize,
@@ -44,8 +61,9 @@ pub struct EnterprisePushReceipt {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StoredEnterpriseConfig {
+struct Stored {
     server_url: String,
+    /// Sealed, never the token itself.
     token: String,
     #[serde(default)]
     token_hint: Option<String>,
@@ -56,10 +74,12 @@ struct StoredEnterpriseConfig {
     recent_pushes: Vec<EnterprisePushReceipt>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnterpriseStatus {
     pub connected: bool,
+    /// Why a saved sign-in cannot be used.
+    pub problem: Option<String>,
     pub server_url: Option<String>,
     pub email: Option<String>,
     pub tenant_id: Option<String>,
@@ -75,486 +95,357 @@ pub struct EnterpriseConnectRequest {
     pub token: String,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct EnterprisePushRequest {
-    #[serde(default)]
     pub note_id: Option<String>,
-    #[serde(default)]
+    pub meeting_id: Option<String>,
+    /// Replaces the title of the note or meeting.
     pub title: Option<String>,
-    #[serde(default)]
+    /// Replaces the text of the note or meeting.
     pub content: Option<String>,
     pub target_brain_id: String,
-    #[serde(default)]
+    /// "meeting_notes" or "table". Without it, the rule that fits the item decides.
+    pub mode: Option<String>,
     pub dry_run: bool,
-    #[serde(default)]
     pub acknowledged_flags: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "yes")]
     pub include_page: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "yes")]
     pub include_structured: bool,
 }
 
-fn default_true() -> bool {
+fn yes() -> bool {
     true
 }
 
-fn config_path(vault_root: &Path) -> PathBuf {
-    vault_root.join(CONFIG_REL_PATH)
+fn refuse(why: impl Into<String>) -> Fault {
+    Fault::new(StatusCode::UNPROCESSABLE_ENTITY, why)
 }
 
-fn mask_token(token: &str) -> String {
-    let tail: String = token
-        .chars()
-        .rev()
-        .take(4)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    format!("sec_pat_••••{tail}")
+// ---- Address and token ----
+
+/// "dev" for the hosts of the development server, and so on.
+fn environment(host: &str) -> Option<&str> {
+    let name = host.strip_suffix(SITE)?;
+    let name = name.strip_prefix("secondary-mcp-").or(name.strip_prefix("secondary-api-"))?;
+    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).then_some(name)
 }
 
-pub fn validate_enterprise_url(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        return Err("Enterprise server URL is required.".into());
+fn parsed(raw: &str) -> std::result::Result<(Url, bool), String> {
+    let wrong = "This is not the address of the Rain department server. Copy it there from Settings > Mercury Desktop Gateway > Connect Mercury.";
+    let url = Url::parse(raw.trim()).map_err(|_| wrong)?;
+    let host = url.host_str().unwrap_or_default();
+    let here = url.scheme() == "http" && matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    let known = url.scheme() == "https" && url.port().is_none() && environment(host).is_some();
+    if !(here || known) || !url.username().is_empty() || url.password().is_some() {
+        return Err(wrong.into());
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("https://") {
-        // Automatically route Rain Cloudflare dev/staging/prod hosts through the PAT-authenticated
-        // MCP Edge Bridge (/bridge) so native Mac/Windows desktop apps never hit browser Access 302s.
-        if lower.contains("secondary-api-dev.tony-walteur.workers.dev") {
-            return Ok("https://secondary-mcp-dev.tony-walteur.workers.dev/bridge".into());
+    Ok((url, here))
+}
+
+/// The bridge behind any address of the department server. The token goes nowhere else.
+pub fn validate_enterprise_url(raw: &str) -> std::result::Result<String, String> {
+    let (url, here) = parsed(raw)?;
+    if here {
+        return Ok(format!("{}{}", url.origin().ascii_serialization(), url.path().trim_end_matches('/')));
+    }
+    Ok(format!("https://secondary-mcp-{}{SITE}/bridge", environment(url.host_str().unwrap_or_default()).unwrap_or_default()))
+}
+
+/// The page of the department server where a person makes a token.
+pub fn sign_in_page(raw: &str) -> std::result::Result<String, String> {
+    let (url, here) = parsed(raw)?;
+    if here {
+        return Ok(format!("{}/settings", url.origin().ascii_serialization()));
+    }
+    Ok(format!("https://secondary-api-{}{SITE}/settings", environment(url.host_str().unwrap_or_default()).unwrap_or_default()))
+}
+
+/// `sec_pat_<name>.<48 hexadecimal digits>`
+fn is_token(token: &str) -> bool {
+    let Some((name, secret)) = token.strip_prefix("sec_pat_").and_then(|t| t.split_once('.')) else { return false };
+    (3..=64).contains(&name.len())
+        && name.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        && secret.len() == 48
+        && secret.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn hint(token: &str) -> String {
+    format!("sec_pat_••••{}", &token[token.len() - 4..])
+}
+
+// ---- The saved sign-in ----
+
+fn config_path(root: &Path) -> PathBuf {
+    root.join(CONFIG)
+}
+
+fn load(root: &Path) -> Option<Stored> {
+    serde_json::from_slice(&fs::read(config_path(root)).ok()?).ok()
+}
+
+fn save(root: &Path, config: &Stored) -> Result<()> {
+    let content = serde_json::to_vec_pretty(config).map_err(|e| e.to_string())?;
+    Ok(write_private(&config_path(root), &content)?)
+}
+
+fn token_of(root: &Path, config: &Stored) -> std::result::Result<String, String> {
+    let token = open_secret(root, &config.token).ok().filter(|t| is_token(t));
+    token.ok_or_else(|| "The saved token of the department server cannot be opened on this computer. Sign in again.".into())
+}
+
+fn signed_in(root: &Path) -> Result<(Stored, String)> {
+    let config = load(root).ok_or_else(|| refuse("You are not signed in to a department server."))?;
+    let token = token_of(root, &config).map_err(refuse)?;
+    Ok((config, token))
+}
+
+pub fn load_enterprise_status(root: &Path) -> EnterpriseStatus {
+    let Some(config) = load(root) else { return EnterpriseStatus::default() };
+    let problem = token_of(root, &config).err();
+    EnterpriseStatus {
+        connected: problem.is_none(),
+        problem,
+        server_url: Some(config.server_url),
+        email: Some(config.email),
+        tenant_id: Some(config.tenant_id),
+        token_hint: config.token_hint,
+        targets: config.targets,
+        recent_pushes: config.recent_pushes,
+    }
+}
+
+pub fn disconnect_enterprise(root: &Path) -> Result<()> {
+    if let Some(account) = load(root).as_ref().and_then(|c| c.token.strip_prefix("keychain:")) {
+        delete_secret(account);
+    }
+    match fs::remove_file(config_path(root)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("The sign-in could not be removed: {e}").into()),
+        _ => Ok(()),
+    }
+}
+
+// ---- Requests ----
+
+async fn call(server: &str, token: &str, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+    // Checked each time, because the file in the vault may have been changed since.
+    let url = format!("{}{path}", validate_enterprise_url(server)?);
+    validate_outbound_url_ssrf(&url, true).await?;
+    let client = Client::builder().user_agent("Mercury").timeout(Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).build();
+    let mut request = client.map_err(|e| e.to_string())?.request(method, url).bearer_auth(token).header("Accept", "application/json");
+    if let Some(body) = body {
+        let body = body.to_string();
+        if body.len() > MOST_BYTES {
+            let size = body.len().div_ceil(1024);
+            return Err(Fault::new(StatusCode::PAYLOAD_TOO_LARGE, format!("This text is too long to send: {size} KB. The department server takes 48 KB at a time. Send a shorter part of it."))
+                .with("code", "payload_too_large"));
         }
-        if lower.contains("secondary-mcp-") && !lower.ends_with("/bridge") {
-            return Ok(format!("{trimmed}/bridge"));
-        }
-        return Ok(trimmed.to_string());
+        request = request.header("Content-Type", "application/json").body(body);
     }
-    if lower.starts_with("http://127.0.0.1") || lower.starts_with("http://localhost") {
-        return Ok(trimmed.to_string());
-    }
-    Err("Enterprise server URL must use https:// (or http://localhost for local dev).".into())
-}
-
-fn save_config(vault_root: &Path, cfg: &StoredEnterpriseConfig) -> Result<(), String> {
-    let path = config_path(vault_root);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Could not create .rain dir: {e}"))?;
-    }
-    let mut to_store = cfg.clone();
-    to_store.token_hint = Some(
-        cfg.token_hint
-            .clone()
-            .unwrap_or_else(|| mask_token(&cfg.token)),
-    );
-    if !to_store.token.starts_with("keychain:") && !to_store.token.starts_with("rain-lock-v1:") {
-        to_store.token = crate::keychain::seal_secret(vault_root, "enterprise_pat", &cfg.token)?;
-    }
-    let bytes = serde_json::to_vec_pretty(&to_store)
-        .map_err(|e| format!("Could not serialize enterprise config: {e}"))?;
-    fs::write(&path, bytes).map_err(|e| format!("Could not write enterprise config: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
-}
-
-fn load_config(vault_root: &Path) -> Option<StoredEnterpriseConfig> {
-    let bytes = fs::read(config_path(vault_root)).ok()?;
-    let mut cfg: StoredEnterpriseConfig = serde_json::from_slice(&bytes).ok()?;
-    if let Ok(plain) = crate::keychain::open_secret(vault_root, &cfg.token) {
-        cfg.token = plain;
-    }
-    Some(cfg)
-}
-
-fn status_from_config(cfg: Option<StoredEnterpriseConfig>) -> EnterpriseStatus {
-    match cfg {
-        Some(c) => EnterpriseStatus {
-            connected: true,
-            server_url: Some(c.server_url),
-            email: Some(c.email),
-            tenant_id: Some(c.tenant_id),
-            token_hint: Some(c.token_hint.unwrap_or_else(|| mask_token(&c.token))),
-            targets: c.targets,
-            recent_pushes: c.recent_pushes,
-        },
-        None => EnterpriseStatus {
-            connected: false,
-            server_url: None,
-            email: None,
-            tenant_id: None,
-            token_hint: None,
-            targets: Vec::new(),
-            recent_pushes: Vec::new(),
-        },
-    }
-}
-
-pub fn load_enterprise_status(vault_root: &Path) -> EnterpriseStatus {
-    status_from_config(load_config(vault_root))
-}
-
-pub fn disconnect_enterprise(vault_root: &Path) -> Result<(), String> {
-    crate::keychain::delete_secret("enterprise_pat");
-    let path = config_path(vault_root);
-    if path.exists() {
-        fs::remove_file(&path).map_err(|e| format!("Could not remove enterprise config: {e}"))?;
-    }
-    Ok(())
-}
-
-fn build_http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .user_agent("Mercury/1.0 (+https://github.com/mysticalsin/mercury)")
-        .timeout(Duration::from_secs(12))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))
-}
-
-pub async fn connect_enterprise(
-    vault_root: &Path,
-    req: EnterpriseConnectRequest,
-) -> Result<EnterpriseStatus, String> {
-    let server_url = validate_enterprise_url(&req.server_url)?;
-    crate::security::validate_outbound_url_ssrf(&server_url, true).await?;
-    let token = req.token.trim().to_string();
-    if token.len() < 12 {
-        return Err("Enter a valid Rain Personal Access Token (sec_pat_...).".into());
-    }
-
-    let client = build_http_client()?;
-    let resp = client
-        .get(format!("{server_url}/v1/personal/hub"))
-        .header("Authorization", format!("Bearer {token}"))
-        .header("Accept", "application/json")
-        .send()
-        .await
-        .map_err(|e| format!("Could not reach Rain Enterprise server: {e}"))?;
-
-    let status = resp.status();
+    let bad = |why: String| Fault::new(StatusCode::BAD_GATEWAY, why);
+    let response = request.send().await.map_err(|e| bad(format!("The department server could not be reached: {}", e.without_url())))?;
+    let status = response.status();
     if status.is_redirection() {
-        return Err(
-            "Enterprise server redirected to browser login. Ensure your Personal Access Token (sec_pat_...) is allowed through Cloudflare Access or use a service token."
-                .into(),
-        );
+        return Err(bad("The department server asked for a sign-in in the browser instead of taking the token. Ask its administrator to allow the bridge.".into()));
     }
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|_| format!("Invalid JSON response from Enterprise server (HTTP {status})"))?;
-
-    if !status.is_success() {
-        let reason = body["reason"]
-            .as_str()
-            .or_else(|| body["error"].as_str())
-            .unwrap_or("Authentication failed");
-        return Err(format!("Enterprise sign-in failed (HTTP {status}): {reason}"));
-    }
-
-    let email = body["principal"]["email"]
-        .as_str()
-        .unwrap_or("unknown@enterprise")
-        .to_string();
-    let tenant_id = body["principal"]["tenantId"]
-        .as_str()
-        .unwrap_or("default")
-        .to_string();
-    let targets: Vec<EnterpriseTarget> =
-        serde_json::from_value(body["targets"].clone()).unwrap_or_default();
-
-    let prev_pushes = load_config(vault_root)
-        .map(|c| c.recent_pushes)
-        .unwrap_or_default();
-
-    let hint = mask_token(&token);
-    let stored = StoredEnterpriseConfig {
-        server_url,
-        token,
-        token_hint: Some(hint),
-        email,
-        tenant_id,
-        targets,
-        recent_pushes: prev_pushes,
-    };
-    save_config(vault_root, &stored)?;
-    Ok(status_from_config(Some(stored)))
+    let answer = response.json::<Value>().await.map_err(|_| bad(format!("The department server sent an answer Mercury cannot read ({status}).")))?;
+    if status.is_success() { Ok(answer) } else { Err(explained(status.as_u16(), &answer)) }
 }
 
-pub async fn push_to_enterprise(
-    vault: &WorkspaceVault,
-    req: EnterprisePushRequest,
-) -> Result<Value, String> {
-    let mut cfg = load_config(vault.root())
-        .ok_or_else(|| "Not signed in to Rain Enterprise. Sign in from Plug & Play Hub first.".to_string())?;
-
-    let (title, content, resolved_note_id) = if let Some(ref nid) = req.note_id {
-        let ov = vault.overview();
-        let note = ov
-            .notes
-            .into_iter()
-            .find(|n| n.id == *nid)
-            .ok_or_else(|| format!("Local note '{nid}' not found."))?;
-        let t = req
-            .title
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(note.title);
-        let c = req
-            .content
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(note.body);
-        (t, c, Some(note.id))
-    } else {
-        let t = req
-            .title
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "Curated Local Note".into());
-        let c = req
-            .content
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| "Note content is required to push to Enterprise.".to_string())?;
-        (t, c, None)
+fn explained(status: u16, answer: &Value) -> Fault {
+    let code = answer["error"].as_str().unwrap_or_default();
+    let reason = answer["reason"].as_str().filter(|r| !r.trim().is_empty());
+    let message = match (code, status) {
+        (_, 401) => "The department server did not accept the token. It may have expired or been withdrawn. Make a new one there and sign in again.".into(),
+        ("switched_off", _) => "An administrator has switched off sending to departments. Nothing was sent.".into(),
+        ("audit_unavailable", _) => "The department server cannot record this right now, so nothing was sent. Try again later.".into(),
+        ("payload_too_large", _) | (_, 413) => "This text is too long for the department server. Send a shorter part of it.".into(),
+        ("nothing_left_after_firewall", _) => "The privacy check removed every line, so nothing was sent.".into(),
+        ("sensitivity_flags_pending", _) => "The privacy check found passages that may be sensitive. Look at them and confirm before you send.".into(),
+        ("invalid_target_brain", _) | (_, 404) => "This department brain is not open to you any more.".into(),
+        (_, 429) => "The department server is receiving too many requests. Wait a minute and try again.".into(),
+        _ => reason.map_or_else(|| format!("The department server refused this ({}).", if code.is_empty() { status.to_string() } else { code.into() }), str::to_string),
     };
+    // 401 would mean that the person has no access to Mercury itself.
+    let status = if status == 401 { 403 } else { status };
+    let mut fault = Fault::new(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), message).with("code", code);
+    for key in ["flags", "matchedTypes", "ruleId"] {
+        if !answer[key].is_null() {
+            fault = fault.with(key, answer[key].clone());
+        }
+    }
+    fault
+}
 
-    let client = build_http_client()?;
-    let payload = json!({
+fn read<T: serde::de::DeserializeOwned>(answer: Value) -> Result<T> {
+    serde_json::from_value(answer).map_err(|e| Fault::new(StatusCode::BAD_GATEWAY, format!("The department server sent an answer Mercury cannot read: {e}")))
+}
+
+#[derive(Deserialize)]
+struct Hub {
+    principal: Principal,
+    targets: Vec<EnterpriseTarget>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Principal {
+    email: String,
+    tenant_id: String,
+}
+
+pub async fn connect_enterprise(root: &Path, req: EnterpriseConnectRequest) -> Result<EnterpriseStatus> {
+    let server_url = validate_enterprise_url(&req.server_url).map_err(refuse)?;
+    let token = req.token.trim();
+    let token = token.strip_prefix("Bearer ").unwrap_or(token).trim();
+    if !is_token(token) {
+        return Err(refuse("This is not a complete token. It starts with sec_pat_ and ends with 48 letters and digits after a dot. Copy it again."));
+    }
+    let hub: Hub = read(call(&server_url, token, Method::GET, "/v1/personal/hub", None).await?)?;
+    let account = format!("enterprise_pat_{}", &sha256_hex(root.to_string_lossy().as_bytes())[..12]);
+    let config = Stored {
+        server_url,
+        token: seal_secret(root, &account, token)?,
+        token_hint: Some(hint(token)),
+        email: hub.principal.email,
+        tenant_id: hub.principal.tenant_id,
+        targets: hub.targets,
+        recent_pushes: load(root).map(|c| c.recent_pushes).unwrap_or_default(),
+    };
+    save(root, &config)?;
+    Ok(load_enterprise_status(root))
+}
+
+/// The department brain with this id, if the person may send to it. Asks the server again
+/// when it is not in the saved list.
+async fn target(root: &Path, config: &Stored, token: &str, brain: &str) -> Result<EnterpriseTarget> {
+    let find = |targets: &[EnterpriseTarget]| targets.iter().find(|t| t.brain_id == brain).cloned();
+    if let Some(target) = find(&config.targets) {
+        return Ok(target);
+    }
+    let hub: Hub = read(call(&config.server_url, token, Method::GET, "/v1/personal/hub", None).await?)?;
+    let found = find(&hub.targets);
+    if let Some(now) = load(root) {
+        save(root, &Stored { targets: hub.targets, ..now })?;
+    }
+    found.ok_or_else(|| Fault::new(StatusCode::FORBIDDEN, "You may not send to this department brain. Choose one from your list."))
+}
+
+// ---- Sending ----
+
+/// A meeting in the form the department server reads decisions, actions and risks from.
+fn meeting_text(meeting: &MeetingRecord) -> String {
+    let mut out = format!("# {}\n\n", meeting.title);
+    if !meeting.summary.is_empty() {
+        out += &format!("Summary: {}\n\n", meeting.summary);
+    }
+    meeting.decisions.iter().for_each(|d| out += &format!("Decision: {d}\n"));
+    meeting.action_items.iter().for_each(|a| out += &format!("- [{}] {}\n", if a.done { "x" } else { " " }, a.text));
+    meeting.risks.iter().for_each(|r| out += &format!("Risk: {r}\n"));
+    out + "\n" + &meeting.transcript
+}
+
+/// Checks a text for the department and, unless it is a dry run, sends it.
+pub async fn push_to_enterprise(vault: &WorkspaceVault, req: EnterprisePushRequest) -> Result<Value> {
+    let root = vault.root();
+    let (config, token) = signed_in(root)?;
+    let target = target(root, &config, &token, &req.target_brain_id).await?;
+    let place = [(target.brain_id.clone(), target.label.clone())];
+    let given = |text: &Option<String>| text.clone().filter(|t| !t.trim().is_empty());
+    let (title, content, rule) = if let Some(id) = &req.note_id {
+        let note = vault.note(id)?;
+        if note.locked {
+            return Err(refuse("This note is locked. Locked notes are never sent to a department."));
+        }
+        let rule = compute_routing_suggestions(&load_routing_rules(root), &place, std::slice::from_ref(&note), &[], &[]).pop();
+        (note.title, note.body, rule)
+    } else if let Some(id) = &req.meeting_id {
+        let mut meeting = vault.meeting(id)?;
+        let text = meeting_text(&meeting);
+        meeting.pushed_to = None;
+        let rule = compute_routing_suggestions(&load_routing_rules(root), &place, &[], std::slice::from_ref(&meeting), &[]).pop();
+        (meeting.title, text, rule)
+    } else {
+        (String::new(), String::new(), None)
+    };
+    let title = given(&req.title).unwrap_or(title);
+    let content = given(&req.content).unwrap_or(content);
+    if content.trim().is_empty() {
+        return Err(refuse("There is no text to send."));
+    }
+    if content.encode_utf16().count() > MOST_CHARS {
+        return Err(Fault::new(StatusCode::PAYLOAD_TOO_LARGE, "This text is too long to send. The department server takes 48,000 characters at a time. Send a shorter part of it.").with("code", "payload_too_large"));
+    }
+    // Private lines and credentials must not leave this computer, not even to be checked
+    // elsewhere. The department server checks the rest again.
+    let mut checked = preview_privacy_firewall(&title, &content);
+    checked.redacted_secrets.extend(scrub_secrets(&title).classes);
+    if !checked.redacted_secrets.is_empty() {
+        let kinds = checked.redacted_secrets;
+        return Err(refuse(format!("This text holds a password or key ({}). Take it out before you send it.", kinds.join(", ").replace('_', " "))).with("code", "memory_defense_blocked").with("matchedTypes", kinds));
+    }
+    if checked.clean_text.trim().is_empty() {
+        return Err(refuse("Every line of this text is private, so there is nothing to send.").with("code", "nothing_left_after_firewall"));
+    }
+    let body = json!({
         "sourceType": "inline",
-        "sourceApp": "Rain Local Brain",
-        "targetBrainId": req.target_brain_id,
-        "title": title,
-        "content": content,
+        "sourceApp": "Mercury",
+        "targetBrainId": target.brain_id,
+        "title": checked.clean_title,
+        "content": checked.clean_text,
+        "mode": req.mode.or(rule.map(|r| r.push_mode)).unwrap_or_else(|| "meeting_notes".into()),
         "dryRun": req.dry_run,
         "acknowledgedFlags": req.acknowledged_flags,
         "includePage": req.include_page,
         "includeStructured": req.include_structured,
     });
-
-    let resp = client
-        .post(format!("{}/v1/personal/push-to-enterprise", cfg.server_url))
-        .header("Authorization", format!("Bearer {}", cfg.token))
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json")
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to reach Rain Enterprise server: {e}"))?;
-
-    let status = resp.status();
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|_| format!("Invalid Enterprise response (HTTP {status})"))?;
-
-    if !status.is_success() {
-        let reason = body["reason"]
-            .as_str()
-            .or_else(|| body["error"].as_str())
-            .unwrap_or("Push rejected");
-        return Err(format!("Enterprise push failed (HTTP {status}): {reason}"));
+    let mut answer = call(&config.server_url, &token, Method::POST, "/v1/personal/push-to-enterprise", Some(body)).await?;
+    if let Some(excluded) = answer["firewall"]["excludedSegments"].as_array_mut() {
+        excluded.splice(0..0, checked.excluded_segments.iter().map(|s| json!(s)));
     }
-
     if !req.dry_run {
-        let receipt = EnterprisePushReceipt {
-            id: format!("push_{}", Utc::now().timestamp_millis()),
-            note_id: resolved_note_id,
-            note_title: title,
-            target_brain_id: body["targetBrainId"]
-                .as_str()
-                .unwrap_or(&req.target_brain_id)
-                .to_string(),
-            target_label: body["targetLabel"]
-                .as_str()
-                .unwrap_or(&req.target_brain_id)
-                .to_string(),
-            route: body["route"].as_str().unwrap_or("review_queue").to_string(),
-            proposal_id: body["proposalId"].as_str().map(String::from),
-            created_objects_count: body["createdObjects"]
-                .as_array()
-                .map(|a| a.len())
-                .unwrap_or(0),
-            excluded_private_count: body["firewall"]["excludedSegments"]
-                .as_array()
-                .map(|a| a.len())
-                .unwrap_or(0),
-            pushed_at: Utc::now().to_rfc3339(),
+        let text = |key: &str| answer[key].as_str().map(str::to_string);
+        let count = |list: &Value| list.as_array().map_or(0, Vec::len);
+        let label = text("targetLabel").unwrap_or(target.label);
+        if let Some(mut now) = load(root) {
+            now.recent_pushes.insert(
+                0,
+                EnterprisePushReceipt {
+                    id: format!("push_{}", &Uuid::new_v4().simple().to_string()[..12]),
+                    note_id: req.note_id.clone(),
+                    meeting_id: req.meeting_id.clone(),
+                    note_title: title,
+                    target_brain_id: target.brain_id,
+                    target_label: label.clone(),
+                    route: text("route").unwrap_or_default(),
+                    proposal_id: text("proposalId"),
+                    created_objects_count: count(&answer["createdObjects"]),
+                    excluded_private_count: count(&answer["firewall"]["excludedSegments"]),
+                    pushed_at: Utc::now().to_rfc3339(),
+                },
+            );
+            now.recent_pushes.truncate(KEPT_RECEIPTS);
+            save(root, &now)?;
+        }
+        let marked = match (&req.note_id, &req.meeting_id) {
+            (Some(id), _) => vault.mark_note_pushed(id, &label).map(drop),
+            (_, Some(id)) => vault.mark_meeting_pushed(id, &label).map(drop),
+            _ => Ok(()),
         };
-        cfg.recent_pushes.insert(0, receipt);
-        cfg.recent_pushes.truncate(25);
-        let _ = save_config(vault.root(), &cfg);
-    }
-
-    Ok(body)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EnterpriseMemoryHit {
-    pub unit_id: String,
-    pub brain_id: String,
-    pub brain_name: String,
-    pub text: String,
-    pub score: f64,
-}
-
-/// Executes a live PAT-authenticated federated recall across ONLY the signed-in user's
-/// authorized Enterprise department brains via `/v1/memory/recall` (or Cloudflare `/bridge/v1/memory/recall`).
-pub async fn query_enterprise_memory(
-    vault_root: &Path,
-    query: &str,
-) -> Result<Vec<EnterpriseMemoryHit>, String> {
-    let cfg = load_config(vault_root)
-        .ok_or_else(|| "Not signed in to Rain Enterprise Cloud.".to_string())?;
-    let client = build_http_client()?;
-    let resp = client
-        .post(format!("{}/v1/memory/recall", cfg.server_url))
-        .header("Authorization", format!("Bearer {}", cfg.token))
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json")
-        .json(&json!({ "query": query, "limit": 8 }))
-        .send()
-        .await
-        .map_err(|e| format!("Failed querying Enterprise memory: {e}"))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("Enterprise recall returned HTTP {}", resp.status()));
-    }
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|_| "Invalid JSON from Enterprise recall".to_string())?;
-    let hits = body["results"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| {
-                    let unit = item.get("unit")?;
-                    Some(EnterpriseMemoryHit {
-                        unit_id: unit.get("id")?.as_str()?.to_string(),
-                        brain_id: item.get("brainId")?.as_str()?.to_string(),
-                        brain_name: item
-                            .get("brainName")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("Enterprise Brain")
-                            .to_string(),
-                        text: unit.get("text")?.as_str()?.to_string(),
-                        score: item.get("finalScore").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    Ok(hits)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PullSkillsReport {
-    pub pulled_count: usize,
-    pub departments: Vec<String>,
-    pub skills: Vec<String>,
-}
-
-/// Pulls authorized Rainmaker Department Skills from Rain Enterprise (`GET /v1/skills/registry`)
-/// and writes them into local `Skills/ent-<slug>/SKILL.md` so Claude, Cursor, and Local Brain
-/// immediately gain company department expertise.
-pub async fn pull_enterprise_skills(vault: &WorkspaceVault) -> Result<PullSkillsReport, String> {
-    let cfg = load_config(vault.root())
-        .ok_or_else(|| "Not signed in to Rain Enterprise Cloud.".to_string())?;
-    let client = build_http_client()?;
-    let resp = client
-        .get(format!("{}/v1/skills/registry", cfg.server_url))
-        .header("Authorization", format!("Bearer {}", cfg.token))
-        .header("Accept", "application/json")
-        .send()
-        .await
-        .map_err(|e| format!("Failed pulling Enterprise skills: {e}"))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("Enterprise skills registry returned HTTP {}", resp.status()));
-    }
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|_| "Invalid JSON from Enterprise skills registry".to_string())?;
-
-    let mut pulled = Vec::new();
-    let mut depts = std::collections::BTreeSet::new();
-
-    if let Some(arr) = body["skills"].as_array() {
-        for sk in arr.iter().take(60) {
-            let status = sk.get("status").and_then(|v| v.as_str()).unwrap_or("");
-            if status == "archived" {
-                continue;
-            }
-            let id = sk.get("id").and_then(|v| v.as_str()).unwrap_or("ent_skill");
-            let slug = sk
-                .get("slug")
-                .and_then(|v| v.as_str())
-                .unwrap_or(id);
-            let name = sk.get("name").and_then(|v| v.as_str()).unwrap_or(slug);
-            let desc = sk
-                .get("description")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Enterprise department skill synced from Rain.");
-            let dept = sk
-                .get("departmentLabel")
-                .or_else(|| sk.get("brainLabel"))
-                .or_else(|| sk.get("departmentId"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("Enterprise");
-            let ver = sk.get("version").and_then(|v| v.as_str()).unwrap_or("1.0.0");
-            let md = sk
-                .get("skillMd")
-                .or_else(|| sk.get("instructions"))
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(desc);
-
-            if vault
-                .save_enterprise_skill(id, slug, name, desc, dept, ver, md)
-                .is_ok()
-            {
-                pulled.push(name.to_string());
-                depts.insert(dept.to_string());
-            }
+        if let Err(why) = marked {
+            tracing::warn!("The item was sent, but this could not be written into it: {why}");
         }
     }
-
-    Ok(PullSkillsReport {
-        pulled_count: pulled.len(),
-        departments: depts.into_iter().collect(),
-        skills: pulled,
-    })
+    Ok(answer)
 }
 
-/// Fetches live authorized department Ontology summaries from Rain Enterprise (`GET /v1/ontologies`).
-pub async fn fetch_enterprise_ontologies(vault_root: &Path) -> Result<Value, String> {
-    let cfg = load_config(vault_root)
-        .ok_or_else(|| "Not signed in to Rain Enterprise Cloud.".to_string())?;
-    let client = build_http_client()?;
-    let resp = client
-        .get(format!("{}/v1/ontologies", cfg.server_url))
-        .header("Authorization", format!("Bearer {}", cfg.token))
-        .header("Accept", "application/json")
-        .send()
-        .await
-        .map_err(|e| format!("Failed loading Enterprise ontologies: {e}"))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("Enterprise ontologies returned HTTP {}", resp.status()));
-    }
-    resp.json::<Value>()
-        .await
-        .map_err(|_| "Invalid JSON from Enterprise ontologies".to_string())
+#[derive(Debug, Deserialize)]
+pub struct BatchPushRequest {
+    pub items: Vec<BatchPushItem>,
+    #[serde(default, rename = "dryRun")]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -569,14 +460,6 @@ pub struct BatchPushItem {
     pub acknowledged_flags: bool,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BatchPushRequest {
-    pub items: Vec<BatchPushItem>,
-    #[serde(default)]
-    pub dry_run: bool,
-}
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BatchPushItemOutcome {
@@ -587,129 +470,142 @@ pub struct BatchPushItemOutcome {
     pub error: Option<String>,
 }
 
-/// Pushes a batch of local notes and/or meetings to their matched Enterprise Department Brains,
-/// running every item through the server-side Privacy Firewall and returning per-item receipts.
-pub async fn batch_push_to_enterprise(
-    vault: &WorkspaceVault,
-    req: BatchPushRequest,
-) -> Result<Vec<BatchPushItemOutcome>, String> {
+/// Sends notes and meetings one after the other. One that fails does not stop the rest.
+pub async fn batch_push_to_enterprise(vault: &WorkspaceVault, req: BatchPushRequest) -> Result<Vec<BatchPushItemOutcome>> {
+    signed_in(vault.root())?;
     let mut outcomes = Vec::new();
-    let meetings = vault.load_meetings();
-
-    for item in req.items.into_iter().take(20) {
-        if let Some(nid) = item.note_id {
-            let push_req = EnterprisePushRequest {
-                note_id: Some(nid.clone()),
-                title: None,
-                content: None,
-                target_brain_id: item.target_brain_id.clone(),
-                dry_run: req.dry_run,
-                acknowledged_flags: item.acknowledged_flags,
-                include_page: true,
-                include_structured: true,
-            };
-            match push_to_enterprise(vault, push_req).await {
-                Ok(v) => outcomes.push(BatchPushItemOutcome {
-                    item_id: nid,
-                    target_brain_id: item.target_brain_id,
-                    ok: true,
-                    result: Some(v),
-                    error: None,
-                }),
-                Err(e) => outcomes.push(BatchPushItemOutcome {
-                    item_id: nid,
-                    target_brain_id: item.target_brain_id,
-                    ok: false,
-                    result: None,
-                    error: Some(e),
-                }),
-            }
-        } else if let Some(mid) = item.meeting_id {
-            if let Some(mtg) = meetings.iter().find(|m| m.id == mid) {
-                let mut content = format!(
-                    "# {}\n\nSummary: {}\n\n",
-                    mtg.title, mtg.summary
-                );
-                if !mtg.decisions.is_empty() {
-                    for d in &mtg.decisions {
-                        content.push_str(&format!("Decision: {d}\n"));
-                    }
-                }
-                if !mtg.action_items.is_empty() {
-                    for a in &mtg.action_items {
-                        content.push_str(&format!("- [ ] {}\n", a.text));
-                    }
-                }
-                if !mtg.risks.is_empty() {
-                    for r in &mtg.risks {
-                        content.push_str(&format!("Risk: {r}\n"));
-                    }
-                }
-                content.push_str("\n");
-                content.push_str(&mtg.transcript);
-
-                let push_req = EnterprisePushRequest {
-                    note_id: None,
-                    title: Some(mtg.title.clone()),
-                    content: Some(content),
-                    target_brain_id: item.target_brain_id.clone(),
-                    dry_run: req.dry_run,
-                    acknowledged_flags: item.acknowledged_flags,
-                    include_page: true,
-                    include_structured: true,
-                };
-                match push_to_enterprise(vault, push_req).await {
-                    Ok(v) => outcomes.push(BatchPushItemOutcome {
-                        item_id: mid,
-                        target_brain_id: item.target_brain_id,
-                        ok: true,
-                        result: Some(v),
-                        error: None,
-                    }),
-                    Err(e) => outcomes.push(BatchPushItemOutcome {
-                        item_id: mid,
-                        target_brain_id: item.target_brain_id,
-                        ok: false,
-                        result: None,
-                        error: Some(e),
-                    }),
-                }
-            } else {
-                outcomes.push(BatchPushItemOutcome {
-                    item_id: mid,
-                    target_brain_id: item.target_brain_id,
-                    ok: false,
-                    result: None,
-                    error: Some("Meeting not found".into()),
-                });
-            }
-        }
+    for item in req.items {
+        let id = item.note_id.clone().or(item.meeting_id.clone()).ok_or_else(|| refuse("Each item needs a note or a meeting."))?;
+        let request = EnterprisePushRequest {
+            note_id: item.note_id,
+            meeting_id: item.meeting_id,
+            target_brain_id: item.target_brain_id.clone(),
+            dry_run: req.dry_run,
+            acknowledged_flags: item.acknowledged_flags,
+            include_page: true,
+            include_structured: true,
+            ..Default::default()
+        };
+        let sent = push_to_enterprise(vault, request).await;
+        let (result, error) = match sent {
+            Ok(answer) => (Some(answer), None),
+            Err(fault) => (None, Some(fault.message)),
+        };
+        outcomes.push(BatchPushItemOutcome { item_id: id, target_brain_id: item.target_brain_id, ok: error.is_none(), result, error });
     }
     Ok(outcomes)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::validate_enterprise_url;
+// ---- Reading ----
 
-    #[test]
-    fn normalizes_cloudflare_and_localhost_urls() {
-        assert_eq!(
-            validate_enterprise_url("https://secondary-api-dev.tony-walteur.workers.dev").unwrap(),
-            "https://secondary-mcp-dev.tony-walteur.workers.dev/bridge"
-        );
-        assert_eq!(
-            validate_enterprise_url("https://secondary-mcp-dev.tony-walteur.workers.dev").unwrap(),
-            "https://secondary-mcp-dev.tony-walteur.workers.dev/bridge"
-        );
-        assert_eq!(
-            validate_enterprise_url("https://secondary-mcp-dev.tony-walteur.workers.dev/bridge/").unwrap(),
-            "https://secondary-mcp-dev.tony-walteur.workers.dev/bridge"
-        );
-        assert_eq!(
-            validate_enterprise_url("http://localhost:8787/").unwrap(),
-            "http://localhost:8787"
-        );
-        assert!(validate_enterprise_url("http://insecure.example.com").is_err());
-    }
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnterpriseMemoryHit {
+    pub unit_id: String,
+    pub brain_id: String,
+    pub brain_name: String,
+    pub text: String,
+    pub score: f64,
 }
+
+#[derive(Deserialize)]
+struct Recalled {
+    results: Vec<Memory>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Memory {
+    brain_id: String,
+    brain_name: String,
+    unit: Unit,
+    final_score: f64,
+}
+
+#[derive(Deserialize)]
+struct Unit {
+    id: String,
+    text: String,
+}
+
+/// What the department brains this person may read know about a question.
+pub async fn query_enterprise_memory(root: &Path, query: &str) -> Result<Vec<EnterpriseMemoryHit>> {
+    let (config, token) = signed_in(root)?;
+    let query = scrub_secrets(query.trim()).redacted_text;
+    let mut length = 0;
+    let query: String = query.chars().take_while(|c| { length += c.len_utf16(); length <= MOST_QUERY }).collect();
+    if query.is_empty() {
+        return Err(refuse("Write what to look for."));
+    }
+    let found: Recalled = read(call(&config.server_url, &token, Method::POST, "/v1/memory/recall", Some(json!({ "query": query, "limit": 8 }))).await?)?;
+    let hit = |m: Memory| EnterpriseMemoryHit { unit_id: m.unit.id, brain_id: m.brain_id, brain_name: m.brain_name, text: m.unit.text, score: m.final_score };
+    Ok(found.results.into_iter().map(hit).collect())
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullSkillsReport {
+    pub pulled_count: usize,
+    pub departments: Vec<String>,
+    pub skills: Vec<String>,
+    /// Skills in this vault that the departments no longer publish.
+    pub withdrawn: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Registry {
+    skills: Vec<DepartmentSkill>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DepartmentSkill {
+    id: String,
+    slug: String,
+    name: String,
+    summary: String,
+    department_id: String,
+    department_label: String,
+    status: String,
+    version: String,
+    skill_md: String,
+}
+
+/// Copies the published skills of the departments into the vault.
+pub async fn pull_enterprise_skills(vault: &WorkspaceVault) -> Result<PullSkillsReport> {
+    let (config, token) = signed_in(vault.root())?;
+    let registry: Registry = read(call(&config.server_url, &token, Method::GET, "/v1/skills/registry", None).await?)?;
+    let published: Vec<_> = registry.skills.into_iter().filter(|s| s.status == "published").collect();
+    let mut report = PullSkillsReport::default();
+    let mut paths = Vec::new();
+    for skill in &published {
+        // Two departments may use the same short name.
+        let shared = published.iter().filter(|s| s.slug == skill.slug).count() > 1;
+        let slug = if shared { format!("{}-{}", skill.slug, skill.department_id) } else { skill.slug.clone() };
+        let saved = vault.save_enterprise_skill(&skill.id, &slug, &skill.name, &skill.summary, &skill.department_label, &skill.version, &skill.skill_md)?;
+        paths.push(saved.path);
+        report.skills.push(skill.name.clone());
+        report.departments.push(skill.department_label.clone());
+    }
+    report.pulled_count = report.skills.len();
+    report.departments.sort();
+    report.departments.dedup();
+    let copies = vault.load_skills().into_iter().filter(|s| s.path.starts_with("Skills/ent-") && !paths.contains(&s.path));
+    report.withdrawn = copies.map(|s| s.name).collect();
+    Ok(report)
+}
+
+/// The department brains this person may read, with how much each of them holds.
+pub async fn fetch_enterprise_ontologies(root: &Path) -> Result<Value> {
+    let (config, token) = signed_in(root)?;
+    let answer = call(&config.server_url, &token, Method::GET, "/v1/ontologies", None).await?;
+    let mut brains: Vec<Value> = read(answer["ontologies"].clone())?;
+    for brain in &mut brains {
+        brain["objectCount"] = brain["rollups"]["totalObjects"].clone();
+        brain["typeCount"] = brain["objectTypesCount"].clone();
+    }
+    Ok(json!({ "brains": brains }))
+}
+
+#[cfg(test)]
+mod tests;

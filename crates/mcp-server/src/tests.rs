@@ -246,3 +246,24 @@ fn standard_input_serves_only_a_known_client() {
     save_privacy_settings(vault.root(), PrivacySettings { mcp_safe_append_only: false, ..Default::default() }).unwrap();
     assert!(run(&token)[2]["result"]["structuredContent"]["ok"].as_bool().unwrap());
 }
+
+#[test]
+fn what_an_assistant_adds_starts_automations_once() {
+    let (_dir, vault) = vault();
+    let watch = |name: &str, event: &str| orbs_runtime::CreateOrbRequest {
+        name: name.into(),
+        instructions: "Look for ropes.".into(),
+        tools: vec!["notes__search".into()],
+        triggers: vec![event.into()],
+        ..Default::default()
+    };
+    orbs_runtime::create_orb(&vault, watch("Notes", "event note.created")).unwrap();
+    orbs_runtime::create_orb(&vault, watch("Tasks", "event task.created")).unwrap();
+    let runs = || vault.load_orbs().1.len();
+    let note = tool(&vault, Access::Append, "write_note", json!({ "title": "Rope", "body": "Hemp" })).unwrap()["note"].clone();
+    assert_eq!(runs(), 1);
+    tool(&vault, Access::Full, "write_note", json!({ "id": note["id"], "version": note["version"], "title": "Rope", "body": "Steel" })).unwrap();
+    assert_eq!(runs(), 1, "a change is not something new");
+    tool(&vault, Access::Append, "create_task", json!({ "title": "Buy rope" })).unwrap();
+    assert_eq!(runs(), 2);
+}

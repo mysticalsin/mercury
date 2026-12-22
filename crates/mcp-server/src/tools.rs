@@ -1,6 +1,6 @@
 //! What a client can call. `Access` says which of these it sees.
 
-use orbs_runtime::{RunOrbRequest, run_orb};
+use orbs_runtime::{RunOrbRequest, run_event, run_orb};
 use serde_json::{Map, Value, json};
 use workspace_core::{MeetingRecord, NoteEdit, NoteItem, SearchHit, TaskEdit, WorkspaceVault};
 
@@ -238,7 +238,12 @@ fn run(vault: &WorkspaceVault, client: &Client, name: &str, args: &Value) -> Res
                 tags: list(&args["tags"]),
                 ..Default::default()
             };
-            json!({ "ok": true, "note": note_view(&vault.save_note(edit).map_err(said)?) })
+            let new = edit.id.is_none();
+            let note = vault.save_note(edit).map_err(said)?;
+            if new {
+                run_event(vault, "note.created", &note.id);
+            }
+            json!({ "ok": true, "note": note_view(&note) })
         }
         "find_unlinked_mentions" => match text("noteId") {
             Some(id) => json!({ "unlinkedMentions": vault.note_mentions(&id).ok_or("There is no note with this id.")?.unlinked }),
@@ -262,7 +267,9 @@ fn run(vault: &WorkspaceVault, client: &Client, name: &str, args: &Value) -> Res
                 tags: Some(vec!["mcp".into()]),
                 ..Default::default()
             };
-            json!({ "ok": true, "task": vault.save_task(edit).map_err(said)? })
+            let task = vault.save_task(edit).map_err(said)?;
+            run_event(vault, "task.created", &task.id);
+            json!({ "ok": true, "task": task })
         }
         "update_task_status" => {
             let edit = TaskEdit { id: text("taskId"), status: text("status"), ..Default::default() };

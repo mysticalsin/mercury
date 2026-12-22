@@ -128,14 +128,14 @@ impl Found {
 
 /// One item, ready to be saved as a note.
 #[derive(Debug, Clone, Default)]
-struct Text {
-    title: String,
-    folder: String,
-    body: String,
-    tags: Vec<String>,
-    category: &'static str,
-    created: Option<String>,
-    updated: Option<String>,
+pub struct Text {
+    pub title: String,
+    pub folder: String,
+    pub body: String,
+    pub tags: Vec<String>,
+    pub category: &'static str,
+    pub created: Option<String>,
+    pub updated: Option<String>,
 }
 
 trait Source {
@@ -331,6 +331,21 @@ fn progress_file(vault: &WorkspaceVault, id: &str) -> PathBuf {
     vault.state_dir().join(format!("sync-{id}.json"))
 }
 
+fn load_progress(vault: &WorkspaceVault, id: &str) -> Progress {
+    let identity = vault.load_manifest().id;
+    let saved: Option<Progress> = fs::read(progress_file(vault, id)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    saved.filter(|p| p.vault == identity).unwrap_or(Progress { vault: identity, ..Default::default() })
+}
+
+fn save_progress(vault: &WorkspaceVault, id: &str, progress: &Progress) -> Result<()> {
+    Ok(atomic_write(&progress_file(vault, id), &serde_json::to_vec(progress).map_err(ConnectorError::failed)?)?)
+}
+
+/// The notes that came from one app or account, by their reference there.
+fn copies_of(vault: &WorkspaceVault, id: &str) -> HashMap<String, NoteItem> {
+    vault.load_notes().into_iter().filter(|n| n.source_app.as_deref() == Some(id)).filter_map(|n| Some((n.source_ref.clone()?, n))).collect()
+}
+
 /// Holds off a second sync, also one in another Mercury window.
 fn alone(vault: &WorkspaceVault) -> Result<fs::File> {
     let file = fs::File::options().create(true).truncate(false).write(true).open(vault.state_dir().join("connectors.lock"))?;
@@ -449,16 +464,10 @@ pub fn sync_connector(vault: &WorkspaceVault, id: &str, path: Option<&str>) -> R
 fn run(vault: &WorkspaceVault, config: &ConnectorConfig) -> Result<SyncConnectorReport> {
     let id = config.id.as_str();
     let name = meta(id)?.name;
-    let file = progress_file(vault, id);
-    let identity = vault.load_manifest().id;
-    let mut progress: Progress = fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    if progress.vault != identity {
-        progress = Progress { vault: identity, ..Default::default() };
-    }
+    let mut progress = load_progress(vault, id);
     // Taken before reading, so a change made meanwhile is read next time.
     let watermark = config.watermark();
-    let copies: HashMap<String, NoteItem> =
-        vault.load_notes().into_iter().filter(|n| n.source_app.as_deref() == Some(id)).filter_map(|n| Some((n.source_ref.clone()?, n))).collect();
+    let copies = copies_of(vault, id);
     let mut report = SyncConnectorReport { connector_id: id.into(), synced_at: now(), ..Default::default() };
     if !watermark.is_empty() && progress.watermark == watermark {
         report.unchanged = progress.items.len();
@@ -528,7 +537,7 @@ fn run(vault: &WorkspaceVault, config: &ConnectorConfig) -> Result<SyncConnector
     report.problems.extend(found.problems);
     report.problems.truncate(PER_REPORT);
     progress.watermark = if complete { watermark } else { String::new() };
-    atomic_write(&file, &serde_json::to_vec(&progress).map_err(ConnectorError::failed)?)?;
+    save_progress(vault, id, &progress)?;
 
     report.synced_notes = vault.load_notes().iter().filter(|n| n.source_app.as_deref() == Some(id)).count();
     report.message = format!("{} added, {} updated, {} removed.", report.added, report.updated, report.removed_stale);
@@ -539,6 +548,49 @@ fn run(vault: &WorkspaceVault, config: &ConnectorConfig) -> Result<SyncConnector
         report.message += &format!(" {} skipped.", counted(report.skipped, "item was", "items were"));
     }
     Ok(report)
+}
+
+/// What an account has sent before: reference to the stamp it had.
+pub fn account_items(vault: &WorkspaceVault, id: &str) -> BTreeMap<String, String> {
+    load_progress(vault, id).items.into_iter().map(|(reference, seen)| (reference, seen.stamp)).collect()
+}
+
+/// Saves what an account sent, as reference, stamp and text, and moves the copies of what is
+/// `gone` there to the trash.
+pub fn save_account_items(vault: &WorkspaceVault, id: &str, name: &str, items: Vec<(String, String, Text)>, gone: &[String]) -> Result<SyncConnectorReport> {
+    let mut progress = load_progress(vault, id);
+    let copies = copies_of(vault, id);
+    let mut report = SyncConnectorReport { connector_id: id.into(), synced_at: now(), ..Default::default() };
+    for (reference, stamp, text) in items {
+        let written = progress.items.get(&reference).map(|s| s.text.clone()).unwrap_or_default();
+        let (text, change) = save(vault, id, &reference, text, copies.get(&reference), &written)?;
+        match change {
+            Change::Added => report.added += 1,
+            Change::Updated => report.updated += 1,
+            Change::None => report.unchanged += 1,
+        }
+        progress.items.insert(reference, Seen { stamp, text });
+    }
+    for reference in gone {
+        if let Some(note) = copies.get(reference) {
+            report.removed_stale += usize::from(vault.trash_note(&note.id, name)?);
+        }
+        progress.items.remove(reference);
+    }
+    save_progress(vault, id, &progress)?;
+    report.synced_notes = copies_of(vault, id).len();
+    report.message = format!("{} added, {} updated, {} removed.", report.added, report.updated, report.removed_stale);
+    Ok(report)
+}
+
+/// Forgets an account and moves its copies to the trash.
+pub fn remove_account_items(vault: &WorkspaceVault, id: &str, name: &str) -> Result<usize> {
+    let mut removed = 0;
+    for note in copies_of(vault, id).values() {
+        removed += usize::from(vault.trash_note(&note.id, name)?);
+    }
+    let _ = fs::remove_file(progress_file(vault, id));
+    Ok(removed)
 }
 
 enum Change {

@@ -32,8 +32,8 @@ pub use alerts::{
     save_onboarding_state, snooze_alert, update_alert_preferences,
 };
 pub use connectors::{
-    ConnectorDescriptor, ConnectorError, ConnectorUpdateInput, SyncConnectorReport, disconnect_connector, list_connectors, sync_connector,
-    update_connector,
+    ConnectorDescriptor, ConnectorError, ConnectorUpdateInput, SyncConnectorReport, Text as SourceText, account_items,
+    disconnect_connector, list_connectors, remove_account_items, save_account_items, sync_connector, update_connector,
 };
 pub use archive::{Export, ZipImportReport};
 pub use crypto::{decrypt_note_body, encrypt_note_body};

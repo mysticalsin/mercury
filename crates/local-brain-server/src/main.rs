@@ -85,7 +85,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Init { name } => {
             let vault = WorkspaceVault::open_or_init(&vault_dir, &name)?;
-            let ov = vault.overview();
+            let ov = vault.overview(false);
             println!(
                 "Rain Local Brain ready at {} ({} notes, {} tasks, {} orbs, {} skills).",
                 ov.workspace_path,
@@ -107,7 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Doctor => {
             let vault = WorkspaceVault::open_or_init(&vault_dir, "Rain Local Brain")?;
-            let ov = vault.overview();
+            let ov = vault.overview(false);
             let clients = detect_clients(
                 &bin,
                 &vault.root().display().to_string(),
@@ -117,8 +117,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("=== Rain Local Brain Doctor ===");
             println!("Vault   : {}", ov.workspace_path);
             println!(
-                "Health  : {}% ({}) | {} notes | {} tasks | {} orbs | {} skills | {} unlinked mentions",
-                ov.health.score,
+                "Health  : {} ({}) | {} notes | {} tasks | {} orbs | {} skills | {} unlinked mentions",
+                ov.health.score.map_or("no notes yet".into(), |s| format!("{s}%")),
                 ov.health.status,
                 ov.notes.len(),
                 ov.tasks.len(),

@@ -110,6 +110,9 @@ pub fn add_routing_rule(
         }
         _ => return Err("A rule matches a folder, tag, source, keyword or department.".into()),
     };
+    if !matches!(input.push_mode.as_str(), "meeting_notes" | "table") {
+        return Err("A rule sends text as notes or as a table.".into());
+    }
     let rule = DepartmentRoutingRule {
         id: format!("rule_{}", &Uuid::new_v4().simple().to_string()[..8]),
         name: name.to_string(),

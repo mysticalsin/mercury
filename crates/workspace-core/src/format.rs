@@ -12,11 +12,11 @@ use uuid::Uuid;
 
 #[derive(Debug, Error)]
 pub enum FormatError {
-    #[error("io error: {0}")]
+    #[error("A file in the vault could not be read or written: {0}")]
     Io(#[from] std::io::Error),
-    #[error("yaml error: {0}")]
+    #[error("The settings at the top of this file cannot be read: {0}")]
     Yaml(#[from] serde_yaml_ng::Error),
-    #[error("invalid path outside workspace: {0}")]
+    #[error("This path is not inside the vault: {0}")]
     UnsafePath(String),
     #[error("{0}")]
     Validation(String),
