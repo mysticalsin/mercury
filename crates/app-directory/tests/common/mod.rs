@@ -51,6 +51,10 @@ pub struct Mock {
     pub scope_missing: bool,
     /// Lists its tools whoever asks, and only checks the token when one runs.
     pub lists_to_anyone: bool,
+    /// Lists its tools to anyone and asks for a sign-in when one runs.
+    pub asks_late: bool,
+    /// Answers 400 instead of 404 to a session it does not know, as many servers do.
+    pub vague_sessions: bool,
     /// Repeats the credential in every explanation.
     pub chatty: bool,
     /// One address in the metadata that points away from this computer.
@@ -77,6 +81,8 @@ pub struct Mock {
 #[derive(Clone)]
 pub struct Vendor {
     pub base: String,
+    /// For redirect addresses that name a port.
+    pub port: u16,
     state: Arc<Mutex<Mock>>,
 }
 
@@ -102,6 +108,8 @@ impl Vendor {
             header_changed: false,
             scope_missing: false,
             lists_to_anyone: false,
+            asks_late: false,
+            vague_sessions: false,
             chatty: false,
             elsewhere: None,
             addresses: vec![],
@@ -120,8 +128,10 @@ impl Vendor {
             refreshes: 0,
             count: 0,
         };
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let vendor = Self {
             base,
+            port: free.local_addr().unwrap().port(),
             state: Arc::new(Mutex::new(mock)),
         };
         let router = Router::new()
@@ -162,19 +172,29 @@ impl Vendor {
                 .extend(extra.as_object().unwrap().clone());
             method
         };
+        let own = |id: &str, redirect: &str| {
+            method(
+                id,
+                json!({
+                    "auth": { "type": "oauth", "own_client": true, "endpoints": { "authorize": format!("{base}/authorize"), "token": format!("{base}/token"), "revoke": format!("{base}/revoke") }, "scopes": ["files"], "extra": { "prompt": "consent" }, "redirect": redirect },
+                    "fields": [{ "id": "client_id", "label": "id", "kind": "text" }, secret("client_secret")],
+                }),
+            )
+        };
         serde_json::from_value(json!({ "apps": [{ "name": "Acme Desk", "category": "Test", "methods": [
             method("mcp", json!({ "kind": "mcp", "url": format!("{base}/mcp"), "auth": { "type": "oauth" }, "probe": null })),
             method("called", json!({ "kind": "mcp", "url": format!("{base}/mcp"), "auth": { "type": "oauth" }, "probe": { "tool": "look" } })),
             method("renamed", json!({ "kind": "mcp", "url": format!("{base}/mcp"), "auth": { "type": "oauth" }, "probe": { "tool": "gone" } })),
             method("key", json!({ "auth": { "type": "key", "headers": { "X-Key": "{token}" } }, "fields": [secret("token")], "writes": ["POST /drafts"], "get": "https://example.com/keys" })),
+            method("basic", json!({ "auth": { "type": "basic", "user": "{token}", "password": "x" }, "fields": [secret("token")] })),
             method("path", json!({ "url": format!("{base}/api/bot{{token}}"), "auth": { "type": "key", "headers": {} }, "fields": [secret("token")], "reads": ["GET /me"], "probe": { "path": "/me", "expect": { "/ok": true } } })),
             method("client", json!({ "auth": { "type": "client_credentials", "token": format!("{base}/token") }, "fields": [{ "id": "client_id", "label": "id", "kind": "text" }, secret("client_secret")] })),
             method("client_header", json!({ "auth": { "type": "client_credentials", "token": format!("{base}/token"), "header": "X-Access" }, "fields": [{ "id": "client_id", "label": "id", "kind": "text" }, secret("client_secret")] })),
-            method("own", json!({
-                "auth": { "type": "oauth", "own_client": true, "endpoints": { "authorize": format!("{base}/authorize"), "token": format!("{base}/token"), "revoke": format!("{base}/revoke") }, "scopes": ["files"], "extra": { "prompt": "consent" }, "redirect": "http://localhost:0/callback" },
-                "fields": [{ "id": "client_id", "label": "id", "kind": "text" }, secret("client_secret")],
-            })),
+            own("own", "http://localhost:0/callback"),
+            own("fixed", &format!("http://localhost:{}/callback", self.port)),
             method("form", json!({ "url": format!("{base}/api/form"), "auth": { "type": "form", "field": "job", "credentials": { "user": "{user}", "secret": "{secret}" } }, "fields": [secret("user"), secret("secret")], "probe": { "body": { "type": "get" }, "expect": { "/code": 200 } } })),
+        ] }, { "name": "Other Desk", "category": "Test", "methods": [
+            own("fixed_too", &format!("http://127.0.0.1:{}/callback", self.port)),
         ] }] }))
         .unwrap()
     }
@@ -492,7 +512,8 @@ async fn mcp(
                 json!({ "content": [{ "type": "text", "text": "sign in" }], "isError": true });
             return Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })).into_response();
         }
-        if !known && !mock.lists_to_anyone {
+        let asks = !mock.lists_to_anyone && !(mock.asks_late && method != "tools/call");
+        if !known && asks {
             let challenge = format!(
                 "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"tools\"",
                 vendor.base
@@ -536,6 +557,10 @@ async fn mcp(
                 return (StatusCode::BAD_REQUEST, "Bad Request: no session").into_response();
             }
             _ if !vendor.mock().sessions.contains(&header("mcp-session-id")) => {
+                if vendor.mock().vague_sessions {
+                    let words = "Bad Request: No valid session ID provided";
+                    return json_error(StatusCode::BAD_REQUEST, -32000, words);
+                }
                 return StatusCode::NOT_FOUND.into_response();
             }
             _ if header("mcp-protocol-version") != "2025-06-18" => {
@@ -693,7 +718,9 @@ async fn api(
                 header("authorization") == format!("Bearer {t}")
                     || (header("x-access") == *t && header("authorization").is_empty())
             });
-            if header("x-key") != KEY && !bearer {
+            let basic =
+                header("authorization") == format!("Basic {}", STANDARD.encode(format!("{KEY}:x")));
+            if header("x-key") != KEY && !bearer && !basic {
                 return (
                     StatusCode::UNAUTHORIZED,
                     Json(json!({ "message": "bad key" })),
@@ -710,6 +737,7 @@ async fn api(
     match path.as_str() {
         "me" => Json(json!({ "ok": true, "name": "Ada" })).into_response(),
         "echo" => Json(json!({ "method": verb.as_str(), "query": query, "key": header("x-key"), "accept": header("accept") })).into_response(),
+        "headers" => header("authorization").into_response(),
         "closed" => (StatusCode::UNAUTHORIZED, Json(json!({ "message": "not for this key" }))).into_response(),
         "missing" => (StatusCode::NOT_FOUND, Json(json!({ "message": "no such item" }))).into_response(),
         "busy" => (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "7")], "").into_response(),

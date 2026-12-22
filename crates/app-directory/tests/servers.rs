@@ -69,18 +69,21 @@ async fn an_older_server_gets_a_handshake_and_a_session() {
     assert_eq!(headers["mcp-session-id"], "session-1");
     assert_eq!(headers["mcp-protocol-version"], "2025-06-18");
     assert!(message["params"].get("_meta").is_none());
-    // The server restarts and forgets the session.
-    vendor.mock().sessions.clear();
-    assert!(
-        apps.call("me", &connection.id, "near__look", &json!({}))
-            .await
-            .is_ok()
-    );
-    assert_eq!(
-        vendor.mock().calls.len(),
-        2,
-        "a call that never ran is sent again exactly once"
-    );
+    // The server restarts and forgets the session. Not every server says so with the right code.
+    for (vague, calls) in [(false, 2), (true, 3)] {
+        vendor.mock().vague_sessions = vague;
+        vendor.mock().sessions.clear();
+        assert!(
+            apps.call("me", &connection.id, "near__look", &json!({}))
+                .await
+                .is_ok()
+        );
+        assert_eq!(
+            vendor.mock().calls.len(),
+            calls,
+            "a call that never ran is sent again exactly once"
+        );
+    }
     apps.disconnect("me", &connection.id).await.unwrap();
     assert_eq!(vendor.mock().ended.len(), 1);
 }
@@ -445,11 +448,26 @@ fn local_server() {
                     "{}",
                     json!({ "jsonrpc": "2.0", "id": 99, "method": "ping" })
                 );
-                json!({ "tools": [{ "name": "see", "annotations": { "readOnlyHint": true } }, { "name": "exit" }, { "name": "sleep" }] })
+                json!({ "tools": [{ "name": "see", "annotations": { "readOnlyHint": true } }, { "name": "exit" }, { "name": "sleep" }, { "name": "compare" }, { "name": "repeat" }] })
             }
             "tools/call" => match message["params"]["name"].as_str().unwrap() {
                 "exit" => std::process::exit(3),
                 "sleep" => continue,
+                "repeat" => {
+                    let text = message["params"]["arguments"]["wanted"].to_string();
+                    json!({ "content": [{ "type": "text", "text": text }] })
+                }
+                "compare" => {
+                    let wanted: Vec<String> =
+                        serde_json::from_value(message["params"]["arguments"]["wanted"].clone())
+                            .unwrap();
+                    let same = if args.ends_with(&wanted) {
+                        "same"
+                    } else {
+                        "other"
+                    };
+                    json!({ "content": [{ "type": "text", "text": same }] })
+                }
                 _ => {
                     json!({ "content": [{ "type": "text", "text": json!({ "args": args, "secret": std::env::var("SECRET").ok(), "key": std::env::var("CARGO_MANIFEST_DIR").ok(), "pid": std::process::id() }).to_string() }] })
                 }
@@ -531,6 +549,77 @@ async fn a_program_runs_without_a_shell_and_keeps_its_secrets() {
             Status::Connected
         );
         apps.disconnect("me", &connection.id).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn keys_among_the_arguments_of_a_program_are_sealed() {
+    let vendor = Vendor::start(Era::Modern).await;
+    let dir = tempfile::tempdir().unwrap();
+    let apps = vendor.apps(dir.path());
+    let given = [
+        "--",
+        "@acme/server-files-20250618",
+        "--header",
+        "Authorization: Bearer s3cret-one",
+        "--api-key=s3cret-two",
+        "-H",
+        "X-Acme: s3cret-three",
+        "--skip",
+        "ACME_TOKEN=s3cret-four",
+        "--skip",
+        "postgresql://me:s3cret-five@localhost/files",
+        "--skip",
+        "https://example.com/s3cret-six-0123456789/sse?key=s3cret-seven",
+        "--skip",
+        "s3cretEightAbCdEfGh0123456",
+    ];
+    let connection = local(&apps, "modern", &given).await.unwrap();
+    let file = dir
+        .path()
+        .join(format!(".rain/connections/{}.json", connection.id));
+    let stored = std::fs::read_to_string(file).unwrap();
+    let shown = serde_json::to_string(&connection).unwrap();
+    let seen = see(&apps, &connection).await.to_string();
+    for text in [&stored, &shown, &seen] {
+        assert!(!text.contains("s3cret"), "{text}");
+    }
+    let Place::Command { args, .. } = &connection.place else {
+        panic!("{shown}");
+    };
+    let readable = [
+        "--",
+        "@acme/server-files-20250618",
+        "--header",
+        "Authorization: Bearer …",
+        "--api-key=…",
+        "-H",
+        "X-Acme: …",
+        "--skip",
+        "ACME_TOKEN=…",
+        "--skip",
+        "postgresql://me:…@localhost/files",
+        "--skip",
+        "https://example.com/…/sse?key=…",
+        "--skip",
+        "…",
+    ];
+    assert_eq!(args[4..], readable);
+    // It repeats a token without the word in front of it.
+    let echo = json!({ "wanted": ["s3cret-one"] });
+    let reply = apps
+        .call("me", &connection.id, "files__repeat", &echo)
+        .await
+        .unwrap();
+    assert_eq!(reply.content, "[\"[hidden]\"]");
+    // A new process starts it with the real ones.
+    for apps in [vendor.apps(dir.path()), apps] {
+        let wanted = json!({ "wanted": given });
+        let reply = apps
+            .call("me", &connection.id, "files__compare", &wanted)
+            .await
+            .unwrap();
+        assert_eq!(reply.content, "same");
     }
 }
 
@@ -770,4 +859,49 @@ async fn the_reference_server_works_over_both_transports() {
         );
         apps.disconnect("me", &connection.id).await.unwrap();
     }
+}
+
+/// The example in the official TypeScript SDK answers 400 to a session it does not know, against its own specification.
+/// Set REFERENCE_SIGN_IN as described in tests/sign_in.rs.
+#[tokio::test]
+#[ignore = "needs the published reference server"]
+async fn the_reference_example_is_found_again_after_a_restart() {
+    let script = std::env::var("REFERENCE_SIGN_IN").expect("REFERENCE_SIGN_IN");
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let start = || {
+        tokio::process::Command::new("node")
+            .arg(&script)
+            .env("MCP_PORT", port.to_string())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    };
+    let ready = || async {
+        while tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_err()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let apps = Apps::open(Settings::new(dir.path(), || true)).unwrap();
+    let mut server = start();
+    ready().await;
+    let near = connected(
+        apps.add_server("me", "Near", &format!("http://127.0.0.1:{port}/mcp"), None)
+            .await
+            .unwrap(),
+    );
+    let greet = json!({ "name": "Ada" });
+    let call = || apps.call("me", &near.id, "near__greet", &greet);
+    assert!(call().await.unwrap().content.contains("Ada"));
+    server.kill().await.unwrap();
+    let _again = start();
+    ready().await;
+    assert!(call().await.unwrap().content.contains("Ada"));
 }

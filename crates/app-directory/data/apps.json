@@ -953,7 +953,7 @@
           "kind": "mcp",
           "url": "https://mcp.hibob.com/mcp/public",
           "auth": {"type": "oauth"},
-          "docs": "https://apidocs.hibob.com/changelog/developer-docs-update-bob-mcp-server-now-uses-oauth",
+          "docs": "https://apidocs.hibob.com/docs/hibob-mcp-connector",
           "note": "A Bob administrator turns the MCP server on first. HiBob lists ChatGPT, Claude and Cursor as supported, so it may refuse Mercury."
         },
         {
@@ -1522,7 +1522,8 @@
           "kind": "mcp",
           "url": "https://mcp.app-us1.com/http",
           "auth": {"type": "oauth"},
-          "docs": "https://developers.activecampaign.com/page/mcp"
+          "docs": "https://developers.activecampaign.com/page/mcp",
+          "note": "Only an ActiveCampaign administrator can set up the connection."
         }
       ]
     },
