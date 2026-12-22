@@ -1,0 +1,211 @@
+// @vitest-environment node
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type Heard, type Meeting, Refused, dictate, recordMeeting, speech, transcribeFile } from "./audio";
+
+const RATE = 48_000;
+
+/** The audio thread's end of the port. */
+let port: { onmessage: ((event: { data: object }) => void) | null; postMessage: (message: object) => void };
+let muted: boolean[];
+let track: { stop: ReturnType<typeof vi.fn>; onended: (() => void) | null };
+let requests: { method: string; path: string; query: URLSearchParams; body: unknown; headers: Record<string, string> }[];
+let answer: (method: string, path: string) => object;
+
+/** A quarter second of sound arrives. */
+const sound = (samples = RATE / 4) => port.onmessage?.({ data: { pcm: new Int16Array(samples).buffer } });
+const sent = (path: string) => requests.filter((r) => r.path.endsWith(path));
+
+beforeEach(() => {
+  muted = [];
+  requests = [];
+  track = { stop: vi.fn(), onended: null };
+  answer = (_, path) => ({ id: "abc", status: path.startsWith("meetings") ? "recording" : "listening", text: "Hello." });
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    const { pathname, searchParams } = new URL(url, "http://127.0.0.1");
+    const path = pathname.replace("/api/voice/", "");
+    const headers = init.headers as Record<string, string>;
+    requests.push({ method: init.method!, path, query: searchParams, body: init.body, headers });
+    const body = answer(init.method!, path) as { refuse?: number };
+    return new Response(JSON.stringify(body), { status: body.refuse ?? 200 });
+  });
+  const getUserMedia = vi.fn(async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }));
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
+  const node = { connect: (next: unknown) => next };
+  vi.stubGlobal("AudioContext", class {
+    sampleRate = RATE;
+    state = "running";
+    destination = node;
+    audioWorklet = { addModule: async () => {} };
+    resume = async () => {};
+    close = async () => void (this.state = "closed");
+    createMediaStreamSource = () => node;
+  });
+  vi.stubGlobal("AudioWorkletNode", class {
+    connect = node.connect;
+    port = (port = {
+      onmessage: null,
+      postMessage(message: object) {
+        muted.push((message as { muted: boolean }).muted);
+        queueMicrotask(() => port.onmessage?.({ data: { settled: true } }));
+      },
+    });
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe("dictation", () => {
+  it("streams the microphone in order and returns the final text", async () => {
+    const heard: Heard[] = [];
+    const dictation = await dictate({ language: "en" }, (h) => heard.push(h), () => {});
+    expect(JSON.parse(requests[0].body as string)).toEqual({ language: "en" });
+    sound();
+    await vi.waitFor(() => expect(heard).toHaveLength(1));
+    sound();
+    sound();
+    expect(await dictation.stop()).toBe("Hello.");
+    const audio = sent("dictation/abc/audio");
+    expect(audio.map((r) => [r.query.get("at"), r.query.get("rate")])).toEqual([["0", "48000"], ["250", "48000"], ["500", "48000"]]);
+    expect(audio.every((r) => r.headers["X-Mercury"] === "local")).toBe(true);
+    expect(requests.at(-1)!.path).toBe("dictation/abc/stop");
+    expect(track.stop).toHaveBeenCalled();
+  });
+
+  it("sends the same sound again after a broken connection, then everything that waited", async () => {
+    let broken = true;
+    const works = answer;
+    answer = (method, path) => {
+      if (path.endsWith("audio") && broken) throw new TypeError("connection lost");
+      return works(method, path);
+    };
+    const dictation = await dictate({}, () => {}, () => {});
+    sound();
+    await vi.waitFor(() => expect(sent("audio")).toHaveLength(1));
+    sound();
+    sound();
+    broken = false;
+    await dictation.stop();
+    const audio = sent("audio").map((r) => [r.query.get("at"), (r.body as ArrayBuffer).byteLength]);
+    expect(audio[0]).toEqual(["0", 24_000]);
+    expect(audio.at(-1)).toEqual(["0", 72_000]);
+  });
+
+  it("turns the microphone off and says why when the server refuses or disappears", async () => {
+    const lost = vi.fn();
+    const works = answer;
+    answer = (method, path) => (path.endsWith("audio") ? { refuse: 409, detail: "Choose a smaller model." } : works(method, path));
+    await dictate({}, () => {}, lost);
+    sound();
+    await vi.waitFor(() => expect(lost).toHaveBeenCalledWith(new Refused("Choose a smaller model.")));
+    expect(track.stop).toHaveBeenCalledTimes(1);
+    expect(requests.at(-1)).toMatchObject({ method: "DELETE", path: "dictation/abc" });
+
+    vi.useFakeTimers();
+    answer = (method, path) => {
+      if (path.endsWith("audio")) throw new TypeError("connection lost");
+      return works(method, path);
+    };
+    const gone = vi.fn();
+    await dictate({}, () => {}, gone);
+    sound();
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(gone).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(gone).toHaveBeenCalledTimes(1);
+    expect(track.stop).toHaveBeenCalledTimes(2);
+  });
+
+  it("explains a denied microphone and never starts a session for it", async () => {
+    const denied = Object.assign(new Error(), { name: "NotAllowedError" });
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: async () => Promise.reject(denied) } });
+    await expect(dictate({}, () => {}, () => {})).rejects.toThrow("may not use the microphone");
+    expect(requests).toEqual([]);
+  });
+
+  it("releases the microphone when the server cannot start", async () => {
+    answer = () => ({ refuse: 409, detail: "Download a speech model first." });
+    await expect(dictate({}, () => {}, () => {})).rejects.toThrow("Download a speech model first.");
+    expect(track.stop).toHaveBeenCalled();
+  });
+});
+
+describe("meetings", () => {
+  it("records as You, holds during a pause and stops after the last sound", async () => {
+    const recording = await recordMeeting({ title: "Weekly" }, () => {}, () => {});
+    sound();
+    await recording.pause();
+    expect(muted).toEqual([true]);
+    await recording.resume();
+    expect(muted).toEqual([true, false]);
+    sound();
+    await recording.stop();
+    expect(requests.map((r) => r.path)).toEqual([
+      "meetings", "meetings/abc/audio", "meetings/abc/pause", "meetings/abc/resume", "meetings/abc/audio", "meetings/abc/stop",
+    ]);
+    // Time during the pause does not count.
+    expect(sent("audio").map((r) => [r.query.get("speaker"), r.query.get("at")])).toEqual([["you", "0"], ["you", "250"]]);
+    await expect(recording.stop()).rejects.toThrow("already ended");
+  });
+
+  it("turns the microphone off when the server ends the recording because of silence", async () => {
+    const states: Meeting[] = [];
+    await recordMeeting({}, (m) => states.push(m), () => {});
+    answer = () => ({ id: "abc", status: "transcribing", endedBy: "silence" });
+    sound();
+    await vi.waitFor(() => expect(states.at(-1)?.endedBy).toBe("silence"));
+    expect(track.stop).toHaveBeenCalled();
+  });
+
+  it("saves the recording when the microphone is unplugged", async () => {
+    const lost = vi.fn();
+    await recordMeeting({}, () => {}, lost);
+    track.onended?.();
+    expect(lost).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(requests.at(-1)!.path).toBe("meetings/abc/stop"));
+  });
+});
+
+it("decodes a sound file here and sends plain samples", async () => {
+  vi.stubGlobal("OfflineAudioContext", class {
+    decodeAudioData = async () => ({
+      numberOfChannels: 2,
+      sampleRate: 16_000,
+      getChannelData: (i: number) => Float32Array.from([i, 0.5, -1]),
+    });
+  });
+  expect(await transcribeFile(new Blob(["mp3"]), { language: "fr" })).toBe("Hello.");
+  expect(requests[0].query.toString()).toBe("rate=16000&language=fr");
+  expect([...new Int16Array(requests[0].body as ArrayBuffer)]).toEqual([16_383, 16_383, -32_767]);
+});
+
+it("reads and changes models and recordings on the local server", async () => {
+  answer = () => ({ models: [], meetings: [], text: "You: Hi" });
+  await speech.models();
+  await speech.download("large-v3-turbo");
+  await speech.stopDownload("large-v3-turbo");
+  await speech.deleteModel("large-v3-turbo");
+  await speech.meetings();
+  await speech.meeting("abc", 7);
+  expect(await speech.transcript("abc")).toBe("You: Hi");
+  await speech.recover("abc");
+  await speech.stopMeeting("abc");
+  await speech.deleteAudio("abc");
+  await speech.deleteMeeting("abc");
+  expect(requests.map((r) => `${r.method} ${r.path}${r.query.size ? `?${r.query}` : ""}`)).toEqual([
+    "GET models",
+    "POST models/large-v3-turbo/download",
+    "DELETE models/large-v3-turbo/download",
+    "DELETE models/large-v3-turbo",
+    "GET meetings",
+    "GET meetings/abc?after=7",
+    "GET meetings/abc/transcript",
+    "POST meetings/abc/recover",
+    "POST meetings/abc/stop",
+    "DELETE meetings/abc/audio",
+    "DELETE meetings/abc",
+  ]);
+});

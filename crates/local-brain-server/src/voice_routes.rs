@@ -1,0 +1,259 @@
+//! Speech over HTTP: models, clips, live dictation and meeting recordings.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, FromRef, Path, Query, State};
+use axum::http::{StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use voice::{Error, Format, Options, Shape, Speaker, Voice, audio};
+
+use crate::AppState;
+
+/// About 17 minutes of 16 kHz float audio.
+const CLIP: usize = 64 << 20;
+const FRAMES: usize = 4 << 20;
+
+/// Outside the vault, because models and recordings do not belong in an export or a synced folder.
+pub fn folder() -> PathBuf {
+    directories::ProjectDirs::from("dev", "rain", "mercury")
+        .map_or_else(|| PathBuf::from(".mercury"), |dirs| dirs.data_dir().to_path_buf())
+        .join("voice")
+}
+
+impl FromRef<AppState> for Arc<Voice> {
+    fn from_ref(state: &AppState) -> Self {
+        state.voice.clone()
+    }
+}
+
+/// Usable under any state that holds a [`Voice`].
+pub fn routes<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    Arc<Voice>: FromRef<S>,
+{
+    Router::new()
+        .route("/api/voice/models", get(models))
+        .route("/api/voice/models/{id}", delete(delete_model))
+        .route("/api/voice/models/{id}/download", post(download).delete(cancel_download))
+        .route("/api/voice/transcribe", post(transcribe).layer(DefaultBodyLimit::max(CLIP)))
+        .route("/api/voice/dictation", post(dictate))
+        .route("/api/voice/dictation/{id}", get(dictation).delete(cancel_dictation))
+        .route("/api/voice/dictation/{id}/audio", post(hear).layer(DefaultBodyLimit::max(FRAMES)))
+        .route("/api/voice/dictation/{id}/stop", post(finish_dictation))
+        .route("/api/voice/meetings", get(meetings).post(start_meeting))
+        .route("/api/voice/meetings/{id}", get(meeting).delete(delete_meeting))
+        .route("/api/voice/meetings/{id}/transcript", get(transcript))
+        .route("/api/voice/meetings/{id}/audio", post(append).delete(delete_audio).layer(DefaultBodyLimit::max(FRAMES)))
+        .route("/api/voice/meetings/{id}/pause", post(pause))
+        .route("/api/voice/meetings/{id}/resume", post(resume))
+        .route("/api/voice/meetings/{id}/stop", post(stop))
+        .route("/api/voice/meetings/{id}/recover", post(recover))
+}
+
+struct Refusal(Error);
+
+impl From<Error> for Refusal {
+    fn from(error: Error) -> Self {
+        Self(error)
+    }
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        let status = StatusCode::from_u16(self.0.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        (status, Json(json!({ "detail": self.0.to_string() }))).into_response()
+    }
+}
+
+type Answer = Result<Json<Value>, Refusal>;
+type Speech = State<Arc<Voice>>;
+
+fn answer(value: impl serde::Serialize) -> Answer {
+    serde_json::to_value(value).map(Json).map_err(|e| Refusal(Error::Failed(e.to_string())))
+}
+
+fn query<T: DeserializeOwned>(uri: &Uri) -> Result<T, Refusal> {
+    Query::try_from_uri(uri).map(|q| q.0).map_err(|e| Refusal(Error::Invalid(format!("Check the request: {}.", e.body_text()))))
+}
+
+fn body<T: DeserializeOwned + Default>(bytes: &Bytes) -> Result<T, Refusal> {
+    if bytes.is_empty() {
+        return Ok(T::default());
+    }
+    serde_json::from_slice(bytes).map_err(|e| Refusal(Error::Invalid(format!("Check the request: {e}."))))
+}
+
+/// File work stays off the threads that answer requests.
+async fn blocking<T: serde::Serialize + Send + 'static>(
+    work: impl FnOnce() -> voice::Result<T> + Send + 'static,
+) -> Answer {
+    answer(tokio::task::spawn_blocking(work).await.map_err(|e| Error::Failed(e.to_string()))??)
+}
+
+/// How the bytes of a request are to be read. Without a rate they are a WAV file.
+#[derive(Deserialize)]
+struct Pcm {
+    rate: Option<u32>,
+    #[serde(default = "one")]
+    channels: u16,
+    #[serde(default = "sixteen")]
+    format: Format,
+    /// Where this audio starts, in milliseconds of sound without pauses. Makes a repeated request harmless.
+    at: Option<u64>,
+}
+
+fn one() -> u16 {
+    1
+}
+
+fn sixteen() -> Format {
+    Format::S16
+}
+
+impl Pcm {
+    fn shape(&self) -> voice::Result<Shape> {
+        let rate = self.rate.ok_or_else(|| Error::Invalid("Say which sample rate the audio has.".into()))?;
+        Ok(Shape { rate, channels: self.channels, format: self.format })
+    }
+}
+
+async fn models(State(voice): Speech) -> Answer {
+    blocking(move || Ok(json!({ "models": voice.models.list() }))).await
+}
+
+async fn download(State(voice): Speech, Path(id): Path<String>) -> Answer {
+    answer(voice.models.download(&id)?)
+}
+
+async fn cancel_download(State(voice): Speech, Path(id): Path<String>) -> Answer {
+    answer(voice.models.cancel(&id).await?)
+}
+
+async fn delete_model(State(voice): Speech, Path(id): Path<String>) -> Answer {
+    answer(voice.models.delete(&id).await?)
+}
+
+#[derive(Deserialize)]
+struct Listen {
+    model: Option<String>,
+    #[serde(default = "auto")]
+    language: String,
+}
+
+impl Default for Listen {
+    fn default() -> Self {
+        Self { model: None, language: auto() }
+    }
+}
+
+fn auto() -> String {
+    "auto".into()
+}
+
+async fn transcribe(State(voice): Speech, uri: Uri, bytes: Bytes) -> Answer {
+    let (listen, pcm): (Listen, Pcm) = (query(&uri)?, query(&uri)?);
+    let speech = tokio::task::spawn_blocking(move || match pcm.rate {
+        Some(_) => audio::speech(pcm.shape()?, &bytes),
+        None => audio::wav(&bytes).and_then(|(shape, data)| audio::speech(shape, data)),
+    });
+    let speech = speech.await.map_err(|e| Error::Failed(e.to_string()))??;
+    let spans = voice.transcribe(listen.model.as_deref(), &listen.language, speech).await?;
+    answer(json!({ "text": voice::engine::join(&spans), "spans": spans }))
+}
+
+async fn dictate(State(voice): Speech, bytes: Bytes) -> Answer {
+    let listen: Listen = body(&bytes)?;
+    answer(voice.dictate(listen.model.as_deref(), &listen.language)?.heard())
+}
+
+async fn dictation(State(voice): Speech, Path(id): Path<String>) -> Answer {
+    answer(voice.dictation(&id)?.heard())
+}
+
+async fn hear(State(voice): Speech, Path(id): Path<String>, uri: Uri, bytes: Bytes) -> Answer {
+    let pcm: Pcm = query(&uri)?;
+    let shape = pcm.shape()?;
+    blocking(move || voice.dictation(&id)?.push(shape, &bytes, pcm.at)).await
+}
+
+async fn finish_dictation(State(voice): Speech, Path(id): Path<String>) -> Answer {
+    answer(voice.dictation(&id)?.finish().await?)
+}
+
+async fn cancel_dictation(State(voice): Speech, Path(id): Path<String>) -> Answer {
+    let dictation = voice.dictation(&id)?;
+    dictation.cancel();
+    answer(dictation.heard())
+}
+
+async fn meetings(State(voice): Speech) -> Answer {
+    blocking(move || Ok(json!({ "meetings": voice.meetings.list() }))).await
+}
+
+async fn start_meeting(State(voice): Speech, bytes: Bytes) -> Answer {
+    let options: Options = body(&bytes)?;
+    blocking(move || voice.meetings.start(options)).await
+}
+
+#[derive(Deserialize)]
+struct After {
+    /// Lines the caller already has.
+    #[serde(default)]
+    after: usize,
+}
+
+async fn meeting(State(voice): Speech, Path(id): Path<String>, uri: Uri) -> Answer {
+    let after = query::<After>(&uri)?.after;
+    blocking(move || {
+        let (meeting, lines) = voice.meetings.get(&id)?;
+        Ok(json!({ "meeting": meeting, "lines": lines.get(after..).unwrap_or_default() }))
+    })
+    .await
+}
+
+async fn transcript(State(voice): Speech, Path(id): Path<String>) -> Answer {
+    blocking(move || Ok(json!({ "text": voice::transcript(&voice.meetings.get(&id)?.1) }))).await
+}
+
+#[derive(Deserialize)]
+struct Source {
+    speaker: Speaker,
+}
+
+async fn append(State(voice): Speech, Path(id): Path<String>, uri: Uri, bytes: Bytes) -> Answer {
+    let (source, pcm): (Source, Pcm) = (query(&uri)?, query(&uri)?);
+    let shape = pcm.shape()?;
+    blocking(move || voice.meetings.append(&id, source.speaker, shape, &bytes, pcm.at)).await
+}
+
+async fn delete_audio(State(voice): Speech, Path(id): Path<String>) -> Answer {
+    blocking(move || voice.meetings.delete_audio(&id)).await
+}
+
+async fn delete_meeting(State(voice): Speech, Path(id): Path<String>) -> Answer {
+    blocking(move || voice.meetings.delete(&id).map(|()| json!({ "ok": true }))).await
+}
+
+async fn pause(State(voice): Speech, Path(id): Path<String>) -> Answer {
+    blocking(move || voice.meetings.pause(&id)).await
+}
+
+async fn resume(State(voice): Speech, Path(id): Path<String>) -> Answer {
+    blocking(move || voice.meetings.resume(&id)).await
+}
+
+async fn stop(State(voice): Speech, Path(id): Path<String>) -> Answer {
+    blocking(move || voice.meetings.stop(&id)).await
+}
+
+async fn recover(State(voice): Speech, Path(id): Path<String>) -> Answer {
+    blocking(move || voice.meetings.recover(&id)).await
+}

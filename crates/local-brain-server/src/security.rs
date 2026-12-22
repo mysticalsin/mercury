@@ -102,7 +102,7 @@ fn apply_cors_and_headers(headers: &mut axum::http::HeaderMap, origin: Option<&s
         );
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("Content-Type, Authorization, X-Rain-Local-Token"),
+            HeaderValue::from_static("Content-Type, Authorization, X-Rain-Local-Token, X-Mercury"),
         );
     }
     headers.insert(

@@ -11,6 +11,7 @@ pub mod oauth;
 pub mod privacy;
 pub mod routes_gateway;
 pub mod security;
+pub mod voice_routes;
 
 pub use guard::secrets as keychain;
 
@@ -54,6 +55,7 @@ pub struct AppState {
     pub public_url: String,
     registry: OpenRegistry,
     pub pending_oauth: PendingOAuthStore,
+    pub voice: Arc<voice::Voice>,
 }
 
 impl AppState {
@@ -64,6 +66,7 @@ impl AppState {
             public_url,
             registry: Arc::default(),
             pending_oauth: new_pending_oauth_store(),
+            voice: voice::Voice::open(voice_routes::folder()),
         }
     }
 
@@ -122,6 +125,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         // Live Streamable HTTP MCP Endpoint (JSON-RPC 2.0)
         .route("/mcp", post(api_mcp_rpc))
         .merge(routes_gateway::gateway_router())
+        .merge(voice_routes::routes())
         .with_state(state)
         .layer(middleware::from_fn(security::local_security_middleware));
 
