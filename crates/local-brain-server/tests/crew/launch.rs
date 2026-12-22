@@ -156,3 +156,13 @@ async fn serve_offers_the_workspace_next_to_the_vault() {
     assert!(!inside(&vault));
     program.terminate();
 }
+
+#[cfg(unix)]
+#[test]
+fn serve_refuses_a_vault_that_would_hold_the_workspace_file() {
+    let home = tempfile::tempdir().unwrap();
+    let run = command(home.path(), &["--vault", ".", "serve", "--port", "0"]).stderr(Stdio::piped()).output().unwrap();
+    assert!(!run.status.success() && run.stdout.is_empty());
+    let message = String::from_utf8_lossy(&run.stderr).to_string();
+    assert!(message.contains("Error: \"Choose a vault outside the application support folder.\""), "{message}");
+}
