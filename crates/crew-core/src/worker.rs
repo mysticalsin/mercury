@@ -261,9 +261,11 @@ impl Worker {
             Task::Work(work) => {
                 let cancel = cancel.clone();
                 runtime.spawn(async move {
+                    // Biased, so work that finishes just after a stop is not continued.
                     tokio::select! {
-                        result = work => { let _ = sender.send(Outcome::Work(result)); }
+                        biased;
                         () = cancel.cancelled() => {}
+                        result = work => { let _ = sender.send(Outcome::Work(result)); }
                     }
                 });
             }

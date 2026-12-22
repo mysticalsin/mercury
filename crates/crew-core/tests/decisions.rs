@@ -109,7 +109,9 @@ fn an_edited_or_different_card_is_never_replaced() {
     let c = Crew::new();
     let schedule = c.schedule("/draft Note | Review");
     let first = c.advance(&c.occurrence(&schedule, None));
-    let edited = c.entry(c.respond(&first, "edit", json!({"name": "Mine", "text": "Changes under review"})));
+    // Saved unchanged, so only the edit itself shows that a person is working on it.
+    let edited = c.entry(c.respond(&first, "edit", json!({"name": "Note", "text": "Review"})));
+    assert_eq!(edited.get("proposal"), first.get("proposal"));
     assert!(!crew_core::schedule_review::eligible(&edited, &schedule));
     assert!(crew_core::schedule_review::eligible(&first, &schedule));
     let second = c.advance(&c.occurrence(&schedule, Some(&edited)));

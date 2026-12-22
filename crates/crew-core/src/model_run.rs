@@ -159,8 +159,9 @@ impl Run {
             let _ = self.store.events.send(Event::Delta { workspace, owner, job, thinking, text });
         };
         tokio::select! {
-            turn = provider.stream(&self.request, &sink, &self.cancel) => turn,
+            biased;
             () = self.cancel.cancelled() => Err(EngineError::Cancelled),
+            turn = provider.stream(&self.request, &sink, &self.cancel) => turn,
         }
     }
 }

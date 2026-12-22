@@ -113,6 +113,17 @@ fn fly(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
             Ok(Next::Rest)
         }
         "panic" => panic!("kite"),
+        "torn" => {
+            ctx.create("artifact", json!({"name": "Half a kite"}), "private")?;
+            Err(Error::new(422, "The kite tore."))
+        }
+        "cut" => {
+            for mut other in ctx.all("job")?.into_iter().filter(|other| other.id != job.id) {
+                jobs::interrupt(ctx, &mut other, "The line was cut.")?;
+            }
+            finish(ctx, job, "completed", "Cut")?;
+            Ok(Next::Rest)
+        }
         "held" => Ok(Next::Spawn(Box::pin(async {
             let hold = HOLD.lock().unwrap().clone().expect("hold");
             hold.notified().await;
@@ -245,6 +256,34 @@ fn failed_work_runs_the_failed_hook_once_and_a_panic_fails_only_its_job() {
     assert_eq!(f.run(&f.send("/kite blue")).text("status"), "completed");
     let gone = f.change(&f.send("/kite blue"), json!({"phase": "from a newer version"}));
     assert_eq!(f.run(&gone).text("result"), "This version of Mercury cannot continue this run.");
+}
+
+#[test]
+fn a_failed_phase_leaves_nothing_behind() {
+    let f = Field::new();
+    let failed = f.run(&f.send("/kite torn"));
+    assert_eq!((failed.text("status"), failed.text("result")), ("failed", "The kite tore."));
+    assert!(f.store.view(&f.wid, OWNER, |ctx| ctx.all("artifact")).unwrap().is_empty());
+}
+
+#[test]
+fn a_job_that_ends_earlier_in_the_same_tick_is_left_alone() {
+    let f = Field::new();
+    let side = |ctx: &Ctx| {
+        let fields = json!({"target": f.thread.text("target"), "type": "side", "room": ""});
+        ctx.create("thread", fields, "private")
+    };
+    let side = f.store.edit(&f.wid, OWNER, side).unwrap();
+    let cut = f.send("/kite cut");
+    let other = f.act("job.send", json!({"thread": side.id, "prompt": "/today"})).unwrap();
+    // The first tick starts both, the second plans the flight and answers the other request.
+    let other = f.change(&other, json!({"phase": "kite", "kite": "held", "claim": "waiting"}));
+    f.worker.tick(now()).unwrap();
+    f.change(&cut, json!({"phase": "kite", "kite": "cut"}));
+    f.worker.tick(now()).unwrap();
+    let other = f.get(&other);
+    assert_eq!((other.text("status"), other.text("result")), ("cancelled", "The line was cut."));
+    assert_eq!(f.get(&cut).text("result"), "Cut");
 }
 
 #[test]
