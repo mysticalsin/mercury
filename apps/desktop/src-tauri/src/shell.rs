@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Mutex, MutexGuard};
 
 use macos_bridge::{Awake, Rect};
@@ -136,6 +136,8 @@ pub struct Shell {
     surfaces: Mutex<HashMap<String, Surface>>,
     /// The workspace window has the keyboard.
     pub front: AtomicBool,
+    /// How often quick ask was opened.
+    pub asked: AtomicU32,
 }
 
 /// The parts of a floating window that take clicks. Everything else lets them through.
@@ -163,6 +165,7 @@ impl Shell {
             awake: Mutex::default(),
             surfaces: Mutex::default(),
             front: AtomicBool::new(false),
+            asked: AtomicU32::new(0),
         }
     }
 

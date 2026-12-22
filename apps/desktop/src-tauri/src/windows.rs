@@ -287,13 +287,18 @@ fn overlay(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
         Err(error) => tracing::warn!("{label} may not stay above other apps: {error}"),
     }
     if label == ASK {
-        let (app, asked) = (app.clone(), AtomicBool::new(false));
+        let (app, ask) = (app.clone(), window.clone());
         window.on_window_event(move |event| {
-            if let WindowEvent::Focused(focused) = event
-                && asked.swap(*focused, Ordering::Relaxed)
-                && !focused
-            {
-                hide(&app, ASK);
+            if let WindowEvent::Focused(false) = event {
+                let (app, ask) = (app.clone(), ask.clone());
+                let time = shell(&app).asked.load(Ordering::Relaxed);
+                std::thread::spawn(move || {
+                    // X11 takes the keyboard away for a moment while a shortcut is pressed.
+                    std::thread::sleep(Duration::from_millis(120));
+                    if !ask.is_focused().unwrap_or(false) && shell(&app).asked.load(Ordering::Relaxed) == time {
+                        let _ = ask.hide();
+                    }
+                });
             }
         });
     }
@@ -305,17 +310,16 @@ fn reveal(app: &AppHandle, window: &WebviewWindow, keyboard: bool) -> tauri::Res
     if macos_bridge::show(window, keyboard).is_err() {
         window.show()?;
         if keyboard {
-            window.set_focus()?;
+            // GTK shows a window a moment later and gives it no keyboard before that.
+            let window = window.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                let _ = window.set_focus();
+            });
         }
     }
     shell(app).surfaces().entry(window.label().to_string()).or_default().pointer = None;
     window.set_ignore_cursor_events(true)
-}
-
-pub fn hide(app: &AppHandle, label: &str) {
-    if let Some(window) = app.get_webview_window(label) {
-        let _ = window.hide();
-    }
 }
 
 /// The screen the workspace is on.
@@ -366,6 +370,7 @@ pub fn toggle_ask(app: &AppHandle) -> tauri::Result<()> {
     if let Some(screen) = screen {
         place(&window, floating(ASK, Edge::Right, &screen))?;
     }
+    shell(app).asked.fetch_add(1, Ordering::Relaxed);
     reveal(app, &window, true)?;
     signal(app, ASK, Signal::Asked);
     Ok(())

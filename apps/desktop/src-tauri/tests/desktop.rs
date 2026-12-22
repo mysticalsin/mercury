@@ -1,8 +1,8 @@
 //! Runs the real app on a real X display and drives it like a person would.
 //!
 //! The windows show a page of this test instead of the interface, so a test can run a script in any of
-//! them and read the answer. `scripts/desktop-test.sh` starts the display and a session bus,
-//! bus, and then runs these tests one at a time.
+//! them and read the answer. `scripts/desktop-test.sh` starts the display and a session bus
+//! and runs these tests one at a time.
 #![cfg(target_os = "linux")]
 
 use std::collections::{HashMap, VecDeque};
@@ -144,6 +144,7 @@ struct Desktop {
     bus: Connection,
 }
 
+#[track_caller]
 fn until<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
@@ -670,11 +671,12 @@ fn files_are_shown_in_the_file_manager_and_folders_are_picked_in_a_dialog() {
     out("xdotool", &["windowactivate", "--sync", &dialog]);
     out("xdotool", &["type", "--delay", "20", &folder.display().to_string()]);
     std::thread::sleep(Duration::from_millis(500));
-    press("Return");
-    std::thread::sleep(Duration::from_millis(500));
-    if visible("Choose a folder").is_some() {
+    // The first Return may only finish the name.
+    until("the dialog to close", || {
         press("Return");
-    }
+        std::thread::sleep(Duration::from_millis(500));
+        visible("Choose a folder").is_none().then_some(())
+    });
     until("the folder", || (desktop.run("main", "return window.picked") == json!(folder)).then_some(()));
 }
 
