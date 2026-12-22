@@ -1,10 +1,12 @@
+import {can,permissionSettings} from '../native.ts'
+import {outside} from './native-host.js'
 import {s,agents,get,needsAction,waiting,mine,afterDraw,draw,action} from './state.js'
 import {minutes,tomorrowAtNine,dayKey} from './time.js'
 import {icon} from './icons.js'
 import {on,h,ib,button,menu,row,guard,toast,choices,clock,date,fire} from './ui.js'
 import {block,setting,open,toggle,selectPref,choicesPref,change} from './settings-ui.js'
 
-const forever=9999999999999
+export const forever=9999999999999
 const levels=['Everything','Needs you','Nothing']
 export const paused=()=>s.ws.personal.pause>Date.now()
 function pauseLabel(until){
@@ -18,22 +20,24 @@ export function bannerStatus(){
   return {granted:'Allowed',denied:'Blocked',default:'No permission'}[Notification.permission]
 }
 function bannerControl(){
+  if(outside&&window.Notification.permission!=='granted')return open('Allow','allow-banners')
   if(window.Notification?.permission==='granted'||s.ws.personal.banners)return toggle('banners','Mac banners')
   return open(bannerStatus(),'banner-status')
 }
-on('banner-status',()=>toast(bannerStatus()+'. Local desktop banners require existing notification permission for this site.'))
+on('banner-status',()=>can('permissions')?permissionSettings('notifications'):
+  toast(bannerStatus()+(outside?'.':'. Local desktop banners require existing notification permission for this site.')))
 export function notificationSettings(){
   const p=s.ws.personal, overrides=s.ws.member.notifyAgents
   return block('',
     setting('Pause notifications','Work continues while notifications are paused.',button(pauseLabel(p.pause)+icon('ChevronDown',12),'pause','','btn'))+
     setting('The notch','Cards and display preferences.',open('Open','go','settings/notch',true),'','Monitor'))+
     block('Outside the notch',
-      setting('Mac banners','Desktop notifications require existing browser permission. Keep using in-app notices when system delivery is unavailable.',bannerControl())+
+      setting('Mac banners',outside?'While Mercury is not in front, and never during quiet hours.':'Desktop notifications require existing browser permission. Keep using in-app notices when system delivery is unavailable.',bannerControl())+
       setting('Say what it’s about','Include a preview on a banner, including on the lock screen.',toggle('detailed','Say what it’s about'))+
       setting('Quiet hours','Keep the activity count visible.',selectPref('quiet','Quiet hours',[['Off','Off'],['22-08','10 pm to 8 am'],['19-09','7 pm to 9 am'],['Custom','Custom']]))+
       (p.quiet==='Custom'?setting('Start and end','Your profile time zone.',`<div class="flex">${['quietStart','quietEnd'].map(k=>`<input type="time" value="${p[k]}" aria-label="${k==='quietStart'?'Start':'End'}" data-preference="personal|${k}">`).join('')}</div>`):'')+
-      setting('Count on the app title','How many things need you.',toggle('count','Show count'))+
-      setting('Banners not showing?','Check notification permissions in your browser and system settings.',open('Check access','banner-status')))+
+      setting(outside?'Count on the app icon':'Count on the app title','How many things need you.',toggle('count','Show count'))+
+      setting('Banners not showing?',outside?'Check that macOS allows them.':'Check notification permissions in your browser and system settings.',open('Check access','banner-status')))+
     block('From your agents',setting('Every agent','Unless you pick otherwise for one below.',choicesPref('notify','Every agent',levels))+
       Object.keys(overrides).filter(k=>get(k)).map(id=>setting(get(id).name,'',`<div class="flex"><select aria-label="Notifications for ${h(get(id).name)}" data-notify="${id}" data-focus="override-${id}">${choices([['','Same as all'],...levels],overrides[id])}</select>${ib('X','Remove override','drop-notify',id)}</div>`)).join('')+
       setting('Pick for another agent','',open('Pick','pick-notify'),'','Plus'),'on this server')+
@@ -109,7 +113,7 @@ export function shouldNotify(job){
   }
   return job.status==='failed'||(job.status==='completed' && level==='Everything')
 }
-const noticeTarget=job=>job.kind==='roomTask'?'room-task':job.kind==='todo'?'task-chat':job.kind==='workflowProposal'?'flow-plan':job.kind==='noteCheck'?'note-check':'job'
+export const noticeTarget=job=>job.kind==='roomTask'?'room-task':job.kind==='todo'?'task-chat':job.kind==='workflowProposal'?'flow-plan':job.kind==='noteCheck'?'note-check':'job'
 const notices=new Map()
 function closeNotice(id){
   const entry=notices.get(id)
@@ -147,7 +151,7 @@ function banner(job,message){
 }
 export function dropInWindow(job){
   const p=s.ws.personal
-  return p.notch&&p.dropCards&&!p.discreet&&!document.hidden&&
+  return p.notch&&p.dropCards&&!p.discreet&&(outside||!document.hidden)&&
     (get(job.agent)?.lead||['roomTask','todo','noteCheck'].includes(job.kind))
 }
 function notificationText(job){

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
 
 use macos_bridge::{Awake, Rect};
@@ -116,9 +117,11 @@ pub enum Signal {
     /// The notch shortcut was pressed.
     Toggle,
     /// The pointer entered or left the part of a floating window that shows something.
-    Pointer { inside: bool },
+    Pointer { inside: bool, x: f64, y: f64 },
     /// The quick-ask window opened and has the keyboard.
     Asked,
+    /// The workspace window is in front of other apps, or no longer is.
+    Front { front: bool },
     /// Displays were added, removed or changed.
     Displays,
 }
@@ -131,13 +134,16 @@ pub struct Shell {
     desk: Mutex<Desk>,
     awake: Mutex<Option<Awake>>,
     surfaces: Mutex<HashMap<String, Surface>>,
+    /// The workspace window has the keyboard.
+    pub front: AtomicBool,
 }
 
 /// The parts of a floating window that take clicks. Everything else lets them through.
 #[derive(Debug, Default)]
 pub struct Surface {
     pub parts: Vec<Rect>,
-    pub inside: bool,
+    /// Where the pointer was last, while it was over one of the parts.
+    pub pointer: Option<(f64, f64)>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -156,6 +162,7 @@ impl Shell {
             desk: Mutex::default(),
             awake: Mutex::default(),
             surfaces: Mutex::default(),
+            front: AtomicBool::new(false),
         }
     }
 

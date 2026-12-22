@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use macos_bridge::{Error, Layer, Rect};
-use tauri::webview::{BackgroundThrottlingPolicy, DownloadEvent, NewWindowResponse, PermissionKind, PermissionResponse};
+use tauri::utils::config::BackgroundThrottlingPolicy;
+use tauri::webview::{DownloadEvent, NewWindowResponse, PermissionKind, PermissionResponse};
 use tauri::window::Color;
 use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, Monitor, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
@@ -22,8 +23,6 @@ const NOTCH_SIZE: (f64, f64) = (460.0, 500.0);
 const ASK_SIZE: (f64, f64) = (720.0, 560.0);
 /// The three window buttons end here.
 const BUTTONS: u32 = 78;
-/// Centres the window buttons in the 40 point top bar.
-const BUTTON_ORIGIN: (f64, f64) = (14.0, 20.0);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Screen {
@@ -129,14 +128,14 @@ fn send_outside(url: &Url) {
 }
 
 /// A window of the interface. It can show nothing but Mercury's own pages.
-fn page(app: &AppHandle, label: &str) -> WebviewWindowBuilder<'static, Wry, AppHandle> {
+fn page<'a>(app: &'a AppHandle, label: &str) -> WebviewWindowBuilder<'a, Wry, AppHandle> {
     let home = shell(app).home.clone();
     let about = serde_json::json!({
         "view": label,
         "platform": std::env::consts::OS,
         "version": app.package_info().version.to_string(),
         "inset": if cfg!(target_os = "macos") { BUTTONS } else { 0 },
-        "abilities": crate::abilities(),
+        "abilities": crate::abilities(label),
     });
     let entry = home.entry();
     let owner = home.clone();
@@ -190,13 +189,18 @@ pub fn open_main(app: &AppHandle) -> tauri::Result<()> {
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
-        .traffic_light_position(LogicalPosition::new(BUTTON_ORIGIN.0, BUTTON_ORIGIN.1));
+        // Centred in the 40 point top bar.
+        .traffic_light_position(LogicalPosition::new(14.0, 20.0));
     let main = builder.build()?;
     let (app, fullscreen) = (app.clone(), AtomicBool::new(false));
     main.clone().on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             close_main(&app);
+        }
+        WindowEvent::Focused(front) => {
+            shell(&app).front.store(*front, Ordering::Relaxed);
+            signal(&app, NOTCH, Signal::Front { front: *front });
         }
         WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
             remember(&app, &main);
@@ -269,7 +273,7 @@ fn overlay(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
             _ => "Ask Mercury",
         })
         .visible(false)
-        .focused(false)
+        .focused(label == ASK)
         .decorations(false)
         .transparent(true)
         .shadow(false)
@@ -304,7 +308,7 @@ fn reveal(app: &AppHandle, window: &WebviewWindow, keyboard: bool) -> tauri::Res
             window.set_focus()?;
         }
     }
-    shell(app).surfaces().entry(window.label().to_string()).or_default().inside = false;
+    shell(app).surfaces().entry(window.label().to_string()).or_default().pointer = None;
     window.set_ignore_cursor_events(true)
 }
 
@@ -323,11 +327,15 @@ fn beside_main(app: &AppHandle) -> Option<Screen> {
 
 /// Brings the dock and notch windows in line with the settings and the displays. Main thread only.
 pub fn arrange(app: &AppHandle) -> tauri::Result<()> {
-    let (edge, notch) = {
+    let (edge, notch, ask) = {
         let shell = shell(app);
         let desk = shell.desk();
-        (desk.dock, desk.notch)
+        (desk.dock, desk.notch, desk.ask_key.is_some())
     };
+    if ask {
+        // Built ahead of time, so that the shortcut feels instant.
+        overlay(app, ASK)?;
+    }
     let home = beside_main(app);
     let top = screens(app).into_iter().find(|screen| screen.notch.is_some()).or_else(|| screens(app).into_iter().next());
     for (label, wanted, screen) in [(DOCK, edge.is_some(), home), (NOTCH, notch, top)] {
@@ -346,11 +354,6 @@ pub fn arrange(app: &AppHandle) -> tauri::Result<()> {
         }
     }
     Ok(())
-}
-
-/// Builds the quick-ask window ahead of time, so that the shortcut feels instant.
-pub fn prepare_ask(app: &AppHandle) -> tauri::Result<()> {
-    overlay(app, ASK).map(drop)
 }
 
 pub fn toggle_ask(app: &AppHandle) -> tauri::Result<()> {
@@ -396,19 +399,20 @@ pub fn follow_pointer(app: &AppHandle) {
             continue;
         };
         let at = at.to_logical::<f64>(scale);
-        let inside = {
+        let (x, y) = (pointer.x - at.x, pointer.y - at.y);
+        let (was, now) = {
             let shell = shell(app);
             let mut surfaces = shell.surfaces();
             let surface = surfaces.entry(label.to_string()).or_default();
-            let inside = surface.parts.iter().any(|part| part.contains(pointer.x - at.x, pointer.y - at.y));
-            if inside == surface.inside {
-                continue;
-            }
-            surface.inside = inside;
-            inside
+            let now = surface.parts.iter().any(|part| part.contains(x, y)).then_some((x, y));
+            (std::mem::replace(&mut surface.pointer, now), now)
         };
-        let _ = window.set_ignore_cursor_events(!inside);
-        signal(app, label, Signal::Pointer { inside });
+        if was.is_some() != now.is_some() {
+            let _ = window.set_ignore_cursor_events(now.is_none());
+        }
+        if was != now {
+            signal(app, label, Signal::Pointer { inside: now.is_some(), x, y });
+        }
     }
 }
 

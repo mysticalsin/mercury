@@ -91,8 +91,7 @@ fn menu(app: &AppHandle, desk: &Desk) -> tauri::Result<Menu<Wry>> {
 
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
     TrayIconBuilder::with_id(TRAY)
-        .icon(Image::from_bytes(include_bytes!("../icons/menubar.png"))?)
-        .icon_as_template(true)
+        .icon_templated(Image::from_bytes(include_bytes!("../icons/menubar.png"))?)
         .tooltip("Mercury")
         .menu(&menu(app, &Desk::default())?)
         .build(app)?;

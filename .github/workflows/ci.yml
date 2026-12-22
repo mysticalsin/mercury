@@ -42,3 +42,67 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+
+  desktop-app:
+    name: Desktop app on a virtual display
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install WebKitGTK and the tools that drive the windows
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            xvfb openbox dbus xdotool wmctrl x11-utils
+      - name: Build the interface that ships inside the app
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile && pnpm build
+      - name: Clippy
+        working-directory: apps/desktop/src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Unit and permission tests
+        working-directory: apps/desktop/src-tauri
+        run: cargo test
+      - name: Drive the real windows
+        run: scripts/desktop-test.sh
+
+  mac:
+    name: Mac code on a Mac
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            apps/desktop/src-tauri
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo test -p macos-bridge
+      - run: cargo clippy -p macos-bridge --all-targets -- -D warnings
+      - name: Build the interface that ships inside the app
+        working-directory: apps/desktop
+        run: pnpm install --frozen-lockfile && pnpm build
+      - working-directory: apps/desktop/src-tauri
+        run: cargo test && cargo clippy --all-targets -- -D warnings
+      - name: Build Mercury.app
+        working-directory: apps/desktop
+        run: pnpm tauri build --bundles app

@@ -3,7 +3,8 @@ import {icon,face,mark} from './icons.js'
 import {$,on,fire,guard,h,ib,button,disabled,announce} from './ui.js'
 import {block,setting,open,toggle,range,choicesPref,change,muted} from './settings-ui.js'
 import {describeKey,matchesNotch} from './shortcuts.js'
-import {paused,shouldNotify,dropInWindow} from './notifications.js'
+import {paused,quietNow,shouldNotify,dropInWindow} from './notifications.js'
+import {hasNotch,outside} from './native-host.js'
 
 function illustration(p){
   const screens=['A Mac with a notch','A Mac without one'].map((text,i)=>`<div>
@@ -21,13 +22,13 @@ export function notchSettings(){
     `<div class="flex end">${open('Reset','reset-notch')}</div>`,'','','notch-size')+
     block('Behaviour',setting('Live in the notch','Show work in progress. Questions and approval requests still appear when this is off.',toggle('live','Live in the notch'))+
       setting('Show answers as cards','Include recent local results in the activity list. Spoken answers require a voice integration, which is unavailable.',toggle('cards','Show answers as cards'))+
-      setting('At rest','Choose what to show when nothing is running. In this build the notch stays at the top of the app window.',choicesPref('rest','At rest',['Mercury','Mercury']))+
-      setting('On displays without a notch',`Keep the capsule visible at rest. Off, it appears only when there is activity${hotkey?' or you press '+hotkey+' in this window':''}.`,toggle('showIdle','On displays without a notch'))+
-      setting('Haptic feedback','Requires a Mac trackpad and a native host.',muted('Unavailable')))+
+      setting('At rest','Choose what to show when nothing is running.'+(outside?'':' In this build the notch stays at the top of the app window.'),choicesPref('rest','At rest',['Mercury','Mercury']))+
+      setting('On displays without a notch',`Keep the capsule visible at rest. Off, it appears only when there is activity${hotkey?' or you press '+hotkey+(outside?'':' in this window'):''}.`,toggle('showIdle','On displays without a notch'))+
+      (outside?'':setting('Haptic feedback','Requires a Mac trackpad and a native host.',muted('Unavailable'))))+
     block('Cards',setting('Cards in the notch','Open an activity card while this window is in the background.',
       `<div class="flex">${open('Send a test','notch-preview')}${toggle('dropCards','Cards in the notch')}</div>`),'while Mercury isn’t in front')+
     block('Screen sharing',setting('Hide details','Hide the count, names and content in the notch before you share your screen. This build can’t detect system screen sharing.',toggle('discreet','Hide details')))
-  return block('',setting('Show the notch',`Within this window. Hover${hotkey?' or press '+hotkey:''} to see activity. With the notch off, requests still appear in chat and on Canvas.`,toggle('notch','Show the notch')))+
+  return block('',setting('Show the notch',`${outside?'At the top of your screen, above other apps':'Within this window'}. Hover${hotkey?' or press '+hotkey:''} to see activity. With the notch off, requests still appear in chat and on Canvas.`,toggle('notch','Show the notch')))+
     `<fieldset class="notch-adjust" aria-label="Notch options" ${disabled(!p.notch)}>${settings}</fieldset>`
 }
 on('reset-notch',()=>change('personal',{notchWidth:100,notchHeight:100}))
@@ -141,7 +142,7 @@ function restingLabel(pending,work,recent){
 export function notch(){
   clearTimeout(expiry)
   const p=s.ws.personal
-  if(!p.notch||window.mercuryCompanion){clearCard();return ''}
+  if(!p.notch||!hasNotch){clearCard();return ''}
   const removed=[], pending=[]
   const hiddenIDs=new Set(s.ws.notch.dismissed)
   for(const item of waiting())(hiddenIDs.has(item.id)?removed:pending).push(item)
@@ -189,7 +190,7 @@ on('notch',()=>{
   ;(back||$('.notch-trigger'))?.focus({preventScroll:true})
 })
 document.addEventListener('keydown',e=>{
-  if(e.defaultPrevented||$('#dialog[open]')||window.mercuryCompanion||!s.ws?.personal.notch)return
+  if(e.defaultPrevented||$('#dialog[open]')||!hasNotch||!s.ws?.personal.notch)return
   if(matchesNotch(e,s.ws.personal)||(e.key==='Escape'&&s.notch)){
     e.preventDefault()
     guard(fire)('notch')
@@ -215,6 +216,7 @@ document.addEventListener('pointerdown',e=>{
 })
 document.addEventListener('job-state',e=>{
   const j=e.detail,p=s.ws.personal
-  if(window.mercuryCompanion||!p.notch)return
-  if(!document.hasFocus()&&dropInWindow(j)&&shouldNotify(j))showCard(j)
+  if(!hasNotch||!p.notch)return
+  // Above other apps a card is as loud as a banner, so it keeps the same quiet hours.
+  if(!(outside?s.front||quietNow(p):document.hasFocus())&&dropInWindow(j)&&shouldNotify(j))showCard(j)
 })

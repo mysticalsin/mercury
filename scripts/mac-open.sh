@@ -43,6 +43,11 @@ APP_BUNDLE="$ROOT_DIR/apps/desktop/src-tauri/target/release/bundle/macos/Mercury
 DMG_DIR="$ROOT_DIR/apps/desktop/src-tauri/target/release/bundle/dmg"
 
 if [ -d "$APP_BUNDLE" ]; then
+  # The open copy lives on in the menu bar and would come forward instead of the new one.
+  if pgrep -xq mercury-desktop; then
+    echo "==> Mercury is running. Choose Quit Mercury in the menu bar to continue..."
+    while pgrep -xq mercury-desktop; do sleep 1; done
+  fi
   echo "==> Installing Mercury.app to /Applications..."
   rm -rf "/Applications/Mercury.app"
   cp -R "$APP_BUNDLE" "/Applications/Mercury.app"

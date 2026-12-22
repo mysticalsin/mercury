@@ -11,6 +11,7 @@
     "allow-surface",
     "allow-let-go",
     "allow-show-main",
+    "allow-displays",
     "allow-open-link",
     "allow-reveal"
   ]

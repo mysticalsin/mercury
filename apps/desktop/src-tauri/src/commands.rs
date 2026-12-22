@@ -1,6 +1,7 @@
 //! What the interface may ask for. `capabilities` says which window may call what.
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use macos_bridge::{Access, App, Display, Permission, Rect, Sound, SystemAudio};
 use serde::{Deserialize, Serialize};
@@ -10,7 +11,7 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
-use crate::shell::{Desk, KeepAwake, MAIN, Shell, Signal, Surface, on_main};
+use crate::shell::{Desk, KeepAwake, MAIN, Shell, Signal, on_main, signal};
 use crate::{browser, notices, shortcuts, tray, windows};
 
 type Reply<T = ()> = Result<T, String>;
@@ -39,10 +40,15 @@ pub async fn sync(app: AppHandle, shell: State<'_, Shell>, desk: Desk) -> Reply<
 
 /// Says which parts of a floating window show something, in its own coordinates.
 #[tauri::command]
-pub fn surface(shell: State<'_, Shell>, window: WebviewWindow, parts: Vec<Rect>) {
-    let mut surfaces = shell.surfaces();
-    let inside = surfaces.get(window.label()).is_some_and(|surface| surface.inside);
-    surfaces.insert(window.label().into(), Surface { parts, inside });
+pub fn surface(app: AppHandle, shell: State<'_, Shell>, window: WebviewWindow, parts: Vec<Rect>) {
+    let first = {
+        let mut surfaces = shell.surfaces();
+        let surface = surfaces.entry(window.label().into()).or_default();
+        std::mem::replace(&mut surface.parts, parts).is_empty()
+    };
+    if first {
+        signal(&app, window.label(), Signal::Front { front: shell.front.load(Ordering::Relaxed) });
+    }
 }
 
 /// Hides the quick-ask window, or gives the keyboard back to the app the person was using.

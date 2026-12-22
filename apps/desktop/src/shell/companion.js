@@ -113,7 +113,7 @@ async function detach(id) {
 on('detach',detach)
 on('attach-dock',()=>host?host.close():closeChild())
 export async function showCompanion(){
-  if(!host || !s.ws)return
+  if(!host || host.view || !s.ws)return
   const agent=get(host.agent)
   await fire('float',agent&&!agent.archived?agent.id:lead().id)
   const field=$('.float-chat textarea')

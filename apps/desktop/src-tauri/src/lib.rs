@@ -18,14 +18,22 @@ use tauri_plugin_autostart::MacosLauncher;
 
 use shell::{MAIN, OVERLAYS, Shell, shell};
 
-/// What this build can do on this system. The interface hides the controls of everything else.
-fn abilities() -> Vec<&'static str> {
-    let mut abilities =
-        vec!["dock", "notch", "ask", "menuBar", "shortcuts", "openAtLogin", "links", "reveal", "pickFolder", "browser"];
-    if cfg!(any(target_os = "macos", target_os = "linux")) {
+const CAPABILITIES: [&str; 2] =
+    [include_str!("../capabilities/workspace.json"), include_str!("../capabilities/floating.json")];
+
+/// What a window can do in this build. The interface hides the controls of everything else.
+fn abilities(label: &str) -> Vec<&'static str> {
+    let mac = cfg!(target_os = "macos");
+    if label != MAIN {
+        return if mac { vec!["links", "reveal", "displays"] } else { vec!["links", "reveal"] };
+    }
+    let mut abilities = vec![
+        "dock", "notch", "ask", "menuBar", "shortcuts", "openAtLogin", "links", "reveal", "pickFolder", "browser", "quit",
+    ];
+    if mac || cfg!(target_os = "linux") {
         abilities.push("notifications");
     }
-    if cfg!(target_os = "macos") {
+    if mac {
         abilities.extend(["permissions", "keepAwake", "confirm", "frontApp", "displays", "computerSound"]);
     }
     abilities
@@ -92,7 +100,7 @@ fn start(app: &mut App) -> Result<(), String> {
     let handle = app.handle().clone();
     let ui = app.path().resolve("ui", BaseDirectory::Resource).map_err(text)?;
     let home = server::start(ui)?;
-    for capability in [include_str!("../capabilities/workspace.json"), include_str!("../capabilities/floating.json")] {
+    for capability in CAPABILITIES {
         app.add_capability(home.limit(capability)).map_err(text)?;
     }
     let settings = app.path().app_config_dir().map_err(text)?.join("device.json");
@@ -137,6 +145,104 @@ fn watch(app: &AppHandle) {
                 }
             }
             displays = now;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+    use tauri::ipc::{CallbackFn, InvokeBody};
+    use tauri::test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder};
+    use tauri::webview::InvokeRequest;
+    use tauri::{App, WebviewWindow, WebviewWindowBuilder};
+
+    use super::*;
+    use crate::server::Home;
+
+    const OWN: &str = "http://127.0.0.1:47200/#agents";
+
+    /// An app with the real permissions whose commands all answer "reached".
+    fn app() -> App<MockRuntime> {
+        let app = mock_builder()
+            .invoke_handler(|invoke| {
+                invoke.resolver.resolve("reached");
+                true
+            })
+            .build(tauri::generate_context!())
+            .unwrap();
+        let home = Home::new("http://127.0.0.1:47200/".parse().unwrap(), "secret".into());
+        for capability in CAPABILITIES {
+            app.add_capability(home.limit(capability)).unwrap();
+        }
+        app
+    }
+
+    fn window(app: &App<MockRuntime>, label: &str) -> WebviewWindow<MockRuntime> {
+        WebviewWindowBuilder::new(app, label, Default::default()).build().unwrap()
+    }
+
+    fn call(window: &WebviewWindow<MockRuntime>, page: &str, command: &str) -> Result<(), Value> {
+        let request = InvokeRequest {
+            cmd: command.into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: page.parse().unwrap(),
+            body: InvokeBody::default(),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.into(),
+        };
+        get_ipc_response(window, request).map(drop)
+    }
+
+    fn commands() -> Vec<String> {
+        let build = include_str!("../build.rs");
+        let list = build.split("= &[").nth(1).unwrap().split("];").next().unwrap();
+        list.split(',').map(|name| name.trim().trim_matches('"').to_string()).filter(|name| !name.is_empty()).collect()
+    }
+
+    #[test]
+    fn the_workspace_reaches_its_commands_and_floating_windows_only_theirs() {
+        let app = app();
+        let (main, dock) = (window(&app, "main"), window(&app, "dock"));
+        for command in ["sync", "notify", "pick_folder", "browse", "confirm", "quit", "open_link"] {
+            assert_eq!(call(&main, OWN, command), Ok(()), "{command}");
+        }
+        for command in ["surface", "let_go", "show_main", "open_link", "reveal"] {
+            assert_eq!(call(&dock, OWN, command), Ok(()), "{command}");
+        }
+        for command in ["sync", "notify", "pick_folder", "browse", "clear_browser", "confirm", "hear_computer", "quit"] {
+            assert!(call(&dock, OWN, command).is_err(), "{command}");
+        }
+        assert!(call(&main, OWN, "surface").is_err());
+    }
+
+    #[test]
+    fn no_page_from_elsewhere_reaches_a_command() {
+        let app = app();
+        let main = window(&app, "main");
+        for page in ["http://127.0.0.1:47201/", "http://localhost:47200/", "https://example.com/", "tauri://localhost/"] {
+            for command in commands() {
+                assert!(call(&main, page, &command).is_err(), "{command} from {page}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_agent_browser_reaches_nothing_even_on_our_own_address() {
+        let app = app();
+        let browser = window(&app, "web-5f0c6f3c8f6b4c2f9d5d0f6f5a1b2c3d");
+        for command in commands().iter().map(String::as_str).chain(["plugin:event|listen", "plugin:window|close"]) {
+            assert!(call(&browser, OWN, command).is_err(), "{command}");
+            assert!(call(&browser, "https://example.com/", command).is_err(), "{command}");
+        }
+    }
+
+    #[test]
+    fn every_command_is_granted_to_some_window() {
+        let granted = CAPABILITIES.join("");
+        for command in commands() {
+            assert!(granted.contains(&format!("\"allow-{}\"", command.replace('_', "-"))), "{command}");
         }
     }
 }

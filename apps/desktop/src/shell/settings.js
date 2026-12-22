@@ -1,3 +1,4 @@
+import {outside} from './native-host.js'
 import {registerSettings} from './settings-search.js'
 import './account-removal.js'
 import {exportSetting} from './export-data.js'
@@ -96,13 +97,13 @@ function dockSettings(){
   const list=pins()
   const sizes=Array.from({length:21},(_,i)=>60+5*i)
   if(!sizes.includes(p.dockSize))sizes.push(p.dockSize)
-  const position=p.dock&&canDetach?
+  const position=outside?muted(p.dock?'Above other apps':'Dock off'):p.dock&&canDetach?
     button((s.detached?'In the app window':'Above other apps')+icon('SquareArrowOutUpRight',14),s.detached?'attach-dock':'detach','','btn'):
     muted(p.dock?'Picture-in-Picture unavailable':'Dock off')
   return block('',
     setting('Show the agent dock','',toggle('dock','Show the agent dock'))+
     setting('Position','',position)+
-    setting('Display','The dock stays in the app window. A floating chat can move to another display.',muted(s.detached?'Floating chat open':'With the Mercury window'))+
+    setting('Display',outside?'The dock follows the Mercury window to another display.':'The dock stays in the app window. A floating chat can move to another display.',muted(s.detached?'Floating chat open':'With the Mercury window'))+
     setting('Screen edge','',choicesPref('edge','Screen edge',['Left','Right']))+
     setting('Dock size','60 to 160%',selectPref('dockSize','Dock size',sizes.sort((a,b)=>a-b).map(v=>[v,v+'%'])))+
     setting('Hide when not in use','Move the pointer to the edge to show it.',toggle('hideDock','Hide when not in use'))+

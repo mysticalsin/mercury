@@ -4,6 +4,8 @@ import {s,all,path,afterDraw,draw,refresh} from './state.js'
 import {on,h,button,clock,date,toast} from './ui.js'
 import {block,setting,open,toggle,inactiveSwitch,muted} from './settings-ui.js'
 import {bannerStatus} from './notifications.js'
+import {outside} from './native-host.js'
+import {macPermissions,thisComputer} from './native-settings.js'
 
 const groups={
   uploads:'Original uploads',library:'Pages, drafts and file details',chats:'Conversations and runs',
@@ -71,19 +73,19 @@ function folders(){
 }
 export function devices(){
   return block('This computer',
-    setting('Open when you log in','Requires a native app. Closing the window leaves the local server running.',inactiveSwitch('Open when you log in'))+
+    (outside?thisComputer():setting('Open when you log in','Requires a native app. Closing the window leaves the local server running.',inactiveSwitch('Open when you log in'))+
     setting('Keep this computer awake','This server cannot prevent sleep. Work stops while your computer sleeps.',
-      '<select disabled aria-label="Keep this computer awake"><option>Off</option></select>')+
-    setting('Ask before quitting','Warn before leaving this page while jobs are active.',toggle('quitWarning','Ask before quitting')),'browser session')+
-    block('Permissions',[
+      '<select disabled aria-label="Keep this computer awake"><option>Off</option></select>'))+
+    setting('Ask before quitting',outside?'When agents are working.':'Warn before leaving this page while jobs are active.',toggle('quitWarning','Ask before quitting')),outside?'':'browser session')+
+    block('Permissions',(outside?macPermissions():[
       ['MousePointer2','Accessibility','Point to elements in other apps.'],
       ['Mic','Microphone','Talk to Mercury using a connected dictation service.'],
       ['Monitor','Screen Recording','Share a screen with an agent.']
-    ].map(([glyph,key,detail])=>setting(key,detail,muted('No app access'),'',glyph)).join('')+
+    ].map(([glyph,key,detail])=>setting(key,detail,muted('No app access'),'',glyph)).join(''))+
       folders()+
       setting('Notifications','For notices outside this window.',`<div class="flex">${muted(bannerStatus())}${open('Preferences','go','settings/notifications')}</div>`,'','Bell')+
       setting('Local service','Check the connection and notification access again.',open('Check again','check-service')),
-      'this browser and local service')+
+      outside?'':'this browser and local service')+
     block('Updates',setting('Local build','Update manually from the Git project.',muted('No automatic downloads')))+
     storage()+
     block('Your phone',setting('Pair a device','Requires a connected service.',muted('Unavailable')))+

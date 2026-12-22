@@ -1,0 +1,28 @@
+/* The Mac app. Its window buttons sit in the top bar. */
+.native .top {padding-left:calc(10px + var(--window-inset,0px))}
+.native .workspace {max-width:calc(50% - 190px - var(--window-inset,0px))}
+
+/* The floating windows are transparent, and the page draws everything they show. */
+:is(.dock-window,.notch-window,.ask-window),:is(.dock-window,.notch-window,.ask-window) body {background:transparent}
+:is(.dock-window,.notch-window,.ask-window) #app:is(#app) {padding:0}
+:is(.dock-window,.notch-window,.ask-window) dialog::backdrop {background:transparent}
+.pointed .dock-assembly.auto-hide {translate:none!important}
+.agent-dock button[data-pointed] {background:#222}
+.notch-content .quiet[data-pointed] {background:#222;color:white}
+
+/* The trigger is as tall as the camera housing and keeps its words beside it. */
+.notch-window .notch {top:var(--below,0px)}
+.notch-window .notch:not(.open) {width:max(var(--nw),calc(var(--camera,0px) + 100px))}
+.notch-window .notch-trigger {height:max(var(--nh),var(--camera-height,0px));gap:var(--camera,6px)}
+.capsule .notch {border-radius:20px}
+.capsule .notch.open {border-radius:18px}
+
+.ask {position:fixed;top:0;left:20px;right:20px;margin-top:20px;display:flex;flex-direction:column;max-height:calc(100dvh - 60px);overflow:hidden;
+  background:var(--base);border:1px solid var(--border);border-radius:20px;box-shadow:0 0 0 1px #000b,0 18px 38px #0009;animation:reduce-fade .15s ease-out}
+.ask header {height:46px;display:flex;align-items:center;padding:0 9px 0 17px;gap:10px;flex-shrink:0}
+.ask header strong {font-size:1.05rem;padding-left:4px}
+.ask .transcript {scrollbar-gutter:auto}
+.ask .history {width:calc(100% - 38px);padding:8px 0 22px}
+.ask .compose-wrap {width:calc(100% - 28px);margin:0 auto 14px}
+.ask .mini:focus-within {box-shadow:0 0 0 3px var(--hover)}
+.ask .mini textarea {font-size:1.05rem;padding-left:4px}
