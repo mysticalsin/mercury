@@ -49,6 +49,7 @@ describe("in a browser", () => {
       native.letGo(),
       native.showMain(),
       native.toggleAsk(),
+      native.testCard(),
       native.notify({ id: "a", title: "b", body: "c" }),
       native.withdraw("a"),
       native.permission("microphone"),

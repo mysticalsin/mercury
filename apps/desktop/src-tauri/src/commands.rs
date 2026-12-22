@@ -11,7 +11,7 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
-use crate::shell::{Desk, KeepAwake, MAIN, Shell, Signal, on_main, signal};
+use crate::shell::{Desk, KeepAwake, MAIN, NOTCH, Shell, Signal, on_main, signal};
 use crate::{browser, notices, shortcuts, tray, windows};
 
 type Reply<T = ()> = Result<T, String>;
@@ -72,6 +72,12 @@ pub async fn toggle_ask(app: AppHandle) -> Reply {
     on_main(&app, |app| windows::toggle_ask(app).map_err(text))?
 }
 
+/// Drops a sample card from the notch.
+#[tauri::command]
+pub fn test_card(app: AppHandle) {
+    signal(&app, NOTCH, Signal::Test);
+}
+
 #[tauri::command]
 pub async fn notify(id: String, title: String, body: String) -> Reply {
     patiently(move || notices::show(&id, &title, &body)).await
@@ -88,8 +94,18 @@ pub async fn permission(kind: Permission) -> Reply<Access> {
 }
 
 #[tauri::command]
-pub async fn ask_permission(kind: Permission) -> Reply<Access> {
-    patiently(move || macos_bridge::request(kind).map_err(text)).await
+pub async fn ask_permission(shell: State<'_, Shell>, kind: Permission) -> Reply<Access> {
+    let can_ask = shell.device().can_ask(kind);
+    shell.save();
+    patiently(move || {
+        // Asking again still puts Mercury on the list in System Settings, where the switch is.
+        let access = macos_bridge::request(kind).map_err(text)?;
+        if !can_ask && access != Access::Granted {
+            macos_bridge::open_settings(kind).map_err(text)?;
+        }
+        Ok(access)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -160,7 +176,8 @@ pub async fn pick_folder(app: AppHandle, title: Option<String>) -> Reply<Option<
 /// Shows a website in the agent's own browser window.
 #[tauri::command]
 pub async fn browse(app: AppHandle, agent: Uuid, url: String) -> Reply {
-    on_main(&app, move |app| browser::open(app, agent, &url))?
+    let url = browser::reachable(&url).await?;
+    on_main(&app, move |app| browser::open(app, agent, url))?
 }
 
 /// Removes the cookies, storage and history of one agent's browser.
@@ -189,6 +206,16 @@ pub async fn displays(app: AppHandle) -> Reply<Vec<Display>> {
 #[derive(Default)]
 pub struct Listening(std::sync::Mutex<Option<SystemAudio>>);
 
+impl Listening {
+    fn replace(&self, capture: Option<SystemAudio>) {
+        *self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = capture;
+    }
+
+    pub fn stop(&self) {
+        self.replace(None);
+    }
+}
+
 /// Streams what the computer plays as 16 kHz mono samples, 32-bit little-endian floats.
 /// An empty message means macOS ended the capture.
 #[tauri::command]
@@ -205,7 +232,7 @@ pub async fn hear_computer(app: AppHandle, sound: Channel<InvokeResponseBody>) -
             let _ = sound.send(InvokeResponseBody::Raw(bytes));
         })
         .map_err(text)?;
-        *app.state::<Listening>().0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(capture);
+        app.state::<Listening>().replace(Some(capture));
         Ok(())
     })
     .await
@@ -213,7 +240,7 @@ pub async fn hear_computer(app: AppHandle, sound: Channel<InvokeResponseBody>) -
 
 #[tauri::command]
 pub async fn stop_hearing(listening: State<'_, Listening>) -> Reply {
-    *listening.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    listening.stop();
     Ok(())
 }
 

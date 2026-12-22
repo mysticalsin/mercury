@@ -1,11 +1,11 @@
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{ClassType, MainThreadMarker, define_class, ffi};
+use objc2::{ClassType, MainThreadMarker, define_class, ffi, msg_send, sel};
 use objc2_app_kit::{
     NSMainMenuWindowLevel, NSFloatingWindowLevel, NSPanel, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
     NSWindowStyleMask, NSWorkspace,
 };
-use objc2_foundation::NSRect;
+use objc2_foundation::{NSObjectProtocol, NSRect};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::{App, Display, Error, Layer, Rect, Result};
@@ -60,6 +60,12 @@ pub fn float(handle: &impl HasWindowHandle, layer: Layer) -> Result<()> {
         // SAFETY: checked above, and AppKit allows changing the class of a window on the main thread.
         unsafe { ffi::object_setClass(object, panel) };
         window.setStyleMask(window.styleMask() | NSWindowStyleMask::NonactivatingPanel);
+        // AppKit tells the window server about that style only while it creates a panel. Without the second
+        // step a click on this window would bring Mercury forward.
+        if window.respondsToSelector(sel!(_setPreventsActivation:)) {
+            // SAFETY: it takes one BOOL, returns nothing, and this is the main thread.
+            let _: () = unsafe { msg_send![&*window, _setPreventsActivation: true] };
+        }
     }
     window.setHidesOnDeactivate(false);
     window.setLevel(match layer {

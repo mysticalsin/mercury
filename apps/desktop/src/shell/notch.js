@@ -5,6 +5,7 @@ import {block,setting,open,toggle,range,choicesPref,change,muted} from './settin
 import {describeKey,matchesNotch} from './shortcuts.js'
 import {paused,quietNow,shouldNotify,dropInWindow} from './notifications.js'
 import {hasNotch,outside} from './native-host.js'
+import {testCard} from '../native.ts'
 
 function illustration(p){
   const screens=['A Mac with a notch','A Mac without one'].map((text,i)=>`<div>
@@ -56,6 +57,8 @@ function showCard(job){
   hideAt=setTimeout(()=>{clearCard();if(s.ws?.personal.notch)draw()},7200)
 }
 on('notch-preview',()=>{
+  // Another window draws the notch.
+  if(!hasNotch)return testCard()
   showCard('preview')
   s.notch=false
   draw()

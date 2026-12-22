@@ -5,6 +5,7 @@ const COMMANDS: &[&str] = &[
     "let_go",
     "show_main",
     "toggle_ask",
+    "test_card",
     "notify",
     "withdraw",
     "permission",

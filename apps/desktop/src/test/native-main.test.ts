@@ -108,6 +108,7 @@ it("sets up this computer and asks macOS for access", async () => {
   });
   location.hash = "#settings/devices";
   const login = await screen.findByRole("switch", { name: "Open when you log in" });
+  expect(screen.getByText(/^Only files you add/), "the Mac app has no server to start").toHaveTextContent(/are available here\.$/);
   await waitFor(() => expect(screen.getByRole("switch", { name: "Open when you log in" })).toBeEnabled());
   expect(login).toHaveAttribute("aria-checked", "false");
   fireEvent.click(screen.getByRole("switch", { name: "Open when you log in" }));
@@ -129,8 +130,27 @@ it("offers to show a finished download in Finder", async () => {
   expect(await screen.findByText("The download did not finish.")).toBeInTheDocument();
 });
 
-it("says that Mercury goes on after the first close", async () => {
+it("never calls a finished download a failure", async () => {
+  document.querySelector("#alerts")!.replaceChildren();
+  signal({ type: "downloaded", path: "", done: true });
+  expect(await screen.findByText("Saved to your Downloads folder.")).toBeInTheDocument();
+  expect(screen.queryByText("The download did not finish.")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Show in Finder" })).toBeNull();
+});
+
+it("says that Mercury goes on after the first close, where macOS allows notices", async () => {
+  answers.permission = "granted";
   signal({ type: "closed" });
   await waitFor(() => expect(called("notify")).toHaveLength(1));
   expect(called("notify")[0].title).toBe("Mercury is still running");
+  answers.permission = "missing";
+  signal({ type: "closed" });
+  await waitFor(() => expect(called("permission")).toHaveLength(2));
+  expect(called("notify")).toHaveLength(1);
+});
+
+it("sends a test card to the notch window", async () => {
+  location.hash = "#settings/notch";
+  fireEvent.click(await screen.findByRole("button", { name: "Send a test" }));
+  await waitFor(() => expect(called("test_card")).toHaveLength(1));
 });

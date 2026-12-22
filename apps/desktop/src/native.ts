@@ -92,6 +92,8 @@ export type Signal =
   | { type: "inset"; left: number }
   | { type: "downloaded"; path: string; done: boolean }
   | { type: "toggle" }
+  /** Show the sample card. */
+  | { type: "test" }
   | { type: "pointer"; inside: boolean; x: number; y: number }
   | { type: "asked" }
   /** The workspace window is in front of other apps, or no longer is. */
@@ -146,6 +148,8 @@ export const letGo = () => call<null>(floating, "let_go");
 /** Brings the workspace forward, with an item or a page to show. */
 export const showMain = (what: { item?: string; route?: string } = {}) => call<null>(floating, "show_main", what);
 export const toggleAsk = () => call<null>(can("ask"), "toggle_ask");
+/** Drops a sample card from the notch. */
+export const testCard = () => call<null>(can("notch"), "test_card");
 
 /** Shows a silent banner. The same id replaces the earlier one. Decide about quiet hours first. */
 export const notify = (notice: { id: string; title: string; body: string }) =>

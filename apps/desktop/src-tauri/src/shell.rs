@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Mutex, MutexGuard};
 
-use macos_bridge::{Awake, Rect};
+use macos_bridge::{Awake, Permission, Rect};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, EventTarget, Manager};
 
@@ -98,6 +98,14 @@ pub struct Device {
     pub maximized: bool,
     /// The person has been told that closing the window keeps Mercury running.
     pub closed_before: bool,
+    pub asked_for_screen: bool,
+}
+
+impl Device {
+    /// macOS asks about the screen only once. From then on nothing but System Settings changes the answer.
+    pub fn can_ask(&mut self, kind: Permission) -> bool {
+        kind != Permission::ScreenRecording || !std::mem::replace(&mut self.asked_for_screen, true)
+    }
 }
 
 /// Messages from the shell to one window.
@@ -116,6 +124,8 @@ pub enum Signal {
     Downloaded { path: String, done: bool },
     /// The notch shortcut was pressed.
     Toggle,
+    /// Show the sample card.
+    Test,
     /// The pointer entered or left the part of a floating window that shows something.
     Pointer { inside: bool, x: f64, y: f64 },
     /// The quick-ask window opened and has the keyboard.
@@ -270,6 +280,15 @@ mod tests {
         assert_eq!(*Shell::new(home(), path.clone()).device(), *shell.device());
         std::fs::write(&path, "{").unwrap();
         assert_eq!(*Shell::new(home(), path).device(), Device::default());
+    }
+
+    #[test]
+    fn asking_for_the_screen_again_leads_to_system_settings() {
+        let mut device = Device::default();
+        assert!(device.can_ask(Permission::ScreenRecording));
+        let mut later: Device = serde_json::from_slice(&serde_json::to_vec(&device).unwrap()).unwrap();
+        assert!(!later.can_ask(Permission::ScreenRecording));
+        assert!(later.can_ask(Permission::Microphone) && later.can_ask(Permission::Microphone));
     }
 
     #[test]

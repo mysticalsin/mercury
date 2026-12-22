@@ -1,17 +1,21 @@
 //! Mercury's own windows: the workspace, and the dock, notch and quick-ask windows that float above other apps.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use macos_bridge::{Error, Layer, Rect};
 use tauri::utils::config::BackgroundThrottlingPolicy;
-use tauri::webview::{DownloadEvent, NewWindowResponse, PermissionKind, PermissionResponse};
+use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
 use tauri::window::Color;
 use tauri::{
-    AppHandle, LogicalPosition, LogicalSize, Manager, Monitor, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, LogicalPosition, LogicalSize, Manager, Monitor, PhysicalPosition, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent, Wry,
 };
 
+use crate::commands::Listening;
 use crate::shell::{ASK, DOCK, Edge, MAIN, NOTCH, OVERLAYS, Signal, shell, signal};
 
 /// The window the design was measured in, and the smallest one its layout tests cover.
@@ -86,6 +90,16 @@ fn opening(saved: Option<Rect>, screens: &[Screen]) -> Rect {
     }
 }
 
+/// The screen under the pointer. Tauri reports the pointer in pixels of the main display, whichever one it is on.
+fn under(pointer: PhysicalPosition<f64>, main_scale: f64, screens: Vec<Screen>) -> Option<Screen> {
+    let at = pointer.to_logical::<f64>(main_scale);
+    screens.into_iter().find(|screen| screen.frame.contains(at.x, at.y))
+}
+
+fn main_scale(app: &AppHandle) -> f64 {
+    app.primary_monitor().ok().flatten().map_or(1.0, |monitor| monitor.scale_factor())
+}
+
 fn floating(label: &str, edge: Edge, screen: &Screen) -> Rect {
     let Screen { frame, work, .. } = screen;
     match label {
@@ -128,6 +142,29 @@ fn send_outside(url: &Url) {
     }
 }
 
+/// Where running downloads go. macOS names the file only when a download starts.
+#[derive(Default)]
+struct Downloads(Mutex<HashMap<Url, PathBuf>>);
+
+impl Downloads {
+    /// What to tell the workspace once a download has ended.
+    fn follow(&self, event: DownloadEvent) -> Option<Signal> {
+        let mut running = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match event {
+            DownloadEvent::Requested { url, destination } => {
+                running.insert(url, destination.clone());
+                None
+            }
+            DownloadEvent::Finished { url, path, success } => {
+                let started = running.remove(&url);
+                let path = path.or(started).unwrap_or_default().display().to_string();
+                Some(Signal::Downloaded { path, done: success })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// A window of the interface. It can show nothing but Mercury's own pages.
 fn page<'a>(app: &'a AppHandle, label: &str) -> WebviewWindowBuilder<'a, Wry, AppHandle> {
     let home = shell(app).home.clone();
@@ -140,7 +177,7 @@ fn page<'a>(app: &'a AppHandle, label: &str) -> WebviewWindowBuilder<'a, Wry, Ap
     });
     let entry = home.entry();
     let owner = home.clone();
-    let handle = app.clone();
+    let (handle, downloads) = (app.clone(), Downloads::default());
     WebviewWindowBuilder::new(app, label, WebviewUrl::External(entry))
         .title("Mercury")
         .initialization_script(format!("Object.defineProperty(window, '__MERCURY__', {{ value: Object.freeze({about}) }})"))
@@ -156,9 +193,8 @@ fn page<'a>(app: &'a AppHandle, label: &str) -> WebviewWindowBuilder<'a, Wry, Ap
             NewWindowResponse::Deny
         })
         .on_download(move |_, event| {
-            if let DownloadEvent::Finished { path, success, .. } = event {
-                let path = path.map(|path| path.display().to_string()).unwrap_or_default();
-                signal(&handle, MAIN, Signal::Downloaded { path, done: success });
+            if let Some(ended) = downloads.follow(event) {
+                signal(&handle, MAIN, ended);
             }
             true
         })
@@ -185,6 +221,12 @@ pub fn open_main(app: &AppHandle) -> tauri::Result<()> {
         .min_inner_size(SMALLEST.0, SMALLEST.1)
         .position(rect.x, rect.y)
         .maximized(maximized)
+        // A page that is gone can no longer stop the sound capture it started.
+        .on_page_load(|main, load| {
+            if load.event() == PageLoadEvent::Started {
+                main.state::<Listening>().stop();
+            }
+        })
         .background_color(Color(0x1b, 0x1a, 0x19, 0xff));
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -377,8 +419,8 @@ pub fn toggle_ask(app: &AppHandle) -> tauri::Result<()> {
     if window.is_visible()? {
         return window.hide();
     }
-    let under_pointer = app.cursor_position().ok().and_then(|at| app.monitor_from_point(at.x, at.y).ok().flatten());
-    let screen = under_pointer.map(|monitor| screen(&monitor, &[])).or_else(|| beside_main(app));
+    let pointed = app.cursor_position().ok().and_then(|pointer| under(pointer, main_scale(app), screens(app)));
+    let screen = pointed.or_else(|| beside_main(app));
     if let Some(screen) = screen {
         place(app, &window, floating(ASK, Edge::Right, &screen))?;
     }
@@ -408,8 +450,7 @@ pub fn let_go(app: &AppHandle, label: &str) -> tauri::Result<()> {
 /// so the answer has to follow the pointer.
 pub fn follow_pointer(app: &AppHandle) {
     let Ok(pointer) = app.cursor_position() else { return };
-    let scale = app.primary_monitor().ok().flatten().map_or(1.0, |monitor| monitor.scale_factor());
-    let pointer = pointer.to_logical::<f64>(scale);
+    let pointer = pointer.to_logical::<f64>(main_scale(app));
     for label in OVERLAYS {
         let Some(window) = app.get_webview_window(label) else { continue };
         let (Ok(true), Ok(at), Ok(scale)) = (window.is_visible(), window.inner_position(), window.scale_factor()) else {
@@ -485,6 +526,32 @@ mod tests {
         let ask = floating(ASK, Edge::Right, &laptop());
         assert_eq!((ask.x, ask.width), (396.0, 720.0));
         assert!(ask.y > 33.0 && ask.y + ask.height < 982.0);
+    }
+
+    #[test]
+    fn quick_ask_opens_on_the_screen_under_the_pointer() {
+        let screens = || vec![laptop(), desk()];
+        let under = |x: f64, y: f64| under(PhysicalPosition::new(x, y), 2.0, screens());
+        assert_eq!(under(1600.0, 1000.0), Some(laptop()), "the right half of a Retina laptop");
+        assert_eq!(under(3200.0, -100.0), Some(desk()));
+        assert_eq!(under(-10.0, 0.0), None);
+    }
+
+    #[test]
+    fn a_finished_download_knows_its_file_although_macos_does_not_say() {
+        let downloads = Downloads::default();
+        let (one, two): (Url, Url) = ("blob:http://127.0.0.1:1/a".parse().unwrap(), "http://127.0.0.1:1/b".parse().unwrap());
+        for (url, file) in [(&one, "/Downloads/a.pdf"), (&two, "/Downloads/b.pdf")] {
+            let started = DownloadEvent::Requested { url: url.clone(), destination: &mut file.into() };
+            assert_eq!(downloads.follow(started), None);
+        }
+        let ended = |url: &Url, path: Option<&str>, success| {
+            downloads.follow(DownloadEvent::Finished { url: url.clone(), path: path.map(PathBuf::from), success })
+        };
+        let told = |path: &str, done| Some(Signal::Downloaded { path: path.into(), done });
+        assert_eq!(ended(&one, None, true), told("/Downloads/a.pdf", true));
+        assert_eq!(ended(&two, Some("/elsewhere/b.pdf"), true), told("/elsewhere/b.pdf", true));
+        assert_eq!(ended(&one, None, false), told("", false));
     }
 
     #[test]
