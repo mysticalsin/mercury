@@ -8,8 +8,7 @@ use chrono::{Datelike, Duration, Local, NaiveDate, Utc, Weekday};
 use orbs_runtime::run_event;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use workspace_core::files::settings;
-use workspace_core::{NoteEdit, NoteItem, TaskEdit, WorkspaceVault, atomic_write, scan_prompt_threats};
+use workspace_core::{NoteEdit, TaskEdit, WorkspaceVault, atomic_write, scan_prompt_threats};
 
 use crate::enterprise::query_enterprise_memory;
 use crate::llm::{LlmConfig, maybe_synthesize_agent_reply};
@@ -100,13 +99,13 @@ const HIDDEN: &str = "This part of the conversation used a note that is locked n
 
 /// Takes the text of a note out of the conversations, for when the note has been locked.
 /// `note` is the note as it was before.
-pub fn hide_locked(vault_root: &Path, note: &NoteItem) -> Result<(), String> {
+pub fn hide_locked(vault_root: &Path, note: &workspace_core::NoteItem) -> Result<(), String> {
     let lines: Vec<&str> = note.body.lines().map(str::trim).filter(|l| l.chars().count() >= 12).collect();
     let cites = |c: &AgentCitation| c.kind == "note" && c.id == note.id;
     let Ok(entries) = fs::read_dir(vault_root.join(CHATS_DIR)) else { return Ok(()) };
     let mut unread = 0;
     for path in entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")) {
-        let Ok(Some(mut thread)) = settings::<ChatThread>(&path) else {
+        let Ok(Some(mut thread)) = workspace_core::files::settings::<ChatThread>(&path) else {
             unread += 1;
             continue;
         };

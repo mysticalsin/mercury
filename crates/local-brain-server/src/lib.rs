@@ -23,9 +23,9 @@ pub use workspace_core::privacy;
 use std::path::PathBuf;
 use std::sync::{Arc, Once, RwLock};
 
-use axum::extract::{Path as AxumPath, Request, State};
-use axum::http::{Method, StatusCode};
-use axum::middleware::{self, Next};
+use axum::extract::{Path as AxumPath, State};
+use axum::http::StatusCode;
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
@@ -124,9 +124,9 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
 }
 
 /// Settings and conversations are files in the vault too.
-async fn only_with_the_vault(State(app): State<AppState>, request: Request, next: Next) -> Response {
+async fn only_with_the_vault(State(app): State<AppState>, request: axum::extract::Request, next: middleware::Next) -> Response {
     let path = request.uri().path();
-    let changes = request.method() != Method::GET || path.ends_with("/callback");
+    let changes = request.method() != axum::http::Method::GET || path.ends_with("/callback");
     if changes && path.starts_with("/api/") && path != "/api/vault/switch" && let Err(away) = app.work(|v| Ok(v.present()?)).await {
         return away.into_response();
     }

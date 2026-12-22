@@ -98,23 +98,15 @@ pub fn extract_inline_tags(markdown: &str) -> Vec<String> {
         }
         if bytes[i] == b'#'
             && (i == 0 || is_ascii_ws(bytes[i - 1]))
-            && i + 1 < n
-            && bytes[i + 1].is_ascii_alphabetic()
+            && markdown[i + 1..].starts_with(char::is_alphabetic)
         {
-            let start = i + 1;
-            let mut j = start;
-            while j < n
-                && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'-' | b'_' | b'/'))
-            {
-                j += 1;
+            let rest = &markdown[i + 1..];
+            let end = rest.find(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '/')).unwrap_or(rest.len());
+            let norm = rest[..end].to_lowercase();
+            if !out.contains(&norm) {
+                out.push(norm);
             }
-            if let Ok(tag) = std::str::from_utf8(&bytes[start..j]) {
-                let norm = tag.to_ascii_lowercase();
-                if !out.contains(&norm) {
-                    out.push(norm);
-                }
-            }
-            i = j;
+            i += 1 + end;
             continue;
         }
         i += 1;
@@ -324,12 +316,11 @@ pub fn build_prose_exclusion_mask(bytes: &[u8]) -> Vec<u8> {
         if b == b'#'
             && (i == 0 || is_ascii_ws(bytes[i - 1]))
             && i + 1 < n
-            && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
+            && is_word_byte(bytes[i + 1])
+            && !bytes[i + 1].is_ascii_digit()
         {
             let mut j = i + 1;
-            while j < n
-                && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'_' | b'-' | b'/'))
-            {
+            while j < n && (is_word_byte(bytes[j]) || matches!(bytes[j], b'-' | b'/')) {
                 j += 1;
             }
             skip[i..j].fill(1);
@@ -503,5 +494,12 @@ mod tests {
         let (linked, matched) = link_first_mention(md, "Project Helios", &[]).unwrap();
         assert_eq!(matched, "Project Helios");
         assert!(linked.contains("Discussed [[Project Helios]] with Frankfurt."));
+    }
+
+    #[test]
+    fn tags_keep_their_accents() {
+        let text = "Notes for #Réunion/été-2026, #élan… and #plan.\n# Heading\n#7 is a number";
+        assert_eq!(extract_inline_tags(text), ["réunion/été-2026", "élan", "plan"]);
+        assert!(find_unlinked_mentions("#projet/été", &["Été", "projet"], 10).is_empty());
     }
 }
