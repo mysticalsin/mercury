@@ -157,15 +157,32 @@ impl Job {
 }
 
 /// Ends the program and everything it started, however the run ends.
-struct Group(Child);
+struct Group {
+    child: Child,
+    /// Kept, because a program that has ended no longer tells its id while its helpers may still run.
+    id: Option<u32>,
+}
+
+impl Group {
+    fn end(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.id.take().and_then(|id| rustix::process::Pid::from_raw(id as i32)) {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+        let _ = self.child.start_kill();
+    }
+
+    /// Waits for the program itself. A helper it leaves behind is ended, or it could hold the output open.
+    async fn wait(&mut self) -> Option<i32> {
+        let status = self.child.wait().await;
+        self.end();
+        status.ok().and_then(|status| status.code())
+    }
+}
 
 impl Drop for Group {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.0.id().and_then(|id| rustix::process::Pid::from_raw(id as i32)) {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
-        let _ = self.0.start_kill();
+        self.end();
     }
 }
 
@@ -232,7 +249,8 @@ impl Cli {
             .kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
-        command.spawn().map(Group).map_err(|error| self.fail(format!("it could not be started: {error}"), false))
+        let child = command.spawn();
+        child.map(|child| Group { id: child.id(), child }).map_err(|error| self.fail(format!("it could not be started: {error}"), false))
     }
 
     /// Runs the program and hands every JSON line to `read` as it arrives.
@@ -243,9 +261,9 @@ impl Cli {
         mut read: impl FnMut(Value) -> Result<(), EngineError>,
     ) -> Result<Ended, EngineError> {
         let mut group = self.spawn(job)?;
-        let mut stdin = group.0.stdin.take().expect("piped");
-        let mut stdout = group.0.stdout.take().expect("piped");
-        let mut stderr = group.0.stderr.take().expect("piped");
+        let mut stdin = group.child.stdin.take().expect("piped");
+        let mut stdout = group.child.stdout.take().expect("piped");
+        let mut stderr = group.child.stderr.take().expect("piped");
         let input = job.input.clone().into_bytes();
         // Written beside the reading, or a long prompt and a chatty program block each other.
         tokio::spawn(async move {
@@ -263,10 +281,15 @@ impl Cli {
         });
         let mut decoder = Decoder::new(Format::Lines);
         let mut chunk = vec![0; 16 * 1024];
+        let mut code = None;
         loop {
             let count = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+                ended = group.wait(), if code.is_none() => {
+                    code = Some(ended);
+                    continue;
+                }
                 count = tokio::time::timeout(SILENCE, stdout.read(&mut chunk)) => match count {
                     Ok(count) => count.unwrap_or(0),
                     Err(_) => return Err(self.fail("it stopped responding", true)),
@@ -291,14 +314,16 @@ impl Cli {
                 break;
             }
         }
-        let status = tokio::select! {
-            _ = cancel.cancelled() => return Err(EngineError::Cancelled),
-            status = group.0.wait() => status.ok(),
+        let code = match code {
+            Some(code) => code,
+            None => tokio::select! {
+                _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+                code = group.wait() => code,
+            },
         };
-        drop(group);
         let errors = tokio::time::timeout(Duration::from_secs(1), errors).await;
         let errors = errors.ok().and_then(Result::ok).unwrap_or_default();
-        Ok(Ended { code: status.and_then(|status| status.code()), errors })
+        Ok(Ended { code, errors })
     }
 
     /// Runs a short lookup that prints everything at once.
@@ -306,15 +331,14 @@ impl Cli {
         let mut job = self.job()?;
         job.args = args.iter().map(OsString::from).collect();
         let mut group = self.spawn(&job)?;
-        let mut stdin = group.0.stdin.take().expect("piped");
-        let mut stdout = group.0.stdout.take().expect("piped");
-        drop(group.0.stderr.take());
+        let mut stdin = group.child.stdin.take().expect("piped");
+        let mut stdout = group.child.stdout.take().expect("piped");
+        drop(group.child.stderr.take());
         let work = async {
             let _ = stdin.write_all(input.as_bytes()).await;
             drop(stdin);
             let mut out = Vec::new();
-            let _ = stdout.read_to_end(&mut out).await;
-            let code = group.0.wait().await.ok().and_then(|status| status.code());
+            let (code, _) = tokio::join!(group.wait(), stdout.read_to_end(&mut out));
             (code, String::from_utf8_lossy(&out).into_owned())
         };
         tokio::time::timeout(LOOKUP, work).await.map_err(|_| self.fail("it did not answer in time", true))

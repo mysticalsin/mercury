@@ -1,6 +1,6 @@
 //! OpenAI Responses API. The current models do not offer function calls on Chat Completions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -23,11 +23,13 @@ pub struct OpenAi {
     http: Http,
     /// How much of the `reasoning` setting each model accepted: 2 all, 1 effort only, 0 nothing.
     reasoning: Mutex<HashMap<String, u8>>,
+    /// Models that allow fewer tokens than asked for. They answer up to their own limit instead.
+    short: Mutex<HashSet<String>>,
 }
 
 impl OpenAi {
     pub fn new(name: &str, base: &str, key: Option<String>) -> Result<Self, EngineError> {
-        Ok(Self { http: Http::new(name, base, key, ("authorization", "Bearer "))?, reasoning: Mutex::default() })
+        Ok(Self { http: Http::new(name, base, key, ("authorization", "Bearer "))?, reasoning: Mutex::default(), short: Mutex::default() })
     }
 }
 
@@ -193,7 +195,11 @@ impl Provider for OpenAi {
         let known = self.reasoning.lock().expect("reasoning").get(&request.model).copied();
         let mut reasoning = known.unwrap_or(2);
         let mut frames = loop {
-            let body = body(request, reasoning);
+            let mut body = body(request, reasoning);
+            let short = self.short.lock().expect("short").contains(&request.model);
+            if short {
+                body.as_object_mut().expect("body").shift_remove("max_output_tokens");
+            }
             match self.http.stream("/responses", &body, &[], Format::Events, cancel).await {
                 Ok(frames) => break frames,
                 // Older models refuse the reasoning setting, and some accounts may not see summaries.
@@ -205,6 +211,9 @@ impl Provider for OpenAi {
                             .is_some_and(|param| param.starts_with("reasoning")) =>
                 {
                     reasoning = if failure.body["error"]["param"] == "reasoning.summary" { reasoning - 1 } else { 0 };
+                }
+                Err(failure) if !short && failure.status == 400 && failure.body["error"]["param"] == "max_output_tokens" => {
+                    self.short.lock().expect("short").insert(request.model.clone());
                 }
                 Err(failure) => return Err(failure.about(&request.model).into()),
             }
@@ -235,6 +244,7 @@ impl Provider for OpenAi {
                     let stop = match why {
                         Some("max_output_tokens") => Stop::MaxTokens,
                         Some("content_filter") => Stop::Refused,
+                        Some(why) => return Err(self.http.fail(format!("the answer was interrupted: {why}"), true)),
                         _ if refused => Stop::Refused,
                         _ if blocks.iter().any(|block| matches!(block, Block::ToolUse { .. })) => Stop::ToolUse,
                         _ => Stop::End,

@@ -421,6 +421,41 @@ async fn openai_models_without_reasoning_still_answer() {
 }
 
 #[tokio::test]
+async fn openai_models_with_a_short_answer_limit_still_answer() {
+    let case = shapes::case("OpenAI");
+    let refusal = json!({ "error": { "message": "Invalid 'max_output_tokens': integer above maximum value.", "type": "invalid_request_error", "param": "max_output_tokens", "code": "integer_above_max_value" } });
+    let mock = case.mock([fail(400, refusal.to_string()), ok(case.text.clone())]).await;
+    let provider = (case.make)(&mock.url);
+    for _ in 0..2 {
+        provider.stream(&hello(), &|_| {}, &CancellationToken::new()).await.unwrap();
+    }
+    let seen = mock.seen(case.path);
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[0].body["max_output_tokens"], 16_000);
+    assert!(seen[1..].iter().all(|seen| seen.body.get("max_output_tokens").is_none() && seen.body["reasoning"].is_object()));
+}
+
+/// The provider gave up. What came so far is not an answer, and a call in it must not run.
+#[tokio::test]
+async fn an_answer_the_provider_gave_up_on_is_an_error() {
+    let case = shapes::case("Compatible");
+    for reason in ["error", "aborted", "insufficient_system_resource"] {
+        for reply in [case.text.replace("\"stop\"", &json!(reason).to_string()), case.call.replace("\"finish_reason\":\"tool_calls\"", &format!("\"finish_reason\":\"{reason}\""))] {
+            assert!(reply.contains(reason));
+            let mock = case.mock([ok(reply)]).await;
+            assert!(matches!(stream(&case, &mock, &hello()).await.0, Err(EngineError::Provider { .. })), "{reason}");
+        }
+    }
+    let mock = case.mock([ok(case.length.replace("\"length\"", "\"model_length\""))]).await;
+    assert_eq!(stream(&case, &mock, &hello()).await.0.unwrap().stop, Stop::MaxTokens);
+
+    let case = shapes::case("OpenAI");
+    let mock = case.mock([ok(case.length.replace("\"reason\":\"max_output_tokens\"", "\"reason\":\"reasoning_deadline_exceeded\""))]).await;
+    let error = stream(&case, &mock, &hello()).await.0.unwrap_err().to_string();
+    assert!(error.contains("reasoning_deadline_exceeded"), "{error}");
+}
+
+#[tokio::test]
 async fn compatible_servers_get_plain_chat_messages() {
     let body = after_a_call(&shapes::case("Compatible")).await;
     assert_eq!(body["stream_options"], json!({ "include_usage": true }));

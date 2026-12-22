@@ -318,6 +318,28 @@ async fn stopping_ends_the_program_and_everything_it_started() {
     assert_eq!(fake.folder_left(), 0);
 }
 
+/// A helper can keep the output open or go on working after the program itself has finished.
+#[tokio::test]
+async fn a_helper_left_behind_is_ended_and_does_not_hold_the_answer() {
+    let (command, program, events) = answers().remove(0);
+    let leave = |mark: &str, quiet: &str| format!("(sleep 3; touch \"$(dirname \"$0\")/{mark}\") {quiet} &\n");
+    let both = leave("open", "") + &leave("quiet", ">/dev/null 2>&1");
+    let fake = Fake::new(command, &(both.clone() + &say(&events)));
+    let began = Instant::now();
+    ask(&fake.cli(command, program), &request("Weather?")).await.0.unwrap();
+    assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+
+    let asked = Fake::new("codex", &(both + "exit 1"));
+    let began = Instant::now();
+    assert!(matches!(asked.cli("codex", Program::Codex).models().await, Err(EngineError::SignIn { .. })));
+    assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    for (fake, mark) in [(&fake, "open"), (&fake, "quiet"), (&asked, "open"), (&asked, "quiet")] {
+        assert!(!fake.dir.path().join(mark).exists(), "{mark}");
+    }
+}
+
 #[tokio::test]
 async fn long_prompts_and_images_reach_the_program() {
     let (command, program, events) = answers().remove(0);
@@ -479,7 +501,9 @@ async fn real_programs_do_not_switch_models_in_silence() {
     let real = Real::new().await;
     let mock = &real.mock;
     let events = |events: &[Value]| {
-        let body: String = events.iter().map(|event| format!("event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap_or("message"))).collect();
+        // Gemini's own reader does not accept an event name.
+        let name = |event: &Value| event["type"].as_str().map_or(String::new(), |name| format!("event: {name}\n"));
+        let body: String = events.iter().map(|event| format!("{}data: {event}\n\n", name(event))).collect();
         ok(body).header("content-type", "text/event-stream")
     };
     let path = "/v1/messages?beta=true";
