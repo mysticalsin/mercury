@@ -563,6 +563,12 @@ impl WorkspaceVault {
         self.shared.index.sync(&docs, |path| !listing.deleted(path)).map_err(|e| FormatError::Validation(format!("The search index could not be updated: {e}")))
     }
 
+    /// Deletes the search model and what it made. Search goes by words alone from then on.
+    pub fn remove_search_model(&self) -> Result<()> {
+        crate::embed::remove().map_err(FormatError::Validation)?;
+        self.sync_index().map(drop)
+    }
+
     fn index_file(&self, rel: &str, item: Option<&Item>) -> rusqlite::Result<()> {
         let index = &self.shared.index;
         if !index.is_ready() {
@@ -2067,6 +2073,17 @@ pub(crate) mod tests {
         assert_eq!(vault.search("walnutword", 5).len(), 1);
         assert!(vault.for_assistants().search("walnutword", 5).is_empty(), "it may be locked by now");
         assert_eq!(vault.search("walnutword", 5).len(), 1);
+    }
+
+    #[test]
+    fn search_goes_by_words_as_soon_as_the_model_is_gone() {
+        let (_dir, vault) = vault();
+        vault.sync_index().unwrap();
+        vault.shared.index.use_model(crate::embed::tests::tiny());
+        write(&vault, "Gym", "gym");
+        assert_eq!(vault.search_all("gym", 5).engine, "hybrid");
+        vault.remove_search_model().unwrap();
+        assert_eq!((vault.search_engine(), vault.search_all("gym", 5).engine.as_str()), ("keyword", "keyword"));
     }
 
     #[test]

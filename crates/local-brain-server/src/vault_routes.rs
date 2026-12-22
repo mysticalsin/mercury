@@ -100,7 +100,7 @@ async fn model_download(State(app): App, Json(consent): Json<Consent>) -> Reply 
 
 async fn model_remove(State(app): App) -> Answer {
     app.work(|v| {
-        search_model::remove()?;
+        search_model::remove(v)?;
         Ok(Json(search_model::status(v)))
     })
     .await

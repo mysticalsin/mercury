@@ -148,6 +148,11 @@ impl Index {
         if self.vectors.read().expect("vector lock").model.is_some() { "hybrid" } else { "keyword" }
     }
 
+    #[cfg(test)]
+    pub(crate) fn use_model(&self, model: Model) {
+        *self.vectors.write().unwrap() = Vectors { width: model.width(), model: Some(Arc::new(model)), ..Default::default() };
+    }
+
     /// Makes the index equal to `docs`. A path in `keep` stays although it is not in `docs`,
     /// because its file could not be looked at.
     pub fn sync(&self, docs: &[Doc], keep: impl Fn(&str) -> bool) -> Result<IndexStats> {
@@ -772,8 +777,7 @@ mod tests {
     fn meaning_and_words_are_fused() {
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path()).unwrap();
-        let model = Arc::new(embed::tests::tiny());
-        *index.vectors.write().unwrap() = Vectors { width: model.width(), model: Some(model), ..Default::default() };
+        index.use_model(embed::tests::tiny());
         for d in [doc("a", "Club", "fitness club"), doc("b", "Invoice", "pay the bill"), doc("c", "Gym", "gym")] {
             index.put(&d).unwrap();
         }

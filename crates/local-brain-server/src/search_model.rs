@@ -8,7 +8,7 @@ use reqwest::redirect::Policy;
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use workspace_core::embed::{self, MODEL};
-use workspace_core::WorkspaceVault;
+use workspace_core::{FormatError, WorkspaceVault};
 
 use crate::security::validate_outbound_url_ssrf;
 
@@ -73,9 +73,9 @@ pub fn start(vault: WorkspaceVault) {
     });
 }
 
-pub fn remove() -> Result<(), String> {
+pub fn remove(vault: &WorkspaceVault) -> Result<(), FormatError> {
     progress().problem = None;
-    embed::remove()
+    vault.remove_search_model()
 }
 
 /// Gets one file of a known size. Each redirect is checked like a new address.
