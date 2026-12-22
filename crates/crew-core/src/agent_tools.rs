@@ -208,6 +208,7 @@ async fn remember(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
             area: "Learnings".into(),
             title: clip(&title, 90),
             text: body,
+            ..brain::Add::default()
         };
         brain::add(ctx, memory, Some(job))?;
         Ok(said("Added to To review. Nobody uses it before the person accepts it."))

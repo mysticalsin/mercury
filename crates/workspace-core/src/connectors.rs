@@ -4,7 +4,7 @@
 //! for deleted.
 
 mod databases;
-mod documents;
+pub mod documents;
 #[cfg(test)]
 mod tests;
 

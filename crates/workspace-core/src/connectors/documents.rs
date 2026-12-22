@@ -132,7 +132,8 @@ fn decode(bytes: &[u8]) -> Result<String> {
     text.filter(|t| !t.contains('\0')).ok_or_else(|| ConnectorError::failed("This file is not text."))
 }
 
-fn pdf_text(bytes: &[u8]) -> Result<String> {
+/// The text of a PDF. Scanned pages have none.
+pub fn pdf_text(bytes: &[u8]) -> Result<String> {
     // The PDF reader panics on some damaged files.
     let read = catch_unwind(AssertUnwindSafe(|| pdf_extract::extract_text_from_mem(bytes)));
     match read {
@@ -241,7 +242,7 @@ fn windows_1252(byte: u8) -> char {
 }
 
 /// The visible text of an HTML page, one line for each block.
-fn html_text(input: &str) -> String {
+pub fn html_text(input: &str) -> String {
     const BLOCKS: &[&str] = &["p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "blockquote", "pre", "table", "ul", "ol"];
     let mut out = String::new();
     let mut rest = input;

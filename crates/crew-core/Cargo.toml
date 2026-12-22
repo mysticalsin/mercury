@@ -24,6 +24,7 @@ chrono-tz.workspace = true
 futures.workspace = true
 guard.workspace = true
 image.workspace = true
+quick-xml.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 ring.workspace = true

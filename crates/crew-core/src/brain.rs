@@ -1,12 +1,40 @@
-// STUB: replaced at merge
+//! Knowledge with its sources. Finding something is a separate permission from storing it.
+
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use rusqlite::{OptionalExtension, params};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::catalog::AREAS;
 use crate::entry::clip;
-use crate::{Ctx, Entry, Result, valid};
+use crate::extract::{Purpose, TEXT_LIMIT, inspect};
+use crate::fields::{Edit, Id, Line, List, Text, Version, parse};
+use crate::library::{Audience, Share, check_audience};
+use crate::{Action, Ctx, Entry, Error, Module, Result, allow, links, now, require, stale, valid};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub enum SourceType {
+    #[default]
+    Memory,
+    File,
+    Imported,
+    Webpage,
+}
+
+impl SourceType {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Memory => "Memory",
+            Self::File => "File",
+            Self::Imported => "Imported",
+            Self::Webpage => "Webpage",
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Add {
@@ -14,30 +42,309 @@ pub struct Add {
     pub room: String,
     pub agent: String,
     pub area: String,
+    pub slot: String,
     pub title: String,
     pub text: String,
+    pub description: String,
+    pub kind: SourceType,
+    /// The uploaded file behind a `File`.
+    pub artifact: String,
+    /// The private folder collection a `File` belongs to.
+    pub folder: String,
+    /// The address of a `Webpage`.
+    pub url: String,
 }
 
+fn heading(text: &str) -> String {
+    clip(text.lines().next().unwrap_or(""), 90)
+}
+
+/// Text that came from an agent, a file or the web waits for a person, and so does a member's
+/// suggestion for the whole workspace.
 pub fn add(ctx: &Ctx, input: Add, job: Option<&Entry>) -> Result<Entry> {
-    valid(!input.text.trim().is_empty(), "Write something for the Brain.")?;
-    let title = if input.title.is_empty() { clip(input.text.lines().next().unwrap_or(""), 90) } else { input.title };
-    let source = ctx.create(
-        "source",
-        json!({"title": title, "type": "Memory", "url": "", "original": input.text, "artifact": "",
-            "room": input.room, "agent": input.agent, "folder": "", "job": job.map_or("", |j| &j.id),
-            "notice": "", "enabled": true}),
-        &input.scope,
-    )?;
-    let pending = job.is_some() || (input.scope == "workspace" && !ctx.admin);
+    let audience = Audience { scope: input.scope, room: input.room, agent: input.agent };
+    check_audience(ctx, &audience)?;
+    let file = input.kind == SourceType::File;
+    valid(AREAS.contains(&input.area.as_str()), "Choose a Brain area.")?;
+    let private = audience.scope == "private" && file && !input.folder.contains(['/', '\\', '\0', '\n', '\r', '\t']);
+    valid(input.folder.is_empty() || private, "Folders must be private and have a simple name.")?;
+    let (mut text, mut title, mut notice) = (input.text, input.title, String::new());
+    if file {
+        let mut item = ctx.own(&input.artifact, "artifact")?;
+        let same = item.scope == audience.scope
+            && item.text("room") == audience.room
+            && item.text("agent") == audience.agent;
+        valid(item.has("uploaded") && same, "The document and memory must have the same audience.")?;
+        valid(!item.has("folderId"), "Use the existing folder source.")?;
+        if !input.folder.is_empty() && !item.has("folderCopy") {
+            item.set("folderCopy", true);
+            ctx.save(&mut item)?;
+        }
+        valid(!item.has("folderCopy") || !input.folder.is_empty(), "This file stays in its private folder collection.")?;
+        if text.is_empty() {
+            text = item.text("text").into();
+        }
+        if title.is_empty() {
+            title = item.text("name").into();
+        }
+        notice = item.text("notice").into();
+    } else {
+        valid(input.artifact.is_empty() && !text.trim().is_empty(), "Write something for the Brain.")?;
+    }
+    let web = input.kind == SourceType::Webpage;
+    valid(web != input.url.is_empty(), "Use the webpage importer for URLs.")?;
+    if title.is_empty() {
+        title = heading(&text);
+    }
+    let source = json!({"title": title, "type": input.kind.name(), "url": input.url, "original": text,
+        "artifact": input.artifact, "room": audience.room, "agent": audience.agent, "folder": input.folder,
+        "job": job.map_or("", |j| &j.id), "notice": notice, "enabled": true});
+    let source = ctx.create("source", source, &audience.scope)?;
+    let inferred = job.is_some() || input.kind != SourceType::Memory;
+    let pending = inferred || (audience.scope == "workspace" && !ctx.admin);
     ctx.create(
         "knowledge",
-        json!({"source": source.id, "area": input.area, "slot": "", "title": title, "text": input.text,
-            "description": "", "room": input.room, "agent": input.agent, "inferred": job.is_some(),
+        json!({"source": source.id, "area": input.area, "slot": input.slot, "title": title, "text": text,
+            "description": input.description, "room": audience.room, "agent": audience.agent, "inferred": inferred,
             "state": if pending { "pending" } else { "approved" }, "reviewed": 0, "reviewer": ""}),
-        &input.scope,
+        &audience.scope,
     )
 }
 
+fn business() -> Line {
+    Line::new("Business")
+}
+
+fn learnings() -> Line {
+    Line::new("Learnings")
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Create {
+    #[serde(default)]
+    scope: Share,
+    #[serde(default)]
+    room: Line,
+    #[serde(default)]
+    agent: Line,
+    #[serde(default = "business")]
+    area: Line,
+    #[serde(default)]
+    slot: Text<0, 100>,
+    #[serde(default)]
+    title: Text<0, 180>,
+    #[serde(default)]
+    text: Text<0, TEXT_LIMIT>,
+    #[serde(default)]
+    description: Text<0, 1200>,
+    #[serde(default)]
+    artifact: Line,
+    #[serde(default)]
+    folder: Text<0, 160>,
+    #[serde(default)]
+    source_type: SourceType,
+}
+
+fn create(ctx: &Ctx, p: Create) -> Result<Entry> {
+    valid(p.source_type != SourceType::Webpage, "Use the webpage importer.")?;
+    let input = Add {
+        scope: p.scope.name().into(),
+        room: p.room.into_string(),
+        agent: p.agent.into_string(),
+        area: p.area.into_string(),
+        slot: p.slot.into_string(),
+        title: p.title.into_string(),
+        text: p.text.into_string(),
+        description: p.description.into_string(),
+        kind: p.source_type,
+        artifact: p.artifact.into_string(),
+        folder: p.folder.into_string(),
+        url: String::new(),
+    };
+    add(ctx, input, None)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Batch {
+    #[serde(default)]
+    scope: Share,
+    #[serde(default)]
+    room: Line,
+    #[serde(default)]
+    agent: Line,
+    memories: List<Text<0, TEXT_LIMIT>, 1, 100>,
+    #[serde(default = "learnings")]
+    area: Line,
+}
+
+/// Adds each memory that this audience does not already have.
+pub fn import(ctx: &Ctx, audience: &Audience, area: &str, memories: &[&str]) -> Result<(Vec<String>, usize)> {
+    check_audience(ctx, audience)?;
+    let here = |item: &Entry| {
+        item.scope == audience.scope && item.text("room") == audience.room && item.text("agent") == audience.agent
+    };
+    let known = ctx.all("knowledge")?.into_iter().filter(here).map(|item| item.text("text").trim().to_lowercase());
+    let (mut known, mut made): (HashSet<String>, _) = (known.collect(), vec![]);
+    for text in memories.iter().map(|text| text.trim()) {
+        if text.is_empty() || !known.insert(text.to_lowercase()) {
+            continue;
+        }
+        let input = Add {
+            scope: audience.scope.clone(),
+            room: audience.room.clone(),
+            agent: audience.agent.clone(),
+            area: area.into(),
+            text: text.into(),
+            kind: SourceType::Imported,
+            ..Add::default()
+        };
+        made.push(add(ctx, input, None)?.id);
+    }
+    let skipped = memories.len() - made.len();
+    Ok((made, skipped))
+}
+
+fn bulk(ctx: &Ctx, p: Batch) -> Result<Value> {
+    let audience =
+        Audience { scope: p.scope.name().into(), room: p.room.into_string(), agent: p.agent.into_string() };
+    let memories: Vec<&str> = p.memories.0.iter().map(|text| &**text).collect();
+    let (created, skipped) = import(ctx, &audience, &p.area, &memories)?;
+    Ok(json!({"created": created, "skipped": skipped}))
+}
+
+/// Administrators look after what the workspace shares. Everything else belongs to its owner.
+pub fn can_manage(ctx: &Ctx, record: &Entry) -> bool {
+    if record.scope == "workspace" { ctx.admin } else { record.owner == ctx.actor }
+}
+
+/// A record the member may change, at the version they saw when `version` is given.
+pub fn managed(ctx: &Ctx, id: &str, kind: &str, version: Option<i64>) -> Result<Entry> {
+    let record = ctx.get(id, kind)?;
+    if version.is_some_and(|version| version != record.version) {
+        return stale();
+    }
+    require(can_manage(ctx, &record), 403, "Only a manager of this knowledge can change it.")?;
+    Ok(record)
+}
+
+/// Knowledge the member may judge: their own, the workspace's as an administrator, or their room's.
+fn reviewed(ctx: &Ctx, id: &str, version: i64) -> Result<Entry> {
+    let record = ctx.at(id, "knowledge", version)?;
+    let host = record.has("room") && ctx.get(record.text("room"), "room")?.owner == ctx.actor;
+    allow(can_manage(ctx, &record) || host)?;
+    Ok(record)
+}
+
+fn back_to_review(item: &mut Entry) {
+    item.set("state", "pending").set("reviewed", 0).set("reviewer", "");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Decision {
+    Approved,
+    Rejected,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Review {
+    id: Id,
+    version: Version,
+    decision: Decision,
+}
+
+fn review(ctx: &Ctx, p: Review) -> Result<Entry> {
+    let mut item = reviewed(ctx, &p.id, p.version.0)?;
+    let state = if p.decision == Decision::Approved { "approved" } else { "rejected" };
+    valid(item.text("state") != state, "This knowledge was already reviewed.")?;
+    if p.decision == Decision::Approved {
+        let enabled = ctx.get(item.text("source"), "source")?.has("enabled");
+        valid(enabled, "Enable this source before accepting its knowledge.")?;
+        valid(!item.text("text").trim().is_empty(), "Add a description of the file first.")?;
+    }
+    item.set("state", state).set("reviewed", now()).set("reviewer", ctx.actor.as_str());
+    ctx.save_with_history(&mut item)?;
+    Ok(item)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Update {
+    id: Id,
+    version: Version,
+    #[serde(default = "business")]
+    area: Line,
+    #[serde(default)]
+    slot: Text<0, 100>,
+    #[serde(default)]
+    title: Text<0, 180>,
+    #[serde(default)]
+    text: Text<0, TEXT_LIMIT>,
+    #[serde(default)]
+    description: Text<0, 1200>,
+}
+
+fn edit(ctx: &Ctx, p: Update) -> Result<Entry> {
+    let mut item = reviewed(ctx, &p.id, p.version.0)?;
+    valid(AREAS.contains(&&*p.area) && !p.text.is_empty(), "Choose an area and enter the knowledge.")?;
+    let title = if p.title.is_empty() { heading(&p.text) } else { p.title.to_string() };
+    item.update(json!({"area": p.area, "slot": p.slot, "title": title, "text": p.text, "description": p.description}));
+    if item.has("inferred") {
+        back_to_review(&mut item);
+    }
+    ctx.save_with_history(&mut item)?;
+    Ok(item)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Switch {
+    id: Id,
+    version: Version,
+    enabled: bool,
+}
+
+fn enable(ctx: &Ctx, p: Switch) -> Result<Entry> {
+    let mut source = managed(ctx, &p.id, "source", Some(p.version.0))?;
+    source.set("enabled", p.enabled);
+    if !p.enabled && source.text("type") == "Webpage" {
+        source.set("cadence", "By hand").set("webDue", 0);
+    }
+    ctx.save_with_history(&mut source)?;
+    Ok(source)
+}
+
+/// A deleted copy must not come back with the next check of its folder or website.
+fn delete_source(ctx: &Ctx, source: &Entry) -> Result<()> {
+    links::forget_file(ctx, source)?;
+    links::forget_page(ctx, source)?;
+    ctx.delete(source)
+}
+
+fn remove(ctx: &Ctx, p: Edit) -> Result<()> {
+    let source = managed(ctx, &p.id, "source", Some(p.version.0))?;
+    for item in ctx.all("knowledge")? {
+        if item.text("source") == source.id {
+            ctx.delete(&item)?;
+        }
+    }
+    delete_source(ctx, &source)
+}
+
+fn delete(ctx: &Ctx, p: Edit) -> Result<()> {
+    let item = managed(ctx, &p.id, "knowledge", Some(p.version.0))?;
+    let source = managed(ctx, item.text("source"), "source", None)?;
+    ctx.delete(&item)?;
+    if ctx.all("knowledge")?.iter().any(|other| other.text("source") == source.id) {
+        return Ok(());
+    }
+    delete_source(ctx, &source)
+}
+
+/// Personal facts never reach a shared room, and one agent's notes never reach another agent.
 pub fn permitted(ctx: &Ctx, item: &Entry, agent: &str, room: Option<&Entry>) -> Result<bool> {
     if item.text("state") != "approved" || (item.has("agent") && item.text("agent") != agent) {
         return Ok(false);
@@ -55,17 +362,16 @@ pub fn permitted(ctx: &Ctx, item: &Entry, agent: &str, room: Option<&Entry>) -> 
 const STOP: &str = "to do a an for on that of the is are or this please find it in my i and how who we our me about \
     what know can from tell where with at be why when would you which any show research write draft create prepare \
     information list search brief";
-static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+").expect("word"));
 
 pub fn words(text: &str) -> HashSet<String> {
+    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+").expect("word"));
+    static COMMON: LazyLock<HashSet<&str>> = LazyLock::new(|| STOP.split_whitespace().collect());
     let lower = text.to_lowercase();
-    WORD.find_iter(&lower)
-        .map(|m| m.as_str())
-        .filter(|w| w.chars().count() > 1 && !STOP.split(' ').any(|s| s == *w))
-        .map(String::from)
-        .collect()
+    let found = WORD.find_iter(&lower).map(|word| word.as_str());
+    found.filter(|word| word.chars().count() > 1 && !COMMON.contains(word)).map(String::from).collect()
 }
 
+/// `folders` includes files from connected folders.
 pub fn search(
     ctx: &Ctx,
     query: &str,
@@ -74,28 +380,151 @@ pub fn search(
     limit: usize,
     folders: bool,
 ) -> Result<Vec<Value>> {
-    let terms = words(query);
-    let mut found = Vec::new();
+    let mut allowed = vec![];
     for item in ctx.all("knowledge")? {
-        if !permitted(ctx, &item, agent, room)? || (!folders && ctx.get(item.text("source"), "source")?.has("folder")) {
-            continue;
-        }
-        let heading = ["title", "description", "area", "slot"].map(|k| item.text(k)).join(" ");
-        let boost = terms.intersection(&words(&heading)).count() * 2;
-        let pieces: Vec<&str> = item.text("text").lines().filter(|l| !l.trim().is_empty()).collect();
-        let scores: Vec<usize> = pieces.iter().map(|p| terms.intersection(&words(p)).count()).collect();
-        let best = scores.iter().copied().max().unwrap_or(0);
-        if terms.is_empty() || best + boost > 0 {
-            let start = scores.iter().position(|s| *s == best).unwrap_or(0);
-            let excerpt = clip(&pieces[start..pieces.len().min(start + 3)].join("\n"), 1200);
-            found.push((
-                best + boost,
-                item.updated,
-                json!({"id": item.id, "version": item.version, "source": item.text("source"),
-                    "title": item.text("title"), "excerpt": excerpt}),
-            ));
+        if permitted(ctx, &item, agent, room)?
+            && (folders || !ctx.get(item.text("source"), "source")?.has("folder"))
+        {
+            allowed.push(item);
         }
     }
-    found.sort_by_key(|(score, updated, _)| std::cmp::Reverse((*score, *updated)));
-    Ok(found.into_iter().take(limit).map(|(_, _, hit)| hit).collect())
+    Ok(passages(&allowed, query, limit).into_iter().map(|(_, hit)| hit).collect())
 }
+
+/// Sentences and lines, in order, without blank ones.
+fn pieces(text: &str) -> Vec<&str> {
+    static END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?]\s+|\n+").expect("end"));
+    let (mut found, mut start) = (vec![], 0);
+    for end in END.find_iter(text) {
+        let stop = end.start() + usize::from(!end.as_str().starts_with('\n'));
+        found.push(&text[start..stop]);
+        start = end.end();
+    }
+    found.push(&text[start..]);
+    found.retain(|piece| !piece.trim().is_empty());
+    found
+}
+
+/// Ranks records the caller is already allowed to use. Matches in headings count double.
+pub fn passages(allowed: &[Entry], query: &str, limit: usize) -> Vec<(usize, Value)> {
+    let terms = words(query);
+    let matching = |text: &str| terms.intersection(&words(text)).count();
+    let mut found = vec![];
+    for item in allowed {
+        let heading = ["title", "description", "area", "slot"].map(|key| item.text(key)).join(" ");
+        let pieces = pieces(item.text("text"));
+        let best = pieces.iter().enumerate().map(|(at, piece)| (matching(piece), Reverse(at))).max();
+        let (count, Reverse(at)) = best.unwrap_or((0, Reverse(0)));
+        let score = count + matching(&heading) * 2;
+        if terms.is_empty() || score > 0 {
+            let excerpt = clip(&pieces[at.min(pieces.len())..pieces.len().min(at + 3)].join("\n"), 1200);
+            let hit = json!({"id": item.id, "version": item.version, "source": item.text("source"),
+                "title": item.text("title"), "excerpt": excerpt});
+            found.push((score, item.updated, hit));
+        }
+    }
+    found.sort_by_key(|(score, updated, _)| Reverse((*score, *updated)));
+    found.into_iter().take(limit).map(|(score, _, hit)| (score, hit)).collect()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Access {
+    id: Id,
+    version: Version,
+    #[serde(default)]
+    scope: Share,
+    #[serde(default)]
+    room: Line,
+    #[serde(default)]
+    agent: Line,
+}
+
+/// A file and what was learned from it always have the same audience.
+fn change_access(ctx: &Ctx, p: Access) -> Result<Entry> {
+    let mut source = managed(ctx, &p.id, "source", Some(p.version.0))?;
+    require(source.owner == ctx.actor, 403, "Only the creator can change this audience.")?;
+    let audience =
+        Audience { scope: p.scope.name().into(), room: p.room.into_string(), agent: p.agent.into_string() };
+    check_audience(ctx, &audience)?;
+    let private = audience.scope == "private";
+    valid(!source.has("site"), "Disconnect the website before changing this audience.")?;
+    valid(!source.has("folderId"), "Disconnect this folder before changing access.")?;
+    valid(!source.has("folder") || private, "Folder imports stay private.")?;
+    valid(source.text("room") == audience.room, "Room knowledge must stay in its room.")?;
+    if source.has("artifact") {
+        let shared = crate::store::exists(
+            ctx.db,
+            "SELECT 1 FROM entries WHERE workspace=? AND kind='source' AND id!=? AND json_extract(data,'$.artifact')=?",
+            params![ctx.wid, source.id, source.text("artifact")],
+        )?;
+        valid(!shared, "Multiple sources use this file. Make an independent copy first.")?;
+        let mut file = ctx.own(source.text("artifact"), "artifact")?;
+        valid(!file.has("folderCopy") || private, "Folder copies stay private.")?;
+        file.scope = audience.scope.clone();
+        file.set("agent", audience.agent.as_str());
+        ctx.save(&mut file)?;
+    }
+    for mut item in ctx.all("knowledge")?.into_iter().filter(|item| item.text("source") == source.id) {
+        if item.has("inferred") || (audience.scope == "workspace" && !ctx.admin) {
+            back_to_review(&mut item);
+        }
+        item.scope = audience.scope.clone();
+        item.set("agent", audience.agent.as_str());
+        ctx.save_with_history(&mut item)?;
+    }
+    source.scope = audience.scope;
+    source.set("agent", audience.agent);
+    ctx.save_with_history(&mut source)?;
+    Ok(source)
+}
+
+/// Reads the same file again. A newer version may be able to open it.
+fn retry_file(ctx: &Ctx, p: Edit) -> Result<Entry> {
+    let mut item = managed(ctx, &p.id, "knowledge", Some(p.version.0))?;
+    let mut source = managed(ctx, item.text("source"), "source", None)?;
+    let unread = item.text("state") == "pending" && item.text("text").trim().is_empty();
+    let unreadable = "Only unreadable files still awaiting review can be retried.";
+    valid(unread && source.text("type") == "File", unreadable)?;
+    let mut file = ctx.get(source.text("artifact"), "artifact")?;
+    let same = [&source, &item].iter().all(|other| {
+        file.scope == other.scope && file.text("room") == other.text("room") && file.text("agent") == other.text("agent")
+    });
+    let document = file.text("type") == "Documents" && file.has("uploaded");
+    valid(document && same, "Use the original document with the same audience.")?;
+    let read = "SELECT content FROM binaries WHERE entry=?";
+    let data: Option<Vec<u8>> = ctx.db.query_row(read, [&file.id], |r| r.get(0)).optional()?;
+    let data = data.ok_or_else(|| Error::new(422, "No original file was found."))?;
+    let found = inspect(file.text("name"), &data, Purpose::Brain)?;
+    file.set("text", found.text.as_str()).set("notice", found.notice.as_str());
+    ctx.save_with_history(&mut file)?;
+    let attempts = source.int("attempts") + 1;
+    source.update(json!({"notice": found.notice, "original": found.text, "checked": now(), "attempts": attempts}));
+    ctx.save_with_history(&mut source)?;
+    item.set("text", found.text).set("reviewed", 0).set("reviewer", "");
+    ctx.save_with_history(&mut item)?;
+    Ok(item)
+}
+
+pub static MODULE: Module = Module {
+    name: "brain",
+    actions: &[
+        Action { name: "brain.add", run: |c, v| Ok(create(c, parse(v)?)?.view()) },
+        Action { name: "brain.import", run: |c, v| bulk(c, parse(v)?) },
+        Action { name: "brain.review", run: |c, v| Ok(review(c, parse(v)?)?.view()) },
+        Action { name: "brain.edit", run: |c, v| Ok(edit(c, parse(v)?)?.view()) },
+        Action { name: "brain.delete", run: |c, v| delete(c, parse(v)?).map(|()| Value::Null) },
+        Action { name: "brain.retry-file", run: |c, v| Ok(retry_file(c, parse(v)?)?.view()) },
+        Action { name: "source.toggle", run: |c, v| Ok(enable(c, parse(v)?)?.view()) },
+        Action { name: "source.delete", run: |c, v| remove(c, parse(v)?).map(|()| Value::Null) },
+        Action { name: "source.access", run: |c, v| Ok(change_access(c, parse(v)?)?.view()) },
+    ],
+    // The full original is only read with its record.
+    present: Some(|_, items| {
+        for item in items.iter_mut().filter(|item| item["kind"] == "source") {
+            item.as_object_mut().and_then(|fields| fields.shift_remove("original"));
+        }
+        Ok(())
+    }),
+    ..Module::NONE
+};

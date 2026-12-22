@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::entry::Entry;
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, valid};
 use crate::jobs::{Respond, Scope};
 use crate::model_run::Ask;
 use crate::store::{Config, Ctx, Store};
@@ -193,6 +193,7 @@ pub static MODULES: &[&Module] = &[
     &crate::queueing::MODULE,
     &crate::runner::MODULE,
     &crate::schedule_review::MODULE,
+    &crate::schedules::MODULE,
     &crate::attention::MODULE,
     &crate::notch::MODULE,
     &crate::plans::MODULE,
@@ -201,7 +202,9 @@ pub static MODULES: &[&Module] = &[
     &crate::agent_run::MODULE,
     &crate::agent_tools::MODULE,
     &crate::agents::MODULE,
+    &crate::brain::MODULE,
     &crate::first_run::MODULE,
+    &crate::library::MODULE,
     &crate::org::MODULE,
     &crate::outside::MODULE,
     &crate::read_markers::MODULE,
@@ -228,6 +231,8 @@ pub fn command(name: &str) -> Option<&'static Command> {
 
 /// Decode action input. Unknown and missing fields are refused with 422.
 pub fn input<T: DeserializeOwned>(value: Value) -> Result<T> {
+    // A list would fill the fields by position.
+    valid(!value.is_array(), "Check the required fields and try again.")?;
     serde_json::from_value(value).map_err(|error| Error::new(422, format!("Check the request: {error}.")))
 }
 

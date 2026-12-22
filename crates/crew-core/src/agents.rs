@@ -107,7 +107,7 @@ struct Hire {
 }
 
 /// Everything about an agent its owner can edit.
-const EDITABLE: &[&str] = &[
+pub const EDITABLE: &[&str] = &[
     "name", "face", "title", "purpose", "instructions", "rules", "reports", "model", "effort", "permission",
     "location", "tools", "skills", "scope",
 ];

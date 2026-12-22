@@ -369,7 +369,15 @@ fn apply(store: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     let (scope, room, agent) = (job.scope.clone(), job.text("room").to_string(), job.text("agent").to_string());
     let (item, result) = if proposed(job) == "remember" {
         let memory =
-            brain::Add { scope, room, agent, area: "Learnings".into(), title: field("name"), text: field("text") };
+            brain::Add {
+                scope,
+                room,
+                agent,
+                area: "Learnings".into(),
+                title: field("name"),
+                text: field("text"),
+                ..brain::Add::default()
+            };
         let item = brain::add(ctx, memory, Some(job))?;
         step(job, "Submitted for review", "Brain");
         (item, "Added to To review. It will be available once accepted.".to_string())

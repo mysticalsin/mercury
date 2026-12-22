@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use url::Url;
 
 use crate::entry::Entry;
@@ -112,38 +112,43 @@ pub fn retire_tasks(ctx: &Ctx, room: &Entry, leaving: &HashSet<String>) -> Resul
     Ok(())
 }
 
-/// `library::export` in the original format: file name and bytes.
-pub fn original(ctx: &Ctx, artifact: &Entry) -> Result<(String, Vec<u8>)> {
-    let name = artifact.text("name").to_string();
-    if artifact.has("uploaded") {
-        let read = "SELECT content FROM binaries WHERE entry=?";
-        return Ok((name, ctx.db.query_row(read, [&artifact.id], |r| r.get(0))?));
+/// `folders::forget`. A deleted file stays out of the next pass over its folder.
+pub fn forget_file(ctx: &Ctx, source: &Entry) -> Result<()> {
+    if !source.has("folderId") {
+        return Ok(());
     }
-    let kind = if artifact.text("type") == "Pages" { "md" } else { "txt" };
-    let name = if name.contains('.') { name } else { format!("{name}.{kind}") };
-    Ok((name, artifact.text("text").as_bytes().to_vec()))
+    let mut folder = ctx.own(source.text("folderId"), "folder")?;
+    let relative = source.text("relative");
+    let entry = folder.get("manifest")[relative].clone();
+    valid(entry["source"] == source.id, "Open the latest version of this file.")?;
+    let (mut rules, mut manifest) = (folder.get("rules").clone(), folder.get("manifest").clone());
+    if !rules.is_object() {
+        rules = json!({});
+    }
+    rules[relative] = false.into();
+    manifest.as_object_mut().and_then(|files| files.shift_remove(relative));
+    let control = folder.int("control") + 1;
+    folder.update(json!({"control": control, "rules": rules, "manifest": manifest}));
+    ctx.save(&mut folder)?;
+    let mut file = ctx.own(entry["artifact"].as_str().unwrap_or(""), "artifact")?;
+    file.remove("folderId");
+    ctx.save(&mut file)
 }
 
-/// `schedule_log::exported`. Every skipped time, grouped by cause.
-pub fn schedule_gaps(ctx: &Ctx, schedule: &str) -> Result<Value> {
-    let mut groups = ctx.db.prepare_cached("SELECT * FROM schedule_gaps WHERE schedule=? ORDER BY id")?;
-    let mut times = ctx.db.prepare_cached("SELECT instant FROM skipped_times WHERE gap=? ORDER BY instant")?;
-    let groups = groups
-        .query_map([schedule], |r| {
-            Ok(json!({
-                "id": r.get::<_, i64>("id")?, "schedule": r.get::<_, String>("schedule")?,
-                "preceding": r.get::<_, String>("preceding")?, "reason": r.get::<_, String>("reason")?,
-                "first": r.get::<_, i64>("first")?, "last": r.get::<_, i64>("last")?,
-                "count": r.get::<_, i64>("count")?,
-            }))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut out = vec![];
-    for mut group in groups {
-        let id = group["id"].as_i64();
-        let instants = times.query_map([id], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        group["times"] = instants.into();
-        out.push(group);
+/// `sites::forget_page`. A page someone deleted stays out of the next check. Its address stays
+/// reserved, so other links cannot take its place.
+pub fn forget_page(ctx: &Ctx, source: &Entry) -> Result<()> {
+    if !source.has("site") {
+        return Ok(());
     }
-    Ok(out.into())
+    let mut website = ctx.get(source.text("site"), "website")?;
+    if !website.contains("excluded", source.text("url")) {
+        website.push("excluded", source.text("url"));
+    }
+    ctx.save(&mut website)
+}
+
+/// `workflows::paused`. The owner of a room can pause all of its standing work.
+pub fn paused(ctx: &Ctx, room: &str) -> Result<bool> {
+    Ok(ctx.all("workflow")?.iter().any(|flow| flow.text("room") == room && flow.has("paused")))
 }

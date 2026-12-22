@@ -1,8 +1,84 @@
-// STUB: replaced at merge
-use serde_json::json;
+//! Uploads, pages and drafts with their audience, and every earlier version of them.
 
-use crate::extract::filename;
-use crate::{Ctx, Entry, Result, valid};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::extract::{Details, TEXT_LIMIT, filename};
+use crate::fields::{Edit, Id, Line, Raw, Text, Version, parse};
+use crate::store::exists;
+use crate::{Action, Ctx, Entry, Error, Module, Result, agents, allow, brain, documents, mail, stale, valid};
+
+/// Who can see something new.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Share {
+    #[default]
+    Private,
+    Room,
+    Workspace,
+}
+
+impl Share {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Private => "private",
+            Self::Room => "room",
+            Self::Workspace => "workspace",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Audience {
+    pub scope: String,
+    pub room: String,
+    pub agent: String,
+}
+
+pub fn check_audience(ctx: &Ctx, audience: &Audience) -> Result<()> {
+    valid(audience.room.is_empty() != (audience.scope == "room"), "Select only one audience.")?;
+    if !audience.room.is_empty() {
+        let room = ctx.get(&audience.room, "room")?;
+        let member = audience.agent.is_empty() || room.contains("agents", &audience.agent);
+        valid(member, "Choose a member of this room.")?;
+    }
+    if !audience.agent.is_empty() {
+        let shared = ctx.get(&audience.agent, "agent")?.scope == "workspace";
+        valid(audience.scope != "workspace" || shared, "Choose a shared agent for workspace content.")?;
+    }
+    Ok(())
+}
+
+/// `more` adds fields only some uploads have, such as `folderCopy`.
+pub fn store_upload(
+    ctx: &Ctx,
+    audience: &Audience,
+    name: &str,
+    data: &[u8],
+    details: &Details,
+    more: Value,
+) -> Result<Entry> {
+    check_audience(ctx, audience)?;
+    let mut fields = details.fields();
+    let known = json!({"name": filename(name)?, "room": audience.room, "agent": audience.agent, "maker": "",
+        "job": "", "thread": "", "uploaded": true, "working": false});
+    for part in [known, more] {
+        if let (Some(fields), Value::Object(part)) = (fields.as_object_mut(), part) {
+            fields.extend(part);
+        }
+    }
+    let item = ctx.create("artifact", fields, &audience.scope)?;
+    ctx.db.execute("INSERT INTO binaries VALUES(?,?)", params![item.id, data])?;
+    Ok(item)
+}
+
+/// The bytes of an uploaded file.
+pub fn content(ctx: &Ctx, artifact: &str) -> Result<Vec<u8>> {
+    let read = "SELECT content FROM binaries WHERE entry=?";
+    let data = ctx.db.query_row(read, [artifact], |r| r.get(0)).optional()?;
+    data.ok_or_else(|| Error::new(422, "The original file is unavailable."))
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Page {
@@ -17,20 +93,351 @@ pub struct Page {
 }
 
 pub fn author(ctx: &Ctx, page: Page, job: Option<&Entry>) -> Result<Entry> {
+    let audience = Audience { scope: page.scope, room: page.room, agent: page.agent };
+    check_audience(ctx, &audience)?;
     let name = filename(&page.name)?;
     if job.is_some() {
-        for item in ctx.all("artifact")? {
-            let same = item.text("name").to_lowercase() == name.to_lowercase()
-                && item.scope == page.scope
-                && item.text("room") == page.room;
-            valid(!same, "An item with this name already exists. Nothing was overwritten.")?;
+        let same = |item: &Entry| {
+            item.text("name").to_lowercase() == name.to_lowercase()
+                && item.scope == audience.scope
+                && item.text("room") == audience.room
+        };
+        let taken = ctx.all("artifact")?.iter().any(same);
+        valid(!taken, "An item with this name already exists. Nothing was overwritten.")?;
+    }
+    let from = |key: &str| job.map_or("", |job| job.text(key));
+    let fields = json!({
+        "name": name, "room": audience.room, "agent": audience.agent, "type": page.kind, "text": page.text,
+        "mime": "text/plain", "uploaded": false, "size": page.text.len(), "maker": from("agent"),
+        "job": job.map_or("", |job| &job.id), "thread": from("thread"), "notice": "", "working": page.working,
+    });
+    ctx.create("artifact", fields, &audience.scope)
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+enum Kind {
+    #[default]
+    Pages,
+    #[serde(rename = "Text and code")]
+    Text,
+    Drafts,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Pages => "Pages",
+            Self::Text => "Text and code",
+            Self::Drafts => "Drafts",
         }
     }
-    let from = |key: &str| job.map_or("", |j| if key == "id" { &j.id } else { j.text(key) });
-    let fields = json!({
-        "name": name, "room": page.room, "agent": page.agent, "type": page.kind, "text": page.text,
-        "mime": "text/plain", "uploaded": false, "size": page.text.len(), "maker": from("agent"),
-        "job": from("id"), "thread": from("thread"), "notice": "", "working": page.working,
-    });
-    ctx.create("artifact", fields, &page.scope)
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Create {
+    #[serde(default)]
+    scope: Share,
+    #[serde(default)]
+    room: Line,
+    #[serde(default)]
+    agent: Line,
+    name: Text<1, 180>,
+    text: Raw<TEXT_LIMIT>,
+    #[serde(default, rename = "type")]
+    kind: Kind,
+    #[serde(default)]
+    working: bool,
+}
+
+fn create(ctx: &Ctx, p: Create) -> Result<Entry> {
+    let page = Page {
+        scope: p.scope.name().into(),
+        room: p.room.into_string(),
+        agent: p.agent.into_string(),
+        name: p.name.into_string(),
+        text: p.text.0,
+        kind: p.kind.name().into(),
+        working: p.working,
+    };
+    author(ctx, page, None)
+}
+
+/// Whether a Brain source reads this file.
+fn is_source(ctx: &Ctx, artifact: &str) -> Result<bool> {
+    let sql = "SELECT 1 FROM entries WHERE workspace=? AND kind='source' AND json_extract(data,'$.artifact')=?";
+    exists(ctx.db, sql, params![ctx.wid, artifact])
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sharing {
+    id: Id,
+    version: Version,
+    scope: Share,
+}
+
+fn share(ctx: &Ctx, p: Sharing) -> Result<Entry> {
+    let mut item = ctx.own_at(&p.id, "artifact", p.version.0)?;
+    let page = item.text("type") == "Pages" && !item.has("room") && p.scope != Share::Room;
+    valid(page, "Only personal and workspace pages can be shared here.")?;
+    let source = is_source(ctx, &item.id)?;
+    valid(!source, "This page is a Brain source. Make a separate copy to change its audience.")?;
+    if item.scope == p.scope.name() {
+        return Ok(item);
+    }
+    item.scope = p.scope.name().into();
+    item.set("sharingChanged", true);
+    item.remove("lastEdit");
+    for mut thread in ctx.all("thread")? {
+        if thread.text("page") == item.id && thread.owner == ctx.actor {
+            thread.set("parent", "").set("fork", json!([]));
+            ctx.save(&mut thread)?;
+        }
+    }
+    // A page keeps where it came from without giving access to that private conversation.
+    ctx.save(&mut item)?;
+    Ok(item)
+}
+
+/// Ids of visible files whose name or text contains `query`.
+pub fn matches(ctx: &Ctx, query: &str) -> Result<Vec<String>> {
+    let needle = query.to_lowercase();
+    let found = |item: &Entry| ["name", "text"].iter().any(|key| item.text(key).to_lowercase().contains(&needle));
+    Ok(ctx.all("artifact")?.into_iter().filter(found).map(|item| item.id).collect())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Revise {
+    id: Id,
+    version: Version,
+    name: Text<1, 180>,
+    #[serde(default)]
+    text: Option<Raw<TEXT_LIMIT>>,
+    #[serde(default)]
+    working: bool,
+}
+
+fn edit(ctx: &Ctx, p: Revise) -> Result<Entry> {
+    let mut item = ctx.own_at(&p.id, "artifact", p.version.0)?;
+    valid(!item.has("folderId"), "Rename this file in the original folder.")?;
+    item.set("name", filename(&p.name)?).set("working", p.working);
+    item.remove("lastEdit");
+    if let Some(Raw(text)) = p.text {
+        valid(!item.has("uploaded"), "Create an editable copy first.")?;
+        item.set("size", text.len()).set("text", text);
+        if item.has("mail") {
+            item.set("size", mail::encode(&item).len());
+        }
+    }
+    ctx.save_with_history(&mut item)?;
+    Ok(item)
+}
+
+fn promote(ctx: &Ctx, p: Edit) -> Result<Entry> {
+    let mut item = ctx.own_at(&p.id, "artifact", p.version.0)?;
+    valid(item.text("type") == "Drafts", "Choose a draft.")?;
+    if item.has("mail") {
+        // The page is a text-only copy, without the recipients.
+        let page = Page {
+            scope: "private".into(),
+            name: item.text("name").into(),
+            text: item.text("text").into(),
+            agent: item.text("agent").into(),
+            kind: "Pages".into(),
+            ..Page::default()
+        };
+        return author(ctx, page, None);
+    }
+    item.set("type", "Pages");
+    ctx.save_with_history(&mut item)?;
+    Ok(item)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Copy {
+    id: Id,
+    version: Version,
+    #[serde(default)]
+    scope: Share,
+    #[serde(default)]
+    room: Line,
+    #[serde(default)]
+    agent: Line,
+    name: Text<1, 180>,
+}
+
+fn copy(ctx: &Ctx, p: Copy) -> Result<Entry> {
+    let item = ctx.own_at(&p.id, "artifact", p.version.0)?;
+    let audience =
+        Audience { scope: p.scope.name().into(), room: p.room.into_string(), agent: p.agent.into_string() };
+    valid(!item.has("folderCopy") || audience.scope == "private", "Folder copies stay private.")?;
+    let same = item.text("room") == audience.room && item.scope == audience.scope;
+    valid(item.scope == "private" || same, "Copy an item in its original audience.")?;
+    if item.has("uploaded") {
+        let details = Details {
+            text: item.text("text").into(),
+            notice: item.text("notice").into(),
+            format: item.text("fileFormat").into(),
+            mime: item.text("mime").into(),
+            size: usize::try_from(item.int("size")).unwrap_or(0),
+            kind: item.text("type").into(),
+        };
+        let more = if item.has("folderCopy") { json!({"folderCopy": true}) } else { Value::Null };
+        return store_upload(ctx, &audience, &p.name, &content(ctx, &item.id)?, &details, more);
+    }
+    let page = Page {
+        scope: audience.scope,
+        room: audience.room,
+        agent: audience.agent,
+        name: p.name.into_string(),
+        text: item.text("text").into(),
+        kind: item.text("type").into(),
+        working: false,
+    };
+    author(ctx, page, None)
+}
+
+fn delete(ctx: &Ctx, p: Edit) -> Result<()> {
+    let item = ctx.own_at(&p.id, "artifact", p.version.0)?;
+    valid(!is_source(ctx, &item.id)?, "Remove the linked Brain source first.")?;
+    ctx.delete(&item)
+}
+
+/// The text of a file is only read with its record. Another reader never learns which private
+/// conversation, agent or run a shared page came from.
+fn present(ctx: &Ctx, items: &mut [Value]) -> Result<()> {
+    for item in items.iter_mut().filter(|item| item["kind"] == "artifact") {
+        let foreign = item["owner"] != ctx.actor.as_str() && item["scope"] == "workspace";
+        let Some(fields) = item.as_object_mut() else { continue };
+        fields.shift_remove("text");
+        if !foreign {
+            continue;
+        }
+        fields.shift_remove("lastEdit");
+        fields.shift_remove("sharingChanged");
+        for key in ["job", "thread", "maker", "agent"] {
+            let id = fields.get(key).and_then(Value::as_str).unwrap_or("");
+            let known = !id.is_empty() && ctx.load(id)?.map_or(Ok(false), |entry| ctx.visible(&entry))?;
+            if !known {
+                fields.insert(key.into(), "".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every kept version of a record the member owns, latest first.
+pub fn versions(ctx: &Ctx, id: &str) -> Result<Vec<Value>> {
+    let item = ctx.find(id)?;
+    allow(item.owner == ctx.actor)?;
+    let kept = ["agent", "artifact", "knowledge", "skill", "source"].contains(&item.kind.as_str());
+    valid(kept, "No revisions.")?;
+    let sql = "SELECT version,saved,actor,data FROM revisions WHERE entry=? ORDER BY version DESC";
+    let rows = ctx
+        .db
+        .prepare_cached(sql)?
+        .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(version, saved, actor, data)| {
+            let values: Value = serde_json::from_str(&data)?;
+            Ok(json!({"version": version, "saved": saved, "actor": actor, "values": values}))
+        })
+        .collect()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Restore {
+    id: Id,
+    version: Version,
+    revision: Version,
+}
+
+fn restore(ctx: &Ctx, p: Restore) -> Result<Entry> {
+    let mut item = ctx.find(&p.id)?;
+    allow(item.owner == ctx.actor)?;
+    if item.version != p.version.0 {
+        return stale();
+    }
+    let read = "SELECT data FROM revisions WHERE entry=? AND version=?";
+    let saved: Option<String> = ctx.db.query_row(read, params![item.id, p.revision.0], |r| r.get(0)).optional()?;
+    let saved = saved.ok_or_else(|| Error::new(422, "That revision has expired."))?;
+    let mut values: Map<String, Value> = serde_json::from_str(&saved)?;
+    valid(!item.has("folderCopy"), "Earlier folder snapshots are read-only.")?;
+    if item.kind == "agent" {
+        values.retain(|key, _| agents::EDITABLE.contains(&key.as_str()));
+        if item.has("lead") {
+            values.retain(|key, _| key != "name" && key != "face");
+        }
+        return agents::change(ctx, &item.id, item.version, values);
+    }
+    let fields: &[&str] = match item.kind.as_str() {
+        "artifact" => &["name", "text", "type", "working", "size"],
+        "knowledge" => &["title", "text", "area", "slot", "description"],
+        "skill" => &["name", "instructions"],
+        _ => return Err(Error::new(422, "That revision can only be viewed.")),
+    };
+    if item.kind == "knowledge" {
+        allow(brain::can_manage(ctx, &item))?;
+        if item.has("inferred") {
+            item.set("state", "pending").set("reviewed", 0).set("reviewer", "");
+        }
+    }
+    values.retain(|key, _| fields.contains(&key.as_str()));
+    item.update(Value::Object(values));
+    if item.kind == "artifact" {
+        item.remove("lastEdit");
+    }
+    ctx.save_with_history(&mut item)?;
+    Ok(item)
+}
+
+/// A file as a person downloads it.
+#[derive(Debug)]
+pub struct Export {
+    pub name: String,
+    pub mime: String,
+    pub data: Vec<u8>,
+}
+
+/// `format` is `original`, `txt`, `md`, `docx`, `pdf` or `eml`.
+pub fn export(ctx: &Ctx, item: &Entry, format: &str) -> Result<Export> {
+    let (name, text) = (item.text("name"), item.text("text"));
+    let made = |name: String, mime: &str, data: Vec<u8>| Ok(Export { name, mime: mime.into(), data });
+    match format {
+        "original" | "eml" if item.has("mail") => made(format!("{name}.eml"), "message/rfc822", mail::encode(item)),
+        "original" if item.has("uploaded") => made(name.into(), item.text("mime"), content(ctx, &item.id)?),
+        "original" | "txt" | "md" => {
+            let pages = item.text("type") == "Pages";
+            let ending = if format == "md" || (format == "original" && pages) { ".md" } else { ".txt" };
+            let keep = (format == "original" && name.contains('.')) || name.to_lowercase().ends_with(ending);
+            let name = if keep { name.into() } else { format!("{name}{ending}") };
+            made(name, "text/plain", text.as_bytes().to_vec())
+        }
+        "docx" => {
+            let mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            made(format!("{name}.docx"), mime, documents::word(name, text)?)
+        }
+        "pdf" => made(format!("{name}.pdf"), "application/pdf", documents::pdf(name, text)?),
+        _ => Err(Error::new(422, "Choose a supported export format.")),
+    }
+}
+
+pub static MODULE: Module = Module {
+    name: "library",
+    actions: &[
+        Action { name: "artifact.create", run: |c, v| Ok(create(c, parse(v)?)?.view()) },
+        Action { name: "artifact.share", run: |c, v| Ok(share(c, parse(v)?)?.view()) },
+        Action { name: "artifact.edit", run: |c, v| Ok(edit(c, parse(v)?)?.view()) },
+        Action { name: "artifact.copy", run: |c, v| Ok(copy(c, parse(v)?)?.view()) },
+        Action { name: "artifact.delete", run: |c, v| delete(c, parse(v)?).map(|()| Value::Null) },
+        Action { name: "draft.promote", run: |c, v| Ok(promote(c, parse(v)?)?.view()) },
+        Action { name: "restore", run: |c, v| Ok(restore(c, parse(v)?)?.view()) },
+    ],
+    present: Some(|ctx, items| present(ctx, items)),
+    ..Module::NONE
+};

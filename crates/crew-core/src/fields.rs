@@ -6,7 +6,7 @@ use serde::de::{DeserializeOwned, Deserializer, Error as _};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, valid};
 
 /// Trimmed text of `MIN` to `MAX` characters.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -36,6 +36,18 @@ impl<'de, const MIN: usize, const MAX: usize> Deserialize<'de> for Text<MIN, MAX
     fn deserialize<D: Deserializer<'de>>(source: D) -> std::result::Result<Self, D::Error> {
         let text = String::deserialize(source)?.trim().to_string();
         length(&text, MIN, MAX).map_err(D::Error::custom)?;
+        Ok(Self(text))
+    }
+}
+
+/// Text up to `MAX` characters, kept exactly as it was sent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Raw<const MAX: usize>(pub String);
+
+impl<'de, const MAX: usize> Deserialize<'de> for Raw<MAX> {
+    fn deserialize<D: Deserializer<'de>>(source: D) -> std::result::Result<Self, D::Error> {
+        let text = String::deserialize(source)?;
+        length(&text, 0, MAX).map_err(D::Error::custom)?;
         Ok(Self(text))
     }
 }
@@ -179,6 +191,8 @@ fn explain(message: &str) -> (Option<String>, String) {
 
 /// Decode action input. Unknown, missing and out-of-range fields are refused with 422.
 pub fn parse<T: DeserializeOwned>(value: Value) -> Result<T> {
+    // A list would fill the fields by position.
+    valid(!value.is_array(), "Check the required fields and try again.")?;
     serde_path_to_error::deserialize(value).map_err(|error| {
         let (name, why) = explain(&error.inner().to_string());
         let path = error.path().to_string();
@@ -239,5 +253,18 @@ mod tests {
         assert_eq!(role, "Role: Input should be 'member', 'admin' or 'owner'");
         let many = why(json!({"name": "a", "tags": ["a", "b", "c"]}));
         assert_eq!(many, "Tags: List should have at most 2 items after validation, not 3");
+    }
+
+    #[test]
+    fn a_list_never_fills_fields_by_position() {
+        #[derive(Debug, Default, Deserialize)]
+        #[serde(default)]
+        struct Named {
+            _name: String,
+        }
+        assert!(parse::<Named>(json!({})).is_ok());
+        for other in [json!([]), json!(["a"]), json!(null), json!("a"), json!(4)] {
+            assert_eq!(parse::<Named>(other).unwrap_err().status, 422);
+        }
     }
 }

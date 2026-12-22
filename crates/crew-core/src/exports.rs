@@ -15,7 +15,7 @@ use zip::{CompressionMethod, result::ZipError};
 
 use crate::entry::Entry;
 use crate::error::{Error, Result, require, stale};
-use crate::links;
+use crate::{library, schedule_log};
 use crate::store::{Ctx, Store, exists, now, uid};
 
 const LIFETIME: i64 = 7 * 86_400_000;
@@ -202,7 +202,7 @@ impl Archive<'_> {
             item.remove("claim");
             item.remove("run");
             if item.kind == "schedule" {
-                item.set("gaps", links::schedule_gaps(ctx, &item.id)?);
+                item.set("gaps", schedule_log::exported(ctx, &item.id)?);
             }
             let id = item.id.clone();
             let mut info = json!({"id": id, "kind": item.kind, "record": format!("records/{id}.json")});
@@ -213,7 +213,7 @@ impl Archive<'_> {
                 info["markdown"] = name.into();
             }
             if item.kind == "artifact" {
-                let (name, content) = links::original(ctx, &item)?;
+                let library::Export { name, data: content, .. } = library::export(ctx, &item, "original")?;
                 let name = format!("files/{id}-{}", label(&name));
                 self.add(&format!("{path}{name}"), &content, !item.has("uploaded"))?;
                 info["file"] = name.into();

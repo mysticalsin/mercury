@@ -9,9 +9,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, FromRequest, Request};
+use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Request};
 use axum::handler::HandlerWithoutStateExt;
 use axum::http::StatusCode;
+use axum::http::request::Parts;
 use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
@@ -22,7 +23,7 @@ use crew_core::worker::Worker;
 use crew_core::{Config, Ctx, Error, Result, Store, workspaces};
 use rusqlite::Connection;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 use tower_http::services::ServeDir;
 
@@ -37,7 +38,7 @@ macro_rules! features {
 }
 
 features! {
-    people,
+    files, people,
 }
 
 pub struct Inner {
@@ -213,14 +214,28 @@ impl IntoResponse for Refusal {
     }
 }
 
-/// A JSON request body. Anything else gets one plain answer.
+fn malformed<E>(_: E) -> Refusal {
+    Refusal(Error::new(422, "Check the required fields and try again."))
+}
+
+/// Typed parts of the path or the query. Anything else gets the same answer as a wrong body.
+pub struct Part<E>(pub E);
+
+impl<E: FromRequestParts<S>, S: Send + Sync> FromRequestParts<S> for Part<E> {
+    type Rejection = Refusal;
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> std::result::Result<Self, Refusal> {
+        E::from_request_parts(parts, state).await.map(Part).map_err(malformed)
+    }
+}
+
+/// A JSON object as request body. Anything else gets one plain answer.
 pub struct Body<T>(pub T);
 
 impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
     type Rejection = Refusal;
     async fn from_request(request: Request, state: &S) -> std::result::Result<Self, Refusal> {
         let bytes = Bytes::from_request(request, state).await.unwrap_or_default();
-        let malformed = |_| Refusal(Error::new(422, "Check the required fields and try again."));
-        serde_json::from_slice(&bytes).map(Body).map_err(malformed)
+        let fields: Map<String, Value> = serde_json::from_slice(&bytes).map_err(malformed)?;
+        serde_json::from_value(fields.into()).map(Body).map_err(malformed)
     }
 }

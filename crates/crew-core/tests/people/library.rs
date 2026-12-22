@@ -1,0 +1,363 @@
+//! Files, knowledge and who may see them.
+
+use std::io::{Cursor, Write};
+
+use crew_core::extract::{Details, Purpose, inspect};
+use crew_core::library::{self, Audience, export, store_upload, versions};
+use crew_core::{Entry, Result, brain};
+use serde_json::{Value, json};
+
+use crate::case::{ADMIN, Case, OTHER, OWNER, denied, edit, rev};
+
+impl Case {
+    fn made(&self, op: &str, data: Value) -> Entry {
+        self.entry(&self.act(op, data))
+    }
+
+    fn found(&self, actor: &str, query: &str, agent: &str, room: Option<&Entry>) -> Vec<Value> {
+        self.open(actor, |ctx| brain::search(ctx, query, agent, room, 8, true)).unwrap()
+    }
+
+    fn titles(&self, actor: &str, agent: &str, room: Option<&Entry>) -> Vec<String> {
+        let mut titles: Vec<String> =
+            self.found(actor, "", agent, room).iter().map(|i| i["title"].as_str().unwrap().into()).collect();
+        titles.sort();
+        titles
+    }
+
+    fn upload(&self, name: &str, data: &[u8], details: &Details) -> Entry {
+        let private = Audience { scope: "private".into(), ..Audience::default() };
+        self.open(OWNER, |ctx| store_upload(ctx, &private, name, data, details, Value::Null)).unwrap()
+    }
+
+    fn file(&self, name: &str, data: &[u8]) -> Entry {
+        self.upload(name, data, &inspect(name, data, Purpose::Brain).unwrap())
+    }
+}
+
+fn read(name: &str, data: &[u8], purpose: Purpose) -> Result<Details> {
+    inspect(name, data, purpose)
+}
+
+#[test]
+fn knowledge_is_found_only_while_it_is_approved_and_its_source_is_on() {
+    let c = Case::new();
+    let lead = c.lead.id.clone();
+    let item = c.made("brain.add", json!({"sourceType": "Imported", "text": "Garden monthly rate is 100"}));
+    let found = || c.found(OWNER, "garden", &lead, None);
+    assert!(found().is_empty());
+    let approved = c.made("brain.review", edit(&item, json!({"decision": "approved"})));
+    assert_eq!(found()[0]["source"], item.text("source"));
+    let updated = c.made("brain.edit", edit(&approved, json!({"text": "Garden costs 200", "area": "Customers"})));
+    assert!(found().is_empty());
+    let rejected = c.made("brain.review", edit(&updated, json!({"decision": "rejected"})));
+    assert!(found().is_empty());
+    let approved = c.made("brain.review", edit(&rejected, json!({"decision": "approved"})));
+    assert!(found()[0]["excerpt"].as_str().unwrap().contains("200"));
+    let source = c.get(item.text("source"));
+    assert!(source.text("original").contains("100"));
+    c.act("source.toggle", edit(&source, json!({"enabled": false})));
+    assert!(found().is_empty());
+    c.act("brain.delete", rev(&approved));
+    assert!(c.items("source").is_empty() && c.items("knowledge").is_empty());
+}
+
+#[test]
+fn rooms_workspaces_and_agents_each_see_their_own_knowledge() {
+    let c = Case::new();
+    c.join(OTHER, "member");
+    let a = c.hire("Reader", json!({"scope": "workspace"}));
+    let (room, _) = c.room(OWNER, "Reports", &a, &[OTHER]);
+    for data in [
+        json!({"text": "Shared", "scope": "workspace"}),
+        json!({"text": "Room only", "scope": "room", "room": room.id}),
+        json!({"text": "Personal"}),
+        json!({"text": "Specialist", "agent": a.id}),
+    ] {
+        c.act("brain.add", data);
+    }
+    assert_eq!(c.titles(OWNER, &a.id, Some(&room)), ["Room only", "Shared"]);
+    assert_eq!(c.titles(OWNER, &a.id, None), ["Personal", "Shared", "Specialist"]);
+    assert_eq!(c.titles(OWNER, &c.lead.id, None), ["Personal", "Shared"]);
+    assert_eq!(c.titles(OTHER, &a.id, None), ["Shared"]);
+    assert_eq!(c.titles(OTHER, &a.id, Some(&room)), ["Room only", "Shared"]);
+}
+
+#[test]
+fn a_file_moves_with_its_knowledge_and_needs_another_review() {
+    let c = Case::new();
+    c.join(OTHER, "member");
+    let file = c.file("report.txt", b"Budget review");
+    let memory = c.made("brain.add", json!({"artifact": file.id, "sourceType": "File"}));
+    c.act("brain.review", edit(&memory, json!({"decision": "approved"})));
+    let source = c.get(memory.text("source"));
+    let shared = c.made("source.access", edit(&source, json!({"scope": "workspace"})));
+    assert_eq!(c.try_get(OTHER, &file.id).unwrap().scope, "workspace");
+    assert_eq!(c.try_get(OTHER, &memory.id).unwrap().text("state"), "pending");
+    denied(403, c.try_act("source.access", OTHER, edit(&shared, json!({"scope": "private"}))));
+    c.act("source.access", edit(&shared, json!({"scope": "private"})));
+    for item in [&file, &memory, &source] {
+        denied(404, c.try_get(OTHER, &item.id));
+    }
+}
+
+#[test]
+fn the_same_memory_is_imported_once() {
+    let c = Case::new();
+    let data = json!({"memories": ["Insight", "insight", "Another"]});
+    assert_eq!(c.act("brain.import", data.clone())["created"].as_array().unwrap().len(), 2);
+    assert_eq!(c.act("brain.import", data)["skipped"], 3);
+}
+
+#[test]
+fn text_is_kept_exactly_with_its_history_and_exports() {
+    let c = Case::new();
+    let page = c.made("artifact.create", json!({"name": "Entry", "text": "  one\n"}));
+    let updated = c.made("artifact.edit", edit(&page, json!({"name": "Revised", "text": "two"})));
+    assert_eq!(c.open(OWNER, |ctx| versions(ctx, &page.id)).unwrap()[0]["values"]["text"], "  one\n");
+    for format in ["docx", "pdf"] {
+        let file = c.open(OWNER, |ctx| export(ctx, &updated, format)).unwrap();
+        let text = read(&file.name, &file.data, Purpose::Brain).unwrap().text;
+        assert!(text.contains("two"), "{format}: {text}");
+    }
+    let restored = c.made("restore", edit(&updated, json!({"revision": 1})));
+    assert_eq!((restored.text("text"), restored.text("name")), ("  one\n", "Entry"));
+    c.join(OTHER, "member");
+    denied(404, c.try_get(OTHER, &page.id));
+    let shared = c.made("artifact.copy", edit(&restored, json!({"scope": "workspace", "name": "Shared"})));
+    assert_eq!(c.try_get(OTHER, &shared.id).unwrap().text("text"), "  one\n");
+    denied(403, c.try_act("artifact.delete", OTHER, rev(&shared)));
+}
+
+fn png() -> Vec<u8> {
+    let mut data = Cursor::new(vec![]);
+    image::DynamicImage::new_rgb8(8, 8).write_to(&mut data, image::ImageFormat::Png).unwrap();
+    data.into_inner()
+}
+
+#[test]
+fn files_have_a_checked_type_and_size_and_a_source_keeps_its_file() {
+    let c = Case::new();
+    let data = png();
+    let details = read("sample.png", &data, Purpose::Brain).unwrap();
+    assert_eq!(details.mime, "image/png");
+    denied(422, read("sample.jpg", &data, Purpose::Chat));
+    denied(422, read("sample.txt", &vec![b'x'; 10_000_001], Purpose::Chat));
+    denied(422, read("folder/file.txt", b"x", Purpose::Library));
+    let item = c.upload("sample.png", &data, &details);
+    assert_eq!(c.open(OWNER, |ctx| export(ctx, &item, "original")).unwrap().data, data);
+    let memory = c.made("brain.add", json!({"artifact": item.id, "sourceType": "File"}));
+    denied(422, c.try_act("brain.review", OWNER, edit(&memory, json!({"decision": "approved"}))));
+    denied(422, c.try_act("artifact.delete", OWNER, rev(&item)));
+    c.act("source.delete", rev(&c.get(memory.text("source"))));
+    c.act("artifact.delete", rev(&item));
+    assert_eq!(c.count("SELECT count(*) FROM binaries"), 0);
+    for (name, kind) in [("clip.mp4", "Video"), ("voice.wav", "Audio"), ("plain.md", "Text and code")] {
+        assert_eq!(read(name, b"metadata", Purpose::Library).unwrap().kind, kind);
+    }
+}
+
+/// An Office file with only the parts a reader needs.
+fn package(parts: &[(&str, &str)]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, text) in parts {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+const RELS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const LINKS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+
+fn workbook() -> Vec<u8> {
+    let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    package(&[
+        ("xl/workbook.xml", &format!(r#"<workbook xmlns="{main}" xmlns:r="{RELS}"><sheets><sheet name="Costs" sheetId="1" r:id="rId1"/></sheets></workbook>"#)),
+        ("xl/_rels/workbook.xml.rels", &format!(r#"<Relationships xmlns="{LINKS}"><Relationship Id="rId1" Type="{RELS}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#)),
+        ("xl/worksheets/sheet1.xml", &format!(r#"<worksheet xmlns="{main}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>A</t></is></c><c r="B1"><v>7</v></c></row></sheetData></worksheet>"#)),
+    ])
+}
+
+fn deck() -> Vec<u8> {
+    let (p, a) = ("http://schemas.openxmlformats.org/presentationml/2006/main", "http://schemas.openxmlformats.org/drawingml/2006/main");
+    package(&[
+        ("ppt/presentation.xml", &format!(r#"<p:presentation xmlns:p="{p}" xmlns:r="{RELS}"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>"#)),
+        ("ppt/_rels/presentation.xml.rels", &format!(r#"<Relationships xmlns="{LINKS}"><Relationship Id="rId1" Type="{RELS}/slide" Target="slides/slide1.xml"/></Relationships>"#)),
+        ("ppt/slides/slide1.xml", &format!(r#"<p:sld xmlns:p="{p}" xmlns:a="{a}"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Welcome</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#)),
+    ])
+}
+
+#[test]
+fn office_files_and_pages_are_read_and_nothing_in_them_runs() {
+    let text = |name: &str, data: &[u8]| read(name, data, Purpose::Brain).unwrap();
+    assert!(text("data.xlsx", &workbook()).text.contains("A\t7"));
+    assert!(text("deck.pptx", &deck()).text.contains("Welcome"));
+    assert_eq!(text("x.html", b"<b>Visible</b><script>Hidden</script>").text.trim(), "Visible");
+    let broken = text("x.pdf", b"unreadable");
+    assert!(broken.text.is_empty() && broken.notice.contains("No readable"));
+    // A tiny file that would unpack into gigabytes is given up on, and never fills the memory.
+    let entities = format!(r#"<!DOCTYPE w [<!ENTITY a "{}">]><w xmlns="x">&a;&a;</w>"#, "z".repeat(1000));
+    assert!(text("bomb.docx", &package(&[("word/document.xml", &entities)])).text.is_empty());
+}
+
+#[test]
+fn the_viewer_shows_one_sheet_or_slide_at_a_time() {
+    let c = Case::new();
+    let view = |file: &Entry, index| {
+        let (file, data) = c.open(OWNER, |ctx| crew_core::previews::source(ctx, &file.id, file.version))?;
+        crew_core::previews::preview(&file, &data, index)
+    };
+    let sheet = view(&c.file("costs.xlsx", &workbook()), 0).unwrap();
+    assert_eq!((&sheet["label"], &sheet["count"], &sheet["rows"]), (&json!("Costs"), &json!(1), &json!([[1, ["A", "7"]]])));
+    let slides = c.file("deck.pptx", &deck());
+    assert!(view(&slides, 0).unwrap().to_string().contains("Welcome"));
+    denied(422, view(&slides, 1));
+    let list = view(&c.file("list.csv", b"name,note\nAda,\"a, b\"\n"), 0).unwrap();
+    assert_eq!(list["rows"], json!([[1, ["name", "note"]], [2, ["Ada", "a, b"]]]));
+    denied(422, view(&c.file("plain.txt", b"text"), 0));
+    denied(422, view(&c.file("broken.docx", b"not a package"), 0));
+}
+
+#[test]
+fn shared_knowledge_changes_only_through_an_admin_or_its_owner() {
+    let c = Case::new();
+    c.join(OTHER, "member");
+    c.join(ADMIN, "admin");
+    let contact = c.entry(&c.act_as(
+        OTHER,
+        "brain.add",
+        json!({"area": "People", "slot": "Partners", "scope": "workspace", "title": "Reader",
+            "text": "Workshop organiser"}),
+    ));
+    assert_eq!(contact.text("state"), "pending");
+    let agent = c.hire("Desk", json!({"scope": "workspace"})).id;
+    assert!(c.found(OWNER, "Workshop", &agent, None).is_empty());
+    denied(403, c.try_act("brain.review", OTHER, edit(&contact, json!({"decision": "approved"}))));
+    let approved = c.entry(&c.act_as(ADMIN, "brain.review", edit(&contact, json!({"decision": "approved"}))));
+    assert_eq!(c.found(OTHER, "Workshop", &agent, None)[0]["id"], contact.id.as_str());
+    let source = c.get(contact.text("source"));
+    for (op, record, more) in [
+        ("brain.edit", &approved, json!({"text": "Change"})),
+        ("brain.delete", &approved, json!({})),
+        ("source.delete", &source, json!({})),
+        ("source.toggle", &source, json!({"enabled": false})),
+        ("source.access", &source, json!({"scope": "private"})),
+        ("restore", &approved, json!({"revision": 1})),
+    ] {
+        denied(403, c.try_act(op, OTHER, edit(record, more)));
+    }
+    let more = json!({"area": "People", "slot": "Team", "title": "Reader", "text": "Workshop organiser and facilitator"});
+    let corrected = c.made("brain.edit", edit(&approved, more));
+    c.act_as(ADMIN, "brain.delete", rev(&corrected));
+    assert!(c.items_as(OTHER, "source").is_empty() && c.items("knowledge").is_empty());
+}
+
+#[test]
+fn an_admin_cannot_read_personal_notes_or_approve_a_source_that_is_off() {
+    let c = Case::new();
+    c.join(OTHER, "member");
+    let details = json!({"area": "People", "slot": "Team", "title": "Name", "text": "Person"});
+    let note = c.entry(&c.act_as(OTHER, "brain.add", details));
+    let source = c.try_get(OTHER, note.text("source")).unwrap();
+    let more = json!({"area": "People", "slot": "Team", "title": "Name", "text": "Current"});
+    c.act_as(OTHER, "brain.edit", edit(&note, more));
+    denied(404, c.try_act("brain.delete", OWNER, rev(&note)));
+    let shared = c.entry(&c.act_as(OTHER, "source.access", edit(&source, json!({"scope": "workspace"}))));
+    let current = c.get(&note.id);
+    assert_eq!(current.text("state"), "pending");
+    let off = c.made("source.toggle", edit(&shared, json!({"enabled": false})));
+    denied(422, c.try_act("brain.review", OWNER, edit(&current, json!({"decision": "approved"}))));
+    c.act("source.toggle", edit(&off, json!({"enabled": true})));
+    c.act("brain.review", edit(&current, json!({"decision": "approved"})));
+    denied(403, c.open(OWNER, |ctx| versions(ctx, &current.id)));
+}
+
+#[test]
+fn reading_a_file_again_brings_its_text_back_for_review() {
+    let c = Case::new();
+    c.join(OTHER, "member");
+    let pdf = c.made("artifact.create", json!({"name": "Notes", "text": "Cedar wetlands"}));
+    let raw = c.open(OWNER, |ctx| export(ctx, &pdf, "pdf")).unwrap().data;
+    let unread = Details {
+        kind: "Documents".into(),
+        notice: "No readable text.".into(),
+        mime: "application/pdf".into(),
+        size: raw.len(),
+        ..Details::default()
+    };
+    let file = c.upload("Notes.pdf", &raw, &unread);
+    let note = c.made("brain.add", json!({"artifact": file.id, "sourceType": "File"}));
+    denied(404, c.try_act("brain.retry-file", OTHER, rev(&note)));
+    denied(422, c.try_act("brain.review", OWNER, edit(&note, json!({"decision": "approved"}))));
+    let fresh = c.made("brain.retry-file", rev(&note));
+    assert!(fresh.text("text").contains("Cedar wetlands"), "{}", fresh.text("text"));
+    assert_eq!(c.get(&file.id).text("text"), fresh.text("text"));
+    assert_eq!(c.get(note.text("source")).text("original"), fresh.text("text"));
+    assert_eq!(fresh.text("state"), "pending");
+    denied(422, c.try_act("brain.retry-file", OWNER, rev(&fresh)));
+    let found = || c.found(OWNER, "Cedar", &c.lead.id, None);
+    assert!(found().is_empty());
+    c.act("brain.review", edit(&fresh, json!({"decision": "approved"})));
+    assert_eq!(found()[0]["id"], note.id.as_str());
+}
+
+#[test]
+fn sharing_a_page_never_shows_where_it_came_from() {
+    let c = Case::new();
+    c.join(OTHER, "member");
+    let page = c.made("artifact.create", json!({"name": "Outlook", "text": "forecast Àpril"}));
+    let page = c.open(OWNER, |ctx| {
+        let mut page = ctx.find(&page.id)?;
+        page.set("thread", c.main.id.as_str()).set("maker", c.lead.id.as_str());
+        ctx.save(&mut page)?;
+        Ok(page)
+    });
+    let page = page.unwrap();
+    let found = |actor| c.open(actor, |ctx| library::matches(ctx, "àPRIL")).unwrap();
+    assert!(found(OTHER).is_empty() && found(OWNER) == [page.id.clone()]);
+    let shared = c.made("artifact.share", edit(&page, json!({"scope": "workspace"})));
+    assert_eq!(found(OTHER), std::slice::from_ref(&page.id));
+    let shown = |actor: &str| {
+        let present = crew_core::module::all().filter_map(|m| m.present);
+        c.open(actor, |ctx| {
+            let mut items = vec![ctx.find(&page.id)?.view()];
+            for hook in present {
+                hook(ctx, &mut items)?;
+            }
+            Ok(items.remove(0))
+        })
+        .unwrap()
+    };
+    assert_eq!((&shown(OTHER)["thread"], &shown(OTHER)["maker"], shown(OTHER).get("text")), (&json!(""), &json!(""), None));
+    assert_eq!(shown(OWNER)["thread"], c.main.id.as_str());
+    denied(403, c.try_act("artifact.share", OTHER, edit(&shared, json!({"scope": "private"}))));
+    denied(409, c.try_act("artifact.share", OWNER, edit(&page, json!({"scope": "private"}))));
+    c.act("artifact.share", edit(&shared, json!({"scope": "private"})));
+    assert!(found(OTHER).is_empty());
+}
+
+#[test]
+fn an_agent_goes_back_to_earlier_instructions_and_keeps_its_name() {
+    let c = Case::new();
+    let agent = c.hire("Writer", json!({"instructions": "Write short."}));
+    let changed = c.made("agent.change", edit(&agent, json!({"changes": {"instructions": "Write long."}})));
+    let back = c.made("restore", edit(&changed, json!({"revision": agent.version})));
+    assert_eq!((back.text("instructions"), back.text("name")), ("Write short.", "Writer"));
+    denied(409, c.try_act("restore", OWNER, edit(&agent, json!({"revision": 1}))));
+    denied(422, c.try_act("restore", OWNER, edit(&back, json!({"revision": 99}))));
+}
+
+#[test]
+fn a_message_draft_is_a_file_that_mail_apps_open_as_unsent() {
+    let c = Case::new();
+    let mail = json!({"to": ["Zoë <zoe@example.invalid>", "b@example.invalid\r\nBcc: x@example.invalid"], "cc": [],
+        "subject": "Grüße"});
+    let draft = c.seed(OWNER, "artifact", json!({"name": "Hello", "type": "Drafts", "text": "Hi\nthere", "mail": mail}), "private");
+    let file = c.open(OWNER, |ctx| export(ctx, &draft, "original")).unwrap();
+    let text = String::from_utf8(file.data).unwrap();
+    assert_eq!((file.name.as_str(), file.mime.as_str()), ("Hello.eml", "message/rfc822"));
+    assert!(text.starts_with("X-Unsent: 1\r\nTo: "), "{text}");
+    assert!(text.ends_with("\r\n\r\nHi\r\nthere\r\n") && !text.contains("\nBcc:") && !text.contains("\nCc:"), "{text}");
+    assert!(text.contains("Subject: =?utf-8?B?") && text.is_ascii());
+}
