@@ -19,8 +19,11 @@ pub enum Role {
 pub enum Block {
     Text { text: String },
     Image { media_type: String, data: String },
-    /// Provider reasoning that must be replayed unchanged on the next turn.
+    /// Reasoning. With a signature it is Claude's and must be replayed unchanged on the next turn.
     Thinking { text: String, signature: String },
+    /// An item only `provider` understands, replayed to it unchanged and to nobody else.
+    Native { provider: String, value: Value },
+    /// `input` is a JSON string instead of an object when the model wrote invalid JSON.
     ToolUse { id: String, name: String, input: Value },
     ToolResult { id: String, content: String, is_error: bool },
 }
@@ -81,9 +84,19 @@ pub enum Effort {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
+    /// Everything the model read, including the cached part.
     pub input: u64,
     pub output: u64,
+    /// The part of `input` that came from the provider's cache.
     pub cached: u64,
+}
+
+impl std::ops::AddAssign for Usage {
+    fn add_assign(&mut self, other: Self) {
+        self.input += other.input;
+        self.output += other.output;
+        self.cached += other.cached;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -146,6 +159,15 @@ pub enum EngineError {
     Provider { provider: String, message: String, retryable: bool },
     #[error("On-device only is on. {provider} would send this request off your computer.")]
     OnDeviceOnly { provider: String },
+    #[error("{provider} is not signed in. Run {command} in Terminal, then try again.")]
+    SignIn { provider: String, command: String },
+    #[error("{label} is not set up on this computer. Choose another model.")]
+    NotConfigured { label: String },
+    /// A step, token or repetition limit ended the run.
+    #[error("{message}")]
+    Limit { message: String },
+    #[error("This request was already answered.")]
+    NotWaiting,
     #[error("Stopped.")]
     Cancelled,
 }
@@ -154,6 +176,10 @@ pub enum EngineError {
 pub trait Provider: Send + Sync {
     fn name(&self) -> &str;
     fn on_device(&self) -> bool;
+    /// A provider on this computer can still pass single models on to a cloud.
+    async fn model_on_device(&self, _model: &str) -> Result<bool, EngineError> {
+        Ok(self.on_device())
+    }
     async fn models(&self) -> Result<Vec<ModelInfo>, EngineError>;
     async fn stream(
         &self,
@@ -178,6 +204,7 @@ pub enum RunEvent {
     Delta(Delta),
     ToolStarted(ToolCall),
     ToolFinished { call: ToolCall, reply: ToolReply },
+    /// The total for the run so far.
     Usage(Usage),
 }
 

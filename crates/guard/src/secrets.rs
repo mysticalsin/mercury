@@ -1,7 +1,7 @@
 //! Secure Secret Storage for Rain Local Brain:
-//! - On macOS: stores Rain PATs and Custom MCP Bearer tokens directly in the native
-//!   macOS Keychain (`security add-generic-password` / `find-generic-password`), keeping
-//!   plaintext credentials completely off disk JSON files.
+//! - On macOS: stores Rain PATs, model keys and Custom MCP Bearer tokens directly in the native
+//!   macOS Keychain through its API, so a secret is never on disk in plain text and never on a
+//!   command line, where other programs could read it.
 //! - On Linux/Windows (or headless CI fallback): encrypts secrets at rest with `ring`
 //!   AES-256-GCM + PBKDF2-HMAC-SHA256 using a vault-scoped random 256-bit key (`0600`).
 
@@ -77,57 +77,26 @@ pub fn open_secret(vault_root: &Path, stored: &str) -> Result<String, String> {
 /// Deletes a secret from macOS Keychain when disconnecting.
 pub fn delete_secret(account: &str) {
     #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("security")
-            .args(["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account])
-            .output();
-    }
+    let _ = security_framework::passwords::delete_generic_password(KEYCHAIN_SERVICE, account);
     #[cfg(not(target_os = "macos"))]
-    {
-        let _ = account;
-    }
+    let _ = account;
 }
 
+// The service and account names are the ones earlier versions wrote with the `security` tool, so
+// their entries are found here too.
 #[cfg(target_os = "macos")]
 fn macos_keychain_set(account: &str, secret: &str) -> Result<(), String> {
-    let out = std::process::Command::new("security")
-        .args([
-            "add-generic-password",
-            "-U",
-            "-s",
-            KEYCHAIN_SERVICE,
-            "-a",
-            account,
-            "-w",
-            secret,
-        ])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
+    security_framework::passwords::set_generic_password(KEYCHAIN_SERVICE, account, secret.as_bytes())
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "macos")]
 fn macos_keychain_get(account: &str) -> Result<String, String> {
-    let out = std::process::Command::new("security")
-        .args([
-            "find-generic-password",
-            "-s",
-            KEYCHAIN_SERVICE,
-            "-a",
-            account,
-            "-w",
-        ])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    } else {
-        Err("Secret not found in macOS Keychain".into())
-    }
+    let bytes = security_framework::passwords::get_generic_password(KEYCHAIN_SERVICE, account)
+        .map_err(|_| "Secret not found in macOS Keychain".to_string())?;
+    String::from_utf8(bytes)
+        .map(|secret| secret.trim().to_string())
+        .map_err(|_| "Secret in macOS Keychain is not text".to_string())
 }
 
 #[cfg(test)]
@@ -143,5 +112,11 @@ mod tests {
         assert!(!sealed.contains("sec_pat_tenant_demo"));
         let opened = open_secret(dir.path(), &sealed).unwrap();
         assert_eq!(opened, raw_pat);
+    }
+    /// A command line is visible to every program on the computer.
+    #[test]
+    fn secrets_never_reach_a_command_line() {
+        let source = include_str!("secrets.rs");
+        assert!(!source.contains(concat!("Command", "::new")));
     }
 }

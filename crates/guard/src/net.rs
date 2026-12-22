@@ -1,6 +1,9 @@
 //! Outbound request guard: DNS resolution plus private, metadata and mapped address blocking.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
 /// Returns true when an IP address is private, link-local, metadata, multicast, or unspecified.
 pub fn is_blocked_ssrf_ip(ip: IpAddr, allow_loopback: bool) -> bool {
@@ -35,6 +38,30 @@ fn is_blocked_ipv4(v4: Ipv4Addr, allow_loopback: bool) -> bool {
         || (oct[0] == 100 && (oct[1] & 0xc0) == 64) // CGNAT 100.64.0.0/10
         || (oct[0] == 192 && oct[1] == 0 && oct[2] == 0)
         || (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19))
+}
+
+/// Checks each address again at the moment of connecting, so a name cannot pass the URL check and
+/// then resolve somewhere private.
+struct GuardedDns;
+
+impl Resolve for GuardedDns {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let host = name.as_str();
+            let found: Vec<SocketAddr> = tokio::net::lookup_host((host, 0)).await?.collect();
+            if found.iter().any(|addr| is_blocked_ssrf_ip(addr.ip(), host == "localhost")) {
+                return Err(format!("SSRF guard blocked host '{host}'").into());
+            }
+            Ok(Box::new(found.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// Starting point for every outbound client: no redirects and guarded name resolution.
+pub fn client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(GuardedDns))
 }
 
 /// Validates an outbound URL (Custom MCP / BYO LLM / Enterprise URL) against SSRF attacks.
@@ -108,5 +135,17 @@ mod tests {
         assert!(validate_outbound_url_ssrf("https://[::ffff:169.254.169.254]/", true).await.is_err());
         assert!(validate_outbound_url_ssrf("https://user:pass@example.com/mcp", true).await.is_err());
         assert!(validate_outbound_url_ssrf("http://127.0.0.1:47200/mcp", true).await.is_ok());
+    }
+    #[tokio::test]
+    async fn guarded_dns_refuses_private_answers_but_allows_localhost() {
+        let own_name = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
+        for name in ["ip6-localhost", own_name.trim()].into_iter().filter(|name| !name.is_empty()) {
+            // Machines differ in which of these names exist. Any that resolves privately must be refused.
+            let Ok(found) = tokio::net::lookup_host((name, 0)).await else { continue };
+            if found.into_iter().any(|addr| is_blocked_ssrf_ip(addr.ip(), false)) {
+                assert!(GuardedDns.resolve(name.parse().unwrap()).await.is_err(), "{name}");
+            }
+        }
+        assert!(GuardedDns.resolve("localhost".parse().unwrap()).await.is_ok());
     }
 }
