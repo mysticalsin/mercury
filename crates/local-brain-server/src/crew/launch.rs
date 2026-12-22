@@ -1,0 +1,247 @@
+//! Starting the workspace server from a terminal or from the desktop app.
+
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, RwLock};
+
+use axum::Router;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use clap::Args;
+use crew_core::web::validate_address;
+use crew_core::{Config, Error, Result, model_status, valid, workspaces};
+use directories::{ProjectDirs, UserDirs};
+use regex::Regex;
+use ring::rand::{SecureRandom, SystemRandom};
+use serde_json::json;
+use tokio::net::TcpListener;
+
+use super::{CrewState, router};
+
+#[derive(Args, Debug)]
+pub struct Flags {
+    /// Workspace database [default: ~/.mercury-local/workspace.sqlite]
+    #[arg(long)]
+    pub db: Option<PathBuf>,
+    /// Trusted local identity
+    #[arg(long, default_value = workspaces::LOCAL)]
+    pub user: String,
+    #[arg(long, default_value_t = 4173)]
+    pub port: u16,
+    /// Limit public, read-only website reading to this origin. Can be repeated
+    #[arg(long)]
+    pub site_origin: Vec<String>,
+    /// Allow public Agent Cards and explicitly reviewed A2A text messages on this origin
+    #[arg(long)]
+    pub agent_origin: Vec<String>,
+    /// Allow one exact stateless, local, no-auth read-only MCP endpoint
+    #[arg(long)]
+    pub tool_url: Vec<String>,
+    /// Offer one dedicated directory for private read-only Brain sync
+    #[arg(long, value_name = "LABEL=PATH")]
+    pub brain_folder: Vec<String>,
+    /// Allow separately reviewed new files in a named Brain folder
+    #[arg(long, value_name = "LABEL")]
+    pub save_folder: Vec<String>,
+    /// Folder with the built interface
+    #[arg(long)]
+    pub ui_dir: Option<PathBuf>,
+}
+
+fn home() -> Result<PathBuf> {
+    let home = UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
+    home.ok_or_else(|| Error::new(500, "The home folder is unavailable. Pass --db."))
+}
+
+fn endpoint(url: &str) -> Result<String> {
+    static LOCAL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^http://127\.0\.0\.1:([1-9][0-9]{3,4})(?:/[a-zA-Z0-9_-]+){1,6}/?$").expect("endpoint")
+    });
+    let port = LOCAL.captures(url).and_then(|found| found[1].parse::<u16>().ok());
+    valid(
+        port.is_some_and(|port| port >= 1024) && url.len() <= 255,
+        "Use a local HTTP address with 127.0.0.1, a port above 1023 and a simple path. Omit keys.",
+    )?;
+    Ok(url.into())
+}
+
+fn folders(specs: &[String]) -> Result<BTreeMap<String, PathBuf>> {
+    static LABEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\w[\w .()-]{0,62}$").expect("label"));
+    let (mut result, home) = (BTreeMap::<String, PathBuf>::new(), home()?);
+    for spec in specs {
+        let (name, path) = spec.split_once('=').unwrap_or((spec, ""));
+        let taken = result.keys().any(|other| other.to_lowercase() == name.to_lowercase());
+        valid(
+            !path.is_empty() && name == name.trim() && LABEL.is_match(name) && !taken,
+            "Use a unique folder label and path, for example Board=/path/to/board.",
+        )?;
+        let path = match path.strip_prefix("~/") {
+            Some(rest) => home.join(rest),
+            None if path == "~" => home.clone(),
+            None => PathBuf::from(path),
+        };
+        let root = std::path::absolute(path).unwrap_or_default();
+        valid(root.parent().is_some() && root != home, "Choose a dedicated folder.")?;
+        result.insert(name.into(), root);
+    }
+    Ok(result)
+}
+
+fn origins(urls: &[String]) -> Result<Vec<String>> {
+    urls.iter().map(|url| validate_address(url)).collect()
+}
+
+/// Ollama models named in `MERCURY_OLLAMA_MODELS`, separated by commas.
+fn models() -> Vec<String> {
+    model_status::labels(std::env::var("MERCURY_OLLAMA_MODELS").unwrap_or_default().split(','))
+}
+
+impl Flags {
+    pub fn config(&self, vault: Option<PathBuf>) -> Result<Config> {
+        let folders = folders(&self.brain_folder)?;
+        let named = self.save_folder.iter().all(|name| folders.contains_key(name));
+        valid(named, "A save destination must name a configured Brain folder.")?;
+        let mut save_folders = self.save_folder.clone();
+        save_folders.sort();
+        save_folders.dedup();
+        Ok(Config {
+            models: RwLock::new(models()),
+            sites: origins(&self.site_origin)?,
+            agent_origins: origins(&self.agent_origin)?,
+            tool_urls: self.tool_url.iter().map(|url| endpoint(url)).collect::<Result<_>>()?,
+            folders,
+            save_folders,
+            user: self.user.clone(),
+            vault,
+        })
+    }
+}
+
+/// `MERCURY_LAUNCH_TOKEN`, or 32 random bytes.
+fn token() -> Result<String> {
+    if let Ok(token) = std::env::var("MERCURY_LAUNCH_TOKEN") {
+        return Ok(token);
+    }
+    let mut bytes = [0; 32];
+    let filled = SystemRandom::new().fill(&mut bytes);
+    filled.map_err(|_| Error::new(500, "This computer can’t create a launch token."))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// Where `serve` keeps the workspace. A synced vault would copy it while it is in use.
+fn workspace_file(vault: &Path) -> Result<PathBuf> {
+    let dirs = ProjectDirs::from("dev", "rain", "mercury");
+    let dirs = dirs.ok_or_else(|| Error::new(500, "The application support folder is unavailable."))?;
+    let file = dirs.data_local_dir().join("workspace.sqlite");
+    valid(!file.starts_with(vault), "Choose a vault outside the application support folder.")?;
+    Ok(file)
+}
+
+/// The workspace routes for `serve`, next to the vault routes.
+pub fn beside_vault(vault: &Path, port: u16, ui: Option<PathBuf>) -> Result<(CrewState, Router, String)> {
+    let config = Config {
+        models: RwLock::new(models()),
+        user: workspaces::LOCAL.into(),
+        vault: Some(vault.to_path_buf()),
+        ..Config::default()
+    };
+    let token = token()?;
+    let state = CrewState::open(workspace_file(vault)?, config, port, &token)?;
+    Ok((state.clone(), router(state, ui), token))
+}
+
+pub async fn run(flags: Flags, vault: Option<PathBuf>) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let config = flags.config(vault).map_err(|error| error.message)?;
+    let db = match flags.db {
+        Some(path) => path,
+        None => home().map_err(|error| error.message)?.join(".mercury-local/workspace.sqlite"),
+    };
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, flags.port)).await?;
+    let port = listener.local_addr()?.port();
+    let token = token().map_err(|error| error.message)?;
+    let state = CrewState::open(db, config, port, &token).map_err(|error| error.message)?;
+    serve(listener, router(state.clone(), flags.ui_dir), state, &token).await
+}
+
+/// Serve until the process is asked to stop. Prints the address to open once requests are answered.
+pub async fn serve(
+    listener: TcpListener,
+    app: Router,
+    state: CrewState,
+    token: &str,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let background = state.start();
+    let port = listener.local_addr()?.port();
+    println!("{}", json!({"url": format!("http://127.0.0.1:{port}/?k={token}")}));
+    let closing = state.clone();
+    let stop = async move {
+        stopped().await;
+        // Streams end here, so the server does not wait for them.
+        closing.close();
+    };
+    let served = axum::serve(listener, app).with_graceful_shutdown(stop).await;
+    tokio::task::spawn_blocking(move || background.stop()).await?;
+    Ok(served?)
+}
+
+async fn stopped() {
+    let interrupt = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! { () = interrupt => {}, _ = terminate.recv() => {} }
+            return;
+        }
+    }
+    interrupt.await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(specs: &[&str]) -> Result<BTreeMap<String, PathBuf>> {
+        folders(&specs.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn tool_addresses_stay_on_this_computer_without_keys() {
+        for good in ["http://127.0.0.1:1024/mcp", "http://127.0.0.1:65535/a/b-c_d/"] {
+            assert_eq!(endpoint(good).unwrap(), good);
+        }
+        for bad in [
+            "http://127.0.0.1:1023/mcp", "http://127.0.0.1:65536/mcp", "http://localhost:4000/mcp",
+            "https://127.0.0.1:4000/mcp", "http://127.0.0.1:4000", "http://127.0.0.1:4000/mcp?key=1",
+            "http://user@127.0.0.1:4000/mcp", "http://127.0.0.1:4000/../mcp",
+        ] {
+            assert_eq!(endpoint(bad).unwrap_err().status, 422, "{bad}");
+        }
+    }
+
+    #[test]
+    fn brain_folders_need_a_unique_label_and_a_dedicated_path() {
+        let home = home().unwrap();
+        assert_eq!(folder(&["Board=/work/board"]).unwrap()["Board"], Path::new("/work/board"));
+        assert_eq!(folder(&["Board=~/board"]).unwrap()["Board"], home.join("board"));
+        for bad in [
+            &["Board"][..], &["Board="], &["=/x"], &[" Board=/x"], &["/x=/y"], &["A=/x", "a=/y"], &["Root=/"],
+            &["Home=~"],
+        ] {
+            assert_eq!(folder(bad).unwrap_err().status, 422, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_workspace_file_is_never_inside_the_vault() {
+        let file = workspace_file(Path::new("/some/vault")).unwrap();
+        assert!(file.is_absolute());
+        let refused = workspace_file(file.parent().unwrap().parent().unwrap()).unwrap_err();
+        assert_eq!(refused.message, "Choose a vault outside the application support folder.");
+    }
+}

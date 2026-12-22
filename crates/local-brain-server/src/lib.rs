@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod cloud_sync;
+pub mod crew;
 pub mod custom_mcp;
 pub mod enterprise;
 pub mod llm;
