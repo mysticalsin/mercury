@@ -782,7 +782,7 @@ export function ConnectionsView({
                         {s.url} · {s.tools.length} tools
                       </div>
                     </div>
-                    <button type="button" className="btn ghost sm icon-only" onClick={() => void removeCustomMcp(s.id)}>
+                    <button type="button" className="btn ghost sm icon-only" aria-label={`Remove ${s.name}`} onClick={() => void removeCustomMcp(s.id)}>
                       <Trash2 size={13} />
                     </button>
                   </li>

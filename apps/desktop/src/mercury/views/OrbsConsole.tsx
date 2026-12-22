@@ -53,6 +53,16 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
   const toggleTool = (id: string) =>
     setTools((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
 
+  const change = async (call: Promise<unknown>, done?: string) => {
+    try {
+      await call;
+      if (done) say(done);
+      onRefresh();
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not change the Orb");
+    }
+  };
+
   const create = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !tools.length) return;
@@ -235,10 +245,7 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
                 <button
                   type="button"
                   className="btn sm"
-                  onClick={async () => {
-                    await client.setOrbPaused(orb.id, !orb.paused);
-                    onRefresh();
-                  }}
+                  onClick={() => void change(client.setOrbPaused(orb.id, !orb.paused))}
                 >
                   <Pause size={12} aria-hidden /> {orb.paused ? "Resume" : "Pause"}
                 </button>
@@ -246,11 +253,7 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
                   type="button"
                   className="btn ghost sm icon-only"
                   style={{ marginLeft: "auto" }}
-                  onClick={async () => {
-                    await client.deleteOrb(orb.id);
-                    say(`Removed Orb ${orb.name}`);
-                    onRefresh();
-                  }}
+                  onClick={() => void change(client.deleteOrb(orb.id), `Removed Orb ${orb.name}`)}
                   aria-label={`Delete ${orb.name}`}
                 >
                   <Trash2 size={13} aria-hidden />

@@ -1016,6 +1016,19 @@ describe("Mercury section", () => {
     expect(await screen.findByRole("region", { name: "Immutable Orb Run Receipts" })).toBeInTheDocument();
   });
 
+  it("says why an automation could not be paused or removed", async () => {
+    const host = open("automations");
+    const pause = await screen.findByRole("button", { name: "Pause" });
+    vi.mocked(globalThis.fetch).mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ error: "The file is read only." }), { status: 500 })),
+    );
+    fireEvent.click(pause);
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith("The file is read only."));
+    fireEvent.click(screen.getByRole("button", { name: "Delete Graph Weaver" }));
+    await waitFor(() => expect(host.say).toHaveBeenCalledTimes(2));
+    expect(host.say).not.toHaveBeenCalledWith("Removed Orb Graph Weaver");
+  });
+
   it("sends the local header, and says why the vault could not be read", async () => {
     vi.mocked(globalThis.fetch).mockImplementation(() =>
       Promise.resolve(new Response(JSON.stringify({ detail: "Sign in first." }), { status: 401 })),

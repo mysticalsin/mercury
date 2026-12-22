@@ -347,12 +347,12 @@
   background: var(--pousse);
   border-color: var(--pousse);
   color: var(--pousse-ink);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  box-shadow: none;
 }
 
 .mind .btn.pousse:hover:not(:disabled) {
-  background: #d2e761;
-  border-color: #d2e761;
+  background: var(--primary-bg-hover);
+  border-color: var(--primary-bg-hover);
 }
 
 .mind .btn.pousse:disabled {

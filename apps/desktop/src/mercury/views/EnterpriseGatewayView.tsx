@@ -528,7 +528,7 @@ export function EnterpriseGatewayView({
                         {r.matchField} = "{r.matchValue}" → {r.targetLabel}
                       </div>
                     </div>
-                    <button type="button" className="btn ghost sm icon-only" onClick={() => void deleteRule(r.id)}>
+                    <button type="button" className="btn ghost sm icon-only" aria-label={`Delete ${r.name}`} onClick={() => void deleteRule(r.id)}>
                       <Trash2 size={13} />
                     </button>
                   </li>
