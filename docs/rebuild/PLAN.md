@@ -20,7 +20,7 @@ Mercury opens as the workspace designed in `agently-copy`: the same frame, geome
 | Speech recognition runs in Rust, outside the window process | Browser speech recognition uses a cloud service and has exhausted window memory before |
 | Embed `promptadvisers/hover` (MIT) as a library with its own window switched off | It is Rust, has a `desktop` feature that can be left out, and already gates each action. The owner asked for all of it, so every hover feature stays and is reached through Mercury's own interface instead of a second window |
 | Hover is the second crate allowed to contain unsafe code | Its Mac control layer is Objective-C and FFI. This is an exception to `AGENTS.md` section 1 and needs the owner's approval before release |
-| One SQLite version for the whole build | Hover uses rusqlite 0.44 and Mercury 0.37. Cargo links only one, so Mercury moves up |
+| One SQLite version for the whole build | Cargo links only one. Hover runs on Mercury’s rusqlite 0.37 without source changes |
 | The Rain mark is a source file. No setting changes it | Owner's requirement |
 | In-app update stays hidden until builds are signed | Updating an unsigned Mac app cannot complete |
 
@@ -36,7 +36,7 @@ Cloud computer, live multi-person sync, iPhone companion, Slack bot, credits and
 4. **Integration.** Native windows, connected apps, meetings end to end, everything that says "Soon".
 5. **Proof.** Haiku agents use the app end to end as a person would, one agent per area, and every failure is fixed and tested again. That pass is the definition of done. A crawler also presses every enabled control on every page and fails on no effect, console errors or 4xx/5xx. Independent reviews for security, correctness and parity. Fix and repeat.
 
-Status per requirement is in [PARITY.md](PARITY.md). Interfaces between builders are in [CONTRACTS.md](CONTRACTS.md).
+Status per requirement is in [PARITY.md](PARITY.md). The tests that decide "done" are in [ACCEPTANCE.md](ACCEPTANCE.md), the look and motion in [DESIGN.md](DESIGN.md). Interfaces between builders are in [CONTRACTS.md](CONTRACTS.md).
 
 ## What this environment cannot prove
 
