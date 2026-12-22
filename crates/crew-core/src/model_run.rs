@@ -104,7 +104,8 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
     }
     messages.push(Message::text(Role::User, prompt));
     if removed > 0 {
-        step(job, &format!("Kept {removed} unsafe passages out of the model request"), "Safety");
+        let passages = if removed == 1 { "passage" } else { "passages" };
+        step(job, &format!("Kept {removed} unsafe {passages} out of the model request"), "Safety");
     }
     step(job, "Prepared conversation and authorized context", source(&label));
     let (effort, max_tokens) = match job.text("effort") {

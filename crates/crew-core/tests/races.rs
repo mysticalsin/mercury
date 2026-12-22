@@ -64,14 +64,20 @@ impl Studio {
                 }
             }
             _ => {
-                if let Some(job) = pick(dice, &card)
-                    && c.respond(&job, "approve", json!({})).is_ok()
-                {
-                    let before = self.approved.lock().unwrap().insert(job.id.clone(), job.get("proposal").clone());
-                    assert!(before.is_none(), "two approvals of one card");
+                if let Some(job) = pick(dice, &card) {
+                    self.approve(&job);
                 }
             }
         }
+    }
+
+    fn approve(&self, seen: &Entry) -> bool {
+        let done = self.c.respond(seen, "approve", json!({})).is_ok();
+        if done {
+            let before = self.approved.lock().unwrap().insert(seen.id.clone(), seen.get("proposal").clone());
+            assert!(before.is_none(), "two approvals of one card");
+        }
+        done
     }
 
     /// Reads one moment after another and checks what must always hold.
@@ -100,7 +106,8 @@ fn random_decisions_stops_and_restarts_only_ever_apply_what_was_approved() {
     let c = Crew::new();
     let mut threads = vec![c.main.clone()];
     threads.extend((0..5).map(|n| c.hire(&format!("Analyst {n}"), json!({"model": FIXTURE})).1));
-    let studio = Studio { c, threads, names: AtomicU64::new(0), approved: Mutex::default(), done: AtomicBool::new(false) };
+    let studio =
+        Studio { c, threads, names: AtomicU64::new(0), approved: Mutex::default(), done: AtomicBool::new(false) };
     let c = &studio.c;
     // Every other call stays out until it is stopped or the dispatcher restarts.
     let replies = (0..200).map(|n| if n % 2 == 0 { Reply::Hang } else { Reply::Text("Done") });
@@ -134,15 +141,23 @@ fn random_decisions_stops_and_restarts_only_ever_apply_what_was_approved() {
         }
         let limit = Instant::now() + Duration::from_secs(40);
         let busy = || c.items("job").iter().any(|job| matches!(job.text("status"), "queued" | "running"));
-        while busy() && Instant::now() < limit && !watcher.is_finished() {
-            std::thread::sleep(Duration::from_millis(20));
+        let settle = || {
+            while busy() && Instant::now() < limit && !watcher.is_finished() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        settle();
+        // Cards still open are approved as they stand, so every run compares many saved files.
+        for card in c.items("job").iter().filter(|job| job.text("status") == "waiting") {
+            assert!(studio.approve(card), "a current card was refused");
         }
+        settle();
         studio.done.store(true, Ordering::SeqCst);
         assert!(!busy(), "the queue never emptied");
     });
     let approved = studio.approved.lock().unwrap();
     let files = c.items("artifact");
-    assert!(files.len() > 5 && approved.len() >= files.len(), "{} files, {} approvals", files.len(), approved.len());
+    assert!(files.len() >= 20 && approved.len() >= files.len(), "{} files, {} approvals", files.len(), approved.len());
     for file in files {
         let job = c.load(file.text("job"));
         assert_eq!((job.text("status"), job.text("output")), ("completed", file.id.as_str()));
