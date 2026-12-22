@@ -113,3 +113,15 @@ fn a_future_version_is_never_downgraded() {
     let db = Connection::open(&path).unwrap();
     assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 5000);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_new_folder_for_the_workspace_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("support/mercury/project.sqlite");
+    open(&path).unwrap();
+    for folder in path.ancestors().skip(1).take(2) {
+        assert_eq!(std::fs::metadata(folder).unwrap().permissions().mode() & 0o777, 0o700, "{}", folder.display());
+    }
+}

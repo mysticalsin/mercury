@@ -2,7 +2,7 @@
 
 use agent_engine::Effort;
 use rusqlite::params;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::catalog::{self, Specialist};
@@ -67,6 +67,11 @@ fn abilities() -> Vec<Ability> {
     vec![Brain, Attachments, Artifacts, Drafts, Memory, Delegation]
 }
 
+/// Only a missing field means the default. `null` is refused.
+fn named<'de, D: Deserializer<'de>>(source: D) -> std::result::Result<Option<Effort>, D::Error> {
+    Effort::deserialize(source).map(Some)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Hire {
@@ -85,7 +90,7 @@ struct Hire {
     #[serde(default)]
     model: Line,
     /// The workspace default applies when a new agent names none.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "named")]
     effort: Option<Effort>,
     #[serde(default)]
     permission: Permission,

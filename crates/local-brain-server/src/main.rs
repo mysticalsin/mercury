@@ -159,13 +159,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Serve { host, port, ui_dir } => {
             log_to_stderr();
             let vault = WorkspaceVault::open_or_init(&vault_dir, "Rain Local Brain")?;
-            let public_url = format!("http://{host}:{port}");
             let static_dir = ui_dir.or_else(|| {
                 let candidate = PathBuf::from("apps/desktop/dist");
                 if candidate.exists() { Some(candidate) } else { None }
             });
             let listener = tokio::net::TcpListener::bind(format!("{host}:{port}")).await?;
             let port = listener.local_addr()?.port();
+            let public_url = format!("http://{host}:{port}");
             let (crew, workspace, token) = launch::beside_vault(vault.root(), port, static_dir)?;
             let state = AppState::new(vault, bin, public_url.clone());
             let app = build_router(state, None).merge(workspace);

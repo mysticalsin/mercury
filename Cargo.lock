@@ -1183,6 +1183,7 @@ dependencies = [
  "guard",
  "mcp-server",
  "orbs-runtime",
+ "percent-encoding",
  "regex",
  "reqwest",
  "ring",

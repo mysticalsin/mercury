@@ -25,7 +25,7 @@ const REASON: &str = "The creator deleted their account. Check the schedule befo
 pub struct Confirmation {
     pub email: Text<1, { usize::MAX }>,
     /// The exact preview the person saw.
-    pub review: Value,
+    pub review: Map<String, Value>,
 }
 
 /// What deleting this account would remove, keep or be blocked by.
@@ -295,7 +295,7 @@ fn anonymize(db: &Connection, actor: &str) -> Result<()> {
 pub fn remove(db: &Connection, config: &Arc<Config>, actor: &str, p: &Confirmation) -> Result<Value> {
     valid(&*p.email == actor, "Type your local account email exactly.")?;
     let current = preview(db, actor)?;
-    require(current == p.review, 409, "The account changed. Review deletion again.")?;
+    require(current.as_object() == Some(&p.review), 409, "The account changed. Review deletion again.")?;
     require(current["blocked"] == false, 409, "Transfer ownership or delete the listed workspaces first.")?;
     for space in current["spaces"].as_array().into_iter().flatten() {
         let wid = space["id"].as_str().unwrap_or("");

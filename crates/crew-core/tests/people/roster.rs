@@ -288,3 +288,13 @@ fn every_template_offers_a_private_first_task_without_a_run() {
     assert!(!case.get(&thread.id).has("firstJob"));
     denied(409, case.try_act("thread.dismiss-first-job", OWNER, rev(&thread)));
 }
+
+#[test]
+fn an_effort_that_is_named_must_be_a_real_one() {
+    let case = Case::new();
+    let hire = json!({"name": "Writer", "purpose": "Writes", "effort": null});
+    denied(422, case.try_act("agent.hire", OWNER, hire));
+    let change = json!({"changes": {"effort": null}});
+    denied(422, case.try_act("agent.change", OWNER, edit(&case.lead, change)));
+    assert_eq!(case.get(&case.lead.id).text("effort"), "Auto");
+}

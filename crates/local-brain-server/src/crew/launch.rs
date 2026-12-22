@@ -129,12 +129,24 @@ fn token() -> Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
+/// The path without links. A part that does not exist yet stays as written.
+fn settled(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    let real = path.ancestors().find_map(|known| Some(known.canonicalize().ok()?.join(path.strip_prefix(known).ok()?)));
+    real.unwrap_or(path)
+}
+
+/// Whether `file` is inside `folder`, whatever name either goes by.
+fn holds(folder: &Path, file: &Path) -> bool {
+    settled(file).starts_with(settled(folder))
+}
+
 /// Where `serve` keeps the workspace. A synced vault would copy it while it is in use.
 fn workspace_file(vault: &Path) -> Result<PathBuf> {
     let dirs = ProjectDirs::from("dev", "rain", "mercury");
     let dirs = dirs.ok_or_else(|| Error::new(500, "The application support folder is unavailable."))?;
     let file = dirs.data_local_dir().join("workspace.sqlite");
-    valid(!file.starts_with(vault), "Choose a vault outside the application support folder.")?;
+    valid(!holds(vault, &file), "Choose a vault outside the application support folder.")?;
     Ok(file)
 }
 
@@ -243,5 +255,22 @@ mod tests {
         assert!(file.is_absolute());
         let refused = workspace_file(file.parent().unwrap().parent().unwrap()).unwrap_err();
         assert_eq!(refused.message, "Choose a vault outside the application support folder.");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn another_name_for_the_vault_does_not_hide_the_workspace_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap().join("home");
+        let (support, link) = (real.join("not/made/yet"), dir.path().join("link"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let up = PathBuf::from("../".repeat(real.ancestors().count() + 40));
+        for vault in [link.clone(), real.join("../home"), up.join(real.strip_prefix("/").unwrap())] {
+            assert!(holds(&vault, &support), "{}", vault.display());
+            assert!(holds(&vault, &link.join("not/made/yet")), "{}", vault.display());
+        }
+        assert!(!holds(&real.join("other"), &support));
+        assert!(!holds(&dir.path().join("ho"), &support));
     }
 }

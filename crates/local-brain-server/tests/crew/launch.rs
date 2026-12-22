@@ -146,6 +146,7 @@ async fn serve_offers_the_workspace_next_to_the_vault() {
     let base = program.url.split_once("/?k=").unwrap().0;
     let health: Value = client().get(format!("{base}/api/health")).send().await.unwrap().json().await.unwrap();
     assert_eq!(health["workspacePath"], vault.to_str().unwrap());
+    assert_eq!(health["mcpEndpoint"], format!("{base}/mcp"));
     assert_eq!(program.session().await["user"]["name"], "You");
     assert_eq!(client().get(format!("{base}/api/session")).send().await.unwrap().status(), 401);
     assert!(home.path().join(".local/share/mercury/workspace.sqlite").exists());

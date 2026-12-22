@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequest, Request};
+use axum::handler::HandlerWithoutStateExt;
 use axum::http::StatusCode;
 use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
@@ -167,10 +168,14 @@ fn start_worker(_store: Arc<Store>) -> Box<dyn FnOnce() + Send> {
 
 /// The workspace routes and, for every other path, the interface files. Everything needs the token.
 pub fn router(state: CrewState, ui: Option<PathBuf>) -> Router {
-    let missing = || async { Refusal(Error::new(404, "Not found.")) };
+    let missing = || async { Refusal(Error::new(404, "Not Found")) };
     let router = routes().merge(events::routes()).route("/api/{*rest}", axum::routing::any(missing));
+    let router = router.method_not_allowed_fallback(|| async { Refusal(Error::new(405, "Method Not Allowed")) });
     let router = match ui {
-        Some(folder) => router.fallback_service(ServeDir::new(folder)),
+        Some(folder) => {
+            let files = ServeDir::new(folder).call_fallback_on_method_not_allowed(true);
+            router.fallback_service(files.fallback(missing.into_service()))
+        }
         None => router.fallback(missing),
     };
     // The guard checks the declared size of every write first.

@@ -31,6 +31,7 @@ futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 guard = { path = "crates/guard" }
 macos-bridge = { path = "crates/macos-bridge" }
+percent-encoding = "2"
 regex = "1"
 tokio-util = { version = "0.7", features = ["rt", "io"] }
 url = "2"

@@ -7,6 +7,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use crew_core::{Error, Result, require};
+use percent_encoding::percent_decode_str;
 use regex::Regex;
 use ring::digest::{Digest, SHA256, digest};
 
@@ -87,6 +88,8 @@ fn admit(state: &CrewState, request: &Request, entering: bool) -> std::result::R
         error.ended = Some("signed-out");
         return Err(error.into());
     }
+    let readable = percent_decode_str(request.uri().path()).decode_utf8().is_ok();
+    require(readable, 404, "Not Found")?;
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         require(text(headers, "x-mercury") == Some("local"), 403, "Open the app to make changes.")?;
         let limit = if request.uri().path().ends_with("/upload") { UPLOAD_LIMIT } else { REQUEST_LIMIT };

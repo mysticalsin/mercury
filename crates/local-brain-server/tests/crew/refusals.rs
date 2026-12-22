@@ -147,3 +147,24 @@ async fn every_answer_carries_the_browser_rules() {
         assert!(!headers.contains_key("access-control-allow-origin"));
     }
 }
+
+#[tokio::test]
+async fn a_path_or_method_that_does_not_exist_is_refused_like_everything_else() {
+    let case = Case::new();
+    fs::create_dir(case.folder().join("ui")).unwrap();
+    let with_ui = case.serve_with(config(OWNER), 0, Some(case.folder().join("ui"))).await;
+    let me = case.serve(OWNER).await;
+    for server in [&me, &with_ui] {
+        for (method, path) in [
+            (Method::DELETE, "/api/session"), (Method::PUT, "/api/w/x/action/agent.hire"),
+            (Method::GET, "/api/workspaces"), (Method::POST, "/api/events"),
+        ] {
+            let reply = server.request(method, path).json(&json!({})).send().await.unwrap();
+            assert_eq!(refused(reply, 405).await, "Method Not Allowed", "{path}");
+        }
+        for path in ["/api/unknown", "/missing.js", "/api/w/%ff", "/api/w/x/item/%fe%00", "/%ff"] {
+            assert_eq!(refused(server.try_get(path).await, 404).await, "Not Found", "{path}");
+        }
+        assert_eq!(refused(server.try_post("/missing", json!({})).await, 404).await, "Not Found");
+    }
+}

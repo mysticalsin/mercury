@@ -19,6 +19,7 @@ futures.workspace = true
 guard.workspace = true
 mcp-server = { path = "../mcp-server" }
 orbs-runtime = { path = "../orbs-runtime" }
+percent-encoding.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 ring.workspace = true

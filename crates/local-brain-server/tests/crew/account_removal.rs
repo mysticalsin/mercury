@@ -12,6 +12,8 @@ async fn an_old_window_stays_closed_after_the_address_is_used_again() {
     };
     let message = refused(retire(OTHER, &old).await, 422).await;
     assert_eq!(message, "Type your local account email exactly.");
+    let message = refused(retire(OWNER, &json!("reviewed")).await, 422).await;
+    assert_eq!(message, "Check the required fields and try again.");
     me.act(&wid, "agent.hire", json!({"name": "Later", "purpose": "Changes the review"})).await;
     let message = refused(retire(OWNER, &old).await, 409).await;
     assert_eq!(message, "The account changed. Review deletion again.");
