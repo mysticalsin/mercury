@@ -329,6 +329,28 @@ async fn revoked_access_asks_for_a_new_sign_in() {
 }
 
 #[tokio::test]
+async fn a_server_that_lists_tools_to_anyone_is_proven_with_a_call() {
+    let vendor = Vendor::start(Era::Modern).await;
+    vendor.mock().lists_to_anyone = true;
+    let dir = tempfile::tempdir().unwrap();
+    let apps = vendor.apps(dir.path());
+    let connection = signed_in(&apps, "called").await;
+    assert_eq!(connection.status, Status::Connected);
+    vendor.revoke_all();
+    let after = apps.check("me", &connection.id).await.unwrap();
+    assert_eq!(after.status, Status::NeedsSignIn);
+}
+
+#[tokio::test]
+async fn a_renamed_tool_does_not_stop_people_from_signing_in() {
+    let vendor = Vendor::start(Era::Modern).await;
+    let dir = tempfile::tempdir().unwrap();
+    let apps = vendor.apps(dir.path());
+    let connection = signed_in(&apps, "renamed").await;
+    assert_eq!(connection.status, Status::Connected);
+}
+
+#[tokio::test]
 async fn missing_permissions_are_requested_at_the_next_sign_in() {
     let vendor = Vendor::start(Era::Modern).await;
     let dir = tempfile::tempdir().unwrap();

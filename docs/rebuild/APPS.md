@@ -1,18 +1,18 @@
 # Apps a person can connect
 
-The directory is `crates/app-directory/data/apps.json`: 83 apps with 88 ways to connect. The 27 apps marked as coming in the source list are not in it.
+The directory is `crates/app-directory/data/apps.json`: 83 apps with 89 ways to connect. The 27 apps marked as coming in the source list are not in it.
 
 | How a person connects | Apps |
 |---|---|
-| Press Connect and sign in | 49 |
+| Press Connect and sign in | 48 |
 | Paste a key, a token or client credentials | 26 |
-| Sign in with an app or client they registered at the vendor | 8 |
+| Sign in with an app or client they registered at the vendor | 9 |
 
-GitLab, Metabase and Greenhouse also offer a key as a second way in, and Shopify offers two kinds of credential.
+GitLab, Metabase, Greenhouse and HiBob also offer a key as a second way in, and Shopify offers two kinds of credential.
 
 ## What was checked, and what was not
 
-Checked on 22 December 2026 with `cargo run -p app-directory --example live_check`. It uses the same directory and the same client as Mercury, sends no real credential and never registers a client.
+Checked on 22 December 2026 with `cargo run -p app-directory --example live_check`. It uses the same directory and the same client as Mercury, sends no real credential and never registers a client. A second reader compared the addresses of more than 40 apps with the pages of their vendors.
 
 - For a sign-in: the server refuses a call without a token, and its metadata has a matching issuer, PKCE with S256 and a registration address. Apps that need your own client are not expected to register one.
 - For a key: the request that proves a credential is refused without one.
@@ -29,15 +29,17 @@ Two apps have no result:
 
 Apps at a person's own address were checked against a public address of the vendor. GitLab (self-managed) was checked on gitlab.com, which runs the same software.
 
-Documentation that did not open for an automated reader. The facts come from excerpts in search results and from the live answers below: Superhuman, Coda, Recharge, Salesforce and Kustomer. The ActiveCampaign page confirms a remote server, and the address comes from the entry ActiveCampaign published in the MCP registry. The PostHog page was read as the source file in its repository.
+Documentation that did not open for an automated reader. The facts come from excerpts in search results and from the live answers below: Superhuman, Coda (now called Superhuman Docs), Recharge, Salesforce, Kustomer and the HiBob page about its MCP server. The ActiveCampaign page confirms a remote server and shows its own customers an address in Settings > Developer. The address here is the one its sign-in metadata names. The PostHog page was read as the source file in its repository.
 
 ## What the vendor asks for first
 
-- **An administrator has to allow it:** Ashby, Braze, GitLab (depending on the group), GitLab (self-managed), Greenhouse, HiBob, Kustomer, Salesforce. Atlassian organizations can limit which clients may connect.
-- **A certain plan or program:** Superhuman (Business), Luma (Plus), Greenhouse (Core, Plus or Pro), Recharge (early adopters).
-- **A registered client:** Gmail, Google Calendar, Google Drive, Google Search Console, Google Analytics, Outlook, X and Salesforce have no way for an app to register itself.
+- **An administrator has to allow it:** Ashby, Braze, Customer.io, GitLab (depending on the group), GitLab (self-managed), Greenhouse, HiBob, incident.io, Klaviyo, Kustomer, Mixpanel (accounts created before August 2026), Pendo, Salesforce and Teamtailor. Atlassian organizations can limit which clients may connect. Datadog has a list of allowed redirect addresses and does not say whether an address on this computer needs an entry.
+- **Known clients only:** HiBob lists ChatGPT, Claude and Cursor as supported. Its metadata offers registration to anyone, but nobody has signed in with Mercury yet. The API service user is the other way in.
+- **A certain plan or program:** Superhuman (Business), Luma (Plus), Greenhouse (Core, Plus or Pro), Instantly (Outbound or Bundle), incident.io (Team, Pro or Enterprise), Recharge (early adopters).
+- **A registered client:** Gmail, Google Calendar, Google Drive, Google Search Console, Google Analytics, Outlook, X and Salesforce have no way for an app to register itself. Dropbox has one, but its documentation admits only the clients it knows and sends everyone else to their own app.
 - **Slack** only returns a sign-in to an https address, so it takes a token.
 - **Vercel, Asana, BambooHR, HubSpot, Front, Gong and Lattice** have MCP servers too, but none lets an app register itself. A key or token is the shorter way.
+- **Crisp, Gorgias, Instantly, Intercom and Workable** list their tools to anyone who sends any token. A list proves nothing there, so Mercury also runs one tool that only reads.
 - **Luma and Loops** have MCP servers that identify a client by a public web address it owns. Mercury has none, so they take a key.
 
 Apps on a private network address, such as GitLab on 10.0.0.5, are refused. The security rules block private addresses for every outgoing request.
@@ -66,13 +68,13 @@ Apps on a private network address, such as GitLab on 10.0.0.5, are refused. The 
 | Confluence | Sign in | `https://mcp.atlassian.com/v2/mcp` | 401 that names its metadata, sign-in at auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3, PKCE S256, registers clients | yes | <https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/> |
 | Asana | Personal access token | `https://app.asana.com/api/1.0` | 401 | yes | <https://developers.asana.com/docs/personal-access-token> |
 | Attio | Sign in | `https://mcp.attio.com/mcp` | 401 that names its metadata, sign-in at app.attio.com, PKCE S256, registers clients | yes | <https://docs.attio.com/mcp/overview> |
-| Dropbox | Sign in | `https://mcp.dropbox.com/mcp` | 401 that names its metadata, sign-in at www.dropbox.com, PKCE S256, registers clients | yes | <https://help.dropbox.com/integrations/connect-dropbox-mcp-server> |
+| Dropbox | Sign in with your own app | `https://mcp.dropbox.com/mcp` | 401 that names its metadata, sign-in at www.dropbox.com, PKCE S256, your own client id | yes | <https://help.dropbox.com/integrations/connect-dropbox-mcp-server> |
 | Airtable | Sign in | `https://mcp.airtable.com/mcp` | 401 that names its metadata, sign-in at airtable.com/oauth2/v1, PKCE S256, registers clients | yes | <https://support.airtable.com/articles/9897799762-using-the-airtable-mcp-server> |
 | Gong | API key | `https://us-12345.api.gong.io/` | 401 (Basic) | yes | <https://help.gong.io/apidocs/gong-api-overview> |
 | Fireflies | Sign in | `https://api.fireflies.ai/mcp` | 401 that names its metadata, sign-in at api.fireflies.ai, PKCE S256, registers clients | yes | <https://guide.fireflies.ai/articles/8272956938> |
 | Granola | Sign in | `https://mcp.granola.ai/mcp` | 401 that names its metadata, sign-in at mcp-auth.granola.ai, PKCE S256, registers clients | yes | <https://docs.granola.ai/help-center/sharing/integrations/mcp> |
 | Freshdesk | API key | `https://support.freshdesk.com/` | 401 | yes | <https://developers.freshdesk.com/api/> |
-| Coda | Sign in | `https://coda.io/apis/mcp` | 401 that names its metadata, sign-in at coda.io, PKCE S256, registers clients | yes | <https://help.superhuman.com/hc/en-us/articles/46210076980365-Connect-to-the-Coda-MCP> |
+| Coda | Sign in | `https://docs.superhuman.com/apis/mcp` | 401 that names its metadata, sign-in at id.superhuman.com, PKCE S256, registers clients | yes | <https://help.superhuman.com/hc/en-us/articles/46210076980365-Connect-to-the-Superhuman-Docs-MCP> |
 | Ashby | Sign in | `https://mcp.ashbyhq.com/mcp/v1` | 401 that names its metadata, sign-in at mcp-auth.ashbyhq.com/oidc, PKCE S256, registers clients | yes | <https://docs.ashbyhq.com/ashby-mcp-server-beta> |
 | Apollo | Sign in | `https://mcp.apollo.io/mcp` | 401 that names its metadata, sign-in at mcp.apollo.io, PKCE S256, registers clients | yes | <https://docs.apollo.io/docs/apollo-mcp> |
 | Klaviyo | Sign in | `https://mcp.klaviyo.com/mcp` | 401 that names its metadata, sign-in at mcp.klaviyo.com, PKCE S256, registers clients | yes | <https://developers.klaviyo.com/en/docs/connect_to_the_klaviyo_mcp_server> |
@@ -108,6 +110,7 @@ Apps on a private network address, such as GitLab on 10.0.0.5, are refused. The 
 | Greenhouse | Sign in | `https://mcp.greenhouse.io/mcp` | 401 that names its metadata, sign-in at auth.greenhouse.io, PKCE S256, registers clients | yes | <https://support.greenhouse.io/hc/en-us/articles/52096319906971-Set-up-Greenhouse-MCP-with-supported-AI-tools> |
 | Greenhouse | Harvest V3 credentials | `https://harvest.greenhouse.io/` | 401, token address refuses an unknown client | yes | <https://harvestdocs.greenhouse.io/docs/authentication> |
 | HiBob | Sign in | `https://mcp.hibob.com/mcp/public` | 401 that names its metadata, sign-in at mcp.hibob.com, PKCE S256, registers clients | yes | <https://apidocs.hibob.com/changelog/developer-docs-update-bob-mcp-server-now-uses-oauth> |
+| HiBob | API service user | `https://api.hibob.com/v1` | 401 | yes | <https://apidocs.hibob.com/reference/authorization> |
 | Lattice | API key | `https://api.latticehq.com/` | 401 (Bearer) | yes | <https://developers.lattice.com/reference/authentication> |
 | Teamtailor | Sign in | `https://mcp.teamtailor.com/mcp` | 401 that names its metadata, sign-in at mcp.teamtailor.com, PKCE S256, registers clients | yes | <https://support.teamtailor.com/en/articles/15842409> |
 | Workable | Sign in | `https://mcp.workable.com/mcp` | 401 that names its metadata, sign-in at mcp.workable.com, PKCE S256, registers clients | yes | <https://workable.readme.io/reference/workable-mcp-server> |
@@ -144,7 +147,7 @@ Apps on a private network address, such as GitLab on 10.0.0.5, are refused. The 
 | Paddle | Sign in | `https://mcp.paddle.com/mcp` | 401 that names its metadata, sign-in at id.paddle.com, PKCE S256, registers clients | yes | <https://developer.paddle.com/sdks/ai/paddle-mcp/> |
 | Google Search Console | Sign in with your own client | `https://www.googleapis.com/` | 401 (Bearer), published sign-in addresses match | yes | <https://developers.google.com/webmaster-tools/v1/sites/list> |
 | Google Analytics | Sign in with your own client | `https://analyticsadmin.googleapis.com/` | 401 (Bearer), published sign-in addresses match | yes | <https://developers.google.com/analytics/devguides/config/admin/v1/rest/v1beta/accountSummaries/list> |
-| ActiveCampaign | Sign in | `https://mcp.app-us1.com/mcp` | 401 that names its metadata, sign-in at mcp.app-us1.com, PKCE S256, registers clients | yes | <https://developers.activecampaign.com/page/mcp> |
+| ActiveCampaign | Sign in | `https://mcp.app-us1.com/http` | 401 that names its metadata, sign-in at mcp.app-us1.com, PKCE S256, registers clients | yes | <https://developers.activecampaign.com/page/mcp> |
 | Gorgias | Sign in | `https://mcp.gorgias.com/mcp` | 401 that names its metadata, sign-in at mcp.gorgias.com, PKCE S256, registers clients | yes | <https://docs.gorgias.com/en-US/connect-your-ai-assistant-to-the-gorgias-mcp-6310546> |
 | Lever | API key | `https://api.lever.co/v1` | 401 | yes | <https://hire.lever.co/developer/documentation> |
 | BambooHR | API key | `https://mycompany.bamboohr.com/` | 404, 404 to a made-up key | not proven | <https://documentation.bamboohr.com/docs/getting-started> |

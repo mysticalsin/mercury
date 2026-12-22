@@ -16,9 +16,7 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use url::Url;
 
-use crate::directory::{
-    Auth, Catalog, Field, FieldKind, Kind, Method, Probe, Values, bearer, one, parse,
-};
+use crate::directory::{Auth, Catalog, Field, FieldKind, Kind, Method, Values, bearer, one, parse};
 use crate::error::{Error, Result, invalid, refuse};
 use crate::http::{Body, Http, Limits, Reply, WORK, answer, is_loopback};
 use crate::mcp::{self, Resource, Tool};
@@ -600,7 +598,7 @@ impl Apps {
             Kind::Mcp => {
                 let client = mcp::Client::remote(self.http.clone(), access.base.clone());
                 client.authorize(access.headers.clone());
-                let tools = prove(&client, draft.method.probe.as_ref())
+                let tools = prove(&client, &draft.method)
                     .await
                     .map_err(|e| quiet(not_accepted(&draft.name, e), &secrets))?;
                 (None, Some(client), tools)
@@ -711,11 +709,10 @@ impl Apps {
     async fn verify(&self, record: &Record) -> Result<Option<String>> {
         let method = self.method(&record.connection)?;
         if method.kind == Kind::Mcp {
-            let probe = method.probe.clone();
             let tools = self
                 .with_client(record, |client| {
-                    let probe = probe.clone();
-                    Box::pin(async move { prove(&client, probe.as_ref()).await })
+                    let method = method.clone();
+                    Box::pin(async move { prove(&client, &method).await })
                 })
                 .await?;
             remember(&self.live(&record.connection.id), &record.connection, tools);
@@ -1459,10 +1456,14 @@ fn access(method: &Method, plain: &Values, secrets: &Secrets) -> Result<Access> 
     })
 }
 
-async fn prove(client: &mcp::Client, probe: Option<&Probe>) -> Result<Vec<Tool>> {
+async fn prove(client: &mcp::Client, method: &Method) -> Result<Vec<Tool>> {
     let tools = client.tools().await?;
-    if let Some(wanted) = probe.and_then(|p| p.tool.as_ref()) {
+    if let Some(wanted) = method.probe.as_ref().and_then(|p| p.tool.as_ref()) {
         let Some(tool) = tools.iter().find(|t| &t.name == wanted) else {
+            // The vendor itself issued the token, so a renamed tool must not block it.
+            if matches!(method.auth, Auth::Oauth { .. }) {
+                return Ok(tools);
+            }
             return refuse(format!(
                 "The server no longer offers {wanted}, so the credential could not be checked."
             ));

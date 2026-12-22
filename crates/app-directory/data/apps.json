@@ -222,6 +222,7 @@
               "options": [{"label": "United States", "value": "mcp.intercom.com"}, {"label": "Europe", "value": "mcp.eu.intercom.com"}]
             }
           ],
+          "probe": {"tool": "list_articles"},
           "docs": "https://developers.intercom.com/docs/guides/mcp"
         }
       ]
@@ -596,6 +597,7 @@
           "kind": "mcp",
           "url": "https://mcp.instantly.ai",
           "auth": {"type": "oauth"},
+          "probe": {"tool": "workspace_get"},
           "docs": "https://help.instantly.ai/en/articles/12980002-instantly-mcp-model-context-protocol",
           "note": "Instantly offers this on its Outbound and Bundle plans."
         }
@@ -734,7 +736,8 @@
               ]
             }
           ],
-          "docs": "https://docs.datadoghq.com/mcp_server/setup/"
+          "docs": "https://docs.datadoghq.com/mcp_server/setup/",
+          "note": "A Datadog administrator may have to allow Mercury's redirect address first."
         }
       ]
     },
@@ -951,7 +954,22 @@
           "url": "https://mcp.hibob.com/mcp/public",
           "auth": {"type": "oauth"},
           "docs": "https://apidocs.hibob.com/changelog/developer-docs-update-bob-mcp-server-now-uses-oauth",
-          "note": "A Bob administrator turns the MCP server on first."
+          "note": "A Bob administrator turns the MCP server on first. HiBob lists ChatGPT, Claude and Cursor as supported, so it may refuse Mercury."
+        },
+        {
+          "id": "service-user",
+          "label": "API service user",
+          "kind": "api",
+          "url": "https://api.hibob.com/v1",
+          "auth": {"type": "basic", "user": "{user}", "password": "{token}"},
+          "fields": [
+            {"id": "user", "label": "Service user ID", "kind": "secret"},
+            {"id": "token", "label": "Service user token", "kind": "secret"}
+          ],
+          "probe": {"path": "/company/people/fields"},
+          "get": "https://apidocs.hibob.com/docs/api-service-users",
+          "docs": "https://apidocs.hibob.com/reference/authorization",
+          "note": "A Bob administrator creates the service user and gives it permissions."
         }
       ]
     },
@@ -997,6 +1015,7 @@
           "kind": "mcp",
           "url": "https://mcp.workable.com/mcp",
           "auth": {"type": "oauth"},
+          "probe": {"tool": "get_accounts"},
           "docs": "https://workable.readme.io/reference/workable-mcp-server"
         }
       ]
@@ -1517,6 +1536,7 @@
           "kind": "mcp",
           "url": "https://mcp.gorgias.com/mcp",
           "auth": {"type": "oauth"},
+          "probe": {"tool": "get_current_user"},
           "docs": "https://docs.gorgias.com/en-US/connect-your-ai-assistant-to-the-gorgias-mcp-6310546"
         }
       ]
