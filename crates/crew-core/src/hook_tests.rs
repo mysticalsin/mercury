@@ -31,6 +31,7 @@ pub static MODULE: Module = Module {
             on: |job| job.has("kite"),
             check: Some(|_, job| valid(!job.has("torn"), "The kite is torn.")),
             failed: Some(|_, job| {
+                assert_ne!(job.text("kite"), "tangled");
                 job.set("reeled", true);
                 Ok(())
             }),
@@ -127,6 +128,7 @@ fn fly(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
             Ok(Next::Rest)
         }
         "panic" => panic!("kite"),
+        "tangled" => Err(Error::new(422, "The line is tangled.")),
         "torn" => {
             ctx.create("artifact", json!({"name": "Half a kite"}), "private")?;
             Err(Error::new(422, "The kite tore."))
@@ -236,6 +238,11 @@ impl Field {
         self.store.edit(&self.wid, OWNER, |ctx| ctx.find(execute(ctx, op, data)?["id"].as_str().unwrap()))
     }
 
+    fn side_chat(&self) -> Entry {
+        let fields = json!({"target": self.thread.text("target"), "type": "side", "room": ""});
+        self.store.edit(&self.wid, OWNER, |ctx| ctx.create("thread", fields, "private")).unwrap()
+    }
+
     fn lead(&self) -> Entry {
         self.store.view(&self.wid, OWNER, |ctx| ctx.find(self.thread.text("target"))).unwrap()
     }
@@ -319,11 +326,7 @@ fn a_failed_phase_leaves_nothing_behind() {
 #[test]
 fn a_job_that_ends_earlier_in_the_same_tick_is_left_alone() {
     let f = Field::new();
-    let side = |ctx: &Ctx| {
-        let fields = json!({"target": f.thread.text("target"), "type": "side", "room": ""});
-        ctx.create("thread", fields, "private")
-    };
-    let side = f.store.edit(&f.wid, OWNER, side).unwrap();
+    let side = f.side_chat();
     let cut = f.send("/kite cut");
     let other = f.act("job.send", json!({"thread": side.id, "prompt": "/today"})).unwrap();
     // The first tick starts both, the second plans the flight and answers the other request.
@@ -420,11 +423,13 @@ fn a_feature_uses_a_models_reply_in_its_own_way() {
 }
 
 #[test]
-fn a_panic_in_a_background_check_never_stops_the_dispatcher() {
+fn a_panic_in_a_background_check_or_a_failed_hook_never_stops_the_dispatcher() {
     let f = Field::new();
     f.store.edit(&f.wid, OWNER, |ctx| ctx.create("gale", json!({}), "private")).unwrap();
     f.worker.start();
-    let job = f.send("/today");
+    f.send("/kite tangled");
+    let side = f.side_chat();
+    let job = f.act("job.send", json!({"thread": side.id, "prompt": "/today"})).unwrap();
     for _ in 0..200 {
         if f.get(&job).has("ended") {
             return f.worker.stop();
