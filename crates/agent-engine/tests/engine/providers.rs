@@ -666,3 +666,30 @@ async fn redirects_and_private_addresses_are_refused() {
         assert!(matches!(error, EngineError::Provider { retryable: false, .. }), "{base}: {error}");
     }
 }
+
+#[tokio::test]
+async fn compatible_servers_show_which_models_take_no_tools() {
+    let case = shapes::case("Compatible");
+    let refusal = r#"{"error":{"message":"`tool calling` is not supported with this model"}}"#;
+    let mock = case.mock([fail(400, refusal), fail(400, r#"{"error":{"message":"context is too long"}}"#)]).await;
+    let provider = (case.make)(&mock.url);
+    let request = ChatRequest { tools: vec![ask_user_tool()], ..hello() };
+    let send = || async { provider.stream(&request, &|_| {}, &CancellationToken::new()).await };
+    assert!(provider.can_use_tools(&request.model).await.unwrap());
+    assert!(send().await.is_err());
+    assert!(!provider.can_use_tools(&request.model).await.unwrap());
+    let other = ChatRequest { model: "other".into(), ..request.clone() };
+    assert!(provider.stream(&other, &|_| {}, &CancellationToken::new()).await.is_err());
+    assert!(provider.can_use_tools("other").await.unwrap(), "another refusal says nothing about tools");
+}
+
+#[tokio::test]
+async fn a_list_that_knows_about_tools_is_asked_once() {
+    let mock = Mock::start().await;
+    let model = json!({ "type": "llm", "key": "google/gemma", "capabilities": { "trained_for_tool_use": false } });
+    mock.on("/api/v1/models", [ok(json!({ "models": [model] }).to_string())]);
+    let studio = Compat::new("LM Studio", &format!("{}/v1", mock.url), None, Flavor::LmStudio).unwrap();
+    assert!(!studio.can_use_tools("google/gemma").await.unwrap());
+    assert!(!studio.can_use_tools("google/gemma").await.unwrap());
+    assert_eq!(mock.seen("/api/v1/models").len(), 1);
+}

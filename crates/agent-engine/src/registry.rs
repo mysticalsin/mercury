@@ -202,6 +202,11 @@ impl Provider for Gated {
         self.inner.model_on_device(model).await
     }
 
+    async fn can_use_tools(&self, model: &str) -> Result<bool, EngineError> {
+        self.check()?;
+        self.inner.can_use_tools(model).await
+    }
+
     async fn models(&self) -> Result<Vec<ModelInfo>, EngineError> {
         self.check()?;
         self.inner.models().await

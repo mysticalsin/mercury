@@ -45,6 +45,8 @@ pub struct Config {
     pub user: String,
     /// The Markdown vault behind Notes, Meetings and Tasks.
     pub vault: Option<PathBuf>,
+    /// The same vault, open, for the agents of the person at this computer.
+    pub notebook: Option<workspace_core::WorkspaceVault>,
 }
 
 impl Config {

@@ -123,6 +123,8 @@ impl Flags {
             save_folders,
             user: self.user.clone(),
             vault,
+            // This workspace is served without notes.
+            notebook: None,
         })
     }
 }
@@ -187,6 +189,7 @@ impl Mercury {
             models: RwLock::new(models()),
             user: workspaces::LOCAL.into(),
             vault: Some(vault.root().to_path_buf()),
+            notebook: Some(vault.clone()),
             ..Config::default()
         };
         let token = token()?;

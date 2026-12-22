@@ -173,6 +173,7 @@ fn public(mut item: Value) -> Value {
         && let Some(job) = item.as_object_mut()
     {
         job.shift_remove("claim");
+        job.shift_remove("run");
     }
     item
 }

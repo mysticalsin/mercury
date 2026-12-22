@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,8 @@ pub enum Reply {
     Text(&'static str),
     Turn(Turn),
     Fail(EngineError),
+    /// Refuses the request because of its tools, and says so from then on.
+    NoTools,
     /// Sends one word, then waits until it is cancelled.
     Hang,
     /// Sends one word, then more in the same poll after it was cancelled, like buffered chunks.
@@ -35,6 +38,7 @@ pub enum Reply {
 pub struct Script {
     pub replies: Mutex<VecDeque<Reply>>,
     pub requests: Mutex<Vec<ChatRequest>>,
+    pub without_tools: AtomicBool,
 }
 
 pub fn turn(text: &str) -> Turn {
@@ -52,6 +56,9 @@ impl Provider for Script {
     }
     fn on_device(&self) -> bool {
         true
+    }
+    async fn can_use_tools(&self, _: &str) -> std::result::Result<bool, EngineError> {
+        Ok(!self.without_tools.load(Ordering::Relaxed))
     }
     async fn models(&self) -> std::result::Result<Vec<ModelInfo>, EngineError> {
         Ok(vec![])
@@ -74,6 +81,10 @@ impl Provider for Script {
             }
             Reply::Turn(turn) => Ok(turn),
             Reply::Fail(error) => Err(error),
+            Reply::NoTools => {
+                self.without_tools.store(true, Ordering::Relaxed);
+                Err(EngineError::Provider { provider: "Ollama".into(), message: "no tools".into(), retryable: false })
+            }
             Reply::Hang => {
                 sink(Delta::Text("Partial".into()));
                 cancel.cancelled().await;

@@ -67,7 +67,8 @@ fn zip_is_personal_across_workspaces_and_keeps_original_file_bytes() {
     case.seed(OTHER, "artifact", page("Somebody else", "A private file"), "private");
     case.seed(OTHER, "artifact", page("Shared by another", "Another member"), "workspace");
     // Temporary worker state must never be included.
-    let job = case.job(OWNER, &case.main, json!({"status": "running", "claim": "internal-worker-only"}));
+    let job = case.job(OWNER, &case.main, json!({"status": "running", "claim": "internal-worker-only",
+        "run": {"system": "internal-worker-only"}}));
     let content = "Hello, world.\n".repeat(90_000).into_bytes();
     let data = json!({"name": "../a sample.csv", "type": "Documents", "text": "Hello", "uploaded": true});
     let upload = case.seed(OWNER, "artifact", data, "private");

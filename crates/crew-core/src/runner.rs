@@ -1,7 +1,7 @@
 //! Real local tools and the choice between them and the job's model.
 //!
-//! There is no command execution or model-initiated tool invocation here. Only the typed local
-//! operations below can propose a write. Approval and application are separate.
+//! There is no command execution here. Only the typed local operations below can propose a write.
+//! Approval and application are separate. What a model does with tools is in `agent_run`.
 
 use std::sync::{Arc, LazyLock};
 

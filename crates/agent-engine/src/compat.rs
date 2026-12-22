@@ -32,13 +32,15 @@ pub struct Compat {
     flavor: Flavor,
     /// Optional settings each model's server refused before.
     refused: Mutex<HashMap<String, HashSet<&'static str>>>,
+    /// Whether each model takes tools, as its server's list says or as it showed by refusing them.
+    tools: Mutex<HashMap<String, bool>>,
 }
 
 impl Compat {
     pub fn new(name: &str, base: &str, key: Option<String>, flavor: Flavor) -> Result<Self, EngineError> {
         let base = if flavor == Flavor::LmStudio { base.trim_end_matches('/').trim_end_matches("/v1") } else { base };
         let http = Http::new(name, base, key, ("authorization", "Bearer "))?;
-        Ok(Self { http, flavor, refused: Mutex::default() })
+        Ok(Self { http, flavor, refused: Mutex::default(), tools: Mutex::default() })
     }
 
     fn path(&self, path: &str) -> String {
@@ -205,6 +207,24 @@ impl Provider for Compat {
         self.http.on_device()
     }
 
+    async fn can_use_tools(&self, model: &str) -> Result<bool, EngineError> {
+        let known = |tools: &HashMap<String, bool>| tools.get(model).copied();
+        if let Some(can) = known(&self.tools.lock().expect("tools")) {
+            return Ok(can);
+        }
+        // Only these two lists say it. Without an answer the request itself shows what is wrong.
+        if self.flavor != Flavor::Plain
+            && let Ok(models) = self.models().await
+        {
+            let mut tools = self.tools.lock().expect("tools");
+            for info in models {
+                tools.entry(info.model).or_insert(info.tools);
+            }
+            return Ok(known(&tools).unwrap_or(true));
+        }
+        Ok(true)
+    }
+
     async fn models(&self) -> Result<Vec<ModelInfo>, EngineError> {
         if self.flavor == Flavor::OpenRouter {
             self.http.get("/key").await?;
@@ -263,12 +283,19 @@ impl Provider for Compat {
         let mut frames = loop {
             match self.http.stream(&path, &body, &[], Format::Events, cancel).await {
                 Ok(frames) => break frames,
-                Err(failure) if matches!(failure.status, 400 | 422) => {
+                Err(failure) if matches!(failure.status, 400 | 404 | 422) => {
                     let reason = failure.body.to_string();
                     let unwanted = OPTIONAL
                         .into_iter()
                         .find(|field| body.get(field).is_some() && reason.contains(field));
                     let Some(field) = unwanted else {
+                        let lower = reason.to_lowercase();
+                        let mut sent = request.messages.iter().flat_map(|message| &message.blocks);
+                        let first = !sent.any(|block| matches!(block, Block::ToolUse { .. }));
+                        let about_tools = lower.contains("tool") || lower.contains("function call");
+                        if first && about_tools && !request.tools.is_empty() {
+                            self.tools.lock().expect("tools").insert(request.model.clone(), false);
+                        }
                         return Err(failure.about(&request.model).into());
                     };
                     body.as_object_mut().expect("body").shift_remove(field);

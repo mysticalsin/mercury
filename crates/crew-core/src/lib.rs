@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 pub mod account_removal;
+mod agent_run;
+mod agent_tools;
 pub mod agents;
 pub mod attention;
 pub mod brain;

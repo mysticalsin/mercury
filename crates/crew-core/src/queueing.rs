@@ -130,7 +130,7 @@ pub fn start(db: &Connection, config: &Arc<Config>, candidates: &HashSet<String>
         job.set("status", "running").set("started", started);
         let label = match job.text("phase") {
             "browser" => "Resuming public reading",
-            _ if job.has("toolCall") => "Preparing local read",
+            "plan" if job.has("toolCall") => "Preparing local read",
             "plan" => "Thinking",
             _ => "Checking before saving",
         };

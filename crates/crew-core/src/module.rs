@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use agent_engine::{ChatRequest, Risk, ToolSpec};
+use agent_engine::{Risk, ToolSpec};
 use futures::future::BoxFuture;
 use rusqlite::Connection;
 use serde::de::DeserializeOwned;
@@ -11,6 +11,7 @@ use serde_json::Value;
 use crate::entry::Entry;
 use crate::error::{Error, Result};
 use crate::jobs::{Respond, Scope};
+use crate::model_run::Ask;
 use crate::store::{Config, Ctx, Store};
 
 /// A typed write that the interface or another agent can request by name.
@@ -26,8 +27,9 @@ pub enum Next {
     /// Work outside a transaction. Its result goes to [`Phase::done`] in a new transaction.
     /// After a restart `done` receives an error with [`crate::worker::INTERRUPTED`] instead.
     Spawn(BoxFuture<'static, Result<Value>>),
-    /// One reply from the job's model. It goes to [`crate::model_run::received`].
-    Model(Box<ChatRequest>),
+    /// The job's model, with its tools, until it answers or needs the person. The result goes to
+    /// [`crate::model_run::received`].
+    Model(Box<Ask>),
 }
 
 /// One state of the job machine, selected by the job's `phase` field.
@@ -99,6 +101,7 @@ pub struct ToolContext {
     pub actor: String,
     pub job: String,
     pub agent: String,
+    pub writes: bool,
 }
 
 #[derive(Debug, Default)]
@@ -195,6 +198,8 @@ pub static MODULES: &[&Module] = &[
     &crate::plans::MODULE,
     #[cfg(test)]
     &crate::hook_tests::MODULE,
+    &crate::agent_run::MODULE,
+    &crate::agent_tools::MODULE,
     &crate::agents::MODULE,
     &crate::first_run::MODULE,
     &crate::org::MODULE,

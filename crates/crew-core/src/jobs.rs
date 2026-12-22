@@ -24,10 +24,13 @@ pub static MODULE: Module = Module {
         Action { name: "job.respond", run: respond },
         Action { name: "job.redirect", run: redirect },
     ],
-    // The claim is the worker's own token.
+    // The claim is the worker's own token, and a suspended run holds the model's whole conversation.
     present: Some(|_, items| {
         for item in items.iter_mut().filter(|i| i["kind"] == "job") {
-            item.as_object_mut().map(|job| job.shift_remove("claim"));
+            if let Some(job) = item.as_object_mut() {
+                job.shift_remove("claim");
+                job.shift_remove("run");
+            }
         }
         Ok(())
     }),
@@ -58,6 +61,8 @@ pub fn waiting(ctx: &Ctx, job: &mut Entry, kind: &str, title: &str) -> Result<()
     ctx.save(job)
 }
 
+const CHANGED: &str = "Changes this run already made stay. A retry starts over and may repeat them.";
+
 pub fn finish(ctx: &Ctx, job: &mut Entry, status: &str, text: &str) -> Result<()> {
     require(TERMINAL.contains(&status) && is_active(job), 500, "This run has already ended.")?;
     if status != "completed" {
@@ -65,8 +70,12 @@ pub fn finish(ctx: &Ctx, job: &mut Entry, status: &str, text: &str) -> Result<()
             failed(ctx, job)?;
         }
     }
+    // A run can fail after it already changed something, and a retry starts from the beginning.
+    let changed = status != "completed" && job.has("acted");
+    let text = if changed { format!("{text} {CHANGED}") } else { text.into() };
     job.set("status", status).set("result", text).set("ended", now()).set("wait", "").set("phase", "done");
     job.remove("claim");
+    job.remove("run");
     let label = status[..1].to_uppercase() + &status[1..];
     step(job, &label, "");
     ctx.save(job)
@@ -160,10 +169,16 @@ pub struct Scope {
     pub files: Vec<Entry>,
 }
 
+const LEVELS: [&str; 3] = ["Read only", "Ask me first", "Just do it"];
+
+/// An unknown setting is the strictest one.
+fn level(permission: &str) -> usize {
+    LEVELS.iter().position(|level| *level == permission).unwrap_or(0)
+}
+
 /// The strictest permission of everyone involved.
 fn permission(original: &Entry, agent: &Entry, shared: bool, room: Option<&Entry>) -> &'static str {
-    const LEVELS: [&str; 3] = ["Read only", "Ask me first", "Just do it"];
-    let level = |entry: &Entry| LEVELS.iter().position(|l| *l == entry.text("permission")).unwrap_or(0);
+    let level = |entry: &Entry| level(entry.text("permission"));
     let room = room.filter(|r| r.data.contains_key("permission")).map_or(2, level);
     LEVELS[level(original).min(level(agent)).min(room).min(if shared { 1 } else { 2 })]
 }
@@ -400,8 +415,12 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
     valid(job.text("wait") != "browser", "Use the browser controls or Stop.")?;
     if p.choice == "deny" {
         job.set("decision", "denied").set("feedback", p.text);
-        let draft = job.text("wait") == "draft";
-        finish(ctx, &mut job, "denied", if draft { "Not sent." } else { "Declined. No changes were made." })?;
+        let result = match job.text("wait") {
+            "draft" => "Not sent.",
+            _ if job.has("acted") => "Declined.",
+            _ => "Declined. No changes were made.",
+        };
+        finish(ctx, &mut job, "denied", result)?;
         return Ok(job.view());
     }
     if job.text("wait") == "question" {
@@ -516,6 +535,13 @@ pub fn validate_job(ctx: &Ctx, job: &mut Entry) -> Result<Scope> {
             )?;
         }
         valid(room.contains("agents", &agent.id) && room.contains("agents", &sender.id), "Room participants changed.")?;
+    }
+    if let Some(room) = &room {
+        // The room may have become stricter or shared since the run was sent.
+        let ceiling = permission(&sender, &agent, room.has("shared"), Some(room));
+        if level(ceiling) < level(job.text("permission")) {
+            job.set("permission", ceiling);
+        }
     }
     for check in hooks(job).iter().filter_map(|h| h.check) {
         check(ctx, job)?;

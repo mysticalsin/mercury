@@ -192,6 +192,11 @@ pub trait Provider: Send + Sync {
     async fn model_on_device(&self, _model: &str) -> Result<bool, EngineError> {
         Ok(self.on_device())
     }
+    /// Whether this model takes tools. A provider with models that do not has to say so here, at the
+    /// latest after a server refused a request because of its tools.
+    async fn can_use_tools(&self, _model: &str) -> Result<bool, EngineError> {
+        Ok(true)
+    }
     async fn models(&self) -> Result<Vec<ModelInfo>, EngineError>;
     async fn stream(
         &self,

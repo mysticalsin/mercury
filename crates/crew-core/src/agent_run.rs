@@ -1,0 +1,314 @@
+//! An agent's own work with tools. The engine's loop runs outside any transaction, and every look
+//! at the store and every change goes through a transaction that rechecks the job first.
+//!
+//! A run that needs the person is saved on the job as `run`, so an approval still fits after a
+//! restart. It makes exactly the call that was shown.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use agent_engine::{ASK_USER, RunEvent, Risk, ToolCall, ToolHost, ToolReply, ToolSpec, Transcript, Verdict, ask_user_tool};
+use futures::future::BoxFuture;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use crate::entry::clip;
+use crate::jobs::{self, Scope, step, validate_job, waiting};
+use crate::model_run::{self, Decision, screened};
+use crate::module::{self, Hook, Module, Next, Phase, Tool, ToolContext, ToolOutput, hooks};
+use crate::{Ctx, Entry, Error, Event, Result, Store, agent_tools, require, valid};
+
+pub static MODULE: Module = Module {
+    name: "agent_run",
+    hooks: &[Hook {
+        on: |job| job.has("run"),
+        choices: &["approve"],
+        plan: Some(resume),
+        apply: Some(&Phase { name: "", run: |_, ctx, job| resume(ctx, job), done: |_, _, _| Ok(Next::Rest) }),
+        ..Hook::NONE
+    }],
+    ..Module::NONE
+};
+
+/// What a suspended run needs besides the job itself.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    system: String,
+    transcript: Transcript,
+}
+
+/// The tools `agent` may use for `job` right now. A tool it could never run is not shown to the model.
+pub fn offered(ctx: &Ctx, job: &Entry, agent: &Entry) -> Result<Vec<Tool>> {
+    // A feature that reads the reply itself expects one answer, not a run.
+    if hooks(job).iter().any(|h| h.reply.is_some()) {
+        return Ok(vec![]);
+    }
+    let mut found = Vec::new();
+    for list in module::all().filter_map(|m| m.tools) {
+        found.extend(list(ctx, agent, job)?);
+    }
+    let mut names = HashSet::from([ASK_USER.to_string()]);
+    found.retain(|tool| {
+        !matches!(verdict(job.text("permission"), tool.spec.risk), Verdict::Refuse(_))
+            && names.insert(tool.spec.name.clone())
+    });
+    Ok(found)
+}
+
+/// The same list as the model sees it.
+pub fn specs(ctx: &Ctx, job: &Entry, agent: &Entry) -> Result<Vec<ToolSpec>> {
+    let mut specs: Vec<ToolSpec> = offered(ctx, job, agent)?.into_iter().map(|tool| tool.spec).collect();
+    if !specs.is_empty() {
+        specs.push(ask_user_tool());
+    }
+    Ok(specs)
+}
+
+/// The table under "Agent permissions" in CONTRACTS.md. An unknown setting is the strictest one.
+fn verdict(permission: &str, risk: Risk) -> Verdict {
+    match (permission, risk) {
+        (_, Risk::Read) | ("Just do it", Risk::Write) => Verdict::Run,
+        ("Ask me first" | "Just do it", _) => Verdict::Ask,
+        _ => Verdict::Refuse("This agent may only read. Say what you would have done instead.".into()),
+    }
+}
+
+/// Keeps the run on the job and shows the call that waits for a decision.
+pub fn ask_approval(ctx: &Ctx, job: &mut Entry, call: &ToolCall, system: &str, transcript: Transcript) -> Result<Next> {
+    let agent = ctx.get(job.text("agent"), "agent")?;
+    let label = offered(ctx, job, &agent)?.into_iter().find(|tool| tool.spec.name == call.name).map(|tool| tool.label);
+    let label = label.ok_or_else(|| Error::new(422, "This tool is no longer available to the agent."))?;
+    job.set("toolCall", json!({"id": call.id, "name": call.name}));
+    job.set("proposal", json!({"tool": call.name, "name": label, "text": written(&call.input)}));
+    keep(job, system, transcript);
+    waiting(ctx, job, "approval", &format!("Allow {}?", label.to_lowercase()))?;
+    Ok(Next::Rest)
+}
+
+pub fn ask_question(ctx: &Ctx, job: &mut Entry, question: &str, system: &str, transcript: Transcript) -> Result<Next> {
+    keep(job, system, transcript);
+    waiting(ctx, job, "question", &clip(question, 2000))?;
+    Ok(Next::Rest)
+}
+
+fn keep(job: &mut Entry, system: &str, transcript: Transcript) {
+    job.set("run", json!(Saved { system: system.into(), transcript }));
+}
+
+/// Arguments as a person reads them, complete and in the order the model gave them.
+fn written(input: &Value) -> String {
+    let plain = |value: &Value| value.as_str().map_or_else(|| format!("{value:#}"), str::to_owned);
+    let Some(fields) = input.as_object().filter(|fields| !fields.is_empty()) else { return "No arguments".into() };
+    let line = |(name, value): (&String, &Value)| {
+        let text = plain(value);
+        format!("{name}:{}{text}", if text.contains('\n') { "\n" } else { " " })
+    };
+    fields.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// Continue after a yes or an answer.
+fn resume(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
+    let scope = validate_job(ctx, job)?;
+    let open = agent_tools::notes_open(ctx, job, &scope.agent, scope.room.as_ref());
+    valid(open, "A note this run has read was locked or removed. Start again without it.")?;
+    let saved = serde_json::from_value(job.remove("run"));
+    let Saved { system, transcript } = saved.map_err(|_| Error::new(422, jobs::UNSUPPORTED))?;
+    let call = transcript.pending.first().ok_or_else(|| Error::new(422, jobs::UNSUPPORTED))?;
+    let decision = if call.name == ASK_USER {
+        Decision::Answer(call.id.clone(), job.text("answer").into())
+    } else {
+        let shown = job.get("toolCall")["id"] == call.id.as_str();
+        valid(shown && job.text("decision") == "approved", "Approval required.")?;
+        Decision::Approve(call.id.clone())
+    };
+    // The next call needs a decision of its own.
+    job.remove("toolCall");
+    // A later question starts a deadline of its own, or none.
+    job.remove("askUntil");
+    job.set("proposal", Value::Null).set("decision", "").set("phase", "plan");
+    model_run::ask(ctx, job, &scope, system, transcript, Some(decision))
+}
+
+/// Gives the engine the tools of one job.
+#[derive(Clone)]
+pub struct Host {
+    pub store: Arc<Store>,
+    pub workspace: String,
+    pub owner: String,
+    pub job: String,
+    pub tools: Vec<ToolSpec>,
+    pub cancel: CancellationToken,
+}
+
+impl Host {
+    /// Reads or writes as the job's owner while the job is still running with unchanged settings.
+    async fn with_job<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Ctx, &mut Entry, &Scope) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        within(self.store.clone(), self.workspace.clone(), self.owner.clone(), self.job.clone(), f).await
+    }
+
+    async fn find(&self, name: &str) -> Result<Tool> {
+        let name = name.to_string();
+        self.with_job(move |ctx, job, scope| {
+            let found = offered(ctx, job, &scope.agent)?.into_iter().find(|tool| tool.spec.name == name);
+            found.ok_or_else(|| Error::new(422, "This tool is no longer available."))
+        })
+        .await
+    }
+
+    async fn make(&self, call: &ToolCall) -> Result<ToolReply> {
+        let tool = self.find(&call.name).await?;
+        let agent = self.with_job(|_, _, scope| Ok(scope.agent.id.clone())).await?;
+        let context = ToolContext {
+            store: self.store.clone(),
+            workspace: self.workspace.clone(),
+            actor: self.owner.clone(),
+            job: self.job.clone(),
+            agent,
+            writes: tool.spec.risk != Risk::Read,
+        };
+        let ToolOutput { text, citations, artifacts } = (tool.run)(context, call.input.clone()).await?;
+        let mut removed = 0;
+        let content = screened(&text, &mut removed);
+        self.with_job(move |ctx, job, _| {
+            step(job, &tool.label, "Tool");
+            for citation in citations {
+                if !job.items("citations").iter().any(|known| known["id"] == citation["id"]) {
+                    job.push("citations", citation);
+                }
+            }
+            if let Some(id) = artifacts.last() {
+                let item = ctx.get(id, "artifact")?;
+                job.set("output", item.id).set("outputVersion", item.version);
+            }
+            if removed > 0 {
+                step(job, &format!("Kept {removed} unsafe passage{} out", if removed == 1 { "" } else { "s" }), "Safety");
+            }
+            ctx.save(job)
+        })
+        .await?;
+        Ok(ToolReply { content, is_error: false })
+    }
+}
+
+/// One transaction as the job's owner. Refused once the job was stopped or its inputs changed, so
+/// nothing takes effect late.
+async fn within<T: Send + 'static>(
+    store: Arc<Store>,
+    workspace: String,
+    actor: String,
+    job: String,
+    f: impl FnOnce(&Ctx, &mut Entry, &Scope) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let work = move || {
+        store.edit(&workspace, &actor, |ctx| {
+            let mut job = ctx.own(&job, "job")?;
+            require(job.text("status") == "running", 409, "This run has ended.")?;
+            let scope = validate_job(ctx, &mut job)?;
+            f(ctx, &mut job, &scope)
+        })
+    };
+    let done = tokio::task::spawn_blocking(work).await;
+    done.unwrap_or_else(|_| Err(Error::new(500, "The local tool could not complete this request.")))
+}
+
+impl ToolContext {
+    /// The only way a tool reads or changes the workspace. See [`within`]. A change and the note on
+    /// the job that something was changed are saved together.
+    pub async fn edit<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Ctx, &mut Entry, &Scope) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let writes = self.writes;
+        let work = move |ctx: &Ctx, job: &mut Entry, scope: &Scope| {
+            let done = f(ctx, job, scope)?;
+            if writes && !job.has("acted") {
+                job.set("acted", true);
+                ctx.save(job)?;
+            }
+            Ok(done)
+        };
+        within(self.store.clone(), self.workspace.clone(), self.actor.clone(), self.job.clone(), work).await
+    }
+}
+
+#[async_trait::async_trait]
+impl ToolHost for Host {
+    fn tools(&self) -> Vec<ToolSpec> {
+        self.tools.clone()
+    }
+
+    async fn judge(&self, call: &ToolCall) -> Verdict {
+        let name = call.name.clone();
+        let judged = self.with_job(move |ctx, job, scope| {
+            let tools = offered(ctx, job, &scope.agent)?;
+            let tool = tools.iter().find(|tool| tool.spec.name == name);
+            let tool = tool.ok_or_else(|| Error::new(422, "This tool is no longer available."))?;
+            Ok(verdict(job.text("permission"), tool.spec.risk))
+        });
+        judged.await.unwrap_or_else(|error| Verdict::Refuse(error.message))
+    }
+
+    async fn call(&self, call: &ToolCall, cancel: &CancellationToken) -> ToolReply {
+        let work: BoxFuture<Result<ToolReply>> = Box::pin(self.make(call));
+        let made = tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(Error::new(409, "This run has ended.")),
+            made = work => made,
+        };
+        match made {
+            Ok(reply) => reply,
+            Err(error) => {
+                let message = screened(&error.message, &mut 0);
+                let text = format!("A tool did not work: {}", clip(&message, 300));
+                // The run may be over. Then there is nothing to add this to.
+                let _ = self.with_job(move |ctx, job, _| { step(job, &text, "Tool"); ctx.save(job) }).await;
+                ToolReply { content: message, is_error: true }
+            }
+        }
+    }
+
+    fn event(&self, event: RunEvent) {
+        let RunEvent::Delta(delta) = event else { return };
+        if self.cancel.is_cancelled() {
+            return;
+        }
+        let (thinking, text) = match delta {
+            agent_engine::Delta::Text(text) => (false, text),
+            agent_engine::Delta::Thinking(text) => (true, text),
+        };
+        let (workspace, owner, job) = (self.workspace.clone(), self.owner.clone(), self.job.clone());
+        // Nobody has to be watching.
+        let _ = self.store.events.send(Event::Delta { workspace, owner, job, thinking, text });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permissions_follow_the_contract() {
+        let refused = |v: Verdict| matches!(v, Verdict::Refuse(_));
+        for permission in ["Read only", "Ask me first", "Just do it", "", "something else"] {
+            assert_eq!(verdict(permission, Risk::Read), Verdict::Run);
+        }
+        for permission in ["Read only", "", "something else"] {
+            assert!(refused(verdict(permission, Risk::Write)) && refused(verdict(permission, Risk::High)));
+        }
+        assert_eq!(verdict("Ask me first", Risk::Write), Verdict::Ask);
+        assert_eq!(verdict("Ask me first", Risk::High), Verdict::Ask);
+        assert_eq!(verdict("Just do it", Risk::Write), Verdict::Run);
+        assert_eq!(verdict("Just do it", Risk::High), Verdict::Ask);
+    }
+
+    #[test]
+    fn arguments_are_shown_whole() {
+        let input = json!({"name": "Plan", "text": "One\nTwo", "count": 2});
+        assert_eq!(written(&input), "name: Plan\ntext:\nOne\nTwo\ncount: 2");
+        assert_eq!(written(&json!({})), "No arguments");
+    }
+}

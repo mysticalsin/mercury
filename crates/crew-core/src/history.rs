@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::entry::clip;
 use crate::jobs::proposed;
-use crate::{Ctx, Entry, Result, brain, valid};
+use crate::{Ctx, Entry, Result, agent_tools, brain, valid};
 
 const MAX_TURNS: i64 = 7;
 const MAX_REFERENCES: usize = 200;
@@ -83,6 +83,9 @@ fn inherit(ctx: &Ctx, job: &mut Entry, prior: &Entry, agent: &Entry, room: Optio
     if PRIVATE.contains(&proposed(prior)) || REPORTS.iter().any(|key| prior.has(key)) {
         return Ok(false);
     }
+    if !agent_tools::notes_open(ctx, prior, agent, room) {
+        return Ok(false);
+    }
     let refs = references(prior);
     let mut combined = job.get("evidence").as_object().cloned().unwrap_or_default();
     combined.extend(refs.clone());
@@ -92,6 +95,7 @@ fn inherit(ctx: &Ctx, job: &mut Entry, prior: &Entry, agent: &Entry, room: Optio
     if !refs.is_empty() {
         job.set("evidence", combined);
     }
+    agent_tools::note_read(job, prior.strings("notes"));
     Ok(true)
 }
 

@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use agent_engine::{ChatRequest, Turn};
 use futures::future::BoxFuture;
 use rusqlite::params;
 use serde_json::Value;
@@ -17,7 +16,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use tokio_util::sync::CancellationToken;
 
-use crate::model_run::{self, Models, Run};
+use crate::model_run::{self, Ask, Models, Reply, Run};
 use crate::store::exists;
 use crate::{Ctx, Entry, Error, Next, Result, Store, jobs, module, now, queueing, uid};
 
@@ -31,7 +30,7 @@ const MODEL: &str = "model-";
 #[derive(Clone)]
 enum Outcome {
     Work(Result<Value>),
-    Model(Result<Turn>),
+    Model(Result<Reply>),
 }
 
 impl Outcome {
@@ -46,7 +45,7 @@ impl Outcome {
 
 enum Task {
     Work(BoxFuture<'static, Result<Value>>),
-    Model(Box<ChatRequest>, String),
+    Model(Box<Ask>, String),
 }
 
 struct Pending {
@@ -260,7 +259,7 @@ impl Worker {
         let (claim, task) = match next {
             Next::Rest => return Ok(None),
             Next::Spawn(work) => (uid(), Task::Work(work)),
-            Next::Model(request) => (MODEL.to_string() + &uid(), Task::Model(request, job.text("model").into())),
+            Next::Model(ask) => (MODEL.to_string() + &uid(), Task::Model(ask, job.text("model").into())),
         };
         job.set("claim", claim.as_str());
         ctx.save(job)?;
@@ -283,7 +282,7 @@ impl Worker {
                     }
                 });
             }
-            Task::Model(request, label) => {
+            Task::Model(ask, label) => {
                 let stopped = cancel.clone();
                 let run = Run {
                     store: self.store.clone(),
@@ -292,7 +291,7 @@ impl Worker {
                     owner: row.owner.clone(),
                     job: row.id.clone(),
                     label,
-                    request: *request,
+                    ask: *ask,
                     cancel: cancel.clone(),
                 };
                 runtime.spawn(async move {

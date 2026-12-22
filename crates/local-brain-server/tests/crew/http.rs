@@ -66,6 +66,7 @@ async fn a_snapshot_has_everything_the_interface_reads() {
     let thread = me.act(&wid, "thread.main", json!({"id": agent["id"]})).await;
     let job = json!({
         "thread": thread["id"], "agent": agent["id"], "status": "waiting", "wait": "approval", "claim": "worker-1",
+        "run": {"system": "never shown"},
     });
     let job = case.seed(&wid, OWNER, "job", job, "private");
     let state = me.get(&api).await;
@@ -84,6 +85,7 @@ async fn a_snapshot_has_everything_the_interface_reads() {
     let item = me.get(&format!("{api}/item/{}", job.id)).await;
     assert_eq!(item["status"], "waiting");
     let export = me.get(&format!("{api}/export")).await;
+    assert!(![&state, &export].iter().any(|shown| shown.to_string().contains("never shown")));
     assert_eq!((&export["workspace"], &export["records"].as_array().unwrap().len()), (&json!("Studio"), &5));
     for body in [&state, &item, &export] {
         assert!(!body.to_string().contains("worker-1"));

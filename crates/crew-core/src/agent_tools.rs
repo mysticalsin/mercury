@@ -1,0 +1,345 @@
+//! What every agent can do in its own workspace: look things up, and propose a page, draft, memory,
+//! note or task. Each tool follows the ability a person can switch off for the agent.
+
+use agent_engine::Risk;
+use serde_json::{Value, json};
+use workspace_core::{NoteEdit, TaskEdit, WorkspaceVault};
+
+use crate::entry::clip;
+use crate::module::{Module, Tool, ToolContext, ToolOutput};
+use crate::{Ctx, Entry, Error, Result, brain, history, library, valid};
+
+pub static MODULE: Module = Module { name: "agent_tools", tools: Some(tools), ..Module::NONE };
+
+/// Characters of a document in one result.
+const PART: usize = 10_000;
+
+fn schema(fields: &[(&str, &str, bool)]) -> Value {
+    let property = |(name, about, _): &(&str, &str, bool)| {
+        let kind = if *name == "start" { "integer" } else { "string" };
+        (name.to_string(), json!({"type": kind, "description": about}))
+    };
+    let properties: serde_json::Map<String, Value> = fields.iter().map(property).collect();
+    let required: Vec<&str> = fields.iter().filter(|field| field.2).map(|field| field.0).collect();
+    json!({"type": "object", "properties": properties, "required": required})
+}
+
+fn text(input: &Value, key: &str) -> Result<String> {
+    let value = input[key].as_str().map(str::trim).unwrap_or("");
+    valid(!value.is_empty(), &format!("{key} must be a text and not empty."))?;
+    Ok(value.into())
+}
+
+fn said(text: impl Into<String>) -> ToolOutput {
+    ToolOutput { text: text.into(), ..ToolOutput::default() }
+}
+
+fn part(body: &str, input: &Value) -> Result<String> {
+    let length = body.chars().count();
+    // Models also send numbers as text.
+    let start = match &input["start"] {
+        Value::Null => Some(0),
+        Value::String(text) => text.trim().parse().ok(),
+        value => value.as_u64().and_then(|n| usize::try_from(n).ok()),
+    };
+    let start = start.filter(|start| *start == 0 || *start < length);
+    let start = start.ok_or_else(|| Error::new(422, format!("start must be a number below {length}.")))?;
+    let shown: String = body.chars().skip(start).take(PART).collect();
+    let end = (start + PART).min(length);
+    let more = format!("\n\n[{end} of {length} characters. Continue with start {end}.]");
+    Ok(if end < length { shown + &more } else { shown })
+}
+
+fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
+    let can = |ability: &str| agent.contains("tools", ability);
+    let mut found = Vec::new();
+    if can("Brain") {
+        found.push(Tool::new(
+            "search_brain",
+            "Search the Brain",
+            Risk::Read,
+            "Search the approved knowledge of this workspace. Cite results by their number.",
+            schema(&[("query", "Words to look for", true)]),
+            search_brain,
+        ));
+    }
+    if can("Attachments") {
+        found.push(Tool::new(
+            "list_files",
+            "List files",
+            Risk::Read,
+            "List the newest files and pages you may read, with their ids.",
+            schema(&[("query", "Only names that contain this", false)]),
+            list_files,
+        ));
+        found.push(Tool::new(
+            "read_file",
+            "Read a file",
+            Risk::Read,
+            "Read the text of one file or page.",
+            schema(&[("id", "Id from list_files", true), ("start", "Character to start from", false)]),
+            read_file,
+        ));
+    }
+    if can("Artifacts") {
+        found.push(save("save_page", "Save a page", "Save a new page in Markdown for the person.", "Pages"));
+    }
+    if can("Drafts") {
+        let about = "Save a draft of a message for the person to review. Nothing is sent.";
+        found.push(save("save_draft", "Save a draft", about, "Drafts"));
+    }
+    if can("Memory") {
+        found.push(Tool::new(
+            "remember",
+            "Suggest a memory",
+            Risk::Write,
+            "Suggest one fact for the Brain. The person reviews it before anyone uses it.",
+            schema(&[("title", "Short title", true), ("text", "The fact", true)]),
+            remember,
+        ));
+    }
+    // Notes belong to the person at this computer. Rooms and other people's requests never see them.
+    let own = agent.owner == ctx.actor && job.owner == ctx.actor && !job.has("room") && job.scope == "private";
+    if let Some(vault) = ctx.config.notebook.as_ref().filter(|_| own && ctx.actor == ctx.config.user) {
+        found.extend(notes(&vault.for_assistants(), can("Brain"), can("Artifacts")));
+    }
+    Ok(found)
+}
+
+async fn search_brain(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
+    let query = text(&input, "query")?;
+    ctx.edit(move |ctx, job, scope| {
+        let folders = !job.has("folderEvent");
+        let mut found = brain::search(ctx, &query, &scope.agent.id, scope.room.as_ref(), 8, folders)?;
+        let mut lines = Vec::new();
+        for hit in &mut found {
+            let excerpt = hit.as_object_mut().and_then(|h| h.shift_remove("excerpt")).unwrap_or_default();
+            let known = job.items("citations").iter().position(|c| c["id"] == hit["id"]);
+            let number = known.unwrap_or_else(|| {
+                job.push("citations", hit.clone());
+                job.items("citations").len() - 1
+            });
+            let title = hit["title"].as_str().unwrap_or("");
+            lines.push(format!("[{}] {title}\n{}", number + 1, excerpt.as_str().unwrap_or("")));
+        }
+        // Saved here, so that two searches at once never use the same number.
+        ctx.save(job)?;
+        Ok(said(if lines.is_empty() { "No matching approved knowledge.".into() } else { lines.join("\n\n") }))
+    })
+    .await
+}
+
+/// The same rule that later decides whether a result based on this file may be used again.
+fn readable(ctx: &Ctx, file: &Entry, agent: &Entry, room: Option<&Entry>) -> Result<bool> {
+    let used = serde_json::Map::from_iter([(file.id.clone(), Value::from(file.version))]);
+    history::allowed(ctx, &used, agent, room)
+}
+
+async fn list_files(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
+    let wanted = input["query"].as_str().unwrap_or("").trim().to_lowercase();
+    ctx.edit(move |ctx, _, scope| {
+        let mut files = ctx.all("artifact")?;
+        files.sort_by_key(|file| std::cmp::Reverse(file.updated));
+        let mut lines = Vec::new();
+        for file in files.iter().filter(|file| file.text("name").to_lowercase().contains(&wanted)) {
+            if lines.len() == 40 {
+                lines.push("More files match. Use a longer query.".into());
+                break;
+            }
+            if readable(ctx, file, &scope.agent, scope.room.as_ref())? {
+                lines.push(format!("{} · {} · {}", file.id, file.text("name"), file.text("type")));
+            }
+        }
+        Ok(said(if lines.is_empty() { "No files.".into() } else { lines.join("\n") }))
+    })
+    .await
+}
+
+async fn read_file(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
+    let id = text(&input, "id")?;
+    ctx.edit(move |ctx, job, scope| {
+        // One answer for a missing and a hidden file.
+        let missing = || Error::new(404, "There is no file with this id that you may read.");
+        let file = ctx.get(&id, "artifact").map_err(|_| missing())?;
+        if !readable(ctx, &file, &scope.agent, scope.room.as_ref())? {
+            return Err(missing());
+        }
+        valid(file.has("text"), "This file has no readable text.")?;
+        let mut used = job.get("evidence").as_object().cloned().unwrap_or_default();
+        used.insert(file.id.clone(), file.version.into());
+        job.set("evidence", used);
+        ctx.save(job)?;
+        Ok(said(format!("{}\n\n{}", file.text("name"), part(file.text("text"), &input)?)))
+    })
+    .await
+}
+
+fn save(name: &str, label: &str, about: &str, kind: &'static str) -> Tool {
+    let fields = schema(&[("name", "File name without folders", true), ("text", "The whole text", true)]);
+    Tool::new(name, label, Risk::Write, about, fields, move |ctx: ToolContext, input: Value| async move {
+        let (name, body) = (text(&input, "name")?, text(&input, "text")?);
+        valid(body.chars().count() <= 50_000, "Use a shorter document for this action.")?;
+        ctx.edit(move |ctx, job, scope| {
+            let page = library::Page {
+                scope: job.scope.clone(),
+                room: job.text("room").into(),
+                agent: scope.agent.id.clone(),
+                name,
+                text: body,
+                kind: kind.into(),
+                working: false,
+            };
+            let item = library::author(ctx, page, Some(job))?;
+            let text = format!("Saved {} in {kind}.", item.text("name"));
+            Ok(ToolOutput { text, artifacts: vec![item.id], ..ToolOutput::default() })
+        })
+        .await
+    })
+}
+
+async fn remember(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
+    let (title, body) = (text(&input, "title")?, text(&input, "text")?);
+    valid(body.chars().count() <= 50_000, "Use a shorter text.")?;
+    ctx.edit(move |ctx, job, scope| {
+        let memory = brain::Add {
+            scope: job.scope.clone(),
+            room: job.text("room").into(),
+            agent: scope.agent.id.clone(),
+            area: "Learnings".into(),
+            title: clip(&title, 90),
+            text: body,
+        };
+        brain::add(ctx, memory, Some(job))?;
+        Ok(said("Added to To review. Nobody uses it before the person accepts it."))
+    })
+    .await
+}
+
+/// The text of a result, and the ids of the notes it shows.
+type NoteWork = fn(&WorkspaceVault, &Value) -> Result<(String, Vec<String>)>;
+
+/// Remembers which of the person's notes a run has seen.
+pub(crate) fn note_read(job: &mut Entry, ids: Vec<String>) {
+    for id in ids {
+        if !job.contains("notes", &id) {
+            job.push("notes", id);
+        }
+    }
+}
+
+/// Whether every note `job` has seen is still there and unlocked, and `agent` may see notes at all.
+pub(crate) fn notes_open(ctx: &Ctx, job: &Entry, agent: &Entry, room: Option<&Entry>) -> bool {
+    let seen = job.strings("notes");
+    if seen.is_empty() {
+        return true;
+    }
+    let own = room.is_none() && agent.owner == ctx.actor && ctx.actor == ctx.config.user && agent.contains("tools", "Brain");
+    ctx.config.notebook.as_ref().filter(|_| own).is_some_and(|vault| {
+        let open = vault.for_assistants().load_notes();
+        seen.iter().all(|id| open.iter().any(|note| note.id == *id))
+    })
+}
+
+fn wrong(error: workspace_core::FormatError) -> Error {
+    Error::new(422, error.to_string())
+}
+
+/// `vault` hides locked notes.
+fn notes(vault: &WorkspaceVault, read: bool, write: bool) -> Vec<Tool> {
+    let mut found = Vec::new();
+    let mut offer = |allowed: bool, name: &str, label: &str, risk, about: &str, fields: Value, f: NoteWork| {
+        let vault = vault.clone();
+        if allowed {
+            found.push(Tool::new(name, label, risk, about, fields, move |ctx: ToolContext, input: Value| {
+                let vault = vault.clone();
+                async move {
+                    if ctx.writes {
+                        // Inside the check that the run still stands, so that nothing is written after a stop.
+                        return ctx.edit(move |_, _, _| f(&vault, &input)).await.map(|(text, _)| said(text));
+                    }
+                    // A first search may index the whole vault. Nobody else waits for it here.
+                    ctx.edit(|_, _, _| Ok(())).await?;
+                    let read = tokio::task::spawn_blocking(move || f(&vault, &input)).await;
+                    let (text, seen) = read.map_err(|_| Error::new(500, "The notes could not be read."))??;
+                    ctx.edit(move |ctx, job, _| {
+                        note_read(job, seen);
+                        ctx.save(job)
+                    })
+                    .await?;
+                    Ok(said(text))
+                }
+            }));
+        }
+    };
+    offer(
+        read,
+        "search_notes",
+        "Search notes",
+        Risk::Read,
+        "Search the person's own notes, tasks and meetings.",
+        schema(&[("query", "Words to look for", true)]),
+        |vault, input| {
+            let hits = vault.search_all(&text(input, "query")?, 12).results;
+            let line = |hit: &workspace_core::SearchHit| {
+                format!("{} · {} · {}\n{}", hit.kind, hit.id, hit.title, hit.snippet)
+            };
+            let lines: Vec<String> = hits.iter().map(line).collect();
+            let seen = hits.iter().filter(|hit| hit.kind == "note").map(|hit| hit.id.clone()).collect();
+            Ok((if lines.is_empty() { "Nothing found.".into() } else { lines.join("\n\n") }, seen))
+        },
+    );
+    offer(
+        read,
+        "read_note",
+        "Read a note",
+        Risk::Read,
+        "Read one note.",
+        schema(&[("id", "Id from search_notes", true), ("start", "Character to start from", false)]),
+        |vault, input| {
+            let id = text(input, "id")?;
+            let note = vault.load_notes().into_iter().find(|note| note.id == id);
+            let note = note.ok_or_else(|| Error::new(404, "There is no note with this id that can be read."))?;
+            Ok((format!("{}\n\n{}", note.title, part(&note.body, input)?), vec![note.id]))
+        },
+    );
+    offer(
+        write,
+        "add_note",
+        "Add a note",
+        Risk::Write,
+        "Add a new note to the person's notes. It never changes an existing one.",
+        schema(&[("title", "Title", true), ("text", "Text in Markdown", true)]),
+        |vault, input| {
+            let edit = NoteEdit {
+                title: Some(text(input, "title")?),
+                body: Some(text(input, "text")?),
+                ..NoteEdit::default()
+            };
+            Ok((format!("Added the note {}.", vault.save_note(edit).map_err(wrong)?.title), vec![]))
+        },
+    );
+    offer(
+        write,
+        "add_task",
+        "Add a task",
+        Risk::Write,
+        "Add a task to the person's task list.",
+        schema(&[
+            ("title", "What is to be done", true),
+            ("details", "Details in Markdown", false),
+            ("due", "Date as YYYY-MM-DD", false),
+        ]),
+        |vault, input| {
+            let some = |key: &str| input[key].as_str().filter(|v| !v.trim().is_empty()).map(str::to_owned);
+            let edit = TaskEdit {
+                title: Some(text(input, "title")?),
+                body: some("details"),
+                due: some("due"),
+                ..TaskEdit::default()
+            };
+            Ok((format!("Added the task {}.", vault.save_task(edit).map_err(wrong)?.title), vec![]))
+        },
+    );
+    found
+}
+

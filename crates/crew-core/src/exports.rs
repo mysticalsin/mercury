@@ -200,6 +200,7 @@ impl Archive<'_> {
         let owned = "workspace=? AND owner=? ORDER BY rowid";
         for mut item in ctx.select(owned, params![ctx.wid, ctx.actor])? {
             item.remove("claim");
+            item.remove("run");
             if item.kind == "schedule" {
                 item.set("gaps", links::schedule_gaps(ctx, &item.id)?);
             }

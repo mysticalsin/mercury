@@ -85,8 +85,8 @@ pub fn expire(db: &Connection, config: &Arc<Config>, when: i64) -> Result<()> {
             && ctx.visible(&job)?
         {
             job.set("decision", "expired");
-            let text = "The scheduled request expired after 7 days. Nothing was saved.";
-            finish(&ctx, &mut job, "cancelled", text)?;
+            let nothing = if job.has("acted") { "" } else { " Nothing was saved." };
+            finish(&ctx, &mut job, "cancelled", &format!("The scheduled request expired after 7 days.{nothing}"))?;
         }
     }
     Ok(())
