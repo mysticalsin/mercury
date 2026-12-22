@@ -6,7 +6,7 @@ use std::io::{Cursor, Write as _};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
-use crate::error::{Error, Result, valid};
+use crate::error::{Error, Result};
 
 fn failed<E>(_: E) -> Error {
     Error::new(500, "This file could not be prepared.")
@@ -134,13 +134,18 @@ pub fn pdf(title: &str, text: &str) -> Result<Vec<u8>> {
     const LINES: usize = 47;
     // 495 points at 11 points, in thousandths of the text size.
     const LIMIT: u32 = 45_000;
+    let lost = |c: char| !c.is_control() && latin(c).is_none();
+    // The built-in fonts have no other letters. The page says so instead of losing them silently.
+    let note = if title.contains(lost) || text.chars().any(|c| c != '\t' && lost(c)) {
+        "Some characters of this page can't be shown in a PDF and appear as a question mark."
+    } else {
+        ""
+    };
     let mut lines = vec![];
-    for line in [title, ""].into_iter().chain(text.lines()) {
+    for line in [title, note, ""].into_iter().chain(text.lines()) {
         let clean = line.replace('\t', "    ");
-        let bytes: Option<Vec<u8>> = clean.chars().filter(|c| !c.is_control()).map(latin).collect();
-        // The built-in fonts have no other letters. Leaving them out would lose text without a word.
-        valid(bytes.is_some(), "This page has characters a PDF can’t show here. Export it as Word instead.")?;
-        lines.extend(wrap(&bytes.unwrap_or_default(), LIMIT));
+        let bytes: Vec<u8> = clean.chars().filter(|c| !c.is_control()).map(|c| latin(c).unwrap_or(b'?')).collect();
+        lines.extend(wrap(&bytes, LIMIT));
     }
     let pages: Vec<_> = lines.chunks(LINES).collect();
     let kids: Vec<String> = (0..pages.len()).map(|page| format!("{} 0 R", 4 + page * 2)).collect();

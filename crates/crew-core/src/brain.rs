@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::catalog::AREAS;
 use crate::entry::clip;
-use crate::extract::{Purpose, TEXT_LIMIT, inspect};
+use crate::extract::{Details, TEXT_LIMIT};
 use crate::fields::{Edit, Id, Line, List, Text, Version, parse};
 use crate::library::{Audience, Share, check_audience};
 use crate::{Action, Ctx, Entry, Error, Module, Result, allow, links, now, require, stale, valid};
@@ -479,23 +479,37 @@ fn change_access(ctx: &Ctx, p: Access) -> Result<Entry> {
     Ok(source)
 }
 
-/// Reads the same file again. A newer version may be able to open it.
-fn retry_file(ctx: &Ctx, p: Edit) -> Result<Entry> {
-    let mut item = managed(ctx, &p.id, "knowledge", Some(p.version.0))?;
-    let mut source = managed(ctx, item.text("source"), "source", None)?;
-    let unread = item.text("state") == "pending" && item.text("text").trim().is_empty();
+/// A memory without text, its source and the document behind both.
+fn unread(ctx: &Ctx, p: &Edit) -> Result<(Entry, Entry, Entry)> {
+    let item = managed(ctx, &p.id, "knowledge", Some(p.version.0))?;
+    let source = managed(ctx, item.text("source"), "source", None)?;
+    let waiting = item.text("state") == "pending" && item.text("text").trim().is_empty();
     let unreadable = "Only unreadable files still awaiting review can be retried.";
-    valid(unread && source.text("type") == "File", unreadable)?;
-    let mut file = ctx.get(source.text("artifact"), "artifact")?;
+    valid(waiting && source.text("type") == "File", unreadable)?;
+    let file = ctx.get(source.text("artifact"), "artifact")?;
     let same = [&source, &item].iter().all(|other| {
         file.scope == other.scope && file.text("room") == other.text("room") && file.text("agent") == other.text("agent")
     });
     let document = file.text("type") == "Documents" && file.has("uploaded");
     valid(document && same, "Use the original document with the same audience.")?;
+    Ok((item, source, file))
+}
+
+/// The file behind an unread memory: its record and bytes. Read its text with [`crate::extract::inspect`] outside
+/// of any transaction, then pass that to [`reread`].
+pub fn original(ctx: &Ctx, p: &Edit) -> Result<(Entry, Vec<u8>)> {
+    let (_, _, file) = unread(ctx, p)?;
     let read = "SELECT content FROM binaries WHERE entry=?";
     let data: Option<Vec<u8>> = ctx.db.query_row(read, [&file.id], |r| r.get(0)).optional()?;
-    let data = data.ok_or_else(|| Error::new(422, "No original file was found."))?;
-    let found = inspect(file.text("name"), &data, Purpose::Brain)?;
+    Ok((file, data.ok_or_else(|| Error::new(422, "No original file was found."))?))
+}
+
+/// Stores what a newer version of Mercury could read from the same file.
+pub fn reread(ctx: &Ctx, p: &Edit, read: &Entry, found: Details) -> Result<Entry> {
+    let (mut item, mut source, mut file) = unread(ctx, p)?;
+    if file.id != read.id || file.version != read.version {
+        return stale();
+    }
     file.set("text", found.text.as_str()).set("notice", found.notice.as_str());
     ctx.save_with_history(&mut file)?;
     let attempts = source.int("attempts") + 1;
@@ -514,7 +528,6 @@ pub static MODULE: Module = Module {
         Action { name: "brain.review", run: |c, v| Ok(review(c, parse(v)?)?.view()) },
         Action { name: "brain.edit", run: |c, v| Ok(edit(c, parse(v)?)?.view()) },
         Action { name: "brain.delete", run: |c, v| delete(c, parse(v)?).map(|()| Value::Null) },
-        Action { name: "brain.retry-file", run: |c, v| Ok(retry_file(c, parse(v)?)?.view()) },
         Action { name: "source.toggle", run: |c, v| Ok(enable(c, parse(v)?)?.view()) },
         Action { name: "source.delete", run: |c, v| remove(c, parse(v)?).map(|()| Value::Null) },
         Action { name: "source.access", run: |c, v| Ok(change_access(c, parse(v)?)?.view()) },

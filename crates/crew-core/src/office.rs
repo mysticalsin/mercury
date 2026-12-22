@@ -1,5 +1,6 @@
 //! Bounded local views of standard Office files. Links to other files are never followed.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::sync::LazyLock;
@@ -32,9 +33,6 @@ fn children<'a>(node: Node<'a>, name: &'static str) -> impl Iterator<Item = Node
     node.children().filter(move |n| n.name() == name)
 }
 
-fn within<'a>(node: Node<'a>, name: &'static str) -> impl Iterator<Item = Node<'a>> {
-    node.descendants().filter(move |n| n.name() == name)
-}
 
 /// The first child along a path of names.
 fn at<'a>(node: Node<'a>, path: &[&'static str]) -> Option<Node<'a>> {
@@ -42,7 +40,7 @@ fn at<'a>(node: Node<'a>, path: &[&'static str]) -> Option<Node<'a>> {
 }
 
 fn paragraph(node: Node) -> String {
-    within(node, "t").map(Node::text).collect()
+    node.outermost(&["t"]).map(Node::text).collect()
 }
 
 fn number(value: Option<&str>, default: i64) -> i64 {
@@ -76,9 +74,12 @@ impl<'a> Package<'a> {
     fn bytes(&mut self, name: &str, limit: u64) -> Result<Vec<u8>> {
         valid(self.names.contains(name), "Document content missing.")?;
         let mut data = vec![];
-        // The size a file declares is not proof of what it unpacks to.
-        self.zip.by_name(name).map_err(unreadable)?.take(limit + 1).read_to_end(&mut data).map_err(unreadable)?;
-        valid(data.len() as u64 <= limit, "This document is too large.")?;
+        let file = self.zip.by_name(name).map_err(unreadable)?;
+        // The total was checked with the declared sizes, so no part may unpack to more than its own.
+        let declared = file.size();
+        valid(declared <= limit, "This document is too large.")?;
+        file.take(declared + 1).read_to_end(&mut data).map_err(unreadable)?;
+        valid(data.len() as u64 <= declared, "This document can’t be read.")?;
         Ok(data)
     }
 
@@ -115,11 +116,11 @@ impl<'a> Package<'a> {
         static SHEET: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^xl/worksheets/sheet\d+\.xml$").expect("sheet"));
         static SLIDE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^ppt/slides/slide\d+\.xml$").expect("slide"));
-        let (manifest, tag, pattern) = match format {
+        let (manifest, tag, pattern): (_, &'static [&'static str], _) = match format {
             "docx" => return Ok(vec![("Document".into(), "word/document.xml".into())]),
             "odt" => return Ok(vec![("Document".into(), "content.xml".into())]),
-            "xlsx" => ("xl/workbook.xml", "sheet", &*SHEET),
-            _ => ("ppt/presentation.xml", "sldId", &*SLIDE),
+            "xlsx" => ("xl/workbook.xml", &["sheet"], &*SHEET),
+            _ => ("ppt/presentation.xml", &["sldId"], &*SLIDE),
         };
         if !self.names.contains(manifest) {
             let mut parts: Vec<_> = self.names.iter().filter(|name| pattern.is_match(name)).cloned().collect();
@@ -129,7 +130,7 @@ impl<'a> Package<'a> {
         let links = self.relations(manifest)?;
         let text = self.xml(manifest)?;
         let (mut pages, mut seen) = (vec![], HashSet::new());
-        for item in within(Document::parse(&text)?.root(), tag) {
+        for item in Document::parse(&text)?.root().outermost(tag) {
             if item.attribute("state").is_some_and(|state| state != "visible") {
                 continue;
             }
@@ -153,18 +154,22 @@ impl<'a> Package<'a> {
         Ok(children(Document::parse(&text)?.root(), "si").map(paragraph).collect())
     }
 
-    fn speaker_notes(&mut self, name: &str) -> Result<Vec<String>> {
+    /// Notes belong to one slide. A part in `seen` is not read again.
+    fn speaker_notes(&mut self, name: &str, seen: &mut HashSet<String>) -> Result<Vec<String>> {
         static NOTES: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^ppt/notesSlides/notesSlide\d+\.xml$").expect("notes"));
         let Some(target) = self.relations(name)?.into_values().find(|target| NOTES.is_match(target)) else {
             return Ok(vec![]);
         };
+        if !seen.insert(target.clone()) {
+            return Ok(vec![]);
+        }
         let text = self.xml(&target)?;
         let document = Document::parse(&text)?;
         let body = |shape: &Node| {
             at(*shape, &["nvSpPr", "nvPr", "ph"]).is_some_and(|holder| holder.attribute("type") == Some("body"))
         };
-        let lines = within(document.root(), "sp").filter(body).flat_map(|shape| within(shape, "p"));
+        let lines = document.root().outermost(&["sp"]).filter(body).flat_map(|shape| shape.outermost(&["p"]));
         Ok(lines.map(|line| paragraph(line).trim().to_string()).filter(|line| !line.is_empty()).collect())
     }
 }
@@ -195,20 +200,20 @@ struct Row {
     more: bool,
 }
 
-/// Rows with their real numbers. Sparse columns keep their positions.
-fn rows(sheet: Node, strings: &[String], formulas: bool, limit: usize) -> Vec<Row> {
+/// Passes on rows with their real numbers until `each` has enough. Sparse columns keep their
+/// positions. One long string can be shared by every cell, so a row is cut at `MAX_TEXT`.
+fn rows(sheet: Node, strings: &[String], formulas: bool, limit: usize, mut each: impl FnMut(Row) -> bool) {
     let mut hidden = HashSet::new();
-    for group in within(sheet, "col").filter(|group| on(group.attribute("hidden"))) {
+    for group in sheet.outermost(&["col"]).filter(|group| on(group.attribute("hidden"))).take(16_384) {
         let first = number(group.attribute("min"), 0).max(1) as usize - 1;
         let last = (number(group.attribute("max"), 0).max(0) as usize).min(limit);
         hidden.extend(first..last);
     }
-    let mut out = vec![];
-    for (index, row) in within(sheet, "row").enumerate() {
+    for (index, row) in sheet.outermost(&["row"]).enumerate() {
         if on(row.attribute("hidden")) {
             continue;
         }
-        let (mut cells, mut more): (Vec<String>, bool) = (vec![], false);
+        let (mut cells, mut more, mut left): (Vec<String>, bool, usize) = (vec![], false, MAX_TEXT);
         for cell in children(row, "c") {
             let position = column(cell.attribute("r").unwrap_or("")).unwrap_or(cells.len());
             if position >= limit {
@@ -220,26 +225,28 @@ fn rows(sheet: Node, strings: &[String], formulas: bool, limit: usize) -> Vec<Ro
             }
             let value = |name| children(cell, name).next().map_or("", Node::text);
             let (raw, formula) = (value("v"), value("f"));
-            let shown = if formulas && !formula.is_empty() {
-                format!("={formula}")
+            let shown: Cow<str> = if formulas && !formula.is_empty() {
+                format!("={}", clip(formula, left)).into()
             } else {
                 match cell.attribute("t") {
-                    Some("s") => raw.parse::<usize>().ok().and_then(|slot| strings.get(slot)).cloned().unwrap_or_default(),
-                    Some("inlineStr") => paragraph(cell),
+                    Some("s") => raw.parse().ok().and_then(|slot: usize| strings.get(slot)).map_or("", String::as_str).into(),
+                    Some("inlineStr") => paragraph(cell).into(),
                     Some("b") => if raw == "1" { "TRUE" } else { "FALSE" }.into(),
                     _ => raw.into(),
                 }
             };
+            let shown = clip(&shown, left);
+            left -= shown.chars().count();
             if cells.len() <= position {
                 cells.resize(position + 1, String::new());
             }
             cells[position] = shown;
         }
-        if more || !cells.is_empty() {
-            out.push(Row { number: number(row.attribute("r"), index as i64 + 1), cells, more });
+        let row = Row { number: number(row.attribute("r"), index as i64 + 1), cells, more };
+        if (row.more || !row.cells.is_empty()) && !each(row) {
+            return;
         }
     }
-    out
 }
 
 /// Lines up to a total length. The rest is dropped.
@@ -250,8 +257,12 @@ struct Lines {
 }
 
 impl Lines {
+    fn full(&self) -> bool {
+        self.count > self.limit
+    }
+
     fn push(&mut self, line: &str) {
-        if self.count <= self.limit {
+        if !self.full() {
             self.count += line.chars().count() + 1;
             self.text += line;
             self.text.push('\n');
@@ -264,14 +275,21 @@ pub fn text(data: &[u8], format: &str, limit: usize) -> Result<String> {
     let mut package = Package::open(data)?;
     let mut lines = Lines { text: String::new(), limit, count: 0 };
     let strings = if format == "xlsx" { package.strings()? } else { vec![] };
+    let mut noted = HashSet::new();
     for (index, (_, name)) in package.pages(format)?.into_iter().enumerate() {
+        if lines.full() {
+            break;
+        }
         let source = package.xml(&name)?;
         let document = Document::parse(&source)?;
         let root = document.root();
         match format {
-            "xlsx" => rows(root, &strings, false, 1024).iter().for_each(|row| lines.push(&row.cells.join("\t"))),
+            "xlsx" => rows(root, &strings, false, 1024, |row| {
+                lines.push(&row.cells.join("\t"));
+                !lines.full()
+            }),
             "odt" => {
-                for part in within(root, "p") {
+                for part in root.outermost(&["p"]) {
                     let text: String = part.descendants().filter(|n| n.is_text()).map(Node::text).collect();
                     lines.push(&text);
                 }
@@ -281,7 +299,7 @@ pub fn text(data: &[u8], format: &str, limit: usize) -> Result<String> {
                     continue;
                 }
                 let mut slide = slide_lines(root);
-                let notes = package.speaker_notes(&name)?;
+                let notes = package.speaker_notes(&name, &mut noted)?;
                 if !notes.is_empty() {
                     slide.push("Speaker notes".into());
                     slide.extend(notes);
@@ -292,7 +310,7 @@ pub fn text(data: &[u8], format: &str, limit: usize) -> Result<String> {
                     slide.iter().for_each(|line| lines.push(line));
                 }
             }
-            _ => within(root, "p").for_each(|part| lines.push(&paragraph(part))),
+            _ => root.outermost(&["p"]).for_each(|part| lines.push(&paragraph(part))),
         }
     }
     Ok(lines.text.trim().to_string())
@@ -307,40 +325,52 @@ pub fn quick_look(data: &[u8]) -> Result<Option<Vec<u8>>> {
 
 fn slide_lines(root: Node) -> Vec<String> {
     let mut lines = vec![];
-    for shape in root.descendants() {
+    for shape in root.outermost(&["tbl", "sp"]) {
         match shape.name() {
             "tbl" => lines.extend(
                 children(shape, "tr").map(|row| children(row, "tc").map(paragraph).collect::<Vec<_>>().join("\t")),
             ),
-            "sp" => lines.extend(within(shape, "p").map(paragraph)),
+            "sp" => lines.extend(shape.outermost(&["p"]).map(paragraph)),
             _ => {}
         }
     }
     lines
 }
 
-/// The rows of a file without sheets, as the viewer shows them.
-pub fn table(rows: Vec<Vec<String>>) -> Value {
-    grid(rows.into_iter().zip(1..).map(|(cells, number)| Row { number, cells, more: false }).collect())
+/// Rows for the viewer, up to what it can show.
+#[derive(Default)]
+pub struct Grid {
+    rows: Vec<Value>,
+    size: usize,
+    width: usize,
+    clipped: bool,
 }
 
-fn grid(rows: Vec<Row>) -> Value {
-    let (mut kept, mut size, mut width, mut clipped) = (vec![], 0, 0, false);
-    for Row { number, mut cells, more } in rows {
-        clipped |= more || cells.len() > MAX_COLUMNS;
+impl Grid {
+    /// The most a viewer needs of one row and one value.
+    pub const COLUMNS: usize = MAX_COLUMNS;
+    pub const CELL: usize = MAX_CELL;
+
+    /// False once nothing more fits.
+    pub fn push(&mut self, number: i64, mut cells: Vec<String>, more: bool) -> bool {
+        self.clipped |= more || cells.len() > MAX_COLUMNS;
         cells.truncate(MAX_COLUMNS);
-        let area = (kept.len() + 1) * width.max(cells.len());
-        size += cells.iter().map(|cell| cell.chars().count().min(MAX_CELL)).sum::<usize>();
-        if kept.len() >= MAX_ROWS || area > MAX_CELLS || size > MAX_TEXT {
-            clipped = true;
-            break;
+        let area = (self.rows.len() + 1) * self.width.max(cells.len());
+        self.size += cells.iter().map(|cell| cell.chars().count().min(MAX_CELL)).sum::<usize>();
+        if self.rows.len() >= MAX_ROWS || area > MAX_CELLS || self.size > MAX_TEXT {
+            self.clipped = true;
+            return false;
         }
-        clipped |= cells.iter().any(|cell| cell.chars().count() > MAX_CELL);
-        width = width.max(cells.len());
+        self.clipped |= cells.iter().any(|cell| cell.chars().count() > MAX_CELL);
+        self.width = self.width.max(cells.len());
         let cells: Vec<String> = cells.iter().map(|cell| clip(cell, MAX_CELL)).collect();
-        kept.push(json!([number, cells]));
+        self.rows.push(json!([number, cells]));
+        true
     }
-    json!({"kind": "grid", "rows": kept, "width": width, "clipped": clipped})
+
+    pub fn view(self) -> Value {
+        json!({"kind": "grid", "rows": self.rows, "width": self.width, "clipped": self.clipped})
+    }
 }
 
 fn word(root: Node) -> Result<Value> {
@@ -405,12 +435,12 @@ fn deck(package: &mut Package, root: Node, name: &str) -> Result<Value> {
     }
     let sized = wide > 0.0 && high > 0.0;
     let (mut shapes, mut tables, mut cells, mut clipped) = (vec![], vec![], 0, false);
-    for shape in within(root, "sp") {
+    for shape in root.outermost(&["sp"]) {
         if shapes.len() >= 60 {
             clipped = true;
             break;
         }
-        let text = within(shape, "p").map(paragraph).collect::<Vec<_>>().join("\n");
+        let text = shape.outermost(&["p"]).map(paragraph).collect::<Vec<_>>().join("\n");
         let text = text.trim();
         if text.is_empty() {
             continue;
@@ -427,7 +457,7 @@ fn deck(package: &mut Package, root: Node, name: &str) -> Result<Value> {
         shapes.push(json!({"title": matches!(kind, "title" | "ctrTitle"),
             "center": matches!(kind, "ctrTitle" | "subTitle"), "text": clip(text, 4000), "box": place}));
     }
-    for node in within(root, "tbl") {
+    for node in root.outermost(&["tbl"]) {
         if tables.len() >= 6 {
             clipped = true;
             break;
@@ -447,7 +477,7 @@ fn deck(package: &mut Package, root: Node, name: &str) -> Result<Value> {
             tables.push(table);
         }
     }
-    let notes = package.speaker_notes(name)?.join("\n");
+    let notes = package.speaker_notes(name, &mut HashSet::new())?.join("\n");
     clipped |= notes.chars().count() > 25_000;
     let ratio = if sized { (wide / high).clamp(0.5, 3.0) } else { 16.0 / 9.0 };
     Ok(json!({"kind": "deck", "shapes": shapes, "notes": clip(&notes, 25_000), "tables": tables, "clipped": clipped,
@@ -465,7 +495,11 @@ pub fn preview(data: &[u8], format: &str, index: usize) -> Result<Value> {
     let document = Document::parse(&source)?;
     let root = document.root();
     let mut view = match format {
-        "xlsx" => grid(rows(root, &package.strings()?, true, MAX_COLUMNS)),
+        "xlsx" => {
+            let mut grid = Grid::default();
+            rows(root, &package.strings()?, true, MAX_COLUMNS, |row| grid.push(row.number, row.cells, row.more));
+            grid.view()
+        }
         "pptx" => deck(&mut package, root, part)?,
         _ => word(root)?,
     };

@@ -116,7 +116,7 @@ fn read_image(data: &[u8]) -> Result<&'static str> {
 }
 
 fn document(data: &[u8], extension: &str) -> Result<String> {
-    let pdf = |data: &[u8]| documents::pdf_text(data).map_err(|e| Error::new(422, e.to_string()));
+    let pdf = |data: &[u8]| documents::pdf_start(data, 150, TEXT_LIMIT * 4).map_err(|e| Error::new(422, e.to_string()));
     match extension {
         "pdf" if data.starts_with(b"%PDF-") => pdf(data),
         "docx" | "xlsx" | "pptx" | "odt" => office::text(data, extension, TEXT_LIMIT),

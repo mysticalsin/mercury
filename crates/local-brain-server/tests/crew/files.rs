@@ -125,3 +125,37 @@ async fn schedules_offer_a_calendar_and_their_skipped_times() {
         refused(me.try_get(&format!("{gaps}/{wrong}")).await, 422).await;
     }
 }
+
+#[tokio::test]
+async fn brain_uploads_work_as_the_interface_sends_them() {
+    let case = Case::new();
+    let (me, wid) = case.studio().await;
+    // The fields add-knowledge.js sends for a document, a picture and a folder.
+    let details = json!({"area": "Business", "slot": "s".repeat(100), "title": "", "description": "d".repeat(1200),
+        "scope": "private", "room": "", "agent": "", "purpose": "brain", "text": ""});
+    let folder = json!({"purpose": "brain", "scope": "private", "folder": "Reports"});
+    let own = json!({"purpose": "brain", "scope": "private", "text": "A red door"});
+    for (details, field, value) in
+        [(details, "slot", "s".repeat(100)), (folder, "folder", "Reports".into()), (own, "text", "A red door".into())]
+    {
+        let reply = upload(&me, &wid, "plan.md", b"walnut plan", &details.to_string()).await;
+        assert_eq!(reply.status(), 200, "{field}");
+        let made: Value = reply.json().await.unwrap();
+        let note = me.get(&format!("/api/w/{wid}/item/{}", made["knowledge"].as_str().unwrap())).await;
+        let source = me.get(&format!("/api/w/{wid}/item/{}", note["source"].as_str().unwrap())).await;
+        assert!(note[field] == value || source[field] == value, "{field}: {note} {source}");
+    }
+}
+
+#[tokio::test]
+async fn an_unread_document_is_read_again_through_its_own_route() {
+    let case = Case::new();
+    let (me, wid) = case.studio().await;
+    let reply = upload(&me, &wid, "x.pdf", b"unreadable", r#"{"purpose":"brain"}"#).await;
+    let note = reply.json::<Value>().await.unwrap()["knowledge"].as_str().unwrap().to_string();
+    let path = format!("/api/w/{wid}/action/brain.retry-file");
+    let again = me.post(&path, json!({"id": note, "version": 1})).await;
+    assert_eq!((&again["state"], &again["version"]), (&json!("pending"), &json!(2)));
+    refused(me.try_post(&path, json!({"id": note, "version": 1})).await, 409).await;
+    refused(me.try_post(&path, json!({"id": note})).await, 422).await;
+}

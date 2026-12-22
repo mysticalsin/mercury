@@ -142,6 +142,29 @@ pub fn pdf_text(bytes: &[u8]) -> Result<String> {
     }
 }
 
+/// The text of the first `pages` pages of a PDF, a little over `limit` bytes at most.
+pub fn pdf_start(bytes: &[u8], pages: u32, limit: usize) -> Result<String> {
+    // The PDF reader panics on some damaged files.
+    let read = catch_unwind(AssertUnwindSafe(|| -> std::result::Result<String, pdf_extract::OutputError> {
+        let mut document = pdf_extract::Document::load_mem(bytes)?;
+        if document.is_encrypted() {
+            document.decrypt("")?;
+        }
+        let mut text = String::new();
+        for page in 1..=pages.min(document.get_pages().len() as u32) {
+            if text.len() > limit {
+                break;
+            }
+            pdf_extract::output_doc_page(&document, &mut pdf_extract::PlainTextOutput::new(&mut text), page)?;
+        }
+        Ok(text)
+    }));
+    match read {
+        Ok(Ok(text)) => Ok(text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n")),
+        _ => Err(ConnectorError::failed("The text of this PDF could not be read. It may be protected or damaged.")),
+    }
+}
+
 /// The text of an RTF document.
 pub fn strip_rtf(input: &str) -> String {
     /// Groups that hold fonts, colours and other settings instead of text.
@@ -158,10 +181,12 @@ pub fn strip_rtf(input: &str) -> String {
                 hidden.push(!show);
                 fallback.push(*fallback.last().unwrap_or(&1));
             }
-            '}' => {
+            // A damaged file can close more groups than it opened.
+            '}' if hidden.len() > 1 => {
                 hidden.pop();
                 fallback.pop();
             }
+            '}' => {}
             '\r' | '\n' => {}
             '\\' => match chars.peek().copied() {
                 Some(c @ ('\\' | '{' | '}')) => {
