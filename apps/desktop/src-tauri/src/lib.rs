@@ -1,6 +1,7 @@
 //! Mercury for Mac: native windows around the local workspace.
 #![forbid(unsafe_code)]
 
+pub mod assistant;
 mod browser;
 mod commands;
 mod notices;

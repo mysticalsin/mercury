@@ -20,6 +20,7 @@ axum = "0.8"
 directories = "6.0"
 local-brain-server = { path = "../../../crates/local-brain-server" }
 macos-bridge = { path = "../../../crates/macos-bridge" }
+mcp-server = { path = "../../../crates/mcp-server" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = ["macos-private-api", "tray-icon", "image-png"] }

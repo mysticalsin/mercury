@@ -2488,6 +2488,7 @@ dependencies = [
  "directories",
  "local-brain-server",
  "macos-bridge",
+ "mcp-server",
  "serde",
  "serde_json",
  "tauri",
