@@ -251,13 +251,31 @@ pub fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), FormatError> {
         Uuid::new_v4().simple()
     );
     let tmp_path = path.with_file_name(tmp_name);
-    {
-        let mut f = fs::File::create(&tmp_path)?;
+    let write = || {
+        let mut f = fs::File::create_new(&tmp_path)?;
+        // A file only its owner may read must stay that way.
+        if let Ok(old) = fs::metadata(path) {
+            f.set_permissions(old.permissions())?;
+        }
         f.write_all(contents)?;
         f.sync_all()?;
-    }
-    fs::rename(&tmp_path, path)?;
+        fs::rename(&tmp_path, path)
+    };
+    write().inspect_err(|_| drop(fs::remove_file(&tmp_path)))?;
     Ok(())
+}
+
+/// `atomic_write` for a file only its owner may read.
+pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), FormatError> {
+    #[cfg(unix)]
+    if !path.exists() {
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::File::options().write(true).create(true).truncate(false).mode(0o600).open(path)?;
+    }
+    atomic_write(path, contents)
 }
 
 /// Splits optional YAML front matter from the Markdown body. The one blank line that
@@ -498,6 +516,24 @@ mod tests {
         assert_eq!(safe_filename("Bid: <Q4> / Plan?", "x"), "Bid Q4 Plan");
         assert!(safe_join(Path::new("/tmp/ws"), "../etc/passwd").is_err());
         assert!(safe_join(Path::new("/tmp/ws"), "Notes/Plan.md").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_file_keeps_who_may_read_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (secret, open) = (dir.path().join("a/secret.json"), dir.path().join("open.md"));
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        write_private(&secret, b"1").unwrap();
+        fs::write(&open, "1").unwrap();
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o640)).unwrap();
+        for path in [&secret, &open] {
+            atomic_write(path, b"2").unwrap();
+            assert_eq!(fs::read(path).unwrap(), b"2");
+        }
+        assert_eq!((mode(&secret), mode(&open)), (0o600, 0o640));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "no temporary file stays");
     }
 
     #[test]

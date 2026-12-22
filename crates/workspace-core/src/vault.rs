@@ -64,6 +64,7 @@ struct Shared {
 pub struct WorkspaceVault {
     root: PathBuf,
     shared: Arc<Shared>,
+    for_assistants: bool,
 }
 
 impl std::fmt::Debug for WorkspaceVault {
@@ -187,7 +188,12 @@ impl WorkspaceVault {
                 shared
             }
         };
-        Ok(Self { root, shared })
+        Ok(Self { root, shared, for_assistants: false })
+    }
+
+    /// The same vault as programs outside Mercury see it: locked notes do not exist.
+    pub fn for_assistants(&self) -> Self {
+        Self { for_assistants: true, ..self.clone() }
     }
 
     pub fn root(&self) -> &Path {
@@ -300,7 +306,13 @@ impl WorkspaceVault {
     }
 
     pub fn load_notes(&self) -> Vec<NoteItem> {
-        self.files().notes()
+        self.notes_in(&self.files())
+    }
+
+    fn notes_in(&self, files: &Files) -> Vec<NoteItem> {
+        let mut notes = files.notes();
+        notes.retain(|n| !(self.for_assistants && n.locked));
+        notes
     }
 
     pub fn load_tasks(&self) -> Vec<TaskItem> {
@@ -346,7 +358,9 @@ impl WorkspaceVault {
     }
 
     pub fn note(&self, id: &str) -> Result<NoteItem> {
-        self.find(|i| if let Item::Note(n) = i { Some(n) } else { None }, id, |n: &NoteItem| &n.id).ok_or_else(|| missing("note"))
+        self.find(|i| if let Item::Note(n) = i { Some(n) } else { None }, id, |n: &NoteItem| &n.id)
+            .filter(|n| !(self.for_assistants && n.locked))
+            .ok_or_else(|| missing("note"))
     }
 
     pub fn task(&self, id: &str) -> Result<TaskItem> {
@@ -425,7 +439,7 @@ impl WorkspaceVault {
         let manifest = self.load_manifest();
         let (notes, tasks, meetings, skills, (orbs, runs), problems) = {
             let files = self.files();
-            (files.notes(), files.tasks(), files.meetings(), files.skills(), files.orbs(), files.problems.clone())
+            (self.notes_in(&files), files.tasks(), files.meetings(), files.skills(), files.orbs(), files.problems.clone())
         };
         let unlinked = crate::scan_all_unlinked_mentions(&notes, MOST_MENTIONS);
         crate::VaultOverview {
@@ -462,7 +476,7 @@ impl WorkspaceVault {
     #[allow(clippy::type_complexity)]
     fn everything(&self) -> (Vec<NoteItem>, Vec<TaskItem>, Vec<MeetingRecord>, Vec<SkillItem>, Vec<OrbItem>) {
         let files = self.files();
-        (files.notes(), files.tasks(), files.meetings(), files.skills(), files.orbs().0)
+        (self.notes_in(&files), files.tasks(), files.meetings(), files.skills(), files.orbs().0)
     }
 
     /// A page of cards for a request. `summary` is what a model wrote about it, if one did.
@@ -471,7 +485,7 @@ impl WorkspaceVault {
         let name = self.load_manifest().name;
         let (notes, tasks, skills, (orbs, runs)) = {
             let files = self.files();
-            (files.notes(), files.tasks(), files.skills(), files.orbs())
+            (self.notes_in(&files), files.tasks(), files.skills(), files.orbs())
         };
         let unlinked = crate::scan_all_unlinked_mentions(&notes, MOST_MENTIONS);
         let graph = crate::build_knowledge_graph(&notes, &tasks, &orbs, &skills, &unlinked);
@@ -1606,6 +1620,10 @@ pub(crate) mod tests {
             }
         }
         assert!(serde_json::to_string(&locked).unwrap().find("rain-lock").is_none(), "the cipher text is not sent out either");
+        let outside = vault.for_assistants();
+        assert!(outside.load_notes().iter().all(|n| !n.locked) && outside.note(&note.id).is_err());
+        assert!(!serde_json::to_string(&outside.overview(true)).unwrap().contains("Salary letter"));
+        assert!(!serde_json::to_string(&outside.hindsight_graph()).unwrap().contains("Salary letter"));
 
         assert!(vault.read_attachment(&note.id, &file.id, None).is_err());
         assert!(vault.read_attachment(&note.id, &file.id, Some("wrong")).is_err());

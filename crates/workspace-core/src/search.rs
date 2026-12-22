@@ -628,7 +628,9 @@ fn snippet(body: &str, words: &[String]) -> String {
             out.push(' ');
         }
         if matches(token) {
-            out.extend(["[", token, "]"]);
+            let start = token.find(char::is_alphanumeric).unwrap_or(0);
+            let end = token.rfind(char::is_alphanumeric).map_or(token.len(), |at| at + token[at..].chars().next().map_or(0, char::len_utf8));
+            out.extend([&token[..start], "[", &token[start..end], "]", &token[end..]]);
         } else {
             out.push_str(token);
         }

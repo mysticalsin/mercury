@@ -157,7 +157,7 @@ pub fn build_knowledge_graph(
             degree: 0,
             fx: 0.0,
             fy: 0.0,
-            meta: if n.locked { "Locked".into() } else { format!("{} words · {}", n.word_count, n.category) },
+            meta: if n.locked { "Locked".into() } else { format!("{} · {}", crate::insights::counted(n.word_count, "word", "words"), n.category) },
         });
     }
 
@@ -206,7 +206,7 @@ pub fn build_knowledge_graph(
             degree: 0,
             fx: 0.0,
             fy: 0.0,
-            meta: format!("{} tools", o.tools.len()),
+            meta: crate::insights::counted(o.tools.len(), "tool", "tools"),
         });
     }
 

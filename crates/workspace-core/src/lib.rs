@@ -3,8 +3,8 @@
 #![forbid(unsafe_code)]
 
 pub mod alerts;
-pub mod connectors;
 pub mod archive;
+pub mod connectors;
 pub mod crypto;
 pub mod defense;
 pub mod embed;
@@ -17,6 +17,7 @@ pub mod hindsight;
 pub mod insights;
 pub mod links;
 pub mod meetings;
+pub mod privacy;
 pub mod search;
 pub mod seed;
 pub mod state;
@@ -43,7 +44,7 @@ pub use defense::{
 pub use files::Problem;
 pub use format::{
     FormatError, NoteAttachment, NoteItem, OrbItem, OrbRunItem, OrbToolCall, SkillItem, TaskItem, WorkspaceManifest,
-    atomic_write, fm_bool, fm_str, fm_str_list, render_note_markdown, render_orb_markdown, render_orb_run_markdown,
+    atomic_write, write_private, fm_bool, fm_str, fm_str_list, render_note_markdown, render_orb_markdown, render_orb_run_markdown,
     render_task_markdown, safe_filename, safe_join, split_frontmatter,
 };
 pub use gateway::{
