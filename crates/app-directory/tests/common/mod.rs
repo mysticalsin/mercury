@@ -227,6 +227,10 @@ pub async fn signed_in(apps: &Arc<Apps>, method: &str) -> Connection {
 }
 
 async fn protected(State(vendor): State<Vendor>) -> Json<Value> {
+    vendor
+        .mock()
+        .seen
+        .push(("metadata".into(), HeaderMap::new(), Value::Null));
     let resource = vendor
         .mock()
         .resource

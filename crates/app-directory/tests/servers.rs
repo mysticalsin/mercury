@@ -403,7 +403,7 @@ fn local_server() {
                 "exit" => std::process::exit(3),
                 "sleep" => continue,
                 _ => {
-                    json!({ "content": [{ "type": "text", "text": json!({ "args": args, "secret": std::env::var("SECRET").ok(), "key": std::env::var("PRIVATE_TO_MERCURY").ok(), "pid": std::process::id() }).to_string() }] })
+                    json!({ "content": [{ "type": "text", "text": json!({ "args": args, "secret": std::env::var("SECRET").ok(), "key": std::env::var("CARGO_MANIFEST_DIR").ok(), "pid": std::process::id() }).to_string() }] })
                 }
             },
             _ if id.is_null() || message.get("method").is_none() => continue,
@@ -467,6 +467,8 @@ async fn a_program_runs_without_a_shell_and_keeps_its_secrets() {
             "the argument arrives untouched"
         );
         assert_eq!(seen["secret"], "[hidden]");
+        // Cargo sets this for every test, so a leak would show.
+        assert!(std::env::var("CARGO_MANIFEST_DIR").is_ok());
         assert_eq!(seen["key"], Value::Null);
         let text = std::fs::read_to_string(
             dir.path()

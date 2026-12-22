@@ -8,6 +8,7 @@ pub mod error;
 pub mod http;
 pub mod mcp;
 pub mod oauth;
+mod request;
 
 pub use connections::{
     Answer, Apps, Connection, Disconnected, Place, Settings, SignIn, Started, Status,
