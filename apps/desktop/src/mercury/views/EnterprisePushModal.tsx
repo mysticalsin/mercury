@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, Lock, Send, ShieldCheck, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   client,
   type EnterprisePushResult,
@@ -31,9 +31,11 @@ export function EnterprisePushModal({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
+  const wanted = useRef("");
   const runPreview = useCallback(
     async (brainId: string) => {
       if (!brainId) return;
+      wanted.current = brainId;
       setBusy(true);
       setErr(null);
       try {
@@ -44,12 +46,16 @@ export function EnterprisePushModal({
           targetBrainId: brainId,
           dryRun: true,
         });
+        // A slow answer for another department must not stand in for this one.
+        if (wanted.current !== brainId) return;
         setPreview(res);
         setAcknowledged(false);
       } catch (ex) {
+        if (wanted.current !== brainId) return;
+        setPreview(null);
         setErr(ex instanceof Error ? ex.message : "Privacy Firewall preview failed.");
       } finally {
-        setBusy(false);
+        if (wanted.current === brainId) setBusy(false);
       }
     },
     [noteBody, noteId, noteTitle],
@@ -221,7 +227,7 @@ export function EnterprisePushModal({
                 </label>
               ) : null}
             </div>
-          ) : (
+          ) : err ? null : (
             <div style={{ fontSize: 13, color: "var(--ink-muted)" }}>
               Running Privacy Firewall preview against {enterprise.serverUrl}…
             </div>

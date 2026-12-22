@@ -21,7 +21,7 @@ import {
   type TaskItem,
   type VaultOverview,
 } from "../api/client";
-import type { Place } from "../places";
+import { sourceRoute } from "../places";
 import { ForceGraphCanvas } from "../components/ForceGraphCanvas";
 
 const QUICK_LENSES = [
@@ -43,7 +43,7 @@ interface GenUiStudioProps {
   overview: VaultOverview;
   onRefresh: () => void;
   onOpenNote: (noteId: string) => void;
-  onNavigate: (place: Place) => void;
+  go: (route: string) => void;
   say: (msg: string) => void;
 }
 
@@ -51,7 +51,7 @@ export function GenUiStudio({
   overview,
   onRefresh,
   onOpenNote,
-  onNavigate,
+  go,
   say,
 }: GenUiStudioProps) {
   const [prompt, setPrompt] = useState("Visualize my entire Second Brain");
@@ -187,13 +187,8 @@ export function GenUiStudio({
             edges={edges}
             highlightIds={highlightIds}
             onSelectNode={(n) => {
-              if (n.kind === "note") {
-                onOpenNote(n.id.replace(/^note:/, ""));
-              } else if (n.kind === "task") {
-                onNavigate("tasks");
-              } else if (n.kind === "orb") {
-                onNavigate("orbs");
-              }
+              const route = sourceRoute(n.kind, n.id.replace(/^[a-z]+:/, ""));
+              if (route) go(route);
             }}
           />
         );

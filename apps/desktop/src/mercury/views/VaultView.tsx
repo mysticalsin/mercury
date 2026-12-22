@@ -4,9 +4,11 @@ import { client, type VaultOverview } from "../api/client";
 
 interface VaultViewProps {
   overview: VaultOverview;
-  onRefresh: () => void;
+  onRefresh: () => Promise<void>;
   say: (message: string) => void;
 }
+
+const count = (n: number, thing: string) => `${n} ${thing}${n === 1 ? "" : "s"}`;
 
 export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
   const [folder, setFolder] = useState(overview.workspace_path);
@@ -15,8 +17,9 @@ export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
   const run = async (work: () => Promise<string>, fallback: string) => {
     setBusy(true);
     try {
-      say(await work());
-      onRefresh();
+      const done = await work();
+      await onRefresh();
+      say(done);
     } catch (ex) {
       say(ex instanceof Error ? ex.message : fallback);
     } finally {
@@ -29,6 +32,11 @@ export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
       setFolder(next.workspace_path);
       return `Using the vault in ${next.workspace_path}`;
     }, "Couldn’t switch the folder.");
+  const readAgain = () =>
+    run(async () => {
+      await client.overview();
+      return "Read the folder again";
+    }, "Couldn’t read your vault.");
   const importZip = async (event: ChangeEvent<HTMLInputElement>) => {
     const input = event.target;
     const file = input.files?.[0];
@@ -48,8 +56,8 @@ export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
         </h2>
         <p style={{ margin: 0, color: "var(--ink-muted)" }}>
           Your notes, meetings and tasks are plain Markdown files in this folder on{" "}
-          {overview.device_name || "this computer"}. It holds {overview.notes.length} notes,{" "}
-          {overview.meetings.length} meetings and {overview.tasks.length} tasks.
+          {overview.device_name || "this computer"}. It holds {count(overview.notes.length, "note")},{" "}
+          {count(overview.meetings.length, "meeting")} and {count(overview.tasks.length, "task")}.
         </p>
         <form
           style={{ display: "flex", gap: 8, alignItems: "end" }}
@@ -74,7 +82,7 @@ export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
           </button>
         </form>
         <div>
-          <button type="button" className="btn sm" onClick={onRefresh}>
+          <button type="button" className="btn sm" disabled={busy} onClick={() => void readAgain()}>
             <RefreshCw size={13} /> Read the folder again
           </button>
         </div>

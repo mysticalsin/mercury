@@ -812,18 +812,21 @@
 
 @container mind (max-width: 860px) {
   .mind .apple-notes-3pane {
-    grid-template-columns: 240px minmax(0, 1fr);
+    grid-template: 168px minmax(0, 1fr) / 240px minmax(0, 1fr);
   }
-  .mind .apple-pane-folders {
-    display: none;
+  .mind .apple-pane-editor {
+    grid-area: 1 / 2 / 3 / 3;
   }
 }
 
 @container mind (max-width: 560px) {
   .mind .apple-notes-3pane {
-    grid-template: 220px minmax(520px, 1fr) / minmax(0, 1fr);
+    grid-template: 168px 220px minmax(520px, 1fr) / minmax(0, 1fr);
     height: auto;
     min-height: 100%;
+  }
+  .mind .apple-pane-editor {
+    grid-area: auto;
   }
 }
 
@@ -964,12 +967,13 @@
   border-radius: 9px;
   background: var(--surface-2);
   border: 1px solid var(--border);
-  overflow-x: auto;
+  flex-wrap: wrap;
   flex-shrink: 0;
 }
 
 .mind .apple-toolbar-group {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 3px;
   flex-shrink: 0;

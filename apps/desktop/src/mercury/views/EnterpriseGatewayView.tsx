@@ -81,8 +81,8 @@ export function EnterpriseGatewayView({
     try {
       const res = await client.localFirewallPreview("Frankfurt Bid Notes", text);
       setSimResult(res.firewall);
-    } catch {
-      // keep silent on initial load if offline
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not check the text");
     } finally {
       setSimBusy(false);
     }
@@ -101,6 +101,7 @@ export function EnterpriseGatewayView({
       }
       setRules(sug.rules);
       setSuggestions(sug.suggestions);
+      setBatchPreviewed(false);
 
       if (ent.connected) {
         void client
@@ -110,8 +111,8 @@ export function EnterpriseGatewayView({
       } else {
         setOntologies([]);
       }
-    } catch {
-      // keep existing state
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not read the Enterprise Brain connection");
     }
   };
 
@@ -582,9 +583,12 @@ export function EnterpriseGatewayView({
                         <input
                           type="checkbox"
                           checked={Boolean(selectedIds[key])}
-                          onChange={(e) =>
-                            setSelectedIds((prev) => ({ ...prev, [key]: e.target.checked }))
-                          }
+                          disabled={batchBusy}
+                          onChange={(e) => {
+                            // Only what was previewed may be sent.
+                            setBatchPreviewed(false);
+                            setSelectedIds((prev) => ({ ...prev, [key]: e.target.checked }));
+                          }}
                         />
                         <div>
                           <strong style={{ fontSize: 13 }}>{s.itemTitle}</strong>
@@ -610,7 +614,11 @@ export function EnterpriseGatewayView({
                     </span>
                     <span className="chip pousse">
                       {b.ok
-                        ? `${b.result?.firewall.excludedSegments.length ?? 0} private stripped · ${b.result?.structured.records.length ?? 0} objects`
+                        ? [
+                            `${b.result?.firewall.excludedSegments.length ?? 0} private stripped`,
+                            `${b.result?.structured.records.length ?? 0} objects`,
+                            ...(b.result?.firewall.sensitivityFlags.map((flag) => `check: ${flag.label}`) ?? []),
+                          ].join(" · ")
                         : b.error}
                     </span>
                   </div>

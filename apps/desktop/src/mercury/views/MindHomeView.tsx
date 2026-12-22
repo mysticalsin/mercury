@@ -23,6 +23,8 @@ import {
   type PrivacySettings,
   type VaultOverview,
 } from "../api/client";
+import { SourceChip } from "../components/SourceChip";
+import { useKept } from "../kept";
 import type { Place } from "../places";
 
 interface MindHomeViewProps {
@@ -35,6 +37,7 @@ interface MindHomeViewProps {
   onRefresh: () => void;
   onOpenNote: (noteId: string) => void;
   onNavigate: (place: Place) => void;
+  go: (route: string) => void;
   say: (msg: string) => void;
 }
 
@@ -98,18 +101,19 @@ export function MindHomeView({
   onRefresh,
   onOpenNote,
   onNavigate,
+  go,
   say,
 }: MindHomeViewProps) {
   const [threads, setThreads] = useState<ChatThread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useKept("ask");
   const [includeEnterprise, setIncludeEnterprise] = useState(Boolean(enterprise?.connected));
   const [asking, setAsking] = useState(false);
 
   // Context Store Quick Capture (Note | Link | File)
   const [captureTab, setCaptureTab] = useState<CaptureTab>("note");
-  const [captureTitle, setCaptureTitle] = useState("");
-  const [captureBody, setCaptureBody] = useState("");
+  const [captureTitle, setCaptureTitle] = useKept("capture.title");
+  const [captureBody, setCaptureBody] = useKept("capture.body");
   const [linkUrl, setLinkUrl] = useState("");
   const [linkNote, setLinkNote] = useState("");
   const [capturing, setCapturing] = useState(false);
@@ -530,20 +534,16 @@ export function MindHomeView({
                   {m.citations && m.citations.length > 0 ? (
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
                       {m.citations.map((c) => (
-                        <button
+                        <SourceChip
                           key={`${c.kind}-${c.id}-${c.index}`}
-                          type="button"
-                          className={`chip clickable ${c.kind === "enterprise" ? "eclaircie" : "pousse"}`}
-                          onClick={() => {
-                            if (c.kind === "note") onOpenNote(c.id);
-                            else if (c.kind === "task") onNavigate("tasks");
-                            else if (c.kind === "meeting") onNavigate("meetings");
-                            else if (c.kind === "enterprise") onNavigate("gateway");
-                          }}
-                          title={`${c.source} — ${c.excerpt}`}
+                          kind={c.kind}
+                          id={c.id}
+                          go={go}
+                          tone={c.kind === "enterprise" ? "eclaircie" : "pousse"}
+                          title={`${c.source}: ${c.excerpt}`}
                         >
                           [{c.index}] {c.title}
-                        </button>
+                        </SourceChip>
                       ))}
                     </div>
                   ) : null}

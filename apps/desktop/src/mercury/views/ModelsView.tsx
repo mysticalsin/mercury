@@ -32,6 +32,14 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
     void load();
   }, [load]);
 
+  const local = status?.localLlms.find((server) => server.id === provider);
+  const choose = (next: string) => {
+    const active = status?.activeLlm.provider === next ? status.activeLlm : null;
+    setProvider(next);
+    setModel(active?.model ?? "");
+    setEndpoint(active?.endpoint ?? status?.localLlms.find((server) => server.id === next)?.endpoint ?? "");
+  };
+
   const save = async () => {
     setBusy(true);
     try {
@@ -83,7 +91,7 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             {status.localLlms.map((server) => (
               <span key={server.id} className={`chip ${server.online ? "pousse" : ""}`}>
-                {server.name}: {server.online ? `running, ${server.models.length} models` : "not running"}
+                {server.name}: {server.online ? `running, ${server.models.length} ${server.models.length === 1 ? "model" : "models"}` : "not running"}
               </span>
             ))}
           </div>
@@ -91,7 +99,7 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
         <div className="field-grid">
           <label className="field">
             <span className="field-label">Runs on</span>
-            <select className="select" value={provider} onChange={(event) => setProvider(event.target.value)}>
+            <select className="select" value={provider} onChange={(event) => choose(event.target.value)}>
               <option value="rust-local">Built-in search answers, no model</option>
               <option value="ollama">Ollama</option>
               <option value="lmstudio">LM Studio</option>
@@ -107,20 +115,26 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
                   type="text"
                   className="input"
                   spellCheck={false}
+                  list="mind-models"
                   value={model}
                   onChange={(event) => setModel(event.target.value)}
                 />
+                <datalist id="mind-models">
+                  {local?.models.map((name) => <option key={name} value={name} />)}
+                </datalist>
               </label>
-              <label className="field">
-                <span className="field-label">Address</span>
-                <input
-                  type="text"
-                  className="input"
-                  spellCheck={false}
-                  value={endpoint}
-                  onChange={(event) => setEndpoint(event.target.value)}
-                />
-              </label>
+              {provider !== "anthropic" ? (
+                <label className="field">
+                  <span className="field-label">Address</span>
+                  <input
+                    type="text"
+                    className="input"
+                    spellCheck={false}
+                    value={endpoint}
+                    onChange={(event) => setEndpoint(event.target.value)}
+                  />
+                </label>
+              ) : null}
               <label className="field">
                 <span className="field-label">API key (kept in your keychain)</span>
                 <input

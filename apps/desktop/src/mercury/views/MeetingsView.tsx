@@ -17,6 +17,7 @@ import {
   type MeetingRecord,
   type VaultOverview,
 } from "../api/client";
+import { useKept } from "../kept";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 
 interface MeetingsViewProps {
@@ -31,7 +32,7 @@ interface SpeechRecognitionLike {
   continuous: boolean;
   interimResults: boolean;
   lang: string;
-  onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string }; isFinal: boolean }> }) => void) | null;
+  onresult: ((ev: { resultIndex: number; results: ArrayLike<{ 0: { transcript: string }; isFinal: boolean }> }) => void) | null;
   onerror: ((ev: { error: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
@@ -55,12 +56,13 @@ function formatTimer(sec: number): string {
 
 export function MeetingsView({ overview, enterprise, openId = null, onRefresh, say }: MeetingsViewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(openId ?? overview.meetings[0]?.id ?? null);
-  const [creating, setCreating] = useState(overview.meetings.length === 0);
-
-  const [title, setTitle] = useState("");
-  const [department, setDepartment] = useState("");
-  const [attendeesText, setAttendeesText] = useState("");
-  const [transcript, setTranscript] = useState("");
+  const [title, setTitle] = useKept("meeting.title");
+  const [department, setDepartment] = useKept("meeting.department");
+  const [attendeesText, setAttendeesText] = useKept("meeting.attendees");
+  const [transcript, setTranscript] = useKept("meeting.transcript");
+  const [form, setForm] = useKept("meeting.form");
+  const creating = form === "open" || overview.meetings.length === 0;
+  const setCreating = (on: boolean) => setForm(on ? "open" : "");
   const [recording, setRecording] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -108,7 +110,7 @@ export function MeetingsView({ overview, enterprise, openId = null, onRefresh, s
     rec.lang = "en-US";
     rec.onresult = (ev) => {
       let chunk = "";
-      for (let i = 0; i < ev.results.length; i++) {
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
         if (ev.results[i].isFinal) {
           chunk += `${ev.results[i][0].transcript.trim()}\n`;
         }
@@ -131,7 +133,7 @@ export function MeetingsView({ overview, enterprise, openId = null, onRefresh, s
     setRecording(true);
     timerRef.current = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
     rec.start();
-    say("Recording live meeting transcript locally");
+    say("Listening. Your browser turns speech into text and may send the audio to its maker.");
   };
 
   const uploadTranscriptFile = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -224,7 +226,7 @@ export function MeetingsView({ overview, enterprise, openId = null, onRefresh, s
               <Plus size={13} /> New
             </button>
           ) : (
-            <span className="chip pousse">Recording</span>
+            <span className="chip pousse">{recording ? "Recording" : "New meeting"}</span>
           )}
         </div>
 
@@ -283,7 +285,7 @@ export function MeetingsView({ overview, enterprise, openId = null, onRefresh, s
                   Record or Analyze Meeting
                 </h1>
                 <p style={{ margin: "3px 0 0", fontSize: 12.5, color: "var(--ink-muted)" }}>
-                  100% local Rust extraction — zero cloud audio upload, secrets scrubbed before save.
+                  Decisions, actions and risks are found on this computer. Secrets are removed before saving.
                 </p>
               </div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>

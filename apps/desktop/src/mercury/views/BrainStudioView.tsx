@@ -25,7 +25,7 @@ import {
   type NeuralLink,
   type NeuralNode,
 } from "../components/NeuralBrainCanvas";
-import type { BrainMotionMode, Place } from "../places";
+import { type BrainMotionMode, type Place, sourceRoute } from "../places";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 
 type BrainViewMode = "neural" | "orbit" | "matrix";
@@ -38,6 +38,7 @@ interface BrainStudioViewProps {
   onChangeMotion: (mode: BrainMotionMode) => void;
   onOpenNote: (noteId: string) => void;
   onNavigate: (place: Place) => void;
+  go: (route: string) => void;
   onAskMind: (prompt: string) => void;
   onRefresh: () => void;
   say: (msg: string) => void;
@@ -65,6 +66,7 @@ export function BrainStudioView({
   onChangeMotion,
   onOpenNote,
   onNavigate,
+  go,
   onAskMind,
   onRefresh,
   say,
@@ -419,7 +421,7 @@ export function BrainStudioView({
                     <FileText size={12} /> Open in Notes Studio
                   </button>
                 ) : selected.kind === "meeting" ? (
-                  <button type="button" className="btn pousse sm" onClick={() => onNavigate("meetings")}>
+                  <button type="button" className="btn pousse sm" onClick={() => go(sourceRoute("meeting", selected.sourceId) as string)}>
                     Open Meeting
                   </button>
                 ) : selected.kind === "task" ? (

@@ -24,6 +24,7 @@ import {
   ConstellationCanvas,
   type ConstellationColorMode,
 } from "../components/ConstellationCanvas";
+import { SourceChip } from "../components/SourceChip";
 import type { BrainMotionMode } from "../places";
 
 interface GraphExplorerProps {
@@ -31,6 +32,7 @@ interface GraphExplorerProps {
   motionMode?: BrainMotionMode;
   onRefresh: () => void;
   onOpenNote: (noteId: string) => void;
+  go: (route: string) => void;
   say: (msg: string) => void;
 }
 
@@ -55,6 +57,7 @@ export function GraphExplorer({
   motionMode = "balanced",
   onRefresh,
   onOpenNote,
+  go,
   say,
 }: GraphExplorerProps) {
   const [subTab, setSubTab] = useState<GraphTab>("constellation");
@@ -96,8 +99,8 @@ export function GraphExplorer({
       if (data.entities.length > 0 && !selectedEntity) {
         setSelectedEntity(data.entities[0]);
       }
-    } catch {
-      // fall back cleanly
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not read the knowledge graph");
     } finally {
       setLoading(false);
     }
@@ -106,6 +109,9 @@ export function GraphExplorer({
   useEffect(() => {
     void loadHindsight();
   }, [overview.notes.length, overview.meetings.length, overview.tasks.length]);
+
+  const entityNamed = (name: string) =>
+    payload?.entities.find((entity) => entity.canonicalName.toLowerCase() === name.toLowerCase());
 
   const toggleFact = (id: string) => {
     setActiveFacts((prev) =>
@@ -374,24 +380,24 @@ export function GraphExplorer({
                   </div>
                   {selectedNode.entities.length > 0 ? (
                     <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-                      {selectedNode.entities.map((ent) => (
-                        <button
-                          key={ent}
-                          type="button"
-                          className="chip clickable"
-                          onClick={() => {
-                            const found = payload?.entities.find(
-                              (e) => e.canonicalName.toLowerCase() === ent.toLowerCase(),
-                            );
-                            if (found) {
+                      {selectedNode.entities.map((ent) => {
+                        const found = entityNamed(ent);
+                        return found ? (
+                          <button
+                            key={ent}
+                            type="button"
+                            className="chip clickable"
+                            onClick={() => {
                               setSelectedEntity(found);
                               setSubTab("entities");
-                            }
-                          }}
-                        >
-                          {ent}
-                        </button>
-                      ))}
+                            }}
+                          >
+                            {ent}
+                          </button>
+                        ) : (
+                          <span key={ent} className="chip">{ent}</span>
+                        );
+                      })}
                     </div>
                   ) : null}
                   {selectedNode.sourceKind === "note" ? (
@@ -524,19 +530,16 @@ export function GraphExplorer({
                 {selectedEntity.coOccurring.length > 0 ? (
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                     <span style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>Co-occurs with:</span>
-                    {selectedEntity.coOccurring.map((co) => (
-                      <button
-                        key={co}
-                        type="button"
-                        className="chip clickable"
-                        onClick={() => {
-                          const target = payload.entities.find((e) => e.canonicalName === co);
-                          if (target) setSelectedEntity(target);
-                        }}
-                      >
-                        {co}
-                      </button>
-                    ))}
+                    {selectedEntity.coOccurring.map((co) => {
+                      const found = entityNamed(co);
+                      return found ? (
+                        <button key={co} type="button" className="chip clickable" onClick={() => setSelectedEntity(found)}>
+                          {co}
+                        </button>
+                      ) : (
+                        <span key={co} className="chip">{co}</span>
+                      );
+                    })}
                   </div>
                 ) : null}
 
@@ -686,10 +689,11 @@ export function GraphExplorer({
                   ) : null}
                   <div style={{ display: "flex", gap: 5, flexWrap: "wrap", width: "100%", minWidth: 0 }}>
                     {mm.basedOn.slice(0, 3).map((ev) => (
-                      <button
+                      <SourceChip
                         key={`${ev.sourceKind}:${ev.sourceId}`}
-                        type="button"
-                        className="chip clickable"
+                        kind={ev.sourceKind}
+                        id={ev.sourceId}
+                        go={go}
                         title={ev.title}
                         style={{
                           maxWidth: "100%",
@@ -698,10 +702,9 @@ export function GraphExplorer({
                           whiteSpace: "nowrap",
                           display: "inline-block",
                         }}
-                        onClick={() => ev.sourceKind === "note" && onOpenNote(ev.sourceId)}
                       >
                         {ev.title}
-                      </button>
+                      </SourceChip>
                     ))}
                   </div>
                 </article>

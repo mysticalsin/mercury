@@ -1,6 +1,7 @@
 import { Plus, Trash2 } from "lucide-react";
 import { type FormEvent, useMemo, useState } from "react";
 import { client, type TaskItem, type VaultOverview } from "../api/client";
+import { useKept } from "../kept";
 
 interface TasksBoardProps {
   overview: VaultOverview;
@@ -17,7 +18,7 @@ const COLUMNS: { key: TaskItem["status"]; label: string }[] = [
 type TaskFilter = "all" | "urgent" | "orb" | "meeting";
 
 export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useKept("task");
   const [priority, setPriority] = useState<TaskItem["priority"]>("medium");
   const [assignee, setAssignee] = useState("");
   const [due, setDue] = useState("");

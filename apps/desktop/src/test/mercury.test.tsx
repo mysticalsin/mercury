@@ -506,6 +506,22 @@ function makeJsonResponse(body: unknown) {
   );
 }
 
+type Reply = (init?: RequestInit) => unknown;
+
+/** Answers some requests in its own way for one test. */
+function answer(replies: Record<string, Reply>) {
+  const usual = vi.mocked(globalThis.fetch).getMockImplementation() as typeof fetch;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    const reply = replies[`${init?.method ?? "GET"} ${String(input)}`];
+    return reply ? makeJsonResponse(await reply(init)) : usual(input, init);
+  });
+}
+const sent = (path: string) =>
+  vi
+    .mocked(globalThis.fetch)
+    .mock.calls.filter(([url]) => url === path)
+    .map(([, init]) => JSON.parse(String(init?.body)));
+
 /** Shows a place in the section. Moving on from there works as it does in the shell. */
 function open(route: string) {
   const element = (at: string) => {
@@ -891,9 +907,14 @@ describe("Mercury section", () => {
     expect(lock).toBeChecked();
     fireEvent.click(lock);
     await waitFor(() => expect(lock).not.toBeChecked());
-    expect(await screen.findByText("Ollama: running, 1 models")).toBeInTheDocument();
+    expect(await screen.findByText("Ollama: running, 1 model")).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Runs on"), { target: { value: "ollama" } });
+    expect([...document.querySelectorAll("#mind-models option")].map((el) => el.getAttribute("value"))).toEqual(["llama3.2"]);
+    fireEvent.change(screen.getByLabelText("Runs on"), { target: { value: "custom" } });
+    expect(screen.getByLabelText("Address")).toHaveValue("");
+    fireEvent.change(screen.getByLabelText("Runs on"), { target: { value: "ollama" } });
+    expect(screen.getByLabelText("Address")).toHaveValue("http://127.0.0.1:11434");
     fireEvent.change(screen.getByLabelText("Model"), { target: { value: "qwen2.5:1.5b" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(host.say).toHaveBeenCalledWith("Model saved"));
@@ -1039,5 +1060,317 @@ describe("Mercury section", () => {
       "/api/overview",
       expect.objectContaining({ headers: expect.objectContaining({ "X-Mercury": "local" }) }),
     );
+  });
+
+  describe("a note being written", () => {
+    const [note, ...others] = MOCK_OVERVIEW.notes;
+    const page = () => screen.getByPlaceholderText(/Write Markdown/);
+    const write = (body: string) => fireEvent.change(page(), { target: { value: body } });
+    let stored = note;
+
+    beforeEach(() => {
+      stored = note;
+      answer({ "GET /api/overview": () => ({ ...MOCK_OVERVIEW, notes: [stored, ...others] }) });
+    });
+
+    it("keeps its words when the note changes on disk, and while another page is open", async () => {
+      answer({
+        "POST /api/notes/note-dora/pin": () => {
+          stored = { ...note, pinned: !note.pinned, updated: "2026-12-21T00:00:00Z" };
+          return { ok: true, note: stored };
+        },
+      });
+      const host = open("notes");
+      await screen.findByTestId("lb-notes-studio");
+      write("Half a thought");
+      expect(screen.getByText(/Unsaved changes/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /^(Pin|Unpin) note$/ }));
+      await screen.findByRole("button", { name: note.pinned ? "Pin note" : "Unpin note" });
+      expect(page()).toHaveValue("Half a thought");
+
+      act(() => host.go("tasks"));
+      act(() => host.go("notes"));
+      expect(page()).toHaveValue("Half a thought");
+
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      expect(page()).toHaveValue(note.body);
+      expect(screen.queryByText(/Unsaved changes/)).not.toBeInTheDocument();
+    });
+
+    it("keeps the words typed while it is being saved", async () => {
+      let finish = () => {};
+      answer({
+        "POST /api/notes": async (init) => {
+          stored = { ...note, body: JSON.parse(String(init?.body)).body, updated: "2026-12-21T00:00:00Z" };
+          await new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+          return { ok: true, note: stored };
+        },
+      });
+      const host = open("notes");
+      await screen.findByTestId("lb-notes-studio");
+      write("First");
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(sent("/api/notes")).toHaveLength(1));
+      write("First and second");
+      finish();
+      await waitFor(() => expect(host.open).toHaveBeenCalledWith("note-dora"));
+      expect(page()).toHaveValue("First and second");
+      expect(screen.getByText(/Unsaved changes/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      expect(page()).toHaveValue("First");
+    });
+
+    it("leaves the person where they went while it was being saved", async () => {
+      let finish = () => {};
+      answer({
+        "POST /api/notes": async () => {
+          await new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+          return { ok: true, note };
+        },
+      });
+      const host = open("notes");
+      await screen.findByTestId("lb-notes-studio");
+      write("First");
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(sent("/api/notes")).toHaveLength(1));
+      act(() => host.go(`notes/open:${others[0].id}`));
+      expect(page()).toHaveValue(others[0].body);
+      finish();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+      expect(host.open).not.toHaveBeenCalled();
+      expect(page()).toHaveValue(others[0].body);
+    });
+
+    it("ticks a box in unsaved words without saving them", async () => {
+      open("notes");
+      await screen.findByTestId("lb-notes-studio");
+      write("```\n- [ ] code\n```\n- [ ] one\n- [x] two");
+      fireEvent.click(screen.getByTestId("lb-notes-preview-toggle"));
+      fireEvent.click(screen.getAllByRole("checkbox")[0]);
+      fireEvent.click(screen.getByRole("tab", { name: "Edit" }));
+      expect(page()).toHaveValue("```\n- [ ] code\n```\n- [x] one\n- [x] two");
+      expect(sent("/api/notes/note-dora/checklist/toggle")).toEqual([]);
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    });
+
+    it("can only be read, not changed or sent, while its lock is on", async () => {
+      stored = { ...note, locked: true, body: "[Locked Note]" };
+      answer({
+        "POST /api/notes/note-dora/unlock": () => ({ ok: true, note: { ...stored, body: "The secret" } }),
+      });
+      const host = open("notes");
+      fireEvent.click(await screen.findByTestId("lb-unlock-note-btn"));
+      const passphrase = () => screen.getByPlaceholderText(/Passphrase/);
+      fireEvent.change(passphrase(), { target: { value: "not this one" } });
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      fireEvent.click(screen.getByTestId("lb-unlock-note-btn"));
+      expect(passphrase()).toHaveValue("");
+      fireEvent.change(passphrase(), { target: { value: "open sesame" } });
+      fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+
+      await waitFor(() => expect(page()).toHaveValue("The secret"));
+      expect(page()).toHaveAttribute("readonly");
+      expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+      expect(screen.queryByTestId("lb-notes-push-enterprise-btn")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("lb-lock-note-btn"));
+      expect(await screen.findByTestId("lb-unlock-note-btn")).toBeInTheDocument();
+      expect(host.say).toHaveBeenLastCalledWith(`Locked "${note.title}" again`);
+      expect(sent("/api/notes/note-dora/lock")).toEqual([]);
+    });
+  });
+
+  it("keeps half-written meetings, questions, captures and tasks while another page is open", async () => {
+    const host = open("tasks");
+    const drafts: [string, () => HTMLElement][] = [
+      ["tasks", () => screen.getByPlaceholderText(/Add a local/)],
+      ["graph/ask", () => screen.getByTestId("lb-mind-ask-input")],
+      ["graph/ask", () => screen.getByPlaceholderText("Title (optional)")],
+      ["graph/ask", () => screen.getByPlaceholderText(/Capture a thought/)],
+      ["meetings", () => screen.getByTestId("lb-meeting-title-input")],
+      ["meetings", () => screen.getByTestId("lb-meeting-transcript-input")],
+    ];
+    await screen.findByText("Verify DORA pricing floor");
+    for (const [route, box] of drafts) {
+      act(() => host.go(route));
+      if (route === "meetings" && screen.queryByTestId("lb-new-meeting-btn")) fireEvent.click(screen.getByTestId("lb-new-meeting-btn"));
+      expect(screen.queryByText("Recording")).not.toBeInTheDocument();
+      fireEvent.change(box(), { target: { value: "Half a thought" } });
+      act(() => host.go("notes"));
+      act(() => host.go(route));
+      expect(box()).toHaveValue("Half a thought");
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    act(() => host.go("notes"));
+    act(() => host.go("meetings"));
+    fireEvent.click(screen.getByTestId("lb-new-meeting-btn"));
+    expect(screen.getByTestId("lb-meeting-transcript-input")).toHaveValue("Half a thought");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  });
+
+  it("adds each dictated sentence once", async () => {
+    const ear = { start: vi.fn(), stop: vi.fn(), onresult: (_event: object) => {} };
+    vi.stubGlobal("webkitSpeechRecognition", function Ear() {
+      return ear;
+    });
+    open("meetings");
+    fireEvent.click(await screen.findByTestId("lb-new-meeting-btn"));
+    const box = screen.getByTestId("lb-meeting-transcript-input");
+    fireEvent.change(box, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Live Dictate" }));
+    const said = ["We start.", "We agree."].map((transcript) => ({ 0: { transcript }, isFinal: true }));
+    act(() => ear.onresult({ resultIndex: 0, results: said.slice(0, 1) }));
+    act(() => ear.onresult({ resultIndex: 1, results: said }));
+    expect(box).toHaveValue("We start.\nWe agree.\n");
+    fireEvent.click(screen.getByRole("button", { name: /^Stop/ }));
+    expect(ear.stop).toHaveBeenCalled();
+    fireEvent.change(box, { target: { value: "" } });
+    vi.unstubAllGlobals();
+  });
+
+  it("opens the source of an answer, and shows one without a page as plain text", async () => {
+    const cite = (index: number, kind: string, id: string, title: string) => ({ index, kind, id, title, source: kind, excerpt: "" });
+    answer({
+      "GET /api/agent/threads": () => ({
+        threads: [
+          {
+            id: "chat_1",
+            title: "Sources",
+            updatedAt: "2026-12-20T00:00:00Z",
+            messages: [
+              {
+                id: "m1",
+                role: "assistant",
+                text: "From your vault.",
+                createdAt: "2026-12-20T00:00:00Z",
+                toolCalls: [],
+                citations: [
+                  cite(1, "note", "note-dora", "Margin"),
+                  cite(2, "meeting", "mtg-1", "Bid sync"),
+                  cite(3, "orb", "orb-1", "Weaver"),
+                  cite(4, "skill", "skill-1", "RFP"),
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    });
+    const host = open("graph/ask");
+    const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+    expect((await screen.findByText("[4] RFP")).tagName).toBe("SPAN");
+    await press("[2] Bid sync");
+    expect(host.go).toHaveBeenLastCalledWith("meetings/open:mtg-1");
+    act(() => host.go("graph/ask"));
+    await press("[3] Weaver");
+    expect(host.go).toHaveBeenLastCalledWith("automations");
+    act(() => host.go("graph/ask"));
+    await press("[1] Margin");
+    expect(host.go).toHaveBeenLastCalledWith("notes/open:note-dora");
+  });
+
+  it("offers only the names and sources it can open in the graph", async () => {
+    const [entity] = MOCK_HINDSIGHT.entities;
+    answer({ "GET /api/hindsight/graph": () => ({ ...MOCK_HINDSIGHT, entities: [{ ...entity, coOccurring: ["Unknown Ltd", "Frankfurt Bank"] }] }) });
+    open("graph");
+    fireEvent.click(await screen.findByRole("tab", { name: /entities & ontology/i }));
+    expect((await screen.findByText("Unknown Ltd")).tagName).toBe("SPAN");
+    expect(screen.getAllByText("Frankfurt Bank").some((el) => el.tagName === "BUTTON")).toBe(true);
+  });
+
+  it("opens the main tab when the address names an unknown one", async () => {
+    open("graph/nowhere");
+    expect(await screen.findByTestId("lb-graph-view")).toBeInTheDocument();
+  });
+
+  it("says that the vault was read again, and counts in plain words", async () => {
+    const host = open("notes/vault");
+    expect(await screen.findByText(/1 meeting and/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Read the folder again" }));
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith("Read the folder again"));
+
+    host.say.mockClear();
+    vi.mocked(globalThis.fetch).mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ detail: "The folder is gone." }), { status: 500 })),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Read the folder again" }));
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith("The folder is gone."));
+    act(() => host.go("tasks"));
+    await waitFor(() => expect(host.say).toHaveBeenCalledTimes(2));
+    expect(host.say).not.toHaveBeenCalledWith("Read the folder again");
+  });
+
+  describe("with an Enterprise account", () => {
+    const targets = [
+      { brainId: "c_bid", label: "Bid", type: "team", publication: "review", canDirectPublish: false, restricted: false },
+      { brainId: "c_law", label: "Legal", type: "team", publication: "review", canDirectPublish: false, restricted: false },
+    ];
+    const queued = (itemId: string, itemTitle: string) => ({
+      itemKind: "note", itemId, itemTitle, folder: "Notes", targetBrainId: "c_bid", targetLabel: "Bid", matchedRule: "tag", pushMode: "review",
+    });
+    const preview = (label: string) => ({
+      dryRun: true,
+      targetBrainId: "c",
+      targetLabel: label,
+      route: "review_queue",
+      willQueueForReview: true,
+      createdObjects: [],
+      createdLinksCount: 0,
+      retainedMemoriesCount: 0,
+      firewall: {
+        cleanTitle: "", cleanText: `Text for ${label}`, excludedSegments: [], redactedSecrets: [], blockedBySecrets: false,
+        contactsMaskedCount: 0, sensitivityFlags: [{ type: "health", label: "Health", excerpt: "" }],
+      },
+      structured: { records: [], memoryNotes: [], warnings: [] },
+    });
+
+    beforeEach(() => {
+      answer({
+        "GET /api/enterprise/status": () => ({ connected: true, email: "a@corp.example", targets, recentPushes: [] }),
+        "GET /api/gateway/suggestions": () => ({ connected: true, rules: [], suggestions: [queued("n1", "One"), queued("n2", "Two")] }),
+        "POST /api/enterprise/batch-push": () => ({
+          ok: true,
+          outcomes: [{ itemId: "n1", targetBrainId: "c_bid", ok: true, result: preview("Bid"), error: null }],
+        }),
+      });
+    });
+
+    it("sends only what was previewed", async () => {
+      open("enterprise");
+      fireEvent.click(await screen.findByRole("checkbox", { name: /One/ }));
+      const send = screen.getByRole("button", { name: /2\. Confirm/ });
+      expect(send).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "1. Preview Firewall" }));
+      await waitFor(() => expect(send).toBeEnabled());
+      expect(screen.getByText(/check: Health/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("checkbox", { name: /Two/ }));
+      expect(send).toBeDisabled();
+    });
+
+    it("never shows the preview of another department", async () => {
+      const late: (() => void)[] = [];
+      answer({
+        "POST /api/enterprise/push": async (init) => {
+          const { targetBrainId } = JSON.parse(String(init?.body));
+          if (targetBrainId === "c_bid") await new Promise<void>((resolve) => late.push(resolve));
+          return preview(targetBrainId === "c_bid" ? "Bid" : "Legal");
+        },
+      });
+      open("notes");
+      const push = await screen.findByTestId("lb-notes-push-enterprise-btn");
+      const dialog = await waitFor(() => {
+        fireEvent.click(push);
+        return screen.getByTestId("lb-enterprise-push-modal");
+      });
+      fireEvent.change(dialog.querySelector("select") as HTMLElement, { target: { value: "c_law" } });
+      expect(await screen.findByText(/Text for Legal/)).toBeInTheDocument();
+      await act(async () => late.forEach((send) => send()));
+      expect(screen.getByText(/Text for Legal/)).toBeInTheDocument();
+      expect(screen.queryByText(/Text for Bid/)).not.toBeInTheDocument();
+    });
   });
 });

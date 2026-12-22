@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   client,
   type EnterpriseStatus,
@@ -34,6 +34,7 @@ export interface Host {
 
 const FLUSH = ["notes", "meetings", "graph/brain", "graph/ask"];
 const ITEM = "open:";
+const PAGES = new Set<string>(Object.values(places));
 
 function savedMotion(): BrainMotionMode {
   const saved = localStorage.getItem("mercury:motion");
@@ -54,7 +55,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
   const [prompt, setPrompt] = useState<string | null>(null);
   const [motion, setMotion] = useState(savedMotion);
 
-  const page = view + (sub && !sub.startsWith(ITEM) ? `/${sub}` : "");
+  const page = PAGES.has(`${view}/${sub}`) ? `${view}/${sub}` : view;
   const item = sub.startsWith(ITEM) ? sub.slice(ITEM.length) : null;
 
   const showAlerts = useCallback(
@@ -64,6 +65,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
     },
     [host],
   );
+  const loaded = useRef(false);
   const refresh = useCallback(async () => {
     try {
       const [data, status, settings, payload] = await Promise.all([
@@ -77,11 +79,14 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
       setPrivacy(settings);
       if (payload) showAlerts(payload);
       setError(null);
+      loaded.current = true;
     } catch (ex) {
-      setError(reason(ex, "Couldn’t read your vault."));
+      const message = reason(ex, "Couldn’t read your vault.");
+      setError(message);
+      // Before the first answer the page itself says so.
+      if (loaded.current) host.say(message);
     }
-  }, [showAlerts]);
-  const onRefresh = useCallback(() => void refresh(), [refresh]);
+  }, [host, showAlerts]);
 
   // Agents and connectors write to the vault too, so each page starts from fresh data.
   useEffect(() => {
@@ -156,14 +161,14 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
       <div role="alert" className="mind-note">
         <h2>Couldn’t read your vault</h2>
         <p>{error}</p>
-        <button type="button" className="btn" onClick={onRefresh}>
+        <button type="button" className="btn" onClick={() => void refresh()}>
           Retry
         </button>
       </div>
     );
   }
 
-  const shared = { overview, onRefresh, say };
+  const shared = { overview, onRefresh: refresh, say };
   const body = () => {
     switch (page) {
       case "notes/vault":
@@ -173,7 +178,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
       case "tasks":
         return <TasksBoard {...shared} />;
       case "graph":
-        return <GraphExplorer {...shared} motionMode={motion} onOpenNote={openNote} />;
+        return <GraphExplorer {...shared} motionMode={motion} onOpenNote={openNote} go={host.go} />;
       case "graph/brain":
         return (
           <BrainStudioView
@@ -186,6 +191,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
             }}
             onOpenNote={openNote}
             onNavigate={go}
+            go={host.go}
             onAskMind={ask}
           />
         );
@@ -200,10 +206,11 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
             onConsumePendingPrompt={() => setPrompt(null)}
             onOpenNote={openNote}
             onNavigate={go}
+            go={host.go}
           />
         );
       case "graph/canvas":
-        return <GenUiStudio {...shared} onOpenNote={openNote} onNavigate={go} />;
+        return <GenUiStudio {...shared} onOpenNote={openNote} go={host.go} />;
       case "automations":
         return <OrbsConsole {...shared} />;
       case "automations/alerts":
@@ -219,7 +226,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
               void changeAlert(alert, () => client.dismissAlert(alert.id), "Alert dismissed")
             }
             onChange={showAlerts}
-            onRefresh={onRefresh}
+            onRefresh={refresh}
             say={say}
           />
         );
@@ -235,8 +242,8 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
         return (
           <ConnectionsView
             initialSection={sub === "mac" || sub === "mcp" ? sub : "oauth"}
-            onOpenSettings={() => host.go("connections/sign-in")}
-            onRefresh={onRefresh}
+            onOpenSettings={() => go("signIn")}
+            onRefresh={refresh}
             say={say}
           />
         );
