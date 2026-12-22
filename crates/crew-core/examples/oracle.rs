@@ -80,10 +80,15 @@ impl Oracle {
     fn open(&self, request: &Value) -> Result<Value> {
         let config = &request["config"];
         let folders = config["folders"].as_object().into_iter().flatten();
+        let mut sites = list(&config["sites"]);
+        if sites.is_empty() {
+            // An empty list allows none in the reference and any in `Config`.
+            sites.push("none".into());
+        }
         let store = Store::open(
             text(request, "db"),
             Arc::new(Config {
-                sites: list(&config["sites"]),
+                sites,
                 agent_origins: list(&config["agents"]),
                 tool_urls: list(&config["tools"]),
                 folders: folders.map(|(name, path)| (name.clone(), path.as_str().unwrap_or("").into())).collect(),
@@ -359,11 +364,14 @@ mod tests {
 
     #[test]
     fn a_store_is_opened_with_the_settings_of_the_test() {
-        let (_folder, oracle) = opened();
+        let (folder, oracle) = opened();
         let store = oracle.store(&json!({ "store": 1, "models": ["Local tools", "Ollama · x"] })).unwrap();
         assert_eq!(store.config.sites, ["https://a.invalid"]);
         assert_eq!(store.config.folders["Board"].to_str(), Some("/tmp/board"));
         assert_eq!(store.config.user, "a@b.invalid");
+        let closed =
+            oracle.reply(&json!({ "id": 2, "op": "open", "db": folder.path().join("none.sqlite"), "config": {} }));
+        assert_eq!(oracle.store(&json!({ "store": closed["result"] })).unwrap().config.sites, ["none"]);
         assert_eq!(store.config.models(), ["Local tools", "Ollama · x"]);
     }
 
