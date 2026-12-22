@@ -34,6 +34,7 @@ regex = "1"
 tokio-util = { version = "0.7", features = ["rt", "io"] }
 url = "2"
 voice = { path = "crates/voice" }
+whisper-rs = "0.16"
 workspace-core = { path = "crates/workspace-core" }
 axum = { version = "0.8", features = ["multipart", "ws"] }
 base64 = "0.22"
@@ -61,3 +62,7 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Resampling and level detection run on every audio sample.
+[profile.dev.package.voice]
+opt-level = 2

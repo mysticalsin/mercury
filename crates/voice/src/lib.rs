@@ -1,2 +1,71 @@
-//! On-device speech recognition and meeting recordings.
+//! On-device speech recognition and meeting recordings. Audio never leaves this computer.
 #![forbid(unsafe_code)]
+
+pub mod audio;
+pub mod dictation;
+pub mod engine;
+pub mod error;
+pub mod meeting;
+pub mod models;
+pub mod split;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::broadcast;
+
+pub use audio::{Format, Shape};
+pub use dictation::{Dictation, Heard};
+pub use engine::{Engine, Recognizer, Span, Whisper};
+pub use error::{Error, Result};
+pub use meeting::{Event, Line, Meetings, Options, Speaker, State, merge, transcript};
+pub use models::Models;
+
+/// Everything the application needs, in one folder. Opening it reads and writes nothing.
+pub struct Voice {
+    pub models: Arc<Models>,
+    pub meetings: Arc<Meetings>,
+    pub events: broadcast::Sender<Event>,
+    engine: Arc<dyn Engine>,
+    dictation: Mutex<Option<Arc<Dictation>>>,
+}
+
+impl Voice {
+    pub fn open(dir: impl Into<PathBuf>) -> Arc<Self> {
+        let dir = dir.into();
+        let models = Models::new(dir.join("models"));
+        let engine = Whisper::new(models.clone());
+        Self::with(dir, models, engine)
+    }
+
+    pub fn with(dir: PathBuf, models: Arc<Models>, engine: Arc<dyn Engine>) -> Arc<Self> {
+        let events = broadcast::channel(256).0;
+        let sender = events.clone();
+        let notify = Arc::new(move |event| {
+            let _ = sender.send(event);
+        });
+        let meetings = Meetings::new(dir.join("recordings"), engine.clone(), notify);
+        Arc::new(Self { models, meetings, events, engine, dictation: Mutex::default() })
+    }
+
+    /// Words in a finished clip. Dropping the future stops the work.
+    pub async fn transcribe(&self, model: Option<&str>, language: &str, audio: Vec<f32>) -> Result<Vec<Span>> {
+        engine::check_language(language)?;
+        let model = self.engine.choose(model)?;
+        engine::transcribe(self.engine.clone(), model, language.into(), audio).await
+    }
+
+    /// Starts listening. A dictation that was still running is cancelled.
+    pub fn dictate(&self, model: Option<&str>, language: &str) -> Result<Arc<Dictation>> {
+        let next = Arc::new(Dictation::start(self.engine.clone(), model, language)?);
+        if let Some(last) = self.dictation.lock().expect("dictation").replace(next.clone()) {
+            last.cancel();
+        }
+        Ok(next)
+    }
+
+    pub fn dictation(&self, id: &str) -> Result<Arc<Dictation>> {
+        let current = self.dictation.lock().expect("dictation").clone();
+        current.filter(|d| d.heard().id == id).ok_or_else(|| Error::Missing("This dictation has ended.".into()))
+    }
+}
