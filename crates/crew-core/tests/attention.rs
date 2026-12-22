@@ -31,6 +31,12 @@ fn ids(items: &[&Entry]) -> Value {
     items.iter().map(|i| i.id.as_str()).collect()
 }
 
+fn weights(c: &Crew) -> Value {
+    let read = |db: &rusqlite::Connection| Ok(db.query_row("SELECT weights FROM attention_order", [], |r| r.get(0))?);
+    let text: String = c.store.read(read).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
 fn move_to(c: &Crew, item: &Entry, position: usize, seen: &Value) -> crew_core::Result<Value> {
     let data = json!({"id": item.id, "position": position, "previous": seen["ids"], "version": seen["version"]});
     c.act("attention.move", data)
@@ -83,14 +89,19 @@ fn stale_and_foreign_moves_change_nothing() {
 #[test]
 fn a_source_preference_is_bounded_and_direct_requests_come_before_scheduled_ones() {
     let (c, [a, b, third], _) = waiting();
+    // Third and First share an agent, so swapping them raises the same source every time.
     for _ in 0..5 {
         let seen = c.inbox(OWNER);
-        move_to(&c, &b, 0, &seen).unwrap();
-        c.sql("UPDATE attention_order SET positions='[]'", []);
+        let ids: Vec<&str> = seen["ids"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        let at = |job: &Entry| ids.iter().position(|id| *id == job.id).unwrap();
+        let (upper, lower) = if at(&a) < at(&third) { (&a, &third) } else { (&third, &a) };
+        move_to(&c, lower, at(upper), &seen).unwrap();
     }
-    let weights: String =
-        c.store.read(|db| Ok(db.query_row("SELECT weights FROM attention_order", [], |r| r.get(0))?)).unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&weights).unwrap(), json!({b.text("agent"): 1}));
+    assert_eq!(weights(&c), json!({third.text("agent"): 3}));
+    c.act("attention.reset", json!({"version": c.inbox(OWNER)["version"]})).unwrap();
+    move_to(&c, &b, 0, &c.inbox(OWNER)).unwrap();
+    c.sql("UPDATE attention_order SET positions='[]'", []);
+    assert_eq!(weights(&c), json!({b.text("agent"): 1}));
     let schedule = c.schedule("/draft Weekly | Review");
     let routine = c.advance(&c.occurrence(&schedule, None));
     c.sql("UPDATE entries SET created=created-? WHERE id=?", (DAY + 1000, &b.id));

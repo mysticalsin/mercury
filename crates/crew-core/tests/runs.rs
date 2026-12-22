@@ -417,3 +417,41 @@ fn a_retry_keeps_its_files_delegate_and_schedule() {
     let lost: Entry = c.change(&card, json!({"parentJob": "", "unconfirmed": true}));
     assert_eq!(status(c.act("job.retry", json!({"id": lost.id}))), 422);
 }
+
+#[test]
+fn a_shared_room_always_asks_and_may_be_stricter() {
+    let c = Crew::new();
+    let (a, _) = c.hire("Reader", json!({"shared": true, "permission": "Just do it"}));
+    let (room, thread) = c.room(&[&a]);
+    let send = || c.send_with("/draft Notes | Text", json!({"thread": thread.id}));
+    for (saved, expected) in [("Just do it", "Ask me first"), ("Read only", "Read only"), ("Odd", "Read only")] {
+        c.change(&room, json!({"permission": saved}));
+        assert_eq!(send().text("permission"), expected);
+    }
+    let private = c.hire("Private", json!({})).0;
+    c.change(&room, json!({"agents": [a.id, private.id]}));
+    assert_eq!(status(c.try_send("/today", json!({"thread": thread.id, "delegate": private.id}))), 422);
+}
+
+#[test]
+fn attachments_stay_with_their_room_recipient_and_version() {
+    let c = Crew::new();
+    let (a, _) = c.hire("Reader", json!({"shared": true}));
+    let (_, thread) = c.room(&[&a]);
+    let file = c.file("Notes", "The bridge opened.");
+    let attach = |to: &Entry| c.try_send("/summary", json!({"thread": to.id, "attachments": [file.id]}));
+    assert_eq!(attach(&thread).unwrap_err().message, "Add a room copy to share this file.");
+    for (fields, message) in [
+        (json!({"room": thread.text("room")}), "That file belongs to another room."),
+        (json!({"room": "", "agent": a.id}), "Choose a file available to the recipient."),
+        (json!({"agent": "", "size": 10_000_001}), "Chat files are limited to 10 MB or 5 MB for images."),
+        (json!({"type": "Images", "size": 5_000_001}), "Chat files are limited to 10 MB or 5 MB for images."),
+    ] {
+        c.change(&file, fields);
+        assert_eq!(attach(&c.main).unwrap_err().message, message);
+    }
+    c.change(&file, json!({"type": "Pages", "size": 10_000_000}));
+    let job = c.entry(attach(&c.main));
+    c.change(&file, json!({"text": "The bridge closed."}));
+    assert_eq!(c.advance(&job).text("result"), "An attachment changed. Review the latest file and retry.");
+}
