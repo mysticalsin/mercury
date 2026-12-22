@@ -15,7 +15,6 @@ interface AlertsViewProps {
   onSnooze: (alert: ProactiveAlert) => void;
   onDismiss: (alert: ProactiveAlert) => void;
   onChange: (payload: ProactiveAlertsPayload) => void;
-  onRefresh: () => void;
   say: (message: string) => void;
 }
 
@@ -44,7 +43,6 @@ export function AlertsView({
   onSnooze,
   onDismiss,
   onChange,
-  onRefresh,
   say,
 }: AlertsViewProps) {
   const [filter, setFilter] = useState<Filter>("all");
@@ -119,7 +117,12 @@ export function AlertsView({
               <RotateCcw size={12} /> Restore {hidden} hidden
             </button>
           ) : null}
-          <button type="button" className="btn sm" onClick={onRefresh}>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={saving}
+            onClick={() => void change(client.alerts, "Alerts checked")}
+          >
             <RefreshCw size={13} /> Check now
           </button>
         </div>

@@ -1317,6 +1317,23 @@ describe("Mercury section", () => {
     expect(host.say).not.toHaveBeenCalledWith("Read the folder again");
   });
 
+  it.each([
+    ["automations/alerts", "Check now", "Alerts checked"],
+    ["connections", "Refresh", "Connections checked"],
+  ])("says that %s was checked again, or why it was not", async (route, button, done) => {
+    const host = open(route);
+    fireEvent.click(await screen.findByRole("button", { name: button }));
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith(done));
+
+    host.say.mockClear();
+    vi.mocked(globalThis.fetch).mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ detail: "The server is busy." }), { status: 500 })),
+    );
+    fireEvent.click(screen.getByRole("button", { name: button }));
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith("The server is busy."));
+    expect(host.say).not.toHaveBeenCalledWith(done);
+  });
+
   describe("with an Enterprise account", () => {
     const targets = [
       { brainId: "c_bid", label: "Bid", type: "team", publication: "review", canDirectPublish: false, restricted: false },

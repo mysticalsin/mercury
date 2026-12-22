@@ -226,7 +226,6 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
               void changeAlert(alert, () => client.dismissAlert(alert.id), "Alert dismissed")
             }
             onChange={showAlerts}
-            onRefresh={refresh}
             say={say}
           />
         );
