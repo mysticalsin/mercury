@@ -1977,6 +1977,19 @@ pub(crate) mod tests {
         assert_eq!(edit(TaskEdit { title: Some("Ring".into()), ..Default::default() }).unwrap().body, "# Ring");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_reached_through_a_link_is_not_started_again_while_it_is_away() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("drive")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("drive"), dir.path().join("link")).unwrap();
+        let root = dir.path().join("link/Vault");
+        WorkspaceVault::open_or_init(&root, "x").unwrap();
+        fs::rename(&root, dir.path().join("away")).unwrap();
+        assert!(matches!(WorkspaceVault::open_or_init(&root, "x"), Err(FormatError::Unavailable(_))));
+        assert!(!root.exists());
+    }
+
     #[test]
     fn files_that_cannot_be_read_are_reported_and_never_lost() {
         let (_dir, vault) = vault();

@@ -17,9 +17,21 @@ pub fn base_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".mercury"))
 }
 
+/// `path` without links. A folder that is away resolves as it did while it was there, as long as
+/// the folders above it still exist.
+fn real(path: &Path) -> PathBuf {
+    if let Ok(real) = fs::canonicalize(path) {
+        return real;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(above), Some(name)) if !above.as_os_str().is_empty() => real(above).join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// The folder for one vault's machine-local state.
 pub fn dir_for(vault: &Path) -> PathBuf {
-    let real = fs::canonicalize(vault).unwrap_or_else(|_| vault.to_path_buf());
+    let real = real(vault);
     base_dir().join("Vaults").join(version_of(real.to_string_lossy().as_bytes()))
 }
 
