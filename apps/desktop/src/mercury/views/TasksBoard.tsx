@@ -104,58 +104,56 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
         </div>
       </header>
 
-      <form
-        className="panel-card"
-        onSubmit={add}
-        style={{ display: "grid", gridTemplateColumns: "minmax(200px, 1fr) 120px 150px 148px auto", gap: 8, alignItems: "end" }}
-      >
-        <label className="field">
-          <span className="field-label">Task title</span>
-          <input
-            type="text"
-            className="input"
-            placeholder="Add a local commitment…"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-          />
-        </label>
-        <label className="field">
-          <span className="field-label">Priority</span>
-          <select
-            className="select"
-            aria-label="Task priority"
-            value={priority}
-            onChange={(e) => setPriority(e.target.value as TaskItem["priority"])}
-          >
-            <option value="low">low</option>
-            <option value="medium">medium</option>
-            <option value="high">high</option>
-            <option value="urgent">urgent</option>
-          </select>
-        </label>
-        <label className="field">
-          <span className="field-label">Owner</span>
-          <input
-            type="text"
-            className="input"
-            placeholder="Owner / Rainmaker"
-            value={assignee}
-            onChange={(e) => setAssignee(e.target.value)}
-          />
-        </label>
-        <label className="field">
-          <span className="field-label">Due date</span>
-          <input
-            type="date"
-            className="input"
-            aria-label="Due date"
-            value={due}
-            onChange={(e) => setDue(e.target.value)}
-          />
-        </label>
-        <button type="submit" className="btn pousse" disabled={busy || !title.trim()}>
-          <Plus size={14} aria-hidden /> Add Task
-        </button>
+      <form className="panel-card" onSubmit={add}>
+        <div className="fields">
+          <label className="field">
+            <span className="field-label">Task title</span>
+            <input
+              type="text"
+              className="input"
+              placeholder="Add a local commitment…"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span className="field-label">Priority</span>
+            <select
+              className="select"
+              aria-label="Task priority"
+              value={priority}
+              onChange={(e) => setPriority(e.target.value as TaskItem["priority"])}
+            >
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="urgent">urgent</option>
+            </select>
+          </label>
+          <label className="field">
+            <span className="field-label">Owner</span>
+            <input
+              type="text"
+              className="input"
+              placeholder="Owner / Rainmaker"
+              value={assignee}
+              onChange={(e) => setAssignee(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span className="field-label">Due date</span>
+            <input
+              type="date"
+              className="input"
+              aria-label="Due date"
+              value={due}
+              onChange={(e) => setDue(e.target.value)}
+            />
+          </label>
+          <button type="submit" className="btn pousse" disabled={busy || !title.trim()}>
+            <Plus size={14} aria-hidden /> Add Task
+          </button>
+        </div>
       </form>
 
       <div className="kanban-grid">

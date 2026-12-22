@@ -305,7 +305,7 @@ export function MeetingsView({ overview, enterprise, openId = null, onRefresh, s
               </div>
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr 1fr", gap: 10 }}>
+            <div className="fields">
               <label className="field">
                 <span className="field-label">Meeting title</span>
                 <input

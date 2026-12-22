@@ -344,7 +344,7 @@ export function GraphExplorer({
             </div>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 330px", gap: 14, alignItems: "start" }}>
+          <div className="split" style={{ gridTemplateColumns: "minmax(0, 1fr) 330px" }}>
             <ConstellationCanvas
               nodes={filteredConstellation.nodes}
               edges={filteredConstellation.edges}
@@ -457,7 +457,7 @@ export function GraphExplorer({
 
       {/* TAB 2: ENTITIES & CONTROLLED ONTOLOGY VOCABULARY */}
       {subTab === "entities" && payload ? (
-        <div style={{ display: "grid", gridTemplateColumns: "340px minmax(0, 1fr)", gap: 14, alignItems: "start" }}>
+        <div className="split" style={{ gridTemplateColumns: "340px minmax(0, 1fr)" }}>
           <section className="panel-card">
             <div className="panel-head">
               <h2 className="panel-title">Canonical Entities</h2>
@@ -589,7 +589,7 @@ export function GraphExplorer({
                   </div>
                 ))}
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "160px minmax(0, 1fr) auto", gap: 8, alignItems: "end" }}>
+              <div className="fields">
                 <label className="field">
                   <span className="field-label">New dimension key</span>
                   <input

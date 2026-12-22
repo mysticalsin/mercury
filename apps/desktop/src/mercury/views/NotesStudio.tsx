@@ -780,12 +780,12 @@ export function NotesStudio({
         ) : (
           <>
             {/* Header Row */}
-            <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "nowrap" }}>
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
               <input
                 type="text"
                 className="input"
                 style={{
-                  flex: 1,
+                  flex: "1 1 160px",
                   fontFamily: "var(--font-display)",
                   fontWeight: 600,
                   fontSize: 16,
@@ -933,7 +933,7 @@ export function NotesStudio({
             </div>
 
             {/* Labeled Metadata Strip */}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1.3fr", gap: 8, flexShrink: 0 }}>
+            <div className="fields" style={{ flexShrink: 0 }}>
               <label className="field">
                 <span className="field-label">Folder</span>
                 <select

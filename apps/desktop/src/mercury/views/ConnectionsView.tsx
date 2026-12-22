@@ -456,7 +456,7 @@ export function ConnectionsView({
                 opens {setupFamily.label} directly in your browser with zero API keys.
                 Loopback redirect URI: <code>{setupFamily.redirectUri}</code>
               </p>
-              <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr auto", gap: 8, alignItems: "end" }}>
+              <div className="fields">
                 <label className="field">
                   <span className="field-label">Desktop OAuth Client ID</span>
                   <input
@@ -728,7 +728,7 @@ export function ConnectionsView({
               <Server size={15} /> Custom Remote MCP Servers
             </h2>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1.4fr 1fr auto", gap: 8, alignItems: "end" }}>
+            <div className="fields">
               <label className="field">
                 <span className="field-label">Server name</span>
                 <input

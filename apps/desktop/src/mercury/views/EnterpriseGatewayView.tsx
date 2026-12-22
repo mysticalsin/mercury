@@ -334,7 +334,7 @@ export function EnterpriseGatewayView({
                 <ExternalLink size={13} /> Sign in via Browser
               </button>
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr auto", gap: 10, alignItems: "end" }}>
+            <div className="fields">
               <label className="field">
                 <span className="field-label">Enterprise Brain URL</span>
                 <input
@@ -375,7 +375,7 @@ export function EnterpriseGatewayView({
 
       {/* Interactive Local Privacy Firewall Preview (Real Rust Engine — Works Even Before Sign-In) */}
       {!enterprise?.connected ? (
-        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.35fr) minmax(280px, 0.75fr)", gap: 14 }}>
+        <div className="split" style={{ gridTemplateColumns: "minmax(0, 1.35fr) minmax(280px, 0.75fr)", alignItems: "stretch" }}>
           <section className="panel-card" data-testid="lb-local-firewall-sandbox">
             <div className="panel-head">
               <h2 className="panel-title">
@@ -403,7 +403,7 @@ export function EnterpriseGatewayView({
               aria-label="Privacy Firewall test note"
             />
             {simResult ? (
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <div className="split" style={{ gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: 10, alignItems: "stretch" }}>
                 <div className="item-row" style={{ flexDirection: "column", gap: 6 }}>
                   <span style={{ fontSize: 12, fontWeight: 600, display: "inline-flex", alignItems: "center", gap: 5 }}>
                     <Lock size={12} /> Stays Local ({simResult.excludedSegments.length})
@@ -463,7 +463,7 @@ export function EnterpriseGatewayView({
 
       {/* Department Routing Rules + Batch Privacy-Firewalled Queue */}
       {enterprise?.connected ? (
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1.2fr", gap: 14 }}>
+        <div className="split" style={{ gridTemplateColumns: "1fr 1.2fr", alignItems: "stretch" }}>
           <section className="panel-card">
             <h2 className="panel-title">
               <Route size={15} /> Department Routing Rules

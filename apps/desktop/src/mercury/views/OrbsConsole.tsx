@@ -113,7 +113,7 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
 
       {showCreate ? (
         <form className="panel-card" onSubmit={create}>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 160px 1fr", gap: 10 }}>
+          <div className="fields">
             <label className="field">
               <span className="field-label">Orb name</span>
               <input

@@ -1,6 +1,6 @@
 /* The views' own names for the shell's colours, so they follow its looks. */
 .mind {
-  --averse: var(--base);
+  container: mind / inline-size;
   --pousse: var(--accent);
   --pousse-ink: var(--on-accent);
   --pousse-muted: var(--text);
@@ -42,6 +42,34 @@
   margin: auto;
   padding: 24px;
   color: var(--ink-muted);
+}
+
+.mind .fields {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.mind .fields > * {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.mind .fields > button {
+  flex: 0 0 auto;
+}
+
+.mind .split {
+  display: grid;
+  align-items: start;
+  gap: 14px;
+}
+
+@container mind (max-width: 760px) {
+  .mind .split {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
 }
 
 .mind .modal {
@@ -168,7 +196,7 @@
 }
 
 .mind .lb-scroll.flush {
-  overflow: hidden;
+  overflow: hidden auto;
   padding: 16px 20px;
 }
 
@@ -529,8 +557,8 @@
   margin: 0;
   padding: 12px 14px;
   border-radius: 9px;
-  background: var(--averse);
-  color: var(--bruine);
+  background: var(--base);
+  color: var(--ink);
   border: 1px solid rgba(233, 238, 234, 0.08);
   font-family: var(--font-mono);
   font-size: 11.5px;
@@ -550,7 +578,7 @@
   margin: 0 auto;
 }
 
-@media (max-width: 1080px) {
+@container mind (max-width: 780px) {
   .mind .mind-workspace {
     grid-template-columns: 1fr;
     height: auto;
@@ -641,13 +669,14 @@
   gap: 8px;
 }
 
-@media (max-width: 640px) {
+@container mind (max-width: 480px) {
   .mind .starter-grid {
     grid-template-columns: 1fr;
   }
 }
 
 .mind .starter-card {
+  justify-content: flex-start;
   display: flex;
   align-items: flex-start;
   gap: 10px;
@@ -781,12 +810,20 @@
   margin: 0 auto;
 }
 
-@media (max-width: 1140px) {
+@container mind (max-width: 860px) {
   .mind .apple-notes-3pane {
     grid-template-columns: 240px minmax(0, 1fr);
   }
   .mind .apple-pane-folders {
     display: none;
+  }
+}
+
+@container mind (max-width: 560px) {
+  .mind .apple-notes-3pane {
+    grid-template: 220px minmax(520px, 1fr) / minmax(0, 1fr);
+    height: auto;
+    min-height: 100%;
   }
 }
 
@@ -866,6 +903,7 @@
 
 .mind .note-list-card {
   width: 100%;
+  align-items: stretch;
   text-align: left;
   padding: 10px 12px;
   border-radius: 9px;
@@ -966,7 +1004,7 @@
 
 .mind .note-sheet-textarea:focus {
   outline: none;
-  border-color: var(--ardoise);
+  border-color: var(--border-strong);
 }
 
 .mind .apple-preview-pane {
@@ -1065,7 +1103,7 @@
   margin: 0 auto;
 }
 
-@media (max-width: 960px) {
+@container mind (max-width: 700px) {
   .mind .meetings-split {
     grid-template-columns: 1fr;
     height: auto;
@@ -1151,7 +1189,7 @@
   grid-column: span 6;
 }
 
-@media (max-width: 1020px) {
+@container mind (max-width: 760px) {
   .mind .genui-block.half {
     grid-column: span 12;
   }
@@ -1263,7 +1301,7 @@
   align-items: start;
 }
 
-@media (max-width: 900px) {
+@container mind (max-width: 640px) {
   .mind .kanban-grid {
     grid-template-columns: 1fr;
   }
@@ -1337,8 +1375,26 @@
   height: 100%;
   min-height: 620px;
   background:
-    radial-gradient(ellipse at 50% 42%, rgba(28, 53, 64, 0.55) 0%, rgba(11, 18, 22, 0.96) 65%, #080e12 100%);
-  color: #edf2ef;
+    radial-gradient(ellipse at 50% 42%, rgba(28, 53, 64, 0.55) 0%, rgba(11, 18, 22, 0.96) 65%, #080e12 100%) #0b1216;
+  /* This stage stays dark in the light look, so its controls need dark tokens too. */
+  --surface: #202629;
+  --surface-2: #171d20;
+  --surface-3: #2a3134;
+  --ink: #f2f4f2;
+  --ink-secondary: #c6cbc8;
+  --ink-muted: #98a09c;
+  --border: #ffffff1a;
+  --border-strong: #ffffff33;
+  --selected: #ffffff1f;
+  --primary-bg: #f2f4f2;
+  --primary-bg-hover: #f2f4f2;
+  --primary-ink: #171d20;
+  --pousse: #f2f4f2;
+  --pousse-ink: #171d20;
+  --pousse-muted: #f2f4f2;
+  --pousse-soft: #ffffff1f;
+  --pousse-border: #ffffff33;
+  color: var(--ink);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1389,6 +1445,17 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+@container mind (max-width: 760px) {
+  .mind .brain-stage-body.with-drawer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mind .brain-drawer {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(360px, 100%);
+  }
 }
 
 .mind .brain-dock {
@@ -1588,9 +1655,6 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  padding: 10px 18px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-2);
 }
 
 .mind .alert-card {

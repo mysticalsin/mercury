@@ -395,7 +395,7 @@ export function MindHomeView({
                 </div>
 
                 {captureTab === "note" ? (
-                  <div style={{ display: "grid", gridTemplateColumns: "180px minmax(0, 1fr) auto", gap: 8 }}>
+                  <div className="fields">
                     <input
                       type="text"
                       className="input"
@@ -422,7 +422,7 @@ export function MindHomeView({
                     </button>
                   </div>
                 ) : captureTab === "link" ? (
-                  <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr auto", gap: 8 }}>
+                  <div className="fields">
                     <input
                       type="url"
                       className="input"
