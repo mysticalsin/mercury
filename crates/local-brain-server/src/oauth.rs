@@ -21,11 +21,8 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use reqwest::Client;
-use ring::digest::{SHA256, digest};
-use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -342,24 +339,12 @@ pub struct StartOAuthResponse {
     pub launched_browser: bool,
 }
 
-/// Cryptographically random PKCE verifier + S256 challenge (RFC 7636).
 pub fn generate_pkce_pair() -> Result<(String, String), String> {
-    let mut raw = [0u8; 32];
-    SystemRandom::new()
-        .fill(&mut raw)
-        .map_err(|_| "CSPRNG failure generating PKCE verifier".to_string())?;
-    let verifier = URL_SAFE_NO_PAD.encode(raw);
-    let hash = digest(&SHA256, verifier.as_bytes());
-    let challenge = URL_SAFE_NO_PAD.encode(hash.as_ref());
-    Ok((verifier, challenge))
+    app_directory::oauth::pkce().map_err(|e| e.to_string())
 }
 
 pub fn generate_oauth_state() -> Result<String, String> {
-    let mut raw = [0u8; 24];
-    SystemRandom::new()
-        .fill(&mut raw)
-        .map_err(|_| "CSPRNG failure generating OAuth state".to_string())?;
-    Ok(URL_SAFE_NO_PAD.encode(raw))
+    app_directory::oauth::state().map_err(|e| e.to_string())
 }
 
 pub fn url_encode(input: &str) -> String {
@@ -1142,6 +1127,8 @@ pub fn render_callback_html(title: &str, detail: &str, ok: bool) -> String {
 mod tests {
     use super::*;
     use axum::{Json, Router, routing::post};
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use ring::digest::{SHA256, digest};
     use tempfile::tempdir;
 
     #[test]

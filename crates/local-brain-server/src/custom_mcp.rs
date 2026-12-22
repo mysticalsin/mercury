@@ -1,13 +1,14 @@
-//! Halos Pro Custom Remote MCP Servers Manager.
-//! Lets users attach external Streamable HTTP MCP servers (`https://` or `http://localhost`),
-//! probe live `tools/list` over JSON-RPC 2.0, and invoke tools from the Personal Agent.
+//! MCP servers a person adds by address, `https://` or on this computer.
+//! The protocol itself lives in `app_directory::mcp`.
 
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Arc;
 
+use app_directory::directory::bearer;
+use app_directory::http::{Http, Limits};
+use app_directory::mcp::Client;
 use chrono::Utc;
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -99,55 +100,21 @@ pub fn list_custom_mcp_servers(vault_root: &Path) -> Vec<PublicMcpServer> {
     load_stored(vault_root).iter().map(to_public).collect()
 }
 
-pub async fn probe_remote_tools(
-    url: &str,
-    bearer_token: Option<&str>,
-) -> Result<Vec<RemoteMcpTool>, String> {
-    let safe_url = validate_mcp_url(url).await?;
-    let client = Client::builder()
-        .user_agent("Mercury/1.0 (+https://github.com/mysticalsin/mercury)")
-        .timeout(Duration::from_secs(8))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| e.to_string())?;
-    let mut req = client.post(&safe_url).json(&json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/list",
-        "params": {}
-    }));
-    if let Some(tok) = bearer_token.filter(|s| !s.trim().is_empty()) {
-        req = req.bearer_auth(tok.trim());
+async fn connect(url: &str, token: Option<&str>) -> Result<Client, String> {
+    let url = validate_mcp_url(url).await?;
+    let http = Http::new("Mercury", Limits::new(20, 4 * 1024 * 1024)).map_err(|e| e.to_string())?;
+    let client = Client::remote(Arc::new(http), reqwest::Url::parse(&url).map_err(|e| e.to_string())?);
+    if let Some(token) = token.map(str::trim).filter(|t| !t.is_empty()) {
+        client.authorize(bearer(token).map_err(|e| e.to_string())?);
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("Failed connecting to MCP server: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("MCP server returned HTTP {}", resp.status()));
-    }
-    let v: Value = resp
-        .json()
-        .await
-        .map_err(|_| "MCP server returned invalid JSON".to_string())?;
-    let tools = v["result"]["tools"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|t| {
-                    Some(RemoteMcpTool {
-                        name: t.get("name")?.as_str()?.to_string(),
-                        description: t
-                            .get("description")
-                            .and_then(|d| d.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    Ok(tools)
+    Ok(client)
+}
+
+pub async fn probe_remote_tools(url: &str, bearer_token: Option<&str>) -> Result<Vec<RemoteMcpTool>, String> {
+    let client = connect(url, bearer_token).await?;
+    let tools = client.tools().await.map_err(|e| e.to_string());
+    client.close().await;
+    Ok(tools?.into_iter().map(|t| RemoteMcpTool { name: t.name, description: t.description }).collect())
 }
 
 pub async fn add_custom_mcp_server(
@@ -213,31 +180,75 @@ pub async fn invoke_custom_mcp_tool(
         .into_iter()
         .find(|s| s.id == server_id)
         .ok_or_else(|| format!("Custom MCP server '{server_id}' not found."))?;
-    let safe_url = validate_mcp_url(&server.url).await?;
-    let client = Client::builder()
-        .user_agent("Mercury/1.0 (+https://github.com/mysticalsin/mercury)")
-        .timeout(Duration::from_secs(12))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| e.to_string())?;
-    let mut req = client.post(&safe_url).json(&json!({
-        "jsonrpc": "2.0",
-        "id": 2,
-        "method": "tools/call",
-        "params": {
-            "name": tool_name,
-            "arguments": arguments
-        }
-    }));
-    if let Some(sealed) = server.bearer_token.as_deref().filter(|s| !s.is_empty())
-        && let Ok(tok) = crate::keychain::open_secret(vault_root, sealed)
-    {
-        req = req.bearer_auth(tok);
+    let token = match server.bearer_token.as_deref().filter(|s| !s.is_empty()) {
+        Some(sealed) => Some(crate::keychain::open_secret(vault_root, sealed)?),
+        None => None,
+    };
+    let client = connect(&server.url, token.as_deref()).await?;
+    let reply = async {
+        let tools = client.tools().await.map_err(|e| e.to_string())?;
+        let tool = tools.iter().find(|t| t.name == tool_name).ok_or_else(|| format!("{} has no tool named {tool_name}.", server.name))?;
+        let arguments = if arguments.is_null() { json!({}) } else { arguments };
+        client.call(tool, &arguments).await.map_err(|e| e.to_string())
     }
-    let resp = req.send().await.map_err(|e| format!("MCP invoke failed: {e}"))?;
-    let v: Value = resp
-        .json()
-        .await
-        .map_err(|_| "Invalid JSON from custom MCP server".to_string())?;
-    Ok(v)
+    .await;
+    client.close().await;
+    let reply = reply?;
+    Ok(json!({ "result": { "content": [{ "type": "text", "text": reply.content }], "isError": reply.is_error } }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::{IntoResponse, Response};
+    use axum::{Json, Router, routing::post};
+
+    /// Behaves like the servers vendors run: both answer types accepted, handshake first, then the session on every call.
+    async fn strict(headers: HeaderMap, Json(message): Json<Value>) -> Response {
+        let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default();
+        if header("authorization") != "Bearer server-token-01" {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        if !header("accept").contains("text/event-stream") {
+            return StatusCode::NOT_ACCEPTABLE.into_response();
+        }
+        let answer = |result: Value| json!({ "jsonrpc": "2.0", "id": message["id"], "result": result });
+        match message["method"].as_str().unwrap_or_default() {
+            "initialize" => {
+                let result = answer(json!({ "protocolVersion": "2025-06-18", "capabilities": { "tools": {} }, "serverInfo": { "name": "strict", "version": "1" } }));
+                ([("mcp-session-id", "s1")], Json(result)).into_response()
+            }
+            _ if header("mcp-session-id") != "s1" => (StatusCode::BAD_REQUEST, "no session").into_response(),
+            "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
+            "tools/list" if message["params"]["cursor"] == "2" => Json(answer(json!({ "tools": [{ "name": "second" }] }))).into_response(),
+            "tools/list" => Json(answer(json!({ "tools": [{ "name": "first", "description": "One" }], "nextCursor": "2" }))).into_response(),
+            "tools/call" => {
+                let text = message["params"]["arguments"]["text"].as_str().unwrap_or_default().to_string();
+                Json(answer(json!({ "content": [{ "type": "text", "text": text }] }))).into_response()
+            }
+            _ => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_follows_the_protocol_connects_and_runs() {
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", tcp.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(tcp, Router::new().route("/mcp", post(strict))).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let add = |token: &str| AddCustomMcpRequest { name: "Strict".into(), url: url.clone(), bearer_token: Some(token.into()) };
+
+        let refused = add_custom_mcp_server(dir.path(), add("wrong")).await.unwrap();
+        assert!(refused.status.starts_with("error"), "{}", refused.status);
+        let server = add_custom_mcp_server(dir.path(), add("server-token-01")).await.unwrap();
+        assert_eq!(server.status, "connected");
+        let names: Vec<&str> = server.tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["first", "second"]);
+
+        let answer = invoke_custom_mcp_tool(dir.path(), &server.id, "first", json!({ "text": "hello" })).await.unwrap();
+        assert_eq!(answer["result"]["content"][0]["text"], "hello");
+        assert_eq!(answer["result"]["isError"], false);
+        assert!(invoke_custom_mcp_tool(dir.path(), &server.id, "third", json!({})).await.is_err());
+    }
 }

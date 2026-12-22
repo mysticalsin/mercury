@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 agent-engine.workspace = true
+app-directory.workspace = true
 axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
