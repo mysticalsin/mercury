@@ -57,9 +57,15 @@ function answer(path: string): unknown {
 }
 
 // An open window keeps asking the server for news. The page is gone after the last test, so close it first.
+const waiting: ReturnType<typeof setTimeout>[] = [];
+
 afterAll(async () => {
   const { s } = await import("../shell/state.js");
   Object.assign(s, { closed: true });
+  waiting.forEach(clearTimeout);
+  // What watches the page hears of its end while there still is a document.
+  document.body.replaceChildren();
+  await Promise.resolve();
 });
 
 /** Something changed on the server. The window reads it at once. */
@@ -90,6 +96,13 @@ export async function open(view: "main" | "dock" | "notch" | "ask") {
   });
   document.body.innerHTML = page.split("<body>")[1].split("<script")[0];
   vi.stubGlobal("EventSource", undefined);
+  // The page is gone after the last test, so nothing it still waits for may run.
+  const wait = setTimeout;
+  vi.stubGlobal("setTimeout", (...rest: Parameters<typeof setTimeout>) => {
+    const timer = wait(...rest);
+    waiting.push(timer);
+    return timer;
+  });
   vi.stubGlobal("ResizeObserver", class {
     observe() {}
     disconnect() {}
