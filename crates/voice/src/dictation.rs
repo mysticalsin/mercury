@@ -118,12 +118,13 @@ impl Dictation {
     pub fn push(&self, shape: Shape, bytes: &[u8], at: Option<u64>) -> Result<Heard> {
         let samples = shape.decode(bytes)?;
         let mut input = self.shared.input.lock().expect("dictation");
-        if input.ended || self.heard().status != Phase::Listening {
-            return Err(Error::Conflict("This dictation has ended.".into()));
+        let heard = self.heard();
+        if input.ended || heard.status != Phase::Listening {
+            return Err(Error::Conflict(heard.error.unwrap_or_else(|| "This dictation has ended.".into())));
         }
         let samples = at.map_or(&samples[..], |at| unheard(&samples, shape.rate, at as f64, input.next));
         if samples.is_empty() {
-            return Ok(self.heard());
+            return Ok(heard);
         }
         if input.waiting.len() > BACKLOG {
             return Err(Error::Conflict("This speech model is too slow for live dictation. Choose a smaller one.".into()));
@@ -133,6 +134,8 @@ impl Dictation {
         }
         let audio = input.resampler.as_mut().expect("resampler").1.push(samples);
         input.waiting.extend(audio);
+        // Sound that was lost on the way still counts, or a repeat after it would be heard twice.
+        input.next = at.map_or(input.next, |at| input.next.max(at as f64));
         input.next += samples.len() as f64 * 1000.0 / f64::from(shape.rate);
         input.last = Instant::now();
         self.shared.wake.notify_all();

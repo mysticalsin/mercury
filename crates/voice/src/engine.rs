@@ -43,6 +43,8 @@ pub trait Engine: Send + Sync {
     fn choose(&self, model: Option<&str>) -> Result<String>;
     /// Loads the model if needed. Stops early when `stop` is cancelled.
     fn open(&self, model: &str, language: &str, stop: CancellationToken) -> Result<Box<dyn Recognizer>>;
+    /// Stops everything and frees the model. Nothing can be opened afterwards.
+    fn close(&self) {}
 }
 
 /// An unused model leaves memory after this long.
@@ -59,6 +61,7 @@ pub struct Whisper {
     loaded: Mutex<Option<Loaded>>,
     /// Dictation and a meeting take turns. Together they would only slow each other down.
     turn: Arc<Mutex<()>>,
+    quit: CancellationToken,
     me: Weak<Self>,
 }
 
@@ -66,11 +69,20 @@ impl Whisper {
     pub fn new(models: Arc<Models>) -> Arc<Self> {
         // Without this whisper.cpp writes to the terminal.
         whisper_rs::install_logging_hooks();
-        Arc::new_cyclic(|me| Self { models, loaded: Mutex::default(), turn: Arc::default(), me: me.clone() })
+        Arc::new_cyclic(|me| Self {
+            models,
+            loaded: Mutex::default(),
+            turn: Arc::default(),
+            quit: CancellationToken::new(),
+            me: me.clone(),
+        })
     }
 
     fn context(&self, path: PathBuf) -> Result<Arc<WhisperContext>> {
         let mut loaded = self.loaded.lock().expect("model");
+        if self.quit.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         if let Some(current) = loaded.as_mut().filter(|l| l.path == path) {
             current.used = Instant::now();
             return Ok(current.context.clone());
@@ -138,11 +150,21 @@ impl Engine for Whisper {
         params.set_suppress_nst(true);
         params.set_print_progress(false);
         params.set_print_timestamps(false);
-        let token = stop.clone();
+        let (token, quit) = (stop.clone(), self.quit.clone());
         // The boxed type is required. whisper-rs reads any other closure type through the wrong pointer.
-        let abort: Box<dyn FnMut() -> bool> = Box::new(move || token.is_cancelled());
+        let abort: Box<dyn FnMut() -> bool> = Box::new(move || token.is_cancelled() || quit.is_cancelled());
         params.set_abort_callback_safe::<_, Box<dyn FnMut() -> bool>>(abort);
-        Ok(Box::new(Listener { state, params, stop, turn: self.turn.clone(), _context: context }))
+        let (turn, quit) = (self.turn.clone(), self.quit.clone());
+        Ok(Box::new(Listener { state, params, stop, quit, turn, _context: context }))
+    }
+
+    fn close(&self) {
+        self.quit.cancel();
+        let started = Instant::now();
+        // whisper.cpp does not stop in the middle of an encoder pass, which takes a second or two on a Mac.
+        while !self.release(Duration::ZERO) && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -151,8 +173,15 @@ struct Listener {
     /// Built once and copied per call, because whisper-rs never frees the language and callback it holds.
     params: FullParams<'static, 'static>,
     stop: CancellationToken,
+    quit: CancellationToken,
     turn: Arc<Mutex<()>>,
     _context: Arc<WhisperContext>,
+}
+
+impl Listener {
+    fn cancelled(&self) -> bool {
+        self.stop.is_cancelled() || self.quit.is_cancelled()
+    }
 }
 
 impl Recognizer for Listener {
@@ -166,9 +195,9 @@ impl Recognizer for Listener {
         let mut padded = audio.to_vec();
         padded.resize(audio.len().max(RATE as usize * 5 / 4), 0.0);
         let turn = self.turn.lock().expect("turn");
-        let result = if self.stop.is_cancelled() { Ok(()) } else { self.state.full(params, &padded) };
+        let result = if self.cancelled() { Ok(()) } else { self.state.full(params, &padded) };
         drop(turn);
-        if self.stop.is_cancelled() {
+        if self.cancelled() {
             return Err(Error::Cancelled);
         }
         result.map_err(|_| Error::Failed("The speech model could not read this audio.".into()))?;

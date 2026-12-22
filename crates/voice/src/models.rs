@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::{Response, StatusCode, header};
 use serde::Serialize;
@@ -314,7 +314,14 @@ impl Models {
         let write = |e| Error::io("The model could not be saved", e);
         let file = fs::OpenOptions::new().create(true).append(true).open(&part).map_err(write)?;
         // Held until the download ends. Another Mercury process may share this folder.
-        file.try_lock().map_err(|_| Error::Conflict("Another Mercury window is already downloading this model.".into()))?;
+        // The check of a download that was just stopped lets go of it a moment later.
+        let started = Instant::now();
+        while file.try_lock().is_err() {
+            if started.elapsed() > Duration::from_secs(3) {
+                return Err(Error::Conflict("Another Mercury window is already downloading this model.".into()));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         let mut failures = 0;
         loop {
             let from = size(&part);

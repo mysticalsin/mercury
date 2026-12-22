@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use common::{SPEECH, kennedy, models, part};
 use voice::meeting::Status;
-use voice::{Dictation, Engine, Error, Format, Meetings, Options, Shape, Speaker, Whisper, audio, engine, transcript};
+use voice::{Dictation, Engine, Error, Format, Meetings, Options, Shape, Speaker, Voice, Whisper, audio, engine, transcript};
 
 const WORDS: &str = "ask not what your country can do for you";
 
@@ -96,6 +96,36 @@ async fn cancelling_returns_at_once_while_the_model_is_busy() {
     dictation.cancel();
     assert_eq!(dictation.finish().await.unwrap_err(), Error::Cancelled);
     assert!(started.elapsed() < Duration::from_millis(200), "{:?}", started.elapsed());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn quitting_frees_the_model_and_keeps_the_recording() {
+    let _one = ONE.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let models = models().await;
+    let engine = Whisper::new(models.clone());
+    let voice = Voice::with(dir.path().into(), models.clone(), engine.clone());
+    let id = voice.meetings.start(Options { language: "en".into(), ..Options::default() }).unwrap().id;
+    let long = kennedy().repeat(4);
+    long.chunks(320_000).for_each(|b| drop(voice.meetings.append(&id, Speaker::You, SPEECH, b, None).unwrap()));
+    let dictation = voice.dictate(None, "en").unwrap();
+    dictation.push(SPEECH, kennedy(), None).unwrap();
+    let clip = tokio::spawn({
+        let voice = voice.clone();
+        async move { voice.transcribe(None, "en", SPEECH.decode(kennedy()).unwrap()).await }
+    });
+    common::eventually("the model to be loaded", || !engine.release(Duration::from_secs(60)));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let closing = voice.clone();
+    tokio::task::spawn_blocking(move || closing.close()).await.unwrap();
+    assert!(engine.release(Duration::from_secs(60)), "the model is still in memory");
+    assert_eq!(clip.await.unwrap().unwrap_err(), Error::Cancelled);
+    assert!(voice.transcribe(None, "en", vec![0.5; 32_000]).await.is_err(), "nothing starts after closing");
+
+    let next = Voice::with(dir.path().into(), models.clone(), Whisper::new(models));
+    common::eventually("the old worker to leave", || next.meetings.get(&id).unwrap().0.status == Status::Interrupted);
+    assert_eq!(next.meetings.get(&id).unwrap().0.recorded, 44_000);
 }
 
 #[tokio::test(flavor = "multi_thread")]

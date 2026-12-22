@@ -65,6 +65,16 @@ impl Voice {
         Ok(next)
     }
 
+    /// Call this before Mercury quits. whisper.cpp ends a Mac app with a crash if a model is still in memory then.
+    /// A recording under way stays on disk and can be recovered after the next start.
+    pub fn close(&self) {
+        if let Some(dictation) = self.dictation.lock().expect("dictation").take() {
+            dictation.cancel();
+        }
+        self.meetings.close();
+        self.engine.close();
+    }
+
     pub fn dictation(&self, id: &str) -> Result<Arc<Dictation>> {
         let current = self.dictation.lock().expect("dictation").clone();
         current.filter(|d| d.heard().id == id).ok_or_else(|| Error::Missing("This dictation has ended.".into()))
