@@ -320,6 +320,9 @@ impl Provider for Compat {
             }
         }
         let Some(reason) = reason else { return Err(frames.cut_short()) };
+        if matches!(reason.as_str(), "error" | "aborted" | "insufficient_system_resource") {
+            return Err(self.http.fail(format!("the answer was interrupted: {reason}"), true));
+        }
 
         let mut blocks = Vec::new();
         let native = if !details.is_empty() {
@@ -342,7 +345,7 @@ impl Provider for Compat {
             input: parse_input(&call.input),
         }));
         let stop = match reason.as_str() {
-            "length" => Stop::MaxTokens,
+            "length" | "model_length" => Stop::MaxTokens,
             "content_filter" => Stop::Refused,
             // Some servers say "stop" although they sent calls.
             _ if called => Stop::ToolUse,
