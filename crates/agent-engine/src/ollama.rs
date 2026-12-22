@@ -12,9 +12,16 @@ use crate::http::Http;
 use crate::types::*;
 use crate::wire::{call_id, input_object, u};
 
+/// Larger windows may not fit in the memory of a usual computer, so those stay the person's choice.
+const LARGEST_WINDOW: u64 = 32_768;
+/// Room for the answer when the size of the window is chosen.
+const ANSWER: u64 = 2048;
+
 pub struct Ollama {
     http: Http,
     known: Mutex<HashMap<String, Abilities>>,
+    /// Context windows that were enlarged. Going back would load the model again.
+    windows: Mutex<HashMap<String, u64>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -25,6 +32,9 @@ struct Abilities {
     think: Vec<Value>,
     /// Ollama passes this model on to its cloud.
     remote: bool,
+    /// Tokens Ollama gives this model unless a request asks for more, and the most it was made for.
+    window: u64,
+    largest: u64,
 }
 
 fn abilities(model: &Value) -> Abilities {
@@ -41,6 +51,13 @@ fn abilities(model: &Value) -> Abilities {
             None => Vec::new(),
         },
         remote: filled("remote_host") || filled("remote_model"),
+        window: u(&model["serving_context_length"]),
+        largest: model["model_info"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .find_map(|(field, value)| value.as_u64().filter(|_| field.ends_with(".context_length")))
+            .unwrap_or(0),
     }
 }
 
@@ -52,7 +69,8 @@ fn think(able: &Abilities, wanted: Effort) -> Option<Value> {
 
 impl Ollama {
     pub fn new(name: &str, base: &str, key: Option<String>) -> Result<Self, EngineError> {
-        Ok(Self { http: Http::new(name, base, key, ("authorization", "Bearer "))?, known: Mutex::default() })
+        let http = Http::new(name, base, key, ("authorization", "Bearer "))?;
+        Ok(Self { http, known: Mutex::default(), windows: Mutex::default() })
     }
 
     /// A refused key here always means a cloud model without an Ollama account.
@@ -67,13 +85,34 @@ impl Ollama {
     }
 
     async fn abilities(&self, model: &str) -> Result<Abilities, EngineError> {
-        if let Some(known) = self.known.lock().expect("known").get(model) {
-            return Ok(known.clone());
+        let known = self.known.lock().expect("known").get(model).cloned();
+        match known {
+            Some(able) => Ok(able),
+            None => self.look_up(model).await,
         }
+    }
+
+    async fn look_up(&self, model: &str) -> Result<Abilities, EngineError> {
         let shown = self.http.ask("/api/show", &json!({ "model": model })).await;
         let able = abilities(&shown.map_err(|error| self.named(error, model))?);
         self.known.lock().expect("known").insert(model.into(), able.clone());
         Ok(able)
+    }
+
+    /// The window to ask for, when the usual one is too small for these messages.
+    fn window(&self, request: &ChatRequest, able: &Abilities, body: &Value) -> Option<u64> {
+        let blocks = request.messages.iter().flat_map(|message| &message.blocks);
+        let pictures: usize = blocks.map(|block| if let Block::Image { data, .. } = block { data.len() } else { 0 }).sum();
+        // Three bytes for a token is on the safe side for text, code and Asian scripts alike.
+        let needed = (body.to_string().len() - pictures) as u64 / 3 + ANSWER.min(request.max_tokens.into());
+        let mut windows = self.windows.lock().expect("windows");
+        let now = windows.get(&request.model).copied();
+        let size = needed.next_power_of_two().min(LARGEST_WINDOW).min(able.largest);
+        if able.window == 0 || needed <= now.unwrap_or(able.window) || size <= now.unwrap_or(able.window) {
+            return now;
+        }
+        windows.insert(request.model.clone(), size);
+        Some(size)
     }
 
     fn body(&self, request: &ChatRequest, able: &Abilities) -> Value {
@@ -92,6 +131,7 @@ impl Ollama {
             // Without this Ollama drops the start of a long conversation, instructions included,
             // and answers as if nothing happened.
             "truncate": false,
+            "shift": false,
             "options": { "num_predict": request.max_tokens },
         });
         if !request.tools.is_empty() {
@@ -107,6 +147,9 @@ impl Ollama {
         }
         if let Some(value) = think(able, request.effort) {
             body["think"] = value;
+        }
+        if let Some(size) = self.window(request, able, &body) {
+            body["options"]["num_ctx"] = json!(size);
         }
         body
     }
@@ -163,7 +206,8 @@ impl Provider for Ollama {
     }
 
     async fn model_on_device(&self, model: &str) -> Result<bool, EngineError> {
-        Ok(self.on_device() && !self.abilities(model).await?.remote)
+        // Asked every time, because a name on this computer can become a cloud model meanwhile.
+        Ok(self.on_device() && !self.look_up(model).await?.remote)
     }
 
     async fn models(&self) -> Result<Vec<ModelInfo>, EngineError> {

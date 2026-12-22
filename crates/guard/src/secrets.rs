@@ -6,7 +6,9 @@
 //!   AES-256-GCM + PBKDF2-HMAC-SHA256 using a vault-scoped random 256-bit key (`0600`).
 
 use std::fs;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -22,12 +24,16 @@ fn vault_key_path(vault_root: &Path) -> PathBuf {
 }
 
 fn load_or_create_vault_passphrase(vault_root: &Path) -> Result<String, String> {
+    // Two first uses at once would each make a key, and only one of them would be kept.
+    static MAKING: Mutex<()> = Mutex::new(());
+    let _one = MAKING.lock().unwrap_or_else(|held| held.into_inner());
     let p = vault_key_path(vault_root);
-    if let Ok(existing) = fs::read_to_string(&p) {
-        let trimmed = existing.trim();
-        if trimmed.len() >= 32 {
-            return Ok(trimmed.to_string());
-        }
+    match fs::read_to_string(&p) {
+        Ok(existing) if existing.trim().len() >= 32 => return Ok(existing.trim().to_string()),
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        // A new key would make every saved secret unreadable.
+        Err(e) => return Err(format!("Could not read the vault key: {e}")),
     }
     if let Some(parent) = p.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Could not create .rain dir: {e}"))?;
@@ -37,12 +43,14 @@ fn load_or_create_vault_passphrase(vault_root: &Path) -> Result<String, String> 
         .fill(&mut raw)
         .map_err(|_| "CSPRNG failure creating vault secret key".to_string())?;
     let encoded = B64.encode(raw);
-    fs::write(&p, encoded.as_bytes()).map_err(|e| format!("Could not save vault key: {e}"))?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
-    }
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(&p)
+        .and_then(|mut file| file.write_all(encoded.as_bytes()))
+        .map_err(|e| format!("Could not save vault key: {e}"))?;
     Ok(encoded)
 }
 
@@ -113,6 +121,38 @@ mod tests {
         let opened = open_secret(dir.path(), &sealed).unwrap();
         assert_eq!(opened, raw_pat);
     }
+
+    #[test]
+    fn the_first_secrets_sealed_at_once_share_one_key() {
+        for _ in 0..50 {
+            let dir = tempdir().unwrap();
+            let start = std::sync::Barrier::new(8);
+            let make = || {
+                start.wait();
+                load_or_create_vault_passphrase(dir.path()).unwrap()
+            };
+            let made: Vec<String> = std::thread::scope(|scope| {
+                let threads: Vec<_> = (0..8).map(|_| scope.spawn(make)).collect();
+                threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+            });
+            let kept = load_or_create_vault_passphrase(dir.path()).unwrap();
+            assert!(made.iter().all(|key| *key == kept));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_vault_key_is_private_and_an_unreadable_one_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        load_or_create_vault_passphrase(dir.path()).unwrap();
+        let path = vault_key_path(dir.path());
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        fs::write(&path, [0xff; 44]).unwrap();
+        assert!(load_or_create_vault_passphrase(dir.path()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), [0xff; 44]);
+    }
+
     /// A command line is visible to every program on the computer.
     #[test]
     fn secrets_never_reach_a_command_line() {

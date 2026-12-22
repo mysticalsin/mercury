@@ -143,11 +143,17 @@ fn add_calls(calls: &mut Vec<Call>, pieces: &Value) {
     for piece in pieces.as_array().into_iter().flatten() {
         let index = piece["index"].as_u64();
         let id = piece["id"].as_str().unwrap_or_default();
+        let name = piece["function"]["name"].as_str().unwrap_or_default();
         let known = match index {
-            Some(_) => calls.iter().position(|call| call.index == index),
+            Some(_) => calls.iter().rposition(|call| call.index == index),
             None if id.is_empty() => calls.len().checked_sub(1),
             None => calls.iter().position(|call| call.id == id),
         };
+        // Some servers give every call the same index. A name under another id starts a new call.
+        let known = known.filter(|at| {
+            let call: &Call = &calls[*at];
+            id.is_empty() || name.is_empty() || call.id.is_empty() || call.id == id
+        });
         let at = known.unwrap_or_else(|| {
             calls.push(Call { index, ..Call::default() });
             calls.len() - 1
@@ -156,7 +162,9 @@ fn add_calls(calls: &mut Vec<Call>, pieces: &Value) {
         if call.id.is_empty() {
             call.id = id.into();
         }
-        call.name.push_str(piece["function"]["name"].as_str().unwrap_or_default());
+        if call.name.is_empty() {
+            call.name = name.into();
+        }
         match &piece["function"]["arguments"] {
             Value::String(text) => call.input.push_str(text),
             Value::Null => {}
@@ -339,5 +347,43 @@ impl Provider for Compat {
             _ => Stop::End,
         };
         Ok(Turn { blocks, stop, usage })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn joined(pieces: &[Value]) -> Vec<(String, String, String)> {
+        let mut calls = Vec::new();
+        for piece in pieces {
+            add_calls(&mut calls, piece);
+        }
+        calls.into_iter().map(|call| (call.id, call.name, call.input)).collect()
+    }
+
+    fn call(id: &str, name: &str, input: &str) -> (String, String, String) {
+        (id.into(), name.into(), input.into())
+    }
+
+    #[test]
+    fn calls_that_share_an_index_stay_apart() {
+        let whole = |id: &str, at: &str| json!([{ "index": 0, "id": id, "function": { "name": "look", "arguments": format!("{{\"at\":\"{at}\"}}") } }]);
+        let both = [call("x", "look", "{\"at\":\"a\"}"), call("y", "look", "{\"at\":\"b\"}")];
+        assert_eq!(joined(&[whole("x", "a"), whole("y", "b")]), both);
+        let pieces = [
+            json!([{ "index": 0, "id": "x", "function": { "name": "look", "arguments": "" } }]),
+            json!([{ "index": 0, "function": { "arguments": "{\"at\":\"a\"}" } }]),
+            json!([{ "index": 0, "id": "y", "function": { "name": "look", "arguments": "" } }]),
+            json!([{ "index": 0, "function": { "arguments": "{\"at\":\"b\"}" } }]),
+        ];
+        assert_eq!(joined(&pieces), both);
+    }
+
+    #[test]
+    fn a_name_repeated_with_every_piece_is_one_name() {
+        let piece = |id: &str, input: &str| json!([{ "index": 0, "id": id, "function": { "name": "look", "arguments": input } }]);
+        assert_eq!(joined(&[piece("x", "{\"at\":"), piece("x", "\"a\"}")]), [call("x", "look", "{\"at\":\"a\"}")]);
+        assert_eq!(joined(&[piece("x", "{\"at\":"), piece("", "\"a\"}")]), [call("x", "look", "{\"at\":\"a\"}")]);
     }
 }

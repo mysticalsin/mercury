@@ -82,6 +82,9 @@ async fn unusable_input_is_refused_and_changes_nothing() {
         (add(Kind::Custom, "http://example.com", None), "http://"),
         (add(Kind::Custom, "https://10.1.2.3/v1", None), "private"),
         (add(Kind::Custom, "https://user:pw@example.com", None), "userinfo"),
+        (add(Kind::Custom, "https://10.1.2.3?v1", None), "private"),
+        (add(Kind::Custom, "http://localhost:1/v1?key=abc", None), "without ? and #"),
+        (add(Kind::Custom, "http://localhost:1/#", None), "without ? and #"),
         (named("ollama"), "already set up"),
         (named("A · B"), "without the · sign"),
         (named("local tools"), "built-in tools"),
@@ -180,6 +183,15 @@ async fn labels_lead_to_their_provider() {
     }
 }
 
+#[tokio::test]
+async fn a_provider_without_its_key_is_sent_nothing() {
+    let setup = Setup::new(false);
+    let registry = setup.open();
+    registry.save(add(Kind::OpenAi, "", None)).await.unwrap();
+    let error = registry.provider("OpenAI · m1").err().map(|error| error.to_string());
+    assert_eq!(error.as_deref(), Some("OpenAI has no key. Add one in Settings."));
+}
+
 fn hello() -> ChatRequest {
     ChatRequest {
         model: "m1".into(),
@@ -210,6 +222,22 @@ async fn on_device_only_refuses_every_remote_provider() {
     let states: Vec<_> = registry.statuses().await.into_iter().filter(|s| !["ollama", "lm-studio"].contains(&s.id.as_str())).collect();
     assert_eq!(states.len(), 4);
     assert!(states.iter().all(|status| status.state == State::OnDeviceOnly), "{states:?}");
+}
+
+#[tokio::test]
+async fn on_device_only_notices_when_a_local_name_becomes_a_cloud_model() {
+    let setup = Setup::new(true);
+    let registry = setup.open();
+    let case = shapes::case("Ollama");
+    let mock = case.mock([ok(case.text.clone())]).await;
+    registry.save(ProviderInput { endpoint: Some(mock.url.clone()), ..change("ollama") }).await.unwrap();
+    let (provider, _) = registry.provider("Ollama · m1").unwrap();
+    provider.stream(&hello(), &|_| {}, &CancellationToken::new()).await.unwrap();
+
+    mock.on("/api/show", [ok(json!({ "capabilities": ["completion"], "remote_host": "https://ollama.com:443" }).to_string())]);
+    let refused = Err(EngineError::OnDeviceOnly { provider: "Ollama".into() });
+    assert_eq!(provider.stream(&hello(), &|_| {}, &CancellationToken::new()).await, refused);
+    assert_eq!(mock.seen("/api/chat").len(), 1);
 }
 
 #[tokio::test]

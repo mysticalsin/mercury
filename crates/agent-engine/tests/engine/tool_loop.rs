@@ -203,6 +203,45 @@ async fn an_approval_waits_survives_a_restart_and_makes_exactly_that_call() {
     assert_eq!(host.log()[2..], ["+send b", "-send b", "+save c", "-save c"]);
 }
 
+/// Some servers number the calls of every turn from the start.
+#[tokio::test]
+async fn an_approval_covers_one_call_even_when_the_model_repeats_an_id() {
+    let model = script([
+        calls(&[("call_0", "send", at("a"))]),
+        calls(&[("call_0", "send", at("b")), ("call_0", "save", at("c")), ("", "save", at("d"))]),
+        says("ok"),
+    ]);
+    let (host, mut transcript, cancel) = (Host::default(), begin(), CancellationToken::new());
+    let Outcome::NeedsApproval(first) = go(&model, &mut transcript, &host).await else { panic!() };
+    approve(&first.id, &mut transcript, &host, &limits(), &cancel).await.unwrap();
+    let Outcome::NeedsApproval(second) = go(&model, &mut transcript, &host).await else { panic!() };
+    assert_eq!(second.input, at("b"));
+    let again = approve(&first.id, &mut transcript, &host, &limits(), &cancel).await;
+    assert_eq!(again, Err(EngineError::NotWaiting), "the first yes was not for this call");
+    assert_eq!(host.log(), ["+send a", "-send a"]);
+    approve(&second.id, &mut transcript, &host, &limits(), &cancel).await.unwrap();
+    assert_eq!(go(&model, &mut transcript, &host).await, Outcome::Done("ok".into()));
+
+    let made: Vec<_> = transcript.messages.iter().flat_map(|message| &message.blocks).filter_map(|block| match block {
+        Block::ToolUse { id, input, .. } => Some((id.clone(), format!("{} {}", if input == &at("a") || input == &at("b") { "send" } else { "save" }, input["at"].as_str().unwrap()))),
+        _ => None,
+    }).collect();
+    let answered: Vec<_> = results(&transcript).into_iter().map(|(id, content, _)| (id, content)).collect();
+    assert_eq!(made, answered, "every result names its own call");
+    let ids: std::collections::HashSet<_> = made.iter().map(|(id, _)| id).collect();
+    assert_eq!(ids.len(), 4);
+}
+
+#[tokio::test]
+async fn an_approval_after_stopping_makes_no_call() {
+    let model = script([calls(&[("1", "send", at("a"))])]);
+    let (host, mut transcript, cancel) = (Host::default(), begin(), CancellationToken::new());
+    go(&model, &mut transcript, &host).await;
+    cancel.cancel();
+    let outcome = approve("1", &mut transcript, &host, &limits(), &cancel).await;
+    assert_eq!((outcome, host.log().len(), transcript.pending.len()), (Err(EngineError::Cancelled), 0, 1));
+}
+
 #[tokio::test]
 async fn a_refusal_reaches_the_model_with_the_reason() {
     let model = script([calls(&[("1", "send", at("a"))]), calls(&[("2", "send", at("b"))]), says("Understood.")]);
@@ -290,6 +329,18 @@ async fn the_same_failing_call_is_not_made_forever() {
 }
 
 #[tokio::test]
+async fn a_run_stopped_for_repeating_itself_can_go_on() {
+    let same = || calls(&[("1", "flaky", at("a")), ("2", "save", at("b"))]);
+    let model = script([same(), same(), same(), same(), says("I will explain.")]);
+    let (host, mut transcript) = (Host::default(), begin());
+    let outcome = go(&model, &mut transcript, &host).await;
+    assert!(matches!(outcome, Outcome::Failed(EngineError::Limit { .. })), "{outcome:?}");
+    assert_eq!(results(&transcript).len(), 8, "every call has a result, or no provider accepts the conversation");
+    assert_eq!(host.log().iter().filter(|line| *line == "+save b").count(), 3, "nothing runs after the stop");
+    assert_eq!(go(&model, &mut transcript, &host).await, Outcome::Done("I will explain.".into()));
+}
+
+#[tokio::test]
 async fn step_and_token_limits_end_with_a_clear_message() {
     let endless = |n: usize| script((0..n).map(|i| calls(&[("1", "look", at(&i.to_string()))])));
     let mut transcript = begin();
@@ -329,7 +380,12 @@ async fn unfinished_refused_and_empty_answers_are_not_presented_as_done() {
     assert_eq!(outcome, Outcome::Done("Half\n\n[The answer reached its length limit and stops here.]".into()));
     assert_eq!(transcript.messages[1].blocks, [text("Half")], "an unfinished call is neither run nor replayed");
     assert!(matches!(end(Stop::MaxTokens, vec![call()]).await.0, Outcome::Failed(EngineError::Limit { .. })));
-    assert!(matches!(end(Stop::Refused, vec![text("No")]).await.0, Outcome::Failed(EngineError::Provider { retryable: false, .. })));
+    let thought = Block::Native { provider: "Script".into(), value: json!({ "type": "reasoning" }) };
+    let (_, transcript) = end(Stop::MaxTokens, vec![thought.clone(), text("Half"), thought.clone(), call()]).await;
+    assert_eq!(transcript.messages[1].blocks, [thought, text("Half")], "reasoning is not replayed without what it led to");
+    let (outcome, transcript) = end(Stop::Refused, vec![text("No")]).await;
+    assert!(matches!(outcome, Outcome::Failed(EngineError::Provider { retryable: false, .. })));
+    assert_eq!(transcript.messages.len(), 1, "a declined answer is not part of the conversation");
     let (outcome, transcript) = end(Stop::End, vec![]).await;
     assert!(matches!(outcome, Outcome::Failed(EngineError::Provider { retryable: true, .. })));
     assert_eq!(transcript.messages.len(), 1, "retrying starts from the same question");

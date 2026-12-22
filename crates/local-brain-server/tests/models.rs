@@ -147,6 +147,25 @@ async fn a_remote_model_is_refused_in_on_device_only_mode_and_its_key_is_sealed(
     assert!(view["summary"].as_str().unwrap().starts_with("On-device only is on."), "{view}");
 }
 
+/// The settings page asks for this on every visit, so it may not reach any other provider.
+#[tokio::test]
+async fn the_connection_status_asks_only_the_local_servers() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = mercury(dir.path()).await;
+    let asked = Arc::new(Mutex::new(0));
+    let count = asked.clone();
+    let other = serve(Router::new().fallback(move || async move {
+        *count.lock().unwrap() += 1;
+        Json(json!({ "data": [{ "id": "m" }] }))
+    }))
+    .await;
+    let choice = json!({ "provider": "custom", "endpoint": other, "model": "m", "api_key": "key" });
+    assert_eq!(send(&base, "/api/connect/llm", choice).await.0, 200);
+    let now = status(&base).await;
+    let ids: Vec<_> = now["localLlms"].as_array().unwrap().iter().map(|probe| probe["id"].clone()).collect();
+    assert_eq!((ids, *asked.lock().unwrap()), (vec![json!("ollama"), json!("lmstudio")], 0));
+}
+
 #[tokio::test]
 async fn unusable_choices_are_explained() {
     let dir = tempfile::tempdir().unwrap();

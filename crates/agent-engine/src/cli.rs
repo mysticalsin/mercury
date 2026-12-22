@@ -23,7 +23,9 @@ use crate::wire::u;
 
 /// Longest silence before a run is given up.
 const SILENCE: Duration = Duration::from_secs(600);
+const RUN: &str = "run-";
 const LOOKUP: Duration = Duration::from_secs(40);
+const DAY: Duration = Duration::from_secs(24 * 3600);
 
 /// What a program may know about the person's setup: where its own sign-in lives and how to reach
 /// the network. API keys and everything else in Mercury's environment stay out.
@@ -108,6 +110,17 @@ fn gemini_signed_in(home: &Path) -> bool {
         .is_some_and(|settings| settings["security"]["auth"]["selectedType"].is_string())
 }
 
+/// A crash leaves the folder of a run behind, with its instructions in it.
+fn clear_old_runs(root: &Path) {
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let changed = entry.metadata().and_then(|found| found.modified());
+        let old = changed.is_ok_and(|then| then.elapsed().is_ok_and(|age| age > DAY));
+        if old && entry.file_name().to_string_lossy().starts_with(RUN) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 pub struct Cli {
     name: String,
     program: Program,
@@ -165,6 +178,7 @@ struct Ended {
 impl Cli {
     pub fn new(name: &str, program: Program, places: Vec<PathBuf>, root: &Path) -> Option<Self> {
         let binary = find(program, &places)?;
+        clear_old_runs(root);
         Some(Self { name: name.into(), program, binary, places, root: root.into(), catalog: OnceCell::new() })
     }
 
@@ -189,7 +203,7 @@ impl Cli {
 
     fn job(&self) -> Result<Job, EngineError> {
         let folder = std::fs::create_dir_all(&self.root)
-            .and_then(|()| tempfile::Builder::new().prefix("run-").tempdir_in(&self.root))
+            .and_then(|()| tempfile::Builder::new().prefix(RUN).tempdir_in(&self.root))
             .map_err(|error| self.fail(format!("its working folder could not be made: {error}"), false))?;
         Ok(Job { args: Vec::new(), env: Vec::new(), input: String::new(), folder })
     }
@@ -418,6 +432,13 @@ impl Cli {
                 }
                 let message = json!({ "type": "user", "message": { "role": "user", "content": content } });
                 job.input = format!("{message}\n");
+                job.env = [
+                    "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK",
+                    "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK",
+                    "CLAUDE_CODE_DISABLE_LEGACY_MODEL_REMAP",
+                ]
+                .map(|name| (name, "1".into()))
+                .into();
             }
             Program::Codex => {
                 let catalog = job.file("models.json", &self.catalog().await?.to_string()).map_err(broken)?;
@@ -499,6 +520,7 @@ impl Cli {
 /// What a run has said so far.
 #[derive(Default)]
 struct Progress {
+    model: String,
     usage: Usage,
     stop: Option<Stop>,
     finished: bool,
@@ -517,6 +539,13 @@ enum Said {
 }
 
 impl Cli {
+    /// These programs may move to another model on their own. Its answer is never passed off as
+    /// one from the model the person chose.
+    fn switched(&self, from: &str, to: &str) -> Said {
+        let message = format!("it answered with {to} instead of {from}. Try again or choose another model");
+        Said::Failed(self.fail(message, false))
+    }
+
     fn read(&self, event: &Value, progress: &mut Progress) -> Said {
         let kind = event["type"].as_str().unwrap_or_default();
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
@@ -527,6 +556,9 @@ impl Cli {
                     if has("tools") || has("mcp_servers") {
                         return Said::Acted("its own tools".into());
                     }
+                }
+                "system" if ["model_refusal_fallback", "model_fallback"].iter().any(|kind| event["subtype"] == *kind) => {
+                    return self.switched(&progress.model, event["fallback_model"].as_str().unwrap_or("another model"));
                 }
                 "system" if event["subtype"] == "api_retry" && event["error"] == "authentication_failed" => {
                     return Said::Failed(self.signed_out());
@@ -570,7 +602,13 @@ impl Cli {
                     match item["type"].as_str().unwrap_or_default() {
                         "agent_message" if kind == "item.completed" => return Said::Text(text(&item["text"])),
                         "reasoning" if kind == "item.completed" => return Said::Thinking(text(&item["text"])),
-                        "error" => progress.trouble = text(&item["message"]),
+                        "error" => {
+                            let message = text(&item["message"]);
+                            if let Some((from, to)) = message.strip_prefix("model rerouted: ").and_then(|both| both.split_once(" -> ")) {
+                                return self.switched(from, to.split(' ').next().unwrap_or(to));
+                            }
+                            progress.trouble = message;
+                        }
                         "agent_message" | "reasoning" | "todo_list" => {}
                         other => return Said::Acted(other.into()),
                     }
@@ -598,6 +636,13 @@ impl Cli {
                 "error" => progress.trouble = text(&event["message"]),
                 "result" if event["status"] == "success" => {
                     let seen = &event["stats"];
+                    // It lists the chosen model without output when another one took over.
+                    let wrote = |model: &Value| u(&model["output_tokens"]) > 0;
+                    let chosen = &seen["models"][&progress.model];
+                    let mut others = seen["models"].as_object().into_iter().flatten();
+                    if chosen.is_object() && !wrote(chosen) && let Some((other, _)) = others.find(|(_, model)| wrote(model)) {
+                        return self.switched(&progress.model, other);
+                    }
                     progress.usage = Usage {
                         input: u(&seen["input_tokens"]),
                         output: u(&seen["output_tokens"]),
@@ -686,7 +731,7 @@ impl Provider for Cli {
         };
         let mut reader = Reader::new(!request.tools.is_empty());
         let mut thinking = String::new();
-        let mut progress = Progress::default();
+        let mut progress = Progress { model: request.model.clone(), ..Progress::default() };
         let ended = self
             .execute(&job, cancel, |event| {
                 match self.read(&event, &mut progress) {

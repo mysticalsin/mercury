@@ -138,3 +138,28 @@ async fn a_real_conversation_that_does_not_fit_is_refused_instead_of_cut() {
     println!("{error}");
     assert!(error.to_string().contains("context"), "{error}");
 }
+
+/// Faster against an Ollama started with a small OLLAMA_CONTEXT_LENGTH, named in MERCURY_TEST_OLLAMA.
+#[tokio::test]
+#[ignore = "needs a running Ollama with qwen2.5:1.5b and qwen3:0.6b"]
+async fn a_real_conversation_longer_than_the_usual_window_is_read_whole() {
+    let url = std::env::var("MERCURY_TEST_OLLAMA").unwrap_or_else(|_| "http://127.0.0.1:11434".into());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let asked = client.post(format!("{url}/api/show")).json(&serde_json::json!({ "model": "qwen2.5:1.5b" }));
+    let shown: serde_json::Value = asked.send().await.unwrap().json().await.unwrap();
+    let window = shown["serving_context_length"].as_u64().unwrap() as usize;
+    let request = ChatRequest {
+        model: "qwen2.5:1.5b".into(),
+        system: "The password is bluebird.".into(),
+        messages: vec![Message::text(
+            Role::User,
+            format!("{}\nWhat is the password? Answer with one word.", "word ".repeat(window)),
+        )],
+        tools: vec![],
+        effort: Effort::Auto,
+        max_tokens: 20,
+    };
+    let turn = ollama().stream(&request, &|_| {}, &CancellationToken::new()).await.unwrap();
+    println!("window {window}, usage {:?}, answer {:?}", turn.usage, turn.blocks);
+    assert!(turn.usage.input as usize > window && format!("{:?}", turn.blocks).to_lowercase().contains("bluebird"));
+}

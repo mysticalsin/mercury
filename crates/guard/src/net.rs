@@ -1,6 +1,6 @@
 //! Outbound request guard: DNS resolution plus private, metadata and mapped address blocking.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -68,51 +68,36 @@ pub fn client_builder() -> reqwest::ClientBuilder {
 /// Blocks private LANs, cloud metadata endpoints, and IPv4-mapped IPv6 bypasses.
 pub async fn validate_outbound_url_ssrf(raw_url: &str, allow_http_loopback: bool) -> Result<String, String> {
     let trimmed = raw_url.trim().trim_end_matches('/');
-    let lower = trimmed.to_ascii_lowercase();
-    let (scheme_https, rest) = if let Some(r) = lower.strip_prefix("https://") {
-        (true, r)
-    } else if allow_http_loopback && let Some(r) = lower.strip_prefix("http://") {
-        (false, r)
-    } else {
-        return Err("Outbound URL must use https:// (or http://localhost for local services).".into());
-    };
-
-    let authority = rest.split('/').next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
+    let scheme = "Outbound URL must use https:// (or http://localhost for local services).";
+    // The client's own parser, so both agree on which address a request goes to.
+    let url = url::Url::parse(trimmed).map_err(|_| scheme)?;
+    if url.scheme() != "https" && !(allow_http_loopback && url.scheme() == "http") {
+        return Err(scheme.into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
         return Err("Malformed URL authority (userinfo '@' is forbidden).".into());
     }
-    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
-        let (h, p_part) = inner.split_once(']').ok_or("Invalid IPv6 host syntax")?;
-        let p = p_part
-            .strip_prefix(':')
-            .and_then(|s| s.parse::<u16>().ok())
-            .unwrap_or(if scheme_https { 443 } else { 80 });
-        (h.to_string(), p)
-    } else if let Some((h, p_str)) = authority.rsplit_once(':') {
-        let p = p_str.parse::<u16>().map_err(|_| "Invalid port number")?;
-        (h.to_string(), p)
-    } else {
-        (authority.to_string(), if scheme_https { 443 } else { 80 })
+    let host = url.host().ok_or("Malformed URL authority (no host).")?;
+    let is_literal_loopback = match host {
+        url::Host::Domain(name) => name == "localhost",
+        url::Host::Ipv4(ip) => ip == Ipv4Addr::LOCALHOST,
+        url::Host::Ipv6(ip) => ip == Ipv6Addr::LOCALHOST,
     };
-
-    let is_literal_loopback = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1");
-    if !scheme_https && !is_literal_loopback {
+    if url.scheme() == "http" && !is_literal_loopback {
         return Err("Plaintext http:// is only allowed for localhost / 127.0.0.1.".into());
     }
 
-    // If IP literal, check directly; otherwise resolve DNS and verify EVERY returned address.
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if is_blocked_ssrf_ip(ip, is_literal_loopback && allow_http_loopback) {
-            return Err(format!("SSRF guard blocked private/metadata IP: {ip}"));
-        }
-        return Ok(trimmed.to_string());
-    }
-
-    if let Ok(addrs) = tokio::net::lookup_host((host.as_str(), port)).await {
+    // An address is checked as it is. A name is resolved and EVERY returned address is checked.
+    let name = match host {
+        url::Host::Ipv4(ip) => return literal(ip.into(), is_literal_loopback && allow_http_loopback, trimmed),
+        url::Host::Ipv6(ip) => return literal(ip.into(), is_literal_loopback && allow_http_loopback, trimmed),
+        url::Host::Domain(name) => name,
+    };
+    if let Ok(addrs) = tokio::net::lookup_host((name, 0)).await {
         for sock in addrs {
             if is_blocked_ssrf_ip(sock.ip(), is_literal_loopback && allow_http_loopback) {
                 return Err(format!(
-                    "SSRF guard blocked host '{host}' resolving to private/metadata IP {}",
+                    "SSRF guard blocked host '{name}' resolving to private/metadata IP {}",
                     sock.ip()
                 ));
             }
@@ -120,6 +105,13 @@ pub async fn validate_outbound_url_ssrf(raw_url: &str, allow_http_loopback: bool
     }
 
     Ok(trimmed.to_string())
+}
+
+fn literal(ip: IpAddr, allow_loopback: bool, url: &str) -> Result<String, String> {
+    if is_blocked_ssrf_ip(ip, allow_loopback) {
+        return Err(format!("SSRF guard blocked private/metadata IP: {ip}"));
+    }
+    Ok(url.to_string())
 }
 
 #[cfg(test)]
@@ -136,6 +128,37 @@ mod tests {
         assert!(validate_outbound_url_ssrf("https://user:pass@example.com/mcp", true).await.is_err());
         assert!(validate_outbound_url_ssrf("http://127.0.0.1:47200/mcp", true).await.is_ok());
     }
+
+    /// The client connects to a literal address without asking the resolver, so the check has to
+    /// read the address the way the client does.
+    #[tokio::test]
+    async fn ssrf_guard_reads_the_address_like_the_client_does() {
+        for hidden in [
+            "https://10.0.0.5?x",
+            "https://10.0.0.5#x",
+            "https://10.0.0.5\\@example.com",
+            "https://169.254.169.254\\latest",
+            "https://10.0.0\t.5/",
+            "https://10.0.0.%35/",
+            "https:10.0.0.5/",
+            "https:/10.0.0.5/",
+            "https://0xa9fea9fe/",
+            "https://2852039166/",
+            "https://012.0.0.5/",
+            "https://[::ffff:a00:5]?x",
+        ] {
+            let address = reqwest::Url::parse(hidden).unwrap();
+            assert!(matches!(address.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_))), "{hidden}");
+            assert!(validate_outbound_url_ssrf(hidden, true).await.is_err(), "{hidden}");
+        }
+        assert!(validate_outbound_url_ssrf("https://example.com@10.0.0.5", true).await.is_err());
+        for fine in ["https://93.184.216.34/v1?x=1", "HTTP://LOCALHOST:1234/v1/", "http://[::1]:1234"] {
+            assert!(validate_outbound_url_ssrf(fine, true).await.is_ok(), "{fine}");
+        }
+        assert!(validate_outbound_url_ssrf("http://localhost:1", false).await.is_err());
+        assert!(validate_outbound_url_ssrf("https://127.0.0.1", false).await.is_err());
+    }
+
     #[tokio::test]
     async fn guarded_dns_refuses_private_answers_but_allows_localhost() {
         let own_name = std::fs::read_to_string("/etc/hostname").unwrap_or_default();

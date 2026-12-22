@@ -449,7 +449,7 @@ async fn gemini_gets_its_thoughts_back_unchanged() {
 #[tokio::test]
 async fn ollama_gets_images_results_and_no_silent_truncation() {
     let body = after_a_call(&shapes::case("Ollama")).await;
-    assert_eq!((&body["truncate"], &body["think"]), (&json!(false), &json!(false)));
+    assert_eq!((&body["truncate"], &body["shift"], &body["think"]), (&json!(false), &json!(false), &json!(false)));
     assert_eq!(body["options"], json!({ "num_predict": 16000 }));
     assert_eq!(body["messages"], json!([
         { "role": "system", "content": "Be brief." },
@@ -458,6 +458,31 @@ async fn ollama_gets_images_results_and_no_silent_truncation() {
             { "id": "call_1", "function": { "name": "weather", "arguments": { "city": "Zürich" } } } ], "thinking": "Hmm" },
         { "role": "tool", "tool_call_id": "call_1", "tool_name": "weather", "content": "Error: Rain" },
     ]));
+}
+
+/// Ollama starts most computers with a window of 4096 tokens and refuses what does not fit in it.
+#[tokio::test]
+async fn ollama_gets_a_larger_window_when_the_conversation_needs_one() {
+    let case = shapes::case("Ollama");
+    let mock = case.mock([ok(case.text.clone())]).await;
+    let show = json!({ "capabilities": ["completion", "tools"], "serving_context_length": 4096,
+        "model_info": { "qwen2.context_length": 131_072, "qwen2.block_count": 28 } });
+    mock.on("/api/show", [ok(show.to_string())]);
+    let provider = (case.make)(&mock.url);
+    for words in [10, 4_000, 10, 60_000] {
+        let picture = Block::Image { media_type: "image/png".into(), data: "a".repeat(200_000) };
+        let mut asked = request(vec![Message::text(Role::User, "word ".repeat(words))]);
+        asked.messages[0].blocks.push(picture);
+        provider.stream(&asked, &|_| {}, &CancellationToken::new()).await.unwrap();
+    }
+    let sizes: Vec<_> = mock.seen("/api/chat").iter().map(|seen| seen.body["options"]["num_ctx"].clone()).collect();
+    assert_eq!(sizes, [Value::Null, json!(16_384), json!(16_384), json!(32_768)], "it does not shrink again, which would load the model anew");
+
+    let small = json!({ "capabilities": ["completion", "tools"], "serving_context_length": 4096, "model_info": { "a.context_length": 8192 } });
+    mock.on("/api/show", [ok(small.to_string())]);
+    let long = request(vec![Message::text(Role::User, "word ".repeat(4_000))]);
+    (case.make)(&mock.url).stream(&long, &|_| {}, &CancellationToken::new()).await.unwrap();
+    assert_eq!(mock.seen("/api/chat")[4].body["options"]["num_ctx"], 8192, "never more than the model was made for");
 }
 
 #[tokio::test]

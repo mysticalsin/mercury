@@ -16,6 +16,7 @@ const RETRIES: u32 = 2;
 const LONGEST_WAIT: Duration = Duration::from_secs(20);
 const UNKNOWN_WAIT: u64 = 60;
 const LARGEST_LIST: usize = 16 * 1024 * 1024;
+const LARGEST_ERROR: usize = 64 * 1024;
 
 pub(crate) struct Http {
     pub provider: String,
@@ -146,8 +147,10 @@ impl Http {
 
     async fn send(&self, request: RequestBuilder) -> Result<Response, Failure> {
         let response = request.headers(self.headers.clone()).send().await.map_err(|error| {
+            // The provider may still be working on a request it received, and would charge for both.
+            let retry = error.is_connect() || !error.is_timeout();
             tracing::debug!(provider = %self.provider, "request failed: {}", error.without_url());
-            Failure::from(self.unreachable())
+            Failure { retry, ..self.unreachable().into() }
         })?;
         if response.status().is_success() { Ok(response) } else { Err(self.refused(response).await) }
     }
@@ -192,10 +195,14 @@ impl Http {
         }
     }
 
-    async fn refused(&self, response: Response) -> Failure {
+    async fn refused(&self, mut response: Response) -> Failure {
         let status = response.status();
         let headers = response.headers().clone();
-        let text = response.text().await.unwrap_or_default();
+        let mut bytes = Vec::new();
+        while bytes.len() < LARGEST_ERROR && let Ok(Some(chunk)) = response.chunk().await {
+            bytes.extend_from_slice(&chunk);
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
         let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
         let mut failure = self.explain(status.as_u16(), &body);
         failure.wait = retry_after(&headers).or(failure.wait);
@@ -356,5 +363,55 @@ impl Frames {
                 .map(Some)
                 .map_err(|_| self.broken("part of the answer is not readable"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    /// Answers every request with `head` and then `body` over and over. Counts the requests.
+    async fn endless(head: &'static str, body: &'static [u8]) -> (Http, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let _ = socket.read(&mut [0; 4096]).await;
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    while !body.is_empty() && socket.write_all(body).await.is_ok() {}
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                });
+            }
+        });
+        let mut http = Http::new("Test", &base, None, ("authorization", "Bearer ")).unwrap();
+        http.client = guard::net::client_builder().no_proxy().read_timeout(Duration::from_millis(300)).build().unwrap();
+        (http, asked)
+    }
+
+    /// The provider may be working on it, and would charge for the second one too.
+    #[tokio::test]
+    async fn a_question_that_got_no_answer_in_time_is_not_asked_again() {
+        let (http, asked) = endless("", b"").await;
+        let sent = http.stream("/x", &Value::Null, &[], Format::Lines, &CancellationToken::new()).await;
+        assert!(matches!(sent.err().unwrap().error, EngineError::Unreachable { .. }));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_error_page_without_end_is_not_read_to_the_end() {
+        let (http, _) = endless("HTTP/1.1 400 Bad Request\r\nconnection: close\r\n\r\n", &[b'x'; 8192]).await;
+        let cancel = CancellationToken::new();
+        let sent = http.stream("/x", &Value::Null, &[], Format::Lines, &cancel);
+        let failure = tokio::time::timeout(Duration::from_secs(5), sent).await.expect("ends").err().unwrap();
+        assert_eq!((failure.status, failure.error.to_string().as_str()), (400, "Test returned an error: 400 Bad Request."));
     }
 }

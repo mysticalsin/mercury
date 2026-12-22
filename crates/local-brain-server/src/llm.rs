@@ -24,7 +24,8 @@ pub struct LlmProviderProbe {
     pub models: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+/// It holds a key as typed, so it cannot be printed.
+#[derive(Clone, Deserialize, Default)]
 pub struct LlmConfig {
     pub provider: Option<String>, // rust-local | ollama | lmstudio | anthropic | custom
     pub endpoint: Option<String>,
@@ -45,22 +46,20 @@ pub fn open_registry(root: &Path) -> Result<Registry, String> {
     Registry::open(root, Arc::new(move || load_privacy_settings(&at).model_mode != "cloud_enabled"))
 }
 
+/// Asks only the servers on this computer. Any other provider would get a request, and any program
+/// would be started, each time the settings are opened.
 pub async fn probe_local_llms(registry: &Registry) -> Vec<LlmProviderProbe> {
-    let statuses = registry.statuses().await;
     let mut out = Vec::new();
     for provider in registry.list() {
-        let Some(status) = statuses.iter().find(|status| status.id == provider.id) else { continue };
-        for (id, kind) in &KINDS[..2] {
-            if *kind == provider.kind {
-                out.push(LlmProviderProbe {
-                    id,
-                    name: provider.name.clone(),
-                    endpoint: provider.endpoint.clone(),
-                    online: status.state == agent_engine::registry::State::Connected,
-                    models: status.models.iter().map(|model| model.model.clone()).collect(),
-                });
-            }
-        }
+        let Some((id, _)) = KINDS[..2].iter().find(|(_, kind)| *kind == provider.kind) else { continue };
+        let Some(status) = registry.status(&provider.id).await else { continue };
+        out.push(LlmProviderProbe {
+            id,
+            name: provider.name,
+            endpoint: provider.endpoint,
+            online: status.state == agent_engine::registry::State::Connected,
+            models: status.models.into_iter().map(|model| model.model).collect(),
+        });
     }
     out
 }
