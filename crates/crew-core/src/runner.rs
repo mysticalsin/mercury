@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::entry::clip;
 use crate::extract::filename;
-use crate::jobs::{LOCAL, Scope, finish, proposed, step, validate_job, waiting};
+use crate::jobs::{LOCAL, Scope, UNSUPPORTED, finish, proposed, step, validate_job, waiting};
 use crate::module::{self, Module, Phase, hooks};
 use crate::{
     Ctx, Entry, Error, Next, Result, Store, attention, brain, library, model_run, now, settings, skills, valid,
@@ -377,7 +377,9 @@ fn apply(store: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
         let kind = match proposed(job) {
             "draft" => "Drafts",
             "file" => "Text and code",
-            _ => "Pages",
+            "page" | "brief" => "Pages",
+            // Only the feature that showed any other proposal knows what was approved.
+            _ => return Err(Error::new(422, UNSUPPORTED)),
         };
         let page = library::Page {
             scope,

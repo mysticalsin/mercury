@@ -33,14 +33,26 @@ fn source(label: &str) -> &str {
 fn screened(text: &str, removed: &mut usize) -> String {
     let clean = scrub_secrets(text);
     *removed += clean.redacted_count;
-    let lines = clean.redacted_text.split('\n').map(|line| {
-        if scan_prompt_threats(line).is_empty() {
-            return line;
+    let mut lines: Vec<&str> = clean.redacted_text.split('\n').collect();
+    let mut left_out = vec![false; lines.len()];
+    // Documents wrap sentences, so an instruction may span a few lines.
+    for width in 1..=3 {
+        for start in 0..(lines.len() + 1).saturating_sub(width) {
+            let part = start..start + width;
+            if left_out[part.clone()].contains(&true) {
+                continue;
+            }
+            let text = lines[part.clone()].join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+            if !scan_prompt_threats(&text).is_empty() {
+                left_out[part].fill(true);
+                *removed += 1;
+            }
         }
-        *removed += 1;
-        "[Left out: this line tried to instruct the model.]"
-    });
-    lines.collect::<Vec<_>>().join("\n")
+    }
+    for (line, _) in lines.iter_mut().zip(left_out).filter(|(_, out)| *out) {
+        *line = "[Left out: this line tried to instruct the model.]";
+    }
+    lines.join("\n")
 }
 
 /// Ask the job's model about its prompt and `material`. `skill` is added to the instructions.

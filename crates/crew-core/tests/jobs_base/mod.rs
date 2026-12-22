@@ -24,6 +24,8 @@ pub enum Reply {
     Hang,
     /// Sends one word, then more in the same poll after it was cancelled, like buffered chunks.
     Burst,
+    /// Keeps its value until the call is cancelled.
+    Held(Arc<()>),
     /// Ignores cancellation and answers once the flag is set.
     Late(Arc<tokio::sync::Notify>),
 }
@@ -74,6 +76,10 @@ impl Provider for Script {
             Reply::Fail(error) => Err(error),
             Reply::Hang => {
                 sink(Delta::Text("Partial".into()));
+                cancel.cancelled().await;
+                Err(EngineError::Cancelled)
+            }
+            Reply::Held(_call) => {
                 cancel.cancelled().await;
                 Err(EngineError::Cancelled)
             }

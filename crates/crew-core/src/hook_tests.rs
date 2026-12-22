@@ -3,12 +3,14 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use agent_engine::{EngineError, Provider};
+use agent_engine::{Block, ChatRequest, Delta, EngineError, ModelInfo, Provider, Stop, Turn, Usage};
 use rusqlite::params;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use crate::jobs::{self, Submit, finish, step, waiting};
 use crate::module::{Hook, Module, Next, Phase};
+use crate::store::exists;
 use crate::{Config, Ctx, Entry, Error, Models, Result, Store, Worker, attention, execute, now, uid, valid, worker};
 
 const OWNER: &str = "owner@example.invalid";
@@ -67,7 +69,7 @@ pub static MODULE: Module = Module {
             ..Hook::NONE
         },
         Hook {
-            on: |job| job.text("skillRevision") == "wind",
+            on: |job| job.get("skillRevision")["name"] == "Wind gauge",
             skill: Some(|ctx, job, scope, arg| {
                 let text = format!("{} measured {arg}", scope.agent.text("name"));
                 finish(ctx, job, "completed", &text)?;
@@ -75,7 +77,19 @@ pub static MODULE: Module = Module {
             }),
             ..Hook::NONE
         },
+        Hook {
+            on: |job| job.has("log"),
+            reply: Some(|ctx, job, text| {
+                job.set("log", text);
+                finish(ctx, job, "completed", "Written to the log")
+            }),
+            ..Hook::NONE
+        },
     ],
+    tick: Some(|db, _, _| {
+        assert!(!exists(db, "SELECT 1 FROM entries WHERE kind='gale'", [])?, "gale");
+        Ok(())
+    }),
     literal: Some(|_, _, _, arg| Ok(arg.strip_prefix("fly a ").map(|colour| ("kite", colour.to_string())))),
     attach: Some(|_, job, thread, _, version| {
         valid(version == Some(3), "Open the current page.")?;
@@ -130,6 +144,7 @@ fn fly(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
             LANDED.store(true, Ordering::SeqCst);
             Ok(json!("late"))
         }))),
+        "endless" => Ok(Next::Spawn(Box::pin(std::future::pending()))),
         "storm" => Ok(Next::Spawn(Box::pin(async { Err(Error::new(502, "Too much wind.")) }))),
         "drop" => Ok(Next::Spawn(Box::pin(async { panic!("dropped") }))),
         colour => {
@@ -144,6 +159,37 @@ fn landed(ctx: &Ctx, job: &mut Entry, result: Result<Value>) -> Result<Next> {
     jobs::validate_job(ctx, job)?;
     finish(ctx, job, "completed", &format!("Landed {}", result["landed"].as_str().unwrap_or("late")))?;
     Ok(Next::Rest)
+}
+
+/// Answers every request with the same words.
+struct Echo;
+
+#[async_trait::async_trait]
+impl Provider for Echo {
+    fn name(&self) -> &str {
+        "Echo"
+    }
+    fn on_device(&self) -> bool {
+        true
+    }
+    async fn models(&self) -> std::result::Result<Vec<ModelInfo>, EngineError> {
+        Ok(vec![])
+    }
+    async fn stream(
+        &self,
+        _: &ChatRequest,
+        _: &(dyn Fn(Delta) + Send + Sync),
+        _: &CancellationToken,
+    ) -> std::result::Result<Turn, EngineError> {
+        let blocks = vec![Block::Text { text: "North, 4 knots".into() }];
+        Ok(Turn { blocks, stop: Stop::End, usage: Usage::default() })
+    }
+}
+
+impl Models for Echo {
+    fn provider(&self, _: &str) -> std::result::Result<Arc<dyn Provider>, EngineError> {
+        Ok(Arc::new(Echo))
+    }
 }
 
 struct Offline;
@@ -188,6 +234,10 @@ impl Field {
 
     fn act(&self, op: &str, data: Value) -> Result<Entry> {
         self.store.edit(&self.wid, OWNER, |ctx| ctx.find(execute(ctx, op, data)?["id"].as_str().unwrap()))
+    }
+
+    fn lead(&self) -> Entry {
+        self.store.view(&self.wid, OWNER, |ctx| ctx.find(self.thread.text("target"))).unwrap()
     }
 
     fn send(&self, prompt: &str) -> Entry {
@@ -344,14 +394,56 @@ fn a_feature_replaces_planning_adds_material_and_runs_a_skill() {
     let page = f.change(&f.send("/actions"), json!({"page": "p1"}));
     assert_eq!(f.run(&page).text("result"), "• Please check it.");
     let edit = |ctx: &Ctx| {
-        let skill = ctx.create("skill", json!({"name": "Wind check", "instructions": "x"}), "private")?;
-        ctx.create("activation", json!({"key": skill.id, "enabled": true}), "private")
+        let mut keys = Vec::new();
+        for name in ["Wind gauge", "Wind check"] {
+            let skill = ctx.create("skill", json!({"name": name, "instructions": "x"}), "private")?;
+            ctx.create("activation", json!({"key": skill.id, "enabled": true}), "private")?;
+            keys.push(skill.id);
+        }
+        Ok(keys)
     };
-    let switch = f.store.edit(&f.wid, OWNER, edit).unwrap();
-    let agent = f.store.view(&f.wid, OWNER, |ctx| ctx.find(f.thread.text("target"))).unwrap();
-    f.change(&agent, json!({"skills": [switch.text("key")]}));
+    let keys = f.store.edit(&f.wid, OWNER, edit).unwrap();
+    f.change(&f.lead(), json!({"skills": keys}));
+    assert_eq!(f.run(&f.send("/wind-gauge the hill")).text("result"), "Mercury measured the hill");
     let failed = f.run(&f.send("/wind-check the hill"));
     assert_eq!(failed.text("result"), "This instruction skill needs a connected model.");
+}
+
+#[test]
+fn a_feature_uses_a_models_reply_in_its_own_way() {
+    let mut f = Field::new();
+    f.worker = Worker::new(f.store.clone(), Arc::new(Echo));
+    *f.store.config.models.write().unwrap() = vec!["Echo · wind".into()];
+    f.change(&f.lead(), json!({"model": "Echo · wind"}));
+    let done = f.run(&f.change(&f.send("How is the wind?"), json!({"log": "empty"})));
+    assert_eq!((done.text("log"), done.text("result")), ("North, 4 knots", "Written to the log"));
+}
+
+#[test]
+fn a_panic_in_a_background_check_never_stops_the_dispatcher() {
+    let f = Field::new();
+    f.store.edit(&f.wid, OWNER, |ctx| ctx.create("gale", json!({}), "private")).unwrap();
+    f.worker.start();
+    let job = f.send("/today");
+    for _ in 0..200 {
+        if f.get(&job).has("ended") {
+            return f.worker.stop();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("no run was dispatched");
+}
+
+#[test]
+fn work_cut_off_by_closing_the_app_is_reported_at_the_next_start() {
+    let mut f = Field::new();
+    let job = f.until_claimed(&f.send("/kite endless"));
+    f.worker.stop();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    f.worker.tick(now()).unwrap();
+    assert_eq!(f.get(&job), job);
+    f.worker = Worker::new(f.store.clone(), Arc::new(Offline));
+    assert_eq!(f.run(&job).text("result"), format!("Kite: {}", worker::INTERRUPTED));
 }
 
 #[test]
@@ -384,13 +476,15 @@ fn a_computed_notice_is_counted_among_the_things_that_need_you() {
 }
 
 #[test]
-fn a_child_card_starts_only_while_its_coordinator_runs() {
+fn a_child_card_fails_without_its_coordinator_and_is_never_retried_alone() {
     let f = Field::new();
     let parent = f.send("/today");
     let send = jobs::Send { thread: f.thread.id.clone(), prompt: "/today".into(), ..Default::default() };
     let from = Submit { child_of: parent.id.clone(), ..Default::default() };
     let card = f.store.edit(&f.wid, OWNER, |ctx| jobs::submit(ctx, send, from)).unwrap();
     assert_eq!(card.text("parentJob"), parent.id);
+    let card = f.run(&card);
+    assert_eq!(card.text("result"), "The room stopped working on this card.");
     let failed = f.act("job.retry", json!({"id": card.id})).unwrap_err();
     assert_eq!(failed.message, "Retry the whole workflow from the lead’s receipt.");
 }

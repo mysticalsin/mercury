@@ -2,7 +2,7 @@
 
 mod jobs_base;
 
-use crew_core::{Entry, jobs};
+use crew_core::{Entry, jobs, queueing};
 use jobs_base::{Crew, OTHER, OWNER, rev};
 use serde_json::{Value, json};
 
@@ -121,4 +121,25 @@ fn a_card_fails_when_its_coordinator_is_gone() {
     c.tick();
     let card = c.get(&card);
     assert_eq!((card.text("status"), card.text("result")), ("failed", "The room stopped working on this card."));
+}
+
+#[test]
+fn a_coordinator_holds_its_chat_for_its_own_cards_without_using_a_slot() {
+    let c = Crew::new();
+    let parent = c.send("/today");
+    let parent = c.change(&parent, json!({"status": "running", "phase": "coordinate"}));
+    let next = c.send("/today");
+    let cards: Vec<Entry> = (0..4).map(|_| c.change(&c.send("/today"), json!({"parentJob": parent.id}))).collect();
+    let all = cards.iter().chain([&next]).map(|job| job.id.clone()).collect();
+    let start = || c.store.write(|db| queueing::start(db, &c.store.config, &all)).unwrap();
+    start();
+    assert_eq!(statuses(&c, &cards), ["running", "running", "running", "queued"]);
+    assert_eq!(c.get(&next).text("status"), "queued");
+    assert_eq!(queued(&c.snapshot(&c.wid, OWNER)), [(next.id.clone(), "chat".into())]);
+    for job in [&parent, &cards[0], &cards[1], &cards[2]] {
+        c.change(job, json!({"status": "completed"}));
+    }
+    start();
+    assert_eq!(c.get(&cards[3]).text("result"), "The room stopped working on this card.");
+    assert_eq!(c.get(&next).text("status"), "running");
 }

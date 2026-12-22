@@ -140,3 +140,18 @@ fn a_scheduled_request_expires_after_a_week_and_a_manual_one_stays() {
     assert_eq!(c.get(&manual).text("status"), "waiting");
     assert!(c.items("artifact").is_empty());
 }
+
+#[test]
+fn a_decision_no_feature_can_apply_is_refused_instead_of_saved_as_a_page() {
+    let c = Crew::new();
+    for tool in ["forget", "save", "email"] {
+        let card = c.advance(&c.send("/page Trail | Text"));
+        let card = c.change(&card, json!({"proposal": {"tool": tool, "name": "Trail", "text": "Text"}}));
+        let done = c.approve(&card);
+        assert_eq!(
+            (done.text("status"), done.text("result")),
+            ("failed", "This version of Mercury cannot continue this run.")
+        );
+    }
+    assert!(c.items("artifact").is_empty());
+}

@@ -13,6 +13,7 @@ use crate::{schedules, skills, valid};
 pub const ACTIVE: [&str; 3] = ["queued", "running", "waiting"];
 pub const TERMINAL: [&str; 4] = ["completed", "failed", "cancelled", "denied"];
 pub const LOCAL: &str = "Local tools";
+pub const UNSUPPORTED: &str = "This version of Mercury cannot continue this run.";
 
 pub static MODULE: Module = Module {
     name: "jobs",

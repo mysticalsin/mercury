@@ -61,6 +61,8 @@ impl Pending {
             self.outcome = match self.receiver.try_recv() {
                 Ok(outcome) => Some(outcome),
                 Err(TryRecvError::Empty) => None,
+                // Cut off by [`Worker::stop`]. The next start reports it as interrupted.
+                Err(TryRecvError::Closed) if self.cancel.is_cancelled() => None,
                 Err(TryRecvError::Closed) => Some(Outcome::lost(&self.claim, BROKEN, BROKEN)),
             };
         }
@@ -89,6 +91,11 @@ pub struct Worker {
     state: Mutex<State>,
     stopping: CancellationToken,
     thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// A panic in one feature becomes an error there and never ends the dispatcher.
+fn guarded<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| Err(Error::new(500, BROKEN)))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -163,7 +170,7 @@ impl Worker {
             keep
         });
         for row in rows.iter().filter(|row| row.running) {
-            match self.advance(&mut state.pending, row) {
+            match guarded(|| self.advance(&mut state.pending, row)) {
                 Err(error) if error.ended.is_some() => return Err(error),
                 Err(error) => tracing::error!("A run could not advance: {error}"),
                 Ok(()) => {}
@@ -182,7 +189,7 @@ impl Worker {
             for module in module::all() {
                 let Some(tick) = module.tick else { continue };
                 db.execute_batch("SAVEPOINT module")?;
-                if let Err(error) = tick(db, &self.store.config, now) {
+                if let Err(error) = guarded(|| tick(db, &self.store.config, now)) {
                     tracing::error!("{} could not update: {error}", module.name);
                     db.execute_batch("ROLLBACK TO module")?;
                 }
@@ -211,9 +218,7 @@ impl Worker {
                 return Ok(None);
             }
             db.execute_batch("SAVEPOINT phase")?;
-            let step = catch_unwind(AssertUnwindSafe(|| self.phase(&ctx, &mut job, finished)));
-            let step = step.unwrap_or_else(|_| Err(Error::new(500, BROKEN)));
-            let task = step.or_else(|error| -> Result<_> {
+            let task = guarded(|| self.phase(&ctx, &mut job, finished)).or_else(|error| -> Result<_> {
                 db.execute_batch("ROLLBACK TO phase")?;
                 let mut job = ctx.get(&row.id, "job")?;
                 jobs::finish(&ctx, &mut job, "failed", &error.message)?;
@@ -232,7 +237,7 @@ impl Worker {
     /// Run or complete the job's phase. A returned task starts once this transaction has committed.
     fn phase(&self, ctx: &Ctx, job: &mut Entry, finished: Option<(String, Outcome)>) -> Result<Option<(String, Task)>> {
         let phase = module::phase(job.text("phase"));
-        let phase = phase.ok_or_else(|| Error::new(422, "This version of Mercury cannot continue this run."))?;
+        let phase = phase.ok_or_else(|| Error::new(422, jobs::UNSUPPORTED))?;
         let claim = job.remove("claim").as_str().unwrap_or("").to_string();
         let next = if claim.is_empty() {
             (phase.run)(&self.store, ctx, job)
@@ -270,6 +275,7 @@ impl Worker {
                 });
             }
             Task::Model(request, label) => {
+                let stopped = cancel.clone();
                 let run = Run {
                     store: self.store.clone(),
                     models: self.models.clone(),
@@ -282,7 +288,9 @@ impl Worker {
                 };
                 runtime.spawn(async move {
                     let reply = run.reply().await.map_err(|error| Error::new(502, error.to_string()));
-                    let _ = sender.send(Outcome::Model(reply));
+                    if !stopped.is_cancelled() {
+                        let _ = sender.send(Outcome::Model(reply));
+                    }
                 });
             }
         }
@@ -314,10 +322,10 @@ fn run(worker: &Weak<Worker>, path: PathBuf) {
         let pause = if !locked {
             500
         } else {
-            match worker.tick(now()) {
+            match guarded(|| worker.tick(now())) {
                 Ok(true) => 75,
                 Ok(false) => 220,
-                Err(error) if error.ended.is_some() => return,
+                Err(error) if error.ended.is_some() => return worker.stopping.cancel(),
                 Err(error) => {
                     tracing::error!("Runs paused after a local error: {error}");
                     1000
