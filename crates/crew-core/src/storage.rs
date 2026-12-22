@@ -33,6 +33,7 @@ fn free_space(_: &Path) -> Option<u64> {
     None
 }
 
+/// `database` is any path on the volume to report free space for.
 pub fn measure(ctx: &Ctx, database: &Path) -> Result<Value> {
     let mut sizes = json!({
         "chats": 0, "library": 0, "brain": 0, "other": 0, "uploads": 0, "revisions": 0, "imports": 0,

@@ -149,7 +149,8 @@ fn markdown(item: &Entry) -> Option<String> {
 }
 
 /// Why a build ended without an archive.
-enum Halt {
+#[derive(Debug)]
+pub enum Halt {
     Stopped,
     TooLarge,
     Failed(Error),
@@ -228,11 +229,19 @@ impl Archive<'_> {
     }
 }
 
+/// A finished archive in a temporary file that no path points to.
+#[derive(Debug)]
+pub struct Packed {
+    file: File,
+    records: i64,
+    files: i64,
+}
+
 const README: &str = "# Local data export\n\nPrivate snapshot. Keep this archive safe. Each workspace index links \
     current records to their readable copies. Files and Markdown can include untrusted content. Review before \
     opening.\n";
 
-fn write(store: &Store, owner: &str, limit: u64, stopped: &AtomicBool) -> std::result::Result<(File, i64, i64), Halt> {
+pub fn pack(store: &Store, owner: &str, limit: u64, stopped: &AtomicBool) -> std::result::Result<Packed, Halt> {
     let file = tempfile::tempfile().map_err(disk)?;
     let zip = ZipWriter::new(file.try_clone().map_err(disk)?);
     let mut archive = Archive { zip, file, limit, stopped, records: 0, files: 0 };
@@ -265,59 +274,17 @@ fn write(store: &Store, owner: &str, limit: u64, stopped: &AtomicBool) -> std::r
         return Err(Halt::TooLarge);
     }
     file.rewind().map_err(disk)?;
-    Ok((file, records, files))
+    Ok(Packed { file, records, files })
 }
 
-/// Write one archive and publish it. A build cannot publish over a cancellation, a revocation, a
-/// newer request or another build that already finished.
-fn build(store: &Store, owner: &str, id: &str, limit: u64, stopped: &AtomicBool) -> Result<()> {
-    let result = write(store, owner, limit, stopped);
-    let message = match result {
-        Ok((mut file, records, files)) => {
-            let published = store.write(|db| {
-                let open = "SELECT rowid FROM personal_exports WHERE owner=? AND id=? AND state='preparing'";
-                let row: Option<i64> = db.query_row(open, params![owner, id], |r| r.get(0)).optional()?;
-                let Some(row) = row.filter(|_| !stopped.load(Ordering::Relaxed)) else { return Ok(()) };
-                let (at, size) = (now(), file.metadata().map_err(disk)?.len() as i64);
-                db.execute(
-                    "UPDATE personal_exports SET state='ready',completed=?,expires=?,records=?,files=?,\
-                     archive=zeroblob(?) WHERE rowid=?",
-                    params![at, at + LIFETIME, records, files, size, row],
-                )?;
-                let mut blob = db.blob_open(MAIN_DB, "personal_exports", "archive", row, false)?;
-                std::io::copy(&mut file, &mut blob).map_err(disk)?;
-                Ok(())
-            });
-            match published {
-                Err(error) if error.ended.is_none() => error.message,
-                other => return other,
-            }
-        }
-        Err(Halt::Stopped) => return Ok(()),
-        Err(Halt::Failed(error)) if error.ended.is_some() => return Err(error),
-        Err(Halt::TooLarge) => TOO_LARGE.into(),
-        Err(Halt::Failed(error)) => {
-            tracing::error!("export: {error}");
-            FAILED.into()
-        }
-    };
-    store.write(|db| {
-        db.execute(
-            "UPDATE personal_exports SET state='failed',error=? WHERE id=? AND state='preparing'",
-            params![message, id],
-        )?;
-        Ok(())
-    })
-}
-
-/// Release expired archives, then build the oldest request. Returns whether there was one.
-pub fn step(store: &Store, stamp: i64, limit: u64, stopped: &AtomicBool) -> Result<bool> {
+/// Release expired archives, then claim the oldest request as `(id, owner)`.
+pub fn claim(store: &Store, stamp: i64) -> Result<Option<(String, String)>> {
     let waiting = "SELECT 1 FROM personal_exports WHERE state IN ('queued','preparing') \
                    OR (state='ready' AND expires<=?)";
     if !store.read(|db| exists(db, waiting, [stamp]))? {
-        return Ok(false);
+        return Ok(None);
     }
-    let next = store.write(|db| {
+    store.write(|db| {
         db.execute(
             "UPDATE personal_exports SET state='expired',archive=NULL WHERE state='ready' AND expires<=?",
             [stamp],
@@ -330,10 +297,50 @@ pub fn step(store: &Store, stamp: i64, limit: u64, stopped: &AtomicBool) -> Resu
             db.execute("UPDATE personal_exports SET state='preparing' WHERE id=?", [id])?;
         }
         Ok(next)
-    })?;
-    let Some((id, owner)) = next else { return Ok(false) };
-    build(store, &owner, &id, limit, stopped)?;
-    Ok(true)
+    })
+}
+
+/// Save an archive for download. It cannot overwrite a cancellation, a revocation, a newer request
+/// or a build that already finished.
+pub fn publish(store: &Store, owner: &str, id: &str, mut packed: Packed) -> Result<()> {
+    store.write(|db| {
+        let open = "SELECT rowid FROM personal_exports WHERE owner=? AND id=? AND state='preparing'";
+        let row: Option<i64> = db.query_row(open, params![owner, id], |r| r.get(0)).optional()?;
+        let Some(row) = row else { return Ok(()) };
+        let (at, size) = (now(), packed.file.metadata().map_err(disk)?.len() as i64);
+        db.execute(
+            "UPDATE personal_exports SET state='ready',completed=?,expires=?,records=?,files=?,\
+             archive=zeroblob(?) WHERE rowid=?",
+            params![at, at + LIFETIME, packed.records, packed.files, size, row],
+        )?;
+        let mut blob = db.blob_open(MAIN_DB, "personal_exports", "archive", row, false)?;
+        std::io::copy(&mut packed.file, &mut blob).map_err(disk)?;
+        Ok(())
+    })
+}
+
+/// Build the oldest request. Returns whether there was one.
+pub fn step(store: &Store, stamp: i64, limit: u64, stopped: &AtomicBool) -> Result<bool> {
+    let Some((id, owner)) = claim(store, stamp)? else { return Ok(false) };
+    let result = match pack(store, &owner, limit, stopped) {
+        Err(Halt::Stopped) => return Ok(true),
+        Err(Halt::TooLarge) => Err(Error::new(413, TOO_LARGE)),
+        Err(Halt::Failed(error)) => Err(error),
+        Ok(packed) => publish(store, &owner, &id, packed),
+    };
+    let Err(error) = result else { return Ok(true) };
+    if error.ended.is_some() {
+        return Err(error);
+    }
+    tracing::error!("export: {error}");
+    let message = if error.status == 413 { TOO_LARGE } else { FAILED };
+    store.write(|db| {
+        db.execute(
+            "UPDATE personal_exports SET state='failed',error=? WHERE id=? AND state='preparing'",
+            params![message, id],
+        )?;
+        Ok(true)
+    })
 }
 
 /// Builds requested archives one at a time beside chat and website work.
