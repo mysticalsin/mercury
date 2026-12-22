@@ -15,7 +15,7 @@ use crate::types::*;
 use crate::wire::{call_id, input_text, parse_input, u};
 
 /// Settings that some servers refuse. A request refused because of one is sent again without it.
-const OPTIONAL: [&str; 2] = ["reasoning_effort", "stream_options"];
+const OPTIONAL: [&str; 3] = ["reasoning_effort", "stream_options", "max_tokens"];
 const NOT_CHAT: [&str; 7] = ["embed", "whisper", "tts", "image", "imagine", "moderation", "guard"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,7 +176,9 @@ fn add_calls(calls: &mut Vec<Call>, pieces: &Value) {
 /// OpenRouter sends its reasoning blocks in pieces and wants the whole blocks back.
 fn add_details(details: &mut Vec<Value>, pieces: &Value) {
     for piece in pieces.as_array().into_iter().flatten() {
-        let same = |last: &&mut Value| last["index"] == piece["index"] && last["type"] == piece["type"];
+        let same = |last: &&mut Value| {
+            last.is_object() && last["index"] == piece["index"] && last["type"] == piece["type"]
+        };
         let Some(last) = details.last_mut().filter(same) else {
             details.push(piece.clone());
             continue;
@@ -378,6 +380,15 @@ mod tests {
             json!([{ "index": 0, "function": { "arguments": "{\"at\":\"b\"}" } }]),
         ];
         assert_eq!(joined(&pieces), both);
+    }
+
+    #[test]
+    fn reasoning_in_an_unknown_form_is_kept_as_it_came() {
+        let mut details = Vec::new();
+        for piece in [json!("odd"), json!({ "text": "a" }), json!({ "text": "b" })] {
+            add_details(&mut details, &json!([piece]));
+        }
+        assert_eq!(details, [json!("odd"), json!({ "text": "ab" })]);
     }
 
     #[test]

@@ -137,6 +137,33 @@ async fn each_program_answers_and_can_ask_for_mercury_tools() {
 }
 
 #[tokio::test]
+async fn separate_messages_stay_apart() {
+    let codex = |text: &str| json!({ "type": "item.completed", "item": { "type": "agent_message", "text": text } });
+    let opencode = |text: &str| json!({ "type": "text", "part": { "type": "text", "text": text } });
+    for (command, program, mut events) in answers() {
+        let (at, message): (usize, &dyn Fn(&str) -> Value) = match program {
+            Program::Codex => (4, &codex),
+            Program::OpenCode => (1, &opencode),
+            _ => continue,
+        };
+        events.splice(at..=at, [message("I will check."), message("It is 5.")]);
+        let fake = Fake::new(command, &with_catalog(program, say(&events)));
+        let (turn, heard) = ask(&fake.cli(command, program), &request("Hi")).await;
+        assert_eq!(heard, "I will check.\n\nIt is 5.", "{command}");
+        assert_eq!(turn.unwrap().blocks.last(), Some(&Block::Text { text: heard }), "{command}");
+    }
+}
+
+#[tokio::test]
+async fn a_model_list_in_an_unknown_form_is_an_error() {
+    for odd in ["[]", "7", "{\"models\":[7]}", "{\"models\":7}", "no"] {
+        let fake = Fake::new("codex", &format!("echo '{odd}'"));
+        let error = ask(&fake.cli("codex", Program::Codex), &request("Hi")).await.0.unwrap_err();
+        assert!(error.to_string().contains("does not list its models"), "{odd}: {error}");
+    }
+}
+
+#[tokio::test]
 async fn prompts_stay_out_of_the_command_line_and_the_environment() {
     let words = "secret plan $(touch /tmp/never) `id` ; 'quote\"";
     for (command, program, events) in answers() {

@@ -236,6 +236,9 @@ pub struct Transcript {
     pub pending: Vec<ToolCall>,
     pub steps: u32,
     pub usage: Usage,
+    /// A guess for the answers whose provider did not report any usage. Only the token limit uses it.
+    #[serde(default)]
+    pub unreported: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]

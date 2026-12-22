@@ -357,6 +357,17 @@ async fn step_and_token_limits_end_with_a_clear_message() {
 }
 
 #[tokio::test]
+async fn the_token_limit_holds_when_a_provider_reports_no_usage() {
+    let silent = |n: usize| Turn { usage: Usage::default(), ..calls(&[("1", "look", json!({ "at": n.to_string(), "why": "é".repeat(400) }))]) };
+    let model = script((0..6).map(silent));
+    let mut transcript = begin();
+    let outcome = go(&model, &mut transcript, &Host::default()).await;
+    let Outcome::Failed(EngineError::Limit { message }) = outcome else { panic!("{outcome:?}") };
+    assert!(message.starts_with("Stopped after using about ") && message.ends_with(" tokens, the limit for one run."), "{message}");
+    assert!(transcript.steps < 6 && transcript.usage == Usage::default(), "a guess is not shown as usage: {transcript:?}");
+}
+
+#[tokio::test]
 async fn a_long_result_is_shortened_with_a_note() {
     let model = script([calls(&[("1", "look", at("long"))]), says("ok")]);
     let mut transcript = begin();

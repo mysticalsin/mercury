@@ -18,6 +18,7 @@ use crate::http::is_loopback;
 use crate::ollama::Ollama;
 use crate::openai::OpenAi;
 use crate::types::*;
+use crate::wire::unique;
 
 const FILE: &str = ".rain/providers.json";
 const BETWEEN: &str = " · ";
@@ -378,40 +379,39 @@ impl Registry {
                 Saved { id: id.expect("endless"), kind, name: String::new(), endpoint: endpoint.clone(), enabled: true, order, key: None }
             }
         };
+        let old = entry.key.clone();
         // A saved key belongs to the server it was entered for.
-        if origin(&entry.endpoint) != origin(&endpoint) && entry.key.is_some() && input.key.is_none() {
+        if origin(&entry.endpoint) != origin(&endpoint) {
             entry.key = None;
-            guard::secrets::delete_secret(&account(&entry.id));
         }
         entry.name = name;
         entry.endpoint = endpoint;
         entry.enabled = input.enabled.unwrap_or(entry.enabled);
         match input.key.as_deref().map(str::trim) {
-            Some("") => {
-                entry.key = None;
-                guard::secrets::delete_secret(&account(&entry.id));
-            }
+            Some("") => entry.key = None,
             Some(key) => entry.key = Some(guard::secrets::seal_secret(&self.root, &account(&entry.id), key)?),
             None => {}
         }
+        let new = entry.key.clone();
         let view = Self::view(&entry);
         match at {
             Some(index) => list[index] = entry,
             None => list.push(entry),
         }
-        self.store(list, &mut slot)?;
-        Ok(view)
+        let stored = self.store(list, &mut slot);
+        if old != new {
+            forget(if stored.is_ok() { old } else { new });
+        }
+        stored.map(|()| view)
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
         let mut slot = self.saved.write().expect("providers");
         let mut list = slot.clone();
-        list.retain(|entry| entry.id != id);
-        if list.len() == slot.len() {
-            return Err(invalid("This provider no longer exists."));
-        }
+        let at = list.iter().position(|entry| entry.id == id);
+        let gone = list.remove(at.ok_or_else(|| invalid("This provider no longer exists."))?);
         self.store(list, &mut slot)?;
-        guard::secrets::delete_secret(&account(id));
+        forget(gone.key);
         Ok(())
     }
 
@@ -536,8 +536,15 @@ impl Registry {
     }
 }
 
+/// The keychain is shared by every workspace on this computer, so each key gets a place of its own.
 fn account(id: &str) -> String {
-    format!("model_provider_{id}")
+    format!("model_provider_{id}_{}", unique())
+}
+
+fn forget(key: Option<String>) {
+    if let Some(account) = key.as_deref().and_then(|key| key.strip_prefix("keychain:")) {
+        guard::secrets::delete_secret(account);
+    }
 }
 
 fn count(models: usize) -> String {
@@ -579,6 +586,14 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
             Err(EngineError::Cancelled)
         }
+    }
+
+    /// The keychain belongs to the whole computer. A second workspace with its own "Custom" server
+    /// must not replace the key that the first one sends to another server.
+    #[test]
+    fn every_saved_key_has_a_place_of_its_own() {
+        assert_ne!(account("custom"), account("custom"));
+        assert!(account("custom").starts_with("model_provider_custom_"));
     }
 
     /// A status check that started before a change must not bring the old address or key back.

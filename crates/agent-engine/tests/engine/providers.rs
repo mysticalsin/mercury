@@ -1,8 +1,10 @@
+use std::panic::AssertUnwindSafe;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use agent_engine::compat::{Compat, Flavor};
 use agent_engine::*;
+use futures::FutureExt;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -108,6 +110,49 @@ async fn damaged_tool_input_is_kept_as_text_and_never_run_as_an_object() {
         let input = turn.blocks.iter().find_map(|b| if let Block::ToolUse { input, .. } = b { Some(input) } else { None });
         assert!(input.unwrap().as_str().unwrap().ends_with("Zü"), "{}", case.name);
     }
+}
+
+/// Every place in a value, as JSON pointers.
+fn places(value: &Value, at: &str, out: &mut Vec<String>) {
+    match value {
+        Value::Object(fields) => fields.iter().for_each(|(name, inner)| places(inner, &format!("{at}/{name}"), out)),
+        Value::Array(list) => list.iter().enumerate().for_each(|(index, inner)| places(inner, &format!("{at}/{index}"), out)),
+        _ => {}
+    }
+    out.push(at.into());
+}
+
+/// A server can send anything. Whatever it is, the answer or an error comes back.
+#[tokio::test]
+async fn no_event_can_bring_mercury_down() {
+    let mut crashed = Vec::new();
+    for case in shapes::all() {
+        let end = if case.call.contains("\n\n") { "\n\n" } else { "\n" };
+        let events: Vec<&str> = case.call.split_terminator(end).collect();
+        let mock = case.mock([ok("")]).await;
+        let provider = (case.make)(&mock.url);
+        for (index, event) in events.iter().enumerate() {
+            let start = event.find('{').unwrap_or(event.len());
+            let Ok(whole) = serde_json::from_str::<Value>(&event[start..]) else { continue };
+            let mut found = Vec::new();
+            places(&whole, "", &mut found);
+            for place in found {
+                for wrong in [json!("x"), json!(u64::MAX)] {
+                    let mut damaged = whole.clone();
+                    *damaged.pointer_mut(&place).unwrap() = wrong;
+                    let mut all: Vec<String> = events.iter().map(|event| event.to_string()).collect();
+                    // Twice, because the second one meets what the first one left behind.
+                    all[index] = format!("{0}{damaged}{end}{0}{damaged}", &event[..start]);
+                    mock.on(case.path, [ok(all.join(end) + end)]);
+                    let answer = async { provider.stream(&hello(), &|_| {}, &CancellationToken::new()).await };
+                    if AssertUnwindSafe(answer).catch_unwind().await.is_err() {
+                        crashed.push(format!("{}: {damaged}", case.name));
+                    }
+                }
+            }
+        }
+    }
+    assert!(crashed.is_empty(), "{} crashes, such as {:#?}", crashed.len(), &crashed[..crashed.len().min(5)]);
 }
 
 #[tokio::test]
@@ -395,10 +440,11 @@ async fn compatible_servers_get_plain_chat_messages() {
 async fn compatible_servers_may_refuse_optional_settings() {
     let case = shapes::case("Compatible");
     let refusal = |field: &str| fail(422, json!({ "detail": [{ "type": "extra_forbidden", "loc": ["body", field] }] }).to_string());
-    let mock = case.mock([refusal("reasoning_effort"), refusal("stream_options"), ok(case.text.clone())]).await;
+    let too_large = fail(400, r#"{"error":{"message":"max_tokens is too large: 16000. This model supports at most 8192."}}"#);
+    let mock = case.mock([refusal("reasoning_effort"), refusal("stream_options"), too_large, ok(case.text.clone())]).await;
     stream(&case, &mock, &hello()).await.0.unwrap();
-    let last = &mock.seen(case.path)[2].body;
-    assert!(last.get("reasoning_effort").is_none() && last.get("stream_options").is_none());
+    let last = &mock.seen(case.path)[3].body;
+    assert!(["reasoning_effort", "stream_options", "max_tokens"].iter().all(|field| last.get(field).is_none()));
 
     let mock = case.mock([fail(422, r#"{"detail":"messages is wrong"}"#)]).await;
     assert!(stream(&case, &mock, &hello()).await.0.unwrap_err().to_string().contains("messages is wrong"));

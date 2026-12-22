@@ -187,6 +187,10 @@ impl Cli {
         EngineError::Provider { provider: self.name.clone(), message, retryable }
     }
 
+    fn unlisted(&self) -> EngineError {
+        self.fail("this version does not list its models. Update it", false)
+    }
+
     fn signed_out(&self) -> EngineError {
         EngineError::SignIn { provider: self.name.clone(), command: self.program.sign_in().into() }
     }
@@ -337,9 +341,10 @@ impl Cli {
         self.catalog
             .get_or_try_init(|| async {
                 let (_, out) = self.lookup(&["debug", "models"], "").await?;
-                let mut catalog: Value = serde_json::from_str(&out)
-                    .map_err(|_| self.fail("this version does not list its models. Update it", false))?;
-                for model in catalog["models"].as_array_mut().into_iter().flatten() {
+                let mut catalog: Value = serde_json::from_str(&out).unwrap_or_default();
+                let models = catalog.get_mut("models").and_then(Value::as_array_mut);
+                let models = models.filter(|list| list.iter().all(Value::is_object));
+                for model in models.ok_or_else(|| self.unlisted())? {
                     for (field, value) in [
                         ("apply_patch_tool_type", Value::Null),
                         ("shell_type", json!("disabled")),
@@ -399,7 +404,7 @@ impl Cli {
             }
         }
         if out.is_empty() {
-            return Err(self.fail("this version does not list its models. Update it", false));
+            return Err(self.unlisted());
         }
         Ok(out)
     }
@@ -523,6 +528,7 @@ struct Progress {
     model: String,
     usage: Usage,
     stop: Option<Stop>,
+    spoke: bool,
     finished: bool,
     /// The latest failure the program mentioned. It counts only if no answer follows.
     trouble: String,
@@ -536,6 +542,14 @@ enum Said {
     /// It reached for a tool of its own although it was given none.
     Acted(String),
     Failed(EngineError),
+}
+
+impl Progress {
+    /// For programs that send each message whole and in order. Nothing else keeps them apart.
+    fn message(&mut self, text: &Value) -> Said {
+        let gap = if std::mem::replace(&mut self.spoke, true) { "\n\n" } else { "" };
+        Said::Text(format!("{gap}{}", text.as_str().unwrap_or_default()))
+    }
 }
 
 impl Cli {
@@ -600,7 +614,7 @@ impl Cli {
                 "item.started" | "item.updated" | "item.completed" => {
                     let item = &event["item"];
                     match item["type"].as_str().unwrap_or_default() {
-                        "agent_message" if kind == "item.completed" => return Said::Text(text(&item["text"])),
+                        "agent_message" if kind == "item.completed" => return progress.message(&item["text"]),
                         "reasoning" if kind == "item.completed" => return Said::Thinking(text(&item["text"])),
                         "error" => {
                             let message = text(&item["message"]);
@@ -657,7 +671,7 @@ impl Cli {
                 _ => {}
             },
             Program::OpenCode => match kind {
-                "text" => return Said::Text(text(&event["part"]["text"])),
+                "text" => return progress.message(&event["part"]["text"]),
                 "reasoning" => return Said::Thinking(text(&event["part"]["text"])),
                 "tool_use" => return Said::Acted(text(&event["part"]["tool"])),
                 "step_finish" => {
