@@ -49,6 +49,7 @@ Write down the number of any step that does not match. That is enough to start o
 
 24. Click a web link in a chat. It opens in your default browser and Mercury stays where it was.
 25. Download a file from Mercury. A message says it was saved and offers Show in Finder. Finder opens with the file selected.
+26. In the Mercury section open Connections, MCP Clients, and connect Claude Desktop. Quit and open Claude Desktop, then ask it what is in your Mercury notes. It answers from them, and no second Mercury window opens.
 
 ## Needs the interface first
 
