@@ -12,7 +12,7 @@ GitLab, Metabase, Greenhouse and HiBob also offer a key as a second way in, and 
 
 ## What was checked, and what was not
 
-Checked on 22 December 2026 with `cargo run -p app-directory --example live_check`. It uses the same directory and the same client as Mercury, sends no real credential and never registers a client. A second reader compared the addresses of more than 40 apps with the pages of their vendors.
+Checked on 22 December 2026 with `cargo run -p app-directory --example live_check`. It uses the same directory and the same client as Mercury, sends no real credential and never registers a client. A second reader compared every address with the pages of its vendor: 76 of the 89 ways in show it word for word, and the others were checked on further pages of the same vendor or are listed below.
 
 - For a sign-in: the server refuses a call without a token, and its metadata has a matching issuer, PKCE with S256 and a registration address. Apps that need your own client are not expected to register one.
 - For a key: the request that proves a credential is refused without one.
@@ -29,11 +29,11 @@ Two apps have no result:
 
 Apps at a person's own address were checked against a public address of the vendor. GitLab (self-managed) was checked on gitlab.com, which runs the same software.
 
-Documentation that did not open for an automated reader. The facts come from excerpts in search results and from the live answers below: Superhuman, Coda (now called Superhuman Docs), Recharge, Salesforce, Kustomer and the HiBob page about its MCP server. The ActiveCampaign page confirms a remote server and shows its own customers an address in Settings > Developer. The address here is the one its sign-in metadata names. The PostHog page was read as the source file in its repository.
+Documentation that did not open for an automated reader. The facts come from excerpts in search results and from the live answers below: Superhuman, Coda (now called Superhuman Docs), Recharge, Salesforce and Kustomer. Recharge also published its address in the MCP registry under its own domain. The ActiveCampaign page confirms a remote server and shows its own customers an address in Settings > Developer. The address here comes from the entry ActiveCampaign published in the MCP registry under its own domain and from its sign-in metadata. The PostHog page was read as the source file in its repository.
 
 ## What the vendor asks for first
 
-- **An administrator has to allow it:** Ashby, Braze, Customer.io, GitLab (depending on the group), GitLab (self-managed), Greenhouse, HiBob, incident.io, Klaviyo, Kustomer, Mixpanel (accounts created before August 2026), Pendo, Salesforce and Teamtailor. Atlassian organizations can limit which clients may connect. Datadog has a list of allowed redirect addresses and does not say whether an address on this computer needs an entry.
+- **An administrator has to allow it:** ActiveCampaign, Ashby, Braze, Customer.io, GitLab (depending on the group), GitLab (self-managed), Greenhouse, HiBob, incident.io, Klaviyo, Kustomer, Mixpanel (accounts created before August 2026), Pendo, Salesforce and Teamtailor. Atlassian organizations can limit which clients may connect. Datadog has a list of allowed redirect addresses and does not say whether an address on this computer needs an entry.
 - **Known clients only:** HiBob lists ChatGPT, Claude and Cursor as supported. Its metadata offers registration to anyone, but nobody has signed in with Mercury yet. The API service user is the other way in.
 - **A certain plan or program:** Superhuman (Business), Luma (Plus), Greenhouse (Core, Plus or Pro), Instantly (Outbound or Bundle), incident.io (Team, Pro or Enterprise), Recharge (early adopters).
 - **A registered client:** Gmail, Google Calendar, Google Drive, Google Search Console, Google Analytics, Outlook, X and Salesforce have no way for an app to register itself. Dropbox has one, but its documentation admits only the clients it knows and sends everyone else to their own app.
@@ -109,7 +109,7 @@ Apps on a private network address, such as GitLab on 10.0.0.5, are refused. The 
 | Recharge | Sign in | `https://mcp.rechargeapps.com/mcp` | 401 that names its metadata, sign-in at recharge-auth.rechargeapps.com, PKCE S256, registers clients | yes | <https://support.getrecharge.com/hc/en-us/articles/43339934359319-Recharge-Analytics-MCP-Early-Adopter-Program> |
 | Greenhouse | Sign in | `https://mcp.greenhouse.io/mcp` | 401 that names its metadata, sign-in at auth.greenhouse.io, PKCE S256, registers clients | yes | <https://support.greenhouse.io/hc/en-us/articles/52096319906971-Set-up-Greenhouse-MCP-with-supported-AI-tools> |
 | Greenhouse | Harvest V3 credentials | `https://harvest.greenhouse.io/` | 401, token address refuses an unknown client | yes | <https://harvestdocs.greenhouse.io/docs/authentication> |
-| HiBob | Sign in | `https://mcp.hibob.com/mcp/public` | 401 that names its metadata, sign-in at mcp.hibob.com, PKCE S256, registers clients | yes | <https://apidocs.hibob.com/changelog/developer-docs-update-bob-mcp-server-now-uses-oauth> |
+| HiBob | Sign in | `https://mcp.hibob.com/mcp/public` | 401 that names its metadata, sign-in at mcp.hibob.com, PKCE S256, registers clients | yes | <https://apidocs.hibob.com/docs/hibob-mcp-connector> |
 | HiBob | API service user | `https://api.hibob.com/v1` | 401 | yes | <https://apidocs.hibob.com/reference/authorization> |
 | Lattice | API key | `https://api.latticehq.com/` | 401 (Bearer) | yes | <https://developers.lattice.com/reference/authentication> |
 | Teamtailor | Sign in | `https://mcp.teamtailor.com/mcp` | 401 that names its metadata, sign-in at mcp.teamtailor.com, PKCE S256, registers clients | yes | <https://support.teamtailor.com/en/articles/15842409> |

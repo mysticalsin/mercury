@@ -98,6 +98,13 @@ async fn a_request_carries_the_credential_and_hides_it_in_the_answer() {
 }
 
 #[tokio::test]
+async fn a_name_and_password_are_hidden_the_way_they_travel() {
+    let (_vendor, _dir, apps, connection) = keyed("basic").await;
+    let answer = get(&apps, &connection, "/headers").await.unwrap();
+    assert_eq!(answer.body, "Basic [hidden]");
+}
+
+#[tokio::test]
 async fn requests_stay_on_the_apps_hosts() {
     let (vendor, _dir, apps, connection) = keyed("key").await;
     let before = vendor.mock().seen.len();

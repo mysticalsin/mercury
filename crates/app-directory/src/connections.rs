@@ -4,16 +4,17 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use agent_engine::{Risk, ToolReply, ToolSpec};
-use futures::future::BoxFuture;
+use futures::FutureExt;
+use futures::future::{BoxFuture, Shared};
 use reqwest::Method as Verb;
-use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap};
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::task::JoinHandle;
+use tokio::task::AbortHandle;
 use url::Url;
 
 use crate::directory::{Auth, Catalog, Field, FieldKind, Kind, Method, Values, bearer, one, parse};
@@ -57,6 +58,9 @@ pub enum Place {
     Command {
         program: String,
         args: Vec<String>,
+        /// An argument carries a key, so all of them are sealed and `args` shows the rest.
+        #[serde(default)]
+        sealed: bool,
     },
 }
 
@@ -91,6 +95,9 @@ struct Record {
 struct Secrets {
     #[serde(default)]
     values: Values,
+    /// Arguments of a program, when one of them is a key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    args: Vec<String>,
     #[serde(default)]
     grant: Option<Grant>,
 }
@@ -133,6 +140,7 @@ struct Draft {
     place: Place,
     method: Method,
     values: Values,
+    args: Vec<String>,
 }
 
 /// What one request needs, with the credential applied.
@@ -154,11 +162,21 @@ struct Live {
     tools: Mutex<Option<(Instant, Listing)>>,
 }
 
+/// A sign-in that is open in the browser. It stays listed while someone waits for it.
+#[derive(Clone)]
 struct Flow {
     owner: String,
     name: String,
-    redirect: String,
-    work: JoinHandle<Result<Connection>>,
+    port: Option<u16>,
+    stop: AbortHandle,
+    done: Shared<BoxFuture<'static, Result<Connection>>>,
+}
+
+impl Flow {
+    async fn end(self) {
+        self.stop.abort();
+        let _ = self.done.await;
+    }
 }
 
 pub struct Settings {
@@ -188,6 +206,7 @@ impl Settings {
 }
 
 pub struct Apps {
+    me: Weak<Self>,
     settings: Settings,
     http: Arc<Http>,
     files: Mutex<()>,
@@ -199,7 +218,8 @@ impl Apps {
     pub fn open(settings: Settings) -> Result<Arc<Self>> {
         let mut http = Http::new(&settings.name, settings.limits)?;
         http.on_device_only = settings.on_device_only.clone();
-        Ok(Arc::new(Self {
+        Ok(Arc::new_cyclic(|me| Self {
+            me: me.clone(),
             settings,
             http: Arc::new(http),
             files: Mutex::default(),
@@ -248,6 +268,7 @@ impl Apps {
             place,
             method,
             values,
+            args: Vec::new(),
         })
         .await
     }
@@ -289,18 +310,12 @@ impl Apps {
                 sealed,
             },
             values,
+            args: Vec::new(),
         };
         let open = matches!(auth, Auth::None);
         match self.start(draft(auth, values)).await {
             Err(Error::SignIn(_)) if open => {
-                let auth = Auth::Oauth {
-                    own_client: false,
-                    endpoints: None,
-                    scopes: Vec::new(),
-                    extra: BTreeMap::new(),
-                    redirect: None,
-                };
-                self.start(draft(auth, Values::from_iter(whole))).await
+                self.start(draft(browser(), Values::from_iter(whole))).await
             }
             other => other,
         }
@@ -335,14 +350,18 @@ impl Apps {
             },
             self.http.work,
         );
+        let shown = readable(args);
+        let sealed = shown != args;
         let secrets = Secrets {
             values: env.clone(),
+            args: if sealed { args.into() } else { Vec::new() },
             grant: None,
         };
         let tools = client.tools().await.map_err(|e| quiet(e, &secrets))?;
         let place = Place::Command {
             program: program.into(),
-            args: args.into(),
+            args: shown,
+            sealed,
         };
         let draft = Draft {
             id: None,
@@ -351,6 +370,7 @@ impl Apps {
             method: custom("", Auth::None, false),
             place,
             values: secrets.values,
+            args: secrets.args,
         };
         let connection = self.store(draft, None, None).await?;
         let live = self.live(&connection.id);
@@ -383,15 +403,37 @@ impl Apps {
         let Connection {
             owner, name, place, ..
         } = record.connection;
-        self.start(Draft {
+        let draft = |method: Method, place: Place| Draft {
             id: Some(id.into()),
-            owner,
-            name,
+            owner: owner.clone(),
+            name: name.clone(),
             place,
             method,
-            values,
-        })
-        .await
+            values: values.clone(),
+            args: Vec::new(),
+        };
+        // It lists its tools to anyone, but asked for a sign-in when one ran.
+        if let Place::Server {
+            url,
+            auth: Auth::None,
+            sealed,
+        } = &place
+            && record.connection.status == Status::NeedsSignIn
+        {
+            let place = Place::Server {
+                url: url.clone(),
+                auth: browser(),
+                sealed: *sealed,
+            };
+            match self
+                .start(draft(custom(url, browser(), *sealed), place))
+                .await
+            {
+                Err(Error::Refused(_)) => {}
+                other => return other,
+            }
+        }
+        self.start(draft(method, place)).await
     }
 
     async fn start(self: &Arc<Self>, draft: Draft) -> Result<Started> {
@@ -486,7 +528,8 @@ impl Apps {
         let url = oauth::authorize_url(&request).await?;
         self.allow(&draft.name, &url)?;
         let id = uid();
-        let flow = (draft.owner.clone(), draft.name.clone(), redirect.clone());
+        let (owner, name) = (draft.owner.clone(), draft.name.clone());
+        let port = port(&redirect);
         let (apps, base) = (self.clone(), base.clone());
         let work = tokio::spawn(async move {
             let request = Request {
@@ -518,15 +561,17 @@ impl Apps {
             }
             done
         });
-        self.flows.lock().expect("flows").insert(
-            id.clone(),
-            Flow {
-                owner: flow.0,
-                name: flow.1,
-                redirect: flow.2,
-                work,
-            },
-        );
+        let flow = Flow {
+            owner,
+            name,
+            port,
+            stop: work.abort_handle(),
+            done: work
+                .map(|w| w.unwrap_or_else(|_| refuse("This sign-in was cancelled.")))
+                .boxed()
+                .shared(),
+        };
+        self.flows.lock().expect("flows").insert(id.clone(), flow);
         Ok(SignIn {
             id,
             url: url.into(),
@@ -535,50 +580,44 @@ impl Apps {
 
     /// A person who closed the page and starts over must not find the port taken.
     async fn make_room(&self, draft: &Draft, redirect: Option<&str>) {
+        let taken = redirect.and_then(port);
         let old: Vec<Flow> = {
             let mut flows = self.flows.lock().expect("flows");
             let ids: Vec<String> = flows
                 .iter()
                 .filter(|(_, f)| {
                     (f.owner == draft.owner && f.name == draft.name)
-                        || redirect == Some(f.redirect.as_str())
+                        || (taken.is_some() && taken == f.port)
                 })
                 .map(|(id, _)| id.clone())
                 .collect();
             ids.iter().filter_map(|id| flows.remove(id)).collect()
         };
         for flow in old {
-            flow.work.abort();
-            let _ = flow.work.await;
+            flow.end().await;
         }
+    }
+
+    fn flow(&self, owner: &str, sign_in: &str) -> Result<Flow> {
+        let flows = self.flows.lock().expect("flows");
+        flows
+            .get(sign_in)
+            .filter(|f| f.owner == owner)
+            .cloned()
+            .ok_or(Error::Missing)
     }
 
     /// Waits until the person is done in the browser. The connection is stored even if nobody waits.
     pub async fn finish(&self, owner: &str, sign_in: &str) -> Result<Connection> {
-        let flow = {
-            let mut flows = self.flows.lock().expect("flows");
-            flows
-                .get(sign_in)
-                .filter(|f| f.owner == owner)
-                .ok_or(Error::Missing)?;
-            flows.remove(sign_in).ok_or(Error::Missing)?
-        };
-        flow.work
-            .await
-            .unwrap_or_else(|_| refuse("This sign-in was cancelled."))
+        let done = self.flow(owner, sign_in)?.done.await;
+        self.flows.lock().expect("flows").remove(sign_in);
+        done
     }
 
     pub async fn cancel(&self, owner: &str, sign_in: &str) -> Result<()> {
-        let flow = {
-            let mut flows = self.flows.lock().expect("flows");
-            flows
-                .get(sign_in)
-                .filter(|f| f.owner == owner)
-                .ok_or(Error::Missing)?;
-            flows.remove(sign_in).ok_or(Error::Missing)?
-        };
-        flow.work.abort();
-        let _ = flow.work.await;
+        let flow = self.flow(owner, sign_in)?;
+        self.flows.lock().expect("flows").remove(sign_in);
+        flow.end().await;
         Ok(())
     }
 
@@ -587,6 +626,7 @@ impl Apps {
         let secrets = Secrets {
             values: draft.values.clone(),
             grant: grant.clone(),
+            ..Secrets::default()
         };
         let access = access(&draft.method, &Values::new(), &secrets)?;
         let (account, client, tools) = match draft.method.kind {
@@ -644,6 +684,7 @@ impl Apps {
                 &id,
                 Secrets {
                     values: hidden,
+                    args: draft.args,
                     grant,
                 },
             )
@@ -1067,17 +1108,22 @@ impl Apps {
         record: &Record,
         work: impl Fn(Arc<mcp::Client>) -> BoxFuture<'static, Result<T>>,
     ) -> Result<T> {
-        if let Place::Command { program, args } = &record.connection.place {
+        if let Place::Command {
+            program,
+            args,
+            sealed,
+        } = &record.connection.place
+        {
             let live = self.live(&record.connection.id);
             let known = live.client.lock().expect("client").clone();
             let client = match known {
                 Some(client) => client,
                 None => {
-                    let env = self.secrets(record).await?.values;
+                    let secrets = self.secrets(record).await?;
                     let command = mcp::Command {
                         program: program.clone(),
-                        args: args.clone(),
-                        env,
+                        args: if *sealed { secrets.args } else { args.clone() },
+                        env: secrets.values,
                     };
                     live.client
                         .lock()
@@ -1148,7 +1194,16 @@ impl Apps {
     }
 
     /// The credential, renewed when it is about to end or when it equals `stale`.
+    /// Runs on its own, because a renewed token that is not stored is lost when the caller gives up.
     async fn access(&self, record: &Record, stale: Option<&str>) -> Result<Access> {
+        let me = self.me.upgrade().ok_or(Error::Missing)?;
+        let (record, stale) = (record.clone(), stale.map(String::from));
+        tokio::spawn(async move { me.current(&record, stale.as_deref()).await })
+            .await
+            .map_err(|e| Error::Storage(e.to_string()))?
+    }
+
+    async fn current(&self, record: &Record, stale: Option<&str>) -> Result<Access> {
         let method = self.method(&record.connection)?;
         let id = &record.connection.id;
         let live = self.live(id);
@@ -1342,7 +1397,7 @@ impl Draft {
     fn explain(&self, error: Error) -> Error {
         let secrets = Secrets {
             values: self.values.clone(),
-            grant: None,
+            ..Secrets::default()
         };
         quiet(not_accepted(&self.name, error), &secrets)
     }
@@ -1350,8 +1405,18 @@ impl Draft {
 
 impl Access {
     fn secrets(&self) -> Secrets {
+        let mut values = self.values.clone();
+        // The same secret in the form it travels in.
+        let sent = self
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok());
+        if let Some(pair) = sent.and_then(|v| v.strip_prefix("Basic ")) {
+            values.insert("basic".into(), pair.into());
+        }
         Secrets {
-            values: self.values.clone(),
+            values,
+            args: Vec::new(),
             grant: self.token.clone().map(|access| Grant {
                 access,
                 ..Grant::default()
@@ -1402,6 +1467,85 @@ fn shown(url: &Url) -> String {
         .fold(plain.to_string(), |text, key| text.replace(key, "…"))
 }
 
+/// The parts of a program's argument that can be a key. `before` is the argument in front of it.
+fn private(before: &str, arg: &str) -> Vec<String> {
+    let named = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        ["token", "key", "secret", "pass", "auth", "credential"]
+            .iter()
+            .any(|word| name.contains(word))
+    };
+    // "Bearer" in front of a token is no secret, and an answer may repeat the token without it.
+    let bare = |value: &str| {
+        let value = value.trim();
+        let schemes = ["Bearer ", "Basic ", "Token "];
+        let found = schemes.iter().find_map(|s| value.strip_prefix(s));
+        found.unwrap_or(value).to_string()
+    };
+    if before.starts_with('-') && !before.contains('=') && !arg.starts_with('-') {
+        if before == "-H" || before.ends_with("header") {
+            return vec![bare(arg.split_once(':').map_or(arg, |(_, value)| value))];
+        }
+        if named(before) {
+            return vec![bare(arg)];
+        }
+    }
+    if let Some((_, rest)) = arg.split_once("://") {
+        let (place, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let mut steps = place.split('/');
+        let user = steps.next().and_then(|a| a.rsplit_once('@'));
+        let (user, password) = user.map_or(("", ""), |(u, _)| u.split_once(':').unwrap_or((u, "")));
+        return query
+            .split(['&', '#'])
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(_, value)| value)
+            .chain(steps.chain([user]).filter(|step| step.len() >= 20))
+            .chain([password])
+            .map(String::from)
+            .collect();
+    }
+    for mark in [": ", "="] {
+        if let Some((name, value)) = arg.split_once(mark)
+            && named(name)
+        {
+            return vec![bare(value)];
+        }
+    }
+    // Long, mixed and without the marks of a path or a package: nothing a person would type.
+    arg.split(['=', ':', ',', ' '])
+        .filter(|word| {
+            let has = |test: fn(&char) -> bool| word.chars().any(|c| test(&c));
+            let plain = word
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            let hex = word.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+            let mixed = has(char::is_ascii_uppercase) && has(char::is_ascii_lowercase);
+            plain && word.len() >= 20 && has(char::is_ascii_digit) && (hex || mixed)
+        })
+        .map(String::from)
+        .collect()
+}
+
+/// The parts that can be a key in all arguments, one list per argument.
+fn typed(args: &[String]) -> impl Iterator<Item = Vec<String>> {
+    let before = std::iter::once("").chain(args.iter().map(String::as_str));
+    args.iter()
+        .zip(before)
+        .map(|(arg, before)| private(before, arg))
+}
+
+/// Arguments without anything that can be a key.
+fn readable(args: &[String]) -> Vec<String> {
+    args.iter()
+        .zip(typed(args))
+        .map(|(arg, keys)| {
+            keys.iter()
+                .filter(|key| !key.is_empty())
+                .fold(arg.clone(), |text, key| text.replace(key, "…"))
+        })
+        .collect()
+}
+
 fn hide(mut text: String, secrets: &Secrets) -> String {
     let grant = secrets
         .grant
@@ -1420,11 +1564,13 @@ fn hide(mut text: String, secrets: &Secrets) -> String {
         .and_then(|a| Url::parse(a).ok())
         .map(|a| keys(&a))
         .unwrap_or_default();
+    let typed: Vec<String> = typed(&secrets.args).flatten().collect();
     for secret in secrets
         .values
         .values()
         .chain(grant)
         .chain(&inside)
+        .chain(&typed)
         .filter(|s| s.len() >= 8)
     {
         if text.contains(secret.as_str()) {
@@ -1480,6 +1626,17 @@ fn not_accepted(name: &str, error: Error) -> Error {
     match error {
         Error::Unauthorized(_) | Error::SignIn(_) => Error::SignIn(name.into()),
         other => other,
+    }
+}
+
+/// The usual sign-in in the browser, where Mercury registers itself.
+fn browser() -> Auth {
+    Auth::Oauth {
+        own_client: false,
+        endpoints: None,
+        scopes: Vec::new(),
+        extra: BTreeMap::new(),
+        redirect: None,
     }
 }
 
@@ -1562,6 +1719,11 @@ fn remember(live: &Live, connection: &Connection, tools: Vec<Tool>) -> Listing {
     found
 }
 
+/// The fixed port of a redirect address. Zero means any free one.
+fn port(redirect: &str) -> Option<u16> {
+    parse(redirect).ok()?.port().filter(|p| *p != 0)
+}
+
 fn uid() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
@@ -1602,6 +1764,7 @@ mod tests {
             place: Place::Command {
                 program: "x".into(),
                 args: vec![],
+                sealed: false,
             },
             account: None,
             status: Status::Connected,

@@ -63,7 +63,10 @@ pub(crate) fn locate(base: &Url, hosts: &[String], path: &str, query: &Values) -
     let (root, path) = match path.strip_prefix("https://") {
         Some(rest) => {
             let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-            if !hosts.iter().any(|h| h == host) {
+            // The same name at another port is another service.
+            let own = base.host_str() == Some(host);
+            let near = own && (base.scheme() != "https" || base.port().is_some());
+            if near || !hosts.iter().any(|h| h == host) {
                 return refuse(format!(
                     "This connection may only reach {}.",
                     hosts.join(", ")
@@ -253,6 +256,25 @@ mod tests {
             "/a%00",
         ] {
             assert!(at(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn another_service_on_the_same_computer_is_another_host() {
+        for (base, other) in [
+            (
+                "https://git.example.com:8443/api",
+                "https://git.example.com/api",
+            ),
+            ("http://localhost:3000", "https://localhost/"),
+        ] {
+            let base = Url::parse(base).unwrap();
+            let hosts = [base.host_str().unwrap().to_string()];
+            assert!(
+                locate(&base, &hosts, other, &Values::new()).is_err(),
+                "{other}"
+            );
+            assert!(locate(&base, &hosts, "/x", &Values::new()).is_ok());
         }
     }
 
