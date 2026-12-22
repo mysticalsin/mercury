@@ -661,7 +661,8 @@ async fn disconnect_ends_the_program() {
     let apps = vendor.apps(dir.path());
     let connection = local(&apps, "modern", &[]).await.unwrap();
     let pid = see(&apps, &connection).await["pid"].clone();
-    let alive = || std::path::Path::new(&format!("/proc/{pid}/cmdline")).exists();
+    let signal = || std::process::Command::new("kill").args(["-0", &pid.to_string()]).output().unwrap();
+    let alive = || signal().status.success();
     assert!(alive());
     apps.disconnect("me", &connection.id).await.unwrap();
     assert!(!alive());

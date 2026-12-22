@@ -512,7 +512,7 @@ async fn mcp(
                 json!({ "content": [{ "type": "text", "text": "sign in" }], "isError": true });
             return Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })).into_response();
         }
-        let asks = !mock.lists_to_anyone && !(mock.asks_late && method != "tools/call");
+        let asks = !(mock.lists_to_anyone || mock.asks_late && method != "tools/call");
         if !known && asks {
             let challenge = format!(
                 "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"tools\"",

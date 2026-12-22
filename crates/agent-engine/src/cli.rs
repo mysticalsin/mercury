@@ -167,7 +167,17 @@ impl Group {
     fn end(&mut self) {
         #[cfg(unix)]
         if let Some(pid) = self.id.take().and_then(|id| rustix::process::Pid::from_raw(id as i32)) {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+            let kill = || rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+            let mut left = kill().is_ok();
+            // On macOS a program that is being started at this moment misses the signal. It joins the
+            // group within a few milliseconds, and the call fails once nobody in it can be ended.
+            for _ in 0..if cfg!(target_os = "macos") { 20 } else { 0 } {
+                if !left {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+                left = kill().is_ok();
+            }
         }
         let _ = self.child.start_kill();
     }
