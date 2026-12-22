@@ -451,7 +451,9 @@ pub fn compute_brain_health(notes: &[NoteItem], tasks: &[TaskItem], orbs: &[OrbI
         }
     }
     let share = |part: usize, whole: usize| (whole > 0).then(|| (part * 100 / whole) as u8);
-    let link_density_pct = share(linked.len(), notes.len());
+    // A single note has nothing to link to.
+    let can_link = notes.len() > 1;
+    let link_density_pct = share(linked.len(), notes.len()).filter(|_| can_link);
     let done = tasks.iter().filter(|t| t.status == "done").count();
     let open = tasks.iter().filter(|t| t.status == "todo" || t.status == "in-progress").count();
     let task_completion_pct = share(done, done + open);
@@ -463,7 +465,7 @@ pub fn compute_brain_health(notes: &[NoteItem], tasks: &[TaskItem], orbs: &[OrbI
         Some(40..) => "attention",
         Some(_) => "critical",
     };
-    let orphan_notes = notes.len() - linked.len();
+    let orphan_notes = if can_link { notes.len() - linked.len() } else { 0 };
     let count = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let mut recommendations = Vec::new();
     if !unlinked.is_empty() {
@@ -513,6 +515,9 @@ mod tests {
         let empty = compute_brain_health(&[], &[], &[], &[]);
         assert_eq!((empty.score, empty.link_density_pct, empty.task_completion_pct), (None, None, None));
         assert!(empty.recommendations.is_empty());
+        let alone = compute_brain_health(&[note("a", "Alpha", "")], &[], &[], &[]);
+        assert_eq!((alone.status.as_str(), alone.score, alone.orphan_notes), ("empty", None, 0), "one note has nothing to link to");
+        assert!(alone.recommendations.is_empty());
 
         let notes = [note("a", "Alpha", "[[Beta|b]]"), note("b", "Beta", ""), note("c", "Gamma", "[[Nowhere]]"), note("d", "Delta", "")];
         let tasks = [task("1", "done", None), task("2", "todo", None), task("3", "cancelled", None)];

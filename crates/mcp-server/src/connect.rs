@@ -436,6 +436,7 @@ mod tests {
             use std::os::unix::fs::{PermissionsExt, symlink};
             let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode(&path), 0o600);
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
             let link = s.dir.path().join("link.json");
             symlink(&path, &link).unwrap();
             s.install("cursor", &link).unwrap();

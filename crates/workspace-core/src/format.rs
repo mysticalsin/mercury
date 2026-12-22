@@ -268,7 +268,13 @@ pub fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), FormatError> {
 /// `atomic_write` for a file only its owner may read.
 pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), FormatError> {
     #[cfg(unix)]
-    if !path.exists() {
+    if let Ok(found) = fs::metadata(path) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = found.permissions().mode();
+        if mode & 0o077 != 0 {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o700))?;
+        }
+    } else {
         use std::os::unix::fs::OpenOptionsExt;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;

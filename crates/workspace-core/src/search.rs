@@ -605,7 +605,7 @@ fn hit(db: &Connection, row: i64, score: f64, words: &[String]) -> Result<Search
     })
 }
 
-/// About eighteen words around the first match, with matches in square brackets.
+/// About eighteen words around the first match.
 fn snippet(body: &str, words: &[String]) -> String {
     const AROUND: usize = 18;
     let matches = |token: &str| {
@@ -627,13 +627,7 @@ fn snippet(body: &str, words: &[String]) -> String {
         if place > 0 {
             out.push(' ');
         }
-        if matches(token) {
-            let start = token.find(char::is_alphanumeric).unwrap_or(0);
-            let end = token.rfind(char::is_alphanumeric).map_or(token.len(), |at| at + token[at..].chars().next().map_or(0, char::len_utf8));
-            out.extend([&token[..start], "[", &token[start..end], "]", &token[end..]]);
-        } else {
-            out.push_str(token);
-        }
+        out.push_str(token);
     }
     if rest.next().is_some() {
         out.push_str("...");
@@ -670,7 +664,7 @@ mod tests {
         assert_eq!(ids(&index.search("reunion rose", 10)), ["c"], "accents and endings do not matter");
         assert!(index.search("rev", 10).results[0].title.contains("review"), "a word can be unfinished");
         assert!(index.search("\"' OR *", 10).results.is_empty());
-        assert_eq!(index.search("mentioned", 1).results[0].snippet, "The budget is [mentioned] once here");
+        assert_eq!(index.search("mentioned", 1).results[0].snippet, "The budget is mentioned once here");
     }
 
     #[test]
