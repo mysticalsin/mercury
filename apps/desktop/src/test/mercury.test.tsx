@@ -1114,6 +1114,14 @@ describe("Mercury section", () => {
     expect(box()).toHaveValue("");
   });
 
+  it("shows the start of a long conversation title", async () => {
+    const title = "When does the harbour lease of the northern quay end this year?";
+    answer({ "GET /api/agent/threads": () => ({ threads: [{ id: "chat_1", title, updatedAt: "2026-12-20T00:00:00Z", messages: [] }] }) });
+    open("graph/ask");
+    // The shell centres the words of a button, which would cut both ends.
+    expect(await screen.findByRole("button", { name: title })).toHaveStyle({ display: "block", textOverflow: "ellipsis" });
+  });
+
   it("draws the canvas from the vault", async () => {
     open("graph/canvas");
     expect(await screen.findByText("Mercury Brain Overview")).toBeInTheDocument();

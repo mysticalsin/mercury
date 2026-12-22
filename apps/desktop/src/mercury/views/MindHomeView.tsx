@@ -324,6 +324,7 @@ export function MindHomeView({
                     cursor: "pointer",
                     font: "inherit",
                     padding: 0,
+                    display: "block",
                     overflow: "hidden",
                     textOverflow: "ellipsis",
                     whiteSpace: "nowrap",
