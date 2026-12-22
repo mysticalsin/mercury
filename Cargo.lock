@@ -17,6 +17,7 @@ dependencies = [
  "futures",
  "guard",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

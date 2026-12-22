@@ -151,7 +151,7 @@ pub enum EngineError {
     Auth { provider: String },
     #[error("{provider} is not reachable. Check that it is running and retry.")]
     Unreachable { provider: String },
-    #[error("{provider} is limiting requests. Try again in {seconds} seconds.")]
+    #[error("{provider} is limiting requests. Try again in {}.", span(*seconds))]
     RateLimited { provider: String, seconds: u64 },
     #[error("{provider} does not offer {model}. Choose another model.")]
     UnknownModel { provider: String, model: String },
@@ -170,6 +170,16 @@ pub enum EngineError {
     NotWaiting,
     #[error("Stopped.")]
     Cancelled,
+}
+
+fn span(seconds: u64) -> String {
+    let (count, unit) = match seconds {
+        0..120 => (seconds, "second"),
+        120..7200 => (seconds.div_ceil(60), "minute"),
+        7200..172_800 => (seconds.div_ceil(3600), "hour"),
+        _ => (seconds.div_ceil(86_400), "day"),
+    };
+    format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
 }
 
 #[async_trait]
@@ -242,5 +252,20 @@ pub const ASK_USER: &str = "ask_user";
 impl fmt::Display for Effort {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{self:?}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_is_written_in_a_readable_unit() {
+        let text = |seconds| EngineError::RateLimited { provider: "P".into(), seconds }.to_string();
+        assert_eq!(text(1), "P is limiting requests. Try again in 1 second.");
+        assert_eq!(text(90), "P is limiting requests. Try again in 90 seconds.");
+        assert_eq!(text(601), "P is limiting requests. Try again in 11 minutes.");
+        assert_eq!(text(10_000), "P is limiting requests. Try again in 3 hours.");
+        assert_eq!(text(400_000), "P is limiting requests. Try again in 5 days.");
     }
 }

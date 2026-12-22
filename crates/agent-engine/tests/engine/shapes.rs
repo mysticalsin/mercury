@@ -287,3 +287,42 @@ pub fn all() -> Vec<Case> {
 pub fn case(name: &str) -> Case {
     all().into_iter().find(|case| case.name == name).unwrap()
 }
+
+/// What the installed programs ask for when they are pointed at the mock, each answered with `said`.
+pub fn for_programs(mock: &Mock, said: &str) {
+    let usage = json!({ "input_tokens": 5, "output_tokens": 3 });
+    let claude = [
+        json!({ "type": "message_start", "message": { "id": "msg_1", "type": "message", "role": "assistant", "content": [],
+            "model": "claude-opus-5-6", "stop_reason": null, "usage": usage } }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": said } }),
+        json!({ "type": "content_block_stop", "index": 0 }),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 3 } }),
+        json!({ "type": "message_stop" }),
+    ];
+    let event_stream = |body: String| ok(body).header("content-type", "text/event-stream");
+    mock.on("/v1/messages?beta=true", [event_stream(named(&claude, "type"))]);
+
+    let item = json!({ "id": "msg_1", "type": "message", "role": "assistant", "status": "completed",
+        "content": [{ "type": "output_text", "text": said, "annotations": [] }] });
+    let response = |status: &str, output: Value| json!({ "id": "resp_1", "object": "response", "status": status, "model": "m", "output": output,
+        "usage": { "input_tokens": 5, "input_tokens_details": { "cached_tokens": 0 }, "output_tokens": 3, "output_tokens_details": { "reasoning_tokens": 0 }, "total_tokens": 8 } });
+    let codex = [
+        json!({ "type": "response.created", "response": response("in_progress", json!([])) }),
+        json!({ "type": "response.output_item.added", "output_index": 0, "item": { "id": "msg_1", "type": "message", "role": "assistant", "content": [] } }),
+        json!({ "type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": said }),
+        json!({ "type": "response.output_item.done", "output_index": 0, "item": item }),
+        json!({ "type": "response.completed", "response": response("completed", json!([item])) }),
+    ];
+    mock.on("/v1/responses", [event_stream(named(&codex, "type"))]);
+
+    let gemini = json!({ "candidates": [{ "content": { "role": "model", "parts": [{ "text": said }] }, "index": 0, "finishReason": "STOP" }],
+        "usageMetadata": { "promptTokenCount": 5, "candidatesTokenCount": 3, "totalTokenCount": 8 }, "modelVersion": "m" });
+    let path = "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse";
+    mock.on(path, [event_stream(unnamed(&[gemini], false))]);
+
+    let chunk = |delta: Value, reason: Value| json!({ "id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "m1",
+        "choices": [{ "index": 0, "delta": delta, "finish_reason": reason }], "usage": { "prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8 } });
+    let opencode = [chunk(json!({ "role": "assistant", "content": said }), Value::Null), chunk(json!({}), json!("stop"))];
+    mock.on("/v1/chat/completions", [event_stream(unnamed(&opencode, true))]);
+}

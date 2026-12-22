@@ -140,8 +140,8 @@ impl Mock {
         self.state.seen.lock().unwrap().iter().filter(|seen| seen.path == path).cloned().collect()
     }
 
-    pub fn total(&self) -> usize {
-        self.state.seen.lock().unwrap().len()
+    pub fn all(&self) -> Vec<Seen> {
+        self.state.seen.lock().unwrap().clone()
     }
 
     /// Waits until the client has let go of a hanging reply.
