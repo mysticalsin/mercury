@@ -39,8 +39,8 @@ pub trait Recognizer {
 }
 
 pub trait Engine: Send + Sync {
-    /// The model to use: the one asked for, or the best one installed.
-    fn choose(&self, model: Option<&str>) -> Result<String>;
+    /// The model to use: the one asked for, or the best one installed that reads `language`.
+    fn choose(&self, model: Option<&str>, language: &str) -> Result<String>;
     /// Loads the model if needed. Stops early when `stop` is cancelled.
     fn open(&self, model: &str, language: &str, stop: CancellationToken) -> Result<Box<dyn Recognizer>>;
     /// Stops everything and frees the model. Nothing can be opened afterwards.
@@ -127,8 +127,8 @@ impl Whisper {
 }
 
 impl Engine for Whisper {
-    fn choose(&self, model: Option<&str>) -> Result<String> {
-        self.models.choose(model)
+    fn choose(&self, model: Option<&str>, language: &str) -> Result<String> {
+        self.models.choose(model, language)
     }
 
     fn open(&self, model: &str, language: &str, stop: CancellationToken) -> Result<Box<dyn Recognizer>> {

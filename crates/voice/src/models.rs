@@ -232,13 +232,28 @@ impl Models {
         Ok(self.file(model))
     }
 
-    /// The model asked for, or the best one installed.
-    pub fn choose(&self, id: Option<&str>) -> Result<String> {
+    /// The model asked for, or the best one installed. An English model never hears another language, because it would
+    /// write down English words nobody said.
+    pub fn choose(&self, id: Option<&str>, language: &str) -> Result<String> {
+        let foreign = !matches!(language, "en" | "auto");
         if let Some(id) = id {
-            return self.path(id).map(|_| id.into());
+            self.path(id)?;
+            let model = self.model(id)?;
+            if foreign && model.english_only {
+                return Err(Error::Conflict(format!("{} only knows English. Choose another speech model.", model.name)));
+            }
+            return Ok(id.into());
         }
-        let best = self.catalogue.iter().find(|m| self.installed(m));
-        best.map(|m| m.id.into()).ok_or_else(|| Error::Conflict("Download a speech model first.".into()))
+        let best = |many: bool| self.catalogue.iter().find(|m| self.installed(m) && !(many && m.english_only));
+        // Only a model for several languages can tell which one is spoken.
+        let model = if language == "en" { best(false) } else { best(true).or_else(|| best(false)) };
+        match model {
+            None => Err(Error::Conflict("Download a speech model first.".into())),
+            Some(model) if foreign && model.english_only => {
+                Err(Error::Conflict("Download a speech model that knows this language first.".into()))
+            }
+            Some(model) => Ok(model.id.into()),
+        }
     }
 
     /// Starts or continues a download in the background. Only ever called because the person asked.
