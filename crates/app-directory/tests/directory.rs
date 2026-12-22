@@ -215,3 +215,14 @@ fn vendors_that_admit_only_known_clients_ask_for_the_persons_own() {
         assert!(method.note.as_ref().unwrap().contains(":47219/callback"));
     }
 }
+
+/// These servers list their tools to anyone who sends any token, so a list proves nothing.
+#[test]
+fn servers_that_list_tools_to_anyone_are_proven_with_a_call() {
+    for name in ["Crisp", "Gorgias", "Instantly", "Intercom", "Workable"] {
+        for method in &Catalog::built_in().app(name).unwrap().methods {
+            let probe = method.probe.as_ref();
+            assert!(probe.is_some_and(|p| p.tool.is_some()), "{name}");
+        }
+    }
+}

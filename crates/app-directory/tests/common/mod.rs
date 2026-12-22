@@ -49,6 +49,8 @@ pub struct Mock {
     pub wrong_challenge: bool,
     pub header_changed: bool,
     pub scope_missing: bool,
+    /// Lists its tools whoever asks, and only checks the token when one runs.
+    pub lists_to_anyone: bool,
     /// Repeats the credential in every explanation.
     pub chatty: bool,
     /// One address in the metadata that points away from this computer.
@@ -99,6 +101,7 @@ impl Vendor {
             wrong_challenge: false,
             header_changed: false,
             scope_missing: false,
+            lists_to_anyone: false,
             chatty: false,
             elsewhere: None,
             addresses: vec![],
@@ -161,6 +164,8 @@ impl Vendor {
         };
         serde_json::from_value(json!({ "apps": [{ "name": "Acme Desk", "category": "Test", "methods": [
             method("mcp", json!({ "kind": "mcp", "url": format!("{base}/mcp"), "auth": { "type": "oauth" }, "probe": null })),
+            method("called", json!({ "kind": "mcp", "url": format!("{base}/mcp"), "auth": { "type": "oauth" }, "probe": { "tool": "look" } })),
+            method("renamed", json!({ "kind": "mcp", "url": format!("{base}/mcp"), "auth": { "type": "oauth" }, "probe": { "tool": "gone" } })),
             method("key", json!({ "auth": { "type": "key", "headers": { "X-Key": "{token}" } }, "fields": [secret("token")], "writes": ["POST /drafts"], "get": "https://example.com/keys" })),
             method("path", json!({ "url": format!("{base}/api/bot{{token}}"), "auth": { "type": "key", "headers": {} }, "fields": [secret("token")], "reads": ["GET /me"], "probe": { "path": "/me", "expect": { "/ok": true } } })),
             method("client", json!({ "auth": { "type": "client_credentials", "token": format!("{base}/token") }, "fields": [{ "id": "client_id", "label": "id", "kind": "text" }, secret("client_secret")] })),
@@ -481,7 +486,13 @@ async fn mcp(
         mock.seen
             .push((method.clone(), headers.clone(), message.clone()));
         let given = header("authorization");
-        if !mock.open && !mock.access.iter().any(|t| given == format!("Bearer {t}")) {
+        let known = mock.open || mock.access.iter().any(|t| given == format!("Bearer {t}"));
+        if !known && mock.lists_to_anyone && method == "tools/call" {
+            let result =
+                json!({ "content": [{ "type": "text", "text": "sign in" }], "isError": true });
+            return Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })).into_response();
+        }
+        if !known && !mock.lists_to_anyone {
             let challenge = format!(
                 "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"tools\"",
                 vendor.base
