@@ -118,7 +118,7 @@ fn an_empty_or_refused_reply_is_not_a_success() {
 fn stop_cancels_the_call_and_discards_a_late_reply() {
     let c = connected();
     let mut events = c.store.events.subscribe();
-    next(&c, Reply::Hang);
+    next(&c, Reply::Burst);
     let job = c.asked(&c.send("Hello"));
     assert!(job.has("claim"));
     let shown = c.snapshot(&c.wid, OWNER);

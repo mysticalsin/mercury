@@ -22,6 +22,8 @@ pub enum Reply {
     Fail(EngineError),
     /// Sends one word, then waits until it is cancelled.
     Hang,
+    /// Sends one word, then more in the same poll after it was cancelled, like buffered chunks.
+    Burst,
     /// Ignores cancellation and answers once the flag is set.
     Late(Arc<tokio::sync::Notify>),
 }
@@ -73,8 +75,15 @@ impl Provider for Script {
             Reply::Hang => {
                 sink(Delta::Text("Partial".into()));
                 cancel.cancelled().await;
-                sink(Delta::Text("after stop".into()));
                 Err(EngineError::Cancelled)
+            }
+            Reply::Burst => {
+                sink(Delta::Text("Partial".into()));
+                while !cancel.is_cancelled() {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                sink(Delta::Text("after stop".into()));
+                Ok(turn("Partial after stop"))
             }
             Reply::Late(flag) => {
                 flag.notified().await;
