@@ -58,7 +58,6 @@ const html = (await readFile('public/index.html', 'utf8')).replace(
 )
 await writeFile(join(dist, 'index.html'), html)
 await writeFile(join(dist, 'brand.svg'), svg)
-await copyFile('public/firecrawl.png', join(dist, 'firecrawl.png'))
 for (const [name, source] of Object.entries(illustrations)) {
   if (/NaN|undefined|Infinity/.test(source)) throw Error('Invalid artwork in ' + name)
   await writeFile(join(dist, name + '.svg'), source)

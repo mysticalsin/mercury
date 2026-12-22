@@ -5,6 +5,7 @@ members = [
   "crates/orbs-runtime",
   "crates/mcp-server",
   "crates/local-brain-server",
+  "crates/hover/src-rust",
 ]
 exclude = [
   "apps/desktop/src-tauri",

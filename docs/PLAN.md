@@ -24,7 +24,7 @@ Anything less is reported as partial, by check number.
 | `agently-copy`, branch `work` | Codex's clean-room version of the screens: 101 features walked, 52 work | A good workspace app with no agent engine: replies don't stream and the model can't call tools |
 | Mercury `main` (0.1.0) | 179 features in code: 147 work (104 exercised, 43 read only) | Three data-loss bugs. CI lint fails with 12 errors in `workspace-core` |
 | Mercury Field Guide (0.2.0) | 68 described features | 35 have no code in any repository searched, 26 are partial |
-| hover (MIT) | 108 features: voice, desktop control, research, studio | Core compiles inside this workspace on Linux; 357 tests pass |
+| hover (MIT) | 108 features: voice, desktop control, research, studio | Source is in `crates/hover`. Core and desktop halves compile on Linux; its 357 Rust and 98 interface tests pass. Its Mac code hasn't been compiled |
 | superwhisper 3.9.1 | How dictation should feel: 197 behaviours | Static reading only |
 | Métis (Tony's, MIT) | Working hold-to-talk, listening and answering logic | TypeScript to port. Some Rust and Swift files are reusable |
 
@@ -97,7 +97,7 @@ One Rust workspace. Each crate has one job, a typed interface, and no knowledge 
 | `crates/agent-engine` | Model providers, streaming, tool loop, permission gate |
 | `crates/guard` | Network checks, secrets, loopback server rules. The only way out to the network |
 | `crates/voice` | Capture, speech detection, speech engines, dictation, listening, answering |
-| `crates/hover-core` | hover's engine, embedded with its licence and tests |
+| `crates/hover` | hover's engine (package `hover-core`) and interface, embedded with their licence and tests |
 | `crates/macos-bridge` | The only crate with unsafe or native code |
 | `crates/app-directory` | Connectors, OAuth, MCP client |
 | `crates/orbs-runtime`, `crates/mcp-server`, `crates/local-brain-server` | Automations, MCP tools, local HTTP API |
@@ -137,16 +137,14 @@ W0 goes first and alone, because it protects real notes. After it, W1 and W5 can
 
 ### hover, step by step
 
-Proven in a scratch copy on Linux; the desktop build has not been compiled yet.
-
-1. Copy hover's Rust core to `crates/hover-core` with its MIT licence, its font and front-end notices, and all tests.
-2. Set `default = []` so the core builds without Tauri, and remove its `[profile]` blocks.
-3. Move the workspace to `rusqlite` 0.44. hover and Mercury can't link two SQLite versions.
+1. **Done.** Import hover's source at `b25bccc` into `crates/hover`, with its licence. Its folder shape is kept so upstream fixes can still be merged.
+2. **Done.** Build the core without Tauri by default, use the workspace's SQLite version and drop hover's own build profiles. Without its logo, Firecrawl gets a plain globe icon.
+3. **Done.** Compile the desktop half on Linux.
 4. Move its Objective-C and unsafe code to `macos-bridge`.
 5. Route its keys, network calls and bridge through `guard`. Stop reading `~/.env`.
 6. Send its approvals through Mercury's permission gate, and stop outside MCP clients from using it to edit or delete notes.
-7. Add its four windows. Filter its close handler by window name, or it will stop Mercury's main window from closing.
-8. Replace its name and the Firecrawl logo, whose usage rights are unknown.
+7. Add its four windows to Mercury's Tauri app. Filter its close handler by window name, or it will stop Mercury's main window from closing.
+8. Replace its name and app icons with Mercury's.
 
 ### Dictation rules
 
