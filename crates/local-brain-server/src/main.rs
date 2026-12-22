@@ -113,7 +113,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &vault.root().display().to_string(),
                 "http://127.0.0.1:47200",
             );
-            let llms = local_brain_server::llm::probe_local_llms().await;
+            let registry = local_brain_server::llm::open_registry(vault.root())?;
+            let llms = local_brain_server::llm::probe_local_llms(&registry).await;
             println!("=== Rain Local Brain Doctor ===");
             println!("Vault   : {}", ov.workspace_path);
             println!(

@@ -89,7 +89,7 @@ fn anthropic() -> Case {
         out.push(json!({ "type": "content_block_stop", "index": 2 }));
         out
     };
-    let all = |parts: &[&[Value]]| named(&[&[start.clone()], parts.concat().as_slice()].concat(), "type");
+    let all = |parts: &[&[Value]]| named(&[std::slice::from_ref(&start), parts.concat().as_slice()].concat(), "type");
     Case {
         name: "Anthropic",
         path: "/v1/messages",
@@ -143,7 +143,7 @@ fn openai() -> Case {
         ]
     };
     let done = [json!({ "type": "response.completed", "response": response("completed", json!({})) })];
-    let all = |parts: &[&[Value]]| named(&[&[created.clone()], parts.concat().as_slice()].concat(), "type");
+    let all = |parts: &[&[Value]]| named(&[std::slice::from_ref(&created), parts.concat().as_slice()].concat(), "type");
     Case {
         name: "OpenAI",
         path: "/v1/responses",
@@ -232,7 +232,7 @@ fn gemini() -> Case {
         out
     };
     let all = |parts: &[&[Value]]| {
-        format!("{}event: done\ndata: [DONE]\n\n", named(&[&[created.clone()], parts.concat().as_slice()].concat(), "event_type"))
+        format!("{}event: done\ndata: [DONE]\n\n", named(&[std::slice::from_ref(&created), parts.concat().as_slice()].concat(), "event_type"))
     };
     Case {
         name: "Google Gemini",

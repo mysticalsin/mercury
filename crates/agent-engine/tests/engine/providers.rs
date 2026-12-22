@@ -209,8 +209,12 @@ async fn nothing_is_retried_once_output_has_started() {
         assert_eq!(mock.seen(case.path).len(), 1, "{}", case.name);
 
         // The connection breaks in the middle, once abruptly and once as if it were finished.
+        // The third time it ends neatly between two events.
         let half = case.text.as_bytes()[..case.text.len() / 2].to_vec();
-        for reply in [ok(half.clone()).cut(), ok(half.clone())] {
+        let end = if case.text.contains("\n\n") { "\n\n" } else { "\n" };
+        let shown = case.text.find("日本").unwrap();
+        let neat = case.text.as_bytes()[..shown + case.text[shown..].find(end).unwrap() + end.len()].to_vec();
+        for reply in [ok(half.clone()).cut(), ok(half.clone()), ok(neat.clone())] {
             let mock = case.mock([reply]).await;
             let (turn, _) = stream(&case, &mock, &hello()).await;
             assert!(turn.is_err(), "{} must not present half an answer as whole", case.name);

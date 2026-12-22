@@ -12,11 +12,11 @@ use std::path::Path;
 use chrono::{Datelike, Duration, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use agent_engine::{EngineError, Registry};
 use workspace_core::{WorkspaceVault, scan_prompt_threats};
 
 use crate::enterprise::query_enterprise_memory;
-use crate::llm::{LlmConfig, maybe_synthesize_agent_reply};
-use crate::privacy::load_privacy_settings;
+use crate::llm;
 
 const CHATS_DIR: &str = ".rain/chats";
 
@@ -198,7 +198,7 @@ fn clean_excerpt(raw: &str, max_chars: usize) -> String {
 
 pub async fn ask_mind(
     vault: &WorkspaceVault,
-    llm_cfg: &LlmConfig,
+    models: &Registry,
     req: AskMindRequest,
 ) -> Result<(ChatThread, ChatMessage), String> {
     let prompt = req.prompt.trim();
@@ -600,35 +600,36 @@ pub async fn ask_mind(
         });
     }
 
-    // Security Invariant #7: Server-enforced On-Device Model Lock
-    let privacy = load_privacy_settings(vault.root());
-    let effective_llm = if privacy.model_mode == "on_device_only"
-        && matches!(llm_cfg.provider.as_deref(), Some("anthropic") | Some("custom"))
-    {
-        tool_calls.push(AgentToolTrace {
-            tool: "privacy_guard".into(),
-            summary: "On-device only mode enforced: blocked cloud model call, stayed local".into(),
-            ok: true,
-        });
-        LlmConfig {
-            provider: Some("rust-local".into()),
-            ..Default::default()
-        }
-    } else {
-        llm_cfg.clone()
-    };
-
+    // Security Invariant #7: the registry refuses a remote model in on-device only mode, so the
+    // refusal shows up here before anything is sent.
+    let chosen = llm::chosen(vault.root());
     let context_brief = safe_context_lines.join("\n");
-
-    let (planner, llm_text) = if !citations.is_empty() {
-        maybe_synthesize_agent_reply(prompt, &context_brief, &prior_history, &effective_llm).await
-    } else {
-        ("rust-local".into(), None)
+    let answer = match &chosen {
+        Some(label) if !citations.is_empty() => {
+            Some(llm::answer(models, label, prompt, &context_brief, &prior_history).await)
+        }
+        _ => None,
     };
+    let mut planner = "rust-local".to_owned();
+    let mut trouble = None;
+    match answer {
+        Some(Ok(text)) => {
+            planner = chosen.unwrap_or_default();
+            answer_blocks.insert(0, text);
+        }
+        Some(Err(error)) => {
+            let blocked = matches!(error, EngineError::OnDeviceOnly { .. });
+            tool_calls.push(AgentToolTrace {
+                tool: if blocked { "privacy_guard" } else { "model" }.into(),
+                summary: error.to_string(),
+                ok: blocked,
+            });
+            trouble = Some(format!("{error} No model was used for this answer."));
+        }
+        None => {}
+    }
 
-    if let Some(synth) = llm_text {
-        answer_blocks.insert(0, synth);
-    } else if answer_blocks.is_empty() {
+    if answer_blocks.is_empty() {
         if citations.is_empty() {
             answer_blocks.push(format!(
                 "No direct matches found in your local Mind for \"{}\". Add a note or link above, sync a source in Connections, or toggle Enterprise Brains on.",
@@ -654,6 +655,10 @@ pub async fn ask_mind(
             }
             answer_blocks.push(summary_lines.join("\n"));
         }
+    }
+
+    if let Some(trouble) = trouble {
+        answer_blocks.insert(0, trouble);
     }
 
     let reply = ChatMessage {
@@ -693,11 +698,12 @@ mod tests {
     async fn agent_creates_notes_parses_reminders_quarantines_injections_and_enforces_local_lock() {
         let dir = tempdir().unwrap();
         let vault = WorkspaceVault::open_or_init(dir.path(), "Agent Test").unwrap();
+        let models = llm::open_registry(dir.path()).unwrap();
 
         // 1. Natural language note capture
         let (_t1, r1) = ask_mind(
             &vault,
-            &LlmConfig::default(),
+            &models,
             AskMindRequest {
                 prompt: "Remember that Frankfurt Bank prefers EU-only hosting".into(),
                 thread_id: None,
@@ -712,7 +718,7 @@ mod tests {
         // 2. Reminder with natural due date
         let (_t2, r2) = ask_mind(
             &vault,
-            &LlmConfig::default(),
+            &models,
             AskMindRequest {
                 prompt: "Remind me tomorrow to send the DORA redline".into(),
                 thread_id: None,
@@ -739,14 +745,16 @@ mod tests {
                 None,
             )
             .unwrap();
-        let cloud_cfg = LlmConfig {
+        let cloud_cfg = llm::LlmConfig {
             provider: Some("anthropic".into()),
+            model: Some("any-model".into()),
             api_key: Some("sk-ant-test-key".into()),
             ..Default::default()
         };
+        llm::configure(&models, dir.path(), cloud_cfg).await.unwrap();
         let (_t3, r3) = ask_mind(
             &vault,
-            &cloud_cfg,
+            &models,
             AskMindRequest {
                 prompt: "quantum-canary-88".into(),
                 thread_id: None,

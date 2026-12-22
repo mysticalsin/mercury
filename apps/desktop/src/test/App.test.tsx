@@ -921,6 +921,33 @@ describe("Mercury Brain v2 Sovereign Desktop App", () => {
     expect(await screen.findByText(/Plug-and-Play Browser OAuth Setup/i)).toBeInTheDocument();
   });
 
+  it("suggests only models that are installed and applies the chosen one", async () => {
+    render(<App />);
+    await screen.findByTestId("lb-today-view");
+    fireEvent.click(screen.getByTestId("lb-nav-settings"));
+    fireEvent.click(await screen.findByRole("button", { name: /AI Engine|Models/i }));
+
+    const model = await screen.findByLabelText(/Model ID/i);
+    expect(model).toHaveValue("");
+    fireEvent.change(screen.getByLabelText(/Inference engine/i), { target: { value: "ollama" } });
+    expect(Array.from(document.querySelectorAll("#known-models option"), (o) => o.getAttribute("value"))).toEqual(["llama3.2"]);
+    fireEvent.change(screen.getByLabelText(/Endpoint URL/i), { target: { value: "http://127.0.0.1:9" } });
+    fireEvent.change(screen.getByLabelText(/Inference engine/i), { target: { value: "custom" } });
+    fireEvent.change(screen.getByLabelText(/Inference engine/i), { target: { value: "ollama" } });
+    expect(screen.getByLabelText(/Endpoint URL/i)).toHaveValue("http://127.0.0.1:11434");
+
+    fireEvent.change(model, { target: { value: "llama3.2" } });
+    fireEvent.click(screen.getByRole("button", { name: /apply ai engine/i }));
+    await waitFor(() => {
+      expect(globalThis.fetch).toHaveBeenCalledWith(
+        "/api/connect/llm",
+        expect.objectContaining({
+          body: JSON.stringify({ provider: "ollama", endpoint: "http://127.0.0.1:11434", model: "llama3.2" }),
+        }),
+      );
+    });
+  });
+
   it("renders Mind & Ask, Link Capture, and answers via Personal Agent with citations", async () => {
     render(<App />);
     await screen.findByTestId("lb-today-view");

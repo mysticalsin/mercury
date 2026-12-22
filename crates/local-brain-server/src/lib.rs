@@ -14,8 +14,9 @@ pub mod security;
 pub use guard::secrets as keychain;
 
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
+use agent_engine::Registry;
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -38,16 +39,19 @@ use crate::enterprise::{
     EnterpriseConnectRequest, EnterprisePushRequest, connect_enterprise, disconnect_enterprise,
     load_enterprise_status, push_to_enterprise,
 };
-use crate::llm::{LlmConfig, maybe_synthesize_summary, probe_local_llms};
+use crate::llm::{LlmConfig, probe_local_llms};
 use crate::oauth::{PendingOAuthStore, new_pending_oauth_store};
 use crate::privacy::load_privacy_settings;
+
+/// The providers of the workspace they were opened for.
+type OpenRegistry = Arc<Mutex<Option<(PathBuf, Arc<Registry>)>>>;
 
 #[derive(Clone)]
 pub struct AppState {
     pub vault: Arc<RwLock<WorkspaceVault>>,
     pub binary_path: String,
     pub public_url: String,
-    pub llm_config: Arc<RwLock<LlmConfig>>,
+    registry: OpenRegistry,
     pub pending_oauth: PendingOAuthStore,
 }
 
@@ -57,13 +61,27 @@ impl AppState {
             vault: Arc::new(RwLock::new(vault)),
             binary_path,
             public_url,
-            llm_config: Arc::new(RwLock::new(LlmConfig::default())),
+            registry: Arc::default(),
             pending_oauth: new_pending_oauth_store(),
         }
     }
 
     pub(crate) fn current_vault(&self) -> WorkspaceVault {
         self.vault.read().expect("vault lock").clone()
+    }
+
+    /// The model providers of the open workspace. Everything that uses a model shares this one.
+    pub fn registry(&self) -> Result<Arc<Registry>, String> {
+        let root = self.current_vault().root().to_owned();
+        let mut open = self.registry.lock().expect("registry lock");
+        if let Some((at, registry)) = &*open
+            && *at == root
+        {
+            return Ok(registry.clone());
+        }
+        let registry = Arc::new(llm::open_registry(&root)?);
+        *open = Some((root, registry.clone()));
+        Ok(registry)
     }
 }
 
@@ -419,7 +437,6 @@ struct GenUiReq {
 
 async fn api_genui(State(st): State<AppState>, Json(req): Json<GenUiReq>) -> Json<Value> {
     let vault = st.current_vault();
-    let llm_cfg = st.llm_config.read().expect("llm lock").clone();
     let ov = vault.overview();
     let brief = format!(
         "{} notes, {} tasks, {} orbs, {} skills, health {}%",
@@ -429,8 +446,25 @@ async fn api_genui(State(st): State<AppState>, Json(req): Json<GenUiReq>) -> Jso
         ov.skills.len(),
         ov.health.score
     );
-    let (planner, llm_summary) = maybe_synthesize_summary(&req.prompt, &brief, &llm_cfg).await;
-    let doc = vault.generate_genui(&req.prompt, &planner, llm_summary);
+    let chosen = llm::chosen(vault.root());
+    let summary = match (&chosen, st.registry()) {
+        (None, _) => None,
+        (Some(_), Err(error)) => Some(Err(error)),
+        (Some(label), Ok(registry)) => {
+            let summary = llm::summarize(&registry, label, &req.prompt, &brief).await;
+            Some(summary.map_err(|error| error.to_string()))
+        }
+    };
+    let doc = match summary {
+        Some(Ok(text)) => vault.generate_genui(&req.prompt, chosen.as_deref().unwrap_or_default(), Some(text)),
+        other => {
+            let mut doc = vault.generate_genui(&req.prompt, "rust-local", None);
+            if let Some(Err(error)) = other {
+                doc.summary = format!("{error} This summary was made without a model. {}", doc.summary);
+            }
+            doc
+        }
+    };
     Json(serde_json::to_value(doc).unwrap_or_default())
 }
 
@@ -471,25 +505,24 @@ async fn api_import_noura(State(st): State<AppState>, body: Bytes) -> Response {
     }
 }
 
-async fn api_connect_status(State(st): State<AppState>) -> Json<Value> {
+async fn api_connect_status(State(st): State<AppState>) -> Response {
+    let registry = match st.registry() {
+        Ok(registry) => registry,
+        Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": error }))).into_response(),
+    };
     let vault = st.current_vault();
     let vault_path = vault.root().display().to_string();
     let clients = detect_clients(&st.binary_path, &vault_path, &st.public_url);
-    let llms = probe_local_llms().await;
-    let active_llm = st.llm_config.read().expect("llm lock").clone();
+    let llms = probe_local_llms(&registry).await;
     Json(json!({
         "vaultPath": vault_path,
         "binaryPath": st.binary_path,
         "mcpHttpUrl": format!("{}/mcp", st.public_url),
         "clients": clients,
         "localLlms": llms,
-        "activeLlm": {
-            "provider": active_llm.provider.unwrap_or_else(|| "rust-local".into()),
-            "endpoint": active_llm.endpoint,
-            "model": active_llm.model,
-            "hasApiKey": active_llm.api_key.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
-        }
+        "activeLlm": llm::active(&registry, vault.root())
     }))
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -508,9 +541,15 @@ async fn api_connect_install(
     }
 }
 
-async fn api_set_llm_config(State(st): State<AppState>, Json(cfg): Json<LlmConfig>) -> Json<Value> {
-    *st.llm_config.write().expect("llm write lock") = cfg;
-    Json(json!({ "ok": true }))
+async fn api_set_llm_config(State(st): State<AppState>, Json(cfg): Json<LlmConfig>) -> Response {
+    let saved = match st.registry() {
+        Ok(registry) => llm::configure(&registry, st.current_vault().root(), cfg).await,
+        Err(error) => Err(error),
+    };
+    match saved {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(error) => (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response(),
+    }
 }
 
 async fn api_mcp_rpc(State(st): State<AppState>, Json(req): Json<JsonRpcRequest>) -> Response {
