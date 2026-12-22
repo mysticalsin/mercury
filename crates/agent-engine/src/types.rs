@@ -155,7 +155,7 @@ pub enum EngineError {
     RateLimited { provider: String, seconds: u64 },
     #[error("{provider} does not offer {model}. Choose another model.")]
     UnknownModel { provider: String, model: String },
-    #[error("{provider} returned an error: {message}")]
+    #[error("{provider} returned an error: {message}.")]
     Provider { provider: String, message: String, retryable: bool },
     #[error("On-device only is on. {provider} would send this request off your computer.")]
     OnDeviceOnly { provider: String },

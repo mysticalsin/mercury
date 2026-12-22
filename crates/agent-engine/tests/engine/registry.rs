@@ -151,8 +151,8 @@ async fn each_status_says_what_is_wrong() {
         (ok(r#"{"data":[]}"#), State::Connected, "Connected, but it has no models."),
         (fail(401, "{}"), State::WrongKey, "Custom rejected the saved key. Add a working key in Settings."),
         (fail(429, "{}").header("retry-after", "30"), State::Limited, "Custom is limiting requests. Try again in 30 seconds."),
-        (fail(500, "{}"), State::Failed, "Custom returned an error: 500 Internal Server Error"),
-        (ok("<html>"), State::Failed, "Custom returned an error: the reply is not readable. Check the address"),
+        (fail(500, "{}"), State::Failed, "Custom returned an error: 500 Internal Server Error."),
+        (ok("<html>"), State::Failed, "Custom returned an error: the reply is not readable. Check the address."),
     ] {
         mock.on("/models", [reply]);
         let status = registry.status("custom").await.unwrap();

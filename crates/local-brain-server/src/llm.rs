@@ -3,7 +3,6 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use agent_engine::{
     Block, ChatRequest, Effort, EngineError, Kind, Message, ProviderInput, Registry, Role, Stop,
@@ -15,7 +14,6 @@ use tokio_util::sync::CancellationToken;
 use crate::privacy::load_privacy_settings;
 
 const CHOICE: &str = ".rain/assistant.json";
-const LONGEST: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LlmProviderProbe {
@@ -137,10 +135,7 @@ async fn complete(
         message: message.into(),
         retryable: true,
     };
-    let cancel = CancellationToken::new();
-    let turn = tokio::time::timeout(LONGEST, provider.stream(&request, &|_| {}, &cancel))
-        .await
-        .map_err(|_| fail("it took too long to answer"))??;
+    let turn = provider.stream(&request, &|_| {}, &CancellationToken::new()).await?;
     let text = turn.blocks.iter().filter_map(|block| match block {
         Block::Text { text } => Some(text.as_str()),
         _ => None,
