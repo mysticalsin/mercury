@@ -2166,6 +2166,7 @@ echo '{"type":"turn.completed"}'
             .env("HOME", tmp.path())
             .env("XDG_DATA_HOME", tmp.path().join("data"))
             .env("HOVER_THREAD_FIXTURE", "1")
+            .env_remove("HOVER_DATA_DIR")
             .args([
                 "codex_thread_uses_one_persistent_read_only_turn_without_desktop_grants",
                 "--nocapture",

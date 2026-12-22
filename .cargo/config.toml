@@ -3,3 +3,7 @@
 GGML_NATIVE = "OFF"
 # Tests must never touch the real application-support folder.
 MERCURY_STATE_DIR = { value = "target/state", relative = true }
+# Nor the Keychain of the person running them.
+MERCURY_KEYCHAIN = "off"
+# Nor the settings and sign-ins of an installed Hover.
+HOVER_DATA_DIR = { value = "target/hover", relative = true }

@@ -19,6 +19,15 @@ const VAULT_KEY_REL: &str = ".rain/.vault_secret.key";
 #[cfg(target_os = "macos")]
 const KEYCHAIN_SERVICE: &str = "dev.rain.mercury";
 
+/// `MERCURY_KEYCHAIN=off` keeps secrets in the encrypted file instead. Tests run with it, because
+/// the Keychain belongs to the person at this Mac and not to one vault. A release always uses the
+/// Keychain: Cargo sets the variable for `cargo run --release` too.
+#[cfg(target_os = "macos")]
+fn keychain_on() -> bool {
+    let switch = cfg!(any(test, debug_assertions));
+    !switch || std::env::var_os("MERCURY_KEYCHAIN").is_none_or(|value| value != "off")
+}
+
 fn vault_key_path(vault_root: &Path) -> PathBuf {
     vault_root.join(VAULT_KEY_REL)
 }
@@ -59,7 +68,7 @@ fn load_or_create_vault_passphrase(vault_root: &Path) -> Result<String, String> 
 pub fn seal_secret(vault_root: &Path, account: &str, secret: &str) -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {
-        if macos_keychain_set(account, secret).is_ok() {
+        if keychain_on() && macos_keychain_set(account, secret).is_ok() {
             return Ok(format!("keychain:{account}"));
         }
     }
@@ -72,6 +81,9 @@ pub fn seal_secret(vault_root: &Path, account: &str, secret: &str) -> Result<Str
 pub fn open_secret(vault_root: &Path, stored: &str) -> Result<String, String> {
     #[cfg(target_os = "macos")]
     if let Some(account) = stored.strip_prefix("keychain:") {
+        if !keychain_on() {
+            return Err("The macOS Keychain is switched off for this run".into());
+        }
         return macos_keychain_get(account);
     }
     if stored.starts_with("rain-lock-v1:") {
@@ -85,7 +97,9 @@ pub fn open_secret(vault_root: &Path, stored: &str) -> Result<String, String> {
 /// Deletes a secret from macOS Keychain when disconnecting.
 pub fn delete_secret(account: &str) {
     #[cfg(target_os = "macos")]
-    let _ = security_framework::passwords::delete_generic_password(KEYCHAIN_SERVICE, account);
+    if keychain_on() {
+        let _ = security_framework::passwords::delete_generic_password(KEYCHAIN_SERVICE, account);
+    }
     #[cfg(not(target_os = "macos"))]
     let _ = account;
 }
@@ -151,6 +165,31 @@ mod tests {
         fs::write(&path, [0xff; 44]).unwrap();
         assert!(load_or_create_vault_passphrase(dir.path()).is_err());
         assert_eq!(fs::read(&path).unwrap(), [0xff; 44]);
+    }
+
+    /// A saved sign-in of the person running the tests has the same account name.
+    #[test]
+    fn tests_leave_the_real_keychain_alone() {
+        let dir = tempdir().unwrap();
+        let sealed = seal_secret(dir.path(), "enterprise_pat", "not a real token").unwrap();
+        assert!(sealed.starts_with("rain-lock-v1:"), "{sealed}");
+        #[cfg(target_os = "macos")]
+        assert!(open_secret(dir.path(), "keychain:enterprise_pat").is_err());
+    }
+
+    /// Run by hand on a Mac: `cargo test -p guard -- --ignored`. It uses an account of its own.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "writes one entry to the login Keychain and removes it"]
+    fn the_keychain_keeps_and_forgets_a_secret() {
+        let account = format!("mercury_test_{}", std::process::id());
+        macos_keychain_set(&account, "first").unwrap();
+        macos_keychain_set(&account, "second").unwrap();
+        let kept = macos_keychain_get(&account);
+        let gone = security_framework::passwords::delete_generic_password(KEYCHAIN_SERVICE, &account);
+        assert_eq!(kept.unwrap(), "second");
+        gone.unwrap();
+        assert!(macos_keychain_get(&account).is_err());
     }
 
     /// A command line is visible to every program on the computer.
