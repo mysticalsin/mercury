@@ -1,0 +1,158 @@
+//! The `local-brain` program as a terminal or the desktop app starts it.
+
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use reqwest::Client;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+
+struct Program {
+    child: Child,
+    url: String,
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn command(home: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_local-brain"));
+    command.args(args).env("HOME", home).env_remove("XDG_DATA_HOME").env_remove("MERCURY_LAUNCH_TOKEN");
+    command.env_remove("MERCURY_OLLAMA_MODELS").current_dir(home).stdout(Stdio::piped());
+    command
+}
+
+impl Program {
+    fn start(mut command: Command) -> Self {
+        let mut child = command.spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let ready: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("one JSON line, got {line:?}"));
+        assert_eq!(ready.as_object().unwrap().len(), 1);
+        Self { child, url: ready["url"].as_str().unwrap().to_string() }
+    }
+
+    fn token(&self) -> &str {
+        self.url.split_once("/?k=").unwrap().1
+    }
+
+    async fn session(&self) -> Value {
+        let base = self.url.split_once("/?k=").unwrap().0;
+        let reply = client().get(format!("{base}/api/session")).bearer_auth(self.token()).send().await.unwrap();
+        reply.json().await.unwrap()
+    }
+
+    /// Ask the program to stop, as the system does.
+    fn terminate(mut self) {
+        let status = Command::new("kill").arg(self.child.id().to_string()).status().unwrap();
+        assert!(status.success());
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                assert!(status.success(), "{status}");
+                return;
+            }
+            assert!(Instant::now() < until, "the program did not stop");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+fn client() -> Client {
+    Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap()
+}
+
+#[tokio::test]
+async fn crew_prints_one_address_and_serves_the_interface() {
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir(home.path().join("ui")).unwrap();
+    fs::write(home.path().join("ui/index.html"), "<title>Mercury</title>").unwrap();
+    let db = home.path().join("a/workspace.sqlite");
+    let args = [
+        "crew", "--db", db.to_str().unwrap(), "--user", "owner@example.invalid", "--port", "0", "--site-origin",
+        "https://site.invalid", "--agent-origin", "https://agent.invalid", "--tool-url", "http://127.0.0.1:4000/mcp",
+        "--brain-folder", "Board=/tmp/board", "--save-folder", "Board", "--ui-dir", "ui",
+    ];
+    let mut start = command(home.path(), &args);
+    start.env("MERCURY_LAUNCH_TOKEN", "chosen-token").env("MERCURY_OLLAMA_MODELS", "qwen3:0.6b, other,,other");
+    let program = Program::start(start);
+    assert_eq!(program.token(), "chosen-token");
+    let session = program.session().await;
+    let expected = json!({
+        "models": ["Local tools", "Ollama · qwen3:0.6b", "Ollama · other"], "sites": ["https://site.invalid"],
+        "anySite": false, "saveFolders": ["Board"], "folders": ["Board"], "localTools": true,
+    });
+    assert_eq!(session["capabilities"], expected);
+    assert_eq!(session["user"]["address"], "owner@example.invalid");
+    let entered = client().get(&program.url).send().await.unwrap();
+    assert_eq!(entered.status(), 303);
+    let cookie = entered.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+    let base = program.url.split_once("?k=").unwrap().0.to_string();
+    let page = client().get(&base).header("cookie", cookie).send().await.unwrap();
+    assert_eq!(page.text().await.unwrap(), "<title>Mercury</title>");
+    // An open stream does not keep the program from stopping, and a clean stop leaves no session.
+    let stream = client().get(format!("{base}api/events")).bearer_auth("chosen-token").send().await.unwrap();
+    assert_eq!(stream.status(), 200);
+    program.terminate();
+    let left = Connection::open(&db).unwrap();
+    let left: i64 = left.query_row("SELECT count(*) FROM local_sessions", [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn crew_makes_a_new_token_every_time_and_keeps_its_data_at_home() {
+    let home = tempfile::tempdir().unwrap();
+    let first = Program::start(command(home.path(), &["crew", "--port", "0"]));
+    assert_eq!(first.token().len(), 43);
+    assert_eq!(first.session().await["user"], json!({
+        "address": "local@example.invalid", "name": "You", "prefs": {}, "revision": 1,
+        "instance": first.session().await["user"]["instance"],
+    }));
+    assert!(home.path().join(".mercury-local/workspace.sqlite").exists());
+    let second = Program::start(command(home.path(), &["crew", "--port", "0"]));
+    assert_ne!(first.token(), second.token());
+}
+
+#[test]
+fn crew_refuses_settings_it_cannot_honour() {
+    let home = tempfile::tempdir().unwrap();
+    for (args, message) in [
+        (&["--tool-url", "http://localhost:4000/mcp"][..], "Use a local HTTP address"),
+        (&["--brain-folder", "Board"], "Use a unique folder label"),
+        (&["--save-folder", "Board"], "A save destination must name"),
+        (&["--user", "nobody"], "Enter a valid email address."),
+        (&["--site-origin", "https://site.invalid/path?key=1"], ""),
+    ] {
+        let run = command(home.path(), &[&["crew", "--port", "0"], args].concat()).stderr(Stdio::piped()).output();
+        let run = run.unwrap();
+        assert!(!run.status.success() && run.stdout.is_empty(), "{args:?}");
+        assert!(String::from_utf8_lossy(&run.stderr).contains(message), "{args:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn serve_offers_the_workspace_next_to_the_vault() {
+    let home = tempfile::tempdir().unwrap();
+    let vault = home.path().join("vault");
+    let program = Program::start(command(home.path(), &["--vault", vault.to_str().unwrap(), "serve", "--port", "0"]));
+    let base = program.url.split_once("/?k=").unwrap().0;
+    let health: Value = client().get(format!("{base}/api/health")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(health["workspacePath"], vault.to_str().unwrap());
+    assert_eq!(health["mcpEndpoint"], format!("{base}/mcp"));
+    assert_eq!(program.session().await["user"]["name"], "You");
+    assert_eq!(client().get(format!("{base}/api/session")).send().await.unwrap().status(), 401);
+    assert!(home.path().join(".local/share/mercury/workspace.sqlite").exists());
+    let inside = |folder: &Path| -> bool {
+        fs::read_dir(folder).unwrap().flatten().any(|f| f.file_name().to_string_lossy().contains("sqlite"))
+    };
+    assert!(!inside(&vault));
+    program.terminate();
+}

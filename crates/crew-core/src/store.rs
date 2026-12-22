@@ -214,7 +214,11 @@ impl Store {
 
 fn prepare_file(path: &Path) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        let mut folder = fs::DirBuilder::new();
+        folder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+        folder.create(parent)?;
     }
     fs::OpenOptions::new().create(true).append(true).open(path)?;
     #[cfg(unix)]

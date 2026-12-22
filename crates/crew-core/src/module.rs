@@ -98,7 +98,31 @@ pub struct Module {
     pub present: Option<fn(&Ctx, &mut Vec<Value>) -> Result<()>>,
 }
 
-pub static MODULES: &[&Module] = &[];
+impl Module {
+    /// Base for `Module { name, actions, ..Module::NONE }`.
+    pub const NONE: Module = Module {
+        name: "",
+        migrations: &[],
+        actions: &[],
+        phases: &[],
+        commands: &[],
+        tools: None,
+        tick: None,
+        before_commit: None,
+        present: None,
+    };
+}
+
+pub static MODULES: &[&Module] = &[
+    &crate::agents::MODULE,
+    &crate::first_run::MODULE,
+    &crate::org::MODULE,
+    &crate::outside::MODULE,
+    &crate::read_markers::MODULE,
+    &crate::settings::MODULE,
+    &crate::skills::MODULE,
+    &crate::workspaces::MODULE,
+];
 
 pub fn all() -> impl Iterator<Item = &'static Module> {
     MODULES.iter().copied()

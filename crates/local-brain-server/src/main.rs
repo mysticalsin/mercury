@@ -1,5 +1,6 @@
 //! `local-brain` CLI:
 //! - `local-brain serve`   : Boot the Rain Local Brain web/desktop UI + REST API + Streamable HTTP MCP
+//! - `local-brain crew`    : Start the agent workspace on loopback
 //! - `local-brain mcp`     : Start the zero-config stdio MCP server for Claude Desktop, Claude Code & Cursor
 //! - `local-brain init`    : Initialize a starter Rain Local Brain vault in any folder
 //! - `local-brain connect` : 1-click auto-configure Claude Desktop, Claude Code, Cursor, or Windsurf
@@ -8,6 +9,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
+use local_brain_server::crew::launch;
 use local_brain_server::{AppState, build_router};
 use mcp_server::connect::{detect_clients, install_client_config};
 use mcp_server::run_stdio_server;
@@ -40,6 +42,8 @@ enum Commands {
         #[arg(long)]
         ui_dir: Option<PathBuf>,
     },
+    /// Start the agent workspace on loopback. Prints one JSON line with the address to open
+    Crew(launch::Flags),
     /// Start the native stdio MCP server for Claude Desktop, Claude Code, Cursor, or Windsurf
     Mcp,
     /// Initialize a starter Rain Local Brain vault in the target folder
@@ -67,9 +71,16 @@ fn current_binary_path() -> String {
         .unwrap_or_else(|_| "local-brain".into())
 }
 
+/// Standard output belongs to the address line and to the stdio MCP protocol.
+fn log_to_stderr() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
+    let vault = cli.vault.clone();
     let vault_dir = cli.vault.unwrap_or_else(default_vault_dir);
     let bin = current_binary_path();
 
@@ -78,6 +89,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         port: 47200,
         ui_dir: None,
     }) {
+        Commands::Crew(flags) => {
+            log_to_stderr();
+            launch::run(flags, vault).await?;
+        }
         Commands::Mcp => {
             // Never log to stdout in stdio MCP mode!
             let vault = WorkspaceVault::open_or_init(&vault_dir, "Rain Local Brain")?;
@@ -142,25 +157,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Commands::Serve { host, port, ui_dir } => {
-            tracing_subscriber::fmt()
-                .with_env_filter(
-                    tracing_subscriber::EnvFilter::try_from_default_env()
-                        .unwrap_or_else(|_| "info".into()),
-                )
-                .init();
+            log_to_stderr();
             let vault = WorkspaceVault::open_or_init(&vault_dir, "Rain Local Brain")?;
-            let public_url = format!("http://{host}:{port}");
             let static_dir = ui_dir.or_else(|| {
                 let candidate = PathBuf::from("apps/desktop/dist");
                 if candidate.exists() { Some(candidate) } else { None }
             });
+            let listener = tokio::net::TcpListener::bind(format!("{host}:{port}")).await?;
+            let port = listener.local_addr()?.port();
+            let public_url = format!("http://{host}:{port}");
+            let (crew, workspace, token) = launch::beside_vault(vault.root(), port, static_dir)?;
             let state = AppState::new(vault, bin, public_url.clone());
-            let app = build_router(state, static_dir);
-            let bind_addr = format!("{host}:{port}");
-            let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
+            let app = build_router(state, None).merge(workspace);
             tracing::info!("Rain Local Brain listening on {public_url}");
             tracing::info!("Streamable HTTP MCP endpoint: {public_url}/mcp");
-            axum::serve(listener, app).await?;
+            launch::serve(listener, app, crew, &token).await?;
         }
     }
 
