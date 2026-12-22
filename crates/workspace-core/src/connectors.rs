@@ -19,11 +19,11 @@ use serde::{Deserialize, Serialize};
 pub use databases::decode_apple_notes_zdata;
 pub use documents::strip_rtf;
 
-use crate::embed::sha256_hex;
+use crate::defense::scrub_secrets;
 use crate::files::Problem;
-use crate::format::{FormatError, NoteItem, atomic_write};
+use crate::format::{FormatError, NoteItem, atomic_write, version_of};
 use crate::insights::counted;
-use crate::vault::{NoteEdit, WorkspaceVault, now};
+use crate::vault::{NoteEdit, WorkspaceVault, copy_mark, now};
 
 /// Raised when the text made from an item changes, so that every item is read once more.
 const READER: u32 = 1;
@@ -115,14 +115,20 @@ struct Found {
     items: BTreeMap<String, String>,
     /// References that could not be looked at, or the start of them.
     problems: Vec<Problem>,
+    /// The start of the references of a folder that has nothing in it.
+    empty: Vec<String>,
     /// Items protected by the other app's own password.
     locked: usize,
 }
 
+fn inside(place: &str, reference: &str) -> bool {
+    place.is_empty() || reference.strip_prefix(place).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 impl Found {
     fn deleted(&self, reference: &str) -> bool {
-        let hidden = |p: &Problem| p.path == reference || reference.strip_prefix(&p.path).is_some_and(|rest| rest.starts_with('/'));
-        !self.items.contains_key(reference) && !self.problems.iter().any(hidden)
+        let mut hidden = self.problems.iter().map(|p| p.path.as_str()).filter(|p| !p.is_empty()).chain(self.empty.iter().map(String::as_str));
+        !self.items.contains_key(reference) && !hidden.any(|place| inside(place, reference))
     }
 }
 
@@ -171,10 +177,11 @@ struct Progress {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Seen {
     stamp: String,
-    /// Of the text Mercury wrote, to notice when a person edited the copy.
-    text: String,
+    /// False for an item without text, which has no note.
+    copied: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -311,10 +318,16 @@ impl ConnectorConfig {
     }
 }
 
-fn load_configs(vault: &WorkspaceVault) -> HashMap<String, ConnectorConfig> {
-    let list = fs::read(vault.state_dir().join("connectors.json")).ok();
-    let list: Vec<ConnectorConfig> = list.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    list.into_iter().map(|c| (c.id.clone(), c)).collect()
+/// The choices a person made. Without the chosen chats a sync would copy every chat, so a
+/// file that cannot be read stops it.
+fn load_configs(vault: &WorkspaceVault) -> Result<HashMap<String, ConnectorConfig>> {
+    let path = vault.state_dir().join("connectors.json");
+    let list: Vec<ConnectorConfig> = match fs::read(&path) {
+        Ok(list) => serde_json::from_slice(&list).map_err(|_| ConnectorError::failed(format!("Your choices for the connectors, in {}, are damaged. Delete the file and choose again.", path.display())))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(list.into_iter().map(|c| (c.id.clone(), c)).collect())
 }
 
 fn save_configs(vault: &WorkspaceVault, configs: &HashMap<String, ConnectorConfig>) -> Result<()> {
@@ -331,10 +344,10 @@ fn progress_file(vault: &WorkspaceVault, id: &str) -> PathBuf {
     vault.state_dir().join(format!("sync-{id}.json"))
 }
 
-fn load_progress(vault: &WorkspaceVault, id: &str) -> Progress {
-    let identity = vault.load_manifest().id;
+fn load_progress(vault: &WorkspaceVault, id: &str) -> std::result::Result<Progress, FormatError> {
+    let identity = vault.identity()?;
     let saved: Option<Progress> = fs::read(progress_file(vault, id)).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    saved.filter(|p| p.vault == identity).unwrap_or(Progress { vault: identity, ..Default::default() })
+    Ok(saved.filter(|p| p.vault == identity).unwrap_or(Progress { vault: identity, ..Default::default() }))
 }
 
 fn save_progress(vault: &WorkspaceVault, id: &str, progress: &Progress) -> Result<()> {
@@ -357,7 +370,7 @@ fn alone(vault: &WorkspaceVault) -> Result<fs::File> {
 }
 
 pub fn list_connectors(vault: &WorkspaceVault) -> Vec<ConnectorDescriptor> {
-    let configs = load_configs(vault);
+    let configs = load_configs(vault).unwrap_or_default();
     let mut copies: HashMap<String, usize> = HashMap::new();
     for note in vault.load_notes() {
         if let Some(app) = note.source_app {
@@ -397,7 +410,7 @@ pub fn update_connector(vault: &WorkspaceVault, id: &str, input: ConnectorUpdate
     meta(id)?;
     let _alone = alone(vault)?;
     let trimmed = |list: Vec<String>| list.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-    let mut configs = load_configs(vault);
+    let mut configs = load_configs(vault)?;
     let mut config = config_of(&configs, id);
     config.enabled = input.enabled.unwrap_or(config.enabled);
     config.paused = input.paused.unwrap_or(config.paused);
@@ -419,14 +432,22 @@ pub fn update_connector(vault: &WorkspaceVault, id: &str, input: ConnectorUpdate
 pub fn disconnect_connector(vault: &WorkspaceVault, id: &str, remove_copies: bool) -> Result<usize> {
     let name = meta(id)?.name;
     let _alone = alone(vault)?;
+    let mut configs = load_configs(vault)?;
     let mut removed = 0;
     if remove_copies {
         for note in vault.load_notes().iter().filter(|n| n.source_app.as_deref() == Some(id)) {
             removed += usize::from(vault.trash_note(&note.id, name)?);
         }
     }
-    let _ = fs::remove_file(progress_file(vault, id));
-    let mut configs = load_configs(vault);
+    if remove_copies {
+        let _ = fs::remove_file(progress_file(vault, id));
+    } else {
+        // Everything is read again when it is connected again, but edits must still be noticed.
+        let mut progress = load_progress(vault, id)?;
+        progress.watermark.clear();
+        progress.items.values_mut().for_each(|seen| seen.stamp.clear());
+        save_progress(vault, id, &progress)?;
+    }
     let old = config_of(&configs, id);
     // The choice of folders and chats stays, for the day it is connected again.
     configs.insert(id.into(), ConnectorConfig { id: id.into(), custom_path: old.custom_path, watched_folders: old.watched_folders, selected_chats: old.selected_chats, ..Default::default() });
@@ -438,7 +459,7 @@ pub fn disconnect_connector(vault: &WorkspaceVault, id: &str, remove_copies: boo
 pub fn sync_connector(vault: &WorkspaceVault, id: &str, path: Option<&str>) -> Result<SyncConnectorReport> {
     meta(id)?;
     let _alone = alone(vault)?;
-    let mut configs = load_configs(vault);
+    let mut configs = load_configs(vault)?;
     let mut config = config_of(&configs, id);
     if config.paused {
         return Err(ConnectorError::new(ErrorKind::Paused, "This connector is paused. Resume it before you sync."));
@@ -464,7 +485,7 @@ pub fn sync_connector(vault: &WorkspaceVault, id: &str, path: Option<&str>) -> R
 fn run(vault: &WorkspaceVault, config: &ConnectorConfig) -> Result<SyncConnectorReport> {
     let id = config.id.as_str();
     let name = meta(id)?.name;
-    let mut progress = load_progress(vault, id);
+    let mut progress = load_progress(vault, id)?;
     // Taken before reading, so a change made meanwhile is read next time.
     let watermark = config.watermark();
     let copies = copies_of(vault, id);
@@ -476,8 +497,13 @@ fn run(vault: &WorkspaceVault, config: &ConnectorConfig) -> Result<SyncConnector
         return Ok(report);
     }
 
+    let unreadable = !vault.problems().is_empty();
     let mut source = config.open(vault)?;
-    let found = source.items()?;
+    let mut found = source.items()?;
+    if found.items.is_empty() {
+        // With chosen chats, nothing is what is left when none of them is there any more.
+        found.empty = if config.selected_chats.is_empty() { vec![String::new()] } else { Vec::new() };
+    }
     report.locked = found.locked;
     let mut complete = found.problems.is_empty();
     for (reference, stamp) in &found.items {
@@ -490,7 +516,7 @@ fn run(vault: &WorkspaceVault, config: &ConnectorConfig) -> Result<SyncConnector
             Ok(Some(text)) => text,
             Ok(None) => {
                 report.skipped += 1;
-                progress.items.insert(reference.clone(), Seen { stamp: stamp.clone(), text: String::new() });
+                progress.items.insert(reference.clone(), Seen { stamp: stamp.clone(), ..Default::default() });
                 continue;
             }
             Err(e) => {
@@ -500,16 +526,15 @@ fn run(vault: &WorkspaceVault, config: &ConnectorConfig) -> Result<SyncConnector
                 continue;
             }
         };
-        let copy = copies.get(reference);
-        let written = seen.map(|s| s.text.clone()).unwrap_or_default();
-        match save(vault, id, reference, text, copy, &written) {
-            Ok((hash, change)) => {
+        let away = unreadable && seen.is_some_and(|s| s.copied);
+        match save(vault, id, reference, text, copies.get(reference), away) {
+            Ok(change) => {
                 match change {
                     Change::Added => report.added += 1,
                     Change::Updated => report.updated += 1,
                     Change::None => report.unchanged += 1,
                 }
-                progress.items.insert(reference.clone(), Seen { stamp: stamp.clone(), text: hash });
+                progress.items.insert(reference.clone(), Seen { stamp: stamp.clone(), copied: true });
             }
             Err(e) => {
                 complete = false;
@@ -519,19 +544,23 @@ fn run(vault: &WorkspaceVault, config: &ConnectorConfig) -> Result<SyncConnector
         }
     }
 
-    let gone: Vec<(&String, &NoteItem)> = copies.iter().filter(|(reference, _)| found.deleted(reference)).collect();
-    if found.items.is_empty() && !gone.is_empty() && config.selected_chats.is_empty() {
-        // An empty source after a full one means a signed-out account far more often than
-        // a person who deleted everything.
-        complete = false;
-        let reason = format!("{name} is empty now. Your {} in this vault were kept. Disconnect it to remove them.", counted(gone.len(), "copy", "copies"));
-        report.problems.push(Problem { path: String::new(), reason });
-    } else {
-        for (reference, note) in gone {
-            report.removed_stale += usize::from(vault.trash_note(&note.id, name)?);
-            progress.items.remove(reference);
+    // A copy this computer never saw in the app came from another computer with the same vault.
+    let gone: Vec<(&String, &NoteItem)> = copies.iter().filter(|(reference, _)| progress.items.contains_key(*reference) && found.deleted(reference)).collect();
+    for (reference, note) in gone {
+        report.removed_stale += usize::from(vault.trash_note(&note.id, name)?);
+        progress.items.remove(reference);
+    }
+    progress.items.retain(|reference, _| !found.deleted(reference));
+    // An empty source after a full one means a signed-out account or an unmounted disk far more
+    // often than a person who deleted everything.
+    for place in &found.empty {
+        let kept = copies.keys().filter(|reference| inside(place, reference)).count();
+        if kept > 0 {
+            complete = false;
+            let (what, how) = if place.is_empty() { (name, "Disconnect it") } else { ("This folder", "Take it off the list") };
+            let reason = format!("{what} is empty now. Your {} in this vault were kept. {how} to remove them.", counted(kept, "copy", "copies"));
+            report.problems.push(Problem { path: place.clone(), reason });
         }
-        progress.items.retain(|reference, _| !found.deleted(reference));
     }
     report.skipped += found.problems.len();
     report.problems.extend(found.problems);
@@ -552,24 +581,30 @@ fn run(vault: &WorkspaceVault, config: &ConnectorConfig) -> Result<SyncConnector
 
 /// What an account has sent before: reference to the stamp it had.
 pub fn account_items(vault: &WorkspaceVault, id: &str) -> BTreeMap<String, String> {
-    load_progress(vault, id).items.into_iter().map(|(reference, seen)| (reference, seen.stamp)).collect()
+    load_progress(vault, id).unwrap_or_default().items.into_iter().map(|(reference, seen)| (reference, seen.stamp)).collect()
 }
 
 /// Saves what an account sent, as reference, stamp and text, and moves the copies of what is
 /// `gone` there to the trash.
 pub fn save_account_items(vault: &WorkspaceVault, id: &str, name: &str, items: Vec<(String, String, Text)>, gone: &[String]) -> Result<SyncConnectorReport> {
-    let mut progress = load_progress(vault, id);
+    let mut progress = load_progress(vault, id)?;
     let copies = copies_of(vault, id);
+    let unreadable = !vault.problems().is_empty();
+    let mut failed = None;
     let mut report = SyncConnectorReport { connector_id: id.into(), synced_at: now(), ..Default::default() };
     for (reference, stamp, text) in items {
-        let written = progress.items.get(&reference).map(|s| s.text.clone()).unwrap_or_default();
-        let (text, change) = save(vault, id, &reference, text, copies.get(&reference), &written)?;
-        match change {
-            Change::Added => report.added += 1,
-            Change::Updated => report.updated += 1,
-            Change::None => report.unchanged += 1,
+        let away = unreadable && progress.items.get(&reference).is_some_and(|s| s.copied);
+        match save(vault, id, &reference, text, copies.get(&reference), away) {
+            Ok(change) => {
+                match change {
+                    Change::Added => report.added += 1,
+                    Change::Updated => report.updated += 1,
+                    Change::None => report.unchanged += 1,
+                }
+                progress.items.insert(reference, Seen { stamp, copied: true });
+            }
+            Err(why) => failed = failed.or(Some(why)),
         }
-        progress.items.insert(reference, Seen { stamp, text });
     }
     for reference in gone {
         if let Some(note) = copies.get(reference) {
@@ -578,6 +613,9 @@ pub fn save_account_items(vault: &WorkspaceVault, id: &str, name: &str, items: V
         progress.items.remove(reference);
     }
     save_progress(vault, id, &progress)?;
+    if let Some(why) = failed {
+        return Err(why.into());
+    }
     report.synced_notes = copies_of(vault, id).len();
     report.message = format!("{} added, {} updated, {} removed.", report.added, report.updated, report.removed_stale);
     Ok(report)
@@ -599,37 +637,54 @@ enum Change {
     None,
 }
 
-/// Writes one item. A copy that a person edited is kept as a note of its own.
-fn save(vault: &WorkspaceVault, app: &str, reference: &str, text: Text, copy: Option<&NoteItem>, written: &str) -> std::result::Result<(String, Change), FormatError> {
-    let hash = |body: &str| sha256_hex(body.trim().as_bytes())[..16].to_string();
-    // What is stored can differ from what was read, because credentials are taken out.
-    let stored = |note: &NoteItem| hash(&note.body);
-    let mut edit = NoteEdit { title: Some(text.title), body: Some(text.body), created: text.created, updated: text.updated, ..Default::default() };
-    if let Some(note) = copy {
-        if note.locked {
-            return Ok((written.into(), Change::None));
+/// Writes one item. A copy that a person edited is kept as a note of its own, and a title a
+/// person gave it stays. `away` is set when the copy exists but may be a file that cannot be
+/// read now.
+fn save(vault: &WorkspaceVault, app: &str, reference: &str, text: Text, copy: Option<&NoteItem>, away: bool) -> std::result::Result<Change, FormatError> {
+    let title = text.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    // As it is stored, without credentials.
+    let body = scrub_secrets(&text.body).redacted_text;
+    let mark = copy_mark(&body, &title);
+    let mut edit = NoteEdit { title: Some(title.clone()), body: Some(body), source_title: Some(title), created: text.created, updated: text.updated, ..Default::default() };
+    let Some(note) = copy else {
+        if away {
+            return Err(FormatError::Unavailable("The copy of this may be one of the files in your vault that cannot be read right now.".into()));
         }
-        if !written.is_empty() && stored(note) != written {
-            vault.save_note(NoteEdit {
-                title: Some(format!("{} (your edits)", note.title)),
-                body: Some(note.body.clone()),
-                folder: Some(note.folder.clone()),
-                tags: Some(note.tags.clone()),
-                ..Default::default()
-            })?;
-        } else if edit.title.as_deref() == Some(&note.title) && edit.body.as_deref().map(hash) == Some(stored(note)) {
-            return Ok((stored(note), Change::None));
-        }
-        edit.id = Some(note.id.clone());
-        return Ok((stored(&vault.save_note(edit)?), Change::Updated));
+        vault.save_note(NoteEdit {
+            category: Some(text.category.into()),
+            folder: Some(text.folder),
+            tags: Some(text.tags),
+            source_app: Some(app.into()),
+            source_ref: Some(reference.into()),
+            ..edit
+        })?;
+        return Ok(Change::Added);
+    };
+    if note.locked {
+        return Ok(Change::None);
     }
-    let note = vault.save_note(NoteEdit {
-        category: Some(text.category.into()),
-        folder: Some(text.folder),
-        tags: Some(text.tags),
-        source_app: Some(app.into()),
-        source_ref: Some(reference.into()),
-        ..edit
-    })?;
-    Ok((stored(&note), Change::Added))
+    vault.unchanged(&note.path)?;
+    // A copy from before there was a mark counts as unchanged. One that was unlocked again has
+    // a mark that nothing equals.
+    let sent = note.source_copy.as_deref();
+    let (text_here, title_here) = (version_of(note.body.trim().as_bytes()), version_of(note.title.as_bytes()));
+    if sent.and_then(|s| s.split_once(':')).is_some_and(|(_, title)| title != title_here) {
+        edit.title = Some(note.title.clone());
+    }
+    let same_text = mark.starts_with(&text_here);
+    if !same_text && sent.is_some_and(|s| !s.starts_with(&text_here)) {
+        vault.save_note(NoteEdit {
+            title: Some(format!("{} (your edits)", note.title)),
+            body: Some(note.body.clone()),
+            folder: Some(note.folder.clone()),
+            tags: Some(note.tags.clone()),
+            ..Default::default()
+        })?;
+    } else if same_text && edit.title.as_deref() == Some(&note.title) && sent == Some(&mark) {
+        return Ok(Change::None);
+    }
+    edit.id = Some(note.id.clone());
+    edit.version = Some(note.version.clone());
+    vault.save_note(edit)?;
+    Ok(Change::Updated)
 }

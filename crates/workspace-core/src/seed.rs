@@ -5,6 +5,7 @@ use std::path::Path;
 use chrono::{SecondsFormat, Utc};
 use uuid::Uuid;
 
+use crate::files::away;
 use crate::format::{FormatError, atomic_write};
 
 pub const FOLDERS: [&str; 7] = ["Notes", "Tasks", "Meetings", "Orbs", "Skills", "Views", "Attachments"];
@@ -23,7 +24,7 @@ You can delete this note.
 /// that already has notes gets no welcome note.
 pub fn prepare_vault(root: &Path, name: &str) -> Result<bool, FormatError> {
     let manifest = root.join(".noura/workspace.yaml");
-    if manifest.exists() {
+    if manifest.exists() || away(&manifest) {
         return Ok(false);
     }
     let used = root.join("Notes").exists();
@@ -72,5 +73,15 @@ mod tests {
         let vault = WorkspaceVault::open_or_init(dir.path(), "x").unwrap();
         assert_eq!(vault.load_notes().len(), 1);
         assert_eq!(std::fs::read_to_string(dir.path().join("Notes/Mine.md")).unwrap(), "Hello");
+    }
+
+    #[test]
+    fn a_vault_whose_manifest_is_in_the_cloud_is_not_made_anew() {
+        let dir = tempfile::tempdir().unwrap();
+        WorkspaceVault::open_or_init(dir.path(), "Mine").unwrap();
+        let home = dir.path().join(".noura");
+        std::fs::rename(home.join("workspace.yaml"), home.join(".workspace.yaml.icloud")).unwrap();
+        WorkspaceVault::open_or_init(dir.path(), "Other").unwrap();
+        assert!(!home.join("workspace.yaml").exists());
     }
 }

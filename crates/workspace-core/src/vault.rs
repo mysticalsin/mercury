@@ -12,8 +12,9 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
-use crate::files::{Problem, ReadError, Reader, Stamp, list};
+use crate::files::{Problem, ReadError, Reader, Stamp, away, list, settings};
 use crate::format::*;
+use crate::graph::MOST_MENTIONS;
 use crate::links::{extract_inline_tags, extract_wikilinks, link_first_mention};
 use crate::meetings::{self, CreateMeetingInput, MeetingEdit, MeetingRecord};
 use crate::search::{Doc, Index, IndexStats, SearchHit, SearchResults};
@@ -22,7 +23,6 @@ use crate::{SavedView, crypto, scrub_secrets, seed, state};
 const FOLDERS: &[&str] = &["Notes", "Memory", "Tasks", "Meetings", "Skills", "Orbs"];
 /// Changes made outside Mercury appear in search after at most this long.
 const STALE: Duration = Duration::from_secs(2);
-const MOST_MENTIONS: usize = 60;
 pub(crate) const LOCKED_BODY: &str = "[Locked Note]";
 
 type Result<T> = std::result::Result<T, FormatError>;
@@ -105,6 +105,9 @@ pub struct NoteEdit {
     pub source_app: Option<String>,
     #[serde(skip)]
     pub source_ref: Option<String>,
+    /// The title in the app, when `body` is the text from there.
+    #[serde(skip)]
+    pub source_title: Option<String>,
     #[serde(skip)]
     pub created: Option<String>,
     #[serde(skip)]
@@ -154,11 +157,13 @@ fn missing(what: &str) -> FormatError {
     FormatError::NotFound(format!("This {what} no longer exists."))
 }
 
+fn changed(what: &str) -> FormatError {
+    FormatError::Conflict(format!("This {what} was changed somewhere else after you opened it. Reload it to see the newer text."))
+}
+
 fn same_version(expected: Option<&str>, actual: &str, what: &str) -> Result<()> {
     match expected {
-        Some(v) if !v.is_empty() && v != actual => {
-            Err(FormatError::Conflict(format!("This {what} was changed somewhere else after you opened it. Reload it to see the newer text.")))
-        }
+        Some(v) if !v.is_empty() && v != actual => Err(changed(what)),
         _ => Ok(()),
     }
 }
@@ -167,6 +172,10 @@ fn same_version(expected: Option<&str>, actual: &str, what: &str) -> Result<()> 
 pub(crate) fn link_name(link: &str) -> &str {
     let inner = link.trim().trim_start_matches("[[").trim_end_matches("]]");
     inner.split(['|', '#']).next().unwrap_or(inner).trim()
+}
+
+pub(crate) fn copy_mark(body: &str, title: &str) -> String {
+    format!("{}:{}", version_of(body.trim().as_bytes()), version_of(title.as_bytes()))
 }
 
 impl NoteItem {
@@ -219,11 +228,27 @@ impl WorkspaceVault {
         &self.shared.dir
     }
 
+    /// Fails while the drive or cloud folder of the vault is away. A write would then start a
+    /// second vault in its place.
+    pub fn present(&self) -> Result<()> {
+        if taken(&self.root.join(".noura/workspace.yaml")) {
+            return Ok(());
+        }
+        Err(FormatError::Unavailable("The vault folder is not available right now, so nothing was changed.".into()))
+    }
+
     /// Holds off other writers in this and every other Mercury process until it is dropped.
     pub(crate) fn lock(&self) -> Result<fs::File> {
+        self.present()?;
         let file = fs::File::options().create(true).truncate(false).write(true).open(self.shared.dir.join("write.lock"))?;
         file.lock()?;
         Ok(file)
+    }
+
+    /// Forgets what was read, as when Mercury starts again.
+    #[cfg(test)]
+    pub(crate) fn restart(&self) {
+        *self.shared.files.lock().expect("vault files") = Files::default();
     }
 
     // ---- Reading ----
@@ -264,18 +289,42 @@ impl WorkspaceVault {
         self.files().problems.clone()
     }
 
-    /// Reads one file again after a write.
-    fn reload(&self, rel: &str) -> Result<Item> {
-        let path = self.root.join(rel);
-        let stamp = Stamp::at(&path).ok_or_else(|| missing("file"))?;
-        let raw = Reader::default().text(&path).map_err(|e| match e {
-            ReadError::Gone => missing("file"),
+    fn read_file(&self, rel: &str, what: &str) -> Result<Vec<u8>> {
+        Reader::default().read(&safe_join(&self.root, rel)?).map_err(|e| match e {
+            ReadError::Gone if !self.root.is_dir() => FormatError::Unavailable("The vault folder is not available right now.".into()),
+            ReadError::Gone => missing(what),
             ReadError::Skipped(reason) => FormatError::Unavailable(reason),
-        })?;
-        let item = self.parse(rel, &raw).ok_or_else(|| missing("file"))?;
+        })
+    }
+
+    fn read_text(&self, rel: &str) -> Result<String> {
+        String::from_utf8(self.read_file(rel, "file")?).map_err(|_| FormatError::Unavailable("This file is not UTF-8 text.".into()))
+    }
+
+    /// Reads one file again, after a write or when it changed.
+    fn reload(&self, rel: &str) -> Result<Item> {
+        // Taken before reading, so a change made meanwhile is noticed.
+        let stamp = Stamp::at(&self.root.join(rel)).unwrap_or_default();
+        let item = self.parse(rel, &self.read_text(rel)?).ok_or_else(|| missing("file"))?;
         let mut files = self.shared.files.lock().expect("vault files");
-        files.items.insert(rel.to_string(), (stamp, item.clone()));
-        Ok(item)
+        files.items.insert(rel.to_string(), (stamp, item));
+        files.settle_ids();
+        Ok(files.items[rel].1.clone())
+    }
+
+    /// Fails when the file on the disk is not the one that was read, so that a newer text is
+    /// never replaced by one made from an older.
+    pub(crate) fn unchanged(&self, rel: &str) -> Result<()> {
+        let known = self.shared.files.lock().expect("vault files").items.get(rel).map(|f| f.0);
+        if known.is_some() && known == Stamp::at(&self.root.join(rel)) {
+            return Ok(());
+        }
+        match self.read_text(rel) {
+            Err(FormatError::NotFound(_)) => Ok(()),
+            Err(FormatError::Unavailable(reason)) => Err(FormatError::Unavailable(format!("Nothing was saved, because the file was changed somewhere else and cannot be read right now. {reason}"))),
+            Ok(_) if known.is_some() => Err(changed("file")),
+            read => read.map(drop),
+        }
     }
 
     fn parse(&self, rel: &str, raw: &str) -> Option<Item> {
@@ -305,8 +354,14 @@ impl WorkspaceVault {
         })
     }
 
+    /// The id in the manifest, which goes with the vault wherever it is.
+    pub(crate) fn identity(&self) -> Result<String> {
+        let raw = self.read_text(".noura/workspace.yaml")?;
+        Ok(serde_yaml_ng::from_str::<WorkspaceManifest>(&raw).map(|m| m.id).unwrap_or_default())
+    }
+
     pub fn load_manifest(&self) -> WorkspaceManifest {
-        let read = fs::read_to_string(self.root.join(".noura/workspace.yaml")).ok();
+        let read = self.read_text(".noura/workspace.yaml").ok();
         read.and_then(|raw| serde_yaml_ng::from_str(&raw).ok()).unwrap_or_else(|| WorkspaceManifest {
             id: String::new(),
             name: self.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Mercury".into()),
@@ -325,12 +380,16 @@ impl WorkspaceVault {
 
     fn notes_in(&self, files: &Files) -> Vec<NoteItem> {
         let mut notes = files.notes();
-        notes.retain(|n| !(self.for_assistants && n.locked));
+        if self.for_assistants {
+            // A newer file that cannot be read may be a locked note.
+            let unread = crate::files::Listing { files: Vec::new(), problems: files.problems.clone() };
+            notes.retain(|n| !n.locked && unread.deleted(&n.path));
+        }
         notes
     }
 
     pub fn load_tasks(&self) -> Vec<TaskItem> {
-        self.files().tasks()
+        self.tasks_in(&self.files())
     }
 
     pub fn load_meetings(&self) -> Vec<MeetingRecord> {
@@ -338,7 +397,33 @@ impl WorkspaceVault {
     }
 
     pub fn load_orbs(&self) -> (Vec<OrbItem>, Vec<OrbRunItem>) {
-        self.files().orbs()
+        self.orbs_in(&self.files())
+    }
+
+    fn orbs_in(&self, files: &Files) -> (Vec<OrbItem>, Vec<OrbRunItem>) {
+        let (mut orbs, mut runs) = files.orbs();
+        if let Some(titles) = self.hidden_titles(files) {
+            orbs.iter_mut().for_each(|o| titles.hide(&mut o.memory_md));
+            for run in &mut runs {
+                titles.hide(&mut run.summary);
+                run.tool_calls.iter_mut().for_each(|c| titles.hide(&mut c.summary));
+            }
+        }
+        (orbs, runs)
+    }
+
+    fn tasks_in(&self, files: &Files) -> Vec<TaskItem> {
+        let mut tasks = files.tasks();
+        if let Some(titles) = self.hidden_titles(files) {
+            tasks.iter_mut().for_each(|t| titles.hide_in(t));
+        }
+        tasks
+    }
+
+    /// What an automation wrote down before a note was locked still names the note.
+    fn hidden_titles(&self, files: &Files) -> Option<Titles> {
+        let locked = |n: &&Arc<NoteItem>| self.for_assistants && n.locked;
+        Titles::of(all!(files, Note).filter(locked).flat_map(|n| std::iter::once(&n.title).chain(&n.aliases)))
     }
 
     pub fn load_skills(&self) -> Vec<SkillItem> {
@@ -373,11 +458,19 @@ impl WorkspaceVault {
 
     pub fn note(&self, id: &str) -> Result<NoteItem> {
         self.find(|i| if let Item::Note(n) = i { Some(n) } else { None }, id, |n: &NoteItem| &n.id)
-            .filter(|n| !(self.for_assistants && n.locked))
+            .filter(|n| !self.for_assistants || !n.locked && Stamp::at(&self.root.join(&n.path)).is_some_and(|now| self.shared.files.lock().expect("vault files").items.get(&n.path).is_some_and(|f| f.0 == now)))
             .ok_or_else(|| missing("note"))
     }
 
     pub fn task(&self, id: &str) -> Result<TaskItem> {
+        let mut task = self.stored_task(id)?;
+        if self.for_assistants && let Some(titles) = self.hidden_titles(&self.files()) {
+            titles.hide_in(&mut task);
+        }
+        Ok(task)
+    }
+
+    fn stored_task(&self, id: &str) -> Result<TaskItem> {
         self.find(|i| if let Item::Task(t) = i { Some(t) } else { None }, id, |t: &TaskItem| &t.id).ok_or_else(|| missing("task"))
     }
 
@@ -406,18 +499,53 @@ impl WorkspaceVault {
             let vault = self.clone();
             std::thread::spawn(move || vault.shared.index.alone(|| vault.sync_index()));
         }
-        let found = index.search(query, limit);
-        let mut stale = false;
-        for hit in &found.results {
-            let known = self.shared.files.lock().expect("vault files").items.get(&hit.path).map(|f| f.0);
-            let stamp = Stamp::at(&self.root.join(&hit.path));
-            if stamp.is_none() || known.is_some() && known != stamp {
-                stale = true;
-                let item = self.reload(&hit.path).ok();
-                let _ = self.index_file(&hit.path, item.as_ref());
+        let mut found = index.search(query, limit);
+        let mut unread = HashSet::new();
+        // Other hits take the place of one that is gone, and they are checked too.
+        for _ in 0..20 {
+            let mut stale = false;
+            for hit in &found.results {
+                let (known, skipped) = {
+                    let files = self.shared.files.lock().expect("vault files");
+                    (files.items.get(&hit.path).map(|f| f.0), files.problems.iter().any(|p| p.path == hit.path))
+                };
+                if known.is_some() && known == Stamp::at(&self.root.join(&hit.path)) {
+                    continue;
+                }
+                match if skipped { Err(FormatError::Unavailable(String::new())) } else { self.reload(&hit.path) } {
+                    Err(FormatError::Unavailable(reason)) => {
+                        unread.insert(hit.path.clone());
+                        if !skipped {
+                            self.shared.files.lock().expect("vault files").problems.push(Problem { path: hit.path.clone(), reason });
+                        }
+                    }
+                    item => {
+                        stale = true;
+                        let _ = self.index_file(&hit.path, item.ok().as_ref());
+                    }
+                }
+            }
+            if !stale {
+                break;
+            }
+            found = index.search(query, limit);
+        }
+        if self.for_assistants {
+            // The newer file may be a locked note.
+            found.results.retain(|hit| !unread.contains(&hit.path));
+            let files = self.shared.files.lock().expect("vault files");
+            if let Some(titles) = self.hidden_titles(&files) {
+                for hit in &mut found.results {
+                    if let Some((_, Item::Task(task))) = files.items.get(&hit.path) && titles.are_in(task) {
+                        let mut task = (**task).clone();
+                        titles.hide_in(&mut task);
+                        hit.snippet = task.body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
+                        (hit.title, hit.path) = (task.title, task.path);
+                    }
+                }
             }
         }
-        if stale { index.search(query, limit) } else { found }
+        found
     }
 
     pub fn search_engine(&self) -> &'static str {
@@ -433,6 +561,12 @@ impl WorkspaceVault {
         };
         let listing = crate::files::Listing { files: Vec::new(), problems: skipped };
         self.shared.index.sync(&docs, |path| !listing.deleted(path)).map_err(|e| FormatError::Validation(format!("The search index could not be updated: {e}")))
+    }
+
+    /// Deletes the search model and what it made. Search goes by words alone from then on.
+    pub fn remove_search_model(&self) -> Result<()> {
+        crate::embed::remove().map_err(FormatError::Validation)?;
+        self.sync_index().map(drop)
     }
 
     fn index_file(&self, rel: &str, item: Option<&Item>) -> rusqlite::Result<()> {
@@ -453,7 +587,7 @@ impl WorkspaceVault {
         let manifest = self.load_manifest();
         let (notes, tasks, meetings, skills, (orbs, runs), problems) = {
             let files = self.files();
-            (self.notes_in(&files), files.tasks(), files.meetings(), files.skills(), files.orbs(), files.problems.clone())
+            (self.notes_in(&files), self.tasks_in(&files), files.meetings(), files.skills(), self.orbs_in(&files), files.problems.clone())
         };
         let unlinked = crate::scan_all_unlinked_mentions(&notes, MOST_MENTIONS);
         crate::VaultOverview {
@@ -490,16 +624,16 @@ impl WorkspaceVault {
     #[allow(clippy::type_complexity)]
     fn everything(&self) -> (Vec<NoteItem>, Vec<TaskItem>, Vec<MeetingRecord>, Vec<SkillItem>, Vec<OrbItem>) {
         let files = self.files();
-        (self.notes_in(&files), files.tasks(), files.meetings(), files.skills(), files.orbs().0)
+        (self.notes_in(&files), self.tasks_in(&files), files.meetings(), files.skills(), self.orbs_in(&files).0)
     }
 
     /// A page of cards for a request. `summary` is what a model wrote about it, if one did.
     pub fn generate_genui(&self, prompt: &str, planner: &str, summary: Option<String>) -> crate::GenUiDocument {
-        let hits = if prompt.trim().is_empty() { Vec::new() } else { self.search(prompt, 12) };
+        let hits = if prompt.trim().is_empty() { Vec::new() } else { self.search(prompt, crate::genui::MOST_HITS) };
         let name = self.load_manifest().name;
         let (notes, tasks, skills, (orbs, runs)) = {
             let files = self.files();
-            (self.notes_in(&files), files.tasks(), files.skills(), files.orbs())
+            (self.notes_in(&files), self.tasks_in(&files), files.skills(), self.orbs_in(&files))
         };
         let unlinked = crate::scan_all_unlinked_mentions(&notes, MOST_MENTIONS);
         let graph = crate::build_knowledge_graph(&notes, &tasks, &orbs, &skills, &unlinked);
@@ -512,6 +646,7 @@ impl WorkspaceVault {
 
     /// Writes one vault file, then reads and indexes it. The caller holds the lock.
     pub(crate) fn put(&self, rel: &str, content: &str) -> Result<()> {
+        self.unchanged(rel)?;
         atomic_write(&safe_join(&self.root, rel)?, content.as_bytes())?;
         let item = self.reload(rel).ok();
         // A stale index entry repairs itself. A locked note's old words must be gone now.
@@ -526,6 +661,9 @@ impl WorkspaceVault {
     /// Writes a file of an orb, skill or other plain vault file.
     pub fn put_file(&self, rel: &str, content: &str) -> Result<()> {
         let _lock = self.lock()?;
+        if let Err(e @ FormatError::Unavailable(_)) = self.reload(rel) {
+            return Err(e);
+        }
         self.put(rel, content)
     }
 
@@ -538,11 +676,14 @@ impl WorkspaceVault {
     /// A path that no file has yet.
     pub(crate) fn free_path(&self, folder: &str, title: &str, fallback: &str) -> String {
         let name = safe_filename(title, fallback);
-        let free = |rel: &String| !self.root.join(rel).exists();
+        let free = |rel: &String| !taken(&self.root.join(rel));
         std::iter::once(format!("{folder}/{name}.md")).chain((2..).map(|n| format!("{folder}/{name} {n}.md"))).find(free).expect("an endless range")
     }
 
     pub(crate) fn put_note(&self, note: &NoteItem) -> Result<NoteItem> {
+        if note.locked && note.encrypted_blob.is_none() {
+            return invalid("The encrypted text of this note is missing from its file. Mercury leaves the file as it is.");
+        }
         let mut stored = note.clone();
         // Hashtags in the text are read from the text, so they must not outlive it.
         let inline = if note.locked { Vec::new() } else { extract_inline_tags(&note.body) };
@@ -583,6 +724,7 @@ impl WorkspaceVault {
                 encrypted_blob: None,
                 source_app: None,
                 source_ref: None,
+                source_copy: None,
                 attachments: Vec::new(),
                 pushed_to: None,
                 created: edit.created.clone().unwrap_or_else(|| stamp.clone()),
@@ -615,6 +757,7 @@ impl WorkspaceVault {
         note.pinned = edit.pinned.unwrap_or(note.pinned);
         note.source_app = edit.source_app.and_then(clean).or(note.source_app);
         note.source_ref = edit.source_ref.and_then(clean).or(note.source_ref);
+        note.source_copy = edit.source_title.map(|title| copy_mark(&note.body, &title)).or(note.source_copy);
         note.updated = edit.updated.unwrap_or(stamp);
         if note.path.is_empty() {
             note.path = self.free_path("Notes", &note.title, "Untitled");
@@ -671,6 +814,7 @@ impl WorkspaceVault {
         let _lock = self.lock()?;
         let mut note = self.note(id)?;
         same_version(version, &note.version, "note")?;
+        self.unchanged(&note.path)?;
         change(&mut note)?;
         note.updated = now();
         self.put_note(&note)
@@ -734,22 +878,30 @@ impl WorkspaceVault {
         if note.locked {
             return invalid("This note is already locked.");
         }
+        self.unchanged(&note.path)?;
         let blob = crypto::encrypt_note_body(&note.body, passphrase).map_err(FormatError::Validation)?;
         let plain = note.attachments.clone();
         for file in &mut note.attachments {
-            let content = fs::read(safe_join(&self.root, &file.path)?)?;
+            let content = match self.read_file(&file.path, "attachment") {
+                // There is nothing left to encrypt.
+                Err(FormatError::NotFound(_)) => continue,
+                content => content?,
+            };
             let sealed = crypto::encrypt_bytes(&content, passphrase).map_err(FormatError::Validation)?;
             file.path = format!("{}.locked", file.path);
             atomic_write(&safe_join(&self.root, &file.path)?, sealed.as_bytes())?;
         }
         let inline = extract_inline_tags(&note.body);
         note.tags.retain(|t| !inline.iter().any(|i| i.eq_ignore_ascii_case(t)));
+        self.seal_trashed(id, passphrase)?;
         note.locked = true;
+        // It would tell whether a guess at the text is right.
+        note.source_copy = None;
         note.encrypted_blob = Some(blob);
         note.body = LOCKED_BODY.into();
         note.updated = now();
         let saved = self.put_note(&note)?;
-        for file in plain {
+        for file in plain.iter().filter(|f| note.attachments.iter().all(|sealed| sealed.path != f.path)) {
             fs::remove_file(safe_join(&self.root, &file.path)?)?;
         }
         Ok(saved)
@@ -772,6 +924,7 @@ impl WorkspaceVault {
         if !keep {
             return Ok(note);
         }
+        self.unchanged(&note.path)?;
         let sealed: Vec<NoteAttachment> = note.attachments.iter().filter(|f| f.path.ends_with(".locked")).cloned().collect();
         for file in note.attachments.iter_mut().filter(|f| f.path.ends_with(".locked")) {
             let content = self.unseal(file, passphrase)?;
@@ -779,6 +932,8 @@ impl WorkspaceVault {
             atomic_write(&safe_join(&self.root, &file.path)?, &content)?;
         }
         note.locked = false;
+        // What the app sent is not known any more, so a sync must keep this text.
+        note.source_copy = note.source_ref.as_ref().map(|_| "unlocked".into());
         note.encrypted_blob = None;
         note.updated = now();
         let saved = self.put_note(&note)?;
@@ -789,7 +944,7 @@ impl WorkspaceVault {
     }
 
     fn unseal(&self, file: &NoteAttachment, passphrase: &str) -> Result<Vec<u8>> {
-        let sealed = fs::read_to_string(safe_join(&self.root, &file.path)?)?;
+        let sealed = self.read_text(&file.path)?;
         crypto::decrypt_bytes(&sealed, passphrase).map_err(FormatError::Validation)
     }
 
@@ -806,6 +961,7 @@ impl WorkspaceVault {
         note.pinned = false;
         note.source_app = None;
         note.source_ref = None;
+        note.source_copy = None;
         note.pushed_to = None;
         note.created = now();
         note.updated = note.created.clone();
@@ -871,11 +1027,7 @@ impl WorkspaceVault {
                 return Ok((file.clone(), self.unseal(file, passphrase)?));
             }
         }
-        let content = Reader::default().read(&safe_join(&self.root, &file.path)?).map_err(|e| match e {
-            ReadError::Gone => missing("attachment"),
-            ReadError::Skipped(reason) => FormatError::Unavailable(reason),
-        })?;
-        Ok((file.clone(), content))
+        Ok((file.clone(), self.read_file(&file.path, "attachment")?))
     }
 
     // ---- Folders ----
@@ -885,17 +1037,16 @@ impl WorkspaceVault {
     }
 
     fn folders_with(&self, notes: &[NoteItem]) -> Vec<String> {
-        let mut out = self.extra_folders();
+        let mut out = self.extra_folders().unwrap_or_default();
         out.insert("Notes".into());
         out.extend(notes.iter().map(|n| n.folder.clone()));
         out.into_iter().collect()
     }
 
     /// Folders that a person made. They stay when they are empty.
-    fn extra_folders(&self) -> BTreeSet<String> {
-        let saved = fs::read(self.root.join(".rain/folders.json")).ok();
-        let saved: Vec<String> = saved.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        saved.into_iter().filter(|f| !f.trim().is_empty()).collect()
+    fn extra_folders(&self) -> Result<BTreeSet<String>> {
+        let saved: Option<Vec<String>> = settings(&self.root.join(".rain/folders.json")).map_err(FormatError::Unavailable)?;
+        Ok(saved.unwrap_or_default().into_iter().filter(|f| !f.trim().is_empty()).collect())
     }
 
     fn save_folders(&self, folders: &BTreeSet<String>) -> Result<()> {
@@ -907,7 +1058,7 @@ impl WorkspaceVault {
         let name = folder_name(name)?;
         let _lock = self.lock()?;
         if !self.list_folders().iter().any(|f| f.eq_ignore_ascii_case(&name)) {
-            let mut folders = self.extra_folders();
+            let mut folders = self.extra_folders()?;
             folders.insert(name);
             self.save_folders(&folders)?;
         }
@@ -937,6 +1088,7 @@ impl WorkspaceVault {
             return invalid("The Notes folder cannot be renamed or deleted.");
         }
         let inside = |folder: &str| folder.strip_prefix(from).filter(|rest| rest.is_empty() || rest.starts_with('/')).map(&target);
+        let folders = self.extra_folders()?;
         if !self.list_folders().iter().any(|f| inside(f).is_some()) {
             return Err(missing("folder"));
         }
@@ -946,7 +1098,6 @@ impl WorkspaceVault {
                 self.put_note(&note)?;
             }
         }
-        let folders = self.extra_folders();
         let mut left: BTreeSet<String> = folders.iter().filter(|f| inside(f).is_none()).cloned().collect();
         if keep {
             left.insert(target(""));
@@ -999,7 +1150,7 @@ impl WorkspaceVault {
         let _lock = self.lock()?;
         let mut task = match &edit.id {
             Some(id) => {
-                let task = self.task(id)?;
+                let task = self.stored_task(id)?;
                 same_version(edit.version.as_deref(), &task.version, "task")?;
                 task
             }
@@ -1185,6 +1336,11 @@ impl WorkspaceVault {
     }
 }
 
+/// True when a file is there or iCloud keeps one of that name.
+pub(crate) fn taken(path: &Path) -> bool {
+    path.exists() || away(path)
+}
+
 /// A due date, or the date part of a time.
 pub(crate) fn due_date(due: &str) -> Option<chrono::NaiveDate> {
     chrono::NaiveDate::parse_from_str(due.get(..10)?, "%Y-%m-%d").ok()
@@ -1199,16 +1355,76 @@ fn folder_name(name: &str) -> Result<String> {
     Ok(clean)
 }
 
+/// The titles of locked notes, looked for as whole words.
+struct Titles(aho_corasick::AhoCorasick);
+
+impl Titles {
+    fn of<'a>(titles: impl Iterator<Item = &'a String>) -> Option<Self> {
+        let titles: Vec<&str> = titles.map(|t| t.trim()).filter(|t| !t.is_empty()).collect();
+        if titles.is_empty() {
+            return None;
+        }
+        aho_corasick::AhoCorasick::builder().ascii_case_insensitive(true).match_kind(aho_corasick::MatchKind::LeftmostLongest).build(titles).ok().map(Self)
+    }
+
+    fn hidden(&self, text: &str) -> Option<String> {
+        let (mut out, mut from) = (String::new(), 0);
+        for found in self.0.find_iter(text) {
+            let (before, after) = (&text[..found.start()], &text[found.end()..]);
+            if before.ends_with(char::is_alphanumeric) || after.starts_with(char::is_alphanumeric) {
+                continue;
+            }
+            out += &text[from..found.start()];
+            out += "a locked note";
+            from = found.end();
+        }
+        (from > 0).then(|| out + &text[from..])
+    }
+
+    fn hide(&self, text: &mut String) {
+        if let Some(hidden) = self.hidden(text) {
+            *text = hidden;
+        }
+    }
+
+    fn are_in(&self, task: &TaskItem) -> bool {
+        let texts = [&task.title, &task.body, &task.path].into_iter().chain(&task.source);
+        task.orb.is_some() && texts.into_iter().any(|text| self.hidden(text).is_some())
+    }
+
+    fn hide_in(&self, task: &mut TaskItem) {
+        if task.orb.is_some() {
+            let texts = [&mut task.title, &mut task.body, &mut task.path].into_iter().chain(&mut task.source);
+            texts.for_each(|text| self.hide(text));
+        }
+    }
+}
+
 impl Files {
-    /// A file copied in the Finder keeps its id. The later path gets its own.
+    /// A file copied in the Finder keeps its id. The copy, whose name is longer, gets its own.
     fn settle_ids(&mut self) {
-        let mut seen: HashSet<String> = HashSet::new();
-        for (rel, (_, item)) in &mut self.items {
+        let mut first: HashMap<(u8, &str), &str> = HashMap::with_capacity(self.items.len());
+        let mut copies: Vec<String> = Vec::new();
+        for (rel, (_, item)) in &self.items {
+            let key = match item {
+                Item::Note(n) => (0, n.id.as_str()),
+                Item::Task(t) => (1, t.id.as_str()),
+                Item::Meeting(m) => (2, m.id.as_str()),
+                _ => continue,
+            };
+            let kept = first.entry(key).or_insert(rel);
+            if *kept != rel {
+                // The paths come in order, so of two that are as long the first stays.
+                let copy = if rel.len() < kept.len() { std::mem::replace(kept, rel) } else { rel };
+                copies.push(copy.into());
+            }
+        }
+        for rel in copies {
             let own = |id: &str| format!("{id}-{}", &version_of(rel.as_bytes())[..6]);
-            match item {
-                Item::Note(n) if !seen.insert(format!("n{}", n.id)) => Arc::make_mut(n).id = own(&n.id),
-                Item::Task(t) if !seen.insert(format!("t{}", t.id)) => Arc::make_mut(t).id = own(&t.id),
-                Item::Meeting(m) if !seen.insert(format!("m{}", m.id)) => Arc::make_mut(m).id = own(&m.id),
+            match self.items.get_mut(&rel).map(|f| &mut f.1) {
+                Some(Item::Note(n)) => Arc::make_mut(n).id = own(&n.id),
+                Some(Item::Task(t)) => Arc::make_mut(t).id = own(&t.id),
+                Some(Item::Meeting(m)) => Arc::make_mut(m).id = own(&m.id),
                 _ => {}
             }
         }
@@ -1296,7 +1512,8 @@ fn doc_of(item: &Item) -> Option<Doc> {
         },
         Item::Meeting(m) => {
             let actions = m.action_items.iter().map(|a| a.text.as_str());
-            let parts = std::iter::once(m.summary.as_str()).chain(m.decisions.iter().map(String::as_str)).chain(actions).chain([m.transcript.as_str()]);
+            let lines = m.decisions.iter().chain(&m.risks).map(String::as_str);
+            let parts = [m.intro.as_str(), &m.summary].into_iter().chain(lines).chain(actions).chain([m.other.as_str(), &m.transcript]);
             Doc {
                 kind: "meeting",
                 id: m.id.clone(),
@@ -1341,9 +1558,15 @@ fn dates(fm: &Extra, times: Times) -> (String, String) {
     }
 }
 
+/// Locking and deleting a note acts on its attachments, so no other file may pose as one.
+fn own_files(mut files: Vec<NoteAttachment>) -> Vec<NoteAttachment> {
+    files.retain(|f| f.path.starts_with("Attachments/") && safe_join(Path::new(""), &f.path).is_ok());
+    files
+}
+
 const NOTE_KEYS: &[&str] = &[
     "id", "title", "folder", "category", "tags", "aliases", "department", "author", "pinned", "locked", "encrypted_blob",
-    "source_app", "source_ref", "attachments_json", "pushed_to", "created", "updated",
+    "source_app", "source_ref", "source_copy", "attachments_json", "pushed_to", "created", "updated",
 ];
 
 fn parse_note(rel: &str, stem: &str, raw: &str, times: impl Fn() -> (String, String)) -> NoteItem {
@@ -1379,7 +1602,8 @@ fn parse_note(rel: &str, stem: &str, raw: &str, times: impl Fn() -> (String, Str
         encrypted_blob: fm_str(&fm, "encrypted_blob"),
         source_app: fm_str(&fm, "source_app"),
         source_ref: fm_str(&fm, "source_ref"),
-        attachments: fm_str(&fm, "attachments_json").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
+        source_copy: fm_str(&fm, "source_copy"),
+        attachments: fm_str(&fm, "attachments_json").and_then(|s| serde_json::from_str(&s).ok()).map(own_files).unwrap_or_default(),
         pushed_to: fm_str(&fm, "pushed_to"),
         created,
         updated,
@@ -1675,6 +1899,13 @@ pub(crate) mod tests {
         vault.restore(&item.id).unwrap();
         assert_eq!(vault.note(&note.id).unwrap().attachments.len(), 1);
 
+        // A file that is only in the cloud cannot be moved, and must not look deleted.
+        let (here, marker) = (vault.root().join("Notes/Plan 2.md"), vault.root().join("Notes/.Plan 2.md.icloud"));
+        fs::rename(&here, &marker).unwrap();
+        assert!(matches!(vault.delete_note(&note.id), Err(FormatError::Unavailable(_))));
+        assert!(vault.list_trash().is_empty());
+        fs::rename(&marker, &here).unwrap();
+
         let task = vault.save_task(TaskEdit { title: Some("Call".into()), ..Default::default() }).unwrap();
         vault.delete_task(&task.id).unwrap();
         vault.delete_note(&note.id).unwrap();
@@ -1785,5 +2016,237 @@ pub(crate) mod tests {
         fs::remove_file(path).unwrap();
         assert!(vault.search("cedarword", 5).is_empty());
         assert!(!vault.root().join(".rain/index.db").exists() && !vault.state_dir().starts_with(vault.root()));
+    }
+
+    const UNREADABLE: [u8; 3] = [0xff, 0xfe, 0x00];
+
+    #[test]
+    fn a_newer_file_that_cannot_be_read_is_not_overwritten() {
+        let (_dir, vault) = vault();
+        let note = write(&vault, "Plan", "one");
+        let task = vault.save_task(TaskEdit { title: Some("Call".into()), ..Default::default() }).unwrap();
+        let input = CreateMeetingInput { title: "Sync".into(), transcript: "hello".into(), attendees: vec![], department: None, duration_minutes: None, date: None };
+        let meeting = vault.create_meeting(input).unwrap();
+        vault.put_file("Orbs/Watch/Memory.md", "# Watch memory").unwrap();
+        for path in [&note.path, &task.path, &meeting.path, "Orbs/Watch/Memory.md"] {
+            fs::write(vault.root().join(path), UNREADABLE).unwrap();
+        }
+        let away = |failed: bool, path: &str| {
+            assert!(failed && fs::read(vault.root().join(path)).unwrap() == UNREADABLE, "{path}");
+        };
+        let edit = NoteEdit { id: Some(note.id.clone()), body: Some("two".into()), version: Some(note.version.clone()), ..Default::default() };
+        away(matches!(vault.save_note(edit.clone()), Err(FormatError::Unavailable(_))), &note.path);
+        away(matches!(vault.pin_note(&note.id, true), Err(FormatError::Unavailable(_))), &note.path);
+        away(matches!(vault.lock_note(&note.id, "long passphrase"), Err(FormatError::Unavailable(_))), &note.path);
+        let done = TaskEdit { id: Some(task.id.clone()), status: Some("done".into()), version: Some(task.version.clone()), ..Default::default() };
+        away(matches!(vault.save_task(done), Err(FormatError::Unavailable(_))), &task.path);
+        let shorter = MeetingEdit { summary: Some("x".into()), version: Some(meeting.version.clone()), ..Default::default() };
+        away(matches!(vault.update_meeting(&meeting.id, shorter), Err(FormatError::Unavailable(_))), &meeting.path);
+        away(matches!(vault.put_file("Orbs/Watch/Memory.md", "new"), Err(FormatError::Unavailable(_))), "Orbs/Watch/Memory.md");
+
+        // iCloud keeps the newer text in the cloud and leaves only its marker here.
+        fs::rename(vault.root().join(&note.path), vault.root().join("Notes/.Plan.md.icloud")).unwrap();
+        assert!(matches!(vault.save_note(edit), Err(FormatError::Unavailable(_))));
+        assert_eq!(write(&vault, "Plan", "another").path, "Notes/Plan 2.md", "the name is still taken");
+    }
+
+    #[test]
+    fn settings_that_cannot_be_read_are_not_replaced() {
+        let (_dir, vault) = vault();
+        let path = vault.root().join(".rain/folders.json");
+        vault.create_folder("Work").unwrap();
+        for damaged in [&b"[\"Work\", \"Ho"[..], &UNREADABLE] {
+            fs::write(&path, damaged).unwrap();
+            assert!(vault.create_folder("Home").is_err() && vault.rename_folder("Work", "Office").is_err() && vault.delete_folder("Work").is_err());
+            assert_eq!(fs::read(&path).unwrap(), damaged);
+        }
+        fs::remove_file(&path).unwrap();
+        assert_eq!(vault.create_folder("Home").unwrap(), ["Home", "Notes"]);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_stays_in_search_but_not_for_assistants() {
+        let (_dir, vault) = vault();
+        let note = write(&vault, "Plan", "walnutword");
+        assert_eq!(vault.search("walnutword", 5).len(), 1);
+        fs::write(vault.root().join(&note.path), UNREADABLE).unwrap();
+        assert_eq!(vault.search("walnutword", 5).len(), 1);
+        assert!(vault.for_assistants().search("walnutword", 5).is_empty(), "it may be locked by now");
+        assert_eq!(vault.search("walnutword", 5).len(), 1);
+    }
+
+    #[test]
+    fn search_goes_by_words_as_soon_as_the_model_is_gone() {
+        let (_dir, vault) = vault();
+        vault.sync_index().unwrap();
+        vault.shared.index.use_model(crate::embed::tests::tiny());
+        write(&vault, "Gym", "gym");
+        assert_eq!(vault.search_all("gym", 5).engine, "hybrid");
+        vault.remove_search_model().unwrap();
+        assert_eq!((vault.search_engine(), vault.search_all("gym", 5).engine.as_str()), ("keyword", "keyword"));
+    }
+
+    #[test]
+    fn nothing_is_written_while_the_vault_is_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let (here, away) = (dir.path().join("vault"), dir.path().join("away"));
+        let vault = WorkspaceVault::open_or_init(&here, "Test").unwrap();
+        let note = vault.save_note(NoteEdit { title: Some("Plan".into()), body: Some("one".into()), ..Default::default() }).unwrap();
+        fs::rename(&here, &away).unwrap();
+        for empty_folder in [false, true] {
+            if empty_folder {
+                fs::create_dir(&here).unwrap();
+            }
+            let saved = vault.save_note(NoteEdit { title: Some("New".into()), body: Some("two".into()), ..Default::default() });
+            assert!(matches!(saved, Err(FormatError::Unavailable(_))), "{saved:?}");
+            assert!(matches!(vault.create_folder("Work"), Err(FormatError::Unavailable(_))));
+            assert!(matches!(vault.put_file("Skills/a.md", "a"), Err(FormatError::Unavailable(_))));
+            assert!(!here.join("Notes").exists() && !here.join(".rain").exists());
+        }
+        fs::remove_dir(&here).unwrap();
+        fs::rename(&away, &here).unwrap();
+        assert_eq!(vault.note(&note.id).unwrap().body, "one\n");
+    }
+
+    #[test]
+    fn assistants_do_not_get_the_old_text_of_a_file_that_cannot_be_read() {
+        let (_dir, vault) = vault();
+        let (plan, trip) = (write(&vault, "Plan", "walnutword"), write(&vault, "Trip", "x"));
+        let outside = vault.for_assistants();
+        assert_eq!(outside.load_notes().len(), 2);
+        fs::write(vault.root().join(&plan.path), UNREADABLE).unwrap();
+        assert_eq!(vault.note(&plan.id).unwrap().body.trim(), "walnutword");
+        assert!(outside.note(&plan.id).is_err(), "it may be locked by now");
+        assert_eq!(outside.load_notes().iter().map(|n| &n.id).collect::<Vec<_>>(), [&trip.id]);
+        assert_eq!(vault.load_notes().len(), 2);
+    }
+
+    #[test]
+    fn a_note_whose_attachment_is_gone_can_be_locked() {
+        let (_dir, vault) = vault();
+        let note = write(&vault, "Salary letter", "quinceplum");
+        let (_, gone) = vault.add_note_attachment(&note.id, "gone.txt", "text/plain", b"x").unwrap();
+        let (_, kept) = vault.add_note_attachment(&note.id, "kept.txt", "text/plain", b"plumquince").unwrap();
+        fs::remove_file(vault.root().join(&gone.path)).unwrap();
+        let locked = vault.lock_note(&note.id, "long passphrase").unwrap();
+        assert!(locked.locked && !text(&vault, &note.path).contains("quinceplum") && !vault.root().join(&kept.path).exists());
+        assert_eq!(vault.read_attachment(&note.id, &kept.id, Some("long passphrase")).unwrap().1, b"plumquince");
+        assert_eq!(vault.unlock_note(&note.id, "long passphrase", true).unwrap().body.trim(), "quinceplum");
+    }
+
+    #[test]
+    fn a_note_locked_elsewhere_is_not_found_by_a_fresh_start() {
+        let (_dir, vault) = vault();
+        let note = write(&vault, "Salary letter", "quinceplum");
+        assert_eq!(vault.search("quinceplum", 5).len(), 1);
+        // Mercury starts again. Meanwhile the note was locked on another computer.
+        vault.restart();
+        *vault.shared.index.synced.lock().unwrap() = Some(std::time::Instant::now());
+        fs::write(vault.root().join(&note.path), format!("---\nid: {:?}\ntitle: \"Salary letter\"\nlocked: true\nencrypted_blob: \"x\"\n---\n\n[Locked]\n", note.id)).unwrap();
+        assert!(vault.for_assistants().search("quinceplum", 5).is_empty());
+        assert!(vault.search("salary", 5).is_empty());
+    }
+
+    #[test]
+    fn a_copy_made_outside_gets_the_new_id() {
+        let (_dir, vault) = vault();
+        let note = write(&vault, "Plan", "mine");
+        for copy in ["Notes/Plan 2.md", "Notes/Plan-DESKTOP.md", "Notes/Plan copy.md"] {
+            fs::copy(vault.root().join(&note.path), vault.root().join(copy)).unwrap();
+        }
+        assert_eq!(vault.load_notes().len(), 4);
+        assert_eq!(vault.note(&note.id).unwrap().path, "Notes/Plan.md");
+        fs::write(vault.root().join("Notes/Plan 2.md"), text(&vault, "Notes/Plan 2.md").replace("mine", "copied")).unwrap();
+        assert_eq!(vault.search("mine copied", 5).len(), 4);
+        let edit = NoteEdit { id: Some(note.id.clone()), body: Some("edited".into()), version: Some(note.version.clone()), ..Default::default() };
+        assert_eq!(vault.save_note(edit).unwrap().path, "Notes/Plan.md");
+        assert!(text(&vault, "Notes/Plan 2.md").contains("copied"));
+    }
+
+    #[test]
+    fn a_locked_note_without_its_cipher_text_is_left_alone() {
+        let (_dir, vault) = vault();
+        let raw = "---\nid: odd\nfolder: Work\nlocked: true\n---\nOnly here in plain text\n";
+        fs::write(vault.root().join("Notes/Odd.md"), raw).unwrap();
+        assert!(vault.pin_note("odd", true).is_err() && vault.move_note_folder("odd", "x").is_err() && vault.mark_note_pushed("odd", "x").is_err());
+        assert!(vault.rename_folder("Work", "Office").is_err());
+        assert_eq!(text(&vault, "Notes/Odd.md"), raw);
+    }
+
+    #[test]
+    fn an_attachment_is_a_file_of_the_attachment_folder() {
+        let (_dir, vault) = vault();
+        let other = write(&vault, "Other", "keep me");
+        let list = serde_json::json!([{ "id": "a", "name": "a", "path": other.path, "mime": "", "size_bytes": 1 }]).to_string();
+        fs::write(vault.root().join("Notes/Odd.md"), format!("---\nid: odd\nattachments_json: {}\n---\nText\n", serde_json::Value::from(list))).unwrap();
+        vault.lock_note("odd", "long passphrase").unwrap();
+        vault.delete_note("odd").unwrap();
+        assert_eq!(vault.note(&other.id).unwrap().body.trim(), "keep me");
+    }
+
+    #[test]
+    fn locking_a_note_also_seals_its_files_in_the_trash() {
+        let (_dir, vault) = vault();
+        let note = write(&vault, "Salary letter", "x");
+        let (_, file) = vault.add_note_attachment(&note.id, "table.txt", "text/plain", b"quinceplum").unwrap();
+        vault.delete_attachment(&note.id, &file.id).unwrap();
+        vault.lock_note(&note.id, "long passphrase").unwrap();
+        let item = vault.list_trash().remove(0);
+        let kept = fs::read(vault.root().join(".rain/trash").join(&item.id).join("0")).unwrap();
+        assert!(!String::from_utf8_lossy(&kept).contains("quinceplum"));
+        vault.restore(&item.id).unwrap();
+        assert_eq!(vault.read_attachment(&note.id, &file.id, Some("long passphrase")).unwrap().1, b"quinceplum");
+    }
+
+    #[test]
+    fn trash_only_touches_its_own_folders() {
+        let (_dir, vault) = vault();
+        let note = write(&vault, "Plan", "x");
+        let folder = vault.root().join(".rain/trash/odd");
+        fs::create_dir_all(&folder).unwrap();
+        let item = serde_json::json!({ "id": "../../Notes", "kind": "note", "title": "Odd", "path": "Notes/Odd.md", "deletedAt": "", "deletedBy": "you", "files": [] });
+        fs::write(folder.join("item.json"), item.to_string()).unwrap();
+        assert!(vault.purge("../../Notes").is_err() && vault.restore("../../Notes").is_err());
+        vault.empty_trash().unwrap();
+        assert!(vault.note(&note.id).is_ok());
+    }
+
+    #[test]
+    fn automations_do_not_tell_assistants_about_locked_notes() {
+        let (_dir, vault) = vault();
+        let note = write(&vault, "Salary letter", "x");
+        vault.put_file("Orbs/Watch/Watch.md", "---\nid: orb_w\nname: Watch\n---\nLook").unwrap();
+        vault.put_file("Orbs/Watch/Memory.md", "# Watch memory\n\n- Changed: [[Salary letter]].\n").unwrap();
+        vault.put_file("Orbs/Watch/Runs/2026-01-05/run_1.md", "---\nid: run_1\norb_id: orb_w\n---\n\nChanged: [[Salary letter]].\n").unwrap();
+        let seen = |vault: &WorkspaceVault| serde_json::to_string(&vault.load_orbs()).unwrap().matches("Salary letter").count();
+        assert_eq!(seen(&vault.for_assistants()), 2);
+        vault.lock_note(&note.id, "long passphrase").unwrap();
+        assert_eq!((seen(&vault), seen(&vault.for_assistants())), (2, 0));
+    }
+
+    #[test]
+    fn tasks_made_by_automations_do_not_name_locked_notes_to_assistants() {
+        let (_dir, vault) = vault();
+        let note = write(&vault, "Salary letter", "x");
+        let task = TaskEdit {
+            title: Some("Link \"plan\" in Salary letter to Plan".into()),
+            body: Some("The title [[Plan]] is in the text of [[Salary letter]] without a link.".into()),
+            source: Some("[[Salary letter]]".into()),
+            orb: Some("orb_w".into()),
+            ..Default::default()
+        };
+        let made = vault.save_task(task).unwrap();
+        vault.save_task(TaskEdit { title: Some("My words about the salary letters".into()), ..Default::default() }).unwrap();
+        vault.lock_note(&note.id, "long passphrase").unwrap();
+        let outside = vault.for_assistants();
+        let done = |vault: &WorkspaceVault| vault.save_task(TaskEdit { id: Some(made.id.clone()), status: Some("done".into()), ..Default::default() }).unwrap();
+        let named = |vault: &WorkspaceVault| {
+            let seen = serde_json::json!([done(vault), vault.load_tasks(), vault.task(&made.id).unwrap(), vault.search("link plan", 5), vault.generate_genui("link plan", "test", None), vault.overview(false)]);
+            // The task a person wrote is theirs to tell.
+            seen.to_string().to_lowercase().replace("salary letters", "").matches("salary letter").count()
+        };
+        assert!(named(&vault) > 10);
+        assert_eq!(named(&outside), 0);
+        assert!(vault.task(&made.id).unwrap().title.contains("Salary letter"), "the file keeps its words");
     }
 }

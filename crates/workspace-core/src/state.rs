@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::files::{ReadError, Reader};
 use crate::format::version_of;
 
 /// Mercury's application-support folder. `MERCURY_STATE_DIR` replaces it.
@@ -32,23 +33,21 @@ pub fn prepare(vault: &Path) -> std::io::Result<PathBuf> {
     if !label.exists() {
         fs::write(&label, vault.to_string_lossy().as_bytes())?;
     }
-    move_file(&vault.join(".rain/connectors.json"), &dir.join("connectors.json"))?;
+    // A cloud service can hold these files back. The next start tries again.
+    let _ = move_file(&vault.join(".rain/connectors.json"), &dir.join("connectors.json"));
     // The old index held titles of locked notes, so it is replaced rather than reused.
     for name in ["index.db", "index.db-wal", "index.db-shm", "index.db-journal"] {
-        match fs::remove_file(vault.join(".rain").join(name)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
+        let _ = fs::remove_file(vault.join(".rain").join(name));
     }
     Ok(dir)
 }
 
 /// Copies, checks the copy, then removes the original. An existing target wins.
 fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    let content = match fs::read(from) {
+    let content = match Reader::default().read(from) {
         Ok(content) => content,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
+        Err(ReadError::Gone) => return Ok(()),
+        Err(ReadError::Skipped(reason)) => return Err(std::io::Error::other(reason)),
     };
     if !to.exists() {
         let part = to.with_extension("part");
@@ -87,6 +86,21 @@ mod tests {
         prepare(vault.path()).unwrap();
         assert_eq!(fs::read(dir.join("connectors.json")).unwrap(), b"{\"a\":1}");
         assert!(!old.join("connectors.json").exists());
+    }
+
+    #[test]
+    fn old_state_that_cannot_be_moved_does_not_close_the_vault() {
+        let vault = tempfile::tempdir().unwrap();
+        // Folders in place of the files fail like files that are still in the cloud.
+        for name in ["connectors.json", "index.db"] {
+            fs::create_dir_all(vault.path().join(".rain").join(name)).unwrap();
+        }
+        let dir = prepare(vault.path()).unwrap();
+        assert!(!dir.join("connectors.json").exists());
+        fs::remove_dir(vault.path().join(".rain/connectors.json")).unwrap();
+        fs::write(vault.path().join(".rain/connectors.json"), b"[]").unwrap();
+        prepare(vault.path()).unwrap();
+        assert_eq!(fs::read(dir.join("connectors.json")).unwrap(), b"[]", "it moves on a later start");
     }
 
     #[test]

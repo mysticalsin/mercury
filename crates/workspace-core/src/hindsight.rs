@@ -10,6 +10,7 @@ use std::time::Instant;
 use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::files::settings;
 use crate::format::{FormatError, NoteItem, OrbItem, SkillItem, TaskItem, atomic_write};
 use crate::insights::counted;
 use crate::meetings::MeetingRecord;
@@ -212,14 +213,8 @@ pub fn default_ontology_labels() -> OntologyLabelsConfig {
 }
 
 pub fn load_ontology_labels(vault_root: &Path) -> OntologyLabelsConfig {
-    let p = vault_root.join(LABELS_PATH);
-    if let Ok(bytes) = fs::read(&p)
-        && let Ok(cfg) = serde_json::from_slice::<OntologyLabelsConfig>(&bytes)
-        && !cfg.attributes.is_empty()
-    {
-        return cfg;
-    }
-    default_ontology_labels()
+    let saved = settings::<OntologyLabelsConfig>(&vault_root.join(LABELS_PATH)).ok().flatten();
+    saved.filter(|cfg| !cfg.attributes.is_empty()).unwrap_or_else(default_ontology_labels)
 }
 
 pub fn save_ontology_labels(

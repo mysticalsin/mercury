@@ -2,12 +2,12 @@
 //! notes are never looked at.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 use chrono::{DateTime, Duration, Local, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::files::settings;
 use crate::format::{NoteItem, TaskItem, atomic_write};
 use crate::hindsight::HindsightMentalModel;
 use crate::graph::MentionRecord;
@@ -129,11 +129,11 @@ pub struct AlertEvalContext<'a> {
 }
 
 pub fn load_alerts_state(vault_root: &Path) -> AlertsPersistedState {
-    let p = vault_root.join(ALERTS_STATE_PATH);
-    fs::read(&p)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<AlertsPersistedState>(&b).ok())
-        .unwrap_or_default()
+    stored_alerts(vault_root).unwrap_or_default()
+}
+
+fn stored_alerts(vault_root: &Path) -> Result<AlertsPersistedState, String> {
+    Ok(settings(&vault_root.join(ALERTS_STATE_PATH))?.unwrap_or_default())
 }
 
 pub fn save_alerts_state(vault_root: &Path, state: &AlertsPersistedState) -> Result<(), String> {
@@ -146,14 +146,14 @@ pub fn update_alert_preferences(
     vault_root: &Path,
     prefs: AlertPreferences,
 ) -> Result<AlertPreferences, String> {
-    let mut state = load_alerts_state(vault_root);
+    let mut state = stored_alerts(vault_root)?;
     state.preferences = prefs.clone();
     save_alerts_state(vault_root, &state)?;
     Ok(prefs)
 }
 
 pub fn dismiss_alert(vault_root: &Path, alert_id: &str) -> Result<AlertsPersistedState, String> {
-    let mut state = load_alerts_state(vault_root);
+    let mut state = stored_alerts(vault_root)?;
     let trimmed = alert_id.trim();
     if !trimmed.is_empty() && !state.dismissed_ids.iter().any(|x| x == trimmed) {
         state.dismissed_ids.push(trimmed.to_string());
@@ -168,7 +168,7 @@ pub fn snooze_alert(
     alert_id: &str,
     minutes: i64,
 ) -> Result<AlertsPersistedState, String> {
-    let mut state = load_alerts_state(vault_root);
+    let mut state = stored_alerts(vault_root)?;
     let trimmed = alert_id.trim();
     if !trimmed.is_empty() {
         let clamped = minutes.clamp(15, 60 * 24 * 7);
@@ -180,7 +180,7 @@ pub fn snooze_alert(
 }
 
 pub fn restore_dismissed_alerts(vault_root: &Path) -> Result<AlertsPersistedState, String> {
-    let mut state = load_alerts_state(vault_root);
+    let mut state = stored_alerts(vault_root)?;
     state.dismissed_ids.clear();
     state.snoozed_until.clear();
     save_alerts_state(vault_root, &state)?;
@@ -188,11 +188,7 @@ pub fn restore_dismissed_alerts(vault_root: &Path) -> Result<AlertsPersistedStat
 }
 
 pub fn load_onboarding_state(vault_root: &Path) -> OnboardingState {
-    let p = vault_root.join(ONBOARDING_STATE_PATH);
-    fs::read(&p)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<OnboardingState>(&b).ok())
-        .unwrap_or_default()
+    settings(&vault_root.join(ONBOARDING_STATE_PATH)).ok().flatten().unwrap_or_default()
 }
 
 pub fn save_onboarding_state(
@@ -273,7 +269,7 @@ fn evaluate_on(today: NaiveDate, vault_root: &Path, ctx: &AlertEvalContext<'_>) 
                     category: "security".into(),
                     source_app: source,
                     title: format!("{} tries to instruct an AI", note.title),
-                    detail: format!("It contains {threat}. Agents treat this note as text and do not follow it."),
+                    detail: format!("It contains {threat}. Ask leaves this note out, and connected assistants get a warning with it."),
                     action_label: "Open note".into(),
                     action_kind: "open_note".into(),
                     target_id: Some(note.id.clone()),
@@ -435,6 +431,8 @@ fn evaluate_on(today: NaiveDate, vault_root: &Path, ctx: &AlertEvalContext<'_>) 
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::vault::tests::{meeting, note, task};
     use tempfile::tempdir;
@@ -523,5 +521,18 @@ mod tests {
         assert!(save_onboarding_state(dir.path(), true, false, Some("on_device_only")).unwrap().completed_at.is_some());
         let again = load_onboarding_state(dir.path());
         assert!(again.completed && again.selected_posture == "on_device_only");
+    }
+
+    #[test]
+    fn a_state_that_cannot_be_read_is_not_replaced() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(ALERTS_STATE_PATH);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "{\"dismissedIds\": [\"a\", \"").unwrap();
+        assert!(dismiss_alert(dir.path(), "b").is_err() && snooze_alert(dir.path(), "b", 60).is_err() && update_alert_preferences(dir.path(), Default::default()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{\"dismissedIds\": [\"a\", \"");
+        assert!(restore_dismissed_alerts(dir.path()).is_err());
+        fs::remove_file(&path).unwrap();
+        assert_eq!(dismiss_alert(dir.path(), "b").unwrap().dismissed_ids, ["b"]);
     }
 }

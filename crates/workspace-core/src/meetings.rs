@@ -58,6 +58,12 @@ pub struct MeetingRecord {
     pub version: String,
     #[serde(skip)]
     pub extra: Extra,
+    /// Text a person wrote above the first section, and sections Mercury does not use. Both
+    /// are written back untouched.
+    #[serde(skip)]
+    pub intro: String,
+    #[serde(skip)]
+    pub other: String,
 }
 
 /// Changes to a meeting. A field that is `None` stays as it is.
@@ -441,6 +447,9 @@ pub(crate) fn render_meeting_markdown(m: &MeetingRecord) -> String {
     out.push_str(&render_extra(&m.extra));
     out.push_str("---\n\n");
     out.push_str(&format!("# {}\n\n", m.title));
+    if !m.intro.is_empty() {
+        out.push_str(&format!("{}\n\n", m.intro));
+    }
     out.push_str("## Summary\n\n");
     out.push_str(&m.summary);
     out.push_str("\n\n");
@@ -466,6 +475,9 @@ pub(crate) fn render_meeting_markdown(m: &MeetingRecord) -> String {
         }
         out.push('\n');
     }
+    if !m.other.is_empty() {
+        out.push_str(&format!("{}\n\n", m.other));
+    }
     out.push_str("## Transcript\n\n");
     out.push_str(m.transcript.trim());
     out.push('\n');
@@ -475,6 +487,16 @@ pub(crate) fn render_meeting_markdown(m: &MeetingRecord) -> String {
 const KNOWN: &[&str] = &[
     "id", "type", "title", "date", "duration_minutes", "department", "pushed_to", "attendees", "summary", "created", "updated",
 ];
+
+const SECTIONS: &[&str] = &["summary", "decisions", "action items", "risks", "transcript"];
+
+/// The text of a line in a list, with or without its mark.
+fn item(line: &str) -> &str {
+    let line = line.trim();
+    let numbered = line.split_once(". ").filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let marked = || ["- ", "* ", "+ "].iter().find_map(|mark| line.strip_prefix(mark));
+    numbered.map(|(_, text)| text).or_else(marked).unwrap_or(line).trim()
+}
 
 /// Reads a meeting file. Sections that Mercury wrote, or a person edited, win over a fresh
 /// analysis of the transcript, so a ticked action stays ticked.
@@ -491,25 +513,37 @@ pub(crate) fn parse_meeting(rel: &str, raw: &str, created_at: &str, changed_at: 
         if !written {
             return found;
         }
-        let items = part(name).unwrap_or("").lines().filter_map(|l| l.trim().strip_prefix("- "));
+        let items = part(name).unwrap_or("").lines().map(item);
         items.map(|l| l.strip_prefix(label).unwrap_or(l).trim().to_string()).filter(|l| !l.is_empty()).collect()
     };
     let decisions = list("Decisions", "Decision:", found.decisions);
     let risks = list("Risks", "Risk:", found.risks);
     let action_items = if written {
-        let lines = part("Action Items").unwrap_or("").lines().map(str::trim);
+        let lines = part("Action Items").unwrap_or("").lines().map(item).filter(|l| !l.is_empty());
         lines
-            .filter_map(|l| {
-                let (done, text) = match l.strip_prefix("- [ ] ") {
-                    Some(text) => (false, text),
-                    None => (true, l.strip_prefix("- [x] ").or_else(|| l.strip_prefix("- [X] "))?),
-                };
-                Some(MeetingActionItem::new(text.trim(), done))
+            .map(|l| match l.strip_prefix("[x] ").or_else(|| l.strip_prefix("[X] ")) {
+                Some(text) => MeetingActionItem::new(text.trim(), true),
+                None => MeetingActionItem::new(l.strip_prefix("[ ] ").unwrap_or(l).trim(), false),
             })
             .collect()
     } else {
         found.actions
     };
+    let (mut intro, mut other) = (String::new(), Vec::new());
+    if written {
+        let first = if body.starts_with("## ") { 0 } else { body.find("\n## ").unwrap_or(0) };
+        let above = body[..first].trim();
+        let below = above.strip_prefix("# ").and_then(|t| t.strip_prefix(title.as_str())).filter(|rest| rest.is_empty() || rest.starts_with('\n'));
+        intro = below.unwrap_or(above).trim().to_string();
+        let mut seen: Vec<String> = Vec::new();
+        for (name, text) in &parts {
+            let known = name.to_lowercase();
+            if !SECTIONS.contains(&known.as_str()) || seen.contains(&known) {
+                other.push(format!("## {name}\n{}", text.trim_end()));
+            }
+            seen.push(known);
+        }
+    }
     let created = fm_str(&fm, "created").unwrap_or_else(|| created_at.to_string());
     MeetingRecord {
         id: fm_str(&fm, "id").unwrap_or_else(|| format!("mtg_{}", slugify(stem))),
@@ -519,7 +553,7 @@ pub(crate) fn parse_meeting(rel: &str, raw: &str, created_at: &str, changed_at: 
         duration_minutes: fm_str(&fm, "duration_minutes").and_then(|s| s.parse().ok()),
         department: fm_str(&fm, "department"),
         attendees: if fm.contains_key("attendees") { fm_str_list(&fm, "attendees") } else { found.attendees },
-        summary: fm_str(&fm, "summary").unwrap_or(found.summary),
+        summary: part("Summary").filter(|_| written).map(String::from).or_else(|| fm_str(&fm, "summary")).unwrap_or(found.summary),
         decisions,
         action_items,
         risks,
@@ -530,6 +564,8 @@ pub(crate) fn parse_meeting(rel: &str, raw: &str, created_at: &str, changed_at: 
         created,
         version: version_of(raw.as_bytes()),
         extra: fm_extra(&fm, KNOWN),
+        intro,
+        other: other.join("\n\n"),
     }
 }
 
@@ -586,6 +622,8 @@ pub(crate) fn new_meeting(input: CreateMeetingInput, now: &str) -> Result<Meetin
         updated: now.to_string(),
         version: String::new(),
         extra: Default::default(),
+        intro: String::new(),
+        other: String::new(),
     })
 }
 
@@ -645,5 +683,31 @@ Risk: The legal review could slip.
         assert_eq!((back.summary.as_str(), back.risks.len()), ("Short.", 1));
         assert_eq!(render_meeting_markdown(&back), raw);
         assert!(m.apply(MeetingEdit { date: Some("soon".into()), ..Default::default() }).is_err());
+    }
+
+    #[test]
+    fn what_a_person_writes_into_the_file_is_kept() {
+        let mut m = new_meeting(input(TRANSCRIPT), "2026-12-20T10:00:00Z").unwrap();
+        m.path = "Meetings/x.md".into();
+        let raw = render_meeting_markdown(&m)
+            .replace("# Contract review\n", "# Contract review\n\nHeld on the boat.\n")
+            .replace(&format!("## Summary\n\n{}", m.summary), "## Summary\n\nFirst line.\n\nSecond line.")
+            .replace("- Decision: Offer", "* Lunch is at noon\n- Decision: Offer")
+            .replace("- [ ] @ada", "- Book the room\n1. Call Ben\n- [ ] @ada")
+            .replace("## Transcript", "## Open questions\n\nWho signs?\n\n### Later\n- Pricing\n\n## Transcript");
+        let back = parse_meeting("Meetings/x.md", &raw, "", "");
+        assert_eq!(back.summary, "First line.\n\nSecond line.");
+        assert_eq!(back.decisions, ["Lunch is at noon", "Offer a 48-hour incident response."]);
+        assert_eq!(back.action_items.iter().map(|a| a.text.as_str()).collect::<Vec<_>>(), ["Book the room", "Call Ben", "@ada will prepare the redline by 2026-12-28."]);
+        let saved = render_meeting_markdown(&back);
+        for kept in ["Held on the boat.", "## Open questions\n\nWho signs?\n\n### Later\n- Pricing", "Second line."] {
+            assert!(saved.contains(kept), "{kept} is not in {saved}");
+        }
+        let again = parse_meeting("Meetings/x.md", &saved, "", "");
+        assert_eq!(render_meeting_markdown(&again), saved, "saving again changes nothing");
+        assert_eq!(again.transcript, back.transcript);
+
+        m.apply(MeetingEdit { summary: Some(String::new()), ..Default::default() }).unwrap();
+        assert_eq!(parse_meeting("Meetings/x.md", &render_meeting_markdown(&m), "", "").summary, "", "a summary that was cleared stays empty");
     }
 }

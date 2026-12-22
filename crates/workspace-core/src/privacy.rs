@@ -4,6 +4,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::files::settings;
 use crate::format::atomic_write;
 
 const PATH: &str = ".rain/privacy.json";
@@ -41,8 +42,7 @@ impl PrivacySettings {
 
 /// The strict settings when there are none, or when the file cannot be read.
 pub fn load_privacy_settings(vault_root: &Path) -> PrivacySettings {
-    let read = std::fs::read(vault_root.join(PATH)).ok();
-    read.and_then(|b| serde_json::from_slice::<PrivacySettings>(&b).ok()).unwrap_or_default().known()
+    settings::<PrivacySettings>(&vault_root.join(PATH)).ok().flatten().unwrap_or_default().known()
 }
 
 pub fn save_privacy_settings(vault_root: &Path, settings: PrivacySettings) -> Result<PrivacySettings, String> {

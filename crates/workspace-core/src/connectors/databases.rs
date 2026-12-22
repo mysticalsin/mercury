@@ -220,8 +220,9 @@ impl Source for Notes {
         let folders = self.folders()?;
         let mut find = self.snap.db.prepare(&format!(
             "SELECT n.ZIDENTIFIER, COALESCE(n.ZFOLDER, 0), {}, n.Z_OPT, COALESCE(n.ZISPASSWORDPROTECTED, 0), d.ZDATA IS NULL
-             FROM ZICCLOUDSYNCINGOBJECT n JOIN ZICNOTEDATA d ON d.ZNOTE = n.Z_PK
-             WHERE n.ZIDENTIFIER IS NOT NULL AND COALESCE(n.ZMARKEDFORDELETION, 0) = 0",
+             FROM ZICCLOUDSYNCINGOBJECT n LEFT JOIN ZICNOTEDATA d ON d.ZNOTE = n.Z_PK
+             WHERE n.ZIDENTIFIER IS NOT NULL AND COALESCE(n.ZMARKEDFORDELETION, 0) = 0
+               AND (d.Z_PK IS NOT NULL OR n.ZTITLE1 IS NOT NULL AND n.ZFOLDER IS NOT NULL)",
             self.changed
         ))?;
         let mut rows = find.query([])?;

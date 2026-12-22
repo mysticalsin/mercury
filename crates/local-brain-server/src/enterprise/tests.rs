@@ -265,6 +265,14 @@ async fn refusals_of_the_department_are_explained() {
         assert!(got == status && refusal["code"] == code && refusal["detail"].as_str().unwrap().contains(reason), "{got} {refusal}");
         assert_eq!((&refusal["flags"], &refusal["matchedTypes"]), (&answer["flags"], &answer["matchedTypes"]));
     }
+    // The server can take the text and make nothing of it.
+    let mut nothing = pushed(&json!({ "targetBrainId": "c_sail", "content": "The mast is carbon.", "title": "Mast" }));
+    for (key, value) in [("pageStatus", json!("skipped")), ("pageId", Value::Null), ("proposalId", Value::Null), ("createdObjects", json!([])), ("structured", json!({ "records": [], "memoryNotes": [], "warnings": ["no_table_found"] }))] {
+        nothing[key] = value;
+    }
+    *department.refusal.lock().unwrap() = Some((201, nothing));
+    let (got, refusal) = mercury.ask(Method::POST, "/api/enterprise/push", json!({ "noteId": id, "targetBrainId": "c_sail" })).await;
+    assert!(got == 422 && refusal["code"] == "nothing_created" && refusal["detail"].as_str().unwrap().contains("no table found"), "{got} {refusal}");
     assert!(mercury.get_note(&id)["pushed_to"].is_null());
     assert!(load_enterprise_status(mercury.vault().root()).recent_pushes.is_empty());
 

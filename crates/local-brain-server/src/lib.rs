@@ -133,6 +133,8 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .merge(vault_routes::router())
         .merge(connect_routes::router())
         .merge(routes_gateway::gateway_router())
+        .layer(middleware::from_fn_with_state(state.clone(), only_with_the_vault))
+        // Speech needs no vault, so it stays outside the check above.
         .merge(voice_routes::routes())
         .with_state(state);
     let app = match static_dir.filter(|d| d.exists()) {
@@ -143,6 +145,16 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         None => api,
     };
     app.layer(middleware::from_fn(security::local_security_middleware))
+}
+
+/// Settings and conversations are files in the vault too.
+async fn only_with_the_vault(State(app): State<AppState>, request: axum::extract::Request, next: middleware::Next) -> Response {
+    let path = request.uri().path();
+    let changes = request.method() != axum::http::Method::GET || path.ends_with("/callback");
+    if changes && path.starts_with("/api/") && path != "/api/vault/switch" && let Err(away) = app.work(|v| Ok(v.present()?)).await {
+        return away.into_response();
+    }
+    next.run(request).await
 }
 
 async fn api_health(State(st): State<AppState>) -> Json<Value> {

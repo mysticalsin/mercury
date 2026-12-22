@@ -1,13 +1,13 @@
 //! Rules that suggest a department brain for a note or meeting, and smart folders. A rule
 //! can only suggest a brain the signed-in person may contribute to.
 
-use std::fs;
 use std::path::Path;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::files::settings;
 use crate::format::{NoteItem, atomic_write};
 use crate::meetings::MeetingRecord;
 
@@ -83,11 +83,11 @@ fn default_true() -> bool {
 }
 
 pub fn load_routing_rules(vault_root: &Path) -> Vec<DepartmentRoutingRule> {
-    let p = vault_root.join(RULES_PATH);
-    fs::read(&p)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    stored_rules(vault_root).unwrap_or_default()
+}
+
+fn stored_rules(vault_root: &Path) -> Result<Vec<DepartmentRoutingRule>, String> {
+    Ok(settings(&vault_root.join(RULES_PATH))?.unwrap_or_default())
 }
 
 pub fn save_routing_rules(vault_root: &Path, rules: &[DepartmentRoutingRule]) -> Result<(), String> {
@@ -124,14 +124,14 @@ pub fn add_routing_rule(
         enabled: true,
         created_at: Utc::now().to_rfc3339(),
     };
-    let mut rules = load_routing_rules(vault_root);
+    let mut rules = stored_rules(vault_root)?;
     rules.push(rule.clone());
     save_routing_rules(vault_root, &rules)?;
     Ok(rule)
 }
 
 pub fn delete_routing_rule(vault_root: &Path, id: &str) -> Result<bool, String> {
-    let mut rules = load_routing_rules(vault_root);
+    let mut rules = stored_rules(vault_root)?;
     let before = rules.len();
     rules.retain(|r| r.id != id);
     if rules.len() == before {
@@ -292,10 +292,14 @@ pub fn compute_routing_suggestions(
 }
 
 pub fn load_smart_folders(vault_root: &Path) -> Vec<SmartFolder> {
-    let saved = fs::read(vault_root.join(SMART_FOLDERS_PATH)).ok();
-    if let Some(list) = saved.and_then(|b| serde_json::from_slice::<Vec<SmartFolder>>(&b).ok()) {
-        return list;
-    }
+    stored_smart_folders(vault_root).unwrap_or_else(|_| first_smart_folders())
+}
+
+fn stored_smart_folders(vault_root: &Path) -> Result<Vec<SmartFolder>, String> {
+    Ok(settings(&vault_root.join(SMART_FOLDERS_PATH))?.unwrap_or_else(first_smart_folders))
+}
+
+fn first_smart_folders() -> Vec<SmartFolder> {
     let folder = |id: &str, name: &str, icon: &str| SmartFolder {
         id: id.into(),
         name: name.into(),
@@ -321,7 +325,7 @@ pub fn save_smart_folder(vault_root: &Path, folder: SmartFolder) -> Result<Vec<S
     if folder.name.trim().is_empty() {
         return Err("Give the smart folder a name.".into());
     }
-    let mut list = load_smart_folders(vault_root);
+    let mut list = stored_smart_folders(vault_root)?;
     match list.iter_mut().find(|f| f.id == folder.id) {
         Some(old) => *old = folder,
         None => list.push(folder),
@@ -331,7 +335,7 @@ pub fn save_smart_folder(vault_root: &Path, folder: SmartFolder) -> Result<Vec<S
 }
 
 pub fn delete_smart_folder(vault_root: &Path, id: &str) -> Result<Vec<SmartFolder>, String> {
-    let mut list = load_smart_folders(vault_root);
+    let mut list = stored_smart_folders(vault_root)?;
     list.retain(|f| f.id != id);
     store_smart_folders(vault_root, &list)?;
     Ok(list)
@@ -339,6 +343,8 @@ pub fn delete_smart_folder(vault_root: &Path, id: &str) -> Result<Vec<SmartFolde
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use tempfile::tempdir;
 
@@ -410,5 +416,31 @@ mod tests {
         assert_eq!((saved.len(), saved[0].name.as_str()), (2, "To tick off"));
         assert_eq!(delete_smart_folder(dir.path(), &list[0].id).unwrap().len(), 1);
         assert_eq!(load_smart_folders(dir.path()).len(), 1);
+    }
+
+    #[test]
+    fn rules_and_folders_that_cannot_be_read_are_not_replaced() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".rain")).unwrap();
+        let rule = || CreateRoutingRuleInput {
+            name: "Bids".into(),
+            match_field: "tag".into(),
+            match_value: "bid".into(),
+            target_brain_id: "sales".into(),
+            target_label: "Sales".into(),
+            push_mode: "table".into(),
+        };
+        for path in [RULES_PATH, SMART_FOLDERS_PATH] {
+            fs::write(dir.path().join(path), "[{\"id\": \"half").unwrap();
+        }
+        assert!(add_routing_rule(dir.path(), rule()).is_err() && delete_routing_rule(dir.path(), "x").is_err());
+        let folder = SmartFolder { id: "sf".into(), name: "Mine".into(), icon: "star".into(), tags: vec![], source_app: None, department: None, pinned_only: true, has_checklist: false };
+        assert!(save_smart_folder(dir.path(), folder.clone()).is_err() && delete_smart_folder(dir.path(), "sf").is_err());
+        for path in [RULES_PATH, SMART_FOLDERS_PATH] {
+            assert_eq!(fs::read(dir.path().join(path)).unwrap(), b"[{\"id\": \"half");
+            fs::remove_file(dir.path().join(path)).unwrap();
+        }
+        add_routing_rule(dir.path(), rule()).unwrap();
+        assert_eq!(save_smart_folder(dir.path(), folder).unwrap().len(), 3, "the two that Mercury starts with stay");
     }
 }

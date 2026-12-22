@@ -95,6 +95,50 @@ fn save_thread(vault_root: &Path, thread: &ChatThread) -> Result<(), String> {
     atomic_write(&vault_root.join(CHATS_DIR).join(format!("{}.json", thread.id)), &content).map_err(|e| e.to_string())
 }
 
+const HIDDEN: &str = "This part of the conversation used a note that is locked now.";
+
+/// Takes the text of a note out of the conversations, for when the note has been locked.
+/// `note` is the note as it was before.
+pub fn hide_locked(vault_root: &Path, note: &workspace_core::NoteItem) -> Result<(), String> {
+    let lines: Vec<&str> = note.body.lines().map(str::trim).filter(|l| l.chars().count() >= 12).collect();
+    let cites = |c: &AgentCitation| c.kind == "note" && c.id == note.id;
+    let Ok(entries) = fs::read_dir(vault_root.join(CHATS_DIR)) else { return Ok(()) };
+    let mut unread = 0;
+    for path in entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")) {
+        let Ok(Some(mut thread)) = workspace_core::files::settings::<ChatThread>(&path) else {
+            unread += 1;
+            continue;
+        };
+        let saved = |m: &ChatMessage| m.citations.iter().any(cites) && m.tool_calls.iter().any(|t| t.tool == "save_memory_note");
+        // What a person asked to be kept is in the message before the answer.
+        let kept: Vec<bool> = (0..thread.messages.len()).map(|at| thread.messages.get(at + 1).is_some_and(saved)).collect();
+        let mut hidden = false;
+        for (at, message) in thread.messages.iter_mut().enumerate() {
+            // A model reads the whole conversation, so its later answers can repeat the note.
+            let retold = hidden && message.role == "assistant" && message.planner.as_deref().is_some_and(|p| p != "rust-local");
+            if !(kept[at] || retold || message.citations.iter().any(cites) || lines.iter().any(|l| message.text.contains(l))) {
+                continue;
+            }
+            hidden = true;
+            message.text = HIDDEN.into();
+            for citation in message.citations.iter_mut().filter(|c| cites(c)) {
+                (citation.title, citation.source, citation.excerpt) = ("A locked note".into(), String::new(), String::new());
+            }
+            message.tool_calls.iter_mut().for_each(|t| t.summary = t.summary.replace(&note.title, "a locked note"));
+            if at == 0 {
+                thread.title = "A locked note".into();
+            }
+        }
+        if hidden {
+            save_thread(vault_root, &thread)?;
+        }
+    }
+    if unread > 0 {
+        return Err(format!("{} could not be read and may still quote it.", counted(unread, "conversation", "conversations")));
+    }
+    Ok(())
+}
+
 pub fn delete_thread(vault_root: &Path, id: &str) -> Result<bool, String> {
     if id.contains('/') || id.contains('\\') || id.contains("..") {
         return Err("This is not a conversation of this vault.".into());

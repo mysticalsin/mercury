@@ -148,6 +148,11 @@ impl Index {
         if self.vectors.read().expect("vector lock").model.is_some() { "hybrid" } else { "keyword" }
     }
 
+    #[cfg(test)]
+    pub(crate) fn use_model(&self, model: Model) {
+        *self.vectors.write().unwrap() = Vectors { width: model.width(), model: Some(Arc::new(model)), ..Default::default() };
+    }
+
     /// Makes the index equal to `docs`. A path in `keep` stays although it is not in `docs`,
     /// because its file could not be looked at.
     pub fn sync(&self, docs: &[Doc], keep: impl Fn(&str) -> bool) -> Result<IndexStats> {
@@ -195,6 +200,9 @@ impl Index {
         db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('complete', '1')", [])?;
         if stats.changed + stats.removed + stats.embedded > 0 {
             next_generation(&db)?;
+        }
+        if stats.removed > 0 {
+            empty_log(&db)?;
         }
         let generation = generation(&db)?;
         drop(db);
@@ -244,7 +252,7 @@ impl Index {
         remove(&tx, row)?;
         let generation = next_generation(&tx)?;
         tx.commit()?;
-        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        empty_log(&db)?;
         drop(db);
         {
             let mut postings = self.postings.write().expect("posting lock");
@@ -522,6 +530,11 @@ fn connect(file: &Path) -> Result<Connection> {
     Ok(db)
 }
 
+/// The write-ahead log still holds the pages from before a removal.
+fn empty_log(db: &Connection) -> Result<()> {
+    db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+}
+
 fn row_of(db: &Connection, path: &str) -> Result<Option<i64>> {
     db.prepare_cached("SELECT id FROM docs WHERE path = ?1")?.query_row([path], |r| r.get(0)).optional()
 }
@@ -742,6 +755,12 @@ mod tests {
         index.remove("Notes/s.md").unwrap();
         assert!(!bytes().contains("heliotrop") && !bytes().contains("zanzibar"));
         assert!(index.search("heliotropecanary", 5).results.is_empty());
+        // The same when a sync finds that the note is gone or locked.
+        let secret = doc("s", "Zanzibarplan", "the heliotropecanary word");
+        index.sync(&[doc("a", "Plain", "nothing"), secret], |_| false).unwrap();
+        assert!(bytes().contains("heliotropecanary"));
+        index.sync(&[doc("a", "Plain", "nothing")], |_| false).unwrap();
+        assert!(!bytes().contains("heliotrop") && !bytes().contains("zanzibar"));
     }
 
     #[test]
@@ -758,8 +777,7 @@ mod tests {
     fn meaning_and_words_are_fused() {
         let dir = tempfile::tempdir().unwrap();
         let index = Index::open(dir.path()).unwrap();
-        let model = Arc::new(embed::tests::tiny());
-        *index.vectors.write().unwrap() = Vectors { width: model.width(), model: Some(model), ..Default::default() };
+        index.use_model(embed::tests::tiny());
         for d in [doc("a", "Club", "fitness club"), doc("b", "Invoice", "pay the bill"), doc("c", "Gym", "gym")] {
             index.put(&d).unwrap();
         }

@@ -4,7 +4,7 @@ use chrono::{Duration, Local, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::format::{NoteItem, TaskItem};
-use crate::graph::MentionRecord;
+use crate::graph::{MentionRecord, at_least};
 use crate::meetings::MeetingRecord;
 use crate::vault::due_date;
 
@@ -126,7 +126,7 @@ fn brief_on(today: NaiveDate, notes: &[NoteItem], tasks: &[TaskItem], meetings: 
     }
 
     if let Some(first) = unlinked.first() {
-        let title = counted(unlinked.len(), "mention could be a link", "mentions could be links");
+        let title = at_least(unlinked.len(), "mention could be a link", "mentions could be links");
         let detail = format!("{} mentions {} without linking to it.", first.source_title, first.target_title);
         insights.push(card(format!("ins_link_{}", first.source_note_id), "knowledge_bridge", "low", title, detail, "Show in graph", "graph", &first.target_note_id));
     }

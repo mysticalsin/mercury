@@ -125,6 +125,40 @@ const TOKENS: &[(&str, &str, usize)] = &[
     ("eyJ", "signed_token", 40),
 ];
 
+const PEM: &str = "-----BEGIN ";
+
+/// The length of the private key that `text` starts with. Certificates and public keys are
+/// not secret, and what a person wrote after a key is not part of it.
+fn private_key(text: &str) -> Option<usize> {
+    let label = text[PEM.len()..].lines().next()?.split_once("-----")?.0;
+    let kind = label.strip_suffix("PRIVATE KEY").or_else(|| label.strip_suffix("PRIVATE KEY BLOCK"))?;
+    if !kind.bytes().all(|b| b.is_ascii_uppercase() || b == b' ') {
+        return None;
+    }
+    let body = PEM.len() + label.len() + 5;
+    let next = text[body..].find(PEM).map_or(text.len(), |at| body + at);
+    let last = format!("-----END {label}-----");
+    if let Some(at) = text[body..next].find(&last) {
+        return Some(body + at + last.len());
+    }
+    // The last line is missing. The lines that look like a key still go.
+    let encoded = |line: &str| {
+        let sign = |b: u8| matches!(b, b'0'..=b'9' | b'+' | b'/' | b'=');
+        !line.is_empty() && line.bytes().all(|b| b.is_ascii_alphabetic() || sign(b)) && (line.len() >= 16 || line.bytes().any(sign))
+    };
+    let mut end = body;
+    let mut at = body;
+    for line in text[body..].split_inclusive('\n') {
+        at += line.len();
+        if encoded(line.trim()) {
+            end = at;
+        } else if end > body || !line.trim().is_empty() {
+            break;
+        }
+    }
+    Some(end)
+}
+
 /// Scrubs sensitive credentials and private keys from text before persistence or export.
 pub fn scrub_secrets(input: &str) -> DefenseResult {
     let mut out = input.to_string();
@@ -132,29 +166,15 @@ pub fn scrub_secrets(input: &str) -> DefenseResult {
     let mut redacted_count = 0usize;
 
     // 1. PEM private keys (multiline)
-    while let Some(start) = out.find("-----BEGIN ") {
-        let Some(header) = out[start..].find("PRIVATE KEY-----") else { break };
-        let body = start + header + "PRIVATE KEY-----".len();
-        let end = match out[body..].find("-----END ").and_then(|at| {
-            let close = body + at + "-----END ".len();
-            out[close..].find("-----").map(|len| close + len + 5)
-        }) {
-            Some(end) => end,
-            // Cut off before its last line: the key is every line that still looks like one.
-            None => out[body..]
-                .split_inclusive('\n')
-                .take_while(|line| {
-                    let line = line.trim();
-                    line.is_empty() || (line.len() > 15 && line.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)))
-                })
-                .map(str::len)
-                .sum::<usize>()
-                + body,
-        };
-        out.replace_range(start..end, "[REDACTED:PRIVATE_KEY]");
-        redacted_count += 1;
-        if !classes.iter().any(|c| c == "private_key") {
-            classes.push("private_key".into());
+    let mut from = 0;
+    while let Some(start) = out[from..].find(PEM).map(|at| from + at) {
+        from = start + PEM.len();
+        if let Some(length) = private_key(&out[start..]) {
+            out.replace_range(start..start + length, "[REDACTED:PRIVATE_KEY]");
+            redacted_count += 1;
+            if !classes.iter().any(|c| c == "private_key") {
+                classes.push("private_key".into());
+            }
         }
     }
 
@@ -403,5 +423,18 @@ mod tests {
         assert!(preview.clean_text.contains("28% gross margin"));
         assert!(!preview.clean_text.contains("dentist"));
         assert!(!preview.clean_text.contains("sk-ant-"));
+    }
+
+    #[test]
+    fn only_the_key_itself_is_taken_out() {
+        let key = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\nabc\n-----END RSA PRIVATE KEY-----";
+        let certificate = "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----";
+        let text = format!("Start\n{certificate}\nPages of notes.\n{key}\nMore notes.\n{key}\nEnd");
+        let found = scrub_secrets(&text);
+        assert_eq!(found.redacted_text, format!("Start\n{certificate}\nPages of notes.\n[REDACTED:PRIVATE_KEY]\nMore notes.\n[REDACTED:PRIVATE_KEY]\nEnd"));
+        assert_eq!(found.redacted_count, 2);
+        let cut = scrub_secrets("-----BEGIN PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\nq9Zk+/=\n\nMy own words.");
+        assert_eq!(cut.redacted_text, "[REDACTED:PRIVATE_KEY]\nMy own words.", "a key without its last line still goes");
+        assert_eq!(scrub_secrets("Search for -----BEGIN in the file. PRIVATE KEY----- marks a key.").redacted_count, 0);
     }
 }

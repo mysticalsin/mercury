@@ -169,7 +169,8 @@ fn answer(vault: &WorkspaceVault, client: &Client, method: &str, params: &Value)
             // Clients that were set up before may still hold addresses of the older form.
             let id = uri.strip_prefix(NOTE_URI).or_else(|| uri.strip_prefix("localbrain://note/"));
             let note = id.and_then(|id| vault.note(id).ok()).ok_or_else(|| failure(if current { PARAMS } else { -32002 }, 200, format!("There is no note at {uri}.")))?;
-            json!({ "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": note.raw_markdown }] })
+            let text = tools::warning(&note).map_or_else(String::new, |w| format!("{w}\n\n")) + &note.raw_markdown;
+            json!({ "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": text }] })
         }
         other => return Err(failure(METHOD, if current { 404 } else { 200 }, format!("Mercury does not know the method {other}."))),
     };
@@ -233,12 +234,13 @@ pub fn run_stdio_server(vault: &WorkspaceVault) -> io::Result<()> {
 }
 
 pub fn serve_lines(vault: &WorkspaceVault, token: &str, input: impl BufRead, mut output: impl Write) -> io::Result<()> {
-    for line in input.lines() {
+    // Bytes, because a line that is not UTF-8 must not end the program.
+    for line in input.split(b'\n') {
         let line = line?;
-        if line.trim().is_empty() {
+        if line.trim_ascii().is_empty() {
             continue;
         }
-        let reply = match serde_json::from_str(&line) {
+        let reply = match serde_json::from_slice(&line) {
             // Asked every time, so taking a client's access away works at once.
             Ok(message) => handle(vault, clients::check(vault, token).as_ref(), &message),
             Err(_) => Reply::failed(&Value::Null, failure(PARSE, 400, "The request is not valid JSON.")),
