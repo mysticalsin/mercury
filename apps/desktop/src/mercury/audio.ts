@@ -164,6 +164,10 @@ async function openMicrophone(deliver: (pcm: ArrayBuffer) => void, lost: () => v
   // The node plays nothing. A browser only runs nodes that lead to the speakers.
   context.createMediaStreamSource(stream).connect(node).connect(context.destination);
   stream.getAudioTracks()[0].onended = lost;
+  // Sleep or a call can stop the sound while the microphone still looks live.
+  context.onstatechange = () => {
+    if (context.state !== "running" && context.state !== "closed") context.resume().catch(lost);
+  };
   const mute = (muted: boolean) =>
     new Promise<void>((resolve) => {
       waiting.push(resolve);

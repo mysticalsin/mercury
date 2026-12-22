@@ -42,7 +42,7 @@ pub async fn models() -> Arc<Models> {
 pub struct Echo;
 
 impl Engine for Echo {
-    fn choose(&self, _: Option<&str>) -> Result<String> {
+    fn choose(&self, _: Option<&str>, _: &str) -> Result<String> {
         Ok("echo".into())
     }
     fn open(&self, _: &str, _: &str, stop: CancellationToken) -> Result<Box<dyn Recognizer>> {

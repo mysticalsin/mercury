@@ -124,7 +124,7 @@ async fn a_clip_a_dictation_and_a_meeting() {
 struct Counting(Arc<AtomicUsize>);
 
 impl voice::Engine for Counting {
-    fn choose(&self, _: Option<&str>) -> voice::Result<String> {
+    fn choose(&self, _: Option<&str>, _: &str) -> voice::Result<String> {
         Ok("counting".into())
     }
     fn open(&self, _: &str, _: &str, stop: CancellationToken) -> voice::Result<Box<dyn voice::Recognizer>> {

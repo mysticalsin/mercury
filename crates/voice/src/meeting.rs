@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::audio::{RATE, Resampler, Shape, unheard};
 use crate::engine::{Engine, Recognizer, Span, check_language, spawn};
 use crate::error::{Error, Result};
-use crate::split::{Detector, FRAME, MEETING, Piece, Splitter, level};
+use crate::split::{Detector, FRAME, MEETING, ONSET, Piece, Splitter, level};
 
 const PER_MS: u64 = RATE as u64 / 1000;
 const DAY: u64 = 24 * 3600 * RATE as u64;
@@ -138,6 +138,7 @@ pub enum Event {
     Line { meeting: String, line: Line },
 }
 
+/// Runs while the recording is locked, so it must return at once and never call [`Meetings`].
 pub type Notify = Arc<dyn Fn(Event) + Send + Sync>;
 
 /// Both sides in the order things were said.
@@ -183,6 +184,8 @@ struct Track {
     /// Where the source's next audio is expected, in milliseconds.
     next: f64,
     detector: Detector,
+    /// Voiced frames in a row.
+    run: usize,
     rest: Vec<f32>,
     /// Samples the transcript already covers.
     through: u64,
@@ -200,6 +203,7 @@ impl Track {
             input: None,
             next: (samples / PER_MS) as f64,
             detector: Detector::default(),
+            run: 0,
             rest: vec![],
             through: 0,
         })
@@ -370,11 +374,14 @@ impl Meeting {
         track.next += length + if gap > 0 { start - track.next } else { 0.0 };
         track.rest.extend_from_slice(&audio);
         let rest = std::mem::take(&mut track.rest);
+        let mut at = track.samples - rest.len() as u64;
         let frames = rest.chunks_exact(FRAME);
         track.rest = frames.remainder().to_vec();
         for frame in frames {
-            if track.detector.voiced(level(frame)) {
-                inner.voice = inner.voice.max(track.samples);
+            at += FRAME as u64;
+            track.run = if track.detector.voiced(level(frame)) { track.run + 1 } else { 0 };
+            if track.run >= ONSET {
+                inner.voice = inner.voice.max(at);
             }
         }
         inner.state.levels[speaker as usize] = (1.0 + level(samples) / 60.0).clamp(0.0, 1.0);
@@ -688,7 +695,7 @@ impl Meetings {
         if options.title.chars().count() > 200 {
             return Err(Error::Invalid("Use a title of at most 200 characters.".into()));
         }
-        let model = self.engine.choose(options.model.as_deref())?;
+        let model = self.engine.choose(options.model.as_deref(), &options.language)?;
         let mut live = self.live.lock().expect("meetings");
         if live.values().any(|m| matches!(m.lock().state.status, Status::Recording | Status::Paused)) {
             return Err(Error::Conflict("Another meeting is being recorded. Stop it first.".into()));
@@ -735,7 +742,8 @@ impl Meetings {
             return Err(Error::Conflict("The audio of this recording was deleted.".into()));
         }
         // The model used before may be gone.
-        state.model = self.engine.choose(Some(&state.model)).or_else(|_| self.engine.choose(None))?;
+        let again = self.engine.choose(Some(&state.model), &state.language);
+        state.model = again.or_else(|_| self.engine.choose(None, &state.language))?;
         state.status = Status::Transcribing;
         state.error = None;
         self.run(&mut live, dir, state)

@@ -7,7 +7,7 @@ pub const FRAME: usize = RATE as usize / 50;
 /// Audio kept before the first voiced frame, so soft consonants are not lost.
 const LEAD: usize = 15;
 /// Voiced frames in a row that count as speech. A click is shorter.
-const ONSET: usize = 3;
+pub const ONSET: usize = 3;
 
 pub fn level(samples: &[f32]) -> f32 {
     let power = samples.iter().map(|x| x * x).sum::<f32>() / samples.len().max(1) as f32;

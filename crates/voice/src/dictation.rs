@@ -72,7 +72,7 @@ impl Drop for Dictation {
 impl Dictation {
     pub fn start(engine: Arc<dyn Engine>, model: Option<&str>, language: &str) -> Result<Self> {
         check_language(language)?;
-        let model = engine.choose(model)?;
+        let model = engine.choose(model, language)?;
         let heard = Heard {
             id: uuid::Uuid::new_v4().simple().to_string(),
             status: Phase::Listening,

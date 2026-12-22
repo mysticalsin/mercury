@@ -52,7 +52,7 @@ impl Voice {
     /// Words in a finished clip. Dropping the future stops the work.
     pub async fn transcribe(&self, model: Option<&str>, language: &str, audio: Vec<f32>) -> Result<Vec<Span>> {
         engine::check_language(language)?;
-        let model = self.engine.choose(model)?;
+        let model = self.engine.choose(model, language)?;
         engine::transcribe(self.engine.clone(), model, language.into(), audio).await
     }
 

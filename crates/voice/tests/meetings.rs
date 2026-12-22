@@ -120,6 +120,19 @@ fn an_impossible_position_is_refused_and_the_recording_goes_on() {
 }
 
 #[test]
+fn clicks_in_a_quiet_room_do_not_keep_a_recording_going() {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = open(dir.path());
+    let id = meetings.start(Options { stop_after_silence: Some(10_000), ..Options::default() }).unwrap().id;
+    meetings.append(&id, Speaker::You, SPEECH, &said(0.1), Some(0)).unwrap();
+    let click = [tone(16_000, 0.03, 0.5), tone(16_000, 1.97, 0.0)].concat();
+    let ended = (0..10).map(|i| meetings.append(&id, Speaker::You, SPEECH, &click, Some(5_000 + i * 2_000)));
+    let state = ended.map(Result::unwrap).find(|s| s.status != Status::Recording).expect("still recording");
+    assert_eq!(state.ended_by, Some(Ending::Silence));
+    assert!((12_000..=14_100).contains(&state.recorded), "{state:?}");
+}
+
+#[test]
 fn audio_during_a_pause_is_dropped() {
     let dir = tempfile::tempdir().unwrap();
     let meetings = open(dir.path());
@@ -221,8 +234,8 @@ fn a_killed_process_loses_nothing_that_was_recorded() {
 struct Fragile(Arc<AtomicBool>);
 
 impl Engine for Fragile {
-    fn choose(&self, model: Option<&str>) -> Result<String> {
-        Echo.choose(model)
+    fn choose(&self, model: Option<&str>, language: &str) -> Result<String> {
+        Echo.choose(model, language)
     }
     fn open(&self, model: &str, language: &str, stop: CancellationToken) -> Result<Box<dyn Recognizer>> {
         if self.0.load(Ordering::Relaxed) { Err(Error::Failed("no model".into())) } else { Echo.open(model, language, stop) }
@@ -345,7 +358,7 @@ fn looking_at_a_recording_never_gets_in_the_way_of_recovering_it() {
 struct Slow;
 
 impl Engine for Slow {
-    fn choose(&self, _: Option<&str>) -> Result<String> {
+    fn choose(&self, _: Option<&str>, _: &str) -> Result<String> {
         Ok("slow".into())
     }
     fn open(&self, _: &str, _: &str, _: CancellationToken) -> Result<Box<dyn Recognizer>> {

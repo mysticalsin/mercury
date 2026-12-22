@@ -8,6 +8,7 @@ const RATE = 48_000;
 /** The audio thread's end of the port. */
 let port: { onmessage: ((event: { data: object }) => void) | null; postMessage: (message: object) => void };
 let muted: boolean[];
+let context: { state: string; resume: () => Promise<void>; onstatechange: (() => void) | null };
 let track: { stop: ReturnType<typeof vi.fn>; onended: (() => void) | null };
 let requests: { method: string; path: string; query: URLSearchParams; body: unknown; headers: Record<string, string> }[];
 let answer: (method: string, path: string) => object;
@@ -35,7 +36,11 @@ beforeEach(() => {
   vi.stubGlobal("AudioContext", class {
     sampleRate = RATE;
     state = "running";
+    onstatechange = null;
     destination = node;
+    constructor() {
+      context = this;
+    }
     audioWorklet = { addModule: async () => {} };
     resume = async () => {};
     close = async () => void (this.state = "closed");
@@ -172,6 +177,22 @@ describe("meetings", () => {
     await vi.waitFor(() => expect(requests.at(-1)!.path).toBe("meetings/abc/stop"));
     expect(lost).toHaveBeenCalledTimes(1);
     await expect(recording.stop()).rejects.toThrow("already ended");
+  });
+
+  it("goes on after the computer stopped the sound, or says that it could not", async () => {
+    const lost = vi.fn();
+    await recordMeeting({}, () => {}, lost);
+    context.resume = vi.fn(async () => {});
+    for (const state of ["running", "suspended", "interrupted"]) {
+      context.state = state;
+      context.onstatechange?.();
+    }
+    expect(context.resume).toHaveBeenCalledTimes(2);
+    expect(lost).not.toHaveBeenCalled();
+    context.resume = async () => Promise.reject(new Error());
+    context.onstatechange?.();
+    await vi.waitFor(() => expect(lost).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(requests.at(-1)!.path).toBe("meetings/abc/stop"));
   });
 
   it("turns the microphone off when the server ends the recording because of silence", async () => {

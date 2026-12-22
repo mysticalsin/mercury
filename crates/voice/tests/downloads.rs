@@ -118,6 +118,26 @@ async fn nothing_is_downloaded_until_the_person_asks() {
     assert_eq!(files(dir.path()), 0);
 }
 
+#[test]
+fn an_english_model_never_hears_another_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = Models::new(dir.path());
+    let install = |id| {
+        let model = CATALOGUE.iter().find(|m| m.id == id).unwrap();
+        std::fs::File::create(dir.path().join(model.file)).unwrap().set_len(model.bytes).unwrap();
+    };
+    let why = |model, language| models.choose(model, language).unwrap_err().to_string();
+    let best = |language| models.choose(None, language).unwrap();
+    install("small.en");
+    assert_eq!((best("en"), best("auto")), ("small.en".into(), "small.en".into()));
+    assert!(why(None, "fr").contains("knows this language"));
+    assert!(why(Some("small.en"), "fr").contains("only knows English"));
+    install("tiny");
+    install("base");
+    assert_eq!((best("en"), best("auto"), best("fr")), ("small.en".into(), "base".into(), "base".into()));
+    assert_eq!(models.choose(Some("tiny"), "fr").unwrap(), "tiny");
+}
+
 #[tokio::test]
 async fn a_dropped_download_continues_where_it_stopped() {
     let (base, seen) = server().await;
