@@ -33,6 +33,7 @@ class Stream extends EventTarget {
 const { workspace } = structuredClone(fixture);
 const entries = workspace.entries as Record<string, unknown>[];
 const asked = vi.fn((_path: string) => {});
+const slow: (() => void)[] = [];
 const catalog = { discoveryRules: [], agents: [], teams: [], skills: [], apps: [], areas: {}, kinds: [], faces: [] };
 const hits = [
   { kind: "note", id: "dora margin", title: "Margin floor" },
@@ -89,6 +90,7 @@ beforeAll(async () => {
   vi.stubGlobal("fetch", async (url: string) => {
     const path = url.replace("/api/", "");
     asked(path);
+    if (path.endsWith("=late")) await new Promise<void>((resolve) => slow.push(resolve));
     const body = answer(path);
     return body ? Response.json(body) : Response.json({ detail: "Not here." }, { status: 404 });
   });
@@ -195,4 +197,56 @@ it("tries the stream again after it fails", () => {
   vi.advanceTimersByTime(1000);
   expect(Stream.all).toHaveLength(opened + 1);
   vi.useRealTimers();
+});
+
+it("shows what the last search found when an earlier one answers late", async () => {
+  const { searchVault, vaultHits } = await import("../shell/mind.js");
+  searchVault("late");
+  await waitFor(() => expect(asked).toHaveBeenCalledWith("search?q=late"));
+  searchVault("dora");
+  await waitFor(() => expect(vaultHits("dora")).toHaveLength(2));
+  slow.splice(0).forEach((send) => send());
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(vaultHits("dora")).toHaveLength(2);
+});
+
+it("opens Notes for a mistyped address", async () => {
+  location.hash = "#mind/notes/open:%";
+  expect(await screen.findByRole("heading", { level: 1, name: "Mercury" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Retry" }, { timeout: 5000 })).toBeInTheDocument();
+  location.hash = "#agents";
+  await waitFor(() => expect(document.querySelector("[data-live]")).toBeNull());
+});
+
+it("keeps the stream of a hidden window open until the reply is finished, and marks words it missed", async () => {
+  const { refresh } = await import("../shell/state.js");
+  const hide = (hidden: boolean) => {
+    vi.spyOn(document, "hidden", "get").mockReturnValue(hidden);
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  stream().open();
+  change(() => entries.push(job("running", { id: "job2" })));
+  stream().push("revision", { workspace: "studio" });
+  const turn = await screen.findByRole("article", { name: "Mercury · running" });
+  const word = (text: string) => stream().push("delta", { workspace: "studio", job: "job2", thinking: false, text });
+  word("One two");
+  hide(true);
+  expect(stream().readyState).toBe(1);
+  word(" three");
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  stream().fail();
+  vi.advanceTimersByTime(2000);
+  vi.useRealTimers();
+  stream().open();
+  word("five");
+  hide(false);
+  await waitFor(() => expect(turn.querySelector(".live-reply")).toHaveTextContent("One two three… five"));
+
+  hide(true);
+  expect(stream().readyState).toBe(1);
+  change(() => entries.splice(-1, 1, job("completed", { id: "job2", version: 2, result: "Done." })));
+  await refresh(true);
+  expect(stream().readyState).toBe(2);
+  hide(false);
+  expect(stream().readyState).toBe(0);
 });

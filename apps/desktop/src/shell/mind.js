@@ -29,7 +29,11 @@ const host={
   }
 }
 let section=null, opening=null
-const show=()=>section.show(view(),decodeURIComponent(s.sub))
+function show() {
+  let sub=''
+  try {sub=decodeURIComponent(s.sub)} catch {} // A mistyped address opens the plain view.
+  section.show(view(),sub)
+}
 async function open(box) {
   opening=box
   box.innerHTML='<div class="load" role="status">Opening Mercury…</div>'
@@ -80,14 +84,16 @@ function showAlerts({alerts,preferences,unreadCount}) {
 // Notes, meetings and tasks in the search box, found by the vault's own index.
 const kinds={note:['notes','FileText','Note'],meeting:['meetings','AudioLines','Meeting'],task:['tasks','ListChecks','Task'],
   orb:['automations','Repeat','Automation'],view:['graph/canvas','Network','Canvas']}
-let hits={query:'',found:[]}, finding=0, missing=false
+let hits={query:'',found:[]}, wanted='', finding=0, missing=false
 export const vaultHits=query=>hits.query===query?hits.found:[]
 export function searchVault(query) {
   clearTimeout(finding)
+  wanted=query
   if(!query||missing)return
   finding=setTimeout(async()=>{
     try {
       const {results}=await api('search?q='+encodeURIComponent(query))
+      if(query!==wanted)return
       hits={query,found:results.filter(r=>kinds[r.kind]).map(({kind,id,title})=>{
         const [page,glyph,label]=kinds[kind]
         return [title,'go','mind/'+page+(['note','meeting'].includes(kind)?'/open:'+encodeURIComponent(id):''),glyph,'',label]

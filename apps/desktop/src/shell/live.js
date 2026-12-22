@@ -1,12 +1,15 @@
 // GET /api/events pushes `revision` when something changed and `delta` with the
 // words of a reply as the model writes them. Without it the workspace still polls.
 import {prose} from './conversation.js'
-import {s,afterDraw,changed,get} from './state.js'
+import {s,afterDraw,all,changed,get} from './state.js'
 import {$,$$} from './ui.js'
 
-const replies=new Map()
+const replies=new Map(), cut=new Set()
 let stream=null, wait=1000, timer=0, frame=0
 
+// Browsers allow six connections per server. A hidden tab holds one only while a reply is being written.
+const idle=()=>document.hidden && !running().length
+const running=()=>s.ws?all('job').filter(j=>j.status==='running'):[]
 export const replying=id=>replies.has(id)
 export const liveReply=id=>replies.has(id)?`<div class="bubble response live-reply" aria-live="off">${prose(replies.get(id))}</div>`:''
 
@@ -29,7 +32,8 @@ function show() {
 function delta(event) {
   const {workspace,job,thinking,text}=JSON.parse(event.data)
   if(workspace!==s.ws?.id||thinking||!text)return
-  replies.set(job,(replies.get(job)||'')+text)
+  // Words sent while the stream was down are gone. Say so until the saved reply arrives.
+  replies.set(job,(replies.get(job)||'')+(cut.delete(job)?'… ':'')+text)
   frame ||= requestAnimationFrame(show)
 }
 function close() {
@@ -40,15 +44,14 @@ function close() {
   s.streaming=false
 }
 function open() {
-  if(stream||document.hidden||s.closed||!window.EventSource)return
+  if(stream||idle()||s.closed||!window.EventSource)return
   clearTimeout(timer)
   timer=0
   const source=stream=new EventSource('/api/events')
   source.onopen=()=>{
     s.streaming=true
     wait=1000
-    // Words sent while the stream was down are gone. The saved reply has them.
-    replies.clear()
+    for(const job of running())cut.add(job.id)
     changed()
   }
   source.onerror=()=>{
@@ -62,12 +65,19 @@ function open() {
   source.addEventListener('delta',delta)
 }
 afterDraw(()=>{
-  for(const id of replies.keys()) {
+  for(const id of [...replies.keys(),...cut]) {
     const job=get(id)
-    if(job && !['queued','running'].includes(job.status))replies.delete(id)
+    if(job && !['queued','running'].includes(job.status)) {
+      replies.delete(id)
+      cut.delete(id)
+    }
   }
-  if(s.ws && !timer)open()
+  if(idle())close()
+  else if(s.ws && !timer)open()
 })
-// Browsers allow six connections per server. A hidden tab must not hold one.
-document.addEventListener('visibilitychange',()=>document.hidden?close():open())
+document.addEventListener('visibilitychange',()=>{
+  if(idle())return close()
+  open()
+  if(!document.hidden)changed()
+})
 window.addEventListener('pagehide',close)
