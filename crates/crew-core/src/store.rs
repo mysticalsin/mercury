@@ -47,6 +47,8 @@ pub struct Config {
     pub vault: Option<PathBuf>,
     /// The same vault, open, for the agents of the person at this computer.
     pub notebook: Option<workspace_core::WorkspaceVault>,
+    /// The program that reads text from pictures. `None` looks for Tesseract.
+    pub text_reader: Option<PathBuf>,
 }
 
 impl Config {
