@@ -5,12 +5,13 @@ pub mod agent;
 pub mod cloud_sync;
 pub mod custom_mcp;
 pub mod enterprise;
-pub mod keychain;
 pub mod llm;
 pub mod oauth;
 pub mod privacy;
 pub mod routes_gateway;
 pub mod security;
+
+pub use guard::secrets as keychain;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};

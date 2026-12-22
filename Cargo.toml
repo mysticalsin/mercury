@@ -5,6 +5,12 @@ members = [
   "crates/orbs-runtime",
   "crates/mcp-server",
   "crates/local-brain-server",
+  "crates/guard",
+  "crates/agent-engine",
+  "crates/app-directory",
+  "crates/voice",
+  "crates/macos-bridge",
+  "crates/crew-core",
 ]
 exclude = [
   "apps/desktop/src-tauri",
@@ -16,17 +22,30 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+agent-engine = { path = "crates/agent-engine" }
+app-directory = { path = "crates/app-directory" }
+async-trait = "0.1"
+chrono-tz = "0.10"
+crew-core = { path = "crates/crew-core" }
+futures = "0.3"
+guard = { path = "crates/guard" }
+macos-bridge = { path = "crates/macos-bridge" }
+regex = "1"
+tokio-util = { version = "0.7", features = ["rt", "io"] }
+url = "2"
+voice = { path = "crates/voice" }
+workspace-core = { path = "crates/workspace-core" }
 axum = { version = "0.8", features = ["multipart", "ws"] }
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive", "env"] }
 directories = "6"
 flate2 = "1.1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "multipart", "gzip"] }
 ring = "0.17"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml_ng = "0.10"
 tempfile = "3"
 thiserror = "2"

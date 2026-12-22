@@ -1,0 +1,219 @@
+//! The contract between Mercury and every model it can run on.
+
+use std::fmt;
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Block {
+    Text { text: String },
+    Image { media_type: String, data: String },
+    /// Provider reasoning that must be replayed unchanged on the next turn.
+    Thinking { text: String, signature: String },
+    ToolUse { id: String, name: String, input: Value },
+    ToolResult { id: String, content: String, is_error: bool },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub role: Role,
+    pub blocks: Vec<Block>,
+}
+
+impl Message {
+    pub fn text(role: Role, text: impl Into<String>) -> Self {
+        Self { role, blocks: vec![Block::Text { text: text.into() }] }
+    }
+}
+
+/// What a tool can do to the outside world. The host decides who must approve it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Risk {
+    /// Observes only.
+    Read,
+    /// Changes something Mercury can undo.
+    Write,
+    /// Sends, deletes, spends or executes. Always needs an explicit yes.
+    High,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+    pub risk: Risk,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub input: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolReply {
+    pub content: String,
+    pub is_error: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Effort {
+    #[default]
+    Auto,
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cached: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    /// `"<Provider> · <model>"`, the exact string stored on agents and threads.
+    pub label: String,
+    pub provider: String,
+    pub model: String,
+    /// True when no request leaves this computer.
+    pub on_device: bool,
+    pub tools: bool,
+    pub images: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ChatRequest {
+    pub model: String,
+    pub system: String,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolSpec>,
+    pub effort: Effort,
+    pub max_tokens: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stop {
+    End,
+    ToolUse,
+    MaxTokens,
+    Refused,
+}
+
+/// One complete assistant turn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turn {
+    pub blocks: Vec<Block>,
+    pub stop: Stop,
+    pub usage: Usage,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Delta {
+    Text(String),
+    Thinking(String),
+}
+
+/// Failures are shown to the person as written. There is no silent fallback to another model.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum EngineError {
+    #[error("{provider} rejected the saved key. Add a working key in Settings.")]
+    Auth { provider: String },
+    #[error("{provider} is not reachable. Check that it is running and retry.")]
+    Unreachable { provider: String },
+    #[error("{provider} is limiting requests. Try again in {seconds} seconds.")]
+    RateLimited { provider: String, seconds: u64 },
+    #[error("{provider} does not offer {model}. Choose another model.")]
+    UnknownModel { provider: String, model: String },
+    #[error("{provider} returned an error: {message}")]
+    Provider { provider: String, message: String, retryable: bool },
+    #[error("On-device only is on. {provider} would send this request off your computer.")]
+    OnDeviceOnly { provider: String },
+    #[error("Stopped.")]
+    Cancelled,
+}
+
+#[async_trait]
+pub trait Provider: Send + Sync {
+    fn name(&self) -> &str;
+    fn on_device(&self) -> bool;
+    async fn models(&self) -> Result<Vec<ModelInfo>, EngineError>;
+    async fn stream(
+        &self,
+        request: &ChatRequest,
+        sink: &(dyn Fn(Delta) + Send + Sync),
+        cancel: &CancellationToken,
+    ) -> Result<Turn, EngineError>;
+}
+
+/// The host's answer before a call runs.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Verdict {
+    Run,
+    /// Suspend the run until the person decides.
+    Ask,
+    /// Tell the model why it may not do this.
+    Refuse(String),
+}
+
+#[derive(Clone, Debug)]
+pub enum RunEvent {
+    Delta(Delta),
+    ToolStarted(ToolCall),
+    ToolFinished { call: ToolCall, reply: ToolReply },
+    Usage(Usage),
+}
+
+#[async_trait]
+pub trait ToolHost: Send + Sync {
+    fn tools(&self) -> Vec<ToolSpec>;
+    async fn judge(&self, call: &ToolCall) -> Verdict;
+    async fn call(&self, call: &ToolCall, cancel: &CancellationToken) -> ToolReply;
+    fn event(&self, event: RunEvent);
+}
+
+/// Everything needed to continue a run after a restart. Persisted with the job.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Transcript {
+    pub messages: Vec<Message>,
+    /// Calls from the latest assistant turn that have no result yet, in order.
+    pub pending: Vec<ToolCall>,
+    pub steps: u32,
+    pub usage: Usage,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    Done(String),
+    /// `Transcript::pending[0]` waits for a yes or no.
+    NeedsApproval(ToolCall),
+    /// The model asked the person a question through the reserved `ask_user` tool.
+    NeedsAnswer { call: ToolCall, question: String },
+    Failed(EngineError),
+}
+
+/// Reserved tool. The engine turns it into [`Outcome::NeedsAnswer`].
+pub const ASK_USER: &str = "ask_user";
+
+impl fmt::Display for Effort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
