@@ -1,24 +1,17 @@
-//! SQLite FTS5 hybrid search + Knowledge Graph + deterministic native Rust force layout
-//! + 4-axis Second Brain Health scoring.
+//! The knowledge graph of a vault: links between notes, tasks, orbs and skills, a stable
+//! layout for drawing it, plain mentions that could be links, and how well it is connected.
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{Connection, params};
+use aho_corasick::{AhoCorasick, MatchKind};
 use serde::{Deserialize, Serialize};
 
-use crate::format::{NoteItem, OrbItem, OrbRunItem, SkillItem, TaskItem};
+use crate::format::{NoteItem, OrbItem, SkillItem, TaskItem};
 use crate::links::find_unlinked_mentions;
+use crate::vault::link_name;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SearchHit {
-    pub kind: String, // note | task | orb | skill
-    pub id: String,
-    pub path: String,
-    pub title: String,
-    pub snippet: String,
-    pub score: f64,
-    pub tags: Vec<String>,
-}
+/// A drawing with more nodes than this cannot be read. The best connected ones are kept.
+const MOST_NODES: usize = 300;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphNode {
@@ -45,15 +38,20 @@ pub struct GraphEdge {
 pub struct KnowledgeGraph {
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
+    /// Nodes in the whole vault. `nodes` holds the best connected ones when there are many.
+    pub total_nodes: usize,
     pub layout_ms: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrainHealth {
-    pub score: u8,
-    pub status: String, // healthy | attention | critical
-    pub link_density_pct: u8,
-    pub task_completion_pct: u8,
+    /// The average of the two shares below. Unknown in an empty vault.
+    pub score: Option<u8>,
+    pub status: String, // healthy | attention | critical | empty
+    /// Notes with at least one link.
+    pub link_density_pct: Option<u8>,
+    /// Tasks that are done, cancelled ones left out.
+    pub task_completion_pct: Option<u8>,
     pub orphan_notes: usize,
     pub unlinked_opportunities: usize,
     pub active_orbs: usize,
@@ -71,206 +69,54 @@ pub struct MentionRecord {
     pub excerpt: String,
 }
 
-pub struct SearchIndex {
-    conn: Connection,
+/// Finds notes that name another note in plain text without linking to it.
+pub fn scan_all_unlinked_mentions(notes: &[NoteItem], most: usize) -> Vec<MentionRecord> {
+    mentions(notes, None, most)
 }
 
-impl SearchIndex {
-    pub fn build(
-        notes: &[NoteItem],
-        tasks: &[TaskItem],
-        orbs: &[OrbItem],
-        skills: &[SkillItem],
-    ) -> rusqlite::Result<Self> {
-        Self::build_with_meetings(notes, tasks, orbs, skills, &[])
-    }
-
-    pub fn build_with_meetings(
-        notes: &[NoteItem],
-        tasks: &[TaskItem],
-        orbs: &[OrbItem],
-        skills: &[SkillItem],
-        meetings: &[crate::meetings::MeetingRecord],
-    ) -> rusqlite::Result<Self> {
-        let conn = Connection::open_in_memory()?;
-        conn.execute_batch(
-            "CREATE VIRTUAL TABLE docs_fts USING fts5(
-                kind UNINDEXED,
-                id UNINDEXED,
-                path UNINDEXED,
-                title,
-                body,
-                tags
-            );",
-        )?;
-
-        let mut stmt = conn.prepare(
-            "INSERT INTO docs_fts (kind, id, path, title, body, tags) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        )?;
-        for n in notes {
-            // Never leak encrypted/locked note bodies into FTS5 search index!
-            let safe_body = if n.locked { "" } else { n.body.as_str() };
-            stmt.execute(params![
-                "note",
-                n.id,
-                n.path,
-                n.title,
-                safe_body,
-                n.tags.join(" ")
-            ])?;
-        }
-        for m in meetings {
-            let mtg_text = format!(
-                "{}\n{}\n{}\n{}",
-                m.summary,
-                m.decisions.join(" "),
-                m.action_items
-                    .iter()
-                    .map(|a| a.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                m.transcript
-            );
-            stmt.execute(params![
-                "meeting",
-                m.id,
-                m.path,
-                m.title,
-                mtg_text,
-                m.attendees.join(" ")
-            ])?;
-        }
-        for t in tasks {
-            stmt.execute(params![
-                "task",
-                t.id,
-                t.path,
-                t.title,
-                t.body,
-                t.tags.join(" ")
-            ])?;
-        }
-        for o in orbs {
-            stmt.execute(params![
-                "orb",
-                o.id,
-                o.path,
-                o.name,
-                format!("{}\n{}", o.instructions, o.memory_md),
-                o.tools.join(" ")
-            ])?;
-        }
-        for s in skills {
-            stmt.execute(params![
-                "skill",
-                s.id,
-                s.path,
-                s.name,
-                format!("{}\n{}", s.description, s.body),
-                s.slug
-            ])?;
-        }
-        drop(stmt);
-        Ok(Self { conn })
-    }
-
-    pub fn search(&self, raw_query: &str, limit: usize) -> Vec<SearchHit> {
-        let tokens: Vec<String> = raw_query
-            .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
-            .filter(|t| !t.is_empty())
-            .take(8)
-            .map(|t| format!("\"{}\"*", t.replace('"', "")))
-            .collect();
-        if tokens.is_empty() {
-            return Vec::new();
-        }
-        let fts_expr = tokens.join(" OR ");
-        let sql = "SELECT kind, id, path, title,
-                          snippet(docs_fts, 4, '[', ']', '...', 18) AS snip,
-                          bm25(docs_fts, 3.0, 1.0, 1.5) AS rank,
-                          tags
-                   FROM docs_fts
-                   WHERE docs_fts MATCH ?1
-                   ORDER BY rank ASC
-                   LIMIT ?2";
-        let Ok(mut stmt) = self.conn.prepare(sql) else {
-            return Vec::new();
-        };
-        let Ok(rows) = stmt.query_map(params![fts_expr, limit as i64], |r| {
-            let tags_raw: String = r.get(6)?;
-            Ok(SearchHit {
-                kind: r.get(0)?,
-                id: r.get(1)?,
-                path: r.get(2)?,
-                title: r.get(3)?,
-                snippet: r.get(4)?,
-                score: -r.get::<_, f64>(5).unwrap_or(0.0),
-                tags: tags_raw
-                    .split_whitespace()
-                    .map(|s| s.to_string())
-                    .collect(),
-            })
-        }) else {
-            return Vec::new();
-        };
-        rows.flatten().collect()
-    }
+pub(crate) fn mentions_of(notes: &[NoteItem], target: &NoteItem, most: usize) -> Vec<MentionRecord> {
+    mentions(notes, Some(&target.id), most)
 }
 
-/// Scans all notes for prose-only unlinked mentions pointing to sibling notes.
-pub fn scan_all_unlinked_mentions(notes: &[NoteItem], max_total: usize) -> Vec<MentionRecord> {
-    let mut results = Vec::new();
-    let targets: Vec<(&NoteItem, Vec<String>)> = notes
-        .iter()
-        .map(|n| {
-            let mut terms = Vec::new();
-            if n.title.trim().len() >= 4 {
-                terms.push(n.title.trim().to_string());
-            }
-            for a in &n.aliases {
-                if a.trim().len() >= 4 {
-                    terms.push(a.trim().to_string());
-                }
-            }
-            (n, terms)
-        })
-        .collect();
-
-    for source in notes {
-        let already_linked: HashSet<String> = source
-            .outgoing_links
-            .iter()
-            .map(|l| l.to_ascii_lowercase())
-            .collect();
-
-        for (target, terms) in &targets {
-            if target.id == source.id || terms.is_empty() {
+fn mentions(notes: &[NoteItem], only: Option<&str>, most: usize) -> Vec<MentionRecord> {
+    let mut names: Vec<&str> = Vec::new();
+    let mut owners: Vec<&NoteItem> = Vec::new();
+    // A locked note may be linked to, but its title is not looked for in other notes.
+    for note in notes.iter().filter(|n| !n.locked && only.is_none_or(|id| n.id == id)) {
+        for name in std::iter::once(&note.title).chain(&note.aliases).map(|n| n.trim()).filter(|n| n.len() >= 4) {
+            names.push(name);
+            owners.push(note);
+        }
+    }
+    let Ok(finder) = AhoCorasick::builder().ascii_case_insensitive(true).match_kind(MatchKind::Standard).build(&names) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for source in notes.iter().filter(|n| !n.locked) {
+        let mut seen: HashSet<&str> = HashSet::new();
+        for found in finder.find_overlapping_iter(&source.body) {
+            let target = owners[found.pattern().as_usize()];
+            if target.id == source.id || !seen.insert(&target.id) || source.outgoing_links.iter().any(|l| target.answers_to(l)) {
                 continue;
             }
-            if already_linked.contains(&target.title.to_ascii_lowercase())
-                || already_linked.contains(&target.id.to_ascii_lowercase())
-            {
-                continue;
-            }
-            let refs: Vec<&str> = terms.iter().map(|s| s.as_str()).collect();
-            let hits = find_unlinked_mentions(&source.raw_markdown, &refs, 1);
-            if let Some(h) = hits.first() {
-                results.push(MentionRecord {
-                    source_note_id: source.id.clone(),
-                    source_title: source.title.clone(),
-                    source_path: source.path.clone(),
-                    target_note_id: target.id.clone(),
-                    target_title: target.title.clone(),
-                    matched_text: h.matched_text.clone(),
-                    excerpt: h.excerpt.clone(),
-                });
-                if results.len() >= max_total {
-                    return results;
-                }
+            // The finder also matches inside code, links and longer words. This does not.
+            let names: Vec<&str> = std::iter::once(target.title.trim()).chain(target.aliases.iter().map(|a| a.trim())).filter(|n| n.len() >= 4).collect();
+            let Some(hit) = find_unlinked_mentions(&source.body, &names, 1).into_iter().next() else { continue };
+            out.push(MentionRecord {
+                source_note_id: source.id.clone(),
+                source_title: source.title.clone(),
+                source_path: source.path.clone(),
+                target_note_id: target.id.clone(),
+                target_title: target.title.clone(),
+                matched_text: hit.matched_text,
+                excerpt: hit.excerpt,
+            });
+            if out.len() >= most {
+                return out;
             }
         }
     }
-    results
+    out
 }
 
 fn fnv1a(s: &str) -> u32 {
@@ -282,7 +128,7 @@ fn fnv1a(s: &str) -> u32 {
     h
 }
 
-/// Builds the full local Knowledge Graph and computes deterministic 2D force-directed coordinates.
+/// Builds the graph and a layout that is the same every time for the same vault.
 pub fn build_knowledge_graph(
     notes: &[NoteItem],
     tasks: &[TaskItem],
@@ -311,7 +157,7 @@ pub fn build_knowledge_graph(
             degree: 0,
             fx: 0.0,
             fy: 0.0,
-            meta: format!("{} words · {}", n.word_count, n.category),
+            meta: if n.locked { "Locked".into() } else { format!("{} words · {}", n.word_count, n.category) },
         });
     }
 
@@ -329,7 +175,7 @@ pub fn build_knowledge_graph(
             meta: format!("{} · {}", t.status, t.priority),
         });
         if let Some(src) = &t.source {
-            let clean = src.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+            let clean = link_name(src).to_ascii_lowercase();
             if let Some(target_nid) = note_lookup.get(&clean) {
                 edges.push(GraphEdge {
                     from: tid.clone(),
@@ -360,7 +206,7 @@ pub fn build_knowledge_graph(
             degree: 0,
             fx: 0.0,
             fy: 0.0,
-            meta: format!("{} tools · effort {}", o.tools.len(), o.effort),
+            meta: format!("{} tools", o.tools.len()),
         });
     }
 
@@ -374,7 +220,7 @@ pub fn build_knowledge_graph(
             degree: 0,
             fx: 0.0,
             fy: 0.0,
-            meta: format!("v{} · {}", s.version, s.status),
+            meta: s.description.chars().take(80).collect(),
         });
     }
 
@@ -382,7 +228,7 @@ pub fn build_knowledge_graph(
     for n in notes {
         let from_id = format!("note:{}", n.id);
         for link in &n.outgoing_links {
-            if let Some(to_id) = note_lookup.get(&link.to_ascii_lowercase())
+            if let Some(to_id) = note_lookup.get(&link_name(link).to_ascii_lowercase())
                 && to_id != &from_id {
                     edges.push(GraphEdge {
                         from: from_id.clone(),
@@ -394,8 +240,7 @@ pub fn build_knowledge_graph(
         }
     }
 
-    // Candidate unlinked mention bridges (shown as dashed lines in UI!)
-    for m in unlinked.iter().take(30) {
+    for m in unlinked {
         edges.push(GraphEdge {
             from: format!("note:{}", m.source_note_id),
             to: format!("note:{}", m.target_note_id),
@@ -420,6 +265,15 @@ pub fn build_knowledge_graph(
             nodes[ib].degree += 1;
         }
     }
+
+    let total_nodes = nodes.len();
+    if total_nodes > MOST_NODES {
+        nodes.sort_by(|a, b| b.degree.cmp(&a.degree).then(a.id.cmp(&b.id)));
+        nodes.truncate(MOST_NODES);
+        let kept: HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
+        edges.retain(|e| kept.contains(e.from.as_str()) && kept.contains(e.to.as_str()));
+    }
+    let id_to_idx: HashMap<String, usize> = nodes.iter().enumerate().map(|(i, n)| (n.id.clone(), i)).collect();
 
     // Deterministic 2D force-directed layout inside 1040 x 600 canvas
     let n_count = nodes.len();
@@ -575,86 +429,105 @@ pub fn build_knowledge_graph(
     KnowledgeGraph {
         nodes,
         edges,
+        total_nodes,
         layout_ms: (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
     }
 }
 
-/// Computes an explainable 4-axis Second Brain health score.
-pub fn compute_brain_health(
-    notes: &[NoteItem],
-    tasks: &[TaskItem],
-    orbs: &[OrbItem],
-    runs: &[OrbRunItem],
-    graph: &KnowledgeGraph,
-    unlinked: &[MentionRecord],
-) -> BrainHealth {
-    let note_count = notes.len().max(1);
-    let connected_notes = graph
-        .nodes
-        .iter()
-        .filter(|n| n.kind == "note" && n.degree > 0)
-        .count();
-    let orphan_notes = notes.len().saturating_sub(connected_notes);
-    let link_density_pct = ((connected_notes * 100) / note_count).min(100) as u8;
-
-    let done_tasks = tasks.iter().filter(|t| t.status == "done").count();
-    let task_completion_pct = if tasks.is_empty() {
-        100
-    } else {
-        ((done_tasks * 100) / tasks.len()).min(100) as u8
-    };
-
-    let active_orbs = orbs.iter().filter(|o| !o.paused).count();
-    let orb_points: u32 = if active_orbs > 0 { 22 } else { 8 } + if !runs.is_empty() { 8 } else { 0 };
-    let link_points: u32 = (link_density_pct as u32 * 40) / 100;
-    let task_points: u32 = (task_completion_pct as u32 * 20) / 100;
-    let unlinked_penalty: u32 = (unlinked.len() as u32 * 2).min(12);
-    let score = (10 + orb_points + link_points + task_points)
-        .saturating_sub(unlinked_penalty)
-        .min(100) as u8;
-
-    let status = if score >= 80 {
-        "healthy"
-    } else if score >= 58 {
-        "attention"
-    } else {
-        "critical"
+/// How connected the notes are and how many tasks are done. Nothing here is a fixed number.
+pub fn compute_brain_health(notes: &[NoteItem], tasks: &[TaskItem], orbs: &[OrbItem], unlinked: &[MentionRecord]) -> BrainHealth {
+    let mut linked: HashSet<&str> = HashSet::new();
+    let mut by_name: HashMap<String, &str> = HashMap::new();
+    for note in notes {
+        for name in std::iter::once(&note.title).chain([&note.id]).chain(&note.aliases) {
+            by_name.entry(name.to_ascii_lowercase()).or_insert(&note.id);
+        }
     }
-    .to_string();
-
+    for note in notes {
+        for link in &note.outgoing_links {
+            if let Some(target) = by_name.get(&link_name(link).to_ascii_lowercase()).filter(|t| **t != note.id) {
+                linked.extend([note.id.as_str(), target]);
+            }
+        }
+    }
+    let share = |part: usize, whole: usize| (whole > 0).then(|| (part * 100 / whole) as u8);
+    let link_density_pct = share(linked.len(), notes.len());
+    let done = tasks.iter().filter(|t| t.status == "done").count();
+    let open = tasks.iter().filter(|t| t.status == "todo" || t.status == "in-progress").count();
+    let task_completion_pct = share(done, done + open);
+    let shares: Vec<u32> = [link_density_pct, task_completion_pct].into_iter().flatten().map(u32::from).collect();
+    let score = (!shares.is_empty()).then(|| (shares.iter().sum::<u32>() / shares.len() as u32) as u8);
+    let status = match score {
+        None => "empty",
+        Some(70..) => "healthy",
+        Some(40..) => "attention",
+        Some(_) => "critical",
+    };
+    let orphan_notes = notes.len() - linked.len();
+    let count = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let mut recommendations = Vec::new();
     if !unlinked.is_empty() {
-        recommendations.push(format!(
-            "Convert {} unlinked plain-text mention(s) into canonical [[wikilinks]] in 1 click.",
-            unlinked.len()
-        ));
+        recommendations.push(format!("{} could become links.", count(unlinked.len(), "plain mention", "plain mentions")));
     }
     if orphan_notes > 0 {
-        recommendations.push(format!(
-            "Connect {orphan_notes} orphan note(s) into your knowledge graph to strengthen recall."
-        ));
+        recommendations.push(format!("{} no link to or from another note.", count(orphan_notes, "note has", "notes have")));
     }
-    let urgent_open = tasks
-        .iter()
-        .filter(|t| (t.status == "todo" || t.status == "in-progress") && (t.priority == "urgent" || t.priority == "high"))
-        .count();
-    if urgent_open > 0 {
-        recommendations.push(format!(
-            "Resolve {urgent_open} high/urgent open commitment(s) tracked across your notes and Orbs."
-        ));
+    let pressing = tasks.iter().filter(|t| (t.status == "todo" || t.status == "in-progress") && matches!(t.priority.as_str(), "urgent" | "high")).count();
+    if pressing > 0 {
+        recommendations.push(format!("{} still open.", count(pressing, "high priority task is", "high priority tasks are")));
     }
-    if recommendations.is_empty() {
-        recommendations.push("Your Local Brain graph, tasks, and autonomous Orbs are in strong health.".into());
-    }
-
     BrainHealth {
         score,
-        status,
+        status: status.into(),
         link_density_pct,
         task_completion_pct,
         orphan_notes,
         unlinked_opportunities: unlinked.len(),
-        active_orbs,
+        active_orbs: orbs.iter().filter(|o| !o.paused).count(),
         recommendations,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vault::tests::{note, task};
+
+    #[test]
+    fn mentions_ignore_code_links_and_longer_words() {
+        let notes = [
+            note("a", "Harbour plan", "Nothing"),
+            note("b", "One", "The harbour plan is ready."),
+            note("c", "Two", "See [[Harbour plan]] and the harbour plan."),
+            note("d", "Three", "`Harbour plan` and harbour planning"),
+        ];
+        let found = scan_all_unlinked_mentions(&notes, 10);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].source_note_id.as_str(), found[0].matched_text.as_str()), ("b", "harbour plan"));
+        assert_eq!(mentions_of(&notes, &notes[0], 10).len(), 1);
+        assert!(mentions_of(&notes, &notes[1], 10).is_empty());
+    }
+
+    #[test]
+    fn health_has_no_number_without_something_to_measure() {
+        let empty = compute_brain_health(&[], &[], &[], &[]);
+        assert_eq!((empty.score, empty.link_density_pct, empty.task_completion_pct), (None, None, None));
+        assert!(empty.recommendations.is_empty());
+
+        let notes = [note("a", "Alpha", "[[Beta|b]]"), note("b", "Beta", ""), note("c", "Gamma", "[[Nowhere]]"), note("d", "Delta", "")];
+        let tasks = [task("1", "done", None), task("2", "todo", None), task("3", "cancelled", None)];
+        let health = compute_brain_health(&notes, &tasks, &[], &[]);
+        assert_eq!((health.link_density_pct, health.task_completion_pct, health.score), (Some(50), Some(50), Some(50)));
+        assert_eq!(health.orphan_notes, 2);
+    }
+
+    #[test]
+    fn a_large_vault_draws_its_best_connected_part() {
+        let notes: Vec<_> = (0..1_200).map(|i| note(&format!("n{i}"), &format!("Note {i}"), if i < 40 { "[[Note 0]]" } else { "" })).collect();
+        let started = std::time::Instant::now();
+        let graph = build_knowledge_graph(&notes, &[], &[], &[], &[]);
+        assert_eq!((graph.nodes.len(), graph.total_nodes), (MOST_NODES, 1_200));
+        assert_eq!(graph.edges.len(), 39);
+        assert!(started.elapsed().as_secs() < 10);
     }
 }

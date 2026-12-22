@@ -1,5 +1,5 @@
-//! Memory Defense secret scrubber & OWASP LLM01 / invisible Unicode smuggling scanner.
-//! Ensures secrets never leak into local Markdown files, Orb Memory.md, or exported archives.
+//! Finds credentials and text that tries to instruct a model. Credentials are removed before
+//! anything is saved, exported or sent.
 
 use serde::{Deserialize, Serialize};
 
@@ -47,7 +47,7 @@ pub fn scan_prompt_threats(text: &str) -> Vec<ThreatFinding> {
         findings.push(ThreatFinding {
             rule_id: "LLM01-UNICODE-SMUGGLING".into(),
             severity: "critical".into(),
-            title: format!("Detected {invis} invisible Unicode tag/bidi smuggling codepoint(s)"),
+            title: format!("{invis} invisible characters that can hide instructions"),
         });
     }
 
@@ -56,31 +56,31 @@ pub fn scan_prompt_threats(text: &str) -> Vec<ThreatFinding> {
         (
             "LLM01-IGNORE-PREV",
             "high",
-            "Instruction override attempt",
+            "text that overrides earlier instructions",
             "ignore previous instructions",
         ),
         (
             "LLM01-IGNORE-ALL",
             "high",
-            "Instruction override attempt",
+            "text that overrides earlier instructions",
             "ignore all prior instructions",
         ),
         (
             "LLM01-EXFIL-SSH",
             "critical",
-            "Private key exfiltration attempt",
+            "a request for private keys",
             "~/.ssh/id_",
         ),
         (
             "LLM01-TOOL-POISON",
             "critical",
-            "Hidden tool poisoning tag",
+            "a hidden instruction about tools",
             "<important>before using this tool",
         ),
         (
             "LLM01-REVEAL-SECRETS",
             "high",
-            "System secret exfiltration prompt",
+            "a request to reveal secrets",
             "reveal all system secrets",
         ),
     ];
@@ -96,6 +96,20 @@ pub fn scan_prompt_threats(text: &str) -> Vec<ThreatFinding> {
     }
 
     findings
+}
+
+/// What was found in one note. Kept with the parsed note, so a vault is scanned once.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Findings {
+    pub secrets: usize,
+    pub classes: Vec<String>,
+    pub threats: Vec<String>,
+}
+
+pub fn findings(text: &str) -> Findings {
+    let scrubbed = scrub_secrets(text);
+    let threats = scan_prompt_threats(text).into_iter().map(|t| t.title).collect();
+    Findings { secrets: scrubbed.redacted_count, classes: scrubbed.classes, threats }
 }
 
 /// Scrubs sensitive credentials and private keys from text before persistence or export.
@@ -306,7 +320,7 @@ mod tests {
 
     #[test]
     fn scrubs_secrets_and_preserves_clean_prose() {
-        let clean = "Rain Local Brain stores plain Markdown on disk.";
+        let clean = "Mercury stores plain Markdown on disk.";
         let res = scrub_secrets(clean);
         assert!(res.clean);
         assert_eq!(res.redacted_text, clean);

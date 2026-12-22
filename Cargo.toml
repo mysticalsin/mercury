@@ -22,6 +22,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+aho-corasick = "1"
 agent-engine = { path = "crates/agent-engine" }
 app-directory = { path = "crates/app-directory" }
 async-trait = "0.1"
@@ -32,6 +33,7 @@ guard = { path = "crates/guard" }
 macos-bridge = { path = "crates/macos-bridge" }
 regex = "1"
 tokio-util = { version = "0.7", features = ["rt", "io"] }
+unicode-normalization = "0.1"
 url = "2"
 voice = { path = "crates/voice" }
 workspace-core = { path = "crates/workspace-core" }
@@ -41,6 +43,7 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive", "env"] }
 directories = "6"
 flate2 = "1.1"
+pdf-extract = "0.12"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "multipart", "gzip"] }
 ring = "0.17"
 rusqlite = { version = "0.37", features = ["bundled"] }

@@ -1,0 +1,3 @@
+# Tests must never touch the real application-support folder.
+[env]
+MERCURY_STATE_DIR = { value = "target/state", relative = true }

@@ -34,6 +34,11 @@ fn derive_key(passphrase: &str, salt: &[u8]) -> Result<LessSafeKey, String> {
 
 /// Encrypts a note body with a user passphrase using AES-256-GCM.
 pub fn encrypt_note_body(plaintext: &str, passphrase: &str) -> Result<String, String> {
+    encrypt_bytes(plaintext.as_bytes(), passphrase)
+}
+
+/// The same format for any content, such as an attachment.
+pub fn encrypt_bytes(plaintext: &[u8], passphrase: &str) -> Result<String, String> {
     if passphrase.len() < 4 {
         return Err("Passphrase must be at least 4 characters.".into());
     }
@@ -47,7 +52,7 @@ pub fn encrypt_note_body(plaintext: &str, passphrase: &str) -> Result<String, St
 
     let key = derive_key(passphrase, &salt)?;
     let nonce = Nonce::assume_unique_for_key(nonce_bytes);
-    let mut in_out = plaintext.as_bytes().to_vec();
+    let mut in_out = plaintext.to_vec();
     key.seal_in_place_append_tag(nonce, Aad::from(AAD_BYTES), &mut in_out)
         .map_err(|_| "Encryption failed".to_string())?;
 
@@ -61,9 +66,13 @@ pub fn encrypt_note_body(plaintext: &str, passphrase: &str) -> Result<String, St
 
 /// Decrypts a locked note payload using the user passphrase.
 pub fn decrypt_note_body(blob: &str, passphrase: &str) -> Result<String, String> {
+    String::from_utf8(decrypt_bytes(blob, passphrase)?).map_err(|_| "The decrypted text is not valid UTF-8.".to_string())
+}
+
+pub fn decrypt_bytes(blob: &str, passphrase: &str) -> Result<Vec<u8>, String> {
     let parts: Vec<&str> = blob.trim().split(':').collect();
     if parts.len() != 4 || parts[0] != PREFIX {
-        return Err("Unsupported or corrupted locked note format.".into());
+        return Err("The encrypted text in this file is damaged.".into());
     }
     let salt = B64
         .decode(parts[1])
@@ -82,8 +91,8 @@ pub fn decrypt_note_body(blob: &str, passphrase: &str) -> Result<String, String>
     let nonce = Nonce::assume_unique_for_key(nonce_arr);
     let plain = key
         .open_in_place(nonce, Aad::from(AAD_BYTES), &mut ciphertext)
-        .map_err(|_| "Incorrect passphrase or tampered note.".to_string())?;
-    String::from_utf8(plain.to_vec()).map_err(|_| "Decrypted body is not valid UTF-8".to_string())
+        .map_err(|_| "That passphrase does not open this note.".to_string())?;
+    Ok(plain.to_vec())
 }
 
 #[cfg(test)]
