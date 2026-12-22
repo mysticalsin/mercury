@@ -115,25 +115,25 @@ Rules every crate follows:
 
 ## 6. Work packages
 
-Two sessions are open on this repository. **The owner column is a proposal that Tony has not confirmed.** Session A is "Agently rebuild and Mercury feature parity", which already has local work on most of the first rows. Session B is the one that wrote this plan.
+Tony decided on 22 December 2026 that one session builds everything, on branch `claude/vibrant-rubin-t84tr2`. The session that wrote this plan supplies the plan, the checks, the inventories and the hover import, and no longer changes code.
 
-| # | Package | Owner | Needs | Finished when |
-|---|---|---|---|---|
-| W0 | Stop data loss: same-title notes, MCP `write_note`, connector sync, locked notes, On-device bypass in GenUI, lint | A | none | A01 to A08 pass, lint is clean |
-| W1 | `crew-core`: port of the clone's data and rules | A | W0 | The clone's own tests pass against the Rust server |
-| W2 | `agent-engine`: providers, streaming, tools, permission gate | A | W1 | Sections F and G pass on `linux` |
-| W3 | Shell: Agently layout on Tauri | A | W1 | Sections C, D, E and H pass |
-| W4 | Colours, logo, motion | B | W3 agreed file layout | Section B passes |
-| W5 | hover embedded: `hover-core`, windows, `control` command, Mercury guards | B | W0 | Section N passes, hover's 357 tests still pass |
-| W6 | Dictation | B | `macos-bridge` | Section L passes |
-| W7 | Listening and answering | B | W6 | Section M passes |
-| W8 | Mercury views in the shell: Today, Brain, Mind & Ask, Library, Work, Studio, Enterprise | B | W3 | Sections J and K pass |
-| W9 | Missing 0.2.0 features: Quick capture, Recall weights, live briefs, daily recap, Voice profile, background sync | B | W8 | Their checks in J, K, L and I pass |
-| W10 | Mac shell: notch, dock, menu bar, notifications, updates | A | W3 | Section P passes |
-| W11 | Connectors and MCP | A | `guard` | Sections I and R pass |
-| W12 | Test rounds and packaging | B | all | Section S passes and section 1 above holds |
+| # | Package | Needs | Finished when |
+|---|---|---|---|
+| W0 | Stop data loss: same-title notes, MCP `write_note`, connector sync, locked notes, On-device bypass in GenUI, lint | none | A01 to A08 pass, lint is clean |
+| W1 | `crew-core`: port of the clone's data and rules | W0 | The clone's own tests pass against the Rust server |
+| W2 | `agent-engine`: providers, streaming, tools, permission gate | W1 | Sections F and G pass on `linux` |
+| W3 | Shell: Agently layout on Tauri | W1 | Sections C, D, E and H pass |
+| W4 | Colours, logo, motion | W3 agreed file layout | Section B passes |
+| W5 | hover embedded: `hover-core`, windows, `control` command, Mercury guards | W0 | Section N passes, hover's 357 tests still pass |
+| W6 | Dictation | `macos-bridge` | Section L passes |
+| W7 | Listening and answering | W6 | Section M passes |
+| W8 | Mercury views in the shell: Today, Brain, Mind & Ask, Library, Work, Studio, Enterprise | W3 | Sections J and K pass |
+| W9 | Missing 0.2.0 features: Quick capture, Recall weights, live briefs, daily recap, Voice profile, background sync | W8 | Their checks in J, K, L and I pass |
+| W10 | Mac shell: notch, dock, menu bar, notifications, updates | W3 | Section P passes |
+| W11 | Connectors and MCP | `guard` | Sections I and R pass |
+| W12 | Test rounds and packaging | all | Section S passes and section 1 above holds |
 
-W0 goes first and alone, because it protects real notes. After it, W1 and W5 can run together without sharing a file.
+W0 goes first, because it protects real notes. W5 can run beside W1: nearly all of it stays inside `crates/hover`.
 
 ### hover, step by step
 
@@ -173,8 +173,9 @@ W0 goes first and alone, because it protects real notes. After it, W1 and W5 can
 
 | Risk | Effect | Answer |
 |---|---|---|
-| Two sessions edit the same files | Lost work | Settle ownership in section 6 before W1 |
-| The 0.2.0 source stays missing | 35 features are rebuilt from a guide | Tony checks his MacBook. If found, it replaces most of W9 and parts of W6 to W8 |
+| The build exists only in one session's container | Lost work if that container is reclaimed | Push the build branch early and after every package |
+| hover's Mac code needs macOS 14, the Field Guide promises macOS 13 | People on 13 can't use it | Raise the minimum to 14, or switch hover's features off on 13 |
+| The 0.2.0 source stays missing | 35 features are rebuilt from a guide | Tony checks his MacBook. No version of any file in `mercury`, `local-brain` or `soul` holds its interface text. If found, it replaces most of W9 and parts of W6 to W8 |
 | No Mac in the build environment | Microphone, notch, dock, control and packaging can't be proven here | `mac` checks on Tony's Mac at the end of each wave |
 | Microphone plus system audio with echo cancellation | Nothing to port, all new native code | Build it first inside W6, before any dictation UI |
 | macOS permissions reset on unsigned builds | Dictation and control stop after each update | A Developer ID signature before the Mac test rounds |
@@ -183,7 +184,6 @@ W0 goes first and alone, because it protects real notes. After it, W1 and W5 can
 
 ## 9. What Tony needs to decide or send
 
-1. Which session owns the build.
-2. The 0.2.0 source, if it's on his MacBook.
-3. `Mercury - In Motion.mp4`, attached to the session. It is over the Drive connector's size limit, and it shows the brain moving.
-4. Anything in "Left out of this version" that he wants back.
+1. The 0.2.0 source, if it's on his MacBook.
+2. `Mercury - In Motion.mp4`, attached to the session. It is over the Drive connector's size limit, and it shows the brain moving.
+3. Anything in "Left out of this version" that he wants back.
