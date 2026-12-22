@@ -1,4 +1,4 @@
-//! Hardened Local Server Security Layer for Rain Local Brain:
+//! What every request to the local server has to pass:
 //! 1. DNS-Rebinding Guard: strictly enforces loopback Host header (`localhost`, `127.0.0.1`, `[::1]`).
 //! 2. Origin / CSRF Guard: blocks cross-origin browser fetches from arbitrary websites (`evil.com`).
 //! 3. Security Response Headers: `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `CORP`.

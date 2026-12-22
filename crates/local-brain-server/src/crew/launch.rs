@@ -156,6 +156,17 @@ pub(crate) fn workspace_file(vault: &Path) -> Result<PathBuf> {
     Ok(file)
 }
 
+/// The folder with the notes when nobody named one. The terminal used another name before the app did.
+pub fn default_vault() -> PathBuf {
+    let named = ["MERCURY_VAULT", "RAIN_LOCAL_BRAIN_VAULT"].into_iter().find_map(std::env::var_os);
+    named.map(PathBuf::from).unwrap_or_else(|| vault_in(&home().unwrap_or_default()))
+}
+
+fn vault_in(home: &Path) -> PathBuf {
+    let (vault, before) = (home.join("Mercury"), home.join("RainLocalBrain"));
+    if !vault.exists() && before.exists() { before } else { vault }
+}
+
 pub type Outcome = std::result::Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 /// Everything Mercury serves from one port.
@@ -282,6 +293,16 @@ mod tests {
         ] {
             assert_eq!(folder(bad).unwrap_err().status, 422, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn notes_from_before_the_app_are_still_found() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(vault_in(home.path()), home.path().join("Mercury"));
+        std::fs::create_dir(home.path().join("RainLocalBrain")).unwrap();
+        assert_eq!(vault_in(home.path()), home.path().join("RainLocalBrain"));
+        std::fs::create_dir(home.path().join("Mercury")).unwrap();
+        assert_eq!(vault_in(home.path()), home.path().join("Mercury"));
     }
 
     #[test]

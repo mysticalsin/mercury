@@ -1,4 +1,4 @@
-// Typed client for the embedded Rust Rain Local Brain server (works identically in Tauri & browser).
+// Typed client for the vault routes of the local server.
 
 export interface WorkspaceManifest {
   id: string;

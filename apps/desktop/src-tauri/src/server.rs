@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use local_brain_server::crew::launch::Mercury;
+use local_brain_server::crew::launch::{Mercury, default_vault};
 use tauri::Url;
 use tauri::async_runtime::JoinHandle;
 use tokio::net::TcpListener;
@@ -59,7 +59,7 @@ impl Running {
 pub fn start(ui: PathBuf) -> Result<(Home, Running), String> {
     match development()? {
         Some(base) => Ok((Home::new(base, uuid::Uuid::new_v4().simple().to_string()), Running(Mutex::new(None)))),
-        None => serve(ui, vault()),
+        None => serve(ui, default_vault()),
     }
 }
 
@@ -96,12 +96,6 @@ fn development() -> Result<Option<Url>, String> {
         Ok(url) if url.scheme() == "http" && url.host_str() == Some("127.0.0.1") => Ok(Some(url)),
         _ => Err("MERCURY_DEV_URL has to start with http://127.0.0.1:".into()),
     }
-}
-
-fn vault() -> PathBuf {
-    std::env::var_os("MERCURY_VAULT").map(PathBuf::from).unwrap_or_else(|| {
-        directories::UserDirs::new().map_or_else(|| PathBuf::from("Mercury"), |dirs| dirs.home_dir().join("Mercury"))
-    })
 }
 
 #[cfg(test)]

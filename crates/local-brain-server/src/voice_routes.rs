@@ -22,9 +22,7 @@ const FRAMES: usize = 4 << 20;
 
 /// Outside the vault, because models and recordings do not belong in an export or a synced folder.
 pub fn folder() -> PathBuf {
-    directories::ProjectDirs::from("dev", "rain", "mercury")
-        .map_or_else(|| PathBuf::from(".mercury"), |dirs| dirs.data_dir().to_path_buf())
-        .join("voice")
+    workspace_core::state::base_dir().join("voice")
 }
 
 impl FromRef<AppState> for Arc<Voice> {

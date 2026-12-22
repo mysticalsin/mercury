@@ -1,4 +1,4 @@
-//! Secure Secret Storage for Rain Local Brain:
+//! Secrets:
 //! - On macOS: stores Rain PATs, model keys and Custom MCP Bearer tokens directly in the native
 //!   macOS Keychain through its API, so a secret is never on disk in plain text and never on a
 //!   command line, where other programs could read it.
