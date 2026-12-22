@@ -1,0 +1,263 @@
+//! The menu bar item, the app menu and quitting.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Manager, Wry};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+use crate::shell::{Desk, Item, MAIN, Signal, shell, signal};
+use crate::windows;
+
+const TRAY: &str = "mercury";
+/// Longer lists belong in the workspace.
+const LISTED: usize = 6;
+
+/// One line of the menu bar menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Line {
+    Text(String),
+    Action { id: String, title: String, keys: Option<&'static str> },
+    Pause,
+    Gap,
+}
+
+fn action(id: &str, title: &str, keys: Option<&'static str>) -> Line {
+    Line::Action { id: id.into(), title: title.into(), keys }
+}
+
+fn status(desk: &Desk) -> String {
+    let agents = |count| if count == 1 { "1 task".to_string() } else { format!("{count} tasks") };
+    match (desk.waiting.len(), desk.working.len()) {
+        (0, 0) => "Nothing is running".into(),
+        (0, working) => format!("{} running", agents(working)),
+        (waiting, 0) => format!("{} waiting for you", agents(waiting)),
+        (waiting, working) => format!("{} running, {waiting} waiting for you", agents(working)),
+    }
+}
+
+fn lines(desk: &Desk) -> Vec<Line> {
+    let mut lines = vec![Line::Text(status(desk))];
+    for (heading, items) in [("Needs you", &desk.waiting), ("Working", &desk.working)] {
+        if items.is_empty() {
+            continue;
+        }
+        lines.extend([Line::Gap, Line::Text(heading.into())]);
+        lines.extend(items.iter().take(LISTED).map(|Item { id, title }| action(&format!("item:{id}"), title, None)));
+        if items.len() > LISTED {
+            lines.push(action("open", &format!("{} more", items.len() - LISTED), None));
+        }
+    }
+    lines.extend([Line::Gap, action("open", "Open Mercury", None), action("ask", "Ask Mercury", None), Line::Gap]);
+    lines.push(if desk.paused { action("pause:off", "Resume notifications", None) } else { Line::Pause });
+    lines.push(action("settings", "Settings", Some("CmdOrCtrl+,")));
+    lines.extend([Line::Gap, action("quit", "Quit Mercury", Some("CmdOrCtrl+Q"))]);
+    lines
+}
+
+/// A menu shows `&` as an underline unless it is doubled.
+fn plain(title: &str) -> String {
+    let short: String = title.chars().take(60).collect();
+    let more = if short.len() < title.len() { "…" } else { "" };
+    format!("{}{more}", short.replace('&', "&&"))
+}
+
+fn menu(app: &AppHandle, desk: &Desk) -> tauri::Result<Menu<Wry>> {
+    let mut menu = MenuBuilder::new(app);
+    for line in lines(desk) {
+        menu = match line {
+            Line::Text(text) => menu.item(&MenuItemBuilder::new(plain(&text)).enabled(false).build(app)?),
+            Line::Action { id, title, keys } => {
+                let mut item = MenuItemBuilder::with_id(id, plain(&title));
+                if let Some(keys) = keys {
+                    item = item.accelerator(keys);
+                }
+                menu.item(&item.build(app)?)
+            }
+            Line::Pause => menu.item(
+                &SubmenuBuilder::new(app, "Pause notifications")
+                    .text("pause:hour", "For an hour")
+                    .text("pause:tomorrow", "Until tomorrow, 9 AM")
+                    .text("pause:always", "Until I turn them back on")
+                    .build()?,
+            ),
+            Line::Gap => menu.separator(),
+        };
+    }
+    menu.build()
+}
+
+pub fn install(app: &AppHandle) -> tauri::Result<()> {
+    TrayIconBuilder::with_id(TRAY)
+        .icon(Image::from_bytes(include_bytes!("../icons/menubar.png"))?)
+        .icon_as_template(true)
+        .tooltip("Mercury")
+        .menu(&menu(app, &Desk::default())?)
+        .build(app)?;
+    if cfg!(target_os = "macos") {
+        app.set_menu(app_menu(app)?)?;
+    }
+    app.on_menu_event(|app, event| chosen(app, event.id().as_ref()));
+    Ok(())
+}
+
+pub fn update(app: &AppHandle, desk: &Desk) -> tauri::Result<()> {
+    if let Some(tray) = app.tray_by_id(TRAY) {
+        tray.set_menu(Some(menu(app, desk)?))?;
+        tray.set_title(Some(if desk.badge == 0 { String::new() } else { desk.badge.to_string() }))?;
+    }
+    if let Some(main) = app.get_webview_window(MAIN).filter(|_| cfg!(target_os = "macos")) {
+        main.set_badge_count((desk.badge > 0).then_some(i64::from(desk.badge)))?;
+    }
+    Ok(())
+}
+
+/// The menus every Mac app has. Copy, paste and undo work in the interface only because Edit is there.
+fn app_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    let item = |id: &str, title: &str, keys: &str| MenuItemBuilder::with_id(id, title).accelerator(keys).build(app);
+    let mercury = SubmenuBuilder::new(app, "Mercury")
+        .item(&PredefinedMenuItem::about(app, Some("About Mercury"), None)?)
+        .separator()
+        .item(&item("settings", "Settings…", "CmdOrCtrl+,")?)
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .item(&item("quit", "Quit Mercury", "CmdOrCtrl+Q")?)
+        .build()?;
+    let edit =
+        SubmenuBuilder::new(app, "Edit").undo().redo().separator().cut().copy().paste().select_all().build()?;
+    let window = SubmenuBuilder::new(app, "Window")
+        .minimize()
+        .maximize()
+        .fullscreen()
+        .close_window()
+        .separator()
+        .item(&item("open", "Mercury", "CmdOrCtrl+0")?)
+        .build()?;
+    MenuBuilder::new(app).items(&[&mercury, &edit, &window]).build()
+}
+
+fn chosen(app: &AppHandle, id: &str) {
+    match id.split_once(':').unwrap_or((id, "")) {
+        ("open", _) => windows::show_main(app),
+        ("ask", _) => crate::report("quick ask", windows::toggle_ask(app)),
+        ("settings", _) => tell(app, Signal::Go { route: "settings".into() }),
+        ("item", id) => tell(app, Signal::Show { id: id.into() }),
+        ("pause", until) => {
+            let until = ["hour", "tomorrow", "always", "off"].into_iter().find(|known| *known == until);
+            if let Some(until) = until {
+                signal(app, MAIN, Signal::Pause { until });
+            }
+        }
+        ("quit", _) => quit(app),
+        _ => {}
+    }
+}
+
+/// Brings the workspace forward with something to show.
+pub fn tell(app: &AppHandle, message: Signal) {
+    windows::show_main(app);
+    signal(app, MAIN, message);
+}
+
+fn warning(desk: &Desk) -> Option<String> {
+    let names: Vec<_> = desk.working.iter().take(3).map(|item| item.title.as_str()).collect();
+    let more = desk.working.len() - names.len();
+    (desk.ask_before_quitting && !names.is_empty()).then(|| {
+        let more = if more == 0 { String::new() } else { format!("\nand {more} more") };
+        format!("This work stops when Mercury quits:\n\n{}{more}", names.join("\n"))
+    })
+}
+
+/// Quits, after a question while agents work.
+pub fn quit(app: &AppHandle) {
+    if may_quit(app) {
+        app.exit(0);
+    }
+}
+
+/// `false` while the question is on screen. The answer then quits by itself.
+pub fn may_quit(app: &AppHandle) -> bool {
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    let warning = warning(&shell(app).desk());
+    let Some(warning) = warning else { return true };
+    if !ASKING.swap(true, Ordering::SeqCst) {
+        let handle = app.clone();
+        app.dialog()
+            .message(warning)
+            .title("Quit Mercury?")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom("Quit".into(), "Cancel".into()))
+            .show(move |confirmed| {
+                ASKING.store(false, Ordering::SeqCst);
+                if confirmed {
+                    handle.exit(0);
+                }
+            });
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn items(prefix: &str, count: usize) -> Vec<Item> {
+        (1..=count).map(|n| Item { id: format!("{prefix}{n}"), title: format!("{prefix} {n}") }).collect()
+    }
+
+    fn actions(desk: &Desk) -> Vec<String> {
+        lines(desk)
+            .into_iter()
+            .filter_map(|line| if let Line::Action { id, .. } = line { Some(id) } else { None })
+            .collect()
+    }
+
+    #[test]
+    fn the_first_line_says_what_is_going_on() {
+        let desk = |waiting, working| Desk {
+            waiting: items("w", waiting),
+            working: items("r", working),
+            ..Desk::default()
+        };
+        assert_eq!(status(&desk(0, 0)), "Nothing is running");
+        assert_eq!(status(&desk(0, 1)), "1 task running");
+        assert_eq!(status(&desk(2, 0)), "2 tasks waiting for you");
+        assert_eq!(status(&desk(1, 3)), "3 tasks running, 1 waiting for you");
+    }
+
+    #[test]
+    fn work_is_listed_and_long_lists_are_cut() {
+        let desk = Desk { waiting: items("w", 1), working: items("r", 8), ..Desk::default() };
+        assert_eq!(
+            actions(&desk),
+            ["item:w1", "item:r1", "item:r2", "item:r3", "item:r4", "item:r5", "item:r6", "open", "open", "ask", "settings", "quit"]
+        );
+        assert!(lines(&desk).contains(&Line::Pause));
+        let paused = Desk { paused: true, ..desk };
+        assert!(!lines(&paused).contains(&Line::Pause));
+        assert!(actions(&paused).contains(&"pause:off".into()));
+    }
+
+    #[test]
+    fn titles_from_agents_stay_one_plain_line() {
+        assert_eq!(plain("Sales & Ops"), "Sales && Ops");
+        assert_eq!(plain(&"é".repeat(80)).chars().count(), 61);
+    }
+
+    #[test]
+    fn quitting_asks_only_while_agents_work() {
+        let mut desk = Desk::default();
+        assert_eq!(warning(&desk), None);
+        desk.waiting = items("w", 2);
+        assert_eq!(warning(&desk), None);
+        desk.working = items("r", 5);
+        assert_eq!(warning(&desk).unwrap(), "This work stops when Mercury quits:\n\nr 1\nr 2\nr 3\nand 2 more");
+        desk.ask_before_quitting = false;
+        assert_eq!(warning(&desk), None);
+    }
+}
