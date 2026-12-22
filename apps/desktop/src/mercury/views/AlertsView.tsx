@@ -19,6 +19,13 @@ interface AlertsViewProps {
 }
 
 type Filter = "all" | ProactiveAlert["severity"];
+
+const mayNotify = () => typeof Notification !== "undefined" && Notification.permission === "granted";
+async function askToNotify() {
+  if (typeof Notification !== "undefined" && Notification.permission === "default") await Notification.requestPermission();
+  return mayNotify();
+}
+
 const severities: Record<string, [string, string]> = {
   critical: ["Critical", "danger"],
   attention: ["Attention", "eclaircie"],
@@ -70,15 +77,11 @@ export function AlertsView({
       setSaving(false);
     }
   };
+  // The setting alone shows nothing. The system has to allow notifications too.
+  const on = (key: keyof AlertPreferences) => chosen[key] && (key !== "desktopNotifications" || mayNotify());
   const toggle = async (key: keyof AlertPreferences) => {
-    const next = { ...chosen, [key]: !chosen[key] };
-    if (
-      key === "desktopNotifications" &&
-      next.desktopNotifications &&
-      typeof Notification !== "undefined" &&
-      Notification.permission === "default" &&
-      (await Notification.requestPermission()) !== "granted"
-    ) {
+    const next = { ...chosen, [key]: !on(key) };
+    if (key === "desktopNotifications" && next.desktopNotifications && !(await askToNotify())) {
       say("Allow notifications for Mercury in your system settings first.");
       return;
     }
@@ -189,7 +192,7 @@ export function AlertsView({
             <input
               type="checkbox"
               role="switch"
-              checked={chosen[key]}
+              checked={on(key)}
               disabled={saving || (key !== "enabled" && !chosen.enabled)}
               onChange={() => void toggle(key)}
             />

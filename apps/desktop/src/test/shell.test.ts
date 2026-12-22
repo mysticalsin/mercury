@@ -218,6 +218,23 @@ it("opens Notes for a mistyped address", async () => {
   await waitFor(() => expect(document.querySelector("[data-live]")).toBeNull());
 });
 
+it("loads the page afresh when the files of the section did not arrive", async () => {
+  vi.doMock("../mercury/main.tsx", () => {
+    throw new Error("offline");
+  });
+  location.hash = "#mind/tasks";
+  expect(await screen.findByText("Couldn’t open Mercury")).toBeInTheDocument();
+  vi.doUnmock("../mercury/main.tsx");
+  const here = location;
+  const reload = vi.fn();
+  vi.stubGlobal("location", { hash: here.hash, reload });
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(reload).toHaveBeenCalled());
+  vi.stubGlobal("location", here);
+  location.hash = "#agents";
+  await waitFor(() => expect(document.querySelector("[data-live]")).toBeNull());
+});
+
 it("keeps the stream of a hidden window open until the reply is finished, and marks words it missed", async () => {
   const { refresh } = await import("../shell/state.js");
   const hide = (hidden: boolean) => {

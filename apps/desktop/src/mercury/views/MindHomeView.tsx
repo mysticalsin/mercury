@@ -157,7 +157,7 @@ export function MindHomeView({
       });
       setThreads((prev) => [res.thread, ...prev.filter((t) => t.id !== res.thread.id)]);
       setActiveThreadId(res.thread.id);
-      setPrompt("");
+      setPrompt((now) => (now.trim() === q ? "" : now));
       if (
         res.reply.toolCalls.some(
           (tc) => (tc.tool === "create_reminder_task" || tc.tool === "save_memory_note") && tc.ok,

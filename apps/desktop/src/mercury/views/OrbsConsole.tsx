@@ -46,7 +46,8 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
     "tasks__create",
     "noura__remember",
   ]);
-  const [inspectOrb, setInspectOrb] = useState<OrbItem | null>(null);
+  const [inspected, setInspected] = useState<string | null>(null);
+  const inspectOrb = overview.orbs.find((orb) => orb.id === inspected);
   const [runPrompt, setRunPrompt] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -200,7 +201,7 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
               <button
                 type="button"
                 className="btn ghost sm"
-                onClick={() => setInspectOrb(inspectOrb?.id === orb.id ? null : orb)}
+                onClick={() => setInspected(inspected === orb.id ? null : orb.id)}
               >
                 <FileCode2 size={13} aria-hidden /> Inspect .md
               </button>
