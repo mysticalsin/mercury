@@ -18,7 +18,7 @@ Mercury opens as the workspace designed in `agently-copy`: the same frame, geome
 | A failed model call is reported. It never switches model silently | A hidden fallback is a false answer |
 | Model downloads always ask first | An earlier app pulled 3.58 GB on every launch |
 | Speech recognition runs in Rust, outside the window process | Browser speech recognition uses a cloud service and has exhausted window memory before |
-| Embed `promptadvisers/hover` (MIT) as a library with its own window switched off | It is Rust, has a `desktop` feature that can be left out, and already gates each action. Its shopping, phone companion and separate console are not part of Mercury unless asked for |
+| Embed `promptadvisers/hover` (MIT) as a library with its own window switched off | It is Rust, has a `desktop` feature that can be left out, and already gates each action. The owner asked for all of it, so every hover feature stays and is reached through Mercury's own interface instead of a second window |
 | Hover is the second crate allowed to contain unsafe code | Its Mac control layer is Objective-C and FFI. This is an exception to `AGENTS.md` section 1 and needs the owner's approval before release |
 | One SQLite version for the whole build | Hover uses rusqlite 0.44 and Mercury 0.37. Cargo links only one, so Mercury moves up |
 | The Rain mark is a source file. No setting changes it | Owner's requirement |

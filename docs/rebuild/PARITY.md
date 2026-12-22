@@ -533,6 +533,7 @@ Their source code is not on `main`, so these are built from the guide.
 | H-Private | system | Hover never reads password managers, private browser windows or locked notes, and stops at once when told | open | |
 | H-Speak | everywhere | Spoken answers: Mercury reads a reply aloud, with stop and voice choice | open | |
 | H-Dictate | system | Dictation into any app through the same speech engine as Hold to talk | open | |
+| H-All | #settings and system | Every other hover feature works from Mercury: research, image making, workflows, shopping help, connections, phone companion pairing, action trace |
 | D-Palette | everywhere | Dark background and grays from the current Mercury palette on the reference layout | open | |
 | D-Motion | everywhere | Transitions and animations match the owner’s recordings, and respect Reduce Motion | open | |
 | D-Logo | everywhere | Rain logo in window, menu bar, onboarding and app icon, replaceable only in the source | open | |
