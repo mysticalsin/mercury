@@ -4,6 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# Parts of examples/oracle.rs that need modules built beside it.
+[features]
+oracle-worker = []
+oracle-exports = []
+oracle-search = []
+
+[[example]]
+name = "oracle"
+test = true
+
 [dependencies]
 agent-engine.workspace = true
 app-directory.workspace = true
