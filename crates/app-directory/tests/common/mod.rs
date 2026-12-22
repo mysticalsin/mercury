@@ -53,8 +53,8 @@ pub struct Mock {
     pub lists_to_anyone: bool,
     /// Lists its tools to anyone and asks for a sign-in when one runs.
     pub asks_late: bool,
-    /// Answers 400 instead of 404 to a session it does not know, as many servers do.
-    pub vague_sessions: bool,
+    /// What it answers with 400 instead of 404 to a session it does not know.
+    pub vague_sessions: Option<&'static str>,
     /// Repeats the credential in every explanation.
     pub chatty: bool,
     /// One address in the metadata that points away from this computer.
@@ -109,7 +109,7 @@ impl Vendor {
             scope_missing: false,
             lists_to_anyone: false,
             asks_late: false,
-            vague_sessions: false,
+            vague_sessions: None,
             chatty: false,
             elsewhere: None,
             addresses: vec![],
@@ -557,9 +557,8 @@ async fn mcp(
                 return (StatusCode::BAD_REQUEST, "Bad Request: no session").into_response();
             }
             _ if !vendor.mock().sessions.contains(&header("mcp-session-id")) => {
-                if vendor.mock().vague_sessions {
-                    let words = "Bad Request: No valid session ID provided";
-                    return json_error(StatusCode::BAD_REQUEST, -32000, words);
+                if let Some(words) = vendor.mock().vague_sessions {
+                    return (StatusCode::BAD_REQUEST, words).into_response();
                 }
                 return StatusCode::NOT_FOUND.into_response();
             }

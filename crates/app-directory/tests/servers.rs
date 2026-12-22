@@ -69,8 +69,11 @@ async fn an_older_server_gets_a_handshake_and_a_session() {
     assert_eq!(headers["mcp-session-id"], "session-1");
     assert_eq!(headers["mcp-protocol-version"], "2025-06-18");
     assert!(message["params"].get("_meta").is_none());
-    // The server restarts and forgets the session. Not every server says so with the right code.
-    for (vague, calls) in [(false, 2), (true, 3)] {
+    // The server restarts and forgets the session. Then come the two answers that servers built on
+    // the official Python and TypeScript SDKs gave up to 1.25.
+    let words = "Bad Request: No valid session ID provided";
+    let json = r#"{"jsonrpc":"2.0","error":{"code":-32000,"message":"Bad Request: No valid session ID provided"},"id":null}"#;
+    for (vague, calls) in [(None, 2), (Some(words), 3), (Some(json), 4)] {
         vendor.mock().vague_sessions = vague;
         vendor.mock().sessions.clear();
         assert!(
@@ -861,7 +864,7 @@ async fn the_reference_server_works_over_both_transports() {
     }
 }
 
-/// The example in the official TypeScript SDK answers 400 to a session it does not know, against its own specification.
+/// The example in the official TypeScript SDK forgets its sessions when it stops.
 /// Set REFERENCE_SIGN_IN as described in tests/sign_in.rs.
 #[tokio::test]
 #[ignore = "needs the published reference server"]
