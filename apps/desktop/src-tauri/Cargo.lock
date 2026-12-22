@@ -2809,7 +2809,6 @@ name = "mercury-desktop"
 version = "0.1.0"
 dependencies = [
  "axum",
- "directories",
  "local-brain-server",
  "macos-bridge",
  "serde",

@@ -23,16 +23,17 @@ fn main() -> Result<(), Error> {
     println!("Play something now. Listening for five seconds.");
     let heard = Arc::new(Mutex::new((0usize, 0f32)));
     let sink = heard.clone();
-    let audio = SystemAudio::start(RATE, move |sound| match sound {
-        Sound::Samples(samples) => {
-            let mut heard = sink.lock().unwrap();
-            heard.0 += samples.len();
-            heard.1 = samples.iter().fold(heard.1, |peak, sample| peak.max(sample.abs()));
-        }
-        Sound::Stopped(reason) => println!("macOS stopped the sound: {reason}"),
-    })?;
-    std::thread::sleep(Duration::from_secs(5));
-    drop(audio);
+    {
+        let _audio = SystemAudio::start(RATE, move |sound| match sound {
+            Sound::Samples(samples) => {
+                let mut heard = sink.lock().unwrap();
+                heard.0 += samples.len();
+                heard.1 = samples.iter().fold(heard.1, |peak, sample| peak.max(sample.abs()));
+            }
+            Sound::Stopped(reason) => println!("macOS stopped the sound: {reason}"),
+        })?;
+        std::thread::sleep(Duration::from_secs(5));
+    }
     let (samples, peak) = *heard.lock().unwrap();
     println!("Heard {:.1} seconds, loudest sample {peak:.2}", samples as f32 / RATE as f32);
     Ok(())
