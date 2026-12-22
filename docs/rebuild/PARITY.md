@@ -503,3 +503,24 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | M-Insights | #canvas | Proactive insight cards computed from real data only | open | |
 | M-Quick | system | Global quick ask and quick capture | open | |
 | M-Import | #mind/notes | Import and export the vault as a zip | open | |
+
+## Mercury 0.2.0 features from the owner’s Field Guide
+
+Their source code is not on `main`, so these are built from the guide.
+
+| ID | Where | What must work | Status | Evidence |
+| --- | --- | --- | --- | --- |
+| G-Today | #mind/today | Today view with My day, Urgent tasks and Meetings first; suggested actions open their source and become a reviewed task | open | |
+| G-Orb | everywhere | Drop orb: type, photo, camera, voice note, link or file up to 10 MB, with a destination review before saving | open | |
+| G-Cortex | #mind/graph | 3D map with orbit, pan and focus, plus Network and List; each link says whether it comes from Markdown, a mention, similar text or timing; confirm a suggested link | open | |
+| G-Ask | #mind/ask | Answers with numbered sources, and Draft task or Draft note that needs a confirm | open | |
+| G-Recall | #mind/recall | Recall search with filters and adjustable weights; live briefs save the question and filters, never the answer; exclude a note from recall | open | |
+| G-Hold | system | Hold to talk: quick note, insert into a field, or to-do draft; Escape cancels; failed saves keep the text for retry; shortcuts can be changed | open | |
+| G-Listen | #mind/listen | Live dictation with a consent box, transcript import (VTT, SRT, TXT, Markdown), playback of notes, review before saving | open | |
+| G-Style | #mind/voice | Writing style profile from up to 12 of the person’s own notes; Adapt draft | open | |
+| G-Assistant | system | Mac assistant, off by default: wake name, listen once, preview, confirm or discard, undo, 30-second expiry, action history | open | |
+| G-Sync | #mind/connections | Background sync for Mail, Calendar, Notes, Reminders, Safari, Things, Messages, watched folders and exports, with an interval, pause and disconnect | open | |
+| G-Share | #settings/connections | Temporary read access to up to eight chosen notes for one named client, expiring within 15 minutes | open | |
+| G-CLI | #mind/tools | Run a local program or stdio MCP tool with an approval for every launch and exact inputs shown | open | |
+| G-Enterprise | #mind/enterprise | Inspect locally, cloud privacy preview, submit or discard each department copy, submission history | open | |
+| G-Canvas | #mind/canvas | GenUI Canvas and View together for selected people or projects | open | |
