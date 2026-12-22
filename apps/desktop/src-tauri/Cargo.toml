@@ -19,6 +19,7 @@ tauri-build = { version = "2", features = [] }
 axum = "0.8"
 directories = "6.0"
 local-brain-server = { path = "../../../crates/local-brain-server" }
+guard = { path = "../../../crates/guard" }
 macos-bridge = { path = "../../../crates/macos-bridge" }
 mcp-server = { path = "../../../crates/mcp-server" }
 serde = { version = "1", features = ["derive"] }

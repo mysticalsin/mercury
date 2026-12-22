@@ -2486,6 +2486,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "directories",
+ "guard",
  "local-brain-server",
  "macos-bridge",
  "mcp-server",

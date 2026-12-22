@@ -84,3 +84,11 @@ it("drops a card while another app is in front, and none while the workspace is"
   fireEvent.click(screen.getByRole("button", { name: "Open" }));
   await waitFor(() => expect(called("show_main")).toEqual([{ route: "agents/mercury/main" }]));
 });
+
+it("drops a test card when Settings asks, even in front of the workspace", async () => {
+  signal({ type: "front", front: true });
+  signal({ type: "test" });
+  await waitFor(() => expect(document.querySelector(".notch.open [role=status]")).toHaveTextContent("Test notification"));
+  fireEvent.click(screen.getByRole("button", { name: "Review" }));
+  await waitFor(() => expect(called("show_main")).toEqual([{ route: "canvas" }]));
+});

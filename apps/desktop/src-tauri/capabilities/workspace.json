@@ -12,6 +12,7 @@
     "core:window:allow-internal-toggle-maximize",
     "allow-sync",
     "allow-toggle-ask",
+    "allow-test-card",
     "allow-notify",
     "allow-withdraw",
     "allow-permission",

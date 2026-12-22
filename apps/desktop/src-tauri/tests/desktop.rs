@@ -62,7 +62,11 @@ fn pages(mail: Post) -> String {
             let reply = |State(mail): State<Post>, Route(id): Route<u64>, body: String| async move {
                 mail.lock().unwrap().replies.insert(id, serde_json::from_str(&body).unwrap());
             };
+            let report = || async {
+                ([("content-disposition", "attachment; filename=\"report.pdf\""), ("content-type", "application/pdf")], "%PDF")
+            };
             let router = Router::new()
+                .route("/report", get(report))
                 .route("/next/{view}", get(next))
                 .route("/reply/{id}", post(reply))
                 .fallback(|| async { Html(PAGE) })
@@ -134,9 +138,19 @@ impl Tray {
     }
 }
 
+/// Ends with the test that started it.
+struct Program(Child);
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 struct Desktop {
     app: Child,
-    manager: Option<Child>,
+    _manager: Option<Program>,
     home: tempfile::TempDir,
     mail: Post,
     site: String,
@@ -198,13 +212,10 @@ impl Desktop {
     }
 
     fn start_in(home: tempfile::TempDir) -> Self {
-        let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/openbox.xml");
-        let manager = Command::new("openbox").arg("--config-file").arg(config).stderr(Stdio::null()).spawn().unwrap();
-        until("the window manager", || out("wmctrl", &["-m"]).contains("Openbox").then_some(()));
-        Self::start_with(home, Some(manager))
+        Self::start_with(home, Some(openbox()))
     }
 
-    fn start_with(home: tempfile::TempDir, manager: Option<Child>) -> Self {
+    fn start_with(home: tempfile::TempDir, manager: Option<Program>) -> Self {
         let mail = Post::default();
         let site = pages(mail.clone());
         let bin = home.path().join("bin");
@@ -230,7 +241,7 @@ impl Desktop {
             .build()
             .unwrap();
         let app = launch(home.path(), &site);
-        let desktop = Self { app, manager, home, mail, site, seen, bus };
+        let desktop = Self { app, _manager: manager, home, mail, site, seen, bus };
         assert_eq!(desktop.run("main", "return view"), "main");
         desktop
     }
@@ -347,26 +358,32 @@ impl Drop for Desktop {
     fn drop(&mut self) {
         let _ = self.app.kill();
         let _ = self.app.wait();
-        if let Some(manager) = &mut self.manager {
-            let _ = manager.kill();
-            let _ = manager.wait();
-        }
     }
 }
 
-fn launch(home: &Path, site: &str) -> Child {
+fn openbox() -> Program {
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/openbox.xml");
+    let manager = Command::new("openbox").arg("--config-file").arg(config).stderr(Stdio::null()).spawn().unwrap();
+    let manager = Program(manager);
+    until("the window manager", || out("wmctrl", &["-m"]).contains("Openbox").then_some(()));
+    manager
+}
+
+fn mercury(home: &Path) -> Command {
     let path = format!("{}:{}", home.join("bin").display(), std::env::var("PATH").unwrap());
-    Command::new(env!("CARGO_BIN_EXE_mercury-desktop"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mercury-desktop"));
+    command
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_DATA_HOME", home.join("data"))
         .env("XDG_CACHE_HOME", home.join("cache"))
         .env("PATH", path)
-        .env("MERCURY_DEV_URL", site)
-        .env("MERCURY_DEV_SITES", "1")
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap()
+        .stdout(Stdio::null());
+    command
+}
+
+fn launch(home: &Path, site: &str) -> Child {
+    mercury(home).env("MERCURY_DEV_URL", site).env("MERCURY_DEV_SITES", "1").spawn().unwrap()
 }
 
 fn screen() -> [i32; 2] {
@@ -742,6 +759,21 @@ fn an_agent_browser_is_separate_and_cannot_reach_mercury() {
         let refused = desktop.ask("first", &format!("return invoke('{command}', {{}})")).unwrap_err();
         assert!(refused.contains("not allowed"), "{command}: {refused}");
     }
+    // Websites put parts of themselves in frames without an address of their own.
+    let framed = "const told = new Promise(done => addEventListener('message', e => done(e.data)))
+        const frame = document.createElement('iframe'), page = '<script>parent.postMessage(\"shown\", \"*\")<\\/script>'
+        SOURCE
+        document.body.append(frame)
+        return Promise.race([told, new Promise(done => setTimeout(done, 3000, 'blocked'))])";
+    for source in ["frame.srcdoc = page", "frame.src = URL.createObjectURL(new Blob([page], { type: 'text/html' }))"] {
+        assert_eq!(desktop.run("first", &framed.replace("SOURCE", source)), "shown", "{source}");
+    }
+    // "Are you sure?" on a website waits for the person. An answer that is a promise would always mean yes.
+    desktop.run("first", "setTimeout(() => { window.answer = confirm('Delete the account?') }, 50)");
+    let browser = until("the agent browser", || visible("127.0.0.1 · Test"));
+    std::thread::sleep(Duration::from_millis(600));
+    out("xdotool", &["windowactivate", "--sync", &browser, "key", "Escape"]);
+    assert_eq!(desktop.run("first", "return answer"), false);
     desktop.run("first", "document.cookie = 'visited=1; max-age=9999'; localStorage.visited = 1");
     browse(two, "second");
     assert_eq!(desktop.run("second", "return [document.cookie, localStorage.length]"), json!(["", 0]), "each agent has its own");
@@ -753,4 +785,48 @@ fn an_agent_browser_is_separate_and_cannot_reach_mercury() {
     browse(one, "cleared");
     assert_eq!(desktop.run("cleared", "return [document.cookie, localStorage.length]"), json!(["", 0]));
     assert_eq!(desktop.run("main", "return [document.cookie, localStorage.length]"), json!(["mine=1", 1]), "Mercury keeps its own");
+}
+
+#[test]
+#[ignore = "needs a display, see scripts/desktop-test.sh"]
+fn a_download_says_where_the_file_is_and_never_replaces_one() {
+    let desktop = Desktop::start();
+    let folder = desktop.home.path().join("Downloads");
+    std::fs::create_dir_all(desktop.home.path().join("config")).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(desktop.home.path().join("config/user-dirs.dirs"), "XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n").unwrap();
+    for name in ["report.pdf", "report (1).pdf"] {
+        desktop.run("main", "heard.length = 0; const link = document.createElement('a'); link.href = '/report'; link.download = ''; link.click()");
+        let file = folder.join(name);
+        assert_eq!(desktop.heard("main", "downloaded"), json!({ "type": "downloaded", "path": file, "done": true }));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "%PDF");
+    }
+}
+
+#[test]
+#[ignore = "needs a display, see scripts/desktop-test.sh"]
+fn a_test_card_reaches_the_notch_window_from_settings() {
+    let desktop = Desktop::start();
+    desktop.sync(json!({ "notch": true }));
+    desktop.run("notch", "return 1");
+    desktop.run("main", "return invoke('test_card')");
+    desktop.heard("notch", "test");
+    assert!(desktop.ask("notch", "return invoke('test_card')").unwrap_err().contains("not allowed"));
+}
+
+#[test]
+#[ignore = "needs a display, see scripts/desktop-test.sh"]
+fn a_start_that_fails_says_why() {
+    let home = tempfile::tempdir().unwrap();
+    let _manager = openbox();
+    let mut app = Program(mercury(home.path()).env("MERCURY_VAULT", "/dev/null/Mercury").spawn().unwrap());
+    // xdotool finds no title with a curly apostrophe.
+    let reason = until("the reason", || {
+        let windows = out("wmctrl", &["-u", "-l"]);
+        windows.lines().find(|line| line.ends_with(" Mercury can’t start"))?.split(' ').next().map(str::to_string)
+    });
+    assert!(app.0.try_wait().unwrap().is_none(), "it stays until the person has read it");
+    out("xdotool", &["windowactivate", "--sync", &reason, "key", "Return"]);
+    let code = until("Mercury to end", || app.0.try_wait().unwrap());
+    assert_eq!(code.code(), Some(1));
 }

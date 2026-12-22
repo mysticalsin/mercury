@@ -14,8 +14,10 @@ mod windows;
 use std::time::{Duration, Instant};
 
 use tauri::path::BaseDirectory;
-use tauri::{App, AppHandle, Manager, RunEvent};
+use tauri::plugin::TauriPlugin;
+use tauri::{App, AppHandle, Manager, RunEvent, Wry};
 use tauri_plugin_autostart::MacosLauncher;
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 use shell::{MAIN, OVERLAYS, Shell, shell};
 
@@ -46,6 +48,14 @@ fn report<E: std::fmt::Display>(what: &str, result: Result<(), E>) {
     }
 }
 
+/// Runs in every page before its own scripts.
+///
+/// The dialog plugin replaces `alert` and `confirm` with functions that answer later. A website would take that
+/// for a yes to "Are you sure?", so two of these put the page's own back.
+fn script(name: &'static str, script: &str) -> TauriPlugin<Wry> {
+    tauri::plugin::Builder::new(name).js_init_script(script).build()
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -56,7 +66,9 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| windows::show_main(app)))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .plugin(script("before-dialog", "window.__own = { alert, confirm }"))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(script("after-dialog", "Object.assign(window, window.__own); delete window.__own"))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(commands::Listening::default())
         .invoke_handler(tauri::generate_handler![
@@ -65,6 +77,7 @@ pub fn run() {
             commands::let_go,
             commands::show_main,
             commands::toggle_ask,
+            commands::test_card,
             commands::notify,
             commands::withdraw,
             commands::permission,
@@ -83,7 +96,12 @@ pub fn run() {
             commands::stop_hearing,
             commands::quit,
         ])
-        .setup(|app| Ok(start(app)?))
+        .setup(|app| {
+            if let Err(error) = start(app) {
+                give_up(app.handle(), &error);
+            }
+            Ok(())
+        })
         .build(tauri::generate_context!())
         .expect("Mercury could not start");
     app.run(|app, event| match event {
@@ -95,6 +113,16 @@ pub fn run() {
         RunEvent::Exit => shell(app).save(),
         _ => {}
     });
+}
+
+/// Says why Mercury can’t start, where the person sees it, and ends.
+fn give_up(app: &AppHandle, error: &str) {
+    tracing::error!("Mercury could not start: {error}");
+    app.dialog()
+        .message(error)
+        .title("Mercury can’t start")
+        .kind(MessageDialogKind::Error)
+        .show(|_| std::process::exit(1));
 }
 
 fn start(app: &mut App) -> Result<(), String> {
@@ -171,7 +199,8 @@ mod tests {
                 invoke.resolver.resolve("reached");
                 true
             })
-            .build(tauri::generate_context!())
+            // `test` leaves out the Info.plist, which a Mac binary can embed only once.
+            .build(tauri::generate_context!(test = true))
             .unwrap();
         let home = Home::new("http://127.0.0.1:47200/".parse().unwrap(), "secret".into());
         for capability in CAPABILITIES {
@@ -213,7 +242,7 @@ mod tests {
         for command in ["surface", "let_go", "show_main", "open_link", "reveal"] {
             assert_eq!(call(&dock, OWN, command), Ok(()), "{command}");
         }
-        for command in ["sync", "notify", "pick_folder", "browse", "clear_browser", "confirm", "hear_computer", "quit"] {
+        for command in ["sync", "notify", "test_card", "pick_folder", "browse", "clear_browser", "confirm", "hear_computer", "quit"] {
             assert!(call(&dock, OWN, command).is_err(), "{command}");
         }
         assert!(call(&main, OWN, "surface").is_err());
@@ -237,6 +266,18 @@ mod tests {
         for command in commands().iter().map(String::as_str).chain(["plugin:event|listen", "plugin:window|close"]) {
             assert!(call(&browser, OWN, command).is_err(), "{command}");
             assert!(call(&browser, "https://example.com/", command).is_err(), "{command}");
+        }
+    }
+
+    #[test]
+    fn macos_can_say_why_mercury_asks_for_access() {
+        let plist = include_str!("../Info.plist");
+        for key in [
+            "NSMicrophone", "NSScreenCapture", "NSAppleEvents", "NSAppData", "NSDesktopFolder", "NSDocumentsFolder", "NSDownloadsFolder",
+            "NSRemovableVolumes", "NSNetworkVolumes",
+        ] {
+            let (_, after) = plist.split_once(&format!("<key>{key}UsageDescription</key>")).unwrap_or_else(|| panic!("{key}"));
+            assert!(after.trim_start().starts_with("<string>Mercury "), "{key}");
         }
     }
 

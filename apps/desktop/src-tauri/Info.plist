@@ -8,6 +8,18 @@
   <string>Mercury records the sound of other apps when you record a meeting. It does not keep pictures of your screen.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>Mercury reads your reminders when you connect Apple Reminders.</string>
+  <key>NSAppDataUsageDescription</key>
+  <string>Mercury reads the apps you connect, such as Notes or Messages. It never changes their data.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>Mercury reads this folder when you connect it or something inside it.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>Mercury reads this folder when you connect it or something inside it.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>Mercury saves your downloads here, and reads this folder when you connect it.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>Mercury reads this disk when you connect a folder on it.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>Mercury reads this disk when you connect a folder on it.</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key>

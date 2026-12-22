@@ -1,9 +1,10 @@
 //! Browser windows for agents. Each agent has a data store of its own, and no page in one can reach Mercury.
 
-use std::net::IpAddr;
+use std::net::Ipv4Addr;
 #[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
 
+use guard::net::is_blocked_ssrf_ip;
 use tauri::webview::{NewWindowResponse, PermissionResponse};
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 use uuid::Uuid;
@@ -13,34 +14,50 @@ fn label(agent: Uuid) -> String {
     format!("web-{}", agent.simple())
 }
 
-/// Public websites only. Services on this computer and the local network stay out of reach.
-fn allowed(url: &Url) -> bool {
-    if cfg!(debug_assertions) && std::env::var_os("MERCURY_DEV_SITES").is_some() {
-        return matches!(url.scheme(), "http" | "https" | "about");
-    }
-    let public = match url.host() {
-        Some(host) => match host.to_string().trim_matches(['[', ']']).parse::<IpAddr>() {
-            Ok(IpAddr::V4(ip)) => {
-                let [first, second, ..] = ip.octets();
-                let shared = first == 100 && (64..128).contains(&second);
-                !(shared || first == 0 || ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_broadcast())
-            }
-            // Written-out IPv6 addresses are not how anyone names a public website.
-            Ok(IpAddr::V6(_)) => false,
-            Err(_) => {
-                let name = host.to_string();
-                let name = name.trim_end_matches('.');
-                name.contains('.') && !name.ends_with(".localhost") && !name.ends_with(".local")
-            }
-        },
-        None => false,
+const PUBLIC_ONLY: &str = "Agent browsers open public websites only.";
+
+/// Debug builds are tested with pages on this computer.
+fn testing() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("MERCURY_DEV_SITES").is_some()
+}
+
+/// The address does not name this computer or the local network.
+fn website(url: &Url) -> bool {
+    let name = url.host_str().unwrap_or_default().trim_end_matches('.');
+    let public = match name.parse::<Ipv4Addr>() {
+        Ok(ip) => ip.octets()[0] != 0 && !is_blocked_ssrf_ip(ip.into(), false),
+        // An IPv6 address has no dot. Nobody names a public website that way.
+        Err(_) => name.contains('.') && !name.ends_with(".localhost") && !name.ends_with(".local"),
     };
-    matches!(url.scheme(), "http" | "https") && public || url.as_str() == "about:blank"
+    matches!(url.scheme(), "http" | "https") && (public || testing())
+}
+
+/// Websites, and the frames that a website fills itself. macOS and WebKitGTK ask for both.
+fn allowed(url: &Url) -> bool {
+    match url.scheme() {
+        "about" => matches!(url.path(), "blank" | "srcdoc"),
+        "blob" => Url::parse(url.path()).is_ok_and(|maker| website(&maker)),
+        _ => website(url),
+    }
 }
 
 fn parse(url: &str) -> Result<Url, String> {
     let url = Url::parse(url).map_err(|_| "This is not a web address.".to_string())?;
-    if allowed(&url) { Ok(url) } else { Err("Agent browsers open public websites only.".into()) }
+    if website(&url) || url.as_str() == "about:blank" { Ok(url) } else { Err(PUBLIC_ONLY.into()) }
+}
+
+/// The name leads to this computer or the local network. A name that leads nowhere is left to the page to explain.
+async fn leads_inside(name: &str) -> bool {
+    tokio::net::lookup_host((name, 443)).await.is_ok_and(|mut found| found.any(|at| is_blocked_ssrf_ip(at.ip(), false)))
+}
+
+/// The address to open. Links inside a page are checked by name only.
+pub async fn reachable(url: &str) -> Result<Url, String> {
+    let url = parse(url)?;
+    match url.host_str() {
+        Some(name) if leads_inside(name).await && !testing() => Err(PUBLIC_ONLY.into()),
+        _ => Ok(url),
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -50,8 +67,7 @@ fn folder(app: &AppHandle, agent: Uuid) -> Result<PathBuf, String> {
 }
 
 /// Opens `url` in the agent's window, or moves the window there. Main thread only.
-pub fn open(app: &AppHandle, agent: Uuid, url: &str) -> Result<(), String> {
-    let url = parse(url)?;
+pub fn open(app: &AppHandle, agent: Uuid, url: Url) -> Result<(), String> {
     let label = label(agent);
     if let Some(window) = app.get_webview_window(&label) {
         window.navigate(url).and_then(|()| window.show()).and_then(|()| window.set_focus()).map_err(|e| e.to_string())?;
@@ -132,5 +148,25 @@ mod tests {
         ] {
             assert!(parse(url).is_err(), "{url}");
         }
+    }
+
+    #[test]
+    fn websites_may_fill_their_own_frames() {
+        let shown = |url: &str| allowed(&Url::parse(url).unwrap());
+        for url in ["about:blank", "about:srcdoc", "blob:https://example.com/6f1c", "https://example.com/"] {
+            assert!(shown(url), "{url}");
+        }
+        for url in ["blob:http://127.0.0.1:47200/6f1c", "blob:null/6f1c", "about:config", "data:text/html,hi", "file:///etc/passwd"] {
+            assert!(!shown(url), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_is_followed_to_its_address() {
+        assert!(leads_inside("localhost").await);
+        assert!(!leads_inside("nowhere.invalid").await);
+        assert!(reachable("https://1.1.1.1/").await.is_ok());
+        assert!(reachable("about:blank").await.is_ok());
+        assert!(reachable("http://127.0.0.1:47200/").await.is_err());
     }
 }

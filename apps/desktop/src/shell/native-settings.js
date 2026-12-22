@@ -10,7 +10,7 @@ const permissions=[
   ['accessibility','MousePointer2','Accessibility','Point to elements in other apps.'],
   ['microphone','Mic','Microphone','Dictate and record meetings.'],
   ['screenRecording','Monitor','Screen Recording','Record the sound of other apps in a meeting.'],
-  ['fullDiskAccess','HardDrive','Full Disk Access','Read Notes, Messages and Mail when you connect them.']
+  ['fullDiskAccess','HardDrive','Full Disk Access','Read Notes, Messages and Reminders when you connect them.']
 ]
 const words={granted:'Allowed',denied:'Blocked',missing:'Not allowed yet'}
 let computer=null

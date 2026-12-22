@@ -8,7 +8,7 @@ import {composer,focusComposer,messages} from './conversation.js'
 import {forever,noticeTarget,paused} from './notifications.js'
 import {tomorrowAtNine} from './time.js'
 import {askKey,describeKey} from './shortcuts.js'
-import {clicked} from './native-notices.js'
+import {access,clicked} from './native-notices.js'
 import {face} from './icons.js'
 
 // The menu bar, the app icon and the shortcuts follow the workspace.
@@ -48,13 +48,14 @@ const workspace={
   show:({id})=>clicked(id)||open(id.split('-').at(-1)),
   go:({route})=>navigate(route),
   pause:({until})=>preference('personal',{pause:pauses[until]()}),
-  closed:()=>mac.notify({id:'closed',title:'Mercury is still running',body:'Open it from the menu bar. Your agents keep working.'}),
+  closed:async()=>await access()==='granted'&&
+    mac.notify({id:'closed',title:'Mercury is still running',body:'Open it from the menu bar. Your agents keep working.'}),
   inset:({left})=>document.documentElement.style.setProperty('--window-inset',left+'px'),
-  downloaded:({path,done})=>done&&path?saved(path):toast('The download did not finish.',true)
+  downloaded:({path,done})=>done?saved(path):toast('The download did not finish.',true)
 }
 function saved(path) {
   toast('Saved to your Downloads folder.')
-  $('#alerts').lastElementChild?.insertAdjacentHTML('beforeend',' '+button('Show in Finder','reveal',path,'link'))
+  if(path)$('#alerts').lastElementChild?.insertAdjacentHTML('beforeend',' '+button('Show in Finder','reveal',path,'link'))
 }
 on('reveal',path=>mac.reveal(path))
 
@@ -104,6 +105,7 @@ const windows={
       typed=true
       return fire('notch')
     },
+    test:()=>fire('notch-preview'),
     front({front}) {s.front=front},
     displays:measure
   },
