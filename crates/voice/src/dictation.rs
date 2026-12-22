@@ -45,6 +45,8 @@ pub struct Heard {
 struct Input {
     resampler: Option<(u32, Resampler)>,
     waiting: Vec<f32>,
+    /// Where the next audio is expected, in milliseconds.
+    next: f64,
     ended: bool,
     last: Instant,
 }
@@ -79,7 +81,7 @@ impl Dictation {
             level: 0.0,
             error: None,
         };
-        let input = Input { resampler: None, waiting: vec![], ended: false, last: Instant::now() };
+        let input = Input { resampler: None, waiting: vec![], next: 0.0, ended: false, last: Instant::now() };
         let shared = Arc::new(Shared {
             input: Mutex::new(input),
             wake: Condvar::new(),
@@ -112,11 +114,16 @@ impl Dictation {
         self.shared.heard.subscribe()
     }
 
-    pub fn push(&self, shape: Shape, bytes: &[u8]) -> Result<Heard> {
+    /// `at` is where this audio starts in milliseconds. It makes a repeated request harmless.
+    pub fn push(&self, shape: Shape, bytes: &[u8], at: Option<u64>) -> Result<Heard> {
         let samples = shape.decode(bytes)?;
         let mut input = self.shared.input.lock().expect("dictation");
         if input.ended || self.heard().status != Phase::Listening {
             return Err(Error::Conflict("This dictation has ended.".into()));
+        }
+        let length = samples.len() as f64 * 1000.0 / f64::from(shape.rate);
+        if at.is_some_and(|at| at as f64 + length <= input.next + 1.0) {
+            return Ok(self.heard());
         }
         if input.waiting.len() > BACKLOG {
             return Err(Error::Conflict("This speech model is too slow for live dictation. Choose a smaller one.".into()));
@@ -126,6 +133,7 @@ impl Dictation {
         }
         let audio = input.resampler.as_mut().expect("resampler").1.push(&samples);
         input.waiting.extend(audio);
+        input.next += length;
         input.last = Instant::now();
         self.shared.wake.notify_all();
         drop(input);

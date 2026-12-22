@@ -1215,6 +1215,7 @@ dependencies = [
  "chrono",
  "clap",
  "directories",
+ "futures",
  "guard",
  "mcp-server",
  "orbs-runtime",
@@ -1228,6 +1229,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "voice",
  "workspace-core",
 ]
 

@@ -4,9 +4,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio_util::sync::CancellationToken;
 use voice::models::Status;
-use voice::{Engine, Format, Models, Recognizer, Result, Shape, Span};
+use voice::{CancellationToken, Engine, Format, Models, Recognizer, Result, Shape, Span};
 
 pub const SPEECH: Shape = Shape { rate: 16_000, channels: 1, format: Format::S16 };
 

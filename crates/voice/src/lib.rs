@@ -20,6 +20,7 @@ pub use engine::{Engine, Recognizer, Span, Whisper};
 pub use error::{Error, Result};
 pub use meeting::{Event, Line, Meetings, Options, Speaker, State, merge, transcript};
 pub use models::Models;
+pub use tokio_util::sync::CancellationToken;
 
 /// Everything the application needs, in one folder. Opening it reads and writes nothing.
 pub struct Voice {

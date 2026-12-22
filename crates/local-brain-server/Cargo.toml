@@ -26,7 +26,9 @@ tower-http.workspace = true
 tracing = { workspace = true }
 tracing-subscriber.workspace = true
 uuid.workspace = true
+voice.workspace = true
 workspace-core = { path = "../workspace-core" }
 
 [dev-dependencies]
+futures.workspace = true
 tempfile.workspace = true

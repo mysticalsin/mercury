@@ -8,9 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{Echo, SPEECH, eventually, tone};
-use tokio_util::sync::CancellationToken;
 use voice::meeting::{Ending, Line, Status};
-use voice::{Engine, Error, Event, Format, Meetings, Options, Recognizer, Result, Shape, Speaker, Span, State};
+use voice::{CancellationToken, Engine, Error, Event, Format, Meetings, Options, Recognizer, Result, Shape, Speaker, Span, State};
 
 fn open(dir: &Path) -> Arc<Meetings> {
     Meetings::new(dir, Arc::new(Echo), Arc::new(|_| {}))

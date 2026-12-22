@@ -60,15 +60,15 @@ async fn dictation_shows_a_draft_and_then_the_final_words() {
     let bytes: Vec<u8> = at_rate(48_000).iter().flat_map(|x| x.to_le_bytes()).collect();
     let (first, rest) = bytes.split_at(48_000 * 4 * 6);
     let mut watch = dictation.watch();
-    first.chunks(48_000).for_each(|block| drop(dictation.push(shape, block).unwrap()));
+    first.chunks(48_000).for_each(|block| drop(dictation.push(shape, block, None).unwrap()));
     // More words follow, so what is on screen by now is only a draft.
     let draft = tokio::time::timeout(Duration::from_secs(60), watch.wait_for(|h| !h.draft.is_empty()));
     let draft = draft.await.expect("a draft while speaking").unwrap().draft.clone();
     assert!(plain(&draft).contains("ask not"), "{draft}");
-    rest.chunks(48_000).for_each(|block| drop(dictation.push(shape, block).unwrap()));
+    rest.chunks(48_000).for_each(|block| drop(dictation.push(shape, block, None).unwrap()));
     let last = dictation.finish().await.unwrap();
     assert!(plain(&last.text).contains(WORDS) && last.draft.is_empty(), "{last:?}");
-    assert!(dictation.push(shape, &bytes[..400]).is_err());
+    assert!(dictation.push(shape, &bytes[..400], None).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -91,7 +91,7 @@ async fn cancelling_returns_at_once_while_the_model_is_busy() {
     }
 
     let dictation = Dictation::start(engine, None, "en").unwrap();
-    dictation.push(SPEECH, kennedy()).unwrap();
+    dictation.push(SPEECH, kennedy(), None).unwrap();
     let started = Instant::now();
     dictation.cancel();
     assert_eq!(dictation.finish().await.unwrap_err(), Error::Cancelled);
