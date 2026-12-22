@@ -1,1 +1,175 @@
 //! The only crate allowed to call macOS frameworks. Every function reports `Unsupported` elsewhere.
+//!
+//! Functions that show a system prompt block until the person answers. Call them off the main thread.
+//! Functions that touch windows or screens need the main thread and say so with `Error::MainThread`.
+
+use serde::{Deserialize, Serialize};
+
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::*;
+
+#[cfg(not(target_os = "macos"))]
+mod elsewhere;
+#[cfg(not(target_os = "macos"))]
+pub use elsewhere::*;
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("This needs Mercury for Mac.")]
+    Unsupported,
+    #[error("This has to run on the main thread.")]
+    MainThread,
+    #[error("{0}")]
+    Failed(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Permission {
+    Microphone,
+    ScreenRecording,
+    Accessibility,
+    FullDiskAccess,
+    Notifications,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Access {
+    Granted,
+    /// Not granted. macOS may still ask, or does not say whether it already did.
+    Missing,
+    /// The person said no. Only System Settings can change it.
+    Denied,
+}
+
+/// Points, with the origin at the top left of the main display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Rect {
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        (self.x..self.x + self.width).contains(&x) && (self.y..self.y + self.height).contains(&y)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Display {
+    pub id: u32,
+    pub name: String,
+    pub frame: Rect,
+    /// Height of the menu bar on this display, or zero while it hides itself.
+    pub menu_bar: f64,
+    /// The camera housing, on displays that have one.
+    pub notch: Option<Rect>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct App {
+    pub name: String,
+    pub bundle: String,
+    pub pid: i32,
+}
+
+/// Where a floating window sits among other apps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    /// Above ordinary windows.
+    Floating,
+    /// Above the menu bar too.
+    MenuBar,
+}
+
+/// What a running [`SystemAudio`] capture delivers, on a background thread.
+#[derive(Debug)]
+pub enum Sound<'a> {
+    /// Mono samples between -1 and 1 at the requested rate.
+    Samples(&'a [f32]),
+    /// macOS ended the capture, for example because the person withdrew permission.
+    Stopped(String),
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    use super::*;
+    use raw_window_handle::{HandleError, HasWindowHandle, WindowHandle};
+
+    struct NoWindow;
+    impl HasWindowHandle for NoWindow {
+        fn window_handle(&self) -> std::result::Result<WindowHandle<'_>, HandleError> {
+            Err(HandleError::NotSupported)
+        }
+    }
+
+    #[test]
+    fn every_function_says_unsupported_away_from_a_mac() {
+        use Permission::*;
+        for permission in [Microphone, ScreenRecording, Accessibility, FullDiskAccess, Notifications] {
+            assert_eq!(access(permission), Err(Error::Unsupported));
+            assert_eq!(request(permission), Err(Error::Unsupported));
+            assert_eq!(open_settings(permission), Err(Error::Unsupported));
+        }
+        assert_eq!(displays(), Err(Error::Unsupported));
+        assert_eq!(frontmost(), Err(Error::Unsupported));
+        assert_eq!(confirm("test"), Err(Error::Unsupported));
+        assert_eq!(on_battery(), Err(Error::Unsupported));
+        assert_eq!(float(&NoWindow, Layer::MenuBar), Err(Error::Unsupported));
+        assert_eq!(show(&NoWindow, true), Err(Error::Unsupported));
+        assert_eq!(notify("id", "title", "body"), Err(Error::Unsupported));
+        assert_eq!(withdraw("id"), Err(Error::Unsupported));
+        assert_eq!(on_notice(|_| {}), Err(Error::Unsupported));
+        assert_eq!(on_quit(|| true), Err(Error::Unsupported));
+        assert_eq!(Awake::hold("test").err(), Some(Error::Unsupported));
+        assert_eq!(SystemAudio::start(16_000, |_| {}).err(), Some(Error::Unsupported));
+    }
+}
+
+/// These run on a Mac, including the hosted one in CI. They ask for nothing and show nothing.
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_states_are_read_without_asking() {
+        use Permission::*;
+        for permission in [Microphone, ScreenRecording, Accessibility, FullDiskAccess] {
+            access(permission).unwrap_or_else(|error| panic!("{permission:?}: {error}"));
+        }
+        // The notification centre belongs to an app bundle. A test binary has none and must not abort.
+        assert!(matches!(access(Notifications), Err(Error::Failed(_))));
+        assert!(matches!(notify("id", "title", "body"), Err(Error::Failed(_))));
+    }
+
+    #[test]
+    fn an_assertion_is_visible_to_the_system_until_it_is_dropped() {
+        let reason = format!("mercury-test-{}", std::process::id());
+        let listed = || {
+            let out = std::process::Command::new("pmset").args(["-g", "assertions"]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).contains(&reason)
+        };
+        let awake = Awake::hold(&reason).unwrap();
+        assert!(listed());
+        drop(awake);
+        assert!(!listed());
+    }
+
+    #[test]
+    fn power_source_is_known() {
+        on_battery().unwrap();
+    }
+
+    #[test]
+    fn screens_need_the_main_thread() {
+        assert_eq!(displays(), Err(Error::MainThread));
+    }
+}
