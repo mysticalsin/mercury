@@ -175,7 +175,7 @@ export function confirm() {
   <div class="review-actions"><button data-action="cancel" class="soft" disabled>Cancel</button><button data-action="approve" class="primary" title="${pauseHint}" aria-description="${pauseHint}" disabled>Approve once ${icon('arrow-right')}</button></div>
 </section>`
 }
-export const fireIcon = '<img class="fire-icon" src="./firecrawl.png" alt="">'
+export const fireIcon = icon('globe', 'fire-icon')
 const times = (n) => (n === 1 ? 'once' : n + ' times')
 // Which models actually answered this request, from the backend's own record.
 export const modelUse = (trace) => {

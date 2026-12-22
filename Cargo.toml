@@ -11,6 +11,7 @@ members = [
   "crates/voice",
   "crates/macos-bridge",
   "crates/crew-core",
+  "crates/hover/src-rust",
 ]
 exclude = [
   "apps/desktop/src-tauri",
