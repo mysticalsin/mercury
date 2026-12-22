@@ -17,7 +17,7 @@
 .capsule .notch {border-radius:20px}
 .capsule .notch.open {border-radius:18px}
 
-.ask {position:fixed;top:0;left:20px;right:20px;margin-top:20px;display:flex;flex-direction:column;max-height:calc(100dvh - 60px);overflow:hidden;
+.ask {position:fixed;top:0;left:40px;right:40px;margin-top:20px;display:flex;flex-direction:column;max-height:calc(100dvh - 76px);overflow:hidden;
   background:var(--base);border:1px solid var(--border);border-radius:20px;box-shadow:0 0 0 1px #000b,0 18px 38px #0009;animation:reduce-fade .15s ease-out}
 .ask header {height:46px;display:flex;align-items:center;padding:0 9px 0 17px;gap:10px;flex-shrink:0}
 .ask header strong {font-size:1.05rem;padding-left:4px}

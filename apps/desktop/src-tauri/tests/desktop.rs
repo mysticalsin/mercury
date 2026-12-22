@@ -483,7 +483,7 @@ fn shortcuts_open_the_notch_and_quick_ask_from_another_app() {
     until("quick ask to have the keyboard", || (out("xdotool", &["getwindowfocus"]) == ask).then_some(()));
     assert_eq!(desktop.heard("notch", "front")["front"], true);
     let [width, _] = screen();
-    assert_eq!(geometry(&ask)[0], (width - 720) / 2);
+    assert_eq!(geometry(&ask)[0], (width - 760) / 2);
     press("super+shift+space");
     until("quick ask to close", || visible("Ask Mercury").is_none().then_some(()));
 

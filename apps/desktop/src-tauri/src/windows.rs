@@ -24,7 +24,8 @@ const SMALLEST: (f64, f64) = (850.0, 660.0);
 /// Room for a dock at its largest, a chat beside it and the chat's shadow.
 const DOCK_WIDTH: f64 = 540.0;
 const NOTCH_SIZE: (f64, f64) = (460.0, 500.0);
-const ASK_SIZE: (f64, f64) = (720.0, 560.0);
+/// The panel is 680 wide. The rest is room for its shadow, which the window would cut off.
+const ASK_SIZE: (f64, f64) = (760.0, 576.0);
 /// The three window buttons end here.
 const BUTTONS: u32 = 78;
 
@@ -524,7 +525,7 @@ mod tests {
         assert_eq!(floating(NOTCH, Edge::Right, &laptop()), rect(526.0, 0.0, 460.0, 500.0));
         assert_eq!(floating(NOTCH, Edge::Right, &desk()), rect(2562.0, -200.0, 460.0, 500.0));
         let ask = floating(ASK, Edge::Right, &laptop());
-        assert_eq!((ask.x, ask.width), (396.0, 720.0));
+        assert_eq!((ask.x, ask.width), (376.0, 760.0));
         assert!(ask.y > 33.0 && ask.y + ask.height < 982.0);
     }
 
