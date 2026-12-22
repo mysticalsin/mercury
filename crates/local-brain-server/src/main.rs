@@ -9,9 +9,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use local_brain_server::crew::{behind_sign_in, launch};
-use local_brain_server::crew::models::Providers;
-use local_brain_server::{AppState, build_router};
+use local_brain_server::crew::launch::{self, Mercury};
 use mcp_server::connect::{detect_clients, install_client_config};
 use mcp_server::run_stdio_server;
 use workspace_core::WorkspaceVault;
@@ -167,18 +165,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
             let listener = tokio::net::TcpListener::bind(format!("{host}:{port}")).await?;
             let port = listener.local_addr()?.port();
-            let public_url = format!("http://{host}:{port}");
-            let beside = launch::beside_vault(vault.root(), port, static_dir);
-            let (crew, workspace, token) = beside.map_err(|error| error.message)?;
-            let state = AppState::new(vault, bin, public_url.clone());
-            let providers = Providers::new({
-                let state = state.clone();
-                move || state.registry()
-            });
-            let app = behind_sign_in(&crew, build_router(state, None)).merge(workspace);
-            tracing::info!("Rain Local Brain listening on {public_url}");
-            tracing::info!("Streamable HTTP MCP endpoint: {public_url}/mcp");
-            launch::serve(listener, app, crew, providers, &token).await?;
+            let mercury = Mercury::open(vault, bin, port, static_dir).map_err(|error| error.message)?;
+            tracing::info!("Mercury listens on http://{host}:{port}");
+            mercury.serve_process(listener).await.map_err(|error| error.to_string())?;
         }
     }
 

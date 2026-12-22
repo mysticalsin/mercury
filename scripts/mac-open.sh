@@ -37,7 +37,9 @@ pnpm --dir "$ROOT_DIR/apps/desktop" build
 
 if [ "$MODE" = "--quick" ]; then
   echo "==> Launching Mercury Rust server on http://127.0.0.1:47200..."
-  (sleep 2 && open "http://127.0.0.1:47200") &
+  MERCURY_LAUNCH_TOKEN="$(uuidgen)"
+  export MERCURY_LAUNCH_TOKEN
+  (until curl -s -o /dev/null http://127.0.0.1:47200/; do sleep 1; done; open "http://127.0.0.1:47200/?k=$MERCURY_LAUNCH_TOKEN") &
   exec cargo run --manifest-path "$ROOT_DIR/Cargo.toml" --release --bin local-brain -- serve --ui-dir "$ROOT_DIR/apps/desktop/dist"
 fi
 
@@ -48,6 +50,11 @@ APP_BUNDLE="$ROOT_DIR/apps/desktop/src-tauri/target/release/bundle/macos/Mercury
 DMG_DIR="$ROOT_DIR/apps/desktop/src-tauri/target/release/bundle/dmg"
 
 if [ -d "$APP_BUNDLE" ]; then
+  # The open copy lives on in the menu bar and would come forward instead of the new one.
+  if pgrep -xq mercury-desktop; then
+    echo "==> Mercury is running. Choose Quit Mercury in the menu bar to continue..."
+    while pgrep -xq mercury-desktop; do sleep 1; done
+  fi
   echo "==> Installing Mercury.app to /Applications..."
   rm -rf "/Applications/Mercury.app"
   cp -R "$APP_BUNDLE" "/Applications/Mercury.app"

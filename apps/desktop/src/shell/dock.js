@@ -3,6 +3,7 @@ import {unread} from './read-markers.js'
 import {notch} from './notch.js'
 import {s,all,waiting as needsYou,agents,lead,get,mainThread,action,draw,preference} from './state.js'
 import {host,supported} from './companion.js'
+import {floats,outside} from './native-host.js'
 import {messages,composer,focusComposer} from './conversation.js'
 import {face} from './icons.js'
 import {$,$$,on,fire,guard,h,ib,button,menu,row,dismiss,selected,clamp,disabled,announce} from './ui.js'
@@ -24,11 +25,12 @@ function floating(a) {
 }
 export function dock(){
   const p=s.ws.personal
+  if(outside && !floats) return ''
   if(!p.dock||s.detached) return notch()
   const list=pins()
   const temporary=p.transient?agents().filter(a=>!a.lead && !list.includes(a.id) && (s.float===a.id || unread(a))):[]
   const waiting=needsYou().length>0
-  const a=get(s.float)||(host?lead():null)
+  const a=get(s.float)||(host&&!floats?lead():null)
   return notch()+`<div class="dock-assembly ${p.edge.toLowerCase()} ${p.hideDock&&!a?'auto-hide':''} ${p.strip?'strip':''} ${waiting?'waiting':''}" style="--mag:${p.dockSize/100};--dy:${p.dockY}%">
     <nav class="agent-dock" aria-label="Agent dock" data-scroll="dock">
       ${pinned(lead())}${list.map(key=>pinned(get(key))).join('')}
@@ -49,7 +51,7 @@ on('float',async id=>{
   focusComposer(mainThread(id).id,'float')
 })
 on('float-close',id=>{
-  if(host)return host.close()
+  if(host&&!floats)return host.close()
   s.float=''
   draw()
   const back=$('.dock-face[data-key="'+id+'"]')||$('.agent-dock [data-cmd=dock-add]')
@@ -72,7 +74,7 @@ on('dock-menu',(id,el)=>{
     (reply?row('CheckCheck','Mark as read','dock-read',reply.id+'|'+reply.version):'')+
     (pinned?row('ArrowUp','Move up','dock-up',id,'',disabled(index===0))+
       row('ArrowDown','Move down','dock-down',id,'',disabled(index===list.length-1)):'')+
-    (host?row('Laptop','In the app window','attach-dock'):supported?row('Maximize2','Above other apps','detach',id):'')+
+    (floats?'':host?row('Laptop','In the app window','attach-dock'):supported?row('Maximize2','Above other apps','detach',id):'')+
     '<hr>'+row('Settings','Agent dock settings','go','settings/dock')
   const anchor=el?.isConnected?el:$('.dock-face[data-key="'+id+'"]')||$('.workspace')
   menu(anchor,html,{side:true,width:216})
@@ -102,7 +104,7 @@ document.addEventListener('contextmenu',e=>{
   guard(fire)('dock-menu',el.dataset.key,el)
 })
 document.addEventListener('pointerdown',e=>{
-  if(!host&&s.float&&!e.target.closest('.dock-assembly,#popover,dialog')) {
+  if((!host||floats)&&s.float&&!e.target.closest('.dock-assembly,#popover,dialog')) {
     s.float=''
     // Retain the rest of the DOM so the intended outside click still lands.
     $('.float-chat')?.remove()

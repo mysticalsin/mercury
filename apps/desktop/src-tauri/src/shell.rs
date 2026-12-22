@@ -1,0 +1,279 @@
+//! What the shell knows: the settings the interface sent, and the few that belong to this computer.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::{Mutex, MutexGuard};
+
+use macos_bridge::{Awake, Rect};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, EventTarget, Manager};
+
+use crate::server::Home;
+
+pub const MAIN: &str = "main";
+pub const DOCK: &str = "dock";
+pub const NOTCH: &str = "notch";
+pub const ASK: &str = "ask";
+pub const OVERLAYS: [&str; 3] = [DOCK, NOTCH, ASK];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub enum Edge {
+    Left,
+    Right,
+}
+
+/// Something the menu bar can list. Choosing it sends the id back to the interface.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Item {
+    pub id: String,
+    pub title: String,
+}
+
+/// Settings and facts the interface owns. It sends all of them whenever one changes.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Desk {
+    /// The screen edge of the dock window, or nothing to hide it.
+    pub dock: Option<Edge>,
+    pub notch: bool,
+    /// Shortcuts that work in every app, written like `Alt+Space`.
+    pub notch_key: Option<String>,
+    pub ask_key: Option<String>,
+    pub ask_before_quitting: bool,
+    /// The number on the app icon and in the menu bar. Zero shows none.
+    pub badge: u32,
+    pub waiting: Vec<Item>,
+    pub working: Vec<Item>,
+    /// Notifications are paused.
+    pub paused: bool,
+}
+
+impl Default for Desk {
+    fn default() -> Self {
+        Self {
+            dock: None,
+            notch: false,
+            notch_key: None,
+            ask_key: None,
+            ask_before_quitting: true,
+            badge: 0,
+            waiting: vec![],
+            working: vec![],
+            paused: false,
+        }
+    }
+}
+
+/// When to keep the computer awake while agents work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeepAwake {
+    #[default]
+    Off,
+    PluggedIn,
+    Battery,
+    Always,
+}
+
+impl KeepAwake {
+    pub fn applies(self, working: bool, battery: bool) -> bool {
+        working
+            && match self {
+                Self::Off => false,
+                Self::PluggedIn => !battery,
+                Self::Battery => battery,
+                Self::Always => true,
+            }
+    }
+}
+
+/// Settings of this computer, kept beside the app's other files and never synced.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Device {
+    pub keep_awake: KeepAwake,
+    pub window: Option<Rect>,
+    pub maximized: bool,
+    /// The person has been told that closing the window keeps Mercury running.
+    pub closed_before: bool,
+}
+
+/// Messages from the shell to one window.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Signal {
+    /// Open an item that was chosen in the menu bar or on a banner.
+    Show { id: String },
+    Go { route: String },
+    /// Pause notifications: `hour`, `tomorrow`, `always` or `off`.
+    Pause { until: &'static str },
+    /// The window was closed for the first time and Mercury keeps running.
+    Closed,
+    /// Room the window buttons need at the left of the top bar.
+    Inset { left: u32 },
+    Downloaded { path: String, done: bool },
+    /// The notch shortcut was pressed.
+    Toggle,
+    /// The pointer entered or left the part of a floating window that shows something.
+    Pointer { inside: bool, x: f64, y: f64 },
+    /// The quick-ask window opened and has the keyboard.
+    Asked,
+    /// The person looks at Mercury, or no longer does.
+    Front { front: bool },
+    /// Displays were added, removed or changed.
+    Displays,
+}
+
+pub struct Shell {
+    pub home: Home,
+    path: PathBuf,
+    device: Mutex<Device>,
+    saved: Mutex<Device>,
+    desk: Mutex<Desk>,
+    awake: Mutex<Option<Awake>>,
+    surfaces: Mutex<HashMap<String, Surface>>,
+    /// The workspace, a dock chat or quick ask has the keyboard.
+    pub front: AtomicBool,
+    /// How often quick ask was opened.
+    pub asked: AtomicU32,
+}
+
+/// The parts of a floating window that take clicks. Everything else lets them through.
+#[derive(Debug, Default)]
+pub struct Surface {
+    /// Where Mercury put the window.
+    pub frame: Rect,
+    pub parts: Vec<Rect>,
+    /// Where the pointer was last, while it was over one of the parts.
+    pub pointer: Option<(f64, f64)>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Shell {
+    pub fn new(home: Home, path: PathBuf) -> Self {
+        let device: Device =
+            std::fs::read(&path).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+        Self {
+            home,
+            path,
+            saved: Mutex::new(device.clone()),
+            device: Mutex::new(device),
+            desk: Mutex::default(),
+            awake: Mutex::default(),
+            surfaces: Mutex::default(),
+            front: AtomicBool::new(false),
+            asked: AtomicU32::new(0),
+        }
+    }
+
+    pub fn device(&self) -> MutexGuard<'_, Device> {
+        lock(&self.device)
+    }
+
+    pub fn desk(&self) -> MutexGuard<'_, Desk> {
+        lock(&self.desk)
+    }
+
+    pub fn surfaces(&self) -> MutexGuard<'_, HashMap<String, Surface>> {
+        lock(&self.surfaces)
+    }
+
+    /// Writes the device settings when they changed.
+    pub fn save(&self) {
+        let device = self.device().clone();
+        let mut saved = lock(&self.saved);
+        if *saved == device {
+            return;
+        }
+        let written = self.path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
+            let draft = self.path.with_extension("tmp");
+            std::fs::write(&draft, serde_json::to_vec_pretty(&device).unwrap_or_default())?;
+            std::fs::rename(&draft, &self.path)
+        });
+        match written {
+            Ok(()) => *saved = device,
+            Err(error) => tracing::warn!("device settings were not saved: {error}"),
+        }
+    }
+
+    /// Holds the computer awake exactly while the setting asks for it. Returns whether it is held.
+    pub fn settle_power(&self) -> bool {
+        let working = !self.desk().working.is_empty();
+        let battery = macos_bridge::on_battery().unwrap_or(false);
+        let wanted = self.device().keep_awake.applies(working, battery);
+        let mut awake = lock(&self.awake);
+        if !wanted {
+            *awake = None;
+        } else if awake.is_none() {
+            *awake = Awake::hold("Mercury agents are working")
+                .inspect_err(|error| tracing::warn!("the computer may sleep: {error}"))
+                .ok();
+        }
+        awake.is_some()
+    }
+}
+
+pub fn shell(app: &AppHandle) -> tauri::State<'_, Shell> {
+    app.state::<Shell>()
+}
+
+pub fn signal(app: &AppHandle, window: &str, signal: Signal) {
+    if let Err(error) = app.emit_to(EventTarget::webview_window(window), "mercury", signal) {
+        tracing::warn!("{window} was not told: {error}");
+    }
+}
+
+/// Runs `f` on the main thread and waits for its result.
+pub fn on_main<T: Send + 'static>(
+    app: &AppHandle,
+    f: impl FnOnce(&AppHandle) -> T + Send + 'static,
+) -> Result<T, String> {
+    let (send, answer) = std::sync::mpsc::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = send.send(f(&handle));
+    })
+    .map_err(|error| error.to_string())?;
+    answer.recv().map_err(|_| "Mercury is quitting.".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_computer_stays_awake_only_while_agents_work() {
+        use KeepAwake::*;
+        for (setting, plugged, battery) in
+            [(Off, false, false), (PluggedIn, true, false), (Battery, false, true), (Always, true, true)]
+        {
+            assert_eq!(setting.applies(true, false), plugged, "{setting:?} on power");
+            assert_eq!(setting.applies(true, true), battery, "{setting:?} on battery");
+            assert!(!setting.applies(false, false), "{setting:?} at rest");
+        }
+    }
+
+    #[test]
+    fn device_settings_survive_a_restart_and_a_damaged_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("deeper/device.json");
+        let home = || Home::new("http://127.0.0.1:1/".parse().unwrap(), String::new());
+        let shell = Shell::new(home(), path.clone());
+        shell.device().keep_awake = KeepAwake::Always;
+        shell.device().window = Some(Rect { x: 10.0, y: 20.0, width: 900.0, height: 700.0 });
+        shell.save();
+        assert_eq!(*Shell::new(home(), path.clone()).device(), *shell.device());
+        std::fs::write(&path, "{").unwrap();
+        assert_eq!(*Shell::new(home(), path).device(), Device::default());
+    }
+
+    #[test]
+    fn quitting_asks_until_the_interface_says_otherwise() {
+        assert!(Desk::default().ask_before_quitting);
+    }
+}

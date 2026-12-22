@@ -1,0 +1,253 @@
+//! Mercury for Mac: native windows around the local workspace.
+#![forbid(unsafe_code)]
+
+mod browser;
+mod commands;
+mod notices;
+mod server;
+mod shell;
+mod shortcuts;
+mod tray;
+mod windows;
+
+use std::time::{Duration, Instant};
+
+use tauri::path::BaseDirectory;
+use tauri::{App, AppHandle, Manager, RunEvent};
+use tauri_plugin_autostart::MacosLauncher;
+
+use shell::{MAIN, OVERLAYS, Shell, shell};
+
+const CAPABILITIES: [&str; 2] =
+    [include_str!("../capabilities/workspace.json"), include_str!("../capabilities/floating.json")];
+
+/// What a window can do in this build. The interface hides the controls of everything else.
+fn abilities(label: &str) -> Vec<&'static str> {
+    let mac = cfg!(target_os = "macos");
+    if label != MAIN {
+        return if mac { vec!["links", "reveal", "displays"] } else { vec!["links", "reveal"] };
+    }
+    let mut abilities = vec![
+        "dock", "notch", "ask", "menuBar", "shortcuts", "openAtLogin", "links", "reveal", "pickFolder", "browser", "quit",
+    ];
+    if mac || cfg!(target_os = "linux") {
+        abilities.push("notifications");
+    }
+    if mac {
+        abilities.extend(["permissions", "keepAwake", "confirm", "frontApp", "displays", "computerSound"]);
+    }
+    abilities
+}
+
+fn report<E: std::fmt::Display>(what: &str, result: Result<(), E>) {
+    if let Err(error) = result {
+        tracing::warn!("{what}: {error}");
+    }
+}
+
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| windows::show_main(app)))
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(commands::Listening::default())
+        .invoke_handler(tauri::generate_handler![
+            commands::sync,
+            commands::surface,
+            commands::let_go,
+            commands::show_main,
+            commands::toggle_ask,
+            commands::notify,
+            commands::withdraw,
+            commands::permission,
+            commands::ask_permission,
+            commands::permission_settings,
+            commands::computer,
+            commands::open_link,
+            commands::reveal,
+            commands::pick_folder,
+            commands::browse,
+            commands::clear_browser,
+            commands::confirm,
+            commands::front_app,
+            commands::displays,
+            commands::hear_computer,
+            commands::stop_hearing,
+            commands::quit,
+        ])
+        .setup(|app| Ok(start(app)?))
+        .build(tauri::generate_context!())
+        .expect("Mercury could not start");
+    app.run(|app, event| match event {
+        #[cfg(target_os = "macos")]
+        // The dock and notch windows count as visible, so macOS would leave the workspace closed.
+        RunEvent::Reopen { .. } => windows::show_main(app),
+        // Closing the last window leaves Mercury in the menu bar.
+        RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+        RunEvent::Exit => {
+            shell(app).save();
+            app.state::<server::Running>().stop();
+        }
+        _ => {}
+    });
+}
+
+fn start(app: &mut App) -> Result<(), String> {
+    let text = |error: tauri::Error| error.to_string();
+    let handle = app.handle().clone();
+    let ui = app.path().resolve("ui", BaseDirectory::Resource).map_err(text)?;
+    let (home, running) = server::start(ui)?;
+    app.manage(running);
+    for capability in CAPABILITIES {
+        app.add_capability(home.limit(capability)).map_err(text)?;
+    }
+    let settings = app.path().app_config_dir().map_err(text)?.join("device.json");
+    app.manage(Shell::new(home, settings));
+    tray::install(&handle).map_err(text)?;
+    report("notifications", notices::install(&handle));
+    windows::open_main(&handle).map_err(text)?;
+    let quitting = handle.clone();
+    if let Err(error) = macos_bridge::on_quit(move || tray::may_quit(&quitting))
+        && error != macos_bridge::Error::Unsupported
+    {
+        tracing::warn!("quitting from the Dock will not ask first: {error}");
+    }
+    std::thread::spawn(move || watch(&handle));
+    Ok(())
+}
+
+/// Follows the pointer, the displays and the power source.
+fn watch(app: &AppHandle) {
+    let mut displays = String::new();
+    let mut slow = Instant::now();
+    loop {
+        let floating = OVERLAYS.iter().any(|label| app.get_webview_window(label).is_some());
+        // Twenty times a second is as slow as a hover can be without feeling late.
+        std::thread::sleep(Duration::from_millis(if floating { 50 } else { 500 }));
+        if shell::on_main(app, windows::follow_pointer).is_err() {
+            return;
+        }
+        if slow.elapsed() < Duration::from_secs(3) {
+            continue;
+        }
+        slow = Instant::now();
+        let shell = shell(app);
+        shell.settle_power();
+        shell.save();
+        let Ok(now) = shell::on_main(app, |app| format!("{:?}", windows::screens(app))) else { return };
+        if now != displays {
+            if !displays.is_empty() {
+                let _ = shell::on_main(app, |app| report("displays", windows::arrange(app)));
+                for label in [MAIN].iter().chain(&OVERLAYS) {
+                    shell::signal(app, label, shell::Signal::Displays);
+                }
+            }
+            displays = now;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+    use tauri::ipc::{CallbackFn, InvokeBody};
+    use tauri::test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder};
+    use tauri::webview::InvokeRequest;
+    use tauri::{App, WebviewWindow, WebviewWindowBuilder};
+
+    use super::*;
+    use crate::server::Home;
+
+    const OWN: &str = "http://127.0.0.1:47200/#agents";
+
+    /// An app with the real permissions whose commands all answer "reached".
+    fn app() -> App<MockRuntime> {
+        let app = mock_builder()
+            .invoke_handler(|invoke| {
+                invoke.resolver.resolve("reached");
+                true
+            })
+            .build(tauri::generate_context!())
+            .unwrap();
+        let home = Home::new("http://127.0.0.1:47200/".parse().unwrap(), "secret".into());
+        for capability in CAPABILITIES {
+            app.add_capability(home.limit(capability)).unwrap();
+        }
+        app
+    }
+
+    fn window(app: &App<MockRuntime>, label: &str) -> WebviewWindow<MockRuntime> {
+        WebviewWindowBuilder::new(app, label, Default::default()).build().unwrap()
+    }
+
+    fn call(window: &WebviewWindow<MockRuntime>, page: &str, command: &str) -> Result<(), Value> {
+        let request = InvokeRequest {
+            cmd: command.into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: page.parse().unwrap(),
+            body: InvokeBody::default(),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.into(),
+        };
+        get_ipc_response(window, request).map(drop)
+    }
+
+    fn commands() -> Vec<String> {
+        let build = include_str!("../build.rs");
+        let list = build.split("= &[").nth(1).unwrap().split("];").next().unwrap();
+        list.split(',').map(|name| name.trim().trim_matches('"').to_string()).filter(|name| !name.is_empty()).collect()
+    }
+
+    #[test]
+    fn the_workspace_reaches_its_commands_and_floating_windows_only_theirs() {
+        let app = app();
+        let (main, dock) = (window(&app, "main"), window(&app, "dock"));
+        for command in ["sync", "notify", "pick_folder", "browse", "confirm", "quit", "open_link"] {
+            assert_eq!(call(&main, OWN, command), Ok(()), "{command}");
+        }
+        for command in ["surface", "let_go", "show_main", "open_link", "reveal"] {
+            assert_eq!(call(&dock, OWN, command), Ok(()), "{command}");
+        }
+        for command in ["sync", "notify", "pick_folder", "browse", "clear_browser", "confirm", "hear_computer", "quit"] {
+            assert!(call(&dock, OWN, command).is_err(), "{command}");
+        }
+        assert!(call(&main, OWN, "surface").is_err());
+    }
+
+    #[test]
+    fn no_page_from_elsewhere_reaches_a_command() {
+        let app = app();
+        let main = window(&app, "main");
+        for page in ["http://127.0.0.1:47201/", "http://localhost:47200/", "https://example.com/", "tauri://localhost/"] {
+            for command in commands() {
+                assert!(call(&main, page, &command).is_err(), "{command} from {page}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_agent_browser_reaches_nothing_even_on_our_own_address() {
+        let app = app();
+        let browser = window(&app, "web-5f0c6f3c8f6b4c2f9d5d0f6f5a1b2c3d");
+        for command in commands().iter().map(String::as_str).chain(["plugin:event|listen", "plugin:window|close"]) {
+            assert!(call(&browser, OWN, command).is_err(), "{command}");
+            assert!(call(&browser, "https://example.com/", command).is_err(), "{command}");
+        }
+    }
+
+    #[test]
+    fn every_command_is_granted_to_some_window() {
+        let granted = CAPABILITIES.join("");
+        for command in commands() {
+            assert!(granted.contains(&format!("\"allow-{}\"", command.replace('_', "-"))), "{command}");
+        }
+    }
+}

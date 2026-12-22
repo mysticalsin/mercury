@@ -25,6 +25,7 @@ impl Drop for Program {
 fn command(home: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_local-brain"));
     command.args(args).env("HOME", home).env_remove("XDG_DATA_HOME").env_remove("MERCURY_LAUNCH_TOKEN");
+    command.env_remove("MERCURY_STATE_DIR");
     command.env_remove("MERCURY_OLLAMA_MODELS").current_dir(home).stdout(Stdio::piped());
     command
 }
@@ -150,7 +151,7 @@ async fn serve_offers_the_workspace_next_to_the_vault() {
     assert_eq!(health["mcpEndpoint"], format!("{base}/mcp"));
     assert_eq!(program.session().await["user"]["name"], "You");
     assert_eq!(client().get(format!("{base}/api/session")).send().await.unwrap().status(), 401);
-    assert!(home.path().join(".local/share/mercury/workspace.sqlite").exists());
+    assert!(home.path().join(".local/share/dev.rain.mercury/workspace.sqlite").exists());
     let inside = |folder: &Path| -> bool {
         fs::read_dir(folder).unwrap().flatten().any(|f| f.file_name().to_string_lossy().contains("sqlite"))
     };

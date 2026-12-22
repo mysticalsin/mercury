@@ -11,15 +11,17 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use clap::Args;
 use crew_core::web::validate_address;
 use crew_core::{Config, Error, Result, model_status, valid, workspaces};
-use directories::{ProjectDirs, UserDirs};
+use directories::UserDirs;
 use regex::Regex;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::json;
 use tokio::net::TcpListener;
+use workspace_core::WorkspaceVault;
 
 use super::models::Providers;
-use super::{CrewState, router};
+use super::{CrewState, behind_sign_in, router};
 use crate::llm::open_registry;
+use crate::{AppState, build_router};
 
 #[derive(Args, Debug)]
 pub struct Flags {
@@ -149,27 +151,71 @@ fn holds(folder: &Path, file: &Path) -> bool {
 
 /// Where `serve` keeps the workspace. A synced vault would copy it while it is in use.
 pub(crate) fn workspace_file(vault: &Path) -> Result<PathBuf> {
-    let dirs = ProjectDirs::from("dev", "rain", "mercury");
-    let dirs = dirs.ok_or_else(|| Error::new(500, "The application support folder is unavailable."))?;
-    let file = dirs.data_local_dir().join("workspace.sqlite");
+    let file = workspace_core::state::base_dir().join("workspace.sqlite");
     valid(!holds(vault, &file), "Choose a vault outside the application support folder.")?;
     Ok(file)
 }
 
-/// The workspace routes for `serve`, next to the vault routes.
-pub fn beside_vault(vault: &Path, port: u16, ui: Option<PathBuf>) -> Result<(CrewState, Router, String)> {
-    let config = Config {
-        models: RwLock::new(models()),
-        user: workspaces::LOCAL.into(),
-        vault: Some(vault.to_path_buf()),
-        ..Config::default()
-    };
-    let token = token()?;
-    let state = CrewState::open(workspace_file(vault)?, config, port, &token)?;
-    Ok((state.clone(), router(state, ui), token))
+pub type Outcome = std::result::Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+/// Everything Mercury serves from one port.
+pub struct Mercury {
+    app: Router,
+    state: CrewState,
+    providers: Arc<Providers>,
+    token: String,
 }
 
-pub async fn run(flags: Flags, vault: Option<PathBuf>) -> std::result::Result<(), Box<dyn std::error::Error>> {
+impl Mercury {
+    /// The workspace, the vault and the interface behind one sign-in. `port` is the one already bound.
+    pub fn open(vault: WorkspaceVault, program: String, port: u16, ui: Option<PathBuf>) -> Result<Self> {
+        let config = Config {
+            models: RwLock::new(models()),
+            user: workspaces::LOCAL.into(),
+            vault: Some(vault.root().to_path_buf()),
+            ..Config::default()
+        };
+        let token = token()?;
+        let state = CrewState::open(workspace_file(vault.root())?, config, port, &token)?;
+        let vault = AppState::new(vault, program, format!("http://127.0.0.1:{port}"));
+        let providers = Providers::new({
+            let vault = vault.clone();
+            move || vault.registry()
+        });
+        let app = behind_sign_in(&state, build_router(vault, None)).merge(router(state.clone(), ui));
+        Ok(Self { app, state, providers, token })
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// Serves until `stop` resolves, then lets the background work end.
+    pub async fn serve(self, listener: TcpListener, stop: impl Future<Output = ()> + Send + 'static) -> Outcome {
+        let Self { app, state, providers, .. } = self;
+        let background = state.start(providers.clone());
+        let store = state.store.clone();
+        tokio::spawn(async move { providers.refresh(&store.config).await });
+        let stop = async move {
+            stop.await;
+            // Streams end here, so the server does not wait for them.
+            state.close();
+        };
+        let served = axum::serve(listener, app).with_graceful_shutdown(stop).await;
+        tokio::task::spawn_blocking(move || background.stop()).await?;
+        Ok(served?)
+    }
+
+    /// Prints the address to open and serves until the process is asked to stop.
+    pub async fn serve_process(self, listener: TcpListener) -> Outcome {
+        let port = listener.local_addr()?.port();
+        println!("{}", json!({"url": format!("http://127.0.0.1:{port}/?k={}", self.token)}));
+        self.serve(listener, stopped()).await
+    }
+}
+
+/// The workspace without a vault.
+pub async fn run(flags: Flags, vault: Option<PathBuf>) -> Outcome {
     let db = match flags.db.clone() {
         Some(path) => path,
         None => home().map_err(|error| error.message)?.join(".mercury-local/workspace.sqlite"),
@@ -182,31 +228,8 @@ pub async fn run(flags: Flags, vault: Option<PathBuf>) -> std::result::Result<()
     let port = listener.local_addr()?.port();
     let token = token().map_err(|error| error.message)?;
     let state = CrewState::open(db, config, port, &token).map_err(|error| error.message)?;
-    serve(listener, router(state.clone(), flags.ui_dir), state, providers, &token).await
-}
-
-/// Serve until the process is asked to stop. Prints the address to open once requests are answered.
-pub async fn serve(
-    listener: TcpListener,
-    app: Router,
-    state: CrewState,
-    providers: Arc<Providers>,
-    token: &str,
-) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let background = state.start(providers.clone());
-    let store = state.store.clone();
-    tokio::spawn(async move { providers.refresh(&store.config).await });
-    let port = listener.local_addr()?.port();
-    println!("{}", json!({"url": format!("http://127.0.0.1:{port}/?k={token}")}));
-    let closing = state.clone();
-    let stop = async move {
-        stopped().await;
-        // Streams end here, so the server does not wait for them.
-        closing.close();
-    };
-    let served = axum::serve(listener, app).with_graceful_shutdown(stop).await;
-    tokio::task::spawn_blocking(move || background.stop()).await?;
-    Ok(served?)
+    let app = router(state.clone(), flags.ui_dir);
+    Mercury { app, state, providers, token }.serve_process(listener).await
 }
 
 async fn stopped() {

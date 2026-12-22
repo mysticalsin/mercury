@@ -1,3 +1,4 @@
+import {floats,outside} from './native-host.js'
 import {pruneDrafts,restoreDrafts,reconcileDrafts} from './session-drafts.js'
 import {useZone} from './time.js'
 import {api,root} from './api.js'
@@ -150,7 +151,7 @@ async function install(wid, reset=false, background=false) {
   }
   if(!s.ws.personal.notch)s.notch=false
   if (s.float && (!get(s.float) || get(s.float).archived || !s.ws.personal.dock)) s.float=''
-  if(window.mercuryCompanion && !s.ws.personal.dock) {
+  if(window.mercuryCompanion && !floats && !s.ws.personal.dock) {
     window.mercuryCompanion.close()
     return
   }
@@ -257,7 +258,7 @@ export async function switchWorkspace(wid, preserve=false) {
     s.archive=session.archive
     pruneDrafts(session)
     lastUser=session.user.revision
-    if(companion && !s.session.workspaces.some(w=>w.id===companion.workspace))return companion.close()
+    if(companion?.workspace && !s.session.workspaces.some(w=>w.id===companion.workspace))return companion.close()
     let selected
     try{selected=localStorage.getItem(localKey())}catch{}
     const key=companion?.workspace || [wid,selected].find(id=>s.session.workspaces.some(w=>w.id===id))
@@ -300,7 +301,7 @@ async function check() {
   if(document.hidden){
     if(performance.now()<nextHiddenCheck)return
     // Check session revocation even when desktop notices are off.
-    nextHiddenCheck=performance.now()+(s.ws?.personal.banners?4500:20000)
+    nextHiddenCheck=performance.now()+(s.ws?.personal.banners||outside?4500:20000)
   }
   checking=true
   const generation=epoch
@@ -351,6 +352,10 @@ on('pref',key=>{
   return preference(group,{[k]:value})
 })
 window.addEventListener('hashchange',applyRoute)
+// The workspace was switched in the main window.
+window.addEventListener('storage',event=>{
+  if(floats && s.session && event.key===localKey() && event.newValue!==s.ws?.id)switchWorkspace(event.newValue)
+})
 window.addEventListener('online',()=>s.ws?check():start(renderer))
 window.addEventListener('offline',()=>offline(true))
 document.addEventListener('visibilitychange',check)

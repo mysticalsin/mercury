@@ -1,0 +1,170 @@
+//! The loopback server behind every Mercury window.
+
+use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use local_brain_server::crew::launch::Mercury;
+use tauri::Url;
+use tauri::async_runtime::JoinHandle;
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use workspace_core::WorkspaceVault;
+
+/// Where the interface lives. Only pages from here may call the commands of this app.
+#[derive(Clone, Debug)]
+pub struct Home {
+    base: Url,
+    token: String,
+}
+
+impl Home {
+    pub fn new(base: Url, token: String) -> Self {
+        Self { base, token }
+    }
+
+    /// The address a window opens. The server swaps the token for a cookie.
+    pub fn entry(&self) -> Url {
+        let mut url = self.base.clone();
+        url.query_pairs_mut().clear().append_pair("k", &self.token);
+        url
+    }
+
+    pub fn owns(&self, url: &Url) -> bool {
+        url.origin() == self.base.origin()
+    }
+
+    /// Capability files name `http://127.0.0.1:*`. Commands get the one port that is really ours.
+    pub fn limit(&self, capability: &str) -> String {
+        let origin = self.base.origin().ascii_serialization();
+        capability.replace("http://127.0.0.1:*", &origin)
+    }
+}
+
+/// The server inside this app.
+pub struct Running(Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>>);
+
+impl Running {
+    /// Lets running work save its state. The app does not wait for longer than a few seconds.
+    pub fn stop(&self) {
+        let Some((stop, served)) = self.0.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+        let _ = stop.send(());
+        let ended = async { tokio::time::timeout(Duration::from_secs(5), served).await };
+        if tauri::async_runtime::block_on(ended).is_err() {
+            tracing::warn!("the local server did not stop in time");
+        }
+    }
+}
+
+pub fn start(ui: PathBuf) -> Result<(Home, Running), String> {
+    match development()? {
+        Some(base) => Ok((Home::new(base, uuid::Uuid::new_v4().simple().to_string()), Running(Mutex::new(None)))),
+        None => serve(ui, vault()),
+    }
+}
+
+fn serve(ui: PathBuf, vault_path: PathBuf) -> Result<(Home, Running), String> {
+    let vault = WorkspaceVault::open_or_init(&vault_path, "Mercury")
+        .map_err(|error| format!("Mercury can’t open its folder {}: {error}", vault_path.display()))?;
+    tauri::async_runtime::block_on(async {
+        // Other apps on this Mac are set up with this port, so another one is the last resort.
+        let listener = match TcpListener::bind("127.0.0.1:47200").await {
+            Ok(listener) => listener,
+            Err(_) => TcpListener::bind("127.0.0.1:0").await.map_err(|error| error.to_string())?,
+        };
+        let address = listener.local_addr().map_err(|error| error.to_string())?;
+        let program = std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_default();
+        let mercury = Mercury::open(vault, program, address.port(), Some(ui)).map_err(|error| error.message)?;
+        let base = Url::parse(&format!("http://{address}/")).map_err(|error| error.to_string())?;
+        let home = Home::new(base, mercury.token().into());
+        let (stop, stopped) = oneshot::channel::<()>();
+        let served = tauri::async_runtime::spawn(async move {
+            if let Err(error) = mercury.serve(listener, async { drop(stopped.await) }).await {
+                tracing::error!("the local server stopped: {error}");
+            }
+        });
+        Ok((home, Running(Mutex::new(Some((stop, served))))))
+    })
+}
+
+/// Development builds can show an interface that another local server hosts.
+fn development() -> Result<Option<Url>, String> {
+    let Some(address) = std::env::var("MERCURY_DEV_URL").ok().filter(|_| cfg!(debug_assertions)) else {
+        return Ok(None);
+    };
+    match Url::parse(&address) {
+        Ok(url) if url.scheme() == "http" && url.host_str() == Some("127.0.0.1") => Ok(Some(url)),
+        _ => Err("MERCURY_DEV_URL has to start with http://127.0.0.1:".into()),
+    }
+}
+
+fn vault() -> PathBuf {
+    std::env::var_os("MERCURY_VAULT").map(PathBuf::from).unwrap_or_else(|| {
+        directories::UserDirs::new().map_or_else(|| PathBuf::from("Mercury"), |dirs| dirs.home_dir().join("Mercury"))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    use super::*;
+
+    #[test]
+    fn the_bundled_interface_is_served_to_this_computer_only() {
+        let (ui, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(ui.path().join("index.html"), "<title>Mercury</title>").unwrap();
+        let (home, running) = serve(ui.path().into(), vault.path().join("Mercury")).unwrap();
+        let host = format!("127.0.0.1:{}", home.base.port().unwrap());
+        let get = |name: &str, path: &str| {
+            let mut stream = TcpStream::connect(&host).unwrap();
+            let token = &home.token;
+            write!(stream, "GET {path} HTTP/1.1\r\nHost: {name}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n").unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).unwrap();
+            answer
+        };
+        let page = get(&host, "/");
+        assert!(page.starts_with("HTTP/1.1 200") && page.ends_with("<title>Mercury</title>"), "{page}");
+        assert!(get(&host, "/api/session").contains("\"name\":\"You\""), "the workspace is there");
+        assert!(get(&host, "/api/overview").contains("\"notes\""), "and so is the vault");
+        assert!(get("example.com", "/").starts_with("HTTP/1.1 403"), "a website may not reach it through its own name");
+        running.stop();
+        assert!(TcpStream::connect(&host).is_err(), "nothing is left running");
+        running.stop();
+    }
+
+    fn home() -> Home {
+        Home::new(Url::parse("http://127.0.0.1:47200/").unwrap(), "secret".into())
+    }
+
+    #[test]
+    fn a_window_opens_with_the_token() {
+        assert_eq!(home().entry().as_str(), "http://127.0.0.1:47200/?k=secret");
+    }
+
+    #[test]
+    fn only_the_exact_origin_is_home() {
+        let owns = |url: &str| home().owns(&Url::parse(url).unwrap());
+        assert!(owns("http://127.0.0.1:47200/anything#agents"));
+        assert!(owns("blob:http://127.0.0.1:47200/6f1c"));
+        for other in [
+            "http://127.0.0.1:47201/",
+            "https://127.0.0.1:47200/",
+            "http://localhost:47200/",
+            "http://127.0.0.1.example.com:47200/",
+            "http://127.0.0.1@example.com/",
+            "file:///etc/passwd",
+            "data:text/html,hi",
+        ] {
+            assert!(!owns(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn capabilities_name_the_running_port() {
+        let limited = home().limit(r#"{"urls":["http://127.0.0.1:*"]}"#);
+        assert_eq!(limited, r#"{"urls":["http://127.0.0.1:47200"]}"#);
+    }
+}

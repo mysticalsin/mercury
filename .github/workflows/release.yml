@@ -1,4 +1,4 @@
-name: Release Desktop & CLI
+name: Release
 
 on:
   push:
@@ -10,21 +10,17 @@ permissions:
   contents: write
 
 jobs:
-  tauri-desktop:
-    name: Build Rain Local Brain Desktop (${{ matrix.platform }})
+  mac-app:
+    name: Mercury for Mac (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
-            args: "--target aarch64-apple-darwin"
-          - platform: macos-latest
-            args: "--target x86_64-apple-darwin"
-          - platform: windows-latest
-            args: ""
-          - platform: ubuntu-22.04
-            args: ""
-    runs-on: ${{ matrix.platform }}
+          - name: Apple silicon
+            target: aarch64-apple-darwin
+          - name: Intel
+            target: x86_64-apple-darwin
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -38,33 +34,68 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.target }}
 
-      - name: Install Linux WebKitGTK dependencies
-        if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf cmake libclang-dev
-
-      - name: Install desktop frontend dependencies
+      - name: Install the interface packages
         working-directory: apps/desktop
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
-      - name: Build Tauri v2 desktop installers
+      - name: Look for the Apple secrets
+        id: apple
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/apple-secrets.sh >> "$GITHUB_OUTPUT"
+
+      - name: Build, sign and notarize
+        if: steps.apple.outputs.signed == 'true'
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: Developer ID Application
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          projectPath: apps/desktop
+          tagName: ${{ github.ref_name }}
+          releaseName: Mercury ${{ github.ref_name }}
+          releaseBody: Mercury for Mac. Needs macOS 14 or later. Signed and notarized by Apple.
+          releaseDraft: true
+          args: --target ${{ matrix.target }}
+
+      - name: Check the signature and the notarization
+        if: steps.apple.outputs.signed == 'true'
+        run: |
+          app="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos/Mercury.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          spctl --assess --type execute --verbose=2 "$app"
+          xcrun stapler validate "$app"
+
+      - name: Build without a signature
+        if: steps.apple.outputs.signed != 'true'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: apps/desktop
           tagName: ${{ github.ref_name }}
-          releaseName: "Rain Local Brain ${{ github.ref_name }}"
-          releaseBody: "Native Rain Local Brain desktop installers for macOS (.dmg), Windows (.msi / .exe), and Linux (.AppImage / .deb), plus standalone Rust CLI."
+          releaseName: Mercury ${{ github.ref_name }} (unsigned)
+          releaseBody: |
+            Mercury for Mac. Needs macOS 14 or later.
+
+            This build is unsigned. macOS blocks it the first time it is opened. To open it, go to System Settings, Privacy & Security, and choose Open Anyway.
           releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+          prerelease: true
+          args: --target ${{ matrix.target }}
 
   cli-binaries:
-    name: Build Standalone Rust CLI (${{ matrix.target }})
+    name: Command line tool (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:

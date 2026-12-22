@@ -213,11 +213,11 @@ function runCard(j,kind) {
     </div>`:''}
   </article>`
 }
-export function messages(thread,kind='main') {
+export function messages(thread,kind='main',since=0) {
   const target=get(thread.target)
   let last=dayLabel(target.created)
-  const records=[...all('todo'),...all('roomTask')].filter(t=>t.thread===thread.id)
-  const turns=jobs(thread.id)
+  const records=[...all('todo'),...all('roomTask')].filter(t=>t.thread===thread.id&&t.created>=since)
+  const turns=jobs(thread.id).filter(j=>j.created>=since)
   if(records.length)turns.push(...records)
   if(records.length)turns.sort((a,b)=>a.created-b.created)
   const history=turns.map(j=>{

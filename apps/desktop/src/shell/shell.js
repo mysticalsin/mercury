@@ -49,7 +49,7 @@ function workspaceButton() {
   return button(`${logo?`<img src="${h(logo)}" class="logo" alt="">`:mark()}<span class="clip">${h(s.ws.name)}</span>${icon('ChevronDown',13)}`,'switcher','','workspace','aria-haspopup="menu"')
 }
 function top() {
-  return `<header class="top">${workspaceButton()}${button(`${icon('Search',14)}<span>Search or ask Mercury</span><kbd>⌘K</kbd>`,'search','','omni','aria-keyshortcuts="Meta+k Control+k"')}${s.offline?button(icon('WifiOff')+' Offline · Retry','retry','','btn danger'):''}</header>`
+  return `<header class="top" data-tauri-drag-region="deep">${workspaceButton()}${button(`${icon('Search',14)}<span>Search or ask Mercury</span><kbd>⌘K</kbd>`,'search','','omni','aria-keyshortcuts="Meta+k Control+k"')}${s.offline?button(icon('WifiOff')+' Offline · Retry','retry','','btn danger'):''}</header>`
 }
 function navigation() {
   return `<nav class="nav-rail" aria-label="Main">
