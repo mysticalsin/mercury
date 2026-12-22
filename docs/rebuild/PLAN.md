@@ -18,6 +18,10 @@ Mercury opens as the workspace designed in `agently-copy`: the same frame, geome
 | A failed model call is reported. It never switches model silently | A hidden fallback is a false answer |
 | Model downloads always ask first | An earlier app pulled 3.58 GB on every launch |
 | Speech recognition runs in Rust, outside the window process | Browser speech recognition uses a cloud service and has exhausted window memory before |
+| Embed `promptadvisers/hover` (MIT) as a library with its own window switched off | It is Rust, has a `desktop` feature that can be left out, and already gates each action. Its shopping, phone companion and separate console are not part of Mercury unless asked for |
+| Hover is the second crate allowed to contain unsafe code | Its Mac control layer is Objective-C and FFI. This is an exception to `AGENTS.md` section 1 and needs the owner's approval before release |
+| One SQLite version for the whole build | Hover uses rusqlite 0.44 and Mercury 0.37. Cargo links only one, so Mercury moves up |
+| The Rain mark is a source file. No setting changes it | Owner's requirement |
 | In-app update stays hidden until builds are signed | Updating an unsigned Mac app cannot complete |
 
 ## Not offered, because each needs a hosted service Mercury does not have
@@ -28,8 +32,9 @@ Cloud computer, live multi-person sync, iPhone companion, Slack bot, credits and
 
 1. **Foundations.** Shell, people and settings, job engine, model providers, app directory, voice, Mac shell, Mercury core repairs. Gate: `cargo test --workspace`, desktop checks, shell interface tests.
 2. **Features.** Knowledge, sources, rooms, planning, files and money, marketplace, agent runs with tools, Mercury section. Gate: each feature's reference tests pass on the Rust server.
-3. **Integration.** Native windows, connected apps, meetings end to end, everything that says "Soon".
-4. **Proof.** A crawler presses every enabled control on every page and fails on no effect, console errors or 4xx/5xx. Independent reviews for security, correctness and parity. Fix and repeat.
+3. **Mercury.** Every 0.2.0 feature in the Field Guide, dictation, spoken answers, hover for desktop control, and the look and motion measured from the owner's recordings.
+4. **Integration.** Native windows, connected apps, meetings end to end, everything that says "Soon".
+5. **Proof.** Haiku agents use the app end to end as a person would, one agent per area, and every failure is fixed and tested again. That pass is the definition of done. A crawler also presses every enabled control on every page and fails on no effect, console errors or 4xx/5xx. Independent reviews for security, correctness and parity. Fix and repeat.
 
 Status per requirement is in [PARITY.md](PARITY.md). Interfaces between builders are in [CONTRACTS.md](CONTRACTS.md).
 

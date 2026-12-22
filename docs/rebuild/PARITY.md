@@ -524,3 +524,15 @@ Their source code is not on `main`, so these are built from the guide.
 | G-CLI | #mind/tools | Run a local program or stdio MCP tool with an approval for every launch and exact inputs shown | open | |
 | G-Enterprise | #mind/enterprise | Inspect locally, cloud privacy preview, submit or discard each department copy, submission history | open | |
 | G-Canvas | #mind/canvas | GenUI Canvas and View together for selected people or projects | open | |
+
+## Hover, voice and look
+
+| ID | Where | What must work | Status | Evidence |
+| --- | --- | --- | --- | --- |
+| H-Control | system | Control the desktop by voice or text through hover: find the control, check the action, ask before anything risky, show what changed | open | |
+| H-Private | system | Hover never reads password managers, private browser windows or locked notes, and stops at once when told | open | |
+| H-Speak | everywhere | Spoken answers: Mercury reads a reply aloud, with stop and voice choice | open | |
+| H-Dictate | system | Dictation into any app through the same speech engine as Hold to talk | open | |
+| D-Palette | everywhere | Dark background and grays from the current Mercury palette on the reference layout | open | |
+| D-Motion | everywhere | Transitions and animations match the owner’s recordings, and respect Reduce Motion | open | |
+| D-Logo | everywhere | Rain logo in window, menu bar, onboarding and app icon, replaceable only in the source | open | |
