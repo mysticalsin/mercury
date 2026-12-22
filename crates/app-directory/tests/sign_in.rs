@@ -198,6 +198,25 @@ async fn unsafe_metadata_stops_the_sign_in() {
 }
 
 #[tokio::test]
+async fn metadata_of_a_neighbour_on_the_same_host_is_refused() {
+    let vendor = Vendor::start(Era::Modern).await;
+    let dir = tempfile::tempdir().unwrap();
+    let apps = vendor.apps(dir.path());
+    let nothing = values(&[]);
+    let connect = || apps.connect("me", "Acme Desk", "mcp", &nothing);
+    // A token issued for the neighbour would end up at this server.
+    for neighbour in ["/neighbour/mcp", "/mc", "/mcp/deeper"] {
+        vendor.mock().resource = Some(format!("{}{neighbour}", vendor.base));
+        let error = connect().await.unwrap_err();
+        assert!(error.to_string().contains("another address"), "{error}");
+    }
+    assert!(vendor.mock().registered.is_empty());
+    // A server may describe its whole host.
+    vendor.mock().resource = Some(vendor.base.clone());
+    opened(connect().await.unwrap());
+}
+
+#[tokio::test]
 async fn a_remote_server_cannot_point_the_sign_in_at_this_computer() {
     let vendor = Vendor::start(Era::Modern).await;
     let http = Http::new("test", Limits::new(3, 100_000)).unwrap();
@@ -628,6 +647,35 @@ async fn on_device_only_refuses_every_remote_way_in() {
             .await
             .is_ok()
     );
+}
+
+#[tokio::test]
+async fn on_device_only_keeps_a_local_server_from_signing_in_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    for elsewhere in [
+        "authorization_servers",
+        "registration_endpoint",
+        "authorization_endpoint",
+        "token_endpoint",
+    ] {
+        let vendor = Vendor::start(Era::Modern).await;
+        vendor.mock().elsewhere = Some(elsewhere);
+        let apps = vendor.apps_with(dir.path(), Arc::new(AtomicBool::new(true)));
+        let address = format!("{}/mcp", vendor.base);
+        let error = match apps.add_server("me", "Near", &address, None).await {
+            Err(error) => error,
+            Ok(started) => {
+                let sign_in = opened(started);
+                assert!(sign_in.url.starts_with(&vendor.base), "{elsewhere}");
+                browse(&sign_in.url).await;
+                apps.finish("me", &sign_in.id).await.unwrap_err()
+            }
+        };
+        assert!(
+            matches!(error, Error::OnDeviceOnly(_)),
+            "{elsewhere}: {error}"
+        );
+    }
 }
 
 /// Sign-in against the example server in the official TypeScript SDK, which accepts only tokens issued for its own address.

@@ -196,3 +196,22 @@ fn apis_where_get_can_act_name_their_reads() {
         );
     }
 }
+
+/// These vendors let only clients they know register themselves, or none at all.
+#[test]
+fn vendors_that_admit_only_known_clients_ask_for_the_persons_own() {
+    for name in ["Dropbox", "Salesforce", "X (Twitter)"] {
+        let method = &Catalog::built_in().app(name).unwrap().methods[0];
+        assert!(
+            matches!(
+                method.auth,
+                Auth::Oauth {
+                    own_client: true,
+                    ..
+                }
+            ),
+            "{name}"
+        );
+        assert!(method.note.as_ref().unwrap().contains(":47219/callback"));
+    }
+}

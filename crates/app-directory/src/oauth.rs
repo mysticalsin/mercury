@@ -201,7 +201,7 @@ pub async fn discover(http: &Http, server: &Url, challenge: &str) -> Result<Opti
         }));
     };
     let named = known(&resource, "resource").unwrap_or_else(|| server.to_string());
-    if parse(&named)?.origin() != server.origin() {
+    if !covers(&parse(&named)?, server) {
         return refuse(format!(
             "{} describes a sign-in for another address, so Mercury stopped.",
             server.host_str().unwrap_or("This server")
@@ -228,6 +228,15 @@ pub async fn discover(http: &Http, server: &Url, challenge: &str) -> Result<Opti
         resource: Some(named),
         scopes,
     }))
+}
+
+/// RFC 9728: metadata counts only for the address it names. Many servers name a path above theirs.
+fn covers(resource: &Url, server: &Url) -> bool {
+    let below = server
+        .path()
+        .strip_prefix(resource.path().trim_end_matches('/'));
+    resource.origin() == server.origin()
+        && below.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 async fn metadata(http: &Http, issuer: &str, local: bool) -> Result<Option<Server>> {

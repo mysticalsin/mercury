@@ -229,6 +229,68 @@ async fn a_secret_in_the_address_never_shows() {
 }
 
 #[tokio::test]
+async fn an_explanation_never_repeats_the_credential() {
+    let (vendor, dir, apps, keyed) = keyed("key").await;
+    let signed = signed_in(&apps, "mcp").await;
+    vendor.mock().chatty = true;
+    let mut words = Vec::new();
+    for id in [&keyed.id, &signed.id] {
+        words.push(apps.check("me", id).await.unwrap().error.unwrap());
+        let file = dir.path().join(format!(".rain/connections/{id}.json"));
+        words.push(std::fs::read_to_string(file).unwrap());
+    }
+    // Renewing the sign-in fails too, with the renewal token in the explanation.
+    vendor.mock().access.clear();
+    words.push(
+        apps.call("me", &signed.id, "acme_desk_2__look", &json!({}))
+            .await
+            .unwrap_err()
+            .to_string(),
+    );
+    for (method, given) in [
+        ("key", values(&[("token", KEY)])),
+        (
+            "client",
+            values(&[("client_id", "own"), ("client_secret", "own-secret")]),
+        ),
+    ] {
+        let error = apps.connect("me", "Acme Desk", method, &given).await;
+        words.push(error.unwrap_err().to_string());
+    }
+    for text in words {
+        assert!(text.contains("[hidden]"), "{text}");
+        for secret in [KEY, "access-token", "refresh-token", "own-secret"] {
+            assert!(!text.contains(secret), "{text}");
+        }
+    }
+}
+
+/// Not a test of its own: the next one starts this binary again behind a proxy that does not exist.
+#[tokio::test]
+async fn behind_a_proxy() {
+    if std::env::var("BEHIND_A_PROXY").is_ok() {
+        keyed("key").await;
+    }
+}
+
+#[test]
+fn a_request_to_this_computer_never_goes_through_a_proxy() {
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "behind_a_proxy"])
+        .env("BEHIND_A_PROXY", "1")
+        .env("http_proxy", "http://127.0.0.1:9")
+        .env_remove("no_proxy")
+        .env_remove("NO_PROXY")
+        .output()
+        .unwrap();
+    let words = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && words.contains("1 passed"),
+        "{words}"
+    );
+}
+
+#[tokio::test]
 async fn credentials_inside_a_form() {
     let vendor = Vendor::start(Era::Modern).await;
     let dir = tempfile::tempdir().unwrap();
