@@ -29,6 +29,11 @@ pub fn truthy(value: &Value) -> bool {
     }
 }
 
+/// The first `count` characters.
+pub fn clip(text: &str, count: usize) -> String {
+    text.chars().take(count).collect()
+}
+
 impl Entry {
     pub fn get(&self, key: &str) -> &Value {
         self.data.get(key).unwrap_or(&NULL)

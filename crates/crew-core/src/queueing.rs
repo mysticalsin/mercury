@@ -1,0 +1,170 @@
+//! Admission to the local run queue. A transaction reserves slots in submission order.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use rusqlite::Connection;
+use serde_json::Value;
+
+use crate::{Config, Ctx, Module, Result, jobs, now};
+
+/// Running jobs per person across every workspace in the file.
+pub const LIMIT: i64 = 3;
+
+pub static MODULE: Module =
+    Module { name: "queueing", present: Some(|ctx, items| describe(ctx, items)), ..Module::NONE };
+
+struct Row {
+    id: String,
+    owner: String,
+    workspace: String,
+    /// The room, or the thread outside a room. It answers one request at a time.
+    place: String,
+    in_room: bool,
+    phase: String,
+    parent: String,
+    host: String,
+    ceiling: i64,
+}
+
+/// Avoids loading message bodies just to compute readiness. A shared room explicitly set to
+/// Local counts against its host, including the cards of a coordinating job. Authority stays
+/// with the requester and the room's normal decision checks.
+fn entries(db: &Connection, status: &str) -> Result<Vec<Row>> {
+    let mut statement = db.prepare_cached(
+        "SELECT j.id, j.owner, j.workspace, COALESCE(json_extract(j.data,'$.thread'),''), \
+         COALESCE(json_extract(j.data,'$.room'),''), COALESCE(json_extract(j.data,'$.phase'),''), \
+         COALESCE(json_extract(j.data,'$.parentJob'),''), \
+         CASE WHEN json_extract(r.data,'$.location')='Local' AND json_extract(r.data,'$.shared') \
+         THEN r.owner ELSE j.owner END, COALESCE(json_extract(w.options,'$.parallel'),3) \
+         FROM entries j JOIN members m ON m.workspace=j.workspace AND m.address=j.owner \
+         JOIN workspaces w ON w.id=j.workspace \
+         LEFT JOIN entries r ON r.id=json_extract(j.data,'$.room') AND r.workspace=j.workspace AND r.kind='room' \
+         WHERE j.kind='job' AND json_extract(j.data,'$.status')=? ORDER BY j.created,j.rowid",
+    )?;
+    let rows = statement.query_map([status], |r| {
+        let (thread, room): (String, String) = (r.get(3)?, r.get(4)?);
+        Ok(Row {
+            id: r.get(0)?,
+            owner: r.get(1)?,
+            workspace: r.get(2)?,
+            in_room: !room.is_empty(),
+            place: if room.is_empty() { thread } else { room },
+            phase: r.get(5)?,
+            parent: r.get(6)?,
+            host: r.get(7)?,
+            ceiling: r.get(8)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[derive(Default)]
+struct Slots {
+    conversations: HashMap<String, String>,
+    coordinators: HashSet<String>,
+    people: HashMap<String, i64>,
+    local: HashMap<(String, String), i64>,
+}
+
+impl Slots {
+    fn new(db: &Connection) -> Result<Self> {
+        let mut slots = Self::default();
+        for row in entries(db, "running")? {
+            slots.reserve(&row);
+        }
+        Ok(slots)
+    }
+
+    fn reserve(&mut self, row: &Row) {
+        // A parent keeps its room while waiting for its cards. The child work
+        // and review turns consume the slots, not the idle coordinator.
+        let holder = if row.parent.is_empty() { &row.id } else { &row.parent };
+        self.conversations.insert(row.place.clone(), holder.clone());
+        if row.phase == "coordinate" {
+            self.coordinators.insert(row.id.clone());
+        } else {
+            *self.people.entry(row.host.clone()).or_default() += 1;
+            *self.local.entry((row.host.clone(), row.workspace.clone())).or_default() += 1;
+        }
+    }
+
+    /// Why a queued job may not start yet, or an empty string.
+    fn reason(&self, row: &Row) -> &'static str {
+        if !row.parent.is_empty() && !self.coordinators.contains(&row.parent) {
+            return "stopped";
+        }
+        if self.conversations.get(&row.place).is_some_and(|holder| *holder != row.parent) {
+            return if row.in_room { "room" } else { "chat" };
+        }
+        let here = (row.host.clone(), row.workspace.clone());
+        // Respect a lower resource ceiling saved by older local builds.
+        if self.people.get(&row.host).is_some_and(|n| *n >= LIMIT)
+            || self.local.get(&here).copied().unwrap_or(0) >= row.ceiling
+        {
+            return "capacity";
+        }
+        ""
+    }
+}
+
+/// Advance queued jobs once, after processing all current completions.
+pub fn start(db: &Connection, config: &Arc<Config>, candidates: &HashSet<String>) -> Result<()> {
+    let mut slots = Slots::new(db)?;
+    for row in entries(db, "queued")?.iter().filter(|row| candidates.contains(&row.id)) {
+        let reason = slots.reason(row);
+        if !reason.is_empty() && reason != "stopped" {
+            continue;
+        }
+        let ctx = Ctx::new(db, &row.workspace, &row.owner, config)?;
+        let Some(mut job) = ctx.load(&row.id)? else { continue };
+        if !ctx.visible(&job)? {
+            continue;
+        }
+        if reason == "stopped" {
+            jobs::finish(&ctx, &mut job, "failed", "The room stopped working on this card.")?;
+            continue;
+        }
+        slots.reserve(row);
+        let started = if job.has("started") { job.int("started") } else { now() };
+        job.set("status", "running").set("started", started);
+        let label = match job.text("phase") {
+            "browser" => "Resuming public reading",
+            _ if job.has("toolCall") => "Preparing local read",
+            "plan" => "Thinking",
+            _ => "Checking before saving",
+        };
+        jobs::step(&mut job, label, "");
+        ctx.save(&mut job)?;
+    }
+    Ok(())
+}
+
+/// Expose only a cause for the caller's delay, never another chat's metadata.
+fn describe(ctx: &Ctx, items: &mut [Value]) -> Result<()> {
+    let mine = |item: &Value| {
+        item["kind"] == "job"
+            && item["status"] == "queued"
+            && item["owner"] == ctx.actor.as_str()
+            && item["parentJob"].as_str().unwrap_or("").is_empty()
+    };
+    if !items.iter().any(mine) {
+        return Ok(());
+    }
+    let slots = Slots::new(ctx.db)?;
+    let reasons: HashMap<String, &str> = entries(ctx.db, "queued")?
+        .into_iter()
+        .map(|row| {
+            let reason = slots.reason(&row);
+            let elsewhere = reason == "capacity" && row.host != ctx.actor;
+            (row.id, if elsewhere { "room" } else { reason })
+        })
+        .collect();
+    for item in items.iter_mut().filter(|item| mine(item)) {
+        let reason = item["id"].as_str().and_then(|id| reasons.get(id)).copied().unwrap_or("");
+        if !reason.is_empty() {
+            item["queuedFor"] = reason.into();
+        }
+    }
+    Ok(())
+}
