@@ -99,8 +99,8 @@ pub struct Module {
 }
 
 impl Module {
-    /// Base for `Module { name, actions, ..Module::EMPTY }`.
-    pub const EMPTY: Module = Module {
+    /// Base for `Module { name, actions, ..Module::NONE }`.
+    pub const NONE: Module = Module {
         name: "",
         migrations: &[],
         actions: &[],

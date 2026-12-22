@@ -539,5 +539,5 @@ pub static MODULE: Module = Module {
         Action { name: "skill.save", run: |c, v| Ok(save_skill(c, parse(v)?)?.view()) },
         Action { name: "skill.remove", run: |c, v| remove_skill(c, parse(v)?).map(|()| Value::Null) },
     ],
-    ..Module::EMPTY
+    ..Module::NONE
 };

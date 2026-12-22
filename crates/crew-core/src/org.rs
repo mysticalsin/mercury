@@ -104,4 +104,4 @@ pub fn history(ctx: &Ctx) -> Result<Value> {
     Ok(json!({"month": current, "past": past}))
 }
 
-pub static MODULE: Module = Module { name: "org", before_commit: Some(record), ..Module::EMPTY };
+pub static MODULE: Module = Module { name: "org", before_commit: Some(record), ..Module::NONE };

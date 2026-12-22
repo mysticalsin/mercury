@@ -423,5 +423,5 @@ pub static MODULE: Module = Module {
             update(ctx, asked.group, asked.values, asked.previous)
         },
     }],
-    ..Module::EMPTY
+    ..Module::NONE
 };

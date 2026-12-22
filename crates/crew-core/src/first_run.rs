@@ -121,5 +121,5 @@ pub static MODULE: Module = Module {
         Action { name: "setup.finish", run: |ctx, data| finish(ctx, parse(data)?) },
         Action { name: "setup.next", run: |ctx, data| next_step(ctx, parse(data)?) },
     ],
-    ..Module::EMPTY
+    ..Module::NONE
 };

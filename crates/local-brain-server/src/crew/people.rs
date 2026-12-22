@@ -178,7 +178,7 @@ fn public(mut item: Value) -> Value {
 }
 
 /// Records as each feature presents them.
-fn present(ctx: &Ctx, entries: Vec<Entry>) -> Result<Vec<Value>> {
+fn present(ctx: &Ctx, entries: &[Entry]) -> Result<Vec<Value>> {
     let mut items = entries.iter().map(Entry::view).collect();
     for hook in module::all().filter_map(|m| m.present) {
         hook(ctx, &mut items)?;
@@ -192,11 +192,11 @@ fn account_revision(ctx: &Ctx) -> Result<i64> {
 
 /// Everything the interface shows of one workspace.
 fn snapshot(ctx: &Ctx) -> Result<Value> {
-    let entries = present(ctx, ctx.everything()?)?;
+    let entries = ctx.everything()?;
     Ok(json!({
         "id": ctx.wid, "name": ctx.name, "revision": ctx.revision, "userRevision": account_revision(ctx)?,
         "role": ctx.role, "admin": ctx.admin, "inbox": links::inbox(ctx, &entries)?,
-        "notch": links::notch(ctx, &entries)?, "actor": ctx.actor, "entries": entries,
+        "notch": links::notch(ctx, &entries)?, "actor": ctx.actor, "entries": present(ctx, &entries)?,
         "members": workspaces::members(ctx)?, "invitations": workspaces::invitations(ctx)?,
         "member": settings::member(ctx)?, "personal": settings::personal(ctx)?, "workspace": settings::workspace(ctx)?,
     }))
@@ -300,7 +300,7 @@ async fn item(State(state): State<CrewState>, Path((wid, key)): Path<(String, St
     let item = move |ctx: &Ctx| {
         let entry = ctx.find(&key)?;
         let full = entry.view();
-        let shown = present(ctx, vec![entry])?.into_iter().find(|item| item["id"] == full["id"]);
+        let shown = present(ctx, &[entry])?.into_iter().find(|item| item["id"] == full["id"]);
         let mut item = shown.unwrap_or_else(|| public(full.clone()));
         for field in ["text", "original"] {
             if let Some(value) = full.get(field) {

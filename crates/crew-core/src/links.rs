@@ -173,7 +173,7 @@ pub fn schedule_gaps(ctx: &Ctx, schedule: &str) -> Result<Value> {
 }
 
 /// `attention::summary`. Runs that wait for this member, newest first unless they were reordered.
-pub fn inbox(ctx: &Ctx, entries: &[Value]) -> Result<Value> {
+pub fn inbox(ctx: &Ctx, entries: &[Entry]) -> Result<Value> {
     let saved = ctx
         .db
         .prepare_cached("SELECT version,positions,weights,expires FROM attention_order WHERE workspace=? AND actor=?")?
@@ -185,22 +185,19 @@ pub fn inbox(ctx: &Ctx, entries: &[Value]) -> Result<Value> {
     let (version, positions, weights, expires) = saved.unwrap_or((0, "[]".into(), "{}".into(), 0));
     let expires = if expires > now() { expires } else { 0 };
     let positions: Vec<String> = if expires > 0 { serde_json::from_str(&positions)? } else { vec![] };
-    let mine = |item: &&Value| {
-        let decider = if item["wait"] == "room" { &item["roomApprover"] } else { &item["owner"] };
-        item["kind"] == "job"
-            && item["status"] == "waiting"
-            && *decider == ctx.actor
-            && !crate::entry::truthy(item.get("parentJob").unwrap_or(&Value::Null))
+    let mine = |item: &&Entry| {
+        let decider = if item.text("wait") == "room" { item.text("roomApprover") } else { &item.owner };
+        item.kind == "job" && item.text("status") == "waiting" && decider == ctx.actor && !item.has("parentJob")
     };
     let mut waiting: Vec<_> = entries.iter().filter(mine).collect();
-    let rank = |item: &Value| positions.iter().position(|id| item["id"] == *id).unwrap_or(positions.len());
-    waiting.sort_by_key(|item| (rank(item), std::cmp::Reverse(item["updated"].as_i64())));
-    let ids: Vec<_> = waiting.iter().map(|item| item["id"].clone()).collect();
+    let rank = |item: &Entry| positions.iter().position(|id| *id == item.id).unwrap_or(positions.len());
+    waiting.sort_by_key(|item| (rank(item), std::cmp::Reverse(item.updated)));
+    let ids: Vec<_> = waiting.iter().map(|item| &item.id).collect();
     Ok(json!({"ids": ids, "version": version, "expires": expires, "learned": weights != "{}"}))
 }
 
 /// `notch::visible`. Cards this member already dismissed or was reminded of, at their current version.
-pub fn notch(ctx: &Ctx, entries: &[Value]) -> Result<Value> {
+pub fn notch(ctx: &Ctx, entries: &[Entry]) -> Result<Value> {
     let mut states = json!({"dismissed": [], "reminded": []});
     let mut cards = ctx.db.prepare_cached("SELECT job,version,state FROM notch_cards WHERE workspace=? AND actor=?")?;
     let cards = cards.query_map(params![ctx.wid, ctx.actor], |r| {
@@ -208,8 +205,8 @@ pub fn notch(ctx: &Ctx, entries: &[Value]) -> Result<Value> {
     })?;
     for card in cards {
         let (job, version, state) = card?;
-        let current = |item: &Value| {
-            item["kind"] == "job" && item["status"] == "waiting" && item["id"] == job && item["version"] == version
+        let current = |item: &Entry| {
+            item.kind == "job" && item.text("status") == "waiting" && item.id == job && item.version == version
         };
         if entries.iter().any(current)
             && let Some(list) = states[&state].as_array_mut()

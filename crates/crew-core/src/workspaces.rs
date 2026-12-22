@@ -421,5 +421,5 @@ pub static MODULE: Module = Module {
         Action { name: "group.save", run: |c, v| save_group(c, parse(v)?) },
         Action { name: "group.delete", run: |c, v| done(delete_group(c, parse(v)?)) },
     ],
-    ..Module::EMPTY
+    ..Module::NONE
 };

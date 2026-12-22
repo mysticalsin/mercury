@@ -122,5 +122,5 @@ fn disconnect(ctx: &Ctx, p: Edit) -> Result<Value> {
 pub static MODULE: Module = Module {
     name: "outside",
     actions: &[Action { name: "outside.remove", run: |ctx, data| disconnect(ctx, parse(data)?) }],
-    ..Module::EMPTY
+    ..Module::NONE
 };

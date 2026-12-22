@@ -49,5 +49,5 @@ fn seen(ctx: &Ctx, p: Seen) -> Result<Value> {
 pub static MODULE: Module = Module {
     name: "read_markers",
     actions: &[Action { name: "dock.read", run: |ctx, data| seen(ctx, parse(data)?) }],
-    ..Module::EMPTY
+    ..Module::NONE
 };

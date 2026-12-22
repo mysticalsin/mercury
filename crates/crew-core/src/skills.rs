@@ -148,5 +148,5 @@ pub static MODULE: Module = Module {
             Ok(toggle(ctx, &p.key, p.enabled, p.previous)?.map_or(Value::Null, |switch| switch.view()))
         },
     }],
-    ..Module::EMPTY
+    ..Module::NONE
 };
