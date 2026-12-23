@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -80,6 +81,9 @@ pub struct Connection {
     pub connected: i64,
     pub checked: Option<i64>,
     pub error: Option<String>,
+    /// Grows with every sign-in and every new credential, not with a renewed token.
+    #[serde(default)]
+    pub generation: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -162,6 +166,8 @@ type Listing = Vec<(String, Tool)>;
 struct Live {
     /// One refresh at a time, because a rotated token works once.
     gate: tokio::sync::Mutex<()>,
+    /// Set once a disconnect begins. Nothing starts after that.
+    closed: AtomicBool,
     client: Mutex<Option<Arc<mcp::Client>>>,
     tools: Mutex<Option<(Instant, Listing)>>,
 }
@@ -709,6 +715,7 @@ impl Apps {
                 account,
                 status: Status::Connected,
                 scopes,
+                generation: old.as_ref().map_or(0, |r| r.connection.generation + 1),
                 connected: old.map_or_else(now, |r| r.connection.connected),
                 checked: Some(now()),
                 error: None,
@@ -1071,8 +1078,22 @@ impl Apps {
 
     /// Asks the vendor to end the access where it can, then deletes everything stored here.
     pub async fn disconnect(&self, owner: &str, id: &str) -> Result<Disconnected> {
-        self.record(owner, id)?;
         let live = self.live(id);
+        let record = match self.record(owner, id) {
+            Ok(record) => record,
+            Err(_) if self.unreadable(owner).iter().any(|found| found == id) => {
+                fs::remove_file(self.file(id)).map_err(|e| Error::Storage(e.to_string()))?;
+                self.forget(id).await;
+                guard::secrets::delete_secret(&account(id));
+                return Ok(Disconnected { revoked: false, manage: None });
+            }
+            Err(error) => return Err(error),
+        };
+        live.closed.store(true, Ordering::Release);
+        // A program ends first, so that a call in progress cannot carry on.
+        if matches!(record.connection.place, Place::Command { .. }) {
+            self.forget(id).await;
+        }
         // A renewal in flight finishes first, so its new token is revoked too.
         let _gate = live.gate.lock().await;
         let record = self.record(owner, id)?;
@@ -1090,7 +1111,10 @@ impl Apps {
         }
         {
             let _files = self.files.lock().expect("files");
-            fs::remove_file(self.file(id)).map_err(|e| Error::Storage(e.to_string()))?;
+            fs::remove_file(self.file(id)).map_err(|e| {
+                live.closed.store(false, Ordering::Release);
+                Error::Storage(e.to_string())
+            })?;
         }
         self.forget(id).await;
         guard::secrets::delete_secret(&account(id));
@@ -1128,6 +1152,9 @@ impl Apps {
         } = &record.connection.place
         {
             let live = self.live(&record.connection.id);
+            if live.closed.load(Ordering::Acquire) {
+                return Err(Error::Missing);
+            }
             let known = live.client.lock().expect("client").clone();
             let client = match known {
                 Some(client) => client,
@@ -1138,9 +1165,12 @@ impl Apps {
                         args: if *sealed { secrets.args } else { args.clone() },
                         env: secrets.values,
                     };
-                    live.client
-                        .lock()
-                        .expect("client")
+                    let mut slot = live.client.lock().expect("client");
+                    // Looked at under the lock that a disconnect takes the client with.
+                    if live.closed.load(Ordering::Acquire) {
+                        return Err(Error::Missing);
+                    }
+                    slot
                         .get_or_insert_with(|| {
                             Arc::new(mcp::Client::command(
                                 &self.http.name,
@@ -1163,6 +1193,9 @@ impl Apps {
                 other => other?,
             };
             let live = self.live(&record.connection.id);
+            if live.closed.load(Ordering::Acquire) {
+                return Err(Error::Missing);
+            }
             let client = live
                 .client
                 .lock()
@@ -1283,12 +1316,47 @@ impl Apps {
             .clone()
     }
 
+    /// Drops the client and the tool list. The lock that renews the token stays.
     async fn forget(&self, id: &str) {
-        let live = self.live.lock().expect("live").remove(id);
-        let client = live.and_then(|l| l.client.lock().expect("client").take());
+        let live = self.live(id);
+        *live.tools.lock().expect("tools") = None;
+        let client = live.client.lock().expect("client").take();
         if let Some(client) = client {
             client.close().await;
         }
+    }
+
+    /// Ends every running program. The connections stay.
+    pub async fn stop_programs(&self) {
+        for record in self.records() {
+            if !matches!(record.connection.place, Place::Command { .. }) {
+                continue;
+            }
+            let client = self.live(&record.connection.id).client.lock().expect("client").take();
+            if let Some(client) = client {
+                client.kill().await;
+            }
+        }
+    }
+
+    /// Connections whose record is damaged. They can only be removed. One that still names another
+    /// owner is left alone.
+    pub fn unreadable(&self, owner: &str) -> Vec<String> {
+        let Ok(files) = fs::read_dir(self.folder()) else {
+            return Vec::new();
+        };
+        let mut found: Vec<String> = files
+            .flatten()
+            .filter_map(|f| f.file_name().to_str()?.strip_suffix(".json").map(String::from))
+            .filter(|id| matches!(self.read(id), Err(Error::Storage(_))))
+            .filter(|id| {
+                let text = fs::read(self.file(id)).unwrap_or_default();
+                let value: Value = serde_json::from_slice(&text).unwrap_or_default();
+                value["connection"]["owner"].as_str().is_none_or(|o| o == owner)
+            })
+            .collect();
+        found.sort();
+        found
     }
 
     fn handle(&self, owner: &str, name: &str) -> String {
@@ -1535,6 +1603,14 @@ fn private(before: &str, arg: &str) -> Vec<String> {
             return vec![bare(value)];
         }
     }
+    // Keys that say what they are.
+    const MARKS: [&str; 17] = [
+        "sk-", "sk_", "rk_", "ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "glpat-", "xoxb-", "xoxp-",
+        "AIza", "AKIA", "ya29.", "eyJ", "shpat_", "lin_api_",
+    ];
+    if arg.len() >= 16 && !arg.contains([' ', '/']) && MARKS.iter().any(|mark| arg.starts_with(mark)) {
+        return vec![arg.into()];
+    }
     // Long, mixed and without the marks of a path or a package: nothing a person would type.
     arg.split(['=', ':', ',', ' '])
         .filter(|word| {
@@ -1544,7 +1620,9 @@ fn private(before: &str, arg: &str) -> Vec<String> {
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
             let hex = word.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
             let mixed = has(char::is_ascii_uppercase) && has(char::is_ascii_lowercase);
-            plain && word.len() >= 20 && has(char::is_ascii_digit) && (hex || mixed)
+            // Or one unbroken run of letters and digits.
+            let solid = word.chars().all(|c| c.is_ascii_alphanumeric());
+            plain && word.len() >= 20 && has(char::is_ascii_digit) && (hex || mixed || solid)
         })
         .map(String::from)
         .collect()
@@ -1778,6 +1856,32 @@ fn save(folder: &Path, file: &Path, text: &[u8]) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn forgetting_a_connection_keeps_the_lock_that_renews_its_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps = Apps::open(Settings::new(dir.path(), || false)).unwrap();
+        let before = apps.live("a");
+        apps.forget("a").await;
+        assert!(Arc::ptr_eq(&before, &apps.live("a")), "two renewals could spend one token");
+    }
+
+    #[test]
+    fn keys_given_without_a_name_are_not_shown() {
+        let secret = [
+            "sk-proj-4f9a8b7c6d5e4f3a2b1c",
+            "ghp_abcdefghij0123456789abcdefghij",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln",
+            "a1b2c3d4e5f6g7h8i9j0k1l2",
+        ];
+        for key in secret {
+            assert_eq!(readable(&[key.to_string()]), ["…"], "{key}");
+        }
+        let plain = ["@modelcontextprotocol/server-filesystem", "/Users/ada/Documents/2026 notes", "mcp-server-sqlite", "--read-only"];
+        for word in plain {
+            assert_eq!(readable(&[word.to_string()]), [word]);
+        }
+    }
+
     #[test]
     fn tool_names_fit_every_model() {
         let connection = Connection {
@@ -1796,6 +1900,7 @@ mod tests {
             connected: 0,
             checked: None,
             error: None,
+            generation: 0,
         };
         let tool = |name: &str| {
             serde_json::from_value::<Tool>(

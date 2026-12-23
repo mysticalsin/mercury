@@ -141,7 +141,7 @@ fn another_member_cannot_see_or_use_the_connection() {
     assert_eq!(s.runtime.block_on(s.hub.check(OTHER, &s.id)).unwrap_err().status, 404);
     assert_eq!(s.runtime.block_on(s.hub.disconnect(OTHER, &s.id)).unwrap_err().status, 404);
     assert_eq!(s.hub.set_agent(OTHER, &s.id, "any", true).unwrap_err().status, 404);
-    assert_eq!(s.hub.set_tool(OTHER, &s.id, "acme_desk__look", false).unwrap_err().status, 404);
+    assert_eq!(s.hub.set_tool(OTHER, &s.id, "acme_desk__look", false, None).unwrap_err().status, 404);
 
     let theirs = s.c.join();
     let agent = s.c.store.view(&s.c.wid, OTHER, |ctx| ctx.get(theirs.text("target"), "agent")).unwrap();
@@ -243,7 +243,7 @@ fn a_new_tool_asks_first_until_the_owner_accepts_it() {
     let page = s.look();
     let new = page["tools"].as_array().unwrap().iter().find(|t| t["tool"] == "extra_1").cloned().unwrap();
     assert_eq!(new["state"], "new");
-    let page = s.hub.set_tool(OWNER, &s.id, "acme_desk__extra_1", true).unwrap();
+    let page = s.hub.set_tool(OWNER, &s.id, "acme_desk__extra_1", true, new["pin"].as_str()).unwrap();
     let seen = page["tools"].as_array().unwrap().iter().find(|t| t["tool"] == "extra_1").cloned().unwrap();
     assert_eq!(seen["state"], Value::Null);
 }
@@ -252,13 +252,15 @@ fn a_new_tool_asks_first_until_the_owner_accepts_it() {
 fn a_tool_or_agent_switched_off_while_waiting_runs_nothing() {
     let s = setup();
     let asked = s.ask("delete_all", json!({}));
-    s.hub.set_tool(OWNER, &s.id, "acme_desk__delete_all", false).unwrap();
+    s.hub.set_tool(OWNER, &s.id, "acme_desk__delete_all", false, None).unwrap();
     s.c.respond(&asked, "approve", json!({})).unwrap();
     s.c.settle(&asked);
     assert!(s.calls().is_empty() && s.result().1);
     assert!(!s.offered().contains(&"acme_desk__delete_all".to_string()));
 
-    s.hub.set_tool(OWNER, &s.id, "acme_desk__delete_all", true).unwrap();
+    let page = s.look();
+    let tool = page["tools"].as_array().unwrap().iter().find(|t| t["tool"] == "delete_all").cloned().unwrap();
+    s.hub.set_tool(OWNER, &s.id, "acme_desk__delete_all", true, tool["pin"].as_str()).unwrap();
     let asked = s.ask("delete_all", json!({}));
     s.hub.set_agent(OWNER, &s.id, &s.c.lead.id, false).unwrap();
     s.c.respond(&asked, "approve", json!({})).unwrap();
@@ -319,7 +321,7 @@ fn disconnect_stops_the_running_call_and_removes_the_tokens() {
 #[test]
 fn a_restart_keeps_connections_switches_and_what_was_reviewed_without_plaintext_tokens() {
     let s = setup();
-    s.hub.set_tool(OWNER, &s.id, "acme_desk__draft", false).unwrap();
+    s.hub.set_tool(OWNER, &s.id, "acme_desk__draft", false, None).unwrap();
     for folder in [s.root.path().join(".rain"), s.root.path().join(".rain/connections")] {
         for file in std::fs::read_dir(folder).unwrap().flatten().filter(|f| f.path().is_file()) {
             let text = std::fs::read_to_string(file.path()).unwrap();
@@ -347,4 +349,110 @@ fn on_device_only_contacts_nothing_outside_and_runs_no_program() {
     // The vendor of this test is on this computer.
     s.c.settle(&s.c.send("Hello"));
     assert!(!s.offered().is_empty());
+}
+
+impl Setup {
+    /// A server added by address, which needs no sign-in, with the lead allowed.
+    fn server(&self) -> String {
+        self.vendor.mock().open = true;
+        let url = format!("{}/mcp", self.vendor.base);
+        let added = self.runtime.block_on(self.hub.add_server(OWNER, "Mine", &url, "")).unwrap();
+        let id = added["connection"]["id"].as_str().unwrap().to_string();
+        self.hub.set_agent(OWNER, &id, &self.c.lead.id, true).unwrap();
+        id
+    }
+
+    /// One message whose model calls `name` once and waits for the person.
+    fn waiting(&self, name: &str) -> Entry {
+        self.waiting_with(name, json!({}))
+    }
+
+    fn waiting_with(&self, name: &str, input: Value) -> Entry {
+        let replies = [uses(name, input), Reply::Text("Done.")];
+        self.c.script.replies.lock().unwrap().extend(replies);
+        let asked = self.c.settle(&self.c.send("Use the app"));
+        assert_eq!((asked.text("status"), asked.text("wait")), ("waiting", "approval"));
+        asked
+    }
+
+    fn approve(&self, asked: &Entry) -> Entry {
+        self.c.respond(asked, "approve", json!({})).unwrap();
+        self.c.settle(asked)
+    }
+
+    /// The lead may use a second Acme Desk, signed in with a key.
+    fn with_key(&self) -> String {
+        let values = [("token".to_string(), vendor::KEY.to_string())].into();
+        let made = self.runtime.block_on(self.hub.connect(OWNER, "Acme Desk", "key", &values)).unwrap();
+        let id = made["connection"]["id"].as_str().unwrap().to_string();
+        self.hub.set_agent(OWNER, &id, &self.c.lead.id, true).unwrap();
+        id
+    }
+}
+
+#[test]
+fn a_yes_does_not_carry_over_to_another_server_of_the_same_name() {
+    let s = setup();
+    let first = s.server();
+    let asked = s.waiting("mine__delete_all");
+    s.runtime.block_on(s.hub.disconnect(OWNER, &first)).unwrap();
+    s.server();
+    let again = s.approve(&asked);
+    assert_eq!((again.text("status"), again.text("wait")), ("waiting", "approval"));
+    assert!(s.calls().is_empty());
+}
+
+#[test]
+fn a_yes_does_not_carry_over_to_a_new_sign_in_and_two_of_a_name_show_the_account() {
+    let s = setup();
+    let id = s.with_key();
+    let written = || s.vendor.mock().seen.iter().filter(|(at, ..)| at.ends_with("/things")).count();
+    let asked = s.waiting_with("acme_desk_2_change", json!({"method": "POST", "path": "/things"}));
+    assert_eq!(asked.get("proposal")["name"], "Acme Desk (Ada) · change");
+    s.runtime.block_on(s.hub.reconnect(OWNER, &id, &Default::default())).unwrap();
+    let again = s.approve(&asked);
+    assert_eq!((again.text("status"), again.text("wait")), ("waiting", "approval"));
+    assert_eq!(written(), 0);
+    assert_eq!(s.approve(&again).text("status"), "completed");
+    assert_eq!(written(), 1, "{:?} {:?}", s.result(), s.vendor.mock().seen.iter().map(|seen| seen.0.clone()).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_definition_that_changes_between_the_yes_and_the_call_is_not_run() {
+    let s = setup();
+    let asked = s.waiting("acme_desk__in_region");
+    let (hub, id, handle) = (s.hub.clone(), s.id.clone(), s.runtime.handle().clone());
+    let vendor = s.vendor.clone();
+    *s.c.script.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        vendor.mock().header_changed = true;
+        std::thread::spawn(move || handle.block_on(hub.detail(OWNER, &id))).join().unwrap().unwrap();
+    }));
+    s.approve(&asked);
+    assert!(s.calls().is_empty(), "{:?}", s.calls());
+    let (content, error) = s.result();
+    assert!(error && content.contains("changed since"), "{content}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_switch_off_while_a_change_runs_says_that_its_outcome_is_unknown() {
+    let s = setup();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../app-directory/tests/common/program.sh");
+    let calls = s.root.path().join("calls");
+    let args = [script.to_string(), s.root.path().join("pid").display().to_string(), calls.display().to_string()];
+    let added = s.runtime.block_on(s.hub.add_program(OWNER, "Files", "/bin/sh", &args, &Default::default())).unwrap();
+    let id = added["connection"]["id"].as_str().unwrap().to_string();
+    s.hub.set_agent(OWNER, &id, &s.c.lead.id, true).unwrap();
+    let asked = s.waiting("files__post");
+    s.c.respond(&asked, "approve", json!({})).unwrap();
+    let started = Instant::now();
+    while !calls.exists() {
+        s.c.tick();
+        assert!(started.elapsed() < Duration::from_secs(8), "the call never left");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    s.hub.set_agent(OWNER, &id, &s.c.lead.id, false).unwrap();
+    s.c.settle(&asked);
+    let (content, error) = s.result();
+    assert!(error && content.contains("outcome is unknown"), "{content}");
 }

@@ -157,8 +157,8 @@ impl Job {
 }
 
 /// Ends the program and everything it started, however the run ends.
-struct Group {
-    child: Child,
+pub struct Group {
+    pub child: Child,
     /// Kept, because a program that has ended no longer tells its id while its helpers may still run.
     id: Option<u32>,
     /// Ends the group when Mercury itself is gone. See [`lifeline`].
@@ -186,7 +186,21 @@ fn lifeline(group: u32) -> Option<Child> {
 }
 
 impl Group {
-    fn end(&mut self) {
+    /// Starts `command` as the head of a process group of its own.
+    pub fn spawn(command: &mut Command) -> std::io::Result<Self> {
+        command.kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+        let child = command.spawn()?;
+        Ok(Self {
+            id: child.id(),
+            #[cfg(unix)]
+            _lifeline: child.id().and_then(lifeline),
+            child,
+        })
+    }
+
+    pub fn end(&mut self) {
         #[cfg(unix)]
         if let Some(pid) = self.id.take().and_then(|id| rustix::process::Pid::from_raw(id as i32)) {
             let kill = || rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
@@ -205,7 +219,7 @@ impl Group {
     }
 
     /// Waits for the program itself. A helper it leaves behind is ended, or it could hold the output open.
-    async fn wait(&mut self) -> Option<i32> {
+    pub async fn wait(&mut self) -> Option<i32> {
         let status = self.child.wait().await;
         self.end();
         status.ok().and_then(|status| status.code())
@@ -277,19 +291,8 @@ impl Cli {
             .current_dir(job.folder.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        #[cfg(unix)]
-        command.process_group(0);
-        let child = command.spawn();
-        child
-            .map(|child| Group {
-                id: child.id(),
-                #[cfg(unix)]
-                _lifeline: child.id().and_then(lifeline),
-                child,
-            })
-            .map_err(|error| self.fail(format!("it could not be started: {error}"), false))
+            .stderr(Stdio::piped());
+        Group::spawn(&mut command).map_err(|error| self.fail(format!("it could not be started: {error}"), false))
     }
 
     /// Runs the program and hands every JSON line to `read` as it arrives.

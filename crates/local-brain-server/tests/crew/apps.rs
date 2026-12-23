@@ -1,9 +1,13 @@
+use std::sync::{Arc, RwLock};
+
 use app_directory::Settings;
 use app_directory::http::Limits;
 use crew_core::Config;
 use crew_core::apps::Hub;
 use reqwest::Method;
 use serde_json::{Value, json};
+use workspace_core::WorkspaceVault;
+use workspace_core::privacy::{PrivacySettings, load_privacy_settings, save_privacy_settings};
 
 use crate::case::{Case, OTHER, OWNER, Server, config, refused};
 use crate::vendor::{Era, KEY, Vendor, browse};
@@ -171,4 +175,75 @@ async fn connections_survive_a_restart_and_go_with_the_account() {
     again.post("/api/account/removal", json!({"email": OWNER, "review": preview})).await;
     let folder = case.folder().join(".rain/connections");
     assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
+}
+
+/// The arguments of the local MCP program the tests run.
+fn program(case: &Case) -> Vec<String> {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../app-directory/tests/common/program.sh");
+    vec![script.into(), case.folder().join("pid").display().to_string(), case.folder().join("calls").display().to_string()]
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_switch_to_an_on_device_only_vault_stops_programs_and_refuses_calls() {
+    let case = Case::new();
+    let open = WorkspaceVault::open_or_init(case.folder().join("open"), "Open").unwrap();
+    let cloud = PrivacySettings { model_mode: "cloud_enabled".into(), ..load_privacy_settings(open.root()) };
+    save_privacy_settings(open.root(), cloud).unwrap();
+    let strict = WorkspaceVault::open_or_init(case.folder().join("strict"), "Strict").unwrap();
+    let notebook = Arc::new(RwLock::new(open.clone()));
+    let wanted = Config { vault: Some(open.root().into()), notebook: Some(notebook.clone()), ..config(OWNER) };
+    let me = case.serve_with(wanted, 0, None).await;
+
+    let body = json!({"name": "Files", "program": "/bin/sh", "args": program(&case)});
+    let id = me.post("/api/connections/program", body).await["connection"]["id"].as_str().unwrap().to_string();
+    let pid = std::fs::read_to_string(case.folder().join("pid")).unwrap().trim().to_string();
+    let running = || std::process::Command::new("kill").args(["-0", &pid]).output().unwrap().status.success();
+    assert!(running());
+
+    *notebook.write().unwrap() = strict;
+    assert_eq!(me.get("/api/connections").await["onDeviceOnly"], true);
+    refused(me.try_post(&format!("/api/connections/{id}/check"), json!({})).await, 403).await;
+    for _ in 0..100 {
+        if !running() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(!running(), "the program kept running");
+}
+
+#[tokio::test]
+async fn a_tool_is_accepted_only_as_it_was_shown() {
+    let (case, vendor) = (Case::new(), Vendor::start(Era::Modern).await);
+    let (me, _) = studio(&case, &vendor).await;
+    vendor.mock().open = true;
+    let added = me.post("/api/connections/server", json!({"name": "Mine", "url": format!("{}/mcp", vendor.base)})).await;
+    let path = format!("/api/connections/{}", added["connection"]["id"].as_str().unwrap());
+    let tool = |page: Value| page["tools"].as_array().unwrap().iter().find(|t| t["tool"] == "in_region").cloned().unwrap();
+    let shown = tool(me.get(&path).await);
+    vendor.mock().header_changed = true;
+    let now = tool(me.get(&path).await);
+    assert_eq!(now["state"], "changed");
+
+    let accept = |pin: Value| json!({"name": "mine__in_region", "on": true, "pin": pin});
+    let tools = format!("{path}/tools");
+    refused(me.try_post(&tools, accept(shown["pin"].clone())).await, 409).await;
+    refused(me.try_post(&tools, json!({"name": "mine__in_region", "on": true})).await, 409).await;
+    assert_eq!(tool(me.get(&path).await)["state"], "changed");
+    assert_eq!(tool(me.post(&tools, accept(now["pin"].clone())).await)["state"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_damaged_connection_can_be_removed() {
+    let (case, vendor) = (Case::new(), Vendor::start(Era::Modern).await);
+    let (me, _) = studio(&case, &vendor).await;
+    let id = with_key(&me).await;
+    let file = case.folder().join(format!(".rain/connections/{id}.json"));
+    std::fs::write(&file, "{half").unwrap();
+    let listed = me.get("/api/connections").await;
+    assert_eq!(listed["damaged"], json!([id]), "{listed}");
+    me.post(&format!("/api/connections/{id}/disconnect"), json!({})).await;
+    assert!(!file.exists());
+    assert_eq!(me.get("/api/connections").await["damaged"], json!([]));
 }

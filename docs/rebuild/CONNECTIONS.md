@@ -21,7 +21,7 @@ States: **Waiting for sign-in** (open the page again, or cancel), **Connected**,
 
 ## Approval
 
-The table in CONTRACTS.md. A tool is treated as **high** (asks, even with Just do it; refused when Read only) when it is new or changed since the owner reviewed the list, or has no description. Only apps from the directory are believed when they call a tool read-only. A tool of a server or program the person added themselves counts as **write** at least, because any server could call a deleting tool read-only. An approval names app, tool and arguments, and is bound to the tool’s definition: if it changes, Mercury asks again. Right before every call Mercury checks the connection, the owner, the agent switch and tool switch, and reads the tool list again.
+The table in CONTRACTS.md. A tool is treated as **high** (asks, even with Just do it; refused when Read only) when it is new or changed since the owner reviewed the list, or has no description. Only apps from the directory are believed when they call a tool read-only. A tool of a server or program the person added themselves counts as **write** at least, because any server could call a deleting tool read-only. An approval names app, tool and arguments, and is bound to the tool’s definition: if it changes, or the connection is replaced, moved or signed in again, Mercury asks again. Right before every call Mercury checks the connection, the owner, the agent switch and tool switch, and reads the tool list again.
 
 ## Where things live
 
@@ -31,7 +31,7 @@ The table in CONTRACTS.md. A tool is treated as **high** (asks, even with Just d
 | Connections | `<state folder>/.rain/connections/`, mode 0600, no secrets |
 | Agent and tool switches, reviewed definitions | `<state folder>/.rain/connection-access.json` |
 
-Disconnect cancels calls in progress, asks the vendor to revoke, then deletes all three. Removing the account disconnects everything.
+Each program runs in a process group of its own, which ends on disconnect, on exit and when On-device only is turned on. Disconnect cancels calls in progress, asks the vendor to revoke, then deletes all three. Removing the account disconnects everything.
 
 ## Routes
 
@@ -40,7 +40,7 @@ Disconnect cancels calls in progress, asks the vendor to revoke, then deletes al
 | Route | Body | Answer |
 |---|---|---|
 | `GET /api/apps?q=` | | `{apps, onDeviceOnly}` |
-| `GET /api/connections` | | `{connections, pending, onDeviceOnly}` |
+| `GET /api/connections` | | `{connections, pending, damaged, onDeviceOnly}` |
 | `POST /api/connections` | `app, method, values` | `{connection}` or `{signIn: {id, url}}` |
 | `POST /api/connections/server` | `name, url, token?` | the same |
 | `POST /api/connections/program` | `name, program, args?, env?` | `{connection}` |
@@ -49,6 +49,6 @@ Disconnect cancels calls in progress, asks the vendor to revoke, then deletes al
 | `GET /api/connections/{id}` | | `{connection, tools, agents, problem}` (reads the tool list) |
 | `POST /api/connections/{id}/reconnect` | `values?` | as connect |
 | `POST /api/connections/{id}/check` | `{}` | `{connection}` |
-| `POST /api/connections/{id}/tools` | `name, on` | as detail; `on: true` also accepts the current definition |
+| `POST /api/connections/{id}/tools` | `name, on, pin?` | as detail; `on: true` needs the `pin` shown and accepts that definition, else 409 |
 | `POST /api/connections/{id}/agents` | `workspace, agent, allowed` | as detail |
 | `POST /api/connections/{id}/disconnect` | `{}` | `{revoked, manage}` |

@@ -148,7 +148,7 @@ pub(crate) fn ask(
     }
     let vault = job.has("vault").then(|| job.text("vault").to_string());
     let tools = agent_run::specs(ctx, job, &scope.agent)?;
-    Ok(Next::Model(Box::new(Ask { model, system, tools, effort, max_tokens, transcript, decision, vault })))
+    Ok(Next::Model(Box::new(Ask { model, system, tools, effort, max_tokens, transcript, decision, approved: None, vault })))
 }
 
 /// The last eight lessons the room taught its agents.
@@ -179,6 +179,8 @@ pub struct Ask {
     max_tokens: u32,
     transcript: Transcript,
     decision: Option<Decision>,
+    /// The definition an approved call was shown with.
+    pub(crate) approved: Option<String>,
     vault: Option<String>,
 }
 
@@ -271,7 +273,7 @@ impl Run {
     }
 
     async fn work(self) -> std::result::Result<Reply, EngineError> {
-        let Ask { model, system, mut tools, effort, max_tokens, mut transcript, decision, vault } = self.ask;
+        let Ask { model, system, mut tools, effort, max_tokens, mut transcript, decision, approved, vault } = self.ask;
         let provider = self.models.provider_in(&self.label, vault.as_deref())?;
         let mut without_tools = !tools.is_empty() && !provider.can_use_tools(&model).await?;
         if without_tools {
@@ -289,6 +291,10 @@ impl Run {
             job: self.job,
             tools,
             cancel: self.cancel.clone(),
+            approved: Arc::new(Mutex::new(match &decision {
+                Some(Decision::Approve(id)) => approved.map(|seen| (id.clone(), seen)),
+                _ => None,
+            })),
         };
         match decision {
             Some(Decision::Approve(id)) => {

@@ -38,6 +38,8 @@ pub struct Mock {
     /// Every page points to itself.
     pub endless: bool,
     pub expires_in: i64,
+    /// Signs in without a refresh token.
+    pub no_refresh: bool,
     pub pkce_methods: Vec<&'static str>,
     pub issuer: Option<String>,
     pub resource: Option<String>,
@@ -97,6 +99,7 @@ impl Vendor {
             pages: 1,
             endless: false,
             expires_in: 3600,
+            no_refresh: false,
             pkce_methods: vec!["S256"],
             issuer: None,
             resource: None,
@@ -431,7 +434,7 @@ fn issue(vendor: &Vendor, headers: HeaderMap, form: Pairs) -> Response {
     );
     mock.access = vec![access.clone()];
     let mut answer = json!({ "access_token": access, "token_type": "Bearer", "expires_in": mock.expires_in, "scope": "tools" });
-    if form["grant_type"] != "client_credentials" {
+    if form["grant_type"] != "client_credentials" && !mock.no_refresh {
         mock.refresh.push(refresh.clone());
         answer["refresh_token"] = refresh.into();
     }

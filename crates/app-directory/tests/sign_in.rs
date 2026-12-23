@@ -865,3 +865,22 @@ async fn the_reference_sign_in_works() {
         Status::Connected
     );
 }
+
+#[tokio::test]
+async fn a_new_sign_in_without_a_refresh_token_keeps_nothing_of_the_old_one() {
+    let vendor = Vendor::start(Era::Modern).await;
+    let dir = tempfile::tempdir().unwrap();
+    let apps = vendor.apps(dir.path());
+    let connection = signed_in(&apps, "mcp").await;
+    vendor.mock().no_refresh = true;
+    let again = apps.reconnect("me", &connection.id, &values(&[])).await.unwrap();
+    let Started::SignIn(sign_in) = again else {
+        panic!("signs in in the browser");
+    };
+    browse(&sign_in.url).await;
+    apps.finish("me", &sign_in.id).await.unwrap();
+    vendor.mock().access.clear();
+    let failed = apps.call("me", &connection.id, "acme_desk__look", &serde_json::json!({})).await;
+    assert!(matches!(failed, Err(Error::SignIn(_))), "{failed:?}");
+    assert_eq!(vendor.mock().refreshes, 0);
+}
