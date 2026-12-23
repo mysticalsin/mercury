@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 use workspace_core::{MeetingRecord, WorkspaceVault, compute_routing_suggestions, load_routing_rules, preview_privacy_firewall, scrub_secrets, write_private};
 
-use crate::keychain::{delete_sealed, open_bound, seal_bound, vault_account, vault_field};
+use crate::keychain::{delete_of_vault, delete_sealed, open_bound, seal_bound, vault_account, vault_field};
 use crate::reply::Fault;
 use crate::security::validate_outbound_url_ssrf;
 
@@ -232,6 +232,7 @@ pub fn load_enterprise_status(root: &Path) -> EnterpriseStatus {
 pub fn disconnect_enterprise(root: &Path) -> Result<()> {
     if let Some(config) = load(root)? {
         delete_sealed(&vault_field(root, FIELD, &config.token), &config.token);
+        delete_of_vault(root, FIELD);
     }
     match fs::remove_file(config_path(root)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("The sign-in could not be removed: {e}").into()),
