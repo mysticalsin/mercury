@@ -177,15 +177,13 @@ pub fn build_knowledge_graph(
             fy: 0.0,
             meta: format!("{} · {}", t.status, t.priority),
         });
-        if let Some(src) = &t.source {
-            if let Some(target_nid) = names.find(src, "").map(|n| format!("note:{}", n.id)) {
-                edges.push(GraphEdge {
-                    from: tid.clone(),
-                    to: target_nid,
-                    kind: "task_source".into(),
-                    label: Some("source".into()),
-                });
-            }
+        if let Some(target_nid) = t.source.as_ref().and_then(|src| names.find(src, "")).map(|n| format!("note:{}", n.id)) {
+            edges.push(GraphEdge {
+                from: tid.clone(),
+                to: target_nid,
+                kind: "task_source".into(),
+                label: Some("source".into()),
+            });
         }
         if let Some(orb_ref) = &t.orb {
             let oid = format!("orb:{}", orb_ref.trim());

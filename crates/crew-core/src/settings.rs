@@ -435,3 +435,21 @@ pub static MODULE: Module = Module {
     }],
     ..Module::NONE
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_day_is_the_one_in_the_chosen_zone() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE accounts(address TEXT, prefs TEXT); INSERT INTO accounts VALUES
+             ('east', '{\"zone\":\"Pacific/Kiritimati\"}'), ('west', '{\"zone\":\"Etc/GMT+12\"}'), ('none', '{}');",
+        )
+        .unwrap();
+        // The two zones are a whole day apart at every moment.
+        assert!(chosen_day(&db, "east").unwrap() > chosen_day(&db, "west").unwrap());
+        assert_eq!(chosen_day(&db, "none").unwrap(), None);
+    }
+}

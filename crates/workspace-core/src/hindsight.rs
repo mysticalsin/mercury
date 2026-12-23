@@ -473,6 +473,7 @@ fn labels_in(text: &str, labels: &OntologyLabelsConfig) -> Vec<String> {
 }
 
 /// Notes the time, so the graph can say what changed since.
+#[allow(clippy::too_many_arguments)]
 pub fn run_hindsight_reflect(
     vault_root: &Path,
     state: &Path,
@@ -487,6 +488,7 @@ pub fn run_hindsight_reflect(
     Ok(build_hindsight_graph(vault_root, state, notes, meetings, tasks, orbs, skills, today))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_hindsight_graph(
     vault_root: &Path,
     state: &Path,

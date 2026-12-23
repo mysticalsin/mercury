@@ -49,9 +49,9 @@ fn a_change_at_the_source_goes_to_the_copy_and_never_to_a_copy_made_in_the_finde
     let ours = titled(&vault, "Offer").remove(0);
     let other = ours.path.replace(".md", " copy.md");
     fs::copy(vault.root().join(&ours.path), vault.root().join(&other)).unwrap();
-    // The copy is the newer file, so it is listed first.
-    let text = fs::read_to_string(vault.root().join(&other)).unwrap();
-    fs::write(vault.root().join(&other), text.replace("updated: ", "updated: 2999")).unwrap();
+    // The original is the newer file, so the copy is listed after it.
+    let text = fs::read_to_string(vault.root().join(&ours.path)).unwrap();
+    fs::write(vault.root().join(&ours.path), text.replace("updated: ", "updated: 2999")).unwrap();
     received(&vault, "2", "Signed twice");
     let body = |path: &str| fs::read_to_string(vault.root().join(path)).unwrap();
     assert!(body(&ours.path).contains("Signed twice"));
