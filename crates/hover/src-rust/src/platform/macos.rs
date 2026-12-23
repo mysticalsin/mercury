@@ -43,6 +43,10 @@ extern "C" {
     fn rd_clipboard() -> *mut std::ffi::c_char;
     #[cfg(test)]
     fn rd_label_is_private(text: *const std::ffi::c_char) -> bool;
+    #[cfg(test)]
+    fn rd_value_failed(error: i32) -> bool;
+    #[cfg(test)]
+    fn rd_type_carries_more(kind: *const std::ffi::c_char) -> bool;
     fn rd_request(kind: i32);
     fn rd_listen(handler: extern "C" fn(bool));
     fn rd_focus(pid: i32, wid: u32) -> bool;
@@ -221,7 +225,7 @@ impl Native {
 
     fn read_window(&self, pixels: bool, display: Option<u32>) -> Result<Frame> {
         let _guard = SCAN.lock().unwrap();
-        self.scan_window(pixels, display, None)
+        self.scan_window(pixels, display, None, None)
     }
 
     fn scan_window(
@@ -229,6 +233,8 @@ impl Native {
         pixels: bool,
         display: Option<u32>,
         retry: Option<&WindowInfo>,
+        // The only window that may be read, by id and process.
+        pin: Option<(u64, u32)>,
     ) -> Result<Frame> {
         let perms = self.permissions();
         ensure!(
@@ -242,6 +248,11 @@ impl Native {
             None => top(),
         };
         let win = selected()?;
+        // Before anything in the window is read, flagged or captured.
+        ensure!(
+            pin.is_none_or(|pin| pin == (win.id, win.pid)),
+            "Another window took the front. Nothing was done."
+        );
         ensure!(
             retry.is_none_or(|expected| *expected == win),
             "Front window changed during capture"
@@ -313,7 +324,7 @@ impl Native {
             let current = selected()?;
             if retry.is_none() && title_change_only(&win, &current) {
                 self.release_capture();
-                return self.scan_window(pixels, display, Some(&current));
+                return self.scan_window(pixels, display, Some(&current), pin);
             }
             ensure!(current == win, "Front window changed during capture");
             let (retry, ms) = tree(&win);
@@ -373,7 +384,7 @@ impl Native {
         {
             // Discard the entire scan. Never combine pixels or controls from two reads.
             self.release_capture();
-            return self.scan_window(pixels, display, Some(&end));
+            return self.scan_window(pixels, display, Some(&end), pin);
         }
         ensure!(end == win, "Front window changed during capture");
         Ok(frame)
@@ -501,9 +512,8 @@ impl DesktopDriver for Native {
         let [focused] = decode::<[String; 1]>(unsafe { rd_focused(pid as i32) }).unwrap_or_default();
         Ok(focused)
     }
-    fn clipboard(&self) -> Result<String> {
-        let [text] = decode::<[String; 1]>(unsafe { rd_clipboard() }).context("The clipboard could not be read")?;
-        Ok(text)
+    fn clipboard(&self) -> Result<Clipboard> {
+        decode(unsafe { rd_clipboard() }).context("The clipboard could not be read")
     }
     fn has_app_loop(&self) -> bool {
         unsafe { rd_app_loop() }
@@ -578,6 +588,13 @@ impl DesktopDriver for Native {
     }
     fn observe(&self, pixels: bool) -> Result<Frame> {
         self.read_window(pixels, None)
+    }
+    fn top_window(&self) -> Result<WindowInfo> {
+        top()
+    }
+    fn observe_window(&self, window: &WindowInfo, pixels: bool) -> Result<Frame> {
+        let _guard = SCAN.lock().unwrap();
+        self.scan_window(pixels, None, None, Some((window.id, window.pid)))
     }
     fn observe_display(&self, display: u32, pixels: bool) -> Result<Frame> {
         self.read_window(pixels, Some(display))
@@ -1274,6 +1291,26 @@ mod mercury_tests {
         for label in ["Accueil", "Início", "Privacidade e segurança", "Politique de confidentialité"] {
             let text = CString::new(label).unwrap();
             assert!(!unsafe { rd_label_is_private(text.as_ptr()) }, "{label}");
+        }
+    }
+
+    #[test]
+    fn a_child_list_or_subrole_that_could_not_be_read_counts_against_the_scan() {
+        // Cannot complete and invalid element fail a read; no value and unsupported are ordinary.
+        for (error, failed) in [(-25204, true), (-25202, true), (-25200, true), (-25212, false), (-25205, false)] {
+            assert_eq!(unsafe { rd_value_failed(error) }, failed, "{error}");
+        }
+    }
+
+    #[test]
+    fn files_and_pictures_on_the_clipboard_are_recognised() {
+        for (kind, more) in [
+            ("public.file-url", true), ("NSFilenamesPboardType", true), ("public.png", true), ("public.tiff", true),
+            ("com.adobe.pdf", true), ("com.apple.pasteboard.promised-file-url", true),
+            ("public.utf8-plain-text", false), ("public.rtf", false), ("public.html", false),
+        ] {
+            let name = CString::new(kind).unwrap();
+            assert_eq!(unsafe { rd_type_carries_more(name.as_ptr()) }, more, "{kind}");
         }
     }
 }

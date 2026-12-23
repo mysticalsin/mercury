@@ -12,7 +12,7 @@ use crew_core::model_run::Models;
 use local_brain_server::crew::hover::Timing;
 use reflexdesk::guard::Interlock;
 use reflexdesk::model::*;
-use reflexdesk::platform::{AppIdentity, Capabilities, DesktopDriver, Display, LaunchInfo};
+use reflexdesk::platform::{AppIdentity, Clipboard, Capabilities, DesktopDriver, Display, LaunchInfo};
 use reqwest::Method;
 use serde_json::{Value, json};
 use tokio::time::sleep;
@@ -49,6 +49,13 @@ struct Desk {
     mail: Mutex<String>,
     focused: Mutex<String>,
     paste: Mutex<String>,
+    paste_files: AtomicBool,
+    /// Another app's window lies above the front app's.
+    covered: AtomicBool,
+    /// The person goes back to Mercury while the window is being read.
+    leaves: AtomicBool,
+    /// The page moves to this address while it is being read.
+    moves_to: Mutex<String>,
 }
 
 impl Desk {
@@ -76,10 +83,23 @@ impl Desk {
             mail: Mutex::new("To: ana@example.com".into()),
             focused: Mutex::new("AXTextArea|body".into()),
             paste: Mutex::default(),
+            paste_files: AtomicBool::new(false),
+            covered: AtomicBool::new(false),
+            leaves: AtomicBool::new(false),
+            moves_to: Mutex::default(),
         })
     }
     fn done(&self) -> Vec<String> {
         self.done.lock().unwrap().clone()
+    }
+    /// The topmost normal window of any app, which is what a plain read would take.
+    fn on_top(&self) -> WindowInfo {
+        let info = self.info();
+        let bounds = Rect { x: 0., y: 0., w: 1000., h: 700. };
+        if self.covered.load(SeqCst) {
+            return WindowInfo { id: 99, pid: 30, app: "Bitwarden".into(), title: "Vault".into(), bounds };
+        }
+        WindowInfo { id: info.window.into(), pid: info.pid, app: info.app, title: info.title, bounds }
     }
     fn record(&self, what: String) {
         self.done.lock().unwrap().push(what);
@@ -137,8 +157,13 @@ impl DesktopDriver for Device {
     fn focused_control(&self, _: u32) -> anyhow::Result<String> {
         Ok(self.0.focused.lock().unwrap().clone())
     }
-    fn clipboard(&self) -> anyhow::Result<String> {
-        Ok(self.0.paste.lock().unwrap().clone())
+    fn clipboard(&self) -> anyhow::Result<Clipboard> {
+        let text = self.0.paste.lock().unwrap().clone();
+        let (chars, other) = (text.chars().count(), self.0.paste_files.load(SeqCst));
+        Ok(Clipboard { text, chars, change: 1, other })
+    }
+    fn top_window(&self) -> anyhow::Result<WindowInfo> {
+        Ok(self.0.on_top())
     }
     fn focus(&self, _: &WindowInfo) -> anyhow::Result<()> {
         if self.0.slow.load(SeqCst) {
@@ -162,15 +187,15 @@ impl DesktopDriver for Device {
     fn observe(&self, _pixels: bool) -> anyhow::Result<Frame> {
         let desk = &self.0;
         desk.reads.fetch_add(1, SeqCst);
-        let info = desk.info();
+        if desk.leaves.load(SeqCst) {
+            desk.mercury_front.store(true, SeqCst);
+        }
+        let moved = desk.moves_to.lock().unwrap().clone();
+        if !moved.is_empty() {
+            *desk.document.lock().unwrap() = moved;
+        }
         let mut frame = Frame {
-            window: WindowInfo {
-                id: info.window.into(),
-                pid: info.pid,
-                app: info.app,
-                title: info.title,
-                bounds: Rect { x: 0., y: 0., w: 1000., h: 700. },
-            },
+            window: desk.on_top(),
             source: if desk.partial.load(SeqCst) { "fixture (partial)".into() } else { "fixture".into() },
             restricted: desk.restricted.load(SeqCst),
             ..Default::default()
@@ -1021,4 +1046,81 @@ impl DesktopDriver for Headless {
     fn dispatch(&self, _: &WindowInfo, _: &Action, _: &Interlock, _: u64) -> anyhow::Result<()> {
         anyhow::bail!("no screen")
     }
+}
+
+#[tokio::test]
+async fn another_apps_window_on_top_is_not_read() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[PICK]));
+    let me = on_with_model(&case, &desk, &model).await;
+    desk.covered.store(true, SeqCst);
+    ask(&me, "click Refresh Metrics").await;
+    refused_outright(&me, "a covered window").await;
+    assert_eq!(desk.reads.load(SeqCst), 0);
+    assert!(model.asked().is_empty());
+}
+
+#[tokio::test]
+async fn a_read_is_dropped_when_the_front_app_or_the_page_changed_under_it() {
+    for leaves in [true, false] {
+        let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[PICK]));
+        let me = on_with_model(&case, &desk, &model).await;
+        put(&desk, &("com.apple.Safari", "Safari", "Accueil", "fr-CA", true, "https://example.com/"));
+        if leaves {
+            desk.leaves.store(true, SeqCst);
+        } else {
+            *desk.moves_to.lock().unwrap() = "https://vault.bitwarden.com/#/vault".into();
+        }
+        ask(&me, "click Refresh Metrics").await;
+        refused_outright(&me, if leaves { "a window left behind" } else { "a page that moved" }).await;
+        assert!(model.asked().is_empty(), "leaves {leaves}: {:?}", model.asked());
+    }
+}
+
+#[tokio::test]
+async fn editors_password_settings_and_more_web_vaults_are_not_read() {
+    let places: &[(&str, &str, &str, &str, bool, &str)] = &[
+        ("com.microsoft.VSCode", "Code", "main.rs", "en-CA", false, ""),
+        ("com.todesktop.230313mzl4w4u92", "Cursor", "main.rs", "fr-FR", false, ""),
+        ("com.apple.dt.Xcode", "Xcode", "App.swift", "en-CA", false, ""),
+        ("com.jetbrains.intellij", "IntelliJ IDEA", "Main.java", "pt-BR", false, ""),
+        ("com.google.android.studio", "Android Studio", "Main.kt", "es-ES", false, ""),
+        ("dev.zed.Zed", "Zed", "lib.rs", "en-CA", false, ""),
+        ("com.apple.systempreferences", "System Settings", "Passwords", "en-US", false, ""),
+        ("com.apple.systempreferences", "Réglages Système", "Mots de passe", "fr-FR", false, ""),
+        ("com.apple.systempreferences", "Ajustes do Sistema", "Senhas", "pt-BR", false, ""),
+        ("com.apple.systempreferences", "Ajustes del Sistema", "Contraseñas", "es-ES", false, ""),
+        ("com.google.Chrome", "Google Chrome", "Coffre", "fr-FR", true, "https://vault.zoho.eu/"),
+        ("com.google.Chrome", "Google Chrome", "Coffre", "fr-FR", true, "https://online.roboform.com/"),
+    ];
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = on_with_model(&case, &desk, &model).await;
+    let mut leaked = vec![];
+    for place in places {
+        put(&desk, place);
+        desk.reads.store(0, SeqCst);
+        ask(&me, "click Refresh Metrics").await;
+        let status = until(&me, |s| s["pending"].is_object() || finished(s)).await;
+        if status["pending"].is_object() || desk.reads.load(SeqCst) > 0 || !model.asked().is_empty() {
+            leaked.push(format!("{} {}", place.1, place.2));
+            me.post("/api/hover/stop", json!({})).await;
+            until(&me, finished).await;
+            model.asked.lock().unwrap().clear();
+        }
+    }
+    assert!(leaked.is_empty(), "read or offered: {leaked:#?}");
+}
+
+#[tokio::test]
+async fn enter_is_refused_when_nothing_says_which_control_has_the_keyboard() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[ENTER]));
+    let me = on_with_model(&case, &desk, &model).await;
+    desk.focused.lock().unwrap().clear();
+    ask(&me, "press enter").await;
+    let status = until(&me, |s| s["pending"].is_object() || finished(s)).await;
+    if status["pending"].is_object() {
+        answer(&me, &status["pending"].clone(), "approve").await;
+    }
+    let status = until(&me, finished).await;
+    assert!(desk.done().is_empty(), "{status}");
+    assert!(status["error"].as_str().unwrap().contains("which control"), "{status}");
 }

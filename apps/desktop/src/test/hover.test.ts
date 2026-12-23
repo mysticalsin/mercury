@@ -78,7 +78,7 @@ beforeAll(async () => {
 
 it("starts off, says what Hover can see and do, and asks macOS for nothing", async () => {
   expect(await screen.findByText("Hover is off")).toBeInTheDocument();
-  expect(screen.getByText(/never reads password managers/)).toBeInTheDocument();
+  expect(screen.getByText(/never reads password managers/)).toHaveTextContent(/vault you host yourself cannot be recognised/);
   expect(screen.queryByRole("textbox", { name: "What Hover should do" })).toBeNull();
   expect(screen.getByText(/phone companion/)).toBeInTheDocument();
   expect(sent).toEqual([]);
