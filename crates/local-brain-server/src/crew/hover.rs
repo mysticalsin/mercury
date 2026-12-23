@@ -15,6 +15,7 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use crew_core::actions::{self, Act};
 use crew_core::backup::{self, Known};
 use crew_core::model_run::Models;
 use crew_core::{Error, Event, Result, Store, require, valid};
@@ -201,6 +202,20 @@ impl Hover {
             let store = self.store.clone();
             Arc::new(MercuryBrain::new(host.models.clone(), saved.model, move || on_device(&store)))
         };
+        let (store, actor) = (self.store.clone(), self.actor.clone());
+        let _ = shared.record.set(Box::new(move |app: &str, gesture: &str, exactly: &str| {
+            let exactly = json!(exactly);
+            let act = Act {
+                kind: "screen action",
+                agent: "Hover",
+                destination: app,
+                arguments: Some(&exactly),
+                decision: "approved",
+                outcome: gesture,
+                ..Act::default()
+            };
+            store.write(|db| actions::append(db, &actor, &act)).map_err(anyhow::Error::from)
+        }));
         let gate = Arc::new(Gate::new(host.device.clone(), shared.clone()));
         // Hover's own services stay off, and its own address for a local model is a closed port.
         let prefs = Prefs {

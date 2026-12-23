@@ -1,10 +1,14 @@
 //! The record of what was approved, sent and changed. Rows are only added, each holds the hash of
 //! the one before, and the newest is also kept in the Keychain, so a changed or cut record is
 //! noticed. It never holds words, keys or file contents: only a hash of the arguments.
+//!
+//! The Keychain is read and written only after a transaction ends, never while the database is
+//! locked. What cannot be read is unknown, not absent: then nothing is concluded from it.
 
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use guard::secrets;
@@ -13,7 +17,7 @@ use rusqlite::{Connection, OptionalExtension, Row as Sql, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Ctx, Error, Module, Result, backup, now, uid, valid};
+use crate::{Ctx, Error, Module, Result, Store, now, uid, valid};
 
 pub static MODULE: Module = Module {
     name: "actions",
@@ -33,8 +37,8 @@ const POINTER: &str = "record-home.json";
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Act<'a> {
     /// `approval`, `refusal`, `send`, `command`, `file change`, `web read`, `sync`,
-    /// `company push`, `assistant call`, `sign-in`, `disconnect`, `setting`, `lock`, `unlock`,
-    /// `restore`, `account deletion` or `break`.
+    /// `company push`, `assistant call`, `screen action`, `sign-in`, `disconnect`, `setting`, `lock`,
+    /// `unlock`, `restore`, `account deletion`, `break`, `check` or `confirmed`.
     pub kind: &'a str,
     pub agent: &'a str,
     pub model: &'a str,
@@ -144,91 +148,111 @@ fn beside(path: &Path, account: &str) -> PathBuf {
     name.into()
 }
 
+/// What is kept cannot be told: the Keychain is locked, or the sealed copy cannot be opened.
+#[derive(Debug)]
+struct Unknown;
+
+type Held<T> = std::result::Result<Option<T>, Unknown>;
+
 fn keep(path: &Path, name: &str, value: &str) -> Result<()> {
     let account = account(path, name);
     let sealed = secrets::seal_secret(folder(path), &account, value).map_err(|why| Error::new(500, why))?;
-    if sealed.starts_with("rain-lock-v1:") {
-        fs::write(beside(path, &account), sealed).map_err(|_| Error::new(500, UNRECORDED))?;
-    }
-    Ok(())
+    one_copy(&beside(path, &account), &account, &sealed)
 }
 
-fn kept(path: &Path, name: &str) -> Option<String> {
+/// Only one of the Keychain item and the file beside the database may live: the one written last.
+fn one_copy(file: &Path, account: &str, sealed: &str) -> Result<()> {
+    let done = if sealed.starts_with("keychain:") {
+        match fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    } else {
+        secrets::delete_secret(account);
+        fs::write(file, sealed)
+    };
+    done.map_err(|_| Error::new(500, UNRECORDED))
+}
+
+fn kept(path: &Path, name: &str) -> Held<String> {
     let account = account(path, name);
-    if cfg!(target_os = "macos")
-        && let Ok(value) = secrets::open_secret(folder(path), &account, &format!("keychain:{account}"))
-    {
-        return Some(value);
+    let item = secrets::keychain_item(&account);
+    if let Ok(Some(value)) = item {
+        return Ok(Some(value));
     }
-    let sealed = fs::read_to_string(beside(path, &account)).ok()?;
-    // Anything else would be taken as plain text, which anyone could write.
-    if !sealed.starts_with("rain-lock-v1:") {
-        return None;
+    match fs::read_to_string(beside(path, &account)) {
+        // Anything else would be taken as plain text, which anyone could write.
+        Ok(sealed) if sealed.starts_with("rain-lock-v1:") => {
+            secrets::open_secret(folder(path), &account, &sealed).map(Some).map_err(|_| Unknown)
+        }
+        Ok(_) => Err(Unknown),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => item.map_err(|_| Unknown),
+        Err(_) => Err(Unknown),
     }
-    secrets::open_secret(folder(path), &account, &sealed).ok()
 }
 
-fn anchor(path: &Path, person: &str) -> Option<Anchor> {
-    serde_json::from_str(&kept(path, person)?).ok()
+fn anchor(path: &Path, person: &str) -> Held<Anchor> {
+    let kept = kept(path, person)?;
+    kept.map(|text| serde_json::from_str(&text).map_err(|_| Unknown)).transpose()
 }
 
 fn keep_anchor(path: &Path, person: &str, anchor: &Anchor) -> Result<()> {
     keep(path, person, &serde_json::to_string(anchor)?)
 }
 
-/// Notes on the database that it was written on this computer.
-fn settle_here(db: &Connection, path: &Path) -> Result<()> {
-    let here = match kept(path, "computer") {
-        Some(here) => here,
-        None => {
-            let here = uid();
-            keep(path, "computer", &here)?;
-            here
-        }
-    };
-    db.execute("INSERT OR REPLACE INTO action_record_home VALUES(1,?)", [here])?;
-    Ok(())
-}
-
-fn from_elsewhere(db: &Connection, path: &Path) -> Result<bool> {
-    let home: Option<String> = db.query_row("SELECT computer FROM action_record_home", [], |r| r.get(0)).optional()?;
-    Ok(home.is_some_and(|home| kept(path, "computer") != Some(home)))
+fn home(db: &Connection) -> Result<Option<String>> {
+    Ok(db.query_row("SELECT computer FROM action_record_home", [], |r| r.get(0)).optional()?)
 }
 
 // ---- Adding rows ----
 
+/// What a transaction changed in one person's record.
+struct Change {
+    path: PathBuf,
+    person: String,
+    /// The number of the first row it added.
+    added: Option<i64>,
+    /// Old rows are due to go, counted from this time.
+    prune: Option<i64>,
+    /// Every row was removed with the account.
+    forgotten: bool,
+}
+
 thread_local! {
-    /// Records changed by the transaction of this thread, as `(database, person)`.
-    static CHANGED: RefCell<Vec<(PathBuf, String)>> = const { RefCell::new(Vec::new()) };
+    static CHANGED: RefCell<Vec<Change>> = const { RefCell::new(Vec::new()) };
 }
 
-fn touched(path: &Path, person: &str) -> bool {
-    CHANGED.with_borrow(|all| all.iter().any(|(at, who)| at == path && who == person))
+fn changed(path: &Path, person: &str, set: impl FnOnce(&mut Change)) {
+    CHANGED.with_borrow_mut(|all| {
+        let known = all.iter().position(|change| change.path == path && change.person == person);
+        let at = known.unwrap_or_else(|| {
+            let (path, person) = (path.into(), person.into());
+            all.push(Change { path, person, added: None, prune: None, forgotten: false });
+            all.len() - 1
+        });
+        set(&mut all[at]);
+    });
 }
 
-fn touch(path: &Path, person: &str) {
-    if !touched(path, person) {
-        CHANGED.with_borrow_mut(|all| all.push((path.into(), person.into())));
-    }
-}
-
-/// Called when a transaction ends. Only what was committed is remembered in the Keychain, so a
-/// write that is rolled back never looks like a cut record.
+/// Called when a transaction ends. Only what was committed is compared with and remembered in the
+/// Keychain, so a write that is rolled back never looks like a cut record.
 pub(crate) fn ended(db: &Connection, committed: bool) {
-    let changed = CHANGED.take();
+    let all = CHANGED.take();
     if !committed {
         return;
     }
-    for (path, person) in changed {
-        let done = tip(db, &person).and_then(|tip| match tip {
-            Some(tip) => keep_anchor(&path, &person, &Anchor { first: tip.first, last: tip.last, head: tip.head }),
-            None => {
-                let account = account(&path, &person);
+    for change in all {
+        let done = (|| -> Result<()> {
+            if change.forgotten {
+                let account = account(&change.path, &change.person);
                 secrets::delete_secret(&account);
-                let _ = fs::remove_file(beside(&path, &account));
-                Ok(())
+                let _ = fs::remove_file(beside(&change.path, &account));
             }
-        });
+            if let Some(first) = change.added {
+                reconcile(db, &change.person, Some(first - 1), false)?;
+            }
+            change.prune.map_or(Ok(()), |at| remove_old(db, &change.person, at))
+        })();
         if let Err(error) = done {
             tracing::error!("record of actions: {error}");
         }
@@ -248,15 +272,8 @@ fn tip(db: &Connection, person: &str) -> Result<Option<Tip>> {
     Ok(tip.optional()?)
 }
 
-/// Whether the rows the Keychain remembers are still there.
-fn holds(db: &Connection, person: &str, anchor: &Anchor) -> Result<bool> {
-    let sql = "SELECT 1 FROM action_record WHERE person=?1 AND seq=?2 AND chain=?3 \
-               AND (SELECT MIN(seq) FROM action_record WHERE person=?1)<=?4";
-    let found = db.prepare_cached(sql)?.exists(params![person, anchor.last, anchor.head, anchor.first])?;
-    Ok(found)
-}
-
-fn insert(db: &Connection, person: &str, act: &Act, after: i64) -> Result<()> {
+/// Adds a row, numbered after `after` at least, and returns its number.
+fn insert(db: &Connection, person: &str, act: &Act, after: i64) -> Result<i64> {
     let tip = tip(db, person)?;
     let mut row = Row {
         seq: tip.as_ref().map_or(0, |tip| tip.last).max(after) + 1,
@@ -287,53 +304,17 @@ fn insert(db: &Connection, person: &str, act: &Act, after: i64) -> Result<()> {
         row.previous,
         row.chain
     ])?;
-    Ok(())
-}
-
-/// Before the first row of a transaction: says in the record itself when rows are missing, so that
-/// adding to it never hides that. `restored` is set right after a backup was put back.
-fn settle(db: &Connection, path: &Path, person: &str, restored: bool) -> Result<()> {
-    let anchor = anchor(path, person);
-    let tip = tip(db, person)?;
-    let restored = restored || backup::runs_to_stop(path);
-    let elsewhere = anchor.is_none() && tip.is_some() && from_elsewhere(db, path)?;
-    let missing = match &anchor {
-        Some(anchor) => anchor.last > 0 && !holds(db, person, anchor)?,
-        None => tip.is_some(),
-    };
-    if anchor.is_none() {
-        settle_here(db, path)?;
-    }
-    let seen = anchor.as_ref().map_or(0, |anchor| anchor.last);
-    let lost = seen - tip.as_ref().map_or(0, |tip| tip.last);
-    let (kind, outcome) = if elsewhere {
-        ("restore", "This record came from another computer.".to_string())
-    } else if restored && (tip.is_some() || anchor.is_some()) {
-        let lost = if lost > 0 { format!(" {lost} newer entries are not in it.") } else { String::new() };
-        ("restore", format!("A backup was restored.{lost}"))
-    } else if missing {
-        ("break", "Entries were removed or changed before this one.".to_string())
-    } else {
-        return Ok(());
-    };
-    insert(db, person, &Act { kind, outcome: &outcome, ..Act::default() }, seen)?;
-    touch(path, person);
-    Ok(())
-}
-
-fn write(db: &Connection, person: &str, act: &Act) -> Result<()> {
-    let path = database(db)?;
-    if !touched(&path, person) {
-        settle(db, &path, person, false)?;
-    }
-    insert(db, person, act, 0)?;
-    touch(&path, person);
-    Ok(())
+    Ok(row.seq)
 }
 
 /// Adds a row inside the caller's transaction. A caller about to act outside stops on an error.
 pub fn append(db: &Connection, person: &str, act: &Act) -> Result<()> {
-    write(db, person, act).map_err(|error| {
+    let written = database(db).and_then(|path| {
+        let seq = insert(db, person, act, 0)?;
+        changed(&path, person, |change| change.added = Some(change.added.map_or(seq, |first| first.min(seq))));
+        Ok(())
+    });
+    written.map_err(|error| {
         tracing::error!("record of actions: {error}");
         Error::new(500, UNRECORDED)
     })
@@ -363,6 +344,101 @@ pub fn append_at(path: &Path, person: &str, act: &Act) -> Result<()> {
     }
     ended(&db, done.is_ok());
     done
+}
+
+// ---- Comparing with the Keychain ----
+
+/// One comparison or removal at a time, so that none remembers what another has just changed.
+static KEYCHAIN: Mutex<()> = Mutex::new(());
+
+const ELSEWHERE: &str = "This record came from another computer.";
+const OLDER: &str =
+    "The file is older than the record on this Mac: a restore, a crash or a change by hand.";
+const NO_VALUE: &str = "The Keychain had no check value for this record: a crash, or someone removed it.";
+const BROKEN: &str = "Entries were removed or changed before this one.";
+
+/// What the committed rows lack of what the Keychain remembers, as the kind and words of a row.
+/// `before` is the newest row from before the transaction that just ended.
+fn missing(db: &Connection, person: &str, anchor: &Anchor, before: i64) -> Result<Option<(&'static str, String)>> {
+    let first = tip(db, person)?.map(|tip| tip.first);
+    if first.is_some_and(|first| first > anchor.first) {
+        return Ok(Some(("break", BROKEN.into())));
+    }
+    let sql = "SELECT chain FROM action_record WHERE person=? AND seq=?";
+    let chain: Option<String> = db.query_row(sql, params![person, anchor.last], |r| r.get(0)).optional()?;
+    Ok(match chain {
+        Some(chain) if chain == anchor.head => None,
+        // It was there before and reads otherwise now.
+        Some(_) if anchor.last <= before => Some(("break", BROKEN.into())),
+        _ => {
+            let lost = anchor.last - before;
+            let lost = if lost > 0 { format!(" {lost} newer entries are not in it.") } else { String::new() };
+            Some(("check", format!("{OLDER}{lost}")))
+        }
+    })
+}
+
+/// Compares the committed rows with what the Keychain remembers, says in the record what is missing
+/// and remembers the newest row. `false` when the Keychain cannot be read: then only a restore that
+/// Mercury did itself is written down. Never call it inside a transaction.
+fn reconcile(db: &Connection, person: &str, before: Option<i64>, restored: bool) -> Result<bool> {
+    debug_assert!(db.is_autocommit());
+    let path = database(db)?;
+    let _alone = KEYCHAIN.lock().unwrap_or_else(PoisonError::into_inner);
+    // Read first: whatever they promise is committed by now.
+    let known = anchor(&path, person).and_then(|anchor| Ok((anchor, kept(&path, "computer")?)));
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    let found = (|| -> Result<Option<String>> {
+        let last = tip(db, person)?.map_or(0, |tip| tip.last);
+        let before = before.unwrap_or(last).min(last);
+        let Ok((anchor, computer)) = &known else {
+            if restored && before > 0 {
+                insert(db, person, &Act { kind: "restore", outcome: "A backup was restored.", ..Act::default() }, 0)?;
+            }
+            return Ok(None);
+        };
+        let seen = anchor.as_ref().map_or(0, |anchor| anchor.last);
+        let home = home(db)?;
+        let finding = if anchor.is_none() && before > 0 && home.is_some() && home != *computer {
+            Some(("restore", ELSEWHERE.to_string()))
+        } else if restored && (before > 0 || seen > 0) {
+            let lost = seen - before;
+            let lost = if lost > 0 { format!(" {lost} newer entries are not in it.") } else { String::new() };
+            Some(("restore", format!("A backup was restored.{lost}")))
+        } else {
+            match anchor {
+                Some(anchor) if anchor.last > 0 => missing(db, person, anchor, before)?,
+                None if before > 0 => Some(("check", NO_VALUE.to_string())),
+                _ => None,
+            }
+        };
+        if let Some((kind, outcome)) = finding {
+            insert(db, person, &Act { kind, outcome: &outcome, ..Act::default() }, seen)?;
+        }
+        let here = computer.clone().unwrap_or_else(uid);
+        if home.as_ref() != Some(&here) {
+            db.execute("INSERT OR REPLACE INTO action_record_home VALUES(1,?)", [&here])?;
+        }
+        Ok(Some(here))
+    })()
+    .and_then(|here| {
+        db.execute_batch("COMMIT")?;
+        Ok(here)
+    });
+    if found.is_err() && !db.is_autocommit() {
+        db.execute_batch("ROLLBACK")?;
+    }
+    let (Some(here), Ok((old, computer))) = (found?, known) else { return Ok(false) };
+    if computer.is_none() {
+        keep(&path, "computer", &here)?;
+    }
+    if let Some(tip) = tip(db, person)? {
+        let same = old.is_some_and(|old| old.head == tip.head && old.first == tip.first);
+        if !same {
+            keep_anchor(&path, person, &Anchor { first: tip.first, last: tip.last, head: tip.head })?;
+        }
+    }
+    Ok(true)
 }
 
 // ---- Places that know only the vault ----
@@ -429,8 +505,8 @@ pub(crate) fn opened(db: &Connection, restored: bool) -> Result<()> {
     let path = database(db)?;
     for person in people(db)? {
         // Nothing to say for someone who has no record yet.
-        if anchor(&path, &person).is_some() || tip(db, &person)?.is_some() {
-            settle(db, &path, &person, restored)?;
+        if !matches!(anchor(&path, &person), Ok(None)) || tip(db, &person)?.is_some() {
+            reconcile(db, &person, None, restored)?;
         }
     }
     Ok(())
@@ -441,33 +517,39 @@ fn days(db: &Connection, person: &str) -> Result<i64> {
     Ok(db.query_row(sql, [person], |r| r.get(0)).optional()?.unwrap_or(KEPT_DAYS))
 }
 
-/// Removes rows older than each person keeps them, from the old end only. The newest row stays.
+/// Notes whose old rows are due to go. They are removed once this transaction has ended.
 pub fn prune(db: &Connection, at: i64) -> Result<()> {
-    let sql = "SELECT a.person,COALESCE(k.days,?1) FROM (SELECT person,MIN(seq) AS seq FROM action_record \
+    let sql = "SELECT a.person FROM (SELECT person,MIN(seq) AS seq,COUNT(*) AS rows FROM action_record \
                GROUP BY person) f JOIN action_record a ON a.person=f.person AND a.seq=f.seq \
                LEFT JOIN action_record_keep k ON k.person=a.person \
-               WHERE COALESCE(k.days,?1)>0 AND a.at<?2-COALESCE(k.days,?1)*?3";
+               WHERE f.rows>1 AND COALESCE(k.days,?1)>0 AND a.at<?2-COALESCE(k.days,?1)*?3";
     let old = db
         .prepare_cached(sql)?
-        .query_map(params![KEPT_DAYS, at, DAY], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+        .query_map(params![KEPT_DAYS, at, DAY], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (person, days) in old {
-        let sql = "SELECT COALESCE((SELECT MIN(seq) FROM action_record WHERE person=?1 AND at>=?2),\
-                   (SELECT MAX(seq) FROM action_record WHERE person=?1))";
-        let first: i64 = db.query_row(sql, params![person, at - days * DAY], |r| r.get(0))?;
-        let path = database(db)?;
-        let Some(mut anchor) = anchor(&path, &person) else {
-            continue;
-        };
-        // Rows that are already missing stay noticed.
-        if anchor.last < first || anchor.first >= first || !holds(db, &person, &anchor)? {
-            continue;
-        }
-        // Remembered first: should the removal not be saved, extra old rows are no alarm.
-        anchor.first = first;
-        keep_anchor(&path, &person, &anchor)?;
-        db.execute("DELETE FROM action_record WHERE person=? AND seq<?", params![person, first])?;
+    for person in old {
+        changed(&database(db)?, &person, |change| change.prune = Some(at));
     }
+    Ok(())
+}
+
+/// Removes rows older than the person keeps them, from the old end only. The newest row stays.
+fn remove_old(db: &Connection, person: &str, at: i64) -> Result<()> {
+    let path = database(db)?;
+    let _alone = KEYCHAIN.lock().unwrap_or_else(PoisonError::into_inner);
+    let sql = "SELECT COALESCE((SELECT MIN(seq) FROM action_record WHERE person=?1 AND at>=?2),\
+               (SELECT MAX(seq) FROM action_record WHERE person=?1))";
+    let first: i64 = db.query_row(sql, params![person, at - days(db, person)? * DAY], |r| r.get(0))?;
+    let Ok(Some(mut anchor)) = anchor(&path, person) else { return Ok(()) };
+    let last = tip(db, person)?.map_or(0, |tip| tip.last);
+    // Rows that are already missing stay noticed.
+    if anchor.last < first || anchor.first >= first || missing(db, person, &anchor, last)?.is_some() {
+        return Ok(());
+    }
+    // Remembered first: should the removal not be saved, extra old rows are no alarm.
+    anchor.first = first;
+    keep_anchor(&path, person, &anchor)?;
+    db.execute("DELETE FROM action_record WHERE person=? AND seq<?", params![person, first])?;
     Ok(())
 }
 
@@ -483,7 +565,7 @@ pub fn set_days(db: &Connection, person: &str, days: i64) -> Result<()> {
 pub(crate) fn forget(db: &Connection, person: &str) -> Result<()> {
     db.execute("DELETE FROM action_record WHERE person=?", [person])?;
     db.execute("DELETE FROM action_record_keep WHERE person=?", [person])?;
-    touch(&database(db)?, person);
+    changed(&database(db)?, person, |change| change.forgotten = true);
     Ok(())
 }
 
@@ -529,9 +611,31 @@ pub struct Check {
     pub problems: Vec<String>,
     /// Things worth knowing that are no sign of tampering.
     pub notes: Vec<String>,
+    /// What the person is asked to confirm once.
+    pub confirm: Vec<Question>,
+    /// The Keychain could not be read, so missing rows would go unnoticed.
+    pub unchecked: bool,
 }
 
-fn checked(db: &Connection, person: &str, rows: &[Row]) -> Result<Check> {
+#[derive(Debug, Serialize)]
+pub struct Question {
+    pub entry: i64,
+    pub text: String,
+}
+
+/// The `check` rows that no later row confirms.
+fn waiting(rows: &[Row]) -> Vec<Question> {
+    let answered = rows
+        .iter()
+        .filter(|row| row.kind == "confirmed" && row.hash() == row.chain)
+        .filter_map(|row| row.decision.parse::<i64>().ok().filter(|entry| *entry < row.seq))
+        .max()
+        .unwrap_or(0);
+    let open = rows.iter().filter(|row| row.kind == "check" && row.seq > answered);
+    open.map(|row| Question { entry: row.seq, text: row.outcome.clone() }).collect()
+}
+
+fn checked(rows: &[Row], unchecked: bool) -> Check {
     let (mut problems, mut notes) = (Vec::new(), Vec::new());
     let mut before: Option<&Row> = None;
     for row in rows {
@@ -539,7 +643,7 @@ fn checked(db: &Connection, person: &str, rows: &[Row]) -> Result<Check> {
             problems.push(format!("Entry {} was changed.", row.seq));
         }
         // A row that explains missing ones may follow a gap in the numbers.
-        let explains = matches!(row.kind.as_str(), "restore" | "break");
+        let explains = matches!(row.kind.as_str(), "restore" | "break" | "check");
         if let Some(before) = before {
             if row.previous != before.chain {
                 problems.push(format!("The link before entry {} is broken.", row.seq));
@@ -555,39 +659,57 @@ fn checked(db: &Connection, person: &str, rows: &[Row]) -> Result<Check> {
         }
         before = Some(row);
     }
-    let path = database(db)?;
-    match anchor(&path, person) {
-        Some(anchor) if anchor.last > 0 => {
-            if !rows.iter().any(|row| row.seq == anchor.last && row.chain == anchor.head) {
-                problems.push("The newest entries were removed or changed.".into());
-            }
-            if rows.first().is_some_and(|row| row.seq > anchor.first) {
-                problems.push("The oldest entries were removed.".into());
-            }
-        }
-        _ if rows.is_empty() => {}
-        _ if from_elsewhere(db, &path)? => {
-            notes.push("This record came from another computer, so its newest entry cannot be compared.".into());
-        }
-        _ => problems.push("The check value in the Keychain is missing, so removed entries would go unnoticed.".into()),
+    if unchecked {
+        notes.push("The check value could not be read from the Keychain, so missing entries cannot be seen.".into());
     }
-    Ok(Check { ok: problems.is_empty(), entries: rows.len(), problems, notes })
+    let confirm = waiting(rows);
+    let ok = problems.is_empty() && confirm.is_empty() && !unchecked;
+    Check { ok, entries: rows.len(), problems, notes, confirm, unchecked }
 }
 
-/// Call inside a write transaction, so that no row is added while it looks.
-pub fn verify(db: &Connection, person: &str) -> Result<Check> {
-    checked(db, person, &all(db, person)?)
+fn compared(store: &Store, person: &str) -> Result<(Vec<Row>, Check)> {
+    let read = store.apart(|db| reconcile(db, person, None, false))?;
+    let rows = store.read(|db| all(db, person))?;
+    let check = checked(&rows, !read);
+    Ok((rows, check))
+}
+
+pub fn verify(store: &Store, person: &str) -> Result<Check> {
+    Ok(compared(store, person)?.1)
+}
+
+/// The person has seen what `entry` asks about. The row stays.
+pub fn confirm(db: &Connection, person: &str, entry: i64) -> Result<()> {
+    let open = waiting(&all(db, person)?).iter().any(|question| question.entry == entry);
+    valid(open, "There is nothing to confirm there.")?;
+    let decision = entry.to_string();
+    append(db, person, &Act { kind: "confirmed", decision: &decision, outcome: "Confirmed by you", ..Act::default() })
 }
 
 /// One JSON object per line, oldest first, and the result of the check as the last line.
-pub fn export(db: &Connection, person: &str) -> Result<String> {
-    let rows = all(db, person)?;
+pub fn export(store: &Store, person: &str) -> Result<String> {
+    let (rows, check) = compared(store, person)?;
     let mut out = String::new();
     for row in &rows {
         out += &serde_json::to_string(row)?;
         out.push('\n');
     }
-    out += &json!({"check": checked(db, person, &rows)?}).to_string();
+    out += &json!({"check": check}).to_string();
     out.push('\n');
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_file_does_not_outlive_a_later_keychain_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("copy");
+        one_copy(&file, "record_test", "rain-lock-v1:older").unwrap();
+        assert!(file.is_file());
+        one_copy(&file, "record_test", "keychain:record_test").unwrap();
+        assert!(!file.exists());
+    }
 }

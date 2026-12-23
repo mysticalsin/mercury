@@ -280,3 +280,23 @@ fn a_page_that_was_read_ends_what_was_allowed_for_the_chat() {
     // Already while the run goes on, so Stop keeps nothing either.
     assert_eq!((job.text("status"), left()), ("running", 0));
 }
+
+#[test]
+fn a_read_the_on_device_setting_refuses_is_recorded_as_refused() {
+    let mut case = setup();
+    // A vault with no privacy choice keeps everything on this computer.
+    let vault = tempfile::tempdir().unwrap();
+    case.reopen_in(vec!["https://site.invalid".into()], OWNER, Some(vault.path().into()));
+    let job = case.send("/browse https://site.invalid/", json!({}));
+    tick(&case, &start(&case, &job));
+    let sql = "SELECT outcome FROM action_record WHERE kind='web read'";
+    let outcomes: Vec<String> = case
+        .store
+        .read(|db| {
+            let mut found = db.prepare(sql)?;
+            let rows = found.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+    assert_eq!(outcomes, ["refused by the setting"]);
+}

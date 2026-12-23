@@ -410,6 +410,11 @@ async fn a_mac_setting_changes_only_after_a_yes_to_that_exact_change() {
     assert!(status["error"].as_str().unwrap().contains("Nothing was done"), "{status}");
     assert_eq!(desk.done().len(), 1);
     assert!(model.asked().is_empty(), "no model is needed for this");
+    // One row for the one approved change, and none of its words.
+    let rows = me.get("/api/actions?kind=screen%20action").await["entries"].clone();
+    assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+    assert_eq!(rows[0]["outcome"], "mac setting");
+    assert!(!rows.to_string().contains("volume"), "{rows}");
 }
 
 #[tokio::test]

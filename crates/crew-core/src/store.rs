@@ -169,8 +169,7 @@ impl Store {
         store.migrate()?;
         // Also after a recovery, or a restore that was cut off right after the file was replaced.
         let restored = backup::runs_to_stop(&store.path);
-        // Without the hooks of an ordinary write: restored runs are not stopped yet.
-        if let Err(error) = store.transaction("BEGIN IMMEDIATE", |db| crate::actions::opened(db, restored)) {
+        if let Err(error) = store.apart(|db| crate::actions::opened(db, restored)) {
             tracing::error!("record of actions: {error}");
         }
         if restored {
@@ -275,6 +274,14 @@ impl Store {
             db.execute_batch("ROLLBACK")?;
         }
         crate::actions::ended(&db, result.is_ok());
+        self.pool.lock().expect("pool").push(db);
+        result
+    }
+
+    /// A connection with no transaction open, for what must not happen while the database is locked.
+    pub(crate) fn apart<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let db = self.connect()?;
+        let result = f(&db);
         self.pool.lock().expect("pool").push(db);
         result
     }

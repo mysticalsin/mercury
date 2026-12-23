@@ -200,6 +200,11 @@ async fn an_outside_agent_gets_one_message_and_no_credentials() {
     refused(other.try_post(&endpoint, json!({"prompt": "Denied"})).await, 404).await;
     let turn = enabled.post(&endpoint, json!({"prompt": "Review"})).await;
     assert_eq!((&turn["result"], &turn["kind"]), (&json!("Fixture reply"), &json!("outsideTurn")));
+    let sent = enabled.get("/api/actions?kind=send").await["entries"].clone();
+    let outcomes: Vec<&str> = sent.as_array().unwrap().iter().filter_map(|row| row["outcome"].as_str()).collect();
+    assert_eq!(outcomes, ["done", "started"], "{sent}");
+    assert_eq!(sent[0]["destination"], "127.0.0.1");
+    assert!(!sent.to_string().contains("Review"), "{sent}");
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 3);
     assert!(seen.iter().all(|r| !r.to_lowercase().contains("authorization") && !r.contains("cookie")));

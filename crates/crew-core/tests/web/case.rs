@@ -50,11 +50,12 @@ pub fn denied<T: std::fmt::Debug>(code: u16, result: Result<T>) -> String {
     error.message
 }
 
-fn open(dir: &TempDir, sites: Vec<String>, operator: &str) -> Arc<Store> {
+fn open(dir: &TempDir, sites: Vec<String>, operator: &str, vault: Option<std::path::PathBuf>) -> Arc<Store> {
     let config = Config {
         models: RwLock::new(vec!["Local tools".into()]),
         sites,
         user: operator.into(),
+        vault,
         ..Config::default()
     };
     Store::open(dir.path().join("workspace.sqlite"), Arc::new(config)).unwrap()
@@ -64,7 +65,7 @@ impl Case {
     pub fn new() -> Self {
         let site = Site::new();
         let dir = tempfile::tempdir().unwrap();
-        let store = open(&dir, vec![site.origin.clone()], OWNER);
+        let store = open(&dir, vec![site.origin.clone()], OWNER, None);
         let wid = store
             .write(|db| {
                 for actor in [OWNER, OTHER] {
@@ -88,8 +89,12 @@ impl Case {
 
     /// The same workspace, started again with other allowed origins or another operator.
     pub fn reopen(&mut self, sites: Vec<String>, operator: &str) {
+        self.reopen_in(sites, operator, None);
+    }
+
+    pub fn reopen_in(&mut self, sites: Vec<String>, operator: &str, vault: Option<std::path::PathBuf>) {
         self.worker.stop();
-        self.store = open(&self.dir, sites, operator);
+        self.store = open(&self.dir, sites, operator, vault);
         self.worker = Worker::new(self.store.clone(), Arc::new(NoModels));
     }
 

@@ -7,12 +7,12 @@ export const recordSetting=()=>setting('Record of actions','What was approved, s
 
 const kinds=[['','Everything'],['approval','Approvals'],['refusal','Refusals'],['send','Sends'],['command','Commands'],
   ['file change','File changes'],['web read','Web reads'],['sync','Syncs'],['company push','Company sends'],
-  ['assistant call','Outside assistants'],['sign-in','Sign-ins'],['disconnect','Disconnects'],['setting','Protection settings'],
-  ['lock','Locks'],['unlock','Unlocks'],['restore','Restores'],['account deletion','Account deletions'],['break','Missing entries']]
+  ['assistant call','Outside assistants'],['screen action','Screen actions'],['sign-in','Sign-ins'],['disconnect','Disconnects'],['setting','Protection settings'],
+  ['lock','Locks'],['unlock','Unlocks'],['restore','Restores'],['account deletion','Account deletions'],['break','Missing entries'],['check','To confirm'],['confirmed','Confirmations']]
 const names={'approval':'Approved','refusal':'Refused','send':'Sent','command':'Command','file change':'File change',
   'web read':'Web read','sync':'Sync','company push':'Company send','assistant call':'Outside assistant','sign-in':'Sign-in',
   'disconnect':'Disconnected','setting':'Setting changed','lock':'Note locked','unlock':'Note unlocked','restore':'Restore',
-  'account deletion':'Account deleted','break':'Entries missing'}
+  'account deletion':'Account deleted','break':'Entries missing','check':'To confirm','confirmed':'Confirmed','screen action':'Screen action'}
 const keeps=[['30','30 days'],['90','90 days'],['365','1 year'],['1095','3 years'],['0','Forever']]
 
 const when=stamp=>date(stamp)+' · '+clock(stamp)
@@ -65,8 +65,19 @@ on('action-record-more',async()=>{
   show()
 })
 on('action-record-check',async()=>{
+  await showCheck()
+})
+async function showCheck(){
   const check=await api('actions/verify',{})
-  const head=check.ok?`<strong>Nothing was changed or removed.</strong> ${check.entries} entries checked.`:
-    '<strong>This record was changed.</strong>'
-  show(`<p>${head}</p>`+check.problems.concat(check.notes).map(text=>`<p>${h(text)}</p>`).join(''))
+  await load()
+  const head=check.problems.length?'<strong>This record was changed.</strong>':
+    check.unchecked?'<strong>The record could not be fully checked.</strong>':
+    check.confirm.length?'<strong>Please confirm.</strong>':
+    `<strong>Nothing was changed or removed.</strong> ${check.entries} entries checked.`
+  const ask=check.confirm.map(item=>`<p>${h(item.text)} ${button('I have seen this','action-record-confirm',String(item.entry),'quiet')}</p>`).join('')
+  show(`<p>${head}</p>`+check.problems.concat(check.notes).map(text=>`<p>${h(text)}</p>`).join('')+ask)
+}
+on('action-record-confirm',async entry=>{
+  await api('actions/confirm',{entry:Number(entry)})
+  await showCheck()
 })

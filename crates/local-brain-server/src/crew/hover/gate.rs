@@ -148,8 +148,12 @@ pub struct Grant {
     pub shown: Shown,
 }
 
+/// Writes `(app, gesture, what exactly)` into the record of actions. Only a hash of the last is kept.
+type Recorder = Box<dyn Fn(&str, &str, &str) -> Result<()> + Send + Sync>;
+
 /// What the server and the driver both see.
 pub struct Shared {
+    pub record: OnceLock<Recorder>,
     pub enabled: AtomicBool,
     /// Set by a no: the same request asks nothing more.
     refused: AtomicBool,
@@ -171,6 +175,7 @@ pub struct Shared {
 impl Shared {
     pub fn new(timing: Timing, changed: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
+            record: OnceLock::new(),
             enabled: AtomicBool::new(true),
             refused: AtomicBool::new(false),
             stops: AtomicU64::new(0),
@@ -483,6 +488,11 @@ impl Gate {
         self.on()
     }
 
+    /// Right before an approved change is made. When it cannot be written down, it is not made.
+    fn acted(&self, app: &str, gesture: &str, exactly: &str) -> Result<()> {
+        self.shared.record.get().map_or(Ok(()), |record| record(app, gesture, exactly))
+    }
+
     /// For a change that carries no ticket of its own: waits while the person has paused the run.
     fn rested(&self, mark: (u64, u64)) -> Result<()> {
         let lock = self.shared.lock.get().context(STOPPED)?;
@@ -548,8 +558,12 @@ impl Gate {
         if matches!(action.gesture, Gesture::Scroll { .. }) {
             let shown = self.steady(window, lock, ticket)?;
             let details = format!("Scroll in {}\n{}", app.app, shown.place(None));
+            let asks = !self.shared.allowed.lock().expect("allowed").contains(&("scroll", window.pid));
             self.once("scroll", window.pid, "Scroll this window", &details)?;
             self.steady(window, lock, ticket)?;
+            if asks {
+                self.acted(&app.app, "scroll", &details)?;
+            }
             return self.inner.dispatch(window, action, lock, ticket);
         }
         let paste = matches!(&action.gesture, Gesture::Shortcut { key } if key == "paste");
@@ -616,6 +630,16 @@ impl Gate {
             let now = self.plain_clipboard()?;
             ensure!(now.change == held.change && now.text == held.text, OUTDATED);
         }
+        let gesture = match &action.gesture {
+            Gesture::Click => "click",
+            Gesture::Double => "double click",
+            Gesture::Type { .. } => "typing",
+            Gesture::Enter => "enter",
+            Gesture::Shortcut { .. } => "shortcut",
+            Gesture::OpenApp { .. } => "open app",
+            _ => "other input",
+        };
+        self.acted(&app.app, gesture, &description)?;
         self.inner.dispatch(window, action, lock, ticket)
     }
 }
@@ -753,6 +777,7 @@ impl DesktopDriver for Gate {
         self.on()?;
         places::may_open(app)?;
         self.approve(&format!("Open {app}"), &format!("Open the app {app}"))?;
+        self.acted(app, "open app", app)?;
         self.inner.open_app(app)
     }
     fn system_command(&self, command: &str) -> Result<Option<String>> {
@@ -762,6 +787,7 @@ impl DesktopDriver for Gate {
             details.push_str("\nThe first time, macOS asks you to let Mercury control System Events.");
         }
         self.approve(&format!("Mac setting: {command}"), &details)?;
+        self.acted("This Mac", "mac setting", command)?;
         self.inner.system_command(command)
     }
     fn window_action(&self, action: &str, display: Option<u32>) -> Result<String> {
@@ -776,14 +802,17 @@ impl DesktopDriver for Gate {
         self.approve(&format!("Window: {change}"), &details)?;
         ensure!(shown.same_window(&self.steady(&shown.window, lock, ticket)?), OUTDATED);
         self.unstopped(mark)?;
+        self.acted(&shown.window.app, "window change", &details)?;
         self.inner.window_action_on(&shown.window, action, display)
     }
     fn hide_app(&self, app: &str) -> Result<bool> {
         self.approve(&format!("Hide {app}"), &format!("Hide the app {app}"))?;
+        self.acted(app, "hide app", app)?;
         self.inner.hide_app(app)
     }
     fn place_launch(&self, display: u32, info: &LaunchInfo) -> Result<()> {
         self.approve("Move a window", &format!("Move the new {} window to another screen", info.app))?;
+        self.acted(&info.app, "window change", &info.app)?;
         self.inner.place_launch(display, info)
     }
     fn press_chrome_close(
@@ -798,6 +827,7 @@ impl DesktopDriver for Gate {
         let details = format!("Close the {} tab \"{title}\"\n{}", window.app, shown.place(None));
         self.effect(&format!("Close the tab {title}"), &details)?;
         ensure!(shown.same_window(&self.steady(window, lock, ticket)?), OUTDATED);
+        self.acted(&window.app, "close tab", &details)?;
         self.inner.press_chrome_close(window, title, expected, lock, ticket)
     }
     fn open_browser_tab(&self, _: &BrowserPage, _: &str, _: bool, _: &Interlock, _: u64) -> Result<()> {
@@ -808,6 +838,7 @@ impl DesktopDriver for Gate {
         let details = format!("Close a {} tab that Hover opened\n{}", window.app, shown.place(None));
         self.effect("Close a tab Hover opened", &details)?;
         ensure!(shown.same_window(&self.steady(window, lock, ticket)?), OUTDATED);
+        self.acted(&window.app, "close tab", &details)?;
         self.inner.close_browser_tab(window, tab, lock, ticket)
     }
     fn open_browser_window(&self, _: &BrowserPage, _: &str, _: bool, _: &Interlock, _: u64) -> Result<()> {

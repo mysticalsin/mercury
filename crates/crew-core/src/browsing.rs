@@ -153,7 +153,7 @@ async fn read(store: Arc<Store>, request: Request) -> Result<Value> {
         agent: &agent,
         model: &model,
         destination: &request.url,
-        outcome: "started",
+        outcome: web::outcome_before(&store.config, &request.url),
         ..Act::default()
     };
     store.write(|db| actions::append(db, &request.actor, &act))?;
