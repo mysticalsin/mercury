@@ -81,7 +81,7 @@ const PERSONAL: Fields = &[
     ("showIdle", Flag, B(true)),
     ("discreet", Flag, B(false)),
     ("dropCards", Flag, B(true)),
-    ("rest", One(&["Mercury"]), S("Mercury")),
+    ("rest", One(&["Logo", "Mercury"]), S("Mercury")),
     ("dock", Flag, B(true)),
     ("edge", One(&["Left", "Right"]), S("Right")),
     ("dockSize", Range(60, 160), N(100)),

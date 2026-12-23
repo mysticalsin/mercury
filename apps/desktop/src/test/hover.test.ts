@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import page from "../../index.html?raw";
 import fixture from "./workspace.json";
 
@@ -58,6 +58,12 @@ function reply(path: string, body: unknown): unknown {
   if (path === "hover/off") hover = structuredClone(off);
   return hover;
 }
+
+// The open window keeps asking for news. Stop it before the page goes.
+afterAll(async () => {
+  const { s } = await import("../shell/state.js" as string);
+  s.closed = true;
+});
 
 beforeAll(async () => {
   document.body.innerHTML = page.split("<body>")[1].split("<script")[0];
