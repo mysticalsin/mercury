@@ -16,14 +16,16 @@ beforeAll(async () => {
   answers.ask_permission = "missing";
   location.hash = "#agents";
   await open("main");
-  await step("How agents think");
+  await step("About you");
 }, 60_000);
 
 it("asks for a Mac permission only on a press and ticks it without a reopen", async () => {
   next();
-  await step("This computer");
+  await step("Your company");
   next();
-  await step("Your workspace");
+  await step("Here is what I learned");
+  next();
+  await step("How agents think");
   next();
   await step("Apps");
   next();
@@ -48,6 +50,7 @@ it("goes on without any permission", async () => {
   answers.permission = "denied";
   window.dispatchEvent(new Event("focus"));
   await waitFor(() => expect(within(row("accessibility")).getByRole("button")).toHaveTextContent("Open System Settings"));
+  expect(q("#dialog [data-missing]")).toHaveTextContent("Still missing: Accessibility");
   next();
-  await step("Your work");
+  await step("Your first agents");
 });

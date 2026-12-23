@@ -1,5 +1,5 @@
 import { Download, FolderOpen, RefreshCw, Upload } from "lucide-react";
-import { type ChangeEvent, useState } from "react";
+import { type ChangeEvent, type MouseEvent, useState } from "react";
 import { client, type VaultOverview } from "../api/client";
 
 interface VaultViewProps {
@@ -39,6 +39,20 @@ export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
       await client.overview();
       return "Read the folder again";
     }, "Couldn’t read your vault.");
+  // The prompt, where there is one, comes before the download: a link alone could only fail.
+  const exportVault = async (event: MouseEvent) => {
+    event.preventDefault();
+    try {
+      await client.checkIdentity();
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Couldn’t export the vault.");
+      return;
+    }
+    const link = document.createElement("a");
+    link.href = "/api/export/noura";
+    link.download = "mercury-vault.zip";
+    link.click();
+  };
   const importZip = async (event: ChangeEvent<HTMLInputElement>) => {
     const input = event.target;
     const file = input.files?.[0];
@@ -107,7 +121,7 @@ export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
               onChange={(event) => void importZip(event)}
             />
           </label>
-          <a className="btn sm" href="/api/export/noura" download="mercury-vault.zip">
+          <a className="btn sm" href="/api/export/noura" download="mercury-vault.zip" onClick={exportVault}>
             <Download size={13} /> Export the vault
           </a>
         </div>

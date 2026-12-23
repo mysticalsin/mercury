@@ -22,6 +22,8 @@ struct Start {
     read_site: bool,
     apps: List<Line, 0, 12>,
     templates: List<Line, 0, 5>,
+    /// The window's time zone, for the times a hired agent offers.
+    zone: Line,
 }
 
 impl Default for Start {
@@ -34,6 +36,7 @@ impl Default for Start {
             read_site: false,
             apps: List::default(),
             templates: List::default(),
+            zone: Line::default(),
         }
     }
 }
@@ -84,7 +87,7 @@ fn finish(ctx: &Ctx, p: Start) -> Result<Value> {
         });
         let message = format!("{} is already in this workspace. Leave it out of your selection.", &**name);
         valid(!taken, &message)?;
-        let mut agent = agents::hire_catalog(ctx, name)?;
+        let mut agent = agents::hire_catalog(ctx, name, &p.zone)?;
         if !p.model.is_empty() && agent.text("model") != &*p.model {
             agent.set("model", &*p.model);
             ctx.save(&mut agent)?;

@@ -99,6 +99,26 @@ fn a_listed_team_is_hired_with_chosen_roles_and_paused_schedules() {
 }
 
 #[test]
+fn a_hired_team_gets_its_own_apps_a_listing_under_the_room_and_a_word_from_its_lead() {
+    let run = Run::new();
+    let data = |access: serde_json::Value| json!({"template": "Sales team", "name": "Sales", "access": access});
+    run.fails(422, OWNER, "team.hire", data(json!({"Prospector": {"Stripe": "read"}})));
+    run.fails(422, OWNER, "team.hire", data(json!({"Nobody": {}})));
+    let result = run.act("team.hire", data(json!({"Prospector": {"HubSpot": "ask"}, "Deal desk": {"HubSpot": "none"}})));
+    let room = run.get(result["room"]["id"].as_str().unwrap());
+    let member = |role: &str| run.get(result["roster"][role].as_str().unwrap());
+    let prospector = member("Prospector");
+    assert_eq!(*prospector.get("apps"), json!([{"name": "HubSpot", "access": "ask"}]));
+    assert_eq!(*member("Deal desk").get("apps"), json!([{"name": "HubSpot", "access": "none"}]));
+    assert_eq!((prospector.text("team"), prospector.text("setup")), (&*room.id, "apps"));
+    assert!(prospector.text("rules").contains("Give a reason and a source"));
+    let intro = room.get("intro");
+    assert_eq!(intro["lead"], result["roster"]["Sales lead"]);
+    assert_eq!(intro["members"].as_array().unwrap().len(), 5);
+    assert_eq!(intro["members"][1]["does"], "Finds companies that fit and says why.");
+}
+
+#[test]
 fn a_shared_team_needs_its_listed_lead_and_stays_private_until_people_join() {
     let run = Run::new();
     run.join(OTHER, "member");

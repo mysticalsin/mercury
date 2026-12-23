@@ -25,7 +25,8 @@ function floating(a) {
 }
 export function dock(){
   const p=s.ws.personal
-  if(outside && !floats) return ''
+  // The Mac app draws the dock here only when it is kept inside the window.
+  if(outside && !floats && p.dockPlace!=='Window') return notch()
   if(!p.dock||s.detached) return notch()
   const list=pins()
   const temporary=p.transient?agents().filter(a=>!a.lead && !list.includes(a.id) && (s.float===a.id || unread(a))):[]

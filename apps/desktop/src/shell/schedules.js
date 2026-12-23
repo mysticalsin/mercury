@@ -21,9 +21,14 @@ function frequencyFields(item){
     <section class="flex wrap" data-for="Weekdays">${days.map((label,i)=>checkbox('days',label,item.days.includes(i),i)).join('')}</section>
     <section data-for="Monthly">${field('monthDay','Day of the month',item.monthDay,'type="number" min="1" max="31"')}</section>`
 }
+// The agent's model, or one of its own. One that is gone stays listed, so saving says so.
+function modelChoices(current){
+  const known=s.session.capabilities.models
+  return [['','The agent’s model'],...(current&&!known.includes(current)?[current,...known]:known).map(name=>[name,name])]
+}
 function differences(before,after){
   const rows=[
-    ['Name',before.name,after.name],['Instructions',before.prompt,after.prompt],['When',cadence(before),cadence(after)],
+    ['Name',before.name,after.name],['Instructions',before.prompt,after.prompt],['Model',before.model||'The agent’s model',after.model||'The agent’s model'],['When',cadence(before),cadence(after)],
     ['While away',before.away||'Wait',after.away],['Status',before.enabled,after.enabled],
     ['Ask me first',!!before.ask,after.ask],['Job for the lead',!!before.leadJob,after.leadJob],
     ['Notify me',before.notify!==false,after.notify]
@@ -59,6 +64,7 @@ export function scheduleEditor({existing,thread,prompt,name,finish,parsed}={}) {
     ${roomFixed?`<input type="hidden" name="room" value="${h(item.room)}">`:select('room','Where should the answer appear?',[['','Only you'],...labels],item.room)}
     <div class="field-row">${select('agent','Agent',[],agent.id,'required')}
       ${select('frequency','Repeat',options,item.frequency)}</div>
+    ${select('model','Model',modelChoices(item.model),item.model||'')}
     ${frequencyFields(item)}
     ${select('away','While the server is away',[['Wait','Wait until the next time is due'],['Skip','Skip missed runs']],item.away)}
     <div class="flex wrap">${checkbox('enabled','Enabled',item.enabled)}${checkbox('skipWeekends','Skip weekends',item.skipWeekends)}

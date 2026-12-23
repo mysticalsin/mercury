@@ -65,6 +65,11 @@ fn records(text: &str, separator: char, mut each: impl FnMut(Vec<String>) -> boo
 }
 
 pub fn preview(file: &Entry, data: &[u8], index: usize) -> Result<Value> {
+    read(file, data, index, true)
+}
+
+/// Like `preview`. Without `formulas`, a sheet cell gives what it last worked out to.
+pub fn read(file: &Entry, data: &[u8], index: usize, formulas: bool) -> Result<Value> {
     let format = match file.text("fileFormat") {
         "" if file.text("mime") == "application/pdf" => "pdf".into(),
         "" => extract::extension(file.text("name")),
@@ -91,7 +96,7 @@ pub fn preview(file: &Entry, data: &[u8], index: usize) -> Result<Value> {
             Ok(view)
         }
         // A damaged file can put private text in its error message.
-        _ => office::preview(data, &format, index).map_err(|error| {
+        _ => office::preview(data, &format, index, formulas).map_err(|error| {
             let known = error.message == "This part of the document is unavailable.";
             if known { error } else { Error::new(422, "Can’t format this document. Try the text view or download.") }
         }),

@@ -5,31 +5,47 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::header;
 use axum::response::IntoResponse;
-use axum::routing::get;
+use axum::routing::{get, post};
 use chrono::Utc;
 use crew_core::{Error, Result};
 use serde_json::{Value, json};
 
 use super::{CrewState, Inner, Reply};
-use crate::diagnostics::{contents, zip};
+use crate::diagnostics::{clear_logs, contents, errors, log_bytes, system, zip};
 
 pub fn routes() -> Router<CrewState> {
-    Router::new().route("/api/diagnostics", get(show)).route("/api/diagnostics.zip", get(save))
+    Router::new().route("/api/diagnostics", get(show)).route("/api/diagnostics.zip", get(save)).route("/api/diagnostics/clear", post(clear))
 }
 
-/// The files, read from the folder of the workspace, which in the app is Mercury's state folder.
+/// The folder of the workspace, which in the app is Mercury's state folder.
+fn folder(s: &Inner) -> &std::path::Path {
+    s.store.path().parent().unwrap_or(s.store.path())
+}
+
 fn files(s: &Inner) -> Vec<(String, String)> {
-    contents(s.store.path().parent().unwrap_or(s.store.path()))
+    contents(folder(s))
 }
 
 fn listing(s: &Inner) -> Result<Value> {
-    let files: Vec<_> = files(s).iter().map(|(name, text)| json!({"name": name, "size": text.len()})).collect();
-    Ok(json!({ "files": files }))
+    let found = files(s);
+    let files: Vec<_> = found.iter().map(|(name, text)| json!({"name": name, "size": text.len()})).collect();
+    // The last three are for a problem report.
+    Ok(json!({"files": files, "logs": log_bytes(folder(s)), "version": env!("CARGO_PKG_VERSION"), "system": system(),
+        "errors": errors(&found)}))
 }
 
 async fn show(State(state): State<CrewState>) -> Reply {
     state.read(|_, _| Ok(())).await?;
     state.run(|s| listing(s).map(Json)).await
+}
+
+async fn clear(State(state): State<CrewState>) -> Reply {
+    state.read(|_, _| Ok(())).await?;
+    state.run(|s| {
+        clear_logs(folder(s)).map_err(|_| Error::new(500, "The logs could not be cleared."))?;
+        listing(s).map(Json)
+    })
+    .await
 }
 
 async fn save(State(state): State<CrewState>) -> Reply<impl IntoResponse> {

@@ -20,13 +20,27 @@ change applies without a restart.
 | `allowCustomServers` | boolean | `false` stops people's own tool servers and outside agents. |
 | `allowPrograms` | boolean | `false` stops connected programs (MCP programs). |
 | `allowHover` | boolean | `false` switches Hover (screen control) off. |
-| `allowDictation` | boolean | `false` stops dictation, transcription and meeting recording. |
+| `allowDictation` | boolean | `false` stops dictation, talking, transcription and meeting recording. |
 | `allowCommands` | boolean | No effect in this version: agents cannot run commands, whatever this says. Kept so a policy stays valid. |
 | `allowedFolders` | list | Full paths. Agents change files and read connected folders only inside them, and in their own folder. |
 | `enterpriseServer` | text | The one company server people can sign in to, starting with `https://`. |
 
 When the organisation does not hold it, the person's own setting counts as off only with their yes on that Mac. A
 notes folder handed out or synced with "cloud allowed" in it does not switch it off.
+
+## People
+
+- **Invite** under Settings, Workspace. An invitation is valid for seven days; the list shows until when, and
+  "Renew" starts seven new days. It can only be accepted by the address it names.
+- **Remove** a person from the same list. A card first shows what they share (rooms they own, shared agents, pages,
+  schedules, files) and asks who takes it over: the owner or an admin. Their access and running work end at once,
+  rooms keep working, and their schedules arrive paused. What they added to another person's room stays with
+  that room's owner. Earlier versions from before something was shared are deleted; for things made before this
+  version of Mercury, all earlier versions are. What was private to them stays closed for 30 days, so that
+  inviting them again in that time brings it back once they accept, and is then deleted. Nobody else can read it
+  in between. Database backups made before that day can still hold it.
+- **Teams** show the first names of their members. Adding or taking out a person saves at once, with Undo.
+- **Proof of identity:** see [security.md](security.md). No policy key controls it.
 
 ## What "on-device only" does not cover
 

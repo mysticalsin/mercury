@@ -17,12 +17,17 @@ const COMMANDS: &[&str] = &[
     "pick_folder",
     "browse",
     "clear_browser",
+    "browser_go",
+    "browser_sites",
     "confirm",
     "front_app",
     "displays",
     "hear_computer",
     "stop_hearing",
     "quit",
+    "tap",
+    "keep_open",
+    "reopen",
 ];
 
 fn main() {

@@ -156,7 +156,7 @@ fn read_only_agents_are_never_offered_a_write_and_cannot_force_one() {
     script(&c, vec![uses(&[page("Plan")]), Reply::Text("I may only read.")]);
     let job = c.settle(&c.send("Write a plan"));
     assert_eq!(job.text("status"), "completed");
-    assert_eq!(offered(&requests(&c)[0]), ["search_brain", "list_files", "read_file", "ask_user"]);
+    assert_eq!(offered(&requests(&c)[0]), ["search_brain", "list_files", "read_file", "look_around", "ask_user"]);
     assert!(results(&c)[0].1);
     assert!(c.items("artifact").is_empty());
 }

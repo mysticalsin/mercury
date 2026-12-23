@@ -17,12 +17,16 @@ use tokio_util::sync::CancellationToken;
 use workspace_core::defense::{scan_prompt_threats, scrub_secrets};
 
 use crate::agent_run::{self, Host};
+use crate::company;
 use crate::computer;
 use crate::entry::clip;
 use crate::jobs::{self, Scope, step};
 use crate::module::hooks;
 use crate::store::vault_id;
-use crate::{Ctx, Entry, Error, Next, Result, Store, agent_tools, brain, history, library, now, transcription, valid};
+use crate::{
+    Config, Ctx, Entry, Error, Next, Result, Store, agent_tools, brain, briefing, history, library, now, settings, transcription,
+    valid,
+};
 
 pub const INTERRUPTED: &str = "The model connection was interrupted by restart. Review and retry.";
 
@@ -39,9 +43,10 @@ pub trait Models: Send + Sync {
 
 pub(crate) const MOVED: &str = "The notes folder was changed after this run started. Start it again.";
 
-/// The name shown beside a model step.
-fn source(label: &str) -> &str {
+/// The name shown beside a model step. A cloud model is never called local.
+fn source<'a>(config: &Config, label: &'a str) -> &'a str {
     match label.split_once(" · ") {
+        Some(("Ollama", _)) if !config.on_this_mac(label) => "Ollama cloud",
         Some(("Ollama", _)) | None => "Local model",
         Some((provider, _)) => provider,
     }
@@ -77,15 +82,20 @@ pub(crate) fn screened(text: &str, removed: &mut usize) -> String {
 /// Ask the job's model about its prompt and `material`. `skill` is added to the instructions.
 pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill: &str) -> Result<Next> {
     let label = job.text("model").to_string();
-    valid(ctx.config.models().contains(&label), "The configured model is unavailable.")?;
+    valid(ctx.config.may_run(&label), "The configured model is unavailable.")?;
     let (agent, room) = (&scope.agent, scope.room.as_ref());
     let system: Vec<String> = [
         format!("You are {}, {}.", agent.text("name"), agent.text("title")),
+        person(ctx, job, room)?,
+        company::brief(ctx, agent)?,
         agent.text("purpose").into(),
         agent.text("instructions").into(),
         agent.text("rules").into(),
+        briefing::stops(agent),
         room.map_or("", |r| r.text("rules")).into(),
         skill.into(),
+        crate::agent_imports::missing_apps(ctx, agent),
+        crate::lead::revising(ctx, job),
     ]
     .into_iter()
     .filter(|part| !part.is_empty())
@@ -110,8 +120,19 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
     if !material.is_empty() {
         prompt = format!("{prompt}\n\nSource material:\n{}", screened(&clip(material, 25_000), &mut removed));
     }
+    let pages = briefing::references(ctx, agent, room)?;
+    if pages.read > 0 {
+        prompt = format!("{prompt}\n\nReference pages to read first:{}", screened(&pages.text, &mut removed));
+        let cut = if pages.cut { ", long ones cut short" } else { "" };
+        step(job, &format!("Read {} reference page{}{cut}", pages.read, if pages.read == 1 { "" } else { "s" }), "Pages");
+    }
+    if pages.skipped > 0 {
+        let what = if pages.skipped == 1 { "1 reference page that was" } else { "reference pages that were" };
+        let count = if pages.skipped == 1 { String::new() } else { format!("{} ", pages.skipped) };
+        step(job, &format!("Skipped {count}{what} removed or made private"), "Pages");
+    }
     // Attached files, web pages and other material may ask for anything.
-    if !material.is_empty() || !scope.files.is_empty() {
+    if !material.is_empty() || !scope.files.is_empty() || pages.read > 0 {
         computer::outside(ctx, job, None)?;
     }
     let mut messages = history::turns(ctx, &scope.thread, job, agent, room)?;
@@ -131,7 +152,7 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
         let passages = if removed == 1 { "passage" } else { "passages" };
         step(job, &format!("Kept {removed} unsafe {passages} out of the model request"), "Safety");
     }
-    step(job, "Prepared conversation and authorized context", source(&label));
+    step(job, "Prepared conversation and authorized context", source(ctx.config, &label));
     ask(ctx, job, scope, system.join("\n"), Transcript { messages, ..Transcript::default() }, None)
 }
 
@@ -145,9 +166,9 @@ pub(crate) fn ask(
     decision: Option<Decision>,
 ) -> Result<Next> {
     let label = job.text("model");
-    valid(ctx.config.models().iter().any(|known| known == label), "The configured model is unavailable.")?;
+    valid(ctx.config.may_run(label), "The configured model is unavailable.")?;
     let (effort, max_tokens) = match job.text("effort") {
-        "Low" => (Effort::Low, 512),
+        "Low" => (Effort::Low, 2048),
         "Medium" => (Effort::Medium, 2048),
         "High" => (Effort::High, 4096),
         _ => (Effort::Auto, 2048),
@@ -173,6 +194,30 @@ pub(crate) fn ask(
         }
     }
     Ok(Next::Model(Box::new(Ask { model, system, tools, effort, max_tokens, transcript, decision, approved: None, vault, pictures })))
+}
+
+/// Who the agent works for, in the words that person gave. A name nobody chose is left out, and in a
+/// shared room nobody is named, because the agent works for everyone there.
+fn person(ctx: &Ctx, job: &Entry, room: Option<&Entry>) -> Result<String> {
+    if job.owner != ctx.actor || room.is_some_and(|room| room.has("shared")) {
+        return Ok(String::new());
+    }
+    let mine = settings::personal(ctx)?;
+    let text = |key: &str| mine.get(key).and_then(Value::as_str).unwrap_or("").trim();
+    let made_up = ctx.actor.split('@').next().unwrap_or("");
+    let name = Some(text("name")).filter(|name| *name != "You" && *name != made_up).unwrap_or("");
+    let (called, role) = (text("nickname"), text("title"));
+    let mut said = String::new();
+    if !name.is_empty() {
+        said = format!("You work for {name}.");
+    }
+    if !role.is_empty() {
+        said = format!("{said} Their role: {role}. Use it to judge what needs them now and what can wait.");
+    }
+    if !called.is_empty() {
+        said = format!("{said} Call them {called}.");
+    }
+    Ok(said.trim().to_string())
 }
 
 /// The last eight lessons the room taught its agents.
@@ -423,6 +468,40 @@ impl Run {
     }
 }
 
+/// What stops the chosen model itself, so the chat can offer to try again or choose another.
+/// A time is given only when the provider's program reported it.
+fn blocked(error: &EngineError) -> Option<Value> {
+    let (why, provider, resets_at) = match error {
+        EngineError::UsedUp { provider, resets_at, .. } => ("limit", provider, *resets_at),
+        EngineError::RateLimited { provider, .. } => ("busy", provider, None),
+        EngineError::Auth { provider } => ("key", provider, None),
+        EngineError::SignIn { provider, .. } => ("signedOut", provider, None),
+        _ => return None,
+    };
+    let mut found = serde_json::json!({ "why": why, "provider": provider });
+    match error {
+        EngineError::UsedUp { window, .. } => found["window"] = window.as_str().into(),
+        EngineError::SignIn { command, .. } => found["command"] = command.as_str().into(),
+        _ => {}
+    }
+    if let Some(seconds) = resets_at {
+        found["resetsAt"] = seconds.saturating_mul(1000).into();
+    }
+    Some(found)
+}
+
+/// Whether the latest finished run of this provider already stopped for the same reason.
+fn told(ctx: &Ctx, job: &Entry, blocked: &Value) -> Result<bool> {
+    let provider = job.text("model").split_once(" · ").map_or("", |(provider, _)| provider);
+    let mine = |other: &Entry| {
+        other.id != job.id
+            && other.int("ended") > 0
+            && other.text("model").split_once(" · ").is_some_and(|(name, _)| name == provider)
+    };
+    let latest = ctx.all("job")?.into_iter().filter(mine).max_by_key(|other| other.int("ended"));
+    Ok(latest.is_some_and(|other| other.get("blocked")["why"] == blocked["why"]))
+}
+
 /// Apply a finished stretch in a new transaction, after checking that its inputs still stand.
 pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Next> {
     let scope = jobs::validate_job(ctx, job)?;
@@ -433,7 +512,7 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
     let counts = [("prompt_eval_count", transcript.usage.input), ("eval_count", transcript.usage.output)];
     let usage: Map<String, Value> =
         counts.into_iter().filter(|(_, n)| *n > 0).map(|(key, n)| (key.into(), n.into())).collect();
-    let tool = source(job.text("model")).to_string();
+    let tool = source(ctx.config, job.text("model")).to_string();
     if without_pictures {
         step(job, "This model cannot see pictures, so only their text was sent", &tool);
     }
@@ -457,11 +536,24 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
             return Err(Error::new(422, "The model declined to answer this request."));
         }
         Outcome::Failed(EngineError::Provider { .. } | EngineError::Limit { .. })
-            if matches!(last, Some(Last { stop: Stop::End | Stop::MaxTokens, text: false, .. })) =>
+            if matches!(last, Some(Last { stop: Stop::End | Stop::MaxTokens, text: false, .. })) && !job.has("leadCalls") =>
         {
             return Err(Error::new(422, "The model returned an empty reply. Retry or choose another model."));
         }
-        Outcome::Failed(error) => return Err(Error::new(502, error.to_string())),
+        // Some models say nothing after filling a card.
+        Outcome::Failed(EngineError::Provider { .. } | EngineError::Limit { .. })
+            if matches!(last, Some(Last { stop: Stop::End, text: false, .. })) => String::new(),
+        Outcome::Failed(error) => {
+            let Some(mut blocked) = blocked(&error) else { return Err(Error::new(502, error.to_string())) };
+            // A refused key or a lost sign-in is reported once, and so is whatever stops a schedule.
+            let lasting = matches!(blocked["why"].as_str(), Some("key" | "signedOut"));
+            if (lasting || job.has("schedule")) && told(ctx, job, &blocked)? {
+                blocked["repeat"] = true.into();
+            }
+            job.set("blocked", blocked);
+            jobs::finish(ctx, job, "failed", &error.to_string())?;
+            return Ok(Next::Rest);
+        }
         Outcome::Done(text) => text,
     };
     let cut = matches!(last, Some(Last { stop: Stop::MaxTokens, .. }));
@@ -475,6 +567,7 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
         job.set("cut", true);
     }
     match hooks(job).iter().find_map(|h| h.reply) {
+        _ if job.has("leadCalls") => crate::lead::card(ctx, job, &reply)?,
         Some(used) => used(ctx, job, &reply)?,
         None => jobs::finish(ctx, job, "completed", &reply)?,
     }

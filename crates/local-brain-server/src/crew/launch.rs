@@ -9,6 +9,8 @@ use axum::Router;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use clap::Args;
+pub use crew_core::browser_tools::{Answer, Pages};
+use crew_core::browser_tools::Browser;
 use crew_core::tool_protocol::endpoint;
 use crew_core::web::validate_address;
 use crew_core::{Config, Error, Result, model_status, valid, vault_id, workspaces};
@@ -106,6 +108,8 @@ impl Flags {
         Ok(Config {
             models: RwLock::new(models()),
             meaning: Some(workspace_core::embed::installed),
+            offers: Default::default(),
+            stopped: Default::default(),
             sites: origins(&self.site_origin)?,
             agent_origins: origins(&self.agent_origin)?,
             tool_urls: self.tool_url.iter().map(|url| Ok(endpoint(url)?.into())).collect::<Result<_>>()?,
@@ -117,6 +121,7 @@ impl Flags {
             notebook: None,
             text_reader: None,
             apps: Default::default(),
+            browser: Default::default(),
             commands: false,
             partial: Default::default(),
         })
@@ -205,6 +210,9 @@ impl Mercury {
             ..Config::default()
         };
         let state = CrewState::open(db, config, port, &token)?;
+        if let Ok(home) = home() {
+            super::coding_chats::look_in(state.store.path(), home);
+        }
         let store = state.store.clone();
         let tell = move || crew_core::note_locks_changed(&store).map_err(|error| error.message);
         // Once at the start too, for locks made while Mercury was closed.
@@ -212,6 +220,7 @@ impl Mercury {
             tracing::warn!("Runs that read locked notes could not be checked: {why}");
         }
         let _ = vault.note_locks.set(Box::new(tell));
+        vault.share_workspace(state.store.clone(), &state.actor);
         // "Today" goes by the time zone chosen in the settings.
         let store = state.store.clone();
         let _ = vault.chosen_day.set(Box::new(move || store.read(|db| crew_core::settings::chosen_day(db, workspaces::LOCAL)).ok().flatten()));
@@ -236,8 +245,26 @@ impl Mercury {
         self.notes.clone()
     }
 
+    /// Gives agents a browser of their own, in windows the host opens.
+    pub fn with_browser(self, pages: Arc<dyn Pages>) -> Self {
+        if let Some(state) = &self.state {
+            let _ = state.store.config.browser.set(Browser::new(pages));
+        }
+        self
+    }
+
+    /// The spoken conversation, so that the app can connect its microphone and voice.
+    pub fn talk(&self) -> Option<Arc<super::talk::Talk>> {
+        self.state.as_ref().map(|state| state.talk.clone())
+    }
+
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    /// Where the hosting app says that its own prompt succeeded. `None` while the workspace is damaged.
+    pub fn identity(&self) -> Option<Arc<crew_core::proof::Identity>> {
+        self.state.as_ref().map(|state| state.identity.clone())
     }
 
     /// Serves until `stop` resolves, then lets the background work end.
@@ -246,7 +273,7 @@ impl Mercury {
         let background = state.as_ref().map(|state| {
             let background = state.start(providers.clone());
             let store = state.store.clone();
-            let _ = state.providers.set(providers.clone());
+            state.use_models(providers.clone());
             tokio::spawn(async move { providers.refresh(&store.config).await });
             background
         });
@@ -295,6 +322,9 @@ pub async fn run(flags: Flags, vault: Option<PathBuf>) -> Outcome {
         return Mercury::damaged(app, token).serve_process(listener).await;
     }
     let state = CrewState::open(db, config, port, &token).map_err(|error| error.message)?;
+    if let Ok(home) = home() {
+        super::coding_chats::look_in(state.store.path(), home);
+    }
     let app = router(state.clone(), flags.ui_dir);
     Mercury { app, state: Some(state), providers, voice: None, notes: None, token }.serve_process(listener).await
 }

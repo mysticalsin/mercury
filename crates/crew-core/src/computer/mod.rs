@@ -4,6 +4,7 @@
 
 mod allow;
 mod folder;
+mod keep;
 mod look;
 mod place;
 mod process;
@@ -38,6 +39,7 @@ pub static MODULE: Module = Module {
         Action { name: "command.stop", run: stop },
         Action { name: "command.leave", run: leave },
         Action { name: "change.undo", run: undo_change },
+        Action { name: "change.keep", run: keep::keep },
         Action { name: "allowance.remove", run: allow::remove },
         Action { name: "agent.folder", run: folder_files },
     ],
@@ -103,11 +105,25 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
     write.outward = true;
     // Only Mercury's own words come back.
     write.outside = false;
+    let path = json!({"type": "object", "required": ["path"], "properties": {
+        "path": text("Absolute path of a file you wrote in this chat."),
+    }});
+    let mut kept = Tool::new(
+        "keep_file",
+        "Keep a file",
+        Risk::Write,
+        "Copy a finished document you wrote with change_file into the person's Files.",
+        path,
+        keep::keep_file,
+    );
+    // Only Mercury's own words come back.
+    kept.outside = false;
     let commands = ctx.config.commands && Policy::current(ctx.config.root().as_deref()).command().is_ok();
     if commands {
         offered.push(run);
     }
     offered.push(write);
+    offered.push(kept);
     Ok(offered)
 }
 

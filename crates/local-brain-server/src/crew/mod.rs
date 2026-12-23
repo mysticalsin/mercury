@@ -1,11 +1,15 @@
 //! HTTP for the agent workspace. The local process that starts this server chooses the identity.
 
+pub mod coding_chats;
 mod events;
 mod guard;
 pub mod hover;
+pub mod identity;
 pub mod launch;
 pub mod models;
 pub mod recovery;
+pub mod skill_drafts;
+pub mod talk;
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -42,7 +46,7 @@ macro_rules! features {
 }
 
 features! {
-    actions, apps, backups, brain_client, computer, diagnostics, files, folders, people, tools, web,
+    actions, apps, backups, brain_client, company, computer, diagnostics, drafting, files, folders, model_setup, people, tools, web,
 }
 
 pub struct Inner {
@@ -57,11 +61,17 @@ pub struct Inner {
     contact: Contact,
     /// Where agents find their models, once this server runs.
     providers: OnceLock<Arc<models::Providers>>,
+    /// What the worker asks, also for a draft of a new agent.
+    models: OnceLock<Arc<dyn Models>>,
     /// Control of this Mac, for this identity alone.
     pub hover: hover::Hover,
+    /// The spoken conversation, when the app around this server has a microphone and a voice.
+    pub talk: Arc<talk::Talk>,
     closing: CancellationToken,
     /// Why the regular backup of this start could not be made.
     unsaved: Option<Error>,
+    /// The proofs the hosting app has seen.
+    pub identity: Arc<crew_core::proof::Identity>,
 }
 
 #[derive(Clone)]
@@ -93,6 +103,7 @@ impl CrewState {
         }
         let (instance, client) = store.write(|db| {
             workspaces::introduce(db, &actor)?;
+            crew_core::company::interrupted(db)?;
             let instance: String =
                 db.query_row("SELECT instance FROM accounts WHERE address=?", [&actor], |r| r.get(0))?;
             Ok((instance, local_sessions::start(db, &actor, port)?))
@@ -116,9 +127,12 @@ impl CrewState {
             token: guard::Token::new(token)?,
             contact: Contact::default(),
             providers: OnceLock::new(),
+            models: OnceLock::new(),
             hover,
+            talk: Arc::default(),
             closing: CancellationToken::new(),
             unsaved,
+            identity: Arc::default(),
         })))
     }
 
@@ -174,9 +188,15 @@ impl CrewState {
         .await
     }
 
+    /// Where models are set up and found. Set once by the host process.
+    pub fn use_models(&self, providers: Arc<models::Providers>) {
+        let _ = self.providers.set(providers);
+    }
+
     /// Work that continues between requests.
     pub fn start(&self, models: Arc<dyn Models>) -> Background {
         self.hover.connect(models.clone());
+        let _ = self.models.set(models.clone());
         let worker = Worker::new(self.store.clone(), models);
         worker.start();
         let (leader, folder_leader) = (worker.clone(), worker.clone());
@@ -233,7 +253,15 @@ impl Background {
 /// The workspace routes and, for every other path, the interface files. Everything needs the token.
 pub fn router(state: CrewState, ui: Option<PathBuf>) -> Router {
     let missing = || async { Refusal(Error::new(404, "Not Found")) };
-    let router = routes().merge(hover::routes()).merge(events::routes()).route("/api/{*rest}", axum::routing::any(missing));
+    let features = [
+        coding_chats::routes(),
+        skill_drafts::routes(),
+        hover::routes(),
+        talk::routes(),
+        events::routes(),
+        identity::routes(),
+    ];
+    let router = features.into_iter().fold(routes(), Router::merge).route("/api/{*rest}", axum::routing::any(missing));
     let router = router.method_not_allowed_fallback(|| async { Refusal(Error::new(405, "Method Not Allowed")) });
     let router = match ui {
         Some(folder) => {

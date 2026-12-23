@@ -1,8 +1,9 @@
 import {ValidationError} from './validation.js'
 import {s,action,all,get,afterDraw,switchWorkspace} from './state.js'
 import {icon} from './icons.js'
-import {$,$$,h,on,fire,button,ib,row,menu,dialog,dismiss,field,area,select,checkbox,footer,confirmAction,toast,guard,rev,disabled} from './ui.js'
-import {block,setting,open,muted,imageInput} from './settings-ui.js'
+import {$,$$,h,on,fire,button,ib,row,menu,dialog,dismiss,field,area,select,checkbox,footer,confirmAction,toast,guard,fail,rev,disabled,date} from './ui.js'
+import './remove-person.js'
+import {block,setting,open,muted,imageInput,ownersOnly} from './settings-ui.js'
 
 function person(m) {
   const manage=s.ws.role==='owner' && m.address!==s.ws.actor || s.ws.role==='admin' && m.role==='member'
@@ -10,19 +11,23 @@ function person(m) {
     <div class="fill"><h4>${h(m.name)}${m.address===s.ws.actor?' (you)':''}</h4><p>${h(m.address)}</p></div>
     <span class="pill">${h(m.role)}</span>${manage?ib('Ellipsis','Manage '+m.name,'manage-person',m.address):''}</div>`
 }
+const invited=i=>i.expired?'Expired on '+date(i.expires)+' · '+i.role:
+  'Invited · '+i.role+(i.expires?' · until '+date(i.expires):'')
+const firstName=address=>s.ws.members.find(m=>m.address===address)?.name.split(/\s+/)[0]
+const teamNames=g=>g.people.map(firstName).filter(Boolean).join(', ')||'No one is in this team'
 export function workspaceSettings(){
   const w=s.ws, admin=w.admin, logo=w.workspace.logo, groups=all('group')
   return block('Workspace',
     setting('Logo','',`<div class="flex">${logo?`<img class="logo" src="${h(logo)}" alt="">`:''}
     ${admin?open('Choose logo','logo')+(logo?ib('X','Remove logo','setting','workspace|logo|'):''):''}</div>`)+
-    setting('Name','',admin?`<input value="${h(w.name)}" aria-label="Workspace name" data-focus="workspace-name" data-rename maxlength="80" required>`:muted(w.name))+
-    setting('Company website',w.workspace.website||'No website yet',admin?open('Edit','site-url'):'')+
+    setting('Name','',admin?`<input value="${h(w.name)}" aria-label="Workspace name" data-focus="workspace-name" data-rename maxlength="80" required>`:ownersOnly(w.name))+
+    setting('Company website',w.workspace.website||'No website yet',admin?open('Edit','site-url'):ownersOnly(''))+
     setting('Plan','No paid plan is connected.',open('Billing','go','settings/billing',true)))+
-    block('Teams',groups.length?groups.map(g=>setting(g.name,g.people.length+' people',admin?open('Manage','group',g.id):'')).join(''):
+    block('Teams',groups.length?groups.map(g=>setting(g.name,teamNames(g),admin?open('Manage','group',g.id):'')).join(''):
       setting('No teams yet','Organize people into groups without changing access.'),'',admin?open('New team','group'):'')+
     block('People',w.members.map(person).join(''),'',admin?button(icon('UserPlus',14)+' Invite','invite','','btn'):'')+
-    (w.invitations.length?block('Invitations',w.invitations.map(i=>setting(i.address,'Invited · '+i.role,
-      w.role==='owner'||i.role==='member'?`<div class="flex">${open('Change','invite',i.address)}${open('Cancel','revoke',i.address)}</div>`:'')).join('')):'')+
+    (w.invitations.length?block('Invitations',w.invitations.map(i=>setting(i.address,invited(i),
+      w.role==='owner'||i.role==='member'?`<div class="flex">${i.expired?open('Renew','renew-invite',i.address):open('Change','invite',i.address)}${open('Cancel','revoke',i.address)}</div>`:'')).join('')):'')+
     block('Danger zone',setting('Delete workspace','Permanently remove agents, chats, files, schedules and Brain records.',
       w.role==='owner'?button('Delete workspace…','delete-workspace','','quiet danger'):muted('Owner only')))
 }
@@ -58,6 +63,11 @@ on('invite',address=>{
       submit:async values=>{await action('people.invite',values);toast('Local invitation saved')}
     })
 })
+on('renew-invite',async address=>{
+  const item=s.ws.invitations.find(i=>i.address===address)
+  await action('people.invite',{address,role:item.role})
+  toast('Invitation renewed for seven days')
+})
 on('revoke',address=>confirmAction('Cancel invitation?',address+' will lose this pending invitation.','Cancel invitation',()=>action('people.revoke',{address}),true))
 on('manage-person',(address,el)=>{
   const member=s.ws.members.find(m=>m.address===address)
@@ -71,7 +81,6 @@ on('change-role',key=>{
   confirmAction('Change role?',role==='owner'?'Transfer ownership to '+address+'? You will become an admin.':address+' will be an '+role+'.',
     'Make '+role,()=>action('people.role',{address,role},{session:true}))
 })
-on('remove-person',address=>confirmAction('Remove from workspace?',address+' will lose access. Their active jobs will stop.','Remove',()=>action('people.remove',{address}),true))
 const choicesForTeam=selected=>s.ws.members.map(m=>checkbox('people',
   h(m.name)+' <small>'+h(m.address)+'</small>',selected.includes(m.address),m.address)).join('')
 const rosterKey=()=>JSON.stringify(s.ws.members.map(m=>[m.name,m.address]))
@@ -86,13 +95,61 @@ afterDraw(()=>{
   el.innerHTML=choicesForTeam(selected)
   if(focused)($$('input',el).find(input=>input.value===focused)||$('input',el))?.focus({preventScroll:true})
 })
+// Saves run one after another, each on the version the one before it left.
+let saving=Promise.resolve()
+function saveMembers(id,people){
+  saving=saving.then(async()=>{
+    const group=get(id)
+    if(!group)return
+    await action('group.save',{name:group.name,people,...rev(group)})
+  }).catch(err=>{
+    // The boxes show what is stored.
+    const roster=$('#dialog[open] [data-team-roster]')
+    if(roster)roster.innerHTML=choicesForTeam(get(id)?.people||[])
+    fail(err)
+  })
+  return saving
+}
+function changeMembers(form,id,people,previous,name){
+  saveMembers(id,people).then(()=>{
+    if(JSON.stringify(get(id)?.people)!==JSON.stringify(people))return
+    // The note goes inside the dialog: nothing outside an open one can be clicked.
+    const roster=$('[data-team-roster]',form)
+    if(!form.isConnected||!roster)return
+    $('[data-team-undo]',form)?.remove()
+    const note=document.createElement('div')
+    note.className='line'
+    note.dataset.teamUndo=''
+    note.setAttribute('role','status')
+    note.innerHTML=`<small>${h(name)} saved</small><button type="button" class="link">Undo</button>`
+    $('button',note).onclick=guard(async()=>{
+      note.remove()
+      await saveMembers(id,previous)
+      const roster=$('[data-team-roster]',form)
+      if(roster)roster.innerHTML=choicesForTeam(get(id)?.people||[])
+    })
+    roster.after(note)
+  })
+}
 on('group',id=>{
   const group=get(id)
-  dialog(group?'Manage team':'New team',field('name','Name',group?.name,'required autofocus maxlength="80"')+
+  const form=dialog(group?'Manage team':'New team',field('name','Name',group?.name,'required autofocus maxlength="80"')+
     `<div class="stack" data-team-roster="${h(rosterKey())}">${choicesForTeam(group?.people||[])}</div>
-    ${group?button('Delete team','group-delete',id,'quiet danger'):''}${footer()}`,{
-      submit:({name},form)=>action('group.save',{name,people:new FormData(form).getAll('people'),...(group?rev(group):{})})
+    ${group?'<p class="dialog-hint">Adding or taking out a person saves at once.</p>'+button('Delete team','group-delete',id,'quiet danger'):''}${footer()}`,{
+      submit:async({name},form)=>{
+        await saving
+        const now=group&&get(id)
+        await action('group.save',{name,people:new FormData(form).getAll('people'),...(now?rev(now):{})})
+      }
     })
+  if(!group)return
+  let chosen=group.people
+  form.onchange=event=>{
+    if(event.target.name!=='people')return
+    const previous=chosen
+    chosen=new FormData(form).getAll('people')
+    changeMembers(form,id,chosen,previous,group.name)
+  }
 })
 on('group-delete',id=>confirmAction('Delete team?','The group is removed. Members keep their workspace access.','Delete',()=>action('group.delete',rev(get(id))),true))
 on('delete-workspace',()=>{

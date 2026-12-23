@@ -27,6 +27,11 @@ async fn the_saved_zip_holds_the_listed_files_and_none_of_what_was_planted() {
     fs::write(logs.join("notes.txt"), SENTENCE).unwrap();
 
     let listed = me.get("/api/diagnostics").await;
+    assert_eq!(listed["version"], env!("CARGO_PKG_VERSION"));
+    assert!(listed["system"].as_str().unwrap().starts_with(std::env::consts::OS));
+    let errors = listed["errors"].to_string();
+    assert!(errors.contains("ERROR") && errors.contains("diagnostics.rs:"), "{errors}");
+    assert!(![KEY, SENTENCE, ADDRESS].iter().any(|planted| errors.contains(planted)), "{errors}");
     let listed: Vec<_> = listed["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
     let reply = me.try_get("/api/diagnostics.zip").await;
     assert_eq!(reply.status(), 200);
@@ -49,4 +54,23 @@ async fn the_saved_zip_holds_the_listed_files_and_none_of_what_was_planted() {
 
     let stranger = me.http.request(Method::GET, format!("{}/api/diagnostics.zip", me.base)).send().await.unwrap();
     assert_eq!(stranger.status(), 401);
+}
+
+#[tokio::test]
+async fn the_logs_can_be_cleared_and_nothing_beside_them_goes() {
+    let case = Case::new();
+    let (me, _) = case.studio().await;
+    let logs = case.folder().join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(logs.join("mercury-2000-01-01.log"), "old line\n").unwrap();
+    fs::write(logs.join("notes.txt"), SENTENCE).unwrap();
+    assert!(me.get("/api/diagnostics").await["logs"].as_u64().unwrap() >= 9);
+
+    let stranger = me.http.request(Method::POST, format!("{}/api/diagnostics/clear", me.base)).send().await.unwrap();
+    assert!(!stranger.status().is_success());
+    assert!(logs.join("mercury-2000-01-01.log").exists());
+
+    assert_eq!(me.post("/api/diagnostics/clear", serde_json::json!({})).await["logs"], 0);
+    assert!(!logs.join("mercury-2000-01-01.log").exists());
+    assert!(logs.join("notes.txt").exists());
 }

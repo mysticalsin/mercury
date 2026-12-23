@@ -3,15 +3,15 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::menu::{CheckMenuItem, CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, Wry};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
 use crate::shell::{Desk, Item, MAIN, Signal, shell, signal};
-use crate::windows;
+use crate::{look, windows};
 
-const TRAY: &str = "mercury";
+pub const TRAY: &str = "mercury";
 /// Longer lists belong in the workspace.
 const LISTED: usize = 6;
 
@@ -50,7 +50,7 @@ fn lines(desk: &Desk) -> Vec<Line> {
             lines.push(action("open", &format!("{} more", items.len() - LISTED), None));
         }
     }
-    lines.extend([Line::Gap, action("open", "Open Mercury", None), action("ask", "Ask Mercury", None), Line::Gap]);
+    lines.extend([Line::Gap, action("open", "Open Mercury", None), action("ask", "Ask Mercury", None), action("talk", "Talk to Mercury", None), Line::Gap]);
     lines.push(if desk.paused { action("pause:off", "Resume notifications", None) } else { Line::Pause });
     lines.push(action("settings", "Settings", Some("CmdOrCtrl+,")));
     lines.extend([Line::Gap, action("quit", "Quit Mercury", Some("CmdOrCtrl+Q"))]);
@@ -102,7 +102,14 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// The tick beside View, Show Notch.
+struct NotchItem(CheckMenuItem<Wry>);
+
 pub fn update(app: &AppHandle, desk: &Desk) -> tauri::Result<()> {
+    look::icons(app, &desk.icon)?;
+    if let Some(item) = app.try_state::<NotchItem>() {
+        item.0.set_checked(desk.notch_shown)?;
+    }
     if let Some(tray) = app.tray_by_id(TRAY) {
         tray.set_menu(Some(menu(app, desk)?))?;
         tray.set_title(Some(if desk.badge == 0 { String::new() } else { desk.badge.to_string() }))?;
@@ -120,6 +127,7 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .item(&PredefinedMenuItem::about(app, Some("About Mercury"), None)?)
         .separator()
         .item(&item("settings", "Settings…", "CmdOrCtrl+,")?)
+        .item(&MenuItemBuilder::with_id("talk", "Talk to Mercury").build(app)?)
         .separator()
         .hide()
         .hide_others()
@@ -129,6 +137,19 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .build()?;
     let edit =
         SubmenuBuilder::new(app, "Edit").undo().redo().separator().cut().copy().paste().select_all().build()?;
+    let notch = CheckMenuItemBuilder::with_id("notch:show", "Show Notch").build(app)?;
+    let view = SubmenuBuilder::new(app, "View")
+        .item(&notch)
+        .item(&MenuItemBuilder::with_id("notch:list", "Open Notch List").build(app)?)
+        .build()?;
+    app.manage(NotchItem(notch));
+    let version = format!("Version {}", app.package_info().version);
+    let help = SubmenuBuilder::new(app, "Help")
+        .text("help:new", "What’s New")
+        .text("help:guide", "Using Mercury")
+        .separator()
+        .item(&MenuItemBuilder::new(version).enabled(false).build(app)?)
+        .build()?;
     let window = SubmenuBuilder::new(app, "Window")
         .minimize()
         .maximize()
@@ -137,13 +158,15 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .separator()
         .item(&item("open", "Mercury", "CmdOrCtrl+0")?)
         .build()?;
-    MenuBuilder::new(app).items(&[&mercury, &edit, &window]).build()
+    MenuBuilder::new(app).items(&[&mercury, &edit, &view, &window, &help]).build()
 }
 
 fn chosen(app: &AppHandle, id: &str) {
     match id.split_once(':').unwrap_or((id, "")) {
         ("open", _) => windows::show_main(app),
-        ("ask", _) => crate::report("quick ask", windows::toggle_ask(app)),
+        ("ask", _) => crate::report("quick ask", windows::toggle_ask(app, false)),
+        // Forward, so that a refusal or a permission question is seen.
+        ("talk", _) => tell(app, Signal::Talk),
         ("settings", _) => tell(app, Signal::Go { route: "settings".into() }),
         ("item", id) => tell(app, Signal::Show { id: id.into() }),
         ("pause", until) => {
@@ -153,6 +176,25 @@ fn chosen(app: &AppHandle, id: &str) {
             }
         }
         ("quit", _) => quit(app),
+        ("help", page) => {
+            tell(app, Signal::Help { page: if page == "new" { "new" } else { "guide" } });
+        }
+        ("notch", "show") => {
+            let on = !shell(app).desk().notch_shown;
+            signal(app, MAIN, Signal::Notch { on });
+        }
+        ("notch", _) => {
+            let (shown, floating) = {
+                let shell = shell(app);
+                let desk = shell.desk();
+                (desk.notch_shown, desk.notch)
+            };
+            match (shown, floating) {
+                (false, _) => tell(app, Signal::Go { route: "settings/notch".into() }),
+                (true, false) => tell(app, Signal::Toggle),
+                (true, true) => crate::report("notch", windows::toggle_notch(app)),
+            }
+        }
         _ => {}
     }
 }
@@ -190,16 +232,23 @@ pub fn may_quit(app: &AppHandle) -> bool {
             .message(warning)
             .title("Quit Mercury?")
             .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom("Quit".into(), "Cancel".into()))
-            .show(move |confirmed| {
+            .buttons(MessageDialogButtons::YesNoCancelCustom("Quit".into(), NEVER_ASK.into(), "Cancel".into()))
+            .show_with_result(move |pressed| {
                 ASKING.store(false, Ordering::SeqCst);
-                if confirmed {
-                    handle.exit(0);
+                match pressed {
+                    MessageDialogResult::Yes => handle.exit(0),
+                    MessageDialogResult::Custom(label) if label == "Quit" => handle.exit(0),
+                    // The setting lives in the interface, which turns it off and then quits.
+                    MessageDialogResult::No => signal(&handle, MAIN, Signal::StopAsking),
+                    MessageDialogResult::Custom(label) if label == NEVER_ASK => signal(&handle, MAIN, Signal::StopAsking),
+                    _ => {}
                 }
             });
     }
     false
 }
+
+const NEVER_ASK: &str = "Quit and do not ask again";
 
 #[cfg(test)]
 mod tests {
@@ -234,7 +283,7 @@ mod tests {
         let desk = Desk { waiting: items("w", 1), working: items("r", 8), ..Desk::default() };
         assert_eq!(
             actions(&desk),
-            ["item:w1", "item:r1", "item:r2", "item:r3", "item:r4", "item:r5", "item:r6", "open", "open", "ask", "settings", "quit"]
+            ["item:w1", "item:r1", "item:r2", "item:r3", "item:r4", "item:r5", "item:r6", "open", "open", "ask", "talk", "settings", "quit"]
         );
         assert!(lines(&desk).contains(&Line::Pause));
         let paused = Desk { paused: true, ..desk };

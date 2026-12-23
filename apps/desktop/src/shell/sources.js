@@ -111,7 +111,7 @@ on('source-file',key=>{
     }
   })
 })
-const prompt='List what you remember about my working preferences, one self-contained fact per line. Exclude credentials, private details and confidential information.'
+const prompt='List what you know about me and my work, one self-contained fact per line: my role, what my job involves, the projects and ongoing work you know of, and how I like to work. Say nothing you are not sure of. Exclude credentials, private details and confidential information.'
 on('import-memories',()=>{
   const box=dialog('Import from ChatGPT or Claude',`
     <p class="dialog-hint">Use this prompt in your other assistant. Review the reply and paste only the lines you want to save.</p>

@@ -148,6 +148,7 @@ async fn a_model_program_started_after_mercury_is_found_when_asked() {
     let label = "Ollama · small:1b";
     let found = json!({
         "enabled": true, "available": [label], "missing": [], "status": "ready", "models": ["Local tools", label],
+        "offers": {label: {"provider": "Ollama", "onDevice": true, "payer": "mac", "effort": false, "images": false, "windows": []}},
     });
     assert_eq!(ask().await, found);
     assert_eq!(program.session().await["capabilities"]["models"], found["models"]);

@@ -19,7 +19,7 @@ use crate::fields::parse;
 use crate::jobs::{self, Respond, Scope, Target, step, validate_job, waiting};
 use crate::model_run::{self, Decision, screened};
 use crate::module::{self, Action, Exact, Hook, Module, Next, Phase, Tool, ToolContext, ToolOutput, hooks};
-use crate::{Ctx, Entry, Error, Event, Result, Store, agent_tools, apps, computer, now, require, uid, valid};
+use crate::{Ctx, Entry, Error, Event, Result, Store, agent_tools, approval, apps, computer, now, require, uid, valid};
 
 pub static MODULE: Module = Module {
     name: "agent_run",
@@ -84,6 +84,10 @@ fn verdict(permission: &str, risk: Risk) -> Verdict {
     }
 }
 
+fn risk(ctx: &Ctx, job: &Entry, tool: &Tool, input: &Value) -> Risk {
+    tool.weigh.as_ref().map_or(tool.spec.risk, |weigh| weigh(ctx, job, input))
+}
+
 /// Keeps the run on the job and shows the call that waits for a decision.
 pub fn ask_approval(ctx: &Ctx, job: &mut Entry, call: &ToolCall, system: &str, transcript: Transcript) -> Result<Next> {
     let agent = ctx.get(job.text("agent"), "agent")?;
@@ -91,16 +95,37 @@ pub fn ask_approval(ctx: &Ctx, job: &mut Entry, call: &ToolCall, system: &str, t
     let tool = tool.ok_or_else(|| Error::new(422, "This tool is no longer available to the agent."))?;
     let exact = look(ctx, job, &tool, &call.input)?;
     // The yes holds for this definition of the tool, and for what the call would do now.
+    let to = tool.aim.and_then(|aim| aim(&call.input)).unwrap_or_else(|| tool.to.clone());
     job.set(
         "modelCall",
-        json!({"id": call.id, "name": call.name, "pin": promise(&tool, exact.as_ref()), "to": tool.to}),
+        json!({"id": call.id, "name": call.name, "pin": promise(&tool, exact.as_ref()), "to": to}),
     );
-    let offer = computer::may_grant(ctx, job);
-    let chat = offer && exact.as_ref().is_some_and(|e| e.chat);
+    let shown = approval::masked(&call.input);
+    let secret = shown != call.input
+        || exact.as_ref().is_some_and(|e| approval::masked_text(&e.card) != e.card);
+    let effect = approval::effect(&call.name, &call.input);
+    let offer = computer::may_grant(ctx, job) && !secret;
+    // A connected app: only a change inside it that does not send, pay or delete.
+    let remember = approval::may_remember(ctx, job, &tool, &call.input);
+    let chat = remember || offer && exact.as_ref().is_some_and(|e| e.chat);
     let always = offer && exact.as_ref().is_some_and(|e| e.always.is_some());
-    let text = exact.map_or_else(|| written(&call.input), |exact| exact.card);
+    // What Allow all may answer: an ordinary change that is shown whole.
+    let bulk = !secret && !effect.grave() && tool.spec.risk == Risk::Write && exact.is_none()
+        && approval::together(&tool, &call.input);
+    // The app's own answer to a change is words from elsewhere too, and it does not end this yes.
+    let note = if remember && effect.note.is_empty() {
+        "Allow in this chat lasts until something else is read. The app’s answers to this same change do not end it."
+    } else {
+        effect.note
+    };
+    let view = approval::app(&tool).then(|| approval::layout(&shown));
+    let text = exact.map_or_else(|| written(&shown), |exact| approval::masked_text(&exact.card));
     let label = tool.label;
-    job.set("proposal", json!({"tool": call.name, "name": label, "text": text, "chat": chat, "always": always}));
+    job.set(
+        "proposal",
+        json!({"tool": call.name, "name": label, "text": text, "chat": chat, "always": always, "stop": remember,
+            "verb": effect.verb, "note": note, "secret": secret, "bulk": bulk, "view": view}),
+    );
     keep(job, system, transcript);
     waiting(ctx, job, "approval", &format!("Allow {}?", label.to_lowercase()))?;
     Ok(Next::Rest)
@@ -120,6 +145,7 @@ fn approved(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
     if !job.has("modelCall") {
         return Ok(());
     }
+    require(job.get("proposal")["secret"] != true, 409, approval::SECRET)?;
     let agent = ctx.get(job.text("agent"), "agent")?;
     let name = job.get("modelCall")["name"].as_str().unwrap_or("").to_string();
     computer::usable(ctx, &name)?;
@@ -134,10 +160,16 @@ fn approved(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
         let exact = look(ctx, job, &tool, &call.input)?;
         let seen = job.get("modelCall")["pin"] == promise(&tool, exact.as_ref()).as_str();
         require(seen, 409, "Something changed since this was shown. Choose Allow once to see it again.")?;
-        let exact = exact.ok_or_else(|| Error::new(422, "This can only be allowed once."))?;
-        // Kept only once the command starts: Undo, Stop or a quit in between keep nothing.
-        computer::may(ctx, job, &exact, &p.choice)?;
-        job.set("grant", json!({"lasts": p.choice, "pin": exact.pin}));
+        // Kept only once the call starts: Undo, Stop or a quit in between keep nothing.
+        let pin = if approval::app(&tool) {
+            require(approval::may_remember(ctx, job, &tool, &call.input), 403, "This can only be allowed once.")?;
+            approval::kind_key(&tool)
+        } else {
+            let exact = exact.ok_or_else(|| Error::new(422, "This can only be allowed once."))?;
+            computer::may(ctx, job, &exact, &p.choice)?;
+            exact.pin
+        };
+        job.set("grant", json!({"lasts": p.choice, "pin": pin}));
     } else {
         job.remove("grant");
     }
@@ -297,20 +329,44 @@ impl Host {
         let input = call.input.clone();
         // The last look before the effect: what was allowed, by a yes or a rule, and what the
         // call reads from elsewhere.
-        let pin = self
+        let (pin, weight) = self
             .with_job(move |ctx, job, _| {
                 let exact = look(ctx, job, &shown, &input)?;
                 let now = promise(&shown, exact.as_ref());
+                let weight = risk(ctx, job, &shown, &input);
+                let free = shown.weigh.is_some() && matches!(verdict(job.text("permission"), weight), Verdict::Run);
                 require(seen.as_ref().is_none_or(|seen| *seen == now), 409, apps::CHANGED)?;
                 if let Some(exact) = &exact {
-                    let allowed = seen.is_some() || computer::covers(ctx, job, exact)?;
+                    let allowed = seen.is_some() || free || computer::covers(ctx, job, exact)?;
                     require(allowed, 409, "This changed since it was allowed. Call it again to ask the person.")?;
                 }
                 let pin = exact.map(|exact| exact.pin);
-                if shown.outside {
-                    computer::outside(ctx, job, pin.as_deref())?;
+                let mut kind = None;
+                if approval::app(&shown) {
+                    let level = verdict(job.text("permission"), weight);
+                    let judged = approval::judge(ctx, job, &shown, &input, level)?;
+                    // A yes covers asking, never a refusal.
+                    if let Verdict::Refuse(why) = &judged {
+                        return Err(Error::new(409, why.clone()));
+                    }
+                    let allowed = seen.is_some() || judged == Verdict::Run;
+                    require(allowed, 409, "This changed since it was allowed. Call it again to ask the person.")?;
+                    if seen.is_some() && job.get("grant")["pin"] == approval::kind_key(&shown).as_str() {
+                        let lasts = job.remove("grant");
+                        approval::remember(ctx, job, &shown, &input, lasts["lasts"].as_str().unwrap_or(""))?;
+                    }
+                    kind = Some(approval::kind_key(&shown));
                 }
-                Ok(pin)
+                if shown.outside {
+                    computer::outside(ctx, job, pin.as_deref().or(kind.as_deref()))?;
+                    job.set("readOutside", true);
+                }
+                // The line the running reply shows before its first step is done.
+                if !job.has("about") {
+                    job.set("about", shown.label.as_str());
+                }
+                ctx.save(job)?;
+                Ok((pin, weight))
             })
             .await?;
         let agent = self.with_job(|_, _, scope| Ok(scope.agent.id.clone())).await?;
@@ -320,15 +376,22 @@ impl Host {
             actor: self.owner.clone(),
             job: self.job.clone(),
             agent,
-            writes: tool.spec.risk != Risk::Read,
+            writes: weight != Risk::Read && !tool.drafts,
             approved,
             pin,
         };
+        let started = now();
         let ToolOutput { text, citations, artifacts } = (tool.run)(context, call.input.clone()).await?;
+        let took = now() - started;
+        // Words from files, apps or the computer. A browser notes the websites it reads itself.
+        let private = tool.outside && tool.weigh.is_none();
         let mut removed = 0;
         let content = screened(&text, &mut removed);
         self.with_job(move |ctx, job, _| {
-            step(job, &tool.label, "Tool");
+            job.push("steps", json!({"at": now(), "text": tool.label, "tool": "Tool", "took": took}));
+            if private {
+                job.set("readPrivate", true);
+            }
             for citation in citations {
                 if !job.items("citations").iter().any(|known| known["id"] == citation["id"]) {
                     job.push("citations", citation);
@@ -432,16 +495,31 @@ impl ToolHost for Host {
             let tools = offered(ctx, job, &scope.agent)?;
             let tool = tools.iter().find(|tool| tool.spec.name == name);
             let tool = tool.ok_or_else(|| Error::new(422, "This tool is no longer available."))?;
-            let verdict = verdict(job.text("permission"), tool.spec.risk);
+            let verdict = verdict(job.text("permission"), risk(ctx, job, tool, &input));
             if matches!(verdict, Verdict::Refuse(_)) {
                 return Ok(verdict);
             }
+            if tool.drafts {
+                return Ok(Verdict::Run);
+            }
             match look(ctx, job, tool, &input) {
                 Ok(Some(exact)) if computer::covers(ctx, job, &exact)? => Ok(Verdict::Run),
+                Ok(_) if approval::app(tool) => {
+                    let judged = approval::judge(ctx, job, tool, &input, verdict)?;
+                    if let Verdict::Refuse(why) = &judged {
+                        approval::refused(job, why, &tool.label, "limit");
+                        approval::undone(job, &tool.label, &tool.to, "repeat");
+                        ctx.save(job)?;
+                    }
+                    Ok(judged)
+                }
                 Ok(_) => Ok(verdict),
                 // Refused in every mode, and the step says why.
                 Err(error) => {
-                    step(job, &error.message, &tool.label);
+                    approval::refused(job, &error.message, &tool.label, "limit");
+                    if tool.spec.risk != Risk::Read {
+                        approval::undone(job, &tool.label, &tool.to, "limit");
+                    }
                     ctx.save(job)?;
                     Ok(Verdict::Refuse(error.message))
                 }
@@ -462,8 +540,20 @@ impl ToolHost for Host {
             Err(error) => {
                 let message = screened(&error.message, &mut 0);
                 let text = format!("A tool did not work: {}", clip(&message, 300));
+                let failed = self.find(&call.name).await.ok().filter(|tool| tool.spec.risk != Risk::Read);
+                let input = approval::sent_key(&call.input);
                 // The run may be over. Then there is nothing to add this to.
-                let _ = self.with_job(move |ctx, job, _| { step(job, &text, "Tool"); ctx.save(job) }).await;
+                let _ = self
+                    .with_job(move |ctx, job, _| {
+                        approval::refused(job, &text, "Tool", "failed");
+                        // A call that left has a line of its own that says how it ended.
+                        let left = job.items("sent").iter().any(|sent| sent["args"] == input.as_str());
+                        if let Some(tool) = failed.filter(|_| !left) {
+                            approval::undone(job, &tool.label, &tool.to, "failed");
+                        }
+                        ctx.save(job)
+                    })
+                    .await;
                 ToolReply { content: message, is_error: true }
             }
         }

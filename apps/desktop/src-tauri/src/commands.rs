@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::instance::Apart;
 use crate::shell::{Desk, KeepAwake, MAIN, NOTCH, Shell, Signal, on_main, signal};
-use crate::{browser, notices, shortcuts, tray, windows};
+use crate::{browser, links, look, notices, shortcuts, tray, windows};
 
 type Reply<T = ()> = Result<T, String>;
 
@@ -29,13 +29,19 @@ async fn patiently<T: Send + 'static>(f: impl FnOnce() -> Reply<T> + Send + 'sta
 /// Takes over the settings and facts of the interface. Returns the shortcuts another app already uses.
 #[tauri::command]
 pub async fn sync(app: AppHandle, shell: State<'_, Shell>, desk: Desk) -> Reply<Vec<String>> {
+    links::ready(&app);
+    // The workspace sends this first when it loads, which may be after the screen was already mirrored.
+    look::recall(&app);
     if *shell.desk() == desk {
         return Ok(shortcuts::refused());
     }
     *shell.desk() = desk.clone();
     shell.settle_power();
     let refused = shortcuts::apply(&app, &desk);
-    on_main(&app, move |app| windows::arrange(app).and_then(|()| tray::update(app, &desk)).map_err(text))??;
+    on_main(&app, move |app| {
+        look::glass(app).map_err(text)?;
+        windows::arrange(app).and_then(|()| tray::update(app, &desk)).map_err(text)
+    })??;
     Ok(refused)
 }
 
@@ -49,6 +55,7 @@ pub fn surface(app: AppHandle, shell: State<'_, Shell>, window: WebviewWindow, p
     };
     if first {
         signal(&app, window.label(), Signal::Front { front: shell.front.load(Ordering::Relaxed) });
+        look::tell(&app, window.label(), *shell.presenting());
     }
 }
 
@@ -70,7 +77,7 @@ pub async fn show_main(app: AppHandle, item: Option<String>, route: Option<Strin
 
 #[tauri::command]
 pub async fn toggle_ask(app: AppHandle) -> Reply {
-    on_main(&app, |app| windows::toggle_ask(app).map_err(text))?
+    on_main(&app, |app| windows::toggle_ask(app, false).map_err(text))?
 }
 
 /// Drops a sample card from the notch.
@@ -194,7 +201,22 @@ pub async fn browse(app: AppHandle, agent: Uuid, url: String) -> Reply {
         return Err(browser::refusal(&app));
     }
     let url = browser::reachable(&url).await?;
-    on_main(&app, move |app| browser::open(app, agent, url))?
+    on_main(&app, move |app| browser::open(app, agent, url, true))?
+}
+
+/// Shows the agent's browser window, or moves it back, forward or loads the page again.
+#[tauri::command]
+pub async fn browser_go(app: AppHandle, agent: Uuid, step: String) -> Reply {
+    if browser::switched_off(&app) {
+        return Err(browser::refusal(&app));
+    }
+    on_main(&app, move |app| browser::go(app, agent, &step))?
+}
+
+/// The websites that keep cookies in one agent's browser.
+#[tauri::command]
+pub async fn browser_sites(app: AppHandle, agent: Uuid) -> Reply<Vec<String>> {
+    browser::sites(&app, agent).await
 }
 
 /// Removes the cookies, storage and history of one agent's browser.
@@ -203,10 +225,14 @@ pub async fn clear_browser(app: AppHandle, agent: Uuid) -> Reply {
     browser::clear(&app, agent).await
 }
 
-/// Asks for Touch ID or the login password.
+/// Asks for Touch ID or the login password, and tells the server when the person passed.
 #[tauri::command]
-pub async fn confirm(reason: String) -> Reply<bool> {
-    patiently(move || macos_bridge::confirm(&reason).map_err(text)).await
+pub async fn confirm(app: AppHandle, reason: String) -> Reply<bool> {
+    let passed = patiently(move || macos_bridge::confirm(&reason).map_err(text)).await?;
+    if passed && let Some(server) = app.try_state::<crate::server::Running>() {
+        server.proved();
+    }
+    Ok(passed)
 }
 
 #[tauri::command]
@@ -214,9 +240,42 @@ pub async fn front_app() -> Reply<App> {
     macos_bridge::frontmost().map_err(text)
 }
 
+/// A display, and whether the window that asks is on it.
+#[derive(Serialize)]
+pub struct Seen {
+    #[serde(flatten)]
+    display: Display,
+    here: bool,
+}
+
 #[tauri::command]
-pub async fn displays(app: AppHandle) -> Reply<Vec<Display>> {
-    on_main(&app, |_| macos_bridge::displays().map_err(text))?
+pub async fn displays(app: AppHandle, window: WebviewWindow) -> Reply<Vec<Seen>> {
+    // Where Mercury put the window, which is right before the window has moved there.
+    let frame = app.state::<Shell>().surfaces().get(window.label()).map(|surface| surface.frame);
+    let middle = frame.map(|frame| (frame.x + frame.width / 2.0, frame.y + 1.0));
+    on_main(&app, move |_| {
+        let displays = macos_bridge::displays().map_err(text)?;
+        let seen = |display: Display| Seen { here: middle.is_some_and(|(x, y)| display.frame.contains(x, y)), display };
+        Ok(displays.into_iter().map(seen).collect())
+    })?
+}
+
+/// One light tap on the trackpad, for a press in a floating window.
+#[tauri::command]
+pub async fn tap(app: AppHandle) -> Reply {
+    on_main(&app, |_| macos_bridge::haptic().map_err(text))?
+}
+
+/// Keeps quick ask open while its file picker has the keyboard.
+#[tauri::command]
+pub fn keep_open(shell: State<'_, Shell>, keep: bool) {
+    shell.keep_ask.store(keep, Ordering::Relaxed);
+}
+
+/// Closes Mercury and opens it again, for a permission that macOS applies only then.
+#[tauri::command]
+pub fn reopen(app: AppHandle) {
+    app.request_restart();
 }
 
 /// The capture that is running, so that starting twice never records twice.

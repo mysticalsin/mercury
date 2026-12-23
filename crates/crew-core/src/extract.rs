@@ -37,7 +37,7 @@ pub struct Details {
     pub format: String,
     pub mime: String,
     pub size: usize,
-    /// `Images`, `Audio`, `Video`, `Documents` or `Text and code`.
+    /// `Images`, `Audio`, `Video`, `Documents`, `Text and code` or `Other`.
     pub kind: String,
 }
 
@@ -58,6 +58,17 @@ pub fn filename(name: &str) -> Result<String> {
         && !name.chars().any(|c| matches!(c, '/' | '\\' | '\0'..='\x1f' | '\x7f'));
     valid(safe, "Use a simple file name without folders.")?;
     Ok(clean.to_string())
+}
+
+const UNKNOWN: &str =
+    "Mercury does not know this kind of file. It only keeps it: no agent reads it, and nothing here opens or runs it.";
+
+/// A text kind whose words can be read. A file without an ending counts when it really is text.
+fn readable(extension: &str, data: &[u8]) -> bool {
+    if extension.is_empty() {
+        return std::str::from_utf8(data).is_ok_and(|text| !text.contains('\0'));
+    }
+    TEXT.contains(&extension)
 }
 
 /// Lowercase, without the dot. Empty when the name has none.
@@ -132,7 +143,8 @@ fn limit(purpose: Purpose, image: bool) -> f64 {
         (Purpose::Chat, true) => 5.0,
         (Purpose::Brain, true) => 3.75,
         (Purpose::Chat, false) => 10.0,
-        _ => 50.0,
+        (Purpose::Brain, false) => 50.0,
+        (Purpose::Library, _) => 100.0,
     }
 }
 
@@ -173,6 +185,10 @@ pub fn inspect(name: &str, data: &[u8], purpose: Purpose) -> Result<Details> {
             Ok(text) => found.text = text.trim().into(),
             Err(_) => found.notice = "Unable to extract text. Check the format or add a note.".into(),
         }
+    } else if purpose == Purpose::Library && !readable(&format, data) {
+        // Kept and downloaded, and never opened, run or read.
+        found.kind = "Other".into();
+        found.notice = UNKNOWN.into();
     } else if format.is_empty() || TEXT.contains(&format.as_str()) {
         let text = std::str::from_utf8(data).map_err(|_| Error::new(422, "Use UTF-8 text."))?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);

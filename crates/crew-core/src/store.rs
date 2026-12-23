@@ -1,6 +1,6 @@
 //! Transactional SQLite store and the single read boundary for a workspace.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -29,6 +29,8 @@ pub enum Event {
     Revision { workspace: String },
     /// Hover, which works outside every workspace, has something new for its owner.
     Hover { owner: String },
+    /// Where the spoken conversation of its owner stands, as the windows show it. Never stored.
+    Talk { owner: String, state: String },
     /// Live text or reasoning of a running job. Never stored as is.
     Delta { workspace: String, owner: String, job: String, thinking: bool, text: String },
 }
@@ -38,6 +40,11 @@ pub enum Event {
 pub struct Config {
     /// Labels such as `Local tools` or `Ollama · qwen3`, refreshed when a provider changes.
     pub models: RwLock<Vec<String>>,
+    /// Where each found model runs and who pays, by its label.
+    pub offers: RwLock<BTreeMap<String, crate::model_status::Offer>>,
+    /// Providers that stopped listing their models for a reason a stopped run can explain: signed
+    /// out, a refused key or a limit.
+    pub stopped: RwLock<BTreeSet<String>>,
     /// Origins that may be read as public websites. Empty means any public https site.
     pub sites: Vec<String>,
     pub agent_origins: Vec<String>,
@@ -61,6 +68,8 @@ pub struct Config {
     pub commands: bool,
     /// The on-device search model, once it is installed. `None` searches knowledge by words only.
     pub meaning: Option<fn() -> Option<Arc<workspace_core::embed::Model>>>,
+    /// The agents' own browser windows. Set once by a host that has them.
+    pub browser: std::sync::OnceLock<crate::browser_tools::Browser>,
     /// The words each running reply has so far, and when they were last written down.
     pub partial: Mutex<HashMap<String, (String, i64)>>,
 }
@@ -92,6 +101,20 @@ impl Config {
     /// Whether a vault is open that is not the one `job` was sent in.
     pub(crate) fn moved(&self, job: &crate::Entry) -> bool {
         self.open_vault().is_some() && self.vault_of(job).is_none()
+    }
+
+    /// Whether nothing of a request to this model leaves this Mac. A model that was not looked up
+    /// counts as local only when Ollama does not name it a cloud model.
+    pub(crate) fn on_this_mac(&self, label: &str) -> bool {
+        let known = self.offers.read().expect("offers").get(label).map(|offer| offer.on_device);
+        known.unwrap_or_else(|| !(label.ends_with(":cloud") || label.ends_with("-cloud")))
+    }
+
+    /// Whether a run may be sent to this model. One whose provider stopped listing is let through,
+    /// so that the call itself says why, or works again.
+    pub(crate) fn may_run(&self, label: &str) -> bool {
+        let stopped = |(provider, _): (&str, &str)| self.stopped.read().expect("stopped").contains(provider);
+        self.models().iter().any(|known| known == label) || label.split_once(" · ").is_some_and(stopped)
     }
 
     pub fn models(&self) -> Vec<String> {

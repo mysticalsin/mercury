@@ -21,6 +21,9 @@ export type Ability =
   | "frontApp"
   | "displays"
   | "computerSound"
+  | "haptics"
+  | "glass"
+  | "reopen"
   | "quit";
 
 export type View = "main" | "dock" | "notch" | "ask" | "browser";
@@ -57,6 +60,18 @@ export interface Desk {
   working: Item[];
   /** Notifications are paused. */
   paused: boolean;
+  /** The notch is turned on, wherever it is drawn. `notch` says that it floats above other apps. */
+  notchShown: boolean;
+  /** The system material behind the workspace. */
+  glass: boolean;
+  /** Which of the six icons the Dock and the menu bar show. */
+  icon: string;
+  /** The display of the dock: empty for the one with the workspace, or a display's name. */
+  dockDisplay: string;
+  /** The display of the notch: empty for the one with the camera, `window`, or a display's name. */
+  notchDisplay: string;
+  /** A capsule on every other display too. */
+  notchEvery: boolean;
 }
 
 export interface Computer {
@@ -75,6 +90,8 @@ export interface Display {
   menuBar: number;
   /** The camera housing, on displays that have one. */
   notch: Rect | null;
+  /** The window that asked is on this display. */
+  here?: boolean;
 }
 
 export interface FrontApp {
@@ -94,16 +111,29 @@ export type Signal =
   | { type: "inset"; left: number }
   | { type: "downloaded"; path: string; done: boolean }
   | { type: "toggle" }
+  /** Talking was chosen in a menu. */
+  | { type: "talk" }
   /** Show the sample card. */
   | { type: "test" }
   | { type: "pointer"; inside: boolean; x: number; y: number }
-  | { type: "asked" }
+  | { type: "asked"; key: boolean }
   /** The workspace window is in front of other apps, or no longer is. */
   | { type: "front"; front: boolean }
-  | { type: "displays" };
+  | { type: "displays" }
+  /** A `mercury://` address. */
+  | { type: "link"; kind: "chat" | "page" | "card"; id: string }
+  /** The person answered the quit question with "do not ask again". */
+  | { type: "stopAsking" }
+  /** Show Notch was chosen in the menu. */
+  | { type: "notch"; on: boolean }
+  | { type: "help"; page: "new" | "guide" }
+  | { type: "glass"; on: boolean }
+  | { type: "presenting"; mirrored: boolean; fullScreen: boolean };
 
 interface About {
   view: Exclude<View, "browser">;
+  /** The name of this window, where there are several of one view. */
+  label?: string;
   platform: string;
   version: string;
   inset: number;
@@ -135,7 +165,7 @@ async function call<T>(allowed: boolean, command: string, args?: Record<string, 
 export function onSignal(handle: (signal: Signal) => void): () => void {
   if (!about) return () => {};
   const listening = listen<Signal>("mercury", (event) => handle(event.payload), {
-    target: { kind: "WebviewWindow", label: view },
+    target: { kind: "WebviewWindow", label: about.label ?? view },
   });
   return () => void listening.then((stop) => stop());
 }
@@ -175,6 +205,11 @@ export const pickFolder = (title?: string) => call<string | null>(can("pickFolde
 
 /** Shows a website in the browser window of one agent. */
 export const browse = (agent: string, url: string) => call<null>(can("browser"), "browse", { agent, url });
+/** Shows that window, or moves it back, forward or loads the page again. */
+export const browserGo = (agent: string, step: "show" | "back" | "forward" | "reload") =>
+  call<null>(can("browser"), "browser_go", { agent, step });
+/** The websites that keep cookies in one agent's browser. */
+export const browserSites = (agent: string) => call<string[]>(can("browser"), "browser_sites", { agent });
 /** Removes the cookies, storage and history of one agent's browser. */
 export const clearBrowser = (agent: string) => call<null>(can("browser"), "clear_browser", { agent });
 
@@ -195,3 +230,10 @@ export const stopHearing = () => call<null>(can("computerSound"), "stop_hearing"
 
 /** Quits, after a question while agents work. */
 export const quit = () => call<null>(can("quit"), "quit");
+
+/** One light tap on the trackpad. */
+export const tap = () => call<null>(floating && can("haptics"), "tap");
+/** Keeps quick ask open while a file picker has the keyboard. */
+export const keepOpen = (keep: boolean) => call<null>(view === "ask", "keep_open", { keep });
+/** Closes Mercury and opens it again. */
+export const reopen = () => call<null>(can("reopen"), "reopen");
