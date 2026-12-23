@@ -406,6 +406,22 @@ fn whatsapp_full_incremental_edited_and_deleted() {
     assert_eq!(counts(&s.sync("whatsapp", &path)), [0, 0, 1, 1]);
 }
 
+#[test]
+fn a_restored_copy_is_brought_up_to_date_though_the_database_did_not_change_again() {
+    let s = setup();
+    let path = s.data.join("ChatStorage.sqlite");
+    let db = app(&path, WHATSAPP);
+    db.execute("INSERT INTO ZWAMESSAGE (Z_PK, Z_OPT, ZCHATSESSION, ZISFROMME, ZTEXT, ZMESSAGEDATE, ZMESSAGETYPE) VALUES (1, 1, 1, 0, 'Hello', ?1, 0)", [apple(2026, 1, 14, 12)]).unwrap();
+    s.sync("whatsapp", &path);
+    assert!(s.vault.delete_note(&s.copies("whatsapp")[0].id).unwrap());
+    db.execute("UPDATE ZWAMESSAGE SET ZTEXT = 'Tide is high', Z_OPT = 2 WHERE Z_PK = 1", []).unwrap();
+    s.sync("whatsapp", &path);
+    assert!(s.copies("whatsapp").is_empty());
+    s.vault.restore(&s.vault.list_trash()[0].id).unwrap();
+    s.sync("whatsapp", &path);
+    assert!(s.copies("whatsapp")[0].body.contains("Tide is high"));
+}
+
 // ---- Podcasts ----
 
 const PODCASTS: &str = "

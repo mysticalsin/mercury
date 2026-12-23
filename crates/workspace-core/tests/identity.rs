@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use workspace_core::{CreateMeetingInput, NoteEdit, NoteItem, SourceText, TaskEdit, WorkspaceVault, save_account_items, split_frontmatter};
+use workspace_core::{CreateMeetingInput, NoteEdit, NoteItem, SourceText, TaskEdit, WorkspaceVault, account_items, save_account_items, split_frontmatter};
 
 fn vault() -> (tempfile::TempDir, WorkspaceVault) {
     let dir = tempfile::tempdir().unwrap();
@@ -101,6 +101,40 @@ fn reading_writes_nothing_and_a_move_keeps_the_id() {
     assert_eq!((moved.id.as_str(), moved.path.as_str()), (found.id.as_str(), "Notes/Else/Plan 2.md"));
     let (settings, body) = split_frontmatter(&moved.raw_markdown);
     assert_eq!((settings.contains_key("id"), body.trim()), (true, "By hand."));
+}
+
+#[test]
+fn a_move_keeps_the_dates_of_a_note_written_elsewhere() {
+    let (_dir, vault) = vault();
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    let written = |path: &str, text: &str| {
+        let found = drop_file(&vault, path, text);
+        fs::File::options().write(true).open(vault.root().join(path)).unwrap().set_modified(old).unwrap();
+        drop(found);
+        WorkspaceVault::open_or_init(vault.root(), "Test").unwrap().load_notes().into_iter().find(|n| n.path == path).unwrap()
+    };
+    let moved = written("Notes/Plan.md", "By hand.\n");
+    let tidied = written("Notes/Log.md", "---\nfolder: Work\ncreated:\n---\n\nBy hand too.\n");
+    assert!(moved.created.starts_with("2020-09-13"), "{}", moved.created);
+    let vault = WorkspaceVault::open_or_init(vault.root(), "Test").unwrap();
+    assert_eq!(vault.move_note_folder(&moved.id, "Else").unwrap().created, moved.created);
+    let plan = vault.tidy_plan();
+    assert_eq!(vault.tidy_move(&plan.moves).unwrap().moved.len(), 1);
+    let after = vault.note(&tidied.id).unwrap();
+    assert_eq!((after.created, after.updated), (tidied.created, tidied.updated));
+}
+
+#[test]
+fn a_copy_restored_from_the_trash_gets_what_changed_meanwhile() {
+    let (_dir, vault) = vault();
+    received(&vault, "1", "Signed");
+    assert!(vault.delete_note(&titled(&vault, "Offer")[0].id).unwrap());
+    received(&vault, "2", "Signed twice");
+    // What an account is told it has sent: still the old one, so that it sends the item again.
+    assert_eq!(account_items(&vault, "gmail")["m1"], "1");
+    vault.restore(&vault.list_trash()[0].id).unwrap();
+    received(&vault, "2", "Signed twice");
+    assert_eq!(titled(&vault, "Offer")[0].body.trim(), "Signed twice");
 }
 
 #[test]

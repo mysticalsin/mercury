@@ -20,13 +20,14 @@ impl WorkspaceVault {
     }
 
     /// Writes into the files the ids that a move of `note` would change: its own when the file
-    /// does not say it, and those of copies that were told apart from it by their names.
+    /// does not say it, and those of copies that were told apart from it by their names. A file
+    /// that is written for this also gets its dates, which until now were those of the file.
     fn keep_ids(&self, note: &mut NoteItem) -> Result<()> {
         let copy_of = |n: &NoteItem| n.id == format!("{}-{}", note.id, &version_of(n.path.as_bytes())[..6]);
         let found: Vec<Arc<NoteItem>> =
             all!(self.shared.files.lock().expect("vault files"), Note).filter(|n| !n.locked && (n.path == note.path || copy_of(n))).cloned().collect();
         for stored in found {
-            let Some(content) = with_id(&stored.raw_markdown, &stored.id) else { continue };
+            let Some(content) = with_id(&stored.raw_markdown, &stored.id, [("created", &stored.created), ("updated", &stored.updated)]) else { continue };
             self.put(&stored.path, &content)?;
             if stored.path == note.path && stored.version == note.version {
                 note.version = version_of(content.as_bytes());
@@ -341,26 +342,31 @@ impl WorkspaceVault {
     }
 }
 
-/// The text of a note file with `id` written into it. `None` when the file says it already, or
-/// begins with settings that cannot be read.
-fn with_id(raw: &str, id: &str) -> Option<String> {
+/// The text of a note file with `id` written into it, and with `dates` where it has none.
+/// `None` when the file says the id already, or begins with settings that cannot be read.
+fn with_id(raw: &str, id: &str, dates: [(&str, &str); 2]) -> Option<String> {
     let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let (settings, _) = split_frontmatter(raw);
     if fm_str(&settings, "id").as_deref() == Some(id) {
         return None;
     }
-    let line = format!("id: {}\n", serde_json::Value::from(id));
+    let line = |key: &str, value: &str| format!("{key}: {}\n", serde_json::Value::from(value));
+    let missing = dates.into_iter().filter(|(key, value)| !value.is_empty() && settings.get(*key).is_none_or(|v| v.is_null()));
+    let wanted: Vec<(&str, String)> = std::iter::once(("id", id)).chain(missing).map(|(key, value)| (key, line(key, value))).collect();
     if !raw.starts_with("---") {
-        return Some(format!("---\n{line}---\n\n{raw}"));
+        let lines: String = wanted.iter().map(|w| w.1.as_str()).collect();
+        return Some(format!("---\n{lines}---\n\n{raw}"));
     }
     if settings.is_empty() {
         return None;
     }
     let mut lines: Vec<&str> = raw.split_inclusive('\n').collect();
-    let end = 1 + lines.iter().skip(1).position(|l| l.trim_end() == "---")?;
-    match lines[1..end].iter().position(|l| l.starts_with("id:")) {
-        Some(at) => lines[1 + at] = &line,
-        None => lines.insert(1, &line),
+    for (key, line) in wanted.iter().rev() {
+        let end = 1 + lines.iter().skip(1).position(|l| l.trim_end() == "---")?;
+        match lines[1..end].iter().position(|l| l.strip_prefix(*key).is_some_and(|rest| rest.starts_with(':'))) {
+            Some(at) => lines[1 + at] = line,
+            None => lines.insert(1, line),
+        }
     }
     Some(lines.concat())
 }

@@ -588,8 +588,10 @@ fn run(vault: &WorkspaceVault, config: &ConnectorConfig) -> Result<SyncConnector
             continue;
         }
         // Its copy was made here or elsewhere and is gone: the person removed it. It stays so.
+        // The new stamp is not noted, and the source is listed again next time, so that a copy
+        // restored from the trash is brought up to date.
         if !unreadable && seen.is_some_and(|s| s.copied) && copy_of(&copies, reference).is_none() {
-            progress.items.insert(reference.clone(), Seen { stamp: stamp.clone(), copied: true });
+            complete = false;
             report.unchanged += 1;
             continue;
         }
@@ -682,7 +684,6 @@ pub fn save_account_items(vault: &WorkspaceVault, id: &str, name: &str, items: V
         let copied = progress.items.get(&reference).is_some_and(|s| s.copied);
         // As in `run`: a copy the person removed is not made again.
         if copied && !unreadable && copy_of(&copies, &reference).is_none() {
-            progress.items.insert(reference, Seen { stamp, copied: true });
             report.unchanged += 1;
             continue;
         }
