@@ -181,6 +181,12 @@ export function confirmAction(title,message,label,fn,danger=false) {
   })
 }
 
+// WebKit does not focus a button that is clicked, and dialogs, questions and blur handlers expect it, as
+// elsewhere. Only real presses count: a keyboard or scripted click has no detail.
+document.addEventListener('click',event=>{
+  const button=event.detail && event.target.closest?.('button')
+  if (button && button!==document.activeElement) button.focus({preventScroll:true,focusVisible:false})
+},true)
 document.addEventListener('click',event=>{
   const el=event.target.closest('[data-cmd]')
   if (el && !el.disabled) {

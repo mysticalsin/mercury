@@ -1289,6 +1289,7 @@ describe("Mercury section", () => {
       expect(page()).toHaveValue("Half a thought");
 
       fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      fireEvent.click(screen.getByRole("button", { name: "Yes, discard it" }));
       expect(page()).toHaveValue(note.body);
       expect(screen.queryByText(/Unsaved changes/)).not.toBeInTheDocument();
     });
@@ -1339,6 +1340,7 @@ describe("Mercury section", () => {
       expect(page()).toHaveValue("First and second");
       expect(screen.getByText(/Unsaved changes/)).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      fireEvent.click(screen.getByRole("button", { name: "Yes, discard it" }));
       expect(page()).toHaveValue("First");
     });
 
@@ -1395,6 +1397,7 @@ describe("Mercury section", () => {
       stored = { ...newer, version: 9 };
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
       fireEvent.click(await screen.findByRole("button", { name: "Discard mine" }));
+      fireEvent.click(screen.getByRole("button", { name: "Yes, discard it" }));
       expect(page()).toHaveValue(newer.body);
     });
 
@@ -1418,6 +1421,7 @@ describe("Mercury section", () => {
       expect(page()).toHaveValue("```\n- [ ] code\n```\n- [x] one\n- [x] two");
       expect(sent("/api/notes/note-dora/checklist/toggle")).toEqual([]);
       fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      fireEvent.click(screen.getByRole("button", { name: "Yes, discard it" }));
     });
 
     it("locks only once the new passphrase was typed the same way twice", async () => {

@@ -2,6 +2,7 @@
 import { expect, it } from "vitest";
 import css from "../shell/style.css?raw";
 import rain from "../mercury/styles/rain.css?raw";
+const shell = import.meta.glob<string>("../shell/*.js", { query: "?raw", import: "default", eager: true });
 
 const surfaces = ["chrome", "base", "panel", "card", "input", "box", "raised", "bubble", "pop"];
 const tokens = (block: string) =>
@@ -42,6 +43,23 @@ it("keeps the words on a red button readable in every look", () => {
   const unreadable = looks.flatMap(([look, block]) => {
     const t = { ...base, ...tokens(block) };
     return ratio(t[forced], t.danger) < 4.5 ? [look] : [];
+  });
+  expect(unreadable).toEqual([]);
+});
+
+it("keeps the words on the shell's red buttons readable", () => {
+  // The one filled red button is `.primary.destructive`. It must never also be `.danger`, which would paint its words red.
+  const filled = [...css.matchAll(/\.primary\.destructive[^{]*\{background:(#[0-9a-f]{6});?(?:color:(white))?\}/g)];
+  expect(filled).toHaveLength(2);
+  expect(filled.filter(([, background]) => ratio("white", background) < 4.5)).toEqual([]);
+  const mixed = Object.entries(shell).filter(([, code]) => /\b(primary|destructive)\b[^'"`\n]*\bdanger\b|\bdanger\b[^'"`\n]*\b(primary|destructive)\b/.test(code));
+  expect(mixed.map(([file]) => file)).toEqual([]);
+  // The other red buttons are red words on the plain button, at rest and under the pointer.
+  const base = tokens(css.slice(0, css.indexOf("[data-look")));
+  const looks = [["Graphite", ""], ...[...css.matchAll(/\[data-look="(\w+)"\] \{([^}]*)\}/g)].map((m) => [m[1], m[2]])];
+  const unreadable = looks.flatMap(([look, block]) => {
+    const t = { ...base, ...tokens(block) };
+    return ["input", "box", "card"].filter((surface) => ratio(t.danger, t[surface]) < 4.5).map((surface) => `${look} ${surface}`);
   });
   expect(unreadable).toEqual([]);
 });
