@@ -5,6 +5,7 @@ mod guard;
 pub mod hover;
 pub mod launch;
 pub mod models;
+pub mod recovery;
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -23,7 +24,7 @@ use crew_core::folder_sync::Monitor;
 use crew_core::local_sessions::{self, Client, Contact};
 use crew_core::model_run::Models;
 use crew_core::worker::Worker;
-use crew_core::{Config, Ctx, Error, Result, Store, workspaces};
+use crew_core::{Config, Ctx, Error, Result, Store, backup, workspaces};
 use rusqlite::Connection;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -41,7 +42,7 @@ macro_rules! features {
 }
 
 features! {
-    apps, brain_client, computer, files, folders, people, tools, web,
+    apps, backups, brain_client, computer, files, folders, people, tools, web,
 }
 
 pub struct Inner {
@@ -59,6 +60,8 @@ pub struct Inner {
     /// Control of this Mac, for this identity alone.
     pub hover: hover::Hover,
     closing: CancellationToken,
+    /// Why the regular backup of this start could not be made.
+    unsaved: Option<Error>,
 }
 
 #[derive(Clone)]
@@ -79,7 +82,13 @@ impl CrewState {
         let chosen = computer::apply(&db, &actor, &mut config);
         connect_apps(&db, &config)?;
         let data = db.parent().map(PathBuf::from).unwrap_or_default();
+        let existed = db.is_file();
         let store = Store::open(db, Arc::new(config))?;
+        // A workspace made just now has nothing to keep yet.
+        let unsaved = existed.then(|| backup::daily(store.path()).err()).flatten();
+        if let Some(error) = &unsaved {
+            tracing::warn!("{error}");
+        }
         let (instance, client) = store.write(|db| {
             workspaces::introduce(db, &actor)?;
             let instance: String =
@@ -99,6 +108,7 @@ impl CrewState {
             providers: OnceLock::new(),
             hover,
             closing: CancellationToken::new(),
+            unsaved,
         })))
     }
 

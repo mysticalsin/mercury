@@ -8,7 +8,7 @@ use crate::entry::clip;
 use crate::extract::filename;
 use crate::module::{self, Action, Module, hooks};
 use crate::store::vault_id;
-use crate::{Ctx, Entry, Error, Result, agent_tools, agents, brain, history, input, now, require, schedule_review};
+use crate::{Ctx, Entry, Error, Result, Store, agent_tools, agents, brain, history, input, now, require, schedule_review};
 use crate::model_run;
 use crate::{schedules, skills, valid};
 
@@ -72,6 +72,26 @@ pub fn waiting(ctx: &Ctx, job: &mut Entry, kind: &str, title: &str) -> Result<()
 }
 
 const CHANGED: &str = "Changes this run already made stay. A retry starts over and may repeat them.";
+
+/// Runs that were under way in a restored backup must not go on by themselves.
+pub(crate) fn stop_restored(store: &Store) -> Result<()> {
+    const WHY: &str = "Stopped because the workspace was restored from a backup. Retry it if you still need it.";
+    store.write(|db| {
+        let sql = "SELECT e.id,e.owner,e.workspace FROM entries e \
+                   JOIN members m ON m.workspace=e.workspace AND m.address=e.owner WHERE e.kind='job'";
+        let rows = db
+            .prepare(sql)?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, owner, workspace) in rows {
+            let ctx = Ctx::new(db, &workspace, &owner, &store.config)?;
+            if let Some(mut job) = ctx.load(&id)?.filter(is_active) {
+                finish(&ctx, &mut job, "failed", WHY)?;
+            }
+        }
+        Ok(())
+    })
+}
 
 pub fn finish(ctx: &Ctx, job: &mut Entry, status: &str, text: &str) -> Result<()> {
     require(TERMINAL.contains(&status) && is_active(job), 500, "This run has already ended.")?;
