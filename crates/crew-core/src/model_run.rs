@@ -86,6 +86,8 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
         agent.text("rules").into(),
         room.map_or("", |r| r.text("rules")).into(),
         skill.into(),
+        person(ctx, job, room)?,
+        crate::lead::revising(ctx, job),
     ]
     .into_iter()
     .filter(|part| !part.is_empty())
@@ -133,6 +135,23 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
     }
     step(job, "Prepared conversation and authorized context", source(&label));
     ask(ctx, job, scope, system.join("\n"), Transcript { messages, ..Transcript::default() }, None)
+}
+
+/// What to call the person and what they do, for agents working for them alone.
+fn person(ctx: &Ctx, job: &Entry, room: Option<&Entry>) -> Result<String> {
+    if job.owner != ctx.actor || room.is_some_and(|room| room.has("shared")) {
+        return Ok(String::new());
+    }
+    let prefs = crate::settings::personal(ctx)?;
+    let text = |key: &str| prefs.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let first = || text("name").split_whitespace().next().unwrap_or("").to_string();
+    let call = Some(text("nickname")).filter(|name| !name.is_empty()).unwrap_or_else(first);
+    let mut said = if call.is_empty() { String::new() } else { format!("Call the person you work for {call}.") };
+    let role = text("title");
+    if !role.is_empty() {
+        said = format!("{said} Their role is {role}. Use it to judge what needs them now and what can wait.");
+    }
+    Ok(said.trim().to_string())
 }
 
 /// Starts or continues the conversation in `transcript` with the tools the agent may use now.
@@ -457,10 +476,13 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
             return Err(Error::new(422, "The model declined to answer this request."));
         }
         Outcome::Failed(EngineError::Provider { .. } | EngineError::Limit { .. })
-            if matches!(last, Some(Last { stop: Stop::End | Stop::MaxTokens, text: false, .. })) =>
+            if matches!(last, Some(Last { stop: Stop::End | Stop::MaxTokens, text: false, .. })) && !job.has("leadCalls") =>
         {
             return Err(Error::new(422, "The model returned an empty reply. Retry or choose another model."));
         }
+        // Some models say nothing after filling a card.
+        Outcome::Failed(EngineError::Provider { .. } | EngineError::Limit { .. })
+            if matches!(last, Some(Last { stop: Stop::End, text: false, .. })) => String::new(),
         Outcome::Failed(error) => return Err(Error::new(502, error.to_string())),
         Outcome::Done(text) => text,
     };
@@ -475,6 +497,7 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
         job.set("cut", true);
     }
     match hooks(job).iter().find_map(|h| h.reply) {
+        _ if job.has("leadCalls") => crate::lead::card(ctx, job, &reply)?,
         Some(used) => used(ctx, job, &reply)?,
         None => jobs::finish(ctx, job, "completed", &reply)?,
     }

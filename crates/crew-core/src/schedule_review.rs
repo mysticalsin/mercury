@@ -86,7 +86,11 @@ pub fn expire(db: &Connection, config: &Arc<Config>, when: i64) -> Result<()> {
         {
             job.set("decision", "expired");
             let nothing = if job.has("acted") { "" } else { " Nothing was saved." };
-            finish(&ctx, &mut job, "cancelled", &format!("The scheduled request expired after 7 days.{nothing}"))?;
+            let why = match job.has("leadCard") {
+                true => "This proposal expired after 30 days without an answer. Nothing was changed.".to_string(),
+                false => format!("The scheduled request expired after 7 days.{nothing}"),
+            };
+            finish(&ctx, &mut job, "cancelled", &why)?;
         }
     }
     Ok(())

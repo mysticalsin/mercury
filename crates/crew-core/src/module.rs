@@ -155,6 +155,9 @@ pub struct Tool {
     /// Looks at what one call would really do. A tool that has this never runs without a yes,
     /// or a rule, for exactly that.
     pub exact: Option<Look>,
+    /// Only fills the card of the request. It runs without a question, one after another in the order
+    /// the model gave, and counts as having changed nothing.
+    pub drafts: bool,
 }
 
 pub type Look = Arc<dyn Fn(&Ctx, &Entry, &Value) -> Result<Exact> + Send + Sync>;
@@ -189,6 +192,7 @@ impl Tool {
             outward: false,
             outside: true,
             exact: None,
+            drafts: false,
         }
     }
 }
@@ -271,6 +275,7 @@ pub static MODULES: &[&Module] = &[
     &crate::plans::MODULE,
     &crate::agent_run::MODULE,
     &crate::agent_tools::MODULE,
+    &crate::lead::MODULE,
     &crate::apps::MODULE,
     &crate::agents::MODULE,
     &crate::agent_imports::MODULE,

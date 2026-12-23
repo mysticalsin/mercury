@@ -320,7 +320,7 @@ impl Host {
             actor: self.owner.clone(),
             job: self.job.clone(),
             agent,
-            writes: tool.spec.risk != Risk::Read,
+            writes: tool.spec.risk != Risk::Read && !tool.drafts,
             approved,
             pin,
         };
@@ -426,6 +426,9 @@ impl ToolHost for Host {
             let verdict = verdict(job.text("permission"), tool.spec.risk);
             if matches!(verdict, Verdict::Refuse(_)) {
                 return Ok(verdict);
+            }
+            if tool.drafts {
+                return Ok(Verdict::Run);
             }
             match look(ctx, job, tool, &input) {
                 Ok(Some(exact)) if computer::covers(ctx, job, &exact)? => Ok(Verdict::Run),
