@@ -36,3 +36,21 @@ the same server and interface opened in a browser, used while the Mac screen was
 
 Rust 1363 passed, 0 failed, 21 ignored (need a speech model, a real Mac session or a named model). Mac shell 38 passed.
 Interface 162 of 162. Clippy and type check clean.
+
+## Second round, 23 December 2026 (build of `b06d3a9`)
+
+| What | Where | Result |
+|---|---|---|
+| Rust 1383 passed, 0 failed, 21 ignored; interface 163 of 163; types clean | Automated | PASS |
+| The real window draws; a second launch brings the first window forward | App | PASS |
+| Assistants over MCP: read 40 and 39 checks, append 43 and 42, nothing skipped, revoked token refused | App (program), browser server (HTTP) | PASS |
+| Full access is held back while the append-only guard is on | Same | PASS |
+| MCP client: a failing tool is reported as it is, after one call | Browser, `qwen3.5:4b` | PASS |
+| MCP client: a refused call never reaches the server | Browser and server log | PASS |
+| MCP client: server gone, then back; a slow tool | Browser | PASS |
+| All 110 marketplace apps open and say how to connect | Browser | PASS |
+| Edited address gets no token (C4); program tools start, stop and leave nothing behind (C5) | Automated tests | PASS |
+| Installed in `/Applications`, same bytes as the build, signature valid (ad hoc) | App | PASS |
+
+Open: third round on locking (rare cases where a lock leaves words readable without saying so, or strands a deleted attachment).
+No way to lose the text of a note was found.
