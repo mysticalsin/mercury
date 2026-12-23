@@ -196,6 +196,7 @@ pub static MODULES: &[&Module] = &[
     &crate::schedules::MODULE,
     &crate::attention::MODULE,
     &crate::notch::MODULE,
+    &crate::note_requests::MODULE,
     &crate::plans::MODULE,
     #[cfg(test)]
     &crate::hook_tests::MODULE,
@@ -204,7 +205,10 @@ pub static MODULES: &[&Module] = &[
     &crate::agents::MODULE,
     &crate::brain::MODULE,
     &crate::first_run::MODULE,
+    &crate::folder_output::MODULE,
+    &crate::folders::MODULE,
     &crate::library::MODULE,
+    &crate::note_checks::MODULE,
     &crate::org::MODULE,
     &crate::outside::MODULE,
     &crate::read_markers::MODULE,

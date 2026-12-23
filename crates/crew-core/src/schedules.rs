@@ -263,7 +263,7 @@ fn save(ctx: &Ctx, p: Save) -> Result<Entry> {
 }
 
 /// Unfinished runs of a schedule.
-fn active(ctx: &Ctx, item: &Entry) -> Result<Vec<Entry>> {
+pub(crate) fn active(ctx: &Ctx, item: &Entry) -> Result<Vec<Entry>> {
     let mut jobs = ctx.select(
         "workspace=? AND kind='job' AND json_extract(data,'$.schedule')=? \
          AND json_extract(data,'$.status') IN ('queued','running','waiting')",
@@ -274,7 +274,7 @@ fn active(ctx: &Ctx, item: &Entry) -> Result<Vec<Entry>> {
 }
 
 /// Whether the schedule may run now. `false` while the room owner has paused standing work.
-fn check_target(ctx: &Ctx, item: &Entry) -> Result<bool> {
+pub(crate) fn check_target(ctx: &Ctx, item: &Entry) -> Result<bool> {
     agents::available(ctx, item.text("agent"))?;
     if !item.has("room") {
         return Ok(true);

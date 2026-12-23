@@ -79,16 +79,6 @@ pub fn cancel_import(ctx: &Ctx, import: &mut Entry) -> Result<()> {
     ctx.save(import)
 }
 
-/// `folders::pause`, plus the schedule and trigger that would start it again.
-pub fn pause_folder(ctx: &Ctx, folder: &mut Entry) -> Result<()> {
-    let control = folder.int("control") + 1;
-    folder.update(json!({
-        "paused": true, "status": "Paused", "next": 0, "triggerDue": 0, "control": control, "schedule": "",
-        "triggerChoice": {},
-    }));
-    ctx.save(folder)
-}
-
 /// `room_tasks::retire`. Closes open tasks that involve people who are leaving the room.
 /// Call it while the departing member can still read the room.
 pub fn retire_tasks(ctx: &Ctx, room: &Entry, leaving: &HashSet<String>) -> Result<()> {
@@ -110,29 +100,6 @@ pub fn retire_tasks(ctx: &Ctx, room: &Entry, leaving: &HashSet<String>) -> Resul
         ctx.save(&mut task)?;
     }
     Ok(())
-}
-
-/// `folders::forget`. A deleted file stays out of the next pass over its folder.
-pub fn forget_file(ctx: &Ctx, source: &Entry) -> Result<()> {
-    if !source.has("folderId") {
-        return Ok(());
-    }
-    let mut folder = ctx.own(source.text("folderId"), "folder")?;
-    let relative = source.text("relative");
-    let entry = folder.get("manifest")[relative].clone();
-    valid(entry["source"] == source.id, "Open the latest version of this file.")?;
-    let (mut rules, mut manifest) = (folder.get("rules").clone(), folder.get("manifest").clone());
-    if !rules.is_object() {
-        rules = json!({});
-    }
-    rules[relative] = false.into();
-    manifest.as_object_mut().and_then(|files| files.shift_remove(relative));
-    let control = folder.int("control") + 1;
-    folder.update(json!({"control": control, "rules": rules, "manifest": manifest}));
-    ctx.save(&mut folder)?;
-    let mut file = ctx.own(entry["artifact"].as_str().unwrap_or(""), "artifact")?;
-    file.remove("folderId");
-    ctx.save(&mut file)
 }
 
 /// `sites::forget_page`. A page someone deleted stays out of the next check. Its address stays

@@ -43,7 +43,7 @@ on('brain-client',async(_,el)=>{
     <p>Personal notes, room content, agent-specific material and items waiting for review stay out. Future changes apply to the next request.</p>
     <div class="line"><small>Snapshot ${revision}</small>${button(icon('RefreshCw',14)+' Refresh','brain-client','','quiet')}</div>
     <details><summary>Local process details</summary>
-      <div class="stack"><p>From the project folder, the operator can run <code>python3 -m app.brain_mcp</code> with these arguments.</p>
+      <div class="stack"><p>From the project folder, the operator can run <code>cargo run --release -p local-brain-server -- brain-mcp</code> with these arguments.</p>
       ${field('workspace','Workspace ID',wid,'readonly')}
       <small>Set --workspace to the ID above, --db to the existing local database, --user to the owner or admin address and include --shared-read-only. The app cannot monitor external processes. Stop the client to end its session.</small>
       </div>

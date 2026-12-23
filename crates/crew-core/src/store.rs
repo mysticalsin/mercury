@@ -56,7 +56,7 @@ impl Config {
 }
 
 /// Scripts numbered from 001 share `PRAGMA user_version`. Modules add named scripts of their own.
-const BASE: &[&str] = &[
+pub(crate) const BASE: &[&str] = &[
     include_str!("../migrations/001_base.sql"),
     include_str!("../migrations/002_imports.sql"),
     include_str!("../migrations/003_org.sql"),
