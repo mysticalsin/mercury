@@ -3,6 +3,7 @@
 mod events;
 mod guard;
 pub mod hover;
+pub mod identity;
 pub mod launch;
 pub mod models;
 pub mod recovery;
@@ -67,6 +68,8 @@ pub struct Inner {
     closing: CancellationToken,
     /// Why the regular backup of this start could not be made.
     unsaved: Option<Error>,
+    /// The proofs the hosting app has seen.
+    pub identity: Arc<crew_core::proof::Identity>,
 }
 
 #[derive(Clone)]
@@ -127,6 +130,7 @@ impl CrewState {
             talk: Arc::default(),
             closing: CancellationToken::new(),
             unsaved,
+            identity: Arc::default(),
         })))
     }
 
@@ -247,7 +251,8 @@ impl Background {
 /// The workspace routes and, for every other path, the interface files. Everything needs the token.
 pub fn router(state: CrewState, ui: Option<PathBuf>) -> Router {
     let missing = || async { Refusal(Error::new(404, "Not Found")) };
-    let router = routes().merge(hover::routes()).merge(talk::routes()).merge(events::routes()).route("/api/{*rest}", axum::routing::any(missing));
+    let features = [hover::routes(), talk::routes(), events::routes(), identity::routes()];
+    let router = features.into_iter().fold(routes(), Router::merge).route("/api/{*rest}", axum::routing::any(missing));
     let router = router.method_not_allowed_fallback(|| async { Refusal(Error::new(405, "Method Not Allowed")) });
     let router = match ui {
         Some(folder) => {

@@ -27,6 +27,11 @@ async fn the_saved_zip_holds_the_listed_files_and_none_of_what_was_planted() {
     fs::write(logs.join("notes.txt"), SENTENCE).unwrap();
 
     let listed = me.get("/api/diagnostics").await;
+    assert_eq!(listed["version"], env!("CARGO_PKG_VERSION"));
+    assert!(listed["system"].as_str().unwrap().starts_with(std::env::consts::OS));
+    let errors = listed["errors"].to_string();
+    assert!(errors.contains("ERROR") && errors.contains("diagnostics.rs:"), "{errors}");
+    assert!(![KEY, SENTENCE, ADDRESS].iter().any(|planted| errors.contains(planted)), "{errors}");
     let listed: Vec<_> = listed["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
     let reply = me.try_get("/api/diagnostics.zip").await;
     assert_eq!(reply.status(), 200);

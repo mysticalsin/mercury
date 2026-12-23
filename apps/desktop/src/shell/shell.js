@@ -1,4 +1,6 @@
 import {reading,discoveryStatus} from './discovery.js'
+import './invitations.js'
+import './report.js'
 import {atPosition} from './roster.js'
 import {settingEntries} from './settings-search.js'
 import {searchVault,vaultHits} from './mind.js'
@@ -64,7 +66,7 @@ function navigation() {
     }).join('')}
     ${ib('Waypoints','Mercury mind','go','mind',selected(s.page==='mind'),18,s.page==='mind'?'aria-current="page"':'')}
     <div class="fill"></div>
-    ${ib('Bug','Report a bug','support','','',17)}
+    ${ib('Bug','Report a problem','support','','',17)}
     ${ib('Settings','Settings','go','settings/profile',selected(s.page==='settings'),17)}
     ${button(profile(),'profile','','ib','aria-label="Your profile" data-tip="Your profile" aria-haspopup="menu"')}
   </nav>`
@@ -121,25 +123,12 @@ on('switcher',async (_,el)=>{
     ${row('Plus','New workspace','new-workspace')}${row('Mail','Invitations','invites','',String(session.invitations.length))}
     ${row('Settings','Workspace settings','go','settings/workspace')}`,{width:256})
 })
-on('invites',async ()=>{
-  const {invitations}=await api('session')
-  dialog('Invitations',invitations.map(i=>`<div class="card stack"><div><h3>${h(i.name)}</h3><small>${h(i.inviter)} · ${h(i.role)}</small></div><div class="flex end">${button('Decline','respond-invite','no|'+i.id,'quiet')}${button('Join workspace','respond-invite','yes|'+i.id,'primary')}</div></div>`).join('')||empty('Mail','No invitations','Invitations for this local identity will appear here.'),{form:false})
-})
-on('respond-invite',async key=>{
-  const [answer,id]=key.split('|')
-  await api('invitations/'+id,{accept:answer==='yes'})
-  if(answer==='yes') await switchWorkspace(id)
-  else await fire('invites')
-})
 on('status',(_,el)=>{
   const jobs=working().map(j=>row('Activity',j.agentName+' · '+j.status,'job',j.id)).join('')
   const history=reading()?row('Search',discoveryStatus(),'find-agents'):''
   menu(el,jobs+history||'<small>No agents working right now</small>'+row('LayoutDashboard','Open Canvas','go','canvas'),{above:true,width:250})
 })
 on('profile',(_,el)=>menu(el,`<small>${h(s.ws.actor)}</small>${row('UserRound','Profile','go','settings/profile')}${row('Palette','Appearance','go','settings/appearance')}${row('Laptop','Agent dock','go','settings/dock')}${row('CircleHelp','Keyboard shortcuts','shortcuts')}`,{above:true}))
-on('support',()=>{
-  dialog('Report a bug',`<p class="dialog-hint">Mercury cannot send reports yet. Save yours as a text file and share it yourself. Nothing is sent.</p>${field('subject','What went wrong?','','required')}${area('summary','Steps to reproduce','','required rows="5"')}<div class="line"><small class="fill">Log files for whoever helps you</small>${button('Save diagnostics…','diagnostics','','quiet')}</div>${footer('Download report')}`,{submit:({subject,summary})=>download('local-report.txt',subject+'\n\n'+summary)})
-})
 on('diagnostics',async ()=>{
   const {files}=await api('diagnostics')
   dialog('Save diagnostics',`<p class="dialog-hint">These files go into one zip on this computer. Nothing is sent. The logs say when something went wrong and where in Mercury’s code, not what you wrote. Look inside before you share it.</p>

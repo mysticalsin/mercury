@@ -17,6 +17,7 @@ mod files;
 mod folders;
 mod hover;
 mod http;
+mod identity;
 mod launch;
 mod local_sessions;
 mod model_setup;

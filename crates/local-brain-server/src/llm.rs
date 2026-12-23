@@ -78,6 +78,12 @@ pub fn choose(root: &Path, label: Option<&str>) -> Result<(), String> {
         .map_err(|error| format!("Your choice could not be saved: {error}"))
 }
 
+/// Whether a key is already stored for the provider `/api/connect` calls `name`.
+pub fn has_key(registry: &Registry, name: &str) -> bool {
+    let Some((_, kind)) = KINDS.into_iter().find(|(id, _)| *id == name) else { return false };
+    registry.list().into_iter().any(|provider| provider.kind == kind && provider.has_key)
+}
+
 /// Saves the provider and makes the model the one that answers.
 pub async fn configure(registry: &Registry, root: &Path, cfg: LlmConfig) -> Result<(), String> {
     let name = cfg.provider.as_deref().unwrap_or("rust-local");

@@ -28,7 +28,7 @@ use crate::enterprise::{
 };
 use crate::oauth::{
     OAuthProvider, SaveOAuthAppRequest, complete_oauth_callback, disconnect_oauth_provider, get_oauth_apps_summary, launch_system_browser,
-    list_oauth_providers, render_callback_html, save_oauth_app_config, start_oauth_flow, update_oauth_connection_settings,
+    list_oauth_providers, render_callback_html, replaces_app_secret, save_oauth_app_config, start_oauth_flow, update_oauth_connection_settings,
 };
 use crate::privacy::{PrivacySettings, asks_again, in_folder, load_privacy_settings, remember_cloud_yes, save_privacy_settings};
 use crate::reply::{Answer, Fault, Reply};
@@ -420,8 +420,11 @@ async fn oauth_apps(State(app): App) -> Json<Value> {
     Json(json!(get_oauth_apps_summary(app.current_vault().root())))
 }
 
-async fn save_oauth_app(State(app): App, Json(req): Json<SaveOAuthAppRequest>) -> Answer {
-    Ok(Json(json!({ "ok": true, "apps": save_oauth_app_config(app.current_vault().root(), req).await? })))
+async fn save_oauth_app(State(app): App, due: crate::Due, Json(req): Json<SaveOAuthAppRequest>) -> Reply {
+    if due.is_some() && replaces_app_secret(app.current_vault().root(), &req)? {
+        return Ok(crate::crew::identity::refusal("replace a stored key"));
+    }
+    Ok(Json(json!({ "ok": true, "apps": save_oauth_app_config(app.current_vault().root(), req).await? })).into_response())
 }
 
 #[derive(Deserialize)]

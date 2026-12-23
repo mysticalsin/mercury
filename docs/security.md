@@ -50,7 +50,7 @@ AES-256-GCM, the key derived with PBKDF2-SHA256 in 600,000 rounds. There is no r
   still hold what was readable. Mercury names the files it finds and changes none of them.
 - Locked text is left out of search and is not given to agents or outside AI apps.
 - Locking a note is the only lock. Mercury itself does not ask for a password or Touch ID when it opens. Lock the
-  screen of the Mac.
+  screen of the Mac. (Some changes ask for it: see "Proof of identity".)
 
 Details: [FOLDERS.md](rebuild/FOLDERS.md).
 
@@ -67,6 +67,17 @@ What an agent may do depends on its setting. New agents ask first.
 Shared rooms and shared agents never exceed "Ask me first". An approval runs exactly what was shown. Approved
 file changes and app sends wait 5 seconds with Undo. Text from websites, messages, files and tools is
 checked for instructions before a model sees it. That check can miss things, so read what you approve.
+
+## Proof of identity
+
+The Mac app asks for Touch ID or the Mac's password, if the last proof is older than ten minutes, before: deleting
+a workspace or an account, exporting everything (the notes vault too) or downloading an export, changing roles, removing people, and
+replacing or removing a stored key (connections, model keys, sign-in apps, the company server). The server holds
+the rule. The app runs the server in its own process and tells it directly that the prompt succeeded, so no page
+or other program can claim it through a request. The owner can switch it off under Settings, Privacy, which needs
+the proof itself and is recorded. A Mac without a password, and the server run without the Mac app, keep only the
+usual confirmation cards, and Settings says so. This guards an unlocked, unattended screen. It does not guard
+against someone who can change the files on the Mac.
 
 ## Files an agent may change
 
@@ -166,8 +177,10 @@ switches off dictation switches off talking as well, also during a conversation.
 
 `logs/` in the application support folder keeps 7 days, at most 512 KB a day. A line says when, how serious and
 where in the source code. It does not hold the words of a message, so no note text, keys or addresses. A crash is
-recorded as version and place. "Report a bug", then "Save diagnostics", lists the files and saves them as a zip.
-Nothing is sent.
+recorded as version and place. "Report a problem", then "Save diagnostics", lists the files and saves them as a zip.
+A problem report is one file the person saves and sends: the text, their screenshots, and the technical details
+they left ticked (versions, the last error lines from these logs, failed runs without their text, and the steps of
+the open chat only if ticked). Nothing is sent.
 
 ## Backups
 
@@ -178,6 +191,8 @@ for the two folders above. Keychain items are not in a copy of those folders.
 ## Deletion
 
 - A note: delete it, then "Delete for good" in the trash.
+- A person removed from a workspace: access ends at once, shared things move to the owner or a chosen admin, and
+  what was private to them is deleted after 30 days. Older database backups can still hold it.
 - The account: Settings, Privacy, "Delete account". It removes the profile, private chats, files and agents from the
   database and its backups, erases Hover's data, forgets the folders and tool addresses chosen for agents and disconnects the apps under Settings, Connections. It does **not**
   remove the notes folder, downloaded copies, recordings, logs, account sign-ins made under Mercury mind, Connections

@@ -257,6 +257,11 @@ impl Mercury {
         &self.token
     }
 
+    /// Where the hosting app says that its own prompt succeeded. `None` while the workspace is damaged.
+    pub fn identity(&self) -> Option<Arc<crew_core::proof::Identity>> {
+        self.state.as_ref().map(|state| state.identity.clone())
+    }
+
     /// Serves until `stop` resolves, then lets the background work end.
     pub async fn serve(self, listener: TcpListener, stop: impl Future<Output = ()> + Send + 'static) -> Outcome {
         let Self { app, state, providers, voice, .. } = self;

@@ -14,7 +14,7 @@ use objc2_foundation::NSError;
 
 use crate::{Error, Result};
 
-pub use access::{access, confirm, open_settings, request};
+pub use access::{access, can_confirm, confirm, open_settings, request};
 pub use audio::SystemAudio;
 pub use desktop::{haptic, presenting, reduce_transparency, set_dock_icon};
 pub use notices::{notify, on_notice, withdraw};

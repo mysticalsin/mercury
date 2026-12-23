@@ -1,0 +1,1 @@
+ALTER TABLE personal_exports ADD COLUMN left_out INTEGER NOT NULL DEFAULT 0;

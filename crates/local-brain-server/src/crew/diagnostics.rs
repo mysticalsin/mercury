@@ -11,7 +11,7 @@ use crew_core::{Error, Result};
 use serde_json::{Value, json};
 
 use super::{CrewState, Inner, Reply};
-use crate::diagnostics::{clear_logs, contents, log_bytes, zip};
+use crate::diagnostics::{clear_logs, contents, errors, log_bytes, system, zip};
 
 pub fn routes() -> Router<CrewState> {
     Router::new().route("/api/diagnostics", get(show)).route("/api/diagnostics.zip", get(save)).route("/api/diagnostics/clear", post(clear))
@@ -27,8 +27,11 @@ fn files(s: &Inner) -> Vec<(String, String)> {
 }
 
 fn listing(s: &Inner) -> Result<Value> {
-    let files: Vec<_> = files(s).iter().map(|(name, text)| json!({"name": name, "size": text.len()})).collect();
-    Ok(json!({ "files": files, "logs": log_bytes(folder(s)) }))
+    let found = files(s);
+    let files: Vec<_> = found.iter().map(|(name, text)| json!({"name": name, "size": text.len()})).collect();
+    // The last three are for a problem report.
+    Ok(json!({"files": files, "logs": log_bytes(folder(s)), "version": env!("CARGO_PKG_VERSION"), "system": system(),
+        "errors": errors(&found)}))
 }
 
 async fn show(State(state): State<CrewState>) -> Reply {

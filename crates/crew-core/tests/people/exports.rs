@@ -166,7 +166,7 @@ fn preparing_recovers_after_restart_failure_retry_and_expiry() {
     exports::step(&case.store, now(), 1, &RUN).unwrap();
     let failed = case.status(OWNER);
     assert_eq!(failed["state"], "failed");
-    assert_eq!(failed["error"], "The archive exceeds the 512 MiB local limit. Download files individually.");
+    assert_eq!(failed["error"], "Your records alone exceed the 512 MiB local limit, so no export was made.");
     assert_ne!(case.request(OWNER, id).unwrap()["id"], id);
     // Stopping the app leaves the request for the next start.
     exports::step(&case.store, now(), ARCHIVE_LIMIT, &AtomicBool::new(true)).unwrap();
@@ -215,4 +215,38 @@ fn exports_wait_until_this_process_does_the_background_work() {
         std::thread::sleep(Duration::from_millis(50));
     }
     dispatcher.stop();
+}
+
+#[test]
+fn a_file_too_large_or_unreadable_is_named_and_the_rest_completes() {
+    let case = Case::new();
+    let limit = 2 * BLOCK as u64;
+    let upload = |name: &str| {
+        case.seed(OWNER, "artifact", json!({"name": name, "type": "Documents", "text": "", "uploaded": true}), "private")
+    };
+    let (big, lost, kept) = (upload("video.bin"), upload("lost.bin"), upload("small.txt"));
+    let insert = |id: &str, content: Vec<u8>| {
+        let sql = "INSERT INTO binaries VALUES(?,?)";
+        case.store.write(|db| Ok(db.execute(sql, (id, &content))?)).unwrap();
+    };
+    insert(&big.id, vec![7; 3 * BLOCK]);
+    insert(&kept.id, b"small and whole".to_vec());
+    let queued = case.request(OWNER, "").unwrap();
+    let id = queued["id"].as_str().unwrap();
+    assert!(exports::step(&case.store, now(), limit, &RUN).unwrap());
+    let ready = case.status(OWNER);
+    assert_eq!((&ready["state"], &ready["files"], &ready["leftOut"]), (&json!("ready"), &json!(1), &json!(2)));
+    let mut zip = case.archive(OWNER, id);
+    let wid = &case.wid;
+    let list = String::from_utf8(file(&mut zip, "left-out.md")).unwrap();
+    assert!(list.contains("`video.bin` in Studio: 3.0 MiB. It is larger than the room left"), "{list}");
+    assert!(list.contains("`lost.bin`") && list.contains("could not be read"), "{list}");
+    assert_eq!(file(&mut zip, &format!("workspaces/{wid}/files/{}-small.txt", kept.id)), b"small and whole");
+    let index: Value = serde_json::from_slice(&file(&mut zip, &format!("workspaces/{wid}/index.json"))).unwrap();
+    let records = index["records"].as_array().unwrap();
+    let entry = |id: &str| records.iter().find(|r| r["id"] == id).unwrap();
+    assert!(entry(&kept.id)["file"].is_string() && entry(&big.id).get("file").is_none());
+    assert!(entry(&lost.id).get("file").is_none());
+    let readme = String::from_utf8(file(&mut zip, "README.md")).unwrap();
+    assert!(readme.contains("left-out.md") && readme.contains("How to open it"), "{readme}");
 }

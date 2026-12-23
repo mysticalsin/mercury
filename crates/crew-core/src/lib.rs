@@ -35,6 +35,7 @@ pub mod folder_io;
 pub mod folder_output;
 pub mod folder_sync;
 pub mod folders;
+pub mod handover;
 pub mod headlines;
 pub mod history;
 #[cfg(test)]
@@ -61,6 +62,7 @@ pub mod page_chats;
 pub mod page_edits;
 pub mod plans;
 pub mod previews;
+pub mod proof;
 pub mod queueing;
 pub mod read_markers;
 pub mod received;

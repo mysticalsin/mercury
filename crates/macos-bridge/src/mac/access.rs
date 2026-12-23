@@ -79,6 +79,12 @@ pub fn open_settings(permission: Permission) -> Result<()> {
     }
 }
 
+/// Whether [`confirm`] has something to ask with: Touch ID, a watch or a login password.
+pub fn can_confirm() -> bool {
+    // SAFETY: asks a new context whether the policy could run; nothing is shown.
+    unsafe { LAContext::new().canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthentication) }.is_ok()
+}
+
 /// Touch ID, a paired watch or the login password. `false` when the person cancels.
 pub fn confirm(reason: &str) -> Result<bool> {
     let (send, answer) = mpsc::channel();

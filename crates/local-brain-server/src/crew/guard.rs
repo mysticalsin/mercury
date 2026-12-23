@@ -11,7 +11,7 @@ use percent_encoding::percent_decode_str;
 use regex::Regex;
 use ring::digest::{Digest, SHA256, digest};
 
-use super::{CrewState, Refusal};
+use super::{CrewState, Refusal, identity};
 
 const REQUEST_LIMIT: u64 = 2_000_000;
 const UPLOAD_LIMIT: u64 = 52_000_000;
@@ -134,13 +134,16 @@ pub(super) fn enter(expected: &Token, port: u16, request: &Request) -> Option<Re
     Some((StatusCode::SEE_OTHER, [(header::LOCATION, "/"), (header::SET_COOKIE, &cookie)]).into_response())
 }
 
-pub async fn check(State(state): State<CrewState>, request: Request, next: Next) -> Response {
+pub async fn check(State(state): State<CrewState>, mut request: Request, next: Next) -> Response {
     let entering = enter(&state.token, state.client.port, &request);
     let admitted = admit(&state, &request, entering.is_some()).and_then(|()| fits(&request));
     let mut response = match (admitted, entering) {
         (Err(refusal), _) => refusal.into_response(),
         (Ok(()), Some(response)) => response,
-        (Ok(()), None) => next.run(request).await,
+        (Ok(()), None) => match identity::gate(&state, &mut request).await {
+            Ok(()) => next.run(request).await,
+            Err(refusal) => refusal,
+        },
     };
     harden(&mut response);
     response
@@ -155,8 +158,8 @@ pub(super) fn harden(response: &mut Response) {
 /// The same sign-in for the vault's routes, which set their own size limits. Two callers cannot hold
 /// the session: an assistant brings a token of its own to `/mcp`, and a provider sends the browser
 /// back to an address that is checked against the sign-in it answers.
-pub async fn check_vault(State(state): State<CrewState>, request: Request, next: Next) -> Response {
-    let path = request.uri().path();
+pub async fn check_vault(State(state): State<CrewState>, mut request: Request, next: Next) -> Response {
+    let path = request.uri().path().to_string();
     let returning = request.method() == Method::GET && path.starts_with("/api/oauth/") && path.ends_with("/callback");
     let admitted = if returning {
         addressed(request.headers())
@@ -168,12 +171,15 @@ pub async fn check_vault(State(state): State<CrewState>, request: Request, next:
             refused => refused,
         }
     };
-    match admitted {
-        Ok(()) => next.run(request).await,
-        Err(refusal) => {
-            let mut response = refusal.into_response();
-            harden(&mut response);
-            response
-        }
-    }
+    let refused = match admitted {
+        Ok(()) if path == "/mcp" => return next.run(request).await,
+        Ok(()) => match identity::gate(&state, &mut request).await {
+            Ok(()) => return next.run(request).await,
+            Err(refusal) => refusal,
+        },
+        Err(refusal) => refusal.into_response(),
+    };
+    let mut response = refused;
+    harden(&mut response);
+    response
 }

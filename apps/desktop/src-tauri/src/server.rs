@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
+use local_brain_server::Identity;
 use local_brain_server::crew::launch::{Mercury, Pages};
 use local_brain_server::crew::talk::Talk;
 use tauri::Url;
@@ -44,16 +45,24 @@ impl Home {
     }
 }
 
-/// The server inside this app, the notes folder it has open and its spoken conversation. A
-/// development server is another program, so nothing is known about these.
+/// The server inside this app, the notes folder it has open, its spoken conversation and the proof
+/// that the person is there. A development server is another program, so nothing is known about these.
 #[derive(Default)]
 pub struct Running {
     served: Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>>,
     notes: Option<Arc<RwLock<WorkspaceVault>>>,
     talk: Option<Arc<Talk>>,
+    identity: Option<Arc<Identity>>,
 }
 
 impl Running {
+    /// The person just passed Touch ID or the Mac's password, in this app's own prompt.
+    pub fn proved(&self) {
+        if let Some(identity) = &self.identity {
+            identity.proved();
+        }
+    }
+
     /// The notes folder that is open now, which may not be the one Mercury started with.
     pub fn open_folder(&self) -> Option<PathBuf> {
         let notes = self.notes.as_ref()?;
@@ -101,6 +110,10 @@ pub fn serve(
             Some(pages) => mercury.with_browser(pages),
             None => mercury,
         };
+        let identity = mercury.identity();
+        if let Some(identity) = &identity {
+            identity.attach(macos_bridge::can_confirm);
+        }
         let base = Url::parse(&format!("http://{address}/")).map_err(|error| error.to_string())?;
         let home = Home::new(base, mercury.token().into());
         let (notes, talk) = (mercury.notes(), mercury.talk());
@@ -110,7 +123,7 @@ pub fn serve(
                 tracing::error!("the local server stopped: {error}");
             }
         });
-        Ok((home, Running { served: Mutex::new(Some((stop, served))), notes, talk }))
+        Ok((home, Running { served: Mutex::new(Some((stop, served))), notes, talk, identity }))
     })
 }
 
