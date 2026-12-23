@@ -67,6 +67,10 @@ pub(super) fn reserve(database: &str) -> Result<Slot> {
     Ok(Slot { key, stop, leave })
 }
 
+pub(super) fn keys(database: &str) -> Vec<String> {
+    running().iter().filter(|(_, live)| live.database == database).map(|(key, _)| key.clone()).collect()
+}
+
 pub(super) fn alive(key: &str) -> bool {
     running().contains_key(key)
 }

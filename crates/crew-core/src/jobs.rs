@@ -74,10 +74,12 @@ pub fn waiting(ctx: &Ctx, job: &mut Entry, kind: &str, title: &str) -> Result<()
 
 const CHANGED: &str = "Changes this run already made stay. A retry starts over and may repeat them.";
 
-/// Runs that were under way in a restored backup must not go on by themselves.
+/// Runs that were under way in a restored backup must not go on by themselves, and nothing that was
+/// allowed or running back then still counts.
 pub(crate) fn stop_restored(store: &Store) -> Result<()> {
     const WHY: &str = "Stopped because the workspace was restored from a backup. Retry it if you still need it.";
     store.write(|db| {
+        computer::forget_restored(db)?;
         let sql = "SELECT e.id,e.owner,e.workspace FROM entries e \
                    JOIN members m ON m.workspace=e.workspace AND m.address=e.owner WHERE e.kind='job'";
         let rows = db

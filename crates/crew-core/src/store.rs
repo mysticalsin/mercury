@@ -158,8 +158,9 @@ impl Store {
             pool: Mutex::default(),
         };
         store.migrate()?;
-        if matches!(store.restored, Some(Ok(()))) {
+        if matches!(store.restored, Some(Ok(()))) || backup::recovered(&store.path) {
             crate::jobs::stop_restored(&store)?;
+            backup::settled(&store.path);
         }
         Ok(Arc::new(store))
     }

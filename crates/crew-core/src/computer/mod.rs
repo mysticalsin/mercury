@@ -6,6 +6,7 @@ mod allow;
 mod look;
 mod process;
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -210,21 +211,50 @@ fn leave(ctx: &Ctx, data: Value) -> Result<Value> {
     Ok(command.view())
 }
 
-/// Says what became of commands this process is no longer watching, after a quit for example.
+/// Ends what still runs for a person whose account is being removed.
+pub(crate) fn end_all(db: &Connection, owner: &str) -> Result<()> {
+    let sql = "SELECT json_extract(data,'$.process') FROM entries WHERE kind='command' AND owner=?1 \
+        AND json_extract(data,'$.status')='running'";
+    let keys = db.prepare(sql)?.query_map([owner], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for key in keys {
+        process::stop(&key);
+    }
+    Ok(())
+}
+
+/// A restored backup may hold rules the person has removed since, and commands that are long gone.
+pub(crate) fn forget_restored(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "DELETE FROM entries WHERE kind='allowance';
+         UPDATE entries SET data=json_set(data,'$.status',CASE WHEN json_extract(data,'$.left') THEN 'lost' ELSE 'stopped' END),
+           version=version+1
+           WHERE kind='command' AND json_extract(data,'$.status')='running';",
+    )?;
+    Ok(())
+}
+
+/// Says what became of commands this process is no longer watching, after a quit for example, and
+/// ends those whose record is gone, with its workspace for example.
 fn tick(db: &Connection, config: &Arc<Config>, at: i64) -> Result<()> {
     let sql = "SELECT id,workspace,owner FROM entries WHERE kind='command' AND json_extract(data,'$.status')='running'";
     let rows = db
         .prepare_cached(sql)?
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut recorded = HashSet::new();
     for (id, workspace, owner) in rows {
         let ctx = Ctx::new(db, &workspace, &owner, config)?;
         let Some(mut command) = ctx.load(&id)? else { continue };
+        recorded.insert(command.text("process").to_string());
         if !process::alive(command.text("process")) {
             let status = if command.has("left") { "lost" } else { "stopped" };
             command.set("status", status).set("ended", at);
             ctx.save(&mut command)?;
         }
+    }
+    let database = db.path().unwrap_or_default();
+    for key in process::keys(database).iter().filter(|key| !recorded.contains(*key)) {
+        process::stop(key);
     }
     Ok(())
 }

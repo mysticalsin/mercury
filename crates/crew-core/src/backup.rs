@@ -369,9 +369,23 @@ pub fn recover(path: &Path, known: &Known, file: Option<&str>) -> Result<()> {
             _ => {}
         }
     }
+    if file.is_some() {
+        // The next opening treats it like any other restore.
+        let marker = beside(path, ".restored");
+        private_file(&marker).map_err(failed)?;
+    }
     fs::rename(&next, path).map_err(failed)?;
     let _ = fs::remove_file(beside(path, ".restore"));
     Ok(())
+}
+
+/// Whether a backup was put where a damaged file was, and the next opening has not settled it yet.
+pub(crate) fn recovered(path: &Path) -> bool {
+    beside(path, ".restored").exists()
+}
+
+pub(crate) fn settled(path: &Path) {
+    let _ = fs::remove_file(beside(path, ".restored"));
 }
 
 /// The copy that the next start will put back.

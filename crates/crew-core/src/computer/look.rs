@@ -14,6 +14,9 @@ use crate::module::Exact;
 use crate::{Ctx, Entry, Error, Result, require, valid};
 
 const SECRET: &str = "Mercury never lets an agent reach password stores, sign-in files or its own data, in any mode.";
+/// macOS gives no clean way to follow a program that leaves its process group, so the card says so.
+const DETACHED: &str = "Stop and quitting end the command and what it starts. A program that deliberately \
+    detaches itself can keep running.";
 /// The most of a file that is read to tell whether it changed.
 const LARGEST: u64 = 1_000_000;
 const INTERPRETERS: [&str; 9] = ["sh", "bash", "zsh", "python", "python3", "node", "ruby", "perl", "swift"];
@@ -300,7 +303,7 @@ impl Command {
         if let Some(script) = &self.script {
             card += &format!("\nScript: {}", plain(&script.display().to_string()));
         }
-        card + &format!("\nWhy (the agent’s reason): {}", self.why)
+        card + &format!("\nWhy (the agent’s reason): {}\n{DETACHED}", self.why)
     }
 }
 

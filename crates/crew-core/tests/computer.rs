@@ -7,10 +7,12 @@ mod jobs_base;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use agent_engine::{Block, Stop, Turn, Usage};
-use crew_core::{Config, Entry};
+use crew_core::account_removal::{self, Confirmation};
+use crew_core::{Config, Entry, backup};
 use jobs_base::{Crew, FIXTURE, OWNER, Reply, rev};
 use serde_json::{Value, json};
 
@@ -81,9 +83,10 @@ impl Desk {
         self.c.act("job.respond", rev(&self.c.get(job), json!({"choice": choice})))
     }
 
-    /// The seconds in which a send can be undone are over.
+    /// The seconds in which a send can be undone are over. A long past time, never zero, which
+    /// would read as no wait at all.
     fn let_go(&self, job: &Entry) {
-        self.c.sql("UPDATE entries SET data=json_set(data,'$.sendAt',0) WHERE id=?1 AND json_extract(data,'$.sendAt') IS NOT NULL", [&job.id]);
+        self.c.sql("UPDATE entries SET data=json_set(data,'$.sendAt',1) WHERE id=?1 AND json_extract(data,'$.sendAt') IS NOT NULL", [&job.id]);
     }
 
     fn approve(&self, job: &Entry, choice: &str) -> Entry {
@@ -124,6 +127,8 @@ fn a_file_a_script_and_git_each_show_what_where_and_why_before_anything_happens(
             let card = job.get("proposal")["text"].as_str().unwrap();
             assert!(card.contains(what) && card.contains("Where: ") && card.contains("Why (the agent’s reason): To "), "{card}");
             assert!(card.contains(&d.folder().display().to_string()), "{card}");
+            // What Stop cannot reach is said before the yes.
+            assert_eq!(card.contains("detaches itself can keep running"), what != "What: Create a file", "{card}");
             assert!(!notes.exists() && d.ran() == 0 && !d.folder().join("repo").exists());
             d.respond(&job, "deny").unwrap();
         }
@@ -363,6 +368,18 @@ fn quitting_within_the_seconds_sends_nothing_and_says_so() {
     assert_eq!(d.ran(), 0);
 }
 
+#[test]
+fn a_send_approved_just_before_a_quit_does_not_go_after_it() {
+    let d = Desk::new("Ask me first");
+    let job = d.ask(d.command(&["./build.sh"]));
+    d.respond(&job, "approve").unwrap();
+    // Quit before the wait began: the record still names the Mercury that took the yes.
+    d.c.sql("UPDATE entries SET data=json_set(data,'$.sendBoot','an earlier start','$.sendAt',1) WHERE id=?1", [&job.id]);
+    let done = d.wait(&job);
+    assert_eq!((done.text("status"), d.ran()), ("cancelled", 0), "{}", done.text("result"));
+    assert!(done.text("result").contains("Nothing was sent"), "{}", done.text("result"));
+}
+
 fn alive(file: &Path) -> bool {
     let id: i32 = fs::read_to_string(file).unwrap().trim().parse().unwrap();
     rustix::process::test_kill_process(rustix::process::Pid::from_raw(id).unwrap()).is_ok()
@@ -446,4 +463,79 @@ fn a_script_cannot_reach_mercurys_data_while_it_runs() {
     assert!(told.contains("end") && told.contains("not permitted"), "{told}");
     assert!(!told.contains("SQLite") && !told.lines().any(|l| l == "READ" || l == "WROTE"), "{told}");
     assert!(!data.join("planted").exists());
+}
+
+/// A rule, a command left running and a call that waits for a yes, as a person may have them.
+fn busy(d: &Desk) -> (PathBuf, Entry) {
+    let job = d.ask(d.command(&["./build.sh"]));
+    d.approve(&job, "always");
+    d.script("long.sh", "echo $$ > \"$1\"\nexec sleep 60");
+    let job = d.ask(d.command(&["./long.sh", "pid"]));
+    d.approve(&job, "approve");
+    let command = d.c.items("command").into_iter().find(|c| c.text("status") == "running").unwrap();
+    d.c.act("command.leave", json!({"id": command.id})).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let waiting = d.ask(d.command(&["./build.sh", "other"]));
+    assert!(waits(&waiting));
+    (d.folder().join("pid"), waiting)
+}
+
+fn count(store: &crew_core::Store, sql: &str) -> i64 {
+    store.read(|db| Ok(db.query_row(sql, [], |r| r.get(0))?)).unwrap()
+}
+
+const RULES: &str = "SELECT count(*) FROM entries WHERE kind='allowance'";
+const RUNNING: &str = "SELECT count(*) FROM entries WHERE kind='command' AND json_extract(data,'$.status')='running'";
+const WAITING: &str = "SELECT count(*) FROM entries WHERE kind='job' AND json_extract(data,'$.status')='waiting'";
+
+#[test]
+fn removing_the_account_leaves_no_rule_command_or_waiting_call() {
+    let d = Desk::new("Just do it");
+    let (pid, _) = busy(&d);
+    assert!(alive(&pid));
+    let review = d.c.store.read(|db| account_removal::preview(db, OWNER)).unwrap();
+    let request: Confirmation = serde_json::from_value(json!({"email": OWNER, "review": review})).unwrap();
+    d.c.store.write(|db| account_removal::remove(db, &d.c.store.config, OWNER, &request)).unwrap();
+    until("What was left running is ended too", || !alive(&pid));
+    for sql in [RULES, RUNNING, WAITING] {
+        assert_eq!(count(&d.c.store, sql), 0, "{sql}");
+    }
+}
+
+#[test]
+fn a_restored_backup_brings_back_no_rule_command_or_waiting_call() {
+    for damaged in [false, true] {
+        let d = Desk::new("Just do it");
+        let (pid, waiting) = busy(&d);
+        let path = d.c.dir.path().join("w.sqlite");
+        let copy = backup::copy(&path, backup::Kind::Daily).unwrap();
+        for sql in [RULES, RUNNING, WAITING] {
+            assert_eq!(count(&d.c.store, sql), 1, "{sql}");
+        }
+        d.c.worker.stop();
+        let id: i32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+        let _ = rustix::process::kill_process(rustix::process::Pid::from_raw(id).unwrap(), rustix::process::Signal::KILL);
+        let Desk { c, project: _project } = d;
+        let jobs_base::Crew { dir, store, worker, .. } = c;
+        // An old connection that closes late would write its pages into the file damaged below.
+        let old = Arc::downgrade(&store);
+        drop((worker, store));
+        until("The old workspace is closed", || old.upgrade().is_none());
+        if damaged {
+            // Nothing of the old file or its log is left to read.
+            for extra in ["-wal", "-shm"] {
+                let _ = fs::remove_file(dir.path().join(format!("w.sqlite{extra}")));
+            }
+            fs::write(&path, b"not a database".repeat(1000)).unwrap();
+            backup::recover(&path, &backup::workspace(), Some(&copy)).unwrap();
+        } else {
+            backup::plan(&path, &backup::workspace(), &copy).unwrap();
+        }
+        let again = crew_core::Store::open(&path, Arc::new(Config { user: OWNER.into(), ..Config::default() })).unwrap();
+        for sql in [RULES, RUNNING, WAITING] {
+            assert_eq!(count(&again, sql), 0, "{sql} damaged={damaged}");
+        }
+        let status = format!("SELECT count(*) FROM entries WHERE id='{}' AND json_extract(data,'$.status')='failed'", waiting.id);
+        assert_eq!(count(&again, &status), 1);
+    }
 }
