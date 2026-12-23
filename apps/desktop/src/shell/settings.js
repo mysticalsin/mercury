@@ -163,6 +163,7 @@ window.addEventListener('beforeunload',e=>{
 function mercury(){
   return block('Mercury',setting('Chief of staff','Your personal lead for this workspace.',open('Open','agent',lead().id,true))+
     setting('How Mercury works','Instructions, rules, effort and permissions.',open('Edit','agent-edit',lead().id))+
+    setting('Setup','Choose models, apps and agents again. Nothing you have is removed.',open('Run setup again','setup-again'))+
     setting('Hey Mercury','Voice and system-wide listening require a Mac integration.',muted('Unavailable')))+
     block('Quick access',setting('At the edge of your screen','Keep Mercury in reach.',open('Agent dock','go','settings/dock',true))+
       setting('Work and decisions','See activity in the notch.',open('Notch','go','settings/notch',true)))

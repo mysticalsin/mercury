@@ -1,6 +1,9 @@
 import {api,download} from './api.js'
 import {clean} from './import-reader.js'
-import {s,all,action,get,mine,agents,navigate} from './state.js'
+import {s,all,action,get,mine,agents,navigate,mainThread} from './state.js'
+import {findSchedule} from './schedule-language.js'
+import {cadence} from './schedule-details.js'
+import {scheduleEditor} from './schedules.js'
 import {face} from './icons.js'
 import {$,area,button,checkbox,checked,confirmAction,dialog,disabled,field,footer,h,on,rev,row,select,toast} from './ui.js'
 
@@ -17,8 +20,10 @@ on('hire',()=>{
     submit:({purpose})=>{
       const index=presets.indexOf(purpose)
       const template=s.catalog.agents.find(a=>a.name===presetTemplates[index])
-      const name=template?.name || purpose.split(/[.!?\n]/)[0].split(' ').slice(0,4).join(' ').slice(0,56)
-      editor({...template,name,title:template?.title||'Specialist',purpose})
+      const schedule=findSchedule(purpose)
+      const task=schedule?.task||purpose.trim()
+      const name=template?.name || task.split(/[.!?\n]/)[0].split(' ').slice(0,4).join(' ').slice(0,56)
+      editor({...template,name,title:template?.title||'Specialist',purpose,instructions:template?template.instructions:task},'',schedule)
     }
   })
   form.oninput=()=>{
@@ -33,7 +38,13 @@ on('job-example',key=>{
   input.dispatchEvent(new Event('input',{bubbles:true}))
   input.focus()
 })
-function agentForm(spec,edit) {
+function proposal({settings}){
+  const zone=s.ws.personal.zone
+  const when=cadence({...settings,zone:zone==='Automatic'?Intl.DateTimeFormat().resolvedOptions().timeZone:zone})
+  return `<div class="stack"><strong>Schedule</strong>${checkbox('schedule','Review after hiring · '+h(when),true)}
+    <small>Nothing is scheduled until you check it and create it.</small></div>`
+}
+function agentForm(spec,edit,schedule) {
   const lead=spec.lead, canShare=s.ws.admin && !lead
   const look=`<div class="face-grid" role="group" aria-label="Choose a face">${s.catalog.faces.filter(k=>k!=='orbit').map(k=>
     `<label title="${k}"><input type="radio" name="face" value="${k}" aria-label="${h(k)}" ${checked(k===(spec.face||'star'))}>${face(k,28)}</label>`).join('')}</div>`
@@ -51,18 +62,27 @@ function agentForm(spec,edit) {
     <div class="stack"><strong>What it can use</strong><div class="field-row">${tools.map(t=>checkbox('tools',h(t),!spec.tools||spec.tools.includes(t),t)).join('')}
       ${checkbox('tools','Browser',!!spec.tools?.includes('Browser'),'Browser')}</div>
       <small>Browser reads public text from websites enabled on this server, only when you request it with /browse.</small></div>
+    ${schedule?proposal(schedule):''}
     ${footer(edit?'Save':'Hire')}`
 }
-export function editor(spec={},template='') {
+export function editor(spec={},template='',schedule) {
   const edit=!!spec.id
-  dialog(edit?'Edit '+spec.name:'Hire an agent',agentForm(spec,edit),{
+  dialog(edit?'Edit '+spec.name:'Hire an agent',agentForm(spec,edit,schedule),{
     width:576,cls:'side-sheet',
     submit:async(values,form)=>{
       values.tools=new FormData(form).getAll('tools')
+      const review=values.schedule&&schedule
+      delete values.schedule
       const a=edit?await action('agent.change',{...rev(spec),changes:values}):
         await action('agent.hire',{...values,template})
-      if(!edit) navigate('agents/'+a.id)
-      else toast('Agent updated')
+      if(edit) return toast('Agent updated')
+      if(!review||window.mercuryCompanion) return navigate('agents/'+a.id)
+      // The route change closes dialogs, so the review opens after it.
+      await new Promise(resolve=>{
+        window.addEventListener('hashchange',resolve,{once:true})
+        navigate('agents/'+a.id)
+      })
+      scheduleEditor({thread:mainThread(a.id).id,prompt:review.task,name:review.task.slice(0,80),parsed:review.settings})
     }
   })
 }

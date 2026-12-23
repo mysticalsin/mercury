@@ -63,6 +63,13 @@
 .response ul,.response ol {padding-left:1.5em}
 .response li+li {margin-top:.25em}
 .response pre {background:var(--base);border-radius:6px;padding:10px}
+.table-scroll {max-width:100%;overflow-x:auto;white-space:normal;overflow-wrap:normal}
+.table-scroll table {border-collapse:collapse;font-variant-numeric:tabular-nums}
+.table-scroll :is(th,td) {border:1px solid var(--edge);padding:6px 10px;text-align:left;vertical-align:top}
+.table-scroll th {font-weight:600;background:var(--base)}
+.table-scroll .to-center {text-align:center}
+.table-scroll .to-right {text-align:right}
+li.task {list-style:none}
 .turn>.btn {align-self:flex-start}
 .request {background:var(--card);border:1px solid var(--edge);display:flex;flex-direction:column;padding:14px;gap:12px;border-radius:15px}
 .request pre {padding:12px;background:var(--base);border-radius:10px;max-height:340px;overflow:auto}
