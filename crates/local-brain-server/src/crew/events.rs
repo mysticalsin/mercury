@@ -35,6 +35,7 @@ async fn frame(state: &CrewState, event: Event) -> Reply<Option<Frame>> {
             let data = json!({"workspace": workspace, "job": job, "thinking": thinking, "text": text});
             Ok((owner == state.actor).then(|| Frame::default().event("delta").data(data.to_string())))
         }
+        Event::Hover { owner } => Ok((owner == state.actor).then(|| Frame::default().event("hover").data("{}"))),
         Event::Revision { workspace } => {
             let frame = revision(&workspace);
             let known = state.read(move |db, s| {

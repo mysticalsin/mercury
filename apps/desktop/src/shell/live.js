@@ -63,6 +63,7 @@ function open() {
   }
   source.addEventListener('revision',changed)
   source.addEventListener('delta',delta)
+  source.addEventListener('hover',()=>window.dispatchEvent(new Event('hover-changed')))
 }
 afterDraw(()=>{
   for(const id of [...replies.keys(),...cut]) {

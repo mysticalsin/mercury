@@ -2713,6 +2713,7 @@ name = "local-brain-server"
 version = "0.1.0"
 dependencies = [
  "agent-engine",
+ "anyhow",
  "app-directory",
  "async-trait",
  "axum",
@@ -2723,6 +2724,7 @@ dependencies = [
  "directories",
  "futures",
  "guard",
+ "hover-core",
  "image",
  "mcp-server",
  "orbs-runtime",

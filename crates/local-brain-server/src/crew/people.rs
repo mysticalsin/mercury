@@ -79,8 +79,13 @@ async fn removal_preview(State(state): State<CrewState>) -> Reply {
 }
 
 async fn remove_account(State(state): State<CrewState>, Body(request): Body<Confirmation>) -> Reply {
-    let removed =
-        state.write(move |db, s| account_removal::remove(db, &s.store.config, &s.actor, &request).map(Json)).await?;
+    let removed = state
+        .write(move |db, s| {
+            let removed = account_removal::remove(db, &s.store.config, &s.actor, &request)?;
+            s.hover.erase()?;
+            Ok(Json(removed))
+        })
+        .await?;
     // The account is gone, so are its sign-ins and keys.
     if let Some(hub) = state.store.config.apps.get() {
         hub.disconnect_all(&state.actor).await;

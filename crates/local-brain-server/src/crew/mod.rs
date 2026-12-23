@@ -2,6 +2,7 @@
 
 mod events;
 mod guard;
+pub mod hover;
 pub mod launch;
 pub mod models;
 
@@ -53,6 +54,8 @@ pub struct Inner {
     instance: String,
     token: guard::Token,
     contact: Contact,
+    /// Control of this Mac, for this identity alone.
+    pub hover: hover::Hover,
     closing: CancellationToken,
 }
 
@@ -73,6 +76,7 @@ impl CrewState {
         let mut config = Config { user: actor.clone(), ..config };
         let chosen = computer::apply(&db, &actor, &mut config);
         connect_apps(&db, &config)?;
+        let data = db.parent().map(PathBuf::from).unwrap_or_default();
         let store = Store::open(db, Arc::new(config))?;
         let (instance, client) = store.write(|db| {
             workspaces::introduce(db, &actor)?;
@@ -81,6 +85,7 @@ impl CrewState {
             Ok((instance, local_sessions::start(db, &actor, port)?))
         })?;
         store.bind(&actor, &instance, client.id);
+        let hover = hover::Hover::new(&data, &actor, store.clone());
         Ok(Self(Arc::new(Inner {
             store,
             chosen,
@@ -89,6 +94,7 @@ impl CrewState {
             instance,
             token: guard::Token::new(token)?,
             contact: Contact::default(),
+            hover,
             closing: CancellationToken::new(),
         })))
     }
@@ -147,6 +153,7 @@ impl CrewState {
 
     /// Work that continues between requests.
     pub fn start(&self, models: Arc<dyn Models>) -> Background {
+        self.hover.connect(models.clone());
         let worker = Worker::new(self.store.clone(), models);
         worker.start();
         let (leader, folder_leader) = (worker.clone(), worker.clone());
@@ -160,6 +167,7 @@ impl CrewState {
     /// Ends open streams and this local session.
     pub fn close(&self) {
         self.closing.cancel();
+        self.hover.shutdown();
         if let Err(error) = local_sessions::stop(&self.store, &self.client) {
             tracing::error!("closing the session: {error}");
         }
@@ -202,7 +210,7 @@ impl Background {
 /// The workspace routes and, for every other path, the interface files. Everything needs the token.
 pub fn router(state: CrewState, ui: Option<PathBuf>) -> Router {
     let missing = || async { Refusal(Error::new(404, "Not Found")) };
-    let router = routes().merge(events::routes()).route("/api/{*rest}", axum::routing::any(missing));
+    let router = routes().merge(hover::routes()).merge(events::routes()).route("/api/{*rest}", axum::routing::any(missing));
     let router = router.method_not_allowed_fallback(|| async { Refusal(Error::new(405, "Method Not Allowed")) });
     let router = match ui {
         Some(folder) => {

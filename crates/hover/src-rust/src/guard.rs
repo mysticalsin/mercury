@@ -529,6 +529,12 @@ impl Interlock {
     pub fn live(&self, ticket: u64) -> bool {
         self.word.load(Ordering::SeqCst) == ticket && ticket & 3 == ACTIVE
     }
+    /// The ticket of the run that may act now, for an embedding host that asks
+    /// before an effect which carries no ticket of its own.
+    pub fn current(&self) -> Option<u64> {
+        let word = self.word.load(Ordering::SeqCst);
+        (word & 3 == ACTIVE).then_some(word)
+    }
     pub fn belongs(&self, t: u64) -> bool {
         let w = self.word.load(Ordering::SeqCst);
         (w & !3) == (t & !3) && (w & 3) != 0

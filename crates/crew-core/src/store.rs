@@ -26,6 +26,8 @@ pub fn uid() -> String {
 #[derive(Clone, Debug)]
 pub enum Event {
     Revision { workspace: String },
+    /// Hover, which works outside every workspace, has something new for its owner.
+    Hover { owner: String },
     /// Live text or reasoning of a running job. Never stored as is.
     Delta { workspace: String, owner: String, job: String, thinking: bool, text: String },
 }

@@ -19,8 +19,9 @@ import {notificationSettings} from './notifications.js'
 import {activityBlock} from './activity.js'
 import {shortcutSettings} from './shortcuts.js'
 import {notchSettings} from './notch.js'
+import {hoverSettings} from './hover.js'
 
-const settingIcons={profile:'UserRound',appearance:'Palette',notifications:'Bell',devices:'Monitor',privacy:'Shield',mercury:'Mic',notch:'Monitor',plans:'Sparkles',run:'SlidersHorizontal',connected:'Plug',dock:'Laptop',workspace:'Building2',billing:'CreditCard',connections:'Plug'}
+const settingIcons={profile:'UserRound',appearance:'Palette',notifications:'Bell',devices:'Monitor',privacy:'Shield',mercury:'Mic',hover:'SlidersHorizontal',notch:'Monitor',plans:'Sparkles',run:'SlidersHorizontal',connected:'Plug',dock:'Laptop',workspace:'Building2',billing:'CreditCard',connections:'Plug'}
 const description={
   profile:'Your details on this computer.',
   appearance:'How Mercury looks to you, wherever you sign in.',
@@ -28,6 +29,7 @@ const description={
   devices:'How your device starts, stays awake and updates.',
   privacy:'What your agents may do without asking, and your data.',
   mercury:'Your chief of staff, voice and shortcuts.',
+  hover:'Control this Mac by asking. Off until you turn it on.',
   notch:'Mercury at the top of your screen, what it shows, on which displays, and how big.',
   plans:'What your agents think with. Available plans, keys and local models.',
   run:'Defaults for new agents, how many work at once, and how chats behave.',
@@ -41,6 +43,7 @@ const hints={
   profile:'name timezone account photo title sign out tokens streak active days keyboard shortcuts', appearance:'look graphite harbor umber dusk light colour accent text icon language size',
   notifications:'sounds quiet pause banner count', devices:'permissions storage tidy folders accessibility microphone screen recording startup update',
   privacy:'cookies analytics export browser delete account', notch:'width height cards feedback', mercury:'voice chief',
+  hover:'computer control mac click type open apps volume automation permissions',
   plans:'api key claude codex opencode ollama google grok', run:'concurrency thinking effort chat enter steps links schedules calendar models',
   dock:'edge pins strip reply above', connected:'outside access code AI', workspace:'invite roles team people member admin delete logo',
   billing:'invoice plan payments',connections:'mcp custom server import tools brain apps connect sign in key program directory'
@@ -168,7 +171,7 @@ function mercury(){
     block('Quick access',setting('At the edge of your screen','Keep Mercury in reach.',open('Agent dock','go','settings/dock',true))+
       setting('Work and decisions','See activity in the notch.',open('Notch','go','settings/notch',true)))
 }
-const pages={profile,appearance,notifications:notificationSettings,privacy,run:runDefaults,devices,mercury,notch:notchSettings,dock:dockSettings,workspace:workspaceSettings,plans,connected,connections,billing}
+const pages={profile,appearance,notifications:notificationSettings,privacy,run:runDefaults,devices,mercury,hover:hoverSettings,notch:notchSettings,dock:dockSettings,workspace:workspaceSettings,plans,connected,connections,billing}
 registerSettings(pages)
 export function settingsPage(){
   const id=Object.hasOwn(pages,s.id)?s.id:'profile'
