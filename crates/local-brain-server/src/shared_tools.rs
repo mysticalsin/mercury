@@ -87,6 +87,9 @@ impl Company for Shared {
     fn call(&self, client: &Client, name: &str, arguments: &Value) -> Option<std::result::Result<Value, String>> {
         let name = inner(name)?;
         let writes = !shared_brain::TOOLS.contains(&name);
+        if writes && matches!(self, Self::File(_)) {
+            return Some(Err("Through this connection the company Brain can only be read, whatever access the key has. A program that connects to Mercury's address can add to it.".into()));
+        }
         let arguments = if arguments.is_null() { serde_json::json!({}) } else { arguments.clone() };
         let done = self.with(client, writes, |ctx, level| brain_tools::run(ctx, level, &client.name, name, arguments));
         Some(match done {

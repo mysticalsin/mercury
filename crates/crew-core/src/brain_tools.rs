@@ -7,13 +7,17 @@ use workspace_core::defense::findings;
 
 use crate::brain::{self, Add, SourceType};
 use crate::entry::clip;
-use crate::fields::{Line, List, Text, parse};
+use crate::fields::{List, Text, parse};
 use crate::library::{self, Page};
 use crate::received::{self, Card};
 use crate::{Ctx, Entry, Error, Result, require, shared_brain, stale, valid};
 
 /// Bytes of one Brain item.
 const ITEM_LIMIT: usize = 8 * 1024;
+/// Characters of one decision or source in a summary.
+const LINE_LIMIT: usize = 500;
+/// Characters of all decisions, or all sources, one on each line: what the card can save.
+const LINES_LIMIT: usize = 4000;
 /// Bytes of one page.
 const PAGE_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -37,7 +41,7 @@ pub fn definitions(ctx: &Ctx, level: Level) -> Vec<Value> {
             "annotations": {"readOnlyHint": false, "destructiveHint": destructive, "openWorldHint": false}})
     };
     let text = |max: usize| json!({"type": "string", "maxLength": max});
-    let many = || json!({"type": "array", "items": {"type": "string"}, "maxItems": 30});
+    let many = || json!({"type": "array", "items": text(LINE_LIMIT), "maxItems": 30, "description": "Up to 4000 characters in all."});
     if level >= Level::Add {
         tools.push(tool("save_page", "Keep something you made as a private page in Mercury. It shows that you made it.",
             json!({"title": text(150), "content": text(PAGE_LIMIT),
@@ -85,15 +89,17 @@ enum Format {
     Diagram,
 }
 
+type Lines = List<Text<0, LINE_LIMIT>, 0, 30>;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Conversation {
     title: Text<1, 150>,
     summary: Text<1, 8000>,
     #[serde(default)]
-    decisions: List<Line, 0, 30>,
+    decisions: Lines,
     #[serde(default)]
-    sources: List<Line, 0, 30>,
+    sources: Lines,
 }
 
 #[derive(Debug, Deserialize)]
@@ -131,8 +137,13 @@ pub fn run(ctx: &Ctx, level: Level, program: &str, name: &str, arguments: Value)
         "save_page" => save_page(ctx, program, parse(arguments)?),
         "save_conversation" => {
             let p: Conversation = parse(arguments)?;
-            let lines = |list: List<Line, 0, 30>| list.0.into_iter().map(Line::into_string).collect();
-            let card = Card::Conversation { title: p.title.into_string(), summary: p.summary.into_string(), decisions: lines(p.decisions), sources: lines(p.sources) };
+            let lines = |list: Lines| {
+                let lines: Vec<String> = list.0.into_iter().map(Text::into_string).collect();
+                let short = lines.join("\n").chars().count() <= LINES_LIMIT;
+                valid(short, "Shorten them: all the decisions, and all the sources, hold up to 4000 characters each.")?;
+                Ok::<_, Error>(lines)
+            };
+            let card = Card::Conversation { title: p.title.into_string(), summary: p.summary.into_string(), decisions: lines(p.decisions)?, sources: lines(p.sources)? };
             received::offer(ctx, program, card)
         }
         "send_agent" | "send_skill" => {
@@ -196,10 +207,13 @@ fn write_item(ctx: &Ctx, program: &str, p: Write) -> Result<Value> {
         note(ctx, &p.item_id, revision)?
     };
     item.set("title", &*p.title).set("text", p.content.as_str()).set("outside", program);
-    // Text that gives orders waits for a person before anything reads it.
-    let waits = !found.threats.is_empty();
+    if !found.threats.is_empty() {
+        item.set("inferred", true);
+    }
+    // Text that gives orders waits for a person. So do new words for an inferred item, as after an edit in the app.
+    let waits = item.has("inferred");
     if waits {
-        item.set("state", "pending").set("reviewed", 0).set("reviewer", "").set("inferred", true);
+        brain::back_to_review(&mut item);
     }
     ctx.save_with_history(&mut item)?;
     source.set("title", &*p.title).set("outside", program);

@@ -278,7 +278,7 @@ fn reviewed(ctx: &Ctx, id: &str, version: i64) -> Result<Entry> {
     Ok(record)
 }
 
-fn back_to_review(item: &mut Entry) {
+pub(crate) fn back_to_review(item: &mut Entry) {
     item.set("state", "pending").set("reviewed", 0).set("reviewer", "");
 }
 

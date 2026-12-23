@@ -109,6 +109,20 @@ fn a_note_is_written_checked_against_what_was_read_and_can_be_brought_back() {
 }
 
 #[test]
+fn new_words_from_outside_lose_the_approval_an_imported_note_had() {
+    let studio = Studio::new();
+    studio.act("brain.import", json!({"memories": ["The berth fee is 40."], "scope": "workspace"})).unwrap();
+    let item = studio.open(OWNER, |ctx| Ok(ctx.all("knowledge")?.remove(0))).unwrap();
+    studio.act("brain.review", json!({"id": item.id, "version": item.version, "decision": "approved"})).unwrap();
+    let read = studio.owner("read_item", json!({"itemId": item.id}));
+    let change = json!({"itemId": item.id, "title": "Berth", "content": "The berth fee is 90.", "revision": read["revision"]});
+    assert_eq!(studio.owner("write_item", change)["waitsForReview"], true);
+    assert_eq!(studio.found("berth"), 0, "nothing reads the new words before a person accepts them");
+    let item = studio.open(OWNER, |ctx| ctx.get(&item.id, "knowledge")).unwrap();
+    assert_eq!((item.text("state"), item.text("reviewer")), ("pending", ""));
+}
+
+#[test]
 fn uploads_and_synced_copies_are_never_touched() {
     let studio = Studio::new();
     let item = studio.act("brain.add", json!({"title": "Manual", "text": "From a file.", "scope": "workspace"})).unwrap();
@@ -164,6 +178,21 @@ fn a_conversation_waits_in_needs_you_and_only_the_edited_text_is_kept() {
     assert_eq!(saved["text"], "We agreed the lease.\n\nDecisions\n- Sign in June");
     assert_eq!((saved["outside"].as_str(), saved["state"].as_str()), (Some("Claude Code"), Some("approved")));
     assert!(studio.open(OWNER, |ctx| Ok(ctx.all("received")?.is_empty())).unwrap());
+}
+
+#[test]
+fn a_summary_too_long_for_its_card_is_refused_when_it_is_offered() {
+    let studio = Studio::new();
+    let offer = |decisions: Vec<String>| studio.run(OWNER, Level::Add, "save_conversation", json!({"title": "T", "summary": "S", "decisions": decisions}));
+    assert_eq!(offer(vec!["x".repeat(501)]).unwrap_err().status, 422, "one line is too long");
+    let refused = offer(vec!["x".repeat(200); 25]).unwrap_err();
+    assert!(refused.message.contains("4000 characters"), "{}", refused.message);
+    assert!(studio.open(OWNER, |ctx| Ok(ctx.all("received")?.is_empty())).unwrap(), "no card that cannot be saved");
+
+    offer(vec!["x".repeat(499); 8]).unwrap();
+    let card = studio.open(OWNER, |ctx| Ok(ctx.all("received")?.remove(0))).unwrap();
+    let decisions = vec!["x".repeat(499); 8].join("\n");
+    studio.act("received.save", json!({"id": card.id, "version": card.version, "title": "T", "summary": "S", "decisions": decisions})).unwrap();
 }
 
 #[test]

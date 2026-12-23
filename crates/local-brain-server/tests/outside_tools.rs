@@ -159,7 +159,7 @@ async fn the_program_on_standard_streams_reads_the_brain_and_writes_nothing() {
     mac.store.edit(&mac.wid, OWNER, |ctx| crew_core::execute(ctx, "brain.add", json!({"title": "Alpha", "text": "Refunds take 30 days.", "scope": "workspace"}))).unwrap();
     let (_, token) = mac.add(json!({"name": "Claude Desktop", "brain": mac.wid, "access": "append"})).await;
     let file = mac.store.path().to_path_buf();
-    let (vault, lines) = (mac.vault.clone(), [json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}), json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "company_search", "arguments": {"query": "refunds"}}})]);
+    let (vault, lines) = (mac.vault.clone(), [json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}), json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "company_search", "arguments": {"query": "refunds"}}}), json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "save_conversation", "arguments": {"title": "T", "summary": "S"}}})]);
     let out = tokio::task::spawn_blocking(move || {
         let input = lines.map(|l| l.to_string()).join("\n");
         let mut out = Vec::new();
@@ -172,4 +172,6 @@ async fn the_program_on_standard_streams_reads_the_brain_and_writes_nothing() {
     let tools = rows[0]["result"]["tools"].to_string();
     assert!(tools.contains("company_search") && !tools.contains("save_page"), "{tools}");
     assert_eq!(rows[1]["result"]["structuredContent"]["matches"][0]["title"], "Alpha", "{out}");
+    let refused = rows[2]["result"].to_string();
+    assert!(refused.contains("can only be read") && !refused.contains("Settings > Connections"), "the reason is the connection, not the key: {refused}");
 }
