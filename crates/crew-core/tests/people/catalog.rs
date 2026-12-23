@@ -31,13 +31,26 @@ fn the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names() {
         teams,
         ["Sales team", "Content studio", "Finance team", "Customer support", "Recruiting", "Investor updates"]
     );
-    let playbooks: Vec<&str> = SKILLS.iter().map(|(name, _)| *name).collect();
+    let playbooks: Vec<&str> = SKILLS.iter().map(|skill| skill.name).collect();
     assert_eq!(
         playbooks,
         [
             "Revenue report", "Investor update", "Pipeline review", "Cash position brief", "Calendar prep",
             "Customer health check", "LinkedIn post", "sales-outreach", "content-marketing", "deep-research-digest",
-            "competitor-analysis", "inbox-triage", "x-post", "x-article", "refresh-active-page",
+            "competitor-analysis", "inbox-triage", "x-post", "x-article", "refresh-active-page", "Meeting preparation",
+            "Decision record", "Weekly review", "Customer reply", "Social post", "Sales follow-up",
+            "Hiring scorecard", "Project status", "Contract questions", "Meeting notes",
         ]
     );
+}
+
+/// Each built-in skill is more than a sentence: when it fits, its steps, its checks and its limits.
+#[test]
+fn every_built_in_skill_says_when_how_and_what_never() {
+    for skill in SKILLS {
+        assert!(!skill.when.is_empty() && !skill.tools.is_empty(), "{}", skill.name);
+        for part in ["Steps:\n1. ", "\nCheck before answering:\n- ", "\nNever:\n- "] {
+            assert!(skill.instructions.contains(part), "{} lacks {part:?}", skill.name);
+        }
+    }
 }

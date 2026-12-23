@@ -7,6 +7,7 @@ mod actions;
 mod apps;
 mod backups;
 mod brain_client;
+mod coding_chats;
 mod computer;
 mod diagnostics;
 mod events;

@@ -86,6 +86,7 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
         agent.text("rules").into(),
         room.map_or("", |r| r.text("rules")).into(),
         skill.into(),
+        crate::agent_imports::missing_apps(ctx, agent),
     ]
     .into_iter()
     .filter(|part| !part.is_empty())

@@ -70,6 +70,7 @@ pub mod shared_brain;
 pub mod site_policy;
 pub mod site_reader;
 pub mod sites;
+pub mod skill_library;
 pub mod skills;
 pub mod statements;
 pub mod storage;

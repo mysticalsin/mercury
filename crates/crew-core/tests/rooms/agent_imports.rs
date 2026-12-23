@@ -71,3 +71,20 @@ fn a_private_crew_is_created_at_once_with_recurring_plans_off() {
     }
     assert!(run.items_as(OTHER, "agent").iter().all(|a| a.owner == OTHER));
 }
+
+#[test]
+fn an_import_keeps_what_it_left_out_and_the_apps_it_used() {
+    let run = Run::new();
+    let skill = json!({"name": "Route", "text": "1. Walk it.", "kind": "skill", "reviewed": true,
+        "when": "Before a long walk.", "tools": ["Drafts"]});
+    let first = role(json!({"origin": "Assistant folder", "apps": ["Slack"], "notes": [skill]}));
+    let record = run.act("agent.import", json!({"roles": [first], "omitted": ["run.sh: scripts stay out"]}));
+    assert_eq!(record["omitted"], json!(["run.sh: scripts stay out"]));
+    assert_eq!(record["roles"][0]["apps"], json!(["Slack"]));
+    let agent = run.get(record["roles"][0]["agent"].as_str().unwrap());
+    assert_eq!(agent.strings("needs"), ["Slack"]);
+    assert!(agent.strings("tools").is_empty(), "an app it used is asked for later, never granted");
+    let saved = &run.items("skill")[0];
+    assert_eq!((saved.text("when"), saved.strings("tools")), ("Before a long walk.", vec!["Drafts".to_string()]));
+    run.fails(422, OWNER, "agent.import", json!({"roles": [role(json!({"apps": ["Nowhere"]}))]}));
+}

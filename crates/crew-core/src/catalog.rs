@@ -193,24 +193,7 @@ pub static SPECIALISTS: LazyLock<Vec<Specialist>> = LazyLock::new(|| {
     .into()
 });
 
-/// Skills that ship with Mercury: name and instructions.
-pub const SKILLS: &[(&str, &str)] = &[
-    ("Revenue report", "Organize revenue by source. Flag missing periods and compare the totals."),
-    ("Investor update", "Summarize progress, risks, key metrics and specific asks for investors."),
-    ("Pipeline review", "Group opportunities by stage and identify missing next steps."),
-    ("Cash position brief", "Separate paid, overdue, expected and disputed amounts."),
-    ("Calendar prep", "List topics, relevant context, attendees and unresolved questions."),
-    ("Customer health check", "Review account history, renewal terms and outstanding issues."),
-    ("LinkedIn post", "Draft a short public update in a conversational voice without posting."),
-    ("sales-outreach", "Write an introduction, a relevant question and a clear invitation to talk."),
-    ("content-marketing", "Prepare a content outline for the supplied audience."),
-    ("deep-research-digest", "Use source references, compare evidence and mark unanswered questions."),
-    ("competitor-analysis", "Compare products, positioning and terms using supplied evidence."),
-    ("inbox-triage", "Group correspondence by urgency and list required responses."),
-    ("x-post", "Write a concise social post. Keep it as a draft."),
-    ("x-article", "Draft a longer article with headings. Do not publish."),
-    ("refresh-active-page", "Review the supplied document and propose revisions."),
-];
+pub use crate::skill_library::{Builtin, SKILLS};
 
 /// An export reader may send only these identifiers, never text from a chat.
 pub const DISCOVERY_RULES: &[(&str, &str)] = &[
@@ -273,8 +256,8 @@ pub fn specialist_named(name: &str) -> Option<&'static Specialist> {
     SPECIALISTS.iter().find(|s| s.name == name)
 }
 
-pub fn skill(name: &str) -> Option<&'static str> {
-    SKILLS.iter().find(|(key, _)| *key == name).map(|(_, text)| *text)
+pub fn skill(name: &str) -> Option<&'static Builtin> {
+    SKILLS.iter().find(|skill| skill.name == name)
 }
 
 fn team([name, purpose, roles, faces, apps]: &[&str; 5]) -> Value {
@@ -316,12 +299,22 @@ fn object(pairs: &[(&str, &str)]) -> Map<String, Value> {
     pairs.iter().map(|(key, text)| (key.to_string(), Value::from(*text))).collect()
 }
 
+/// When each built-in skill fits and what it uses, shown with it.
+fn skill_notes() -> Map<String, Value> {
+    let note = |s: &Builtin| (s.name.to_string(), json!({"when": s.when, "tools": s.tools}));
+    SKILLS.iter().map(note).collect()
+}
+
+fn built_in() -> Map<String, Value> {
+    SKILLS.iter().map(|s| (s.name.to_string(), s.instructions.into())).collect()
+}
+
 /// Everything `GET /api/catalog` returns.
 pub static CATALOG: LazyLock<Value> = LazyLock::new(|| {
     let apps: Vec<_> = include_str!("../data/apps.tsv").lines().skip(1).map(app).collect();
     json!({
         "discoveryRules": object(DISCOVERY_RULES), "agents": *SPECIALISTS,
-        "teams": TEAMS.iter().map(team).collect::<Vec<_>>(), "skills": object(SKILLS), "apps": apps,
+        "teams": TEAMS.iter().map(team).collect::<Vec<_>>(), "skills": built_in(), "skillNotes": skill_notes(), "apps": apps,
         "areas": AREAS, "kinds": KINDS, "faces": FACES,
     })
 });

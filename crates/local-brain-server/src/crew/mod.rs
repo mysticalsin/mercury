@@ -1,11 +1,13 @@
 //! HTTP for the agent workspace. The local process that starts this server chooses the identity.
 
+pub mod coding_chats;
 mod events;
 mod guard;
 pub mod hover;
 pub mod launch;
 pub mod models;
 pub mod recovery;
+pub mod skill_drafts;
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -233,7 +235,7 @@ impl Background {
 /// The workspace routes and, for every other path, the interface files. Everything needs the token.
 pub fn router(state: CrewState, ui: Option<PathBuf>) -> Router {
     let missing = || async { Refusal(Error::new(404, "Not Found")) };
-    let router = routes().merge(hover::routes()).merge(events::routes()).route("/api/{*rest}", axum::routing::any(missing));
+    let router = routes().merge(coding_chats::routes()).merge(skill_drafts::routes()).merge(hover::routes()).merge(events::routes()).route("/api/{*rest}", axum::routing::any(missing));
     let router = router.method_not_allowed_fallback(|| async { Refusal(Error::new(405, "Method Not Allowed")) });
     let router = match ui {
         Some(folder) => {

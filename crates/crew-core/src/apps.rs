@@ -574,6 +574,15 @@ impl Hub {
         }
     }
 
+    /// The names of the listed apps `agent` can use now.
+    pub(crate) fn used_by(&self, owner: &str, agent: &str) -> Vec<String> {
+        let app = |(connection, _): (Connection, Kept)| match connection.place {
+            Place::App { app, .. } => Some(app),
+            _ => None,
+        };
+        self.usable(owner, agent).into_iter().filter_map(app).collect()
+    }
+
     /// The connections `agent` may use, with what was decided about each.
     fn usable(&self, owner: &str, agent: &str) -> Vec<(Connection, Kept)> {
         let allowed: Vec<(String, Kept)> = lock(&self.kept)
