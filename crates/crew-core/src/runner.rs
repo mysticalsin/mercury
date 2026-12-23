@@ -183,6 +183,9 @@ fn lookup(ctx: &Ctx, job: &mut Entry, scope: &Scope, query: &str) -> Result<Vec<
         let (title, excerpt) = (hit["title"].as_str().unwrap_or(""), excerpt.as_str().unwrap_or(""));
         texts.push(format!("[{}] {title}\n{excerpt}", i + 1));
     }
+    if !found.is_empty() {
+        crate::command_safety::mark_tainted(job, "brain");
+    }
     step(job, &format!("{} matching approved sources", found.len()), "Brain");
     job.set("citations", found);
     Ok(texts)

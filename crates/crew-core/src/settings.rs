@@ -92,6 +92,7 @@ const PERSONAL: Fields = &[
     ("transient", Flag, B(true)),
     ("setup", Flag, B(false)),
     ("quitWarning", Flag, B(true)),
+    ("lastModel", Text(0, 180), S("")),
 ];
 
 const WORKSPACE: Fields = &[
@@ -275,6 +276,26 @@ pub fn personal(ctx: &Ctx) -> Result<Map<String, Value>> {
     let mut out = Map::from_iter([("name".to_string(), Value::from(name))]);
     out.extend(complete(PERSONAL, serde_json::from_str(&prefs)?)?);
     Ok(out)
+}
+
+/// Persist the user's most recently picked chat model so new side chats default to it.
+pub(crate) fn remember_last_model(ctx: &Ctx, model: &str) -> Result<()> {
+    let trimmed = model.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 180 {
+        return Ok(());
+    }
+    let mut current = personal(ctx)?;
+    if current.get("lastModel").and_then(Value::as_str) == Some(trimmed) {
+        return Ok(());
+    }
+    current.shift_remove("name");
+    current.insert("lastModel".into(), Value::from(trimmed));
+    let prefs = complete(PERSONAL, current)?;
+    ctx.db.execute(
+        "UPDATE accounts SET prefs=?,revision=revision+1 WHERE address=?",
+        params![serde_json::to_string(&prefs)?, ctx.actor],
+    )?;
+    Ok(())
 }
 
 pub fn member(ctx: &Ctx) -> Result<Map<String, Value>> {

@@ -2,7 +2,7 @@ import {outside} from './native-host.js'
 import {registerSettings} from './settings-search.js'
 import './account-removal.js'
 import {exportSetting} from './export-data.js'
-import {s,lead,get,all,agents,path,mine} from './state.js'
+import {s,lead,get,all,agents,path,mine,action} from './state.js'
 import {working,frame,settingsMap,accents,appIcons} from './shell.js'
 import {supported as canDetach} from './companion.js'
 import {pins} from './dock.js'
@@ -147,16 +147,26 @@ function browserSettings(){
 }
 function privacy(){
   const policies=agents().filter(a=>a.permission==='Just do it'&&mine(a))
+  const scripts=all('alwaysAllow').filter(mine)
+  const rows=[
+    ...policies.map(a=>setting(a.name,'Private local writes',open('Ask me first','agent-permission',a.id+'|Ask me first'))),
+    ...scripts.map(rule=>setting(`${rule.script} · ${rule.agentName||'Agent'}`,rule.folder,button('Remove','remove-always-allow',`${rule.id}|${rule.version}`,'quiet'))),
+  ]
   return block('Always allowed',
-    (policies.length?policies.map(a=>setting(a.name,'Private local writes',open('Ask me first','agent-permission',a.id+'|Ask me first'))).join(''):
-      setting('Nothing yet','No automatic local saves are enabled. Review each proposal to save a page, a file, a draft or a suggested memory. If you allow automatic saves for a private agent, you can return to Ask me first here. Local permission changes affect future runs. Connected tools require a separate review for each call. Website checks follow the settings you choose.')),
-    'local writes in private chats')+
+    (rows.length?rows.join(''):
+      setting('Nothing yet','No automatic local saves or project scripts are enabled. Review each proposal to save a page, a file, a draft or a suggested memory. Safe read-only commands run inside allowed folders automatically; folder-scoped project scripts reset after a chat reads a web page, Brain memory, or connected app.')),
+    'local writes and folder scripts in private chats')+
     block('Agent browsers',browserSettings(),'each agent and room has separate history here, with no sign-ins')+
     block('Your data',exportSetting()+
       setting('Analytics cookies','No tracking cookies in this build.',muted('None'))+
       setting('Usage analytics','No analytics service is connected. Local records and the activity visible in your workspace stay on this server.',muted('Off')))+
     block('Danger zone',setting('Delete your account','Delete this local account, its private work and workspaces where you’re the only member.',button('Delete account…','delete-account','','quiet danger')))
 }
+on('remove-always-allow',async key=>{
+  const [id,version]=key.split('|')
+  await action('always_allow.remove',{id,version:Number(version)})
+  toast('Removed from Always allowed.')
+})
 window.addEventListener('beforeunload',e=>{
   if(!s.closed && s.ws?.personal.quitWarning && working().some(mine)){e.preventDefault();e.returnValue=true}
 })

@@ -369,9 +369,19 @@ fn branch(ctx: &Ctx, p: Branch) -> Result<Entry> {
             name = "Side chat".into();
         }
     }
+    let mut model = thread.text("model").to_string();
+    if p.kind == ThreadType::Side
+        && model.is_empty()
+        && let Ok(prefs) = crate::settings::personal(ctx)
+        && let Some(sticky) = prefs.get("lastModel").and_then(Value::as_str)
+        && !sticky.is_empty()
+        && ctx.config.models().iter().any(|known| known == sticky)
+    {
+        model = sticky.to_string();
+    }
     let data = json!({
         "target": thread.get("target"), "type": p.kind, "parent": thread.id, "fork": fork, "cutoff": now(),
-        "room": thread.get("room"), "name": name, "job": p.job, "model": thread.get("model"), "closed": false,
+        "room": thread.get("room"), "name": name, "job": p.job, "model": model, "closed": false,
     });
     ctx.create("thread", data, &thread.scope)
 }
@@ -388,11 +398,15 @@ fn change_thread(ctx: &Ctx, p: Change) -> Result<Entry> {
         let room = ctx.get(item.text("room"), "room")?;
         allow(room.owner == ctx.actor || (!main && item.owner == ctx.actor))?;
     }
+    let mut chosen_model: Option<String> = None;
     for (key, value) in p.changes {
         match key.as_str() {
             "model" => {
                 let known = |m: &str| m.is_empty() || ctx.config.models().iter().any(|known| known == m);
                 valid(value.as_str().is_some_and(known), "Unavailable model.")?;
+                if let Some(m) = value.as_str().filter(|m| !m.is_empty()) {
+                    chosen_model = Some(m.to_string());
+                }
             }
             "name" if !main => {
                 let fits = |n: &str| !n.trim().is_empty() && n.trim().chars().count() <= 120;
@@ -404,6 +418,9 @@ fn change_thread(ctx: &Ctx, p: Change) -> Result<Entry> {
         item.set(&key, value);
     }
     ctx.save(&mut item)?;
+    if let Some(model) = chosen_model {
+        crate::settings::remember_last_model(ctx, &model)?;
+    }
     Ok(item)
 }
 

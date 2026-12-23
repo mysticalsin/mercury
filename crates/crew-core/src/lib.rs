@@ -11,6 +11,7 @@ pub mod brain;
 pub mod brain_mcp;
 pub mod browsing;
 pub mod catalog;
+pub mod command_safety;
 pub mod discovery;
 pub mod documents;
 pub mod entry;

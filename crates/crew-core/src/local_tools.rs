@@ -282,6 +282,7 @@ fn received(ctx: &Ctx, job: &mut Entry, result: Result<Value>) -> Result<Next> {
     };
     checked_request(ctx, job)?;
     let text = reply.as_str().ok_or_else(|| Error::new(409, INTERRUPTED))?;
+    crate::command_safety::mark_tainted(job, "mcp");
     step(job, "Received a text result", "MCP");
     jobs::finish(ctx, job, "completed", text)?;
     Ok(Next::Rest)

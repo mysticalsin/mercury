@@ -188,8 +188,8 @@ pub async fn call(
     });
     let text = texts.ok_or_else(|| Error::new(422, "This host accepts only text results."))?.join("\n");
     valid(
-        !text.trim().is_empty() && text.chars().count() <= 50_000,
-        "The reply is empty or larger than 50,000 characters.",
+        !text.trim().is_empty() && text.chars().count() <= 65_536,
+        "The reply is empty or larger than 65,536 characters.",
     )?;
     Ok(Some(text))
 }

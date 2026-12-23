@@ -122,6 +122,9 @@ async fn search_brain(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
             let title = hit["title"].as_str().unwrap_or("");
             lines.push(format!("[{}] {title}\n{}", number + 1, excerpt.as_str().unwrap_or("")));
         }
+        if !found.is_empty() {
+            crate::command_safety::mark_tainted(job, "brain");
+        }
         // Saved here, so that two searches at once never use the same number.
         ctx.save(job)?;
         Ok(said(if lines.is_empty() { "No matching approved knowledge.".into() } else { lines.join("\n\n") }))

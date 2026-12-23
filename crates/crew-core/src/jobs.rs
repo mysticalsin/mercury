@@ -74,6 +74,12 @@ pub fn finish(ctx: &Ctx, job: &mut Entry, status: &str, text: &str) -> Result<()
     let changed = status != "completed" && job.has("acted");
     let text = if changed { format!("{text} {CHANGED}") } else { text.into() };
     job.set("status", status).set("result", text).set("ended", now()).set("wait", "").set("phase", "done");
+    if status == "failed" {
+        let model = job.text("model").to_string();
+        let mode = job.text("permission").to_string();
+        let loc = job.text("location").to_string();
+        job.set("failureDetail", format!("{model} · {mode} · {loc}"));
+    }
     job.remove("claim");
     job.remove("run");
     let label = status[..1].to_uppercase() + &status[1..];
@@ -273,7 +279,7 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
         "delegatedBy": if delegated { &sender.id } else { "" },
         "model": model, "location": agent.text("location"), "effort": agent.text("effort"),
         "permission": ceiling, "configVersion": agent.version, "senderVersion": sender.version,
-        "phase": "plan", "status": "queued", "steps": [], "citations": [], "wait": "", "question": "",
+        "phase": "plan", "status": "queued", "ack": "On it", "steps": [], "citations": [], "wait": "", "question": "",
         "started": 0, "ended": 0, "answer": "", "result": "", "output": "", "proposal": null, "decision": "",
         "retryOf": options.retry, "handoff": send.handoff, "schedule": options.schedule,
     });
@@ -379,7 +385,7 @@ fn retry(ctx: &Ctx, data: Value) -> Result<Value> {
 pub struct Respond {
     pub id: String,
     pub version: i64,
-    /// `answer`, `approve`, `deny`, `edit`, `forget` or `delete-room`.
+    /// `answer`, `approve`, `just_do_it`, `deny`, `edit`, `forget` or `delete-room`.
     pub choice: String,
     #[serde(default)]
     pub text: String,
@@ -391,7 +397,7 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
     let mut p: Respond = input(data)?;
     p.text = p.text.trim().into();
     p.name = p.name.trim().into();
-    let known = ["answer", "approve", "deny", "edit", "forget", "delete-room"].contains(&p.choice.as_str());
+    let known = ["answer", "approve", "just_do_it", "deny", "edit", "forget", "delete-room"].contains(&p.choice.as_str());
     valid(known && p.text.chars().count() <= 50_000 && p.name.chars().count() <= 180, "Check your answer.")?;
     let mut job = ctx.at(&p.id, "job", p.version)?;
     if job.text("wait") == "room" {
@@ -439,10 +445,46 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
     Ok(job.view())
 }
 
+fn can_just_do_it(ctx: &Ctx, job: &Entry, agent: &Entry, special: Option<&[&str]>) -> bool {
+    let allowed_special = special.is_none() || (job.has("run") && special == Some(&["approve"]));
+    job.text("wait") == "approval"
+        && allowed_special
+        && !job.has("room")
+        && job.scope == "private"
+        && !job.has("toolCall")
+        && !job.has("delegatedBy")
+        && !job.has("roomRequest")
+        && !job.has("noteRequest")
+        && !job.has("folderTarget")
+        && !matches!(proposed(job), "forget" | "delete-room" | "email" | "save" | "MCP")
+        && agent.owner == ctx.actor
+        && agent.scope == "private"
+}
+
 /// Apply an approval or save an edited proposal. The worker performs the approved change later.
 fn decide(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
     let hooks = hooks(job);
     let special = hooks.iter().map(|h| h.choices).find(|c| !c.is_empty());
+    if p.choice == "just_do_it" {
+        valid(p.text.is_empty() && p.name.is_empty(), "Save edits before approving.")?;
+        let mut scope = validate_job(ctx, job)?;
+        valid(
+            can_just_do_it(ctx, job, &scope.agent, special),
+            "Just do it is only available for your own private agents on standard approvals.",
+        )?;
+        if scope.agent.text("permission") != "Just do it" {
+            scope.agent.set("permission", "Just do it");
+            ctx.save(&mut scope.agent)?;
+        }
+        job.set("permission", "Just do it")
+            .set("configVersion", scope.agent.version)
+            .set("senderVersion", scope.agent.version)
+            .set("decision", "approved")
+            .set("phase", "apply");
+        step(job, &format!("Switched {} to Just do it", scope.agent.text("name")), "Permission");
+        step(job, "Approved by the requester", "");
+        return Ok(());
+    }
     valid(
         matches!(job.text("wait"), "approval" | "draft")
             && special.unwrap_or(&["approve", "edit"]).contains(&p.choice.as_str()),

@@ -169,6 +169,7 @@ fn browse_done(ctx: &Ctx, job: &mut Entry, result: Result<Value>) -> Result<Next
             }
             browser["blocked"] = json!("");
             job.set("browser", browser);
+            crate::command_safety::mark_tainted(job, "web");
             if index + 1 >= urls.len() {
                 complete_browse(ctx, job)?;
             } else {

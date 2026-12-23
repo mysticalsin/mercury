@@ -1,6 +1,6 @@
 // Render the same versioned decision in a turn, the dock, or a schedule.
 // Never substitute a newer job version when processing an older visible card.
-import {s,action,get,afterDraw,needsAction} from './state.js'
+import {s,action,get,mine,afterDraw,needsAction} from './state.js'
 import {confirmRoomDeletion} from './room-review.js'
 import {browserQuestion} from './browser-run.js'
 import {review,editReplacement,confirmRemoval} from './change-review.js'
@@ -31,14 +31,21 @@ export function requestCard(j,full=false,queue=false) {
   const label=mail?'Email draft':room?'Room approval required':c?'Approval required':'Question'
   const change=review(j)
   const submit=change?.verdict || verdict(j)
+  const agent=get(j.agent)
+  const canJustDoIt=can && j.wait==='approval' && !j.room && j.scope==='private' &&
+    !j.toolCall && !j.delegatedBy && !j.roomRequest && !j.noteRequest && !j.folderTarget &&
+    !['forget','delete-room','email','save','MCP'].includes(c?.tool) && !change?.stale &&
+    agent && mine(agent) && agent.scope==='private' && agent.permission!=='Just do it'
   const more=can&&c&&!j.toolCall&&!change?.stale?ib('Ellipsis','More options for this request','request-menu',key,'',17,'aria-haspopup="menu"'):''
   const extra=mail?`<div class="draft-address"><p>To · ${h(c.to.join(', '))}</p>${c.cc.length?`<p>Cc · ${h(c.cc.join(', '))}</p>`:''}</div>`:j.toolCall?'<p>Only these arguments go to the local tool. The result stays in this chat. Check that the service and inputs are safe.</p>':room?`<p>${h(j.owner)} · ${h(j.agentName)} · ${h(j.model)}. This allows one run. Any proposed write still requires its own decision.</p>`:''
   const text=change?change.text:c?.text || (room?j.prompt:'')
   const prompt=mail?'<small>Gmail and Outlook are disconnected. This saves a private .eml draft and sends nothing.</small>':c?`<p class="muted">${h(j.agentName)} · ${j.room?'Room':'Private'} · ${h(j.modelCall?c.name:change?.operation||'Local '+c.tool)}</p>`:''
   const until=j.askUntil?`<small>Expires ${date(j.askUntil)} · ${clock(j.askUntil)}</small>`:''
   const decline=button(queue?'Dismiss':'No','deny',key,'quiet','aria-keyshortcuts="Escape"')
+  const justDoIt=canJustDoIt?button(h(`Just do it for ${j.agentName}: stop asking`),'just-do-it',key,'btn',text?'disabled':''):''
   const buttons=change?.stale?decline:decline+
     (c&&!j.toolCall&&!j.modelCall&&!change?.locked?button('Edit','edit-request',key,'btn'):'')+
+    justDoIt+
     (text?button(mail?'Show whole draft':'Show all','show-request',key,'primary','hidden')+
           button(h(submit),'approve',key,'primary','disabled aria-keyshortcuts="Meta+Enter Control+Enter"')
       :button('Answer','answer',key,'primary'))
@@ -63,6 +70,11 @@ function checkSize(card) {
   allow.hidden=!full && overflow
   more.hidden=!allow.hidden
   allow.disabled=!!card.dataset.sending || pending || !content.clientHeight
+  const justDoIt=$('[data-cmd="just-do-it"]',card)
+  if(justDoIt){
+    justDoIt.hidden=allow.hidden
+    justDoIt.disabled=allow.disabled
+  }
   $('[data-scroll-hint]',card).hidden=!full || !pending
   content.tabIndex=overflow&&full?0:-1
   if(overflow && !full)content.scrollTop=0
@@ -125,11 +137,11 @@ on('show-request',key=>{
 async function decide(choice,key,el){
   const j=current(key),card=el.closest('.request')
   if(!j||!card||card.dataset.sending)return
-  if(choice==='approve'){
+  if(choice==='approve'||choice==='just_do_it'){
     checkSize(card)
     if(el.hidden||el.disabled)return
-    if(j.roomRequest?.operation==='delete')return confirmRoomDeletion(j,key)
-    if(j.proposal?.tool==='forget')return confirmRemoval(j,key)
+    if(choice==='approve'&&j.roomRequest?.operation==='delete')return confirmRoomDeletion(j,key)
+    if(choice==='approve'&&j.proposal?.tool==='forget')return confirmRemoval(j,key)
   }
   const container=card.closest('dialog')
   card.dataset.sending='true'
@@ -137,7 +149,7 @@ async function decide(choice,key,el){
   try{
     await action('job.respond',{...rev(j),choice})
     if(container && card.isConnected)dismiss()
-    if(choice==='approve')document.dispatchEvent(new CustomEvent('sent'))
+    if(choice==='approve'||choice==='just_do_it')document.dispatchEvent(new CustomEvent('sent'))
     else announce('Declined')
   }finally{
     delete card.dataset.sending
@@ -146,6 +158,7 @@ async function decide(choice,key,el){
   }
 }
 on('approve',(key,el)=>decide('approve',key,el))
+on('just-do-it',(key,el)=>decide('just_do_it',key,el))
 on('deny',(key,el)=>decide('deny',key,el))
 on('edit-request',key=>{
   const j=current(key)

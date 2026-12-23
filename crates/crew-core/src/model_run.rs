@@ -261,7 +261,7 @@ impl Run {
         if without_tools {
             tools.clear();
         }
-        let mut limits = Limits { answer: max_tokens, result: 12_000, ..Limits::default() };
+        let mut limits = Limits { answer: max_tokens, result: 65_536, ..Limits::default() };
         if !tools.is_empty() {
             limits.answer = max_tokens.max(TOOL_ANSWER);
         }
@@ -308,7 +308,8 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
     let counts = [("prompt_eval_count", transcript.usage.input), ("eval_count", transcript.usage.output)];
     let usage: Map<String, Value> =
         counts.into_iter().filter(|(_, n)| *n > 0).map(|(key, n)| (key.into(), n.into())).collect();
-    let tool = source(job.text("model")).to_string();
+    let model_label = job.text("model").to_string();
+    let tool = source(&model_label).to_string();
     if without_tools {
         step(job, "This model cannot use tools, so it only answered", &tool);
     }
