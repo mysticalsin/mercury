@@ -33,6 +33,7 @@ import {
   type VaultOverview,
 } from "../api/client";
 import { Modal } from "../components/Modal";
+import { preview as previewText } from "../words";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 
 interface NotesStudioProps {
@@ -78,30 +79,6 @@ const saved = (note: NoteItem): Draft => ({
   body: note.body,
   version: note.version,
 });
-
-function stripMarkdownPreview(body: string, title: string): string {
-  const lines = body
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => {
-      if (!l || l === "---") return false;
-      // Skip duplicate H1 repeating the note title
-      if (l.startsWith("# ") && l.slice(2).trim().toLowerCase() === title.trim().toLowerCase()) {
-        return false;
-      }
-      return true;
-    })
-    .map((l) =>
-      l
-        .replace(/^#{1,6}\s+/, "")
-        .replace(/^- \[[ xX]\]\s+/, "")
-        .replace(/^[-*]\s+/, "")
-        .replace(/\*\*([^*]+)\*\*/g, "$1")
-        .replace(/`([^`]+)`/g, "$1")
-        .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target, alias) => alias || target),
-    );
-  return lines.join(" ").slice(0, 140) || "Empty note";
-}
 
 function formatShortDate(iso: string): string {
   const d = new Date(iso);
@@ -493,7 +470,7 @@ export function NotesStudio({
         await onRefresh();
         setConflict(draftKey);
       }
-      say(ex instanceof Error ? ex.message : "Could not save note");
+      say(ex instanceof Error ? ex.message : "Could not save the note");
     } finally {
       setSaving(false);
     }
@@ -517,7 +494,7 @@ export function NotesStudio({
       say(`Created folder "${clean}"`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not create folder");
+      say(ex instanceof Error ? ex.message : "Could not create the folder");
     }
   };
 
@@ -529,7 +506,7 @@ export function NotesStudio({
       say(res.note.pinned ? `Pinned "${res.note.title}"` : `Unpinned "${res.note.title}"`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not toggle pin");
+      say(ex instanceof Error ? ex.message : "Could not pin the note");
     }
   };
 
@@ -594,7 +571,7 @@ export function NotesStudio({
       await client.toggleCheckbox(active.id, idx);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not toggle checklist item");
+      say(ex instanceof Error ? ex.message : "Could not tick the item");
     }
   };
 
@@ -610,7 +587,7 @@ export function NotesStudio({
       say(`Attached "${res.attachment.name}" (${Math.max(1, Math.round(res.attachment.size_bytes / 1024))} KB)`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Attachment upload failed");
+      say(ex instanceof Error ? ex.message : "Could not attach the file");
     }
   };
 
@@ -645,10 +622,10 @@ export function NotesStudio({
       drafts.delete(active.id);
       setArmedDelete(false);
       onSelectNote(null);
-      say(`Deleted "${active.title}"`);
+      say(`Moved "${active.title}" to the trash`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not delete note");
+      say(ex instanceof Error ? ex.message : "Could not delete the note");
     }
   };
 
@@ -656,12 +633,12 @@ export function NotesStudio({
     if (!active) return;
     try {
       const res = await client.linkMention(active.id, sourceId);
-      say(`Linked "${res.matched_text}" in ${sourceTitle} to [[${active.title}]]`);
+      say(`Linked "${res.matched_text}" in ${sourceTitle} to ${active.title}`);
       onRefresh();
       const refreshed = await client.noteMentions(active.id);
       setMentions(refreshed);
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not link mention");
+      say(ex instanceof Error ? ex.message : "Could not add the link");
     }
   };
 
@@ -674,7 +651,7 @@ export function NotesStudio({
   return (
     <div className="apple-notes-3pane" data-testid="lb-notes-studio">
       {/* Pane 1: Folders, Smart Folders & Compact Tags */}
-      <aside className="panel-card apple-pane-folders" aria-label="Folders and Smart Folders">
+      <aside className="panel-card apple-pane-folders" aria-label="Folders and smart folders">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0 4px" }}>
           <span style={{ fontSize: 12, fontWeight: 600, color: "var(--ink-secondary)" }}>Library</span>
           <button
@@ -711,7 +688,7 @@ export function NotesStudio({
             className={`folder-row ${filter.kind === "all" ? "active" : ""}`}
             onClick={() => setFilter({ kind: "all" })}
           >
-            <span><FileText size={13} /> All Notes</span>
+            <span><FileText size={13} /> All notes</span>
             <span className="folder-count">{overview.notes.length}</span>
           </button>
           <button
@@ -747,7 +724,7 @@ export function NotesStudio({
           ))}
         </div>
 
-        <div className="folder-section-title">Smart Folders</div>
+        <div className="folder-section-title">Smart folders</div>
         <div className="folder-list">
           {overview.smart_folders.map((sf) => (
             <button
@@ -866,7 +843,7 @@ export function NotesStudio({
       {/* Pane 3: Writing Studio (Edit | Split | Preview) */}
       <section
         className="panel-card apple-pane-editor"
-        aria-label="Apple Notes editor"
+        aria-label="Note editor"
         onDragOver={(e) => {
           e.preventDefault();
           setDraggingFile(true);
@@ -882,7 +859,7 @@ export function NotesStudio({
             <Lock size={28} />
             <h3>{rawActive.title}</h3>
             <p>
-              This note is encrypted. Agents, search and connected apps can’t read it. Open it with its passphrase.
+              This note is encrypted. AI assistants, search and connected apps can’t read it. Open it with its passphrase.
             </p>
             <button
               type="button"
@@ -890,7 +867,7 @@ export function NotesStudio({
               onClick={() => setLockModalMode("unlock")}
               data-testid="lb-unlock-note-btn"
             >
-              <Unlock size={14} /> Unlock with Passphrase
+              <Unlock size={14} /> Unlock with passphrase
             </button>
           </div>
         ) : (
@@ -935,14 +912,14 @@ export function NotesStudio({
                     disabled={!title.trim() || !body.trim()}
                     onClick={() => {
                       if (!enterprise?.connected) {
-                        say("Sign in to Enterprise Brain first");
+                        say("Connect Enterprise Brain first");
                         return;
                       }
                       setPushOpen(true);
                     }}
                     data-testid="lb-notes-push-enterprise-btn"
                   >
-                    <CloudUpload size={13} /> Push
+                    <CloudUpload size={13} /> Send
                   </button>
                 </>
               )}
@@ -1004,18 +981,18 @@ export function NotesStudio({
             {/* Single-Row Formatting & View Mode Toolbar */}
             <div className="apple-toolbar">
               <div className="apple-toolbar-group" hidden={reading}>
-                <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("## Section\n")} title="Insert Heading" aria-label="Insert Heading">
+                <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("## Section\n")} title="Insert heading" aria-label="Insert heading">
                   <Heading2 size={14} />
                 </button>
-                <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("- [ ] ")} title="Insert Checklist Item" aria-label="Insert Checklist">
+                <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("- [ ] ")} title="Insert checklist item" aria-label="Insert checklist">
                   <CheckSquare size={14} />
                 </button>
                 <button
                   type="button"
                   className="btn ghost sm icon-only"
                   onClick={() => appendSnippet("| Column A | Column B |\n| --- | --- |\n| Value 1 | Value 2 |\n")}
-                  title="Insert Table"
-                  aria-label="Insert Table"
+                  title="Insert table"
+                  aria-label="Insert table"
                 >
                   <Table size={14} />
                 </button>
@@ -1176,7 +1153,7 @@ export function NotesStudio({
                       void save();
                     }
                   }}
-                  placeholder="Write Markdown, [[wikilinks]], or - [ ] checklists…"
+                  placeholder="Write here. [[Note title]] links to a note, - [ ] starts a checklist."
                 />
               ) : null}
 
@@ -1199,7 +1176,7 @@ export function NotesStudio({
             {showMentions && mentions ? (
               <div className="item-row" style={{ flexDirection: "column", gap: 8, flexShrink: 0, maxHeight: 160, overflowY: "auto" }}>
                 <span style={{ fontSize: 12, fontWeight: 600 }}>
-                  Backlinks ({mentions.backlinks.length}) · Unlinked mentions ({mentions.unlinked.length})
+                  Linked from ({mentions.backlinks.length}) · Mentions without a link ({mentions.unlinked.length})
                 </span>
                 {mentions.backlinks.map((b) => (
                   <button
@@ -1211,7 +1188,7 @@ export function NotesStudio({
                       onSelectNote(b.note_id);
                     }}
                   >
-                    [[{b.title}]]: {b.excerpt.slice(0, 72)}
+                    {b.title}: {b.excerpt.slice(0, 72)}
                   </button>
                 ))}
                 {mentions.unlinked.map((u) => (
@@ -1353,7 +1330,7 @@ function NoteListCard({
 }) {
   const preview = note.locked
     ? "Encrypted"
-    : stripMarkdownPreview(note.body, note.title);
+    : previewText(note.body, note.title).slice(0, 140) || "Empty note";
   return (
     <button
       type="button"

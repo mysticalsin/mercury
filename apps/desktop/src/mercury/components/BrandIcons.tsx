@@ -53,7 +53,7 @@ const BRAND_META: Record<string, BrandMeta> = {
   "claude-code": { accent: "#D97757", bg: "rgba(217, 119, 87, 0.15)", label: "Claude Code" },
   cursor: { accent: "#A3B8C2", bg: "rgba(233, 238, 234, 0.10)", label: "Cursor IDE" },
   windsurf: { accent: "#09B6A2", bg: "rgba(9, 182, 162, 0.15)", label: "Windsurf" },
-  "universal-http": { accent: "#C7DF4E", bg: "rgba(199, 223, 78, 0.14)", label: "MCP HTTP" },
+  "universal-http": { accent: "#C7DF4E", bg: "rgba(199, 223, 78, 0.14)", label: "Other AI apps" },
   enterprise_brain: { accent: "#FF9A62", bg: "rgba(255, 154, 98, 0.15)", label: "Enterprise Brain" },
   mercury: { accent: "#C7DF4E", bg: "rgba(199, 223, 78, 0.14)", label: "Mercury Brain" },
 };

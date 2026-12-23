@@ -54,11 +54,11 @@ export function SignInView({ say }: { say: (message: string) => void }) {
           <KeyRound size={15} /> Sign-in setup
         </h2>
         <p style={{ margin: 0, color: "var(--ink-muted)" }}>
-          An account needs a sign-in client before you can connect it. Add the client ID you registered with
-          the provider, or the address of a sign-in broker that covers all of them.
+          Before you can connect an account, the provider needs to know this app. Ask your IT team for a client
+          ID, or for the address of a sign-in service that covers every provider.
         </p>
         <label className="field">
-          <span className="field-label">Sign-in broker address (optional)</span>
+          <span className="field-label">Sign-in service address (optional)</span>
           <input
             type="url"
             className="input"
@@ -69,7 +69,7 @@ export function SignInView({ say }: { say: (message: string) => void }) {
         </label>
         {apps?.unapprovedBrokerUrl ? (
           <p role="status" style={{ margin: 0 }}>
-            This vault names the broker {apps.unapprovedBrokerUrl}, which was not entered on this computer, so it is
+            This vault names the sign-in service {apps.unapprovedBrokerUrl}, which was not entered on this computer, so it is
             not used.{" "}
             <button type="button" className="btn sm" onClick={() => setBroker(apps.unapprovedBrokerUrl ?? "")}>
               Use this address
@@ -124,7 +124,7 @@ export function SignInView({ say }: { say: (message: string) => void }) {
                   <div style={{ color: "var(--ink-muted)" }}>
                     {item.configured
                       ? `Client ID ${item.clientIdHint ?? "saved"}`
-                      : `No client ID. You can also set ${item.envVarHint}.`}
+                      : "No client ID yet. Choose the provider above and add one."}
                   </div>
                 </div>
                 <span className={`chip ${item.configured ? "pousse" : ""}`}>

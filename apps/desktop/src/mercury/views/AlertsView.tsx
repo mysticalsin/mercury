@@ -36,11 +36,11 @@ const preferences: [keyof AlertPreferences, string, string][] = [
   ["enabled", "Alerts", "Check your tasks, meetings, notes and connections for things that need you."],
   ["overdueTaskAlerts", "Tasks", "Due today, overdue or urgent."],
   ["meetingPrepAlerts", "Meetings", "Open risks and follow-ups."],
-  ["ontologyDriftAlerts", "Contradictions", "New evidence that conflicts with something already learned."],
-  ["securityAlerts", "Security", "A note that holds an API key or text written to mislead an agent."],
+  ["ontologyDriftAlerts", "Risks", "Open risks from meetings about names that come up often."],
+  ["securityAlerts", "Security", "A note that holds a password or key, or text written to give an AI orders."],
   ["connectorNudges", "Connections", "An account that failed to sync or is not connected."],
   ["knowledgeBridgeAlerts", "Links between notes", "A note that mentions another one without linking to it."],
-  ["desktopNotifications", "Desktop notifications", "Show critical alerts while Mercury is in the background."],
+  ["desktopNotifications", "Desktop notifications", "Also show each new critical alert as a notification."],
 ];
 
 export function AlertsView({
@@ -54,7 +54,7 @@ export function AlertsView({
 }: AlertsViewProps) {
   const [filter, setFilter] = useState<Filter>("all");
   const [saving, setSaving] = useState(false);
-  if (!payload) return <p className="mind-note">Alerts are unavailable. Check the local server.</p>;
+  if (!payload) return <p className="mind-note">Alerts are not available. Make sure Mercury is running, then open this page again.</p>;
 
   const { alerts, preferences: chosen } = payload;
   const shown = alerts.filter((alert) => filter === "all" || alert.severity === filter);

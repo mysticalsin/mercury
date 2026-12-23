@@ -20,6 +20,7 @@ import {
 import { listen, type Listening } from "../audio";
 import { useKept } from "../kept";
 import { files, recorder, useRecorder } from "../recorder";
+import { count, plain } from "../words";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 import { Recorder } from "./Recorder";
 
@@ -34,14 +35,13 @@ interface MeetingsViewProps {
   say: (msg: string) => void;
 }
 
-const SAMPLE_TRANSCRIPT = `Attendees: Claire Martin, Marc Dupont, Sarah Chen
-Account: Solara Wind BV
-Claire Martin: Reviewed the European grid RFP timeline and pricing rules ahead of final submission.
-Decision: Standardize 48-hour DORA incident response SLA across all Tier-1 bids.
-Decision: Keep gross margin above the 28% floor with phased fixed-price milestones.
-Action: @claire will send the final DORA redline addendum by 2026-12-28.
-Action: @marc will prepare the air-gapped Rust architecture briefing for CTO review.
-Risk: German legal review of data sub-processors could slip Q1 signature by 10 days.`;
+const SAMPLE_TRANSCRIPT = `Attendees: Alex, Sam, Robin
+Alex: We looked at the plan and dates for the office move.
+Decision: Move the team in two groups.
+Decision: Keep the current meeting rooms until the second group has moved.
+Action: @alex will send the new plan by Friday.
+Action: @sam will book the movers.
+Risk: The network may not be ready for the first group.`;
 
 function formatTimer(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -111,7 +111,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
     try {
       if (recording) {
         await finish();
-        say("Stopped live dictation");
+        say("Dictation stopped");
         return;
       }
       if (starting.current) return;
@@ -142,7 +142,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
       if (!title.trim()) setTitle(file.name.replace(/\.[^.]+$/, ""));
       say(`Loaded transcript from ${file.name}`);
     } catch {
-      say("Could not read transcript file");
+      say("Could not read the transcript file");
     }
   };
 
@@ -167,9 +167,9 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
   };
 
   const loadSample = () => {
-    setTitle("Solara Wind Bid Review");
-    setDepartment("Bid & Pre-sales");
-    setAttendeesText("Claire Martin, Marc Dupont, Sarah Chen");
+    setTitle("Sample: office move");
+    setDepartment("Operations");
+    setAttendeesText("Alex, Sam, Robin");
     setTranscript(SAMPLE_TRANSCRIPT);
   };
 
@@ -194,7 +194,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
       setCreating(false);
       setSelectedId(res.meeting.id);
       say(
-        `Extracted "${res.meeting.title}" (${res.meeting.decisions.length} decisions, ${res.meeting.actionItems.length} actions, ${res.meeting.risks.length} risks)`,
+        `Saved "${res.meeting.title}" with ${count(res.meeting.decisions.length, "decision")}, ${count(res.meeting.actionItems.length, "action")} and ${count(res.meeting.risks.length, "risk")}`,
       );
       onRefresh();
     } catch (ex) {
@@ -207,10 +207,10 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
   const actionsToTasks = async (id: string) => {
     try {
       const res = await client.meetingActionsToTasks(id);
-      say(`Created ${res.createdCount} local task${res.createdCount === 1 ? "" : "s"} from meeting actions`);
+      say(`Added ${count(res.createdCount, "task")} from the meeting actions`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not convert action items");
+      say(ex instanceof Error ? ex.message : "Could not add the tasks");
     }
   };
 
@@ -218,7 +218,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
     try {
       await client.deleteMeeting(id);
       setSelectedId(null);
-      say("Deleted meeting note");
+      say("Moved the meeting to the trash");
       onRefresh();
     } catch (ex) {
       say(ex instanceof Error ? ex.message : "Could not delete meeting");
@@ -255,12 +255,12 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
             <Mic size={22} />
             <h3>No meetings saved yet</h3>
             <p>
-              Record a meeting, transcribe a sound file, upload a `.vtt`/`.txt` transcript, or load a sample to extract
-              decisions, owners, due dates, and risks offline.
+              Record a meeting, add a sound file or a transcript, or try the sample. Mercury picks out decisions,
+              actions and risks on this computer.
             </p>
             {transcript.trim() ? null : (
               <button type="button" className="btn sm" onClick={loadSample}>
-                <FileText size={12} /> Try sample transcript
+                <FileText size={12} /> Try a sample
               </button>
             )}
           </div>
@@ -281,13 +281,13 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 <span className="note-list-meta">
                   <span>{m.date}</span>
                   <span>·</span>
-                  <span>{m.decisions.length} dec</span>
+                  <span>{count(m.decisions.length, "decision")}</span>
                   <span>·</span>
-                  <span>{m.actionItems.length} act</span>
+                  <span>{count(m.actionItems.length, "action")}</span>
                   {m.risks.length > 0 ? (
                     <>
                       <span>·</span>
-                      <span>{m.risks.length} risk</span>
+                      <span>{count(m.risks.length, "risk")}</span>
                     </>
                   ) : null}
                 </span>
@@ -305,7 +305,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
             <div className="panel-head">
               <div>
                 <h1 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: 19, fontWeight: 600 }}>
-                  Record or Analyze Meeting
+                  Record or add a meeting
                 </h1>
                 <p style={{ margin: "3px 0 0", fontSize: 12.5, color: "var(--ink-muted)" }}>
                   Decisions, actions and risks are found on this computer. Secrets are removed before saving.
@@ -322,12 +322,12 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                   {recording ? `Stop (${formatTimer(elapsedSec)})` : "Live Dictate"}
                 </button>
                 <label className="btn sm" style={{ cursor: "pointer" }}>
-                  <Upload size={13} /> Upload .txt / .vtt
+                  <Upload size={13} /> Add transcript file
                   <input type="file" accept=".txt,.md,.vtt,.srt" onChange={uploadTranscriptFile} hidden />
                 </label>
                 {transcript.trim() ? null : (
                   <button type="button" className="btn sm" onClick={loadSample}>
-                    Sample
+                    Use sample
                   </button>
                 )}
               </div>
@@ -339,7 +339,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 <input
                   type="text"
                   className="input"
-                  placeholder="e.g. Solara Wind Bid Review"
+                  placeholder="e.g. Weekly team meeting"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   data-testid="lb-meeting-title-input"
@@ -350,7 +350,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 <input
                   type="text"
                   className="input"
-                  placeholder="e.g. Bid & Pre-sales"
+                  placeholder="e.g. Operations"
                   value={department}
                   onChange={(e) => setDepartment(e.target.value)}
                 />
@@ -360,7 +360,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 <input
                   type="text"
                   className="input"
-                  placeholder="Comma separated names"
+                  placeholder="Names separated by commas"
                   value={attendeesText}
                   onChange={(e) => setAttendeesText(e.target.value)}
                 />
@@ -373,7 +373,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 className="note-sheet-textarea"
                 style={{ flex: 1, minHeight: 260 }}
                 placeholder={
-                  "Paste meeting transcript or dictate live…\nExample:\nAccount: Solara Wind BV\nDecision: Approve 48h DORA incident SLA.\nAction: @claire will send the final redline by 2026-12-28.\nRisk: German legal review could delay signing."
+                  "Paste a transcript or dictate your notes.\nLines like these are picked out:\nDecision: We start on Monday.\nAction: @alex will send the plan by Friday.\nRisk: The room may not be free."
                 }
                 value={transcript}
                 onChange={(e) => setTranscript(e.target.value)}
@@ -401,7 +401,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 onClick={() => void saveMeeting()}
                 data-testid="lb-meeting-save-btn"
               >
-                {saving ? "Extracting…" : "Extract Summary, Decisions & Actions"}
+                {saving ? "Saving…" : "Save and find decisions and actions"}
               </button>
             </div>
           </div>
@@ -423,7 +423,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                     className="btn sm"
                     onClick={() => void actionsToTasks(active.id)}
                   >
-                    <CheckSquare size={13} /> Send Actions to Tasks
+                    <CheckSquare size={13} /> Add actions to Tasks
                   </button>
                 ) : null}
                 <button
@@ -431,13 +431,13 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                   className="btn pousse sm"
                   onClick={() => {
                     if (!enterprise?.connected) {
-                      say("Sign in to Enterprise Brain first");
+                      say("Connect Enterprise Brain first");
                       return;
                     }
                     setPushTarget(active);
                   }}
                 >
-                  <CloudUpload size={13} /> Push to Department Brain
+                  <CloudUpload size={13} /> Send to department
                 </button>
                 <button
                   type="button"
@@ -452,7 +452,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
 
             <div className="item-row" style={{ flexDirection: "column", gap: 6, padding: "12px 14px" }}>
               <span style={{ fontSize: 12, fontWeight: 600, color: "var(--ink-secondary)" }}>
-                Executive Summary
+                Summary
               </span>
               <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55 }}>{active.summary}</p>
             </div>
@@ -470,7 +470,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
               <div className="panel-card" style={{ padding: 12, gap: 8 }}>
                 <span style={{ fontSize: 13, fontWeight: 600 }}>Decisions ({active.decisions.length})</span>
                 {active.decisions.length === 0 ? (
-                  <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>None extracted.</span>
+                  <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>None found.</span>
                 ) : (
                   <ul className="item-list">
                     {active.decisions.map((d, i) => (
@@ -481,9 +481,9 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
               </div>
 
               <div className="panel-card" style={{ padding: 12, gap: 8 }}>
-                <span style={{ fontSize: 13, fontWeight: 600 }}>Action Items ({active.actionItems.length})</span>
+                <span style={{ fontSize: 13, fontWeight: 600 }}>Actions ({active.actionItems.length})</span>
                 {active.actionItems.length === 0 ? (
-                  <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>None extracted.</span>
+                  <span style={{ fontSize: 12, color: "var(--ink-muted)" }}>None found.</span>
                 ) : (
                   <ul className="item-list">
                     {active.actionItems.map((a, i) => (
@@ -503,7 +503,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
             {active.risks.length > 0 ? (
               <div className="panel-card" style={{ padding: 12, gap: 8, borderColor: "var(--eclaircie-border)" }}>
                 <span style={{ fontSize: 13, fontWeight: 600, display: "inline-flex", alignItems: "center", gap: 6, color: "var(--eclaircie-ink)" }}>
-                  <AlertTriangle size={14} /> Risks &amp; Blockers ({active.risks.length})
+                  <AlertTriangle size={14} /> Risks ({active.risks.length})
                 </span>
                 <ul className="item-list">
                   {active.risks.map((r, i) => (
@@ -516,16 +516,16 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
             {active.ontologyCandidates.length > 0 ? (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                 <span style={{ fontSize: 12, fontWeight: 500, color: "var(--ink-muted)" }}>
-                  Ontology candidates:
+                  Also found:
                 </span>
                 {active.ontologyCandidates.map((c, i) => (
                   <span
                     key={i}
                     className="chip pousse"
                     style={{ whiteSpace: "normal", maxWidth: "100%" }}
-                    title={`${c.typeId}: ${c.title}`}
+                    title={`${plain(c.typeId)}: ${c.title}`}
                   >
-                    {c.typeId}: {c.title}
+                    {plain(c.typeId)}: {c.title}
                   </span>
                 ))}
               </div>
@@ -534,7 +534,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
             <div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
                 <span style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ink-secondary)" }}>
-                  Raw Transcript
+                  Transcript
                 </span>
                 <button
                   type="button"

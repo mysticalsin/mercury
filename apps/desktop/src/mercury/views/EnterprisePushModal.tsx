@@ -6,6 +6,7 @@ import {
   type EnterpriseStatus,
 } from "../api/client";
 import { Modal } from "../components/Modal";
+import { count, plain } from "../words";
 
 export function EnterprisePushModal({
   noteId,
@@ -53,7 +54,7 @@ export function EnterprisePushModal({
       } catch (ex) {
         if (wanted.current !== brainId) return;
         setPreview(null);
-        setErr(ex instanceof Error ? ex.message : "Privacy Firewall preview failed.");
+        setErr(ex instanceof Error ? ex.message : "Could not check what would be sent.");
       } finally {
         if (wanted.current === brainId) setBusy(false);
       }
@@ -82,11 +83,11 @@ export function EnterprisePushModal({
       });
       setCommitted(res);
       say(
-        `Pushed "${noteTitle}" to ${res.targetLabel} (${res.willQueueForReview ? "Waiting review queue" : "Published"} + ${res.createdObjects.length} objects).`,
+        `Sent "${noteTitle}" to ${res.targetLabel}. ${res.willQueueForReview ? "It waits for review." : "It is published."}`,
       );
       onPushed();
     } catch (ex) {
-      setErr(ex instanceof Error ? ex.message : "Push to Enterprise failed.");
+      setErr(ex instanceof Error ? ex.message : "Could not send it.");
     } finally {
       setBusy(false);
     }
@@ -98,14 +99,14 @@ export function EnterprisePushModal({
 
   return (
     <Modal
-      label="Push local note to Rain Enterprise"
+      label="Send to a department"
       width={720}
       testId="lb-enterprise-push-modal"
       onClose={onClose}
     >
       <div className="panel-head">
         <h2 className="panel-title" style={{ fontSize: 17 }}>
-          Confirm Send to Enterprise Brain
+          Check before sending
         </h2>
         <button type="button" className="btn ghost sm icon-only" aria-label="Close" onClick={onClose}>
           <X size={15} />
@@ -118,15 +119,14 @@ export function EnterprisePushModal({
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <CheckCircle2 size={16} />
               <strong>
-                Sent to {committed.targetLabel} Enterprise Brain (
-                {committed.willQueueForReview ? "Queued in Waiting" : "Published"})
+                Sent to {committed.targetLabel} (
+                {committed.willQueueForReview ? "Waiting for review" : "Published"})
               </strong>
             </div>
-            <span className="chip pousse">{committed.createdObjects.length} objects</span>
+            <span className="chip pousse">{count(committed.createdObjects.length, "record")}</span>
           </div>
           <p style={{ margin: 0, fontSize: 13, color: "var(--ink-muted)" }}>
-            {committed.firewall.excludedSegments.length} private passage(s) stayed strictly local inside
-            Mercury Brain on your Mac.
+            {count(committed.firewall.excludedSegments.length, "personal line")} stayed on this computer.
           </p>
           <div style={{ display: "flex", justifyContent: "flex-end" }}>
             <button type="button" className="btn primary sm" onClick={onClose}>
@@ -138,7 +138,7 @@ export function EnterprisePushModal({
         <>
           <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
             <label htmlFor="lb-ent-target" style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>
-              Target Enterprise Brain Department:
+              Department:
             </label>
             <select
               id="lb-ent-target"
@@ -149,7 +149,7 @@ export function EnterprisePushModal({
             >
               {enterprise.targets.map((t) => (
                 <option key={t.brainId} value={t.brainId}>
-                  {t.label} ({t.canDirectPublish ? "Direct" : "Review Queue"})
+                  {t.label} ({t.canDirectPublish ? "publishes directly" : "reviewed first"})
                 </option>
               ))}
             </select>
@@ -160,12 +160,12 @@ export function EnterprisePushModal({
               <div className="item-row">
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13 }}>
                   <ShieldCheck size={15} />
-                  <strong>Routing:</strong>{" "}
-                  {active.willQueueForReview ? "Waiting review queue" : "Direct publish"}
+                  <strong>After you send:</strong>{" "}
+                  {active.willQueueForReview ? "waits for review" : "published directly"}
                 </span>
                 <span className="chip">
-                  {active.firewall.excludedSegments.length} private stripped ·{" "}
-                  {active.structured.records.length} ontology objects
+                  {count(active.firewall.excludedSegments.length, "personal line")} left out ·{" "}
+                  {count(active.structured.records.length, "record")}
                 </span>
               </div>
 
@@ -179,23 +179,23 @@ export function EnterprisePushModal({
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                 <div className="panel-card" style={{ padding: 12, gap: 6 }}>
                   <strong style={{ fontSize: 12, display: "inline-flex", alignItems: "center", gap: 5 }}>
-                    <Lock size={12} /> Stays Local in Mercury Brain ({active.firewall.excludedSegments.length})
+                    <Lock size={12} /> Stays on this computer ({active.firewall.excludedSegments.length})
                   </strong>
                   {active.firewall.excludedSegments.length ? (
                     active.firewall.excludedSegments.map((s, idx) => (
                       <div key={idx} style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-                        <span className="chip">{s.category}</span> {s.excerpt}
+                        <span className="chip">{plain(s.category)}</span> {s.excerpt}
                       </div>
                     ))
                   ) : (
                     <div style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-                      No private passages detected.
+                      No personal lines found.
                     </div>
                   )}
                 </div>
 
                 <div className="panel-card" style={{ padding: 12, gap: 6 }}>
-                  <strong style={{ fontSize: 12 }}>Clean Payload -&gt; {active.targetLabel}</strong>
+                  <strong style={{ fontSize: 12 }}>What {active.targetLabel} will get</strong>
                   <pre className="code-block" style={{ maxHeight: 140, margin: 0 }}>
                     {active.firewall.cleanText}
                   </pre>
@@ -206,7 +206,7 @@ export function EnterprisePushModal({
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                   {active.structured.records.map((r, i) => (
                     <span key={i} className="chip pousse">
-                      {r.typeId}: {r.title}
+                      {plain(r.typeId)}: {r.title}
                     </span>
                   ))}
                 </div>
@@ -220,16 +220,15 @@ export function EnterprisePushModal({
                     onChange={(e) => setAcknowledged(e.target.checked)}
                   />
                   <span>
-                    I reviewed the Privacy Firewall preview ({active.firewall.sensitivityFlags.length}{" "}
-                    sensitivity notice(s)) and confirm sending to {active.targetLabel} Enterprise
-                    Brain.
+                    I read the preview and its {count(active.firewall.sensitivityFlags.length, "warning")}. Send to{" "}
+                    {active.targetLabel}.
                   </span>
                 </label>
               ) : null}
             </div>
           ) : err ? null : (
             <div style={{ fontSize: 13, color: "var(--ink-muted)" }}>
-              Running Privacy Firewall preview against {enterprise.serverUrl}…
+              Checking what would be sent…
             </div>
           )}
 
@@ -241,7 +240,7 @@ export function EnterprisePushModal({
 
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
             <button type="button" className="btn ghost sm" onClick={onClose}>
-              Keep Local
+              Keep it here
             </button>
             <button
               type="button"
@@ -253,7 +252,7 @@ export function EnterprisePushModal({
               <Send size={13} />{" "}
               {busy
                 ? "Sending…"
-                : `Confirm & Send to ${active?.targetLabel ?? "Enterprise Brain"}`}
+                : `Confirm and send to ${active?.targetLabel ?? "Enterprise Brain"}`}
             </button>
           </div>
         </>

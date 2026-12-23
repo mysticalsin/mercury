@@ -79,7 +79,7 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
           <span>
             <strong>Only use models on this computer</strong>
             <span style={{ display: "block", color: "var(--ink-muted)" }}>
-              While this is on, the local server refuses every request to a cloud model.
+              While this is on, Mercury sends nothing to a cloud model.
             </span>
           </span>
           <input
@@ -117,7 +117,7 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
               <option value="ollama">Ollama</option>
               <option value="lmstudio">LM Studio</option>
               <option value="anthropic">Anthropic</option>
-              <option value="custom">Another OpenAI-compatible server</option>
+              <option value="custom">Another server that works like OpenAI</option>
             </select>
           </label>
           {provider !== "rust-local" ? (

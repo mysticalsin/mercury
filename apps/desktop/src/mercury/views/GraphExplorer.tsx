@@ -26,6 +26,7 @@ import {
 } from "../components/ConstellationCanvas";
 import { SourceChip } from "../components/SourceChip";
 import type { BrainMotionMode } from "../places";
+import { count, plain } from "../words";
 
 interface GraphExplorerProps {
   overview: VaultOverview;
@@ -39,17 +40,17 @@ interface GraphExplorerProps {
 type GraphTab = "constellation" | "entities" | "reflect";
 
 const FACT_LAYERS = [
-  { id: "world", label: "World", color: "#E9EEEA" },
-  { id: "experience", label: "Experience", color: "#7BB5C2" },
-  { id: "observation", label: "Observation", color: "#C7DF4E" },
-  { id: "mental_model", label: "Mental Model", color: "#FF9A62" },
+  { id: "world", label: "Knowledge", color: "#E9EEEA" },
+  { id: "experience", label: "Activity", color: "#7BB5C2" },
+  { id: "observation", label: "Pattern", color: "#C7DF4E" },
+  { id: "mental_model", label: "Summary", color: "#FF9A62" },
 ];
 
 const EDGE_LAYERS = [
-  { id: "causal", label: "Causal", color: "#C7DF4E" },
-  { id: "entity", label: "Entity", color: "#7BB5C2" },
-  { id: "semantic", label: "Semantic", color: "#E9EEEA" },
-  { id: "temporal", label: "Temporal", color: "#FF9A62" },
+  { id: "causal", label: "Direct link", color: "#C7DF4E" },
+  { id: "entity", label: "Same name", color: "#7BB5C2" },
+  { id: "semantic", label: "Similar words", color: "#E9EEEA" },
+  { id: "temporal", label: "Close in time", color: "#FF9A62" },
 ];
 
 export function GraphExplorer({
@@ -100,7 +101,7 @@ export function GraphExplorer({
         setSelectedEntity(data.entities[0]);
       }
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not read the knowledge graph");
+      say(ex instanceof Error ? ex.message : "Could not read the mind graph");
     } finally {
       setLoading(false);
     }
@@ -164,10 +165,10 @@ export function GraphExplorer({
       const res = await client.hindsightReflect();
       setPayload(res.graph);
       say(
-        `Hindsight Reflect synthesized ${res.graph.observations.length} observations & ${res.graph.mentalModels.length} mental models locally`,
+        `Updated: ${count(res.graph.observations.length, "pattern")} and ${count(res.graph.mentalModels.length, "summary", "summaries")}`,
       );
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Hindsight Reflect failed");
+      say(ex instanceof Error ? ex.message : "Could not update the summaries");
     } finally {
       setReflecting(false);
     }
@@ -188,7 +189,7 @@ export function GraphExplorer({
           ...payload.labels.attributes,
           {
             key: newLabelKey.trim(),
-            description: "Custom controlled ontology dimension",
+            description: "Your own label group",
             kind: "multi-values",
             values,
           },
@@ -198,9 +199,9 @@ export function GraphExplorer({
       setPayload((prev) => (prev ? { ...prev, labels: res.labels } : prev));
       setNewLabelKey("");
       setNewLabelValues("");
-      say(`Added ontology label group "${newLabelKey.trim()}"`);
+      say(`Added the label group "${newLabelKey.trim()}"`);
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not save ontology labels");
+      say(ex instanceof Error ? ex.message : "Could not save the labels");
     } finally {
       setSavingLabels(false);
     }
@@ -211,11 +212,11 @@ export function GraphExplorer({
     setLinking(key);
     try {
       await client.linkMention(targetId, sourceId);
-      say(`Converted "${matched}" into a canonical [[wikilink]] on disk`);
+      say(`Linked "${matched}"`);
       onRefresh();
       await loadHindsight();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not link mention");
+      say(ex instanceof Error ? ex.message : "Could not add the link");
     } finally {
       setLinking(null);
     }
@@ -225,17 +226,17 @@ export function GraphExplorer({
     <div className="lb-page" data-testid="lb-graph-view">
       <header className="view-header">
         <div>
-          <h1>Hindsight Knowledge Graph</h1>
-          <p className="view-header-sub" style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>
+          <h1>Mind graph</h1>
+          <p className="view-header-sub">
             {payload
-              ? `${payload.nodes.length} memory nodes · ${payload.edges.length} typed edges · ${payload.stats.entityCount} ontology entities · ${payload.stats.layoutMs.toFixed(1)} ms${payload.stats.lockedNotesExcluded > 0 ? ` · ${payload.stats.lockedNotesExcluded} locked excluded` : ""}`
+              ? `${count(payload.nodes.length, "item")} · ${count(payload.edges.length, "link")} · ${count(payload.stats.entityCount, "name")}${payload.stats.lockedNotesExcluded > 0 ? ` · ${count(payload.stats.lockedNotesExcluded, "locked note")} left out` : ""}`
               : loading
-                ? "Building Hindsight cognitive ontology in Rust…"
-                : "Ready"}
+                ? "Reading your notes, meetings and tasks…"
+                : "Nothing to show yet"}
           </p>
         </div>
         <div className="view-header-actions">
-          <div className="seg-tabs" role="tablist" aria-label="Knowledge graph views">
+          <div className="seg-tabs" role="tablist" aria-label="Mind graph views">
             <button
               type="button"
               role="tab"
@@ -243,7 +244,7 @@ export function GraphExplorer({
               className={`seg-tab ${subTab === "constellation" ? "active" : ""}`}
               onClick={() => setSubTab("constellation")}
             >
-              <Network size={13} /> Constellation
+              <Network size={13} /> Map
             </button>
             <button
               type="button"
@@ -252,7 +253,7 @@ export function GraphExplorer({
               className={`seg-tab ${subTab === "entities" ? "active" : ""}`}
               onClick={() => setSubTab("entities")}
             >
-              <Users size={13} /> Entities &amp; Ontology ({payload?.stats.entityCount ?? 0})
+              <Users size={13} /> Names and labels ({payload?.stats.entityCount ?? 0})
             </button>
             <button
               type="button"
@@ -261,7 +262,7 @@ export function GraphExplorer({
               className={`seg-tab ${subTab === "reflect" ? "active" : ""}`}
               onClick={() => setSubTab("reflect")}
             >
-              <Brain size={13} /> Reflect &amp; Models ({payload?.mentalModels.length ?? 0})
+              <Brain size={13} /> Summaries ({payload?.mentalModels.length ?? 0})
             </button>
           </div>
           <button
@@ -271,7 +272,7 @@ export function GraphExplorer({
             onClick={() => void runReflect()}
             data-testid="lb-hindsight-reflect-btn"
           >
-            <Sparkles size={13} /> {reflecting ? "Reflecting…" : "Run Reflect"}
+            <Sparkles size={13} /> {reflecting ? "Updating…" : "Update summaries"}
           </button>
         </div>
       </header>
@@ -284,9 +285,9 @@ export function GraphExplorer({
             style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: 10 }}
           >
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-              <div className="hs-pill-bar" aria-label="Memory network filter">
+              <div className="hs-pill-bar" aria-label="Item type filter">
                 <span style={{ fontSize: 11, fontWeight: 600, color: "var(--ink-muted)", textTransform: "uppercase", marginRight: 2 }}>
-                  Memory
+                  Type
                 </span>
                 {FACT_LAYERS.map((fl) => (
                   <button
@@ -324,20 +325,20 @@ export function GraphExplorer({
                 type="search"
                 className="input"
                 style={{ width: 240, flex: "0 1 240px", height: 32, padding: "4px 10px", fontSize: 12.5, lineHeight: 1.3 }}
-                placeholder="Highlight node or entity…"
+                placeholder="Highlight a word or name…"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
               <select
                 className="select"
                 style={{ width: "auto", minWidth: 190, flex: "0 0 auto", height: 32, padding: "4px 10px", fontSize: 12.5, lineHeight: 1.3 }}
-                aria-label="Color constellation by"
+                aria-label="Color the map by"
                 value={colorMode}
                 onChange={(e) => setColorMode(e.target.value as ConstellationColorMode)}
               >
-                <option value="fact_type">Color: Memory Type</option>
-                <option value="connectivity">Heat: Connectivity</option>
-                <option value="recency">Heat: Recency</option>
+                <option value="fact_type">Color: type</option>
+                <option value="connectivity">Color: number of links</option>
+                <option value="recency">Color: how recent</option>
               </select>
               <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--ink-secondary)", cursor: "pointer", whiteSpace: "nowrap" }}>
                 <input
@@ -345,7 +346,7 @@ export function GraphExplorer({
                   checked={showHulls}
                   onChange={(e) => setShowHulls(e.target.checked)}
                 />
-                Cluster Hulls
+                Outline groups
               </label>
             </div>
           </div>
@@ -362,21 +363,20 @@ export function GraphExplorer({
               onSelectNode={setSelectedNode}
             />
 
-            <aside className="panel-card" aria-label="Ontology node inspector and unlinked bridges">
+            <aside className="panel-card" aria-label="Selected item and missing links">
               {selectedNode ? (
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    <span className="chip pousse">{selectedNode.factType.replace("_", " ")}</span>
-                    <span className="chip">{selectedNode.sourceKind}</span>
-                    <span className="chip">{Math.round(selectedNode.confidence * 100)}% conf</span>
+                    <span className="chip pousse">{plain(selectedNode.factType)}</span>
+                    <span className="chip">{plain(selectedNode.sourceKind)}</span>
                   </div>
                   <h2 className="panel-title">{selectedNode.label}</h2>
                   <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", lineHeight: 1.5 }}>
                     {selectedNode.snippet}
                   </div>
                   <div style={{ fontSize: 11.5, fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}>
-                    Cluster: {selectedNode.clusterLabel} · Proof: {selectedNode.proofCount} · Links:{" "}
-                    {selectedNode.degree}
+                    Group: {selectedNode.clusterLabel} · {count(selectedNode.degree, "link")}
+                    {selectedNode.proofCount > 1 ? ` · based on ${selectedNode.proofCount} items` : ""}
                   </div>
                   {selectedNode.entities.length > 0 ? (
                     <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
@@ -406,14 +406,13 @@ export function GraphExplorer({
                       className="btn primary sm"
                       onClick={() => onOpenNote(selectedNode.sourceId)}
                     >
-                      <FileText size={12} /> Open in Notes Studio
+                      <FileText size={12} /> Open note
                     </button>
                   ) : null}
                 </div>
               ) : (
                 <div style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>
-                  Click any node in the Hindsight Constellation to inspect its cognitive layer,
-                  confidence, ontology entities, and provenance.
+                  Click a dot on the map to see what it is and where it comes from.
                 </div>
               )}
 
@@ -421,11 +420,11 @@ export function GraphExplorer({
 
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <h3 style={{ margin: 0, fontSize: 13.5, fontWeight: 600 }}>
-                  Unlinked Mention Bridges ({overview.unlinked_mentions.length})
+                  Mentions without a link ({overview.unlinked_mentions.length})
                 </h3>
                 {overview.unlinked_mentions.length === 0 ? (
                   <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
-                    Zero unlinked prose mentions remaining.
+                    Every mention is already a link.
                   </p>
                 ) : (
                   <ul className="item-list">
@@ -440,14 +439,14 @@ export function GraphExplorer({
                             type="button"
                             className="btn pousse sm ellipsis-btn"
                             disabled={linking === key}
-                            title={`Convert to [[${m.target_title}]]`}
+                            title={`Turn this mention into a link to ${m.target_title}`}
                             onClick={() =>
                               void linkMention(m.source_note_id, m.target_note_id, m.matched_text)
                             }
                           >
                             <Link2 size={12} aria-hidden style={{ flexShrink: 0 }} />
                             <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                              Link [[{m.target_title}]]
+                              Link to {m.target_title}
                             </span>
                           </button>
                         </li>
@@ -466,7 +465,7 @@ export function GraphExplorer({
         <div className="split" style={{ gridTemplateColumns: "340px minmax(0, 1fr)" }}>
           <section className="panel-card">
             <div className="panel-head">
-              <h2 className="panel-title">Canonical Entities</h2>
+              <h2 className="panel-title">Names</h2>
               <span className="chip pousse">{filteredEntities.length}</span>
             </div>
             <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
@@ -499,7 +498,7 @@ export function GraphExplorer({
                     <div style={{ minWidth: 0 }}>
                       <strong style={{ fontSize: 13 }}>{ent.canonicalName}</strong>
                       <div style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
-                        {ent.entityType} · {ent.coOccurring.length} co-occurring
+                        {ent.entityType} · seen with {count(ent.coOccurring.length, "other name")}
                       </div>
                     </div>
                     <span className="chip">{ent.mentionCount}×</span>
@@ -517,7 +516,7 @@ export function GraphExplorer({
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <span className="chip pousse">{selectedEntity.entityType}</span>
                       <span style={{ fontSize: 11.5, fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}>
-                        {selectedEntity.mentionCount} memories · seen {selectedEntity.firstSeen.slice(0, 10)} →{" "}
+                        Named in {count(selectedEntity.mentionCount, "item")} · {selectedEntity.firstSeen.slice(0, 10)} to{" "}
                         {selectedEntity.lastSeen.slice(0, 10)}
                       </span>
                     </div>
@@ -529,7 +528,7 @@ export function GraphExplorer({
 
                 {selectedEntity.coOccurring.length > 0 ? (
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-                    <span style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>Co-occurs with:</span>
+                    <span style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>Often with:</span>
                     {selectedEntity.coOccurring.map((co) => {
                       const found = entityNamed(co);
                       return found ? (
@@ -544,7 +543,7 @@ export function GraphExplorer({
                 ) : null}
 
                 <h3 style={{ margin: "4px 0 0", fontSize: 13, fontWeight: 600, display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  <Clock size={13} /> Reverse Chronological Memory Timeline
+                  <Clock size={13} /> Where it comes up, newest first
                 </h3>
                 <ul className="item-list">
                   {selectedEntity.memories.map((m) => (
@@ -552,7 +551,7 @@ export function GraphExplorer({
                       <div style={{ display: "flex", justifyContent: "space-between", width: "100%", gap: 8 }}>
                         <strong style={{ fontSize: 13 }}>{m.title}</strong>
                         <div style={{ display: "flex", gap: 5 }}>
-                          <span className="chip">{m.factType}</span>
+                          <span className="chip">{plain(m.factType)}</span>
                           <span className="chip">{m.occurredAt.slice(0, 10)}</span>
                         </div>
                       </div>
@@ -572,18 +571,18 @@ export function GraphExplorer({
               </section>
             ) : null}
 
-            {/* Controlled Ontology Vocabulary (Hindsight entity_labels.py) */}
+            {/* Label groups */}
             <section className="panel-card">
               <div className="panel-head">
                 <h2 className="panel-title">
-                  <Tag size={15} /> Controlled Ontology Vocabulary
+                  <Tag size={15} /> Labels
                 </h2>
-                <span className="chip">{payload.labels.attributes.length} dimensions</span>
+                <span className="chip">{count(payload.labels.attributes.length, "label group")}</span>
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 10 }}>
                 {payload.labels.attributes.map((grp) => (
                   <div key={grp.key} className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 6 }}>
-                    <strong style={{ fontSize: 12.5, fontFamily: "var(--font-mono)" }}>{grp.key}</strong>
+                    <strong style={{ fontSize: 12.5, fontFamily: "var(--font-mono)" }}>{plain(grp.key)}</strong>
                     <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
                       {grp.values.map((v) => (
                         <span key={v.value} className="chip">{v.value}</span>
@@ -594,7 +593,7 @@ export function GraphExplorer({
               </div>
               <div className="fields">
                 <label className="field">
-                  <span className="field-label">New dimension key</span>
+                  <span className="field-label">New group name</span>
                   <input
                     type="text"
                     className="input"
@@ -604,11 +603,11 @@ export function GraphExplorer({
                   />
                 </label>
                 <label className="field">
-                  <span className="field-label">Allowed values (comma separated)</span>
+                  <span className="field-label">Labels, separated by commas</span>
                   <input
                     type="text"
                     className="input"
-                    placeholder="discovery, redline, board_approved"
+                    placeholder="draft, in review, approved"
                     value={newLabelValues}
                     onChange={(e) => setNewLabelValues(e.target.value)}
                   />
@@ -619,7 +618,7 @@ export function GraphExplorer({
                   disabled={savingLabels || !newLabelKey.trim() || !newLabelValues.trim()}
                   onClick={() => void addOntologyGroup()}
                 >
-                  <Plus size={13} /> Add Dimension
+                  <Plus size={13} /> Add label group
                 </button>
               </div>
             </section>
@@ -627,27 +626,24 @@ export function GraphExplorer({
         </div>
       ) : null}
 
-      {/* TAB 3: CARA REFLECT — OBSERVATIONS & MENTAL MODELS */}
+      {/* TAB 3: SUMMARIES AND PATTERNS */}
       {subTab === "reflect" && payload ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           <section className="panel-card">
             <div className="panel-head">
               <div>
                 <h2 className="panel-title">
-                  <Brain size={15} /> Living Mental Models ({payload.mentalModels.length})
+                  <Brain size={15} /> Summaries ({payload.mentalModels.length})
                 </h2>
                 <p style={{ margin: "4px 0 0", fontSize: 12, color: "var(--ink-muted)" }}>
-                  Consolidated beliefs synthesized from World Facts &amp; Experiences with evidence
-                  provenance and contradiction checks.
-                  {payload.stats.lastReflectedAt
-                    ? ` Last reflected ${payload.stats.lastReflectedAt.slice(0, 16).replace("T", " ")}.`
-                    : ""}
+                  One summary for each name that comes up often: how often, what it appears with and open
+                  risks from meetings. No AI model writes them.
                 </p>
               </div>
               <span className="chip">
                 {payload.stats.lastReflectedAt
-                  ? `Reflected ${payload.stats.lastReflectedAt.slice(0, 16).replace("T", " ")}`
-                  : "On-device CARA synthesis"}
+                  ? `Updated ${payload.stats.lastReflectedAt.slice(0, 16).replace("T", " ")}`
+                  : "Made on this computer"}
               </span>
             </div>
 
@@ -667,14 +663,9 @@ export function GraphExplorer({
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", width: "100%", gap: 8 }}>
                     <span className="chip pousse">{mm.domain}</span>
-                    <span className={`chip ${mm.status === "attention" ? "eclaircie" : ""}`}>
-                      {Math.round(mm.confidence * 100)}% confidence
-                    </span>
+                    {mm.status === "attention" ? <span className="chip eclaircie">Open risk</span> : null}
                   </div>
                   <strong style={{ fontSize: 14.5, maxWidth: "100%", overflowWrap: "anywhere" }}>{mm.name}</strong>
-                  <div className="hs-confidence-bar">
-                    <div style={{ width: `${Math.round(mm.confidence * 100)}%` }} />
-                  </div>
                   <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-secondary)", lineHeight: 1.5 }}>
                     {mm.summary}
                   </p>
@@ -715,16 +706,16 @@ export function GraphExplorer({
           <section className="panel-card">
             <div className="panel-head">
               <h2 className="panel-title">
-                <Layers size={15} /> Synthesized Observations ({payload.observations.length})
+                <Layers size={15} /> Patterns ({payload.observations.length})
               </h2>
-              <span className="chip">Proof-backed cross-memory patterns</span>
+              <span className="chip">Names and risks that come up in several places</span>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 10 }}>
               {payload.observations.map((obs) => (
                 <article key={obs.id} className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 6, padding: 12 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", width: "100%", gap: 8 }}>
                     <strong style={{ fontSize: 13.5 }}>{obs.title}</strong>
-                    <span className="chip pousse">{obs.proofCount} proofs</span>
+                    <span className="chip pousse">{count(obs.proofCount, "item")}</span>
                   </div>
                   <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)", lineHeight: 1.45 }}>
                     {obs.text}

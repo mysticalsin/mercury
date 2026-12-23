@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { GraphEdge, GraphNode } from "../api/client";
+import { plain } from "../words";
 
 const NODE_COLORS: Record<string, string> = {
   note: "#E9EEEA",
@@ -230,7 +231,7 @@ export function ForceGraphCanvas({
         >
           <b>{hovered.label}</b>{" "}
           <span style={{ color: "#C7DF4E", fontFamily: "var(--font-mono)", fontSize: 11 }}>
-            [{hovered.kind}]
+            [{plain(hovered.kind)}]
           </span>
           <div style={{ color: "rgba(233, 238, 234, 0.72)", fontSize: 11 }}>{hovered.meta}</div>
         </div>
@@ -243,13 +244,13 @@ export function ForceGraphCanvas({
           <span className="graph-dot" style={{ background: "#FF9A62" }} /> Tasks
         </span>
         <span className="graph-legend-item">
-          <span className="graph-dot" style={{ background: "#C7DF4E" }} /> Orbs
+          <span className="graph-dot" style={{ background: "#C7DF4E" }} /> Automations
         </span>
         <span className="graph-legend-item">
           <span className="graph-dot" style={{ background: "#7BB5C2" }} /> Skills
         </span>
         <span className="graph-legend-item" style={{ color: "#FF9A62" }}>
-          --- Unlinked Mention
+          --- Mention without a link
         </span>
       </div>
     </div>

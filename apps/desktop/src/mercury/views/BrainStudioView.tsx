@@ -26,6 +26,7 @@ import {
   type NeuralNode,
 } from "../components/NeuralBrainCanvas";
 import { type BrainMotionMode, type Place, sourceRoute } from "../places";
+import { count, linkName, plain } from "../words";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 
 type BrainViewMode = "neural" | "orbit" | "matrix";
@@ -77,7 +78,6 @@ export function BrainStudioView({
   const [selected, setSelected] = useState<NeuralNode | null>(null);
   const [dockQuery, setDockQuery] = useState("");
   const [highlightIds, setHighlightIds] = useState<string[]>([]);
-  const [searchMs, setSearchMs] = useState<number | null>(null);
   const [orbitPage, setOrbitPage] = useState(0);
   const [pushModalNote, setPushModalNote] = useState<{ id: string; title: string; body: string } | null>(null);
 
@@ -139,12 +139,11 @@ export function BrainStudioView({
     return { nodes, links };
   }, [allNodes, allLinks, filter]);
 
-  // Real-time Hybrid RRF search-and-fire illumination inside the 3D Brain!
+  // Light up what the search finds while the person types.
   useEffect(() => {
     const q = dockQuery.trim();
     if (!q) {
       setHighlightIds([]);
-      setSearchMs(null);
       return;
     }
     let cancelled = false;
@@ -164,7 +163,6 @@ export function BrainStudioView({
           }
         }
         setHighlightIds(Array.from(matched));
-        setSearchMs(typeof res.elapsedMs === "number" ? res.elapsedMs : null);
       } catch {
         if (!cancelled) setHighlightIds([]);
       }
@@ -215,17 +213,17 @@ export function BrainStudioView({
           <Brain size={18} style={{ color: "var(--pousse)", flexShrink: 0 }} />
           <div>
             <div style={{ fontFamily: "var(--font-display)", fontSize: 16, fontWeight: 600, color: "#ffffff", lineHeight: 1.15 }}>
-              Mercury Living Brain
+              Living brain
             </div>
             <div style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "#90a4ac" }}>
-              {filtered.nodes.length} neurons · {filtered.links.length} synapses ·{" "}
-              {hindsight?.stats.entityCount ?? 0} Hindsight entities · drag to orbit
+              {count(filtered.nodes.length, "item")} · {count(filtered.links.length, "link")} ·{" "}
+              {count(hindsight?.stats.entityCount ?? 0, "name")} · drag to turn
             </div>
           </div>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <div className="seg-tabs" role="tablist" aria-label="Brain visualization mode" style={{ background: "rgba(233, 238, 234, 0.06)", borderColor: "rgba(233, 238, 234, 0.1)" }}>
+          <div className="seg-tabs" role="tablist" aria-label="Brain view" style={{ background: "rgba(233, 238, 234, 0.06)", borderColor: "rgba(233, 238, 234, 0.1)" }}>
             <button
               type="button"
               role="tab"
@@ -233,7 +231,7 @@ export function BrainStudioView({
               className={`seg-tab ${mode === "neural" ? "active" : ""}`}
               onClick={() => setMode("neural")}
             >
-              <Brain size={13} /> Neural 3D
+              <Brain size={13} /> 3D map
             </button>
             <button
               type="button"
@@ -251,7 +249,7 @@ export function BrainStudioView({
               className={`seg-tab ${mode === "matrix" ? "active" : ""}`}
               onClick={() => setMode("matrix")}
             >
-              <LayoutGrid size={13} /> Matrix
+              <LayoutGrid size={13} /> Grid
             </button>
           </div>
 
@@ -263,8 +261,8 @@ export function BrainStudioView({
                   ["note", "Notes"],
                   ["meeting", "Meetings"],
                   ["task", "Tasks"],
-                  ["observation", "Observations"],
-                  ["mental_model", "Models"],
+                  ["observation", "Patterns"],
+                  ["mental_model", "Summaries"],
                 ] as [KindFilter, string][]
               ).map(([k, label]) => (
                 <button
@@ -303,7 +301,7 @@ export function BrainStudioView({
             style={{ background: "rgba(233, 238, 234, 0.08)", color: "#edf2ef", borderColor: "rgba(233, 238, 234, 0.14)" }}
             onClick={() => onNavigate("graph")}
           >
-            <Network size={13} /> Full Hindsight Ontology
+            <Network size={13} /> Open mind graph
           </button>
         </div>
       </header>
@@ -334,14 +332,14 @@ export function BrainStudioView({
               <Search size={15} style={{ color: "var(--pousse)", flexShrink: 0 }} />
               <input
                 type="text"
-                placeholder="Search to fire matching synapses, or press Enter to ask Mercury Brain…"
+                placeholder="Type to light up matches, or press Enter to ask Mercury…"
                 value={dockQuery}
                 onChange={(e) => setDockQuery(e.target.value)}
-                aria-label="Search or ask Mercury Living Brain"
+                aria-label="Search or ask"
               />
               {highlightIds.length > 0 ? (
                 <span className="chip pousse" style={{ flexShrink: 0 }}>
-                  {highlightIds.length} lit{searchMs !== null ? ` · ${searchMs.toFixed(1)}ms` : ""}
+                  {count(highlightIds.length, "match", "matches")}
                 </span>
               ) : null}
               {dockQuery ? (
@@ -350,7 +348,7 @@ export function BrainStudioView({
                   className="btn ghost sm icon-only"
                   style={{ color: "#9eb1b8" }}
                   onClick={() => setDockQuery("")}
-                  aria-label="Clear brain search"
+                  aria-label="Clear search"
                 >
                   <X size={13} />
                 </button>
@@ -359,7 +357,7 @@ export function BrainStudioView({
                 type="submit"
                 className="btn pousse sm"
                 disabled={!dockQuery.trim()}
-                title="Ask Mercury Brain with full citations"
+                title="Ask Mercury. The answer lists its sources."
               >
                 Ask <ArrowRight size={12} />
               </button>
@@ -368,12 +366,12 @@ export function BrainStudioView({
 
           {/* Right-hand Obsidian Peek Drawer */}
           {selected ? (
-            <aside className="brain-drawer" aria-label="Selected neuron inspector">
+            <aside className="brain-drawer" aria-label="Selected item">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  <span className="chip pousse">{selected.kind.replace("_", " ")}</span>
+                  <span className="chip pousse">{plain(selected.kind)}</span>
                   {selected.factType && selected.factType !== selected.kind ? (
-                    <span className="chip">{selected.factType.replace("_", " ")}</span>
+                    <span className="chip">{plain(selected.factType)}</span>
                   ) : null}
                 </div>
                 <button
@@ -381,7 +379,7 @@ export function BrainStudioView({
                   className="btn ghost sm icon-only"
                   style={{ color: "#b6c7cc" }}
                   onClick={() => setSelected(null)}
-                  aria-label="Close peek drawer"
+                  aria-label="Close details"
                 >
                   <X size={14} />
                 </button>
@@ -391,7 +389,7 @@ export function BrainStudioView({
                 {selected.label}
               </h2>
               <div style={{ fontSize: 11.5, fontFamily: "var(--font-mono)", color: "#8ba0a7" }}>
-                Region: {selected.cluster} · {selected.degree} synapse{selected.degree === 1 ? "" : "s"}
+                Group: {selected.cluster} · {count(selected.degree, "link")}
               </div>
 
               <div
@@ -418,15 +416,15 @@ export function BrainStudioView({
                     className="btn pousse sm"
                     onClick={() => onOpenNote(selected.sourceId)}
                   >
-                    <FileText size={12} /> Open in Notes Studio
+                    <FileText size={12} /> Open note
                   </button>
                 ) : selected.kind === "meeting" ? (
                   <button type="button" className="btn pousse sm" onClick={() => go(sourceRoute("meeting", selected.sourceId) as string)}>
-                    Open Meeting
+                    Open meeting
                   </button>
                 ) : selected.kind === "task" ? (
                   <button type="button" className="btn pousse sm" onClick={() => onNavigate("tasks")}>
-                    Open Task
+                    Open tasks
                   </button>
                 ) : null}
 
@@ -436,7 +434,7 @@ export function BrainStudioView({
                   style={{ background: "rgba(233, 238, 234, 0.08)", color: "#edf2ef", borderColor: "rgba(233, 238, 234, 0.14)" }}
                   onClick={() => onAskMind(`Tell me everything connected to ${selected.label}`)}
                 >
-                  <Bot size={12} /> Ask Mind
+                  <Bot size={12} /> Ask about this
                 </button>
 
                 {selectedFullNote && !selectedFullNote.locked ? (
@@ -452,13 +450,13 @@ export function BrainStudioView({
                           body: selectedFullNote.body,
                         });
                       } else {
-                        say("Everything stays local on this device until you connect Enterprise Brain and confirm.");
+                        say("Connect Enterprise Brain first. Nothing is sent until you confirm.");
                         onNavigate("gateway");
                       }
                     }}
-                    title="Inspect Privacy Firewall diff and explicitly confirm before anything leaves this device"
+                    title="You check what will be sent and confirm before anything leaves this computer"
                   >
-                    <Building2 size={12} /> Enterprise Brain
+                    <Building2 size={12} /> Send to a department
                   </button>
                 ) : null}
               </div>
@@ -467,11 +465,11 @@ export function BrainStudioView({
 
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 <span style={{ fontSize: 11.5, fontWeight: 600, color: "#9eb1b8", textTransform: "uppercase", letterSpacing: "0.05em" }}>
-                  Connected Synapses ({selectedNeighbors.length})
+                  Linked items ({selectedNeighbors.length})
                 </span>
                 {selectedNeighbors.length === 0 ? (
                   <span style={{ fontSize: 12, color: "#7f949b" }}>
-                    No direct synapses yet. Add a [[wikilink]] or run Hindsight Reflect.
+                    No links yet. To link a note, type its title between double square brackets.
                   </span>
                 ) : (
                   selectedNeighbors.map(({ node, edgeKind }) => (
@@ -484,7 +482,7 @@ export function BrainStudioView({
                     >
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
                         <strong style={{ fontSize: 12.5 }}>{node.label}</strong>
-                        <span className="chip" style={{ fontSize: 10 }}>{edgeKind}</span>
+                        <span className="chip" style={{ fontSize: 10 }}>{linkName(edgeKind)}</span>
                       </div>
                     </button>
                   ))
@@ -494,7 +492,7 @@ export function BrainStudioView({
           ) : null}
         </div>
       ) : mode === "orbit" ? (
-        /* Signature Orbit View (Mind.tsx DNA: glowing neural sphere flanked by clickable memory cards) */
+        /* Orbit: the sphere with four note cards around it */
         <div className="brain-orbit-stage">
           <div className="brain-orbit-grid">
             {orbitSlice[0] ? (
@@ -537,7 +535,7 @@ export function BrainStudioView({
                   className="btn sm"
                   style={{ background: "rgba(233,238,234,0.08)", color: "#edf2ef", borderColor: "rgba(233,238,234,0.14)" }}
                   onClick={() => setOrbitPage((p) => (p - 1 + orbitTotalPages) % orbitTotalPages)}
-                  aria-label="Previous orbiting memories"
+                  aria-label="Previous notes"
                 >
                   <ChevronLeft size={14} />
                 </button>
@@ -549,7 +547,7 @@ export function BrainStudioView({
                   className="btn sm"
                   style={{ background: "rgba(233,238,234,0.08)", color: "#edf2ef", borderColor: "rgba(233,238,234,0.14)" }}
                   onClick={() => setOrbitPage((p) => (p + 1) % orbitTotalPages)}
-                  aria-label="Next orbiting memories"
+                  aria-label="Next notes"
                 >
                   <ChevronRight size={14} />
                 </button>
@@ -602,10 +600,10 @@ export function BrainStudioView({
                 }}
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                  <span className="chip pousse">{n.kind.replace("_", " ")}</span>
+                  <span className="chip pousse">{plain(n.kind)}</span>
                   <span style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "#8ba0a7" }}>
                     <Sparkles size={10} style={{ verticalAlign: "-1px", marginRight: 3 }} />
-                    {n.degree} links
+                    {count(n.degree, "link")}
                   </span>
                 </div>
                 <strong style={{ fontSize: 14 }}>{n.label}</strong>

@@ -820,10 +820,10 @@ describe("Mercury section", () => {
   it("opens the Living brain, lights what a search finds and remembers the motion setting", async () => {
     open("graph/brain");
     expect(await screen.findByTestId("lb-brain-studio")).toBeInTheDocument();
-    expect(screen.getByText("Mercury Living Brain")).toBeInTheDocument();
+    expect(screen.getByText("Living brain")).toBeInTheDocument();
 
     fireEvent.change(screen.getByPlaceholderText(/ask/i), { target: { value: "dora" } });
-    expect(await screen.findByText(/lit · 0\.4ms/)).toBeInTheDocument();
+    expect(await screen.findByText(/^\d+ match(es)?$/)).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Motion"), { target: { value: "reduced" } });
     expect(screen.getByLabelText("Motion")).toHaveValue("reduced");
@@ -916,7 +916,7 @@ describe("Mercury section", () => {
     expect(await screen.findByText("Apple Notes")).toBeInTheDocument();
     expect(document.querySelector('[data-brand-logo="apple_notes"]')).not.toBeNull();
 
-    fireEvent.click(screen.getByRole("tab", { name: /mcp clients/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /ai apps/i }));
     expect(await screen.findByText("Claude Desktop")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Show tools for assistants" }));
     await waitFor(() => {
@@ -1003,7 +1003,7 @@ describe("Mercury section", () => {
 
   it("captures a link and answers a question with citations", async () => {
     open("graph/ask");
-    expect(await screen.findByText("Your Mind, Sovereign on Disk")).toBeInTheDocument();
+    expect(await screen.findByText("Ask about your work")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: /link/i }));
     fireEvent.change(screen.getByTestId("lb-capture-link-url"), {
@@ -1023,20 +1023,21 @@ describe("Mercury section", () => {
     fireEvent.click(screen.getByTestId("lb-mind-ask-submit"));
 
     expect(await screen.findByText(/Protect 42% gross margin/i)).toBeInTheDocument();
-    expect(screen.getByText(/search_local_mind/i)).toBeInTheDocument();
+    expect(screen.getByText(/returned 1 match/i)).toBeInTheDocument();
+    expect(screen.queryByText(/search_local_mind/i)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "New chat" }));
-    expect(screen.queryByText(/search_local_mind/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/returned 1 match/i)).not.toBeInTheDocument();
     expect(screen.getByTestId("lb-mind-ask-input")).toHaveFocus();
   });
 
   it("draws the knowledge graph, its entities and ontology, and reflects", async () => {
     open("graph");
     expect(await screen.findByTestId("lb-graph-view")).toBeInTheDocument();
-    expect(screen.getByText("Hindsight Knowledge Graph")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Mind graph" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: /entities & ontology/i }));
-    expect(await screen.findByText("Controlled Ontology Vocabulary")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: /names and labels/i }));
+    expect(await screen.findByText("Labels")).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("lb-hindsight-reflect-btn"));
     await waitFor(() => {
@@ -1054,7 +1055,7 @@ describe("Mercury section", () => {
     expect(await screen.findByTestId("lb-local-firewall-sandbox")).toBeInTheDocument();
     expect(await screen.findByText(/Blocked secrets: anthropic_key/i)).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText(/Rain Personal Access Token/i), {
+    fireEvent.change(screen.getByLabelText("Access token"), {
       target: { value: `sec_pat_demo.${"a".repeat(48)}` },
     });
     fireEvent.click(screen.getByTestId("lb-enterprise-signin-btn"));
@@ -1076,7 +1077,7 @@ describe("Mercury section", () => {
 
     fireEvent.click(screen.getByTestId("lb-enterprise-confirm-btn"));
     expect(await screen.findByTestId("lb-enterprise-push-done")).toBeInTheDocument();
-    expect(screen.getByText(/Queued in Waiting/i)).toBeInTheDocument();
+    expect(screen.getByText(/Waiting for review/i)).toBeInTheDocument();
   });
 
   it("ticks a checklist in Notes and puts the open note in the address", async () => {
@@ -1160,6 +1161,34 @@ describe("Mercury section", () => {
     expect(box()).toHaveValue("");
   });
 
+  it("keeps the new question and the start of its answer in view, and shortens long source names", async () => {
+    const long = "Minutes of the long planning meeting about moving every team to the new floor next spring";
+    const asked = { id: "q1", role: "user", text: "When do we move?", createdAt: "2026-12-20T00:00:00Z", citations: [], toolCalls: [] };
+    const reply = { id: "a1", role: "assistant", text: "We move in spring.", createdAt: "2026-12-20T00:00:00Z", citations: [{ index: 1, kind: "note", id: "n1", title: long, source: "Notes/Move.md", excerpt: "spring" }], toolCalls: [] };
+    const thread = { id: "chat_s", title: "Move", updatedAt: "2026-12-20T00:00:00Z", messages: [asked, reply] };
+    answer({ "POST /api/agent/ask": () => ({ ok: true, thread, reply }) });
+    const scrolled: [string, unknown][] = [];
+    const before = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element, how?: boolean | ScrollIntoViewOptions) {
+      scrolled.push([this.textContent ?? "", how]);
+    };
+    try {
+      open("graph/ask");
+      fireEvent.change(await screen.findByTestId("lb-mind-ask-input"), { target: { value: asked.text } });
+      fireEvent.click(screen.getByTestId("lb-mind-ask-submit"));
+      await screen.findByText("We move in spring.");
+      // The question goes last, so it stays in view when both do not fit. Nothing else is scrolled.
+      await waitFor(() => expect(scrolled.length).toBeGreaterThanOrEqual(2));
+      const [answered, question] = scrolled.slice(-2);
+      expect(answered[0]).toContain("We move in spring.");
+      expect(question[0]).toContain(asked.text);
+      expect(scrolled.every(([text, how]) => text !== "" && JSON.stringify(how) === '{"block":"nearest"}')).toBe(true);
+      expect(screen.getByRole("button", { name: `[1] ${long}` })).toHaveStyle({ maxWidth: "100%", textOverflow: "ellipsis" });
+    } finally {
+      Element.prototype.scrollIntoView = before;
+    }
+  });
+
   it("shows the start of a long conversation title", async () => {
     const title = "When does the harbour lease of the northern quay end this year?";
     answer({ "GET /api/agent/threads": () => ({ threads: [{ id: "chat_1", title, updatedAt: "2026-12-20T00:00:00Z", messages: [] }] }) });
@@ -1177,7 +1206,7 @@ describe("Mercury section", () => {
     const host = open("tasks");
     expect(await screen.findByText("Verify DORA pricing floor")).toBeInTheDocument();
     act(() => host.go("automations"));
-    expect(await screen.findByRole("region", { name: "Immutable Orb Run Receipts" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Run history" })).toBeInTheDocument();
   });
 
   it("shows the files of an automation as they are now, and closes them with it", async () => {
@@ -1194,8 +1223,8 @@ describe("Mercury section", () => {
       },
     });
     open("automations");
-    fireEvent.click(await screen.findByRole("button", { name: /Inspect/ }));
-    const files = screen.getByRole("region", { name: "Orb Markdown Inspector" });
+    fireEvent.click(await screen.findByRole("button", { name: /Show files/ }));
+    const files = screen.getByRole("region", { name: "Automation files" });
     fireEvent.click(screen.getByRole("button", { name: "Pause" }));
     await waitFor(() => expect(files).toHaveTextContent("Learned something new"));
     fireEvent.click(screen.getByRole("button", { name: "Delete Graph Weaver" }));
@@ -1229,7 +1258,7 @@ describe("Mercury section", () => {
 
   describe("a note being written", () => {
     const [note, ...others] = MOCK_OVERVIEW.notes;
-    const page = () => screen.getByPlaceholderText(/Write Markdown/);
+    const page = () => screen.getByPlaceholderText(/Write here/);
     const write = (body: string) => fireEvent.change(page(), { target: { value: body } });
     let stored = note;
 
@@ -1437,10 +1466,10 @@ describe("Mercury section", () => {
   it("keeps half-written meetings, questions, captures and tasks while another page is open", async () => {
     const host = open("tasks");
     const drafts: [string, () => HTMLElement][] = [
-      ["tasks", () => screen.getByPlaceholderText(/Add a local/)],
+      ["tasks", () => screen.getByPlaceholderText("What needs doing?")],
       ["graph/ask", () => screen.getByTestId("lb-mind-ask-input")],
       ["graph/ask", () => screen.getByPlaceholderText("Title (optional)")],
-      ["graph/ask", () => screen.getByPlaceholderText(/Capture a thought/)],
+      ["graph/ask", () => screen.getByPlaceholderText(/Write a thought/)],
       ["meetings", () => screen.getByTestId("lb-meeting-title-input")],
       ["meetings", () => screen.getByTestId("lb-meeting-transcript-input")],
     ];
@@ -1500,9 +1529,9 @@ describe("Mercury section", () => {
     fireEvent.click(await screen.findByTestId("lb-new-meeting-btn"));
     const box = screen.getByTestId("lb-meeting-transcript-input");
     fireEvent.change(box, { target: { value: "" } });
-    expect(screen.getByRole("button", { name: "Sample" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use sample" })).toBeInTheDocument();
     fireEvent.change(box, { target: { value: "My own notes" } });
-    expect(screen.queryByRole("button", { name: "Sample" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Use sample" })).not.toBeInTheDocument();
     fireEvent.change(box, { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   });
@@ -1573,7 +1602,7 @@ describe("Mercury section", () => {
     const [entity] = MOCK_HINDSIGHT.entities;
     answer({ "GET /api/hindsight/graph": () => ({ ...MOCK_HINDSIGHT, entities: [{ ...entity, coOccurring: ["Unknown Ltd", "Frankfurt Bank"] }] }) });
     open("graph");
-    fireEvent.click(await screen.findByRole("tab", { name: /entities & ontology/i }));
+    fireEvent.click(await screen.findByRole("tab", { name: /names and labels/i }));
     expect((await screen.findByText("Unknown Ltd")).tagName).toBe("SPAN");
     expect(screen.getAllByText("Frankfurt Bank").some((el) => el.tagName === "BUTTON")).toBe(true);
   });
@@ -1657,7 +1686,7 @@ describe("Mercury section", () => {
       fireEvent.click(await screen.findByRole("checkbox", { name: /One/ }));
       const send = screen.getByRole("button", { name: /2\. Confirm/ });
       expect(send).toBeDisabled();
-      fireEvent.click(screen.getByRole("button", { name: "1. Preview Firewall" }));
+      fireEvent.click(screen.getByRole("button", { name: "1. Check items" }));
       await waitFor(() => expect(send).toBeEnabled());
       expect(screen.getByText(/check: Health/)).toBeInTheDocument();
       fireEvent.click(screen.getByRole("checkbox", { name: /Two/ }));
