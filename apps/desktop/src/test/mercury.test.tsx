@@ -12,6 +12,7 @@ import type {
 import * as audio from "../mercury/audio";
 import { keep } from "../mercury/kept";
 import { type Host, Section } from "../mercury/Section";
+import { ConnectionsView } from "../mercury/views/ConnectionsView";
 import styles from "../mercury/styles/rain.css?raw";
 
 const MOCK_OVERVIEW: VaultOverview = {
@@ -1513,6 +1514,61 @@ describe("Mercury section", () => {
       expect(host.say).toHaveBeenLastCalledWith(`Locked "${note.title}" again`);
       expect(sent("/api/notes/note-dora/lock")).toEqual([]);
     });
+
+    it("forgets the unsaved words of an opened locked note when the page is left, and says so before", async () => {
+      stored = { ...note, locked: true, body: "[Locked Note]" };
+      answer({
+        "POST /api/notes/note-dora/unlock": () => ({ ok: true, note: { ...stored, body: "The secret" } }),
+      });
+      const host = open("notes");
+      const unlock = async () => {
+        fireEvent.click(await screen.findByTestId("lb-unlock-note-btn"));
+        fireEvent.change(screen.getByPlaceholderText(/Passphrase/), { target: { value: "open sesame now" } });
+        fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      };
+      await unlock();
+      write("The secret, and more");
+      expect(screen.getByText(/Unsaved changes are lost if you leave this page/)).toBeInTheDocument();
+      const card = (at: number) => fireEvent.click(document.querySelectorAll(".note-list-card")[at] as HTMLElement);
+      card(1);
+      card(0);
+      expect(page()).toHaveValue("The secret, and more");
+
+      act(() => host.go("tasks"));
+      act(() => host.go("notes"));
+      await unlock();
+      expect(page()).toHaveValue("The secret");
+    });
+
+    it("keeps words typed before a lock made elsewhere when the page is left while it is opening", async () => {
+      let opening: Promise<void> | undefined;
+      answer({
+        "POST /api/notes/note-dora/unlock": async () => {
+          await opening;
+          return { ok: true, note: { ...stored, body: "The secret" } };
+        },
+      });
+      const host = open("notes");
+      await waitFor(() => expect(page()).toHaveValue(note.body));
+      write("Typed before the lock");
+      stored = { ...note, locked: true, body: "[Locked Note]" };
+      act(() => host.go("tasks"));
+      act(() => host.go("notes"));
+      const unlock = async () => {
+        fireEvent.click(await screen.findByTestId("lb-unlock-note-btn"));
+        fireEvent.change(screen.getByPlaceholderText(/Passphrase/), { target: { value: "open sesame now" } });
+        fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+      };
+      let answered = () => {};
+      opening = new Promise<void>((resolve) => (answered = resolve));
+      await unlock();
+      act(() => host.go("tasks"));
+      await act(async () => answered());
+      act(() => host.go("notes"));
+      await unlock();
+      await waitFor(() => expect(page()).toHaveValue("Typed before the lock"));
+    });
   });
 
   it("keeps half-written meetings, questions, captures and tasks while another page is open", async () => {
@@ -1541,6 +1597,157 @@ describe("Mercury section", () => {
     fireEvent.click(screen.getByTestId("lb-new-meeting-btn"));
     expect(screen.getByTestId("lb-meeting-transcript-input")).toHaveValue("Half a thought");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  });
+
+  it("keeps what is typed in one vault folder out of the next one", async () => {
+    let folder = "/Users/rainmaker/Mercury";
+    answer({ "GET /api/overview": () => ({ ...MOCK_OVERVIEW, workspace_path: folder }) });
+    const host = open("tasks");
+    await screen.findByText("Verify DORA pricing floor");
+    const boxes: [string, () => HTMLElement][] = [
+      ["tasks", () => screen.getByPlaceholderText("What needs doing?")],
+      ["graph/ask", () => screen.getByTestId("lb-mind-ask-input")],
+      ["graph/ask", () => screen.getByPlaceholderText("Title (optional)")],
+      ["meetings", () => screen.getByTestId("lb-meeting-title-input")],
+      ["notes", () => screen.getByPlaceholderText(/Write here/)],
+    ];
+    const visit = (route: string) => {
+      act(() => host.go("notes/vault"));
+      act(() => host.go(route));
+      if (route === "meetings" && screen.queryByTestId("lb-new-meeting-btn")) fireEvent.click(screen.getByTestId("lb-new-meeting-btn"));
+    };
+    for (const [route, box] of boxes) {
+      visit(route);
+      fireEvent.change(box(), { target: { value: `Only for A on ${route}` } });
+    }
+    visit("notes");
+    fireEvent.click(screen.getByTestId("lb-new-note-btn"));
+    fireEvent.change(screen.getByRole("textbox", { name: "Note title" }), { target: { value: "New in A" } });
+
+    folder = "/Users/rainmaker/Other";
+    for (const [route, box] of boxes) {
+      visit(route);
+      await waitFor(() => expect((box() as HTMLInputElement).value).not.toContain("Only for A"));
+      expect(screen.queryByDisplayValue("New in A")).not.toBeInTheDocument();
+    }
+
+    folder = "/Users/rainmaker/Mercury";
+    for (const [route, box] of boxes.slice(0, -1)) {
+      visit(route);
+      await waitFor(() => expect(box()).toHaveValue(`Only for A on ${route}`));
+    }
+    visit("notes");
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Note title" })).toHaveValue("New in A"));
+  });
+
+  it("keeps a typed link and the owner and date of a new task while another page is open", async () => {
+    const host = open("tasks");
+    await screen.findByText("Verify DORA pricing floor");
+    const away = (route: string) => {
+      act(() => host.go("notes"));
+      act(() => host.go(route));
+    };
+    fireEvent.change(screen.getByPlaceholderText("Who does it"), { target: { value: "Sam" } });
+    fireEvent.change(screen.getByLabelText("Due date"), { target: { value: "2026-12-30" } });
+    away("tasks");
+    expect(screen.getByPlaceholderText("Who does it")).toHaveValue("Sam");
+    expect(screen.getByLabelText("Due date")).toHaveValue("2026-12-30");
+
+    const linkTab = () => fireEvent.click(screen.getByRole("tab", { name: "Link" }));
+    away("graph/ask");
+    linkTab();
+    fireEvent.change(screen.getByTestId("lb-capture-link-url"), { target: { value: "example.com/a" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Note about the link" }), { target: { value: "Read it" } });
+    away("graph/ask");
+    linkTab();
+    expect(screen.getByTestId("lb-capture-link-url")).toHaveValue("example.com/a");
+    expect(screen.getByRole("textbox", { name: "Note about the link" })).toHaveValue("Read it");
+  });
+
+  it("puts the chosen meeting in the address, so that a link to another one works again", async () => {
+    const [first] = MOCK_OVERVIEW.meetings;
+    const second = { ...first, id: "mtg-2", title: "Second Sync", risks: ["Movers are not booked"] };
+    answer({ "GET /api/overview": () => ({ ...MOCK_OVERVIEW, meetings: [first, second] }) });
+    const host = open("meetings/open:mtg-1");
+    host.open.mockImplementation((id: string | null) => host.go(id ? `meetings/open:${id}` : "meetings"));
+    fireEvent.click(await screen.findByRole("button", { name: /Second Sync/ }));
+    expect(host.open).toHaveBeenLastCalledWith("mtg-2");
+    act(() => host.go("meetings/open:mtg-1"));
+    expect(screen.getByText("German legal review timing")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("lb-new-meeting-btn"));
+    expect(host.open).toHaveBeenLastCalledWith(null);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(host.open).toHaveBeenLastCalledWith("mtg-1");
+  });
+
+  describe("privacy settings", () => {
+    const SERVER = { storageMode: "enterprise_connected", modelMode: "cloud_enabled", mcpSafeAppendOnly: true };
+    const assistants = () => screen.getByRole("checkbox", { name: /Assistants can add notes and tasks/ });
+    const connections = () =>
+      render(<ConnectionsView initialSection="mcp" onRefresh={vi.fn()} onOpenSettings={vi.fn()} say={vi.fn()} />);
+    let now = SERVER;
+    let readable = true;
+    const posted = () =>
+      vi
+        .mocked(globalThis.fetch)
+        .mock.calls.filter(([url, init]) => url === "/api/privacy" && init?.method === "POST")
+        .map(([, init]) => JSON.parse(String(init?.body)));
+
+    beforeEach(() => {
+      now = SERVER;
+      readable = true;
+      answer({
+        "GET /api/privacy": () => (readable ? now : new Response("{}", { status: 500 })),
+        "POST /api/privacy": (init) => ({ ok: true, privacy: JSON.parse(String(init?.body)) }),
+      });
+    });
+
+    it("does not let the assistants switch work before the settings are known", async () => {
+      answer({ "GET /api/privacy": () => new Promise(() => {}) });
+      connections();
+      expect(assistants()).toBeDisabled();
+      fireEvent.click(assistants());
+      await act(async () => {});
+      expect(posted()).toEqual([]);
+    });
+
+    it("says that the settings could not be read, and changes nothing", async () => {
+      readable = false;
+      connections();
+      expect(await screen.findByText(/privacy settings could not be read/)).toBeInTheDocument();
+      expect(assistants()).toBeDisabled();
+      expect(posted()).toEqual([]);
+    });
+
+    it("keeps the assistants switch working when something else on the page cannot be read", async () => {
+      answer({ "GET /api/connect/status": () => new Response("{}", { status: 500 }) });
+      connections();
+      await waitFor(() => expect(assistants()).toBeEnabled());
+      expect(screen.queryByText(/privacy settings could not be read/)).not.toBeInTheDocument();
+    });
+
+    it("changes only the assistants switch, on top of what the server has now", async () => {
+      connections();
+      await waitFor(() => expect(assistants()).toBeEnabled());
+      now = { ...SERVER, modelMode: "on_device_only" };
+      fireEvent.click(assistants());
+      await waitFor(() => expect(posted()).toEqual([{ ...now, mcpSafeAppendOnly: false }]));
+    });
+
+    it("changes only the model switch, on top of what the server has now", async () => {
+      const host = open("connections/models");
+      const lock = await screen.findByRole("switch", { name: /Only use models on this computer/ });
+      now = { ...SERVER, mcpSafeAppendOnly: false };
+      fireEvent.click(lock);
+      await waitFor(() => expect(posted()).toEqual([{ ...now, modelMode: "on_device_only" }]));
+
+      readable = false;
+      vi.mocked(globalThis.fetch).mockClear();
+      fireEvent.click(screen.getByRole("switch", { name: /Only use models on this computer/ }));
+      await waitFor(() => expect(host.say).toHaveBeenLastCalledWith(expect.stringMatching(/nothing was changed/)));
+      expect(posted()).toEqual([]);
+    });
   });
 
   it("never dictates through the browser, and offers a speech model when none is installed", async () => {

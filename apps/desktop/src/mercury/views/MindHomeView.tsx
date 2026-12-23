@@ -97,8 +97,8 @@ export function MindHomeView({
   const [captureTab, setCaptureTab] = useState<CaptureTab>("note");
   const [captureTitle, setCaptureTitle] = useKept("capture.title");
   const [captureBody, setCaptureBody] = useKept("capture.body");
-  const [linkUrl, setLinkUrl] = useState("");
-  const [linkNote, setLinkNote] = useState("");
+  const [linkUrl, setLinkUrl] = useKept("capture.link");
+  const [linkNote, setLinkNote] = useKept("capture.linkNote");
   const [capturing, setCapturing] = useState(false);
 
   const messages = useRef<HTMLDivElement>(null);

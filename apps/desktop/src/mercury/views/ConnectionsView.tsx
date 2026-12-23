@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
+  changePrivacy,
   client,
   type ConnectStatus,
   type ConnectorDescriptor,
@@ -81,11 +82,8 @@ export function ConnectionsView({
   const [mcpToken, setMcpToken] = useState("");
   const [addingMcp, setAddingMcp] = useState(false);
 
-  const [privacy, setPrivacy] = useState<PrivacySettings>({
-    storageMode: "this_mac",
-    modelMode: "on_device_only",
-    mcpSafeAppendOnly: true,
-  });
+  // Undefined until the server has said, null if it could not be read. The switch works only once it is read.
+  const [privacy, setPrivacy] = useState<PrivacySettings | null>();
 
   const [status, setStatus] = useState<ConnectStatus | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -94,12 +92,13 @@ export function ConnectionsView({
   const pollRef = useRef<number | null>(null);
 
   const load = async (done?: string) => {
+    // Read on its own, so that another failure on this page does not leave the switch off.
+    void client.privacy().then(setPrivacy, () => setPrivacy((now) => now ?? null));
     try {
-      const [oauthRes, connRes, mcpRes, privRes, stRes] = await Promise.all([
+      const [oauthRes, connRes, mcpRes, stRes] = await Promise.all([
         client.oauthProviders().catch(() => ({ providers: [], apps: { families: [] } })),
         client.connectors(),
         client.customMcpList(),
-        client.privacy(),
         client.connectStatus(),
       ]);
       setLoadError(null);
@@ -107,7 +106,6 @@ export function ConnectionsView({
       setConnectors(connRes.connectors);
       setPlatform(connRes.platform);
       setCustomServers(mcpRes.servers);
-      setPrivacy(privRes);
       setStatus(stRes);
       if (done) say(done);
     } catch (ex) {
@@ -320,9 +318,9 @@ export function ConnectionsView({
   };
 
   const toggleSafeMcp = async () => {
+    if (!privacy) return;
     try {
-      const next = { ...privacy, mcpSafeAppendOnly: !privacy.mcpSafeAppendOnly };
-      const res = await client.setPrivacy(next);
+      const res = await changePrivacy({ mcpSafeAppendOnly: !privacy.mcpSafeAppendOnly });
       setPrivacy(res.privacy);
       say(
         res.privacy.mcpSafeAppendOnly
@@ -706,13 +704,19 @@ export function ConnectionsView({
             <label style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, cursor: "pointer", color: "var(--ink-secondary)" }}>
               <input
                 type="checkbox"
-                checked={privacy.mcpSafeAppendOnly}
+                checked={Boolean(privacy?.mcpSafeAppendOnly)}
+                disabled={!privacy}
                 onChange={() => void toggleSafeMcp()}
               />
               <Shield size={13} />
               <span>Assistants can add notes and tasks but cannot change existing ones</span>
             </label>
           </div>
+          {privacy === null ? (
+            <p role="alert" style={{ margin: 0, fontSize: 12.5 }}>
+              The privacy settings could not be read, so this box may not show what is set. Nothing was changed.
+            </p>
+          ) : null}
 
           {mcpToolNames ? (
             <section className="panel-card" style={{ padding: 12 }}>

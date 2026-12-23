@@ -77,7 +77,7 @@ function showAlerts({alerts,preferences,unreadCount}) {
   if(preferences.enabled && preferences.desktopNotifications && window.Notification?.permission==='granted')
     for(const alert of alerts.filter(a=>a.severity==='critical' && !told.has(a.id))) {
       told.add(alert.id)
-      new Notification('Mercury: '+alert.title,{body:alert.detail})
+      new Notification('Mercury: '+alert.title,{body:alert.detail,tag:'alert:'+alert.id})
     }
   if(unread===unreadCount)return
   unread=unreadCount

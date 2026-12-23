@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  changePrivacy as savePrivacy,
   client,
   type EnterpriseStatus,
   type PrivacySettings,
@@ -7,6 +8,7 @@ import {
   type ProactiveAlertsPayload,
   type VaultOverview,
 } from "./api/client";
+import { openFolder } from "./kept";
 import { type BrainMotionMode, type Place, places } from "./places";
 import { AlertsView } from "./views/AlertsView";
 import { BrainStudioView } from "./views/BrainStudioView";
@@ -105,7 +107,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
   const changePrivacy = async (patch: Partial<PrivacySettings>, done: string) => {
     if (!privacy) return;
     try {
-      const saved = await client.setPrivacy({ ...privacy, ...patch });
+      const saved = await savePrivacy(patch);
       setPrivacy(saved.privacy);
       say(done);
     } catch (ex) {
@@ -172,6 +174,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
     );
   }
 
+  openFolder(overview.workspace_path);
   const shared = { overview, onRefresh: refresh, say };
   const body = () => {
     switch (page) {
@@ -184,6 +187,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
             enterprise={enterprise}
             onSetupSpeech={host.speechSetup}
             openId={item}
+            onOpen={host.open}
           />
         );
       case "tasks":
@@ -265,5 +269,10 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
         return <NotesStudio {...shared} selectedNoteId={item} onSelectNote={host.open} />;
     }
   };
-  return <div className={`lb-scroll${FLUSH.includes(page) ? " flush" : ""}`}>{body()}</div>;
+  // Another vault folder starts every page afresh.
+  return (
+    <div key={overview.workspace_path} className={`lb-scroll${FLUSH.includes(page) ? " flush" : ""}`}>
+      {body()}
+    </div>
+  );
 }

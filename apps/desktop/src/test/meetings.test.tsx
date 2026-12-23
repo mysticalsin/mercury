@@ -2,7 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keep, keptText } from "../mercury/kept";
-import { recorder, reset, snapshot } from "../mercury/recorder";
+import { files, recorder, reset, snapshot } from "../mercury/recorder";
+import { Section } from "../mercury/Section";
 import { MeetingsView } from "../mercury/views/MeetingsView";
 import * as native from "../native";
 
@@ -10,7 +11,7 @@ const RATE = 48_000;
 const NOTE = { id: "mtg-9", title: "Weekly", decisions: ["a"], actionItems: [], risks: [] };
 
 let requests: { method: string; path: string; query: URLSearchParams; body: unknown; signal?: AbortSignal | null }[];
-let server: { status: string; lines: object[]; models: string; down: boolean; left: object[]; text: string };
+let server: { status: string; lines: object[]; models: string; down: boolean; left: object[]; text: string; folder: string; title: string; hold?: Promise<void> };
 let port: { onmessage: ((event: { data: object }) => void) | null; postMessage: (message: object) => void };
 let track: { stop: ReturnType<typeof vi.fn>; onended: (() => void) | null };
 let getUserMedia: ReturnType<typeof vi.fn>;
@@ -18,7 +19,7 @@ let computer: { hear: (samples: Float32Array) => void; ended: () => void };
 let decoded: Float32Array;
 
 const meeting = () => ({
-  id: "abc", title: "", status: server.status, started: Date.UTC(2026, 11, 23, 15), recorded: 120_000,
+  id: "abc", title: server.title, status: server.status, started: Date.UTC(2026, 11, 23, 15), recorded: 120_000,
   transcribed: 0, endedBy: null, error: null, audioBytes: 10,
 });
 const sent = (method: string, path: string) => requests.filter((r) => r.method === method && r.path === path);
@@ -30,7 +31,7 @@ beforeEach(() => {
   reset();
   for (const key of ["title", "department", "attendees", "transcript", "form"]) keep(`meeting.${key}`, "");
   requests = [];
-  server = { status: "recording", lines: [], models: "installed", down: false, left: [], text: "Hello there." };
+  server = { status: "recording", lines: [], models: "installed", down: false, left: [], text: "Hello there.", folder: "", title: "" };
   track = { stop: vi.fn(), onended: null };
   decoded = new Float32Array(16_000).fill(0.2);
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
@@ -44,7 +45,11 @@ beforeEach(() => {
     else if (path === "meetings" && method === "GET") body = { meetings: server.left };
     else if (path === "meetings" && method === "POST") body = meeting();
     else if (path === "meetings" ) body = { ok: true, meeting: NOTE };
-    else if (path === "transcribe") body = { text: server.text };
+    else if (path === "transcribe") {
+      await server.hold;
+      body = { text: server.text };
+    } else if (path === "overview")
+      body = { workspace_path: server.folder, meetings: [], notes: [], tasks: [] };
     else if (path === "meetings/abc" && method === "GET")
       body = { meeting: meeting(), lines: server.lines.slice(Number(searchParams.get("after") ?? 0)) };
     else if (path === "meetings/abc/pause") server.status = "paused", (body = meeting());
@@ -408,5 +413,106 @@ describe("files", () => {
     await choose(file("call.mp3", "audio/mpeg"));
     expect(props.onSetupSpeech).toHaveBeenCalled();
     expect(sent("POST", "transcribe")).toEqual([]);
+  });
+});
+
+describe("after another vault folder is opened", () => {
+  const host = { say: vi.fn(), go: vi.fn(), open: vi.fn(), alerts: vi.fn(), speechSetup: vi.fn() };
+  const title = () => screen.getByTestId("lb-meeting-title-input");
+  const names = () => screen.getByPlaceholderText("Names separated by commas");
+  const type = (box: HTMLElement, value: string) => fireEvent.change(box, { target: { value } });
+  const note = () => JSON.parse(String(sent("POST", "meetings").find((r) => String(r.body).includes("transcript"))?.body));
+
+  beforeEach(() => {
+    for (const folder of ["/a", "/b"])
+      for (const key of ["title", "department", "attendees", "transcript", "form"]) keep(`meeting.${key}`, "", folder);
+  });
+
+  /** The section on the Meetings page, started in folder A with its form filled in. */
+  async function startInA() {
+    server.folder = "/a";
+    const at = (view: string) => <Section view={view} sub="" host={host} />;
+    const { rerender } = render(at("meetings"));
+    type(await screen.findByTestId("lb-meeting-title-input"), "Only A");
+    type(names(), "Alice");
+    server.title = "Only A";
+    server.lines = lines;
+    await record();
+    return async () => {
+      server.folder = "/b";
+      rerender(at("tasks"));
+      rerender(at("meetings"));
+      await waitFor(() => expect(names()).toHaveValue(""));
+    };
+  }
+  async function stop() {
+    click("Stop recording");
+    await screen.findByText(/Writing the transcript/);
+    server.status = "done";
+    await waitFor(() => expect(sent("DELETE", "meetings/abc")).toHaveLength(1), { timeout: 5000 });
+  }
+
+  /** No note is made, and the recording stays on the server for its own folder. */
+  async function held() {
+    click("Stop recording");
+    await screen.findByText(/Writing the transcript/);
+    server.status = "done";
+    expect(await screen.findByText(/started in another vault folder, so no note was made/, {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(sent("POST", "meetings").filter((r) => String(r.body).includes("transcript"))).toEqual([]);
+    expect(sent("DELETE", "meetings/abc")).toEqual([]);
+    expect(screen.queryByText("We agreed to ship.")).not.toBeInTheDocument();
+  }
+
+  it("makes no note in B from a recording that started in A", async () => {
+    const openB = await startInA();
+    await openB();
+    type(names(), "Bob");
+    await held();
+    expect(names()).toHaveValue("Bob");
+  });
+
+  it("makes no note in B from a recording of A when the page has not seen the switch", async () => {
+    await startInA();
+    server.folder = "/b";
+    await held();
+  });
+
+  it("files a recording made in B when the page still showed A at the start", async () => {
+    server.folder = "/a";
+    const at = (view: string) => <Section view={view} sub="" host={host} />;
+    const { rerender } = render(at("meetings"));
+    type(await screen.findByTestId("lb-meeting-title-input"), "Only A");
+    server.folder = "/b";
+    await record();
+    rerender(at("tasks"));
+    rerender(at("meetings"));
+    await waitFor(() => expect(names()).toHaveValue(""));
+    type(names(), "Bob");
+    server.lines = lines;
+    await stop();
+    expect(sent("POST", "meetings")[0].body).not.toContain("Only A");
+    expect(note().attendees).toEqual(["Bob"]);
+  });
+
+  it("puts the words of a file into the folder where the file was added", async () => {
+    server.folder = "/a";
+    let go = () => {};
+    server.hold = new Promise<void>((resolve) => (go = resolve));
+    const at = (view: string) => <Section view={view} sub="" host={host} />;
+    const { rerender } = render(at("meetings"));
+    await screen.findByTestId("lb-meeting-title-input");
+    await act(() => files.add([new File(["abcd"], "call.wav", { type: "audio/wav" })]));
+    server.folder = "/b";
+    rerender(at("tasks"));
+    rerender(at("meetings"));
+    await act(async () => go());
+    await waitFor(() => expect(snapshot().files[0].status).toBe("done"));
+    expect(screen.getByText("Added to the transcript in the other vault folder")).toBeInTheDocument();
+    expect(screen.getByTestId("lb-meeting-transcript-input")).toHaveValue("");
+    server.folder = "/a";
+    rerender(at("tasks"));
+    rerender(at("meetings"));
+    await waitFor(() => expect(screen.getByTestId("lb-meeting-transcript-input")).toHaveValue("Hello there.\n"));
+    expect(title()).toHaveValue("call");
   });
 });

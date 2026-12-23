@@ -76,8 +76,9 @@ interface Draft {
 
 const NEW = "";
 const BLANK: Draft = { title: "", folder: "Notes", category: "note", department: "", tagsText: "", body: "" };
-/** Unsaved text by note, kept while the person visits other pages of this window. */
-const drafts = new Map<string, Draft>();
+/** Unsaved text by vault folder and note, kept while the person visits other pages of this window. */
+const folders = new Map<string, Map<string, Draft>>();
+const draftsIn = (folder: string) => folders.get(folder) ?? folders.set(folder, new Map()).get(folder)!;
 
 const saved = (note: NoteItem): Draft => ({
   title: note.title,
@@ -96,7 +97,7 @@ function formatShortDate(iso: string): string {
 }
 
 /** A change the person made here must not make their own unsaved words look outdated. */
-const carry = (before: NoteItem, after: NoteItem) => {
+const carry = (drafts: Map<string, Draft>, before: NoteItem, after: NoteItem) => {
   const draft = drafts.get(before.id);
   if (draft && draft.version === before.version) draft.version = after.version;
 };
@@ -313,6 +314,9 @@ export function NotesStudio({
   onRefresh,
   say,
 }: NotesStudioProps) {
+  const drafts = draftsIn(overview.workspace_path);
+  // Unsaved text of an opened locked note. Like its passphrase, it goes when this page is left.
+  const held = useRef(new Map<string, Draft>()).current;
   const [filter, setFilter] = useState<FilterMode>({ kind: "all" });
   const [listQuery, setListQuery] = useState("");
   const [newFolderName, setNewFolderName] = useState("");
@@ -424,13 +428,20 @@ export function NotesStudio({
   const draftKey = isNew ? NEW : (active?.id ?? NEW);
   const shown = useRef(draftKey);
   shown.current = draftKey;
-  const draft = isLockedView && !isNew ? undefined : drafts.get(draftKey);
+  const store = sealed ? held : drafts;
+  // Words typed before the note was locked elsewhere move here once it is on screen, so leaving early keeps them.
+  const early = sealed ? drafts.get(draftKey) : undefined;
+  if (early) {
+    held.set(draftKey, early);
+    drafts.delete(draftKey);
+  }
+  const draft = isLockedView && !isNew ? undefined : store.get(draftKey);
   const unsaved = draft !== undefined;
   const form = draft ?? (isNew || !active ? blank : saved(active));
   const { title, folder, category, department, tagsText, body } = form;
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const edit = (change: Partial<Draft>) => {
-    drafts.set(draftKey, { ...form, ...change });
+    store.set(draftKey, { ...form, ...change });
     redraw();
   };
 
@@ -512,10 +523,10 @@ export function NotesStudio({
             : `Saved "${res.note.title}" in ${res.note.folder}`,
       );
       await onRefresh();
-      const typed = drafts.get(draftKey);
-      drafts.delete(draftKey);
+      const typed = store.get(draftKey);
+      store.delete(draftKey);
       // Words typed while the note was being saved are still unsaved.
-      if (typed && typed !== form) drafts.set(res.note.id, { ...typed, version: res.note.version });
+      if (typed && typed !== form) store.set(res.note.id, { ...typed, version: res.note.version });
       if (shown.current !== draftKey) return;
       setIsNew(false);
       onSelectNote(res.note.id);
@@ -544,7 +555,7 @@ export function NotesStudio({
         say(ex instanceof Error ? ex.message : "Could not read the newer text. Unlock the note again.");
       }
     }
-    drafts.delete(draftKey);
+    store.delete(draftKey);
     setConflict(null);
     setAskOver(null);
     setIsNew(false);
@@ -582,7 +593,7 @@ export function NotesStudio({
     if (!active || isNew) return;
     try {
       const res = await client.pinNote(active.id, !active.pinned);
-      carry(active, res.note);
+      carry(store, active, res.note);
       reopen(active.id, { pinned: res.note.pinned, version: res.note.version });
       say(res.note.pinned ? `Pinned "${res.note.title}"` : `Unpinned "${res.note.title}"`);
       onRefresh();
@@ -666,7 +677,7 @@ export function NotesStudio({
       for (const b of buf) bin += String.fromCharCode(b);
       const b64 = btoa(bin);
       const res = await client.addAttachment(active.id, file.name, file.type || "application/octet-stream", b64);
-      carry(active, res.note);
+      carry(store, active, res.note);
       say(`Attached "${res.attachment.name}" (${Math.max(1, Math.round(res.attachment.size_bytes / 1024))} KB)`);
       onRefresh();
     } catch (ex) {
@@ -702,7 +713,7 @@ export function NotesStudio({
     }
     try {
       await client.deleteNote(active.id);
-      drafts.delete(active.id);
+      store.delete(active.id);
       setArmedDelete(false);
       onSelectNote(null);
       say(`Moved "${active.title}" to the trash`);
@@ -1408,7 +1419,7 @@ export function NotesStudio({
                   "Locked note, open. Saving keeps it locked."
                 ) : (
                   <>
-                    {isNew ? "Unsaved draft" : unsaved ? "Unsaved changes" : active ? `Updated ${formatShortDate(active.updated)}` : ""} ·{" "}
+                    {isNew ? "Unsaved draft" : unsaved ? (sealed ? "Unsaved changes are lost if you leave this page" : "Unsaved changes") : active ? `Updated ${formatShortDate(active.updated)}` : ""} ·{" "}
                     <span className="kbd">⌘S</span> save
                   </>
                 )}

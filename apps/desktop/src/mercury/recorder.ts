@@ -13,7 +13,7 @@ import {
   speech,
   transcribeFile,
 } from "./audio";
-import { keep, keptText } from "./kept";
+import { keep, keptText, openedFolder } from "./kept";
 import "./recorder.css";
 
 export type Phase = "idle" | "starting" | "recording" | "paused" | "stopping" | "writing" | "saving";
@@ -25,6 +25,8 @@ export interface FileJob {
   /** From 0 to 1. */
   done: number;
   error?: string;
+  /** The vault folder where the file was added. Its words go there. */
+  folder: string;
 }
 
 export interface State {
@@ -96,6 +98,8 @@ interface Session {
   id: string;
   /** Started on this page, so what is filled in there belongs to it. */
   here: boolean;
+  /** The vault folder that was open when it began, as the server had it. */
+  folder: string;
   /** No longer listening, whatever a late answer says. */
   ended: boolean;
   /** Null for a recording this window did not start. */
@@ -108,7 +112,7 @@ interface Session {
 let session: Session | null = null;
 
 function open(here: boolean): Session {
-  session = { id: "", here, ended: false, recording: null, abort: new AbortController(), silent: 0, over: false };
+  session = { id: "", here, folder: openedFolder(), ended: false, recording: null, abort: new AbortController(), silent: 0, over: false };
   set({ ...IDLE, files: state.files, phase: "starting" });
   return session;
 }
@@ -202,8 +206,13 @@ async function finish(mine: Session, meeting: Meeting) {
     const started = new Date(meeting.started);
     const day = `${started.getFullYear()}-${two(started.getMonth() + 1)}-${two(started.getDate())}`;
     const time = `${two(started.getHours())}:${two(started.getMinutes())}`;
+    // The note goes to whichever folder is open, so a recording from another one waits for its own.
+    if (mine.here && (await client.overview()).workspace_path !== mine.folder) {
+      const problem = "This recording started in another vault folder, so no note was made. Open that folder and finish it under Unfinished recordings.";
+      return close(mine, { problem, lines: [], warnings: [] });
+    }
     // Only a recording started here takes what is filled in on the page.
-    const form = (key: string) => (mine.here ? keptText(`meeting.${key}`).trim() : "");
+    const form = (key: string) => (mine.here ? keptText(`meeting.${key}`, mine.folder).trim() : "");
     const { meeting: note } = await client.createMeeting({
       title: meeting.title || `Meeting ${day} ${time}`,
       transcript: inOrder(lines).map((line) => `${speaker(line)}: ${line.text.trim()}`).join("\n"),
@@ -212,7 +221,7 @@ async function finish(mine: Session, meeting: Meeting) {
       durationMinutes: Math.max(1, Math.round(meeting.recorded / 60_000)),
       date: day,
     });
-    if (mine.here) for (const key of ["title", "department", "attendees"]) keep(`meeting.${key}`, "");
+    if (mine.here) for (const key of ["title", "department", "attendees"]) keep(`meeting.${key}`, "", mine.folder);
     await speech.deleteMeeting(mine.id).catch(() => {});
     const message = `Saved “${note.title}” (${note.decisions.length} decisions, ${note.actionItems.length} actions, ${note.risks.length} risks)`;
     const silence = meeting.endedBy === "silence" ? "Recording stopped by itself after a long silence." : "";
@@ -227,11 +236,13 @@ export const recorder = {
   /** Starts only with `agreed`, which the person gives anew for each recording. Says if a speech model is needed first. */
   async start(agreed: boolean): Promise<"no-model" | void> {
     if (!agreed || session) return;
-    const title = keptText("meeting.title").trim();
     const mine = open(true);
     try {
-      const models = await speech.models();
+      // The page may not have seen a switch of folders yet, so the server is asked.
+      const [models, vault] = await Promise.all([speech.models(), client.overview().catch(() => null)]);
       if (mine.over) return;
+      if (vault) mine.folder = vault.workspace_path;
+      const title = keptText("meeting.title", mine.folder).trim();
       if (!models.some((model) => model.status === "installed")) {
         close(mine);
         return "no-model";
@@ -304,7 +315,7 @@ export const recorder = {
 
 const MEDIA = /\.(aac|aiff?|avi|caf|flac|m4a|m4v|mka|mkv|mov|mp3|mp4|oga|ogg|opus|wav|webm|wma)$/i;
 const LARGEST = 1 << 30;
-const waiting: { key: number; file: File; abort: AbortController }[] = [];
+const waiting: { key: number; file: File; folder: string; abort: AbortController }[] = [];
 let keys = 0;
 let working = false;
 
@@ -321,15 +332,15 @@ async function work() {
   if (working) return;
   working = true;
   while (waiting.length) {
-    const { key, file, abort } = waiting[0];
+    const { key, file, folder, abort } = waiting[0];
     change(key, { status: "working" });
     try {
       const words = await transcribeFile(file, { signal: abort.signal, progress: (done) => change(key, { done }) });
       if (!words) throw new Error("No speech was found in this file.");
-      const before = keptText("meeting.transcript");
-      keep("meeting.transcript", `${before}${before && !before.endsWith("\n") ? "\n" : ""}${words}\n`);
-      if (!keptText("meeting.title").trim()) keep("meeting.title", file.name.replace(/\.[^.]+$/, ""));
-      keep("meeting.form", "open");
+      const before = keptText("meeting.transcript", folder);
+      keep("meeting.transcript", `${before}${before && !before.endsWith("\n") ? "\n" : ""}${words}\n`, folder);
+      if (!keptText("meeting.title", folder).trim()) keep("meeting.title", file.name.replace(/\.[^.]+$/, ""), folder);
+      keep("meeting.form", "open", folder);
       change(key, { status: "done", done: 1 });
     } catch (error) {
       if (!abort.signal.aborted) change(key, { status: "failed", error: reason(error) });
@@ -342,10 +353,11 @@ async function work() {
 export const files = {
   /** Says if a speech model is needed first. */
   async add(chosen: File[]): Promise<"no-model" | void> {
+    const folder = openedFolder();
     const jobs = chosen.map((file) => {
       const key = ++keys;
       const error = refusal(file);
-      return { file, job: { key, name: file.name, status: error ? "failed" : "waiting", done: 0, error } as FileJob };
+      return { file, job: { key, name: file.name, status: error ? "failed" : "waiting", done: 0, error, folder } as FileJob };
     });
     const good = jobs.filter(({ job }) => !job.error);
     if (good.length) {
@@ -353,7 +365,7 @@ export const files = {
       if (models && !models.some((model) => model.status === "installed")) return "no-model";
     }
     set({ files: [...state.files, ...jobs.map(({ job }) => job)] });
-    waiting.push(...good.map(({ file, job }) => ({ key: job.key, file, abort: new AbortController() })));
+    waiting.push(...good.map(({ file, job }) => ({ key: job.key, file, folder, abort: new AbortController() })));
     void work();
   },
   cancel(key: number) {

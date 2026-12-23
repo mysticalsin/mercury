@@ -2,11 +2,18 @@ import { useCallback, useReducer, useSyncExternalStore } from "react";
 
 const kept = new Map<string, string>();
 const watchers = new Set<() => void>();
+/** The vault folder on screen. What is typed belongs to it. */
+let folder = "";
 
-export const keptText = (key: string) => kept.get(key) ?? "";
+export const openFolder = (path: string) => void (folder = path);
+export const openedFolder = () => folder;
 
-export function keep(key: string, value: string) {
-  kept.set(key, value);
+const slot = (key: string, at: string) => `${at}\n${key}`;
+
+export const keptText = (key: string, at = folder) => kept.get(slot(key, at)) ?? "";
+
+export function keep(key: string, value: string, at = folder) {
+  kept.set(slot(key, at), value);
   watchers.forEach((tell) => tell());
 }
 
@@ -17,16 +24,18 @@ const watch = (tell: () => void) => {
 
 /** Text the person has not sent yet. It stays while they visit other pages of this window. */
 export function useKept(key: string) {
-  const text = useSyncExternalStore(watch, () => keptText(key));
+  // An answer that comes late still writes to the folder the question was typed in.
+  const at = folder;
+  const text = useSyncExternalStore(watch, () => keptText(key, at));
   // React starts watching a moment after the page is drawn. Text typed before that is drawn from here.
   const [, draw] = useReducer((n: number) => n + 1, 0);
   // Written at once, so that an answer clears its question even after the person left the page.
   const setText = useCallback(
     (next: string | ((now: string) => string)) => {
-      keep(key, typeof next === "function" ? next(keptText(key)) : next);
+      keep(key, typeof next === "function" ? next(keptText(key, at)) : next, at);
       draw();
     },
-    [key],
+    [key, at],
   );
   return [text, setText] as const;
 }
