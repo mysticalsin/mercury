@@ -12,7 +12,7 @@ use crate::error::{Error, Result, allow, stale, valid};
 use crate::fields::{Edit, Line, List, Text, parse};
 use crate::module::{Action, Module};
 use crate::store::{Config, Ctx, now, uid};
-use crate::{agents, jobs, links};
+use crate::{agents, imports, jobs, links, sites, updates};
 
 static ADDRESS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[^\s@]{1,80}@[^\s@.]{1,80}(?:\.[^\s@.]{1,50})+$").expect("address"));
@@ -187,10 +187,10 @@ struct NewRole {
 fn change_role(ctx: &Ctx, p: NewRole) -> Result<()> {
     allow(ctx.role == "owner" && *ctx.actor != *p.address && ctx.member(&p.address)?.is_some())?;
     if p.role == Role::Member {
-        links::cancel_audits(ctx, Some(&p.address))?;
+        updates::cancel_audits(ctx, Some(&p.address))?;
         for mut website in ctx.all("website")? {
             if website.scope == "workspace" && website.owner == *p.address {
-                links::cancel_website(&mut website, "The creator is no longer a workspace manager.");
+                sites::cancel(&mut website, "The creator is no longer a workspace manager.");
                 ctx.save(&mut website)?;
             }
         }
@@ -239,7 +239,7 @@ pub fn remove_member(ctx: &Ctx, address: &str) -> Result<()> {
     let row = ctx.member(address)?;
     let removable = |role: &str| role != "owner" && (ctx.role == "owner" || (ctx.admin && role == "member"));
     let Some((_, manager)) = row.filter(|(role, _)| removable(role)) else { return allow(false) };
-    links::cancel_audits(ctx, Some(address))?;
+    updates::cancel_audits(ctx, Some(address))?;
     // Remove room access and pending decisions before removing membership. This also covers rooms
     // and private jobs the removing administrator cannot normally see.
     let departing = ctx.as_member(address)?;
@@ -252,11 +252,11 @@ pub fn remove_member(ctx: &Ctx, address: &str) -> Result<()> {
             // Stopping one job can already have stopped or changed another.
             "job" => jobs::interrupt(&departing, &mut departing.find(&item.id)?, "Membership ended.")?,
             "import" if ["queued", "paused", "failed"].contains(&item.text("status")) => {
-                links::cancel_import(&departing, &mut item)?;
+                imports::cancel(&departing, &mut item)?;
             }
             "folder" => links::pause_folder(&departing, &mut item)?,
             "website" => {
-                links::cancel_website(&mut item, "Membership ended.");
+                sites::cancel(&mut item, "Membership ended.");
                 departing.save(&mut item)?;
             }
             "source" if item.has("webDue") => {

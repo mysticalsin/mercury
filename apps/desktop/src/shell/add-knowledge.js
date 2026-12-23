@@ -4,6 +4,7 @@ import {api,upload} from './api.js'
 import {areas} from './brain-data.js'
 import {button,h,on,fire,field,area,select,dialog,dismiss,footer,toast,$,$$,choices,fields} from './ui.js'
 import {icon} from './icons.js'
+import {anyWebsite} from './websites.js'
 
 const tabs={
   Memory:['Brain','Save context, preferences, and things worth remembering.'],
@@ -58,9 +59,9 @@ function siteForm(){
   return `${field('url','Website URL','','type="url" maxlength="2048" placeholder="https://example.com"')}
     <div class="line"><span>What to read</span><div class="segment" role="group" aria-label="What to read">
     <button type="button" data-extent="page" class="active" aria-pressed="true">Just this page</button><button type="button" data-extent="site" aria-pressed="false">The whole site</button></div></div>
-    <label class="line">Keep it up to date<select name="cadence" ${s.session.capabilities.sites.length?'':'disabled'}>${choices(['By hand','Daily','Weekly'])}</select></label>
+    <label class="line">Keep it up to date<select name="cadence" ${anyWebsite()?'':'disabled'}>${choices(['By hand','Daily','Weekly'])}</select></label>
     <small class="site-limit" hidden>Reads up to 20 linked public pages on this site. Website rules may limit results. Each new or changed page waits for review. Workspace imports require an owner or admin.</small>
-    <small class="source-availability">${s.session.capabilities.sites.length?'Public websites only. No sign-in. Updates wait for review.':'Website access is off. Enable a public site on the local server before importing.'}</small>`
+    <small class="source-availability">${anyWebsite()?'Public websites only. No sign-in. Updates wait for review.':'Website access is off. Enable a public site on the local server before importing.'}</small>`
 }
 function account(){
   dialog('Add account',`${field('title','Company','','required maxlength="180" autofocus')}

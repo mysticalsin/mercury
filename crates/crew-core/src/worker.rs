@@ -10,13 +10,14 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use serde_json::Value;
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use tokio_util::sync::CancellationToken;
 
 use crate::model_run::{self, Ask, Models, Reply, Run};
+use crate::module::{Done, Memory};
 use crate::store::exists;
 use crate::{Ctx, Entry, Error, Next, Result, Store, jobs, module, now, queueing, uid};
 
@@ -82,6 +83,8 @@ struct State {
     pending: HashMap<String, Pending>,
     /// When the once-a-second module ticks run next.
     due: i64,
+    errands: HashMap<&'static str, Running>,
+    memory: HashMap<&'static str, Memory>,
 }
 
 pub struct Worker {
@@ -94,6 +97,17 @@ pub struct Worker {
     leading: AtomicBool,
 }
 
+/// Runs one module's work, undoing only its own writes when it fails.
+fn isolated(db: &Connection, name: &str, work: impl FnOnce() -> Result<()>) -> Result<()> {
+    db.execute_batch("SAVEPOINT module")?;
+    if let Err(error) = guarded(work) {
+        tracing::error!("{name} could not update: {error}");
+        db.execute_batch("ROLLBACK TO module")?;
+    }
+    db.execute_batch("RELEASE module")?;
+    Ok(())
+}
+
 /// A panic in one feature becomes an error there and never ends the dispatcher.
 fn guarded<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
     catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| Err(Error::new(500, BROKEN)))
@@ -101,6 +115,14 @@ fn guarded<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+const ERRAND_LIMIT: Duration = Duration::from_secs(60);
+
+/// An errand that is still out.
+struct Running {
+    receiver: oneshot::Receiver<Result<Value>>,
+    done: Done,
 }
 
 impl Worker {
@@ -154,8 +176,9 @@ impl Worker {
     /// Returns whether any job was active. `now` drives schedules and expiry.
     pub fn tick(&self, now: i64) -> Result<bool> {
         let mut state = lock(&self.state);
+        self.errands(&mut state, now)?;
         if now >= state.due {
-            self.modules(now)?;
+            self.modules(&mut state, now)?;
             state.due = now + 1000;
         }
         let rows = self.store.read(|db| {
@@ -191,20 +214,64 @@ impl Worker {
         Ok(!rows.is_empty())
     }
 
-    /// One failing module never holds up the others.
-    fn modules(&self, now: i64) -> Result<()> {
+    /// One failing module never holds up the others. New errands start once their choice is saved.
+    fn modules(&self, state: &mut State, now: i64) -> Result<()> {
+        let mut picked = Vec::new();
         self.store.write(|db| {
             for module in module::all() {
-                let Some(tick) = module.tick else { continue };
-                db.execute_batch("SAVEPOINT module")?;
-                if let Err(error) = guarded(|| tick(db, &self.store.config, now)) {
-                    tracing::error!("{} could not update: {error}", module.name);
-                    db.execute_batch("ROLLBACK TO module")?;
+                if let Some(tick) = module.tick {
+                    isolated(db, module.name, || tick(db, &self.store.config, now))?;
                 }
-                db.execute_batch("RELEASE module")?;
+                if let Some(errand) = module.errand
+                    && !state.errands.contains_key(module.name)
+                {
+                    let memory = state.memory.entry(module.name).or_default();
+                    isolated(db, module.name, || {
+                        picked.extend(errand(&self.store, db, now, memory)?.map(|errand| (module.name, errand)));
+                        Ok(())
+                    })?;
+                }
             }
             Ok(())
-        })
+        })?;
+        let runtime = self.runtime.as_ref().expect("running until dropped");
+        for (name, errand) in picked {
+            let (sender, receiver) = oneshot::channel();
+            let cancel = self.stopping.child_token();
+            runtime.spawn(async move {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => {}
+                    result = tokio::time::timeout(ERRAND_LIMIT, errand.work) => {
+                        // A module has one errand out, so one that never returns would stop it for good.
+                        let _ = sender.send(result.unwrap_or_else(|_| Err(Error::new(408, "The check took too long."))));
+                    }
+                }
+            });
+            state.errands.insert(name, Running { receiver, done: errand.done });
+        }
+        Ok(())
+    }
+
+    /// Records every errand that has come back.
+    fn errands(&self, state: &mut State, now: i64) -> Result<()> {
+        let mut back = Vec::new();
+        for name in state.errands.keys().copied().collect::<Vec<_>>() {
+            let Some(running) = state.errands.get_mut(name) else { continue };
+            let result = match running.receiver.try_recv() {
+                Err(TryRecvError::Empty) => continue,
+                Ok(result) => result,
+                Err(TryRecvError::Closed) => Err(Error::new(500, BROKEN)),
+            };
+            if let Some(running) = state.errands.remove(name) {
+                back.push((name, running.done, result));
+            }
+        }
+        for (name, done, result) in back {
+            let memory = state.memory.entry(name).or_default();
+            self.store.write(|db| isolated(db, name, || done(db, &self.store.config, now, memory, result)))?;
+        }
+        Ok(())
     }
 
     fn advance(&self, pending: &mut HashMap<String, Pending>, row: &Row) -> Result<()> {

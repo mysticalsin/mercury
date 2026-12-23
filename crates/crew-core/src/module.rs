@@ -1,5 +1,6 @@
 //! Every feature area registers here. Adding one means one line in [`MODULES`].
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use agent_engine::{Risk, ToolSpec};
@@ -37,6 +38,18 @@ pub struct Phase {
     pub name: &'static str,
     pub run: fn(&Arc<Store>, &Ctx, &mut Entry) -> Result<Next>,
     pub done: fn(&Ctx, &mut Entry, Result<Value>) -> Result<Next>,
+}
+
+/// Values a module keeps between its errands, for as long as this process runs the worker.
+pub type Memory = HashMap<String, Value>;
+
+/// Takes the result of an errand in a new transaction. `i64` is the time of that tick.
+pub type Done = Box<dyn FnOnce(&Connection, &Arc<Config>, i64, &mut Memory, Result<Value>) -> Result<()> + Send>;
+
+/// Slow work that belongs to no job, such as a website check. A module has at most one out.
+pub struct Errand {
+    pub work: BoxFuture<'static, Result<Value>>,
+    pub done: Done,
 }
 
 /// A slash command that works without any model.
@@ -150,6 +163,9 @@ pub struct Module {
     pub tools: Option<fn(&Ctx, &Entry, &Entry) -> Result<Vec<Tool>>>,
     /// Runs about once a second inside a write transaction. `now` is explicit so tests can move time.
     pub tick: Option<fn(&Connection, &Arc<Config>, i64) -> Result<()>>,
+    /// Picks the next errand about once a second, when none is out.
+    #[allow(clippy::type_complexity)]
+    pub errand: Option<fn(&Arc<Store>, &Connection, i64, &mut Memory) -> Result<Option<Errand>>>,
     /// Runs before every commit of a write.
     pub before_commit: Option<fn(&Connection) -> Result<()>>,
     /// Adjusts the workspace snapshot before it is sent to the interface.
@@ -176,6 +192,7 @@ impl Module {
         commands: &[],
         tools: None,
         tick: None,
+        errand: None,
         before_commit: None,
         present: None,
         hooks: &[],
@@ -203,13 +220,18 @@ pub static MODULES: &[&Module] = &[
     &crate::agent_tools::MODULE,
     &crate::agents::MODULE,
     &crate::brain::MODULE,
+    &crate::browsing::MODULE,
     &crate::first_run::MODULE,
+    &crate::imports::MODULE,
     &crate::library::MODULE,
     &crate::org::MODULE,
     &crate::outside::MODULE,
     &crate::read_markers::MODULE,
     &crate::settings::MODULE,
+    &crate::site_reader::MODULE,
+    &crate::sites::MODULE,
     &crate::skills::MODULE,
+    &crate::updates::MODULE,
     &crate::workspaces::MODULE,
 ];
 

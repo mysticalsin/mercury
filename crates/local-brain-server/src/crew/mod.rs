@@ -38,7 +38,7 @@ macro_rules! features {
 }
 
 features! {
-    files, people,
+    files, people, web,
 }
 
 pub struct Inner {
