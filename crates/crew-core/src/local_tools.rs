@@ -40,9 +40,9 @@ pub static MODULE: Module = Module {
     ..Module::NONE
 };
 
-/// A job made by [`propose`]. A model's own tool approval also uses `toolCall`, without a thread.
+/// A job made by [`propose`]. A model's own tool approval is in `modelCall`.
 pub fn is_call(job: &Entry) -> bool {
-    job.get("toolCall")["thread"].is_string()
+    job.has("toolCall")
 }
 
 #[derive(Clone, Debug, Deserialize)]

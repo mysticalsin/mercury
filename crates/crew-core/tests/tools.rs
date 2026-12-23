@@ -97,7 +97,9 @@ fn a_write_waits_and_the_approved_call_is_the_one_that_was_shown() {
     // The model's conversation never reaches a window.
     let shown = c.snapshot(&c.wid, OWNER);
     let shown = shown["entries"].as_array().unwrap().iter().find(|e| e["id"] == asked.id.as_str()).unwrap();
-    assert!(shown.get("run").is_none() && shown["toolCall"]["name"] == "save_page");
+    assert!(shown.get("run").is_none() && shown["modelCall"]["name"] == "save_page");
+    // The interface shows a `toolCall` as a request to a local tool service.
+    assert!(shown.get("toolCall").is_none());
     let edit = c.respond(&asked, "edit", json!({"name": "Other", "text": "Other"}));
     assert_eq!(edit.unwrap_err().status, 422);
     c.restart();
@@ -109,7 +111,21 @@ fn a_write_waits_and_the_approved_call_is_the_one_that_was_shown() {
     assert_eq!((saved[0].text("name"), saved[0].text("text")), ("Plan", "First line\nSecond line"));
     assert_eq!(done.text("output"), saved[0].id);
     assert_eq!(results(&c), [("Saved Plan in Pages.".to_string(), false)]);
-    assert!(!done.has("run") && !done.has("toolCall"));
+    assert!(!done.has("run") && !done.has("modelCall"));
+}
+
+#[test]
+fn a_waiting_call_can_be_replaced_with_another_request() {
+    let c = connected(json!({}));
+    script(&c, vec![uses(&[page("Plan")]), Reply::Text("Something shorter.")]);
+    let asked = c.settle(&c.send("Write a plan"));
+    let edit = json!({"id": asked.id, "version": asked.version, "text": "Only tell me"});
+    let old = c.entry(c.act("job.redirect", edit));
+    assert_eq!((old.text("status"), old.has("run")), ("cancelled", false));
+    let next = c.items("job").into_iter().find(|job| job.id == old.text("replacedBy")).unwrap();
+    let next = c.settle(&next);
+    assert_eq!((next.text("status"), next.text("result")), ("completed", "Something shorter."));
+    assert!(c.items("artifact").is_empty());
 }
 
 #[test]
