@@ -15,8 +15,15 @@
 #import <unistd.h>
 #import "system-plane.h"
 
+// A server without an app loop never serves the main queue, so waiting for it would hang.
+bool rd_app_loop(void) {
+    if (NSThread.isMainThread) return true;
+    CFStringRef mode = CFRunLoopCopyCurrentMode(CFRunLoopGetMain());
+    if (mode) CFRelease(mode);
+    return mode != NULL;
+}
 static void onMain(void (^action)(void)){
-    if(NSThread.isMainThread) action(); else dispatch_sync(dispatch_get_main_queue(), action);
+    if(NSThread.isMainThread) action(); else if(rd_app_loop()) dispatch_sync(dispatch_get_main_queue(), action);
 }
 static __weak NSWindow *hoverWidget;
 static _Atomic NSInteger overlayWindowNumber = 0;
@@ -477,30 +484,34 @@ static BOOL isBrowserBundle(NSString *bundle) {
 }
 static _Atomic bool incognitoShieldOn = true;
 void rd_set_incognito_shield(bool on) { atomic_store(&incognitoShieldOn, on); }
+// Without case or accents, so that one spelling covers each language.
+static NSString *folded(NSString *text) {
+    return [text stringByFoldingWithOptions:NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch
+                                     locale:[[NSLocale alloc] initWithLocaleIdentifier:@"en_US_POSIX"]];
+}
+// The words of private windows in English, French, Portuguese and Spanish.
 static bool titleMentionsPrivate(NSString *text) {
     if (!text.length) return false;
-    NSString *lower = text.lowercaseString;
-    return [lower containsString:@"incognito"] ||
-           [lower containsString:@"inprivate"] ||
-           [lower containsString:@"private browsing"] ||
-           [lower containsString:@"private window"] ||
-           [lower containsString:@"private session"] ||
-           [lower containsString:@"tor browser"];
+    NSString *plain = folded(text);
+    for (NSString *mark in @[ @"incognito", @"inprivate", @"private browsing", @"private window", @"private session",
+                              @"tor browser", @"navigation privee", @"fenetre privee", @"navegacao anonima",
+                              @"janela anonima", @"guia anonima", @"separador anonimo", @"navegacao privada",
+                              @"navegacao privativa", @"janela privada", @"janela privativa", @"navegacion privada",
+                              @"ventana privada", @"ventana de incognito" ])
+        if ([plain containsString:mark]) return true;
+    return false;
 }
 static bool chromeLabelIsPrivate(NSString *text) {
     if (!text.length) return false;
-    NSString *trimmed = [[text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    NSString *trimmed = folded([text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]);
     if (!trimmed.length) return false;
     if (titleMentionsPrivate(trimmed)) return true;
-    return [trimmed isEqual:@"private"] ||
-           [trimmed isEqual:@"incognito"] ||
-           [trimmed isEqual:@"inprivate"] ||
-           [trimmed isEqual:@"tor"] ||
-           [trimmed hasPrefix:@"incognito "] ||
-           [trimmed hasSuffix:@" incognito"] ||
-           [trimmed hasPrefix:@"private browsing"] ||
-           [trimmed isEqual:@"leave incognito"] ||
-           [trimmed isEqual:@"close incognito"];
+    return [@[ @"private", @"incognito", @"inprivate", @"tor", @"prive", @"privee", @"privado", @"privada",
+               @"privativo", @"privativa", @"anonimo", @"anonima" ] containsObject:trimmed];
+}
+// Exposed so that the wording rules can be checked without a browser.
+bool rd_label_is_private(const char *text) {
+    @autoreleasepool { return chromeLabelIsPrivate([NSString stringWithUTF8String:text]); }
 }
 // Inspect only browser window chrome (never AXWebArea page content) so browsers
 // that omit "Incognito" or "Private" from AXTitle (such as Safari Private
@@ -541,6 +552,7 @@ static bool browserWindowIsPrivate(AXUIElementRef window) {
     }
     return false;
 }
+static void enhance(AXUIElementRef app, pid_t pid, CFStringRef name);
 char *rd_launch_info(uint32_t expectedBrowser) {
     @autoreleasepool {
         NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -558,7 +570,7 @@ char *rd_launch_info(uint32_t expectedBrowser) {
             AXUIElementRef process = AXUIElementCreateApplication(pid);
             AXUIElementSetMessagingTimeout(process, 0.08);
             if ([app.bundleIdentifier isEqual:@"com.google.Chrome"])
-                AXUIElementSetAttributeValue(process, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+                enhance(process, pid, CFSTR("AXEnhancedUserInterface"));
             id win = attribute(process, @"AXFocusedWindow");
             if (win) {
                 AXUIElementRef window = (__bridge AXUIElementRef)win;
@@ -864,8 +876,8 @@ char *rd_browser_page(bool readLinks, uint32_t display) {
         AXUIElementRef app = AXUIElementCreateApplication(pid);
         AXUIElementSetMessagingTimeout(app, .10);
         if (!pidAlreadyEnhanced(pid)) {
-            AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
-            AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+            enhance(app, pid, CFSTR("AXEnhancedUserInterface"));
+            enhance(app, pid, CFSTR("AXManualAccessibility"));
         }
         id window = display ? displayBrowserWindow(app, pid, display, &front) : attribute(app, @"AXFocusedWindow");
         if (!window) { CFRelease(app); return NULL; }
@@ -1107,14 +1119,14 @@ char *rd_post_info(int pid) {
               @"document" : url});
     }
 }
+static pid_t seen[32];
+static int next = 0;
+static os_unfair_lock seenLock = OS_UNFAIR_LOCK_INIT;
 static BOOL pidAlreadyEnhanced(pid_t pid) {
-    static pid_t seen[32];
-    static int next = 0;
-    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
-    os_unfair_lock_lock(&lock);
+    os_unfair_lock_lock(&seenLock);
     for (int i = 0; i < 32; i++) {
         if (seen[i] == pid) {
-            os_unfair_lock_unlock(&lock);
+            os_unfair_lock_unlock(&seenLock);
             return YES;
         }
         if (seen[i] > 0 && kill(seen[i], 0) != 0)
@@ -1132,8 +1144,35 @@ static BOOL pidAlreadyEnhanced(pid_t pid) {
         next = (next + 1) % 32;
     }
     seen[slot] = pid;
-    os_unfair_lock_unlock(&lock);
+    os_unfair_lock_unlock(&seenLock);
     return NO;
+}
+// "pid name" of every setting that was off before Hover turned it on.
+static NSMutableSet<NSArray *> *enhanced;
+static void enhance(AXUIElementRef app, pid_t pid, CFStringRef name) {
+    if ([attribute(app, (__bridge NSString *)name) isEqual:@YES]) return;
+    if (AXUIElementSetAttributeValue(app, name, kCFBooleanTrue) != kAXErrorSuccess) return;
+    @synchronized(NSRunningApplication.class) {
+        if (!enhanced) enhanced = [NSMutableSet new];
+        [enhanced addObject:@[ @(pid), (__bridge NSString *)name ]];
+    }
+}
+void rd_restore_accessibility(void) {
+    @autoreleasepool {
+        @synchronized(NSRunningApplication.class) {
+            for (NSArray *item in enhanced) {
+                AXUIElementRef app = AXUIElementCreateApplication([item[0] intValue]);
+                AXUIElementSetMessagingTimeout(app, .08);
+                AXUIElementSetAttributeValue(app, (__bridge CFStringRef)item[1], kCFBooleanFalse);
+                CFRelease(app);
+            }
+            [enhanced removeAllObjects];
+        }
+        os_unfair_lock_lock(&seenLock);
+        memset(seen, 0, sizeof(seen));
+        next = 0;
+        os_unfair_lock_unlock(&seenLock);
+    }
 }
 static double rectIoU(CGRect a, CGRect b) {
     CGRect inter = CGRectIntersection(a, b);
@@ -1164,8 +1203,8 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
         AXUIElementRef app = AXUIElementCreateApplication(pid);
         AXUIElementSetMessagingTimeout(app, 0.12);
         if (!pidAlreadyEnhanced(pid)) {
-            AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
-            AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+            enhance(app, pid, CFSTR("AXEnhancedUserInterface"));
+            enhance(app, pid, CFSTR("AXManualAccessibility"));
             NSRunningApplication *owner = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
             NSString *bundle = owner.bundleIdentifier.lowercaseString;
             if ([bundle containsString:@"chrom"] || [bundle containsString:@"safari"] ||
@@ -1251,6 +1290,7 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
         int count = 0;
         BOOL secure = NO;
         BOOL changed = NO;
+        BOOL dropped = NO;
         CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
         while (stack.count > 0 && ++count <= 1800 && CFAbsoluteTimeGetCurrent() - start < .7) {
             id obj = stack.lastObject;
@@ -1342,6 +1382,8 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
                     for (id child in [v[8] reverseObjectEnumerator]) {
                         if (stack.count < 2200)
                             [stack addObject:child];
+                        else
+                            dropped = YES;
                     }
                 }
             }
@@ -1357,7 +1399,7 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
             @"values" : values,
             @"secure" : @(secure),
             @"changed" : @(changed),
-            @"partial" : (stack.count || targets.count >= 240 || spans.count >= 800) ? @YES : @NO
+            @"partial" : (dropped || stack.count || targets.count >= 240 || spans.count >= 800) ? @YES : @NO
         });
     }
 }
@@ -1715,6 +1757,8 @@ void rd_listen(void (*callback)(bool)) {
         eventTap = NULL;
     }
 }
+// The listening thread notices within half a second, removes the tap and ends.
+void rd_unlisten(void) { atomic_store(&listening, false); }
 bool rd_listening(void) { return atomic_load(&listening); }
 bool rd_drive_ready(void) { return rd_listening() && AXIsProcessTrusted(); }
 int rd_permissions(void) {
@@ -2443,5 +2487,58 @@ bool rd_window_action(int pid, uint32_t wid, int action, uint32_t targetDisplay)
         }
         CFRelease(app);
         return ok;
+    }
+}
+
+// Who a process is (0 is the one in front), without reading anything in its windows.
+char *rd_app_identity(int pid) {
+    @autoreleasepool {
+        NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+        NSRunningApplication *app = pid ? [NSRunningApplication runningApplicationWithProcessIdentifier:pid]
+                                        : workspace.frontmostApplication;
+        if (!app) return NULL;
+        NSString *bundle = app.bundleIdentifier ?: @"", *language = @"";
+        BOOL web = NO;
+        if (bundle.length) {
+            for (NSURL *url in [workspace URLsForApplicationsToOpenURL:[NSURL URLWithString:@"https://example.com/"]])
+                if ([[NSBundle bundleWithURL:url].bundleIdentifier isEqual:bundle]) { web = YES; break; }
+            id languages = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("AppleLanguages"), (__bridge CFStringRef)bundle));
+            if ([languages isKindOfClass:NSArray.class] && [languages count]) language = validText([languages firstObject]);
+        }
+        return encoded(@{@"pid":@(app.processIdentifier), @"app":app.localizedName ?: @"", @"bundle":bundle,
+                         @"web":web ? @YES : @NO, @"language":language});
+    }
+}
+// "role|label|place" of the control that has the keyboard.
+char *rd_focused(int pid) {
+    @autoreleasepool {
+        if (!AXIsProcessTrusted()) return NULL;
+        AXUIElementRef app = AXUIElementCreateApplication(pid);
+        AXUIElementSetMessagingTimeout(app, .10);
+        id found = attribute(app, @"AXFocusedUIElement");
+        CFRelease(app);
+        if (!found) return NULL;
+        AXUIElementRef element = (__bridge AXUIElementRef)found;
+        NSMutableArray *words = [NSMutableArray new];
+        for (NSString *name in @[ @"AXTitle", @"AXDescription", @"AXPlaceholderValue", @"AXHelp" ]) {
+            NSString *word = validText(attribute(element, name));
+            if (word.length) [words addObject:word];
+        }
+        id title = attribute(element, @"AXTitleUIElement");
+        if (title) {
+            NSString *word = validText(attribute((__bridge AXUIElementRef)title, @"AXValue"));
+            if (word.length) [words addObject:word];
+        }
+        CGRect r = axBounds(element);
+        NSString *role = validText(attribute(element, @"AXSubrole"));
+        if (![role isEqual:@"AXSecureTextField"]) role = validText(attribute(element, @"AXRole"));
+        return encoded(@[ [NSString stringWithFormat:@"%@|%@|%.0f,%.0f,%.0f,%.0f", role,
+                           [words componentsJoinedByString:@" "], r.origin.x, r.origin.y, r.size.width, r.size.height] ]);
+    }
+}
+char *rd_clipboard(void) {
+    @autoreleasepool {
+        NSString *text = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString] ?: @"";
+        return encoded(@[ text.length > 20000 ? [text substringToIndex:20000] : text ]);
     }
 }

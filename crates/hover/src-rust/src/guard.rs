@@ -17,7 +17,9 @@ static SECRETS: LazyLock<Regex> = LazyLock::new(|| {
     r"\b(?:AIza[\w-]{24,}|(?:sk-|rk-|pk-|fc-|ghp_|gho_|github_pat_|xox[baprs]-|fish_|AKIA|ya29\.)[\w.-]{12,}|eyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]{6,})|",
     r"\b(?:password|passcode|passwd|api[_\s-]?key|client[_\s-]?secret|auth[_\s-]?token|access[_\s-]?token|authorization|cvv|cvc|secret)\s*[:=]\s*(?:bearer\s+)?[^\s,;]{3,}|",
     r"\b(?:otp|verification\s+code|backup\s+code|security\s+code|one.time\s+code)\D{0,18}\d{4,10}\b|\b(?:\d[\x20-]?){13,18}\d\b|",
-    r"(?i)\bbearer\s+[a-z0-9_.~+/-]{8,}|\b(?:vault|canary)-[a-z0-9-]{5,}"
+    r"(?i)\bbearer\s+[a-z0-9_.~+/-]{8,}|\b(?:vault|canary)-[a-z0-9-]{5,}|",
+    // Settings written as NAME_SECRET=value, in either case.
+    r"\b\w*(?:_|-)(?:secret|password|passwd|pwd|token|api_?key|secret_?key|access_?key|private_?key)(?:_key|_id)?\s*[:=]\s*[^\s,;]{3,}"
 )).unwrap()
 });
 static EMAIL: LazyLock<Regex> =
@@ -627,6 +629,20 @@ impl Interlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_written_as_name_equals_value_are_redacted() {
+        let r = Redactor::default();
+        for line in [
+            "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG", "DB_PASSWORD=hunter2hunter2", "export GITHUB_TOKEN = abcdef123456",
+            "STRIPE_API_KEY: live_abcdef", "my_app_secret=s3cretvalue", "SESSION_SECRET_KEY='abc123def'",
+        ] {
+            assert!(r.clean(line).contains("[private]"), "{line} -> {}", r.clean(line));
+        }
+        for line in ["max_tokens: 2000", "Secretary: Ana", "token count = 12"] {
+            assert_eq!(r.clean(line), line);
+        }
+    }
 
     #[test]
     fn passive_work_can_finish_while_typing_but_still_stops_on_escape() {

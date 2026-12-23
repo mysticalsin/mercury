@@ -6,6 +6,9 @@ import {$,on,guard,h,button} from './ui.js'
 import {block,setting,muted} from './settings-ui.js'
 
 let status=null, history=null, problem='', draft='', loading=false, timer=0
+// A new card cannot be answered at once, so a double click on one never approves the next.
+let asked='', readyAt=0
+const WAIT=700
 const shown=()=>s.page==='settings'&&s.id==='hover'
 
 async function load(){
@@ -15,6 +18,11 @@ async function load(){
   try{
     status=await api('hover')
     problem=''
+    if(status.pending&&status.pending.nonce!==asked){
+      asked=status.pending.nonce
+      readyAt=Date.now()+WAIT
+      setTimeout(()=>shown()&&draw(),WAIT+20)
+    }
   }catch(error){problem=error.message}
   loading=false
   if(!shown())return
@@ -34,13 +42,13 @@ window.addEventListener('workspace-changing',()=>{status=history=null})
 
 const permissions=[
   ['accessibility','Accessibility','Read the buttons and fields of the window in front, and click or type after you say yes.'],
-  ['capture','Screen Recording','Read words that are only drawn as a picture. Pictures are not kept and not sent to a model.'],
+  ['capture','Screen Recording','Take a picture of the window in memory to read words drawn in it. Hover never keeps or sends it.'],
   ['monitor','Input Monitoring','Pause when you use the mouse or keyboard, and stop when you press Escape twice.']
 ]
 function approval(card){
   return `<div class="card stack" role="alertdialog" aria-label="Hover asks first">
     <h3>Hover asks first: ${h(card.label)}</h3><p style="white-space:pre-wrap">${h(card.details)}</p><small>${h(card.reason)}. It is checked again before it runs. Leave the mouse still after saying yes.</small>
-    <div class="flex end">${button('Don’t do it','hover-deny',card.nonce,'quiet')}${button('Do it once','hover-approve',card.nonce,'primary')}</div></div>`
+    <div class="flex end">${button('Don’t do it','hover-deny',card.nonce,'quiet')}${button('Do it once','hover-approve',card.nonce,'primary',Date.now()<readyAt?'disabled':'')}</div></div>`
 }
 function requests(){
   const state=status.pending?'Waiting for your answer':status.state==='paused'?'Paused because you used the mouse or keyboard':status.running?'Working':'Ready'
@@ -52,7 +60,7 @@ function requests(){
       ${status.answer?`<p style="white-space:pre-wrap">${h(status.answer)}</p>`:''}
       ${status.error?`<p class="danger" role="alert">${h(status.error)}</p>`:''}
       ${steps?`<ol aria-label="Steps">${steps}</ol>`:''}</div>
-      ${status.running?button('Stop','hover-stop','','btn danger'):''}</div>`+
+      ${status.state==='paused'?button('Resume','hover-resume','','primary'):''}${status.running?button('Stop','hover-stop','','btn danger'):''}</div>`+
     (status.pending?approval(status.pending):''),'','','',
     'If Mercury is in front when Hover needs the screen, it waits 15 seconds for you to switch to the other window.')
 }
@@ -75,7 +83,7 @@ function log(){
 export function hoverSettings(){
   if(!status&&!loading&&!problem)queueMicrotask(load)
   if(!status)return block('Hover',setting(problem?'Hover can’t be reached':'Loading…',problem,problem?button('Retry','hover-retry','','btn'):''))
-  const about='Hover reads the window in front and, after you say yes each time, clicks, types, opens apps and changes Mac settings such as volume. It never reads password managers, private browser windows, Notes, protected fields or Mercury itself.'
+  const about='Hover reads the window in front and, after you say yes each time, clicks, types, opens apps and changes Mac settings such as volume. It never reads password managers, private browser windows, Notes, terminals, protected fields or Mercury itself. To read words it takes a picture of the window in memory, and never keeps or sends it. The first change to dark or light mode makes macOS ask you to let Mercury control System Events.'
   const power=status.enabled?button('Turn off','hover-off','','btn'):button('Turn on Hover','hover-start','','primary',status.available?'':'disabled')
   return block('Hover',setting(status.enabled?'Hover is on':'Hover is off',about,power))+
     (status.enabled?requests()+setup()+log():'')+
@@ -86,7 +94,8 @@ export function hoverSettings(){
 on('hover-start',()=>send('start'))
 on('hover-off',()=>{history=null;return send('off')})
 on('hover-stop',()=>send('stop'))
-on('hover-approve',nonce=>send('approve',{nonce}))
+on('hover-approve',nonce=>nonce===asked&&Date.now()<readyAt?undefined:send('approve',{nonce}))
+on('hover-resume',()=>send('resume'))
 on('hover-deny',nonce=>send('deny',{nonce}))
 on('hover-permission',kind=>send('permissions',{kind}))
 on('hover-retry',()=>{problem='';return load()})

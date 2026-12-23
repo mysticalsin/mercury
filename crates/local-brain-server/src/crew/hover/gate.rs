@@ -3,36 +3,28 @@
 //! private places are never read, and nothing changes before the person said yes to that exact
 //! action, which is checked again right before it runs.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use reflexdesk::guard::{self, Interlock, Redactor};
-use reflexdesk::model::{Action, Frame, Gesture, Permissions, WindowInfo};
+use reflexdesk::model::{Action, Frame, Gesture, Permissions, Rect, Target, WindowInfo};
 use reflexdesk::platform::{
-    BrowserPage, Capabilities, ChromeClose, DesktopDriver, Display, LaunchInfo,
+    AppIdentity, BrowserPage, Capabilities, ChromeClose, DesktopDriver, Display, LaunchInfo,
 };
-use regex::Regex;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-/// Apps whose content Hover never reads and never touches. Notes is here because an unlocked
-/// locked note looks like any other, so none of them is read.
-static PRIVATE_APPS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:notes|passwords|keychain access|lastpass|dashlane|proton pass|nordpass|enpass|keeper.*|strongbox.*|secrets|authy.*|mercury|mercury-desktop)$")
-        .expect("pattern")
-});
-/// Fields Hover never types into, whatever was approved.
-static SECRET_FIELD: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:pass ?word|passcode|passphrase|\bpin\b|cvv|cvc|security code|card ?number|credit card|debit card|expir|one.time|verification code|\botp\b|2fa|secret|api ?key|\btoken\b|recovery (?:code|key)|social security|\bssn\b|\biban\b)")
-        .expect("pattern")
-});
+use super::places::{self, PRIVATE};
 
-pub const PRIVATE: &str = "Hover never reads or controls password managers, private browser windows, Notes or Mercury itself.";
 const STOPPED: &str = "Stopped. Nothing was done.";
+const PAUSED: &str = "Paused because you used the mouse or keyboard. Nothing was done.";
 const OUTDATED: &str = "The window changed while Hover waited, so the approval is out of date. Nothing was done.";
+const NO_WEB: &str = "On-device only is on. Inside Mercury, Hover opens no web addresses.";
+const FRONT_ONLY: &str = "Hover reads only the window in front.";
 
 /// How long an approval stays open, and how long Hover waits for the person to bring the window it
 /// should work in to the front.
@@ -55,33 +47,102 @@ struct Asking {
     answer: mpsc::Sender<bool>,
 }
 
+/// A window as it was read: what a yes is about.
+#[derive(Clone)]
+pub struct Shown {
+    window: WindowInfo,
+    document: String,
+    focused: String,
+    display: String,
+    targets: Vec<Target>,
+    /// Every word read, and the digest of what fields hold.
+    text: Vec<(String, Rect)>,
+    values: (String, Vec<String>),
+}
+
+impl Shown {
+    /// What stands on the same line as a control: the row of a list or table.
+    fn beside(&self, control: Rect) -> String {
+        let mut line: Vec<&(String, Rect)> = self
+            .text
+            .iter()
+            .filter(|(_, r)| *r != control && r.y + r.h / 2. >= control.y && r.y + r.h / 2. <= control.y + control.h)
+            .collect();
+        line.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        line.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(" · ")
+    }
+
+    /// The lines of a card that say where.
+    pub fn place(&self, control: Option<Rect>) -> String {
+        let clean = |text: &str| short(&Redactor::default().clean(text), 200);
+        let mut lines = format!("{} · {}", self.window.app, clean(&self.window.title));
+        let beside = control.map(|r| self.beside(r)).unwrap_or_default();
+        if !beside.is_empty() {
+            lines.push_str(&format!("\nBeside it: {}", clean(&beside)));
+        }
+        format!("{lines}\nOn {}", self.display)
+    }
+
+    fn same_window(&self, now: &Shown) -> bool {
+        self.window.id == now.window.id
+            && self.window.pid == now.window.pid
+            && self.window.title == now.window.title
+            && self.document == now.document
+    }
+
+    /// Whether `action` would still do what it would have done when `self` was shown.
+    fn same(&self, now: &Shown, action: &Action) -> bool {
+        let target = &action.target;
+        let listed = matches!(action.gesture, Gesture::Click | Gesture::Double | Gesture::Type { .. } | Gesture::Drag { .. })
+            && !matches!(target.role.as_str(), "ocr" | "grid" | "GrokComposer" | "system");
+        let there = |shown: &Shown| {
+            shown.targets.iter().any(|t| {
+                t.label == target.label && t.role == target.role && t.rect == target.rect && !t.protected
+            })
+        };
+        self.same_window(now)
+            && if listed {
+                there(now) && self.beside(target.rect) == now.beside(target.rect)
+            } else {
+                self.focused == now.focused && self.text == now.text && self.values == now.values
+            }
+    }
+}
+
+fn short(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.into(),
+    }
+}
+
 /// A yes to Hover's own card, which covers the one action it showed.
 pub struct Grant {
     pub label: String,
     pub details: String,
     pub at: Instant,
+    pub shown: Shown,
 }
 
 /// What the server and the driver both see.
 pub struct Shared {
     pub enabled: AtomicBool,
     /// Set by a no: the same request asks nothing more.
-    pub refused: AtomicBool,
+    refused: AtomicBool,
     stops: AtomicU64,
     pub lock: OnceLock<Arc<Interlock>>,
     asking: Mutex<Option<Asking>>,
     pub grant: Mutex<Option<Grant>>,
+    /// The window as last read.
+    pub seen: Mutex<Option<Shown>>,
+    /// What this request was already allowed to do as often as it needs, by app.
+    allowed: Mutex<HashSet<(&'static str, u32)>>,
     pub timing: Timing,
-    on_device: Box<dyn Fn() -> bool + Send + Sync>,
     changed: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Shared {
-    pub fn new(
-        timing: Timing,
-        on_device: impl Fn() -> bool + Send + Sync + 'static,
-        changed: impl Fn() + Send + Sync + 'static,
-    ) -> Arc<Self> {
+    pub fn new(timing: Timing, changed: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
             enabled: AtomicBool::new(true),
             refused: AtomicBool::new(false),
@@ -89,10 +150,18 @@ impl Shared {
             lock: OnceLock::new(),
             asking: Mutex::default(),
             grant: Mutex::default(),
+            seen: Mutex::default(),
+            allowed: Mutex::default(),
             timing,
-            on_device: Box::new(on_device),
             changed: Box::new(changed),
         })
+    }
+
+    /// Forgets what the request before was told.
+    pub fn begin(&self) {
+        self.refused.store(false, Ordering::SeqCst);
+        self.allowed.lock().expect("allowed").clear();
+        self.seen.lock().expect("seen").take();
     }
 
     /// Ends every wait and forgets every yes.
@@ -117,22 +186,23 @@ impl Shared {
         Some(fresh && asked.answer.send(allow).is_ok())
     }
 
-    fn take_grant(&self, label: &str, description: &str, app: &str) -> bool {
+    fn take_grant(&self, label: &str, description: &str, app: &str) -> Option<Shown> {
         let grant = self.grant.lock().expect("grant").take();
-        grant.is_some_and(|g| {
-            g.label == label
-                && g.details.starts_with(description)
-                && g.details.contains(app)
-                && g.at.elapsed() < self.timing.approval
-        })
+        grant
+            .filter(|g| {
+                g.label == label
+                    && g.details.starts_with(description)
+                    && g.details.contains(app)
+                    && g.at.elapsed() < self.timing.approval
+            })
+            .map(|g| g.shown)
     }
 
     /// Lets the hand that just answered or switched windows come to rest, so that its last
     /// movement does not pause the run it allowed.
-    fn settle(&self) {
+    pub fn settle(&self) {
         std::thread::sleep(self.timing.switch.min(Duration::from_millis(800)));
     }
-
     /// Asks the person and waits. Mouse movement does not pause a run that is waiting for an answer.
     fn ask(&self, label: &str, details: &str) -> Result<()> {
         ensure!(self.enabled.load(Ordering::SeqCst), "Hover is off.");
@@ -180,40 +250,6 @@ impl Shared {
     }
 }
 
-/// Whether a window belongs to a place Hover keeps out of.
-fn private(pid: u32, app: &str, title: &str) -> bool {
-    let window = WindowInfo { pid, app: app.into(), title: title.into(), ..Default::default() };
-    pid == std::process::id()
-        || PRIVATE_APPS.is_match(app.trim().trim_end_matches(".app"))
-        || guard::vault_window(&window)
-        || guard::browser_private_window(&window)
-        // Mercury's own page open in a browser holds the approval buttons.
-        || (reflexdesk::navigation::is_browser(app) && title.to_lowercase().contains("mercury"))
-}
-
-fn private_window(w: &WindowInfo) -> bool {
-    private(w.pid, &w.app, &w.title)
-}
-
-/// Mercury's own window is in front when a request was just typed there.
-fn own(app: &str, pid: u32, title: &str) -> bool {
-    pid == std::process::id()
-        || app.eq_ignore_ascii_case("mercury")
-        || app.eq_ignore_ascii_case("mercury-desktop")
-        || (reflexdesk::navigation::is_browser(app) && title.to_lowercase().contains("mercury"))
-}
-
-fn screened(mut frame: Frame) -> Result<Frame> {
-    ensure!(!private_window(&frame.window) && !guard::private_frame(&frame), PRIVATE);
-    ensure!(!frame.restricted, "This window has a password or other protected field, so Hover does not read it.");
-    // Field contents never leave the driver.
-    for target in frame.targets.iter_mut().filter(|t| t.protected) {
-        target.label = "Protected field".into();
-        target.context.clear();
-    }
-    Ok(frame)
-}
-
 pub struct Gate {
     inner: Arc<dyn DesktopDriver>,
     shared: Arc<Shared>,
@@ -229,8 +265,13 @@ impl Gate {
         Ok(())
     }
 
-    /// Checked by name before anything in the window is read.
-    fn clear_front(&self) -> Result<()> {
+    fn live(&self, lock: &Interlock, ticket: u64) -> Result<()> {
+        ensure!(lock.live(ticket), if lock.state() == "paused" { PAUSED } else { STOPPED });
+        Ok(())
+    }
+
+    /// The app in front once it is not Mercury, which is in front when a request was just typed.
+    fn wait_front(&self) -> Result<AppIdentity> {
         let since = Instant::now();
         let stops = self.shared.stops.load(Ordering::SeqCst);
         // While the person switches windows, their mouse does not pause the run.
@@ -238,10 +279,9 @@ impl Gate {
         let found = loop {
             self.on()?;
             ensure!(self.shared.stops.load(Ordering::SeqCst) == stops, STOPPED);
-            let front = self.inner.launch_info(None)?;
-            if !own(&front.app, front.pid, &front.title) {
-                let open = front.pid == 0 || !private(front.pid, &front.app, &front.title);
-                break if open { Ok(()) } else { Err(PRIVATE) };
+            let front = self.inner.front_app()?;
+            if !places::is_mercury(&front) {
+                break Ok(front);
             }
             if since.elapsed() >= self.shared.timing.switch {
                 break Err("Bring the window you want Hover to work in to the front, then ask again.");
@@ -264,40 +304,176 @@ impl Gate {
         found.map_err(anyhow::Error::msg)
     }
 
-    fn front(&self) -> Result<Frame> {
-        self.clear_front()?;
-        screened(self.inner.observe(false)?)
+    /// Whether the window in front may be read, settled before anything in it is. Returns the app
+    /// and, in a browser, the address of the page.
+    fn admit(&self) -> Result<(AppIdentity, String)> {
+        ensure!(
+            self.inner.permissions().accessibility,
+            "Allow Accessibility in Settings, Hover. Without it Hover cannot tell a password field from any other, so nothing is read."
+        );
+        let app = self.wait_front()?;
+        places::admit(&app, "")?;
+        // The title is judged before anything in the window is read.
+        let page = self.inner.launch_info(Some(app.pid));
+        if let Ok(page) = &page
+            && page.pid == app.pid
+        {
+            places::admit(&app, &page.title)?;
+        }
+        if !places::is_browser(&app) {
+            return Ok((app, page.map(|p| p.document).unwrap_or_default()));
+        }
+        let page = page?;
+        ensure!(page.pid == app.pid, OUTDATED);
+        places::admit_page(&page.document)?;
+        Ok((app, page.document))
     }
 
-    /// The window is still the one the person was shown.
-    fn unchanged(&self, window: &WindowInfo) -> Result<Frame> {
+    /// The app a window belongs to, refused when Hover keeps out of it.
+    fn admit_window(&self, window: &WindowInfo) -> Result<AppIdentity> {
+        let app = self.inner.identity(window.pid)?;
+        places::admit(&app, &window.title)?;
+        Ok(app)
+    }
+
+    fn screened(&self, mut frame: Frame) -> Result<Frame> {
+        self.admit_window(&frame.window)?;
+        ensure!(!guard::private_frame(&frame), PRIVATE);
+        ensure!(!frame.restricted, "This window has a password or other protected field, so Hover does not read it.");
+        ensure!(
+            !frame.source.contains("(partial)"),
+            "Hover could not read the whole window, so it cannot rule out a password field. Nothing was used."
+        );
+        // Field contents never leave the driver.
+        for target in frame.targets.iter_mut().filter(|t| t.protected) {
+            target.label = "Protected field".into();
+            target.context.clear();
+        }
+        Ok(frame)
+    }
+
+    fn look(&self, pixels: bool) -> Result<(Frame, Shown)> {
+        let (app, document) = self.admit()?;
+        let frame = self.screened(self.inner.observe(pixels)?)?;
+        ensure!(frame.window.pid == app.pid, "Another window took the front. Nothing was done.");
+        let display = self
+            .inner
+            .displays(true)
+            .ok()
+            .and_then(|screens| {
+                screens.into_iter().find(|d| d.windows.iter().any(|w| w.id == frame.window.id)).map(|d| d.name)
+            })
+            .unwrap_or_else(|| "this display".into());
+        let words = frame.targets.iter().map(|t| (t.label.clone(), t.rect));
+        let shown = Shown {
+            window: frame.window.clone(),
+            document,
+            focused: self.inner.focused_control(app.pid)?,
+            display,
+            targets: frame.targets.clone(),
+            text: words.chain(frame.spans.iter().map(|s| (s.text.clone(), s.rect))).collect(),
+            values: (frame.field_digest.clone(), frame.field_values.clone()),
+        };
+        *self.shared.seen.lock().expect("seen") = Some(shown.clone());
+        Ok((frame, shown))
+    }
+
+    /// Reads the window a run is working in again, bringing it back to the front first.
+    fn look_at(&self, window: &WindowInfo) -> Result<Shown> {
         self.on()?;
         self.inner.focus(window)?;
-        let now = screened(self.inner.observe(false)?)?;
-        ensure!(now.window.id == window.id && now.window.pid == window.pid, OUTDATED);
-        Ok(now)
-    }
-
-    fn web(&self, url: &str) -> Result<()> {
-        let parsed = url::Url::parse(url.trim()).ok().context("Hover opens web addresses only.")?;
-        ensure!(matches!(parsed.scheme(), "http" | "https"), "Hover opens web addresses only.");
-        let local = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        ensure!(local || !(self.shared.on_device)(), "On-device only is on, so Hover opens no web address.");
-        Ok(())
-    }
-
-    fn open(&self, url: &str, details: &str) -> Result<()> {
-        self.on()?;
-        self.web(url)?;
-        self.shared.ask(&format!("Open {url}"), details)?;
-        self.on()?;
-        self.web(url)
+        let (_, shown) = self.look(false)?;
+        ensure!(shown.window.id == window.id && shown.window.pid == window.pid, OUTDATED);
+        Ok(shown)
     }
 
     fn effect(&self, label: &str, details: &str) -> Result<()> {
         self.on()?;
         self.shared.ask(label, details)?;
         self.on()
+    }
+
+    /// Asks only the first time this request does this in this app.
+    fn once(&self, what: &'static str, pid: u32, label: &str, details: &str) -> Result<()> {
+        if !self.shared.allowed.lock().expect("allowed").contains(&(what, pid)) {
+            self.effect(label, details)?;
+            self.shared.allowed.lock().expect("allowed").insert((what, pid));
+        }
+        Ok(())
+    }
+
+    fn send(&self, window: &WindowInfo, action: &Action, lock: &Interlock, ticket: u64) -> Result<()> {
+        self.on()?;
+        self.live(lock, ticket)?;
+        let app = self.admit_window(window)?;
+        let target = &action.target;
+        ensure!(!target.protected, places::SECRET);
+        match &action.gesture {
+            Gesture::OpenUrl { .. } => bail!(NO_WEB),
+            Gesture::OpenApp { app } => places::may_open(app)?,
+            _ => {}
+        }
+        // Scrolling only moves what is shown.
+        if matches!(action.gesture, Gesture::Scroll { .. }) {
+            let shown = self.look_at(window)?;
+            let details = format!("Scroll in {}\n{}", app.app, shown.place(None));
+            self.once("scroll", window.pid, "Scroll this window", &details)?;
+            self.look_at(window)?;
+            self.live(lock, ticket)?;
+            return self.inner.dispatch(window, action, lock, ticket);
+        }
+        let paste = matches!(&action.gesture, Gesture::Shortcut { key } if key == "paste");
+        // Where the words would go: the control named, or the one that has the keyboard.
+        let keyed = paste
+            || matches!(&action.gesture, Gesture::Enter)
+            || matches!(&action.gesture, Gesture::Shortcut { key } if matches!(key.as_str(), "enter" | "space" | "backspace"));
+        let writes = keyed || matches!(action.gesture, Gesture::Type { .. });
+        let redactor = Redactor::default();
+        let (label, description) = (redactor.display(&action.label()), action.description());
+        // Hover's own card cannot show what is on the clipboard, so a paste always asks here.
+        let granted = self.shared.take_grant(&label, &description, &window.app).filter(|_| !paste);
+        let before = self.look_at(window)?;
+        if writes {
+            let mut focus = before.focused.split('|');
+            let (role, name) = (focus.next().unwrap_or(""), focus.next().unwrap_or(""));
+            let field = if keyed {
+                format!("{role} {name}")
+            } else {
+                format!("{} {} {}", target.label, target.context, target.role)
+            };
+            ensure!(!places::secret_field(&field), places::SECRET);
+            let unnamed = if keyed {
+                name.trim().is_empty()
+            } else {
+                matches!(target.label.trim(), "" | "Text field") && target.context.trim().is_empty()
+            };
+            ensure!(
+                !(unnamed && places::is_browser(&app)),
+                "This field on a web page has no name, so Hover cannot tell what it is for and does not write in it."
+            );
+        }
+        let clipboard = if paste { Some(self.inner.clipboard()?) } else { None };
+        let shown = match granted {
+            Some(shown) => shown,
+            None => {
+                let mut details = description.clone();
+                if let Some(text) = &clipboard {
+                    let text = short(&redactor.clean(text), 200);
+                    details.push_str(&format!("\nPastes: {}", if text.is_empty() { "nothing readable" } else { &text }));
+                }
+                let control = (!keyed).then_some(target.rect);
+                let details = format!("{details}\n{}", before.place(control));
+                self.effect(&label, &details)?;
+                before
+            }
+        };
+        let now = self.look_at(window)?;
+        ensure!(shown.same(&now, action), OUTDATED);
+        if let Some(text) = clipboard {
+            ensure!(self.inner.clipboard()? == text, OUTDATED);
+        }
+        self.live(lock, ticket)?;
+        self.inner.dispatch(window, action, lock, ticket)
     }
 }
 
@@ -319,142 +495,122 @@ impl DesktopDriver for Gate {
         self.on()?;
         self.inner.monitor(lock)
     }
-    fn observe(&self, pixels: bool) -> Result<Frame> {
-        self.clear_front()?;
-        screened(self.inner.observe(pixels)?)
+    fn unmonitor(&self) {
+        self.inner.unmonitor()
     }
-    fn observe_display(&self, display: u32, pixels: bool) -> Result<Frame> {
+    fn restore_apps(&self) {
+        self.inner.restore_apps()
+    }
+    fn front_app(&self) -> Result<AppIdentity> {
+        self.inner.front_app()
+    }
+    fn identity(&self, pid: u32) -> Result<AppIdentity> {
+        self.inner.identity(pid)
+    }
+    fn has_app_loop(&self) -> bool {
+        self.inner.has_app_loop()
+    }
+    fn observe(&self, pixels: bool) -> Result<Frame> {
         self.on()?;
-        screened(self.inner.observe_display(display, pixels)?)
+        Ok(self.look(pixels)?.0)
+    }
+    fn observe_display(&self, _: u32, _: bool) -> Result<Frame> {
+        bail!(FRONT_ONLY)
     }
     fn displays(&self, list_windows: bool) -> Result<Vec<Display>> {
         self.on()?;
         let mut screens = self.inner.displays(list_windows)?;
         for screen in &mut screens {
-            screen.windows.retain(|w| !private_window(w));
+            screen.windows.retain(|w| self.admit_window(w).is_ok());
         }
         Ok(screens)
     }
     fn browser_page(&self, read_links: bool) -> Result<Option<BrowserPage>> {
-        self.clear_front()?;
-        Ok(self.inner.browser_page(read_links)?.filter(|p| !p.restricted && !private_window(&p.window)))
-    }
-    fn browser_page_on(&self, display: u32) -> Result<Option<BrowserPage>> {
         self.on()?;
-        Ok(self.inner.browser_page_on(display)?.filter(|p| !p.restricted && !private_window(&p.window)))
+        self.admit()?;
+        let page = self.inner.browser_page(read_links)?;
+        Ok(page.filter(|p| !p.restricted && self.admit_window(&p.window).is_ok()))
+    }
+    fn browser_page_on(&self, _: u32) -> Result<Option<BrowserPage>> {
+        bail!(FRONT_ONLY)
     }
     fn browser_tab_ids(&self, window: &WindowInfo) -> Result<Vec<u64>> {
         self.on()?;
-        ensure!(!private_window(window), PRIVATE);
+        self.admit_window(window)?;
         self.inner.browser_tab_ids(window)
     }
     fn chrome_close_target(&self, window: &WindowInfo, title: &str) -> Result<ChromeClose> {
         self.on()?;
-        ensure!(!private_window(window), PRIVATE);
+        self.admit_window(window)?;
         self.inner.chrome_close_target(window, title)
     }
     fn launch_info(&self, expected_browser: Option<u32>) -> Result<LaunchInfo> {
         self.on()?;
+        let app = self.wait_front()?;
+        if places::admit(&app, "").is_err() {
+            return Ok(LaunchInfo::default());
+        }
         let info = self.inner.launch_info(expected_browser)?;
-        Ok(if private(info.pid, &info.app, &info.title) { LaunchInfo::default() } else { info })
+        let open = info.pid == app.pid && places::admit(&app, &info.title).is_ok();
+        Ok(if open { info } else { LaunchInfo::default() })
     }
     fn launch_info_auto(&self) -> Result<LaunchInfo> {
-        self.on()?;
-        let info = self.inner.launch_info_auto()?;
-        Ok(if private(info.pid, &info.app, &info.title) { LaunchInfo::default() } else { info })
+        self.launch_info(None)
     }
-    fn post_info(&self, pid: u32) -> Result<LaunchInfo> {
-        self.on()?;
-        let info = self.inner.post_info(pid)?;
-        Ok(if private(info.pid, &info.app, &info.title) { LaunchInfo::default() } else { info })
+    fn post_info(&self, _: u32) -> Result<LaunchInfo> {
+        bail!(FRONT_ONLY)
     }
-    fn post_frame(&self, pid: u32, url: &str) -> Result<Option<Frame>> {
-        self.on()?;
-        self.inner.post_frame(pid, url)?.map(screened).transpose()
+    fn post_frame(&self, _: u32, _: &str) -> Result<Option<Frame>> {
+        bail!(FRONT_ONLY)
     }
     fn focus(&self, window: &WindowInfo) -> Result<()> {
         self.on()?;
-        ensure!(!private_window(window), PRIVATE);
+        let app = self.admit_window(window)?;
+        let front = self.inner.front_app()?;
+        // Coming back from Mercury, where the yes was given, is not switching apps.
+        if front.pid != window.pid && !places::is_mercury(&front) {
+            let details = format!("Bring {} · {} to the front", app.app, window.title);
+            self.once("front", window.pid, &format!("Switch to {}", app.app), &details)?;
+        }
         self.inner.focus(window)
     }
-
     fn dispatch(&self, window: &WindowInfo, action: &Action, lock: &Interlock, ticket: u64) -> Result<()> {
-        self.on()?;
-        ensure!(lock.live(ticket), STOPPED);
-        ensure!(!private_window(window), PRIVATE);
-        let target = &action.target;
-        let field = format!("{} {} {}", target.label, target.context, target.role);
-        let writes = matches!(action.gesture, Gesture::Type { .. } | Gesture::Enter);
-        ensure!(
-            !(target.protected || (writes && SECRET_FIELD.is_match(&field))),
-            "Hover never types into password, code or card fields."
-        );
-        if let Gesture::OpenUrl { url } = &action.gesture {
-            self.web(url)?;
-        }
-        // Scrolling only moves what is shown.
-        if !matches!(action.gesture, Gesture::Scroll { .. }) {
-            let redactor = Redactor::default();
-            let (label, description) = (redactor.display(&action.label()), action.description());
-            if !self.shared.take_grant(&label, &description, &window.app) {
-                let details = format!("{description}\n{} · {}", window.app, window.title);
-                self.shared.ask(&label, &details)?;
-            }
-        }
-        let now = self.unchanged(window)?;
-        ensure!(
-            !matches!(action.gesture, Gesture::Type { .. }) || !now.source.contains("(partial)"),
-            "Hover could not read the whole window, so it cannot tell which field would be typed into."
-        );
-        let listed = matches!(action.gesture, Gesture::Click | Gesture::Double | Gesture::Type { .. } | Gesture::Drag { .. })
-            && !matches!(target.role.as_str(), "ocr" | "grid" | "GrokComposer" | "system");
-        if listed {
-            let there = now.targets.iter().any(|t| t.label == target.label && t.rect == target.rect && !t.protected);
-            ensure!(there, OUTDATED);
-        }
-        ensure!(lock.live(ticket), STOPPED);
-        self.inner.dispatch(window, action, lock, ticket)
+        self.send(window, action, lock, ticket)
     }
-
-    fn open_url(&self, url: &str) -> Result<()> {
-        self.open(url, &format!("Open {url} in the default browser"))?;
-        self.inner.open_url(url)
+    fn open_url(&self, _: &str) -> Result<()> {
+        bail!(NO_WEB)
     }
-    fn open_url_in(&self, url: &str, browser: Option<&str>) -> Result<()> {
-        self.open(url, &format!("Open {url} in {}", browser.unwrap_or("the default browser")))?;
-        self.inner.open_url_in(url, browser)
+    fn open_url_in(&self, _: &str, _: Option<&str>) -> Result<()> {
+        bail!(NO_WEB)
     }
-    fn open_url_window(&self, url: &str, browser: &str) -> Result<()> {
-        self.open(url, &format!("Open {url} in a new {browser} window"))?;
-        self.inner.open_url_window(url, browser)
+    fn open_url_window(&self, _: &str, _: &str) -> Result<()> {
+        bail!(NO_WEB)
     }
-    fn open_post(&self, url: &str, browser: Option<&str>) -> Result<()> {
-        self.open(url, &format!("Open {url} in {}", browser.unwrap_or("the default browser")))?;
-        self.inner.open_post(url, browser)
+    fn open_post(&self, _: &str, _: Option<&str>) -> Result<()> {
+        bail!(NO_WEB)
     }
     fn open_app(&self, app: &str) -> Result<()> {
         self.on()?;
-        let name = app.trim().trim_end_matches(".app");
-        let probe = WindowInfo { app: name.into(), ..Default::default() };
-        ensure!(
-            !guard::vault_window(&probe) && (name.eq_ignore_ascii_case("notes") || !PRIVATE_APPS.is_match(name)),
-            "Hover does not open password managers."
-        );
+        places::may_open(app)?;
         self.effect(&format!("Open {app}"), &format!("Open the app {app}"))?;
         self.inner.open_app(app)
     }
     fn system_command(&self, command: &str) -> Result<Option<String>> {
-        self.effect(&format!("Mac setting: {command}"), &format!("Change a setting of this Mac: {command}"))?;
+        let mut details = format!("Change a setting of this Mac: {command}");
+        let lower = command.to_lowercase();
+        if ["dark", "light", "appearance"].iter().any(|word| lower.contains(word)) {
+            details.push_str("\nThe first time, macOS asks you to let Mercury control System Events.");
+        }
+        self.effect(&format!("Mac setting: {command}"), &details)?;
         self.inner.system_command(command)
     }
     fn window_action(&self, action: &str, display: Option<u32>) -> Result<String> {
-        let front = self.front()?.window;
+        self.on()?;
+        let shown = self.look(false)?.1;
         let change = action.replace('_', " ");
-        self.effect(
-            &format!("Window: {change}"),
-            &format!("{change} the {} window \"{}\"", front.app, front.title),
-        )?;
-        self.unchanged(&front)?;
+        let details = format!("{change} the window in front\n{}", shown.place(None));
+        self.effect(&format!("Window: {change}"), &details)?;
+        ensure!(shown.same_window(&self.look_at(&shown.window)?), OUTDATED);
         self.inner.window_action(action, display)
     }
     fn hide_app(&self, app: &str) -> Result<bool> {
@@ -473,42 +629,24 @@ impl DesktopDriver for Gate {
         lock: &Interlock,
         ticket: u64,
     ) -> Result<()> {
-        ensure!(!private_window(window), PRIVATE);
-        self.effect(&format!("Close the tab {title}"), &format!("Close the {} tab \"{title}\"", window.app))?;
-        self.unchanged(window)?;
+        let shown = self.look_at(window)?;
+        let details = format!("Close the {} tab \"{title}\"\n{}", window.app, shown.place(None));
+        self.effect(&format!("Close the tab {title}"), &details)?;
+        ensure!(shown.same_window(&self.look_at(window)?), OUTDATED);
         self.inner.press_chrome_close(window, title, expected, lock, ticket)
     }
-    fn open_browser_tab(
-        &self,
-        expected: &BrowserPage,
-        url: &str,
-        pin_document: bool,
-        lock: &Interlock,
-        ticket: u64,
-    ) -> Result<()> {
-        ensure!(!private_window(&expected.window), PRIVATE);
-        self.open(url, &format!("Open {url} in a new {} tab", expected.window.app))?;
-        self.unchanged(&expected.window)?;
-        self.inner.open_browser_tab(expected, url, pin_document, lock, ticket)
+    fn open_browser_tab(&self, _: &BrowserPage, _: &str, _: bool, _: &Interlock, _: u64) -> Result<()> {
+        bail!(NO_WEB)
     }
     fn close_browser_tab(&self, window: &WindowInfo, tab: u64, lock: &Interlock, ticket: u64) -> Result<()> {
-        ensure!(!private_window(window), PRIVATE);
-        self.effect("Close a tab Hover opened", &format!("Close a {} tab that Hover opened", window.app))?;
-        self.unchanged(window)?;
+        let shown = self.look_at(window)?;
+        let details = format!("Close a {} tab that Hover opened\n{}", window.app, shown.place(None));
+        self.effect("Close a tab Hover opened", &details)?;
+        ensure!(shown.same_window(&self.look_at(window)?), OUTDATED);
         self.inner.close_browser_tab(window, tab, lock, ticket)
     }
-    fn open_browser_window(
-        &self,
-        expected: &BrowserPage,
-        url: &str,
-        pin_document: bool,
-        lock: &Interlock,
-        ticket: u64,
-    ) -> Result<()> {
-        ensure!(!private_window(&expected.window), PRIVATE);
-        self.open(url, &format!("Open {url} in a new {} window", expected.window.app))?;
-        self.unchanged(&expected.window)?;
-        self.inner.open_browser_window(expected, url, pin_document, lock, ticket)
+    fn open_browser_window(&self, _: &BrowserPage, _: &str, _: bool, _: &Interlock, _: u64) -> Result<()> {
+        bail!(NO_WEB)
     }
 }
 
@@ -519,14 +657,18 @@ mod tests {
 
     /// Records what would have reached the Mac.
     #[derive(Default)]
-    struct Record(Mutex<Vec<String>>);
+    struct Record {
+        done: Mutex<Vec<String>>,
+        focused: Mutex<String>,
+        clipboard: Mutex<String>,
+    }
 
     impl DesktopDriver for Record {
         fn supports(&self) -> Capabilities {
             Capabilities::everything()
         }
         fn permissions(&self) -> Permissions {
-            Permissions::default()
+            Permissions { accessibility: true, ..Permissions::default() }
         }
         fn permissions_page(&self, _: &str) -> Result<()> {
             bail!("no prompts in tests")
@@ -534,11 +676,24 @@ mod tests {
         fn monitor(&self, _: Arc<Interlock>) -> Result<()> {
             Ok(())
         }
+        fn front_app(&self) -> Result<AppIdentity> {
+            self.identity(window().pid)
+        }
+        fn identity(&self, pid: u32) -> Result<AppIdentity> {
+            let bundle = if pid == 11 { "com.bitwarden.desktop" } else { "com.apple.TextEdit" };
+            Ok(AppIdentity { pid, app: "TextEdit".into(), bundle: bundle.into(), ..Default::default() })
+        }
+        fn focused_control(&self, _: u32) -> Result<String> {
+            Ok(self.focused.lock().unwrap().clone())
+        }
+        fn clipboard(&self) -> Result<String> {
+            Ok(self.clipboard.lock().unwrap().clone())
+        }
         fn observe(&self, _: bool) -> Result<Frame> {
             Ok(Frame { window: window(), targets: vec![button("Body")], ..Default::default() })
         }
         fn dispatch(&self, _: &WindowInfo, action: &Action, _: &Interlock, _: u64) -> Result<()> {
-            self.0.lock().unwrap().push(action.description());
+            self.done.lock().unwrap().push(action.description());
             Ok(())
         }
     }
@@ -564,7 +719,7 @@ mod tests {
 
     fn rig() -> Rig {
         let record = Arc::new(Record::default());
-        let shared = Shared::new(Timing { approval: Duration::from_millis(200), switch: Duration::ZERO }, || true, || {});
+        let shared = Shared::new(Timing { approval: Duration::from_millis(200), switch: Duration::ZERO }, || {});
         let lock = Arc::new(Interlock::default());
         let _ = shared.lock.set(lock.clone());
         let ticket = lock.begin().unwrap();
@@ -580,7 +735,8 @@ mod tests {
         fn yes(&self, action: &Action) {
             let redactor = Redactor::default();
             let details = format!("{}\n{}", action.description(), window().app);
-            let grant = Grant { label: redactor.display(&action.label()), details, at: Instant::now() };
+            let shown = self.gate.look(false).unwrap().1;
+            let grant = Grant { label: redactor.display(&action.label()), details, at: Instant::now(), shown };
             *self.gate.shared.grant.lock().unwrap() = Some(grant);
         }
     }
@@ -593,7 +749,7 @@ mod tests {
         assert_eq!(rig.send(&window(), &action), "sent");
         // Used up: the same action asks again, and unanswered it does not run.
         assert!(rig.send(&window(), &action).contains("ran out of time"));
-        assert_eq!(rig.record.0.lock().unwrap().len(), 1);
+        assert_eq!(rig.record.done.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -603,7 +759,7 @@ mod tests {
         let mut other = type_into("Body");
         other.gesture = Gesture::Type { text: "send the money".into(), submit: true };
         assert!(rig.send(&window(), &other).contains("ran out of time"));
-        assert!(rig.record.0.lock().unwrap().is_empty());
+        assert!(rig.record.done.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -617,9 +773,9 @@ mod tests {
         let mut protected = type_into("Body");
         protected.target.protected = true;
         assert!(rig.send(&window(), &protected).contains("never types"));
-        let vault = WindowInfo { app: "Bitwarden".into(), ..window() };
+        let vault = WindowInfo { pid: 11, ..window() };
         assert_eq!(rig.send(&vault, &type_into("Body")), PRIVATE);
-        assert!(rig.record.0.lock().unwrap().is_empty());
+        assert!(rig.record.done.lock().unwrap().is_empty());
         assert!(rig.gate.shared.card().is_none());
     }
 
@@ -630,6 +786,62 @@ mod tests {
         rig.yes(&action);
         rig.lock.stop();
         assert_eq!(rig.send(&window(), &action), STOPPED);
-        assert!(rig.record.0.lock().unwrap().is_empty());
+        assert!(rig.record.done.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn scrolling_asks_once_in_a_request() {
+        let rig = rig();
+        let action = Action { gesture: Gesture::Scroll { lines: -3 }, target: button("Body") };
+        let shared = rig.gate.shared.clone();
+        let answers = std::thread::spawn(move || {
+            let mut given = 0;
+            for _ in 0..100 {
+                if let Some(card) = shared.card() {
+                    given += usize::from(shared.answer(card["nonce"].as_str().unwrap(), true) == Some(true));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            given
+        });
+        assert_eq!(rig.send(&window(), &action), "sent");
+        assert_eq!(rig.send(&window(), &action), "sent");
+        assert_eq!(answers.join().unwrap(), 1);
+    }
+
+    /// Answers yes to the next question, after `between` has changed something.
+    fn yes_to(rig: &Rig, between: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<String> {
+        let shared = rig.gate.shared.clone();
+        std::thread::spawn(move || {
+            for _ in 0..200 {
+                if let Some(card) = shared.card() {
+                    between();
+                    shared.answer(card["nonce"].as_str().unwrap(), true);
+                    return card["details"].as_str().unwrap().to_string();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            String::new()
+        })
+    }
+
+    #[test]
+    fn a_paste_shows_what_it_pastes_and_dies_when_the_clipboard_changes() {
+        let rig = rig();
+        let paste = Action { gesture: Gesture::Shortcut { key: "paste".into() }, target: button("window") };
+        *rig.record.focused.lock().unwrap() = "AXTextArea|Commentaire".into();
+        *rig.record.clipboard.lock().unwrap() = format!("Bonjour {}", "la suite ".repeat(80));
+        let asked = yes_to(&rig, || {});
+        assert_eq!(rig.send(&window(), &paste), "sent");
+        let details = asked.join().unwrap();
+        assert!(details.contains("Pastes: Bonjour la suite") && details.len() < 500, "{details}");
+
+        let record = rig.record.clone();
+        let asked = yes_to(&rig, move || *record.clipboard.lock().unwrap() = "rm -rf".into());
+        assert!(rig.send(&window(), &paste).contains("out of date"));
+        asked.join().unwrap();
+
+        *rig.record.focused.lock().unwrap() = "AXTextField|Contraseña".into();
+        assert!(rig.send(&window(), &paste).contains("never types"));
     }
 }

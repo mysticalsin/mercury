@@ -35,6 +35,14 @@ extern "C" {
     fn rd_permissions() -> i32;
     fn rd_drive_ready() -> bool;
     fn rd_listening() -> bool;
+    fn rd_unlisten();
+    fn rd_app_loop() -> bool;
+    fn rd_restore_accessibility();
+    fn rd_app_identity(pid: i32) -> *mut std::ffi::c_char;
+    fn rd_focused(pid: i32) -> *mut std::ffi::c_char;
+    fn rd_clipboard() -> *mut std::ffi::c_char;
+    #[cfg(test)]
+    fn rd_label_is_private(text: *const std::ffi::c_char) -> bool;
     fn rd_request(kind: i32);
     fn rd_listen(handler: extern "C" fn(bool));
     fn rd_focus(pid: i32, wid: u32) -> bool;
@@ -122,9 +130,33 @@ fn capture(win: &WindowInfo, ocr: bool, need_jpeg: bool) -> Result<(Pixels, f64)
 fn tree(win: &WindowInfo) -> (Tree, f64) {
     let b = win.bounds;
     let now = Instant::now();
-    let result = decode(unsafe { rd_ax(win.pid as i32, b.x, b.y, b.w, b.h, std::ptr::null()) })
-        .unwrap_or_default();
+    let result = scanned(decode(unsafe { rd_ax(win.pid as i32, b.x, b.y, b.w, b.h, std::ptr::null()) }));
     (result, elapsed(now))
+}
+fn scanned(read: Option<Tree>) -> Tree {
+    read.unwrap_or_else(|| Tree { partial: true, ..Tree::default() })
+}
+/// Sends text in small batches, asking before every one that the same field still has the
+/// keyboard, so that a window which steals focus receives at most nothing.
+fn type_batches(
+    text: &str,
+    ready: impl Fn() -> Result<()>,
+    mut send: impl FnMut(&[u16]) -> Result<()>,
+) -> Result<()> {
+    let mut batch = Vec::with_capacity(16);
+    for ch in text.chars() {
+        if batch.len() + ch.len_utf16() > 16 {
+            ready()?;
+            send(&batch)?;
+            batch.clear();
+        }
+        batch.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
+    }
+    if !batch.is_empty() {
+        ready()?;
+        send(&batch)?;
+    }
+    Ok(())
 }
 pub(crate) fn region() -> String {
     CACHED_REGION.clone()
@@ -447,6 +479,34 @@ impl DesktopDriver for Native {
             });
         }
         Ok(())
+    }
+    fn unmonitor(&self) {
+        let (mu, cv) = &*LISTENER_STATE;
+        let active = mu.lock().unwrap();
+        unsafe { rd_unlisten() };
+        let _ = cv.wait_timeout_while(active, Duration::from_secs(2), |active| *active);
+        invalidate_perms_cache();
+    }
+    fn restore_apps(&self) {
+        unsafe { rd_restore_accessibility() }
+    }
+    fn front_app(&self) -> Result<AppIdentity> {
+        decode(unsafe { rd_app_identity(0) }).context("No app is in front")
+    }
+    fn identity(&self, pid: u32) -> Result<AppIdentity> {
+        ensure!(pid != 0, "No such app");
+        decode(unsafe { rd_app_identity(pid as i32) }).context("That app is gone")
+    }
+    fn focused_control(&self, pid: u32) -> Result<String> {
+        let [focused] = decode::<[String; 1]>(unsafe { rd_focused(pid as i32) }).unwrap_or_default();
+        Ok(focused)
+    }
+    fn clipboard(&self) -> Result<String> {
+        let [text] = decode::<[String; 1]>(unsafe { rd_clipboard() }).context("The clipboard could not be read")?;
+        Ok(text)
+    }
+    fn has_app_loop(&self) -> bool {
+        unsafe { rd_app_loop() }
     }
     fn monitor(&self, lock: Arc<Interlock>) -> Result<()> {
         let existing = MONITOR.get_or_init(|| lock.clone());
@@ -1144,22 +1204,18 @@ impl DesktopDriver for Native {
                         && (current.title.is_empty() || current.title == win.title),
                     "Typing destination changed"
                 );
-                let mut batch = Vec::with_capacity(16);
-                let mut sent_chars = 0usize;
-                for ch in text.chars() {
-                    if batch.len() + ch.len_utf16() > 16 {
-                        key(0, false, &batch)?;
-                        batch.clear();
-                        sent_chars += 16;
-                        if sent_chars.is_multiple_of(64) {
-                            ensure!(focused(), "Typing destination is not a verified text field");
-                        }
-                    }
-                    batch.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
-                }
-                if !batch.is_empty() {
-                    key(0, false, &batch)?;
-                }
+                type_batches(
+                    text,
+                    || {
+                        let now = top()?;
+                        ensure!(
+                            now.id == win.id && now.pid == win.pid && focused(),
+                            "Typing destination is not a verified text field"
+                        );
+                        Ok(())
+                    },
+                    |batch| key(0, false, batch),
+                )?;
                 if *submit {
                     thread::sleep(Duration::from_millis(18));
                     let current = top()?;
@@ -1173,5 +1229,51 @@ impl DesktopDriver for Native {
             Gesture::OpenUrl { .. } | Gesture::OpenApp { .. } => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod mercury_tests {
+    use super::*;
+
+    #[test]
+    fn a_scan_that_returned_nothing_counts_as_cut_off() {
+        assert!(scanned(None).partial);
+    }
+
+    #[test]
+    fn nothing_is_typed_once_the_field_lost_the_keyboard() {
+        let (asked, mut sent) = (std::cell::Cell::new(0), 0);
+        let stolen = type_batches(
+            &"a".repeat(200),
+            || {
+                asked.set(asked.get() + 1);
+                ensure!(asked.get() < 2, "gone");
+                Ok(())
+            },
+            |batch| {
+                sent += batch.len();
+                Ok(())
+            },
+        );
+        assert!(stolen.is_err());
+        assert_eq!(sent, 16);
+    }
+
+    #[test]
+    fn private_windows_are_named_in_four_languages() {
+        for label in [
+            "Navigation privée", "Fenêtre de navigation privée", "Fenêtre privée", "Navigation privée InPrivate",
+            "Navegação anônima", "Janela anónima", "Navegação privativa", "Navegação privada",
+            "Navegación privada", "Ventana de incógnito", "Ventana privada", "Incognito", "Private Browsing",
+            "Privé", "Privado", "Privada", "Anônima", "Incógnito",
+        ] {
+            let text = CString::new(label).unwrap();
+            assert!(unsafe { rd_label_is_private(text.as_ptr()) }, "{label}");
+        }
+        for label in ["Accueil", "Início", "Privacidade e segurança", "Politique de confidentialité"] {
+            let text = CString::new(label).unwrap();
+            assert!(!unsafe { rd_label_is_private(text.as_ptr()) }, "{label}");
+        }
     }
 }
