@@ -1001,6 +1001,14 @@ export const client = {
     ),
 };
 
+/** Changes only what the person changed, on top of the settings the server has at this moment. */
+export async function changePrivacy(patch: Partial<PrivacySettings>) {
+  const now = await client.privacy().catch((error: Error) => {
+    throw new Error(`The privacy settings could not be read, so nothing was changed. ${error.message}`);
+  });
+  return client.setPrivacy({ ...now, ...patch });
+}
+
 export interface OntologyLabelValue {
   value: string;
   description: string;

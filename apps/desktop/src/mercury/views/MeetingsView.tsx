@@ -31,6 +31,8 @@ interface MeetingsViewProps {
   enterprise: EnterpriseStatus | null;
   onSetupSpeech: () => void;
   openId?: string | null;
+  /** Puts the chosen meeting in the address, or takes it out. */
+  onOpen?: (id: string | null) => void;
   onRefresh: () => void;
   say: (msg: string) => void;
 }
@@ -49,7 +51,7 @@ function formatTimer(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = null, onRefresh, say }: MeetingsViewProps) {
+export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = null, onOpen, onRefresh, say }: MeetingsViewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(openId ?? overview.meetings[0]?.id ?? null);
   const [title, setTitle] = useKept("meeting.title");
   const [department, setDepartment] = useKept("meeting.department");
@@ -68,6 +70,19 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
   const starting = useRef(false);
   const alive = useRef(true);
   const timerRef = useRef<number | null>(null);
+  // A save that ends after the person left must not rewrite the address of another page.
+  const address = (id: string | null) => {
+    if (alive.current) onOpen?.(id);
+  };
+  const choose = (id: string | null) => {
+    setSelectedId(id);
+    address(id);
+  };
+  // An address that names a meeting would close the new form when the page is opened from it again.
+  const startNew = () => {
+    setCreating(true);
+    address(null);
+  };
   // Sending the words stays possible after the person left: kept text is written at once.
   const finish = () => {
     const current = dictation.current;
@@ -96,7 +111,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
   useEffect(() => {
     if (!saved) return;
     recorder.seen();
-    setSelectedId(saved.id);
+    choose(saved.id);
     setCreating(false);
     say(saved.message);
     onRefresh();
@@ -159,7 +174,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
     const dropped = Array.from(e.dataTransfer.files);
     const text = dropped.find((file) => TEXT_FILE.test(file.name));
     if (text) {
-      setCreating(true);
+      startNew();
       await loadTranscriptFile(text);
     }
     const media = dropped.filter((file) => !TEXT_FILE.test(file.name));
@@ -192,7 +207,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
       setAttendeesText("");
       setTranscript("");
       setCreating(false);
-      setSelectedId(res.meeting.id);
+      choose(res.meeting.id);
       say(
         `Saved "${res.meeting.title}" with ${count(res.meeting.decisions.length, "decision")}, ${count(res.meeting.actionItems.length, "action")} and ${count(res.meeting.risks.length, "risk")}`,
       );
@@ -217,7 +232,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
   const deleteMeeting = async (id: string) => {
     try {
       await client.deleteMeeting(id);
-      setSelectedId(null);
+      choose(null);
       say("Moved the meeting to the trash");
       onRefresh();
     } catch (ex) {
@@ -240,7 +255,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
             <button
               type="button"
               className="btn pousse sm"
-              onClick={() => setCreating(true)}
+              onClick={startNew}
               data-testid="lb-new-meeting-btn"
             >
               <Plus size={13} /> New
@@ -273,7 +288,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 className={`note-list-card ${!creating && active?.id === m.id ? "selected" : ""}`}
                 onClick={() => {
                   setCreating(false);
-                  setSelectedId(m.id);
+                  choose(m.id);
                 }}
               >
                 <span className="note-list-title">{m.title}</span>
@@ -389,6 +404,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                   onClick={() => {
                     void finish()?.catch(() => {});
                     setCreating(false);
+                    if (active) choose(active.id);
                   }}
                 >
                   Cancel

@@ -45,7 +45,7 @@ async function open(id) {
   toast('This is no longer here.',true)
 }
 const workspace={
-  show:({id})=>clicked(id)||open(id.split('-').at(-1)),
+  show:({id})=>id.startsWith('alert:')?navigate('mind/automations/alerts'):clicked(id)||open(id.split('-').at(-1)),
   go:({route})=>navigate(route),
   pause:({until})=>preference('personal',{pause:pauses[until]()}),
   closed:async()=>await access()==='granted'&&

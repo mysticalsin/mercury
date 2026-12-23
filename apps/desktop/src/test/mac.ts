@@ -51,6 +51,7 @@ function answer(path: string): unknown {
   if (path === "catalog")
     return { discoveryRules: [], agents: [], teams: [], skills: [], apps: [], areas: {}, kinds: [], faces: [] };
   if (path === "session") return session;
+  if (path === "alerts") return answers.alerts;
   if (path === "w/studio") return structuredClone(workspace);
   if (path === "w/studio/revision")
     return { workspace: workspace.revision, user: workspace.userRevision, archive: { state: "none" }, listener: 1 };

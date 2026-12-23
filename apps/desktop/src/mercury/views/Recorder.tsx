@@ -1,6 +1,7 @@
 import { FileAudio, Mic, Pause, Play, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { can } from "../../native";
+import { openedFolder } from "../kept";
 import { type Meeting, speech } from "../audio";
 import { clock, elapsed, files, inOrder, onPage, recorder, speaker, useRecorder, type Phase } from "../recorder";
 
@@ -215,7 +216,11 @@ export function Recorder({ dictating, onSetupSpeech, say }: Props) {
               </>
             ) : (
               <span role={job.error ? "alert" : "status"} className={job.error ? "recorder-problem" : undefined}>
-                {job.error || (job.status === "done" ? "Added to the transcript below" : "Cancelled")}
+                {job.error || (job.status !== "done"
+                  ? "Cancelled"
+                  : job.folder === openedFolder()
+                    ? "Added to the transcript below"
+                    : "Added to the transcript in the other vault folder")}
               </span>
             )}
             <button

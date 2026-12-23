@@ -21,8 +21,8 @@ type TaskFilter = "all" | "urgent" | "orb" | "meeting";
 export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
   const [title, setTitle] = useKept("task");
   const [priority, setPriority] = useState<TaskItem["priority"]>("medium");
-  const [assignee, setAssignee] = useState("");
-  const [due, setDue] = useState("");
+  const [assignee, setAssignee] = useKept("task.assignee");
+  const [due, setDue] = useKept("task.due");
   const [filter, setFilter] = useState<TaskFilter>("all");
   const [busy, setBusy] = useState(false);
 
