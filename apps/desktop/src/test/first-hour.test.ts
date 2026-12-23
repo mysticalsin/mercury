@@ -88,6 +88,8 @@ beforeAll(async () => {
 
 it("continues setup at the step it stopped on, with the earlier choices", async () => {
   next();
+  await step("This computer");
+  next();
   await step("Your workspace");
   next();
   await step("Apps");
@@ -103,7 +105,7 @@ it("continues setup at the step it stopped on, with the earlier choices", async 
   expect(q<HTMLInputElement>('#dialog input[value="Gmail"]').checked).toBe(true);
 
   next();
-  await step("This computer");
+  await step("Your work");
   next();
   await step("Your first agents");
   press("Skip setup");
@@ -130,15 +132,19 @@ it("runs setup again from Settings and only adds what was chosen", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Run setup again" }));
   await step("How agents think");
   next();
+  await step("This computer");
+  next();
   await step("Your workspace");
   expect(within(dialog()).queryByRole("checkbox")).toBeNull();
   next();
   await step("Apps");
   next();
-  await step("This computer");
+  await step("Your work");
   next();
   await step("Your first agents");
   fireEvent.click(q('#dialog input[value="Recruiter"]'));
+  next();
+  await step("Your first task");
   next();
   await waitFor(() => expect(dialog().open).toBe(false));
   expect(actions()).toEqual(["catalog.hire"]);
