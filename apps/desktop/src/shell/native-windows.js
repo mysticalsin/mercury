@@ -9,6 +9,8 @@ import {forever,noticeTarget,paused} from './notifications.js'
 import {tomorrowAtNine} from './time.js'
 import {askKey,describeKey} from './shortcuts.js'
 import {access,clicked} from './native-notices.js'
+import {reading,discoveryStatus} from './discovery.js'
+import {codingReading,codingStatus} from './coding-chats.js'
 import {face} from './icons.js'
 
 // The menu bar, the app icon and the shortcuts follow the workspace.
@@ -22,7 +24,9 @@ export function desk() {
   return {
     dock:p.dock?p.edge:null,notch:p.notch,notchKey:p.notchShortcut?p.notchKey:null,askKey,
     askBeforeQuitting:p.quitWarning,badge:p.count&&!p.discreet?needs.length:0,
-    waiting:list(needs),working:list(runs().filter(j=>mine(j)&&['queued','running'].includes(j.status))),
+    waiting:list(needs),working:[...list(runs().filter(j=>mine(j)&&['queued','running'].includes(j.status))),
+      ...reading()?[{id:'findagents',title:discoveryStatus()}]:[],
+      ...codingReading()?[{id:'codingchats',title:codingStatus()}]:[]],
     paused:paused()
   }
 }
@@ -38,7 +42,10 @@ async function tell() {
 }
 
 const pauses={hour:()=>Date.now()+3600000,tomorrow:tomorrowAtNine,always:()=>forever,off:()=>0}
+// Reads that are not runs, listed beside them.
+const readers={findagents:'find-agents',codingchats:'coding-chats'}
 async function open(id) {
+  if(readers[id])return fire(readers[id])
   if(!get(id))await refresh()
   const item=get(id)
   if(item)return fire(noticeTarget(item),id)

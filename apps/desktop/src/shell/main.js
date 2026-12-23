@@ -7,6 +7,8 @@ import {settingsPage} from './settings.js'
 import {canvasPage} from './canvas.js'
 import {mindPage} from './mind.js'
 import './editor.js'
+import './share-agent.js'
+import './coding-chats.js'
 import './live.js'
 import './import-agent.js'
 import {dock} from "./dock.js"
