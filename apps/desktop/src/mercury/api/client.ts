@@ -515,7 +515,7 @@ async function apiReq<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   if (!res.ok) {
     const { detail, error } = (data ?? {}) as { detail?: string; error?: string };
-    throw new ApiError(detail || error || `The local server answered ${res.status}.`, res.status);
+    throw new ApiError(detail || error || `Mercury could not do that (error ${res.status}). Try again.`, res.status);
   }
   return data as T;
 }

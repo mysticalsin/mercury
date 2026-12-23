@@ -26,6 +26,7 @@ import {
 import { SourceChip } from "../components/SourceChip";
 import { useKept } from "../kept";
 import type { Place } from "../places";
+import { count, plain } from "../words";
 
 interface MindHomeViewProps {
   overview: VaultOverview;
@@ -40,25 +41,6 @@ interface MindHomeViewProps {
   go: (route: string) => void;
   say: (msg: string) => void;
 }
-
-const STARTER_PROMPTS = [
-  {
-    icon: "tasks",
-    text: "What is due this week across my tasks?",
-  },
-  {
-    icon: "notes",
-    text: "Summarize our DORA profitability rules and margin floor",
-  },
-  {
-    icon: "meeting",
-    text: "What decisions and risks came out of recent meetings?",
-  },
-  {
-    icon: "remind",
-    text: "Remind me tomorrow to review the Frankfurt Bank redline",
-  },
-];
 
 type CaptureTab = "note" | "link" | "file";
 
@@ -118,7 +100,7 @@ export function MindHomeView({
   const [linkNote, setLinkNote] = useState("");
   const [capturing, setCapturing] = useState(false);
 
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messages = useRef<HTMLDivElement>(null);
   const question = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -141,9 +123,13 @@ export function MindHomeView({
 
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? null;
 
+  // Only as far as needed: first the answer, then the question above it, which wins if both do not fit.
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView?.({ behavior: "smooth" });
-  }, [activeThread?.messages.length]);
+    const bubbles = messages.current?.querySelectorAll(".mind-bubble") ?? [];
+    const asked = messages.current?.querySelectorAll(".mind-bubble.user") ?? [];
+    bubbles[bubbles.length - 1]?.scrollIntoView?.({ block: "nearest" });
+    asked[asked.length - 1]?.scrollIntoView?.({ block: "nearest" });
+  }, [activeThread?.id, activeThread?.messages.length]);
 
   const submitAsk = async (textOverride?: string) => {
     const q = (textOverride ?? prompt).trim();
@@ -159,7 +145,7 @@ export function MindHomeView({
       setActiveThreadId(res.thread.id);
       setPrompt((now) => (now.trim() === q ? "" : now));
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not reach local Mind agent");
+      say(ex instanceof Error ? ex.message : "Mercury could not answer. Try again.");
     } finally {
       setAsking(false);
     }
@@ -208,7 +194,7 @@ export function MindHomeView({
       say(`Saved "${res.note.title}" in Quick Notes`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Quick capture failed");
+      say(ex instanceof Error ? ex.message : "Could not save the note");
     } finally {
       setCapturing(false);
     }
@@ -245,7 +231,7 @@ export function MindHomeView({
     try {
       const created = await client.upsertNote({
         title: file.name,
-        body: `Stored locally in Mercury Context Store.\n\n- File: \`${file.name}\`\n- Type: \`${file.type || "application/octet-stream"}\`\n- Size: ${Math.max(1, Math.round(file.size / 1024))} KB\n`,
+        body: `Added from a file.\n\n- File: \`${file.name}\`\n- Type: \`${file.type || "application/octet-stream"}\`\n- Size: ${Math.max(1, Math.round(file.size / 1024))} KB\n`,
         folder: "Store",
         category: file.type.startsWith("image/") ? "photo" : "file",
         tags: ["store", file.type.startsWith("image/") ? "photo" : "file"],
@@ -254,10 +240,10 @@ export function MindHomeView({
       let bin = "";
       for (const b of buf) bin += String.fromCharCode(b);
       await client.addAttachment(created.note.id, file.name, file.type || "application/octet-stream", btoa(bin));
-      say(`Stored "${file.name}" locally in Store`);
+      say(`Saved "${file.name}" in the Store folder`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "File capture failed");
+      say(ex instanceof Error ? ex.message : "Could not save the file");
     } finally {
       setCapturing(false);
       e.target.value = "";
@@ -270,7 +256,7 @@ export function MindHomeView({
       setThreads((prev) => prev.filter((t) => t.id !== id));
       if (activeThreadId === id) setActiveThreadId(null);
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not delete chat thread");
+      say(ex instanceof Error ? ex.message : "Could not delete the chat");
     }
   };
 
@@ -279,15 +265,23 @@ export function MindHomeView({
     (t) => t.status !== "done" && t.status !== "cancelled",
   ).length;
 
+  // A question is offered only when the vault holds something to answer it with.
+  const latestNote = overview.notes.find((n) => !n.locked);
+  const starters = [
+    openTasksCount ? { icon: "tasks", text: "What is due this week across my tasks?" } : null,
+    latestNote ? { icon: "notes", text: `What do my notes say about ${latestNote.title}?` } : null,
+    overview.meetings.length ? { icon: "meeting", text: "What decisions and risks came out of recent meetings?" } : null,
+    { icon: "remind", text: "Remind me tomorrow to plan my week" },
+  ].filter((s) => s !== null);
+
   return (
     <div className="mind-workspace" data-testid="lb-mind-home">
       {/* Focal Moment #1: Serene Personal Agent + Context Capture Stage */}
-      <section className="mind-stage" aria-label="Ask your Mind Personal Agent">
+      <section className="mind-stage" aria-label="Ask your Mind">
         <div className="mind-stage-head">
           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
             <Bot size={16} />
             <h2 className="panel-title">Ask your Mind</h2>
-            <span className="chip pousse">Hybrid RRF</span>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             {enterprise?.connected ? (
@@ -297,7 +291,7 @@ export function MindHomeView({
                   checked={includeEnterprise}
                   onChange={(e) => setIncludeEnterprise(e.target.checked)}
                 />
-                <span>Enterprise ({enterprise.targets.length})</span>
+                <span>Include department brains ({enterprise.targets.length})</span>
               </label>
             ) : null}
             <button
@@ -307,7 +301,7 @@ export function MindHomeView({
                 setActiveThreadId(null);
                 question.current?.focus();
               }}
-              title="Start a new thread"
+              title="Start a new chat"
             >
               <MessageSquarePlus size={13} /> New chat
             </button>
@@ -315,7 +309,7 @@ export function MindHomeView({
         </div>
 
         {threads.length > 0 ? (
-          <div className="mind-threads-bar" aria-label="Recent threads">
+          <div className="mind-threads-bar" aria-label="Recent chats">
             {threads.slice(0, 7).map((t) => (
               <span
                 key={t.id}
@@ -342,7 +336,7 @@ export function MindHomeView({
                 </button>
                 <button
                   type="button"
-                  aria-label="Delete thread"
+                  aria-label="Delete chat"
                   onClick={() => void removeThread(t.id)}
                   style={{
                     background: "transparent",
@@ -361,16 +355,14 @@ export function MindHomeView({
           </div>
         ) : null}
 
-        <div className="mind-messages" data-testid="lb-mind-messages">
+        <div ref={messages} className="mind-messages" data-testid="lb-mind-messages">
           {!activeThread || activeThread.messages.length === 0 ? (
             <div className="mind-welcome">
               <div>
-                <h1>Your Mind, Sovereign on Disk</h1>
+                <h1>Ask about your work</h1>
                 <p className="mind-welcome-sub">
-                  {overview.notes.length} notes, {overview.meetings.length} meeting
-                  {overview.meetings.length === 1 ? "" : "s"}, {openTasksCount} open task
-                  {openTasksCount === 1 ? "" : "s"}, and {overview.skills.length} skills indexed in
-                  local Rust SQLite WAL + Hybrid RRF.
+                  Mercury searches {count(overview.notes.length, "note")}, {count(overview.meetings.length, "meeting")},{" "}
+                  {count(openTasksCount, "open task")} and {count(overview.skills.length, "skill")} saved on this computer.
                 </p>
               </div>
 
@@ -407,7 +399,7 @@ export function MindHomeView({
                     </button>
                   </div>
                   <span style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
-                    Saved locally as plain Markdown
+                    Saved on this computer as plain Markdown
                   </span>
                 </div>
 
@@ -423,7 +415,7 @@ export function MindHomeView({
                     <input
                       type="text"
                       className="input"
-                      placeholder="Capture a thought, client fact, or - [ ] checklist…"
+                      placeholder="Write a thought, a fact or a checklist item…"
                       value={captureBody}
                       onChange={(e) => setCaptureBody(e.target.value)}
                       onKeyDown={(e) => e.key === "Enter" && void quickCaptureNote()}
@@ -435,7 +427,7 @@ export function MindHomeView({
                       onClick={() => void quickCaptureNote()}
                       data-testid="lb-quick-capture-btn"
                     >
-                      <Plus size={14} /> Capture
+                      <Plus size={14} /> Save note
                     </button>
                   </div>
                 ) : captureTab === "link" ? (
@@ -464,16 +456,16 @@ export function MindHomeView({
                       onClick={() => void quickCaptureLink()}
                       data-testid="lb-capture-link-btn"
                     >
-                      <LinkIcon size={13} /> Save Link
+                      <LinkIcon size={13} /> Save link
                     </button>
                   </div>
                 ) : (
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
                     <span style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
-                      Attach a PDF, image, screenshot, or document directly into your private local Store.
+                      Add a PDF, picture or document. It is saved in your Store folder.
                     </span>
                     <label className="btn pousse" style={{ cursor: "pointer" }}>
-                      <Paperclip size={13} /> {capturing ? "Saving…" : "Choose File"}
+                      <Paperclip size={13} /> {capturing ? "Saving…" : "Choose file"}
                       <input type="file" onChange={quickCaptureFile} hidden disabled={capturing} />
                     </label>
                   </div>
@@ -486,7 +478,7 @@ export function MindHomeView({
                   Try asking your Mind
                 </span>
                 <div className="starter-grid">
-                  {STARTER_PROMPTS.map((sp) => (
+                  {starters.map((sp) => (
                     <button
                       key={sp.text}
                       type="button"
@@ -571,9 +563,9 @@ export function MindHomeView({
                           key={i}
                           className={`chip ${tc.tool === "prompt_injection_guard" ? "eclaircie" : ""}`}
                           style={{ maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis" }}
-                          title={tc.summary}
+                          title={tc.summary || plain(tc.tool)}
                         >
-                          <Wrench size={10} style={{ flexShrink: 0 }} /> {tc.tool}: {tc.summary}
+                          <Wrench size={10} style={{ flexShrink: 0 }} /> {tc.summary || plain(tc.tool)}
                         </span>
                       ))}
                     </div>
@@ -588,7 +580,14 @@ export function MindHomeView({
                           id={c.id}
                           go={go}
                           tone={c.kind === "enterprise" ? "eclaircie" : "pousse"}
-                          title={`${c.source}: ${c.excerpt}`}
+                          title={`${c.title}. ${c.source}: ${c.excerpt}`}
+                          style={{
+                            display: "inline-block",
+                            maxWidth: "100%",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
                         >
                           [{c.index}] {c.title}
                         </SourceChip>
@@ -597,7 +596,6 @@ export function MindHomeView({
                   ) : null}
                 </div>
               ))}
-              <div ref={messagesEndRef} />
             </>
           )}
         </div>
@@ -650,17 +648,17 @@ export function MindHomeView({
               >
                 <Cpu size={11} />
                 {privacy.modelMode === "on_device_only"
-                  ? "On-device Rust engine (0 cloud calls)"
-                  : "Cloud BYO models unlocked"}
+                  ? "Only models on this computer"
+                  : "Cloud models allowed"}
               </button>
             </span>
-            <span>Every answer cites disk sources · Prompt-injection guard active</span>
+            <span>Answers list their sources · Text that gives an AI orders is held back</span>
           </div>
         </form>
       </section>
 
       {/* Right Rail: Mind Pulse, Daily Brief & Sovereignty */}
-      <aside className="mind-rail" aria-label="Daily Brief and Mind status">
+      <aside className="mind-rail" aria-label="Daily brief and privacy">
         <section className="panel-card" style={{ padding: 14, gap: 10 }}>
           <div className="pulse-grid">
             <button type="button" className="pulse-stat" onClick={() => onNavigate("notes")}>
@@ -677,15 +675,15 @@ export function MindHomeView({
             </button>
             <button type="button" className="pulse-stat" onClick={() => onNavigate("graph")}>
               <span className="pulse-stat-val">{overview.graph.edges.length}</span>
-              <span className="pulse-stat-label">{overview.graph.edges.length === 1 ? "Graph edge" : "Graph edges"}</span>
+              <span className="pulse-stat-label">{overview.graph.edges.length === 1 ? "Link" : "Links"}</span>
             </button>
           </div>
         </section>
 
-        <section className="panel-card" style={{ padding: 14, gap: 10 }} aria-label="Proactive Insights">
+        <section className="panel-card" style={{ padding: 14, gap: 10 }} aria-label="Daily brief">
           <div className="panel-head">
-            <h2 className="panel-title">Daily Brief</h2>
-            <span className="chip pousse">{insights.insights.length} live</span>
+            <h2 className="panel-title">Daily brief</h2>
+            <span className="chip pousse">{count(insights.insights.length, "item")}</span>
           </div>
           <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)", lineHeight: 1.45 }}>
             {insights.headline}
@@ -696,7 +694,7 @@ export function MindHomeView({
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", width: "100%", gap: 8 }}>
                   <span style={{ fontSize: 12.5, fontWeight: 600, lineHeight: 1.35 }}>{ins.title}</span>
                   <span className={`chip ${ins.urgency === "high" ? "eclaircie" : ""}`}>
-                    {ins.kind.replace(/_/g, " ")}
+                    {plain(ins.kind)}
                   </span>
                 </div>
                 <div style={{ fontSize: 12, color: "var(--ink-muted)", lineHeight: 1.4 }}>{ins.detail}</div>
@@ -717,18 +715,19 @@ export function MindHomeView({
           </ul>
         </section>
 
-        <section className="panel-card" style={{ padding: 14, gap: 8 }} aria-label="Sovereignty Guarantee">
+        <section className="panel-card" style={{ padding: 14, gap: 8 }} aria-label="Privacy">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
             <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600 }}>
-              <Shield size={14} /> Privacy Firewall
+              <Shield size={14} /> Privacy
             </span>
             <span className={`chip ${enterprise?.connected ? "pousse" : ""}`}>
-              {enterprise?.connected ? `${enterprise.targets.length} dept` : "Local only"}
+              {enterprise?.connected ? count(enterprise.targets.length, "department") : "Not connected"}
             </span>
           </div>
           <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)", lineHeight: 1.45 }}>
-            Mercury Brain notes, messages, and AES-256-GCM locked notes stay on this local Mac.
-            Nothing reaches an Enterprise Brain until you preview and explicitly confirm.
+            Your notes, meetings and tasks are saved on this computer.
+            {privacy.modelMode === "on_device_only" ? "" : " A cloud model you choose receives the parts it needs to answer."}{" "}
+            No note or meeting goes to a department until you check it and confirm.
           </p>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             <button type="button" className="btn sm pousse" onClick={() => onNavigate("gateway")}>

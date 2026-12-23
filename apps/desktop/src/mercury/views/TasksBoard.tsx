@@ -2,6 +2,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { type FormEvent, useMemo, useState } from "react";
 import { client, type TaskItem, type VaultOverview } from "../api/client";
 import { useKept } from "../kept";
+import { preview } from "../words";
 
 interface TasksBoardProps {
   overview: VaultOverview;
@@ -10,8 +11,8 @@ interface TasksBoardProps {
 }
 
 const COLUMNS: { key: TaskItem["status"]; label: string }[] = [
-  { key: "todo", label: "To Do" },
-  { key: "in-progress", label: "In Progress" },
+  { key: "todo", label: "To do" },
+  { key: "in-progress", label: "In progress" },
   { key: "done", label: "Completed" },
 ];
 
@@ -48,10 +49,10 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
       setTitle("");
       setAssignee("");
       setDue("");
-      say("Created task in Tasks/*.md on disk");
+      say("Task added");
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not create task");
+      say(ex instanceof Error ? ex.message : "Could not add the task");
     } finally {
       setBusy(false);
     }
@@ -60,20 +61,20 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
   const move = async (tk: TaskItem, status: TaskItem["status"]) => {
     try {
       await client.patchTask(tk.id, { status });
-      say(`Moved "${tk.title.slice(0, 36)}" → ${status}`);
+      say(`Moved "${tk.title.slice(0, 36)}" to ${COLUMNS.find((c) => c.key === status)?.label ?? status}`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not move task");
+      say(ex instanceof Error ? ex.message : "Could not move the task");
     }
   };
 
   const remove = async (tk: TaskItem) => {
     try {
       await client.deleteTask(tk.id);
-      say(`Deleted ${tk.path}`);
+      say(`Moved "${tk.title.slice(0, 36)}" to the trash`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not delete task");
+      say(ex instanceof Error ? ex.message : "Could not delete the task");
     }
   };
 
@@ -81,10 +82,10 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
     <div className="lb-page">
       <header className="view-header">
         <div>
-          <h1>Tasks &amp; Reminders</h1>
+          <h1>Tasks and reminders</h1>
           <p className="view-header-sub">
-            Unified human commitments, Mind reminders, meeting follow-ups, and Orb tasks stored as
-            plain Markdown files under <code>Tasks/</code>.
+            Your tasks, reminders, meeting actions and tasks added by automations. Each one is a
+            Markdown file in the Tasks folder.
           </p>
         </div>
         <div className="view-header-actions">
@@ -93,10 +94,10 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
               All ({overview.tasks.length})
             </button>
             <button type="button" className={`seg-tab ${filter === "urgent" ? "active" : ""}`} onClick={() => setFilter("urgent")}>
-              High &amp; Urgent
+              High and urgent
             </button>
             <button type="button" className={`seg-tab ${filter === "orb" ? "active" : ""}`} onClick={() => setFilter("orb")}>
-              From Orbs
+              From automations
             </button>
             <button type="button" className={`seg-tab ${filter === "meeting" ? "active" : ""}`} onClick={() => setFilter("meeting")}>
               Meetings
@@ -108,11 +109,11 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
       <form className="panel-card" onSubmit={add}>
         <div className="fields">
           <label className="field">
-            <span className="field-label">Task title</span>
+            <span className="field-label">Task</span>
             <input
               type="text"
               className="input"
-              placeholder="Add a local commitment…"
+              placeholder="What needs doing?"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
             />
@@ -125,10 +126,10 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
               value={priority}
               onChange={(e) => setPriority(e.target.value as TaskItem["priority"])}
             >
-              <option value="low">low</option>
-              <option value="medium">medium</option>
-              <option value="high">high</option>
-              <option value="urgent">urgent</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="urgent">Urgent</option>
             </select>
           </label>
           <label className="field">
@@ -136,7 +137,7 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
             <input
               type="text"
               className="input"
-              placeholder="Owner / Rainmaker"
+              placeholder="Who does it"
               value={assignee}
               onChange={(e) => setAssignee(e.target.value)}
             />
@@ -152,7 +153,7 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
             />
           </label>
           <button type="submit" className="btn pousse" disabled={busy || !title.trim()}>
-            <Plus size={14} aria-hidden /> Add Task
+            <Plus size={14} aria-hidden /> Add task
           </button>
         </div>
       </form>
@@ -172,12 +173,14 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
                 </p>
               ) : (
                 <ul className="item-list">
-                  {items.map((tk) => (
+                  {items.map((tk) => {
+                    const text = preview(tk.body, tk.title);
+                    return (
                     <li key={tk.id} className="item-row" style={{ flexDirection: "column", gap: 8 }}>
                       <div style={{ fontWeight: 600, fontSize: 13.5, lineHeight: 1.35 }}>{tk.title}</div>
-                      {tk.body ? (
+                      {text ? (
                         <div className="line-clamp-2" style={{ fontSize: 12, color: "var(--ink-muted)", lineHeight: 1.45 }}>
-                          {tk.body}
+                          {text}
                         </div>
                       ) : null}
                       <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
@@ -192,7 +195,7 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
                             <span className="rainmaker-dot" /> {tk.assignee}
                           </span>
                         ) : null}
-                        {tk.orb ? <span className="chip">Orb</span> : null}
+                        {tk.orb ? <span className="chip">Automation</span> : null}
                       </div>
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", width: "100%", paddingTop: 2 }}>
                         {COLUMNS.filter((c) => c.key !== col.key).map((dest) => (
@@ -216,7 +219,8 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
                         </button>
                       </div>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
               )}
             </section>

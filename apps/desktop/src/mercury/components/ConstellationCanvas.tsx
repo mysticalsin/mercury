@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { HindsightGraphEdge, HindsightGraphNode } from "../api/client";
 import type { BrainMotionMode } from "../places";
+import { count, plain } from "../words";
 
 export type ConstellationColorMode = "fact_type" | "connectivity" | "recency";
 
@@ -423,7 +424,7 @@ export function ConstellationCanvas({
           className="btn sm"
           style={controlStyle}
           onClick={() => setZoom((z) => Math.min(2.0, Number((z + 0.15).toFixed(2))))}
-          aria-label="Zoom in constellation"
+          aria-label="Zoom in map"
         >
           +
         </button>
@@ -432,7 +433,7 @@ export function ConstellationCanvas({
           className="btn sm"
           style={controlStyle}
           onClick={() => setZoom((z) => Math.max(0.65, Number((z - 0.15).toFixed(2))))}
-          aria-label="Zoom out constellation"
+          aria-label="Zoom out map"
         >
           −
         </button>
@@ -478,10 +479,10 @@ export function ConstellationCanvas({
                 color: FACT_COLORS[hovered.factType] ?? "#C7DF4E",
               }}
             >
-              {hovered.factType.replace("_", " ")} · {hovered.sourceKind}
+              {plain(hovered.factType)} · {plain(hovered.sourceKind)}
             </span>
             <span style={{ fontSize: 10.5, color: "#9eb1b8", fontFamily: "var(--font-mono)" }}>
-              {hovered.degree} links · {Math.round(hovered.confidence * 100)}%
+              {count(hovered.degree, "link")}
             </span>
           </div>
           <div style={{ fontWeight: 600, marginBottom: 4 }}>{hovered.label}</div>
@@ -489,7 +490,7 @@ export function ConstellationCanvas({
             {hovered.snippet}
           </div>
           <div style={{ fontSize: 10.5, color: "#8ca0a8", fontFamily: "var(--font-mono)" }}>
-            Cluster: {hovered.clusterLabel} · Proof: {hovered.proofCount} · {hovered.occurredAt.slice(0, 10)}
+            Group: {hovered.clusterLabel} · {hovered.occurredAt.slice(0, 10)}
           </div>
           {hovered.entities.length > 0 ? (
             <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 6 }}>
@@ -512,30 +513,30 @@ export function ConstellationCanvas({
         </div>
       ) : null}
 
-      <div className="graph-legend" aria-label="Hindsight Constellation legend">
+      <div className="graph-legend" aria-label="Map legend">
         <span className="graph-legend-item">
-          <span className="graph-dot" style={{ background: "#E9EEEA" }} /> World
+          <span className="graph-dot" style={{ background: "#E9EEEA" }} /> Knowledge
         </span>
         <span className="graph-legend-item">
-          <span className="graph-dot" style={{ background: "#7BB5C2" }} /> Experience
+          <span className="graph-dot" style={{ background: "#7BB5C2" }} /> Activity
         </span>
         <span className="graph-legend-item">
-          <span className="graph-dot" style={{ background: "#C7DF4E" }} /> Observation
+          <span className="graph-dot" style={{ background: "#C7DF4E" }} /> Pattern
         </span>
         <span className="graph-legend-item">
-          <span className="graph-dot" style={{ background: "#FF9A62" }} /> Mental Model
+          <span className="graph-dot" style={{ background: "#FF9A62" }} /> Summary
         </span>
         <span className="graph-legend-item" style={{ color: "#C7DF4E" }}>
-          — Causal
+          — Direct link
         </span>
         <span className="graph-legend-item" style={{ color: "#7BB5C2" }}>
-          — Entity
+          — Same name
         </span>
         <span className="graph-legend-item" style={{ color: "#E9EEEA" }}>
-          — Semantic
+          — Similar words
         </span>
         <span className="graph-legend-item" style={{ color: "#FF9A62" }}>
-          --- Temporal
+          --- Close in time
         </span>
       </div>
     </div>

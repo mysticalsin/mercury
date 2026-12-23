@@ -22,15 +22,31 @@ import {
   type VaultOverview,
 } from "../api/client";
 import { sourceRoute } from "../places";
+import { count, plain } from "../words";
 import { ForceGraphCanvas } from "../components/ForceGraphCanvas";
 
 const QUICK_LENSES = [
-  { label: "Executive Brain Canvas", prompt: "Visualize my entire Second Brain" },
-  { label: "Graph & Unlinked Bridges", prompt: "Map my knowledge graph and unlinked mentions" },
-  { label: "Commitments & Blockers", prompt: "Show urgent tasks and commitments" },
-  { label: "Orbs & Rainmaker Skills", prompt: "Visualize my autonomous orbs and rainmaker skills" },
-  { label: "DORA RFP Deep Dive", prompt: "DORA Margin Guardrail and Frankfurt RFP" },
+  { label: "Overview", prompt: "Overview of everything" },
+  { label: "Links and mentions", prompt: "Show links and mentions" },
+  { label: "Tasks", prompt: "Show my tasks" },
+  { label: "Automations and skills", prompt: "Show my automations and skills" },
 ];
+
+const STATUS: Record<TaskItem["status"], string> = {
+  todo: "To do",
+  "in-progress": "In progress",
+  done: "Done",
+  cancelled: "Cancelled",
+};
+
+/** A trigger in words. A schedule with no plain reading is shown as it was written. */
+function when(trigger: string | undefined): string {
+  if (!trigger) return "Run by hand";
+  const minutes = /^schedule \*\/(\d+) \* \* \* \*$/.exec(trigger)?.[1];
+  if (minutes) return `Every ${minutes} minutes`;
+  const added = /^event (note|task|meeting)\.created$/.exec(trigger)?.[1];
+  return added ? `When a ${added} is added` : trigger;
+}
 
 const NEXT_STATUS: Record<TaskItem["status"], TaskItem["status"]> = {
   todo: "in-progress",
@@ -54,7 +70,7 @@ export function GenUiStudio({
   go,
   say,
 }: GenUiStudioProps) {
-  const [prompt, setPrompt] = useState("Visualize my entire Second Brain");
+  const [prompt, setPrompt] = useState("Overview of everything");
   const [doc, setDoc] = useState<GenUiDocument | null>(null);
   const [compileError, setCompileError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -68,7 +84,7 @@ export function GenUiStudio({
       const res = await client.genui(nextPrompt);
       setDoc(res);
     } catch (ex) {
-      const msg = ex instanceof Error ? ex.message : "Could not generate GenUI canvas";
+      const msg = ex instanceof Error ? ex.message : "Could not build this page";
       setCompileError(msg);
       say(msg);
     } finally {
@@ -89,10 +105,10 @@ export function GenUiStudio({
     if (!doc) return;
     try {
       await client.saveView(doc.title.slice(0, 64), doc.prompt, doc.lens);
-      say(`Pinned "${doc.title}" into Views/ on disk`);
+      say(`Saved the view "${doc.title}" in the Views folder`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not save GenUI view");
+      say(ex instanceof Error ? ex.message : "Could not save the view");
     }
   };
 
@@ -101,11 +117,11 @@ export function GenUiStudio({
     setLinkingKey(key);
     try {
       await client.linkMention(m.target_note_id, m.source_note_id);
-      say(`Linked "${m.matched_text}" in ${m.source_title} to [[${m.target_title}]]`);
+      say(`Linked "${m.matched_text}" in ${m.source_title} to ${m.target_title}`);
       onRefresh();
       void compile(prompt);
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not link mention");
+      say(ex instanceof Error ? ex.message : "Could not add the link");
     } finally {
       setLinkingKey(null);
     }
@@ -115,11 +131,11 @@ export function GenUiStudio({
     const next = NEXT_STATUS[task.status];
     try {
       await client.patchTask(task.id, { status: next });
-      say(`Marked "${task.title.slice(0, 40)}" as ${next}`);
+      say(`Marked "${task.title.slice(0, 40)}" as ${STATUS[next].toLowerCase()}`);
       onRefresh();
       void compile(prompt);
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not update task");
+      say(ex instanceof Error ? ex.message : "Could not change the task");
     }
   };
 
@@ -129,13 +145,13 @@ export function GenUiStudio({
       const res = await client.runOrb(orb.id, { heartbeat, manual: !heartbeat });
       say(
         res.run.quiet
-          ? `${orb.name}: HEARTBEAT_OK (quiet, zero noise)`
-          : `${orb.name} completed (${res.created_tasks.length} tasks created)`,
+          ? `${orb.name}: nothing to do`
+          : `${orb.name} finished and added ${count(res.created_tasks.length, "task")}`,
       );
       onRefresh();
       void compile(prompt);
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not run Orb");
+      say(ex instanceof Error ? ex.message : "The run failed");
     } finally {
       setRunningOrbId(null);
     }
@@ -270,7 +286,7 @@ export function GenUiStudio({
                   className={`btn sm ${tk.status === "done" ? "pousse" : ""}`}
                   onClick={() => void cycleTask(tk)}
                 >
-                  {tk.status}
+                  {STATUS[tk.status] ?? tk.status}
                 </button>
               </li>
             ))}
@@ -283,7 +299,7 @@ export function GenUiStudio({
         if (mentions.length === 0) {
           return (
             <p style={{ margin: 0, fontSize: 13, color: "var(--ink-muted)" }}>
-              All prose references across your notes are already connected with [[wikilinks]].
+              Every mention of a note title is already a link.
             </p>
           );
         }
@@ -295,7 +311,7 @@ export function GenUiStudio({
                 <li key={key} className="item-row">
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontWeight: 600, fontSize: 13 }}>
-                      {m.source_title} → <code>[[{m.target_title}]]</code>
+                      {m.source_title} → {m.target_title}
                     </div>
                     <div style={{ fontSize: 12, color: "var(--ink-muted)", marginTop: 2 }}>
                       {m.excerpt}
@@ -328,10 +344,9 @@ export function GenUiStudio({
                   <div>
                     <div style={{ fontWeight: 600, fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}>
                       <Compass size={14} aria-hidden /> {o.name}
-                      <span className="chip">{o.effort}</span>
-                    </div>
+                                          </div>
                     <div style={{ fontSize: 11.5, color: "var(--ink-muted)", marginTop: 2 }}>
-                      {o.tools.length} allowlisted tools · {o.triggers[0] ?? "manual"}
+                      {count(o.tools.length, "tool")} · {when(o.triggers[0])}
                     </div>
                   </div>
                   <div style={{ display: "flex", gap: 6 }}>
@@ -340,8 +355,9 @@ export function GenUiStudio({
                       className="btn sm"
                       disabled={runningOrbId === o.id}
                       onClick={() => void runOrbNow(o, true)}
+                      title="Runs it the way a schedule would. A paused automation does not run."
                     >
-                      Heartbeat
+                      Test schedule
                     </button>
                     <button
                       type="button"
@@ -357,7 +373,7 @@ export function GenUiStudio({
             </ul>
             {runs.length > 0 ? (
               <div style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-                Latest run: <strong>{runs[0]?.orb_name}</strong> ({runs[0]?.status}) · {runs[0]?.summary}
+                Latest run: <strong>{runs[0]?.orb_name}</strong> ({plain(runs[0]?.status ?? "").toLowerCase()}) · {runs[0]?.summary}
               </div>
             ) : null}
           </div>
@@ -480,14 +496,18 @@ export function GenUiStudio({
     }
   };
 
+  // Offered only when there is a note to show.
+  const latestNote = overview.notes.find((n) => !n.locked);
+  const lenses = latestNote ? [...QUICK_LENSES, { label: "My latest note", prompt: latestNote.title }] : QUICK_LENSES;
+
   return (
-    <div className="lb-page" aria-label="GenUI Visualization Studio">
+    <div className="lb-page" aria-label="Canvas">
       <header className="view-header">
         <div>
-          <h1>{doc?.title ?? "GenUI Canvas"}</h1>
+          <h1>{doc?.title ?? "Canvas"}</h1>
           <p className="view-header-sub">
             {doc?.summary ??
-              "Synthesize live interactive visual views directly from your local Markdown vault."}
+              "A page of cards built from your notes and tasks."}
           </p>
         </div>
         <div className="view-header-actions">
@@ -497,7 +517,7 @@ export function GenUiStudio({
             onClick={() => void pinCurrentView()}
             disabled={!doc}
           >
-            <BookmarkPlus size={13} aria-hidden /> Pin View
+            <BookmarkPlus size={13} aria-hidden /> Save view
           </button>
         </div>
       </header>
@@ -508,18 +528,18 @@ export function GenUiStudio({
             type="text"
             className="input"
             style={{ flex: 1, minWidth: 240, height: 36 }}
-            aria-label="GenUI visualization prompt"
-            placeholder="Ask Mercury to visualize anything (e.g. 'DORA RFP risks', 'orphan notes', 'urgent tasks')…"
+            aria-label="What to show"
+            placeholder="What do you want to see? For example overdue tasks, or links between notes"
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
           />
           <button type="submit" className="btn pousse" disabled={busy}>
-            <Sparkles size={14} aria-hidden /> {busy ? "Visualizing…" : "Visualize"}
+            <Sparkles size={14} aria-hidden /> {busy ? "Building…" : "Show"}
           </button>
         </form>
 
-        <div className="genui-lens-bar" role="group" aria-label="GenUI preset lenses">
-          {QUICK_LENSES.map((l) => (
+        <div className="genui-lens-bar" role="group" aria-label="Ready-made views">
+          {lenses.map((l) => (
             <button
               key={l.label}
               type="button"
@@ -533,7 +553,7 @@ export function GenUiStudio({
             </button>
           ))}
           {overview.saved_views
-            .filter((sv) => !QUICK_LENSES.some((q) => q.prompt === sv.prompt))
+            .filter((sv) => !lenses.some((q) => q.prompt === sv.prompt))
             .map((sv) => (
               <button
                 key={sv.id}
@@ -553,7 +573,7 @@ export function GenUiStudio({
       {compileError && !doc ? (
         <div className="panel-card" style={{ borderColor: "var(--danger-border)" }}>
           <div className="panel-head">
-            <strong style={{ color: "var(--danger)" }}>Could not compile GenUI canvas</strong>
+            <strong style={{ color: "var(--danger)" }}>Could not build this page</strong>
             <button type="button" className="btn sm" onClick={() => void compile(prompt)}>
               <RefreshCw size={12} /> Retry
             </button>
@@ -563,7 +583,7 @@ export function GenUiStudio({
       ) : busy && !doc ? (
         <div className="panel-card">
           <p style={{ margin: 0, fontSize: 13, color: "var(--ink-muted)" }}>
-            Compiling live GenUI view directly from local Markdown files...
+            Building the page from your files…
           </p>
         </div>
       ) : doc ? (

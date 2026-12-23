@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { BrainMotionMode } from "../places";
+import { count, plain } from "../words";
 
 export interface NeuralNode {
   id: string;
@@ -682,7 +683,7 @@ export function NeuralBrainCanvas({
             <strong style={{ fontSize: 12.5, color: "#ffffff" }}>{hovered.label}</strong>
           </div>
           <div style={{ fontSize: 11, color: "#C7DF4E", fontFamily: "var(--font-mono)", marginBottom: 4 }}>
-            {hovered.factType ?? hovered.kind} · {hovered.degree} synapse{hovered.degree === 1 ? "" : "s"}
+            {plain(hovered.factType ?? hovered.kind)} · {count(hovered.degree, "link")}
           </div>
           <div style={{ fontSize: 11.5, color: "#b6c7cc", lineHeight: 1.4 }}>{hovered.subtitle}</div>
         </div>

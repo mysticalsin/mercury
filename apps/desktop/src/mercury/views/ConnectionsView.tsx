@@ -24,6 +24,7 @@ import {
   type PrivacySettings,
 } from "../api/client";
 import { AppBrandTile } from "../components/BrandIcons";
+import { count, plain } from "../words";
 
 interface ConnectionsViewProps {
   onRefresh: () => void;
@@ -141,7 +142,7 @@ export function ConnectionsView({
       if (!res.launchedBrowser) {
         window.open(res.authorizeUrl, "_blank", "noopener,noreferrer");
       }
-      say(`Opened ${p.name} sign-in in your browser — waiting for confirmation…`);
+      say(`Opened the ${p.name} sign-in in your browser. Waiting for you to finish.`);
       // Poll for browser OAuth callback completion for up to 2 minutes
       if (pollRef.current) window.clearInterval(pollRef.current);
       let ticks = 0;
@@ -155,7 +156,7 @@ export function ConnectionsView({
             if (pollRef.current) window.clearInterval(pollRef.current);
             pollRef.current = null;
             setConnectingProvider(null);
-            say(`Connected ${p.name}${nowConn.accountEmail ? ` (${nowConn.accountEmail})` : ""} — syncing into Mercury Brain`);
+            say(`Connected ${p.name}${nowConn.accountEmail ? ` (${nowConn.accountEmail})` : ""} . Mercury is copying your items.`);
             onRefresh();
           } else if (ticks > 60) {
             if (pollRef.current) window.clearInterval(pollRef.current);
@@ -185,10 +186,10 @@ export function ConnectionsView({
       setSetupClientId("");
       setSetupClientSecret("");
       setSetupFamily(null);
-      say(`Bound ${setupFamily.label} OAuth App — click Connect to sign in directly in your browser!`);
+      say(`Saved the ${setupFamily.label} client ID. Press Connect to sign in.`);
       await load();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not save OAuth app registration");
+      say(ex instanceof Error ? ex.message : "Could not save the client ID");
     } finally {
       setSavingSetup(false);
     }
@@ -212,10 +213,10 @@ export function ConnectionsView({
   const toggleOAuthPause = async (p: OAuthProviderView) => {
     try {
       await client.oauthUpdate(p.id, { paused: !p.paused });
-      say(p.paused ? `Resumed ${p.name} background sync` : `Paused ${p.name}`);
+      say(p.paused ? `Resumed ${p.name}` : `Paused ${p.name}`);
       await load();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not update OAuth connection");
+      say(ex instanceof Error ? ex.message : "Could not change the connection");
     }
   };
 
@@ -225,8 +226,8 @@ export function ConnectionsView({
       setOauthProviders(res.providers);
       say(
         purgeCopies
-          ? `Disconnected ${p.name}, cleared Keychain tokens, and removed ${res.removedCopies} synced copy(ies).`
-          : `Disconnected ${p.name} and cleared Keychain tokens.`,
+          ? `Disconnected ${p.name}. Removed its sign-in and ${count(res.removedCopies, "copied item")}.`
+          : `Disconnected ${p.name} and removed its sign-in.`,
       );
       onRefresh();
     } catch (ex) {
@@ -263,10 +264,10 @@ export function ConnectionsView({
   const togglePause = async (c: ConnectorDescriptor) => {
     try {
       await client.updateConnector(c.id, { paused: !c.paused });
-      say(c.paused ? `Resumed ${c.name}` : `Paused ${c.name} (synced notes kept)`);
+      say(c.paused ? `Resumed ${c.name}` : `Paused ${c.name}. Copied items are kept.`);
       await load();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not update connector");
+      say(ex instanceof Error ? ex.message : "Could not change the connection");
     }
   };
 
@@ -275,7 +276,7 @@ export function ConnectionsView({
       const res = await client.disconnectConnector(c.id, purge);
       say(
         purge
-          ? `Disconnected ${c.name} and removed ${res.removedCopies} synced copy${res.removedCopies === 1 ? "" : "ies"}. Originals untouched.`
+          ? `Disconnected ${c.name} and removed ${count(res.removedCopies, "copy", "copies")}. The originals were not changed.`
           : `Disconnected ${c.name}`,
       );
       await load();
@@ -298,10 +299,10 @@ export function ConnectionsView({
       setMcpName("");
       setMcpUrl("");
       setMcpToken("");
-      say(`Connected MCP server "${res.server.name}" (${res.server.tools.length} tools discovered)`);
+      say(`Added "${res.server.name}" with ${count(res.server.tools.length, "tool")}`);
       await load();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not attach MCP server");
+      say(ex instanceof Error ? ex.message : "Could not add the server");
     } finally {
       setAddingMcp(false);
     }
@@ -310,7 +311,7 @@ export function ConnectionsView({
   const removeCustomMcp = async (id: string) => {
     try {
       await client.deleteCustomMcp(id);
-      say("Removed custom MCP server");
+      say("Removed the server");
       await load();
     } catch (ex) {
       say(ex instanceof Error ? ex.message : "Could not remove server");
@@ -324,8 +325,8 @@ export function ConnectionsView({
       setPrivacy(res.privacy);
       say(
         res.privacy.mcpSafeAppendOnly
-          ? "Safe Append-Only MCP Guard enabled"
-          : "Safe Append-Only MCP Guard disabled",
+          ? "Assistants can no longer change existing notes or tasks"
+          : "Assistants can now change existing notes and tasks, if their access allows it",
       );
     } catch (ex) {
       say(ex instanceof Error ? ex.message : "Could not update privacy setting");
@@ -350,7 +351,7 @@ export function ConnectionsView({
       say(res.message);
       await load();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Auto-install failed");
+      say(ex instanceof Error ? ex.message : "Could not add Mercury to the app");
     } finally {
       setInstallingId(null);
     }
@@ -370,15 +371,14 @@ export function ConnectionsView({
     <div className="lb-page" data-testid="lb-connections-view">
         <header className="view-header">
           <div>
-            <h1>Plug-and-Play Connections</h1>
+            <h1>Connections</h1>
             <p className="view-header-sub">
-              Real browser OAuth 2.0 + PKCE for Gmail, Calendar, Drive, Outlook, GitHub, Linear,
-              Slack, and Notion — plus 8 read-only Mac connectors and 100% local MCP. Credentials
-              seal into macOS Keychain.
+              Copy items from your online accounts and Mac apps into Mercury, and let AI apps on this
+              computer search them. Sign-ins are kept in the macOS Keychain.
             </p>
           </div>
           <div className="view-header-actions">
-            <div className="seg-tabs" role="tablist" aria-label="Connections categories">
+            <div className="seg-tabs" role="tablist" aria-label="Kinds of connection">
               <button
                 type="button"
                 role="tab"
@@ -386,7 +386,7 @@ export function ConnectionsView({
                 className={`seg-tab ${section === "oauth" ? "active" : ""}`}
                 onClick={() => setSection("oauth")}
               >
-                Online Accounts ({connectedOAuthCount}/{oauthProviders.length})
+                Online accounts ({connectedOAuthCount}/{oauthProviders.length})
               </button>
               <button
                 type="button"
@@ -395,7 +395,7 @@ export function ConnectionsView({
                 className={`seg-tab ${section === "mac" ? "active" : ""}`}
                 onClick={() => setSection("mac")}
               >
-                On This Mac ({connectors.length})
+                On this Mac ({connectors.length})
               </button>
               <button
                 type="button"
@@ -404,7 +404,7 @@ export function ConnectionsView({
                 className={`seg-tab ${section === "mcp" ? "active" : ""}`}
                 onClick={() => setSection("mcp")}
               >
-                MCP Clients
+                AI apps
               </button>
             </div>
             {onOpenSettings ? (
@@ -434,9 +434,9 @@ export function ConnectionsView({
       {section === "oauth" ? (
         <section style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div className="panel-head">
-            <h2 className="panel-title">One-Click Browser OAuth Accounts</h2>
+            <h2 className="panel-title">Online accounts</h2>
             <span className="chip pousse">
-              <Shield size={11} /> RFC 8252 PKCE S256 · Keychain-sealed · Read-only sync
+              <Shield size={11} /> Mercury only reads from these accounts
             </span>
           </div>
 
@@ -444,37 +444,36 @@ export function ConnectionsView({
             <div className="panel-card" style={{ borderColor: "var(--pousse-border)" }} data-testid="lb-oauth-quick-setup">
               <div className="panel-head">
                 <h3 className="panel-title" style={{ fontSize: 15 }}>
-                  <KeyRound size={15} /> One-Time {setupFamily.label} OAuth App Binding
+                  <KeyRound size={15} /> Set up {setupFamily.label} sign-in (once)
                 </h3>
                 <button type="button" className="btn ghost sm" onClick={() => setSetupFamily(null)}>
                   Close
                 </button>
               </div>
               <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
-                This self-compiled build needs a {setupFamily.label} Desktop OAuth Client ID once (or
-                configure a Rain Edge OAuth Broker in Settings). After saving, every Connect click
-                opens {setupFamily.label} directly in your browser with zero API keys.
-                Loopback redirect URI: <code>{setupFamily.redirectUri}</code>
+                {setupFamily.label} needs a desktop client ID before you can sign in. Ask your IT team for one,
+                or for a sign-in service and add it under Sign-in setup. The redirect address to register is{" "}
+                <code>{setupFamily.redirectUri}</code>
               </p>
               <div className="fields">
                 <label className="field">
-                  <span className="field-label">Desktop OAuth Client ID</span>
+                  <span className="field-label">Client ID</span>
                   <input
                     type="text"
                     className="input"
                     spellCheck={false}
-                    placeholder="Client ID from Google / Microsoft / GitHub developer console"
+                    placeholder="Paste the client ID"
                     value={setupClientId}
                     onChange={(e) => setSetupClientId(e.target.value)}
                   />
                 </label>
                 <label className="field">
-                  <span className="field-label">Client Secret (optional, sealed in Keychain)</span>
+                  <span className="field-label">Client secret (optional, kept in the Keychain)</span>
                   <input
                     type="password"
                     className="input"
                     spellCheck={false}
-                    placeholder="Optional for public PKCE"
+                    placeholder="Leave empty if you were not given one"
                     value={setupClientSecret}
                     onChange={(e) => setSetupClientSecret(e.target.value)}
                   />
@@ -485,7 +484,7 @@ export function ConnectionsView({
                   disabled={savingSetup || !setupClientId.trim()}
                   onClick={() => void saveQuickOAuthSetup()}
                 >
-                  {savingSetup ? "Saving…" : "Save & Enable 1-Click"}
+                  {savingSetup ? "Saving…" : "Save client ID"}
                 </button>
               </div>
             </div>
@@ -516,12 +515,12 @@ export function ConnectionsView({
                     </div>
                     <span className={`chip ${p.connected ? "pousse" : isWaiting ? "eclaircie" : ""}`} style={{ flexShrink: 0 }}>
                       {p.connected
-                        ? `${p.syncedCount} synced`
+                        ? count(p.syncedCount, "item")
                         : isWaiting
                           ? "Waiting in browser…"
                           : p.readyForOneClick
-                            ? "1-Click Ready"
-                            : "Bind App"}
+                            ? "Ready to connect"
+                            : "Needs setup"}
                     </span>
                   </div>
 
@@ -531,8 +530,8 @@ export function ConnectionsView({
 
                   {p.lastSyncAt ? (
                     <div style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}>
-                      Last sync: {p.lastSyncAt.slice(0, 16).replace("T", " ")} · Interval:{" "}
-                      {p.syncIntervalMins === 0 ? "manual" : `${p.syncIntervalMins}m`}
+                      Last sync: {new Date(p.lastSyncAt).toLocaleString()} ·{" "}
+                      {p.syncIntervalMins === 0 ? "only when you press Sync now" : `every ${p.syncIntervalMins} minutes`}
                     </div>
                   ) : null}
 
@@ -550,7 +549,7 @@ export function ConnectionsView({
                             disabled={syncingOAuth === p.id || p.paused}
                             onClick={() => void syncOAuthOne(p)}
                           >
-                            <RefreshCw size={12} /> {syncingOAuth === p.id ? "Syncing…" : "Sync Now"}
+                            <RefreshCw size={12} /> {syncingOAuth === p.id ? "Syncing…" : "Sync now"}
                           </button>
                           <button type="button" className="btn sm" onClick={() => void toggleOAuthPause(p)}>
                             {p.paused ? <Play size={12} /> : <Pause size={12} />} {p.paused ? "Resume" : "Pause"}
@@ -560,7 +559,7 @@ export function ConnectionsView({
                             className="btn ghost sm"
                             style={{ marginLeft: "auto" }}
                             onClick={() => void disconnectOAuthOne(p, true)}
-                            title="Revoke Keychain token and remove synced local copies"
+                            title="Removes the sign-in and the copies Mercury made. Your account is not changed."
                           >
                             <Trash2 size={12} /> Disconnect
                           </button>
@@ -586,13 +585,13 @@ export function ConnectionsView({
         </section>
       ) : null}
 
-      {/* SECTION 2: ON THIS MAC — 8 READ-ONLY LOCAL CONNECTORS */}
+      {/* SECTION 2: ON THIS MAC */}
       {section === "mac" ? (
         <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div className="panel-head">
-            <h2 className="panel-title">On-Device Read-Only Mac Connectors ({connectors.length})</h2>
+            <h2 className="panel-title">On this Mac ({connectors.length})</h2>
             <span className="chip">
-              <HardDrive size={11} /> Platform: {formatPlatform(platform)} · WAL snapshot read-only
+              <HardDrive size={11} /> {formatPlatform(platform)} · originals are never changed
             </span>
           </div>
 
@@ -611,20 +610,20 @@ export function ConnectionsView({
                         {c.name}
                       </div>
                       <div style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
-                        Read-only local snapshot
+                        Mercury reads only
                       </div>
                     </div>
                   </div>
                   <div style={{ display: "flex", gap: 5, flexShrink: 0 }}>
-                    {c.syncedCount > 0 ? <span className="chip pousse">{c.syncedCount} synced</span> : null}
+                    {c.syncedCount > 0 ? <span className="chip pousse">{count(c.syncedCount, "item")}</span> : null}
                     <span className={`chip ${c.detectedOnDisk ? "pousse" : ""}`}>
                       {c.paused
                         ? "Paused"
                         : c.detectedOnDisk
-                          ? "Detected"
+                          ? "Found"
                           : c.requiresFda && platform === "macos"
-                            ? "Needs FDA"
-                            : "Pick Path"}
+                            ? "Needs Full Disk Access"
+                            : "Choose a location"}
                     </span>
                   </div>
                 </div>
@@ -632,13 +631,13 @@ export function ConnectionsView({
                 <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>{c.description}</p>
 
                 <label className="field">
-                  <span className="field-label">Database or folder path</span>
+                  <span className="field-label">File or folder location</span>
                   <input
                     type="text"
                     className="input"
                     spellCheck={false}
                     aria-label={`${c.name} path`}
-                    placeholder={c.defaultPath ?? "Custom DB or folder path…"}
+                    placeholder={c.defaultPath ?? "Paste the location"}
                     value={pathOf(c)}
                     onChange={(e) => setPathDrafts((prev) => ({ ...prev, [c.id]: e.target.value }))}
                   />
@@ -646,11 +645,11 @@ export function ConnectionsView({
 
                 {c.id === "imessage" || c.id === "whatsapp" ? (
                   <label className="field">
-                    <span className="field-label">Chat filter (optional)</span>
+                    <span className="field-label">Only these chats (optional)</span>
                     <input
                       type="text"
                       className="input"
-                      placeholder="Comma separated contact names (blank for all)"
+                      placeholder="Names separated by commas, empty for all"
                       value={chatsOf(c)}
                       onChange={(e) => setChatDrafts((prev) => ({ ...prev, [c.id]: e.target.value }))}
                     />
@@ -669,7 +668,7 @@ export function ConnectionsView({
                       disabled={syncingId === c.id || c.paused}
                       onClick={() => void syncOne(c)}
                     >
-                      <RefreshCw size={12} /> {syncingId === c.id ? "Syncing…" : "Sync Now"}
+                      <RefreshCw size={12} /> {syncingId === c.id ? "Syncing…" : "Sync now"}
                     </button>
                     <button type="button" className="btn sm" onClick={() => void togglePause(c)}>
                       {c.paused ? <Play size={12} /> : <Pause size={12} />} {c.paused ? "Resume" : "Pause"}
@@ -680,7 +679,7 @@ export function ConnectionsView({
                         className="btn ghost sm"
                         style={{ marginLeft: "auto" }}
                         onClick={() => void disconnectOne(c, true)}
-                        title="Disconnect and remove synced copies from Mercury (never touches source apps)"
+                        title="Removes the copies from Mercury. The original app is not changed."
                       >
                         <Trash2 size={12} /> Disconnect
                       </button>
@@ -693,7 +692,7 @@ export function ConnectionsView({
         </section>
       ) : null}
 
-      {/* SECTION 3: LOCAL MCP CLIENTS & CUSTOM REMOTE MCP */}
+      {/* SECTION 3: AI APPS AND OTHER TOOL SERVERS */}
       {section === "mcp" ? (
         <>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -707,7 +706,7 @@ export function ConnectionsView({
                 onChange={() => void toggleSafeMcp()}
               />
               <Shield size={13} />
-              <span>Safe Append-Only MCP Guard (assistants cannot overwrite existing notes)</span>
+              <span>Assistants can add notes and tasks but cannot change existing ones</span>
             </label>
           </div>
 
@@ -722,9 +721,9 @@ export function ConnectionsView({
             </section>
           ) : null}
 
-          <section className="panel-card" aria-label="Custom Remote MCP Servers">
+          <section className="panel-card" aria-label="Other tool servers">
             <h2 className="panel-title">
-              <Server size={15} /> Custom Remote MCP Servers
+              <Server size={15} /> Other tool servers (MCP)
             </h2>
 
             <div className="fields">
@@ -733,13 +732,13 @@ export function ConnectionsView({
                 <input
                   type="text"
                   className="input"
-                  placeholder="e.g. Linear MCP"
+                  placeholder="e.g. Team wiki"
                   value={mcpName}
                   onChange={(e) => setMcpName(e.target.value)}
                 />
               </label>
               <label className="field">
-                <span className="field-label">Streamable HTTP endpoint</span>
+                <span className="field-label">Server address</span>
                 <input
                   type="url"
                   className="input"
@@ -750,12 +749,12 @@ export function ConnectionsView({
                 />
               </label>
               <label className="field">
-                <span className="field-label">Bearer token (optional)</span>
+                <span className="field-label">Access token (optional)</span>
                 <input
                   type="password"
                   className="input"
                   spellCheck={false}
-                  placeholder="Sealed in Keychain"
+                  placeholder="Kept in the Keychain"
                   value={mcpToken}
                   onChange={(e) => setMcpToken(e.target.value)}
                 />
@@ -766,7 +765,7 @@ export function ConnectionsView({
                 disabled={addingMcp || !mcpName.trim() || !mcpUrl.trim()}
                 onClick={() => void addCustomMcp()}
               >
-                <Plus size={13} /> {addingMcp ? "Probing…" : "Attach MCP"}
+                <Plus size={13} /> {addingMcp ? "Checking…" : "Add server"}
               </button>
             </div>
 
@@ -776,9 +775,9 @@ export function ConnectionsView({
                   <li key={s.id} className="item-row">
                     <div>
                       <strong style={{ fontSize: 13 }}>{s.name}</strong>{" "}
-                      <span className={`chip ${s.status === "connected" ? "pousse" : ""}`}>{s.status}</span>
+                      <span className={`chip ${s.status === "connected" ? "pousse" : ""}`}>{plain(s.status)}</span>
                       <div style={{ fontSize: 11.5, color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>
-                        {s.url} · {s.tools.length} tools
+                        {s.url} · {count(s.tools.length, "tool")}
                       </div>
                     </div>
                     <button type="button" className="btn ghost sm icon-only" aria-label={`Remove ${s.name}`} onClick={() => void removeCustomMcp(s.id)}>
@@ -793,8 +792,8 @@ export function ConnectionsView({
           {status ? (
             <section style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <div className="panel-head">
-                <h2 className="panel-title">Plug Mercury Brain into Claude, Cursor &amp; Any AI</h2>
-                <span className="chip pousse">100% local stdio &amp; loopback HTTP</span>
+                <h2 className="panel-title">Let AI apps use Mercury</h2>
+                <span className="chip pousse">The link runs on this computer</span>
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 12 }}>
                 {status.clients.map((cl) => (
@@ -807,12 +806,12 @@ export function ConnectionsView({
                             {cl.name}
                           </div>
                           <div style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
-                            {cl.transport.toUpperCase()} · Local loopback
+                            Runs on this computer
                           </div>
                         </div>
                       </div>
                       <span className={`chip ${cl.installed ? "pousse" : ""}`} style={{ flexShrink: 0 }}>
-                        {cl.installed ? "Connected" : cl.transport.toUpperCase()}
+                        {cl.installed ? "Added" : "Not added"}
                       </span>
                     </div>
                     <pre className="code-block" style={{ fontSize: 11 }}>{cl.snippet_json}</pre>
@@ -825,11 +824,11 @@ export function ConnectionsView({
                             disabled={installingId === cl.id}
                             onClick={() => void installClient(cl.id)}
                           >
-                            {installingId === cl.id ? "Installing…" : cl.installed ? "Re-Sync Config" : "1-Click Auto-Install"}
+                            {installingId === cl.id ? "Adding…" : cl.installed ? "Update settings" : `Add to ${cl.name}`}
                           </button>
                         ) : null}
                         <button type="button" className="btn sm" onClick={() => void copyText(cl.id, cl.snippet_json)}>
-                          {copiedId === cl.id ? <Check size={12} /> : <Copy size={12} />} Copy JSON
+                          {copiedId === cl.id ? <Check size={12} /> : <Copy size={12} />} Copy settings
                         </button>
                       </div>
                     </div>

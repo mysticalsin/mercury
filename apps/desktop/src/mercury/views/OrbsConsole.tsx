@@ -1,6 +1,7 @@
 import { Compass, FileCode2, Pause, Play, Plus, Trash2 } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { client, type OrbItem, type VaultOverview } from "../api/client";
+import { count, plain, preview } from "../words";
 
 const TOOL_IDS = [
   "notes__search",
@@ -17,26 +18,11 @@ interface OrbsConsoleProps {
   say: (msg: string) => void;
 }
 
-function cleanOrbInstructions(raw: string, orbName: string): string {
-  const lines = raw
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => {
-      if (!l) return false;
-      if (l.startsWith("# ") && l.slice(2).trim().toLowerCase() === orbName.trim().toLowerCase()) {
-        return false;
-      }
-      return true;
-    })
-    .map((l) => l.replace(/^#{1,6}\s+/, ""));
-  return lines.join(" ");
-}
-
 export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState("");
   const [instructions, setInstructions] = useState(
-    "Watch local notes, unlinked mentions, and open tasks. Log concrete follow-ups without noise.",
+    "Watch notes, missing links and open tasks. Add follow-up tasks.",
   );
   const [trigger, setTrigger] = useState("schedule */15 * * * *");
   const [effort, setEffort] = useState("medium");
@@ -60,7 +46,7 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
       if (done) say(done);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not change the Orb");
+      say(ex instanceof Error ? ex.message : "Could not change the automation");
     }
   };
 
@@ -77,10 +63,10 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
       });
       setName("");
       setShowCreate(false);
-      say(`Created Autonomous Orb in Orbs/${name.trim()}/`);
+      say(`Created the automation "${name.trim()}" in the Orbs folder`);
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not create Orb");
+      say(ex instanceof Error ? ex.message : "Could not create the automation");
     }
   };
 
@@ -93,13 +79,15 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
         manual: !heartbeat,
       });
       say(
-        res.run.quiet
-          ? `${orb.name}: HEARTBEAT_OK (quiet check logged to ${res.run.path})`
-          : `${orb.name} completed (${res.created_tasks.length} tasks, receipt ${res.run.path})`,
+        res.run.status === "failed"
+          ? `${orb.name} finished with a problem. See Run history below.`
+          : res.run.quiet
+            ? `${orb.name}: nothing to do. The run is in Run history.`
+            : `${orb.name} finished and added ${count(res.created_tasks.length, "task")}`,
       );
       onRefresh();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Orb run failed");
+      say(ex instanceof Error ? ex.message : "The run failed");
     } finally {
       setBusyId(null);
     }
@@ -109,15 +97,15 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
     <div className="lb-page">
       <header className="view-header">
         <div>
-          <h1>Autonomous Local Orbs</h1>
+          <h1>Automations</h1>
           <p className="view-header-sub">
-            Plain YAML+Markdown agents in <code>Orbs/&lt;Name&gt;/</code> with explicit tool
-            allowlists, quiet heartbeats, bounded Memory.md, and immutable Run receipts.
+            An automation searches notes, finds missing links or adds tasks, using only the tools you pick.
+            Each one is a folder of text files in Orbs, and every run is recorded there.
           </p>
         </div>
         <div className="view-header-actions">
           <button type="button" className="btn pousse sm" onClick={() => setShowCreate((v) => !v)}>
-            <Plus size={13} aria-hidden /> {showCreate ? "Close Form" : "New Local Orb"}
+            <Plus size={13} aria-hidden /> {showCreate ? "Close form" : "New automation"}
           </button>
         </div>
       </header>
@@ -126,25 +114,25 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
         <form className="panel-card" onSubmit={create}>
           <div className="fields">
             <label className="field">
-              <span className="field-label">Orb name</span>
+              <span className="field-label">Automation name</span>
               <input
                 type="text"
                 className="input"
-                placeholder="e.g. Client Risk Watch"
+                placeholder="e.g. Weekly check"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
             </label>
             <label className="field">
-              <span className="field-label">Reasoning effort</span>
+              <span className="field-label">Effort (saved, not used yet)</span>
               <select className="select" value={effort} onChange={(e) => setEffort(e.target.value)}>
-                <option value="low">low</option>
-                <option value="medium">medium</option>
-                <option value="high">high</option>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
               </select>
             </label>
             <label className="field">
-              <span className="field-label">Trigger (cron ≥ 5m or event)</span>
+              <span className="field-label">When to run</span>
               <input
                 type="text"
                 className="input"
@@ -154,8 +142,11 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
               />
             </label>
           </div>
+          <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
+            "schedule */15 * * * *" runs every 15 minutes. "event note.created" runs when a note is added.
+          </p>
           <label className="field">
-            <span className="field-label">Instructions</span>
+            <span className="field-label">Description (for you, a run does not read it)</span>
             <textarea
               className="textarea"
               rows={3}
@@ -171,13 +162,13 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
                 className={`btn sm ${tools.includes(id) ? "primary" : ""}`}
                 onClick={() => toggleTool(id)}
               >
-                {id}
+                {plain(id)}
               </button>
             ))}
           </div>
           <div>
             <button type="submit" className="btn primary" disabled={!name.trim() || !tools.length}>
-              Save Orb to Disk
+              Create automation
             </button>
           </div>
         </form>
@@ -194,7 +185,7 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
                     {orb.name}
                   </div>
                   <div style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}>
-                    effort: {orb.effort} {orb.paused ? "· paused" : "· active"}
+                    {orb.paused ? "Paused" : "Active"}
                   </div>
                 </div>
               </div>
@@ -203,17 +194,17 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
                 className="btn ghost sm"
                 onClick={() => setInspected(inspected === orb.id ? null : orb.id)}
               >
-                <FileCode2 size={13} aria-hidden /> Inspect .md
+                <FileCode2 size={13} aria-hidden /> Show files
               </button>
             </div>
 
             <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)", lineHeight: 1.5 }}>
-              {cleanOrbInstructions(orb.instructions, orb.name)}
+              {preview(orb.instructions, orb.name)}
             </p>
 
             <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
               {orb.tools.map((tl) => (
-                <span key={tl} className="chip">{tl}</span>
+                <span key={tl} className="chip">{plain(tl)}</span>
               ))}
             </div>
 
@@ -221,7 +212,7 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
               <input
                 type="text"
                 className="input"
-                placeholder="Optional mission for this run…"
+                placeholder="Words to search for or a task to add (optional)"
                 value={runPrompt[orb.id] ?? ""}
                 onChange={(e) => setRunPrompt((m) => ({ ...m, [orb.id]: e.target.value }))}
               />
@@ -233,15 +224,16 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
                   disabled={busyId === orb.id}
                   onClick={() => void run(orb, false)}
                 >
-                  <Play size={12} aria-hidden /> Run Orb
+                  <Play size={12} aria-hidden /> Run now
                 </button>
                 <button
                   type="button"
                   className="btn sm"
                   disabled={busyId === orb.id}
                   onClick={() => void run(orb, true)}
+                  title="Runs it the way a schedule would. A paused automation does not run."
                 >
-                  Heartbeat
+                  Test schedule
                 </button>
                 <button
                   type="button"
@@ -254,7 +246,7 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
                   type="button"
                   className="btn ghost sm icon-only"
                   style={{ marginLeft: "auto" }}
-                  onClick={() => void change(client.deleteOrb(orb.id), `Removed Orb ${orb.name}`)}
+                  onClick={() => void change(client.deleteOrb(orb.id), `Moved "${orb.name}" to the trash`)}
                   aria-label={`Delete ${orb.name}`}
                 >
                   <Trash2 size={13} aria-hidden />
@@ -266,9 +258,9 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
       </div>
 
       {inspectOrb ? (
-        <section className="panel-card" aria-label="Orb Markdown Inspector">
+        <section className="panel-card" aria-label="Automation files">
           <h2 className="panel-title">
-            {inspectOrb.path} + Memory.md + Heartbeat.md
+            Files of {inspectOrb.name}
           </h2>
           <pre className="code-block">
             {`# ${inspectOrb.path}\n${inspectOrb.instructions}\n\n# Memory.md\n${inspectOrb.memory_md}\n\n# Heartbeat.md\n${inspectOrb.heartbeat_md}`}
@@ -276,12 +268,11 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
         </section>
       ) : null}
 
-      <section className="panel-card" aria-label="Immutable Orb Run Receipts">
-        <h2 className="panel-title">Immutable Run Receipts ({overview.runs.length})</h2>
+      <section className="panel-card" aria-label="Run history">
+        <h2 className="panel-title">Run history ({overview.runs.length})</h2>
         {overview.runs.length === 0 ? (
           <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
-            Run any Orb above to write an immutable{" "}
-            <code>Orbs/&lt;Name&gt;/Runs/YYYY-MM-DD/*.md</code> receipt.
+            No runs yet. Press Run now on an automation above.
           </p>
         ) : (
           <ul className="item-list">
@@ -290,11 +281,12 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
                 <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                   <strong>{rn.orb_name}</strong>
                   <span className={`chip ${rn.quiet ? "" : "pousse"}`}>
-                    {rn.quiet ? "HEARTBEAT_OK" : rn.status}
+                    {rn.status === "failed" ? "Failed" : rn.quiet ? "Nothing to do" : plain(rn.status)}
                   </span>
-                  <span className="chip">{rn.tool_calls.length} tools</span>
-                  <span className="chip">{rn.latency_ms} ms</span>
-                  <code style={{ fontSize: 11, color: "var(--ink-muted)" }}>{rn.path}</code>
+                  <span className="chip">{count(rn.tool_calls.length, "step")}</span>
+                  <span style={{ fontSize: 11, color: "var(--ink-muted)" }} title={rn.path}>
+                    {new Date(rn.created).toLocaleString()}
+                  </span>
                 </div>
                 <div style={{ fontSize: 12.5 }}>{rn.summary}</div>
               </li>
