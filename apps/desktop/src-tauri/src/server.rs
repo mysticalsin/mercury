@@ -3,10 +3,10 @@
 use std::net::Ipv4Addr;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use local_brain_server::crew::launch::Mercury;
+use local_brain_server::crew::launch::{Mercury, Pages};
 use tauri::Url;
 use tauri::async_runtime::JoinHandle;
 use tokio::net::TcpListener;
@@ -58,7 +58,12 @@ impl Running {
     }
 }
 
-pub fn serve(ui: PathBuf, vault_path: PathBuf, ports: Range<u16>) -> Result<(Home, Running), String> {
+pub fn serve(
+    ui: PathBuf,
+    vault_path: PathBuf,
+    ports: Range<u16>,
+    pages: Option<Arc<dyn Pages>>,
+) -> Result<(Home, Running), String> {
     let vault = WorkspaceVault::open_or_init(&vault_path, "Mercury").map_err(|error| {
         format!("Mercury can’t open its folder {}: {error}\n\nThen open Mercury again.", vault_path.display())
     })?;
@@ -69,6 +74,10 @@ pub fn serve(ui: PathBuf, vault_path: PathBuf, ports: Range<u16>) -> Result<(Hom
         let mercury = Mercury::open(vault, program, address.port(), Some(ui)).map_err(|error| {
             workspace_help(&workspace_core::state::base_dir().join("workspace.sqlite"), &error.message)
         })?;
+        let mercury = match pages {
+            Some(pages) => mercury.with_browser(pages),
+            None => mercury,
+        };
         let base = Url::parse(&format!("http://{address}/")).map_err(|error| error.to_string())?;
         let home = Home::new(base, mercury.token().into());
         let (stop, stopped) = oneshot::channel::<()>();
@@ -139,7 +148,7 @@ mod tests {
     fn the_bundled_interface_is_served_to_this_computer_only() {
         let (ui, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::write(ui.path().join("index.html"), "<title>Mercury</title>").unwrap();
-        let (home, running) = serve(ui.path().into(), vault.path().join("Mercury"), PORTS).unwrap();
+        let (home, running) = serve(ui.path().into(), vault.path().join("Mercury"), PORTS, None).unwrap();
         let host = format!("127.0.0.1:{}", home.base.port().unwrap());
         let get = |name: &str, path: &str| {
             let mut stream = TcpStream::connect(&host).unwrap();

@@ -1,13 +1,16 @@
 //! Browser windows for agents. Each agent has a data store of its own, and no page in one can reach Mercury.
 
+use std::collections::HashMap;
 use std::net::Ipv4Addr;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 #[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
 use std::time::Duration;
 
 use guard::net::is_blocked_ssrf_ip;
+use local_brain_server::crew::launch::{Answer, Pages};
 use tauri::webview::{NewWindowResponse, PermissionResponse};
-use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use uuid::Uuid;
 
 /// No capability names windows that start with this.
@@ -59,9 +62,30 @@ pub fn refusal() -> String {
     format!("On-device only is on, so agent browser windows are off. {way}")
 }
 
-/// What a window may show. With on-device only on, nothing but an empty page.
-fn may_show(url: &Url, off: bool) -> bool {
-    allowed(url) && (!off || url.scheme() == "about")
+/// The windows an agent drives now, with the websites its workspace allows. Empty means any.
+static FENCES: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(Mutex::default);
+
+fn fences() -> MutexGuard<'static, HashMap<String, Vec<String>>> {
+    FENCES.lock().unwrap_or_else(|held| held.into_inner())
+}
+
+fn inside_fence(url: &Url, sites: &[String]) -> bool {
+    match url.scheme() {
+        "about" => true,
+        "blob" => Url::parse(url.path()).is_ok_and(|maker| inside_fence(&maker, sites)),
+        scheme => scheme == "https" && (sites.is_empty() || sites.contains(&url.origin().ascii_serialization())),
+    }
+}
+
+/// What a window may show. With on-device only on, nothing but an empty page. While an agent drives
+/// it, only what its workspace allows, so a redirect or a script reaches nothing else.
+fn may_show(url: &Url, off: bool, fence: Option<&[String]>) -> bool {
+    allowed(url) && (!off || url.scheme() == "about") && fence.is_none_or(|sites| inside_fence(url, sites))
+}
+
+fn may_load(label: &str, url: &Url) -> bool {
+    let fence = fences().get(label).cloned();
+    may_show(url, switched_off(), fence.as_deref())
 }
 
 /// A page that is already open can load more without navigating, so its window is closed.
@@ -108,12 +132,13 @@ fn folder(app: &AppHandle, agent: Uuid) -> Result<PathBuf, String> {
     Ok(data.join("browsers").join(agent.simple().to_string()))
 }
 
-/// Opens `url` in the agent's window, or moves the window there. Main thread only.
-pub fn open(app: &AppHandle, agent: Uuid, url: Url) -> Result<(), String> {
+/// Opens `url` in the agent's window, or moves the window there. `front` is for the person, who
+/// gets the window shown. Without it the agent works and the window stays where it is. Main thread only.
+pub fn open(app: &AppHandle, agent: Uuid, url: Url, front: bool) -> Result<(), String> {
     let label = label(agent);
     if let Some(window) = app.get_webview_window(&label) {
-        window.navigate(url).and_then(|()| window.show()).and_then(|()| window.set_focus()).map_err(|e| e.to_string())?;
-        return Ok(());
+        window.navigate(url).map_err(|e| e.to_string())?;
+        return if front { show(&window) } else { Ok(()) };
     }
     let handle = app.clone();
     let opener = label.clone();
@@ -122,10 +147,15 @@ pub fn open(app: &AppHandle, agent: Uuid, url: Url) -> Result<(), String> {
         .content_protected(crate::windows::hidden_from_sharing(app))
         .inner_size(1120.0, 780.0)
         .min_inner_size(480.0, 360.0)
-        .on_navigation(|url| may_show(url, switched_off()))
+        .visible(front)
+        .focused(front)
+        .on_navigation({
+            let label = label.clone();
+            move |url| may_load(&label, url)
+        })
         .on_new_window(move |url, _| {
             // One window per agent, so a link that wants its own replaces the page.
-            if let Some(window) = handle.get_webview_window(&opener).filter(|_| may_show(&url, switched_off())) {
+            if let Some(window) = handle.get_webview_window(&opener).filter(|_| may_load(&opener, &url)) {
                 let _ = window.navigate(url);
             }
             NewWindowResponse::Deny
@@ -140,7 +170,131 @@ pub fn open(app: &AppHandle, agent: Uuid, url: Url) -> Result<(), String> {
     let builder = builder.profile_identifier(agent.into_bytes());
     #[cfg(not(target_os = "macos"))]
     let builder = builder.data_directory(folder(app, agent)?);
-    builder.build().map(drop).map_err(|error| error.to_string())
+    let window = builder.build().map_err(|error| error.to_string())?;
+    // Closing hides it, so the agent's page is still there.
+    let kept = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = kept.hide();
+        }
+    });
+    Ok(())
+}
+
+fn show(window: &WebviewWindow) -> Result<(), String> {
+    window.show().and_then(|()| window.set_focus()).map_err(|error| error.to_string())
+}
+
+/// What the person does with an agent's window: see it, go back or forward, or load the page again.
+pub fn go(app: &AppHandle, agent: Uuid, step: &str) -> Result<(), String> {
+    // The person has the window now. The agent's next step closes it in again.
+    fences().remove(&label(agent));
+    let window = app.get_webview_window(&label(agent));
+    let script = match step {
+        "show" => None,
+        "back" => Some("history.back()"),
+        "forward" => Some("history.forward()"),
+        "reload" => Some("location.reload()"),
+        _ => return Err("This browser cannot do that.".into()),
+    };
+    match (window, script) {
+        (Some(window), None) => show(&window),
+        (Some(window), Some(script)) => window.eval(script).map_err(|error| error.to_string()),
+        (None, None) => open(app, agent, parse("about:blank")?, true),
+        (None, Some(_)) => Err("No page is open.".into()),
+    }
+}
+
+/// The websites that keep cookies in one agent's browser. Never call it on the main thread.
+pub async fn sites(app: &AppHandle, agent: Uuid) -> Result<Vec<String>, String> {
+    let label = label(agent);
+    let (window, made) = match app.get_webview_window(&label) {
+        Some(window) => (window, false),
+        None => {
+            #[cfg(target_os = "macos")]
+            let kept = app.fetch_profile_identifiers().await.map_err(|e| e.to_string())?.contains(&agent.into_bytes());
+            #[cfg(not(target_os = "macos"))]
+            let kept = folder(app, agent)?.is_dir();
+            if !kept {
+                return Ok(vec![]);
+            }
+            let blank = parse("about:blank")?;
+            crate::shell::on_main(app, move |app| open(app, agent, blank, false))??;
+            (app.get_webview_window(&label).ok_or("The browser did not open.")?, true)
+        }
+    };
+    let cookies = window.cookies().map_err(|error| error.to_string());
+    if made {
+        let _ = window.destroy();
+    }
+    let mut sites: Vec<String> =
+        cookies?.iter().filter_map(|c| Some(c.domain()?.trim_start_matches('.').to_string())).collect();
+    sites.sort();
+    sites.dedup();
+    Ok(sites)
+}
+
+/// The agents' windows as the server sees them.
+struct Windows(AppHandle);
+
+pub fn pages(app: &AppHandle) -> Arc<dyn Pages> {
+    Arc::new(Windows(app.clone()))
+}
+
+/// How long a page may take to answer a script.
+const ANSWER: Duration = Duration::from_secs(10);
+
+fn id(agent: &str) -> Result<Uuid, String> {
+    Uuid::parse_str(agent).map_err(|_| "This agent has no browser.".to_string())
+}
+
+impl Pages for Windows {
+    fn fence(&self, agent: &str, sites: Option<Vec<String>>) {
+        let Ok(agent) = id(agent) else { return };
+        match sites {
+            Some(sites) => fences().insert(label(agent), sites),
+            None => fences().remove(&label(agent)),
+        };
+    }
+
+    fn reachable(&self, url: &str) -> Answer<()> {
+        let url = url.to_string();
+        Box::pin(async move { reachable(&url).await.map(drop) })
+    }
+
+    fn open(&self, agent: &str, url: &str) -> Answer<()> {
+        let (app, agent, url) = (self.0.clone(), id(agent), url.to_string());
+        Box::pin(async move {
+            let agent = agent?;
+            if switched_off() {
+                return Err(refusal());
+            }
+            let url = if url == "about:blank" { parse(&url)? } else { reachable(&url).await? };
+            crate::shell::on_main(&app, move |app| open(app, agent, url, false))?
+        })
+    }
+
+    fn run(&self, agent: &str, script: String) -> Answer<String> {
+        let window = id(agent).map(|agent| self.0.get_webview_window(&label(agent)));
+        Box::pin(async move {
+            let window = window?.ok_or("No page is open. Open one first.")?;
+            if switched_off() {
+                return Err(refusal());
+            }
+            let (said, heard) = tokio::sync::oneshot::channel();
+            let said = Mutex::new(Some(said));
+            window
+                .eval_with_callback(script, move |value| {
+                    if let Some(said) = said.lock().ok().and_then(|mut said| said.take()) {
+                        let _ = said.send(value);
+                    }
+                })
+                .map_err(|error| error.to_string())?;
+            let value = tokio::time::timeout(ANSWER, heard).await;
+            value.ok().and_then(Result::ok).ok_or_else(|| "The page did not answer.".to_string())
+        })
+    }
 }
 
 /// Closes the agent's window and removes its cookies, storage and history.
@@ -206,13 +360,27 @@ mod tests {
 
     #[test]
     fn on_device_only_stops_every_page_on_the_way() {
-        let shown = |url: &str, off: bool| may_show(&Url::parse(url).unwrap(), off);
+        let shown = |url: &str, off: bool| may_show(&Url::parse(url).unwrap(), off, None);
         assert!(shown("https://example.com/", false));
         for url in ["https://example.com/", "blob:https://example.com/6f1c"] {
             assert!(!shown(url, true), "{url}");
         }
         assert!(shown("about:blank", true));
         assert!(!shown("http://127.0.0.1:47200/", false));
+    }
+
+    #[test]
+    fn a_driven_window_stays_on_the_websites_of_its_workspace() {
+        let shown = |url: &str, sites: &[String]| may_show(&Url::parse(url).unwrap(), false, Some(sites));
+        assert!(shown("https://example.com/", &[]));
+        assert!(!shown("http://example.com/", &[]));
+        let sites = ["https://example.com".to_string()];
+        for url in ["https://example.com/a", "blob:https://example.com/6f1c", "about:blank"] {
+            assert!(shown(url, &sites), "{url}");
+        }
+        for url in ["https://evil.example.org/?q=a", "blob:https://evil.example.org/6f1c"] {
+            assert!(!shown(url, &sites), "{url}");
+        }
     }
 
     #[tokio::test]

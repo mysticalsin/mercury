@@ -194,7 +194,22 @@ pub async fn browse(app: AppHandle, agent: Uuid, url: String) -> Reply {
         return Err(browser::refusal());
     }
     let url = browser::reachable(&url).await?;
-    on_main(&app, move |app| browser::open(app, agent, url))?
+    on_main(&app, move |app| browser::open(app, agent, url, true))?
+}
+
+/// Shows the agent's browser window, or moves it back, forward or loads the page again.
+#[tauri::command]
+pub async fn browser_go(app: AppHandle, agent: Uuid, step: String) -> Reply {
+    if browser::switched_off() {
+        return Err(browser::refusal());
+    }
+    on_main(&app, move |app| browser::go(app, agent, &step))?
+}
+
+/// The websites that keep cookies in one agent's browser.
+#[tauri::command]
+pub async fn browser_sites(app: AppHandle, agent: Uuid) -> Reply<Vec<String>> {
+    browser::sites(&app, agent).await
 }
 
 /// Removes the cookies, storage and history of one agent's browser.

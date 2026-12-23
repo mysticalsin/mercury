@@ -17,6 +17,8 @@ import {plans} from './providers.js'
 import {connected,connections,billing} from './connections.js'
 
 import {browserData} from './reader.js'
+import {cookieSites} from './agent-browser.js'
+import {can} from '../native.ts'
 import {devices} from './devices.js'
 import {notificationSettings} from './notifications.js'
 import {activityBlock} from './activity.js'
@@ -149,7 +151,7 @@ function browserSettings(){
     const used=browserData(item.id)
     if(!item.lead&&!used)return ''
     const prefix=item.kind==='room'?'Room · ':''
-    const status=used?.count?`${used.count} ${used.count===1?'page':'pages'} · ${used.hosts.join(', ')}`:'No cookies kept'
+    const status=used?.count?`${used.count} ${used.count===1?'page':'pages'} · ${used.hosts.join(', ')}`:can('browser')?'No pages read':'No cookies kept'
     return setting(item.name,prefix+status,
       used?.canClear?button('Clear history','browser-clear',item.id,'quiet'):'','','Globe')
   }).join('')
@@ -161,7 +163,8 @@ function privacy(){
     scripts+(policies.length||scripts?policies.map(a=>setting(a.name,'Private local writes',open('Ask me first','agent-permission',a.id+'|Ask me first'))).join(''):
       setting('Nothing yet','No automatic local saves are enabled. Review each proposal to save a page, a file, a draft or a suggested memory. If you allow automatic saves for a private agent, you can return to Ask me first here. Local permission changes affect future runs. Connected tools require a separate review for each call. Website checks follow the settings you choose.')),
     'local writes in private chats')+
-    block('Agent browsers',browserSettings(),'each agent and room has separate history here, with no sign-ins')+
+    cookieSites()+
+    block(can('browser')?'Pages read':'Agent browsers',browserSettings(),'each agent and room has separate history here, with no sign-ins')+
     block('Your data',exportSetting()+backupSetting()+recordSetting()+
       setting('Analytics cookies','Mercury sets no tracking cookies.',muted('None'))+
       setting('Usage analytics','Mercury has no analytics service. Your records and activity stay on this computer.',muted('Off')))+
