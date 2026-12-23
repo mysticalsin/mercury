@@ -309,6 +309,10 @@ impl Host {
                 let pin = exact.map(|exact| exact.pin);
                 if shown.outside {
                     computer::outside(ctx, job, pin.as_deref())?;
+                    if !job.has("readOutside") {
+                        job.set("readOutside", true);
+                        ctx.save(job)?;
+                    }
                 }
                 Ok(pin)
             })

@@ -5,7 +5,7 @@
 //! may do. After a yes the card is made again, and only if it still says the same are the actions
 //! run for good, all of them or none.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use agent_engine::Risk;
@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::agent_tools::Locks;
 use crate::entry::clip;
-use crate::jobs::{Respond, finish, step, waiting};
+use crate::jobs::{self, Respond, finish, step, waiting};
 use crate::module::{Hook, Module, Phase, Tool, ToolContext, ToolOutput};
 use crate::room_requests::{by_name, unique_name};
 use crate::{Ctx, Entry, Error, Next, Result, Store, agents, attention, execute, now, require, schedules, settings, valid};
@@ -32,13 +32,17 @@ const WEEKDAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Frid
 pub static MODULE: Module = Module {
     name: "lead",
     tools: Some(tools),
-    hooks: &[Hook {
-        on: |job| job.has("leadCard"),
-        choices: &["approve"],
-        decide: Some(decide),
-        apply: Some(&Phase { name: "", run: apply, done: applied }),
-        ..Hook::NONE
-    }],
+    hooks: &[
+        // Deleting a memory for good takes its own confirmation. The first set of choices counts.
+        Hook { on: |job| !job.get("leadCard")["forgets"][0].is_null(), choices: &["forget"], ..Hook::NONE },
+        Hook {
+            on: |job| job.has("leadCard"),
+            choices: &["approve"],
+            decide: Some(decide),
+            apply: Some(&Phase { name: "", run: apply, done: applied }),
+            ..Hook::NONE
+        },
+    ],
     ..Module::NONE
 };
 
@@ -85,15 +89,19 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
         let about = "See agents, rooms, schedules, what waits for the person, what runs and which models are set up. \
             For an app that is not connected, tell the person to add it under Settings, Connections, or to add \
             their own server there if Mercury does not list it.";
-        found.push(tool("look_around", "Look around", about, schema(&[], &[]), |ctx, _| Box::pin(look(ctx))));
+        let look = Tool::new("look_around", "Look around", Risk::Read, about, schema(&[], &[]), |ctx, _| {
+            Box::pin(look(ctx))
+        });
+        found.push(look);
     }
     if job.text("permission") == "Read only" {
         return Ok(found);
     }
     let mut offer = |name: &'static str, label: &str, about: &str, fields: Value| {
-        let mut card = tool(name, label, about, fields, move |ctx, input| Box::pin(draft(ctx, name, input)));
+        let run = move |ctx, input| -> Answer { Box::pin(draft(ctx, name, input)) };
+        let mut card = Tool::new(name, label, Risk::Write, about, fields, run);
         // A later call may need what an earlier one adds, so they never run side by side.
-        (card.spec.risk, card.drafts) = (Risk::Write, true);
+        (card.outside, card.drafts) = (false, true);
         found.push(card);
     };
     if can("Delegation") {
@@ -187,18 +195,6 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
 
 type Answer = futures::future::BoxFuture<'static, Result<ToolOutput>>;
 
-fn tool(
-    name: &str,
-    label: &str,
-    about: &str,
-    fields: Value,
-    run: impl Fn(ToolContext, Value) -> Answer + Send + Sync + 'static,
-) -> Tool {
-    let mut tool = Tool::new(name, label, Risk::Read, about, fields, run);
-    tool.outside = false;
-    tool
-}
-
 fn said(text: impl Into<String>) -> ToolOutput {
     ToolOutput { text: text.into(), ..ToolOutput::default() }
 }
@@ -207,12 +203,18 @@ async fn draft(ctx: ToolContext, name: &'static str, input: Value) -> Result<Too
     ctx.edit(move |ctx, job, _| {
         if name == "schedule" && text(&input, "action").eq_ignore_ascii_case("run") {
             let item = one(ctx, "schedule", text(&input, "name"), "schedule")?;
-            if asked_to_run(job.text("prompt"), item.text("name")) {
+            // Words read along the way may be what asks for the run, so then the person decides.
+            if !job.has("readOutside") && asked_to_run(job.text("prompt"), item.text("name")) {
                 execute(ctx, "schedule.run", json!({"id": item.id, "version": item.version}))?;
                 job.set("acted", true);
                 ctx.save(job)?;
                 return Ok(said(format!("Started {} now. No card is needed.", item.text("name"))));
             }
+        }
+        let mut input = input;
+        // A memory being forgotten is kept by its id alone, so that the run holds no copy of it.
+        if name == "memory" && text(&input, "text").is_empty() {
+            input = json!({"id": memory_named(ctx, &input)?.id});
         }
         let mut calls = job.items("leadCalls").to_vec();
         let call = json!([name, input]);
@@ -227,13 +229,14 @@ async fn draft(ctx: ToolContext, name: &'static str, input: Value) -> Result<Too
     .await
 }
 
-/// Whether the person's own message asks for a run of this schedule now.
+/// Whether the person's own message tells Mercury to run this schedule now: the verb opens a
+/// sentence, the whole name follows, and nothing after it says another time.
 fn asked_to_run(prompt: &str, name: &str) -> bool {
-    let prompt = prompt.to_lowercase();
-    let verb = Regex::new(r"\b(run|start|trigger)\b").expect("run");
-    let words = name.to_lowercase();
-    let named = words.split(|c: char| !c.is_alphanumeric()).any(|word| word.chars().count() > 3 && prompt.contains(word));
-    verb.is_match(&prompt) && (named || prompt.contains(&words))
+    let asked = format!(
+        r"(?i)(?:^|[.!?\n])\s*(?:(?:mercury|please|now|ok|okay|hey|can you|could you)[,:]?\s+)*(?:run|start|trigger)\s+(?:(?:my|the|our)\s+)?{}(?:\s+(?:schedule|now|please|again|today|for me|right now))*\s*(?:[.!?]|$)",
+        regex::escape(name)
+    );
+    Regex::new(&asked).is_ok_and(|asked| asked.is_match(prompt))
 }
 
 // ---- Reading what a model sends ----
@@ -287,6 +290,18 @@ fn agent_named(ctx: &Ctx, name: &str) -> Result<Entry> {
     by_name(found, name, &hint)
 }
 
+/// The one memory a call means, by the id kept on the card or by its exact title.
+fn memory_named(ctx: &Ctx, input: &Value) -> Result<Entry> {
+    if !text(input, "id").is_empty() {
+        return ctx.get(text(input, "id"), "knowledge");
+    }
+    let title = need(input, "title")?;
+    let mut found = ctx.all("knowledge")?;
+    found.retain(|item| item.text("title").eq_ignore_ascii_case(title) && item.text("state") != "rejected");
+    valid(found.len() == 1, "There is not exactly one memory with this title. Ask the person to open the Brain.")?;
+    Ok(found.remove(0))
+}
+
 /// The label of a model that is set up, by its whole label or the part after the provider.
 fn model(ctx: &Ctx, wanted: &str) -> Result<String> {
     let lower = wanted.to_lowercase();
@@ -318,7 +333,9 @@ struct Card<'a> {
     ctx: &'a Ctx<'a>,
     /// The run that asks.
     job: &'a Entry,
-    /// The version every record had before this card touched it.
+    /// Every record as it was before the first call of the card.
+    before: HashMap<String, Entry>,
+    /// The versions, from before the card, of the records it was made from.
     pins: Map<String, Value>,
     /// Records this card makes. Their ids differ each time it is made.
     made: HashSet<String>,
@@ -326,6 +343,8 @@ struct Card<'a> {
     buttons: Vec<String>,
     /// Which agent may use which connection from now on. Kept outside the database.
     apps: Vec<(String, String, bool)>,
+    /// Memories this card deletes. The card names them by id and the screen reads them live.
+    forgets: Vec<String>,
     /// Set when the card is being carried out.
     keep: bool,
 }
@@ -333,7 +352,8 @@ struct Card<'a> {
 impl Card<'_> {
     fn pin(&mut self, item: &Entry) {
         if !self.made.contains(&item.id) {
-            self.pins.entry(item.id.clone()).or_insert_with(|| item.version.into());
+            let version = self.before.get(&item.id).map_or(item.version, |was| was.version);
+            self.pins.entry(item.id.clone()).or_insert_with(|| version.into());
         }
     }
 
@@ -394,20 +414,25 @@ impl Card<'_> {
         Ok(agent)
     }
 
-    /// Asks each new agent of a room to introduce itself, where a model can answer.
+    /// Asks each new agent of a room to introduce itself, where a model can answer and the room's
+    /// lead may ask it to.
     fn introduce(&mut self, room: &str, agents: &[Entry]) -> Result<()> {
-        let speaking: Vec<&Entry> = agents.iter().filter(|a| a.text("model") != crate::jobs::LOCAL).collect();
+        let room = self.ctx.get(room, "room")?;
+        let lead = self.ctx.get(room.text("lead"), "agent")?;
+        let may = |a: &Entry| a.id == lead.id || lead.contains("tools", "Delegation");
+        let speaking: Vec<&Entry> = agents.iter().filter(|a| a.text("model") != jobs::LOCAL && may(a)).collect();
         if speaking.is_empty() {
             return Ok(());
         }
         let names: Vec<&str> = speaking.iter().map(|a| a.text("name")).collect();
         self.line("Then", &format!("{} introduces itself in the room, asked in your name", names.join(", ")));
         if self.keep {
-            let room = self.ctx.get(room, "room")?;
-            let thread = crate::agents::main(self.ctx, &room)?.id;
+            let thread = agents::main(self.ctx, &room)?.id;
             for agent in speaking {
-                let ask = "Introduce yourself to this room in two short sentences.";
-                execute(self.ctx, "job.send", json!({"thread": thread, "prompt": ask, "delegate": agent.id}))?;
+                let prompt = "Introduce yourself to this room in two short sentences.".to_string();
+                let send = jobs::Send { thread: thread.clone(), prompt, delegate: agent.id.clone(), ..Default::default() };
+                // Not the room's goal: the person never wrote these words.
+                jobs::submit(self.ctx, send, jobs::Submit { aside: true, ..Default::default() })?;
             }
         }
         Ok(())
@@ -565,6 +590,11 @@ impl Card<'_> {
         let asked = |app: &str| wanted.iter().any(|name| name.eq_ignore_ascii_case(app));
         let (before, after) = (names(&|c| c.2), names(&|c| asked(&c.1)));
         for (id, app, on) in &found {
+            // Switching an app off is allowed for any agent, as on the Connections screen.
+            if asked(app) && !*on {
+                let own = agent.owner == self.ctx.actor;
+                require(own, 403, "You can connect apps only to your own agents.")?;
+            }
             if asked(app) != *on {
                 self.apps.push((id.clone(), agent.id.clone(), asked(app)));
             }
@@ -799,7 +829,9 @@ impl Card<'_> {
         };
         let next = self.ctx.get(made["id"].as_str().unwrap_or(""), "schedule")?;
         let own = zone(self.ctx)?;
-        match &old {
+        // An earlier call on this card may have paused it already: "before" is how it was before the card.
+        let was = old.as_ref().map(|item| self.before.get(&item.id).unwrap_or(item).clone());
+        match &was {
             None => {
                 self.made.insert(next.id.clone());
                 self.line("New schedule", next.text("name"));
@@ -817,7 +849,8 @@ impl Card<'_> {
                 any |= self.differ("Status", state(item), state(&next));
                 let asks = |s: &Entry| asks(s, &agent);
                 any |= self.differ("Asks first", asks(item), asks(&next));
-                valid(any, "The schedule already has these settings.")?;
+                let touched = old.as_ref().is_some_and(|now| now.version != item.version);
+                valid(any || touched, "The schedule already has these settings.")?;
             }
         }
         self.line("Agent and model", &format!("{} · {}", agent.text("name"), agent.text("model")));
@@ -898,23 +931,26 @@ impl Card<'_> {
     }
 
     fn memory(&mut self, input: &Value) -> Result<()> {
-        let title = need(input, "title")?;
-        let mut found = self.ctx.all("knowledge")?;
-        found.retain(|item| item.text("title").eq_ignore_ascii_case(title) && item.text("state") != "rejected");
-        valid(found.len() == 1, "There is not exactly one memory with this title. Ask the person to open the Brain.")?;
-        let item = found.remove(0);
+        let item = memory_named(self.ctx, input)?;
         self.pin(&item);
         let source = self.ctx.get(item.text("source"), "source")?;
         self.pin(&source);
-        self.line("Memory", item.text("title"));
+        let new = text(input, "text");
+        if !new.is_empty() {
+            self.line("Memory", item.text("title"));
+        }
         if item.scope == "workspace" {
             self.line("Sharing", "Everyone in this workspace can see this memory.");
+        } else if item.has("room") {
+            let room = self.ctx.get(item.text("room"), "room")?;
+            if room.has("shared") && !room.strings("members").is_empty() {
+                self.line("Sharing", &format!("Everyone in {} can see this memory.", room.text("name")));
+            }
         }
-        let new = text(input, "text");
         if new.is_empty() {
             execute(self.ctx, "brain.delete", json!({"id": item.id, "version": item.version}))?;
-            self.line("Text", item.text("text"));
             self.line("Also", "Forgetting deletes it and its history. Earlier chat messages stay. You can’t undo this.");
+            self.forgets.push(item.id.clone());
             self.buttons.push("Forget memory".into());
             return Ok(());
         }
@@ -998,24 +1034,42 @@ struct Built {
     button: String,
     pins: Value,
     apps: Vec<(String, String, bool)>,
+    forgets: Vec<String>,
+}
+
+/// Puts back the words of replies being written that a preview stopped and then did not.
+fn restore(ctx: &Ctx, words: HashMap<String, (String, i64)>) {
+    let mut partial = ctx.config.partial.lock().expect("partial");
+    for (job, (said, saved)) in words {
+        let current = partial.entry(job).or_insert_with(|| (String::new(), saved));
+        if !current.0.starts_with(&said) {
+            current.0.insert_str(0, &said);
+        }
+    }
 }
 
 /// Runs the card's actions in order. Without `keep` they are undone again. Either all stay or none.
 fn build(ctx: &Ctx, job: &Entry, calls: &[Value], keep: bool) -> Result<Built> {
+    let before = ctx.everything()?.into_iter().map(|item| (item.id.clone(), item)).collect();
+    // Kept in memory, where undoing the database does not reach.
+    let words = ctx.config.partial.lock().expect("partial").clone();
     ctx.db.execute_batch("SAVEPOINT lead_card")?;
     let mut card = Card {
         ctx,
         job,
+        before,
         pins: Map::new(),
         made: HashSet::new(),
         lines: vec![],
         buttons: vec![],
         apps: vec![],
+        forgets: vec![],
         keep,
     };
     let done = calls.iter().try_for_each(|call| card.call(call[0].as_str().unwrap_or(""), &call[1]));
     if done.is_err() || !keep {
         ctx.db.execute_batch("ROLLBACK TO lead_card")?;
+        restore(ctx, words);
     }
     ctx.db.execute_batch("RELEASE lead_card")?;
     done?;
@@ -1023,14 +1077,25 @@ fn build(ctx: &Ctx, job: &Entry, calls: &[Value], keep: bool) -> Result<Built> {
         [only] => only.clone(),
         all => format!("Apply all {} changes", all.len()),
     };
-    Ok(Built { text: card.lines.join("\n"), button, pins: card.pins.into(), apps: card.apps })
+    Ok(Built { text: card.lines.join("\n"), button, pins: card.pins.into(), apps: card.apps, forgets: card.forgets })
 }
 
 /// Shows the one card of a run that filled it. `said` is the model's own answer.
 pub(crate) fn card(ctx: &Ctx, job: &mut Entry, said: &str) -> Result<()> {
     let built = build(ctx, job, job.items("leadCalls"), false)?;
-    job.set("leadCard", json!({"pins": built.pins, "text": built.text, "button": built.button, "said": said}));
-    job.set("proposal", json!({"tool": "lead", "name": built.button, "text": built.text}));
+    let forgets = built.forgets;
+    let (mut said, mut tool) = (said, "lead");
+    // What the model said, or what it was shown, may repeat the memory that is to be forgotten.
+    if !forgets.is_empty() {
+        (said, tool) = ("", "forget");
+        if let Some(Value::Array(cited)) = job.data.get_mut("citations") {
+            cited.retain(|link| !forgets.iter().any(|id| link["id"] == id.as_str()));
+        }
+    }
+    let leadcard = json!({"pins": built.pins, "text": built.text, "button": built.button, "said": said,
+        "forgets": forgets});
+    job.set("leadCard", leadcard);
+    job.set("proposal", json!({"tool": tool, "name": built.button, "text": built.text}));
     job.set("askUntil", now() + OPEN);
     step(job, "Prepared a change for review", "Mercury");
     waiting(ctx, job, "approval", &format!("{}?", built.button))
@@ -1088,7 +1153,12 @@ fn applied(ctx: &Ctx, job: &mut Entry, result: Result<Value>) -> Result<Next> {
 pub(crate) fn revising(ctx: &Ctx, job: &Entry) -> String {
     let old = ctx.get(job.text("revises"), "job").ok().filter(|old| old.has("leadCard"));
     old.map_or(String::new(), |old| {
-        let calls = old.get("leadCalls");
+        // A forgotten memory was kept by id. The model knows it by its title.
+        let named = |call: &Value| match ctx.get(text(&call[1], "id"), "knowledge") {
+            Ok(item) => json!([call[0], {"title": item.text("title")}]),
+            Err(_) => call.clone(),
+        };
+        let calls = Value::from(old.items("leadCalls").iter().map(named).collect::<Vec<_>>());
         format!("The person wants your last proposal changed. Propose it again, whole, with their change. It was: {calls}")
     })
 }

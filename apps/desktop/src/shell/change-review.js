@@ -40,11 +40,13 @@ export function review(j){
 }
 
 export function confirmRemoval(j,key){
-  const note=get(j.noteTarget.id)
+  const asked=!!j.leadCard // Mercury's card names what goes by id
+  const note=get(asked?j.leadCard.forgets[0]:j.noteTarget.id)
   if(!note||review(j).stale)return
-  dialog('Forget this note?',`<div data-decision="${h(key)}" class="review-target">
-    <strong>${h(note.title)}</strong><p>${h(j.proposal.text)}</p><p>You can’t undo this.</p>
-    </div>`+footer('Forget permanently','Keep note'),
+  const what=asked?`<p class="prewrap" dir="auto">${h(review(j).text)}</p>`:`<strong>${h(note.title)}</strong><p>${h(j.proposal.text)}</p>`
+  dialog(asked?'Forget this memory?':'Forget this note?',`<div data-decision="${h(key)}" class="review-target">
+    ${what}<p>You can’t undo this.</p>
+    </div>`+footer('Forget permanently',asked?'Keep memory':'Keep note'),
     {init:panel=>panel.querySelector('[type=submit]').classList.add('destructive'),submit:async(_,panel)=>{
       panel.querySelector('.review-target').dataset.sending='true'
       try{

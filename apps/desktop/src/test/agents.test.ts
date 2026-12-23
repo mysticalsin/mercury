@@ -837,3 +837,22 @@ it("says when what a change card was made from has changed, and offers no yes", 
   expect(within(request).getByRole("button", { name: "No" })).toBeInTheDocument();
   expect(within(request).getByRole("button", { name: "Change something" })).toBeInTheDocument();
 });
+
+it("shows the memory to forget from the Brain, and asks once more before deleting it", async () => {
+  const nadia = agent("nadia", "Nadia", { version: 3 });
+  const memory = { id: "k1", version: 1, kind: "knowledge", workspace: "w", owner: "me", scope: "private", created: 1, updated: 1, title: "Door code", text: "It is in the blue folder." };
+  const card = { pins: { k1: 1 }, text: "Also · Forgetting deletes it.", button: "Forget memory", said: "", forgets: ["k1"] };
+  const waiting = job("w1", "waiting", { wait: "approval", question: "Forget memory?", leadCard: card, proposal: { tool: "forget", name: "Forget memory", text: card.text } });
+  const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(40);
+  await fresh(nadia, memory, waiting);
+  const request = await waitFor(() => $(".request"));
+  expect(request).toHaveTextContent("It is in the blue folder.");
+  await waitFor(() => expect(within(request).getByRole("button", { name: "Forget memory…" })).toBeEnabled());
+  press("Forget memory…", request);
+  await waitFor(() => expect($("#dialog")).toHaveTextContent("Forget this memory?"));
+  expect($("#dialog")).toHaveTextContent("It is in the blue folder.");
+  expect(sent("job.respond")).toEqual([]);
+  press("Forget permanently", $("#dialog"));
+  await waitFor(() => expect(sent("job.respond")).toEqual([{ id: "w1", version: 1, choice: "forget" }]));
+  height.mockRestore();
+});

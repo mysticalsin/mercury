@@ -104,7 +104,7 @@ fn a_change_to_an_agent_shows_before_and_after_and_a_stale_card_changes_nothing(
     let c = crew();
     let (kim, _) = c.hire("Kim", json!({"rules": "Be brief."}));
     let change = ("change_agent", json!({"agent": "Kim", "rules": "Cite sources.", "name": "Kit"}));
-    let job = asks(&c, &[change.clone()]);
+    let job = asks(&c, std::slice::from_ref(&change));
     let (button, text) = card(&job);
     assert_eq!(button, "Change Kim");
     assert!(text.contains("Name · Kim → Kit") && text.contains("Rules · Be brief. → Cite sources."), "{text}");
@@ -238,8 +238,138 @@ fn a_memory_is_corrected_or_forgotten_through_a_card() {
     assert_eq!(c.get(&note).text("text"), "The venue is the east hall.");
     let job = asks(&c, &[("memory", json!({"title": "The venue is the east hall."}))]);
     assert_eq!(card(&job).0, "Forget memory", "{}", answers(&c));
-    yes(&c, &job);
+    // Deleting for good takes its own confirmation, not the plain yes.
+    assert!(c.respond(&job, "approve", json!({})).is_err());
+    c.respond(&job, "forget", json!({})).unwrap();
+    assert_eq!(c.settle(&job).text("result"), "Done: Forget memory.");
     assert!(c.items("knowledge").is_empty());
+}
+
+fn kept(job: &Entry) -> String {
+    Value::Object(job.data.clone()).to_string()
+}
+
+#[test]
+fn a_forgotten_memory_is_not_copied_into_the_request_however_it_ends() {
+    let c = crew();
+    let note = c.note("The door code is in the blue folder.", "");
+    let forget = ("memory", json!({"title": "The door code is in the blue folder."}));
+    let job = asks(&c, std::slice::from_ref(&forget));
+    assert_eq!(card(&job).0, "Forget memory", "{}", answers(&c));
+    assert!(!kept(&job).contains("blue folder"), "{}", kept(&job));
+    assert_eq!(job.get("leadCard")["forgets"], json!([note.id]));
+    c.respond(&job, "deny", json!({})).unwrap();
+    assert!(!kept(&c.get(&job)).contains("blue folder"));
+    // Asking for the card differently still tells Mercury which memory it was about.
+    let job = asks(&c, &[forget]);
+    let next = json!({"id": job.id, "version": job.version, "text": "Only if it is old"});
+    let old = c.entry(c.act("job.redirect", next));
+    let follow = c.items("job").into_iter().find(|j| j.id == old.text("replacedBy")).unwrap();
+    c.settle(&follow);
+    let system = c.script.requests.lock().unwrap().last().unwrap().system.clone();
+    assert!(system.contains("blue folder"), "{system}");
+}
+
+#[test]
+fn a_memory_of_a_shared_room_says_who_sees_it() {
+    let c = crew();
+    c.join();
+    let (room, _) = c.room(&[&c.lead]);
+    let note = c.note("The venue is the west hall.", "");
+    c.change(&note, json!({"room": room.id}));
+    let fix = json!({"title": "The venue is the west hall.", "text": "The venue is the east hall."});
+    let job = asks(&c, &[("memory", fix)]);
+    assert!(card(&job).1.contains("Sharing · Everyone in Team can see this memory."), "{}", answers(&c));
+}
+
+#[test]
+fn hiring_into_a_room_does_not_give_it_a_goal() {
+    let c = crew();
+    let (kim, _) = c.hire("Kim", json!({}));
+    let room = c.entry(c.act("room.save", json!({"name": "Desk", "agents": [kim.id]})));
+    let hire = json!({"name": "Sam", "job": "Checks.", "model": FIXTURE});
+    let job = asks(&c, &[("change_room", json!({"room": "Desk", "new_agents": [hire]}))]);
+    assert!(card(&job).1.contains("Sam introduces itself"), "{}", answers(&c));
+    assert_eq!(yes(&c, &job).text("status"), "completed");
+    assert!(c.items("job").iter().any(|j| j.text("room") == room.id && j.text("prompt").starts_with("Introduce")));
+    assert_eq!(c.get(&room).text("goal"), "");
+}
+
+#[test]
+fn a_lead_that_may_not_delegate_still_hires_into_its_room() {
+    let c = crew();
+    let (kim, _) = c.hire("Kim", json!({"tools": ["Brain"]}));
+    c.entry(c.act("room.save", json!({"name": "Desk", "agents": [kim.id]})));
+    let hire = json!({"name": "Sam", "job": "Checks.", "model": FIXTURE});
+    let job = asks(&c, &[("change_room", json!({"room": "Desk", "new_agents": [hire]}))]);
+    assert!(!card(&job).1.contains("introduces itself"), "{}", card(&job).1);
+    assert_eq!(yes(&c, &job).text("status"), "completed", "{}", c.get(&job).text("result"));
+    assert!(named(&c, "agent", "Sam").is_some());
+}
+
+#[test]
+fn a_room_change_and_its_schedule_on_one_card_can_be_approved() {
+    let c = crew();
+    let (lee, _) = c.hire("Lee", json!({}));
+    let (kim, _) = c.hire("Kim", json!({}));
+    let room = c.entry(c.act("room.save", json!({"name": "Desk", "agents": [lee.id, kim.id]})));
+    let item = c.entry(c.act("schedule.save", json!({"name": "Monday report", "prompt": "/today", "agent": lee.id,
+        "room": room.id, "zone": "Europe/Paris", "at": "08:00"})));
+    let job = asks(&c, &[
+        ("change_room", json!({"room": "Desk", "remove": ["Kim"]})),
+        ("schedule", json!({"action": "change", "name": "Monday report", "time": "10:00"})),
+    ]);
+    let (button, text) = card(&job);
+    assert_eq!(button, "Apply all 2 changes", "{}", answers(&c));
+    assert!(text.contains("Status · On → Paused"), "{text}");
+    // What the interface compares before it offers the yes.
+    for (id, version) in job.get("leadCard")["pins"].as_object().unwrap() {
+        assert_eq!(c.load(id).version, version.as_i64().unwrap(), "{}", c.load(id).kind);
+    }
+    assert_eq!(yes(&c, &job).text("status"), "completed");
+    assert_eq!((c.get(&item).text("at"), c.get(&item).has("enabled")), ("10:00", false));
+}
+
+#[test]
+fn looking_around_ends_what_was_allowed_for_this_chat() {
+    let c = crew();
+    c.create("allowance", json!({"lasts": "chat", "thread": c.main.id, "pin": "x"}));
+    asks(&c, &[("look_around", json!({}))]);
+    assert!(c.items("allowance").is_empty());
+}
+
+#[test]
+fn words_that_only_mention_running_still_get_a_card() {
+    let c = crew();
+    let item = daily(&c);
+    let run = ("schedule", json!({"action": "run", "name": "Daily briefing"}));
+    for prompt in [
+        "Do not run the daily briefing today",
+        "Start by reading this page and give me a briefing",
+        "Did you run Daily briefing?",
+        "Run Daily briefing tomorrow at nine",
+    ] {
+        let job = said(&c, prompt, std::slice::from_ref(&run));
+        assert_eq!(job.text("status"), "waiting", "{prompt}");
+        c.respond(&job, "deny", json!({})).unwrap();
+    }
+    // Words read during the run may have asked for it.
+    let job = said(&c, "Run Daily briefing", &[("look_around", json!({})), run]);
+    assert_eq!(job.text("status"), "waiting");
+    assert!(!c.get(&item).has("last"));
+}
+
+#[test]
+fn making_a_card_keeps_the_words_of_a_reply_being_written() {
+    let c = crew();
+    let (_, thread) = c.hire("Kim", json!({}));
+    let busy = c.send_with("Hello", json!({"thread": thread.id}));
+    let busy = c.change(&busy, json!({"status": "waiting", "wait": "question"}));
+    c.store.config.partial.lock().unwrap().insert(busy.id.clone(), ("Half a reply".into(), 0));
+    let job = asks(&c, &[("archive_agent", json!({"agent": "Kim"}))]);
+    assert_eq!(card(&job).0, "Archive Kim", "{}", answers(&c));
+    let partial = c.store.config.partial.lock().unwrap().get(&busy.id).cloned();
+    assert_eq!(partial.map(|p| p.0), Some("Half a reply".to_string()));
 }
 
 #[test]
