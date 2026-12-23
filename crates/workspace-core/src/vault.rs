@@ -454,7 +454,7 @@ impl WorkspaceVault {
         tasks
     }
 
-    /// What an automation wrote down before a note was locked still names the note.
+    /// What was written down before a note was locked still names the note.
     fn hidden_titles(&self, files: &Files) -> Option<Titles> {
         if !self.for_assistants {
             return None;
@@ -1115,14 +1115,14 @@ impl Titles {
 
     fn are_in(&self, task: &TaskItem) -> bool {
         let texts = [&task.title, &task.body, &task.path].into_iter().chain(&task.source);
-        task.orb.is_some() && texts.into_iter().any(|text| self.hidden(text).is_some())
+        texts.into_iter().any(|text| self.hidden(text).is_some())
     }
 
+    /// In every task: one that a program wrote is not always marked, such as one an agent made
+    /// with an earlier version.
     fn hide_in(&self, task: &mut TaskItem) {
-        if task.orb.is_some() {
-            let texts = [&mut task.title, &mut task.body, &mut task.path].into_iter().chain(&mut task.source);
-            texts.for_each(|text| self.hide(text));
-        }
+        let texts = [&mut task.title, &mut task.body, &mut task.path].into_iter().chain(&mut task.source);
+        texts.for_each(|text| self.hide(text));
     }
 }
 
@@ -1834,7 +1834,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn tasks_made_by_automations_do_not_name_locked_notes_to_assistants() {
+    fn tasks_do_not_name_locked_notes_to_assistants() {
         let (_dir, vault) = vault();
         let note = write(&vault, "Salary letter", "x");
         let task = TaskEdit {
@@ -1851,11 +1851,18 @@ pub(crate) mod tests {
         let done = |vault: &WorkspaceVault| vault.save_task(TaskEdit { id: Some(made.id.clone()), status: Some("done".into()), ..Default::default() }).unwrap();
         let named = |vault: &WorkspaceVault| {
             let seen = serde_json::json!([done(vault), vault.load_tasks(), vault.task(&made.id).unwrap(), vault.search("link plan", 5), vault.generate_genui("link plan", "test", None), vault.overview(false)]);
-            // The task a person wrote is theirs to tell.
+            // The plural in the other task is not the title.
             seen.to_string().to_lowercase().replace("salary letters", "").matches("salary letter").count()
         };
         assert!(named(&vault) > 10);
         assert_eq!(named(&outside), 0);
+        // So in every task: one that an agent made before it was marked looks like one typed here.
+        for (source, tag) in [(Some("Ask"), None), (None, Some("mcp")), (None, None)] {
+            let made = TaskEdit { title: Some("Answer the Salary letter".into()), source: source.map(Into::into), tags: tag.map(|t| vec![t.into()]), ..Default::default() };
+            let id = vault.save_task(made).unwrap().id;
+            assert_eq!(outside.task(&id).unwrap().title, "Answer the a locked note", "{source:?} {tag:?}");
+            vault.delete_task(&id).unwrap();
+        }
         assert!(vault.task(&made.id).unwrap().title.contains("Salary letter"), "the file keeps its words");
     }
 }

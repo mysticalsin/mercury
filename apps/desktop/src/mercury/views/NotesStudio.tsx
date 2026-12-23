@@ -361,7 +361,7 @@ export function NotesStudio({
   const [repeated, setRepeated] = useState("");
   const [persistUnlock, setPersistUnlock] = useState(false);
   // Offered only after the person was told which files cannot be opened.
-  const [giveUpFiles, setGiveUpFiles] = useState(false);
+  const [giveUp, setGiveUp] = useState("");
   // Notes opened with their passphrase, which is kept to save them locked. Both go when this page is left.
   const [unlockedCache, setUnlockedCache] = useState<Record<string, { note: NoteItem; passphrase: string }>>({});
   const [panel, setPanel] = useState<"trash" | "templates" | "versions" | "smart" | null>(null);
@@ -609,7 +609,7 @@ export function NotesStudio({
     setPassphrase("");
     setRepeated("");
     setPersistUnlock(false);
-    setGiveUpFiles(false);
+    setGiveUp("");
   };
 
   // A lost passphrase loses the note, so a new one is typed twice.
@@ -631,7 +631,7 @@ export function NotesStudio({
           return;
         }
       } else if (lockModalMode === "unlock") {
-        const res = await client.unlockNote(rawActive.id, passphrase, persistUnlock, giveUpFiles);
+        const res = await client.unlockNote(rawActive.id, passphrase, persistUnlock, giveUp);
         if (persistUnlock) {
           forget(rawActive.id);
           onRefresh();
@@ -644,6 +644,8 @@ export function NotesStudio({
     } catch (ex) {
       // A lock can be in place and still have left a file readable. The message says so, and the page shows what is true now.
       setLockProblem(ex instanceof Error ? ex.message : "Passphrase rejected");
+      // The tick was for the files named then. Any failure asks for it again.
+      setGiveUp("");
       onRefresh();
     }
   };
@@ -1511,7 +1513,7 @@ export function NotesStudio({
           ) : null}
           {lockModalMode === "unlock" && persistUnlock && lockProblem.includes("could not be opened") ? (
             <label style={{ display: "flex", gap: 6, fontSize: 12 }}>
-              <input type="checkbox" checked={giveUpFiles} onChange={(e) => setGiveUpFiles(e.target.checked)} />
+              <input type="checkbox" checked={giveUp !== ""} onChange={(e) => setGiveUp(e.target.checked ? lockProblem : "")} />
               <span>Remove the lock anyway, and give up these files</span>
             </label>
           ) : null}

@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 
-use super::{LOCK_ID, Result, invalid};
+use super::{LOCK_ID, Result, invalid, moved_in_clear};
 use crate::format::*;
 use crate::links::{extract_inline_tags, extract_wikilinks};
 use crate::vault::{WorkspaceVault, link_name, now, same_version};
@@ -57,18 +57,20 @@ impl WorkspaceVault {
         }
         hidden.tags = edit.tags.into_iter().filter(|t| !inline.iter().any(|i| i.eq_ignore_ascii_case(t))).collect();
 
-        // A note of the first form moves to the second. A file of it whose name ends as a sealed
-        // one does was either sealed under that name, or taken for sealed and moved in clear.
-        if !is_bound(&blob) {
-            for file in &note.attachments {
-                let Some((_, was)) = hidden.files.iter_mut().find(|(own, was)| *own == file.id && was.path.ends_with(".locked")) else { continue };
-                let Ok(raw) = self.read_unlinked(&file.path) else { continue };
-                if is_sealed(&raw) {
+        // A file whose name ends as a sealed one does was sealed under that name by an earlier
+        // version, or taken for sealed and moved in clear. Looked at on every save: one that could
+        // not be read before may be here now.
+        for file in &note.attachments {
+            let Some((_, was)) = hidden.files.iter_mut().find(|(own, was)| *own == file.id && was.path.ends_with(".locked")) else { continue };
+            let Ok(raw) = self.read_unlinked(&file.path) else { continue };
+            if is_sealed(&raw) {
+                // Only the first form kept the ending on what it had sealed.
+                if std::str::from_utf8(&raw).is_ok_and(|text| !is_bound(text)) {
                     was.path = was.path.trim_end_matches(".locked").to_string();
-                } else if !raw.starts_with(b"rain-lock-v") {
-                    let sealed = keys.seal(&bound, &format!("file/{}", file.id), &raw).map_err(FormatError::Validation)?;
-                    atomic_write(&self.inside(&file.path)?, sealed.as_bytes())?;
                 }
+            } else if moved_in_clear(was, &raw) {
+                let sealed = keys.seal(&bound, &format!("file/{}", file.id), &raw).map_err(FormatError::Validation)?;
+                atomic_write(&self.inside(&file.path)?, sealed.as_bytes())?;
             }
         }
         let seal = |field: &str, content: &[u8]| keys.seal(&bound, field, content).map_err(FormatError::Validation);

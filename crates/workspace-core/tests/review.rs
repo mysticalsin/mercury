@@ -66,14 +66,33 @@ fn one_damaged_attachment_does_not_keep_a_note_locked() {
     let locked = vault.lock_note(&made.id, P1).unwrap();
     fs::write(vault.root().join(&locked.attachments[1].path), "damaged").unwrap();
     // Not without being told: the record that could open it later would be gone.
-    assert!(vault.unlock_note(&made.id, P1, true).is_err());
+    let told = vault.unlock_note(&made.id, P1, true).unwrap_err().to_string();
     assert!(vault.note(&made.id).unwrap().locked);
-    let open = vault.unlock_losing(&made.id, P1).unwrap().0;
+    let open = vault.unlock_losing(&made.id, P1, &told).unwrap().0;
     assert!(!open.locked && open.body.contains("About Plan"));
     assert_eq!(vault.read_attachment(&made.id, &open.attachments[0].id, None).unwrap().1, b"rope");
     assert_eq!(open.attachments[1].name, "bad.txt (still locked)");
     assert!(vault.read_attachment(&made.id, &open.attachments[1].id, None).is_err());
     assert!(vault.root().join(&open.attachments[1].path).exists(), "what is left of it stays");
+}
+
+#[test]
+fn only_the_files_that_were_named_are_given_up() {
+    let (_dir, vault) = vault();
+    let made = note(&vault, "Plan", "");
+    attach(&vault, &made.id, "same.txt", "rope");
+    attach(&vault, &made.id, "same.txt", "sail");
+    let locked = vault.lock_note(&made.id, P1).unwrap();
+    let path = |at: usize| vault.root().join(&locked.attachments[at].path);
+    let good = fs::read(path(0)).unwrap();
+    fs::write(path(0), "damaged").unwrap();
+    let told = vault.unlock_note(&made.id, P1, true).unwrap_err().to_string();
+    // The one that was named arrives and the other, of the same name, fails.
+    fs::write(path(0), good).unwrap();
+    fs::write(path(1), "damaged").unwrap();
+    let refused = vault.unlock_losing(&made.id, P1, &told).unwrap_err().to_string();
+    assert!(refused.contains("same.txt (file 2)"), "{refused}");
+    assert!(vault.note(&made.id).unwrap().locked);
 }
 
 // ---- 3: copies made outside share files ----

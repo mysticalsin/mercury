@@ -66,6 +66,13 @@ impl WorkspaceVault {
         self.locked_here().get(lock_id(note)).is_some_and(|known| known.was.iter().any(|marked| matches(marked, id)))
     }
 
+    /// [`Self::was_locked_as`] for any of the locked `notes`, read once for many ids.
+    pub fn formerly<'a>(&self, notes: impl Iterator<Item = &'a NoteItem>) -> Box<dyn Fn(&str) -> bool + Send> {
+        let mut here = self.locked_here();
+        let marks: Vec<String> = notes.filter_map(|note| here.remove(lock_id(note))).flat_map(|known| known.was).collect();
+        Box::new(move |id| marks.iter().any(|marked| matches(marked, id)))
+    }
+
     /// Names the files that still hold the title of `before`, a passage of its text or a copy
     /// under its id, for the person who locks it to see to.
     pub fn copies_left(&self, before: &NoteItem) -> Option<String> {

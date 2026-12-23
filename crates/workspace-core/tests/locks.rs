@@ -443,6 +443,75 @@ fn a_file_the_installed_version_moved_in_clear_is_still_its_own_file() {
 }
 
 #[test]
+fn what_is_not_the_length_of_the_file_is_not_taken_for_it() {
+    for content in ["", "ro", "something else"] {
+        let (_dir, vault) = vault();
+        installed(&vault, true);
+        let held = vault.root().join("Attachments/note_old/att_a.locked");
+        fs::write(&held, content).unwrap();
+        // Saving the note does not seal it as that file either.
+        let edit = workspace_core::LockedEdit { title: "Plan".into(), body: "The text.".into(), tags: vec![], version: Some(vault.note("note_old").unwrap().version) };
+        vault.save_locked("note_old", P1, edit).unwrap();
+        assert_eq!(fs::read_to_string(&held).unwrap(), content);
+        let refused = vault.unlock_note("note_old", P1, true).unwrap_err().to_string();
+        assert!(refused.contains("could not be opened") && refused.contains("x.locked"), "{content:?}: {refused}");
+        assert!(vault.note("note_old").unwrap().locked);
+        // The one that belongs there may still arrive.
+        fs::write(&held, encrypt_note_body("rope", P1).unwrap()).unwrap();
+        vault.unlock_note("note_old", P1, true).unwrap();
+        assert_eq!(content_of(&vault), b"rope");
+    }
+}
+
+fn content_of(vault: &WorkspaceVault) -> Vec<u8> {
+    content(vault, "note_old").remove(0).1
+}
+
+#[test]
+fn a_deleted_file_of_another_length_is_not_opened_as_the_file() {
+    let (_dir, vault) = vault();
+    installed(&vault, true);
+    let held = vault.root().join(".rain/trash/trash_b/0");
+    fs::write(&held, "no").unwrap();
+    vault.unlock_note("note_old", P1, true).unwrap();
+    assert!(vault.restore("trash_b").is_err());
+    assert_eq!(fs::read_to_string(&held).unwrap(), "no");
+}
+
+#[test]
+fn a_file_that_could_not_be_read_at_one_save_is_sealed_at_the_next() {
+    let (_dir, vault) = vault();
+    installed(&vault, true);
+    let held = vault.root().join("Attachments/note_old/att_a.locked");
+    let save = || {
+        let edit = workspace_core::LockedEdit { title: "Plan".into(), body: "The text.".into(), tags: vec![], version: Some(vault.note("note_old").unwrap().version) };
+        vault.save_locked("note_old", P1, edit).unwrap();
+    };
+    fs::remove_file(&held).unwrap();
+    save();
+    fs::write(&held, "rope").unwrap();
+    save();
+    assert!(fs::read_to_string(&held).unwrap().starts_with("rain-lock-v"));
+    vault.unlock_note("note_old", P1, true).unwrap();
+    assert_eq!(content(&vault, "note_old"), [("x.locked".to_string(), b"rope".to_vec())]);
+}
+
+#[test]
+fn a_deleted_file_an_earlier_version_left_sealed_comes_back_after_the_next_lock() {
+    let (_dir, vault) = vault();
+    installed(&vault, false);
+    fs::write(vault.root().join("Attachments/note_old/att_a.locked"), encrypt_note_body("rope", P1).unwrap()).unwrap();
+    vault.unlock_note("note_old", P1, true).unwrap();
+    // As that version left it: sealed under its own name, beside a note that is not locked.
+    trash(&vault, "trash_e", "e.txt", "att_e", "Attachments/note_old/e.txt.locked", encrypt_note_body("keel", P1).unwrap().as_bytes());
+    assert!(vault.restore("trash_e").is_err());
+    vault.lock_note("note_old", P1).unwrap();
+    vault.unlock_note("note_old", P1, true).unwrap();
+    vault.restore("trash_e").unwrap();
+    assert!(content(&vault, "note_old").contains(&("e.txt".to_string(), b"keel".to_vec())), "{:?}", content(&vault, "note_old"));
+}
+
+#[test]
 fn deleted_files_of_a_note_without_a_record_are_opened_or_named() {
     let (_dir, vault) = vault();
     installed(&vault, false);

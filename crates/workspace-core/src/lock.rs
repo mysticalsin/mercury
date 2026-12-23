@@ -82,6 +82,13 @@ pub(crate) fn unwrapped(keys: &Keys, note: &str, file: &str, earlier: bool, cont
     (earlier || is_bound(text)).then(|| keys.open(note, &format!("file/{file}"), text).ok()).flatten()
 }
 
+/// Whether `content` is the file `was` in clear: the installed version took a file whose own name
+/// ends as a sealed one does for a sealed one, and moved it so. Content of another length is a
+/// file that has not arrived or was replaced.
+pub(crate) fn moved_in_clear(was: &NoteAttachment, content: &[u8]) -> bool {
+    was.path.ends_with(".locked") && content.len() as u64 == was.size_bytes && !content.starts_with(b"rain-lock-v")
+}
+
 pub(crate) fn hide(file: &mut NoteAttachment, note_id: &str) -> String {
     if !plain_id(&file.id) {
         file.id = new_id("att");
@@ -231,12 +238,10 @@ impl WorkspaceVault {
         }
         let (trashed, turns) = self.seal_trashed(&plain.id, &note.id, &keys, earlier)?;
         hidden.files.extend(trashed);
-        for (swap, new) in turns {
+        for ((swap, new), content) in turns {
             record.gone.extend(self.lying(&format!(".rain/trash/{}/item.json", swap.item.id)));
             if let Some(new) = new {
-                let raw = self.read_file(&format!(".rain/trash/{}/0", swap.item.id), "attachment")?;
-                let file = swap.item.attached_file().unwrap_or_default().to_string();
-                let content = unwrapped(&keys, &id, &file, earlier, &raw).unwrap_or(raw);
+                let file = swap.item.attached_file().unwrap_or_default();
                 sealed_files.push((new_form(&swap.item, false), new, content, format!("file/{file}")));
             }
             record.swaps.push(swap);
@@ -302,23 +307,24 @@ impl WorkspaceVault {
     /// [`Self::unlock_note`], with what a person has to be told: what stays readable or sealed,
     /// and why a note of an earlier version could not be sealed.
     pub fn unlock_saying(&self, id: &str, passphrase: &str, keep: bool) -> Result<(NoteItem, Option<String>)> {
-        self.saying(id, passphrase, keep, false)
+        self.saying(id, passphrase, keep, None)
     }
 
-    /// Takes the lock off although some of its files cannot be opened, for a person who was told
-    /// which and gives them up. What is left of them stays, sealed.
-    pub fn unlock_losing(&self, id: &str, passphrase: &str) -> Result<(NoteItem, Option<String>)> {
-        self.saying(id, passphrase, true, true)
+    /// Takes the lock off although some of its files cannot be opened, for a person who gives them
+    /// up. `told` is the refusal that named them, so a file that fails only since then is not given
+    /// up. What is left of them stays, sealed.
+    pub fn unlock_losing(&self, id: &str, passphrase: &str, told: &str) -> Result<(NoteItem, Option<String>)> {
+        self.saying(id, passphrase, true, Some(told))
     }
 
-    fn saying(&self, id: &str, passphrase: &str, keep: bool, losing: bool) -> Result<(NoteItem, Option<String>)> {
+    fn saying(&self, id: &str, passphrase: &str, keep: bool, told: Option<&str>) -> Result<(NoteItem, Option<String>)> {
         let mut why = None;
-        let note = self.opened(id, passphrase, keep, losing, &mut why)?;
+        let note = self.opened(id, passphrase, keep, told, &mut why)?;
         let warning = [self.lock_warning(&note.id), why].into_iter().flatten().collect::<Vec<_>>().join(" ");
         Ok((note, Some(warning).filter(|w| !w.is_empty())))
     }
 
-    fn opened(&self, id: &str, passphrase: &str, keep: bool, losing: bool, why: &mut Option<String>) -> Result<NoteItem> {
+    fn opened(&self, id: &str, passphrase: &str, keep: bool, told: Option<&str>, why: &mut Option<String>) -> Result<NoteItem> {
         let _lock = self.lock()?;
         let mut note = self.note(id)?;
         if !note.locked {
@@ -403,10 +409,8 @@ impl WorkspaceVault {
                 Err(_) => None,
             };
             // Sealed or not is told by the content. A file the lock named that no longer looks
-            // sealed is a damaged one.
-            // The installed version took a file whose own name ends so for a sealed one, and moved
-            // it in clear.
-            let named_so = hidden.as_ref().is_some_and(|h| h.files.iter().any(|(own, was)| *own == file.id && was.path.ends_with(".locked")));
+            // sealed is a damaged one, unless it is one that was moved in clear.
+            let named_so = hidden.as_ref().and_then(|h| h.files.iter().find(|(own, was)| *own == file.id && was.path.ends_with(".locked"))).map(|(_, was)| was);
             // Each with whether it was sealed in the first form.
             contents.push(match raw {
                 Some(raw) if is_sealed(&raw) => {
@@ -414,18 +418,26 @@ impl WorkspaceVault {
                     let first = !is_bound(text);
                     Some(keys.open(&bound, &format!("file/{}", file.id), text).ok().map(|content| (sha(&raw), content, first)))
                 }
-                Some(raw) if named_so && !raw.starts_with(b"rain-lock-v") => Some(Some((sha(&raw), raw, false))),
-                _ => ours.then_some(None),
+                Some(raw) if named_so.is_some_and(|was| moved_in_clear(was, &raw)) => Some(Some((sha(&raw), raw, false))),
+                _ => (ours || named_so.is_some()).then_some(None),
             });
         }
         // The record that could open a file later goes with the lock, so it stays until the
         // person gives that file up.
-        let unopened: Vec<&str> = open.attachments.iter().zip(&contents).filter(|(_, content)| matches!(content, Some(None))).map(|(file, _)| file.name.as_str()).collect();
-        if !losing && !unopened.is_empty() {
-            return Err(FormatError::Conflict(format!(
+        // Files of one name are told apart by their place, so that each refusal names just its own.
+        let named = |at: usize, name: &str| match open.attachments.iter().filter(|f| f.name == name).count() {
+            1 => name.to_string(),
+            _ => format!("{name} (file {})", at + 1),
+        };
+        let unopened: Vec<String> = open.attachments.iter().zip(&contents).enumerate().filter(|(_, (_, content))| matches!(content, Some(None))).map(|(at, (file, _))| named(at, &file.name)).collect();
+        if !unopened.is_empty() {
+            let refusal = format!(
                 "These files could not be opened: {}. They may still be arriving from another computer, so try again later. The note stays locked.",
                 unopened.join(", ")
-            )));
+            );
+            if told != Some(refusal.as_str()) {
+                return Err(FormatError::Conflict(refusal));
+            }
         }
         // Deleted files are opened too, unless another note is still locked with the same record
         // of them: then they stay sealed for that one.

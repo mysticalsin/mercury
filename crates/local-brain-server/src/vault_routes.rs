@@ -203,9 +203,10 @@ struct Passphrase {
     /// Take the lock off for good, instead of only showing the text once.
     #[serde(default)]
     persist_unlocked: bool,
-    /// Take it off although files of it cannot be opened, which the person was told and accepted.
+    /// The refusal that named the files which cannot be opened, sent back by a person who gives
+    /// those up.
     #[serde(default)]
-    without_damaged: bool,
+    give_up: Option<String>,
 }
 
 async fn lock_note(State(app): App, Path(id): Path<String>, Json(with): Json<Passphrase>) -> Answer {
@@ -250,9 +251,9 @@ async fn unlock_note(State(app): App, Path(id): Path<String>, Json(with): Json<P
     app.work(move |v| {
         // The warning names what is left sealed, or readable where an earlier version's note
         // could not be sealed, and why.
-        let opened = match with.persist_unlocked && with.without_damaged {
-            true => v.unlock_losing(&id, &with.passphrase),
-            false => v.unlock_saying(&id, &with.passphrase, with.persist_unlocked),
+        let opened = match &with.give_up {
+            Some(told) if with.persist_unlocked => v.unlock_losing(&id, &with.passphrase, told),
+            _ => v.unlock_saying(&id, &with.passphrase, with.persist_unlocked),
         };
         let (note, warning) = opened.map_err(refused)?;
         let how = if with.persist_unlocked { "lock removed" } else { "shown once" };

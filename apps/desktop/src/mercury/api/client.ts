@@ -615,10 +615,10 @@ export const client = {
       method: "POST",
       body: JSON.stringify({ passphrase }),
     }),
-  unlockNote: (id: string, passphrase: string, persistUnlocked = false, withoutDamaged = false) =>
+  unlockNote: (id: string, passphrase: string, persistUnlocked = false, giveUp = "") =>
     apiReq<{ ok: boolean; note: NoteItem; warning?: string | null }>(`/api/notes/${encodeURIComponent(id)}/unlock`, {
       method: "POST",
-      body: JSON.stringify({ passphrase, persistUnlocked, ...(withoutDamaged && { withoutDamaged }) }),
+      body: JSON.stringify({ passphrase, persistUnlocked, ...(giveUp && { giveUp }) }),
     }),
   toggleCheckbox: (id: string, index: number) =>
     apiReq<{ ok: boolean; note: NoteItem }>(`/api/notes/${encodeURIComponent(id)}/checklist/toggle`, {
