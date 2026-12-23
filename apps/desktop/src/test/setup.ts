@@ -12,4 +12,4 @@ if (typeof HTMLDialogElement !== "undefined") {
 }
 
 // jsdom has no layout, so it has nothing to scroll.
-Element.prototype.scrollIntoView ??= () => {};
+if (typeof Element !== "undefined") Element.prototype.scrollIntoView ??= () => {};
