@@ -1,8 +1,9 @@
 //! What every agent can do in its own workspace: look things up, and propose a page, draft, memory,
 //! note or task. Each tool follows the ability a person can switch off for the agent.
 
-use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::cell::{Ref, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use agent_engine::Risk;
 use serde_json::{Map, Value, json};
@@ -107,7 +108,7 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
     }
     // Notes belong to the person at this computer. Rooms and other people's requests never see them.
     let own = agent.owner == ctx.actor && job.owner == ctx.actor && !job.has("room") && job.scope == "private";
-    if let Some(vault) = ctx.config.vault_of(job).filter(|_| own && ctx.actor == ctx.config.user) {
+    if let Some(vault) = ctx.config.vault_of(job).filter(|_| own && ctx.config.notes_of(&ctx.actor).is_some()) {
         found.extend(notes(&vault.for_assistants(), can("Brain"), can("Artifacts")));
     }
     Ok(found)
@@ -234,7 +235,7 @@ const WITHHELD: &str = "This used a note that is locked now. Unlock the note to 
 const UNCHECKED: &str = "This came back from a backup, and Mercury can’t check the notes it read. \
     Open the vault they are in to see it again.";
 
-/// The open vault and the ids of its notes.
+/// A vault and the ids of its notes.
 struct Notes {
     vault: String,
     all: HashSet<String>,
@@ -243,33 +244,36 @@ struct Notes {
     formerly: Box<dyn Fn(&str) -> bool + Send>,
 }
 
-/// The notes of the open vault, read once and only when a run needs them.
+/// The notes of each vault a run works with, read once and only when a run needs them.
 pub(crate) struct Locks<'a> {
     config: &'a Config,
-    read: OnceCell<Option<Notes>>,
+    read: RefCell<HashMap<PathBuf, Notes>>,
 }
 
 impl<'a> Locks<'a> {
     pub(crate) fn new(config: &'a Config) -> Self {
-        Self { config, read: OnceCell::new() }
+        Self { config, read: RefCell::default() }
     }
 
-    fn open(&self) -> Option<&Notes> {
-        let read = || {
-            let vault = self.config.open_vault()?;
+    /// The vault of `owner`'s runs: on a desk the open one, on a server their own.
+    fn open(&self, owner: &str) -> Option<Ref<'_, Notes>> {
+        let vault = self.config.run_vault(owner)?;
+        let root = vault.root().to_path_buf();
+        if !self.read.borrow().contains_key(&root) {
             let notes = vault.load_notes();
             let locked = notes.iter().filter(|note| note.locked).map(|note| note.id.clone()).collect();
             let formerly = vault.formerly(notes.iter().filter(|note| note.locked));
             let all = notes.into_iter().map(|note| note.id).collect();
-            Some(Notes { vault: vault_id(vault.root()), all, locked, formerly })
-        };
-        self.read.get_or_init(read).as_ref()
+            let read = Notes { vault: vault_id(&root), all, locked, formerly };
+            self.read.borrow_mut().insert(root.clone(), read);
+        }
+        Ref::filter_map(self.read.borrow(), |read| read.get(&root)).ok()
     }
 
     /// Whether `job` read a note that is locked. `None` when its vault is not the open one.
-    pub(crate) fn locked(&self, job: &Map<String, Value>) -> Option<bool> {
+    pub(crate) fn locked(&self, owner: &str, job: &Map<String, Value>) -> Option<bool> {
         let notes = job.get("notes").and_then(Value::as_array).filter(|notes| !notes.is_empty())?;
-        let open = self.open()?;
+        let open = self.open(owner)?;
         if job.get("vault").and_then(Value::as_str).is_some_and(|vault| vault != open.vault) {
             return None;
         }
@@ -278,13 +282,13 @@ impl<'a> Locks<'a> {
 
     /// Why the words of `job` are not to be shown. A run from a backup is shown only when every note
     /// it read can be looked at now.
-    pub(crate) fn hidden(&self, job: &Map<String, Value>) -> Option<&'static str> {
+    pub(crate) fn hidden(&self, owner: &str, job: &Map<String, Value>) -> Option<&'static str> {
         let restored = job.get("unchecked") == Some(&Value::Bool(true));
         let gone = || {
             let notes = job.get("notes").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
-            self.open().is_some_and(|open| notes.into_iter().any(|id| !open.all.contains(id)))
+            self.open(owner).is_some_and(|open| notes.into_iter().any(|id| !open.all.contains(id)))
         };
-        match self.locked(job) {
+        match self.locked(owner, job) {
             Some(true) => Some(WITHHELD),
             Some(false) => (restored && gone()).then_some(UNCHECKED),
             // For another vault, what was recorded when the note was locked still counts.
@@ -295,8 +299,8 @@ impl<'a> Locks<'a> {
 
     /// Takes the text that may quote a locked note out of a run that is about to be shown or
     /// exported. The stored run keeps it, so unlocking the note brings it back.
-    pub(crate) fn withhold(&self, job: &mut Map<String, Value>) {
-        let Some(why) = self.hidden(job) else { return };
+    pub(crate) fn withhold(&self, owner: &str, job: &mut Map<String, Value>) {
+        let Some(why) = self.hidden(owner, job) else { return };
         for key in ["result", "asked", "question", "partial"] {
             if let Some(text) = job.get_mut(key).filter(|text| text.as_str().is_some_and(|t| !t.is_empty())) {
                 *text = why.into();
@@ -314,8 +318,13 @@ impl<'a> Locks<'a> {
 /// active so that their saved conversation is dropped, and removes exports that may quote the note.
 pub fn note_locks_changed(store: &Store) -> Result<()> {
     let locks = Locks::new(&store.config);
-    // Read before the write starts.
-    if locks.open().is_none() {
+    let owners = store.read(|db| {
+        let sql = "SELECT DISTINCT owner FROM entries WHERE kind='job' AND json_extract(data,'$.notes') IS NOT NULL";
+        let rows = db.prepare(sql)?.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })?;
+    // Each owner's notes are read before the write starts.
+    if owners.iter().filter(|owner| locks.open(owner).is_some()).count() == 0 {
         return Ok(());
     }
     store.write(|db| {
@@ -329,7 +338,7 @@ pub fn note_locks_changed(store: &Store) -> Result<()> {
         for (id, owner, workspace) in rows {
             let ctx = Ctx::new(db, &workspace, &owner, &store.config)?;
             let Some(mut job) = ctx.load(&id)? else { continue };
-            let Some(locked) = locks.locked(&job.data) else { continue };
+            let Some(locked) = locks.locked(&owner, &job.data) else { continue };
             if locked == (job.get("locked") == true) {
                 continue;
             }
@@ -364,7 +373,10 @@ pub(crate) fn notes_open(ctx: &Ctx, job: &Entry, agent: &Entry, room: Option<&En
     if seen.is_empty() {
         return true;
     }
-    let own = room.is_none() && agent.owner == ctx.actor && ctx.actor == ctx.config.user && agent.contains("tools", "Brain");
+    let own = room.is_none()
+        && agent.owner == ctx.actor
+        && ctx.config.notes_of(&ctx.actor).is_some()
+        && agent.contains("tools", "Brain");
     ctx.config.vault_of(job).filter(|_| own).is_some_and(|vault| {
         let open = vault.for_assistants().load_notes();
         seen.iter().all(|id| open.iter().any(|note| note.id == *id))

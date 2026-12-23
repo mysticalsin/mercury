@@ -115,6 +115,7 @@ impl Flags {
             folders,
             save_folders,
             user: self.user.clone(),
+            host: Default::default(),
             vault,
             // This workspace is served without notes.
             notebook: None,

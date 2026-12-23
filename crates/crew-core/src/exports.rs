@@ -223,7 +223,7 @@ impl Archive<'_> {
             item.remove("claim");
             item.remove("run");
             if item.kind == "job" {
-                locks.withhold(&mut item.data);
+                locks.withhold(&item.owner, &mut item.data);
             }
             if item.kind == "schedule" {
                 item.set("gaps", schedule_log::exported(ctx, &item.id)?);

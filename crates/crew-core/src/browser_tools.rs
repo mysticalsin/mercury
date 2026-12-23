@@ -230,7 +230,7 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
 
 fn owned(ctx: &Ctx, agent: &Entry) -> bool {
     agent.owner == ctx.actor
-        && ctx.actor == ctx.config.user
+        && ctx.config.at_desk(&ctx.actor)
         && agent.scope == "private"
         && agent.contains("tools", "Browser")
 }
@@ -718,7 +718,7 @@ struct Hold {
 /// The person's own agent, at this computer.
 fn mine(ctx: &Ctx, agent: &str) -> Result<()> {
     let agent = ctx.own(agent, "agent")?;
-    require(ctx.actor == ctx.config.user && agent.owner == ctx.actor, 403, "This browser belongs to someone else.")
+    require(ctx.config.at_desk(&ctx.actor) && agent.owner == ctx.actor, 403, "This browser belongs to someone else.")
 }
 
 fn state(ctx: &Ctx, data: Value) -> Result<Value> {

@@ -642,7 +642,7 @@ fn way(app: &str, method: &Method) -> Value {
 fn own(ctx: &Ctx, agent: &Entry, job: &Entry) -> bool {
     agent.owner == ctx.actor
         && job.owner == ctx.actor
-        && ctx.actor == ctx.config.user
+        && ctx.config.at_desk(&ctx.actor)
         && !job.has("room")
         && job.scope == "private"
 }

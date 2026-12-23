@@ -1190,7 +1190,7 @@ async fn look(ctx: ToolContext) -> Result<ToolOutput> {
         });
         let working = working.map(|item| {
             let mut data = item.data.clone();
-            locks.withhold(&mut data);
+            locks.withhold(&item.owner, &mut data);
             let prompt = data.get("prompt").and_then(Value::as_str).unwrap_or("");
             format!("{} · {} · {}", item.text("agentName"), item.text("status"), clip(prompt, 80))
         });

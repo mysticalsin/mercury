@@ -44,7 +44,7 @@ fn copy(ctx: &Ctx, change: &mut Entry, as_written: bool) -> Result<Entry> {
 /// "Keep in Files", pressed by the person.
 pub(super) fn keep(ctx: &Ctx, data: Value) -> Result<Value> {
     let p: Target = parse(data)?;
-    require(ctx.actor == ctx.config.user, 403, "Files are kept for the person at this computer only.")?;
+    require(ctx.config.at_desk(&ctx.actor), 403, "Files are kept for the person at this computer only.")?;
     let mut change = ctx.own(&p.id, "change")?;
     valid(change.text("status") == "done", "This change was undone.")?;
     Ok(copy(ctx, &mut change, false)?.view())

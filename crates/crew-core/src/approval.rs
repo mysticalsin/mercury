@@ -407,7 +407,7 @@ pub fn may_remember(ctx: &Ctx, job: &Entry, tool: &Tool, input: &Value) -> bool 
         && !other
         && job.scope == "private"
         && job.text("permission") != "Read only"
-        && ctx.actor == ctx.config.user
+        && ctx.config.at_desk(&ctx.actor)
 }
 
 fn remembered(ctx: &Ctx, job: &Entry, tool: &Tool, input: &Value) -> Result<bool> {

@@ -55,7 +55,7 @@ pub fn selected(rules: &Value, path: &str) -> bool {
 
 /// The configured root for a label, only for the identity this process was started for.
 pub fn location(ctx: &Ctx, name: &str) -> Result<PathBuf> {
-    require(ctx.actor == ctx.config.user, 403, "This folder is unavailable for your local identity.")?;
+    require(ctx.config.at_desk(&ctx.actor), 403, "This folder is unavailable for your local identity.")?;
     let root = ctx.config.folders.get(name);
     let root = root.ok_or_else(|| Error::new(403, "This folder isn’t enabled on this computer."))?;
     let policy = guard::policy::Policy::current(ctx.config.root().as_deref());

@@ -32,7 +32,7 @@ pub struct Plan {
 
 /// The next folder due, oldest first.
 pub fn prepare(store: &Store, stamp: i64) -> Result<Option<Plan>> {
-    let owner = store.config.user.as_str();
+    let owner = store.config.desk_person().unwrap_or_default();
     if store.config.folders.is_empty() || owner.is_empty() {
         return Ok(None);
     }
@@ -76,7 +76,7 @@ impl Plan {
 /// the meantime is left alone.
 pub fn commit(store: &Store, plan: Plan, found: Result<Listing>, stamp: i64) -> Result<()> {
     store.write(|db| {
-        let owner = store.config.user.as_str();
+        let Some(owner) = store.config.desk_person() else { return Ok(()) };
         let Ok(ctx) = Ctx::new(db, &plan.folder.workspace, owner, &store.config) else { return Ok(()) };
         let current = ctx.load(&plan.folder.id)?.filter(|folder| folder.version == plan.folder.version);
         let Some(original) = current else { return Ok(()) };
