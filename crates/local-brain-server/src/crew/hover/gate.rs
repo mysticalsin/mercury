@@ -54,9 +54,10 @@ pub struct Shown {
     focused: String,
     display: String,
     targets: Vec<Target>,
-    /// Every word read, and the digest of what fields hold.
+    /// Every word read.
     text: Vec<(String, Rect)>,
-    values: (String, Vec<String>),
+    /// The digests of what fields hold and of the strings too long to keep whole.
+    values: (String, String, Vec<String>),
 }
 
 impl Shown {
@@ -142,6 +143,9 @@ pub struct Shared {
     pub grant: Mutex<Option<Grant>>,
     /// The window as last read.
     pub seen: Mutex<Option<Shown>>,
+    /// Runs once, right after a yes, so that a test can use the mouse at that moment.
+    #[cfg(test)]
+    after_yes: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// What this request was already allowed to do as often as it needs, by app.
     allowed: Mutex<HashSet<(&'static str, u32)>>,
     pub timing: Timing,
@@ -158,6 +162,8 @@ impl Shared {
             asking: Mutex::default(),
             grant: Mutex::default(),
             seen: Mutex::default(),
+            #[cfg(test)]
+            after_yes: Mutex::default(),
             allowed: Mutex::default(),
             timing,
             changed: Box::new(changed),
@@ -253,6 +259,10 @@ impl Shared {
             bail!(why);
         }
         ensure!(resumed, STOPPED);
+        #[cfg(test)]
+        if let Some(hook) = self.after_yes.lock().expect("after yes").take() {
+            hook();
+        }
         Ok(())
     }
 }
@@ -410,7 +420,7 @@ impl Gate {
             display,
             targets: frame.targets.clone(),
             text: words.chain(frame.spans.iter().map(|s| (s.text.clone(), s.rect))).collect(),
-            values: (frame.field_digest.clone(), frame.field_values.clone()),
+            values: (frame.field_digest.clone(), frame.whole_digest.clone(), frame.field_values.clone()),
         };
         *self.shared.seen.lock().expect("seen") = Some(shown.clone());
         Ok((frame, shown))
@@ -444,6 +454,27 @@ impl Gate {
         self.on()
     }
 
+    /// For a change that carries no ticket of its own: waits while the person has paused the run.
+    fn rested(&self, mark: (u64, u64)) -> Result<()> {
+        let lock = self.shared.lock.get().context(STOPPED)?;
+        let ticket = lock.holder().context(STOPPED)?;
+        while lock.state() == "paused" && lock.belongs(ticket) {
+            self.unstopped(mark)?;
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.unstopped(mark)?;
+        ensure!(lock.live(ticket), STOPPED);
+        Ok(())
+    }
+
+    /// Asks for such a change. It waits for Resume both before asking and after the yes.
+    fn approve(&self, label: &str, details: &str) -> Result<()> {
+        let mark = self.mark();
+        self.rested(mark)?;
+        self.effect(label, details)?;
+        self.rested(mark)
+    }
+
     /// Asks only the first time this request does this in this app.
     fn once(&self, what: &'static str, pid: u32, label: &str, details: &str) -> Result<()> {
         if !self.shared.allowed.lock().expect("allowed").contains(&(what, pid)) {
@@ -458,7 +489,7 @@ impl Gate {
         let held = self.inner.clipboard()?;
         ensure!(
             held.chars > 0 && !held.other,
-            "Hover pastes plain text only. The clipboard holds none, or has files or pictures beside it."
+            "Hover pastes plain text only. The clipboard holds none, is marked as private, or has files or pictures beside it."
         );
         Ok(held)
     }
@@ -616,7 +647,8 @@ impl DesktopDriver for Gate {
             return Ok(LaunchInfo::default());
         }
         let info = self.inner.launch_info(expected_browser)?;
-        let open = info.pid == app.pid && places::admit(&app, &info.title).is_ok();
+        let page = !places::is_browser(&app) || info.document.is_empty() || places::admit_page(&info.document).is_ok();
+        let open = info.pid == app.pid && places::admit(&app, &info.title).is_ok() && page;
         Ok(if open { info } else { LaunchInfo::default() })
     }
     fn launch_info_auto(&self) -> Result<LaunchInfo> {
@@ -635,7 +667,10 @@ impl DesktopDriver for Gate {
         // Coming back from Mercury, where the yes was given, is not switching apps.
         if front.pid != window.pid && !places::is_mercury(&front) {
             let details = format!("Bring {} · {} to the front", app.app, window.title);
+            let mark = self.mark();
+            self.rested(mark)?;
             self.once("front", window.pid, &format!("Switch to {}", app.app), &details)?;
+            self.rested(mark)?;
         }
         self.inner.focus(window)
     }
@@ -657,9 +692,7 @@ impl DesktopDriver for Gate {
     fn open_app(&self, app: &str) -> Result<()> {
         self.on()?;
         places::may_open(app)?;
-        let mark = self.mark();
-        self.effect(&format!("Open {app}"), &format!("Open the app {app}"))?;
-        self.unstopped(mark)?;
+        self.approve(&format!("Open {app}"), &format!("Open the app {app}"))?;
         self.inner.open_app(app)
     }
     fn system_command(&self, command: &str) -> Result<Option<String>> {
@@ -668,32 +701,29 @@ impl DesktopDriver for Gate {
         if ["dark", "light", "appearance"].iter().any(|word| lower.contains(word)) {
             details.push_str("\nThe first time, macOS asks you to let Mercury control System Events.");
         }
-        let mark = self.mark();
-        self.effect(&format!("Mac setting: {command}"), &details)?;
-        self.unstopped(mark)?;
+        self.approve(&format!("Mac setting: {command}"), &details)?;
         self.inner.system_command(command)
     }
     fn window_action(&self, action: &str, display: Option<u32>) -> Result<String> {
         self.on()?;
+        let mark = self.mark();
+        self.rested(mark)?;
         let shown = self.look(false)?.1;
         let change = action.replace('_', " ");
         let details = format!("{change} the window in front\n{}", shown.place(None));
-        let mark = self.mark();
-        self.effect(&format!("Window: {change}"), &details)?;
-        ensure!(shown.same_window(&self.look_at(&shown.window)?), OUTDATED);
+        let lock = self.shared.lock.get().context(STOPPED)?;
+        let ticket = lock.holder().context(STOPPED)?;
+        self.approve(&format!("Window: {change}"), &details)?;
+        ensure!(shown.same_window(&self.steady(&shown.window, lock, ticket)?), OUTDATED);
         self.unstopped(mark)?;
-        self.inner.window_action(action, display)
+        self.inner.window_action_on(&shown.window, action, display)
     }
     fn hide_app(&self, app: &str) -> Result<bool> {
-        let mark = self.mark();
-        self.effect(&format!("Hide {app}"), &format!("Hide the app {app}"))?;
-        self.unstopped(mark)?;
+        self.approve(&format!("Hide {app}"), &format!("Hide the app {app}"))?;
         self.inner.hide_app(app)
     }
     fn place_launch(&self, display: u32, info: &LaunchInfo) -> Result<()> {
-        let mark = self.mark();
-        self.effect("Move a window", &format!("Move the new {} window to another screen", info.app))?;
-        self.unstopped(mark)?;
+        self.approve("Move a window", &format!("Move the new {} window to another screen", info.app))?;
         self.inner.place_launch(display, info)
     }
     fn press_chrome_close(
@@ -741,6 +771,13 @@ mod tests {
         copies: AtomicU64,
         value: Mutex<String>,
         above: Mutex<Vec<Target>>,
+        /// Another window has come on top.
+        covered: AtomicBool,
+        /// Like `during`, but at the very end of a read.
+        late: Mutex<Option<(usize, Hook)>>,
+        whole: Mutex<String>,
+        browser: AtomicBool,
+        document: Mutex<String>,
         /// Runs once, during the given read from now.
         during: Mutex<Option<(usize, Hook)>>,
     }
@@ -765,6 +802,10 @@ mod tests {
         }
         fn identity(&self, pid: u32) -> Result<AppIdentity> {
             let bundle = if pid == 11 { "com.bitwarden.desktop" } else { "com.apple.TextEdit" };
+            if self.browser.load(Ordering::SeqCst) {
+                let (app, bundle) = ("Safari".into(), "com.apple.Safari".into());
+                return Ok(AppIdentity { pid, app, bundle, language: "en".into(), web: true });
+            }
             Ok(AppIdentity { pid, app: "TextEdit".into(), bundle: bundle.into(), ..Default::default() })
         }
         fn focused_control(&self, _: u32) -> Result<String> {
@@ -779,8 +820,53 @@ mod tests {
             Ok(window())
         }
         fn window_action(&self, action: &str, _: Option<u32>) -> Result<String> {
-            self.done.lock().unwrap().push(action.into());
+            // As a driver does: whatever is on top at that moment.
+            let top = if self.covered.load(Ordering::SeqCst) { 99 } else { window().id };
+            self.done.lock().unwrap().push(format!("{action} {top}"));
             Ok("moved".into())
+        }
+        fn window_action_on(&self, on: &WindowInfo, action: &str, _: Option<u32>) -> Result<String> {
+            ensure!(!self.covered.load(Ordering::SeqCst) && on.id == window().id, "That window is gone.");
+            self.done.lock().unwrap().push(format!("{action} {}", on.id));
+            Ok("moved".into())
+        }
+        fn displays(&self, _: bool) -> Result<Vec<Display>> {
+            let mut late = self.late.lock().unwrap();
+            if let Some((reads, hook)) = late.take() {
+                if reads > 1 {
+                    *late = Some((reads - 1, hook));
+                } else {
+                    hook();
+                }
+            }
+            Ok(Vec::new())
+        }
+        fn system_command(&self, command: &str) -> Result<Option<String>> {
+            self.done.lock().unwrap().push(command.into());
+            Ok(None)
+        }
+        fn open_app(&self, app: &str) -> Result<()> {
+            self.done.lock().unwrap().push(app.into());
+            Ok(())
+        }
+        fn hide_app(&self, app: &str) -> Result<bool> {
+            self.done.lock().unwrap().push(app.into());
+            Ok(true)
+        }
+        fn place_launch(&self, _: u32, info: &LaunchInfo) -> Result<()> {
+            self.done.lock().unwrap().push(info.app.clone());
+            Ok(())
+        }
+        fn focus(&self, on: &WindowInfo) -> Result<()> {
+            // Only a switch to another app is a change.
+            if on.pid != window().pid {
+                self.done.lock().unwrap().push("switch".into());
+            }
+            Ok(())
+        }
+        fn launch_info(&self, _: Option<u32>) -> Result<LaunchInfo> {
+            let document = self.document.lock().unwrap().clone();
+            Ok(LaunchInfo { app: "Safari".into(), pid: 9, title: "Accounts".into(), document, ..Default::default() })
         }
         fn observe(&self, _: bool) -> Result<Frame> {
             let mut during = self.during.lock().unwrap();
@@ -793,7 +879,9 @@ mod tests {
             }
             let mut targets = vec![button("Body")];
             targets.extend(self.above.lock().unwrap().clone());
-            Ok(Frame { window: window(), targets, field_values: vec![self.value.lock().unwrap().clone()], ..Default::default() })
+            let whole_digest = self.whole.lock().unwrap().clone();
+            let field_values = vec![self.value.lock().unwrap().clone()];
+            Ok(Frame { window: window(), targets, field_values, whole_digest, ..Default::default() })
         }
         fn dispatch(&self, _: &WindowInfo, action: &Action, _: &Interlock, _: u64) -> Result<()> {
             self.done.lock().unwrap().push(action.description());
@@ -1005,6 +1093,97 @@ mod tests {
         assert!(rig.gate.window_action("left_half", None).is_err());
         asked.join().unwrap();
         assert!(rig.record.done.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn every_change_waits_while_the_person_has_paused_the_run() {
+        let other = WindowInfo { pid: 8, ..window() };
+        let info = LaunchInfo { app: "placed".into(), pid: 9, window: 3, ..Default::default() };
+        for which in 0..6 {
+            let rig = rig();
+            let (lock, ticket, record) = (rig.lock.clone(), rig.ticket, rig.record.clone());
+            let held = Arc::new(Mutex::new(None));
+            let seen = held.clone();
+            // The mouse moves right after the yes.
+            *rig.gate.shared.after_yes.lock().unwrap() = Some(Box::new(move || {
+                lock.input(false, 10);
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(150));
+                    *seen.lock().unwrap() = Some(record.done.lock().unwrap().len());
+                    lock.resume(ticket);
+                });
+            }));
+            let asked = yes_to(&rig, || {});
+            let done = match which {
+                0 => rig.gate.open_app("Calculator"),
+                1 => rig.gate.hide_app("Calculator").map(drop),
+                2 => rig.gate.system_command("mute").map(drop),
+                3 => rig.gate.window_action("left", None).map(drop),
+                4 => rig.gate.place_launch(2, &info),
+                _ => rig.gate.focus(&other),
+            };
+            asked.join().unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(*held.lock().unwrap(), Some(0), "change {which} ran while paused");
+            done.unwrap();
+            assert_eq!(rig.record.done.lock().unwrap().len(), 1, "change {which}");
+        }
+    }
+
+    #[test]
+    fn a_change_asked_for_while_paused_waits_for_resume_before_it_asks() {
+        let rig = rig();
+        rig.lock.input(false, 10);
+        let (lock, ticket, shared) = (rig.lock.clone(), rig.ticket, rig.gate.shared.clone());
+        let person = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(shared.card().is_none());
+            assert!(lock.resume(ticket));
+            for _ in 0..200 {
+                if let Some(card) = shared.card() {
+                    shared.answer(card["nonce"].as_str().unwrap(), true);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        rig.gate.open_app("Calculator").unwrap();
+        person.join().unwrap();
+    }
+
+    #[test]
+    fn a_window_action_stays_with_the_window_that_was_shown() {
+        let rig = rig();
+        let record = rig.record.clone();
+        // Another window comes on top at the very end of the last look.
+        let asked = yes_to(&rig, move || {
+            let covered = record.clone();
+            *record.late.lock().unwrap() =
+                Some((1, Box::new(move || covered.covered.store(true, Ordering::SeqCst))));
+        });
+        assert!(rig.gate.window_action("left", None).is_err());
+        asked.join().unwrap();
+        assert!(rig.record.done.lock().unwrap().is_empty(), "{:?}", rig.record.done.lock().unwrap());
+    }
+
+    #[test]
+    fn a_yes_is_out_of_date_when_a_long_value_changed_past_what_is_kept() {
+        let rig = rig();
+        *rig.record.focused.lock().unwrap() = "AXTextArea|Body".into();
+        let record = rig.record.clone();
+        let asked = yes_to(&rig, move || *record.whole.lock().unwrap() = "another".into());
+        assert!(rig.send(&window(), &type_into("Body")).contains("out of date"));
+        asked.join().unwrap();
+    }
+
+    #[test]
+    fn a_bank_address_is_not_passed_on_by_a_lookup() {
+        let rig = rig();
+        rig.record.browser.store(true, Ordering::SeqCst);
+        *rig.record.document.lock().unwrap() = "https://example.com/".into();
+        assert_eq!(rig.gate.launch_info(None).unwrap().document, "https://example.com/");
+        *rig.record.document.lock().unwrap() = "https://secure.chase.com/web/auth/dashboard".into();
+        assert_eq!(rig.gate.launch_info(None).unwrap().document, "");
     }
 
     #[test]

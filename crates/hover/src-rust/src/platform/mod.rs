@@ -570,6 +570,10 @@ pub trait DesktopDriver: Send + Sync + 'static {
     fn window_action(&self, _action: &str, _display: Option<u32>) -> Result<String> {
         anyhow::bail!("Window management is available on macOS")
     }
+    /// The same, for that window and no other.
+    fn window_action_on(&self, _window: &WindowInfo, _action: &str, _display: Option<u32>) -> Result<String> {
+        anyhow::bail!("Window management is available on macOS")
+    }
     fn hide_app(&self, _app: &str) -> Result<bool> {
         Ok(false)
     }

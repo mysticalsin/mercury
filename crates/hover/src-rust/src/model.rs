@@ -121,6 +121,9 @@ pub struct Frame {
     pub field_digest: String,
     #[serde(skip)]
     pub visual_digest: String,
+    /// Stands for the strings too long to be kept whole, so that a change in them is still seen.
+    #[serde(skip)]
+    pub whole_digest: String,
     /// Set by the runtime only on an observed, same-window transition.
     #[serde(skip)]
     pub previous_click_removed: bool,
