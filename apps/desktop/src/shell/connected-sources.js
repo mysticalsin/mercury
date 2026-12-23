@@ -1,6 +1,6 @@
 // What the Brain reads besides what a person saves in it: connected apps, those read live and
 // those copied onto this Mac, and whether saved knowledge is searched by meaning too.
-import {s,draw} from './state.js'
+import {s,all,draw,action} from './state.js'
 import {api} from './api.js'
 import {icon} from './icons.js'
 import {h,button,dialog,footer,on,fire,toast,date,clock,confirmAction} from './ui.js'
@@ -21,10 +21,10 @@ async function read(){
       detail:[when(p.lastSyncAt),count(p.syncedCount),p.lastError].filter(Boolean).join(' · ')})
   }
   for(const c of local?.connectors||[]){
-    if(!c.syncedCount)continue
-    rows.push({kind:'local',id:c.id,name:c.name,mode:'Copied',copies:c.syncedCount,
-      state:c.paused?'Paused':c.lastError?'Needs attention':'Connected',
-      detail:[when(c.lastSyncAt),count(c.syncedCount),c.lastError].filter(Boolean).join(' · ')})
+    if(!c.syncedCount&&!c.enabled)continue
+    rows.push({kind:'local',id:c.id,name:c.name,mode:'Copied',copies:c.syncedCount,gone:!c.enabled,
+      state:!c.enabled?'Disconnected, copies kept':c.paused?'Paused':c.lastError?'Needs attention':'Connected',
+      detail:[when(c.lastSyncedAt),count(c.syncedCount),c.lastError].filter(Boolean).join(' · ')})
   }
   for(const c of live?.connections||[]){
     const lapsed=c.status==='needs_sign_in'
@@ -53,7 +53,7 @@ function row(item){
     ${icon('LayoutGrid')}<span class="fill"><b class="clip">${h(item.name)}</b><small>${h(item.detail)}</small></span>
     <span class="pill">${item.mode}</span><small>${h(item.state)}</small>
     ${item.lapsed?button('Reconnect','source-reconnect',key,'btn'):''}
-    ${item.kind==='live'?button('Manage','go','settings/connections','quiet'):button('Disconnect','source-unlink',key,'quiet danger')}
+    ${item.kind==='live'?button('Manage','go','settings/connections','quiet'):button(item.gone?'Remove copies':'Disconnect','source-unlink',key,'quiet danger')}
   </div>`
 }
 export function connectedApps(){
@@ -82,6 +82,11 @@ on('source-reconnect',async key=>{
 on('source-unlink',key=>{
   const item=found(key)
   if(!item)return
+  if(item.gone)return confirmAction('Remove the copies from '+item.name+'?',`The ${count(item.copies)} on this Mac will be removed. The originals are not changed.`,
+    'Remove copies',async()=>{
+      await api(`connectors/${encodeURIComponent(item.id)}/disconnect`,{removeSyncedCopies:true})
+      reload()
+    },true)
   dialog('Disconnect '+item.name+'?',`<p class="dialog-hint">There ${item.copies===1?'is':'are'} ${count(item.copies)} of its content on this Mac. The account itself is not changed.</p>
     <label class="check"><input type="radio" name="copies" value="keep" checked>Keep the ${count(item.copies)}</label>
     <label class="check"><input type="radio" name="copies" value="remove">Remove the ${count(item.copies)}</label>
@@ -118,3 +123,17 @@ on('search-model',async()=>{
       toast('Downloading the search model.')
     })
 })
+
+/** Who writes a description for a picture added to the Brain, and the person's say over it. */
+export function pictureLine(){
+  const found=s.session?.capabilities?.pictureModels
+  if(!found)return ''
+  if(found.local)return `<p class="muted meaning-line">Pictures you add are described by ${h(found.local)} on this Mac, then wait in To review.</p>`
+  if(!found.cloud)return '<p class="muted meaning-line">No model that can see pictures is set up, so pictures wait in To review without a description.</p>'
+  const allowed=all('pictureChoice').some(choice=>choice.cloud)
+  return `<p class="muted meaning-line">${allowed?
+    `Pictures you add are sent to ${h(found.cloud)} to be described.`:
+    `Pictures wait in To review without a description. ${h(found.cloud)} can describe them, but it is not on this Mac.`}
+    ${button(allowed?'Stop sending pictures':'Allow it to describe my pictures','picture-cloud',allowed?'':'yes','link')}</p>`
+}
+on('picture-cloud',key=>action('brain.pictures',{cloud:key==='yes'}))

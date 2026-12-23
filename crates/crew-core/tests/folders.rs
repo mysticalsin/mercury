@@ -351,3 +351,23 @@ fn the_monitor_checks_due_folders_by_itself_until_stopped() {
     monitor.stop();
     assert_eq!(f.folder().text("status"), "Sync complete");
 }
+
+#[test]
+fn copying_pauses_when_this_mac_is_nearly_full_until_the_person_goes_on() {
+    let disk = tempfile::tempdir().unwrap();
+    let root = disk.path().join("reading");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("Costs.txt"), PRICE).unwrap();
+    let mut config = Config { keep_free: u64::MAX, user: OWNER.into(), ..Config::default() };
+    config.folders.insert("Board".into(), root.clone());
+    let f = Folders { crew: Crew::with(config), disk, root, epoch: now() };
+    f.all_files();
+    let folder = f.sync(0);
+    assert!(folder.has("paused") && folder.text("issue").contains("nearly full"), "{}", folder.text("issue"));
+    assert!(f.items("source").is_empty());
+    f.not_due(120_000);
+    f.mode("resume");
+    assert!(f.sync(240_000).has("paused"), "still full");
+    let room = f.store.view(&f.wid, OWNER, |ctx| crew_core::storage::room(ctx, f.dir.path())).unwrap();
+    assert_eq!(room["left"], 0);
+}

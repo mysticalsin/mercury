@@ -442,7 +442,7 @@ pub fn search(
             allowed.push(item);
         }
     }
-    recall::rank(ctx, &allowed, query, limit)
+    recall::search(ctx, &allowed, query, limit)
 }
 
 /// Sentences and lines, in order, without blank ones.
@@ -459,19 +459,25 @@ fn pieces(text: &str) -> Vec<&str> {
     found
 }
 
-/// Ranks records the caller is already allowed to use. Matches in headings count double.
+/// How well a text answers the words, matches in its heading counting double, with the sentences
+/// that hold them. `None` when nothing matches. No words match everything.
+pub(crate) fn scored(terms: &HashSet<String>, heading: &str, text: &str) -> Option<(usize, String)> {
+    let matching = |text: &str| terms.intersection(&words(text)).count();
+    let pieces = pieces(text);
+    let best = pieces.iter().enumerate().map(|(at, piece)| (matching(piece), Reverse(at))).max();
+    let (count, Reverse(at)) = best.unwrap_or((0, Reverse(0)));
+    let score = count + matching(heading) * 2;
+    let excerpt = || clip(&pieces[at.min(pieces.len())..pieces.len().min(at + 3)].join("\n"), 1200);
+    (terms.is_empty() || score > 0).then(|| (score, excerpt()))
+}
+
+/// Ranks records the caller is already allowed to use, by words.
 pub fn passages(allowed: &[Entry], query: &str, limit: usize) -> Vec<(usize, Value)> {
     let terms = words(query);
-    let matching = |text: &str| terms.intersection(&words(text)).count();
     let mut found = vec![];
     for item in allowed {
         let heading = ["title", "description", "area", "slot"].map(|key| item.text(key)).join(" ");
-        let pieces = pieces(item.text("text"));
-        let best = pieces.iter().enumerate().map(|(at, piece)| (matching(piece), Reverse(at))).max();
-        let (count, Reverse(at)) = best.unwrap_or((0, Reverse(0)));
-        let score = count + matching(&heading) * 2;
-        if terms.is_empty() || score > 0 {
-            let excerpt = clip(&pieces[at.min(pieces.len())..pieces.len().min(at + 3)].join("\n"), 1200);
+        if let Some((score, excerpt)) = scored(&terms, &heading, item.text("text")) {
             let hit = json!({"id": item.id, "version": item.version, "source": item.text("source"),
                 "title": item.text("title"), "excerpt": excerpt});
             found.push((score, item.updated, hit));

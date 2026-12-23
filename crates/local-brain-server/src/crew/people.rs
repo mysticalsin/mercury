@@ -70,6 +70,7 @@ async fn session(State(state): State<CrewState>) -> Reply {
             "saveFolders": config.save_folders, "folders": config.folders.keys().collect::<Vec<_>>(),
             "localTools": !config.tool_urls.is_empty(),
             "meaningSearch": crew_core::recall::model(config).is_some(),
+            "pictureModels": crew_core::pictures::models(config),
         });
         add_offers(config, &mut capabilities);
         result.insert("capabilities".into(), capabilities);

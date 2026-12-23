@@ -42,6 +42,25 @@ they change anything.
   paste, drop or file. Technical details are listed first and each can be left out. You get one file to save and
   send yourself: Mercury sends nothing. "Save diagnostics" makes a zip of the log files for IT.
 
+## What Mercury knows
+
+- **Search by meaning.** Agents search saved knowledge by words and, when the on-device search model is installed,
+  by meaning. Brain, Sources says which of the two is in use. Only what the agent may read is searched. When your
+  company website and another source disagree, the website comes first and the answer says so.
+- **Websites.** For a whole site, choose up to 20, 50 or 200 pages. Pages are read one at a time and only from that
+  site. You can pause and resume, and the website's page lists what could not be read and why.
+- **Files.** Several files can be added at once. Each stands on its own, and the ones refused are named with the
+  reason. Old Word, Excel and PowerPoint files and ZIP files are not read: save as .docx, .xlsx or .pptx, or unzip.
+- **Pictures.** A model on this Mac that can see pictures writes a description by itself. A cloud model does so only
+  after you allow it under Brain, Sources. The picture then waits in To review.
+- **Company brief.** An empty part of the brief may offer a line from one of your documents. It names the document and
+  is saved only when you press "Use this line".
+- **Contacts.** A person's entry can name the agent that handles contact. A contact you forget is not brought back by
+  an automatic source. Mercury keeps only a scrambled fingerprint for this. You can still add the person by hand.
+- **Deleted shared knowledge** can be restored from To review for 30 days.
+- **Connected apps** are listed under Sources as read live or copied. Disconnecting asks whether to keep the copies or
+  remove them, and keeping is the first choice.
+
 ## Talking to Mercury
 
 Press Command-Shift-Space in any app. The small window opens ready to type. Under Settings, Mercury you can make
@@ -106,6 +125,10 @@ knows. Under Mercury mind, Connections, AI apps, press "Add a tool".
 - **Any file** up to 100 MB can be kept and downloaded. A kind Mercury does not know is never opened, run or read
   by an agent.
 - **Folders** put your pages in your own order. They change nobody's access. Deleting one moves what was inside up.
+- **Folders on this Mac.** The picker shows how much Mercury holds and how much room is left, and names the
+  subfolders you left out. When the Mac is nearly full (less than 2 GB free), copying pauses until you choose Resume.
+  Ask an agent in plain words to save a file into a connected folder: a card shows the change first, and Undo puts
+  the old copy back. An agent's Files panel lists what it saved in its own folder, with "Show in Finder".
 - **What an agent writes.** When it changes a document on your Mac, press "Keep in Files" on that reply to keep a
   copy.
 

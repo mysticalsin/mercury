@@ -298,6 +298,7 @@ pub static MODULES: &[&Module] = &[
     &crate::company::MODULE,
     &crate::recall::MODULE,
     &crate::keeping::MODULE,
+    &crate::pictures::MODULE,
     &crate::exports::MODULE,
     &crate::first_run::MODULE,
     &crate::folder_output::MODULE,

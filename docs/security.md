@@ -43,6 +43,15 @@ not a guarantee. What is read stays in memory, is grouped by words or by a model
 sent to another computer. Only the job descriptions the person keeps are stored. An organisation's list of allowed
 folders applies.
 
+## The Brain
+
+- Permissions are applied before anything is ranked. The index used to search by meaning is built on this Mac.
+- A picture is sent to a model on another computer only after the person allows it, never while "Only use models on
+  this computer" is on, and a row is recorded before it leaves.
+- A forgotten contact leaves a salted SHA-256 fingerprint so an automatic source does not add them again. It is not
+  the name or address, but someone who has the database and guesses an address can check the guess.
+- A deleted shared entry, with its text, stays in the database for 30 days so that it can be restored.
+
 ## Encrypted and not encrypted
 
 - **Encrypted:** keys and tokens (Keychain), and notes a person locks.

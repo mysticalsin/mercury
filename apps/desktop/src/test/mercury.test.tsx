@@ -1734,6 +1734,25 @@ describe("Mercury section", () => {
     expect(host.open).toHaveBeenLastCalledWith("mtg-1");
   });
 
+  it("asks what becomes of the copies before disconnecting, keeping first, and offers Reconnect", async () => {
+    const gmail = { id: "google_gmail", name: "Gmail", description: "Mail", connected: true, syncedCount: 3,
+      paused: false, lastSyncAt: null, syncIntervalMins: 60, lastError: "Please sign in again." };
+    answer({
+      "GET /api/oauth/providers": () => ({ providers: [gmail] }),
+      "POST /api/oauth/google_gmail/disconnect": () => ({ providers: [], removedCopies: 0 }),
+    });
+    render(<ConnectionsView onRefresh={vi.fn()} onOpenSettings={vi.fn()} say={vi.fn()} />);
+    const card = await screen.findByTestId("lb-oauth-google_gmail");
+    expect(within(card).getByRole("button", { name: "Reconnect" })).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("button", { name: "Disconnect" }));
+    expect(within(card).getByRole("button", { name: "Remove the 3 copies" })).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("button", { name: "Keep the 3 copies" }));
+    await waitFor(() => {
+      const call = vi.mocked(globalThis.fetch).mock.calls.find(([url]) => url === "/api/oauth/google_gmail/disconnect");
+      expect(JSON.parse(String(call?.[1]?.body))).toEqual({ purgeCopies: false });
+    });
+  });
+
   describe("privacy settings", () => {
     const SERVER = { storageMode: "enterprise_connected", modelMode: "cloud_enabled", mcpSafeAppendOnly: true };
     const assistants = () => screen.getByRole("checkbox", { name: /Assistants can add notes and tasks/ });

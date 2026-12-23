@@ -89,6 +89,7 @@ async fn crew_prints_one_address_and_serves_the_interface() {
     let expected = json!({
         "models": ["Local tools", "Ollama · qwen3:0.6b", "Ollama · other"], "sites": ["https://site.invalid"],
         "anySite": false, "saveFolders": ["Board"], "folders": ["Board"], "localTools": true,
+        "meaningSearch": false, "pictureModels": {"local": null, "cloud": null},
     });
     assert_eq!(session["capabilities"], expected);
     assert_eq!(session["user"]["address"], "owner@example.invalid");

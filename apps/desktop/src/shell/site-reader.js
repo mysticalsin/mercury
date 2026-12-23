@@ -30,6 +30,13 @@ function pageRow({url,result,source,item,outcome}){
     <div class="site-outcome"><span>${h(outcome)}</span>${result?`<small>${time(result.checked)}</small>`:''}</div>
     ${item?button(state,'knowledge',item.id,item.state==='pending'?'btn':'quiet'):''}</li>`
 }
+const read=['Added','Changed','Unchanged','Review first']
+function unread(site){
+  const failed=site.report.filter(row=>!read.includes(row.outcome))
+  if(!failed.length)return ''
+  return `<details class="folder-skips"><summary>Could not be read · ${failed.length}</summary>
+    ${failed.map(row=>`<div><span class="site-address">${h(row.url)}</span><small>${h(row.detail||row.outcome)}</small></div>`).join('')}</details>`
+}
 function controls(site,connected){
   if(!mayManage(site))return ''
   const owner=mine(site), reading=['reading','queued'].includes(site.status), paused=site.status==='paused'
@@ -59,9 +66,10 @@ export function website(){
       <small>${h(site.cadence)}${site.due?' · Next check '+time(site.due):''}${site.checked?' · Last check '+time(site.checked):''}</small>
       ${site.error?`<p class="danger">${h(site.error)}</p>`:''}
       ${connected?'':'<p class="danger">Reads are off for this website on the current server.</p>'}
-      ${site.capped?'<p class="muted">The local limit of 20 addresses was reached. This is a partial result.</p>':''}
+      ${site.capped?`<p class="muted">The limit of ${site.limit||20} pages you chose was reached. This is a partial result.</p>`:''}
       ${controls(site,connected)}
     </section>
+    ${unread(site)}
     <h3>Pages</h3>
     <p class="muted">Only permitted public links on this website are followed. Changed pages wait for review before agents can use them.</p>
     <ul class="site-pages">${rows.map(pageRow).join('')}</ul>

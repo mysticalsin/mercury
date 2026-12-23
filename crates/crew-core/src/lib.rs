@@ -63,6 +63,7 @@ pub mod page_chats;
 pub mod page_edits;
 mod page_folders;
 pub mod plans;
+pub mod pictures;
 pub mod previews;
 pub mod proof;
 pub mod queueing;

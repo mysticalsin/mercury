@@ -1074,3 +1074,38 @@ fn a_document_an_agent_wrote_is_kept_in_files_by_the_person_or_by_the_agent() {
     assert!(d.told().contains("Kept a copy of report.md"), "{}", d.told());
     assert_eq!(d.c.items("artifact").len(), 1);
 }
+
+#[test]
+fn a_plain_request_writes_into_a_connected_folder_after_a_card_and_can_be_undone() {
+    let out = tempfile::Builder::new().prefix("mercury-board-").tempdir().unwrap();
+    let out = out.path().canonicalize().unwrap();
+    fs::write(out.join("plan.md"), "Old plan").unwrap();
+    let mut config = Config { user: OWNER.into(), save_folders: vec!["Board".into()], ..Config::default() };
+    config.folders.insert("Board".into(), out.clone());
+    let d = Desk::with("Just do it", config);
+    let binding = crew_core::folder_io::binding(&out).unwrap();
+    d.c.act("folder.connect", json!({"name": "Board", "binding": binding, "rules": {"/": true}})).unwrap();
+    // Without the Computer ability the agent can still write where the person allows saving.
+    d.c.change(&d.c.get(&d.c.lead), json!({"tools": ["Artifacts"]}));
+    let call = json!({"folder": "Board", "name": "plan.md", "text": "New plan", "why": "You asked"});
+    let job = d.ask(("save_in_folder", call));
+    assert!(waits(&job), "{}: {}", job.text("status"), job.text("result"));
+    let card = job.get("proposal")["text"].as_str().unwrap();
+    assert!(card.contains("Old plan") && card.contains("New plan"), "{card}");
+    assert_eq!(fs::read_to_string(out.join("plan.md")).unwrap(), "Old plan");
+    d.approve(&job, "approve");
+    assert_eq!(fs::read_to_string(out.join("plan.md")).unwrap(), "New plan");
+    let change = d.c.items("change").remove(0);
+    d.c.act("change.undo", json!({"id": change.id})).unwrap();
+    assert_eq!(fs::read_to_string(out.join("plan.md")).unwrap(), "Old plan");
+
+    let listed = d.c.act("agent.folder", json!({"agent": d.c.lead.id})).unwrap();
+    assert_eq!(listed["files"], json!([]));
+    let own = d.c.dir.path().join("agent-folders").join(&d.c.lead.id);
+    fs::create_dir_all(own.join("sub")).unwrap();
+    fs::write(own.join("sub/report.md"), "Done").unwrap();
+    fs::write(own.join(".hidden"), "no").unwrap();
+    let listed = d.c.act("agent.folder", json!({"agent": d.c.lead.id})).unwrap();
+    assert_eq!(listed["files"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["files"][0]["name"], "sub/report.md");
+}

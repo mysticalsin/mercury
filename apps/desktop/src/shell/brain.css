@@ -204,3 +204,9 @@
   .scan-source {min-height:116px;max-height:28dvh}
   .scan-content textarea {height:146px;min-height:120px}
 }
+/* Connected apps, lines drawn from documents, and what was refused. */
+.connected-source {gap:10px;padding:8px 0}
+.connected-source small,.brief-line small {display:block;color:var(--muted)}
+.meaning-line {margin:8px 0 0;text-wrap:pretty}
+.brief-line>div {flex:1}
+.refused-files ul {margin:6px 0 10px;padding-left:18px}

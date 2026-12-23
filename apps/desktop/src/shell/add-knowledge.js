@@ -60,7 +60,10 @@ function siteForm(){
     <div class="line"><span>What to read</span><div class="segment" role="group" aria-label="What to read">
     <button type="button" data-extent="page" class="active" aria-pressed="true">Just this page</button><button type="button" data-extent="site" aria-pressed="false">The whole site</button></div></div>
     <label class="line">Keep it up to date<select name="cadence" ${anyWebsite()?'':'disabled'}>${choices(['By hand','Daily','Weekly'])}</select></label>
-    <small class="site-limit" hidden>Reads up to 20 linked public pages on this site. Website rules may limit results. Each new or changed page waits for review. Workspace imports require an owner or admin.</small>
+    <div class="site-limit stack" hidden>
+      <label class="line">Read up to<select name="pages">${choices([['20','20 pages'],['50','50 pages'],['200','200 pages']],'20')}</select></label>
+      <small>Reads linked public pages of this site, one at a time. You can pause and resume. Each new or changed page waits for review. Workspace imports require an owner or admin.</small>
+    </div>
     <small class="source-availability">${anyWebsite()?'Public websites only. No sign-in. Updates wait for review.':'No website is enabled, so Mercury cannot import one yet.'}</small>`
 }
 function account(){
@@ -98,13 +101,18 @@ function selectedFiles(form,tab,files){
   const zone=$(`.add-drop[data-type="${tab}"]`,form)
   $('.pending-files',zone).innerHTML=files.map(f=>`<div class="line"><span class="clip">${h(f.name)}</span> <small>${(f.size/1000000).toFixed(2)} MB</small></div>`).join('')
 }
-function validateFiles(files,tab){
+const olderFormats={
+  doc:'Old Word files are not read. Save it as a .docx file.',xls:'Old Excel files are not read. Save it as an .xlsx file.',
+  ppt:'Old PowerPoint files are not read. Save it as a .pptx file.',zip:'ZIP files are not read. Unzip it and add the documents inside.'
+}
+/** Why this file cannot be added, or an empty string. */
+function refusal(f,tab){
   const image=tab==='Image'
-  const types=(image?imageTypes:docTypes).split(',')
-  for(const f of files){
-    if(!types.some(ext=>f.name.toLowerCase().endsWith(ext))) throw new ValidationError('Unsupported '+tab.toLowerCase()+' · '+f.name)
-    if(f.size===0||f.size>(image?3750000:50000000)) throw new ValidationError('Check the size of '+f.name+'.')
-  }
+  const name=f.name.toLowerCase()
+  const older=olderFormats[name.split('.').pop()]
+  if(older) return f.name+': '+older
+  if(!(image?imageTypes:docTypes).split(',').some(ext=>name.endsWith(ext))) return 'Unsupported '+tab.toLowerCase()+' · '+f.name
+  return f.size===0||f.size>(image?3750000:50000000)?'Check the size of '+f.name+'.':''
 }
 on('browse-source',(_,el)=>$('input[type=file]',el.closest('.add-drop')).click())
 on('brain-new',key=>{
@@ -137,7 +145,7 @@ on('brain-new',key=>{
       }else if(tab==='Webpage'){
         const request={...opts,url:vals.url,cadence:vals.cadence||'By hand'}
         if(whole){
-          const plan=await action('website.add',request)
+          const plan=await action('website.add',{...request,pages:+vals.pages})
           if(s.ws?.id===wid && form.isConnected)navigate('brain/website/'+plan.id)
           return
         }
@@ -146,19 +154,37 @@ on('brain-new',key=>{
       }else{
         const list=pending[tab]
         if(!list.length) throw new ValidationError('Select at least one file.')
-        validateFiles(list,tab)
+        const refused=[]
+        let added=0
         try{
-          while(list.length && form.isConnected && s.ws?.id===wid){
-            $('.upload-progress',form).textContent='Adding '+list[0].name+'…'
-            await upload(wid,list[0],{...opts,purpose:'brain',text:tab==='Image'?opts.description:''})
-            list.shift()
-            selectedFiles(form,tab,list)
+          for(const file of [...list]){
+            if(!form.isConnected || s.ws?.id!==wid) break
+            const why=refusal(file,tab)
+            if(why){refused.push(why);continue}
+            $('.upload-progress',form).textContent='Adding '+file.name+'…'
+            try{
+              await upload(wid,file,{...opts,purpose:'brain',text:tab==='Image'?opts.description:''})
+              added++
+              list.splice(list.indexOf(file),1)
+              selectedFiles(form,tab,list)
+            }catch(error){
+              refused.push(file.name+': '+error.message)
+            }
           }
         }finally{
           $('.upload-progress',form).textContent=''
           if(s.ws?.id===wid) await refresh()
         }
-        if(form.isConnected) navigate('brain/review')
+        if(!form.isConnected) return
+        if(!refused.length) return navigate('brain/review')
+        if(!added) throw new ValidationError(refused.join(' '))
+        // The others are in. What was refused stays on screen until the person has read it.
+        list.length=0
+        $(`.add-drop[data-type="${tab}"] .pending-files`,form).innerHTML=
+          `<div class="refused-files" role="alert"><b>${added} added. ${refused.length} refused:</b>
+            <ul>${refused.map(why=>`<li>${h(why)}</li>`).join('')}</ul>${button('To review','go','brain/review','btn')}</div>`
+        $('[type=submit]',form).disabled=true
+        return false
       }
     }})
   sayOffline($('[data-tab-panel="Webpage"]',form))

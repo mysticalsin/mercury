@@ -20,6 +20,12 @@ export function skipped({skipped,omitted}){
     ${omitted?`<p>${omitted} hidden or potentially sensitive items omitted.</p>`:''}
     ${entries.map(([name,why])=>`<div><span>${h(name)}</span><small>${h(why)}</small></div>`).join('')}</details>`
 }
+const size=bytes=>bytes>=1e9?(bytes/1e9).toFixed(1)+' GB':(bytes/1e6).toFixed(1)+' MB'
+function room(found){
+  if(!found)return ''
+  return `<small class="folder-room">Mercury holds ${size(found.used)} for you on this Mac.${found.left==null?'':
+    ` ${size(found.left)} is left for copies. Copying pauses when it runs out.`}</small>`
+}
 function buildPicker(name,listing,plan){
   const rules=new Map(Object.entries(plan?.rules||{'/':true}))
   const files=listing.files
@@ -40,6 +46,8 @@ function buildPicker(name,listing,plan){
       <div class="fill"></div><small class="folder-total" role="status"></small></div>
     <div class="folder-checks" role="group" aria-label="Folder contents">${keys.map(option).join('')}</div>
     ${skipped(listing)}
+    <small class="folder-left-out" hidden></small>
+    ${room(listing.room)}
     <small>Choose up to 256 files and 100 MB in total. Use a dedicated folder with no private keys or passwords. Automatic filters can miss sensitive information.</small>
     ${footer(plan?'Save selection':'Connect folder') }`,{width:652,cls:'choose-folder',submit:async()=>{
       const wid=s.ws.id
@@ -67,6 +75,12 @@ function buildPicker(name,listing,plan){
       box.checked=checked(keys[i])
       box.indeterminate=mixed.has(keys[i])
     })
+    // The highest folders nothing is taken from.
+    const none=listing.directories.filter(d=>!checked(d)&&!mixed.has(d))
+    const top=none.filter(d=>!none.some(other=>other!==d&&d.startsWith(other)))
+    const note=$('.folder-left-out',form)
+    note.hidden=!top.length
+    note.textContent=top.length?'Subfolders not taken: '+top.join(', '):''
     const total=$('.folder-total',form)
     const over=count>256||size>100000000
     total.textContent=count+' of '+files.length+' files · '+(size/1000000).toFixed(2)+' MB'

@@ -11,7 +11,7 @@ use regex::Regex;
 
 use crate::catalog::AREAS;
 use crate::fields::{Id, Line, Text, Version, parse};
-use crate::{Action, Config, Ctx, Entry, Error, Module, Result, brain, require, uid, valid};
+use crate::{Action, Config, Ctx, Entry, Error, Module, Result, brain, recall, require, uid, valid};
 
 /// How long deleted shared knowledge can be brought back.
 const KEPT: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -30,6 +30,7 @@ pub static MODULE: Module = Module {
         Action { name: "brain.restore", run: |c, v| Ok(restore(c, parse(v)?)?.view()) },
         Action { name: "brain.handler", run: |c, v| Ok(handler(c, parse(v)?)?.view()) },
         Action { name: "brain.brief", run: |c, v| Ok(brief(c, parse(v)?)?.view()) },
+        Action { name: "brain.lines", run: |c, v| lines(c, parse(v)?) },
     ],
     tick: Some(tick),
     present: Some(present),
@@ -273,4 +274,42 @@ fn brief(ctx: &Ctx, p: Brief) -> Result<Entry> {
     item.set("drawnFrom", source.id.as_str());
     ctx.save(&mut item)?;
     Ok(item)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lines {
+    area: Line,
+    slot: Text<1, 100>,
+    /// What the part of the brief asks for, in words.
+    #[serde(default)]
+    about: Text<0, 600>,
+}
+
+/// Lines from documents that could answer an empty part of the brief. Nothing is saved.
+fn lines(ctx: &Ctx, p: Lines) -> Result<Value> {
+    let mut allowed = ctx.all("knowledge")?;
+    let written: Vec<String> = allowed.iter().map(|item| item.text("text").trim().to_string()).collect();
+    let mut documents = Vec::new();
+    for item in allowed.drain(..) {
+        let filed = item.text("area") == &*p.area && item.text("slot") == &*p.slot;
+        if !filed && item.text("area") != "People" && brain::permitted(ctx, &item, "", None)? {
+            documents.push(item);
+        }
+    }
+    let query = format!("{} {}", &*p.slot, &*p.about);
+    let mut found = Vec::new();
+    for hit in recall::search(ctx, &documents, &query, 12)? {
+        let Some(item) = documents.iter().find(|item| hit["id"] == item.id.as_str()) else { continue };
+        let line = hit["excerpt"].as_str().and_then(|excerpt| excerpt.lines().next()).unwrap_or("").trim();
+        // Only words that stand in the document as they are can be taken from it.
+        let usable = line.chars().count() <= 600 && line.split_whitespace().count() > 2 && item.text("text").contains(line);
+        if usable && !written.iter().any(|text| text == line) {
+            found.push(json!({"id": item.id, "version": item.version, "line": line, "title": item.text("title")}));
+        }
+        if found.len() == 3 {
+            break;
+        }
+    }
+    Ok(json!({"lines": found}))
 }

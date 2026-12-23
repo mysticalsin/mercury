@@ -8,6 +8,7 @@ import {scheduleRow} from './schedule-details.js'
 import {draftRail} from './mail.js'
 import {toolRail} from './local-tools.js'
 import {skillRail} from './skills.js'
+import {folderFiles,folderRow,folderNote} from './agent-folder.js'
 import {s,all,get,mine,needsAction,active,who,agents,current,action,refresh,mainThread,draft,draw,navigate,path} from './state.js'
 import {api} from './api.js'
 import {$,$$,on,h,ib,button,menu,row,dialog,dismiss,field,area,footer,date,disabled,rev,guard,toast,relative,selected,empty,confirmAction,fields,segment} from './ui.js'
@@ -112,13 +113,16 @@ function panelBody(target,t,a){
     case 'Computer': return empty('Monitor',a.name+' isn’t using this computer','Apps and clicks would appear here.')+
       `<div class="control-row"><span class="symbol">${icon('MousePointerClick')}</span><span class="fill">Computer control is unavailable<small>Agents cannot read your screen or use other apps from a chat. Hover, under Settings, can help on a Mac and asks first.</small></span></div>`
     case 'Files': {
-      const files=items('artifact').filter(i=>i.type!=='Drafts')
+      // A room's agents have no folder of their own at work there.
+      const own=!room&&mine(a)
+      const files=[...items('artifact').filter(i=>i.type!=='Drafts'),...(own?folderFiles(a.id):[])]
       const types=[...new Set(files.map(f=>f.type))]
       const filter=types.includes(s.pane)?s.pane:'All'
       return button('Open in Artifacts','agent-files',target.id,'quiet')+
       (files.length?`<div class="flex wrap panel-files">${['All',...types].map(type=>button(h(type),'subpanel',type,'quiet'+selected(filter===type))).join('')}</div>`+
-        files.filter(i=>filter==='All'||i.type===filter).map(f=>row('File',f.name,'preview',f.id,'<small>'+relative(f.updated)+'</small>')).join(''):
-        empty('Folder','No files yet','What '+a.name+' makes or reads for you lands here.'))
+        files.filter(i=>filter==='All'||i.type===filter).map(f=>f.local?folderRow(f):
+          row('File',f.name,'preview',f.id,'<small>'+relative(f.updated)+'</small>')).join(''):
+        empty('Folder','No files yet','What '+a.name+' makes or reads for you lands here.'))+(own?folderNote(a.id):'')
     }
     case 'Drafts': {
       const files=items('artifact').filter(i=>i.type==='Drafts')

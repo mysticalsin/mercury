@@ -7,6 +7,7 @@ import {website} from './site-reader.js'
 import {folderList,folderView} from './folders.js'
 import {sources} from './sources.js'
 import {review} from './knowledge.js'
+import {briefLines} from './brief-lines.js'
 import {organization} from './organization.js'
 import {companyProfile} from './company.js'
 
@@ -85,7 +86,9 @@ function slot(name,title,help,items){
     <div>Nobody has written this yet.<p>${h(help)}</p></div>
     ${add}${button(face('orbit',14)+'Draft it with Mercury','brain-new',cmd,'btn','disabled')}</div>`
   return `<section class="brain-slot"><div class="line"><h3>${h(title)}</h3>${own.length?ib('Plus','Add another','brain-new',cmd):''}</div>
-    ${own.length?own.map(k=>button(`<b>${h(k.title)}</b><p>${h(k.text.slice(0,320))}</p>`,'knowledge',k.id,'slot-item')).join(''):hint}</section>`
+    ${own.length?own.map(k=>button(`<b>${h(k.title)}</b><p>${h(k.text.slice(0,320))}</p>${
+      get(k.drawnFrom)?`<small>From ${h(get(k.drawnFrom).title)}</small>`:''}`,'knowledge',k.id,'slot-item')).join(''):
+      hint+(name==='People'?'':briefLines(name,title,help))}</section>`
 }
 function area(name){
   const spec=areas[name],items=known(name)

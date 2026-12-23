@@ -16,7 +16,7 @@ use crate::extract::Details;
 use crate::folder_io::{self, Found, Listing};
 use crate::folders::{self, MINUTE};
 use crate::library::{self, Audience};
-use crate::{Ctx, Entry, Error, Result, Store, require};
+use crate::{Ctx, Entry, Error, Result, Store, require, storage};
 
 const RECORDS: [&str; 3] = ["artifact", "source", "knowledge"];
 
@@ -108,11 +108,25 @@ pub fn commit(store: &Store, plan: Plan, found: Result<Listing>, stamp: i64) -> 
     })
 }
 
+const FULL: &str = "Copying paused: this Mac is nearly full. Free some space, then choose Resume.";
+
+/// Whether copying what changed would take the space this Mac keeps free.
+fn full(ctx: &Ctx, listing: &Listing) -> bool {
+    let needed: u64 = listing.changes.values().map(|(_, raw)| raw.len() as u64).sum();
+    let folder = ctx.db.path().and_then(|path| std::path::Path::new(path).parent());
+    let free = folder.and_then(storage::free_space);
+    needed > 0 && free.is_some_and(|free| free.saturating_sub(ctx.config.keep_free) < needed)
+}
+
 fn apply(ctx: &Ctx, plan: &Plan, folder: &mut Entry, listing: Listing, stamp: i64) -> Result<()> {
     require(folder_io::binding(&plan.path)? == listing.binding, 409, folder_io::UNAVAILABLE)?;
     for (id, version) in &plan.pinned {
         let same = ctx.load(id)?.is_some_and(|item| item.version == *version);
         require(same, 409, "A Brain copy changed during the scan. Sync again.")?;
+    }
+    if full(ctx, &listing) {
+        folder.update(json!({"paused": true, "status": "Paused", "triggerDue": 0, "issue": FULL, "changes": 0}));
+        return Ok(());
     }
     let changes = update(ctx, folder, &listing)?;
     if changes > 0 && folder.has("schedule") && !folder.has("initial") {

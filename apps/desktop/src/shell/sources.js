@@ -8,6 +8,7 @@ import {appMeta} from './apps.js'
 import {audience,wireAudience,readAudience,scopeLabel} from './records.js'
 import {folderStatus} from './folders.js'
 import './add-knowledge.js'
+import {connectedApps,meaningLine,pictureLine} from './connected-sources.js'
 
 function records(items) {
   const q=s.filters.sourceQuery||''
@@ -48,7 +49,8 @@ export function sources(){
     ${line('FileText','Your notes','Notes you and your agents write','go','brain/sources/notes')}
     ${all('website').map(site=>line('Globe',site.title,site.url,'go','brain/website/'+site.id,`<small>${h(site.status)} · ${h(site.cadence)}</small>`)).join('')}
     ${items.filter(i=>i.type==='Webpage'&&!get(i.site)).map(src=>line('Globe',src.title,src.url,'source',src.id,`<small>${h(src.cadence||'By hand')}</small>`)).join('')}
-    ${button(icon('Plus',14)+'Add a source','source-picker','','quiet')}</div>`
+    ${button(icon('Plus',14)+'Add a source','source-picker','','quiet')}
+    ${connectedApps()}${meaningLine()}${pictureLine()}</div>`
 }
 
 function pickRow(badge,title,detail,cmd,key='',cta='Add'){

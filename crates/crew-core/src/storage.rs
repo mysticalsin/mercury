@@ -23,13 +23,13 @@ fn group(kind: &str) -> &'static str {
 
 /// Bytes available to this account on the volume holding `folder`.
 #[cfg(unix)]
-fn free_space(folder: &Path) -> Option<u64> {
+pub(crate) fn free_space(folder: &Path) -> Option<u64> {
     let disk = rustix::fs::statvfs(folder).ok()?;
     Some(disk.f_bavail * disk.f_frsize)
 }
 
 #[cfg(not(unix))]
-fn free_space(_: &Path) -> Option<u64> {
+pub(crate) fn free_space(_: &Path) -> Option<u64> {
     None
 }
 
@@ -76,4 +76,11 @@ pub fn measure(ctx: &Ctx, database: &Path) -> Result<Value> {
     Ok(json!({
         "sizes": sizes, "count": count, "total": total, "free": free, "revision": ctx.revision, "measured": now(),
     }))
+}
+
+/// What this account's records take up, and what may still be copied before this Mac is nearly full.
+pub fn room(ctx: &Ctx, database: &Path) -> Result<Value> {
+    let measured = measure(ctx, database)?;
+    let left = measured["free"].as_u64().map(|free| free.saturating_sub(ctx.config.keep_free));
+    Ok(json!({"used": measured["total"], "left": left}))
 }
