@@ -254,7 +254,8 @@ pub struct Packed {
 
 const README: &str = "# Local data export\n\nPrivate snapshot. Keep this archive safe. Each workspace index links \
     current records to their readable copies. Files and Markdown can include untrusted content. Review before \
-    opening.\n";
+    opening. A table's CSV copy keeps each formula as text, so a spreadsheet does not run \
+    it.\n";
 
 pub fn pack(store: &Store, owner: &str, limit: u64, stopped: &AtomicBool) -> std::result::Result<Packed, Halt> {
     let file = tempfile::tempfile().map_err(disk)?;

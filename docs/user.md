@@ -43,13 +43,14 @@ they change anything.
 - **Documents.** Click a block to change it. Enter starts the next one, Backspace at the start joins it to the one
   above, and "/" opens a menu of headings, lists, tasks, quotes, code, tables, dividers, pictures from Files and
   links to pages. ⌘B, ⌘I and ⌘K mark words. Drag a block by its handle, or press Alt, Shift and an arrow. The page
-  stays Markdown, and "Plain text" shows it whole. Press Save (⌘S). Unsaved words stay while Mercury is open, and
-  are gone when you quit it.
+  stays Markdown, and "Plain text" shows it whole. Press Save (⌘S). Unsaved words are kept on your Mac until you
+  save or discard them, also after you switch workspace or quit. Signing out removes them.
 - **Tables.** A cell that starts with "=" calculates: + - * / ( ), comparisons, SUM, AVERAGE, MIN, MAX, COUNT,
   ROUND and IF. Cells can be pasted from Excel or Numbers. A table holds up to 20,000 cells. Export gives a CSV
   file with values, not formulas.
-- **From a file.** Open a CSV or Excel file and choose "Make an editable table". Open a text, Markdown, Word or
-  HTML file and choose "Make an editable page". The original stays as it was.
+- **From a file.** Open a CSV or Excel file and choose "Make an editable table". An Excel formula comes over as
+  the value it last had. Open a text, Markdown, Word or HTML file and choose "Make an editable page". The original
+  stays as it was.
 - **Any file** up to 100 MB can be kept and downloaded. A kind Mercury does not know is never opened, run or read
   by an agent.
 - **Folders** put your pages in your own order. They change nobody's access. Deleting one moves what was inside up.

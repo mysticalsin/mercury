@@ -272,6 +272,22 @@ fn the_viewer_shows_one_sheet_or_slide_at_a_time() {
 }
 
 #[test]
+fn a_sheet_can_be_read_as_its_values_with_each_row_in_its_place() {
+    let c = Case::new();
+    let rows = r#"<row r="1"><c r="A1"><v>2</v></c></row><row r="3"><c r="A3"><f>SUM(A1:A2)</f><v>2</v></c><c r="B3"><f>A3*2</f></c></row>"#;
+    let data = package(&[
+        ("xl/workbook.xml", &format!(r#"<workbook xmlns:r="{RELS}"><sheets><sheet name="Sum" sheetId="1" r:id="rId1"/></sheets></workbook>"#)),
+        ("xl/_rels/workbook.xml.rels", &format!(r#"<Relationships xmlns="{LINKS}"><Relationship Id="rId1" Type="{RELS}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#)),
+        ("xl/worksheets/sheet1.xml", &format!("<worksheet><sheetData>{rows}</sheetData></worksheet>")),
+    ]);
+    let file = c.file("sum.xlsx", &data);
+    let read = |formulas| crew_core::previews::read(&file, &data, 0, formulas).unwrap()["rows"].clone();
+    assert_eq!(read(true), json!([[1, ["2"]], [3, ["=SUM(A1:A2)", "=A3*2"]]]));
+    // A formula with no value kept in the file still shows itself, never an empty cell.
+    assert_eq!(read(false), json!([[1, ["2"]], [3, ["2", "=A3*2"]]]));
+}
+
+#[test]
 fn shared_knowledge_changes_only_through_an_admin_or_its_owner() {
     let c = Case::new();
     c.join(OTHER, "member");

@@ -234,6 +234,9 @@ struct Place {
     version: i64,
     #[serde(default)]
     index: usize,
+    /// A sheet's worked-out values in place of its formulas.
+    #[serde(default)]
+    values: bool,
 }
 
 async fn preview(
@@ -244,7 +247,7 @@ async fn preview(
     let (space, id) = (wid.clone(), key.clone());
     let (file, data) = state.view(space, move |ctx| previews::source(ctx, &id, p.version)).await?;
     let reading = reader().await?;
-    let view = state.run(move |_| previews::preview(&file, &data, p.index)).await?;
+    let view = state.run(move |_| previews::read(&file, &data, p.index, !p.values)).await?;
     drop(reading);
     // Reading the document can outlive the person's access to it.
     state.view(wid, move |ctx| ctx.at(&key, "artifact", p.version)).await?;
