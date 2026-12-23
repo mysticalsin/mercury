@@ -5,7 +5,7 @@ use objc2_app_kit::{
     NSMainMenuWindowLevel, NSFloatingWindowLevel, NSPanel, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
     NSWindowStyleMask, NSWorkspace,
 };
-use objc2_foundation::{NSObjectProtocol, NSRect};
+use objc2_foundation::{NSNumber, NSObjectProtocol, NSRect, ns_string};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::{App, Display, Error, Layer, Rect, Result};
@@ -87,8 +87,20 @@ pub fn show(handle: &impl HasWindowHandle, keyboard: bool) -> Result<()> {
     window.orderFrontRegardless();
     if keyboard {
         window.makeKeyWindow();
+        // A window made without focus leaves the keys with itself, and the page would never hear Escape.
+        // The web view is the first view inside the content view.
+        if let Some(page) = window.contentView().and_then(|content| content.subviews().firstObject()) {
+            window.makeFirstResponder(Some(&page));
+        }
     }
     Ok(())
+}
+
+/// The `CGDirectDisplayID`. `-[NSScreen CGDirectDisplayID]` says the same but only from macOS 26 on, and
+/// calling it earlier ends the app.
+fn number(screen: &NSScreen) -> u32 {
+    let value = screen.deviceDescription().objectForKey(ns_string!("NSScreenNumber"));
+    value.and_then(|value| value.downcast::<NSNumber>().ok()).map_or(0, |number| number.unsignedIntValue())
 }
 
 pub fn displays() -> Result<Vec<Display>> {
@@ -107,7 +119,7 @@ pub fn displays() -> Result<Vec<Display>> {
             let (frame, inset) = (screen.frame(), screen.safeAreaInsets().top);
             let (left, right) = (screen.auxiliaryTopLeftArea(), screen.auxiliaryTopRightArea());
             Display {
-                id: screen.CGDirectDisplayID(),
+                id: number(&screen),
                 name: screen.localizedName().to_string(),
                 frame: flip(frame),
                 menu_bar: frame.max().y - screen.visibleFrame().max().y,

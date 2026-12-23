@@ -16,6 +16,7 @@ use tauri::{
 };
 
 use crate::commands::Listening;
+use crate::instance::Apart;
 use crate::shell::{ASK, DOCK, Edge, MAIN, NOTCH, OVERLAYS, Signal, shell, signal};
 
 /// The window the design was measured in, and the smallest one its layout tests cover.
@@ -169,17 +170,18 @@ impl Downloads {
 /// A window of the interface. It can show nothing but Mercury's own pages.
 fn page<'a>(app: &'a AppHandle, label: &str) -> WebviewWindowBuilder<'a, Wry, AppHandle> {
     let home = shell(app).home.clone();
+    let apart = app.try_state::<Apart>().map(|apart| *apart);
     let about = serde_json::json!({
         "view": label,
         "platform": std::env::consts::OS,
         "version": app.package_info().version.to_string(),
         "inset": if cfg!(target_os = "macos") { BUTTONS } else { 0 },
-        "abilities": crate::abilities(label),
+        "abilities": crate::abilities(label, apart.is_some()),
     });
     let entry = home.entry();
     let owner = home.clone();
     let (handle, downloads) = (app.clone(), Downloads::default());
-    WebviewWindowBuilder::new(app, label, WebviewUrl::External(entry))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(entry))
         .title("Mercury")
         .initialization_script(format!("Object.defineProperty(window, '__MERCURY__', {{ value: Object.freeze({about}) }})"))
         .on_navigation(move |url| {
@@ -207,7 +209,25 @@ fn page<'a>(app: &'a AppHandle, label: &str) -> WebviewWindowBuilder<'a, Wry, Ap
         // The workspace keeps watching agents while it is closed to the menu bar.
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
         // The interface accepts dropped files itself.
-        .disable_drag_drop_handler()
+        .disable_drag_drop_handler();
+    with_own_store(builder, apart)
+}
+
+type Builder<'a> = WebviewWindowBuilder<'a, Wry, AppHandle>;
+
+/// WebKit goes by the bundle, which a test copy shares, so its pages get a store of their own.
+#[cfg(target_os = "macos")]
+fn with_own_store(builder: Builder<'_>, apart: Option<Apart>) -> Builder<'_> {
+    match apart {
+        Some(Apart(store)) => builder.profile_identifier(store),
+        None => builder,
+    }
+}
+
+/// Elsewhere the store goes by folders, which the test copy's own identifier already moves.
+#[cfg(not(target_os = "macos"))]
+fn with_own_store(builder: Builder<'_>, _: Option<Apart>) -> Builder<'_> {
+    builder
 }
 
 pub fn open_main(app: &AppHandle) -> tauri::Result<()> {
@@ -320,7 +340,9 @@ fn overlay(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
             _ => "Ask Mercury",
         })
         .visible(false)
-        .focused(label == ASK)
+        // On a Mac, a focused web view brings all of Mercury forward as it is made, and quick ask is made ahead
+        // of time. `macos_bridge::show` hands it the keyboard when it opens.
+        .focused(label == ASK && !cfg!(target_os = "macos"))
         .decorations(false)
         .transparent(true)
         .shadow(false)
@@ -333,6 +355,16 @@ fn overlay(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
         Ok(()) | Err(Error::Unsupported) => {}
         Err(error) => tracing::warn!("{label} may not stay above other apps: {error}"),
     }
+    // Command-W reaches whichever window has the keyboard. These are never taken apart, see `arrange`.
+    let kept = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            if kept.label() == ASK {
+                let _ = kept.hide();
+            }
+        }
+    });
     if label != NOTCH {
         let app = app.clone();
         window.on_window_event(move |event| {
@@ -385,6 +417,9 @@ fn beside_main(app: &AppHandle) -> Option<Screen> {
 }
 
 /// Brings the dock and notch windows in line with the settings and the displays. Main thread only.
+///
+/// A window that is not wanted is hidden and kept. `macos_bridge::float` changes its class while WebKit watches
+/// it, and on a Mac taking it apart afterwards ends the app.
 pub fn arrange(app: &AppHandle) -> tauri::Result<()> {
     let (edge, notch, ask) = {
         let shell = shell(app);
@@ -400,15 +435,17 @@ pub fn arrange(app: &AppHandle) -> tauri::Result<()> {
     for (label, wanted, screen) in [(DOCK, edge.is_some(), home), (NOTCH, notch, top)] {
         let (true, Some(screen)) = (wanted, screen) else {
             if let Some(window) = app.get_webview_window(label) {
-                window.destroy()?;
-                shell(app).surfaces().remove(label);
+                window.hide()?;
             }
             continue;
         };
-        let known = app.get_webview_window(label).is_some();
+        let shown = match app.get_webview_window(label) {
+            Some(window) => window.is_visible()?,
+            None => false,
+        };
         let window = overlay(app, label)?;
         place(app, &window, floating(label, edge.unwrap_or(Edge::Right), &screen))?;
-        if !known {
+        if !shown {
             reveal(app, &window, false)?;
         }
     }
@@ -441,8 +478,10 @@ pub fn toggle_notch(app: &AppHandle) -> tauri::Result<()> {
 /// Returns the keyboard to the app the person was using.
 pub fn let_go(app: &AppHandle, label: &str) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window(label) else { return Ok(()) };
+    // A dock or notch that was turned off stays hidden.
+    let shown = window.is_visible()?;
     window.hide()?;
-    if label == ASK { Ok(()) } else { reveal(app, &window, false) }
+    if label == ASK || !shown { Ok(()) } else { reveal(app, &window, false) }
 }
 
 /// Lets clicks through wherever a floating window shows nothing. Main thread only.
@@ -497,6 +536,14 @@ mod tests {
 
     fn desk() -> Screen {
         Screen { frame: rect(1512.0, -200.0, 2560.0, 1440.0), work: rect(1512.0, -176.0, 2560.0, 1416.0), notch: None }
+    }
+
+    #[test]
+    fn floating_windows_are_never_taken_apart() {
+        let source = include_str!("windows.rs");
+        for call in [concat!(".destroy", "()"), concat!(".close", "()")] {
+            assert!(!source.contains(call), "{call}");
+        }
     }
 
     #[test]

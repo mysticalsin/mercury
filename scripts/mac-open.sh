@@ -3,6 +3,9 @@
 # Usage:
 #   ./scripts/mac-open.sh          # Builds native macOS Mercury.app & .dmg, installs to /Applications, and opens it
 #   ./scripts/mac-open.sh --quick  # Runs local Rust server + UI immediately and opens in your default Mac browser
+#
+# Signing: without APPLE_SIGNING_IDENTITY each build is signed ad hoc, so macOS forgets its permissions and asks for the Keychain again.
+# For a stable local identity: Keychain Access > Certificate Assistant > Create a Certificate (name "Mercury Local", Self-Signed Root, Code Signing), then `export APPLE_SIGNING_IDENTITY="Mercury Local"`.
 
 set -euo pipefail
 
@@ -44,6 +47,12 @@ if [ "$MODE" = "--quick" ]; then
 fi
 
 echo "==> Building native macOS Mercury.app & .dmg via Tauri v2..."
+if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+  export APPLE_SIGNING_IDENTITY
+  echo "==> Signing as: $APPLE_SIGNING_IDENTITY"
+else
+  echo "==> Signing ad hoc. macOS will ask for permissions again after this build (see the top of this script)."
+fi
 pnpm --dir "$ROOT_DIR/apps/desktop" tauri build
 
 APP_BUNDLE="$ROOT_DIR/apps/desktop/src-tauri/target/release/bundle/macos/Mercury.app"
@@ -51,9 +60,11 @@ DMG_DIR="$ROOT_DIR/apps/desktop/src-tauri/target/release/bundle/dmg"
 
 if [ -d "$APP_BUNDLE" ]; then
   # The open copy lives on in the menu bar and would come forward instead of the new one.
-  if pgrep -xq mercury-desktop; then
+  # Only the app itself. An assistant such as Claude Desktop runs the same program as `mercury-desktop mcp ...`.
+  app_running() { pgrep -qf 'Mercury\.app/Contents/MacOS/mercury-desktop$'; }
+  if app_running; then
     echo "==> Mercury is running. Choose Quit Mercury in the menu bar to continue..."
-    while pgrep -xq mercury-desktop; do sleep 1; done
+    while app_running; do sleep 1; done
   fi
   echo "==> Installing Mercury.app to /Applications..."
   rm -rf "/Applications/Mercury.app"

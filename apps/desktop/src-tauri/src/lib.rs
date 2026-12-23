@@ -4,6 +4,7 @@
 pub mod assistant;
 mod browser;
 mod commands;
+mod instance;
 mod notices;
 mod server;
 mod shell;
@@ -11,21 +12,25 @@ mod shortcuts;
 mod tray;
 mod windows;
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use tauri::path::BaseDirectory;
 use tauri::plugin::TauriPlugin;
-use tauri::{App, AppHandle, Manager, RunEvent, Wry};
+use local_brain_server::crew::launch::default_vault;
+use tauri::{App, AppHandle, Manager, RunEvent, Runtime, Wry};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
+use instance::Apart;
 use shell::{MAIN, OVERLAYS, Shell, shell};
 
 const CAPABILITIES: [&str; 2] =
     [include_str!("../capabilities/workspace.json"), include_str!("../capabilities/floating.json")];
 
 /// What a window can do in this build. The interface hides the controls of everything else.
-fn abilities(label: &str) -> Vec<&'static str> {
+/// `apart` marks a test copy, which leaves alone what opens at login.
+fn abilities(label: &str, apart: bool) -> Vec<&'static str> {
     let mac = cfg!(target_os = "macos");
     if label != MAIN {
         return if mac { vec!["links", "reveal", "displays"] } else { vec!["links", "reveal"] };
@@ -38,6 +43,9 @@ fn abilities(label: &str) -> Vec<&'static str> {
     }
     if mac {
         abilities.extend(["permissions", "keepAwake", "confirm", "frontApp", "displays", "computerSound"]);
+    }
+    if apart {
+        abilities.retain(|ability| *ability != "openAtLogin");
     }
     abilities
 }
@@ -63,6 +71,13 @@ pub fn run() {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
+    let mut context = tauri::generate_context!();
+    // Before any plugin starts: single instance goes by the identifier.
+    let apart = Apart::of(&default_vault(), &home());
+    if let Some(apart) = apart {
+        let config = context.config_mut();
+        config.identifier = apart.identifier(&config.identifier);
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| windows::show_main(app)))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
@@ -96,13 +111,16 @@ pub fn run() {
             commands::stop_hearing,
             commands::quit,
         ])
-        .setup(|app| {
+        .setup(move |app| {
+            if let Some(apart) = apart {
+                app.manage(apart);
+            }
             if let Err(error) = start(app) {
                 give_up(app.handle(), &error);
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("Mercury could not start");
     app.run(|app, event| match event {
         #[cfg(target_os = "macos")]
@@ -110,12 +128,23 @@ pub fn run() {
         RunEvent::Reopen { .. } => windows::show_main(app),
         // Closing the last window leaves Mercury in the menu bar.
         RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
-        RunEvent::Exit => {
-            shell(app).save();
-            app.state::<server::Running>().stop();
-        }
+        RunEvent::Exit => put_away(app),
         _ => {}
     });
+}
+
+fn home() -> PathBuf {
+    std::env::home_dir().unwrap_or_default()
+}
+
+/// Saves and stops. Mercury may be quit while it still says why it can’t start, and then there is nothing here.
+fn put_away<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(shell) = app.try_state::<Shell>() {
+        shell.save();
+    }
+    if let Some(server) = app.try_state::<server::Running>() {
+        server.stop();
+    }
 }
 
 /// Says why Mercury can’t start, where the person sees it, and ends.
@@ -132,7 +161,14 @@ fn start(app: &mut App) -> Result<(), String> {
     let text = |error: tauri::Error| error.to_string();
     let handle = app.handle().clone();
     let ui = app.path().resolve("ui", BaseDirectory::Resource).map_err(text)?;
-    let (home, running) = server::start(ui)?;
+    let ports = if app.try_state::<Apart>().is_some() {
+        let state = std::env::var_os("MERCURY_STATE_DIR").map(PathBuf::from);
+        instance::own_state(state.as_deref(), &self::home())?;
+        server::TEST_PORTS
+    } else {
+        server::PORTS
+    };
+    let (home, running) = server::start(ui, ports)?;
     app.manage(running);
     for capability in CAPABILITIES {
         app.add_capability(home.limit(capability)).map_err(text)?;
@@ -271,6 +307,19 @@ mod tests {
             assert!(call(&browser, OWN, command).is_err(), "{command}");
             assert!(call(&browser, "https://example.com/", command).is_err(), "{command}");
         }
+    }
+
+    #[test]
+    fn quitting_before_mercury_started_is_harmless() {
+        let app = mock_builder().build(tauri::generate_context!(test = true)).unwrap();
+        put_away(app.handle());
+    }
+
+    #[test]
+    fn a_test_copy_leaves_alone_what_opens_at_login() {
+        assert!(abilities(MAIN, false).contains(&"openAtLogin"));
+        assert!(!abilities(MAIN, true).contains(&"openAtLogin"));
+        assert_eq!(abilities(MAIN, true).len() + 1, abilities(MAIN, false).len());
     }
 
     #[test]

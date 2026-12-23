@@ -1,12 +1,14 @@
 //! A server that runs as a program on this computer and speaks JSON lines.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::Stdio as Pipe;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use agent_engine::cli::search_path;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
@@ -19,8 +21,12 @@ use crate::error::{Error, Result, refuse};
 const INHERITED: [&str; 9] = [
     "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMPDIR", "TERM", "TZ",
 ];
-/// A Mac app starts with a short PATH that misses the usual places for `npx` and `uvx`.
-const PLACES: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+/// A Mac app starts with a short PATH that misses the usual places for `npx` and `uvx`, so the places where
+/// package managers install are added.
+fn places() -> OsString {
+    let system = ["/usr/sbin", "/sbin"].map(PathBuf::from);
+    std::env::join_paths(search_path().into_iter().chain(system)).unwrap_or_default()
+}
 
 /// Started directly. No shell ever sees it, so quotes, pipes and variables have no meaning.
 #[derive(Clone, Debug, Default)]
@@ -79,15 +85,13 @@ impl Stdio {
             return Ok(false);
         }
         *running = None;
-        let path =
-            std::env::var("PATH").map_or_else(|_| PLACES.into(), |p| format!("{p}:{PLACES}"));
         let kept = INHERITED
             .iter()
             .filter_map(|k| Some((*k, std::env::var(k).ok()?)));
         let mut child = tokio::process::Command::new(&self.command.program)
             .args(&self.command.args)
             .env_clear()
-            .env("PATH", path)
+            .env("PATH", places())
             .envs(kept)
             .envs(&self.command.env)
             .stdin(Pipe::piped())
@@ -250,4 +254,22 @@ async fn listen(
     }
     ended.store(true, Ordering::Release);
     waiting.lock().expect("waiting").clear();
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn servers_installed_for_one_person_are_found() {
+        let path = places();
+        let found: Vec<_> = std::env::split_paths(&path).collect();
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        for place in [home.join(".local/bin"), home.join(".bun/bin"), home.join(".volta/bin")] {
+            assert!(found.contains(&place), "{}", place.display());
+        }
+        for place in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/usr/sbin"] {
+            assert!(found.contains(&PathBuf::from(place)), "{place}");
+        }
+    }
 }

@@ -168,6 +168,13 @@ mod tests {
         on_battery().unwrap();
     }
 
+    /// Anything newer than the oldest macOS Mercury runs on ends the app at its first screen.
+    #[test]
+    fn screens_are_named_the_way_macos_14_can() {
+        let source = include_str!("mac/windows.rs");
+        assert!(!source.contains(concat!(".CGDirectDisplayID", "()")));
+    }
+
     #[test]
     fn screens_need_the_main_thread() {
         assert_eq!(displays(), Err(Error::MainThread));

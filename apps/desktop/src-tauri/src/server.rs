@@ -58,18 +58,18 @@ impl Running {
     }
 }
 
-pub fn start(ui: PathBuf) -> Result<(Home, Running), String> {
+pub fn start(ui: PathBuf, ports: Range<u16>) -> Result<(Home, Running), String> {
     match development()? {
         Some(base) => Ok((Home::new(base, uuid::Uuid::new_v4().simple().to_string()), Running(Mutex::new(None)))),
-        None => serve(ui, default_vault()),
+        None => serve(ui, default_vault(), ports),
     }
 }
 
-fn serve(ui: PathBuf, vault_path: PathBuf) -> Result<(Home, Running), String> {
+fn serve(ui: PathBuf, vault_path: PathBuf, ports: Range<u16>) -> Result<(Home, Running), String> {
     let vault = WorkspaceVault::open_or_init(&vault_path, "Mercury")
         .map_err(|error| format!("Mercury can’t open its folder {}: {error}", vault_path.display()))?;
     tauri::async_runtime::block_on(async {
-        let listener = listen(PORTS).await.map_err(|error| error.to_string())?;
+        let listener = listen(ports).await.map_err(|error| error.to_string())?;
         let address = listener.local_addr().map_err(|error| error.to_string())?;
         let program = std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_default();
         let mercury = Mercury::open(vault, program, address.port(), Some(ui)).map_err(|error| error.message)?;
@@ -86,7 +86,9 @@ fn serve(ui: PathBuf, vault_path: PathBuf) -> Result<(Home, Running), String> {
 }
 
 /// The interface keeps drafts and choices per address, so Mercury stays on the same few ports.
-const PORTS: Range<u16> = 47200..47210;
+pub const PORTS: Range<u16> = 47200..47210;
+/// A test copy stays off them, or the everyday one would move and lose its drafts and choices.
+pub const TEST_PORTS: Range<u16> = 47210..47220;
 
 /// The first free port of these. Any other port is the last resort.
 async fn listen(ports: Range<u16>) -> std::io::Result<TcpListener> {
@@ -124,7 +126,7 @@ mod tests {
     fn the_bundled_interface_is_served_to_this_computer_only() {
         let (ui, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::write(ui.path().join("index.html"), "<title>Mercury</title>").unwrap();
-        let (home, running) = serve(ui.path().into(), vault.path().join("Mercury")).unwrap();
+        let (home, running) = serve(ui.path().into(), vault.path().join("Mercury"), PORTS).unwrap();
         let host = format!("127.0.0.1:{}", home.base.port().unwrap());
         let get = |name: &str, path: &str| {
             let mut stream = TcpStream::connect(&host).unwrap();

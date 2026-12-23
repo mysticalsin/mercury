@@ -79,7 +79,9 @@ pub(super) fn request() -> Result<()> {
         // SAFETY: macOS passes null or a live error for the length of the call.
         let _ = send.send(unsafe { outcome(granted, error) });
     });
-    center()?.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &reply);
+    // Without `Badge`, macOS hides the number on the Dock icon once it has asked about notifications.
+    let wanted = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Badge;
+    center()?.requestAuthorizationWithOptions_completionHandler(wanted, &reply);
     wait(answer, PATIENCE)?.map(drop)
 }
 

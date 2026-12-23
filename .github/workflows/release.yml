@@ -24,15 +24,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A pushed tag has to match. A run started by hand names the release after the version of the app.
       - name: Check that the tag names the version of the app
+        id: release
         env:
+          KIND: ${{ github.ref_type }}
           TAG: ${{ github.ref_name }}
         run: |
           version="$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)"
-          if [ "$TAG" != "v$version" ]; then
+          if [ "$KIND" = tag ] && [ "$TAG" != "v$version" ]; then
             echo "::error::The app has version $version, so the tag has to be v$version, not $TAG."
             exit 1
           fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
 
       - uses: pnpm/action-setup@v4
         with:
@@ -73,8 +77,8 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           projectPath: apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: Mercury ${{ github.ref_name }}
+          tagName: ${{ steps.release.outputs.tag }}
+          releaseName: Mercury ${{ steps.release.outputs.tag }}
           releaseBody: Mercury for Mac. Needs macOS 14 or later. Signed and notarized by Apple.
           releaseDraft: true
           args: --target ${{ matrix.target }}
@@ -94,8 +98,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: Mercury ${{ github.ref_name }} (unsigned)
+          tagName: ${{ steps.release.outputs.tag }}
+          releaseName: Mercury ${{ steps.release.outputs.tag }} (unsigned)
           releaseBody: |
             Mercury for Mac. Needs macOS 14 or later.
 

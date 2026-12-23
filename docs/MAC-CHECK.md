@@ -6,7 +6,7 @@ Write down the number of any step that does not match. That is enough to start o
 
 ## Start (1 minute)
 
-1. Run `./scripts/mac-open.sh`. Mercury builds, moves to Applications and opens.
+1. Run `./scripts/mac-open.sh`. Mercury builds, moves to Applications and opens. Set `APPLE_SIGNING_IDENTITY` first (see the top of the script), or macOS asks for permissions again after every build.
 2. The three window buttons sit inside the 40 pt top bar, level with the search box. Nothing in the bar is under them.
 3. Drag the window by an empty part of the top bar. Double-click there to zoom. Buttons and the search box in the bar still work.
 4. Move and resize the window, choose Quit Mercury in the menu bar, and open Mercury again. The window is where you left it.
@@ -42,7 +42,7 @@ Write down the number of any step that does not match. That is enough to start o
 ## Sound, power and Touch ID (2 minutes)
 
 21. Set Keep this Mac awake to Always and start a long task. Run `pmset -g assertions | grep Mercury` in Terminal. There is one line. It is gone when the task ends.
-22. Turn on Open when you log in. Mercury is listed in System Settings, General, Login Items. Turn it off and the entry goes away.
+22. Turn on Open when you log in. Mercury is listed in System Settings, General, Login Items, under Allow in the Background (not under Open at Login). Turn it off and the entry goes away.
 23. Play a video and run `cargo run -p macos-bridge --example check` in Terminal. macOS asks for Touch ID and names the reason. It may also ask to let Terminal record the screen. Allow it and run the command again. The last line says about 5 seconds were heard, with a loudest sample above 0. The lines above it name each display, its menu bar height and its notch.
 
 ## Links and files (1 minute)

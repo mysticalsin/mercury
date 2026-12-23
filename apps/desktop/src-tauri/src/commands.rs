@@ -11,6 +11,7 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
+use crate::instance::Apart;
 use crate::shell::{Desk, KeepAwake, MAIN, NOTCH, Shell, Signal, on_main, signal};
 use crate::{browser, notices, shortcuts, tray, windows};
 
@@ -133,6 +134,9 @@ pub struct Change {
 #[tauri::command]
 pub async fn computer(app: AppHandle, shell: State<'_, Shell>, change: Option<Change>) -> Reply<Computer> {
     if let Some(Change { open_at_login, keep_awake }) = change {
+        if open_at_login.is_some() && app.try_state::<Apart>().is_some() {
+            return Err("A test copy does not change what opens when you log in.".into());
+        }
         match open_at_login {
             Some(true) => app.autolaunch().enable().map_err(text)?,
             Some(false) => app.autolaunch().disable().map_err(text)?,
