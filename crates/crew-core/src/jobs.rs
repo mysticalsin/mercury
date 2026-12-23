@@ -310,7 +310,12 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
     valid(!thread.has("closed"), "Reopen this chat before sending.")?;
     let (mut room, sender, agent) = participants(ctx, &thread, &send)?;
     let shared = room.as_ref().is_some_and(|r| r.has("shared"));
-    let model = if thread.has("model") { thread.text("model") } else { agent.text("model") }.to_string();
+    // A schedule may name its own model, which then wins over the chat's.
+    let planned = if options.schedule.is_empty() { None } else { ctx.load(&options.schedule)? };
+    let own = planned.as_ref().map(|item| item.text("model")).filter(|model| !model.is_empty());
+    let chosen = if thread.has("model") { thread.text("model") } else { agent.text("model") };
+    let model = own.unwrap_or(chosen).to_string();
+    let effort = if thread.has("effort") { thread.text("effort") } else { agent.text("effort") }.to_string();
     let (skill, pinned) = skills::select(ctx, &agent, &send.prompt, &send.skill, &model)?;
     let mut unique = send.attachments.clone();
     unique.sort();
@@ -332,7 +337,7 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
         "thread": send.thread, "room": thread.text("room"), "agent": agent.id, "agentName": agent.text("name"),
         "prompt": send.prompt, "skill": skill, "skillRevision": pinned, "attachments": send.attachments,
         "delegatedBy": if delegated { &sender.id } else { "" },
-        "model": model, "location": agent.text("location"), "effort": agent.text("effort"),
+        "model": model, "location": agent.text("location"), "effort": effort,
         "permission": ceiling, "configVersion": agent.version, "senderVersion": sender.version,
         "phase": "plan", "status": "queued", "steps": [], "citations": [], "wait": "", "question": "",
         "started": 0, "ended": 0, "answer": "", "result": "", "output": "", "proposal": null, "decision": "",

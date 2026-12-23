@@ -12,7 +12,7 @@ use crate::error::{Error, Result, allow, require, valid};
 use crate::fields::{Edit, Id, Line, List, Target, Text, Version, parse};
 use crate::module::{Action, Module};
 use crate::store::{Ctx, now};
-use crate::{history, jobs, sites, skills};
+use crate::{history, jobs, settings, sites, skills};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Permission {
@@ -386,9 +386,15 @@ fn branch(ctx: &Ctx, p: Branch) -> Result<Entry> {
             name = "Side chat".into();
         }
     }
+    // An empty new chat starts with the model last picked, while that one is still there. One that
+    // carries earlier words keeps the model that had them.
+    let picked = settings::member(ctx)?["lastModel"].as_str().unwrap_or_default().to_string();
+    let empty = fork.iter().all(String::is_empty);
+    let fresh = empty && ctx.config.models().contains(&picked);
+    let model = if fresh { picked.into() } else { thread.get("model").clone() };
     let data = json!({
         "target": thread.get("target"), "type": p.kind, "parent": thread.id, "fork": fork, "cutoff": now(),
-        "room": thread.get("room"), "name": name, "job": p.job, "model": thread.get("model"), "closed": false,
+        "room": thread.get("room"), "name": name, "job": p.job, "model": model, "closed": false,
     });
     ctx.create("thread", data, &thread.scope)
 }
@@ -411,12 +417,21 @@ fn change_thread(ctx: &Ctx, p: Change) -> Result<Entry> {
                 let known = |m: &str| m.is_empty() || ctx.config.models().iter().any(|known| known == m);
                 valid(value.as_str().is_some_and(known), "Unavailable model.")?;
             }
+            "effort" => {
+                let known = |e: &str| e.is_empty() || settings::EFFORTS.contains(&e);
+                valid(value.as_str().is_some_and(known), "Choose a thinking depth.")?;
+            }
             "name" if !main => {
                 let fits = |n: &str| !n.trim().is_empty() && n.trim().chars().count() <= 120;
                 valid(value.as_str().is_some_and(fits), "Enter a short chat name.")?;
             }
             "closed" if !main => valid(value.is_boolean(), "Choose open or closed.")?,
             _ => valid(false, "This chat property can’t change.")?,
+        }
+        // Picking the agent's default forgets the last pick.
+        if key == "model" {
+            let values = serde_json::Map::from_iter([("lastModel".to_string(), value.clone())]);
+            settings::update(ctx, settings::Group::Member, values, None)?;
         }
         item.set(&key, value);
     }

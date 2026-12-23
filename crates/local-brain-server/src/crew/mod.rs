@@ -42,7 +42,7 @@ macro_rules! features {
 }
 
 features! {
-    actions, apps, backups, brain_client, computer, diagnostics, files, folders, people, tools, web,
+    actions, apps, backups, brain_client, computer, diagnostics, files, folders, model_setup, people, tools, web,
 }
 
 pub struct Inner {
@@ -172,6 +172,11 @@ impl CrewState {
             s.store.read(|_| Ok(()))
         })
         .await
+    }
+
+    /// Where models are set up and found. Set once by the host process.
+    pub fn use_models(&self, providers: Arc<models::Providers>) {
+        let _ = self.providers.set(providers);
     }
 
     /// Work that continues between requests.

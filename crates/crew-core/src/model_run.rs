@@ -22,7 +22,7 @@ use crate::entry::clip;
 use crate::jobs::{self, Scope, step};
 use crate::module::hooks;
 use crate::store::vault_id;
-use crate::{Ctx, Entry, Error, Next, Result, Store, agent_tools, brain, history, library, now, transcription, valid};
+use crate::{Config, Ctx, Entry, Error, Next, Result, Store, agent_tools, brain, history, library, now, transcription, valid};
 
 pub const INTERRUPTED: &str = "The model connection was interrupted by restart. Review and retry.";
 
@@ -39,9 +39,10 @@ pub trait Models: Send + Sync {
 
 pub(crate) const MOVED: &str = "The notes folder was changed after this run started. Start it again.";
 
-/// The name shown beside a model step.
-fn source(label: &str) -> &str {
+/// The name shown beside a model step. A cloud model is never called local.
+fn source<'a>(config: &Config, label: &'a str) -> &'a str {
     match label.split_once(" · ") {
+        Some(("Ollama", _)) if !config.on_this_mac(label) => "Ollama cloud",
         Some(("Ollama", _)) | None => "Local model",
         Some((provider, _)) => provider,
     }
@@ -77,7 +78,7 @@ pub(crate) fn screened(text: &str, removed: &mut usize) -> String {
 /// Ask the job's model about its prompt and `material`. `skill` is added to the instructions.
 pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill: &str) -> Result<Next> {
     let label = job.text("model").to_string();
-    valid(ctx.config.models().contains(&label), "The configured model is unavailable.")?;
+    valid(ctx.config.may_run(&label), "The configured model is unavailable.")?;
     let (agent, room) = (&scope.agent, scope.room.as_ref());
     let system: Vec<String> = [
         format!("You are {}, {}.", agent.text("name"), agent.text("title")),
@@ -131,7 +132,7 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
         let passages = if removed == 1 { "passage" } else { "passages" };
         step(job, &format!("Kept {removed} unsafe {passages} out of the model request"), "Safety");
     }
-    step(job, "Prepared conversation and authorized context", source(&label));
+    step(job, "Prepared conversation and authorized context", source(ctx.config, &label));
     ask(ctx, job, scope, system.join("\n"), Transcript { messages, ..Transcript::default() }, None)
 }
 
@@ -145,9 +146,9 @@ pub(crate) fn ask(
     decision: Option<Decision>,
 ) -> Result<Next> {
     let label = job.text("model");
-    valid(ctx.config.models().iter().any(|known| known == label), "The configured model is unavailable.")?;
+    valid(ctx.config.may_run(label), "The configured model is unavailable.")?;
     let (effort, max_tokens) = match job.text("effort") {
-        "Low" => (Effort::Low, 512),
+        "Low" => (Effort::Low, 2048),
         "Medium" => (Effort::Medium, 2048),
         "High" => (Effort::High, 4096),
         _ => (Effort::Auto, 2048),
@@ -423,6 +424,40 @@ impl Run {
     }
 }
 
+/// What stops the chosen model itself, so the chat can offer to try again or choose another.
+/// A time is given only when the provider's program reported it.
+fn blocked(error: &EngineError) -> Option<Value> {
+    let (why, provider, resets_at) = match error {
+        EngineError::UsedUp { provider, resets_at, .. } => ("limit", provider, *resets_at),
+        EngineError::RateLimited { provider, .. } => ("busy", provider, None),
+        EngineError::Auth { provider } => ("key", provider, None),
+        EngineError::SignIn { provider, .. } => ("signedOut", provider, None),
+        _ => return None,
+    };
+    let mut found = serde_json::json!({ "why": why, "provider": provider });
+    match error {
+        EngineError::UsedUp { window, .. } => found["window"] = window.as_str().into(),
+        EngineError::SignIn { command, .. } => found["command"] = command.as_str().into(),
+        _ => {}
+    }
+    if let Some(seconds) = resets_at {
+        found["resetsAt"] = seconds.saturating_mul(1000).into();
+    }
+    Some(found)
+}
+
+/// Whether the latest finished run of this provider already stopped for the same reason.
+fn told(ctx: &Ctx, job: &Entry, blocked: &Value) -> Result<bool> {
+    let provider = job.text("model").split_once(" · ").map_or("", |(provider, _)| provider);
+    let mine = |other: &Entry| {
+        other.id != job.id
+            && other.int("ended") > 0
+            && other.text("model").split_once(" · ").is_some_and(|(name, _)| name == provider)
+    };
+    let latest = ctx.all("job")?.into_iter().filter(mine).max_by_key(|other| other.int("ended"));
+    Ok(latest.is_some_and(|other| other.get("blocked")["why"] == blocked["why"]))
+}
+
 /// Apply a finished stretch in a new transaction, after checking that its inputs still stand.
 pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Next> {
     let scope = jobs::validate_job(ctx, job)?;
@@ -433,7 +468,7 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
     let counts = [("prompt_eval_count", transcript.usage.input), ("eval_count", transcript.usage.output)];
     let usage: Map<String, Value> =
         counts.into_iter().filter(|(_, n)| *n > 0).map(|(key, n)| (key.into(), n.into())).collect();
-    let tool = source(job.text("model")).to_string();
+    let tool = source(ctx.config, job.text("model")).to_string();
     if without_pictures {
         step(job, "This model cannot see pictures, so only their text was sent", &tool);
     }
@@ -461,7 +496,17 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
         {
             return Err(Error::new(422, "The model returned an empty reply. Retry or choose another model."));
         }
-        Outcome::Failed(error) => return Err(Error::new(502, error.to_string())),
+        Outcome::Failed(error) => {
+            let Some(mut blocked) = blocked(&error) else { return Err(Error::new(502, error.to_string())) };
+            // A refused key or a lost sign-in is reported once, and so is whatever stops a schedule.
+            let lasting = matches!(blocked["why"].as_str(), Some("key" | "signedOut"));
+            if (lasting || job.has("schedule")) && told(ctx, job, &blocked)? {
+                blocked["repeat"] = true.into();
+            }
+            job.set("blocked", blocked);
+            jobs::finish(ctx, job, "failed", &error.to_string())?;
+            return Ok(Next::Rest);
+        }
         Outcome::Done(text) => text,
     };
     let cut = matches!(last, Some(Last { stop: Stop::MaxTokens, .. }));

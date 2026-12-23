@@ -75,6 +75,9 @@ struct Save {
     name: Text<1, 120>,
     prompt: Text<1, 12000>,
     agent: Line,
+    /// Empty means the agent's model.
+    #[serde(default)]
+    model: Line,
     #[serde(default)]
     room: Line,
     #[serde(default = "utc")]
@@ -231,9 +234,11 @@ fn save(ctx: &Ctx, p: Save) -> Result<Entry> {
     let leads = room.as_ref().is_some_and(|room| room.text("lead") == agent.id);
     valid(!p.lead_job || leads, "The room lead changed. Review the current lead before setting up this job.")?;
     check_times(&p)?;
+    let known = p.model.is_empty() || ctx.config.models().iter().any(|model| *model == *p.model);
+    valid(known, "Choose a model that is available.")?;
     let days: BTreeSet<i64> = p.days.iter().copied().collect();
     let mut data = json!({
-        "name": p.name, "prompt": p.prompt, "agent": p.agent, "room": p.room, "zone": p.zone,
+        "name": p.name, "prompt": p.prompt, "agent": p.agent, "model": p.model, "room": p.room, "zone": p.zone,
         "frequency": p.frequency, "at": p.at, "onDate": p.on_date, "interval": p.interval, "endHour": p.end_hour.0,
         "days": days, "monthDay": p.month_day.0, "enabled": p.enabled, "away": p.away,
         "notify": p.notify && room.is_none(), "skipWeekends": p.skip_weekends, "leadJob": p.lead_job, "ask": p.ask,

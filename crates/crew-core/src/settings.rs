@@ -111,6 +111,8 @@ const MEMBER: Fields = &[
     ("panelWidth", Range(280, 1200), N(381)),
     ("listWidth", Range(190, 480), N(248)),
     ("fileView", One(&["Grid", "List"]), S("Grid")),
+    // The model last picked for a chat. A new chat starts with it.
+    ("lastModel", Text(0, 200), S("")),
     ("workingFiles", Flag, B(false)),
     ("collapsed", Flag, B(false)),
     ("read", Other(marks), J(|| json!({}))),
