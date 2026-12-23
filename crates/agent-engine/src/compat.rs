@@ -274,6 +274,10 @@ impl Provider for Compat {
             ))
         };
         let mut out: Vec<ModelInfo> = models.iter().filter_map(info).collect();
+        // Agents work through tools. OpenRouter lists many models that take none.
+        if self.flavor == Flavor::OpenRouter {
+            out.retain(|model| model.tools);
+        }
         out.sort_by(|a, b| a.model.cmp(&b.model));
         Ok(out)
     }

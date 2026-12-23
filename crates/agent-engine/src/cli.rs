@@ -5,7 +5,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -48,7 +49,7 @@ pub enum Program {
 impl Program {
     pub const ALL: [Self; 4] = [Self::ClaudeCode, Self::Codex, Self::GeminiCli, Self::OpenCode];
 
-    fn command(self) -> &'static str {
+    pub fn command(self) -> &'static str {
         match self {
             Self::ClaudeCode => "claude",
             Self::Codex => "codex",
@@ -57,7 +58,8 @@ impl Program {
         }
     }
 
-    fn sign_in(self) -> &'static str {
+    /// What the person types in Terminal to sign in. Mercury never runs it.
+    pub fn sign_in(self) -> &'static str {
         match self {
             Self::ClaudeCode => "claude auth login",
             Self::Codex => "codex login",
@@ -130,6 +132,8 @@ pub struct Cli {
     root: PathBuf,
     /// Codex only: its model list with every tool removed.
     catalog: OnceCell<Value>,
+    /// Told what the program says about the limits of its plan.
+    report: Option<Arc<dyn Fn(Window) + Send + Sync>>,
 }
 
 struct Job {
@@ -257,7 +261,24 @@ impl Cli {
     pub fn new(name: &str, program: Program, places: Vec<PathBuf>, root: &Path) -> Option<Self> {
         let binary = find(program, &places)?;
         clear_old_runs(root);
-        Some(Self { name: name.into(), program, binary, places, root: root.into(), catalog: OnceCell::new() })
+        Some(Self { name: name.into(), program, binary, places, root: root.into(), catalog: OnceCell::new(), report: None })
+    }
+
+    pub fn reporting(mut self, report: Arc<dyn Fn(Window) + Send + Sync>) -> Self {
+        self.report = Some(report);
+        self
+    }
+
+    /// The first line of `--version`, when the program answers it.
+    pub async fn version(&self) -> Option<String> {
+        let (code, out) = self.lookup(&["--version"], "").await.ok()?;
+        let line: String = out.lines().next()?.trim().chars().take(60).collect();
+        (code == Some(0) && !line.is_empty()).then_some(line)
+    }
+
+    /// Whether this failure means the program is too old to be used.
+    pub(crate) fn outdated(&self, error: &EngineError) -> bool {
+        *error == self.unlisted()
     }
 
     fn fail(&self, message: impl Into<String>, retryable: bool) -> EngineError {
@@ -279,6 +300,9 @@ impl Cli {
         let said = |words: &[&str]| words.iter().any(|word| lower.contains(word));
         if said(&["401", "unauthorized", "not logged in", "authentication_failed", "set an auth method", "/login", "oauth token"]) {
             return self.signed_out();
+        }
+        if said(&["usage limit", "hit your limit"]) {
+            return EngineError::UsedUp { provider: self.name.clone(), window: String::new(), resets_at: None };
         }
         self.fail(if message.trim().is_empty() { "it stopped without an answer" } else { message }, false)
     }
@@ -658,10 +682,22 @@ impl Cli {
                 "system" if event["subtype"] == "api_retry" && event["error"] == "authentication_failed" => {
                     return Said::Failed(self.signed_out());
                 }
-                "rate_limit_event" if event["rate_limit_info"]["status"] == "rejected" => {
-                    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
-                    let seconds = u(&event["rate_limit_info"]["resetsAt"]).saturating_sub(now).max(1);
-                    return Said::Failed(EngineError::RateLimited { provider: self.name.clone(), seconds });
+                "rate_limit_event" => {
+                    let info = &event["rate_limit_info"];
+                    let window = Window {
+                        name: info["rateLimitType"].as_str().unwrap_or_default().into(),
+                        used: info["utilization"].as_f64().filter(|used| (0.0..=1.0).contains(used)),
+                        resets_at: info["resetsAt"].as_u64().filter(|at| *at > 0),
+                        out: info["status"] == "rejected",
+                        seen: 0,
+                    };
+                    if let Some(report) = &self.report {
+                        report(window.clone());
+                    }
+                    if window.out {
+                        let (provider, resets_at) = (self.name.clone(), window.resets_at);
+                        return Said::Failed(EngineError::UsedUp { provider, window: window.name, resets_at });
+                    }
                 }
                 "stream_event" => {
                     let delta = &event["event"]["delta"];

@@ -292,7 +292,7 @@ async fn failures_are_told_apart() {
     assert_eq!(case("gemini", Program::GeminiCli, json!({}), 41).await, sign_in("gemini", "gemini"));
 
     let limit = json!({ "type": "rate_limit_event", "rate_limit_info": { "status": "rejected", "resetsAt": 4_000_000_000u64 } });
-    assert!(matches!(case("claude", Program::ClaudeCode, limit, 1).await, EngineError::RateLimited { seconds: 1000.., .. }));
+    assert!(matches!(case("claude", Program::ClaudeCode, limit, 1).await, EngineError::UsedUp { resets_at: Some(4_000_000_000), .. }));
     let failed = json!({ "type": "error", "error": { "name": "UnknownError", "data": { "message": "Model is gone" } } });
     assert!(case("opencode", Program::OpenCode, failed, 0).await.to_string().contains("Model is gone"));
     // Ending without a result is a failure even with a clean exit.

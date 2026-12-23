@@ -144,6 +144,25 @@ pub enum Delta {
     Thinking(String),
 }
 
+/// What a program said about one limit of the plan behind it. Nothing in it is worked out here.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Window {
+    /// The program's own name for the limit, such as `five_hour`. Empty when it gave none.
+    pub name: String,
+    /// The share used, from 0 to 1, only when the program said it.
+    #[serde(default)]
+    pub used: Option<f64>,
+    /// Seconds since 1970, only when the program said it.
+    #[serde(default)]
+    pub resets_at: Option<u64>,
+    /// The limit is reached.
+    #[serde(default)]
+    pub out: bool,
+    /// When the program said this, in seconds since 1970.
+    #[serde(default)]
+    pub seen: u64,
+}
+
 /// Failures are shown to the person as written. There is no silent fallback to another model.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum EngineError {
@@ -158,6 +177,9 @@ pub enum EngineError {
     Unreachable { provider: String },
     #[error("{provider} is limiting requests. Try again in {}.", span(*seconds))]
     RateLimited { provider: String, seconds: u64 },
+    /// The plan behind a program is used up. The time is only one the program reported.
+    #[error("{}", used_up(provider, *resets_at))]
+    UsedUp { provider: String, window: String, resets_at: Option<u64> },
     #[error("{provider} does not offer {model}. Choose another model.")]
     UnknownModel { provider: String, model: String },
     #[error("{provider} returned an error: {message}.")]
@@ -178,6 +200,12 @@ pub enum EngineError {
     NotWaiting,
     #[error("Stopped.")]
     Cancelled,
+}
+
+fn used_up(provider: &str, resets_at: Option<u64>) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_secs());
+    let back = resets_at.filter(|at| *at > now).map(|at| format!(" Try again in {}.", span(at - now)));
+    format!("{provider} has reached a limit of your plan.{}", back.unwrap_or_default())
 }
 
 fn span(seconds: u64) -> String {

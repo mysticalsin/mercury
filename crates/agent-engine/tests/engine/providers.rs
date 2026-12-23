@@ -647,9 +647,11 @@ async fn models_are_listed_from_each_provider() {
     assert_eq!(list(studio()).await.len(), 2, "older versions are read through /v1/models");
 
     mock.on("/key", [ok("{}"), fail(401, r#"{"error":{"message":"Missing Authentication header","code":401}}"#)]);
-    mock.on("/models", [ok(json!({ "data": [{ "id": "a/b", "supported_parameters": ["max_tokens"], "architecture": { "input_modalities": ["text", "image"] } }] }).to_string())]);
+    mock.on("/models", [ok(json!({ "data": [{ "id": "a/b", "supported_parameters": ["max_tokens"], "architecture": { "input_modalities": ["text", "image"] } },
+        { "id": "c/d", "supported_parameters": ["tools"], "architecture": { "input_modalities": ["text"] } }] }).to_string())]);
     let router = || Box::new(Compat::new("OpenRouter", &mock.url, Some(KEY.into()), Flavor::OpenRouter).unwrap());
-    assert_eq!(list(router()).await, [row("OpenRouter · a/b", true, false, true)]);
+    // a/b takes no tools, so an agent could not work with it.
+    assert_eq!(list(router()).await, [row("OpenRouter · c/d", true, true, false)]);
     assert_eq!(router().models().await, Err(EngineError::Auth { provider: "OpenRouter".into() }), "its list is public");
 }
 
