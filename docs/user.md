@@ -33,6 +33,10 @@ they change anything.
 - **Mercury mind:** your notes, meetings, tasks, mind graph, automations and connections.
 - **Approvals:** when an agent wants to change or send something, read the card. It shows exactly what will
   happen. Say no if you are unsure. File changes and sends wait 5 seconds with Undo. Agents do not run commands.
+- **Agent browsers:** open the Browser panel beside an agent with "Browser" ticked. It can open websites and fill
+  them in; you see what it is doing, press "Open browser" to watch, and "Take over" to do a step yourself while it
+  waits. It asks before it types (under "Ask me first") and always before it sends, buys or deletes. Sign in
+  yourself when it asks. Settings, Privacy lists the sites each agent stays signed in to.
 - **Something broke:** press the bug button. "Save diagnostics" makes a zip on your Mac to give to IT. Nothing is
   sent by itself.
 

@@ -148,6 +148,8 @@ pub struct Tool {
     pub run: ToolRun,
     /// The app or computer a call goes to, for the record of actions.
     pub to: String,
+    /// Where one call goes, when only its arguments say.
+    pub aim: Option<fn(&Value) -> Option<String>>,
     /// An approved call can leave this computer, so it waits a few seconds and can be undone.
     pub outward: bool,
     /// Its result can carry words from elsewhere. Reading it ends what was allowed for the chat.
@@ -155,7 +157,12 @@ pub struct Tool {
     /// Looks at what one call would really do. A tool that has this never runs without a yes,
     /// or a rule, for exactly that.
     pub exact: Option<Look>,
+    /// How risky this very call is, where that depends on what it would do. Without it, the
+    /// definition's risk. A call weighed as one that may run alone needs no yes for its [`Exact`].
+    pub weigh: Option<Weigh>,
 }
+
+pub type Weigh = Arc<dyn Fn(&Ctx, &Entry, &Value) -> Risk + Send + Sync>;
 
 pub type Look = Arc<dyn Fn(&Ctx, &Entry, &Value) -> Result<Exact> + Send + Sync>;
 
@@ -185,10 +192,12 @@ impl Tool {
             label: label.into(),
             bound: String::new(),
             to: String::new(),
+            aim: None,
             run: Arc::new(move |ctx, input| Box::pin(run(ctx, input))),
             outward: false,
             outside: true,
             exact: None,
+            weigh: None,
         }
     }
 }
@@ -266,6 +275,7 @@ pub static MODULES: &[&Module] = &[
     &crate::invoices::MODULE,
     &crate::mail::MODULE,
     &crate::computer::MODULE,
+    &crate::browser_tools::MODULE,
     &crate::todos::MODULE,
     &crate::revenue::MODULE,
     &crate::plans::MODULE,

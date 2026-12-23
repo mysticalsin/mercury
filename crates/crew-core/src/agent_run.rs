@@ -84,6 +84,10 @@ fn verdict(permission: &str, risk: Risk) -> Verdict {
     }
 }
 
+fn risk(ctx: &Ctx, job: &Entry, tool: &Tool, input: &Value) -> Risk {
+    tool.weigh.as_ref().map_or(tool.spec.risk, |weigh| weigh(ctx, job, input))
+}
+
 /// Keeps the run on the job and shows the call that waits for a decision.
 pub fn ask_approval(ctx: &Ctx, job: &mut Entry, call: &ToolCall, system: &str, transcript: Transcript) -> Result<Next> {
     let agent = ctx.get(job.text("agent"), "agent")?;
@@ -91,9 +95,10 @@ pub fn ask_approval(ctx: &Ctx, job: &mut Entry, call: &ToolCall, system: &str, t
     let tool = tool.ok_or_else(|| Error::new(422, "This tool is no longer available to the agent."))?;
     let exact = look(ctx, job, &tool, &call.input)?;
     // The yes holds for this definition of the tool, and for what the call would do now.
+    let to = tool.aim.and_then(|aim| aim(&call.input)).unwrap_or_else(|| tool.to.clone());
     job.set(
         "modelCall",
-        json!({"id": call.id, "name": call.name, "pin": promise(&tool, exact.as_ref()), "to": tool.to}),
+        json!({"id": call.id, "name": call.name, "pin": promise(&tool, exact.as_ref()), "to": to}),
     );
     let offer = computer::may_grant(ctx, job);
     let chat = offer && exact.as_ref().is_some_and(|e| e.chat);
@@ -297,20 +302,22 @@ impl Host {
         let input = call.input.clone();
         // The last look before the effect: what was allowed, by a yes or a rule, and what the
         // call reads from elsewhere.
-        let pin = self
+        let (pin, weight) = self
             .with_job(move |ctx, job, _| {
                 let exact = look(ctx, job, &shown, &input)?;
                 let now = promise(&shown, exact.as_ref());
+                let weight = risk(ctx, job, &shown, &input);
+                let free = shown.weigh.is_some() && matches!(verdict(job.text("permission"), weight), Verdict::Run);
                 require(seen.as_ref().is_none_or(|seen| *seen == now), 409, apps::CHANGED)?;
                 if let Some(exact) = &exact {
-                    let allowed = seen.is_some() || computer::covers(ctx, job, exact)?;
+                    let allowed = seen.is_some() || free || computer::covers(ctx, job, exact)?;
                     require(allowed, 409, "This changed since it was allowed. Call it again to ask the person.")?;
                 }
                 let pin = exact.map(|exact| exact.pin);
                 if shown.outside {
                     computer::outside(ctx, job, pin.as_deref())?;
                 }
-                Ok(pin)
+                Ok((pin, weight))
             })
             .await?;
         let agent = self.with_job(|_, _, scope| Ok(scope.agent.id.clone())).await?;
@@ -320,15 +327,20 @@ impl Host {
             actor: self.owner.clone(),
             job: self.job.clone(),
             agent,
-            writes: tool.spec.risk != Risk::Read,
+            writes: weight != Risk::Read,
             approved,
             pin,
         };
         let ToolOutput { text, citations, artifacts } = (tool.run)(context, call.input.clone()).await?;
+        // Words from files, apps or the computer. A browser notes the websites it reads itself.
+        let private = tool.outside && tool.weigh.is_none();
         let mut removed = 0;
         let content = screened(&text, &mut removed);
         self.with_job(move |ctx, job, _| {
             step(job, &tool.label, "Tool");
+            if private {
+                job.set("readPrivate", true);
+            }
             for citation in citations {
                 if !job.items("citations").iter().any(|known| known["id"] == citation["id"]) {
                     job.push("citations", citation);
@@ -423,7 +435,7 @@ impl ToolHost for Host {
             let tools = offered(ctx, job, &scope.agent)?;
             let tool = tools.iter().find(|tool| tool.spec.name == name);
             let tool = tool.ok_or_else(|| Error::new(422, "This tool is no longer available."))?;
-            let verdict = verdict(job.text("permission"), tool.spec.risk);
+            let verdict = verdict(job.text("permission"), risk(ctx, job, tool, &input));
             if matches!(verdict, Verdict::Refuse(_)) {
                 return Ok(verdict);
             }

@@ -13,6 +13,7 @@ pub mod attention;
 pub mod backup;
 pub mod brain;
 pub mod brain_mcp;
+pub mod browser_tools;
 pub mod browsing;
 pub mod catalog;
 pub mod computer;

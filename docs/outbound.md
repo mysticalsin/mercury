@@ -82,7 +82,7 @@ Mercury shows the address and asks. The sign-in page is `/settings` at the same 
 | What | Triggered by | Sent | Hosts |
 |---|---|---|---|
 | Reading a public page | A person reading or watching a website, an agent asked to read one, on schedule for watched pages | A GET with the address and the agent name `MercuryLocal/1.0`. No cookies, no sign-in | Any public `https` host |
-| Agent browser window (off while on-device only is on) | Opening a page for an agent | What a browser sends | Any public `http` or `https` host. Private and local addresses are refused |
+| Agent browser window (off while on-device only is on) | The person, who opens an address in it; or an agent with Browser on, in its owner's own private chat | What a browser sends, with that agent's own cookies. An agent types and sends only as [security.md](security.md) describes | The person: any public `http` or `https` host. An agent opens `https` websites only, within the websites the workspace allows. Private, local and numeric addresses are refused to agents |
 | Links you open | A click | Your default browser does it | Any |
 
 Addresses typed by a person or built from them appear in the source as `{url}`, `{raw}`, `{value}`, `{host}`,

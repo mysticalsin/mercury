@@ -9,6 +9,8 @@ use axum::Router;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use clap::Args;
+pub use crew_core::browser_tools::{Answer, Pages};
+use crew_core::browser_tools::Browser;
 use crew_core::tool_protocol::endpoint;
 use crew_core::web::validate_address;
 use crew_core::{Config, Error, Result, model_status, valid, vault_id, workspaces};
@@ -116,6 +118,7 @@ impl Flags {
             notebook: None,
             text_reader: None,
             apps: Default::default(),
+            browser: Default::default(),
             commands: false,
             partial: Default::default(),
         })
@@ -220,6 +223,14 @@ impl Mercury {
     fn damaged(app: Router, token: String) -> Self {
         let providers = Providers::new(|| Err("The workspace is not open.".into()));
         Self { app, state: None, providers, voice: None, token }
+    }
+
+    /// Gives agents a browser of their own, in windows the host opens.
+    pub fn with_browser(self, pages: Arc<dyn Pages>) -> Self {
+        if let Some(state) = &self.state {
+            let _ = state.store.config.browser.set(Browser::new(pages));
+        }
+        self
     }
 
     pub fn token(&self) -> &str {

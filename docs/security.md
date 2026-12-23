@@ -73,6 +73,38 @@ profiles, editor settings, login items and other files that run by themselves, p
 files directly in the home folder, in its settings folders or in system folders. It does not write through links.
 The old version is kept for "Undo change". The full rules are in [CONTRACTS.md](rebuild/CONTRACTS.md).
 
+## Agent browsers
+
+Each agent has a browser window of its own, with cookies and sign-ins that no other agent and no other browser
+shares. An agent uses it only when it is private, has "Browser" ticked, works in its owner's own private chat and
+on-device only is off.
+
+| An agent | Read only | Ask me first | Just do it |
+|---|---|---|---|
+| Opens, reads, scrolls, goes back, follows a link | runs | runs | runs |
+| Types, chooses, presses any other control | refused | asks | runs |
+| Sends a form, or presses what reads as send, buy, pay, delete, publish or confirm (or has no name) | refused | asks | asks |
+
+- The card shows the website, the control's own words, where a form goes and every value in it. A yes holds only
+  while the control and the values stay as shown.
+- Once a run has read notes, Brain items, files, connected apps or the Mac, opening an address the person did not
+  write, and typing, ask at every level that may do them. The same holds after a page of one website was read,
+  for an address on another website and for typing there. Later turns of the same chat keep this.
+- A button that shows or is called one of those words, or sits in a dialog, asks. Choosing, typing and ticking
+  never send a form: the sending is held back.
+- While an agent drives, its window loads `https` pages of the workspace's websites only. Before a link is pressed,
+  and after a page loads, a name that leads to this Mac or the local network is refused.
+- Agents never type passwords, codes, card or bank numbers, and do not see what such a field holds. At a sign-in
+  the agent stops and the person signs in themselves, or says to go on without it.
+- The record has one row for each step that reaches a website: the website and the step, never typed text.
+- Downloads, uploads, camera, microphone and location requests are refused.
+- What a page says is screened like any other outside text.
+
+Limits: the words a control shows are the page's own, and a website can run anything when something on it is
+pressed or a link is followed. Mercury sees the main document only, not frames from other sites or closed
+components. A page that sends a form later, on a timer, is not held back. A redirect or script can contact a
+public name that leads inside the local network before the page is closed unread. The browser data of an agent stays until "Clear browser data" or "Sign out".
+
 ## Hover
 
 Hover controls other apps. It is off until the person turns it on, asks before every click and keystroke, and
