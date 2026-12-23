@@ -317,6 +317,7 @@ impl Run<'_> {
                     x_page: f.x_page.clone(),
                     field_values: f.field_values.clone(),
                     field_digest: f.field_digest.clone(),
+                    whole_digest: f.whole_digest.clone(),
                     visual_digest: f.visual_digest.clone(),
                     restricted: f.restricted,
                     previous_click_removed: f.previous_click_removed,

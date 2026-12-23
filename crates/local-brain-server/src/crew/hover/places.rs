@@ -13,6 +13,7 @@ pub const PRIVATE: &str = "Hover never reads or controls password managers, priv
 pub const SECRET: &str = "Hover never types into password, code or card fields.";
 const TERMINAL: &str = "Hover never reads or types into a terminal, a script editor or a code editor with a terminal in it.";
 const UNKNOWN: &str = "Hover cannot tell what this app is, so nothing was read.";
+pub const BANKING: &str = "Hover never reads or controls banking, payment or brokerage apps and pages.";
 
 const MERCURY: &str = "dev.rain.mercury";
 /// Notes is here because an unlocked locked note looks like any other, so none of them is read.
@@ -68,6 +69,106 @@ static SECRET_FIELD: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .expect("pattern")
 });
+/// Web apps added to the Dock by Safari, or installed from Chrome, Edge, Brave or Chromium. They
+/// show web pages under a bundle id of their own.
+static WEB_APP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:com\.apple\.safari\.webapp|(?:com\.google\.chrome|org\.chromium\.chromium|com\.microsoft\.edgemac|com\.brave\.browser)(?:\.(?:beta|dev|canary|nightly))?\.app)\.")
+        .expect("pattern")
+});
+/// Banking, payment, trading and wallet apps. No list of them is complete.
+static BANK_BUNDLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)(?:^|[.\-])(?:bank|banque|banco|kraken|futu)|banking|paypal|venmo|revolut|transferwise|\.n26\.|",
+        r"coinbase|binance|robinhood|wealthsimple|questrade|^com\.metaquotes\.|tradingview|thinkorswim|interactivebrokers|",
+        r"webull|moomoo|ledger\.live|^io\.trezor|exodus|quicken|moneymoney|banktivity|^com\.apple\.passbook$|",
+        r"bankofamerica|^com\.chase\.|wellsfargo|capitalone|tdbank|royalbank|scotiabank|desjardins|tangerine|",
+        r"barclays|lloyds|natwest|monzo|starlingbank|hsbc|santander|boursorama|boursobank|bnpparibas|societegenerale|",
+        r"creditagricole|creditmutuel|itau|bradesco|nubank|bancolombia|davivienda|nequi|vietcombank|techcombank|mbbank",
+    ))
+    .expect("pattern")
+});
+/// How pages of online banking name themselves.
+static BANK_TITLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)\b(?:online|internet|mobile|web|telephone)[ -]?banking\b|\be-?banking\b|\bnet ?banking\b|",
+        r"banque (?:en ligne|à distance)|\bacc[eè]sd\b|banco (?:online|en l[ií]nea)|",
+        r"banca (?:online|en l[ií]nea|por internet|virtual|m[oó]vil)|sucursal virtual|",
+        r"ng[aâ]n h[aà]ng (?:tr[uự]c tuy[eế]n|[đd]i[eệ]n t[uử]|s[oố]\b)",
+    ))
+    .expect("pattern")
+});
+/// The same in the host and path of an address, lower case.
+static BANK_ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?:^|[^a-z])(?:online|internet|mobile|web|net|e|i)[-_.]?banking|(?:^|\.)banking\.|banque[-_]?en[-_]?ligne|",
+        r"banca[-_]?(?:online|en[-_]?linea|por[-_]?internet|virtual)|banco[-_]?(?:online|en[-_]?linea)|",
+        r"sucursal[-_]?virtual|ngan[-_]?hang[-_]?(?:truc[-_]?tuyen|dien[-_]?tu)",
+    ))
+    .expect("pattern")
+});
+/// Sites of banks, payment services and brokers, with their subdomains. No list is complete.
+const BANKS: &[&str] = &[
+    // Endings only banks can register.
+    "bank", "b.br", "bnpparibas", "barclays", "sbi",
+    // Payments, transfers, brokers and crypto, worldwide.
+    "paypal.com", "venmo.com", "cash.app", "wise.com", "revolut.com", "n26.com", "dashboard.stripe.com",
+    "checkout.stripe.com", "connect.stripe.com", "buy.stripe.com", "adyen.com", "payoneer.com", "skrill.com",
+    "neteller.com", "westernunion.com", "moneygram.com", "remitly.com", "worldremit.com", "xoom.com",
+    "pay.google.com", "payments.google.com", "wallet.google.com", "pay.amazon.com", "payments.amazon.com",
+    "card.apple.com", "klarna.com", "affirm.com", "afterpay.com", "alipay.com", "squareup.com",
+    "mercadopago.com", "mercadopago.com.br", "mercadopago.com.co", "coinbase.com", "binance.com", "kraken.com",
+    "crypto.com", "bitstamp.net", "gemini.com", "interactivebrokers.com", "interactivebrokers.ca", "ibkr.com",
+    "etoro.com", "home.saxo", "trading212.com", "degiro.com", "degiro.fr", "degiro.nl", "robinhood.com",
+    "webull.com", "moomoo.com", "tastytrade.com",
+    // Banks and brokers elsewhere.
+    "deutsche-bank.de", "commerzbank.de", "ing.com", "ing.de", "ing.fr", "rabobank.nl", "abnamro.nl", "ubs.com",
+    "bbva.com", "bbva.es", "bbva.mx", "caixabank.es", "unicredit.it", "intesasanpaolo.com", "nordea.com",
+    "standardchartered.com", "dbs.com", "dbs.com.sg", "ocbc.com", "uob.com.sg", "icicibank.com", "hdfcbank.com",
+    "sbi.co.in", "icbc.com.cn", "ccb.com", "boc.cn", "anz.com", "anz.com.au", "commbank.com.au",
+    "westpac.com.au", "nab.com.au", "santander.com", "hsbc.com",
+    // United States.
+    "bankofamerica.com", "chase.com", "wellsfargo.com", "citi.com", "citibank.com", "usbank.com", "pnc.com",
+    "truist.com", "capitalone.com", "americanexpress.com", "discover.com", "ally.com", "sofi.com", "chime.com",
+    "marcus.com", "navyfederal.org", "usaa.com", "regions.com", "citizensbank.com", "53.com", "key.com",
+    "mtb.com", "huntington.com", "synchrony.com", "synchronybank.com", "brex.com", "schwab.com", "fidelity.com",
+    "vanguard.com", "etrade.com", "tdameritrade.com", "merrilledge.com", "ml.com", "wealthfront.com",
+    "betterment.com", "morganstanley.com", "morganstanleyclientserv.com",
+    // Canada.
+    "rbc.com", "rbcroyalbank.com", "royalbank.com", "rbcdirectinvesting.com", "td.com", "tdbank.com",
+    "tdcanadatrust.com", "scotiabank.com", "scotiaitrade.com", "bmo.com", "bmoharris.com", "bmoinvestorline.com",
+    "cibc.com", "nbc.ca", "bnc.ca", "nbdb.ca", "desjardins.com", "disnat.com", "tangerine.ca", "simplii.com",
+    "eqbank.ca", "laurentianbank.ca", "banquelaurentienne.ca", "atb.com", "vancity.com", "meridiancu.ca",
+    "interac.ca", "wealthsimple.com", "questrade.com", "pcfinancial.ca", "manulifebank.ca", "hsbc.ca",
+    "fidelity.ca",
+    // United Kingdom.
+    "hsbc.co.uk", "barclays.co.uk", "barclays.com", "barclaycard.co.uk", "lloydsbank.com", "lloydsbank.co.uk",
+    "halifax.co.uk", "halifax-online.co.uk", "bankofscotland.co.uk", "natwest.com", "rbs.co.uk",
+    "santander.co.uk", "nationwide.co.uk", "tsb.co.uk", "monzo.com", "starlingbank.com", "metrobankonline.co.uk",
+    "co-operativebank.co.uk", "firstdirect.com", "virginmoney.com", "hl.co.uk", "ajbell.co.uk", "freetrade.io",
+    "fidelity.co.uk", "vanguardinvestor.co.uk",
+    // France.
+    "hellobank.fr", "sg.fr", "societegenerale.fr", "societegenerale.com", "credit-agricole.fr",
+    "credit-agricole.com", "creditmutuel.fr", "cic.fr", "banquepopulaire.fr", "caisse-epargne.fr",
+    "labanquepostale.fr", "boursorama.com", "boursobank.com", "fortuneo.fr", "lcl.fr", "lcl.com", "hsbc.fr",
+    "ccf.fr", "monabanq.com", "bforbank.com", "qonto.com", "lydia-app.com", "sumeria.eu",
+    // Brazil.
+    "itau.com.br", "bradesco.com.br", "bb.com.br", "caixa.gov.br", "santander.com.br", "nubank.com.br",
+    "bancointer.com.br", "inter.co", "c6bank.com.br", "btgpactual.com", "xpi.com.br", "rico.com.vc",
+    "clear.com.br", "safra.com.br", "sicoob.com.br", "sicredi.com.br", "banrisul.com.br", "picpay.com",
+    "pagseguro.uol.com.br", "pagbank.com.br", "neon.com.br",
+    // Vietnam.
+    "vietcombank.com.vn", "vietinbank.vn", "bidv.com.vn", "bidv.vn", "agribank.com.vn", "techcombank.com",
+    "techcombank.com.vn", "mbbank.com.vn", "acb.com.vn", "vpbank.com.vn", "sacombank.com", "sacombank.com.vn",
+    "tpb.vn", "vib.com.vn", "hdbank.com.vn", "shb.com.vn", "ocb.com.vn", "msb.com.vn", "seabank.com.vn",
+    "eximbank.com.vn", "momo.vn", "zalopay.vn", "vnpay.vn", "ssi.com.vn", "vndirect.com.vn", "tcbs.com.vn",
+    "vps.com.vn",
+    // Colombia.
+    "bancolombia.com", "grupobancolombia.com", "transaccionesbancolombia.com", "valoresbancolombia.com",
+    "bancodebogota.com", "davivienda.com", "bbva.com.co", "bancodeoccidente.com.co", "bancopopular.com.co",
+    "avvillas.com.co", "scotiabankcolpatria.com", "colpatria.com", "bancocajasocial.com", "itau.co",
+    "nequi.com.co", "daviplata.com", "pse.com.co", "bancoagrario.gov.co", "bancofalabella.com.co",
+    "rappipay.co", "lulobank.com", "nu.com.co", "payulatam.com",
+];
 /// Hosts of password vaults on the web.
 const VAULTS: &[&str] = &[
     "1password.com", "1password.ca", "1password.eu", "bitwarden.com", "bitwarden.eu", "lastpass.com",
@@ -86,7 +187,12 @@ pub fn is_mercury(app: &AppIdentity) -> bool {
 }
 
 pub fn is_browser(app: &AppIdentity) -> bool {
-    app.web || KNOWN_BROWSER.is_match(&app.bundle) || OTHER_BROWSER.is_match(&app.bundle)
+    app.web || [&KNOWN_BROWSER, &WEB_APP, &OTHER_BROWSER].iter().any(|known| known.is_match(&app.bundle))
+}
+
+/// Whether the host is one of these sites or lies under one.
+fn under(host: &str, sites: &[&str]) -> bool {
+    sites.iter().any(|v| host == *v || host.strip_suffix(v).is_some_and(|sub| sub.ends_with('.')))
 }
 
 /// Whether Hover may read a window of this app with this title.
@@ -102,10 +208,11 @@ pub fn admit(app: &AppIdentity, title: &str) -> Result<()> {
             && !guard::browser_private_window(&window),
         PRIVATE
     );
+    ensure!(!BANK_BUNDLE.is_match(&app.bundle), BANKING);
     ensure!(!(app.bundle.eq_ignore_ascii_case(SETTINGS) && PASSWORD_PANE.is_match(title)), PRIVATE);
     if is_browser(app) {
         ensure!(
-            KNOWN_BROWSER.is_match(&app.bundle),
+            KNOWN_BROWSER.is_match(&app.bundle) || WEB_APP.is_match(&app.bundle),
             "Hover does not know this browser well enough to tell a private window, so it does not read it."
         );
         let language = app.language.get(..2).unwrap_or_default().to_ascii_lowercase();
@@ -114,6 +221,7 @@ pub fn admit(app: &AppIdentity, title: &str) -> Result<()> {
             "Hover can tell a private window only in English, French, Portuguese and Spanish, so it does not read this browser."
         );
         ensure!(!PRIVATE_TITLE.is_match(title), PRIVATE);
+        ensure!(!BANK_TITLE.is_match(title), BANKING);
     }
     // Mercury's own page open in a browser holds the approval buttons.
     if is_browser(app) || reflexdesk::navigation::is_browser(&app.app) {
@@ -128,7 +236,10 @@ pub fn admit_page(address: &str) -> Result<()> {
     ensure!(page.is_some(), "Hover cannot tell which page this is, so nothing was read.");
     let page = page.expect("checked");
     let host = page.host_str().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
-    let vault = VAULTS.iter().any(|v| host == *v || host.strip_suffix(v).is_some_and(|sub| sub.ends_with('.')))
+    // The query is left out: a search for "online banking" is not a bank.
+    let place = format!("{host}{}", page.path().to_ascii_lowercase());
+    ensure!(!under(&host, BANKS) && !BANK_ADDRESS.is_match(&place), BANKING);
+    let vault = under(&host, VAULTS)
         || (host.ends_with("icloud.com") && ["/passwords", "/keychain"].iter().any(|p| page.path().starts_with(p)))
         // A browser's own password pages.
         || (!matches!(page.scheme(), "http" | "https")
@@ -143,4 +254,72 @@ pub fn may_open(app: &str) -> Result<()> {
     ensure!(!TERMINAL_NAME.is_match(name), TERMINAL);
     ensure!(!PRIVATE_NAME.is_match(name), "Hover does not open password managers.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(bundle: &str) -> AppIdentity {
+        AppIdentity { pid: 1, app: "Sample".into(), bundle: bundle.into(), language: "en".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn banking_payment_and_brokerage_pages_are_not_read() {
+        for address in [
+            "https://www.paypal.com/myaccount/summary", "https://wise.com/home", "https://dashboard.stripe.com/payments",
+            "https://pay.google.com/gp/w/home", "https://secure.chase.com/web/auth/dashboard",
+            "https://www.bankofamerica.com/", "https://client.schwab.com/app", "https://www.interactivebrokers.com/sso",
+            "https://mabanque.bnpparibas/fr/connexion", "https://particuliers.sg.fr/", "https://www.credit-agricole.fr/ca-paris/",
+            "https://www1.royalbank.com/sgw1/olb", "https://easyweb.td.com/", "https://accesd.mouv.desjardins.com/",
+            "https://www.itau.com.br/", "https://meu.bank.b.br/", "https://app.nubank.com.br/",
+            "https://vcbdigibank.vietcombank.com.vn/", "https://online.mbbank.com.vn/",
+            "https://sucursalpersonas.transaccionesbancolombia.com/", "https://virtual.davivienda.com/",
+            "https://www.barclays.co.uk/", "https://online.lloydsbank.co.uk/", "https://app.monzo.com/",
+            "https://ebanking.example.ch/", "https://www.example-credit-union.org/online-banking/login",
+            "https://banking.example.de/", "https://www.example.bank/accounts",
+        ] {
+            assert!(admit_page(address).is_err(), "{address}");
+        }
+        for address in [
+            "https://example.com/", "https://docs.stripe.com/api", "https://www.google.com/search?q=online+banking",
+            "https://www.rbcx.example/", "https://notchase.com/", "https://en.wikipedia.org/wiki/River_bank",
+        ] {
+            assert!(admit_page(address).is_ok(), "{address}");
+        }
+        let safari = AppIdentity { web: true, ..app("com.apple.Safari") };
+        for title in [
+            "Online Banking - Sign in", "Sign in to Internet Banking", "NetBanking", "Banque en ligne : connexion",
+            "AccèsD | Desjardins", "Internet Banking Itaú", "Sucursal Virtual Personas", "Banca en línea",
+            "Banco online", "Ngân hàng trực tuyến",
+        ] {
+            assert!(admit(&safari, title).is_err(), "{title}");
+        }
+        assert!(admit(&safari, "The history of banks").is_ok());
+        for bundle in [
+            "com.paypal.PPClient", "com.chase.sig.Chase", "com.metaquotes.MetaTrader5", "com.ledger.live",
+            "com.tradingview.tradingviewapp.desktop", "br.com.bradesco.banking", "com.example.bank",
+        ] {
+            assert!(admit(&app(bundle), "Home").is_err(), "{bundle}");
+        }
+        for bundle in ["com.apple.TextEdit", "com.axosoft.gitkraken", "com.example.databank"] {
+            assert!(admit(&app(bundle), "Home").is_ok(), "{bundle}");
+        }
+    }
+
+    #[test]
+    fn web_apps_are_browsers_and_need_an_address() {
+        for bundle in [
+            "com.apple.Safari.WebApp.1F2E3D4C-0000-4000-8000-ABCDEF012345",
+            "com.google.Chrome.app.fmgjjmmmlfnkbppncabfkddbjimcfncm",
+            "com.google.Chrome.canary.app.fmgjjmmmlfnkbppncabfkddbjimcfncm",
+            "com.microsoft.edgemac.app.fmgjjmmmlfnkbppncabfkddbjimcfncm",
+            "com.brave.Browser.app.fmgjjmmmlfnkbppncabfkddbjimcfncm",
+        ] {
+            assert!(is_browser(&app(bundle)), "{bundle}");
+            assert!(admit(&app(bundle), "Inbox").is_ok(), "{bundle}");
+            assert!(admit(&app(bundle), "Mercury").is_err(), "{bundle}");
+        }
+        assert!(admit_page("").is_err());
+    }
 }
