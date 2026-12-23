@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use chrono::{DateTime, Utc};
+use crew_core::actions::{self, Act};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -947,7 +948,7 @@ pub async fn complete_oauth_callback(
         }
     }
 
-    change_connections(vault_root, |conns| {
+    let saved = change_connections(vault_root, |conns| {
     let access_sealed = seal_access(vault_root, provider, &access_token)?;
     let refresh_sealed = match refresh_token {
         // The refresh token goes only where the sign-in was completed.
@@ -979,7 +980,10 @@ pub async fn complete_oauth_callback(
     };
     conns.insert(provider.id().to_string(), rec.clone());
     Ok(rec)
-    })
+    })?;
+    let act = Act { kind: "sign-in", destination: provider.display_name(), outcome: "connected", ..Act::default() };
+    actions::noted(vault_root, &act);
+    Ok(saved)
 }
 
 async fn fetch_provider_identity(
@@ -1213,7 +1217,10 @@ pub fn disconnect_oauth_provider(
     delete_of_vault(vault_root, &format!("oauth_{}_access", provider.id()));
     delete_of_vault(vault_root, &format!("oauth_{}_refresh", provider.id()));
     conns.remove(provider.id());
-    save_all_connections(vault_root, &conns)
+    save_all_connections(vault_root, &conns)?;
+    let act = Act { kind: "disconnect", destination: provider.display_name(), outcome: "disconnected", ..Act::default() };
+    actions::noted(vault_root, &act);
+    Ok(())
 }
 
 /// Renders a polished Obsidian-dark HTML completion page for the loopback OAuth callback tab.

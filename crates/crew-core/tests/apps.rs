@@ -183,6 +183,33 @@ fn an_approval_shows_the_app_tool_and_arguments_and_runs_exactly_those() {
 }
 
 #[test]
+fn a_send_makes_a_row_and_nothing_leaves_when_the_row_cannot_be_written() {
+    let s = setup();
+    let asked = s.ask("delete_all", json!({"text": "Old notes"}));
+    s.c.respond(&asked, "approve", json!({})).unwrap();
+    s.c.settle(&asked);
+    let rows = |kind: &str| {
+        let sql = "SELECT COUNT(*) FROM action_record WHERE kind=?1 AND destination='Acme Desk'";
+        s.c.store.read(|db| Ok(db.query_row(sql, [kind], |r| r.get::<_, i64>(0))?)).unwrap()
+    };
+    // One before the call left and one for how it ended.
+    assert_eq!((rows("approval"), rows("send")), (1, 2));
+
+    s.c.script.replies.lock().unwrap().clear();
+    let again = s.ask("delete_all", json!({"text": "More"}));
+    s.c.sql(
+        "CREATE TRIGGER full BEFORE INSERT ON action_record WHEN NEW.kind='send' \
+         BEGIN SELECT RAISE(ABORT,'disk full'); END",
+        [],
+    );
+    s.c.respond(&again, "approve", json!({})).unwrap();
+    s.c.settle(&again);
+    assert_eq!(s.calls().len(), 1, "only the first call reached the app");
+    let (content, error) = s.result();
+    assert!(error && content.contains("record of actions"), "{content}");
+}
+
+#[test]
 fn an_approved_send_waits_and_can_be_undone() {
     let s = setup();
     let asked = s.ask("delete_all", json!({"text": "Old notes"}));

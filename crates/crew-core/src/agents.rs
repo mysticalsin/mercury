@@ -5,6 +5,7 @@ use rusqlite::params;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::actions;
 use crate::catalog::{self, Specialist};
 use crate::entry::Entry;
 use crate::error::{Error, Result, allow, require, valid};
@@ -246,9 +247,23 @@ pub fn change(ctx: &Ctx, id: &str, version: i64, changes: Map<String, Value>) ->
     }
     let mut data = serde_json::to_value(&spec)?;
     data.as_object_mut().and_then(|fields| fields.shift_remove("template"));
+    let protected = |agent: &Entry| (agent.text("permission").to_string(), agent.get("tools").clone());
+    let before = protected(&agent);
     agent.update(data);
     agent.scope = spec.scope.name().into();
     ctx.save_with_history(&mut agent)?;
+    let after = protected(&agent);
+    if before != after {
+        let act = actions::Act {
+            kind: "setting",
+            agent: agent.text("name"),
+            destination: "Agent permission and abilities",
+            decision: &after.0,
+            outcome: "changed",
+            ..actions::Act::default()
+        };
+        actions::add(ctx, &act)?;
+    }
     Ok(agent)
 }
 

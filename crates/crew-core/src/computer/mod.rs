@@ -19,6 +19,7 @@ use tokio::sync::oneshot;
 pub use allow::{covers, grant, may, may_grant, outside};
 pub use process::guard_port;
 
+use crate::actions::{self, Act};
 use crate::fields::parse;
 use crate::jobs::Target;
 use crate::module::{Action, Module, Tool, ToolContext, ToolOutput};
@@ -75,6 +76,7 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
         run_command,
     );
     run.exact = Some(Arc::new(look::command));
+    run.to = HERE.into();
     run.outward = true;
     let mut write = Tool::new(
         "change_file",
@@ -85,18 +87,38 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
         change_file,
     );
     write.exact = Some(Arc::new(look::file));
+    write.to = HERE.into();
     write.outward = true;
     // Only Mercury's own words come back.
     write.outside = false;
     Ok(vec![run, write])
 }
 
+const HERE: &str = "This Mac";
+
+/// The row written before a command or a change. Without it nothing is done.
+fn note(ctx: &Ctx, job: &Entry, kind: &str, approved: bool, input: &Value) -> Result<()> {
+    let act = Act {
+        kind,
+        agent: job.text("agentName"),
+        model: job.text("model"),
+        destination: HERE,
+        arguments: Some(input),
+        decision: if approved { "approved" } else { "allowed without asking" },
+        outcome: "started",
+        ..Act::default()
+    };
+    actions::add(ctx, &act)
+}
+
 async fn change_file(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     let allowed = ctx.pin.clone();
+    let approved = ctx.approved;
     ctx.edit(move |ctx, job, _| {
         // Looked at again here, right before the write.
         let change = look::Change::of(ctx, job, &input)?;
         require(allowed.as_deref() == Some(change.pin.as_str()), 409, CHANGED)?;
+        note(ctx, job, "file change", approved, &input)?;
         let copy = keep(&database(ctx)?, change.old.as_deref())?;
         change.write()?;
         allow::changed(ctx, &change.target)?;
@@ -128,6 +150,9 @@ fn undo_change(ctx: &Ctx, data: Value) -> Result<Value> {
     let mut change = ctx.own(&p.id, "change")?;
     valid(change.text("status") == "done", "This change was already undone.")?;
     let target = Path::new(change.text("target"));
+    let which = json!(change.text("target"));
+    let act = Act { kind: "file change", destination: HERE, arguments: Some(&which), decision: "undone", ..Act::default() };
+    actions::add(ctx, &act)?;
     look::undo(target, change.text("copy"), change.text("after"))?;
     allow::changed(ctx, target)?;
     let _ = std::fs::remove_file(change.text("copy"));
@@ -139,12 +164,14 @@ fn undo_change(ctx: &Ctx, data: Value) -> Result<Value> {
 async fn run_command(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     let allowed = ctx.pin.clone();
     let asked = input.clone();
+    let approved = ctx.approved;
     let (entry, spec, slot) = ctx
         .edit(move |ctx, job, _| {
             // Looked at again here, right before the start.
             let command = look::Command::of(ctx, job, &input)?;
             require(allowed.as_deref() == Some(command.pin.as_str()), 409, CHANGED)?;
             let slot = process::reserve(&database(ctx)?)?;
+            note(ctx, job, "command", approved, &input)?;
             let started = now();
             let fields = json!({
                 "job": job.id, "thread": job.text("thread"), "agent": job.text("agent"), "process": slot.key,
@@ -212,6 +239,10 @@ async fn record(
         store.edit(&workspace, &actor, |ctx| {
             let mut command = ctx.own(&id, "command")?;
             command.set("status", status).set("exit", json!(exit)).set("output", output).set("ended", now());
+            let end = Act { kind: "command", destination: HERE, outcome: status, ..Act::default() };
+            if let Err(error) = actions::add(ctx, &end) {
+                tracing::warn!("{error}");
+            }
             ctx.save(&mut command)
         })
     })

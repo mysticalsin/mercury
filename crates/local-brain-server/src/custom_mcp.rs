@@ -8,6 +8,7 @@ use app_directory::directory::bearer;
 use app_directory::http::{Http, Limits};
 use app_directory::mcp::Client;
 use chrono::Utc;
+use crew_core::actions::{self, Act};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -232,6 +233,8 @@ pub async fn add_custom_mcp_server(
     let mut list = load_stored(vault_root)?;
     list.push(server.clone());
     save_stored(vault_root, &list)?;
+    let act = Act { kind: "sign-in", destination: &server.url, outcome: "connected", ..Act::default() };
+    actions::noted(vault_root, &act);
     Ok(to_public(&server))
 }
 
@@ -239,6 +242,7 @@ pub fn delete_custom_mcp_server(vault_root: &Path, id: &str) -> Result<bool, Str
     let _alone = alone();
     let mut list = load_stored(vault_root)?;
     let before = list.len();
+    let gone = list.iter().find(|s| s.id == id).map(|s| s.url.clone()).unwrap_or_default();
     list.retain(|s| s.id != id);
     if list.len() == before {
         return Ok(false);
@@ -246,6 +250,8 @@ pub fn delete_custom_mcp_server(vault_root: &Path, id: &str) -> Result<bool, Str
     crate::keychain::delete_secret(&format!("custom_mcp_{id}"));
     crate::keychain::delete_secret(&format!("custom_mcp_{id}_url"));
     save_stored(vault_root, &list)?;
+    let act = Act { kind: "disconnect", destination: &gone, outcome: "disconnected", ..Act::default() };
+    actions::noted(vault_root, &act);
     Ok(true)
 }
 
@@ -282,6 +288,9 @@ pub async fn invoke_custom_mcp_tool(
         let tools = client.tools().await.map_err(|e| e.to_string())?;
         let tool = tools.iter().find(|t| t.name == tool_name).ok_or_else(|| format!("{} has no tool named {tool_name}.", server.name))?;
         let arguments = if arguments.is_null() { json!({}) } else { arguments };
+        // Written before the call leaves. Without it nothing is sent.
+        let act = Act { kind: "send", destination: &url, arguments: Some(&arguments), outcome: "started", ..Act::default() };
+        actions::outside(vault_root, &act).map_err(|error| error.message)?;
         client.call(tool, &arguments).await.map_err(|e| e.to_string())
     }
     .await;

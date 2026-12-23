@@ -163,7 +163,12 @@ impl Store {
         };
         store.migrate()?;
         // Also after a recovery, or a restore that was cut off right after the file was replaced.
-        if backup::runs_to_stop(&store.path) {
+        let restored = backup::runs_to_stop(&store.path);
+        // Without the hooks of an ordinary write: restored runs are not stopped yet.
+        if let Err(error) = store.transaction("BEGIN IMMEDIATE", |db| crate::actions::opened(db, restored)) {
+            tracing::error!("record of actions: {error}");
+        }
+        if restored {
             crate::jobs::stop_restored(&store)?;
             backup::runs_stopped(&store.path)?;
         }
@@ -264,6 +269,7 @@ impl Store {
         if result.is_err() && !db.is_autocommit() {
             db.execute_batch("ROLLBACK")?;
         }
+        crate::actions::ended(&db, result.is_ok());
         self.pool.lock().expect("pool").push(db);
         result
     }

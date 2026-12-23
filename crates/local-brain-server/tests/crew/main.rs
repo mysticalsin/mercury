@@ -3,6 +3,7 @@
 mod case;
 
 mod account_removal;
+mod actions;
 mod apps;
 mod backups;
 mod brain_client;

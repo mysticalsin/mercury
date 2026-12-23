@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
+use crew_core::actions::{self, Act};
 use reqwest::{Client, Response, StatusCode, Url};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -96,6 +97,8 @@ async fn sync_with(vault: &WorkspaceVault, provider: OAuthProvider, api: &Api) -
     let connection = |v: &WorkspaceVault| load_all_connections(v.root()).map(|mut all| all.remove(provider.id()));
     let last = connection(vault)?.and_then(|c| c.watermark);
     let known = account_items(vault, provider.id());
+    let act = Act { kind: "sync", destination: provider.display_name(), outcome: "started", ..Act::default() };
+    actions::outside(vault.root(), &act).map_err(|error| error.message)?;
     let mut fetched = Fetched { watermark: last.clone(), ..Default::default() };
     let read = match provider {
         OAuthProvider::GoogleGmail => gmail(api, last.as_deref(), &known, &mut fetched).await,

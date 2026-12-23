@@ -209,6 +209,20 @@ fn a_file_or_script_that_changes_after_the_card_asks_again() {
 }
 
 #[test]
+fn a_command_does_not_start_when_its_row_cannot_be_written() {
+    let d = Desk::new("Ask me first");
+    let job = d.ask(d.command(&["./build.sh"]));
+    d.c.sql(
+        "CREATE TRIGGER full BEFORE INSERT ON action_record WHEN NEW.kind='command' \
+         BEGIN SELECT RAISE(ABORT,'disk full'); END",
+        [],
+    );
+    d.approve(&job, "approve");
+    assert_eq!(d.ran(), 0, "{}", d.told());
+    assert!(d.told().contains("record of actions"), "{}", d.told());
+}
+
+#[test]
 fn a_script_swapped_between_the_approval_and_the_run_does_not_run() {
     let d = Desk::new("Ask me first");
     let job = d.ask(d.command(&["./build.sh"]));

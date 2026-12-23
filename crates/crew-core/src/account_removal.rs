@@ -10,6 +10,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::actions;
 use crate::computer;
 use crate::error::{Result, require, valid};
 use crate::fields::Text;
@@ -324,5 +325,8 @@ pub fn remove(db: &Connection, config: &Arc<Config>, actor: &str, p: &Confirmati
     charts(db, actor)?;
     anonymize(db, actor)?;
     db.execute("DELETE FROM accounts WHERE address=?", [actor])?;
+    actions::forget(db, actor)?;
+    // Only that it happened, and under no name.
+    actions::append(db, DELETED, &actions::Act { kind: "account deletion", ..actions::Act::default() })?;
     Ok(json!({"deleted": true}))
 }
