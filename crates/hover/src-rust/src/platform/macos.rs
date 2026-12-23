@@ -44,6 +44,8 @@ extern "C" {
     #[cfg(test)]
     fn rd_label_is_private(text: *const std::ffi::c_char) -> bool;
     #[cfg(test)]
+    fn rd_bundle_is_browser(bundle: *const std::ffi::c_char) -> bool;
+    #[cfg(test)]
     fn rd_value_failed(error: i32) -> bool;
     #[cfg(test)]
     fn rd_focus_line(role: *const c_char, label: *const c_char) -> *mut c_char;
@@ -1295,6 +1297,16 @@ mod mercury_tests {
         );
         assert!(stolen.is_err());
         assert_eq!(sent, 16);
+    }
+
+    #[test]
+    fn a_page_is_read_in_every_build_of_chromium_and_firefox() {
+        for bundle in ["com.google.Chrome", "org.chromium.Chromium", "org.mozilla.firefox", "org.mozilla.nightly"] {
+            let id = CString::new(bundle).unwrap();
+            assert!(unsafe { rd_bundle_is_browser(id.as_ptr()) }, "{bundle}");
+        }
+        let id = CString::new("com.apple.TextEdit").unwrap();
+        assert!(!unsafe { rd_bundle_is_browser(id.as_ptr()) });
     }
 
     #[test]

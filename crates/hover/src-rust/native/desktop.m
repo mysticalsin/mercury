@@ -480,7 +480,12 @@ static BOOL isBrowserBundle(NSString *bundle) {
     NSString *low = bundle.lowercaseString;
     return [low containsString:@"chrome"] || [low containsString:@"safari"] ||
            [low containsString:@"edge"] || [low containsString:@"brave"] ||
-           [low containsString:@"firefox"] || [low containsString:@"thebrowser"];
+           [low containsString:@"firefox"] || [low containsString:@"thebrowser"] ||
+           [low containsString:@"chromium"] || [low isEqual:@"org.mozilla.nightly"];
+}
+// Exposed so that the list can be checked without a browser.
+bool rd_bundle_is_browser(const char *bundle) {
+    @autoreleasepool { return isBrowserBundle([NSString stringWithUTF8String:bundle]); }
 }
 static _Atomic bool incognitoShieldOn = true;
 void rd_set_incognito_shield(bool on) { atomic_store(&incognitoShieldOn, on); }
