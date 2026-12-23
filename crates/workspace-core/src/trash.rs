@@ -11,6 +11,7 @@ use crate::crypto;
 use crate::files::{ReadError, Reader, away, settings};
 use crate::places;
 use crate::format::*;
+use crate::lock::sha;
 use crate::vault::{WorkspaceVault, new_id, now, taken};
 
 const TRASH: &str = ".rain/trash";
@@ -40,20 +41,58 @@ pub struct TrashItem {
     /// The id of a deleted note, whose older versions go when it is deleted for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     note: Option<String>,
+    /// What a sealed attachment was, encrypted with the passphrase that sealed it, so that its
+    /// name stays with it however often its note is locked and unlocked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    was: Option<String>,
     /// Why the record of this item cannot be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+}
+
+impl TrashItem {
+    /// The note a deleted attachment belonged to.
+    pub(crate) fn attached_to(&self) -> Option<&str> {
+        self.attachment.as_ref().map(|(note, _)| note.as_str())
+    }
+
+    /// Whether this is that attachment of that note, with its file here in the trash.
+    pub(crate) fn holds(&self, note: &str, file: &str) -> bool {
+        !self.files.is_empty() && self.attachment.as_ref().is_some_and(|(of, attachment)| of == note && attachment.id == file)
+    }
+
+    pub(crate) fn deleted_note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
 }
 
 /// A new form of a trashed file is written beside the old one and takes its place in one step.
 const SEALED: &str = "0.sealed";
 const OPENED: &str = "0.open";
 
-fn settle(folder: &Path, new: &str) -> std::io::Result<()> {
-    match fs::rename(folder.join(new), folder.join("0")) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        done => done,
-    }
+/// A trashed file that a lock or an unlock changes: its record as it will be, and the hash of its
+/// content before and after. The new content is written beside the old one first.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Swap {
+    pub item: TrashItem,
+    pub was: String,
+    pub now: String,
+    /// The temporary file of the record.
+    pub temp: String,
+}
+
+/// A change to make, and the new content when it has one.
+pub(crate) type Turn = (Swap, Option<Vec<u8>>);
+
+fn turn(item: TrashItem, was: &[u8], new: Option<Vec<u8>>) -> Turn {
+    let temp = temp_beside(&format!("{TRASH}/{}/item.json", item.id));
+    let (was, now) = (sha(was), sha(new.as_deref().unwrap_or(was)));
+    (Swap { item, was, now, temp }, new)
+}
+
+/// Where the new content of a trashed file waits for its note to be written.
+pub(crate) fn new_form(item: &TrashItem, unlock: bool) -> String {
+    format!("{TRASH}/{}/{}", item.id, if unlock { OPENED } else { SEALED })
 }
 
 impl WorkspaceVault {
@@ -78,6 +117,7 @@ impl WorkspaceVault {
                 fs::copy(&from, folder.join(place.to_string()))?;
                 continue;
             }
+            crate::format::step();
             fs::rename(&from, folder.join(place.to_string()))?;
             // An empty attachment folder has no further use. A folder in use is refused.
             if rel.starts_with("Attachments/") {
@@ -100,6 +140,7 @@ impl WorkspaceVault {
             files: vec![path.to_string()],
             attachment: None,
             note: None,
+            was: None,
             problem: None,
         }
     }
@@ -178,13 +219,16 @@ impl WorkspaceVault {
         if places::is_away(&safe_join(self.root(), &note.attachments[place].path)?) {
             return Err(FormatError::Unavailable("This file is still in the cloud, not on this computer. Download it in Finder, then delete it.".into()));
         }
+        self.unchanged(&note.path)?;
         let file = note.attachments.remove(place);
         note.updated = now();
-        let saved = self.put_note(&note)?;
         let mut item = self.entry("attachment", &file.name, &file.path, "you");
-        item.attachment = Some((note.id, file));
-        self.discard(item, &self.files_of_others(""))?;
-        Ok(saved)
+        item.attachment = Some((note.id.clone(), file));
+        // Into the trash first: a stop in between leaves the file named on its note and in the
+        // trash, never on neither.
+        self.discard(item, &self.files_of_others(&note.path))?;
+        crate::format::step();
+        self.put_note(&note)
     }
 
     /// Every item of the trash, or an error when one cannot be read: it may hold a file of the
@@ -288,6 +332,7 @@ impl WorkspaceVault {
         }
         if let (Some(mut note), Some((_, mut file))) = (owner, item.attachment.clone()) {
             file.path = item.path.clone();
+            note.attachments.retain(|f| f.id != file.id);
             note.attachments.push(file);
             note.updated = now();
             self.put_note(&note)?;
@@ -300,115 +345,99 @@ impl WorkspaceVault {
         Ok(item)
     }
 
-    /// Encrypts the files of a note that are in the trash, for when the note itself is locked.
-    /// Nothing is replaced yet: the encrypted form is written beside the readable one, and
-    /// [`Self::commit_sealed_trash`] takes its place once the note is locked. Returns each file as
-    /// it was, under the id it gets, and the items as they are to be.
-    pub(crate) fn seal_trashed(&self, note: &str, new_owner: &str, passphrase: &str) -> Result<(Vec<Was>, Vec<TrashItem>)> {
-        let (mut were, mut items) = (Vec::new(), Vec::new());
+    /// The files of a note that are in the trash, encrypted, for when the note is locked. Nothing
+    /// is changed here. Returns each file as it was, under the id it gets, and what to change.
+    pub(crate) fn seal_trashed(&self, note: &str, new_owner: &str, passphrase: &str) -> Result<(Vec<Was>, Vec<Turn>)> {
+        let (mut were, mut turns) = (Vec::new(), Vec::new());
         for mut item in self.readable_trash()? {
             let Some((owner, file)) = &mut item.attachment else { continue };
-            // One that is sealed already keeps the record of what it was.
-            if owner == note && item.title == crate::lock::FILE {
-                remove_if_there(&self.root().join(TRASH).join(&item.id).join(OPENED))?;
-            }
-            if owner != note || item.title == crate::lock::FILE {
+            if owner != note {
                 continue;
             }
-            let folder = self.root().join(TRASH).join(&item.id);
-            let content = match Reader::default().read(&folder.join("0")) {
+            let content = match Reader::default().read(&self.root().join(TRASH).join(&item.id).join("0")) {
                 Ok(content) => content,
                 Err(ReadError::Gone) => continue,
                 Err(ReadError::Skipped(reason)) => return Err(FormatError::Unavailable(format!("A deleted file of this note is in the trash and cannot be encrypted. {reason}"))),
             };
+            // One that stayed sealed only follows its note to a new id.
+            if item.title == crate::lock::FILE {
+                if owner != new_owner {
+                    *owner = new_owner.to_string();
+                    turns.push(turn(item, &content, None));
+                }
+                continue;
+            }
             let was = file.clone();
             let neutral = crate::lock::hide(file, new_owner) + ".locked";
             file.path = neutral.clone();
             *owner = new_owner.to_string();
             were.push((file.id.clone(), was.clone()));
             (item.title, item.path, item.files) = (crate::lock::FILE.into(), neutral.clone(), vec![neutral]);
-            let sealed = if was.path.ends_with(".locked") { content } else { crypto::encrypt_bytes(&content, passphrase).map_err(FormatError::Validation)?.into_bytes() };
-            atomic_write(&folder.join(SEALED), &sealed)?;
-            items.push(item);
+            let seal = |content: &[u8]| crypto::encrypt_bytes(content, passphrase).map_err(FormatError::Validation);
+            item.was = Some(seal(serde_yaml_ng::to_string(&was)?.as_bytes())?);
+            let sealed = if was.path.ends_with(".locked") { content.clone() } else { seal(&content)?.into_bytes() };
+            turns.push(turn(item, &content, Some(sealed)));
         }
-        Ok((were, items))
+        Ok((were, turns))
     }
 
-    /// Puts the encrypted form of trashed files in the place of the readable one.
-    pub(crate) fn commit_sealed_trash(&self, items: &[TrashItem]) -> Result<()> {
-        for item in items {
-            let folder = self.root().join(TRASH).join(&item.id);
-            if !folder.join(SEALED).exists() {
+    /// The deleted files of a note that is being unlocked, as they will be. Nothing is changed.
+    /// One that does not decrypt stays sealed, and one that cannot be read is an error.
+    pub(crate) fn open_trashed(&self, owners: &[String], open_id: &str, were: &[Was], passphrase: &str) -> Result<Vec<Turn>> {
+        let mut turns = Vec::new();
+        for mut item in self.readable_trash()? {
+            let Some((owner, file)) = item.attachment.clone().filter(|(owner, _)| owners.contains(owner)) else { continue };
+            if item.title != crate::lock::FILE {
                 continue;
             }
-            // The record first, which still holds the name, then the readable content goes.
-            self.save_item(&folder, item)?;
-            settle(&folder, SEALED)?;
-            for entry in fs::read_dir(&folder)?.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.ends_with(".tmp") || name == OPENED {
-                    fs::remove_file(entry.path())?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn save_item(&self, folder: &Path, item: &TrashItem) -> Result<()> {
-        atomic_write(&folder.join("item.json"), &serde_json::to_vec_pretty(item).map_err(|e| FormatError::Validation(e.to_string()))?)
-    }
-
-    /// The deleted files of a note that is being unlocked, as they will be: each item with its
-    /// readable content. Nothing is changed. One that does not decrypt is left out and stays
-    /// sealed, and one that cannot be read is an error.
-    pub(crate) fn open_trashed(&self, owners: &[String], open_id: &str, were: &[(String, NoteAttachment)], passphrase: &str) -> Result<Vec<(TrashItem, Vec<u8>)>> {
-        let mut found = Vec::new();
-        for mut item in self.readable_trash()? {
-            let Some((owner, file)) = &item.attachment else { continue };
-            let Some((_, was)) = were.iter().find(|(own, _)| owners.contains(owner) && *own == file.id) else { continue };
             let sealed = match Reader::default().read(&self.root().join(TRASH).join(&item.id).join("0")) {
                 Ok(sealed) => sealed,
                 Err(ReadError::Gone) => continue,
                 Err(ReadError::Skipped(reason)) => return Err(FormatError::Unavailable(format!("A deleted file of this note cannot be read. {reason}"))),
             };
-            let Some(content) = std::str::from_utf8(&sealed).ok().and_then(|sealed| crypto::decrypt_bytes(sealed, passphrase).ok()) else { continue };
-            let mut was = was.clone();
-            was.path = was.path.trim_end_matches(".locked").to_string();
-            (item.title, item.path, item.files) = (was.name.clone(), was.path.clone(), vec![was.path.clone()]);
-            item.attachment = Some((open_id.to_string(), was));
-            found.push((item, content));
-        }
-        Ok(found)
-    }
-
-    /// Writes the readable content beside the sealed one, which stays.
-    pub(crate) fn open_beside(&self, items: &[(TrashItem, Vec<u8>)]) -> Result<()> {
-        for (item, content) in items {
-            atomic_write(&self.root().join(TRASH).join(&item.id).join(OPENED), content)?;
-        }
-        Ok(())
-    }
-
-    /// The readable content takes the place of the sealed one, once the note is unlocked.
-    pub(crate) fn keep_opened(&self, item: &TrashItem) -> Result<()> {
-        let folder = self.root().join(TRASH).join(&item.id);
-        if folder.is_dir() {
-            settle(&folder, OPENED)?;
-            self.save_item(&folder, item)?;
-        }
-        Ok(())
-    }
-
-    /// Removes it again, when the note stayed locked.
-    pub(crate) fn drop_opened(&self, item: &TrashItem) -> Result<()> {
-        let folder = self.root().join(TRASH).join(&item.id);
-        remove_if_there(&folder.join(OPENED))?;
-        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
-            if entry.file_name().to_string_lossy().ends_with(".tmp") {
-                fs::remove_file(entry.path())?;
+            let open = |sealed: &str| crypto::decrypt_bytes(sealed, passphrase).ok();
+            let kept = item.was.as_deref().and_then(open).and_then(|text| serde_yaml_ng::from_slice::<NoteAttachment>(&text).ok());
+            let was = kept.or_else(|| were.iter().find(|(own, _)| *own == file.id).map(|(_, was)| was.clone()));
+            let content = std::str::from_utf8(&sealed).ok().and_then(open);
+            match (was, content) {
+                (Some(mut was), Some(content)) => {
+                    was.path = was.path.trim_end_matches(".locked").to_string();
+                    (item.title, item.path, item.files, item.was) = (was.name.clone(), was.path.clone(), vec![was.path.clone()], None);
+                    item.attachment = Some((open_id.to_string(), was));
+                    turns.push(turn(item, &sealed, Some(content)));
+                }
+                // It follows its note, so that it is reported and keeps its name for later.
+                (was, _) if owner != open_id || (item.was.is_none() && was.is_some()) => {
+                    if let (None, Some(was)) = (&item.was, was) {
+                        item.was = Some(crypto::encrypt_bytes(serde_yaml_ng::to_string(&was)?.as_bytes(), passphrase).map_err(FormatError::Validation)?);
+                    }
+                    item.attachment = Some((open_id.to_string(), file));
+                    turns.push(turn(item, &sealed, None));
+                }
+                _ => {}
             }
         }
-        Ok(())
+        Ok(turns)
+    }
+
+    /// Puts the new content of a trashed file in its place, after its note was written. Doing it
+    /// twice is harmless.
+    pub(crate) fn swap(&self, unlock: bool, swap: &Swap) -> Result<()> {
+        let folder = self.root().join(TRASH).join(&swap.item.id);
+        if !folder.is_dir() {
+            return Ok(());
+        }
+        let holds = |path: &Path| fs::read(path).ok().map(|c| sha(&c));
+        let (old, new) = (folder.join("0"), self.root().join(new_form(&swap.item, unlock)));
+        if swap.was != swap.now && holds(&new).as_ref() == Some(&swap.now) && holds(&old).is_none_or(|of| of == swap.was) {
+            crate::format::step();
+            fs::rename(&new, &old)?;
+        }
+        if holds(&old).as_ref() != Some(&swap.now) {
+            return Err(FormatError::Unavailable("it changed meanwhile".into()));
+        }
+        let text = serde_json::to_vec_pretty(&swap.item).map_err(|e| FormatError::Validation(e.to_string()))?;
+        atomic_through(&safe_join(self.root(), &swap.temp)?, &folder.join("item.json"), &text, false)
     }
 
     /// Deletes one item for good.

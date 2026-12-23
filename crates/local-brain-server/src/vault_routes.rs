@@ -226,12 +226,14 @@ pub(crate) fn refused(error: FormatError) -> Fault {
 async fn unlock_note(State(app): App, Path(id): Path<String>, Json(with): Json<Passphrase>) -> Answer {
     let runs = app.clone();
     app.work(move |v| {
-        let note = v.unlock_note(&id, &with.passphrase, with.persist_unlocked).map_err(refused)?;
+        // The warning names what is left sealed, or readable where an earlier version's note
+        // could not be sealed, and why.
+        let (note, warning) = v.unlock_saying(&id, &with.passphrase, with.persist_unlocked).map_err(refused)?;
         // A run shows its text again from the note itself, so a failure here hides nothing.
         if let Err(why) = runs.note_locks_changed() {
             tracing::warn!("After an unlock: {why}");
         }
-        Ok(Json(json!({ "ok": true, "note": note })))
+        Ok(Json(json!({ "ok": true, "note": note, "warning": warning })))
     })
     .await
 }

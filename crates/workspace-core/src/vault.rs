@@ -663,11 +663,19 @@ impl WorkspaceVault {
 
     /// Writes one vault file, then reads and indexes it. The caller holds the lock.
     pub(crate) fn put(&self, rel: &str, content: &str) -> Result<()> {
+        self.put_through(rel, content, None)
+    }
+
+    fn put_through(&self, rel: &str, content: &str, temp: Option<&Path>) -> Result<()> {
         self.unchanged(rel)?;
         let path = safe_join(&self.root, rel)?;
         // A new file never takes the place of one that arrived a moment ago.
-        let write = if path.symlink_metadata().is_ok() { atomic_write } else { atomic_create };
-        write(&path, content.as_bytes())?;
+        let new = path.symlink_metadata().is_err();
+        match temp {
+            Some(temp) => atomic_through(temp, &path, content.as_bytes(), new)?,
+            None if new => atomic_create(&path, content.as_bytes())?,
+            None => atomic_write(&path, content.as_bytes())?,
+        }
         self.written(rel)
     }
 
@@ -706,6 +714,11 @@ impl WorkspaceVault {
     }
 
     pub(crate) fn put_note(&self, note: &NoteItem) -> Result<NoteItem> {
+        self.put_note_through(note, None)
+    }
+
+    /// `put_note` through a temporary file that was written down beforehand.
+    pub(crate) fn put_note_through(&self, note: &NoteItem, temp: Option<&Path>) -> Result<NoteItem> {
         if note.locked && note.encrypted_blob.is_none() {
             return invalid("The encrypted text of this note is missing from its file. Mercury leaves the file as it is.");
         }
@@ -722,7 +735,7 @@ impl WorkspaceVault {
                 if !note.locked {
                     self.keep_version(&found, &stored)?;
                 }
-                self.put(&note.path, &content)?
+                self.put_through(&note.path, &content, temp)?
             }
             Err(FormatError::NotFound(_)) if note.version.is_empty() => {
                 atomic_create(&safe_join(&self.root, &note.path)?, content.as_bytes())?;
@@ -971,6 +984,11 @@ pub(crate) fn taken(path: &Path) -> bool {
 /// A due date, or the date part of a time.
 pub(crate) fn due_date(due: &str) -> Option<chrono::NaiveDate> {
     chrono::NaiveDate::parse_from_str(due.get(..10)?, "%Y-%m-%d").ok()
+}
+
+/// Whether a text, such as the name of a file, holds a title of this locked note.
+pub(crate) fn names_title(note: &NoteItem, text: &str) -> bool {
+    Titles::of(std::iter::once(&Arc::new(note.clone()))).is_some_and(|titles| !titles.found(text).is_empty())
 }
 
 /// The titles of locked notes, looked for as whole words. A note locked by an earlier version

@@ -605,7 +605,7 @@ export const client = {
       body: JSON.stringify({ passphrase }),
     }),
   unlockNote: (id: string, passphrase: string, persistUnlocked = false) =>
-    apiReq<{ ok: boolean; note: NoteItem }>(`/api/notes/${encodeURIComponent(id)}/unlock`, {
+    apiReq<{ ok: boolean; note: NoteItem; warning?: string | null }>(`/api/notes/${encodeURIComponent(id)}/unlock`, {
       method: "POST",
       body: JSON.stringify({ passphrase, persistUnlocked }),
     }),

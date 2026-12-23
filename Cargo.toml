@@ -91,6 +91,10 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# The key of a locked note is derived in 100,000 rounds, which unoptimised take most of a second.
+[profile.dev.package.ring]
+opt-level = 2
+
 # Resampling and level detection run on every audio sample.
 [profile.dev.package.voice]
 opt-level = 2
