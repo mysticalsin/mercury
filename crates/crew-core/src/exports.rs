@@ -15,12 +15,21 @@ use zip::{CompressionMethod, result::ZipError};
 
 use crate::entry::Entry;
 use crate::error::{Error, Result, require, stale};
+use crate::module::Module;
 use crate::{library, schedule_log};
 use crate::store::{Ctx, Store, exists, now, uid};
 
+pub static MODULE: Module = Module {
+    name: "exports",
+    migrations: &[("export_parts", include_str!("../migrations/export_parts.sql"))],
+    ..Module::NONE
+};
+
+/// Saved in one transaction each.
+const PART: u64 = 4 * BLOCK as u64;
 const LIFETIME: i64 = 7 * 86_400_000;
 pub const BLOCK: usize = 1_048_576;
-/// The archive is one SQLite value. Larger archives are refused, never quietly shortened.
+/// The archive lives in the database. Larger archives are refused, never quietly shortened.
 pub const ARCHIVE_LIMIT: u64 = 512 * BLOCK as u64;
 const TOO_LARGE: &str = "The archive exceeds the 512 MiB local limit. Download files individually.";
 const FAILED: &str = "Couldn’t prepare your export. Check local storage and retry.";
@@ -29,8 +38,9 @@ const FAILED: &str = "Couldn’t prepare your export. Check local storage and re
 pub fn status(db: &Connection, actor: &str, stamp: i64) -> Result<Value> {
     let saved = db
         .prepare_cached(
-            "SELECT id,state,requested,completed,expires,records,files,error,coalesce(length(archive),0) \
-             FROM personal_exports WHERE owner=?",
+            "SELECT id,state,requested,completed,expires,records,files,error,\
+             CASE state WHEN 'ready' THEN coalesce((SELECT sum(length(data)) FROM export_parts WHERE export=id),0) \
+             ELSE 0 END FROM personal_exports WHERE owner=?",
         )?
         .query_row([actor], |r| {
             Ok(json!({
@@ -80,15 +90,16 @@ pub fn chunk(store: &Store, actor: &str, id: &str, offset: u64, size: usize) -> 
     store.read(|db| {
         let row = db
             .query_row(
-                "SELECT rowid FROM personal_exports WHERE owner=? AND id=? AND state='ready' AND expires>?",
-                params![actor, id, now()],
+                "SELECT p.rowid FROM export_parts p JOIN personal_exports e ON e.id=p.export \
+                 WHERE e.owner=? AND e.id=? AND e.state='ready' AND e.expires>? AND p.part=?",
+                params![actor, id, now(), (offset / PART) as i64],
                 |r| r.get(0),
             )
             .optional()?;
         let Some(row) = row else { return Ok(None) };
-        let mut blob = db.blob_open(MAIN_DB, "personal_exports", "archive", row, true)?;
+        let mut blob = db.blob_open(MAIN_DB, "export_parts", "data", row, true)?;
         let mut data = vec![];
-        blob.seek(SeekFrom::Start(offset)).map_err(disk)?;
+        blob.seek(SeekFrom::Start(offset % PART)).map_err(disk)?;
         blob.take(size as u64).read_to_end(&mut data).map_err(disk)?;
         Ok(Some(data))
     })
@@ -286,6 +297,11 @@ pub fn claim(store: &Store, stamp: i64) -> Result<Option<(String, String)>> {
     }
     store.write(|db| {
         db.execute(
+            "DELETE FROM export_parts WHERE export IN \
+             (SELECT id FROM personal_exports WHERE state='ready' AND expires<=?)",
+            [stamp],
+        )?;
+        db.execute(
             "UPDATE personal_exports SET state='expired',archive=NULL WHERE state='ready' AND expires<=?",
             [stamp],
         )?;
@@ -303,18 +319,37 @@ pub fn claim(store: &Store, stamp: i64) -> Result<Option<(String, String)>> {
 /// Save an archive for download. It cannot overwrite a cancellation, a revocation, a newer request
 /// or a build that already finished.
 pub fn publish(store: &Store, owner: &str, id: &str, mut packed: Packed) -> Result<()> {
+    let preparing = "SELECT 1 FROM personal_exports WHERE owner=? AND id=? AND state='preparing'";
+    let mut data = Vec::new();
+    for part in 0_i64.. {
+        data.clear();
+        (&mut packed.file).take(PART).read_to_end(&mut data).map_err(disk)?;
+        if data.is_empty() {
+            break;
+        }
+        let wanted = store.write(|db| {
+            if !exists(db, preparing, params![owner, id])? {
+                return Ok(false);
+            }
+            // A part may be left from a build that a restart cut short.
+            db.execute("INSERT OR REPLACE INTO export_parts(export,part,data) VALUES(?,?,?)", params![id, part, data])?;
+            Ok(true)
+        })?;
+        if !wanted {
+            return Ok(());
+        }
+        // Someone waiting to write gets a turn.
+        thread::sleep(Duration::from_millis(30));
+    }
+    let size = packed.file.metadata().map_err(disk)?.len();
     store.write(|db| {
-        let open = "SELECT rowid FROM personal_exports WHERE owner=? AND id=? AND state='preparing'";
-        let row: Option<i64> = db.query_row(open, params![owner, id], |r| r.get(0)).optional()?;
-        let Some(row) = row else { return Ok(()) };
-        let (at, size) = (now(), packed.file.metadata().map_err(disk)?.len() as i64);
+        let at = now();
+        db.execute("DELETE FROM export_parts WHERE export=? AND part>=?", params![id, size.div_ceil(PART) as i64])?;
         db.execute(
-            "UPDATE personal_exports SET state='ready',completed=?,expires=?,records=?,files=?,\
-             archive=zeroblob(?) WHERE rowid=?",
-            params![at, at + LIFETIME, packed.records, packed.files, size, row],
+            "UPDATE personal_exports SET state='ready',completed=?,expires=?,records=?,files=?,archive=x'' \
+             WHERE owner=? AND id=? AND state='preparing'",
+            params![at, at + LIFETIME, packed.records, packed.files, owner, id],
         )?;
-        let mut blob = db.blob_open(MAIN_DB, "personal_exports", "archive", row, false)?;
-        std::io::copy(&mut packed.file, &mut blob).map_err(disk)?;
         Ok(())
     })
 }
@@ -335,6 +370,7 @@ pub fn step(store: &Store, stamp: i64, limit: u64, stopped: &AtomicBool) -> Resu
     tracing::error!("export: {error}");
     let message = if error.status == 413 { TOO_LARGE } else { FAILED };
     store.write(|db| {
+        db.execute("DELETE FROM export_parts WHERE export=?", [&id])?;
         db.execute(
             "UPDATE personal_exports SET state='failed',error=? WHERE id=? AND state='preparing'",
             params![message, id],
@@ -379,4 +415,32 @@ impl Dispatcher {
 
 fn step_if(leading: bool, store: &Store, stopped: &AtomicBool) -> Result<bool> {
     if leading { step(store, now(), ARCHIVE_LIMIT, stopped) } else { Ok(false) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Config;
+
+    #[test]
+    fn a_large_archive_is_saved_in_steps_that_let_others_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("w.sqlite"), Arc::new(Config::default())).unwrap();
+        store.write(|db| Ok(db.execute("INSERT INTO accounts(address,name) VALUES('a','A')", [])?)).unwrap();
+        let id = store.write(|db| request(db, "a", "")).unwrap()["id"].as_str().unwrap().to_owned();
+        claim(&store, now()).unwrap();
+        let content: Vec<u8> = (0..PART * 2 + 5).map(|n| (n % 251) as u8).collect();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&content).unwrap();
+        file.rewind().unwrap();
+        let mut writes = store.events.subscribe();
+        publish(&store, "a", &id, Packed { file, records: 1, files: 1 }).unwrap();
+        assert!(std::iter::from_fn(|| writes.try_recv().ok()).count() > 2, "other writers get turns");
+        let size = store.read(|db| downloadable(db, "a", &id, now())).unwrap();
+        let mut saved = vec![];
+        while (saved.len() as u64) < size {
+            saved.extend(chunk(&store, "a", &id, saved.len() as u64, 3 * BLOCK).unwrap().unwrap());
+        }
+        assert!(saved == content);
+    }
 }

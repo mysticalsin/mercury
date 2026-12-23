@@ -10,7 +10,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use clap::Args;
 use crew_core::web::validate_address;
-use crew_core::{Config, Error, Result, model_status, valid, workspaces};
+use crew_core::{Config, Error, Result, model_status, valid, vault_id, workspaces};
 use directories::UserDirs;
 use regex::Regex;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -159,10 +159,12 @@ pub(crate) fn workspace_file(vault: &Path) -> Result<PathBuf> {
     Ok(file)
 }
 
-/// The folder with the notes when nobody named one. The terminal used another name before the app did.
+/// The folder with the notes when nobody named one: the one last switched to, or else the usual one.
+/// The terminal used another name before the app did.
 pub fn default_vault() -> PathBuf {
     let named = ["MERCURY_VAULT", "RAIN_LOCAL_BRAIN_VAULT"].into_iter().find_map(std::env::var_os);
-    named.map(PathBuf::from).unwrap_or_else(|| vault_in(&home().unwrap_or_default()))
+    let chosen = named.map(PathBuf::from).or_else(workspace_core::state::chosen_vault);
+    chosen.unwrap_or_else(|| vault_in(&home().unwrap_or_default()))
 }
 
 fn vault_in(home: &Path) -> PathBuf {
@@ -185,19 +187,21 @@ pub struct Mercury {
 impl Mercury {
     /// The workspace, the vault and the interface behind one sign-in. `port` is the one already bound.
     pub fn open(vault: WorkspaceVault, program: String, port: u16, ui: Option<PathBuf>) -> Result<Self> {
+        let (db, root) = (workspace_file(vault.root())?, vault.root().to_path_buf());
+        let vault = AppState::new(vault, program, format!("http://127.0.0.1:{port}"));
         let config = Config {
             models: RwLock::new(models()),
             user: workspaces::LOCAL.into(),
-            vault: Some(vault.root().to_path_buf()),
-            notebook: Some(vault.clone()),
+            vault: Some(root),
+            // Shared, so a switch of vaults reaches the agents together with the privacy setting.
+            notebook: Some(vault.vault.clone()),
             ..Config::default()
         };
         let token = token()?;
-        let state = CrewState::open(workspace_file(vault.root())?, config, port, &token)?;
-        let vault = AppState::new(vault, program, format!("http://127.0.0.1:{port}"));
+        let state = CrewState::open(db, config, port, &token)?;
         let providers = Providers::new({
             let vault = vault.clone();
-            move || vault.registry()
+            move || vault.opened_registry().map(|(open, registry)| (Some(vault_id(open.root())), registry))
         });
         let voice = Some(vault.voice.clone());
         let app = behind_sign_in(&state, build_router(vault, None)).merge(router(state.clone(), ui));
@@ -247,7 +251,7 @@ pub async fn run(flags: Flags, vault: Option<PathBuf>) -> Outcome {
     let root = vault.clone().or_else(|| db.parent().map(Path::to_path_buf)).unwrap_or_default();
     let config = flags.config(vault).map_err(|error| error.message)?;
     let registry = Arc::new(open_registry(&root)?);
-    let providers = Providers::new(move || Ok(registry.clone()));
+    let providers = Providers::new(move || Ok((None, registry.clone())));
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, flags.port)).await?;
     let port = listener.local_addr()?.port();
     let token = token().map_err(|error| error.message)?;
@@ -361,6 +365,33 @@ mod tests {
         };
         mercury.serve(listener, async {}).await.unwrap();
         assert!(closed.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn switching_vaults_moves_the_agents_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let first = WorkspaceVault::open_or_init(dir.path().join("first"), "First").unwrap();
+        let mercury = Mercury::open(first, "local-brain".into(), address.port(), None).unwrap();
+        let (state, token) = (mercury.state.clone(), mercury.token().to_owned());
+        let (stop, stopped) = oneshot::channel::<()>();
+        let served = tokio::spawn(mercury.serve(listener, async { drop(stopped.await) }));
+        let second = dir.path().join("second");
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let outsider = http.get(format!("http://{address}/api/overview")).send().await.unwrap();
+        assert_eq!(outsider.status(), 401);
+        for header in ["x-frame-options", "x-content-type-options", "content-security-policy", "cache-control"] {
+            assert!(outsider.headers().contains_key(header), "{header}");
+        }
+        let origin = format!("http://{address}");
+        let switch = http.post(format!("{origin}/api/vault/switch")).bearer_auth(&token).header("Origin", &origin).header("x-mercury", "local");
+        let reply = switch.json(&json!({ "path": second })).send().await.unwrap();
+        assert_eq!(reply.status(), 200, "{}", reply.text().await.unwrap());
+        assert_eq!(state.store.config.open_vault().unwrap().root(), second);
+        assert_eq!(default_vault(), second, "and the next start opens it again");
+        drop(stop);
+        served.await.unwrap().unwrap();
     }
 
     #[cfg(unix)]

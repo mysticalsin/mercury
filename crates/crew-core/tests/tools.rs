@@ -2,10 +2,10 @@
 
 mod jobs_base;
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use agent_engine::{Block, ChatRequest, Role, Stop, Turn, Usage};
-use crew_core::{Config, Entry, Store};
+use crew_core::{Config, Entry, Notebook, Store};
 use jobs_base::{Crew, FIXTURE, OWNER, Reply, rev};
 use serde_json::{Value, json};
 use workspace_core::{NoteEdit, WorkspaceVault};
@@ -242,6 +242,12 @@ fn a_tool_result_that_instructs_the_model_is_left_out() {
 
 /// A crew whose owner has a vault with one open and one locked note.
 fn with_notes(user: &str) -> (Crew, WorkspaceVault) {
+    let (c, vault, _) = with_notebook(user);
+    (c, vault)
+}
+
+/// The same, with the handle that a switch of vaults swaps.
+fn with_notebook(user: &str) -> (Crew, WorkspaceVault, Notebook) {
     let mut c = Crew::new();
     let vault = WorkspaceVault::open_or_init(c.dir.path().join("vault"), "Notes").unwrap();
     let edit = |title: &str, body: &str| NoteEdit {
@@ -250,12 +256,13 @@ fn with_notes(user: &str) -> (Crew, WorkspaceVault) {
         ..NoteEdit::default()
     };
     vault.save_note(edit("Garden", "Plant the magnolia in March.")).unwrap();
-    let config = Config { user: user.into(), notebook: Some(vault.clone()), ..Config::default() };
+    let notebook: Notebook = Arc::new(RwLock::new(vault.clone()));
+    let config = Config { user: user.into(), notebook: Some(notebook.clone()), ..Config::default() };
     *config.models.write().unwrap() = vec!["Local tools".into(), FIXTURE.into()];
     c.store = Store::open(c.store.path(), Arc::new(config)).unwrap();
     c.restart();
     c.change(&c.lead, json!({"model": FIXTURE}));
-    (c, vault)
+    (c, vault, notebook)
 }
 
 fn run_with(c: &Crew, prompt: &str, options: Value, replies: Vec<Reply>) -> Entry {
@@ -340,6 +347,49 @@ fn an_answer_from_a_note_leaves_the_history_when_the_note_is_locked() {
     vault.lock_note(&garden.id, "a long passphrase").unwrap();
     run_with(&c, "Say it again", json!({}), vec![]);
     assert!(!remembers(&c));
+}
+
+/// A second vault with a note that has the same id as the one in the first.
+fn switch(c: &Crew, notebook: &Notebook) -> WorkspaceVault {
+    let other = WorkspaceVault::open_or_init(c.dir.path().join("other"), "Other").unwrap();
+    let garden = notebook.read().unwrap().load_notes().remove(0);
+    let copy = other.root().join(&garden.path);
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::copy(notebook.read().unwrap().root().join(&garden.path), copy).unwrap();
+    *notebook.write().unwrap() = other.clone();
+    other
+}
+
+#[test]
+fn a_run_does_not_carry_on_in_another_vault() {
+    let (c, vault, notebook) = with_notebook(OWNER);
+    let garden = vault.load_notes().remove(0);
+    let replies = vec![
+        uses(&[("read_note", json!({"id": garden.id}))]),
+        uses(&[("add_task", json!({"title": "Buy a magnolia"}))]),
+    ];
+    let asked = run_with(&c, "Plan the garden", json!({}), replies);
+    let sent = requests(&c).len();
+    let other = switch(&c, &notebook);
+    assert!(other.load_notes().iter().any(|note| note.id == garden.id));
+    c.respond(&asked, "approve", json!({})).unwrap();
+    let ended = c.settle(&asked);
+    assert_eq!(ended.text("status"), "failed", "{}", ended.text("result"));
+    assert_eq!(requests(&c).len(), sent, "nothing more reached a model");
+    assert!(vault.load_tasks().is_empty() && other.load_tasks().is_empty());
+}
+
+#[test]
+fn answers_from_one_vault_are_not_history_in_another() {
+    let (c, vault, notebook) = with_notebook(OWNER);
+    let read = vec![uses(&[("search_notes", json!({"query": "magnolia"}))]), Reply::Text("Plant it in March.")];
+    run_with(&c, "When do I plant it?", json!({}), read);
+    assert!(!vault.load_notes().is_empty());
+    switch(&c, &notebook);
+    let after = run_with(&c, "Say it again", json!({}), vec![]);
+    assert_eq!(after.text("status"), "completed", "{}", after.text("result"));
+    let sent = json!(requests(&c).last().unwrap().messages).to_string();
+    assert!(!sent.contains("Plant it in March."), "{sent}");
 }
 
 #[test]

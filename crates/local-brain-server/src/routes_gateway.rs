@@ -17,7 +17,7 @@ use workspace_core::{
 };
 
 use crate::AppState;
-use crate::agent::{AskMindRequest, ask_mind, delete_thread, list_threads};
+use crate::agent::{AskMindRequest, ask_mind, delete_thread, hide_now_locked, list_threads};
 use crate::cloud_sync::{purge_oauth_synced_notes, sync_oauth_provider};
 use crate::custom_mcp::{AddCustomMcpRequest, add_custom_mcp_server, delete_custom_mcp_server, invoke_custom_mcp_tool, list_custom_mcp_servers};
 use crate::enterprise::{
@@ -120,13 +120,16 @@ async fn remove_connector(State(app): App, AxumPath(id): AxumPath<String>, body:
 // ---- Questions about the vault ----
 
 async fn threads(State(app): App) -> Answer {
-    app.work(|v| Ok(Json(json!({ "threads": list_threads(v.root()) })))).await
+    app.work(|v| {
+        hide_now_locked(v)?;
+        Ok(Json(json!({ "threads": list_threads(v.root()) })))
+    })
+    .await
 }
 
 async fn api_ask_mind(State(st): App, Json(req): Json<AskMindRequest>) -> Response {
-    let vault = st.current_vault();
-    let answered = match st.registry() {
-        Ok(registry) => ask_mind(&vault, &registry, req).await,
+    let answered = match st.opened().await {
+        Ok((vault, registry)) => ask_mind(&vault, &registry, req).await,
         Err(error) => Err(error),
     };
     match answered {

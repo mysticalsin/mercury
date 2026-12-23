@@ -161,6 +161,28 @@ struct Group {
     child: Child,
     /// Kept, because a program that has ended no longer tells its id while its helpers may still run.
     id: Option<u32>,
+    /// Ends the group when Mercury itself is gone. See [`lifeline`].
+    #[cfg(unix)]
+    _lifeline: Option<Child>,
+}
+
+/// A shell inside the program's group that waits on a pipe from Mercury. The pipe closes however
+/// Mercury ends, also in a crash, and the shell then ends its own group. Being a member of that
+/// group, it can never reach another process, and the group's number is not reused while it lives.
+#[cfg(unix)]
+fn lifeline(group: u32) -> Option<Child> {
+    Command::new("/bin/sh")
+        .args(["-c", "read -r _; kill -KILL 0"])
+        .env_clear()
+        .current_dir("/")
+        // Spawning fails when the group cannot be joined, so it never runs in Mercury's own.
+        .process_group(i32::try_from(group).ok().filter(|id| *id > 1)?)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .inspect_err(|error| tracing::warn!("a helper program may outlive a crash: {error}"))
+        .ok()
 }
 
 impl Group {
@@ -260,7 +282,14 @@ impl Cli {
         #[cfg(unix)]
         command.process_group(0);
         let child = command.spawn();
-        child.map(|child| Group { id: child.id(), child }).map_err(|error| self.fail(format!("it could not be started: {error}"), false))
+        child
+            .map(|child| Group {
+                id: child.id(),
+                #[cfg(unix)]
+                _lifeline: child.id().and_then(lifeline),
+                child,
+            })
+            .map_err(|error| self.fail(format!("it could not be started: {error}"), false))
     }
 
     /// Runs the program and hands every JSON line to `read` as it arrives.
@@ -849,5 +878,21 @@ mod tests {
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cli = Cli::new("Gemini CLI", Program::GeminiCli, vec![dir.path().to_owned()], dir.path()).unwrap();
         assert_eq!(cli.names().await.unwrap(), ["a", "b"]);
+    }
+
+    #[tokio::test]
+    async fn a_program_and_its_helpers_end_when_mercury_disappears() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("gemini");
+        std::fs::write(&program, "#!/bin/sh\nsleep 30 &\nwait\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = Cli::new("Gemini CLI", Program::GeminiCli, vec![dir.path().to_owned()], dir.path()).unwrap();
+        let mut group = cli.spawn(&cli.job().unwrap()).unwrap();
+        let mut output = group.child.stdout.take().unwrap();
+        // A crash closes Mercury's end of the pipe, and nothing else happens.
+        drop(group._lifeline.as_mut().unwrap().stdin.take());
+        // The output only ends once the program and its helper are both gone.
+        let ended = tokio::time::timeout(Duration::from_secs(10), output.read_to_end(&mut Vec::new())).await;
+        assert!(ended.is_ok(), "they are still running");
     }
 }

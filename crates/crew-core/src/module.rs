@@ -203,6 +203,7 @@ pub static MODULES: &[&Module] = &[
     &crate::agent_tools::MODULE,
     &crate::agents::MODULE,
     &crate::brain::MODULE,
+    &crate::exports::MODULE,
     &crate::first_run::MODULE,
     &crate::library::MODULE,
     &crate::org::MODULE,

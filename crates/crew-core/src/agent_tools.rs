@@ -100,7 +100,7 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
     }
     // Notes belong to the person at this computer. Rooms and other people's requests never see them.
     let own = agent.owner == ctx.actor && job.owner == ctx.actor && !job.has("room") && job.scope == "private";
-    if let Some(vault) = ctx.config.notebook.as_ref().filter(|_| own && ctx.actor == ctx.config.user) {
+    if let Some(vault) = ctx.config.vault_of(job).filter(|_| own && ctx.actor == ctx.config.user) {
         found.extend(notes(&vault.for_assistants(), can("Brain"), can("Artifacts")));
     }
     Ok(found)
@@ -235,7 +235,7 @@ pub(crate) fn notes_open(ctx: &Ctx, job: &Entry, agent: &Entry, room: Option<&En
         return true;
     }
     let own = room.is_none() && agent.owner == ctx.actor && ctx.actor == ctx.config.user && agent.contains("tools", "Brain");
-    ctx.config.notebook.as_ref().filter(|_| own).is_some_and(|vault| {
+    ctx.config.vault_of(job).filter(|_| own).is_some_and(|vault| {
         let open = vault.for_assistants().load_notes();
         seen.iter().all(|id| open.iter().any(|note| note.id == *id))
     })
