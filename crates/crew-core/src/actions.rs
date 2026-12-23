@@ -371,7 +371,8 @@ fn uncompared(db: &Connection, person: &str) -> Result<Option<i64>> {
     Ok(db.query_row(sql, [person], |r| r.get(0)).optional()?)
 }
 
-const ELSEWHERE: &str = "This record came from another computer.";
+const ELSEWHERE: &str = "This record came from another computer. How many entries are missing cannot be told.";
+const UNCOUNTED: &str = " How many entries are missing cannot be told.";
 const OLDER: &str =
     "The file is older than the record on this Mac: a restore, a crash or a change by hand.";
 const NO_VALUE: &str = "The Keychain had no check value for this record: a crash, or someone removed it. \
@@ -404,7 +405,7 @@ fn missing(db: &Connection, person: &str, anchor: &Anchor, before: i64) -> Resul
             let lost = anchor.last - before;
             let lost = match lost > 0 {
                 true => format!(" {lost} newer entries are not in it."),
-                false => " How many entries are missing cannot be told.".into(),
+                false => UNCOUNTED.into(),
             };
             Some(("check", format!("{OLDER}{lost}")))
         }
@@ -440,7 +441,12 @@ fn reconcile(db: &Connection, person: &str, before: Option<i64>, restored: bool)
             Some(("restore", ELSEWHERE.to_string()))
         } else if restored && (before > 0 || seen > 0) {
             let lost = seen - before;
-            let lost = if lost > 0 { format!(" {lost} newer entries are not in it.") } else { String::new() };
+            let lost = match lost > 0 {
+                true => format!(" {lost} newer entries are not in it."),
+                // With no check value there is nothing to count from.
+                false if anchor.is_none() => UNCOUNTED.into(),
+                false => String::new(),
+            };
             Some(("restore", format!("A backup was restored.{lost}")))
         } else {
             match anchor {

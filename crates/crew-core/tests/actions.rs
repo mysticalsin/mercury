@@ -157,6 +157,26 @@ fn a_restored_backup_says_so_instead_of_raising_an_alarm() {
 }
 
 #[test]
+fn a_restore_with_no_check_value_says_the_count_cannot_be_told() {
+    let mut book = Book::new();
+    book.add("one");
+    let path = book.path();
+    let copy = backup::copy(&path, backup::Kind::Daily).unwrap();
+    book.add("two");
+    book.store.release();
+    // Only the check value goes: this Mac still knows the database is its own.
+    let account = guard::secrets::vault_account(&path.join(OWNER), "record");
+    let own = book.sealed().into_iter().find(|file| file.to_string_lossy().ends_with(&account));
+    fs::remove_file(own.unwrap()).unwrap();
+    backup::restore(&path, &backup::workspace(), &copy).unwrap();
+    book.store = open(&path);
+
+    book.check();
+    let said = "A backup was restored. How many entries are missing cannot be told.";
+    assert_eq!(book.rows()[0]["outcome"], said);
+}
+
+#[test]
 fn a_database_from_another_computer_says_so_instead_of_raising_an_alarm() {
     let mut book = Book::new();
     book.add("one");
@@ -171,7 +191,8 @@ fn a_database_from_another_computer_says_so_instead_of_raising_an_alarm() {
 
     let check = book.check();
     assert!(check.ok, "{:?}", check.problems);
-    assert_eq!(book.rows()[0]["outcome"], "This record came from another computer.");
+    let said = "This record came from another computer. How many entries are missing cannot be told.";
+    assert_eq!(book.rows()[0]["outcome"], said);
 }
 
 #[test]
