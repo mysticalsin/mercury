@@ -5,6 +5,7 @@ import {api} from './api.js'
 export async function findModels(){
   const found=await api('models')
   if(Array.isArray(found.models))s.session.capabilities.models=found.models
+  s.session.capabilities.onDevice=found.onDevice||[]
   return found
 }
 
