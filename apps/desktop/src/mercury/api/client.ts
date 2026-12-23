@@ -108,6 +108,10 @@ export interface MeetingRecord {
   pushedTo?: string | null;
   created: string;
   updated: string;
+  /** Open questions. */
+  questions?: string[];
+  /** Changes when the note changes. An edit names the one it was made from. */
+  version?: string;
 }
 
 export interface ProactiveInsight {
@@ -753,6 +757,32 @@ export const client = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  updateMeeting: (
+    id: string,
+    edit: {
+      title?: string;
+      date?: string;
+      department?: string;
+      attendees?: string[];
+      summary?: string;
+      decisions?: string[];
+      actionItems?: { text: string; done: boolean }[];
+      risks?: string[];
+      questions?: string[];
+      transcript?: string;
+      version?: string;
+    },
+  ) =>
+    apiReq<{ ok: boolean; meeting: MeetingRecord }>(`/api/meetings/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(edit),
+    }),
+  /** The note the program made of a recording. Null when nothing was said. */
+  noteOfRecording: (id: string) =>
+    apiReq<{ ok: boolean; meeting: MeetingRecord | null }>(`/api/meetings/from-recording/${encodeURIComponent(id)}`, { method: "POST" }),
+  /** The words of a transcript saved as a Word document. */
+  wordsOfDocument: (document: Uint8Array<ArrayBuffer>) =>
+    apiReq<{ text: string }>("/api/meetings/words", { method: "POST", body: document }),
   deleteMeeting: (id: string) =>
     apiReq<{ ok: boolean }>(`/api/meetings/${encodeURIComponent(id)}`, { method: "DELETE" }),
   meetingActionsToTasks: (id: string) =>

@@ -318,6 +318,32 @@ pub fn text(data: &[u8], format: &str, limit: usize) -> Result<String> {
     Ok(lines.text.trim().to_string())
 }
 
+/// The words of a transcript saved as a Word document. A line break inside a paragraph stays one,
+/// because it parts a name from what was said.
+pub fn transcript_text(data: &[u8], limit: usize) -> Result<String> {
+    let mut package = Package::open(data)?;
+    let mut text = String::new();
+    for (_, name) in package.pages("docx")? {
+        let source = package.xml(&name)?;
+        let document = Document::parse(&source)?;
+        for part in document.root().outermost(&["p"]) {
+            if text.len() >= limit {
+                break;
+            }
+            for node in part.descendants() {
+                match node.name() {
+                    "t" => text.push_str(node.text()),
+                    "br" | "cr" => text.push('\n'),
+                    "tab" => text.push(' '),
+                    _ => {}
+                }
+            }
+            text.push('\n');
+        }
+    }
+    Ok(text.trim().to_string())
+}
+
 /// The PDF preview inside a Pages document.
 pub fn quick_look(data: &[u8]) -> Result<Option<Vec<u8>>> {
     const PATH: &str = "QuickLook/Preview.pdf";

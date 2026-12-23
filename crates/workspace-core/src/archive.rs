@@ -13,6 +13,7 @@ use crate::defense::scrub_secrets;
 use crate::files::{Problem, ReadError, Reader, list};
 use crate::format::{FormatError, NoteItem, atomic_create, fm_str, safe_join, split_frontmatter};
 use crate::places;
+use crate::transcript;
 use crate::vault::{WorkspaceVault, parse_note};
 
 /// Settings, tokens and rules are not in here: an archive must never change them.
@@ -49,7 +50,24 @@ fn broken(error: impl std::fmt::Display) -> FormatError {
 }
 
 fn is_text(path: &str) -> bool {
-    !path.starts_with("Attachments/") && TEXT.iter().any(|e| path.to_lowercase().ends_with(e))
+    path.starts_with(".rain/meetings/") || !path.starts_with("Attachments/") && TEXT.iter().any(|e| path.to_lowercase().ends_with(e))
+}
+
+/// The files beside the meetings of an archive. No other hidden path is taken.
+fn beside_meetings(zip: &mut ZipArchive<Cursor<&[u8]>>) -> Result<Vec<String>, FormatError> {
+    let mut files = Vec::new();
+    for i in 0..zip.len() {
+        let entry = zip.by_index(i).map_err(broken)?;
+        let name = entry.name().replace('\\', "/");
+        let visible = !name.split('/').any(|part| part.starts_with('.'));
+        if visible && name.starts_with("Meetings/") && name.to_lowercase().ends_with(".md") {
+            let mut text = Vec::new();
+            entry.take(MOST_TEXT).read_to_end(&mut text).map_err(broken)?;
+            let id = fm_str(&split_frontmatter(&String::from_utf8_lossy(&text)).0, "id");
+            files.extend(id.and_then(|id| transcript::file_of(&id)));
+        }
+    }
+    Ok(files)
 }
 
 fn unpacked(content: Vec<u8>) -> Result<(Vec<u8>, usize), FormatError> {
@@ -74,6 +92,7 @@ impl WorkspaceVault {
         if zip.len() > MOST_ENTRIES {
             return Err(FormatError::Validation("This zip file holds more than 100,000 files.".into()));
         }
+        let beside = beside_meetings(&mut zip)?;
         let mut report = ZipImportReport::default();
         let mut left = MOST_UNPACKED;
         let mut reader = Reader::default();
@@ -91,11 +110,12 @@ impl WorkspaceVault {
             if name == ".noura/workspace.yaml" {
                 continue;
             }
-            if hidden || !FOLDERS.contains(&name.split('/').next().unwrap_or_default()) || !(is_text(&name) || name.starts_with("Attachments/")) {
+            let of_a_meeting = beside.contains(&name);
+            if !of_a_meeting && (hidden || !FOLDERS.contains(&name.split('/').next().unwrap_or_default()) || !(is_text(&name) || name.starts_with("Attachments/"))) {
                 skip("Not a vault file.");
                 continue;
             }
-            if safe_join(self.root(), &name).is_err() {
+            if safe_join(self.root(), &name).is_err() || of_a_meeting && self.inside(&name).is_err() {
                 skip("This path is not allowed.");
                 continue;
             }
@@ -137,6 +157,11 @@ impl WorkspaceVault {
                 report.unchanged_files += 1;
                 continue;
             }
+            // A second file of one meeting would belong to no note.
+            if of_a_meeting && self.root().join(&name).exists() && reader.read(&self.root().join(&name)).ok().as_ref() != Some(&content) {
+                skip("This meeting is here with other lines, which are kept.");
+                continue;
+            }
             // The first of `Plan.md`, `Plan 2.md`, ... that is free, unless one of them is this file.
             let found = numbered(&name).map(|path| (reader.read(&self.root().join(&path)), path)).find(|(found, _)| match found {
                 Ok(found) => *found == content,
@@ -169,7 +194,9 @@ impl WorkspaceVault {
         let mut zip = ZipWriter::new(&mut out);
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         let failed = |e: zip::result::ZipError| FormatError::Validation(format!("The export could not be written: {e}"));
-        let paths = listing.files.into_iter().map(|(path, _)| path).chain([".noura/workspace.yaml".to_string()]);
+        let beside = self.load_meetings().into_iter().filter_map(|m| transcript::file_of(&m.id));
+        let beside: Vec<String> = beside.filter(|path| self.inside(path).is_ok_and(|file| file.is_file())).collect();
+        let paths = listing.files.into_iter().map(|(path, _)| path).chain(beside).chain([".noura/workspace.yaml".to_string()]);
         for path in paths {
             let mut content = match reader.read(&self.root().join(&path)) {
                 Ok(content) => content,
@@ -292,15 +319,20 @@ mod tests {
         let secret = from.upsert_note(None, "Secret", "hidden words", None, None, vec![]).unwrap();
         from.lock_note(&secret.id, "a long passphrase").unwrap();
         from.save_task(crate::TaskEdit { title: Some("Call".into()), ..Default::default() }).unwrap();
+        let meeting = serde_json::json!({ "title": "Sync", "transcript": "[00:01] You: Shall we ship?" });
+        let meeting = from.create_meeting(serde_json::from_value(meeting).unwrap()).unwrap();
         atomic_write(&from.root().join(".rain/privacy.json"), b"{}").unwrap();
+        atomic_write(&from.root().join(".rain/meetings/orphan.jsonl"), b"{}").unwrap();
         let export = from.export_zip().unwrap();
         assert!(export.problems.is_empty());
         let names: Vec<String> = { ZipArchive::new(Cursor::new(&export.content)).unwrap().file_names().map(str::to_string).collect() };
-        assert!(!names.iter().any(|n| n.starts_with(".rain")), "{names:?}");
+        let hidden: Vec<&String> = names.iter().filter(|n| n.starts_with(".rain")).collect();
+        assert_eq!(hidden, [&format!(".rain/meetings/{}.jsonl", meeting.id)], "{names:?}");
 
         let (_b, to) = vault();
         let report = to.import_zip(&export.content).unwrap();
-        assert_eq!((report.imported_files, report.skipped_files), (5, 0), "{report:?}");
+        assert_eq!((report.imported_files, report.skipped_files), (7, 0), "{report:?}");
+        assert_eq!(to.spoken(&meeting.id).unwrap().lines, from.spoken(&meeting.id).unwrap().lines);
         let moved = to.note(&note.id).unwrap();
         assert_eq!(to.read_attachment(&moved.id, &moved.attachments[0].id, None).unwrap().1, [0, 159, 146, 150]);
         assert!(!moved.body.contains("ghp_"));
@@ -320,12 +352,17 @@ mod tests {
             ("Notes/../../out.md", b"x"),
             ("Notes/.hidden.md", b"x"),
             ("script.sh", b"x"),
+            (".rain/meetings/mtg_absent.jsonl", b"{}"),
+            (".rain/meetings/mtg_here.json", b"{}"),
+            (".rain/meetings/sub/mtg_here.jsonl", b"{}"),
+            ("Meetings/Here.md", b"---\nid: \"mtg_here\"\n---\nhello"),
+            (".rain/meetings/mtg_here.jsonl", b"{\"meta\":{\"source\":\"mic\"}}\n"),
             ("Notes/Welcome to Mercury.md", b"other text"),
             ("Notes/New.md", b"new text"),
         ]);
         let report = vault.import_zip(&zip).unwrap();
-        assert_eq!(report.paths, ["Notes/Welcome to Mercury 2.md", "Notes/New.md"]);
-        assert_eq!((report.imported_files, report.skipped_files), (2, 4), "{report:?}");
+        assert_eq!(report.paths, ["Meetings/Here.md", ".rain/meetings/mtg_here.jsonl", "Notes/Welcome to Mercury 2.md", "Notes/New.md"]);
+        assert_eq!((report.imported_files, report.skipped_files), (4, 7), "{report:?}");
         assert_eq!(fs::read(dir.path().join("Notes/Welcome to Mercury.md")).unwrap(), before);
         assert_eq!(fs::read(dir.path().join(".noura/workspace.yaml")).unwrap(), manifest);
         assert!(!dir.path().join(".rain/privacy.json").exists() && !dir.path().parent().unwrap().join("out.md").exists());

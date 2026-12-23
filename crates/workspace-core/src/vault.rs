@@ -18,6 +18,7 @@ use crate::lock::{Known, lock_id};
 use crate::graph::MOST_MENTIONS;
 use crate::links::{extract_inline_tags, extract_wikilinks, link_first_mention};
 use crate::meetings::{self, CreateMeetingInput, MeetingEdit, MeetingRecord};
+use crate::transcript::{self, Spoken};
 use crate::search::{Doc, Index, IndexStats, SearchHit, SearchResults};
 use crate::{SavedView, places, scrub_secrets, seed, state};
 
@@ -950,21 +951,55 @@ impl WorkspaceVault {
         self.meeting(&meeting.id)
     }
 
-    pub fn create_meeting(&self, mut input: CreateMeetingInput) -> Result<MeetingRecord> {
+    pub fn create_meeting(&self, input: CreateMeetingInput) -> Result<MeetingRecord> {
+        let source = transcript::read(&input.transcript).map_or("import", |read| read.source);
+        self.keep_meeting(input, Spoken { meta: transcript::Meta { source: source.into(), ..Default::default() }, lines: vec![] })
+    }
+
+    /// The note of a recording, with what was said beside it. `spoken` brings the exact times.
+    pub fn create_recorded_meeting(&self, input: CreateMeetingInput, spoken: Spoken) -> Result<MeetingRecord> {
+        self.keep_meeting(input, spoken)
+    }
+
+    /// The note that was made of a recording.
+    pub fn meeting_of_recording(&self, recording: &str) -> Option<MeetingRecord> {
+        self.load_meetings().into_iter().find(|m| fm_str(&m.extra, "recording").as_deref() == Some(recording))
+    }
+
+    /// What was said in a meeting, with its times.
+    pub fn spoken(&self, id: &str) -> Option<Spoken> {
+        let rel = transcript::file_of(id)?;
+        Spoken::parse(&self.read_text(&rel).ok()?)
+    }
+
+    /// The caller holds the lock.
+    fn put_spoken(&self, meeting: &MeetingRecord, mut spoken: Spoken) -> Result<()> {
+        let Some(rel) = transcript::file_of(&meeting.id).filter(|_| Spoken::timed(&meeting.transcript)) else { return Ok(()) };
+        spoken.follow(&meeting.transcript);
+        atomic_write(&self.inside(&rel)?, spoken.render().as_bytes())?;
+        Ok(())
+    }
+
+    fn keep_meeting(&self, mut input: CreateMeetingInput, spoken: Spoken) -> Result<MeetingRecord> {
         input.date = input.date.filter(|d| !d.trim().is_empty()).or_else(|| Some(self.today().to_string()));
         let recording = input.recording.take().filter(|r| !r.trim().is_empty());
         let mut meeting = meetings::new_meeting(input, &now())?;
         let _lock = self.lock()?;
         // A recording that is still there after its note was written makes no second one.
         if let Some(recording) = recording {
-            let made = self.load_meetings().into_iter().find(|m| fm_str(&m.extra, "recording").as_deref() == Some(&*recording));
-            if let Some(made) = made {
+            if let Some(made) = self.meeting_of_recording(&recording) {
+                // A crash can have come between the note and the file beside it.
+                if self.spoken(&made.id).is_none() {
+                    self.put_spoken(&made, spoken)?;
+                }
                 return Ok(made);
             }
             meeting.extra.insert("recording".into(), recording.into());
         }
         meeting.path = self.free_path("Meetings", &format!("{} {}", meeting.date, meeting.title), "Meeting");
-        self.put_meeting(&meeting)
+        let saved = self.put_meeting(&meeting)?;
+        self.put_spoken(&saved, spoken)?;
+        Ok(saved)
     }
 
     pub fn update_meeting(&self, id: &str, edit: MeetingEdit) -> Result<MeetingRecord> {
@@ -975,6 +1010,12 @@ impl WorkspaceVault {
         meeting.apply(edit)?;
         meeting.updated = now();
         let saved = self.put_meeting(&meeting)?;
+        if saved.transcript != before.transcript
+            && let Some(spoken) = self.spoken(&saved.id)
+        {
+            self.put_spoken(&saved, spoken)?;
+        }
+        self.follow_confirmed(&before, &saved);
         if saved.title != before.title {
             self.follow_rename(&before, &saved.title);
         }

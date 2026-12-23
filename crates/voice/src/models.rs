@@ -223,6 +223,10 @@ impl Models {
         Listing { model, url: format!("{}{}", self.source, model.file), status, downloaded, error }
     }
 
+    pub fn english_only(&self, id: &str) -> bool {
+        self.model(id).is_ok_and(|model| model.english_only)
+    }
+
     /// The file of an installed model.
     pub fn path(&self, id: &str) -> Result<PathBuf> {
         let model = self.model(id)?;

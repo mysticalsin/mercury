@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,12 @@ const PER_MS: u64 = RATE as u64 / 1000;
 const DAY: u64 = 24 * 3600 * RATE as u64;
 /// The most sound a power failure may cost.
 const FLUSH: Duration = Duration::from_secs(5);
+/// A wall clock that runs this far ahead between two looks means the computer slept.
+const SLEPT: Duration = Duration::from_secs(30);
+/// Below this much free room a recording may soon have nowhere to go.
+const LOW_DISK: u64 = 2_000_000_000;
+/// How much new speech makes a new first version of the running sentence.
+const DRAFT: u64 = 2 * RATE as u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -59,6 +65,11 @@ pub struct Options {
     pub stop_after_silence: Option<u64>,
     /// Keep the audio once the transcript is complete.
     pub keep_audio: bool,
+    /// Who the person says is there, and for which department. Both go on the note.
+    pub attendees: Vec<String>,
+    pub department: Option<String>,
+    /// The person said that everyone knows about the recording.
+    pub consent: bool,
 }
 
 impl Default for Options {
@@ -69,6 +80,9 @@ impl Default for Options {
             language: "auto".into(),
             stop_after_silence: Some(10 * 60 * 1000),
             keep_audio: true,
+            attendees: vec![],
+            department: None,
+            consent: false,
         }
     }
 }
@@ -96,6 +110,31 @@ pub enum Ending {
     Disk,
 }
 
+/// What a person can still change about a recording before its note is made.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Details {
+    pub title: Option<String>,
+    pub attendees: Option<Vec<String>>,
+    pub department: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Silenced {
+    Sleep,
+    Microphone,
+}
+
+/// A stretch in which nothing could be heard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gap {
+    /// Milliseconds of recording before it.
+    pub at: u64,
+    pub seconds: u64,
+    pub why: Silenced,
+}
+
 /// Everything a window needs to show a recording. Times are milliseconds of recorded audio, without pauses.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,6 +159,29 @@ pub struct State {
     pub audio_bytes: u64,
     pub ended_by: Option<Ending>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub attendees: Vec<String>,
+    #[serde(default)]
+    pub department: Option<String>,
+    /// The vault folder that was open when it began. Recordings of earlier versions have none.
+    #[serde(default)]
+    pub folder: Option<String>,
+    /// Unix milliseconds of the person's word that everyone knows.
+    #[serde(default)]
+    pub consent_at: Option<u64>,
+    /// The meeting note that was made of it.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Mercury ended in the middle of it once.
+    #[serde(default)]
+    pub crashed: bool,
+    #[serde(default)]
+    pub gaps: Vec<Gap>,
+    /// A first version of the sentence being said by each side. The final words replace it.
+    #[serde(default, skip_deserializing)]
+    pub drafts: [String; 2],
+    #[serde(default, skip_deserializing)]
+    pub low_disk: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -141,9 +203,36 @@ pub enum Event {
 /// Runs while the recording is locked, so it must return at once and never call [`Meetings`].
 pub type Notify = Arc<dyn Fn(Event) + Send + Sync>;
 
+/// What the computer plays can reach the microphone too. That copy of a sentence is left out.
+fn echo(line: &Line, lines: &[Line]) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+    };
+    if line.speaker != Speaker::You {
+        return false;
+    }
+    let mine = words(&line.span.text);
+    // Two people can well say "yes" at once.
+    mine.len() >= 3
+        && lines.iter().any(|other| {
+            if other.speaker != Speaker::Others
+                || other.span.start > line.span.end + 2_000
+                || line.span.start > other.span.end + 2_000
+            {
+                return false;
+            }
+            let mut theirs = words(&other.span.text);
+            let shared = mine
+                .iter()
+                .filter(|word| theirs.iter().position(|t| &t == word).map(|at| theirs.swap_remove(at)).is_some())
+                .count();
+            shared * 5 >= mine.len() * 4
+        })
+}
+
 /// Both sides in the order things were said.
-pub fn merge(lines: &[Line]) -> Vec<Line> {
-    let mut lines = lines.to_vec();
+pub fn merge(all: &[Line]) -> Vec<Line> {
+    let mut lines: Vec<Line> = all.iter().filter(|line| !echo(line, all)).cloned().collect();
     lines.sort_by_key(|l| (l.span.start, l.speaker, l.seq));
     lines
 }
@@ -271,9 +360,39 @@ struct Meeting {
     /// Cancelled when the recording is deleted or Mercury quits. Only sound that already arrived is written afterwards.
     gone: CancellationToken,
     notify: Notify,
+    free: Option<Free>,
+}
+
+/// Bytes free on the disk of the recordings.
+pub type Free = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
+/// The vault folder that is open now.
+pub type Folder = Arc<dyn Fn() -> String + Send + Sync>;
+
+/// Seconds the computer slept between two looks at the wall clock.
+pub fn slept(before: SystemTime, now: SystemTime) -> Option<u64> {
+    now.duration_since(before).ok().filter(|gap| *gap > SLEPT).map(|gap| gap.as_secs())
+}
+
+fn unix_millis() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 impl Meeting {
+    fn gap(&self, inner: &mut Inner, seconds: u64, why: Silenced) -> State {
+        inner.refresh();
+        let at = inner.state.recorded;
+        inner.state.gaps.push(Gap { at, seconds, why });
+        self.publish(inner)
+    }
+
+    fn check_disk(&self, inner: &mut Inner) {
+        let low = self.free.as_ref().and_then(|free| free()).is_some_and(|free| free < LOW_DISK);
+        if low != inner.state.low_disk {
+            inner.state.low_disk = low;
+            self.publish(inner);
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().expect("meeting")
     }
@@ -307,6 +426,7 @@ impl Meeting {
         inner.hold();
         inner.state.status = Status::Transcribing;
         inner.state.ended_by = Some(by);
+        inner.state.drafts = Default::default();
         self.wake.notify_all();
         self.publish(inner)
     }
@@ -422,6 +542,7 @@ impl Meeting {
         }
         inner.refresh();
         inner.state.status = Status::Done;
+        inner.state.drafts = Default::default();
         let result = result.and_then(|()| {
             inner.state.transcribed = inner.state.recorded;
             save(&self.dir, &inner.state)?;
@@ -452,9 +573,18 @@ impl Meeting {
         let mut inner = self.lock();
         let files: Vec<File> = inner.tracks.iter().filter_map(|t| t.file.try_clone().ok()).collect();
         let mut more = true;
+        let mut seen = SystemTime::now();
         while more {
             inner = self.wake.wait_timeout_while(inner, FLUSH, recording).expect("meeting").0;
             more = recording(&mut inner);
+            let now = SystemTime::now();
+            if let Some(seconds) = slept(seen, now).filter(|_| inner.state.status == Status::Recording) {
+                self.gap(&mut inner, seconds, Silenced::Sleep);
+            }
+            seen = now;
+            if more {
+                self.check_disk(&mut inner);
+            }
             drop(inner);
             for file in &files {
                 if let Err(error) = file.sync_data() {
@@ -490,6 +620,8 @@ impl Meeting {
             Ok(())
         };
         let mut result = Ok(());
+        let mut drafter: Option<Box<dyn Recognizer>> = None;
+        let mut drafted = [0; 2];
         loop {
             let (side, count) = match self.next(&readers)? {
                 Step::Wait => continue,
@@ -506,6 +638,8 @@ impl Meeting {
             }
             let slowest = readers.iter().map(|r| r.at).filter(|at| *at > 0).min().unwrap_or(0);
             self.lock().state.transcribed = slowest / PER_MS;
+            let reader = &readers[side];
+            self.draft(engine, &model, &language, reader, &mut drafter, &mut drafted[side]);
         }
         result?;
         for reader in &mut readers {
@@ -513,6 +647,41 @@ impl Meeting {
             say(reader, last)?;
         }
         Ok(())
+    }
+
+    /// A first version of the sentence that is still being said. A later one and then the final words replace it.
+    fn draft(
+        &self,
+        engine: &dyn Engine,
+        model: &str,
+        language: &str,
+        reader: &Reader,
+        listener: &mut Option<Box<dyn Recognizer>>,
+        drafted: &mut u64,
+    ) {
+        let side = reader.speaker as usize;
+        let Some(open) = reader.splitter.open() else {
+            self.lock().state.drafts[side].clear();
+            return;
+        };
+        let behind = {
+            let inner = self.lock();
+            // Only while the model keeps up, so that first versions never delay the final words.
+            inner.state.status != Status::Recording || inner.tracks[side].samples.saturating_sub(reader.at) > DRAFT
+        };
+        if behind || (open.len() as u64) < DRAFT || reader.at.saturating_sub(*drafted) < DRAFT {
+            return;
+        }
+        if listener.is_none() {
+            *listener = engine.open(model, language, self.gone.clone()).ok();
+        }
+        let Some(Ok(spans)) = listener.as_mut().map(|listener| listener.hear(open, true)) else { return };
+        *drafted = reader.at;
+        let mut inner = self.lock();
+        if inner.state.status == Status::Recording && !self.gone.is_cancelled() {
+            inner.state.drafts[side] = crate::engine::join(&spans);
+            (self.notify)(Event::Meeting(inner.state.clone()));
+        }
     }
 
     /// Chooses the side that is furthest behind.
@@ -558,6 +727,7 @@ impl Meeting {
             .and_then(|mut file| file.write_all(&line).and_then(|()| file.sync_data()))
             .map_err(|e| Error::io("The transcript could not be saved", e))?;
         inner.tracks[speaker as usize].through = through;
+        inner.state.drafts[speaker as usize].clear();
         for line in add(&mut inner.lines, record) {
             (self.notify)(Event::Line { meeting: inner.state.id.clone(), line });
         }
@@ -668,12 +838,94 @@ pub struct Meetings {
     notify: Notify,
     live: Mutex<HashMap<String, Arc<Meeting>>>,
     me: Weak<Self>,
+    folder: OnceLock<Folder>,
+    free: OnceLock<Free>,
 }
 
 impl Meetings {
     pub fn new(root: impl Into<PathBuf>, engine: Arc<dyn Engine>, notify: Notify) -> Arc<Self> {
         let root = root.into();
-        Arc::new_cyclic(|me| Self { root, engine, notify, live: Mutex::default(), me: me.clone() })
+        Arc::new_cyclic(|me| Self {
+            root,
+            engine,
+            notify,
+            live: Mutex::default(),
+            me: me.clone(),
+            folder: OnceLock::new(),
+            free: OnceLock::new(),
+        })
+    }
+
+    /// How to tell which vault folder is open when a recording starts.
+    pub fn folder_is(&self, folder: Folder) {
+        let _ = self.folder.set(folder);
+    }
+
+    /// How to ask for the room left on the disk.
+    pub fn disk_is(&self, free: Free) {
+        let _ = self.free.set(free);
+    }
+
+    /// Where the recordings are.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// True while a microphone is being recorded, paused included.
+    pub fn recording(&self) -> bool {
+        self.live
+            .lock()
+            .expect("meetings")
+            .values()
+            .any(|m| matches!(m.lock().state.status, Status::Recording | Status::Paused))
+    }
+
+    /// The window lost the microphone, or the computer slept, for this long.
+    pub fn gap(&self, id: &str, seconds: u64, why: Silenced) -> Result<State> {
+        let meeting = self.running(id)?;
+        let mut inner = meeting.lock();
+        match inner.state.status {
+            Status::Recording | Status::Paused => Ok(meeting.gap(&mut inner, seconds, why)),
+            _ => Err(Error::Conflict("This recording has ended.".into())),
+        }
+    }
+
+    pub fn describe(&self, id: &str, details: Details) -> Result<State> {
+        check_details(details.title.as_deref(), details.attendees.as_deref(), details.department.as_deref())?;
+        self.change(id, |state| {
+            if let Some(title) = details.title {
+                state.title = title;
+            }
+            if let Some(attendees) = details.attendees {
+                state.attendees = attendees;
+            }
+            if let Some(department) = details.department {
+                state.department = Some(department).filter(|d| !d.trim().is_empty());
+            }
+        })
+    }
+
+    /// Remembers the note that was made, so that no second one ever is.
+    pub fn noted(&self, id: &str, note: &str) -> Result<State> {
+        self.change(id, |state| state.note = Some(note.into()))
+    }
+
+    fn change(&self, id: &str, change: impl FnOnce(&mut State)) -> Result<State> {
+        let live = self.live.lock().expect("meetings");
+        if let Some(meeting) = live.get(id) {
+            let mut inner = meeting.lock();
+            change(&mut inner.state);
+            return Ok(meeting.publish(&mut inner));
+        }
+        let dir = self.dir(id)?;
+        let _lock = take_lock(&dir)
+            .ok_or_else(|| Error::Conflict("Another Mercury window is working on this recording.".into()))?;
+        let text = fs::read(dir.join("state.json")).map_err(|e| Error::io("The recording could not be read", e))?;
+        let mut state: State = serde_json::from_slice(&text)
+            .map_err(|e| Error::Failed(format!("This recording could not be read: {e}")))?;
+        change(&mut state);
+        save(&dir, &state)?;
+        Ok(state)
     }
 
     fn dir(&self, id: &str) -> Result<PathBuf> {
@@ -692,10 +944,15 @@ impl Meetings {
 
     pub fn start(&self, options: Options) -> Result<State> {
         check_language(&options.language)?;
-        if options.title.chars().count() > 200 {
-            return Err(Error::Invalid("Use a title of at most 200 characters.".into()));
-        }
+        check_details(Some(&options.title), Some(&options.attendees), options.department.as_deref())?;
         let model = self.engine.choose(options.model.as_deref(), &options.language)?;
+        if options.language == "auto" && self.engine.english_only(&model) {
+            return Err(Error::Conflict(
+                "Only an English speech model can be used, and it would write other languages as English nobody said. \
+                 Say that this meeting is in English, or download a model that knows more languages."
+                    .into(),
+            ));
+        }
         let mut live = self.live.lock().expect("meetings");
         if live.values().any(|m| matches!(m.lock().state.status, Status::Recording | Status::Paused)) {
             return Err(Error::Conflict("Another meeting is being recorded. Stop it first.".into()));
@@ -715,7 +972,7 @@ impl Meetings {
             model,
             language: options.language,
             status: Status::Recording,
-            started: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
+            started: unix_millis(),
             recorded: 0,
             transcribed: 0,
             silent: 0,
@@ -726,6 +983,15 @@ impl Meetings {
             audio_bytes: 0,
             ended_by: None,
             error: None,
+            attendees: options.attendees,
+            department: options.department.filter(|d| !d.trim().is_empty()),
+            folder: self.folder.get().map(|folder| folder()),
+            consent_at: options.consent.then(unix_millis),
+            note: None,
+            crashed: false,
+            gaps: vec![],
+            drafts: Default::default(),
+            low_disk: false,
         };
         self.run(&mut live, dir, state)
     }
@@ -744,6 +1010,7 @@ impl Meetings {
         // The model used before may be gone.
         let again = self.engine.choose(Some(&state.model), &state.language);
         state.model = again.or_else(|_| self.engine.choose(None, &state.language))?;
+        state.crashed |= state.status == Status::Interrupted;
         state.status = Status::Transcribing;
         state.error = None;
         self.run(&mut live, dir, state)
@@ -777,19 +1044,25 @@ impl Meetings {
             wake: Condvar::new(),
             gone: CancellationToken::new(),
             notify: self.notify.clone(),
+            free: self.free.get().cloned(),
         });
         let state = {
             let mut inner = meeting.lock();
             inner.refresh();
             save(&meeting.dir, &inner.state)?;
             (self.notify)(Event::Meeting(inner.state.clone()));
+            meeting.check_disk(&mut inner);
             inner.state.clone()
         };
         live.insert(id.clone(), meeting.clone());
         let (me, engine, audio) = (self.me.clone(), self.engine.clone(), meeting.clone());
         spawn("voice-disk", move || audio.flush())?;
         spawn("voice-meeting", move || {
-            let result = meeting.listen(&*engine);
+            // A recogniser that breaks must not leave a recording "being written" for ever.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| meeting.listen(&*engine)))
+                .unwrap_or_else(|_| {
+                    Err(Error::Failed("Speech recognition stopped with an error. The recording is kept.".into()))
+                });
             // Whoever hears that it is done may delete or recover it at once, so it leaves the list first.
             let me = me.upgrade();
             let mut live = me.as_ref().map(|me| me.live.lock().expect("meetings"));
@@ -881,6 +1154,17 @@ impl Meetings {
         }
         fs::remove_dir_all(dir).map_err(|e| Error::io("The recording could not be deleted", e))
     }
+}
+
+fn check_details(title: Option<&str>, attendees: Option<&[String]>, department: Option<&str>) -> Result<()> {
+    let long = |text: &str| text.chars().count() > 200;
+    if title.is_some_and(long) {
+        return Err(Error::Invalid("Use a title of at most 200 characters.".into()));
+    }
+    if attendees.is_some_and(|names| names.len() > 200 || names.iter().any(|n| long(n))) || department.is_some_and(long) {
+        return Err(Error::Invalid("Use at most 200 names of at most 200 characters.".into()));
+    }
+    Ok(())
 }
 
 fn load(dir: &Path) -> Result<(State, Vec<Line>)> {

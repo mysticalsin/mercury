@@ -6,8 +6,10 @@ pub mod dictation;
 pub mod engine;
 pub mod error;
 pub mod meeting;
+pub mod measure;
 pub mod models;
 pub mod split;
+pub mod words;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -18,7 +20,7 @@ pub use audio::{Format, Shape};
 pub use dictation::{Dictation, Heard};
 pub use engine::{Engine, Recognizer, Span, Whisper};
 pub use error::{Error, Result};
-pub use meeting::{Event, Line, Meetings, Options, Speaker, State, merge, transcript};
+pub use meeting::{Details, Event, Line, Meetings, Options, Silenced, Speaker, State, merge, transcript};
 pub use models::Models;
 pub use tokio_util::sync::CancellationToken;
 
@@ -27,6 +29,8 @@ pub struct Voice {
     pub models: Arc<Models>,
     pub meetings: Arc<Meetings>,
     pub events: broadcast::Sender<Event>,
+    /// The person's own words, used by meetings and dictation.
+    pub words: Arc<words::Own>,
     engine: Arc<dyn Engine>,
     dictation: Mutex<Option<Arc<Dictation>>>,
 }
@@ -45,8 +49,10 @@ impl Voice {
         let notify = Arc::new(move |event| {
             let _ = sender.send(event);
         });
+        let words = Arc::new(words::Own::new(dir.join("words.json")));
+        let engine: Arc<dyn Engine> = Arc::new(words::Worded::new(engine, words.clone()));
         let meetings = Meetings::new(dir.join("recordings"), engine.clone(), notify);
-        Arc::new(Self { models, meetings, events, engine, dictation: Mutex::default() })
+        Arc::new(Self { models, meetings, events, words, engine, dictation: Mutex::default() })
     }
 
     /// Words in a finished clip. Dropping the future stops the work.

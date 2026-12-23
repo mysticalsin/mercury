@@ -214,7 +214,10 @@ impl WorkspaceVault {
             Err(FormatError::NotFound(_)) => Ok(false),
             meeting => {
                 let meeting = meeting?;
-                self.discard(self.entry("meeting", &meeting.title, &meeting.path, "you"), &HashSet::new()).map(|_| true)
+                let mut item = self.entry("meeting", &meeting.title, &meeting.path, "you");
+                // What was said, with its times, goes where the note goes.
+                item.files.extend(crate::transcript::file_of(&meeting.id));
+                self.discard(item, &HashSet::new()).map(|_| true)
             }
         }
     }

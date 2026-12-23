@@ -26,6 +26,7 @@ pub mod seed;
 pub mod state;
 mod templates;
 mod tidy;
+pub mod transcript;
 mod trash;
 mod vault;
 mod versions;

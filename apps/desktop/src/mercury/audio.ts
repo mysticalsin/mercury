@@ -50,6 +50,13 @@ export interface Meeting {
   audioBytes: number;
   endedBy: "person" | "silence" | "disk" | null;
   error: string | null;
+  /** The meeting note that was made of it. */
+  note?: string | null;
+  /** Mercury ended in the middle of it once. */
+  crashed?: boolean;
+  /** A first version of the sentence each side is saying. */
+  drafts?: [string, string];
+  lowDisk?: boolean;
 }
 
 export interface MeetingLine {
@@ -69,6 +76,16 @@ export interface MeetingOptions {
   /** Milliseconds, or null to never stop by itself. */
   stopAfterSilence?: number | null;
   keepAudio?: boolean;
+  attendees?: string[];
+  department?: string;
+  /** The person said that everyone knows. */
+  consent?: boolean;
+}
+
+/** The person's own words: names to expect, and what to write for what a model hears. */
+export interface OwnWords {
+  words: string[];
+  pairs: { heard: string; write: string }[];
 }
 
 /** An answer from the server that says no. Repeating the request would not help. */
@@ -108,6 +125,12 @@ export const speech = {
   /** Finishes a recording that was cut off or failed. */
   recover: (meeting: string) => call<Meeting>("POST", `meetings/${id(meeting)}/recover`),
   stopMeeting: (meeting: string) => call<Meeting>("POST", `meetings/${id(meeting)}/stop`),
+  describe: (meeting: string, details: { title?: string; attendees?: string[]; department?: string }) =>
+    call<Meeting>("POST", `meetings/${id(meeting)}/details`, details),
+  /** There was no microphone for this long. */
+  gap: (meeting: string, seconds: number) => call<Meeting>("POST", `meetings/${id(meeting)}/gap`, { seconds }),
+  words: () => call<OwnWords>("GET", "words"),
+  setWords: (words: OwnWords) => call<OwnWords>("PUT", "words", words),
   deleteAudio: (meeting: string) => call<Meeting>("DELETE", `meetings/${id(meeting)}/audio`),
   deleteMeeting: (meeting: string) => call<{ ok: true }>("DELETE", `meetings/${id(meeting)}`),
 };
@@ -133,7 +156,14 @@ function cut(sound: Float32Array, from: number, rate: number): number {
 /** Decoded sound can go beyond full volume, where 16-bit numbers would wrap around. */
 const to16 = (sound: Float32Array): ArrayBuffer => Int16Array.from(sound, (x) => Math.max(-1, Math.min(1, x)) * 32767).buffer;
 
-/** Words in a sound or video file of any type this window can play. `progress` runs from 0 to 1. */
+/** `[03:12]`, as the lines of a meeting note start. */
+function stamp(ms: number): string {
+  const all = Math.floor(ms / 1000);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `[${all >= 3600 ? `${Math.floor(all / 3600)}:` : ""}${two(Math.floor(all / 60) % 60)}:${two(all % 60)}]`;
+}
+
+/** Words in a sound or video file of any type this window can play, each line with its time. `progress` runs from 0 to 1. */
 export async function transcribeFile(
   file: Blob,
   options: { model?: string; language?: string; signal?: AbortSignal; progress?: (done: number) => void } = {},
@@ -154,14 +184,22 @@ export async function transcribeFile(
   if (options.model) query.set("model", options.model);
   if (options.language) query.set("language", options.language);
   const words: string[] = [];
+  const timed: string[] = [];
   for (let from = 0, to = 0; from < mono.length; from = to) {
     to = cut(mono, from, rate);
-    const answer = await call<{ text: string }>("POST", `transcribe?${query}`, to16(mono.subarray(from, to)), signal);
+    const answer = await call<{ text: string; spans?: { start: number; text: string }[] }>(
+      "POST",
+      `transcribe?${query}`,
+      to16(mono.subarray(from, to)),
+      signal,
+    );
     signal?.throwIfAborted();
     if (answer.text) words.push(answer.text);
+    const before = (from * 1000) / rate;
+    for (const span of answer.spans ?? []) if (span.text.trim()) timed.push(`${stamp(before + span.start)} ${span.text.trim()}`);
     progress?.(to / mono.length);
   }
-  return words.join(" ");
+  return timed.length ? timed.join("\n") : words.join(" ");
 }
 
 interface Microphone {
@@ -177,13 +215,14 @@ const denied: Record<string, string> = {
   NotReadableError: "Another app is using the microphone.",
 };
 
-async function openMicrophone(deliver: (pcm: ArrayBuffer) => void, lost: () => void): Promise<Microphone> {
+/** `rate` keeps the samples of a replacement like those before it. */
+async function openMicrophone(deliver: (pcm: ArrayBuffer) => void, lost: () => void, rate?: number): Promise<Microphone> {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error("This window cannot use a microphone.");
   const audio = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
   const stream = await navigator.mediaDevices.getUserMedia({ audio }).catch((error: Error) => {
     throw new Error(denied[error.name] ?? "The microphone could not be opened.");
   });
-  const context = new AudioContext();
+  const context = new AudioContext(rate ? { sampleRate: rate } : undefined);
   const waiting: (() => void)[] = [];
   const close = () => {
     stream.getTracks().forEach((track) => track.stop());
@@ -293,6 +332,17 @@ interface Connection<T> {
   end(): void;
 }
 
+const AGAIN_MS = 2_000;
+/** A meeting ends only after this long without any microphone. */
+const WITHOUT_MS = 120_000;
+
+/** What a recording says about its microphone. */
+export interface MicrophoneWatch {
+  away(): void;
+  /** Another one records. `seconds` were lost. */
+  back(seconds: number): void;
+}
+
 /** The microphone opens first, so a permission prompt never counts as part of the recording. */
 async function connect<T extends { id: string }>(
   kind: "dictation" | "meetings",
@@ -300,6 +350,7 @@ async function connect<T extends { id: string }>(
   onAnswer: (state: T) => void,
   onLost: (error: Error, path: string) => void,
   signal?: AbortSignal,
+  watch?: MicrophoneWatch & { gap(path: string, seconds: number): void },
 ): Promise<Connection<T>> {
   let path = "";
   let live = true;
@@ -314,13 +365,41 @@ async function connect<T extends { id: string }>(
     else early = error;
   };
   const outbox = new Outbox(lose);
-  const microphone = await openMicrophone(
-    (pcm) => {
-      samples += pcm.byteLength / 2;
-      outbox.add(pcm);
-    },
-    () => lose(new Error("The microphone was disconnected.")),
-  );
+  const deliver = (pcm: ArrayBuffer) => {
+    samples += pcm.byteLength / 2;
+    outbox.add(pcm);
+  };
+  let away = false;
+  // A meeting takes the next microphone. Dictation ends.
+  const lost = () => (watch ? void replace() : lose(new Error("The microphone was disconnected.")));
+  let microphone = await openMicrophone(deliver, lost);
+  const replace = async () => {
+    if (!live || away) return;
+    away = true;
+    const { rate } = microphone;
+    microphone.close();
+    watch!.away();
+    let without = 0;
+    for (let since = Date.now(); live; since = Date.now()) {
+      const next = await openMicrophone(deliver, lost, rate).catch(() => null);
+      if (!live) return next?.close();
+      if (next) {
+        // The lost time is silence, so that what follows keeps its time.
+        for (let left = Math.round((without * rate) / 1000); left > 0; left -= REQUEST_BYTES / 2)
+          deliver(new ArrayBuffer(2 * Math.min(left, REQUEST_BYTES / 2)));
+        microphone = next;
+        away = false;
+        if (muted) await next.mute(true);
+        const seconds = Math.round(without / 1000);
+        watch!.back(seconds);
+        if (path && seconds) watch!.gap(path, seconds);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, AGAIN_MS));
+      if (!muted) without += Date.now() - since;
+      if (without >= WITHOUT_MS) return lose(new Error("There was no microphone for two minutes, so the recording ended."));
+    }
+  };
   const end = () => {
     live = false;
     microphone.close();
@@ -359,7 +438,7 @@ async function connect<T extends { id: string }>(
   const mute = async (on: boolean) => {
     check();
     muted = on;
-    await microphone.mute(on);
+    if (!away) await microphone.mute(on);
     await outbox.empty();
     check();
   };
@@ -479,7 +558,7 @@ export async function recordMeeting(
   options: MeetingOptions,
   onState: (meeting: Meeting) => void,
   onLost: (error: Error) => void,
-  { computer, signal }: { computer?: ComputerSound; signal?: AbortSignal } = {},
+  { computer, signal, microphone }: { computer?: ComputerSound; signal?: AbortSignal; microphone?: MicrophoneWatch } = {},
 ): Promise<Recording> {
   const connection: Connection<Meeting> = await connect<Meeting>(
     "meetings",
@@ -494,6 +573,11 @@ export async function recordMeeting(
       onLost(error);
     },
     signal,
+    {
+      away: () => microphone?.away(),
+      back: (seconds) => microphone?.back(seconds),
+      gap: (path, seconds) => void call("POST", `${path}/gap`, { seconds }).catch(() => {}),
+    },
   );
   const state = (meeting: Meeting) => {
     if (connection.live()) onState(meeting);

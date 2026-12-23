@@ -172,7 +172,11 @@ impl AppState {
 pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         let app = state.clone();
-        state.clock.call_once(|| drop(runtime.spawn(background::run(app))));
+        state.clock.call_once(|| {
+            crew::meetings::connect(&app);
+            drop(runtime.spawn(crew::meetings::watch(app.clone(), app.voice.events.subscribe())));
+            drop(runtime.spawn(background::run(app)));
+        });
     }
     let api = Router::new()
         .route("/api/health", get(api_health))
@@ -188,7 +192,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .route("/api/enterprise/push", post(api_enterprise_push))
         .route("/api/connect/status", get(api_connect_status))
         .route("/api/connect/llm", post(api_set_llm_config))
-        .merge(vault_routes::router()) .merge(note_routes::router())
+        .merge(vault_routes::router()) .merge(note_routes::router()) .merge(crew::meetings::router())
         .merge(connect_routes::router())
         .merge(routes_gateway::gateway_router())
         .layer(middleware::from_fn_with_state(state.clone(), only_with_the_vault))

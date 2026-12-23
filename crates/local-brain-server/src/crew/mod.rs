@@ -4,6 +4,7 @@ pub mod coding_chats;
 mod events;
 mod guard;
 pub mod hover;
+pub(crate) mod meetings;
 pub mod identity;
 pub mod launch;
 pub mod models;
