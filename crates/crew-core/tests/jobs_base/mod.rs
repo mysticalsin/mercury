@@ -40,6 +40,8 @@ pub struct Script {
     pub requests: Mutex<Vec<ChatRequest>>,
     pub without_tools: AtomicBool,
     pub blind: AtomicBool,
+    /// The provider is elsewhere, so what it is sent leaves this computer.
+    pub remote: AtomicBool,
     /// Runs once when a stretch of work begins, before an approved call is made.
     pub meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -58,7 +60,7 @@ impl Provider for Script {
         "Ollama"
     }
     fn on_device(&self) -> bool {
-        true
+        !self.remote.load(Ordering::Relaxed)
     }
     async fn can_see(&self, _: &str) -> std::result::Result<bool, EngineError> {
         Ok(!self.blind.load(Ordering::Relaxed))

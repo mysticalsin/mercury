@@ -119,6 +119,14 @@ fn add(ctx: &Ctx, p: Website) -> Result<Entry> {
 
 /// Queues one reading pass of a company website for the whole workspace.
 pub fn add_website(ctx: &Ctx, address: &str) -> Result<String> {
+    // Setup reads the site before it ends, so ending it must find that reading again.
+    let bare = |url: &str| url.trim_end_matches('/').to_ascii_lowercase();
+    let known = ctx.all("website")?.into_iter().find(|site| {
+        site.owner == ctx.actor && site.scope == "workspace" && bare(site.text("url")) == bare(address)
+    });
+    if let Some(known) = known {
+        return Ok(known.id);
+    }
     let website = Website {
         url: parse(json!(address))?,
         title: Text::default(),

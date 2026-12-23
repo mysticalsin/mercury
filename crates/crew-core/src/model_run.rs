@@ -17,12 +17,13 @@ use tokio_util::sync::CancellationToken;
 use workspace_core::defense::{scan_prompt_threats, scrub_secrets};
 
 use crate::agent_run::{self, Host};
+use crate::company;
 use crate::computer;
 use crate::entry::clip;
 use crate::jobs::{self, Scope, step};
 use crate::module::hooks;
 use crate::store::vault_id;
-use crate::{Ctx, Entry, Error, Next, Result, Store, agent_tools, brain, history, library, now, transcription, valid};
+use crate::{Ctx, Entry, Error, Next, Result, Store, agent_tools, brain, history, library, now, settings, transcription, valid};
 
 pub const INTERRUPTED: &str = "The model connection was interrupted by restart. Review and retry.";
 
@@ -81,6 +82,8 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
     let (agent, room) = (&scope.agent, scope.room.as_ref());
     let system: Vec<String> = [
         format!("You are {}, {}.", agent.text("name"), agent.text("title")),
+        person(ctx)?,
+        company::brief(ctx, agent)?,
         agent.text("purpose").into(),
         agent.text("instructions").into(),
         agent.text("rules").into(),
@@ -173,6 +176,26 @@ pub(crate) fn ask(
         }
     }
     Ok(Next::Model(Box::new(Ask { model, system, tools, effort, max_tokens, transcript, decision, approved: None, vault, pictures })))
+}
+
+/// Who the agent works for, in the words that person gave. A name nobody chose is left out.
+fn person(ctx: &Ctx) -> Result<String> {
+    let mine = settings::personal(ctx)?;
+    let text = |key: &str| mine.get(key).and_then(Value::as_str).unwrap_or("").trim();
+    let made_up = ctx.actor.split('@').next().unwrap_or("");
+    let name = Some(text("name")).filter(|name| *name != "You" && *name != made_up).unwrap_or("");
+    let (called, role) = (text("nickname"), text("title"));
+    let mut said = String::new();
+    if !name.is_empty() {
+        said = format!("You work for {name}.");
+    }
+    if !role.is_empty() {
+        said = format!("{said} Their role: {role}.");
+    }
+    if !called.is_empty() {
+        said = format!("{said} Call them {called}.");
+    }
+    Ok(said.trim().to_string())
 }
 
 /// The last eight lessons the room taught its agents.

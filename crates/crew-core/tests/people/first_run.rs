@@ -113,3 +113,14 @@ fn all_effects_roll_back_on_late_conflict() {
     assert_eq!(case.items("welcome")[0].text("site"), plan.id);
     assert!(case.items("knowledge").is_empty());
 }
+
+#[test]
+fn a_site_read_during_setup_is_not_added_twice_when_setup_ends() {
+    let case = case(&[SITE]);
+    let read = case.act("company.site", json!({"url": SITE}));
+    let data = json!({"website": SITE, "previousSite": SITE, "readSite": true});
+    let done = case.act("setup.finish", data);
+    assert_eq!(done["site"], read["site"]);
+    assert_eq!(case.items("website").len(), 1);
+    assert_eq!(case.company(), SITE);
+}

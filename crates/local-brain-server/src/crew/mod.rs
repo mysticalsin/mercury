@@ -42,7 +42,7 @@ macro_rules! features {
 }
 
 features! {
-    actions, apps, backups, brain_client, computer, diagnostics, files, folders, people, tools, web,
+    actions, apps, backups, brain_client, company, computer, diagnostics, files, folders, people, tools, web,
 }
 
 pub struct Inner {
@@ -93,6 +93,7 @@ impl CrewState {
         }
         let (instance, client) = store.write(|db| {
             workspaces::introduce(db, &actor)?;
+            crew_core::company::interrupted(db)?;
             let instance: String =
                 db.query_row("SELECT instance FROM accounts WHERE address=?", [&actor], |r| r.get(0))?;
             Ok((instance, local_sessions::start(db, &actor, port)?))
