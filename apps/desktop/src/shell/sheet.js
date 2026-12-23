@@ -136,8 +136,8 @@ const numeric=value=>{
   if(typeof value==='number')return value
   return NUMBER.test(value)?Number(value):fail(NOT_NUMBER)
 }
-function run(node,get,height) {
-  const one=child=>run(child,get,height)
+function run(node,get,known) {
+  const one=child=>run(child,get,known)
   const scalar=child=>{
     const value=one(child)
     if(value instanceof Problem)throw value
@@ -186,13 +186,25 @@ function run(node,get,height) {
     if(n<low)low=n
     if(n>high)high=n
   }
+  // A formula that is one range carries on from a shorter one that starts at the same place, so a
+  // running total does not add the whole column up again on every row.
+  const spot=args.length===1&&args[0].op==='range'?args[0].top+':'+args[0].left+':'+args[0].right:''
+  let first=args[0]?.top
+  const before=known.totals.get(spot)
+  if(before&&before.bottom<=args[0].bottom){
+    ({total,count,low,high}=before)
+    first=before.bottom+1
+  }
   for(const arg of args){
     if(arg.op==='range'){
-      for(let r=arg.top;r<=Math.min(arg.bottom,height-1);r++)for(let c=arg.left;c<=arg.right;c++){
+      if(!spot)first=arg.top
+      const last=Math.min(arg.bottom,known.height-1)
+      for(let r=first;r<=last;r++)for(let c=arg.left;c<=arg.right;c++){
         const value=get(r,c)
         if(value instanceof Problem)throw value
         if(typeof value==='number')add(value)
       }
+      if(spot)known.totals.set(spot,{bottom:last,total,count,low,high})
     }else if(arg.op==='ref'){
       const value=scalar(arg)
       if(typeof value==='number')add(value)
@@ -207,9 +219,26 @@ function run(node,get,height) {
 /** Every formula worked out: a map from `row:col` to its value or its Problem. */
 export function compute(rows) {
   const done=new Map(),parsed=new Map(),busy=new Set(),formulas=[]
+  const height=rows.length,width=Math.max(0,...rows.map(cells=>cells.length))
+  // Per column, the rows with a formula and how many of those, from the top, are worked out.
+  const lines=Array.from({length:width},()=>[]),ready=Array(width).fill(0)
+  const known={height,totals:new Map()}
   rows.forEach((cells,r)=>cells.forEach((source,c)=>{
-    if(source.startsWith('='))formulas.push([r,c])
+    if(source.startsWith('=')){
+      formulas.push([r,c])
+      lines[c].push(r)
+    }
   }))
+  // The first place in a sorted list that is not below `line`.
+  const from=(list,line)=>{
+    let low=0,high=list.length
+    while(low<high){
+      const middle=(low+high)>>1
+      if(list[middle]<line)low=middle+1
+      else high=middle
+    }
+    return low
+  }
   const get=(r,c)=>{
     const source=rows[r]?.[c]??''
     if(!source.startsWith('='))return literal(source)
@@ -235,15 +264,17 @@ export function compute(rows) {
       if(!busy.has(key)){
         busy.add(key)
         const before=stack.length
-        for(const ref of formula.refs)for(let line=ref.top;line<=Math.min(ref.bottom,rows.length-1);line++)
-          for(let col=ref.left;col<=Math.min(ref.right,rows[line].length-1);col++){
-            if(!rows[line][col].startsWith('='))continue
-            const next=line+':'+col
-            if(!done.has(next)&&!busy.has(next))stack.push([line,col])
+        for(const ref of formula.refs)for(let col=ref.left;col<=Math.min(ref.right,width-1);col++){
+          const list=lines[col]
+          while(ready[col]<list.length&&done.has(list[ready[col]]+':'+col))ready[col]++
+          for(let i=Math.max(ready[col],from(list,ref.top));i<list.length&&list[i]<=ref.bottom;i++){
+            const next=list[i]+':'+col
+            if(!done.has(next)&&!busy.has(next))stack.push([list[i],col])
           }
+        }
         if(stack.length>before)continue
       }
-      try{done.set(key,run(formula.tree,get,rows.length))}
+      try{done.set(key,run(formula.tree,get,known))}
       catch(problem){
         if(!(problem instanceof Problem))throw problem
         done.set(key,problem)
@@ -328,6 +359,11 @@ function padded(rows,height,width) {
   const wide=Math.max(width,...rows.map(cells=>cells.length))
   return Array.from({length:Math.max(height,rows.length)},(_,r)=>Array.from({length:wide},(_,c)=>rows[r]?.[c]??''))
 }
+/** A new table has room to type in, but never more cells than a table holds. */
+function opened(rows) {
+  const width=Math.max(Math.min(6,Math.floor(MOST/Math.max(1,rows.length))),1,...rows.map(cells=>cells.length))
+  return padded(rows,Math.min(20,Math.floor(MOST/width)),width)
+}
 const headings=(width,widths)=>'<colgroup><col class="sheet-number">'+
   Array.from({length:width},(_,i)=>`<col style="width:${widths[i]||WIDTH}px">`).join('')+'</colgroup>'
 function tableHtml(rows,values,look,editing) {
@@ -348,7 +384,7 @@ const sheets=new WeakMap()
 export function createSheet(text,look,options={}) {
   const root=document.createElement('div')
   root.className='sheet'
-  let rows=padded(parseCsv(text),20,6)
+  let rows=opened(parseCsv(text))
   let widths=[...(look?.widths||[])],heading=!!look?.heading
   let at={r:0,c:0},anchor={r:0,c:0},values=[],results=new Map(),past=[],future=[]
   const state=()=>({rows:rows.map(cells=>[...cells]),widths:[...widths],heading})
@@ -409,7 +445,7 @@ export function createSheet(text,look,options={}) {
   }
   const focus=()=>$('.sheet-view',root).focus({preventScroll:true})
   function grow(height,width) {
-    if(height*width>MOST){
+    if(height*width>MOST&&(height>rows.length||width>rows[0].length)){
       toast('A table holds up to 20,000 cells.',true)
       return false
     }

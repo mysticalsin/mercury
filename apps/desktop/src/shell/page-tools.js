@@ -57,15 +57,18 @@ export function wordMarkdown(blocks) {
   }
   return out?out+'\n':''
 }
-const preview=f=>api(path()+'/preview/'+f.id+'?version='+f.version+'&index=0')
+const preview=(f,more='')=>api(path()+'/preview/'+f.id+'?version='+f.version+'&index=0'+more)
 async function tableText(file) {
   const format=extension(file)
   let rows
   if(format==='xlsx'){
-    const view=await preview(file)
-    if(view.clipped)throw new ValidationError('This sheet is too large to turn into a table.')
+    // What each cell worked out to, not its formula.
+    const view=await preview(file,'&values=true')
+    if(view.clipped||view.rows.at(-1)?.[0]>MOST)throw new ValidationError('This sheet is too large to turn into a table.')
     if(view.count>1)toast('Only the first sheet was brought over.')
-    rows=view.rows.map(([,cells])=>cells)
+    // Each row keeps its number, so empty and hidden rows do not move the ones below.
+    rows=Array.from({length:view.rows.at(-1)?.[0]||0},()=>[])
+    for(const [number,cells] of view.rows)rows[number-1]=cells
   }else{
     const full=await api(path()+'/item/'+encodeURIComponent(file.id))
     if(full.text.length>=TEXT)throw new ValidationError('This file is too large to turn into a table.')

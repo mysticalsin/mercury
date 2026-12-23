@@ -19,10 +19,23 @@ const record = (kind: string, id: string, more: object = {}) => ({
 const file = (id: string, type: string, more: object = {}) =>
   record("artifact", id, { name: id, type, text: "", size: 10, mime: "text/plain", ...more });
 let previewed: object = {};
+let asked = "";
+// The list of a workspace never carries the words of a file.
+const listed = () => ({ ...data, entries: data.entries.map(({ text: _, ...e }: any) => e.kind === "artifact" ? e : { ...e, text: _ }) });
 
 function answer(path: string, body?: any): unknown {
   if (body !== undefined) {
-    posted.push([path.replace("w/studio/action/", ""), body]);
+    const op = path.replace("w/studio/action/", "");
+    posted.push([op, body]);
+    // What is stored changes, so the page sees the version it made.
+    const stored = data.entries.find((e: any) => e.id === body.id);
+    if (stored && (op === "artifact.edit" || op === "artifact.template")) {
+      const { id: _, version: __, on, ...words } = body;
+      Object.assign(stored, words, op === "artifact.template" ? { template: on } : {},
+        { version: stored.version + 1 });
+      data.revision += 1;
+      return { ...stored };
+    }
     return { id: "made", version: (body.version ?? 0) + 1 };
   }
   if (path === "catalog") return catalog;
@@ -30,9 +43,9 @@ function answer(path: string, body?: any): unknown {
   if (path === "session") return fixture.session;
   if (path === "apps") return { apps: [], onDeviceOnly: false };
   if (path === "connections") return { connections, pending: [], onDeviceOnly: false };
-  if (path === "w/studio") return data;
+  if (path === "w/studio") return listed();
   if (path === "w/studio/revision") return { workspace: data.revision, user: data.userRevision, listener: 1 };
-  if (path.startsWith("w/studio/preview/")) return previewed;
+  if (path.startsWith("w/studio/preview/")) return (asked = path, previewed);
   if (path.startsWith("w/studio/item/")) return data.entries.find((e: any) => e.id === path.split("/").at(-1));
 }
 
@@ -223,4 +236,75 @@ it("keeps words typed while saving, and drops them only when told to", async () 
   await waitFor(() => expect(q(".page-conflict")).toBeInTheDocument());
   await press("Discard my text");
   await waitFor(() => expect(q(".block-view")).toHaveTextContent("theirs"));
+});
+
+it("keeps the cursor, undo and scroll place when a page is saved or marked as a template", async () => {
+  await go("pages/long", [file("long", "Pages", { text: "one\n\ntwo\n", version: 2 })]);
+  await waitFor(() => expect(document.querySelectorAll(".block-view")).toHaveLength(2));
+  const editor = q(".block-editor"), paper = q(".page-paper");
+  let top = 300;
+  Object.defineProperty(paper, "scrollTop", { get: () => top, set: (v) => { top = v; }, configurable: true });
+  fireEvent.scroll(paper);
+  fireEvent.click(document.querySelectorAll(".block-view")[1]);
+  fireEvent(field(), new InputEvent("beforeinput", { bubbles: true }));
+  fireEvent.input(field(), { target: { value: "new" } });
+  field().focus();
+  top = 0;
+  fireEvent.keyDown(field(), { key: "s", metaKey: true });
+  await waitFor(() => expect(main().getByText("Version 3", { selector: "small" })).toBeInTheDocument());
+  await waitFor(() => expect(q(".page-state")).toHaveTextContent(""));
+  expect(q(".block-editor")).toBe(editor);
+  expect(document.activeElement).toBe(field());
+  expect(top).toBe(300);
+  fireEvent.keyDown(field(), { key: "z", metaKey: true });
+  expect(field().value).toBe("two");
+  expect(q(".page-state")).toHaveTextContent("Not saved");
+  // Marking it as a template is not somebody else's change.
+  await press("Save as template");
+  await waitFor(() => expect(main().getByRole("button", { name: "Remove from templates" })).toBeInTheDocument());
+  await waitFor(() => expect(main().getByRole("button", { name: "Save" })).toBeEnabled());
+  expect(q(".block-editor")).toBe(editor);
+  expect(document.querySelector(".page-conflict")).toBeNull();
+  posted.length = 0;
+  await press("Save");
+  await waitFor(() => expect(sent()[0][1]).toMatchObject({ version: 4, text: "one\n\ntwo\n" }));
+});
+
+it("keeps unsaved words through a workspace switch and a restart, against a newer version with the same words", async () => {
+  const note = file("kept", "Pages", { text: "a\n", version: 2 });
+  await go("pages/kept", [note]);
+  await waitFor(() => expect(q(".block-view")).toBeInTheDocument());
+  fireEvent.click(q(".block-view"));
+  fireEvent.input(field(), { target: { value: "mine" } });
+  window.dispatchEvent(new Event("workspace-changing"));
+  const stored = Object.keys(localStorage).filter((k) => k.startsWith("mercury.pageDraft/"));
+  expect(stored.filter((k) => k.endsWith("|kept"))).toHaveLength(1);
+  await go("artifacts", [note]);
+  await go("pages/kept", [{ ...note, version: 3, template: true }]);
+  await waitFor(() => expect(q(".block-view")).toHaveTextContent("mine"));
+  expect(document.querySelector(".page-conflict")).toBeNull();
+  expect(main().getByRole("button", { name: "Save" })).toBeEnabled();
+});
+
+it("lets a page be marked as a working file, and keeps the source editor for slides", async () => {
+  await go("pages/own", [file("own", "Pages", { text: "a\n", version: 1 })]);
+  await waitFor(() => expect(q(".block-view")).toBeInTheDocument());
+  await click(main().getByLabelText("Working file"));
+  await press("Save");
+  await waitFor(() => expect(sent()[0][1]).toMatchObject({ id: "own", working: true, text: "a\n" }));
+  await go("pages/talk", [file("talk", "Pages", { text: "#!slides\n# One\n" })]);
+  await waitFor(() => expect(q(".slides")).toBeInTheDocument());
+  await press("Edit");
+  await waitFor(() => expect(dialog().getByLabelText("Page content")).toHaveValue("#!slides\n# One\n"));
+});
+
+it("brings the values of an Excel sheet over, each row where it was", async () => {
+  previewed = { kind: "grid", count: 1, width: 2, clipped: false, rows: [[1, ["2", "a"]], [3, ["2"]]] };
+  await go("artifacts", [file("sum.xlsx", "Documents", { uploaded: true, fileFormat: "xlsx" })]);
+  await click(q('[data-cmd="preview"][data-key="sum.xlsx"]'));
+  await waitFor(() => expect(q("#dialog-title").textContent).toBe("sum.xlsx"));
+  posted.length = 0;
+  await press("Make an editable table", dialog());
+  await waitFor(() => expect(sent()[0][1]).toMatchObject({ text: "2,a\n,\n2,\n" }));
+  expect(asked).toContain("values=true");
 });

@@ -47,7 +47,7 @@ export function toolbar(f,here=false){
     ${button('Undo','undo-page',[f.id,f.version,f.lastEdit.revision].join('|'),'link')}</span>`:''
   return `<div class="flex wrap file-tools">${scope}${edited}
     ${f.folderId?button(icon('Folder',14)+'Synced file','go','brain/folder/'+f.folderId,'btn'):
-      !edit?`<span class="pill">Read-only</span>`:here&&editable(f)?'':button(icon('Pencil',14)+(f.uploaded?'Rename':'Edit'),'file-editor',f.id,'btn')}
+      !edit?`<span class="pill">Read-only</span>`:here?'':button(icon('Pencil',14)+(f.uploaded?'Rename':'Edit'),'file-editor',f.id,'btn')}
     ${edit&&page?button(f.template?'Remove from templates':'Save as template','template-toggle',f.id,'quiet'):''}
     ${page?button(icon('Folder',14)+'Move to folder','page-move',f.id,'quiet','aria-haspopup="menu"'):''}
     ${edit&&tableSource(f)?button('Make an editable table','make-table',f.id,'btn'):''}
@@ -194,7 +194,10 @@ function editor(f,type){
 on('file-editor',key=>{
   const f=get(key)
   if(!f)return key&&key!=='Pages'?editor({},key):newPage()
-  if(editable(f))return navigate('pages/'+f.id)
-  if(f.table)throw new ValidationError('This table can only be read here.')
-  return readRecord(key,found=>editor(found,found.type))
+  // Only the whole record says whether a page is one to write in: slides keep their source editor.
+  return readRecord(key,found=>{
+    if(editable(found))return navigate('pages/'+found.id)
+    if(found.table)throw new ValidationError('This table can only be read here.')
+    return editor(found,found.type)
+  })
 })

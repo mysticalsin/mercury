@@ -247,3 +247,43 @@ it("stays within 20,000 cells", () => {
   made.op("add", "row");
   expect(made.value().split("\n").length).toBe(201);
 });
+
+it("keeps a large table within its limit, and still takes a paste inside it", () => {
+  const text = "1,2,3,4\n".repeat(5000);
+  const made = createSheet(text, { widths: [], heading: false });
+  document.querySelector("#app")!.append(made.element);
+  expect(made.element.querySelectorAll("td")).toHaveLength(20000);
+  fireEvent.paste(made.element.querySelector(".sheet-view")!, { clipboardData: { getData: () => "9" } });
+  expect(made.value().startsWith("9,2,3,4\n")).toBe(true);
+});
+
+it("works out a long running total quickly and right", () => {
+  const rows = Array.from({ length: 10000 }, (_, i) => ["1", `=SUM($A$1:A${i + 1})`]);
+  const started = performance.now();
+  const done = compute(rows);
+  expect(done.get("9999:1")).toBe(10000);
+  expect(performance.now() - started).toBeLessThan(1500);
+  // The same total asked in another order, over formulas, and with a problem half way.
+  expect(shown([["1", "=SUM(A1:A3)"], ["=A1+1", "=SUM(A1:A2)"], ["=1/0", "=SUM(A1:A3)"]]).map((r: string[]) => r[1]))
+    .toEqual(["Division by zero", "3", "Division by zero"]);
+});
+
+it("keeps the cursor in plain text through a redraw and its own undo", () => {
+  const { made } = editor("abc\n");
+  made.plain();
+  const source = () => document.querySelector<HTMLTextAreaElement>(".page-source")!;
+  source().focus();
+  fireEvent(source(), new InputEvent("beforeinput", { bubbles: true }));
+  source().value = "abcd\n";
+  source().setSelectionRange(4, 4);
+  fireEvent.input(source());
+  made.element.remove();
+  document.querySelector("#app")!.append(made.element);
+  made.restore();
+  expect(document.activeElement).toBe(source());
+  expect(source().selectionStart).toBe(4);
+  fireEvent.keyDown(source(), { key: "z", metaKey: true });
+  expect(made.value()).toBe("abc\n");
+  expect(document.activeElement).toBe(source());
+  expect(source().selectionStart).toBe(3);
+});

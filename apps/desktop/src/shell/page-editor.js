@@ -136,7 +136,7 @@ export function createEditor(text,options={}) {
   }
   function undo(from,to) {
     if(!from.length)return
-    const now=value()
+    const now=value(),typing=plain&&document.activeElement===area()
     let next=from.pop()
     while(next===now&&from.length)next=from.pop()
     to.push(now)
@@ -146,6 +146,12 @@ export function createEditor(text,options={}) {
     burst=0
     draw()
     // Typing goes on where the words came back, so the next undo and redo are heard too.
+    if(typing){
+      const a=lf(now),b=lf(next)
+      let same=0
+      while(same<Math.min(a.length,b.length)&&a.at(-1-same)===b.at(-1-same))same++
+      focus(b.length-same)
+    }
     if(editing&&!plain){
       let place=0
       while(place<next.length&&next[place]===now[place])place++
@@ -395,7 +401,7 @@ export function createEditor(text,options={}) {
     },
     /** The page was drawn around the editor again. */
     restore(){
-      if(focused&&at!==null&&document.activeElement===document.body){
+      if(focused&&(plain||at!==null)&&document.activeElement===document.body){
         const field=area()
         focus(field.selectionStart,field.selectionEnd)
       }
