@@ -10,6 +10,7 @@ mod server;
 mod shell;
 mod shortcuts;
 mod startup;
+mod talk;
 mod tray;
 mod windows;
 
@@ -174,6 +175,10 @@ fn start(app: AppHandle) {
 
 fn finish(app: &AppHandle, home: server::Home, running: server::Running) -> Result<(), String> {
     let text = |error: tauri::Error| error.to_string();
+    if let Some(talk) = running.talk() {
+        talk.connect(std::sync::Arc::new(talk::Mac(app.clone())));
+        app.manage(talk);
+    }
     app.manage(running);
     for capability in CAPABILITIES {
         app.add_capability(home.limit(capability)).map_err(text)?;

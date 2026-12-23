@@ -2,7 +2,10 @@
 
 use std::sync::Mutex;
 
-use tauri::AppHandle;
+use std::sync::Arc;
+
+use local_brain_server::crew::talk::Talk;
+use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use crate::shell::Desk;
@@ -17,6 +20,15 @@ pub fn refused() -> Vec<String> {
 
 type Act = fn(&AppHandle) -> tauri::Result<()>;
 
+/// A second press during a conversation sends what was said. Otherwise the key opens quick ask, where
+/// the interface starts listening when the person chose that.
+fn talk_or_ask(app: &AppHandle) -> tauri::Result<()> {
+    if app.try_state::<Arc<Talk>>().is_some_and(|talk| talk.press()) {
+        return Ok(());
+    }
+    windows::toggle_ask(app)
+}
+
 /// The interface writes `Meta` for the Command key.
 fn parse(keys: &str) -> Option<Shortcut> {
     keys.split('+').map(|key| if key == "Meta" { "Super" } else { key }).collect::<Vec<_>>().join("+").parse().ok()
@@ -27,7 +39,7 @@ pub fn apply(app: &AppHandle, desk: &Desk) -> Vec<String> {
     crate::report("shortcuts", global.unregister_all());
     let notch = desk.notch_key.as_ref().filter(|_| desk.notch);
     let mut refused = vec![];
-    let wanted: [(_, Act); 2] = [(notch, windows::toggle_notch), (desk.ask_key.as_ref(), windows::toggle_ask)];
+    let wanted: [(_, Act); 2] = [(notch, windows::toggle_notch), (desk.ask_key.as_ref(), talk_or_ask)];
     for (keys, act) in wanted {
         let Some(keys) = keys else { continue };
         let taken = parse(keys).is_none_or(|shortcut| {

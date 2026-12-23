@@ -7,6 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use local_brain_server::crew::launch::Mercury;
+use local_brain_server::crew::talk::Talk;
 use tauri::Url;
 use tauri::async_runtime::JoinHandle;
 use tokio::net::TcpListener;
@@ -44,9 +45,14 @@ impl Home {
 }
 
 /// The server inside this app.
-pub struct Running(Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>>);
+pub struct Running(Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>>, Option<std::sync::Arc<Talk>>);
 
 impl Running {
+    /// The spoken conversation of this server, unless the workspace file is damaged.
+    pub fn talk(&self) -> Option<std::sync::Arc<Talk>> {
+        self.1.clone()
+    }
+
     /// Lets running work save its state. A speech model needs up to 10 seconds to let go, and the app waits a little longer than that.
     pub fn stop(&self) {
         let Some((stop, served)) = self.0.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
@@ -71,13 +77,14 @@ pub fn serve(ui: PathBuf, vault_path: PathBuf, ports: Range<u16>) -> Result<(Hom
         })?;
         let base = Url::parse(&format!("http://{address}/")).map_err(|error| error.to_string())?;
         let home = Home::new(base, mercury.token().into());
+        let talk = mercury.talk();
         let (stop, stopped) = oneshot::channel::<()>();
         let served = tauri::async_runtime::spawn(async move {
             if let Err(error) = mercury.serve(listener, async { drop(stopped.await) }).await {
                 tracing::error!("the local server stopped: {error}");
             }
         });
-        Ok((home, Running(Mutex::new(Some((stop, served))))))
+        Ok((home, Running(Mutex::new(Some((stop, served))), talk)))
     })
 }
 
@@ -122,7 +129,7 @@ pub fn development() -> Result<Option<(Home, Running)>, String> {
     };
     match Url::parse(&address) {
         Ok(url) if url.scheme() == "http" && url.host_str() == Some("127.0.0.1") => {
-            Ok(Some((Home::new(url, uuid::Uuid::new_v4().simple().to_string()), Running(Mutex::new(None)))))
+            Ok(Some((Home::new(url, uuid::Uuid::new_v4().simple().to_string()), Running(Mutex::new(None), None))))
         }
         _ => Err("MERCURY_DEV_URL has to start with http://127.0.0.1:".into()),
     }

@@ -124,6 +124,8 @@ pub enum Signal {
     /// Room the window buttons need at the left of the top bar.
     Inset { left: u32 },
     Downloaded { path: String, done: bool },
+    /// Talking was chosen in a menu.
+    Talk,
     /// The notch shortcut was pressed.
     Toggle,
     /// Show the sample card.

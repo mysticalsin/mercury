@@ -435,7 +435,7 @@ pub fn arrange(app: &AppHandle) -> tauri::Result<()> {
     let (edge, notch, ask) = {
         let shell = shell(app);
         let desk = shell.desk();
-        (desk.dock, desk.notch, desk.ask_key.is_some())
+        (desk.dock, desk.notch || crate::talk::talking(), desk.ask_key.is_some())
     };
     if ask {
         // Built ahead of time, so that the shortcut feels instant.
