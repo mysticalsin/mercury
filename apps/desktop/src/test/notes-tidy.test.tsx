@@ -272,3 +272,57 @@ describe("keyboard and screen reader", () => {
     expect(screen.getByRole("button", { name: /All notes/ })).toHaveAttribute("aria-current", "true");
   });
 });
+
+describe("an unsaved new note", () => {
+  it("is not replaced by a template without a yes, and is still there after Keep", async () => {
+    replies["GET /api/templates"] = { templates: ["Weekly"] };
+    replies["GET /api/templates/Weekly"] = { name: "Weekly", body: "## Agenda\n" };
+    studio([note("a")]);
+    click(/^New$/);
+    const page = () => screen.getByPlaceholderText(/Write here/);
+    type(page(), "words I typed");
+    click("Templates");
+    fireEvent.click(await screen.findByRole("button", { name: "New note from Weekly" }));
+    const keep = await screen.findByRole("button", { name: "Keep my note" });
+    expect(keep).toHaveFocus();
+    fireEvent.click(keep);
+    expect(screen.queryByRole("dialog", { name: "Templates" })).not.toBeInTheDocument();
+    expect(page()).toHaveValue("words I typed");
+
+    click("Templates");
+    fireEvent.click(await screen.findByRole("button", { name: "New note from Weekly" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Replace it" }));
+    expect(page()).toHaveValue("## Agenda\n");
+    click("Discard");
+  });
+});
+
+describe("saving over a newer text of a locked note", () => {
+  it("says that the newer text is lost for good before it does it", async () => {
+    const locked = note("a", { locked: true, body: "[Locked Note]" });
+    replies["POST /api/notes/a/unlock"] = { note: { ...locked, title: "Secret", body: "first" } };
+    const answer = globalThis.fetch;
+    let changed = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const reply = await answer(input, init);
+      if (!changed || String(input) !== "/api/notes/a/locked") return reply;
+      changed = false;
+      return new Response(JSON.stringify({ error: "This note changed." }), { status: 409 });
+    });
+    studio([locked]);
+    fireEvent.click(screen.getByTestId("lb-unlock-note-btn"));
+    type(screen.getByPlaceholderText(/Passphrase/), "open sesame");
+    click("Unlock");
+    type(await screen.findByPlaceholderText(/Write here/), "mine");
+    click("Save");
+    fireEvent.click(await screen.findByRole("button", { name: "Save mine over it" }));
+    expect(screen.getByText(/no older versions.*lost for good/)).toBeInTheDocument();
+    expect(sent("POST /api/notes/a/locked")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    click("Cancel");
+    expect(screen.getByRole("button", { name: "Save mine over it" })).toHaveFocus();
+    click("Save mine over it");
+    click("Yes, save over it");
+    await waitFor(() => expect(sent("POST /api/notes/a/locked")).toHaveLength(2));
+  });
+});

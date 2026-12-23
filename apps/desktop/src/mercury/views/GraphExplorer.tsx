@@ -556,7 +556,7 @@ export function GraphExplorer({
                 <ul className="item-list">
                   {selectedEntity.memories.map((m) => (
                     <li key={`${m.sourceKind}:${m.sourceId}`} className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 5 }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", width: "100%", gap: 8 }}>
+                      <div className="wrap-narrow" style={{ display: "flex", justifyContent: "space-between", width: "100%", gap: 8 }}>
                         <strong style={{ fontSize: 13 }}>{m.title}</strong>
                         <div style={{ display: "flex", gap: 5 }}>
                           <span className="chip">{plain(m.factType)}</span>
@@ -669,7 +669,7 @@ export function GraphExplorer({
                     overflow: "hidden",
                   }}
                 >
-                  <div style={{ display: "flex", justifyContent: "space-between", width: "100%", gap: 8 }}>
+                  <div className="wrap-narrow" style={{ display: "flex", justifyContent: "space-between", width: "100%", gap: 8 }}>
                     <span className="chip pousse">{mm.domain}</span>
                     {mm.status === "attention" ? <span className="chip eclaircie">Open risk</span> : null}
                   </div>
@@ -721,7 +721,7 @@ export function GraphExplorer({
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(300px, 100%), 1fr))", gap: 10 }}>
               {payload.observations.map((obs) => (
                 <article key={obs.id} className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 6, padding: 12 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", width: "100%", gap: 8 }}>
+                  <div className="wrap-narrow" style={{ display: "flex", justifyContent: "space-between", width: "100%", gap: 8 }}>
                     <strong style={{ fontSize: 13.5 }}>{obs.title}</strong>
                     <span className="chip pousse">{count(obs.proofCount, "item")}</span>
                   </div>

@@ -25,7 +25,7 @@ import {
   Unlock,
   X,
 } from "lucide-react";
-import { type ChangeEvent, type DragEvent, type ReactNode, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { type ChangeEvent, type DragEvent, Fragment, type ReactNode, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   ApiError,
   client,
@@ -325,6 +325,8 @@ export function NotesStudio({
   const [saving, setSaving] = useState(false);
   const [viewing, setViewing] = useState<{ note: string; attachment: NoteAttachment } | null>(null);
   const [conflict, setConflict] = useState<string | null>(null);
+  // null until the question is asked, then false once it is turned down, which takes the keyboard back.
+  const [askOver, setAskOver] = useState<boolean | null>(null);
   const [draggingFile, setDraggingFile] = useState(false);
   const [mentions, setMentions] = useState<NoteMentionsView | null>(null);
   const [showMentions, setShowMentions] = useState(false);
@@ -493,6 +495,7 @@ export function NotesStudio({
     } catch (ex) {
       if (ex instanceof ApiError && ex.status === 409 && !isNew) {
         await onRefresh();
+        setAskOver(null);
         setConflict(draftKey);
       }
       say(ex instanceof Error ? ex.message : "Could not save the note");
@@ -504,6 +507,7 @@ export function NotesStudio({
   const discard = () => {
     drafts.delete(draftKey);
     setConflict(null);
+    setAskOver(null);
     setIsNew(false);
     redraw();
   };
@@ -1065,13 +1069,30 @@ export function NotesStudio({
 
             {conflict === draftKey && unsaved ? (
               <div className="item-row" role="alert" style={{ gap: 8, flexWrap: "wrap", flexShrink: 0 }}>
-                <span style={{ flex: 1 }}>This note changed after you started writing. Your words are still here.</span>
-                <button type="button" className="btn sm pousse" disabled={saving} onClick={() => void save(sealed ? rawActive?.version : active?.version)}>
-                  Save mine over it
-                </button>
-                <button type="button" className="btn sm ghost" onClick={discard}>
-                  Discard mine
-                </button>
+                <span style={{ flex: "1 1 200px" }}>
+                  {sealed && askOver
+                    ? "Locked notes keep no older versions, so the newer text will be lost for good."
+                    : "This note changed after you started writing. Your words are still here."}
+                </span>
+                {sealed && askOver ? (
+                  <Fragment key="ask">
+                    <button type="button" className="btn sm danger" disabled={saving} onClick={() => void save(rawActive?.version)}>
+                      Yes, save over it
+                    </button>
+                    <button type="button" className="btn sm ghost" autoFocus onClick={() => setAskOver(false)}>
+                      Cancel
+                    </button>
+                  </Fragment>
+                ) : (
+                  <Fragment key="offer">
+                    <button type="button" className="btn sm pousse" autoFocus={askOver === false} disabled={saving} onClick={() => (sealed ? setAskOver(true) : void save(active?.version))}>
+                      Save mine over it
+                    </button>
+                    <button type="button" className="btn sm ghost" onClick={discard}>
+                      Discard mine
+                    </button>
+                  </Fragment>
+                )}
               </div>
             ) : null}
 
@@ -1340,6 +1361,11 @@ export function NotesStudio({
       {panel === "templates" ? (
         <TemplatesModal
           note={!isNew && rawActive && !rawActive.locked && !unsaved ? rawActive : null}
+          typed={drafts.has(NEW)}
+          onKeep={() => {
+            setPanel(null);
+            startNew();
+          }}
           onClose={() => setPanel(null)}
           onUse={(text) => {
             setPanel(null);

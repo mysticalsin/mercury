@@ -348,6 +348,7 @@ export function ConstellationCanvas({
     redraw.current = () => void (reduced && draw(0));
     return () => cancelAnimationFrame(raf);
   }, [nodes, edges, highlightIds, selectedId, colorMode, showHulls, zoom, motionMode]);
+  useEffect(() => redraw.current(), [hovered]);
 
   const hitTest = (clientX: number, clientY: number): HindsightGraphNode | null => {
     const canvas = canvasRef.current;

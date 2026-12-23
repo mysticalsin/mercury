@@ -379,11 +379,16 @@
   color: var(--ink);
 }
 
+/* The shell paints every `.danger` word red, which would hide the words on a red button. */
 .mind .btn.danger {
   background: var(--danger);
   border-color: var(--danger);
-  color: #ffffff;
+  color: var(--card) !important;
   box-shadow: none;
+}
+
+.mind .btn.danger:hover:not(:disabled) {
+  background: var(--danger);
 }
 
 .mind .btn.sm {
@@ -910,6 +915,7 @@
   font-size: 11px;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
 }
 
 .mind .note-list-card {
@@ -1017,6 +1023,11 @@
 .mind .note-sheet-textarea:focus {
   outline: none;
   border-color: var(--border-strong);
+}
+
+.mind .note-sheet-textarea:focus-visible {
+  border-color: var(--pousse-border);
+  box-shadow: 0 0 0 3px var(--pousse-soft);
 }
 
 .mind .apple-preview-pane {
@@ -1742,7 +1753,7 @@
 
 /* A long name ends in an ellipsis, which needs plain text rather than a flex box. */
 .mind .folder-row > span:first-child svg {
-  margin-right: 7px;
+  margin-right: 4px;
   vertical-align: -2px;
 }
 
@@ -1767,17 +1778,26 @@
     max-width: 100%;
     height: auto;
     white-space: normal;
-    overflow-wrap: break-word;
   }
   .mind .item-row,
   .mind .panel-head,
+  .mind .wrap-narrow,
   .mind .mind-stage-head,
   .mind .note-list-meta,
   .mind .note-status-bar {
     flex-wrap: wrap;
   }
-  .mind .item-row {
-    overflow-wrap: break-word;
+  /* A long address or file name breaks instead of running off the page. */
+  .mind code,
+  .mind h2,
+  .mind p,
+  .mind .chip,
+  .mind .item-row,
+  .mind .note-list-excerpt,
+  .mind code + span,
+  .mind span:has(> code) {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .mind input,
   .mind textarea {
