@@ -7,11 +7,11 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use axum::http::StatusCode;
-use chrono::{Datelike, Duration, Local, NaiveDate, Utc, Weekday};
+use chrono::{Datelike, Duration, NaiveDate, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use agent_engine::{EngineError, Registry};
-use workspace_core::{NoteEdit, NoteItem, TaskEdit, WorkspaceVault, atomic_write, scan_prompt_threats};
+use workspace_core::{NoteEdit, NoteItem, NoteNames, TaskEdit, WorkspaceVault, atomic_write, scan_prompt_threats};
 
 use crate::enterprise::query_enterprise_memory;
 use crate::llm;
@@ -422,7 +422,7 @@ fn gather(vault: &WorkspaceVault, req: &AskMindRequest) -> Result<Gathered, Stri
         tool_calls.push(AgentToolTrace { tool: "draft_task".into(), summary: format!("Drafted the task \"{title}\""), ok: true });
         drafts.push(Draft {
             priority: mentions(&words, &["urgent", "asap"]).then(|| "urgent".into()),
-            due: parse_natural_due_date(prompt, Local::now().date_naive()),
+            due: parse_natural_due_date(prompt, vault.today()),
             ..draft(DraftKind::Task, title, &format!("You asked: {prompt}"))
         });
     }
@@ -457,6 +457,7 @@ fn gather(vault: &WorkspaceVault, req: &AskMindRequest) -> Result<Gathered, Stri
     }
 
     // Notes that the best matches link to.
+    let names = NoteNames::of(all_notes.iter().filter(|n| !n.locked));
     let mut graph_hops = 0usize;
     let top_note_ids: Vec<String> = hits
         .iter()
@@ -467,11 +468,8 @@ fn gather(vault: &WorkspaceVault, req: &AskMindRequest) -> Result<Gathered, Stri
     for nid in &top_note_ids {
         if let Some(note) = all_notes.iter().find(|n| &n.id == nid && !n.locked) {
             for link_title in note.outgoing_links.iter().take(2) {
-                if let Some(target) = all_notes.iter().find(|n| {
-                    !n.locked
-                        && (n.title.eq_ignore_ascii_case(link_title)
-                            || n.aliases.iter().any(|a| a.eq_ignore_ascii_case(link_title)))
-                }) && !citations.iter().any(|c| c.kind == "note" && c.id == target.id)
+                if let Some(target) = names.find(link_title, &note.folder)
+                    && !citations.iter().any(|c| c.kind == "note" && c.id == target.id)
                     && citations.len() < 7
                 {
                     citations.push(AgentCitation {

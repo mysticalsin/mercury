@@ -238,10 +238,11 @@ fn severity_rank(s: &str) -> u8 {
 }
 
 pub fn evaluate_proactive_alerts(vault_root: &Path, ctx: &AlertEvalContext<'_>) -> ProactiveAlertsPayload {
-    evaluate_on(Local::now().date_naive(), vault_root, ctx)
+    evaluate_proactive_alerts_on(Local::now().date_naive(), vault_root, ctx)
 }
 
-fn evaluate_on(today: NaiveDate, vault_root: &Path, ctx: &AlertEvalContext<'_>) -> ProactiveAlertsPayload {
+/// [`evaluate_proactive_alerts`] as of the day where the person is.
+pub fn evaluate_proactive_alerts_on(today: NaiveDate, vault_root: &Path, ctx: &AlertEvalContext<'_>) -> ProactiveAlertsPayload {
     let now = Utc::now();
     let now_rfc = now.to_rfc3339();
     let state = load_alerts_state(vault_root);
@@ -498,7 +499,7 @@ mod tests {
             old_key_file: false,
             unfinished: &[],
         };
-        evaluate_on("2026-03-09".parse().unwrap(), dir, &ctx)
+        evaluate_proactive_alerts_on("2026-03-09".parse().unwrap(), dir, &ctx)
     }
 
     fn data() -> Data {

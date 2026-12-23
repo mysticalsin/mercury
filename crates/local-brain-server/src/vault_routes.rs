@@ -408,23 +408,7 @@ async fn delete_meeting(State(app): App, Path(id): Path<String>) -> Answer {
 /// Makes a task of every open action that has none yet, so pressing the button twice is safe.
 async fn actions_to_tasks(State(app): App, Path(id): Path<String>) -> Answer {
     let tasks = app
-        .work(move |v| {
-            let meeting = v.meeting(&id)?;
-            let source = format!("[[{}]]", meeting.title);
-            let known = v.load_tasks();
-            let new = meeting.action_items.iter().filter(|a| !a.done && !known.iter().any(|t| t.title == a.text && t.source.as_deref() == Some(&source)));
-            let edits = new.map(|a| TaskEdit {
-                title: Some(a.text.clone()),
-                body: Some(format!("From the meeting {source} on {}.", meeting.date)),
-                assignee: a.owner.clone(),
-                due: a.due.clone(),
-                source: Some(source.clone()),
-                tags: Some(vec!["meeting-action".into()]),
-                ..Default::default()
-            });
-            let made: Result<Vec<_>, FormatError> = edits.map(|e| v.save_task(e)).collect();
-            Ok(made?)
-        })
+        .work(move |v| Ok(v.tasks_from_actions(&id)?))
         .await?;
     tasks.iter().for_each(|t| app.announce("task.created", &t.id));
     Ok(Json(json!({ "ok": true, "createdCount": tasks.len(), "tasks": tasks })))

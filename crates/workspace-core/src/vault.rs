@@ -60,6 +60,7 @@ macro_rules! all {
 }
 
 // After the macro, which they use.
+mod actions;
 mod folders;
 mod notes;
 mod parsing;
@@ -75,6 +76,8 @@ pub struct WorkspaceVault {
     root: PathBuf,
     shared: Arc<Shared>,
     for_assistants: bool,
+    /// The day where the person says they are. `None` goes by this computer's clock.
+    day: Option<chrono::NaiveDate>,
 }
 
 impl std::fmt::Debug for WorkspaceVault {
@@ -142,6 +145,9 @@ pub struct TaskEdit {
     pub source: Option<String>,
     #[serde(skip)]
     pub orb: Option<String>,
+    /// The id of the meeting and the text of its action, for a task made of one.
+    #[serde(skip)]
+    pub action_of: Option<(String, String)>,
     pub tags: Option<Vec<String>>,
     pub version: Option<String>,
 }
@@ -222,7 +228,7 @@ impl WorkspaceVault {
             }
         };
         drop(open);
-        let vault = Self { root, shared, for_assistants: false };
+        let vault = Self { root, shared, for_assistants: false, day: None };
         vault.finish_locks();
         vault.drop_versions_of_locked();
         Ok(vault)
@@ -231,6 +237,16 @@ impl WorkspaceVault {
     /// The same vault as programs outside Mercury see it: locked notes do not exist.
     pub fn for_assistants(&self) -> Self {
         Self { for_assistants: true, ..self.clone() }
+    }
+
+    /// The same vault, with the day of the time zone a person chose.
+    pub fn on_day(&self, day: Option<chrono::NaiveDate>) -> Self {
+        Self { day, ..self.clone() }
+    }
+
+    /// What "today" and "overdue" are measured from.
+    pub fn today(&self) -> chrono::NaiveDate {
+        self.day.unwrap_or_else(|| chrono::Local::now().date_naive())
     }
 
     pub(crate) fn is_for_assistants(&self) -> bool {
@@ -621,7 +637,7 @@ impl WorkspaceVault {
             manifest,
             folders: self.folders_with(&notes),
             smart_folders: crate::load_smart_folders(&self.root),
-            insights: crate::generate_proactive_insights(&notes, &tasks, &meetings, &unlinked, connected),
+            insights: crate::insights::brief_on(self.today(), &notes, &tasks, &meetings, &unlinked, connected),
             graph: crate::build_knowledge_graph(&notes, &tasks, &orbs, &skills, &unlinked),
             health: crate::compute_brain_health(&notes, &tasks, &orbs, &unlinked),
             unlinked_mentions: unlinked,
@@ -638,12 +654,12 @@ impl WorkspaceVault {
 
     pub fn hindsight_graph(&self) -> crate::HindsightGraphPayload {
         let (notes, tasks, meetings, skills, orbs) = self.everything();
-        crate::build_hindsight_graph(&self.root, self.state_dir(), &notes, &meetings, &tasks, &orbs, &skills)
+        crate::build_hindsight_graph(&self.root, self.state_dir(), &notes, &meetings, &tasks, &orbs, &skills, self.today())
     }
 
     pub fn reflect_hindsight(&self) -> Result<crate::HindsightGraphPayload> {
         let (notes, tasks, meetings, skills, orbs) = self.everything();
-        crate::run_hindsight_reflect(&self.root, self.state_dir(), &notes, &meetings, &tasks, &orbs, &skills)
+        crate::run_hindsight_reflect(&self.root, self.state_dir(), &notes, &meetings, &tasks, &orbs, &skills, self.today())
     }
 
     #[allow(clippy::type_complexity)]
@@ -663,7 +679,7 @@ impl WorkspaceVault {
         let unlinked = crate::scan_all_unlinked_mentions(&notes, MOST_MENTIONS);
         let graph = crate::build_knowledge_graph(&notes, &tasks, &orbs, &skills, &unlinked);
         let health = crate::compute_brain_health(&notes, &tasks, &orbs, &unlinked);
-        let snapshot = crate::VaultSnapshot { workspace_name: &name, notes: &notes, tasks: &tasks, orbs: &orbs, runs: &runs, skills: &skills, graph: &graph, unlinked: &unlinked, health: &health, hits: &hits };
+        let snapshot = crate::VaultSnapshot { workspace_name: &name, notes: &notes, tasks: &tasks, orbs: &orbs, runs: &runs, skills: &skills, graph: &graph, unlinked: &unlinked, health: &health, hits: &hits, today: self.today() };
         crate::compile_genui(prompt, &snapshot, planner, summary)
     }
 
@@ -761,9 +777,11 @@ impl WorkspaceVault {
     pub fn note_mentions(&self, id: &str) -> Option<NoteMentionsView> {
         let notes = self.load_notes();
         let target = notes.iter().find(|n| n.id == id)?;
-        let linking = notes.iter().filter(|n| n.id != target.id && n.outgoing_links.iter().any(|l| target.answers_to(l)));
+        let names = crate::NoteNames::of(&notes);
+        let leads_here = |link: &str, from: &NoteItem| names.find(link, &from.folder).is_some_and(|n| n.id == target.id);
+        let linking = notes.iter().filter(|n| n.id != target.id && n.outgoing_links.iter().any(|l| leads_here(l, n)));
         let backlinks = linking.map(|other| {
-            let line = other.body.lines().find(|l| extract_wikilinks(l).iter().any(|link| target.answers_to(link)));
+            let line = other.body.lines().find(|l| extract_wikilinks(l).iter().any(|link| leads_here(link, other)));
             BacklinkEntry {
                 note_id: other.id.clone(),
                 title: other.title.clone(),
@@ -797,6 +815,10 @@ impl WorkspaceVault {
 
     pub fn save_task(&self, edit: TaskEdit) -> Result<TaskItem> {
         let _lock = self.lock()?;
+        self.save_task_held(edit)
+    }
+
+    fn save_task_held(&self, edit: TaskEdit) -> Result<TaskItem> {
         let mut task = match &edit.id {
             Some(id) => {
                 let task = self.stored_task(id)?;
@@ -821,6 +843,13 @@ impl WorkspaceVault {
                 extra: Extra::new(),
             },
         };
+        let was_done = task.status == "done";
+        // Before the edit, which may change the title an older task is known by.
+        self.remember_origin(&mut task);
+        if let Some((meeting, action)) = edit.action_of {
+            task.extra.insert("meeting".into(), meeting.into());
+            task.extra.insert("action".into(), action.into());
+        }
         if let Some(title) = edit.title {
             let title = scrub_secrets(&title.split_whitespace().collect::<Vec<_>>().join(" ")).redacted_text;
             // The heading Mercury writes for an empty task follows its title.
@@ -864,6 +893,9 @@ impl WorkspaceVault {
             task.path = self.free_path("Tasks", &task.title, "Task");
         }
         self.put(&task.path, &render_task_markdown(&task))?;
+        if was_done != (task.status == "done") {
+            self.tick_actions(&task, !was_done);
+        }
         self.task(&task.id)
     }
 
@@ -891,6 +923,7 @@ impl WorkspaceVault {
             due,
             source,
             orb,
+            action_of: None,
             tags: Some(tags),
             version: None,
         })
@@ -917,9 +950,19 @@ impl WorkspaceVault {
         self.meeting(&meeting.id)
     }
 
-    pub fn create_meeting(&self, input: CreateMeetingInput) -> Result<MeetingRecord> {
+    pub fn create_meeting(&self, mut input: CreateMeetingInput) -> Result<MeetingRecord> {
+        input.date = input.date.filter(|d| !d.trim().is_empty()).or_else(|| Some(self.today().to_string()));
+        let recording = input.recording.take().filter(|r| !r.trim().is_empty());
         let mut meeting = meetings::new_meeting(input, &now())?;
         let _lock = self.lock()?;
+        // A recording that is still there after its note was written makes no second one.
+        if let Some(recording) = recording {
+            let made = self.load_meetings().into_iter().find(|m| fm_str(&m.extra, "recording").as_deref() == Some(&*recording));
+            if let Some(made) = made {
+                return Ok(made);
+            }
+            meeting.extra.insert("recording".into(), recording.into());
+        }
         meeting.path = self.free_path("Meetings", &format!("{} {}", meeting.date, meeting.title), "Meeting");
         self.put_meeting(&meeting)
     }
@@ -928,9 +971,14 @@ impl WorkspaceVault {
         let _lock = self.lock()?;
         let mut meeting = self.meeting(id)?;
         same_version(edit.version.as_deref(), &meeting.version, "meeting")?;
+        let before = meeting.clone();
         meeting.apply(edit)?;
         meeting.updated = now();
-        self.put_meeting(&meeting)
+        let saved = self.put_meeting(&meeting)?;
+        if saved.title != before.title {
+            self.follow_rename(&before, &saved.title);
+        }
+        Ok(saved)
     }
 
     /// Records which department a note was sent to. The note itself did not change.
@@ -1313,7 +1361,7 @@ pub(crate) mod tests {
         assert_eq!(vault.note(&a.id).unwrap().body.trim(), "first");
         let task = |title: &str| vault.save_task(TaskEdit { title: Some(title.into()), ..Default::default() }).unwrap();
         assert_ne!(task("Call").path, task("Call").path);
-        let input = || CreateMeetingInput { title: "Sync".into(), transcript: "hello".into(), attendees: vec![], department: None, duration_minutes: None, date: Some("2026-01-05".into()) };
+        let input = || CreateMeetingInput { title: "Sync".into(), transcript: "hello".into(), attendees: vec![], department: None, duration_minutes: None, date: Some("2026-01-05".into()), recording: None };
         assert_ne!(vault.create_meeting(input()).unwrap().path, vault.create_meeting(input()).unwrap().path);
         assert_eq!(vault.load_meetings().len(), 2);
     }
@@ -1584,7 +1632,7 @@ pub(crate) mod tests {
         let (_dir, vault) = vault();
         let note = write(&vault, "Plan", "one");
         let task = vault.save_task(TaskEdit { title: Some("Call".into()), ..Default::default() }).unwrap();
-        let input = CreateMeetingInput { title: "Sync".into(), transcript: "hello".into(), attendees: vec![], department: None, duration_minutes: None, date: None };
+        let input = CreateMeetingInput { title: "Sync".into(), transcript: "hello".into(), attendees: vec![], department: None, duration_minutes: None, date: None, recording: None };
         let meeting = vault.create_meeting(input).unwrap();
         vault.put_file("Orbs/Watch/Memory.md", "# Watch memory").unwrap();
         for path in [&note.path, &task.path, &meeting.path, "Orbs/Watch/Memory.md"] {

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{Local, Utc};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -49,6 +49,7 @@ pub struct SavedView {
 }
 
 pub struct VaultSnapshot<'a> {
+    pub today: chrono::NaiveDate,
     pub workspace_name: &'a str,
     pub notes: &'a [NoteItem],
     pub tasks: &'a [TaskItem],
@@ -157,7 +158,7 @@ pub fn compile_genui(prompt: &str, snap: &VaultSnapshot<'_>, planner: &str, summ
 }
 
 fn numbers(snap: &VaultSnapshot<'_>, open: &[&TaskItem]) -> Value {
-    let today = Local::now().date_naive();
+    let today = snap.today;
     let late = open.iter().filter(|t| t.due.as_deref().and_then(due_date).is_some_and(|d| d < today)).count();
     let share = |n: Option<u8>| n.map_or_else(|| "None yet".to_string(), |n| format!("{n}%"));
     let tone = |bad: bool| if bad { "eclaircie" } else { "neutral" };
@@ -209,7 +210,7 @@ mod tests {
     fn page(prompt: &str, notes: &[NoteItem], tasks: &[TaskItem], hits: &[SearchHit]) -> GenUiDocument {
         let graph = build_knowledge_graph(notes, tasks, &[], &[], &[]);
         let health = compute_brain_health(notes, tasks, &[], &[]);
-        let snap = VaultSnapshot { workspace_name: "Mine", notes, tasks, orbs: &[], runs: &[], skills: &[], graph: &graph, unlinked: &[], health: &health, hits };
+        let snap = VaultSnapshot { workspace_name: "Mine", notes, tasks, orbs: &[], runs: &[], skills: &[], graph: &graph, unlinked: &[], health: &health, hits, today: chrono::Local::now().date_naive() };
         compile_genui(prompt, &snap, "vault", None)
     }
 
