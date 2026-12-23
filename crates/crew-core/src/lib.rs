@@ -5,6 +5,7 @@ pub mod account_removal;
 pub mod agent_imports;
 mod agent_run;
 mod agent_tools;
+pub use agent_tools::note_locks_changed;
 pub mod agents;
 pub mod apps;
 pub mod attention;

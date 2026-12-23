@@ -179,16 +179,57 @@ struct Batch {
     area: Line,
 }
 
+/// The texts one audience already has, taken from the database without decoding the records, and
+/// each record only once however many chunks a run has.
+#[derive(Default)]
+pub struct Known {
+    run: String,
+    seen: i64,
+    texts: HashSet<String>,
+    /// How many records were read so far.
+    pub read: usize,
+}
+
+impl Known {
+    /// Forgets what another run read.
+    pub(crate) fn of_run(&mut self, run: &str) {
+        if self.run != run {
+            *self = Self { run: run.into(), read: self.read, ..Self::default() };
+        }
+    }
+
+    /// Takes in the records added since the last call. Only committed ones can be among them, as
+    /// this runs before the caller adds its own.
+    fn refresh(&mut self, ctx: &Ctx, audience: &Audience) -> Result<()> {
+        let sql = "SELECT rowid,json_extract(data,'$.text') FROM entries WHERE rowid>?1 AND workspace=?2 \
+                   AND kind='knowledge' AND scope=?3 AND (?3<>'private' OR owner=?4) \
+                   AND ifnull(json_extract(data,'$.room'),'')=?5 AND ifnull(json_extract(data,'$.agent'),'')=?6";
+        let mut statement = ctx.db.prepare_cached(sql)?;
+        let found = params![self.seen, ctx.wid, audience.scope, ctx.actor, audience.room, audience.agent];
+        let mut rows = statement.query(found)?;
+        while let Some(row) = rows.next()? {
+            self.seen = self.seen.max(row.get(0)?);
+            self.texts.insert(row.get::<_, Option<String>>(1)?.unwrap_or_default().trim().to_lowercase());
+            self.read += 1;
+        }
+        Ok(())
+    }
+}
+
 /// Adds each memory that this audience does not already have.
-pub fn import(ctx: &Ctx, audience: &Audience, area: &str, memories: &[&str]) -> Result<(Vec<String>, usize)> {
+pub fn import(
+    ctx: &Ctx,
+    known: &mut Known,
+    audience: &Audience,
+    area: &str,
+    memories: &[&str],
+) -> Result<(Vec<String>, usize)> {
     check_audience(ctx, audience)?;
-    let here = |item: &Entry| {
-        item.scope == audience.scope && item.text("room") == audience.room && item.text("agent") == audience.agent
-    };
-    let known = ctx.all("knowledge")?.into_iter().filter(here).map(|item| item.text("text").trim().to_lowercase());
-    let (mut known, mut made): (HashSet<String>, _) = (known.collect(), vec![]);
+    known.refresh(ctx, audience)?;
+    let (mut new, mut made) = (HashSet::new(), vec![]);
     for text in memories.iter().map(|text| text.trim()) {
-        if text.is_empty() || !known.insert(text.to_lowercase()) {
+        let folded = text.to_lowercase();
+        if text.is_empty() || known.texts.contains(&folded) || !new.insert(folded) {
             continue;
         }
         let input = Add {
@@ -210,7 +251,7 @@ fn bulk(ctx: &Ctx, p: Batch) -> Result<Value> {
     let audience =
         Audience { scope: p.scope.name().into(), room: p.room.into_string(), agent: p.agent.into_string() };
     let memories: Vec<&str> = p.memories.0.iter().map(|text| &**text).collect();
-    let (created, skipped) = import(ctx, &audience, &p.area, &memories)?;
+    let (created, skipped) = import(ctx, &mut Known::default(), &audience, &p.area, &memories)?;
     Ok(json!({"created": created, "skipped": skipped}))
 }
 

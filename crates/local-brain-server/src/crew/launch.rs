@@ -191,6 +191,13 @@ impl Mercury {
         };
         let token = token()?;
         let state = CrewState::open(db, config, port, &token)?;
+        let store = state.store.clone();
+        let tell = move || crew_core::note_locks_changed(&store).map_err(|error| error.message);
+        // Once at the start too, for locks made while Mercury was closed.
+        if let Err(why) = tell() {
+            tracing::warn!("Runs that read locked notes could not be checked: {why}");
+        }
+        let _ = vault.note_locks.set(Box::new(tell));
         let providers = Providers::new({
             let vault = vault.clone();
             move || vault.opened_registry().map(|(open, registry)| (Some(vault_id(open.root())), registry))
@@ -382,6 +389,34 @@ mod tests {
         assert_eq!(reply.status(), 200, "{}", reply.text().await.unwrap());
         assert_eq!(state.store.config.open_vault().unwrap().root(), second);
         assert_eq!(default_vault(), second, "and the next start opens it again");
+        drop(stop);
+        served.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn locking_a_note_ends_the_runs_that_read_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let vault = WorkspaceVault::open_or_init(dir.path().join("vault"), "Notes").unwrap();
+        let edit = serde_json::from_value(json!({ "title": "Gate", "body": "The gate opens with zephyr-9988" })).unwrap();
+        let note = vault.save_note(edit).unwrap().id;
+        let root = vault.root().to_path_buf();
+        let mercury = Mercury::open(vault, "local-brain".into(), address.port(), None).unwrap();
+        let (state, token) = (mercury.state.clone(), mercury.token().to_owned());
+        let (stop, stopped) = oneshot::channel::<()>();
+        let served = tokio::spawn(mercury.serve(listener, async { drop(stopped.await) }));
+        let store = state.store.clone();
+        let wid = store.write(|db| workspaces::create_workspace(db, &store.config, workspaces::LOCAL, "Studio")).unwrap();
+        let run = json!({ "status": "waiting", "wait": "approval", "notes": [&note], "vault": vault_id(&root), "run": "zephyr-9988" });
+        let job = store.edit(&wid, workspaces::LOCAL, |ctx| ctx.create("job", run, "private")).unwrap().id;
+        let origin = format!("http://{address}");
+        let http = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(30)).build().unwrap();
+        let lock = http.post(format!("{origin}/api/notes/{note}/lock")).bearer_auth(&token).header("Origin", &origin).header("x-mercury", "local");
+        let reply = lock.json(&json!({ "passphrase": "rain-mac-pass" })).send().await.unwrap();
+        assert_eq!(reply.status(), 200, "{}", reply.text().await.unwrap());
+        let kept = store.view(&wid, workspaces::LOCAL, |ctx| ctx.get(&job, "job")).unwrap();
+        assert_eq!((kept.text("status"), kept.has("run")), ("failed", false));
         drop(stop);
         served.await.unwrap().unwrap();
     }

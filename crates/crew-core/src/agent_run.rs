@@ -113,7 +113,7 @@ fn written(input: &Value) -> String {
 fn resume(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     let scope = validate_job(ctx, job)?;
     let open = agent_tools::notes_open(ctx, job, &scope.agent, scope.room.as_ref());
-    valid(open, "A note this run has read was locked or removed. Start again without it.")?;
+    valid(open, agent_tools::GONE)?;
     let saved = serde_json::from_value(job.remove("run"));
     let Saved { system, transcript } = saved.map_err(|_| Error::new(422, jobs::UNSUPPORTED))?;
     let call = transcript.pending.first().ok_or_else(|| Error::new(422, jobs::UNSUPPORTED))?;

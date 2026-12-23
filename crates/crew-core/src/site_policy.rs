@@ -45,24 +45,17 @@ fn unquote(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Whether `path` matches `pattern`, where `*` stands for any run of characters.
-fn matches(pattern: &[u8], path: &[u8]) -> bool {
-    let (mut p, mut s, mut star) = (0, 0, None);
-    while s < path.len() {
-        if pattern.get(p) == Some(&b'*') {
-            star = Some((p, s));
-            p += 1;
-        } else if pattern.get(p) == Some(&path[s]) {
-            p += 1;
-            s += 1;
-        } else if let Some((mark, from)) = star {
-            (p, s) = (mark + 1, from + 1);
-            star = Some((mark, from + 1));
-        } else {
-            return false;
-        }
+/// Whether `path` matches `pattern`, where `*` stands for any run of characters. Each part is
+/// searched for once, so a hostile rule costs no more than an honest one.
+fn matches(pattern: &str, path: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let Some(mut rest) = path.strip_prefix(parts.next().unwrap_or("")) else { return false };
+    let Some(last) = parts.next_back() else { return rest.is_empty() };
+    for part in parts {
+        let Some(at) = rest.find(part) else { return false };
+        rest = &rest[at + part.len()..];
     }
-    pattern[p..].iter().all(|c| *c == b'*')
+    rest.ends_with(last)
 }
 
 /// The path as it was written and as it is sent, each also decoded.
@@ -82,7 +75,7 @@ impl Rules {
                 Some(end) => end.to_string(),
                 None => format!("{rule}*"),
             };
-            paths.iter().any(|path| matches(pattern.as_bytes(), path.as_bytes()))
+            paths.iter().any(|path| matches(&pattern, path))
         })
     }
 }
@@ -187,6 +180,29 @@ mod tests {
         assert!(rules.accepts("https://demo.invalid/skip/other"));
         for bad in ["Crawl-delay: soon", "Crawl-delay: 61", "Request-rate: 0/9", "Request-rate: 9"] {
             assert!(parse(&format!("User-agent: *\n{bad}")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn hostile_rules_are_checked_quickly() {
+        let rule = format!("Disallow: /*{}b\n", "a".repeat(1000));
+        let text = format!("User-agent: *\n{}", rule.repeat(128_000 / rule.len()));
+        let rules = parse(&text).unwrap();
+        let address = format!("https://demo.invalid/{}", "a".repeat(2000));
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sent.send((0..10).all(|_| rules.accepts(&address))));
+        assert!(got.recv_timeout(std::time::Duration::from_secs(5)).expect("the rules took too long"));
+    }
+
+    #[test]
+    fn stars_and_ends_match_as_before() {
+        for (rule, path, hit) in [
+            ("/a*b", "/a/x/b/c", true), ("/a*b$", "/a/x/b/c", false), ("/a*b$", "/abab", true), ("/a$", "/a", true),
+            ("/a$", "/ab", false), ("*.pdf$", "/x.pdf", true), ("/**/y", "/x/y", true), ("/x/**y", "/x/y", true),
+            ("/ab*ab$", "/ab", false),
+        ] {
+            let rules = Rules { excluded: vec![rule.into()], delay: 0 };
+            assert_eq!(!rules.accepts(&format!("https://demo.invalid{path}")), hit, "{rule} {path}");
         }
     }
 

@@ -25,8 +25,8 @@ pub mod voice_routes;
 pub use guard::secrets as keychain;
 pub use workspace_core::privacy;
 
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, Once, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Once, OnceLock, RwLock};
 
 use agent_engine::Registry;
 use axum::extract::{Path as AxumPath, State};
@@ -59,7 +59,11 @@ pub struct AppState {
     pub pending_oauth: PendingOAuthStore,
     clock: Arc<Once>,
     pub voice: Arc<voice::Voice>,
+    /// What else has to happen after a note was locked or unlocked.
+    pub(crate) note_locks: Arc<OnceLock<NoteLocks>>,
 }
+
+pub(crate) type NoteLocks = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
 
 impl AppState {
     pub fn new(vault: WorkspaceVault, binary_path: String, public_url: String) -> Self {
@@ -71,7 +75,12 @@ impl AppState {
             pending_oauth: new_pending_oauth_store(),
             clock: Arc::new(Once::new()),
             voice: voice::Voice::open(voice_routes::folder()),
+            note_locks: Arc::default(),
         }
+    }
+
+    pub(crate) fn note_locks_changed(&self) -> Result<(), String> {
+        self.note_locks.get().map_or(Ok(()), |tell| tell())
     }
 
     pub(crate) fn current_vault(&self) -> WorkspaceVault {
@@ -206,8 +215,20 @@ struct SwitchVaultReq {
     name: Option<String>,
 }
 
+/// Saves the choice of vault and opens it. Two switches at once would otherwise be able to remember
+/// one vault and leave the other open.
+fn take_over(open: &RwLock<WorkspaceVault>, vault: WorkspaceVault, remember: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
+    // The saved choice belongs to the whole process, and so does the turn to change it.
+    static SWITCHING: Mutex<()> = Mutex::new(());
+    let _turn = SWITCHING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    remember(vault.root())?;
+    *open.write().expect("vault write lock") = vault;
+    Ok(())
+}
+
 async fn api_switch_vault(State(st): State<AppState>, Json(req): Json<SwitchVaultReq>) -> Answer {
-    let (vault, overview) = st
+    let app = st.clone();
+    let overview = st
         .work(move |_| {
             let path = req.path.trim();
             let path = match path.strip_prefix("~/").and_then(|rest| Some(directories::UserDirs::new()?.home_dir().join(rest))) {
@@ -220,13 +241,16 @@ async fn api_switch_vault(State(st): State<AppState>, Json(req): Json<SwitchVaul
             crew::launch::workspace_file(&path).map_err(|error| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, error.message))?;
             let vault = WorkspaceVault::open_or_init(&path, req.name.as_deref().unwrap_or("Mercury"))?;
             let overview = overview(&vault);
-            workspace_core::state::remember_vault(vault.root()).map_err(|why| {
+            take_over(&app.vault, vault, workspace_core::state::remember_vault).map_err(|why| {
                 Fault::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Your choice of folder could not be saved, so nothing was changed. {why}"))
             })?;
-            Ok((vault, overview))
+            // Its notes may have been locked while another vault was open.
+            if let Err(why) = app.note_locks_changed() {
+                tracing::warn!("After a switch of vaults: {why}");
+            }
+            Ok(overview)
         })
         .await?;
-    *st.vault.write().expect("vault write lock") = vault;
     Ok(Json(json!({ "ok": true, "overview": overview })))
 }
 
@@ -356,3 +380,41 @@ async fn api_enterprise_push(State(st): State<AppState>, Json(req): Json<Enterpr
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod switch_tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn two_switches_at_once_end_with_the_remembered_vault_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = |name: &str| WorkspaceVault::open_or_init(dir.path().join(name), name).unwrap();
+        let open = RwLock::new(vault("first"));
+        let remembered = Mutex::new(PathBuf::new());
+        let note = |root: &Path| *remembered.lock().unwrap() = root.to_path_buf();
+        let (slow, quick) = (vault("slow"), vault("quick"));
+        let (entered, started) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                take_over(&open, slow, |root| {
+                    note(root);
+                    entered.send(()).unwrap();
+                    // The other switch comes while this one is between its two steps.
+                    std::thread::sleep(Duration::from_millis(500));
+                    Ok(())
+                })
+                .unwrap()
+            });
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            take_over(&open, quick, |root| {
+                note(root);
+                Ok(())
+            })
+            .unwrap();
+        });
+        assert_eq!(open.read().unwrap().root(), *remembered.lock().unwrap());
+    }
+}

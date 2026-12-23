@@ -7,7 +7,9 @@ use serde_json::{Map, Value, json};
 use crate::entry::clip;
 use crate::extract::filename;
 use crate::module::{self, Action, Module, hooks};
-use crate::{Ctx, Entry, Error, Result, agents, brain, history, input, now, require, schedule_review};
+use crate::store::vault_id;
+use crate::{Ctx, Entry, Error, Result, agent_tools, agents, brain, history, input, now, require, schedule_review};
+use crate::model_run;
 use crate::{schedules, skills, valid};
 
 pub const ACTIVE: [&str; 3] = ["queued", "running", "waiting"];
@@ -25,11 +27,13 @@ pub static MODULE: Module = Module {
         Action { name: "job.redirect", run: redirect },
     ],
     // The claim is the worker's own token, and a suspended run holds the model's whole conversation.
-    present: Some(|_, items| {
+    present: Some(|ctx, items| {
+        let locks = agent_tools::Locks::new(ctx.config);
         for item in items.iter_mut().filter(|i| i["kind"] == "job") {
             if let Some(job) = item.as_object_mut() {
                 job.shift_remove("claim");
                 job.shift_remove("run");
+                locks.withhold(job);
             }
         }
         Ok(())
@@ -301,6 +305,10 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
         data: Map::new(),
     };
     job.update(fields);
+    // The run stays with the vault that was open when it was sent, and with its privacy setting.
+    if let Some(vault) = ctx.config.open_vault() {
+        job.set("vault", vault_id(vault.root()));
+    }
     if thread.text("type") == "page" {
         let attach = module::all().find_map(|m| m.attach);
         let attach = attach.ok_or_else(|| Error::new(422, "Page chat isn’t available here."))?;
@@ -532,6 +540,7 @@ fn redirect(ctx: &Ctx, data: Value) -> Result<Value> {
 
 /// Recheck both visibility and configuration immediately before a side effect.
 pub fn validate_job(ctx: &Ctx, job: &mut Entry) -> Result<Scope> {
+    valid(!ctx.config.moved(job), model_run::MOVED)?;
     let agent = agents::available(ctx, job.text("agent"))?;
     valid(agent.version == job.int("configVersion"), "Agent settings changed. Please retry.")?;
     let sender = if job.has("delegatedBy") { agents::available(ctx, job.text("delegatedBy"))? } else { agent.clone() };

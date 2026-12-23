@@ -1,6 +1,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crew_core::Config;
 use reqwest::Method;
@@ -207,4 +208,15 @@ async fn an_outside_agent_gets_one_message_and_no_credentials() {
     assert_eq!(sent["params"]["message"]["parts"], json!([{"kind": "text", "text": "Review"}]));
     me.act(&wid, "outside.remove", json!({"id": agent["id"], "version": agent["version"]})).await;
     assert!(case.open(&wid, OWNER, |ctx| ctx.all("outsideTurn")).is_empty());
+}
+
+#[tokio::test]
+async fn a_request_that_is_never_answered_ends_the_test_instead_of_hanging_it() {
+    let case = Case::new();
+    let server = case.serve(OWNER).await;
+    // It takes the connection and never says anything.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let request = server.http.get(format!("http://{}", silent.local_addr().unwrap())).send();
+    let ended = tokio::time::timeout(Duration::from_secs(40), request).await.expect("the client has no time limit");
+    assert!(ended.unwrap_err().is_timeout());
 }

@@ -108,8 +108,9 @@ fn save_thread(vault_root: &Path, thread: &ChatThread) -> Result<(), String> {
 const HIDDEN: &str = "This part of the conversation used a note that is locked now.";
 
 /// Takes the text of a note out of one conversation. `note` is the note as it was before the lock,
-/// or the locked note when its text was never seen. Says whether anything changed.
-fn redact(thread: &mut ChatThread, note: &NoteItem) -> bool {
+/// or the locked note when its text was never seen. `during` says the lock came while the last answer
+/// was being made. Says whether anything changed.
+fn redact(thread: &mut ChatThread, note: &NoteItem, during: bool) -> bool {
     let text = if note.locked { "" } else { &note.body };
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| l.chars().count() >= 12).collect();
     let cites = |c: &AgentCitation| c.kind == "note" && c.id == note.id;
@@ -117,14 +118,16 @@ fn redact(thread: &mut ChatThread, note: &NoteItem) -> bool {
     // What a person asked to be kept is in the message before the answer.
     let kept: Vec<bool> = (0..thread.messages.len()).map(|at| thread.messages.get(at + 1).is_some_and(saved)).collect();
     let before = serde_json::to_vec(thread).ok();
-    let mut hidden = false;
+    let mut carries = false;
     for (at, message) in thread.messages.iter_mut().enumerate() {
         // A model reads the whole conversation, so its later answers can repeat the note.
-        let retold = hidden && message.role == "assistant" && message.planner.as_deref().is_some_and(|p| p != "rust-local");
+        let retold = carries && message.role == "assistant" && message.planner.as_deref().is_some_and(|p| p != "rust-local");
         if !(kept[at] || retold || message.citations.iter().any(cites) || lines.iter().any(|l| message.text.contains(l))) {
             continue;
         }
-        hidden = true;
+        // A message hidden earlier starts nothing new: what followed it was hidden with it,
+        // or was made from a conversation that no longer had the note.
+        carries |= during || message.text != HIDDEN;
         message.text = HIDDEN.into();
         for citation in message.citations.iter_mut().filter(|c| cites(c)) {
             (citation.title, citation.source, citation.excerpt) = ("A locked note".into(), String::new(), String::new());
@@ -134,7 +137,7 @@ fn redact(thread: &mut ChatThread, note: &NoteItem) -> bool {
             thread.title = "A locked note".into();
         }
     }
-    hidden && serde_json::to_vec(thread).ok() != before
+    serde_json::to_vec(thread).ok() != before
 }
 
 /// Takes the text of a note out of the conversations, for when the note has been locked.
@@ -148,7 +151,7 @@ pub fn hide_locked(vault_root: &Path, note: &NoteItem) -> Result<(), String> {
             unread += 1;
             continue;
         };
-        if redact(&mut thread, note) {
+        if redact(&mut thread, note, false) {
             save_thread(vault_root, &thread)?;
         }
     }
@@ -168,7 +171,7 @@ pub fn hide_now_locked(vault: &WorkspaceVault) -> Result<(), String> {
     let _chats = chats();
     for mut thread in list_threads(vault.root()) {
         // Every one is applied, so no short circuit.
-        if locked.iter().fold(false, |changed, note| redact(&mut thread, note) | changed) {
+        if locked.iter().fold(false, |changed, note| redact(&mut thread, note, false) | changed) {
             save_thread(vault.root(), &thread)?;
         }
     }
@@ -587,8 +590,9 @@ fn keep(
     new: [ChatMessage; 2],
     before: &[NoteItem],
 ) -> Result<(ChatThread, ChatMessage), String> {
-    let locked: Vec<NoteItem> = vault.load_notes().into_iter().filter(|n| n.locked).collect();
+    // Held first, so that a lock either is seen here or cleans up after this.
     let _chats = chats();
+    let locked: Vec<NoteItem> = vault.load_notes().into_iter().filter(|n| n.locked).collect();
     let now = list_threads(vault.root()).into_iter().find(|t| t.id == thread.id);
     // A conversation deleted in the meantime stays deleted.
     let deleted = existed && now.is_none();
@@ -599,7 +603,8 @@ fn keep(
     thread.messages.extend(new);
     for note in &locked {
         // With its text as it was, when the lock came while the answer was made.
-        redact(&mut thread, before.iter().find(|n| n.id == note.id && !n.locked).unwrap_or(note));
+        let open = before.iter().find(|n| n.id == note.id && !n.locked);
+        redact(&mut thread, open.unwrap_or(note), open.is_some());
     }
     if !deleted {
         save_thread(vault.root(), &thread)?;
@@ -897,6 +902,66 @@ mod tests {
         assert!(delete_thread(vault.root(), &first.id).unwrap());
         finish(&vault, gone);
         assert!(list_threads(vault.root()).is_empty(), "a deleted conversation stays deleted");
+    }
+
+    /// A model answer that repeats nothing word for word.
+    fn model_answer(vault: &WorkspaceVault, found: Gathered, text: &str) -> ChatThread {
+        let reply = ChatMessage {
+            id: "msg_model".into(),
+            role: "assistant".into(),
+            text: text.into(),
+            created_at: Utc::now().to_rfc3339(),
+            planner: Some("Ollama".into()),
+            citations: vec![],
+            tool_calls: vec![],
+        };
+        keep(vault, found.thread, found.existed, [found.asked, reply], &found.all_notes).unwrap().0
+    }
+
+    #[tokio::test]
+    async fn answers_made_after_a_lock_stay() {
+        let dir = tempdir().unwrap();
+        let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+        let models = llm::open_registry(dir.path()).unwrap();
+        let (first, _) = ask_mind(&vault, &models, question("Remember that the gate opens with zephyr-9988", None)).await.unwrap();
+        let note = first.messages[1].citations[0].id.clone();
+        let slow = gather(&vault, &question("What starts the word?", Some(first.id.clone()))).unwrap();
+        let before = vault.note(&note).unwrap();
+        vault.lock_note(&note, "rain-mac-pass").unwrap();
+        hide_locked(vault.root(), &before).unwrap();
+        // This one was being made while the lock came, from a conversation that still had the note.
+        let done = model_answer(&vault, slow, "It starts with a z.");
+        assert_eq!(done.messages.last().unwrap().text, HIDDEN);
+
+        for text in ["Two and two is four.", "Three and three is six."] {
+            let found = gather(&vault, &question("A sum, please", Some(first.id.clone()))).unwrap();
+            model_answer(&vault, found, text);
+        }
+        hide_now_locked(&vault).unwrap();
+        let kept = list_threads(vault.root()).remove(0);
+        let texts: Vec<&str> = kept.messages.iter().map(|m| m.text.as_str()).collect();
+        assert!(texts.contains(&"Two and two is four.") && texts.contains(&"Three and three is six."), "{texts:?}");
+        assert!(!serde_json::to_string(&kept).unwrap().contains("zephyr-9988"));
+    }
+
+    #[test]
+    fn a_lock_that_arrives_while_an_answer_is_saved_still_hides_it() {
+        let dir = tempdir().unwrap();
+        let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+        let edit = workspace_core::NoteEdit { title: Some("Gate".into()), body: Some("The gate opens with zephyr-9988".into()), ..Default::default() };
+        let note = vault.save_note(edit).unwrap();
+        let found = gather(&vault, &question("What opens the gate?", None)).unwrap();
+        let held = chats();
+        let saver = {
+            let vault = vault.clone();
+            std::thread::spawn(move || model_answer(&vault, found, "The gate opens with zephyr-9988"))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        vault.lock_note(&note.id, "rain-mac-pass").unwrap();
+        drop(held);
+        saver.join().unwrap();
+        let kept = serde_json::to_string(&list_threads(vault.root())).unwrap();
+        assert!(!kept.contains("zephyr-9988"), "{kept}");
     }
 
     #[tokio::test]

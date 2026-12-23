@@ -21,7 +21,7 @@ use crate::entry::clip;
 use crate::jobs::{self, Scope, step};
 use crate::module::hooks;
 use crate::store::vault_id;
-use crate::{Ctx, Entry, Error, Next, Result, Store, brain, history, library, now, transcription, valid};
+use crate::{Ctx, Entry, Error, Next, Result, Store, agent_tools, brain, history, library, now, transcription, valid};
 
 pub const INTERRUPTED: &str = "The model connection was interrupted by restart. Review and retry.";
 
@@ -36,7 +36,7 @@ pub trait Models: Send + Sync {
     }
 }
 
-const MOVED: &str = "The notes folder was changed after this run started. Start it again.";
+pub(crate) const MOVED: &str = "The notes folder was changed after this run started. Start it again.";
 
 /// The name shown beside a model step.
 fn source(label: &str) -> &str {
@@ -418,7 +418,9 @@ impl Run {
 
 /// Apply a finished stretch in a new transaction, after checking that its inputs still stand.
 pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Next> {
-    jobs::validate_job(ctx, job)?;
+    let scope = jobs::validate_job(ctx, job)?;
+    // A note can be locked while the model is still answering from it.
+    valid(agent_tools::notes_open(ctx, job, &scope.agent, scope.room.as_ref()), agent_tools::GONE)?;
     let Reply { outcome, transcript, system, last, without_tools, without_pictures } = result?;
     // A provider that reports nothing leaves zero. Never show that as a real count.
     let counts = [("prompt_eval_count", transcript.usage.input), ("eval_count", transcript.usage.output)];

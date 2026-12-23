@@ -2,13 +2,15 @@
 
 mod jobs_base;
 
+use std::io::Read;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
 
 use agent_engine::{Block, ChatRequest, Role, Stop, Turn, Usage};
-use crew_core::{Config, Entry, Notebook, Store};
+use crew_core::{Config, Entry, Notebook, Store, exports, module, now};
 use jobs_base::{Crew, FIXTURE, OWNER, Reply, rev};
 use serde_json::{Value, json};
-use workspace_core::{NoteEdit, WorkspaceVault};
+use workspace_core::{NoteEdit, TaskEdit, WorkspaceVault};
 
 fn connected(fields: Value) -> Crew {
     let c = Crew::new();
@@ -406,6 +408,116 @@ fn answers_from_one_vault_are_not_history_in_another() {
     assert_eq!(after.text("status"), "completed", "{}", after.text("result"));
     let sent = json!(requests(&c).last().unwrap().messages).to_string();
     assert!(!sent.contains("Plant it in March."), "{sent}");
+}
+
+#[test]
+fn what_was_read_in_one_vault_is_not_history_in_another() {
+    let (c, vault, notebook) = with_notebook(OWNER);
+    let task = TaskEdit { title: Some("Order the saffron".into()), ..TaskEdit::default() };
+    vault.save_task(task).unwrap();
+    let read = vec![uses(&[("search_notes", json!({"query": "saffron"}))]), Reply::Text("Saffron is due.")];
+    run_with(&c, "What is due?", json!({}), read);
+    assert!(results(&c)[0].0.contains("Order the saffron"));
+    switch(&c, &notebook);
+    run_with(&c, "Say it again", json!({}), vec![]);
+    let sent = json!(requests(&c).last().unwrap().messages).to_string();
+    assert!(!sent.contains("Saffron is due."), "{sent}");
+}
+
+#[test]
+fn a_run_sent_in_one_vault_does_not_start_in_another() {
+    let (c, _, notebook) = with_notebook(OWNER);
+    let job = c.send("Say hello");
+    switch(&c, &notebook);
+    let ended = c.settle(&job);
+    assert_eq!(ended.text("status"), "failed", "{}", ended.text("result"));
+    assert!(requests(&c).is_empty(), "nothing reached a model");
+}
+
+/// A record as the thread view shows it.
+fn shown(c: &Crew, job: &Entry) -> String {
+    let job = c.get(job);
+    let view = c.store.view(&c.wid, OWNER, |ctx| {
+        let mut items = vec![job.view()];
+        for hook in module::all().filter_map(|m| m.present) {
+            hook(ctx, &mut items)?;
+        }
+        Ok(items.remove(0).to_string())
+    });
+    view.unwrap()
+}
+
+/// The last export that was asked for, every file one after another. `None` once it is gone.
+fn archive(c: &Crew) -> Option<String> {
+    let status = c.store.read(|db| exports::status(db, OWNER, now())).unwrap();
+    let id = status["id"].as_str().filter(|_| status["state"] == "ready")?.to_string();
+    let size = c.store.read(|db| exports::downloadable(db, OWNER, &id, now())).unwrap();
+    let mut data = vec![];
+    while (data.len() as u64) < size {
+        data.extend(exports::chunk(&c.store, OWNER, &id, data.len() as u64, exports::BLOCK).unwrap().unwrap());
+    }
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
+    let mut all = String::new();
+    for index in 0..zip.len() {
+        zip.by_index(index).unwrap().read_to_string(&mut all).unwrap();
+    }
+    Some(all)
+}
+
+fn export(c: &Crew) -> String {
+    let previous = c.store.read(|db| exports::status(db, OWNER, now())).unwrap();
+    if previous["state"] == "ready" {
+        let id = previous["id"].as_str().unwrap().to_string();
+        c.store.write(|db| exports::remove(db, OWNER, &id)).unwrap();
+    }
+    let previous = c.store.read(|db| exports::status(db, OWNER, now())).unwrap();
+    let previous = previous["id"].as_str().unwrap_or("").to_string();
+    c.store.write(|db| exports::request(db, OWNER, &previous)).unwrap();
+    assert!(exports::step(&c.store, now(), exports::ARCHIVE_LIMIT, &AtomicBool::new(false)).unwrap());
+    archive(c).unwrap()
+}
+
+/// What the database itself holds about a run.
+fn stored(c: &Crew, job: &Entry) -> String {
+    let sql = "SELECT data FROM entries WHERE id=?";
+    c.store.read(|db| Ok(db.query_row(sql, [&job.id], |r| r.get(0))?)).unwrap()
+}
+
+#[test]
+fn locking_a_note_takes_its_quotes_out_of_results_exports_and_the_database() {
+    let (c, vault) = with_notes(OWNER);
+    let garden = vault.load_notes().remove(0);
+    let read = vec![uses(&[("read_note", json!({"id": garden.id}))]), Reply::Text("QUOTE magnolia in March.")];
+    let done = run_with(&c, "When do I plant it?", json!({}), read);
+    let calls = vec![
+        uses(&[("read_note", json!({"id": garden.id}))]),
+        uses(&[("add_task", json!({"title": "QUOTE magnolia task"}))]),
+    ];
+    let waiting = run_with(&c, "Plan the garden", json!({}), calls);
+    assert_eq!(waiting.text("status"), "waiting");
+    assert!(stored(&c, &waiting).contains("Plant the magnolia"));
+    assert!(export(&c).contains("QUOTE magnolia in March."));
+
+    vault.lock_note(&garden.id, "a long passphrase").unwrap();
+    // Already hidden where it is read, even before anything is told about the lock.
+    assert!(!shown(&c, &done).contains("QUOTE"), "{}", shown(&c, &done));
+    crew_core::note_locks_changed(&c.store).unwrap();
+    assert!(archive(&c).is_none(), "an export made before the lock is still offered");
+    let ended = c.get(&waiting);
+    assert_eq!(ended.text("status"), "failed");
+    let kept = stored(&c, &waiting);
+    assert!(!kept.contains("Plant the magnolia") && !kept.contains("\"run\""), "{kept}");
+    for job in [&done, &waiting] {
+        assert!(!shown(&c, job).contains("QUOTE"), "{}", shown(&c, job));
+    }
+    let all = export(&c);
+    assert!(!all.contains("QUOTE") && all.contains("When do I plant it?"), "{all}");
+
+    vault.unlock_note(&garden.id, "a long passphrase", true).unwrap();
+    crew_core::note_locks_changed(&c.store).unwrap();
+    assert!(shown(&c, &done).contains("QUOTE magnolia in March."));
+    assert!(export(&c).contains("QUOTE magnolia in March."));
+    assert_eq!(c.get(&waiting).text("status"), "failed");
 }
 
 #[test]

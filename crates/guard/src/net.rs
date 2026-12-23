@@ -1,5 +1,7 @@
 //! Outbound request guard: DNS resolution plus private, metadata and mapped address blocking.
 
+use std::future::Future;
+use std::time::Duration;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
@@ -61,7 +63,8 @@ impl Resolve for GuardedDns {
     fn resolve(&self, name: Name) -> Resolving {
         Box::pin(async move {
             let host = name.as_str();
-            let found: Vec<SocketAddr> = tokio::net::lookup_host((host, 0)).await?.collect();
+            let lookup = tokio::time::timeout(LOOKUP_LIMIT, tokio::net::lookup_host((host, 0)));
+            let found: Vec<SocketAddr> = lookup.await??.collect();
             if found.iter().any(|addr| is_blocked_ssrf_ip(addr.ip(), host == "localhost")) {
                 return Err(format!("SSRF guard blocked host '{host}'").into());
             }
@@ -76,6 +79,8 @@ pub fn client_builder() -> reqwest::ClientBuilder {
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(GuardedDns))
 }
+
+const LOOKUP_LIMIT: Duration = Duration::from_secs(8);
 
 /// Validates an outbound URL (Custom MCP / BYO LLM / Enterprise URL) against SSRF attacks.
 /// Blocks private LANs, cloud metadata endpoints, and IPv4-mapped IPv6 bypasses.
@@ -106,18 +111,27 @@ pub async fn validate_outbound_url_ssrf(raw_url: &str, allow_http_loopback: bool
         url::Host::Ipv6(ip) => return literal(ip.into(), is_literal_loopback && allow_http_loopback, trimmed),
         url::Host::Domain(name) => name,
     };
-    if let Ok(addrs) = tokio::net::lookup_host((name, 0)).await {
-        for sock in addrs {
-            if is_blocked_ssrf_ip(sock.ip(), is_literal_loopback && allow_http_loopback) {
-                return Err(format!(
-                    "SSRF guard blocked host '{name}' resolving to private/metadata IP {}",
-                    sock.ip()
-                ));
-            }
+    let allowed = is_literal_loopback && allow_http_loopback;
+    check_name(name, allowed, tokio::net::lookup_host((name, 0)), LOOKUP_LIMIT).await?;
+    Ok(trimmed.to_string())
+}
+
+/// Refuses a name that resolves to a blocked address, or whose lookup does not end. A name that
+/// cannot be resolved is left to the client, which asks [`GuardedDns`] again.
+async fn check_name<I: Iterator<Item = SocketAddr>>(
+    name: &str,
+    allow_loopback: bool,
+    lookup: impl Future<Output = std::io::Result<I>>,
+    limit: Duration,
+) -> Result<(), String> {
+    let slow = || format!("The address of '{name}' could not be looked up in time.");
+    let found = tokio::time::timeout(limit, lookup).await.map_err(|_| slow())?;
+    for sock in found.into_iter().flatten() {
+        if is_blocked_ssrf_ip(sock.ip(), allow_loopback) {
+            return Err(format!("SSRF guard blocked host '{name}' resolving to private/metadata IP {}", sock.ip()));
         }
     }
-
-    Ok(trimmed.to_string())
+    Ok(())
 }
 
 fn literal(ip: IpAddr, allow_loopback: bool, url: &str) -> Result<String, String> {
@@ -170,6 +184,14 @@ mod tests {
         }
         assert!(validate_outbound_url_ssrf("http://localhost:1", false).await.is_err());
         assert!(validate_outbound_url_ssrf("https://127.0.0.1", false).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_name_lookup_that_never_ends_is_given_up() {
+        let never = std::future::pending::<std::io::Result<std::vec::IntoIter<SocketAddr>>>();
+        let checked = check_name("slow.invalid", false, never, Duration::from_millis(20));
+        let ended = tokio::time::timeout(Duration::from_secs(5), checked).await.expect("the lookup has no limit");
+        assert!(ended.unwrap_err().contains("slow.invalid"));
     }
 
     #[tokio::test]

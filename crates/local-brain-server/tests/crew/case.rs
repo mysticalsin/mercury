@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use crew_core::{Config, Ctx, Entry, Result, Store};
 use local_brain_server::crew::{CrewState, router};
@@ -13,6 +14,7 @@ use tokio::net::TcpListener;
 pub const OWNER: &str = "owner@example.invalid";
 pub const OTHER: &str = "member@example.invalid";
 pub const TOKEN: &str = "test-launch-token";
+const REQUEST_LIMIT: Duration = Duration::from_secs(30);
 
 pub struct Case {
     dir: TempDir,
@@ -58,7 +60,9 @@ impl Case {
         let state = CrewState::open(self.path(), config, if port == 0 { bound } else { port }, TOKEN).unwrap();
         let app = router(state.clone(), ui);
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let http = Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+        // With a limit, so that a server that stops answering fails the test instead of hanging it.
+        let http = Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(REQUEST_LIMIT).build();
+        let http = http.unwrap();
         let base = format!("http://127.0.0.1:{bound}");
         let mut server = Server { base, port: bound, state, local: Value::Null, http };
         server.local = server.get("/api/session").await["local"].clone();
