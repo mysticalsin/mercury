@@ -92,6 +92,14 @@ const PERSONAL: Fields = &[
     ("transient", Flag, B(true)),
     ("setup", Flag, B(false)),
     ("quitWarning", Flag, B(true)),
+    ("glass", Flag, B(true)),
+    ("askShortcut", Flag, B(true)),
+    ("askKey", Key, S("Meta+Shift+Space")),
+    ("notchPlace", One(&["Screen", "Window"]), S("Screen")),
+    ("dockPlace", One(&["Screen", "Window"]), S("Screen")),
+    ("notchDisplay", Text(0, 200), S("")),
+    ("dockDisplay", Text(0, 200), S("")),
+    ("notchEvery", Flag, B(false)),
 ];
 
 const WORKSPACE: Fields = &[
@@ -338,12 +346,13 @@ fn save_personal(ctx: &Ctx, old: &Map<String, Value>, mut data: Map<String, Valu
     let prefs = complete(PERSONAL, data)?;
     let text = |key: &str| prefs[key].as_str().unwrap_or("");
     check_zone(text("zone"))?;
-    let key = text("notchKey");
-    let held = ["Control+", "Alt+", "Meta+"].iter().any(|modifier| key.starts_with(modifier));
-    valid(held, "Hold Control, Option or Command.")?;
-    let single = key.strip_prefix("Control+").or(key.strip_prefix("Meta+")).unwrap_or("");
-    let taken = single.len() == 1 && "KN123456789".contains(single);
-    valid(!taken, "That key already opens a workspace command.")?;
+    for key in [text("notchKey"), text("askKey")] {
+        let held = ["Control+", "Alt+", "Meta+"].iter().any(|modifier| key.starts_with(modifier));
+        valid(held, "Hold Control, Option or Command.")?;
+        let single = key.strip_prefix("Control+").or(key.strip_prefix("Meta+")).unwrap_or("");
+        let taken = single.len() == 1 && "KN123456789".contains(single);
+        valid(!taken, "That key already opens a workspace command.")?;
+    }
     valid(old["setup"] == false || prefs["setup"] == true, "This person has already finished setup.")?;
     if prefs["photo"] != old["photo"] {
         validate_image(text("photo"))?;

@@ -1,6 +1,19 @@
 use raw_window_handle::HasWindowHandle;
 
-use crate::{Access, App, Display, Error, Layer, Permission, Result, Sound};
+use crate::{Access, App, Display, Error, Layer, Permission, Presenting, Result, Sound};
+
+pub fn set_dock_icon(_: &[u8]) -> Result<()> {
+    Err(Error::Unsupported)
+}
+pub fn haptic() -> Result<()> {
+    Err(Error::Unsupported)
+}
+pub fn presenting() -> Result<Presenting> {
+    Err(Error::Unsupported)
+}
+pub fn reduce_transparency() -> Result<bool> {
+    Err(Error::Unsupported)
+}
 
 pub fn access(_: Permission) -> Result<Access> {
     Err(Error::Unsupported)

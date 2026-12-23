@@ -81,6 +81,16 @@ pub struct App {
     pub pid: i32,
 }
 
+/// Signs that the person is showing their screen, or has one app filling it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Presenting {
+    /// The main display is mirrored, as on a projector or a shared television.
+    pub mirrored: bool,
+    /// The app in front fills the screen.
+    pub full_screen: bool,
+}
+
 /// Where a floating window sits among other apps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
@@ -123,6 +133,10 @@ mod tests {
         assert_eq!(frontmost(), Err(Error::Unsupported));
         assert_eq!(confirm("test"), Err(Error::Unsupported));
         assert_eq!(on_battery(), Err(Error::Unsupported));
+        assert_eq!(set_dock_icon(&[]), Err(Error::Unsupported));
+        assert_eq!(haptic(), Err(Error::Unsupported));
+        assert_eq!(presenting(), Err(Error::Unsupported));
+        assert_eq!(reduce_transparency(), Err(Error::Unsupported));
         assert_eq!(float(&NoWindow, Layer::MenuBar), Err(Error::Unsupported));
         assert_eq!(show(&NoWindow, true), Err(Error::Unsupported));
         assert_eq!(notify("id", "title", "body"), Err(Error::Unsupported));
@@ -173,6 +187,14 @@ mod tests {
     fn screens_are_named_the_way_macos_14_can() {
         let source = include_str!("mac/windows.rs");
         assert!(!source.contains(concat!(".CGDirectDisplayID", "()")));
+    }
+
+    #[test]
+    fn the_desktop_is_only_touched_from_the_main_thread() {
+        assert_eq!(haptic(), Err(Error::MainThread));
+        assert_eq!(presenting(), Err(Error::MainThread));
+        assert_eq!(set_dock_icon(&[]), Err(Error::MainThread));
+        reduce_transparency().unwrap();
     }
 
     #[test]

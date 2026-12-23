@@ -134,6 +134,18 @@ fn files(folder: &Path) -> Vec<(String, NaiveDate)> {
     found
 }
 
+/// How much the log files of one state folder hold.
+pub fn log_bytes(state: &Path) -> u64 {
+    let folder = state.join("logs");
+    files(&folder).iter().filter_map(|(name, _)| fs::metadata(folder.join(name)).ok()).map(|found| found.len()).sum()
+}
+
+/// Removes the log files, and nothing else that may lie beside them.
+pub fn clear_logs(state: &Path) -> std::io::Result<()> {
+    let folder = state.join("logs");
+    files(&folder).into_iter().try_for_each(|(name, _)| fs::remove_file(folder.join(name)))
+}
+
 /// What of an event is written besides its place.
 #[derive(Default)]
 struct Facts(String);
