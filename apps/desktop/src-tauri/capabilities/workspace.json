@@ -24,6 +24,8 @@
     "allow-pick-folder",
     "allow-browse",
     "allow-clear-browser",
+    "allow-browser-go",
+    "allow-browser-sites",
     "allow-confirm",
     "allow-front-app",
     "allow-displays",

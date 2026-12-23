@@ -97,6 +97,14 @@ fn inherit(ctx: &Ctx, job: &mut Entry, prior: &Entry, agent: &Entry, room: Optio
         job.set("evidence", combined);
     }
     agent_tools::note_read(job, prior.strings("notes"));
+    if prior.has("readPrivate") {
+        job.set("readPrivate", true);
+    }
+    for site in prior.strings("sitesRead") {
+        if !job.contains("sitesRead", &site) {
+            job.push("sitesRead", site);
+        }
+    }
     Ok(true)
 }
 

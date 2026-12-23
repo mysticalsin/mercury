@@ -108,6 +108,8 @@ pub fn run() {
             commands::pick_folder,
             commands::browse,
             commands::clear_browser,
+            commands::browser_go,
+            commands::browser_sites,
             commands::confirm,
             commands::front_app,
             commands::displays,
@@ -288,7 +290,7 @@ mod tests {
         for command in ["surface", "let_go", "show_main", "open_link", "reveal"] {
             assert_eq!(call(&dock, OWN, command), Ok(()), "{command}");
         }
-        for command in ["sync", "notify", "test_card", "pick_folder", "browse", "clear_browser", "confirm", "hear_computer", "quit"] {
+        for command in ["sync", "notify", "test_card", "pick_folder", "browse", "browser_go", "browser_sites", "clear_browser", "confirm", "hear_computer", "quit"] {
             assert!(call(&dock, OWN, command).is_err(), "{command}");
         }
         assert!(call(&main, OWN, "surface").is_err());

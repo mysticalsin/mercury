@@ -175,6 +175,11 @@ export const pickFolder = (title?: string) => call<string | null>(can("pickFolde
 
 /** Shows a website in the browser window of one agent. */
 export const browse = (agent: string, url: string) => call<null>(can("browser"), "browse", { agent, url });
+/** Shows that window, or moves it back, forward or loads the page again. */
+export const browserGo = (agent: string, step: "show" | "back" | "forward" | "reload") =>
+  call<null>(can("browser"), "browser_go", { agent, step });
+/** The websites that keep cookies in one agent's browser. */
+export const browserSites = (agent: string) => call<string[]>(can("browser"), "browser_sites", { agent });
 /** Removes the cookies, storage and history of one agent's browser. */
 export const clearBrowser = (agent: string) => call<null>(can("browser"), "clear_browser", { agent });
 
