@@ -126,6 +126,13 @@ pub fn finish(ctx: &Ctx, job: &mut Entry, status: &str, text: &str) -> Result<()
     if status == "cancelled" && shown {
         job.set("stopped", true);
     }
+    // The result becomes part of what the agent reads next. Unless the model wrote it here, on the
+    // person's own words, it may carry words from elsewhere. What the model read along the way has
+    // already ended what was allowed.
+    let elsewhere = ["browser", "toolCall", "folderEvent", "handoff", "delegatedBy", "parentJob", "schedule"];
+    if !job.has("modelled") || elsewhere.iter().any(|key| job.has(key)) {
+        computer::outside(ctx, job, None)?;
+    }
     job.set("status", status).set("result", text).set("ended", now()).set("wait", "").set("phase", "done");
     job.remove("claim");
     job.remove("run");

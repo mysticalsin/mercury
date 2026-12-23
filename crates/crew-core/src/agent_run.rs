@@ -131,8 +131,11 @@ fn approved(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
         let seen = job.get("modelCall")["pin"] == promise(&tool, exact.as_ref()).as_str();
         require(seen, 409, "Something changed since this was shown. Choose Allow once to see it again.")?;
         let exact = exact.ok_or_else(|| Error::new(422, "This can only be allowed once."))?;
-        let id = computer::grant(ctx, job, &exact, &p.choice)?;
-        job.set("granted", id);
+        // Kept only once the command starts: Undo, Stop or a quit in between keep nothing.
+        computer::may(ctx, job, &exact, &p.choice)?;
+        job.set("grant", json!({"lasts": p.choice, "pin": exact.pin}));
+    } else {
+        job.remove("grant");
     }
     if tool.outward {
         job.set("sendAt", now() + HOLD).set("sendBoot", BOOT.as_str());
@@ -176,10 +179,7 @@ fn undo(ctx: &Ctx, data: Value) -> Result<Value> {
     for key in ["sendAt", "sendBoot", "claim"] {
         job.remove(key);
     }
-    let granted = job.remove("granted");
-    if let Some(item) = granted.as_str().map(|id| ctx.load(id)).transpose()?.flatten() {
-        ctx.delete(&item)?;
-    }
+    job.remove("grant");
     job.set("decision", "");
     step(&mut job, "Undone before anything was sent", "");
     let title = format!("Allow {}?", job.get("proposal")["name"].as_str().unwrap_or("this").to_lowercase());
@@ -241,7 +241,6 @@ fn resume(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     };
     // The next call needs a decision of its own.
     job.remove("modelCall");
-    job.remove("granted");
     // A later question starts a deadline of its own, or none.
     job.remove("askUntil");
     job.set("proposal", Value::Null).set("decision", "").set("phase", "plan");

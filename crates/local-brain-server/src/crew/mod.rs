@@ -78,6 +78,8 @@ impl CrewState {
     /// `port` is the one already bound, so a failed launch never touches the running one's session.
     pub fn open(db: PathBuf, config: Config, port: u16, token: &str) -> Result<Self> {
         let actor = workspaces::address(&config.user)?;
+        // Agents' commands are kept from reaching Mercury's own server.
+        crew_core::computer::guard_port(port);
         let mut config = Config { user: actor.clone(), ..config };
         let chosen = computer::apply(&db, &actor, &mut config);
         connect_apps(&db, &config)?;

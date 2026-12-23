@@ -265,3 +265,18 @@ fn a_withdrawn_browser_tool_discards_the_page_in_flight() {
     assert_eq!(changed.text("status"), "failed");
     assert!(!format!("{:?}", changed.data).contains("Thursday"));
 }
+
+#[test]
+fn a_page_that_was_read_ends_what_was_allowed_for_the_chat() {
+    let case = setup();
+    let allowance = json!({"lasts": "chat", "thread": case.main.id, "agent": case.lead.id, "pin": "x"});
+    case.store.edit(&case.wid, OWNER, |ctx| ctx.create("allowance", allowance, "private")).unwrap();
+    let left = || case.store.view(&case.wid, OWNER, |ctx| ctx.all("allowance")).unwrap().len();
+    let mut job = run(&case, &["/", "/fern"], "grove", json!({}));
+    assert_eq!(left(), 1);
+    while count(&job) == 0 {
+        job = tick(&case, &job);
+    }
+    // Already while the run goes on, so Stop keeps nothing either.
+    assert_eq!((job.text("status"), left()), ("running", 0));
+}

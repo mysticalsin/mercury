@@ -67,14 +67,33 @@ Shared rooms and shared agents never exceed "Ask me first". An approval runs exa
 
 ## Commands and file changes
 
-An agent with the "Computer" ability has `run_command` and `change_file`, both `Risk::High`. A yes covers one exact call. "Allow in this chat" and "Always for this script" are offered on "Just do it" in private chats only. Approved commands and app sends wait 5 seconds, with Undo. At most three commands run at once, for 60 minutes unless left running.
+An agent with the "Computer" ability has `run_command` and `change_file`, both `Risk::High`. A yes covers one exact call. "Allow in this chat" and "Always for this script" are offered on "Just do it" in private chats only, and only when the call runs a script inside the folder whose contents can be pinned (also behind `sh`, `bash`, `zsh`, `python`, `node`, `ruby`, `perl`, under any path, with harmless flags). `git status`, `npm test`, `cargo build`, `sh -c` and `env ...` are allowed once. A rule is stored when the command starts, not when it is chosen. Words from elsewhere (tool results, pages, attachments, handed-over results, runs the model did not write) end the chat permission, and so does the agent's own change to the script.
+
+Approved commands, file changes and app sends wait 5 seconds, with Undo. A replaced file shows the lines that go and come, says when there is no record that the agent read it, and keeps the old words for "Undo change". At most three commands run at once, for 60 minutes unless left running.
+
+The folder of a command, and the folder of a changed file, may not be the home folder or one above it, a hidden or Library folder in it, or a system folder.
+
+On a Mac `sandbox-exec` holds these rules while a command runs:
+
+- Writing: only the folder on the card, the agent's own folder and a temporary folder made for that command. Inside the folder never `.git/hooks`, `.git/config`, the `.git` folder itself, `.vscode`, `.idea`, `.zed`, `.devcontainer`, `.husky`, `.githooks`, `.claude`, `.cursor`, `.envrc` or `.cargo/config`.
+- Reading in the home folder: only those three folders, toolchains (`.cargo/bin`, `.cargo/registry`, `.cargo/git`, `.rustup`, `.nvm`, `.fnm`, `.volta`, `.pyenv`, `.rbenv`, `.bun/bin`, `.deno/bin`, `.local/bin`, `.local/share/uv`, `go/bin`, `go/pkg/mod`, `Library/pnpm`) and git's `.gitconfig`, `.config/git/config`, `.config/git/ignore`. System paths stay readable.
+- No Keychain, no Apple events, no opening apps, no Unix sockets outside those folders, no connection to Mercury's own port. Other network access is open.
+
+What this stops in everyday work:
+
+- `git init`, `clone`, `config`, `remote add` and anything else that writes `.git/config`. Git run in a sub-folder of a repository cannot read it: run it at the top. Pushing over `ssh` or with a stored password fails.
+- `cargo`, `npm`, `pip` cannot write their caches or settings in the home folder. New downloads by cargo fail; npm gets an empty cache and no `.npmrc`.
+- Bare `mktemp` (it ignores `TMPDIR`); `mktemp "$TMPDIR/x.XXXXXX"` works.
+- Docker, tmux, ssh-agent and other programs reached through a socket.
 
 Limits:
 
-- A program that detaches into a session of its own (`setsid`, a daemon) leaves the command's process group, so Stop and quitting do not end it. macOS has no clean way to follow it. The approval card says so.
-- On a Mac `sandbox-exec` keeps a running command from password stores, sign-in files and Mercury's data. Linux has only the path checks before the start. The network is not restricted.
+- A program that detaches into a session of its own leaves the command's process group, so Stop and quitting do not end it. macOS has no clean way to follow it. The approval card says so.
+- A project can still run code of its own the next time the person works in it: `Makefile`, `package.json`, `build.rs`, a hooks folder named by an existing git setting.
+- Linux has only the path checks before the start.
 - "Always" checks the script file, not the files it loads.
 - A command left running can no longer be stopped from Mercury after a restart or a restore.
+- Only the port of this Mercury is closed, not that of a second copy.
 
 ## Interface
 

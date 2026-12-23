@@ -166,6 +166,8 @@ pub struct Exact {
     pub chat: bool,
     /// May be allowed every time: a project script, with the folder and file it covers.
     pub always: Option<(String, String)>,
+    /// The script the call runs, when one was found.
+    pub script: String,
 }
 
 impl Tool {

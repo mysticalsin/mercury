@@ -159,6 +159,8 @@ pub(crate) fn ask(
         job.set("vault", vault_id(vault.root()));
     }
     let vault = job.has("vault").then(|| job.text("vault").to_string());
+    // A run that never gets here finishes with words the model did not write, see `jobs::finish`.
+    job.set("modelled", true);
     let tools = agent_run::specs(ctx, job, &scope.agent)?;
     let mut pictures = Vec::new();
     for block in transcript.messages.iter().flat_map(|message| &message.blocks) {

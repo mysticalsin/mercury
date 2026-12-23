@@ -9,6 +9,7 @@ use regex::RegexBuilder;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::computer;
 use crate::entry::clip;
 use crate::error::{Result, require, stale, valid};
 use crate::fields::{Id, Text, Version, Whole, parse};
@@ -255,6 +256,8 @@ fn received(ctx: &Ctx, job: &mut Entry, result: Result<Value>) -> Result<Next> {
     let topic = job.get("browser")["topic"].as_str().unwrap_or("").to_string();
     append(job, json!({"url": url, "title": page.title, "duration": page.duration, "truncated": page.truncated,
         "at": now(), "excerpt": excerpt(&page.text, &topic)}));
+    // A page may ask for anything, so what was allowed for this chat ends.
+    computer::outside(ctx, job, None)?;
     let note = format!("Read page {} of {}", count(job, "pages"), count(job, "urls"));
     step(job, &note, "Browser");
     settle(ctx, job)?;

@@ -7,6 +7,7 @@ use agent_engine::{Message, Role};
 use rusqlite::params;
 use serde_json::{Map, Value};
 
+use crate::computer;
 use crate::entry::clip;
 use crate::jobs::proposed;
 use crate::{Ctx, Entry, Result, agent_tools, brain, valid};
@@ -106,7 +107,9 @@ pub fn handoff(ctx: &Ctx, job: &mut Entry, prior: &Entry, agent: &Entry, room: O
             && !prior.has("pageTarget")
             && inherit(ctx, job, prior, agent, room)?,
         "The result or its sources are unavailable to this agent. Review their access.",
-    )
+    )?;
+    // Another run's result may carry words from elsewhere.
+    computer::outside(ctx, job, None)
 }
 
 /// Earlier turns this agent may see, recorded in the job's `historyIds` and `evidence`.

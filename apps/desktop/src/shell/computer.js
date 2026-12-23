@@ -9,7 +9,7 @@ const ended={finished:'Finished',failed:'Ended with an error',stopped:'Stopped',
 
 export function waitingToGo(j) {
   if(!j.sendAt || !['queued','running'].includes(j.status) || !mine(j))return ''
-  return `<div class="flex wrap" role="status"><span>Approved. It starts in 5 seconds, and nothing has left yet.</span>
+  return `<div class="flex wrap" role="status"><span>Approved. It happens in 5 seconds, and nothing has happened yet.</span>
     ${button('Undo','undo-send',j.id,'btn')}</div>`
 }
 
@@ -27,7 +27,13 @@ function commandCard(c) {
   </section>`
 }
 
-export const commandCards=j=>all('command').filter(c=>c.job===j.id && mine(c)).map(commandCard).join('')
+function changeCard(c) {
+  return `<div class="flex wrap" role="status"><span>${c.status==='done'?'Changed':'Put back'} <code dir="auto">${h(c.target)}</code></span>
+    ${c.status==='done'?button('Undo change','undo-change',c.id,'btn'):''}</div>`
+}
+
+export const commandCards=j=>all('command').filter(c=>c.job===j.id && mine(c)).map(commandCard).join('')+
+  all('change').filter(c=>c.job===j.id && mine(c)).map(changeCard).join('')
 
 export function allowedScripts() {
   return all('allowance').filter(a=>a.lasts==='always' && a.owner===s.ws.actor).map(a=>
@@ -36,6 +42,7 @@ export function allowedScripts() {
 }
 
 on('undo-send',id=>action('job.undo',{id}))
+on('undo-change',id=>action('change.undo',{id}))
 on('stop-command',id=>action('command.stop',{id}))
 on('leave-command',id=>action('command.leave',{id}))
 on('forget-allowance',id=>action('allowance.remove',{id}))
