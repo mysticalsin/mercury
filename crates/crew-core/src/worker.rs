@@ -20,7 +20,7 @@ use crate::brain::Known;
 use crate::model_run::{self, Ask, Models, Reply, Run};
 use crate::module::{Done, Memory};
 use crate::store::exists;
-use crate::{Ctx, Entry, Error, Next, Result, Store, imports, jobs, module, now, queueing, uid};
+use crate::{Ctx, Entry, Error, Next, Result, Store, backup, imports, jobs, module, now, queueing, uid};
 
 /// What [`crate::Phase::done`] receives when Mercury stopped before the work reported back.
 pub const INTERRUPTED: &str = "The work was interrupted by restart. Review and retry.";
@@ -84,6 +84,8 @@ struct State {
     pending: HashMap<String, Pending>,
     /// When the once-a-second module ticks run next.
     due: i64,
+    /// When to see next whether a daily backup is owed. Zero before the first tick.
+    backup_due: i64,
     errands: HashMap<&'static str, Running>,
     memory: HashMap<&'static str, Memory>,
     /// What the running import has already compared against.
@@ -178,7 +180,12 @@ impl Worker {
     /// Apply finished work, move every running job one phase and start queued ones.
     /// Returns whether any job was active. `now` drives schedules and expiry.
     pub fn tick(&self, now: i64) -> Result<bool> {
+        // A copy was put back and its runs are not stopped yet. The next opening does that.
+        if backup::runs_to_stop(self.store.path()) {
+            return Ok(false);
+        }
         let mut state = lock(&self.state);
+        self.back_up(&mut state, now);
         self.errands(&mut state, now)?;
         if now >= state.due {
             self.modules(&mut state, now)?;
@@ -216,6 +223,20 @@ impl Worker {
             self.store.write(|db| queueing::start(db, &self.store.config, &queued))?;
         }
         Ok(!rows.is_empty())
+    }
+
+    /// A Mercury that stays open for days still makes its daily backup. [`backup::daily`] limits it to
+    /// one a day, and only after a change. Its start made the first one.
+    fn back_up(&self, state: &mut State, now: i64) {
+        if now < state.backup_due {
+            return;
+        }
+        if state.backup_due > 0
+            && let Err(error) = backup::daily(self.store.path())
+        {
+            tracing::warn!("{error}");
+        }
+        state.backup_due = now + 60 * 60 * 1000;
     }
 
     /// One failing module never holds up the others. New errands start once their choice is saved.

@@ -226,10 +226,20 @@ type NoteWork = fn(&WorkspaceVault, &Value) -> Result<(String, Vec<String>)>;
 pub(crate) const GONE: &str = "A note this run has read was locked or removed. Start again without it.";
 const WITHHELD: &str = "This used a note that is locked now. Unlock the note to see it again.";
 
-/// The ids of the open vault's locked notes, read once and only when a run needs them.
+const UNCHECKED: &str = "This came back from a backup, and Mercury can’t check the notes it read. \
+    Open the vault they are in to see it again.";
+
+/// The open vault and the ids of its notes.
+struct Notes {
+    vault: String,
+    all: HashSet<String>,
+    locked: HashSet<String>,
+}
+
+/// The notes of the open vault, read once and only when a run needs them.
 pub(crate) struct Locks<'a> {
     config: &'a Config,
-    read: OnceCell<Option<(String, HashSet<String>)>>,
+    read: OnceCell<Option<Notes>>,
 }
 
 impl<'a> Locks<'a> {
@@ -237,11 +247,13 @@ impl<'a> Locks<'a> {
         Self { config, read: OnceCell::new() }
     }
 
-    fn open(&self) -> Option<&(String, HashSet<String>)> {
+    fn open(&self) -> Option<&Notes> {
         let read = || {
             let vault = self.config.open_vault()?;
-            let locked = vault.load_notes().into_iter().filter(|note| note.locked).map(|note| note.id).collect();
-            Some((vault_id(vault.root()), locked))
+            let notes = vault.load_notes();
+            let locked = notes.iter().filter(|note| note.locked).map(|note| note.id.clone()).collect();
+            let all = notes.into_iter().map(|note| note.id).collect();
+            Some(Notes { vault: vault_id(vault.root()), all, locked })
         };
         self.read.get_or_init(read).as_ref()
     }
@@ -249,24 +261,37 @@ impl<'a> Locks<'a> {
     /// Whether `job` read a note that is locked. `None` when its vault is not the open one.
     pub(crate) fn locked(&self, job: &Map<String, Value>) -> Option<bool> {
         let notes = job.get("notes").and_then(Value::as_array).filter(|notes| !notes.is_empty())?;
-        let (open, locked) = self.open()?;
-        if job.get("vault").and_then(Value::as_str).is_some_and(|vault| vault != open) {
+        let open = self.open()?;
+        if job.get("vault").and_then(Value::as_str).is_some_and(|vault| vault != open.vault) {
             return None;
         }
-        Some(notes.iter().filter_map(Value::as_str).any(|id| locked.contains(id)))
+        Some(notes.iter().filter_map(Value::as_str).any(|id| open.locked.contains(id)))
+    }
+
+    /// Why the words of `job` are not to be shown. A run from a backup is shown only when every note
+    /// it read can be looked at now.
+    pub(crate) fn hidden(&self, job: &Map<String, Value>) -> Option<&'static str> {
+        let restored = job.get("unchecked") == Some(&Value::Bool(true));
+        let gone = || {
+            let notes = job.get("notes").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+            self.open().is_some_and(|open| notes.into_iter().any(|id| !open.all.contains(id)))
+        };
+        match self.locked(job) {
+            Some(true) => Some(WITHHELD),
+            Some(false) => (restored && gone()).then_some(UNCHECKED),
+            // For another vault, what was recorded when the note was locked still counts.
+            None if job.get("locked") == Some(&Value::Bool(true)) => Some(WITHHELD),
+            None => restored.then_some(UNCHECKED),
+        }
     }
 
     /// Takes the text that may quote a locked note out of a run that is about to be shown or
     /// exported. The stored run keeps it, so unlocking the note brings it back.
     pub(crate) fn withhold(&self, job: &mut Map<String, Value>) {
-        // For another vault, what was recorded when the note was locked still counts.
-        let recorded = || job.get("locked") == Some(&Value::Bool(true));
-        if !self.locked(job).unwrap_or_else(recorded) {
-            return;
-        }
+        let Some(why) = self.hidden(job) else { return };
         for key in ["result", "asked", "question", "partial"] {
             if let Some(text) = job.get_mut(key).filter(|text| text.as_str().is_some_and(|t| !t.is_empty())) {
-                *text = WITHHELD.into();
+                *text = why.into();
             }
         }
         if let Some(proposal) = job.get_mut("proposal") {

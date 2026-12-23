@@ -101,19 +101,29 @@ async fn page(State(state): State<Arc<Damaged>>) -> Response {
             Ok(None) => return document("Your workspace is back", "<p>Quit Mercury and open it again.</p>"),
             Err(error) => return document("Mercury can’t open your workspace", &format!("<p>{}</p>", escape(&error.message))),
         };
-        let offer = match backup::last_good(&state.db, &known) {
+        let (good, unread) = backup::last_good(&state.db, &known);
+        let unread = unread.map(|why| {
+            let next = "Your backups are left as they are. Close what may be using them, check that you may \
+                        read them, and open Mercury again.";
+            format!("<p role=\"alert\">{} {next}</p>", escape(&why.message))
+        });
+        let offer = match good {
             Some(copy) => format!(
                 "<p>The last good backup is from {date}.</p><button id=\"ask\">Restore this backup</button>\
-                 <div id=\"sure\" hidden><p>Restore the backup from {date}? Changes made after it are not in it.</p>\
+                 <div id=\"sure\" hidden><p>Restore the backup from {date}? Changes made after it are not in it. \
+                 Older backups can still hold text agents read from a note that was locked later.</p>\
                  <button id=\"yes\" data-file=\"{}\">Yes, restore it</button> <button id=\"no\">Cancel</button></div>",
                 escape(&copy.file),
                 date = when(&copy),
             ),
+            // A backup that can't be read may well be good, so nothing else is offered.
+            None if unread.is_some() => String::new(),
             None => "<p>There is no backup that can be used.</p><button id=\"ask\">Start with an empty workspace</button>\
                 <div id=\"sure\" hidden><p>Start with no agents and no chats? Your notes stay as they are.</p>\
                 <button id=\"yes\">Yes, start empty</button> <button id=\"no\">Cancel</button></div>"
                 .into(),
         };
+        let offer = unread.unwrap_or_default() + &offer;
         let body = format!(
             "<p>{}</p><p>Nothing has been changed. If you go on, the damaged file is kept under another name.</p>\
              {offer}<p id=\"failed\" role=\"alert\"></p><p><small>{}</small></p>",

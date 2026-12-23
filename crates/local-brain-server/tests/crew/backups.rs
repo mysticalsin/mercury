@@ -61,6 +61,9 @@ async fn a_chosen_backup_comes_back_at_the_next_start_after_the_present_is_kept(
     assert_eq!(database(&me.get("/api/backups").await, "workspace")["planned"], Value::Null);
     me.post("/api/backups/restore", ask).await;
 
+    // Quit: a restore waits for as long as anything has the workspace open.
+    me.state.store.release();
+    case.store.release();
     let next = case.serve(OWNER).await;
     assert_eq!(count(&case.path(), AGENTS), both - 1);
     let workspace = database(&next.get("/api/backups").await, "workspace").clone();
@@ -138,6 +141,45 @@ async fn deleting_an_account_leaves_no_copy_of_it() {
     }
 }
 
+#[tokio::test]
+async fn deleting_an_account_leaves_nothing_of_it_in_the_file_either() {
+    let case = Case::new();
+    let (me, wid) = case.studio().await;
+    case.seed(&wid, OWNER, "job", json!({"status": "completed", "prompt": "xylophone-secret"}), "private");
+    let review = me.get("/api/account/removal").await;
+    me.post("/api/account/removal", json!({"email": OWNER, "review": review})).await;
+    for suffix in ["", "-wal"] {
+        let mut path = case.path().into_os_string();
+        path.push(suffix);
+        let bytes = fs::read(&path).unwrap_or_default();
+        let found = bytes.windows(16).any(|part| part == b"xylophone-secret");
+        assert!(!found, "still in workspace.sqlite{suffix}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_backup_that_cannot_be_read_right_now_is_not_called_damaged() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.sqlite");
+    let good = kept(&path);
+    wreck(&path);
+    let copy = backup::folder(&path).join(&good);
+    let page = Page::serve(&path).await;
+    for shut in [copy, backup::folder(&path)] {
+        let before = fs::metadata(&shut).unwrap().permissions();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o0)).unwrap();
+        let shown = page.read().await;
+        let empty = page.post(json!({"file": null})).send().await.unwrap();
+        fs::set_permissions(&shut, before).unwrap();
+        assert!(shown.contains("could not read") && !shown.contains("empty workspace"), "{shown}");
+        assert!(empty.status().is_client_error() || empty.status().is_server_error());
+        assert_eq!(fs::read(&path).unwrap(), vec![7u8; 9000]);
+    }
+    assert!(page.read().await.contains(&good));
+}
+
 struct Page {
     base: String,
     http: reqwest::Client,
@@ -193,6 +235,7 @@ async fn a_damaged_workspace_offers_the_last_good_backup_and_waits_for_a_yes() {
     let made = backup::list(&path).iter().find(|c| c.file == good).unwrap().made;
     assert!(shown.contains("damaged") && shown.contains(&format!("data-ms=\"{made}\"")), "{shown}");
     assert!(shown.contains(&good) && !shown.contains("29990101"), "{shown}");
+    assert!(shown.contains("locked later"), "{shown}");
     assert_eq!(fs::read(&path).unwrap(), vec![7u8; 9000], "looking changes nothing");
     assert!(beside(&path, ".damaged-").is_empty());
 

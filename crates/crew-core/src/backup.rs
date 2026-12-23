@@ -34,6 +34,8 @@ pub struct Known {
     pub version: i64,
     /// Named scripts in `module_migrations`.
     pub names: Vec<&'static str>,
+    /// Holds runs, which must not go on by themselves in a copy that was put back.
+    pub runs: bool,
 }
 
 /// The workspace database.
@@ -42,6 +44,7 @@ pub fn workspace() -> Known {
         what: "workspace",
         version: crate::store::BASE.len() as i64,
         names: module::all().flat_map(|m| m.migrations).map(|(name, _)| *name).collect(),
+        runs: true,
     }
 }
 
@@ -84,19 +87,30 @@ pub fn folder(path: &Path) -> PathBuf {
 
 /// Newest first.
 pub fn list(path: &Path) -> Vec<Saved> {
-    let entries = fs::read_dir(folder(path)).into_iter().flatten().flatten();
-    let mut found: Vec<Saved> = entries
-        .filter_map(|entry| {
-            let file = entry.file_name().into_string().ok()?;
-            let (stamp, kind) = file.strip_suffix(".sqlite")?.split_once('-')?;
-            let made = NaiveDateTime::parse_from_str(stamp, STAMP).ok()?.and_utc().timestamp_millis();
-            let kind = kind.to_owned();
-            let size = entry.metadata().ok()?.len();
-            Some(Saved { made, kind, size, file })
-        })
-        .collect();
+    listed(path).unwrap_or_default()
+}
+
+/// Like [`list`], but a folder that can't be read is not taken for one without backups.
+fn listed(path: &Path) -> io::Result<Vec<Saved>> {
+    let entries = match fs::read_dir(folder(path)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let Ok(file) = entry.file_name().into_string() else { continue };
+        let Some((stamp, kind)) = file.strip_suffix(".sqlite").and_then(|name| name.split_once('-')) else { continue };
+        let Ok(made) = NaiveDateTime::parse_from_str(stamp, STAMP) else { continue };
+        let (made, kind) = (made.and_utc().timestamp_millis(), kind.to_owned());
+        let size = match entry.metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            metadata => metadata?.len(),
+        };
+        found.push(Saved { made, kind, size, file });
+    }
     found.sort_by(|a, b| b.file.cmp(&a.file));
-    found
+    Ok(found)
 }
 
 fn open(path: &Path, flags: OpenFlags) -> rusqlite::Result<Connection> {
@@ -159,7 +173,7 @@ pub fn trouble(path: &Path, known: &Known) -> Result<Option<String>> {
         Err(error) => return Err(unreadable(what, &error)),
     };
     if size == 0 {
-        let lost = !list(path).is_empty();
+        let lost = !listed(path).map_err(|error| unreadable(what, &error))?.is_empty();
         return Ok(lost.then(|| format!("The {what} file is missing or empty, although Mercury has backups of it.")));
     }
     let damaged = || Ok(Some(format!("The {what} file is damaged and can’t be read.")));
@@ -196,14 +210,13 @@ fn private_file(path: &Path) -> io::Result<()> {
     maker.open(path).map(drop)
 }
 
-fn write_copy(path: &Path, part: &Path) -> std::result::Result<(), Box<dyn std::error::Error>> {
+fn write_copy(source: &Connection, part: &Path) -> std::result::Result<(), Box<dyn std::error::Error>> {
     private_file(part)?;
-    let source = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let version = |db: &Connection| db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
     source.execute("VACUUM INTO ?", [part.to_str().ok_or("the folder name is not plain text")?])?;
     let copy = open(part, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let check: String = copy.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
-    if check != "ok" || version(&copy)? != version(&source)? {
+    if check != "ok" || version(&copy)? != version(source)? {
         return Err("the copy does not match the original".into());
     }
     drop(copy);
@@ -222,9 +235,19 @@ fn clear_cut_off(folder: &Path) {
     }
 }
 
+fn not_made(why: &dyn std::fmt::Display) -> Error {
+    Error::new(500, format!("The backup could not be made: {why}"))
+}
+
 /// A complete, checked copy. Returns its file name. Older copies of this kind beyond [`KEEP`] go.
 pub fn copy(path: &Path, kind: Kind) -> Result<String> {
-    let failed = |why: &dyn std::fmt::Display| Error::new(500, format!("The backup could not be made: {why}"));
+    let source = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|error| not_made(&error))?;
+    copy_from(&source, path, kind)
+}
+
+/// [`copy`] through a connection that may be the only one allowed to read the database.
+fn copy_from(source: &Connection, path: &Path, kind: Kind) -> Result<String> {
+    let failed = not_made;
     let to = folder(path);
     private_folder(&to).map_err(|error| failed(&error))?;
     clear_cut_off(&to);
@@ -237,7 +260,7 @@ pub fn copy(path: &Path, kind: Kind) -> Result<String> {
         std::thread::sleep(Duration::from_millis(1));
     };
     let part = beside(&target, ".partial");
-    let written = write_copy(path, &part).and_then(|()| Ok(fs::rename(&part, &target)?));
+    let written = write_copy(source, &part).and_then(|()| Ok(fs::rename(&part, &target)?));
     if let Err(error) = written {
         let _ = fs::remove_file(&part);
         return Err(failed(&error));
@@ -306,41 +329,141 @@ pub fn daily(path: &Path) -> Result<()> {
     copy(path, Kind::Daily).map(drop)
 }
 
-/// The named copy, when it is one of ours, whole and not from a newer Mercury.
+/// The named copy, when it is one of ours, whole and not from a newer Mercury. A refusal with 422
+/// means there is no such copy to use. Any other means that it can't be judged now.
 fn usable(path: &Path, known: &Known, file: &str) -> Result<PathBuf> {
-    valid(list(path).iter().any(|c| c.file == file), "That backup is not there any more.")?;
+    let unread = |why: &dyn std::fmt::Display| {
+        Error::new(500, format!("Mercury could not read a backup right now, so it was not used: {why}"))
+    };
+    let found = listed(path).map_err(|error| unread(&error))?;
+    valid(found.iter().any(|c| c.file == file), "That backup is not there any more.")?;
     let copy = folder(path).join(file);
+    let damaged = || Error::new(422, "That backup is damaged, so it was not used.");
     match look(&copy, known, "integrity_check") {
         Ok(Seen::Fine) => Ok(copy),
         Ok(Seen::Newer) => Err(newer(known)),
-        _ => Err(Error::new(422, "That backup is damaged, so it was not used.")),
+        Ok(Seen::Damaged) => Err(damaged()),
+        Err(error) if broken(&error) => Err(damaged()),
+        Err(error) => Err(unread(&error)),
     }
 }
 
-/// The newest copy that can be put back.
-pub fn last_good(path: &Path, known: &Known) -> Option<Saved> {
-    list(path).into_iter().find(|c| usable(path, known, &c.file).is_ok())
+/// The newest copy that can be put back, and why a newer one, or any, could not be judged.
+pub fn last_good(path: &Path, known: &Known) -> (Option<Saved>, Option<Error>) {
+    let found = match listed(path) {
+        Ok(found) => found,
+        Err(why) => {
+            let why = format!("Mercury could not read the backups folder: {why}");
+            return (None, Some(Error::new(500, why)));
+        }
+    };
+    let mut skipped = None;
+    for copy in found {
+        match usable(path, known, &copy.file) {
+            Ok(_) => return (Some(copy), skipped),
+            Err(error) if error.status == 422 => {}
+            Err(error) => {
+                skipped.get_or_insert(error);
+            }
+        }
+    }
+    (None, skipped)
+}
+
+/// Writes a small file beside the database and waits until it is on the disk.
+fn note_down(path: &Path, suffix: &str, text: &str) -> io::Result<()> {
+    let mut maker = fs::OpenOptions::new();
+    maker.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut maker, 0o600);
+    let mut file = maker.open(beside(path, suffix))?;
+    io::Write::write_all(&mut file, text.as_bytes())?;
+    file.sync_all()?;
+    #[cfg(unix)]
+    fs::File::open(parent(path))?.sync_all()?;
+    Ok(())
+}
+
+fn parent(path: &Path) -> &Path {
+    path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+fn remove(path: &Path, suffix: &str) -> io::Result<()> {
+    match fs::remove_file(beside(path, suffix)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Beside a database from before a copy takes its place until the runs in it were stopped.
+const UNSTOPPED: &str = ".stop-runs";
+
+/// No run may start while this holds. Also when that can't be told.
+pub fn runs_to_stop(path: &Path) -> bool {
+    beside(path, UNSTOPPED).try_exists().unwrap_or(true)
+}
+
+pub(crate) fn runs_stopped(path: &Path) -> Result<()> {
+    remove(path, UNSTOPPED)
+        .map_err(|error| Error::new(500, format!("The restore could not be finished: {error}")))
+}
+
+/// A connection that has the database to itself, or `None` while another one has it open.
+fn alone(path: &Path) -> Result<Option<Connection>> {
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        let db = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.busy_timeout(Duration::ZERO)?;
+        // Refused while any other connection, idle ones too, has read a database with a write-ahead log.
+        match db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT") {
+            Ok(()) => {
+                db.busy_timeout(WAIT)?;
+                return Ok(Some(db));
+            }
+            Err(error) if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => {}
+            Err(error) => return Err(error.into()),
+        }
+        if Instant::now() >= until {
+            return Ok(None);
+        }
+        drop(db);
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Replaces a readable database with a copy. The present state is copied first.
 pub fn restore(path: &Path, known: &Known, file: &str) -> Result<()> {
+    put_back(path, known, file, open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?)
+}
+
+fn put_back(path: &Path, known: &Known, file: &str, mut target: Connection) -> Result<()> {
     let chosen = usable(path, known, file)?;
     // Opened before the copy below, which may remove the oldest one.
     let source = open(&chosen, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    copy(path, Kind::Restore).map_err(|error| {
+    copy_from(&target, path, Kind::Restore).map_err(|error| {
         Error::new(500, format!("Nothing was restored, because the present state could not be backed up first. {error}"))
     })?;
-    let mut target = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    // One transaction of the target: an interrupted restore leaves it as it was.
-    let backup = Backup::new(&source, &mut target)?;
-    let until = Instant::now() + WAIT;
-    loop {
-        match backup.step(-1)? {
-            StepResult::Done => return Ok(()),
-            _ => require(Instant::now() < until, 500, "The database is busy, so nothing was restored. Try again.")?,
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    let fresh = known.runs && !runs_to_stop(path);
+    if known.runs {
+        note_down(path, UNSTOPPED, "")
+            .map_err(|error| Error::new(500, format!("Nothing was restored: {error}")))?;
     }
+    let done = (|| {
+        // One transaction of the target: an interrupted restore leaves it as it was.
+        let backup = Backup::new(&source, &mut target)?;
+        let until = Instant::now() + WAIT;
+        loop {
+            match backup.step(-1)? {
+                StepResult::Done => return Ok(()),
+                _ => require(Instant::now() < until, 500, "The database is busy, so nothing was restored. Try again.")?,
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    })();
+    if done.is_err() && fresh {
+        let _ = remove(path, UNSTOPPED);
+    }
+    done
 }
 
 /// Puts `file` where a damaged or missing database was, or starts an empty one when no copy can be
@@ -356,10 +479,17 @@ pub fn recover(path: &Path, known: &Known, file: Option<&str>) -> Result<()> {
             private_file(&next).and_then(|()| fs::copy(chosen, &next)).map_err(failed)?;
         }
         None => {
-            valid(last_good(path, known).is_none(), "There is a backup to restore.")?;
+            let (good, unread) = last_good(path, known);
+            if let Some(why) = unread {
+                return Err(why);
+            }
+            valid(good.is_none(), "There is a backup to restore.")?;
             private_file(&next).map_err(failed)?;
             open(&next, OpenFlags::SQLITE_OPEN_READ_WRITE)?.execute_batch("VACUUM")?;
         }
+    }
+    if known.runs && file.is_some() {
+        note_down(path, UNSTOPPED, "").map_err(failed)?;
     }
     let aside = beside(path, &format!(".damaged-{}", Utc::now().format(STAMP)));
     // The logs go first: one left behind would be read into the new file.
@@ -398,10 +528,22 @@ pub fn cancel(path: &Path) -> Result<()> {
     }
 }
 
-/// Does a planned restore. `None` when none was planned.
+/// Does a planned restore. `None` when none was planned. It stays planned while another process has
+/// the database open, so that nothing is replaced under it.
 pub fn restore_planned(path: &Path, known: &Known) -> Option<Result<()>> {
+    planned(path)?;
+    let target = match alone(path) {
+        Ok(Some(target)) => target,
+        Ok(None) => {
+            let why = "The backup was not put back yet, because another Mercury has this workspace open. \
+                Quit them all and open Mercury again.";
+            return Some(Err(Error::new(409, why)));
+        }
+        Err(error) => return Some(Err(error)),
+    };
+    // Another start may have done it while this one waited.
     let file = planned(path)?;
-    let done = restore(path, known, file.trim());
+    let done = put_back(path, known, file.trim(), target);
     // Either way it is not tried again by itself.
     let cleared = cancel(path);
     Some(done.and(cleared))
@@ -411,17 +553,50 @@ pub fn restore_planned(path: &Path, known: &Known) -> Option<Result<()>> {
 pub fn forget(path: &Path) -> Result<()> {
     let failed = |why: io::Error| Error::new(500, format!("Old backups could not be removed: {why}"));
     cancel(path)?;
+    // What a recovery that was cut off had copied.
+    remove(path, ".restoring").map_err(failed)?;
     match fs::remove_dir_all(folder(path)) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(failed(error)),
         _ => {}
     }
     let kept = beside(path, ".damaged-");
     let kept = kept.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    for entry in fs::read_dir(parent).map_err(failed)?.flatten() {
+    for entry in fs::read_dir(parent(path)).map_err(failed)?.flatten() {
         if entry.file_name().to_string_lossy().starts_with(&kept) {
             fs::remove_file(entry.path()).map_err(failed)?;
         }
     }
     Ok(())
+}
+
+/// The account whose data is being deleted, by its lifetime id.
+const FORGETTING: &str = ".forgetting";
+
+/// Noted before an account deletion commits, so that a quit can't leave copies of what was deleted.
+pub fn forget_later(path: &Path, instance: &str) -> Result<()> {
+    note_down(path, FORGETTING, instance)
+        .map_err(|error| Error::new(500, format!("Nothing was deleted, because it could not be noted down: {error}")))
+}
+
+/// After the deletion, and at every start until it succeeds: removes the old copies and rewrites the
+/// database. Does neither when the deletion never committed.
+pub fn finish_forgetting(path: &Path) -> Result<()> {
+    let failed = |why: io::Error| Error::new(500, format!("Deleted data could not be cleared: {why}"));
+    let instance = match fs::read_to_string(beside(path, FORGETTING)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        read => read.map_err(failed)?,
+    };
+    let db = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    // Waits for a deletion that is just committing.
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    let there = db.prepare("SELECT 1 FROM accounts WHERE instance=?")?.exists([&instance])?;
+    db.execute_batch("COMMIT")?;
+    if !there {
+        forget(path)?;
+        // Deleted rows stay in free pages and in the log until both are rewritten.
+        db.execute_batch("VACUUM")?;
+        let busy: i64 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        require(busy == 0, 500, "Deleted data will be cleared at the next start, because the database is busy.")?;
+    }
+    remove(path, FORGETTING).map_err(failed)
 }

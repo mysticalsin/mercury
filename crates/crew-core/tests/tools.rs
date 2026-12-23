@@ -577,6 +577,24 @@ fn locking_a_note_takes_its_quotes_out_of_results_exports_and_the_database() {
 }
 
 #[test]
+fn a_restored_run_stays_hidden_until_its_notes_can_be_checked() {
+    let (c, vault, notebook) = with_notebook(OWNER);
+    let garden = vault.load_notes().remove(0);
+    let read = vec![uses(&[("read_note", json!({"id": garden.id}))]), Reply::Text("QUOTE magnolia in March.")];
+    let done = run_with(&c, "When do I plant it?", json!({}), read);
+    // What a restore leaves behind, whether or not the note was locked since this backup.
+    let file = crew_core::backup::copy(c.store.path(), crew_core::backup::Kind::Daily).unwrap();
+    crew_core::backup::restore(c.store.path(), &crew_core::backup::workspace(), &file).unwrap();
+    Store::open(c.store.path(), c.store.config.clone()).unwrap();
+    assert!(shown(&c, &done).contains("QUOTE"), "the note is here and unlocked: {}", shown(&c, &done));
+    let other = WorkspaceVault::open_or_init(c.dir.path().join("other"), "Other").unwrap();
+    *notebook.write().unwrap() = other;
+    assert!(!shown(&c, &done).contains("QUOTE"), "{}", shown(&c, &done));
+    *notebook.write().unwrap() = vault.clone();
+    assert!(shown(&c, &done).contains("QUOTE magnolia in March."));
+}
+
+#[test]
 fn an_action_the_model_could_not_finish_is_a_failure() {
     for text in [vec![], vec![Block::Text { text: "I will save it now.".into() }]] {
         let c = connected(json!({"permission": "Just do it"}));
