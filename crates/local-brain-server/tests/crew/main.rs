@@ -18,6 +18,7 @@ mod http;
 mod launch;
 mod local_sessions;
 mod money;
+mod policy;
 mod refusals;
 mod replies;
 mod rooms;

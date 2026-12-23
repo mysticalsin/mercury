@@ -43,6 +43,10 @@ fn check(config: &Config, url: &str) -> Result<String> {
 async fn request(config: &Config, url: &str, message: Option<Value>) -> Result<Value> {
     let origin = check(config, url)?;
     let unreadable = || Error::new(422, UNREADABLE);
+    // An outside agent is a server the person added, and both calls are theirs.
+    let (root, refuse) = (config.root(), |why: guard::policy::Refused| Error::new(403, why.message));
+    guard::policy::Policy::current(root.as_deref()).custom_server().map_err(refuse)?;
+    guard::policy::outbound(root.as_deref(), url, true).map_err(refuse)?;
     guard::net::validate_outbound_url_ssrf(url, origin.starts_with("http://"))
         .await
         .map_err(|_| Error::new(422, "This address points to a private network."))?;

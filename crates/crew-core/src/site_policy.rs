@@ -126,8 +126,9 @@ pub fn parse(text: &str) -> Result<Rules> {
 
 pub async fn read(config: &Config, root: &str) -> Result<Rules> {
     let origin = web::checked_origin(config, root)?;
-    let unreadable = |_| Error::new(422, UNREADABLE);
-    let mut reply = web::get(config, &format!("{origin}/robots.txt"), "text/plain").await.map_err(unreadable)?;
+    let reply = web::get(config, &format!("{origin}/robots.txt"), "text/plain", false).await;
+    // A refusal keeps its own words.
+    let mut reply = reply.map_err(|error| if error.status == 403 { error } else { Error::new(422, UNREADABLE) })?;
     if matches!(reply.status().as_u16(), 404 | 410) {
         return Ok(Rules::default());
     }

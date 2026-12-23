@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 base64.workspace = true
+plist = "1"
 reqwest.workspace = true
 ring.workspace = true
 tokio.workspace = true

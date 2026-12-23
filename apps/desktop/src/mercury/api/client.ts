@@ -1,5 +1,6 @@
 // Typed client for the vault routes of the local server.
 
+import { allowing, askOnce } from "../ask";
 export interface WorkspaceManifest {
   id: string;
   name: string;
@@ -377,6 +378,14 @@ export interface PrivacySettings {
   storageMode: "this_mac" | "enterprise_connected" | string;
   modelMode: "on_device_only" | "cloud_enabled" | string;
   mcpSafeAppendOnly: boolean;
+  /** The organisation holds "on-device only" on. */
+  managed?: boolean;
+}
+
+/** What the organisation set on this Mac. */
+export interface ManagedPolicy {
+  onDeviceOnly: boolean;
+  enterpriseServer: string | null;
 }
 
 export interface CustomMcpServer {
@@ -516,13 +525,14 @@ export class ApiError extends Error {
   }
 }
 
-async function apiReq<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function apiReq<T>(path: string, init: RequestInit = {}, allowed?: string): Promise<T> {
   const res = await fetch(path, {
     ...init,
     headers: {
       "X-Mercury": "local",
       ...(init.body && !(init.body instanceof Uint8Array) ? { "Content-Type": "application/json" } : {}),
       ...init.headers,
+      ...(allowed ? allowing(allowed) : {}),
     },
   });
   const text = await res.text();
@@ -535,7 +545,8 @@ async function apiReq<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
   }
   if (!res.ok) {
-    const { detail, error } = (data ?? {}) as { detail?: string; error?: string };
+    const { detail, error, ask } = (data ?? {}) as { detail?: string; error?: string; ask?: string };
+    if (res.status === 403 && ask && !allowed && (await askOnce(detail || ask))) return apiReq<T>(path, init, ask);
     throw new ApiError(detail || error || `Mercury could not do that (error ${res.status}). Try again.`, res.status);
   }
   return data as T;
@@ -739,6 +750,7 @@ export const client = {
   deleteThread: (id: string) =>
     apiReq<{ ok: boolean }>(`/api/agent/threads/${encodeURIComponent(id)}`, { method: "DELETE" }),
   // Privacy & Custom Remote MCP
+  policy: () => apiReq<ManagedPolicy>("/api/policy"),
   privacy: () => apiReq<PrivacySettings>("/api/privacy"),
   setPrivacy: (body: PrivacySettings) =>
     apiReq<{ ok: boolean; privacy: PrivacySettings }>("/api/privacy", {

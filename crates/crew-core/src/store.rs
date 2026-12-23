@@ -68,6 +68,11 @@ pub fn vault_id(root: &std::path::Path) -> String {
 }
 
 impl Config {
+    /// The vault whose settings apply: the open one, or else the one named at the start.
+    pub fn root(&self) -> Option<PathBuf> {
+        self.open_vault().map(|vault| vault.root().to_path_buf()).or_else(|| self.vault.clone())
+    }
+
     /// The vault that is open now.
     pub fn open_vault(&self) -> Option<workspace_core::WorkspaceVault> {
         Some(self.notebook.as_ref()?.read().expect("vault lock").clone())

@@ -23,7 +23,7 @@ pub fn routes() -> Router<CrewState> {
 }
 
 async fn read(state: &CrewState, address: &str) -> std::result::Result<Page, Refusal> {
-    web::fetch(&state.store.config, address).await.map_err(|failure| Refusal(failure.into()))
+    web::fetch_by_hand(&state.store.config, address).await.map_err(|failure| Refusal(failure.into()))
 }
 
 #[derive(Deserialize)]

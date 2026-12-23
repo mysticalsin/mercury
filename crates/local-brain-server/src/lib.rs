@@ -12,8 +12,11 @@ mod connect_routes;
 pub mod custom_mcp;
 pub mod diagnostics;
 pub mod enterprise;
+mod hand;
 pub mod llm;
 pub mod oauth;
+#[cfg(test)]
+mod policy_tests;
 pub mod reply;
 pub mod routes_gateway;
 mod search_model;
@@ -167,7 +170,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .merge(routes_gateway::gateway_router())
         .layer(middleware::from_fn_with_state(state.clone(), only_with_the_vault))
         // Speech needs no vault, so it stays outside the check above.
-        .merge(voice_routes::routes())
+        .merge(voice_routes::routes().route_layer(middleware::from_fn_with_state(state.clone(), hand::speech_rules)))
         .with_state(state);
     let app = match static_dir.filter(|d| d.exists()) {
         Some(dir) => {
@@ -176,7 +179,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         }
         None => api,
     };
-    app.layer(middleware::from_fn(security::local_security_middleware))
+    app.layer(middleware::from_fn(hand::by_hand)).layer(middleware::from_fn(security::local_security_middleware))
 }
 
 /// Settings and conversations are files in the vault too.

@@ -209,7 +209,7 @@ fn connect_apps(db: &std::path::Path, config: &Config) -> Result<()> {
         // The vault that is open now, which a switch changes.
         let open = notebook.as_ref().map(|open| open.read().expect("vault lock").root().to_path_buf());
         let privacy = open.as_deref().unwrap_or(&vault);
-        workspace_core::privacy::load_privacy_settings(privacy).model_mode != "cloud_enabled"
+        ::guard::policy::on_device_only(Some(privacy))
     };
     let hub = Hub::open(app_directory::Settings::new(root, strict))?;
     let _ = config.apps.set(hub);
@@ -246,6 +246,7 @@ pub fn router(state: CrewState, ui: Option<PathBuf>) -> Router {
     router
         .layer(DefaultBodyLimit::disable())
         .layer(from_fn_with_state(state.clone(), guard::check))
+        .layer(axum::middleware::from_fn(crate::hand::by_hand))
         .with_state(state)
 }
 

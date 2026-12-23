@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use agent_engine::{Block, Stop, Turn, Usage};
 use crew_core::account_removal::{self, Confirmation};
 use crew_core::{Config, Entry, backup};
+use guard::policy::Policy;
 use jobs_base::{Crew, FIXTURE, OWNER, Reply, rev};
 use serde_json::{Value, json};
 
@@ -23,7 +24,11 @@ struct Desk {
 
 impl Desk {
     fn new(permission: &str) -> Self {
-        let c = Crew::with(Config { user: OWNER.into(), ..Config::default() });
+        Self::with(permission, Config { user: OWNER.into(), ..Config::default() })
+    }
+
+    fn with(permission: &str, config: Config) -> Self {
+        let c = Crew::with(config);
         let fields = json!({"model": FIXTURE, "permission": permission, "tools": ["Computer", "Attachments", "Delegation"]});
         c.change(&c.lead, fields);
         let desk = Self { c, project: tempfile::tempdir().unwrap() };
@@ -136,6 +141,39 @@ fn a_file_a_script_and_git_each_show_what_where_and_why_before_anything_happens(
         let done = d.approve(&job, "approve");
         assert_eq!((done.text("status"), fs::read_to_string(&notes).unwrap().as_str()), ("completed", "Hello"));
     }
+}
+
+#[test]
+fn the_organisation_can_stop_commands_and_limit_folders_even_after_a_yes() {
+    let vault = tempfile::tempdir().unwrap();
+    let config = Config { user: OWNER.into(), vault: Some(vault.path().into()), ..Config::default() };
+    let d = Desk::with("Ask me first", config);
+    let set = |policy| guard::policy::set_for_test(vault.path(), policy);
+
+    let job = d.ask(d.command(&["./build.sh"]));
+    assert!(waits(&job), "{}", job.text("result"));
+    set(Policy { no_commands: true, ..Policy::default() });
+    // The yes may itself be refused, now that the tool is no longer offered.
+    let _ = d.respond(&job, "approve");
+    d.let_go(&job);
+    d.wait(&job);
+    assert_eq!(d.ran(), 0);
+
+    set(Policy { allowed_folders: Some(vec![vault.path().join("elsewhere")]), ..Policy::default() });
+    let job = d.ask(d.command(&["./build.sh"]));
+    assert!(waits(&job), "{}", job.text("result"));
+    d.approve(&job, "approve");
+    assert!(d.ran() == 0 && d.told().contains("organisation"), "{}", d.told());
+
+    let notes = d.folder().join("notes.txt");
+    let job = d.ask(("change_file", json!({"path": notes, "text": "Hello", "why": "To keep a note"})));
+    d.approve(&job, "approve");
+    assert!(!notes.exists() && d.told().contains("organisation"), "{}", d.told());
+
+    set(Policy { allowed_folders: Some(vec![d.folder()]), ..Policy::default() });
+    let job = d.ask(d.command(&["./build.sh"]));
+    d.approve(&job, "approve");
+    assert_eq!(d.ran(), 1, "{}", d.told());
 }
 
 #[test]

@@ -1,5 +1,6 @@
 // Microphone capture and speech for Mercury. Sound goes to the server on this computer and nowhere else.
 
+import { allowing, askOnce } from "./ask";
 import worklet from "./capture.worklet.js?url&no-inline";
 
 export interface SpeechModel {
@@ -75,15 +76,16 @@ export class Refused extends Error {}
 /** The person called it off before it began. */
 export class Cancelled extends Error {}
 
-async function call<T>(method: string, path: string, body?: ArrayBuffer | object, signal?: AbortSignal): Promise<T> {
+async function call<T>(method: string, path: string, body?: ArrayBuffer | object, signal?: AbortSignal, allowed?: string): Promise<T> {
   const raw = body === undefined || body instanceof ArrayBuffer;
   const response = await fetch(`/api/voice/${path}`, {
     method,
-    headers: { "X-Mercury": "local", "Content-Type": raw ? "application/octet-stream" : "application/json" },
+    headers: { "X-Mercury": "local", "Content-Type": raw ? "application/octet-stream" : "application/json", ...(allowed ? allowing(allowed) : {}) },
     body: raw ? body : JSON.stringify(body),
     signal,
   });
   const answer = await response.json().catch(() => ({}));
+  if (response.status === 403 && answer.ask && !allowed && (await askOnce(answer.detail))) return call<T>(method, path, body, signal, answer.ask);
   if (!response.ok) throw new Refused(answer.detail ?? `The speech engine answered ${response.status}.`);
   return answer as T;
 }

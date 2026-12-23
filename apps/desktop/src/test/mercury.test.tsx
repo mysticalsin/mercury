@@ -1057,6 +1057,10 @@ describe("Mercury section", () => {
     expect(await screen.findByTestId("lb-local-firewall-sandbox")).toBeInTheDocument();
     expect(await screen.findByText(/Blocked secrets: anthropic_key/i)).toBeInTheDocument();
 
+    // No address is built in: the person types their company's.
+    const address = screen.getByPlaceholderText("https://your-company-server/bridge");
+    expect(address).toHaveValue("");
+    fireEvent.change(address, { target: { value: "https://brain.corp.example/bridge" } });
     fireEvent.change(screen.getByLabelText("Access token"), {
       target: { value: `sec_pat_demo.${"a".repeat(48)}` },
     });

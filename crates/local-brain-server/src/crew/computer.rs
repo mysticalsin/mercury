@@ -104,6 +104,7 @@ fn allowed(db: &Path, vault: Option<&Path>, path: &Path) -> Result<PathBuf> {
             && !system.iter().any(|folder| overlaps(Path::new(folder))),
         OWN,
     )?;
+    guard::policy::Policy::current(vault).folder(&real).map_err(|why| Error::new(403, why.message))?;
     Ok(real)
 }
 

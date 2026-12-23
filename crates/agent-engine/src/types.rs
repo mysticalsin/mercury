@@ -162,6 +162,9 @@ pub enum EngineError {
     UnknownModel { provider: String, model: String },
     #[error("{provider} returned an error: {message}.")]
     Provider { provider: String, message: String, retryable: bool },
+    /// Something the organisation does not allow, in its own words.
+    #[error("{message}")]
+    Policy { message: String },
     #[error("On-device only is on. {provider} would send this request off your computer.")]
     OnDeviceOnly { provider: String },
     #[error("{provider} is not signed in. Run {command} in Terminal, then try again.")]

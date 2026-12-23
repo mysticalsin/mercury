@@ -11,8 +11,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::privacy::load_privacy_settings;
-
 const CHOICE: &str = ".rain/assistant.json";
 
 #[derive(Debug, Clone, Serialize)]
@@ -45,7 +43,7 @@ const KINDS: [(&str, Kind); 4] = [
 
 pub fn open_registry(root: &Path) -> Result<Registry, String> {
     let at = root.to_owned();
-    Registry::open(root, Arc::new(move || load_privacy_settings(&at).model_mode != "cloud_enabled"))
+    Registry::open(root, Arc::new(move || guard::policy::on_device_only(Some(&at))))
 }
 
 /// Asks only the servers on this computer. Any other provider would get a request, and any program
@@ -90,6 +88,7 @@ pub async fn configure(registry: &Registry, root: &Path, cfg: LlmConfig) -> Resu
     };
     let model = cfg.model.as_deref().map(str::trim).filter(|model| !model.is_empty());
     let model = model.ok_or("Enter the name of a model.")?;
+    guard::policy::Policy::current(Some(root)).model(model).map_err(|why| why.message)?;
     let known = registry.list().into_iter().find(|provider| provider.kind == kind);
     let saved = registry
         .save(ProviderInput {

@@ -57,7 +57,10 @@ pub fn selected(rules: &Value, path: &str) -> bool {
 pub fn location(ctx: &Ctx, name: &str) -> Result<PathBuf> {
     require(ctx.actor == ctx.config.user, 403, "This folder is unavailable for your local identity.")?;
     let root = ctx.config.folders.get(name);
-    root.cloned().ok_or_else(|| Error::new(403, "This folder isn’t enabled on this computer."))
+    let root = root.ok_or_else(|| Error::new(403, "This folder isn’t enabled on this computer."))?;
+    let policy = guard::policy::Policy::current(ctx.config.root().as_deref());
+    policy.folder(root).map_err(|why| Error::new(403, why.message))?;
+    Ok(root.clone())
 }
 
 /// What a scan found. `changes` holds the bytes of chosen files that differ from the last pass.

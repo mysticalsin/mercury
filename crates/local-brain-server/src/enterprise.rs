@@ -20,7 +20,6 @@ use crate::reply::Fault;
 use crate::security::validate_outbound_url_ssrf;
 
 const CONFIG: &str = ".rain/enterprise.json";
-const SITE: &str = ".tony-walteur.workers.dev";
 /// The bridge refuses larger requests.
 const MOST_BYTES: usize = 48 * 1024;
 const MOST_CHARS: usize = 48_000;
@@ -125,41 +124,36 @@ fn refuse(why: impl Into<String>) -> Fault {
 
 // ---- Address and token ----
 
-/// "dev" for the hosts of the development server, and so on.
-fn environment(host: &str) -> Option<&str> {
-    let name = host.strip_suffix(SITE)?;
-    let name = name.strip_prefix("secondary-mcp-").or(name.strip_prefix("secondary-api-"))?;
-    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).then_some(name)
-}
-
 fn parsed(raw: &str) -> std::result::Result<(Url, bool), String> {
-    let wrong = "This is not the address of the Rain department server. Copy it there from Settings > Mercury Desktop Gateway > Connect Mercury.";
+    let wrong = "This is not the address of a company server. It starts with https://. Copy it from your company's server.";
     let url = Url::parse(raw.trim()).map_err(|_| wrong)?;
     let host = url.host_str().unwrap_or_default();
     let here = url.scheme() == "http" && matches!(host, "localhost" | "127.0.0.1" | "[::1]");
-    let known = url.scheme() == "https" && url.port().is_none() && environment(host).is_some();
-    if !(here || known) || !url.username().is_empty() || url.password().is_some() {
+    if !(here || url.scheme() == "https") || host.is_empty() || !url.username().is_empty() || url.password().is_some() {
         return Err(wrong.into());
     }
     Ok((url, here))
 }
 
-/// The bridge behind any address of the department server. The token goes nowhere else.
+/// The bridge at an address: the address as given, without query. A bare https server means its
+/// `/bridge`. The token goes nowhere else.
 pub fn validate_enterprise_url(raw: &str) -> std::result::Result<String, String> {
     let (url, here) = parsed(raw)?;
-    if here {
-        return Ok(format!("{}{}", url.origin().ascii_serialization(), url.path().trim_end_matches('/')));
-    }
-    Ok(format!("https://secondary-mcp-{}{SITE}/bridge", environment(url.host_str().unwrap_or_default()).unwrap_or_default()))
+    let path = url.path().trim_end_matches('/');
+    let path = if path.is_empty() && !here { "/bridge" } else { path };
+    Ok(format!("{}{path}", url.origin().ascii_serialization()))
 }
 
-/// The page of the department server where a person makes a token.
+/// The page of the company server where a person makes a token.
 pub fn sign_in_page(raw: &str) -> std::result::Result<String, String> {
-    let (url, here) = parsed(raw)?;
-    if here {
-        return Ok(format!("{}/settings", url.origin().ascii_serialization()));
-    }
-    Ok(format!("https://secondary-api-{}{SITE}/settings", environment(url.host_str().unwrap_or_default()).unwrap_or_default()))
+    let (url, _) = parsed(raw)?;
+    Ok(format!("{}/settings", url.origin().ascii_serialization()))
+}
+
+/// The organisation may name the one server there is.
+fn permitted(root: &Path, server: &str) -> Result<()> {
+    let policy = guard::policy::Policy::current(Some(root));
+    policy.company_server(server).map_err(|why| Fault::new(StatusCode::FORBIDDEN, why.message))
 }
 
 /// `sec_pat_<name>.<48 hexadecimal digits>`
@@ -196,11 +190,15 @@ fn save(root: &Path, config: &Stored) -> Result<()> {
 }
 
 fn token_of(root: &Path, config: &Stored) -> std::result::Result<String, String> {
-    // An earlier version saved the token without its address. Only a vendor's address gets that one.
-    let vendor = parsed(&config.server_url).is_ok_and(|(_, here)| !here);
+    // An earlier version saved the token without its address. Only a server entered on this computer,
+    // or the one the organisation names, gets that one.
+    let policy = guard::policy::Policy::current(Some(root));
+    let named = policy.enterprise_server.is_some() && policy.company_server(&config.server_url).is_ok();
+    let trusted = parsed(&config.server_url).is_ok_and(|(_, here)| !here)
+        && (named || guard::approved::is_approved(root, &config.server_url));
     let known = [config.server_url.as_str()];
     let field = vault_field(root, FIELD, &config.token);
-    let known: &[&str] = if vendor { &known } else { &[] };
+    let known: &[&str] = if trusted { &known } else { &[] };
     let token = open_bound(root, &field, &config.token, &config.server_url, known).ok().filter(|t| is_token(t));
     token.ok_or_else(|| "The saved token of the department server cannot be used on this computer. Sign in again.".into())
 }
@@ -249,9 +247,12 @@ pub(crate) fn client() -> std::result::Result<Client, String> {
     guard::net::client_builder().user_agent("Mercury").timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())
 }
 
-async fn call(server: &str, token: &str, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+async fn call(root: &Path, server: &str, token: &str, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
     // Checked each time, because the file in the vault may have been changed since.
-    let url = format!("{}{path}", validate_enterprise_url(server)?);
+    let server = validate_enterprise_url(server)?;
+    permitted(root, &server)?;
+    guard::policy::outbound(Some(root), &server, true).map_err(|why| Fault::new(StatusCode::FORBIDDEN, why.message))?;
+    let url = format!("{server}{path}");
     validate_outbound_url_ssrf(&url, true).await?;
     let mut request = client()?.request(method, url).bearer_auth(token).header("Accept", "application/json");
     if let Some(body) = body {
@@ -320,6 +321,7 @@ struct Principal {
 
 pub async fn connect_enterprise(root: &Path, req: EnterpriseConnectRequest) -> Result<EnterpriseStatus> {
     let server_url = validate_enterprise_url(&req.server_url).map_err(refuse)?;
+    permitted(root, &server_url)?;
     let token = req.token.trim();
     let token = token.strip_prefix("Bearer ").unwrap_or(token).trim();
     if !is_token(token) {
@@ -327,7 +329,14 @@ pub async fn connect_enterprise(root: &Path, req: EnterpriseConnectRequest) -> R
     }
     // A damaged file is reported before anything is sent or replaced.
     load(root)?;
-    let hub: Hub = read(call(&server_url, token, Method::GET, "/v1/personal/hub", None).await?)?;
+    // A server the organisation did not name gets a token only after the person says yes to it.
+    let named = guard::policy::Policy::current(Some(root)).enterprise_server.is_some();
+    if !named && !guard::approved::on_this_computer(&server_url) {
+        let question = format!("Send your token to {server_url}? Continue only if this is your company's server.");
+        guard::policy::confirmed(&server_url, &question).map_err(|why| Fault::new(StatusCode::FORBIDDEN, why.message))?;
+        guard::approved::approve_address(root, &server_url)?;
+    }
+    let hub: Hub = read(call(root, &server_url, token, Method::GET, "/v1/personal/hub", None).await?)?;
     let config = Stored {
         token: seal_bound(root, &vault_account(root, FIELD), token, &server_url)?,
         server_url,
@@ -349,7 +358,7 @@ async fn target(root: &Path, config: &Stored, token: &str, brain: &str) -> Resul
     if let Some(target) = find(&config.targets) {
         return Ok(target);
     }
-    let hub: Hub = read(call(&config.server_url, token, Method::GET, "/v1/personal/hub", None).await?)?;
+    let hub: Hub = read(call(root, &config.server_url, token, Method::GET, "/v1/personal/hub", None).await?)?;
     let found = find(&hub.targets);
     if let Some(now) = load(root)? {
         save(root, &Stored { targets: hub.targets, ..now })?;
@@ -436,7 +445,7 @@ pub async fn push_to_enterprise(vault: &WorkspaceVault, req: EnterprisePushReque
         ..Act::default()
     };
     actions::outside(root, &act).map_err(unrecorded)?;
-    let sent = call(&config.server_url, &token, Method::POST, "/v1/personal/push-to-enterprise", Some(body.clone())).await;
+    let sent = call(root, &config.server_url, &token, Method::POST, "/v1/personal/push-to-enterprise", Some(body.clone())).await;
     let outcome = if sent.is_ok() { "done" } else { "refused or failed" };
     actions::noted(root, &Act { arguments: None, outcome, ..act });
     let mut answer = sent?;
@@ -517,7 +526,11 @@ pub struct BatchPushItemOutcome {
 
 /// Sends notes and meetings one after the other. One that fails does not stop the rest.
 pub async fn batch_push_to_enterprise(vault: &WorkspaceVault, req: BatchPushRequest) -> Result<Vec<BatchPushItemOutcome>> {
-    signed_in(vault.root())?;
+    let (config, _) = signed_in(vault.root())?;
+    // Refused or asked once, before the first item rather than once for each.
+    permitted(vault.root(), &config.server_url)?;
+    let may = guard::policy::outbound(Some(vault.root()), &config.server_url, true);
+    may.map_err(|why| Fault::new(StatusCode::FORBIDDEN, why.message))?;
     let mut outcomes = Vec::new();
     for item in req.items {
         let id = item.note_id.clone().or(item.meeting_id.clone()).ok_or_else(|| refuse("Each item needs a note or a meeting."))?;
@@ -588,7 +601,7 @@ pub async fn query_enterprise_memory(root: &Path, query: &str) -> Result<Vec<Ent
     }
     let act = Act { kind: "web read", destination: &config.server_url, outcome: "started", ..Act::default() };
     actions::outside(root, &act).map_err(unrecorded)?;
-    let found: Recalled = read(call(&config.server_url, &token, Method::POST, "/v1/memory/recall", Some(json!({ "query": query, "limit": 8 }))).await?)?;
+    let found: Recalled = read(call(root, &config.server_url, &token, Method::POST, "/v1/memory/recall", Some(json!({ "query": query, "limit": 8 }))).await?)?;
     let hit = |m: Memory| EnterpriseMemoryHit { unit_id: m.unit.id, brain_id: m.brain_id, brain_name: m.brain_name, text: m.unit.text, score: m.final_score };
     Ok(found.results.into_iter().map(hit).collect())
 }
@@ -629,7 +642,7 @@ pub async fn pull_enterprise_skills(vault: &WorkspaceVault) -> Result<PullSkills
     let (config, token) = signed_in(vault.root())?;
     let act = Act { kind: "sync", destination: &config.server_url, outcome: "started", ..Act::default() };
     actions::outside(vault.root(), &act).map_err(unrecorded)?;
-    let registry: Registry = read(call(&config.server_url, &token, Method::GET, "/v1/skills/registry", None).await?)?;
+    let registry: Registry = read(call(vault.root(), &config.server_url, &token, Method::GET, "/v1/skills/registry", None).await?)?;
     save_pulled(vault, registry.skills.into_iter().filter(|s| s.status == "published").collect())
 }
 
@@ -686,7 +699,7 @@ mod skill_scan_tests {
 /// The department brains this person may read, with how much each of them holds.
 pub async fn fetch_enterprise_ontologies(root: &Path) -> Result<Value> {
     let (config, token) = signed_in(root)?;
-    let answer = call(&config.server_url, &token, Method::GET, "/v1/ontologies", None).await?;
+    let answer = call(root, &config.server_url, &token, Method::GET, "/v1/ontologies", None).await?;
     let mut brains: Vec<Map<String, Value>> = read(answer["ontologies"].clone())?;
     for brain in &mut brains {
         let objects = brain.get("rollups").map_or(Value::Null, |r| r["totalObjects"].clone());

@@ -380,7 +380,7 @@ impl Command {
         let chat = script.as_ref().is_some_and(|s| s.lasting);
         let shown = argv.iter().map(|part| quoted(part)).collect::<Vec<_>>().join(" ");
         let logs = guard.data.join("command-logs");
-        let rules = Some(Rules { home: guard.home, closed: guard.closed, own: guard.own });
+        let rules = Some(Rules { home: guard.home, closed: guard.closed, own: guard.own, offline: guard::policy::on_device_only(ctx.config.root().as_deref()) });
         let spec = Spec { program, args: argv[1..].to_vec(), folder, env, rules, logs };
         Ok(Self { spec, shown, why, pin, script: script.map(|s| s.path), chat, always })
     }

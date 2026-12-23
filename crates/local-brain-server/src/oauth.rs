@@ -28,7 +28,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::keychain::{OpenError, delete_of_vault, open_bound, seal_bound, vault_account, vault_field};
-use crate::privacy::load_privacy_settings;
 use crate::security::validate_outbound_url_ssrf;
 
 const CONNECTIONS_FILE: &str = ".rain/oauth_connections.json";
@@ -622,12 +621,17 @@ pub fn list_oauth_providers(
         .collect()
 }
 
+/// Whether the organisation allows this account app.
+pub(crate) fn may_use(vault_root: &Path, provider: OAuthProvider) -> Result<(), String> {
+    let policy = guard::policy::Policy::current(Some(vault_root));
+    policy.app(&[provider.display_name(), provider.id()]).map_err(|why| why.message)
+}
+
 /// "On-device only" covers sign-ins and what they read, not just models.
 pub(crate) fn may_leave(vault_root: &Path, address: &str) -> Result<(), String> {
-    let allowed = guard::approved::on_this_computer(address)
-        || load_privacy_settings(vault_root).model_mode == "cloud_enabled";
-    if allowed {
-        return Ok(());
+    let Err(why) = guard::policy::outbound(Some(vault_root), address, false) else { return Ok(()) };
+    if guard::policy::Policy::current(Some(vault_root)).on_device_only {
+        return Err(why.message);
     }
     let host = reqwest::Url::parse(address).ok().and_then(|url| url.host_str().map(str::to_owned));
     let host = host.unwrap_or_else(|| "another computer".into());
@@ -710,6 +714,7 @@ pub fn start_oauth_flow(
     })?;
 
     let exchange = token_url_override.clone().or_else(|| broker_url.as_ref().map(|broker| format!("{broker}/exchange")));
+    may_use(vault_root, provider)?;
     may_leave(vault_root, exchange.as_deref().unwrap_or(provider.token_url()))?;
 
     let (code_verifier, code_challenge) = generate_pkce_pair()?;

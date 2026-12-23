@@ -1,0 +1,34 @@
+# Managing Mercury
+
+Deliver `mercury-policy.mobileconfig` (edited) with your device management, as a device profile.
+macOS then writes `/Library/Managed Preferences/dev.rain.mercury.plist`. Mercury reads that file only,
+and only when root owns it and nobody else can write it. It reads it again before each use, so a
+change applies without a restart.
+
+- No file: Mercury behaves as usual.
+- A key left out: that rule does not apply.
+- A file that cannot be read, has a wrong value type or has the wrong owner: the strictest setting
+  (everything below off), with a message that says so.
+- A misspelled key is ignored. Check the spelling.
+
+| Key | Type | Effect |
+| --- | --- | --- |
+| `onDeviceOnly` | boolean | `true` holds "Only use models on this computer" on. Nothing is sent to another computer, also not by hand: no web reads, downloads, online apps or company server. |
+| `allowedProviders` | list | Model providers: `ollama`, `lm-studio`, `anthropic`, `openai`, `gemini`, `openrouter`, `xai`, `groq`, `deepseek`, `mistral`, `custom`, `claude-code`, `codex`, `gemini-cli`, `opencode`. |
+| `allowedModels` | list | Exact model names, such as `qwen3:0.6b`. |
+| `allowedApps` | list | Apps by the name shown in the app directory or under accounts. |
+| `allowCustomServers` | boolean | `false` stops people's own tool servers and outside agents. |
+| `allowPrograms` | boolean | `false` stops connected programs (MCP programs). |
+| `allowHover` | boolean | `false` switches Hover (screen control) off. |
+| `allowDictation` | boolean | `false` stops dictation, transcription and meeting recording. |
+| `allowCommands` | boolean | `false` stops agents running commands. File changes follow `allowedFolders`. |
+| `allowedFolders` | list | Full paths. Agents run commands, change files and read connected folders only inside them, and in their own folder. |
+| `enterpriseServer` | text | The one company server people can sign in to, starting with `https://`. |
+
+## What "on-device only" does not cover
+
+- A command on the Mac can still reach services on the same Mac. A local proxy or a local model
+  server that itself sends data on is outside Mercury's control.
+- Links a person opens go to their own browser.
+- A folder that another program syncs (iCloud, OneDrive) is synced by that program.
+- A command already running when the setting is switched on keeps its network access until it ends.

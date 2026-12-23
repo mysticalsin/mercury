@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use async_trait::async_trait;
 use futures::future::join_all;
+use guard::policy::Policy;
 use guard::secrets::OpenError;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -180,6 +181,9 @@ pub struct Registry {
 struct Gated {
     inner: Arc<dyn Provider>,
     on_device_only: OnDeviceOnly,
+    /// What the organisation's lists know this provider by, and where they are looked up.
+    kind: String,
+    root: PathBuf,
 }
 
 impl Gated {
@@ -187,7 +191,15 @@ impl Gated {
         EngineError::OnDeviceOnly { provider: self.inner.name().into() }
     }
 
+    /// Read again at every use: the organisation may have changed its lists.
+    fn permit(&self, model: Option<&str>) -> Result<(), EngineError> {
+        let policy = Policy::current(Some(&self.root));
+        let allowed = policy.provider(&self.kind).and_then(|()| model.map_or(Ok(()), |model| policy.model(model)));
+        allowed.map_err(forbidden)
+    }
+
     fn check(&self) -> Result<(), EngineError> {
+        self.permit(None)?;
         if (self.on_device_only)() && !self.inner.on_device() { Err(self.refusal()) } else { Ok(()) }
     }
 }
@@ -204,6 +216,7 @@ impl Provider for Gated {
 
     async fn model_on_device(&self, model: &str) -> Result<bool, EngineError> {
         self.check()?;
+        self.permit(Some(model))?;
         self.inner.model_on_device(model).await
     }
 
@@ -229,6 +242,7 @@ impl Provider for Gated {
         cancel: &CancellationToken,
     ) -> Result<Turn, EngineError> {
         self.check()?;
+        self.permit(Some(&request.model))?;
         if (self.on_device_only)() {
             let on_device = tokio::select! {
                 biased;
@@ -241,6 +255,16 @@ impl Provider for Gated {
         }
         self.inner.stream(request, sink, cancel).await
     }
+}
+
+fn forbidden(why: guard::policy::Refused) -> EngineError {
+    EngineError::Policy { message: why.message }
+}
+
+/// The name a kind is saved under, such as `ollama`, which is also how a policy names it.
+fn kind_name(kind: Kind) -> String {
+    let name = serde_json::to_value(kind).ok().and_then(|kind| kind.as_str().map(str::to_owned));
+    name.unwrap_or_default()
 }
 
 fn invalid(message: impl Into<String>) -> String {
@@ -356,6 +380,11 @@ impl Registry {
         if name.eq_ignore_ascii_case("Local tools") {
             return Err(invalid("That name is taken by the built-in tools."));
         }
+        // Switching a provider on needs the organisation's yes. Switching one off never does.
+        if input.enabled.or(before.as_ref().map(|entry| entry.enabled)).unwrap_or(true) {
+            Policy::current(Some(&self.root)).provider(&kind_name(kind)).map_err(|why| why.message)?;
+        }
+
         let endpoint = if kind.program().is_some() {
             String::new()
         } else {
@@ -407,8 +436,7 @@ impl Registry {
         let mut entry = match at {
             Some(index) => list[index].clone(),
             None => {
-                let base = serde_json::to_value(kind).ok().and_then(|kind| kind.as_str().map(str::to_owned));
-                let base = base.unwrap_or_default();
+                let base = kind_name(kind);
                 let free = |id: &String| list.iter().all(|entry| entry.id != *id);
                 let id = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))).find(free);
                 let order = list.iter().map(|entry| entry.order + 1).max().unwrap_or(0);
@@ -508,7 +536,12 @@ impl Registry {
                 Arc::new(cli.ok_or_else(|| EngineError::NotConfigured { label: name.into() })?)
             }
         };
-        let gated: Arc<dyn Provider> = Arc::new(Gated { inner, on_device_only: self.on_device_only.clone() });
+        let gated: Arc<dyn Provider> = Arc::new(Gated {
+            inner,
+            on_device_only: self.on_device_only.clone(),
+            kind: kind_name(entry.kind),
+            root: self.root.clone(),
+        });
         // Kept only if neither the key nor the address changed while it was made.
         let saved = self.saved.read().expect("providers");
         if saved.contains(entry) {
@@ -523,6 +556,8 @@ impl Registry {
         let (name, model) = label.split_once(BETWEEN).ok_or_else(unknown)?;
         let entry = self.snapshot().into_iter().find(|entry| entry.enabled && entry.name == name);
         let entry = entry.ok_or_else(unknown)?;
+        let policy = Policy::current(Some(&self.root));
+        policy.provider(&kind_name(entry.kind)).and_then(|()| policy.model(model)).map_err(forbidden)?;
         let provider = self.build(&entry)?;
         if (self.on_device_only)() && !provider.on_device() {
             return Err(EngineError::OnDeviceOnly { provider: name.into() });
@@ -547,10 +582,15 @@ impl Registry {
         if entry.kind.needs_key() && entry.key.is_none() {
             return status(State::NoKey, format!("Add a key to use {}.", entry.name), vec![]);
         }
+        let policy = Policy::current(Some(&self.root));
         let found = match self.build(entry) {
             Ok(provider) => provider.models().await,
             Err(error) => Err(error),
         };
+        let found = found.map(|mut models| {
+            models.retain(|model| policy.model(&model.model).is_ok());
+            models
+        });
         match found {
             Ok(models) if (self.on_device_only)() => {
                 let kept: Vec<_> = models.into_iter().filter(|model| model.on_device).collect();
@@ -687,7 +727,12 @@ mod tests {
             max_tokens: 1,
         };
         for (only, reached) in [(true, 0), (false, 2)] {
-            let gated = Gated { inner: remote.clone(), on_device_only: Arc::new(move || only) };
+            let gated = Gated {
+                inner: remote.clone(),
+                on_device_only: Arc::new(move || only),
+                kind: "openai".into(),
+                root: PathBuf::new(),
+            };
             let _ = gated.models().await;
             let _ = gated.stream(&request, &|_| {}, &CancellationToken::new()).await;
             assert_eq!(remote.0.load(Ordering::SeqCst), reached);

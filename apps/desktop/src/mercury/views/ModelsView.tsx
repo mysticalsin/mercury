@@ -79,13 +79,17 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
           <span>
             <strong>Only use models on this computer</strong>
             <span style={{ display: "block", color: "var(--ink-muted)" }}>
-              While this is on, Mercury sends nothing to a cloud model.
+              While this is on, no agent, schedule or command sends anything to another computer. Reading a web page,
+              downloading a model or contacting your company server asks you first, each time. Online apps and agent
+              browser windows are off.
+              {privacy.managed ? " Set by your organisation." : ""}
             </span>
           </span>
           <input
             type="checkbox"
             role="switch"
             checked={privacy.modelMode === "on_device_only"}
+            disabled={privacy.managed}
             onChange={onToggleLock}
           />
         </label>
