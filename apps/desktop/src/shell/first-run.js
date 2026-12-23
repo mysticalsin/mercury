@@ -12,17 +12,42 @@ const stages={
   agents:['Your first agents',recommendations]
 }
 let visit
-function begin(){
-  const initial=lead()
-  visit={workspace:s.ws.id,leadVersion:initial.version,model:initial.model,
-    previousSite:s.ws.workspace.website,website:'',readSite:false,apps:new Set(),templates:new Set(),
-    steps:Object.keys(stages).filter(k=>k!=='website'||s.ws.admin),index:0}
+// Where setup stopped is kept on this computer, for this person and workspace, until it ends.
+const saveKey=()=>'setup-'+s.ws.actor+'/'+s.ws.id
+function remember(){
+  if(visit.repeat)return
+  const {model,website,readSite,steps,index}=visit
+  try{localStorage.setItem(saveKey(),JSON.stringify({step:steps[index],model,website,readSite,
+    apps:[...visit.apps],templates:[...visit.templates]}))}catch{}
+}
+function forget(){
+  try{localStorage.removeItem(saveKey())}catch{}
+}
+function saved(){
+  try{return JSON.parse(localStorage.getItem(saveKey()))||{}}catch{return {}}
+}
+function begin(repeat=false){
+  const initial=lead(), past=repeat?{}:saved()
+  const steps=Object.keys(stages).filter(k=>k!=='website'||s.ws.admin)
+  const listed=(list,all)=>new Set((Array.isArray(list)?list:[]).filter(name=>all.some(x=>x.name===name)))
+  visit={workspace:s.ws.id,repeat,leadVersion:initial.version,
+    model:typeof past.model==='string'?past.model:initial.model,
+    previousSite:s.ws.workspace.website,website:typeof past.website==='string'?past.website:'',readSite:past.readSite===true,
+    apps:listed(past.apps,s.catalog.apps),templates:listed(past.templates,s.catalog.agents),
+    steps,index:Math.max(0,steps.indexOf(past.step))}
   show()
 }
+on('setup-again',()=>begin(true))
 window.addEventListener('workspace-changing',()=>{visit=null})
 afterDraw(()=>{
   if(!s.ws||s.busy||window.mercuryCompanion)return
+  // Asked for again from Settings: it ends when its dialog closes, and nothing reopens it.
+  if(visit?.repeat){
+    if(!visit.saving&&(visit.workspace!==s.ws.id||!$('#dialog.first-run[open]')))visit=null
+    return
+  }
   if(s.ws.personal.setup){
+    forget()
     if($('#dialog.first-run[open]'))dismiss()
     visit=null
     return
@@ -51,11 +76,11 @@ function modelChoices(){
 function website(){
   return `<p>Give your team a link to your public website. Everyone in ${h(s.ws.name)} can see the address.</p>
     ${field('website','Company website',visit.website||visit.previousSite,'type="url" autofocus maxlength="1024" autocomplete="off" placeholder="https://example.org"')}
-    <div class="first-site">
+    ${visit.repeat?'<small>Saving changes only the address. To read its pages, use Add knowledge in Brain.</small>':`<div class="first-site">
       ${checkbox('readSite','Read up to 20 public pages once and add them to this workspace for review',visit.readSite)}
       <small role="status"></small>
     </div>
-    <small>You can also set your website later in Workspace settings.</small>`
+    <small>You can also set your website later in Workspace settings.</small>`}`
 }
 function apps(){
   return `<p>Which apps do you use? I’ll use your choices to suggest agents. No account will be connected.</p>
@@ -117,13 +142,14 @@ function bind(box,key){
         }catch{valid=false}
       }
       url.setCustomValidity(valid?'':'Choose a public HTTPS address without sign-in details or parameters.')
+      if(!read)return
       read.disabled=!valid||!enabledSite(url.value)
       if(read.disabled)read.checked=false
       $('[role=status]',box).textContent=read.disabled?'Website reading is disabled for this address. Only the link can be saved.':
         read.checked?'Your agents can use each page after review.':'Only the link will be saved.'
     }
-    url.oninput=()=>{read.checked=false;check()}
-    read.onchange=check
+    url.oninput=()=>{if(read)read.checked=false;check()}
+    if(read)read.onchange=check
     check()
   }
   if(key==='apps'){
@@ -144,6 +170,7 @@ function bind(box,key){
         if(x.checked)visit[field].add(x.value)
         else visit[field].delete(x.value)
         updateList(box,field,max)
+        remember()
       }
     }
     updateList(box,field,max)
@@ -153,9 +180,10 @@ function show(){
   const {index,steps}=visit
   const step=steps[index]
   const [title,view]=stages[step]
+  remember()
   const body=dialog(title,`<header class="line">
     ${face('orbit',22)}<strong>Mercury</strong><span class="fill"></span>
-    <small>${index+1} of ${steps.length}</small>${button('Skip setup','setup-skip','','quiet')}</header>
+    <small>${index+1} of ${steps.length}</small>${button(visit.repeat?'Close':'Skip setup','setup-skip','','quiet')}</header>
     ${view()}
     <footer class="line wrap">
       ${index?button(icon('ChevronLeft',15)+' Back','setup-back','','quiet'):''}
@@ -185,12 +213,17 @@ async function finish(skip){
   const active=visit
   if(!active||active.saving||active.workspace!==s.ws.id)return
   active.saving=true
+  if(active.repeat&&skip){visit=null;return dismiss()}
   const data=skip?{}:{model:active.model,mercuryVersion:active.leadVersion,apps:[...active.apps],
     website:active.website,previousSite:active.previousSite,readSite:active.readSite,templates:[...active.templates]}
   const form=$('#dialog.first-run form')
   form.inert=true
   try{
-    await action('setup.finish',data,{session:true})
+    if(active.repeat)await apply(active)
+    else {
+      await action('setup.finish',data,{session:true})
+      if(s.ws?.id===active.workspace)forget()
+    }
     if(s.ws?.id===active.workspace){
       if(form.isConnected)dismiss()
       if(!skip)navigate('agents/'+lead().id)
@@ -200,6 +233,29 @@ async function finish(skip){
     active.saving=false
     if(form.isConnected)$('[type=submit]',form)?.focus({preventScroll:true})
   }
+}
+// Setup finishes only once on the server, so a repeat uses the ordinary actions. It only adds or
+// changes what was chosen; agents, chats, files and the website stay unless a new value was entered.
+async function apply(choice){
+  const moved=()=>s.ws?.id!==choice.workspace
+  const mercury=lead()
+  if(choice.model&&choice.model!==mercury.model){
+    await action('agent.change',{id:mercury.id,version:choice.leadVersion,changes:{model:choice.model}})
+  }
+  if(moved())return
+  if(choice.website&&choice.website!==choice.previousSite){
+    await action('settings',{group:'workspace',values:{website:choice.website},previous:{website:choice.previousSite}})
+    choice.previousSite=choice.website
+  }
+  for(const template of choice.templates){
+    if(moved())return
+    const agent=await action('catalog.hire',{template})
+    if(choice.model&&agent.model!==choice.model){
+      await action('agent.change',{id:agent.id,version:agent.version,changes:{model:choice.model}})
+    }
+    choice.templates.delete(template)
+  }
+  if(visit===choice)visit=null
 }
 on('setup-skip',()=>finish(true))
 on('setup-back',()=>{

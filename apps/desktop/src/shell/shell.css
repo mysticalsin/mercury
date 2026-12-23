@@ -32,5 +32,8 @@
 .palette .matches {height:min(50vh,430px);overflow:auto}
 .palette .search-field {height:44px;background:transparent}
 .palette .menu-item {font-size:1rem;min-height:38px}
+/* Asking stays in view under the matches. */
+.palette .matches [data-cmd=ask-search] {position:sticky;bottom:0;background:var(--card)}
+.palette .matches [data-cmd=ask-search]:is(:hover,:focus-visible) {background:linear-gradient(var(--selected),var(--selected)),var(--card)}
 @media(max-width:870px){.workspace{max-width:25vw}.side-list{width:min(32vw,var(--list))}.omni{width:42vw}}
 @media(max-width:620px){.omni kbd,.workspace>.ico,.omni .ico{display:none}.omni{font-size:.8rem}.workspace{font-size:.82rem}.work-area{padding-right:3px}.nav-rail{width:40px}.side-list{width:175px}.statusbar{padding-left:4px}}

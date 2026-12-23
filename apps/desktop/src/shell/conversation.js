@@ -49,6 +49,31 @@ function inline(text) {
   }
   return html+h(text.slice(start))
 }
+// Model text is untrusted. Every cell and item goes through inline(), which escapes it.
+function cells(line) {
+  return line.trim().replace(/^\|/,'').replace(/(?<!\\)\|$/,'').split(/(?<!\\)\|/).map(cell=>cell.trim().replaceAll('\\|','|'))
+}
+// A header row over a row of dashes starts a table. Very wide ones stay text, so a short reply cannot grow huge.
+function tableAt(lines,i) {
+  const head=lines[i], rule=lines[i+1]||''
+  if(!head.includes('|')||!rule.includes('|'))return
+  const marks=cells(rule), names=cells(head)
+  if(names.length>32||marks.length!==names.length||!marks.every(mark=>/^:?-+:?$/.test(mark)))return
+  const align=marks.map(mark=>mark.endsWith(':')?(mark[0]===':'?' class="to-center"':' class="to-right"'):'')
+  const line=(row,tag)=>'<tr>'+align.map((cls,n)=>`<${tag}${cls}>${inline(row[n]||'')}</${tag}>`).join('')+'</tr>'
+  const rows=[]
+  let end=i+2
+  while(end<lines.length&&lines[end].includes('|')&&lines[end].trim())rows.push(line(cells(lines[end++]),'td'))
+  return {end,html:'<div class="table-scroll" role="region" aria-label="Table" tabindex="0"><table><thead>'+
+    line(names,'th')+'</thead><tbody>'+rows.join('')+'</tbody></table></div>'}
+}
+function item(text) {
+  const task=text.match(/^\[([ xX])\]\s+(.*)$/)
+  if(!task)return '<li>'+inline(text)+'</li>'
+  const done=task[1]!==' '
+  // A character, not a disabled control: it can be read, selected and copied.
+  return `<li class="task"><span role="img" aria-label="${done?'Done':'To do'}">${done?'\u2611':'\u2610'}</span> ${inline(task[2])}</li>`
+}
 export function prose(text) {
   const groups=[]
   let list='',code=false,lines=[]
@@ -58,14 +83,18 @@ export function prose(text) {
     groups.push(`<${tag}>${lines.join(list?'':'\n')}</${tag}>`)
     lines=[]
   }
-  for(const line of String(text).split('\n')) {
+  const source=String(text).split('\n')
+  for(let i=0;i<source.length;i++) {
+    const line=source[i]
     if (line.startsWith('\x60\x60\x60')) {close();code=!code;list='';continue}
     if (code) {lines.push(h(line));continue}
     if(!line.trim()){close();list='';continue}
+    const table=tableAt(source,i)
+    if(table){close();list='';groups.push(table.html);i=table.end-1;continue}
     const marker=line.match(/^\s*(\d+\.|[-*•])\s+(.+)/)
     const type=marker?(/^\d/.test(marker[1])?'ol':'ul'):''
     if(list!==type){close();list=type}
-    if (marker) lines.push('<li>'+inline(marker[2])+'</li>')
+    if (marker) lines.push(item(marker[2]))
     else if(/^#{1,4} /.test(line)){close();groups.push('<strong>'+inline(line.replace(/^#+ /,''))+'</strong>')}
     else lines.push(inline(line))
   }

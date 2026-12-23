@@ -1,5 +1,6 @@
 import {reading,discoveryStatus} from './discovery.js'
 import {atPosition} from './roster.js'
+import {settingEntries} from './settings-search.js'
 import {searchVault,vaultHits} from './mind.js'
 import {api,download} from './api.js'
 import {s,action,all,runs,waiting,afterDraw,agents,lead,get,mainThread,navigate,switchWorkspace} from './state.js'
@@ -124,7 +125,7 @@ on('profile',(_,el)=>menu(el,`<small>${h(s.ws.actor)}</small>${row('UserRound','
 on('support',()=>{
   dialog('Report a bug',`<p class="dialog-hint">Support is disconnected. Download a local report for review. No files or diagnostics will be sent.</p>${field('subject','What went wrong?','','required')}${area('summary','Steps to reproduce','','required rows="5"')}${footer('Download report')}`,{submit:({subject,summary})=>download('local-report.txt',subject+'\n\n'+summary)})
 })
-function searchable() {
+function searchable(q) {
   const targets=[
     ...destinations.map((v,i)=>[v,'go',v.toLowerCase(),nav[i][0]]),
     ...Object.entries(mindViews).map(([k,v])=>[v.label,'go','mind/'+k,v.icon,'Mercury mind','Mercury mind']),
@@ -134,6 +135,8 @@ function searchable() {
     ['Talk to Mercury','go','settings/mercury','Mic','Voice input','Voice unavailable'],
     ['Add knowledge','brain-new','','Brain'],['New workspace','new-workspace','','Plus'],
     ['Keyboard shortcuts','shortcuts','','Command'],['Needs you','attention-list','all','Inbox'],
+    // Settings are only listed for a typed word.
+    ...(q?settingEntries(Object.values(settingsMap).flatMap(Object.entries)):[]),
     ...agents().map(a=>[a.name,'agent',a.id,'Bot',a.title]),
     ...all('room').map(r=>[r.name,'agent',r.id,'UsersRound']),
     ...all('thread').filter(t=>t.type!=='main').map(t=>[t.type==='page'?'Page chat · '+(get(t.page)?.name||t.name):t.name,'show-thread',t.id,'MessageCircle']),
@@ -153,14 +156,18 @@ on('search',()=>{
   })
   const input=$('input',box), list=$('.matches',box)
   function match(keep=false){
-    const targets=searchable()
     const q=input.value.toLocaleLowerCase().trim()
-    const matches=[...targets.filter(([name,,,,context])=>(name+' '+(context||'')).toLocaleLowerCase().includes(q)),...vaultHits(q)]
-    const html=(q?row('Sparkles','Ask Mercury about “'+input.value.slice(0,100)+'”','ask-search'):'')+
-      matches.slice(0,40).map(([label,cmd,id,glyph,,hint])=>row(glyph,label,cmd,id,hint?'<small>'+h(hint)+'</small>':'')).join('')
+    const targets=searchable(q)
+    // Matches on a name come before matches on contents.
+    const found=targets.filter(([name,,,,context])=>(name+' '+(context||'')).toLocaleLowerCase().includes(q))
+    const inName=([name])=>name.toLocaleLowerCase().includes(q)
+    const matches=[...found.filter(inName),...found.filter(t=>!inName(t)),...vaultHits(q)]
+    // The first match leads, so Enter opens it. Asking is the last row and stays in view.
+    const html=matches.slice(0,40).map(([label,cmd,id,glyph,,hint])=>row(glyph,label,cmd,id,hint?'<small>'+h(hint)+'</small>':'')).join('')+
+      (q?row('Sparkles','Ask Mercury about “'+input.value.slice(0,100)+'”','ask-search','<small>⌘↵</small>'):'')
     const status=$('#match-count',box)
     const message=(matches.length>40?'First 40 of ':'')+matches.length+(matches.length===1?' result':' results')+
-      (q?'. Enter asks Mercury. Arrow Down moves into results.':'. Use arrow keys to select an action.')
+      (q?(matches.length?'. Enter opens the first. Command Enter asks Mercury.':'. Enter asks Mercury.'):'. Use arrow keys to select an action.')
     if(status.textContent!==message)status.textContent=message
     if(keep&&list.rendered===html)return
     const active=keep&&$('button:focus',list)
@@ -188,6 +195,7 @@ on('search',()=>{
       return
     }
     const options=$$('button',list), i=options.indexOf(document.activeElement)
+    if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();guard(fire)('ask-search');return}
     if(e.key==='Enter' && i===-1){e.preventDefault();options[0]?.click()}
     if(['ArrowDown','ArrowUp'].includes(e.key)){
       e.preventDefault()
