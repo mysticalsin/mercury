@@ -8,7 +8,7 @@ import {scheduleRow} from './schedule-details.js'
 import {draftRail} from './mail.js'
 import {toolRail} from './local-tools.js'
 import {skillRail} from './skills.js'
-import {s,all,get,mine,needsAction,agents,current,action,refresh,mainThread,draft,draw,navigate,path} from './state.js'
+import {s,all,get,mine,needsAction,active,who,agents,current,action,refresh,mainThread,draft,draw,navigate,path} from './state.js'
 import {api} from './api.js'
 import {$,$$,on,h,ib,button,menu,row,dialog,dismiss,field,area,footer,date,disabled,rev,guard,toast,relative,selected,empty,confirmAction,fields,segment} from './ui.js'
 import {icon,face} from './icons.js'
@@ -83,6 +83,15 @@ function back(name) {
   return button(icon('ChevronLeft',14)+h(name),'subpanel','','panel-back')
 }
 function add(title,cmd,key='') {return button(icon('Plus',14)+h(title),cmd,key,'quiet panel-add')}
+/** What the agent is doing this moment, from its runs. */
+function rightNow(a){
+  const open=all('job').filter(j=>j.agent===a.id&&active(j))
+  const asks=open.find(needsAction)
+  if(asks)return 'Waiting for you: '+(asks.question||asks.proposal?.name||asks.prompt)+' · since '+relative(asks.updated)
+  const running=open.find(j=>j.status==='running')
+  if(running)return running.steps?.at(-1)?.text||'Replying to: '+running.prompt
+  return open.length?'Waiting to start':'Nothing at the moment'
+}
 function panelBody(target,t,a){
   if(s.panelCheck?.error)return empty('WifiOff','Couldn’t refresh '+s.rail,s.panelCheck.error,button('Retry','retry-panel','','btn'))
   if(s.panelCheck?.loading)return panelLoading(s.rail)+
@@ -93,6 +102,8 @@ function panelBody(target,t,a){
   switch (s.rail){
     case 'Agent': return `<div class="stack agent-info">${face(a,64)}<h2>${h(a.name)}</h2><small>${h(a.title)}</small>
       <p>${h(a.purpose)}</p>${mine(a)?button('Change look','agent-edit',a.id,'btn'):''}
+      <div class="about-agent"><small>Right now</small><p>${h(rightNow(a))}</p>
+        <small>Made by</small><p>${h(mine(a)?'You':who(a.owner))}${a.template?' · from the Marketplace':''}</p></div>
       ${row('BookOpen','How it works','agent-details',a.id,icon('ChevronRight'))}
       ${row('SlidersHorizontal','Agent settings','panel','Agent settings',icon('ChevronRight'))}
       ${row('Brain','Memory','panel','Memory',icon('ChevronRight'))}

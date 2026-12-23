@@ -241,6 +241,9 @@ pub struct Team {
     zone: Line,
     #[serde(default)]
     schedules: List<Line, 0, 8>,
+    /// What each new member may do per app, by role and app name.
+    #[serde(default)]
+    access: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Team {
@@ -280,8 +283,8 @@ fn plan(p: &Team) -> Result<Plan> {
             face: role.face.to_string(),
             title: role.name.to_string(),
             purpose: role.purpose.to_string(),
-            apps: vec![],
             task: "brief".into(),
+            ..Specialist::default()
         });
         return Ok(Plan { purpose: p.goal.to_string(), roles: roles.collect(), schedules: vec![], custom: true });
     }
@@ -305,7 +308,8 @@ pub fn hire_team(ctx: &Ctx, p: Team) -> Result<Value> {
     let first = roles.first().copied().unwrap_or("");
     valid(p.lead.is_empty() || &*p.lead == first, "The team includes its lead.")?;
     valid(p.choices.get(first).is_none_or(|choice| choice == "new"), "Hire a new team lead.")?;
-    let known = p.choices.keys().chain(p.names.keys()).chain(p.tools.keys()).all(|k| roles.contains(&k.as_str()));
+    let mut named = p.choices.keys().chain(p.names.keys()).chain(p.tools.keys()).chain(p.access.keys());
+    let known = named.all(|k| roles.contains(&k.as_str()));
     valid(known, "Unknown team role.")?;
     if !p.proposal.is_empty() {
         let job = ctx.own(&p.proposal, "job")?;
@@ -316,12 +320,16 @@ pub fn hire_team(ctx: &Ctx, p: Team) -> Result<Value> {
     }
     let mut roster = Map::new();
     let mut members = Vec::new();
+    let mut hired = Vec::new();
     for role in &team.roles {
         let label = &role.name;
         let choice = p.choices.get(label).map_or("new", String::as_str);
         if choice == "skip" {
             continue;
         }
+        let chosen = p.access.get(label);
+        let fits = chosen.is_none_or(|a| choice == "new" && a.keys().all(|app| role.apps.contains(app)));
+        valid(fits, "Set app access only for the apps of a new agent’s job.")?;
         let agent = if choice == "new" {
             let agent = agents::hire_role(ctx, role, !team.custom, p.shared)?;
             let mut changes = Map::new();
@@ -331,10 +339,15 @@ pub fn hire_team(ctx: &Ctx, p: Team) -> Result<Value> {
                 let tools = p.tools.get(label).cloned().unwrap_or_else(|| agent.strings("tools"));
                 changes.insert("tools".into(), tools.into());
             }
-            match changes.is_empty() {
+            if let Some(chosen) = chosen {
+                changes.insert("apps".into(), agents::app_uses(role, chosen));
+            }
+            let agent = match changes.is_empty() {
                 true => agent,
                 false => agents::change(ctx, &agent.id, agent.version, changes)?,
-            }
+            };
+            hired.push(agent.id.clone());
+            agent
         } else {
             agents::available(ctx, choice)?
         };
@@ -354,6 +367,7 @@ pub fn hire_team(ctx: &Ctx, p: Team) -> Result<Value> {
     };
     let mut room = save(ctx, room, "")?;
     room.set("template", &*p.template).set("roster", roster.clone());
+    room.set("intro", introduction(ctx, &members, &lead)?);
     ctx.save(&mut room)?;
     let wanted = texts(&p.schedules);
     let offered: Vec<&str> = team.schedules.iter().filter_map(|s| s["name"].as_str()).collect();
@@ -362,18 +376,33 @@ pub fn hire_team(ctx: &Ctx, p: Team) -> Result<Value> {
         let Some(task) = team.schedules.iter().find(|s| s["name"] == name.as_str()) else { continue };
         let agent = task["role"].as_str().and_then(|role| roster.get(role)).and_then(Value::as_str);
         valid(agent.is_some(), "Include the specialist before adding this schedule.")?;
-        // Offered schedules start paused until each one was reviewed.
-        schedules::create(
-            ctx,
-            json!({"agent": agent, "zone": p.zone, "name": name, "at": task["at"], "days": task["days"],
-                "frequency": "Weekdays", "prompt": task["prompt"], "enabled": false}),
-        )?;
+        let agent = agents::available(ctx, agent.unwrap_or_default())?;
+        // Offered schedules start paused until the person says yes.
+        schedules::suggest(ctx, &agent, task, &p.zone)?;
+    }
+    for id in hired {
+        let mut agent = agents::available(ctx, &id)?;
+        // Listed under its team until the person writes to it directly.
+        agent.set("team", room.id.as_str());
+        ctx.save(&mut agent)?;
+        agents::begin_setup(ctx, &mut agent)?;
     }
     if !p.proposal.is_empty() {
         let link = json!({"job": p.proposal, "team": p.template, "target": room.id});
         ctx.create("hire", link, "private")?;
     }
     Ok(json!({"room": room.view(), "roster": roster}))
+}
+
+/// What the new room opens with: the lead and what each member does. The app writes these words,
+/// and the interface says so.
+fn introduction(ctx: &Ctx, members: &[String], lead: &str) -> Result<Value> {
+    let lead = if lead.is_empty() { members.first().map_or("", String::as_str) } else { lead };
+    let line = |id: &String| {
+        let agent = agents::available(ctx, id)?;
+        Ok(json!({"id": agent.id, "name": agent.text("name"), "does": agent.text("purpose")}))
+    };
+    Ok(json!({"lead": lead, "members": members.iter().map(line).collect::<Result<Vec<_>>>()?}))
 }
 
 #[derive(Debug, Deserialize)]

@@ -43,7 +43,7 @@ macro_rules! features {
 }
 
 features! {
-    actions, apps, backups, brain_client, company, computer, diagnostics, files, folders, model_setup, people, tools, web,
+    actions, apps, backups, brain_client, company, computer, diagnostics, drafting, files, folders, model_setup, people, tools, web,
 }
 
 pub struct Inner {
@@ -58,6 +58,8 @@ pub struct Inner {
     contact: Contact,
     /// Where agents find their models, once this server runs.
     providers: OnceLock<Arc<models::Providers>>,
+    /// What the worker asks, also for a draft of a new agent.
+    models: OnceLock<Arc<dyn Models>>,
     /// Control of this Mac, for this identity alone.
     pub hover: hover::Hover,
     /// The spoken conversation, when the app around this server has a microphone and a voice.
@@ -120,6 +122,7 @@ impl CrewState {
             token: guard::Token::new(token)?,
             contact: Contact::default(),
             providers: OnceLock::new(),
+            models: OnceLock::new(),
             hover,
             talk: Arc::default(),
             closing: CancellationToken::new(),
@@ -187,6 +190,7 @@ impl CrewState {
     /// Work that continues between requests.
     pub fn start(&self, models: Arc<dyn Models>) -> Background {
         self.hover.connect(models.clone());
+        let _ = self.models.set(models.clone());
         let worker = Worker::new(self.store.clone(), models);
         worker.start();
         let (leader, folder_leader) = (worker.clone(), worker.clone());

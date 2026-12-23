@@ -18,7 +18,7 @@ import {signalDraft} from './companion.js'
 import {workCards} from './workflows.js'
 import {suggestion} from './discovery-view.js'
 import {firstCard} from './first-run.js'
-import {proposalCard,setupCard} from './teams.js'
+import {proposalCard,setupCard,roomIntro} from './teams.js'
 import {activeSkill,slug,selectedSkill} from './skills.js'
 import {installOptions,availableRecipients,localCommands} from './composer-options.js'
 import {icon,face} from './icons.js'
@@ -128,7 +128,7 @@ function intro(target,thread) {
     <h2>${h(target.name)}</h2><p>${h((isRoom?target.goal:target.purpose)||'A room for your agents and team.')}</p>
     <small>Made by ${mine(target)?'You':h(target.owner)}, ${date(target.created)}</small></div>
     <div class="day">${dayLabel(target.created)}</div>
-    ${isRoom?`<div class="bubble">${h(target.name)} was created with ${target.agents.map(id=>h(get(id)?.name||'a former agent')).join(', ')}.</div>`:
+    ${isRoom?`<div class="bubble">${h(target.name)} was created with ${target.agents.map(id=>h(get(id)?.name||'a former agent')).join(', ')}.</div>${roomIntro(target)}`:
       `<div class="bubble">${h(greeting(target))}</div>`}`
 }
 function steps(j) {

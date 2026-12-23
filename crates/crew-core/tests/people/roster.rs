@@ -279,14 +279,16 @@ fn every_template_offers_a_private_first_task_without_a_run() {
         let stages: &[_] = if spec.apps.is_empty() { &["schedule", "checks"] } else { &["apps", "schedule", "checks"] };
         for stage in stages {
             assert_eq!(agent.text("setup"), *stage);
-            let step = edit(&agent, json!({"stage": stage, "tools": agent.get("tools")}));
+            let step = edit(&agent, json!({"stage": stage}));
             agent = case.entry(&case.act("agent.setup", step));
         }
         let thread = case.items("thread").into_iter().find(|t| t.text("target") == agent.id).unwrap();
         assert_eq!((thread.text("firstJob"), &*thread.scope), (&*spec.name, "private"));
     }
     assert!(case.items_as(OTHER, "thread").iter().all(|t| !t.has("firstJob")));
-    assert!(case.items("job").is_empty() && case.items("schedule").is_empty());
+    assert!(case.items("job").is_empty());
+    // Suggested times are added paused. Nothing runs without a yes.
+    assert!(case.items("schedule").iter().all(|s| !s.has("enabled")));
     let thread = case.items("thread").pop().unwrap();
     case.act("thread.dismiss-first-job", rev(&thread));
     assert!(!case.get(&thread.id).has("firstJob"));

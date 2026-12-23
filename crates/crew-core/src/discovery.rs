@@ -203,7 +203,8 @@ fn unique(names: &mut HashSet<String>, wanted: &str) -> String {
 
 fn add_agent(ctx: &Ctx, choice: &Pick, row: &mut Value, names: &mut HashSet<String>) -> Result<String> {
     let template = &*choice.template;
-    let mut agent = agents::hire_catalog(ctx, template)?;
+    // The time is the person's own choice here, so the job's suggested one is not added.
+    let mut agent = agents::add_listed(ctx, template)?.0;
     let name = unique(names, template);
     let offered: Vec<&str> = row["rules"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let matching = choice.rules.0.iter().all(|r| offered.contains(&&**r));
@@ -215,6 +216,9 @@ fn add_agent(ctx: &Ctx, choice: &Pick, row: &mut Value, names: &mut HashSet<Stri
         .iter()
         .filter_map(|r| DISCOVERY_RULES.iter().find(|(key, _)| *key == &**r).map(|(_, text)| *text))
         .collect();
+    // The job's own rules stay. What the person asked for in their chats is added under them.
+    let own = agent.text("rules").to_string();
+    let rules: Vec<&str> = std::iter::once(own.as_str()).filter(|r| !r.is_empty()).chain(rules).collect();
     agent.set("name", name.as_str()).set("rules", rules.join("\n"));
     ctx.save(&mut agent)?;
     if choice.paused_schedule {

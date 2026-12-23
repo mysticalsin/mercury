@@ -272,6 +272,45 @@ pub fn create(ctx: &Ctx, data: Value) -> Result<Entry> {
     save(ctx, parse(data)?)
 }
 
+/// A working time offered with a hire, added paused. `time` is `{name, at, days, monthDay, prompt}`
+/// and `ask` is the sentence for an agent with a model.
+pub(crate) fn suggest(ctx: &Ctx, agent: &Entry, time: &Value, zone: &str) -> Result<()> {
+    let modelled = agent.text("model") != crate::jobs::LOCAL;
+    let prompt = if modelled && time["ask"].is_string() { &time["ask"] } else { &time["prompt"] };
+    let mut spec = json!({"agent": agent.id, "zone": zone, "name": time["name"], "at": time["at"],
+        "days": time["days"], "frequency": "Weekdays", "prompt": prompt, "enabled": false});
+    if time["monthDay"].is_i64() {
+        spec["frequency"] = "Monthly".into();
+        spec["monthDay"] = time["monthDay"].clone();
+        spec["days"] = json!([0]);
+    }
+    let mut item = create(ctx, spec)?;
+    item.set("suggested", true);
+    ctx.save(&mut item)
+}
+
+/// The offered times of an agent that are still paused.
+pub(crate) fn suggested(ctx: &Ctx, agent: &str) -> Result<Vec<Entry>> {
+    let mut found = ctx.all("schedule")?;
+    found.retain(|item| item.text("agent") == agent && item.has("suggested") && !item.has("enabled"));
+    Ok(found)
+}
+
+/// The person's yes to the offered times.
+pub(crate) fn start_suggested(ctx: &Ctx, agent: &str, zone: &str) -> Result<()> {
+    valid(zone != "Automatic", "Choose a time zone.")?;
+    check_zone(zone)?;
+    for mut item in suggested(ctx, agent)? {
+        item.set("zone", zone);
+        check_target(ctx, &item)?;
+        let next = upcoming(&item.data, now());
+        valid(next != 0, "Choose a future date.")?;
+        item.set("next", next).set("enabled", true).set("reason", "");
+        ctx.save(&mut item)?;
+    }
+    Ok(())
+}
+
 /// Unfinished runs of a schedule.
 pub(crate) fn active(ctx: &Ctx, item: &Entry) -> Result<Vec<Entry>> {
     let mut jobs = ctx.select(

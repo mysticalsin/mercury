@@ -522,3 +522,25 @@ fn asking_cannot_connect_an_app_to_a_teammates_agent() {
     let (result, _) = s.result();
     assert!(result.contains("You can connect apps only to your own agents."), "{result}");
 }
+
+#[test]
+fn what_the_person_chose_for_an_app_narrows_what_the_agent_gets() {
+    let s = setup();
+    let offered = || -> Vec<String> {
+        s.c.script.replies.lock().unwrap().push_back(Reply::Text("Done."));
+        s.c.settle(&s.c.send("Look around"));
+        let requests = s.c.script.requests.lock().unwrap();
+        let tools = requests.last().unwrap().tools.iter();
+        tools.map(|tool| tool.name.clone()).filter(|name| name.starts_with("acme_desk__")).collect()
+    };
+    let everything = offered();
+    let choose = |access: &str| {
+        let lead = s.c.get(&s.c.lead);
+        s.c.change(&lead, json!({"apps": [{"name": "Acme Desk", "access": access}]}));
+    };
+    choose("read");
+    let reading = offered();
+    assert!(!reading.is_empty() && reading.len() < everything.len(), "{reading:?} of {everything:?}");
+    choose("none");
+    assert!(offered().is_empty());
+}

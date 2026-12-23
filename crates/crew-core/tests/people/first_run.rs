@@ -48,7 +48,8 @@ fn installs_in_order_once_per_person_and_consumes_one_card_at_a_time() {
     assert_eq!([hired[0].text("setup"), hired[1].text("setup")], ["apps", "schedule"]);
     assert!(case.items("agent").iter().all(|a| a.text("model") == "Ollama · example"));
     assert_eq!(case.items("thread").len(), 3);
-    assert!(case.items("job").is_empty() && case.items("schedule").is_empty());
+    assert!(case.items("job").is_empty());
+    assert!(case.items("schedule").iter().all(|s| !s.has("enabled")));
     let card = case.items("welcome").remove(0);
     denied(404, case.try_act("setup.next", OTHER, rev(&card)));
     case.act("setup.next", rev(&card));
@@ -123,4 +124,11 @@ fn a_site_read_during_setup_is_not_added_twice_when_setup_ends() {
     assert_eq!(done["site"], read["site"]);
     assert_eq!(case.items("website").len(), 1);
     assert_eq!(case.company(), SITE);
+}
+
+#[test]
+fn a_time_offered_in_first_run_is_saved_in_the_windows_time_zone() {
+    let case = case(&[]);
+    case.act("setup.finish", json!({"templates": ["Collections"], "zone": "America/Toronto"}));
+    assert_eq!(case.items("schedule")[0].text("zone"), "America/Toronto");
 }
