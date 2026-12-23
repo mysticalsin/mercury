@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use agent_engine::{Risk, ToolSpec};
@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 use workspace_core::defense::scan_prompt_threats;
 
+use crate::actions::{self, Act};
 use crate::entry::clip;
 use crate::model_run::screened;
 use crate::module::{Module, Tool, ToolContext, ToolOutput};
@@ -68,6 +69,8 @@ pub struct Hub {
     pending: Mutex<BTreeMap<String, Pending>>,
     on_device_only: Arc<dyn Fn() -> bool + Send + Sync>,
     watch: Mutex<Option<JoinHandle<()>>>,
+    /// The database that keeps the record of actions.
+    record: OnceLock<PathBuf>,
 }
 
 impl std::fmt::Debug for Hub {
@@ -131,6 +134,17 @@ fn titled(connection: &Connection, all: &[Connection]) -> String {
         _ => connection.handle.clone(),
     };
     format!("{} ({which})", connection.name)
+}
+
+/// Where a call goes: the app, the server's host or the program.
+fn reached(connection: &Connection) -> String {
+    match &connection.place {
+        Place::App { app, .. } => app.clone(),
+        Place::Server { url, .. } => {
+            Url::parse(url).ok().and_then(|url| url.host_str().map(str::to_owned)).unwrap_or_default()
+        }
+        Place::Command { program, .. } => program.rsplit('/').next().unwrap_or(program).to_string(),
+    }
 }
 
 /// The name without the connection's prefix.
@@ -202,7 +216,21 @@ impl Hub {
             pending: Mutex::default(),
             on_device_only,
             watch: Mutex::default(),
+            record: OnceLock::new(),
         }))
+    }
+
+    /// From now on sign-ins, disconnects and access changes are recorded in this database.
+    pub fn record_into(&self, database: &std::path::Path) {
+        let _ = self.record.set(database.into());
+    }
+
+    fn note(&self, owner: &str, kind: &str, app: &str, outcome: &str) {
+        let Some(database) = self.record.get() else { return };
+        let act = Act { kind, destination: app, outcome, ..Act::default() };
+        if let Err(error) = actions::append_at(database, owner, &act) {
+            tracing::error!("record of actions: {error}");
+        }
     }
 
     /// Ends running programs as soon as On-device only is on, also after a switch of vaults. Started
@@ -347,6 +375,7 @@ impl Hub {
     async fn started(&self, owner: &str, name: &str, started: Started) -> Result<Value> {
         match started {
             Started::Connected(connection) => {
+                self.note(owner, "sign-in", &reached(&connection), "connected");
                 // Connected either way. A list that cannot be read now is read on the app's page.
                 let _ = self.review(owner, &connection.id).await;
                 Ok(json!({"connection": self.view(&self.get(owner, &connection.id)?)}))
@@ -457,6 +486,8 @@ impl Hub {
         let spec = spec.ok_or_else(|| Error::new(422, "This app has no such tool."))?;
         let seen = pin(spec);
         require(!on || shown == Some(seen.as_str()), 409, "This tool changed since it was shown. Look at it again.")?;
+        let app = reached(&self.get(owner, id)?);
+        self.note(owner, "setting", &app, if on { "A tool was switched on" } else { "A tool was switched off" });
         self.change(id, |kept| {
             if on {
                 kept.off.remove(name);
@@ -470,7 +501,9 @@ impl Hub {
 
     /// The caller has checked that `agent` belongs to `owner`.
     pub fn set_agent(&self, owner: &str, id: &str, agent: &str, allowed: bool) -> Result<Value> {
-        self.get(owner, id)?;
+        let app = reached(&self.get(owner, id)?);
+        let outcome = if allowed { "An agent may use it" } else { "An agent may no longer use it" };
+        self.note(owner, "setting", &app, outcome);
         self.change(id, |kept| {
             if allowed {
                 kept.agents.insert(agent.into());
@@ -486,6 +519,7 @@ impl Hub {
         if !self.apps.unreadable(owner).iter().any(|found| found == id) {
             self.get(owner, id)?;
         }
+        let app = self.get(owner, id).map_or_else(|_| "An app".into(), |connection| reached(&connection));
         // Stays cancelled, so a call that starts now stops at once.
         let stop = self.stop(id);
         stop.cancel();
@@ -493,6 +527,7 @@ impl Hub {
             lock(&self.stops).remove(id);
             refusal(error)
         })?;
+        self.note(owner, "disconnect", &app, "disconnected");
         let mut all = lock(&self.kept);
         all.remove(id);
         self.save(&all)?;
@@ -582,6 +617,8 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
             let (id, name, seen) = (connection.id.clone(), spec.name.clone(), pin(spec));
             let (held, level) = (bound(&connection), risk(&connection.place, &kept, spec));
             let whose = held.clone();
+            let to = reached(&connection);
+            let reach = to.clone();
             let description = screened(&clip(&spec.description, 1000), &mut 0);
             let mut tool = Tool::new(
                 &spec.name,
@@ -590,11 +627,18 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
                 &description,
                 clean(&spec.input_schema),
                 move |ctx: ToolContext, input: Value| {
-                    let target = Target { id: id.clone(), name: name.clone(), seen: seen.clone(), bound: whose.clone() };
+                    let target = Target {
+                        id: id.clone(),
+                        name: name.clone(),
+                        seen: seen.clone(),
+                        bound: whose.clone(),
+                        to: reach.clone(),
+                    };
                     run(ctx, target, level != Risk::Read, input)
                 },
             );
             tool.bound = held;
+            tool.to = to;
             tool.outward = level != Risk::Read;
             found.push(tool);
         }
@@ -608,10 +652,46 @@ struct Target {
     name: String,
     seen: String,
     bound: String,
+    to: String,
+}
+
+/// The row written before a call leaves. Without it nothing is sent. Returns the agent and model.
+async fn leaving(ctx: &ToolContext, to: &str, changes: bool, input: &Value) -> Result<(String, String)> {
+    let (to, input, approved) = (to.to_string(), input.clone(), ctx.approved);
+    ctx.edit(move |ctx, job, _| {
+        let (agent, model) = (job.text("agentName").to_string(), job.text("model").to_string());
+        let act = Act {
+            kind: if changes { "send" } else { "web read" },
+            agent: &agent,
+            model: &model,
+            destination: &to,
+            arguments: Some(&input),
+            decision: if approved { "approved" } else { "allowed without asking" },
+            outcome: "started",
+            ..Act::default()
+        };
+        actions::add(ctx, &act)?;
+        Ok((agent, model))
+    })
+    .await
+}
+
+/// How a call that left ended.
+async fn arrived(ctx: &ToolContext, to: String, changes: bool, who: (String, String), outcome: &'static str) {
+    let (store, actor) = (ctx.store.clone(), ctx.actor.clone());
+    let saved = tokio::task::spawn_blocking(move || {
+        let kind = if changes { "send" } else { "web read" };
+        let act = Act { kind, agent: &who.0, model: &who.1, destination: &to, outcome, ..Act::default() };
+        store.write(|db| actions::append(db, &actor, &act))
+    })
+    .await;
+    if !matches!(saved, Ok(Ok(()))) {
+        tracing::warn!("how a call ended was not recorded");
+    }
 }
 
 async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> Result<ToolOutput> {
-    let Target { id, name, seen, bound: whose } = target;
+    let Target { id, name, seen, bound: whose, to } = target;
     let hub = ctx.store.config.apps.get().cloned().ok_or_else(|| Error::new(422, GONE))?;
     let stop = hub.stop(&id);
     // Once a change has left, stopping or refusing afterwards does not undo it.
@@ -623,6 +703,7 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
             error
         }
     };
+    let mut who = None;
     let call = async {
         allowed(&ctx, &hub, &id, &name).await?;
         let now = hub.look(&ctx.actor, &id).await?;
@@ -631,6 +712,7 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
         valid(same, CHANGED)?;
         // Reading the list took a while, so everything is checked once more.
         allowed(&ctx, &hub, &id, &name).await?;
+        who = Some(leaving(&ctx, &to, changes, &input).await?);
         sent.store(true, Ordering::Release);
         let reply = hub.apps.call(&ctx.actor, &id, &name, &input).await.map_err(|error| {
             // Without an answer nobody knows what happened.
@@ -646,11 +728,16 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
         }
         Ok(ToolOutput { text: reply.content, ..ToolOutput::default() })
     };
-    tokio::select! {
+    let done = tokio::select! {
         biased;
         () = stop.cancelled() => Err(lost(Error::new(409, DISCONNECTED))),
         done = call => done,
+    };
+    if let Some(who) = who {
+        let outcome = if done.is_ok() { "done" } else { "failed or unknown" };
+        arrived(&ctx, to.clone(), changes, who, outcome).await;
     }
+    done
 }
 
 async fn allowed(ctx: &ToolContext, hub: &Arc<Hub>, id: &str, tool: &str) -> Result<()> {

@@ -42,7 +42,7 @@ macro_rules! features {
 }
 
 features! {
-    apps, backups, brain_client, computer, diagnostics, files, folders, people, tools, web,
+    actions, apps, backups, brain_client, computer, diagnostics, files, folders, people, tools, web,
 }
 
 pub struct Inner {
@@ -98,6 +98,14 @@ impl CrewState {
             Ok((instance, local_sessions::start(db, &actor, port)?))
         })?;
         store.bind(&actor, &instance, client.id);
+        // The record of actions of this workspace, for what happens outside it.
+        let vault = store.config.open_vault().map(|vault| vault.root().to_path_buf());
+        if let Some(vault) = vault.or_else(|| store.config.vault.clone()) {
+            crew_core::actions::follow(&vault, store.path(), &actor);
+        }
+        if let Some(hub) = store.config.apps.get() {
+            hub.record_into(store.path());
+        }
         let hover = hover::Hover::new(&data, &actor, store.clone());
         Ok(Self(Arc::new(Inner {
             store,

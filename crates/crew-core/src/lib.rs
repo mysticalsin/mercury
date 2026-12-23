@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod account_removal;
+pub mod actions;
 pub mod agent_imports;
 mod agent_run;
 mod agent_tools;

@@ -119,6 +119,8 @@ pub struct ToolContext {
     pub job: String,
     pub agent: String,
     pub writes: bool,
+    /// The person said yes to this very call.
+    pub approved: bool,
     /// For a tool with [`Tool::exact`]: the fingerprint of the call that was allowed. The tool
     /// checks it again right before it acts.
     pub pin: Option<String>,
@@ -144,6 +146,8 @@ pub struct Tool {
     /// What an approval holds for beyond the definition, such as a connection and its sign-in.
     pub bound: String,
     pub run: ToolRun,
+    /// The app or computer a call goes to, for the record of actions.
+    pub to: String,
     /// An approved call can leave this computer, so it waits a few seconds and can be undone.
     pub outward: bool,
     /// Its result can carry words from elsewhere. Reading it ends what was allowed for the chat.
@@ -180,6 +184,7 @@ impl Tool {
             spec: ToolSpec { name: name.into(), description: description.into(), input_schema, risk },
             label: label.into(),
             bound: String::new(),
+            to: String::new(),
             run: Arc::new(move |ctx, input| Box::pin(run(ctx, input))),
             outward: false,
             outside: true,
@@ -244,6 +249,7 @@ impl Module {
 /// note requests, room requests and plans.
 pub static MODULES: &[&Module] = &[
     &crate::jobs::MODULE,
+    &crate::actions::MODULE,
     &crate::queueing::MODULE,
     &crate::runner::MODULE,
     &crate::schedule_review::MODULE,

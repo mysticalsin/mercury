@@ -250,6 +250,7 @@ async fn api_switch_vault(State(st): State<AppState>, Json(req): Json<SwitchVaul
             if let Err(why) = app.note_locks_changed() {
                 tracing::warn!("Before a switch of vaults: {why}");
             }
+            crew_core::actions::carry(app.current_vault().root(), vault.root());
             take_over(&app.vault, vault, workspace_core::state::remember_vault).map_err(|why| {
                 Fault::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Your choice of folder could not be saved, so nothing was changed. {why}"))
             })?;

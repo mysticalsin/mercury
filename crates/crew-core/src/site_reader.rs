@@ -6,6 +6,7 @@ use std::sync::Arc;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
+use crate::actions::{self, Act};
 use crate::error::{Error, Result, allow, valid};
 use crate::module::{Errand, Memory};
 use crate::site_policy::{self, Rules};
@@ -41,6 +42,8 @@ async fn fetch(store: Arc<Store>, task: Read) -> Result<Value> {
         }
         Ok(())
     })?;
+    let act = Act { kind: "web read", destination: &task.address, outcome: "started", ..Act::default() };
+    store.write(|db| actions::append(db, &task.actor, &act))?;
     Ok(match task.pin {
         None => serde_json::to_value(site_policy::read(&store.config, &task.address).await?)?,
         Some(_) => serde_json::to_value(web::fetch(&store.config, &task.address).await?)?,

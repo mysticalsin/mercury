@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
+use crew_core::actions::{self, Act};
 use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -167,7 +168,19 @@ async fn privacy(State(app): App) -> Answer {
 }
 
 async fn set_privacy(State(app): App, Json(settings): Json<PrivacySettings>) -> Answer {
-    app.work(move |v| Ok(Json(json!({ "ok": true, "privacy": save_privacy_settings(v.root(), settings)? })))).await
+    app.work(move |v| {
+        let saved = save_privacy_settings(v.root(), settings)?;
+        privacy_recorded(v.root());
+        Ok(Json(json!({ "ok": true, "privacy": saved })))
+    })
+    .await
+}
+
+/// Where models may run is a protection, so a change of it goes into the record of actions.
+fn privacy_recorded(root: &std::path::Path) {
+    let cloud = load_privacy_settings(root).model_mode == "cloud_enabled";
+    let outcome = if cloud { "Cloud models allowed" } else { "On this computer only" };
+    actions::noted(root, &Act { kind: "setting", destination: "Where models run", outcome, ..Act::default() });
 }
 
 // ---- Other servers with tools ----
@@ -517,6 +530,7 @@ async fn complete_onboarding(State(app): App, body: Option<Json<Finished>>) -> A
         if let Some(mode) = mode.filter(|m| matches!(*m, "on_device_only" | "cloud_enabled")) {
             let settings = PrivacySettings { model_mode: mode.into(), ..load_privacy_settings(v.root()) };
             save_privacy_settings(v.root(), settings)?;
+            privacy_recorded(v.root());
         }
         Ok(Json(json!({ "ok": true, "onboarding": save_onboarding_state(v.root(), true, done.skipped, mode)? })))
     })

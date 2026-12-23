@@ -9,6 +9,7 @@ use regex::RegexBuilder;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::actions::{self, Act};
 use crate::computer;
 use crate::entry::clip;
 use crate::error::{Result, require, stale, valid};
@@ -143,11 +144,19 @@ async fn read(store: Arc<Store>, request: Request) -> Result<Value> {
         let same = job.text("status") == "running"
             && job.text("phase") == "browser"
             && int(&job, "generation") == request.generation;
-        Ok(same && check(ctx, &mut job)? == request.url)
+        let same = same && check(ctx, &mut job)? == request.url;
+        Ok(same.then(|| (job.text("agentName").to_string(), job.text("model").to_string())))
     })?;
-    if !current {
-        return Ok(Value::Null);
-    }
+    let Some((agent, model)) = current else { return Ok(Value::Null) };
+    let act = Act {
+        kind: "web read",
+        agent: &agent,
+        model: &model,
+        destination: &request.url,
+        outcome: "started",
+        ..Act::default()
+    };
+    store.write(|db| actions::append(db, &request.actor, &act))?;
     if request.policy {
         let rules = site_policy::read(&store.config, &request.url).await?;
         let allowed: Vec<bool> = request.addresses.iter().map(|url| rules.accepts(url)).collect();

@@ -4,6 +4,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::actions::{self, Act};
 use crate::computer;
 use crate::entry::clip;
 use crate::extract::filename;
@@ -470,6 +471,8 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
         let plain = matches!(p.choice.as_str(), "deny" | "approve") && p.text.is_empty() && p.name.is_empty();
         valid(plain, "Choose Run once or No.")?;
         job.set("roomDecision", p.choice.as_str()).set("roomDecidedAt", now());
+        let kind = if p.choice == "deny" { "refusal" } else { "approval" };
+        record(ctx, &job, kind, &p.choice)?;
         if p.choice == "deny" {
             finish(ctx, &mut job, "denied", "The room owner declined this run.")?;
             return Ok(job.view());
@@ -484,6 +487,7 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
     schedule_review::check_deadline(&job)?;
     valid(job.text("wait") != "browser", "Use the browser controls or Stop.")?;
     if p.choice == "deny" {
+        record(ctx, &job, "refusal", &p.choice)?;
         job.set("decision", "denied").set("feedback", p.text);
         let result = match job.text("wait") {
             "draft" => "Not sent.",
@@ -507,6 +511,23 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
     job.set("wait", "").set("status", "queued");
     ctx.save(&mut job)?;
     Ok(job.view())
+}
+
+/// Writes down who decided what. The arguments are those of the call that waits, or the proposal.
+pub(crate) fn record(ctx: &Ctx, job: &Entry, kind: &str, choice: &str) -> Result<()> {
+    let call = &job.get("run")["transcript"]["pending"][0]["input"];
+    let asked = if call.is_null() { job.get("proposal") } else { call };
+    let act = Act {
+        kind,
+        agent: job.text("agentName"),
+        model: job.text("model"),
+        destination: job.get("modelCall")["to"].as_str().unwrap_or(""),
+        arguments: Some(asked),
+        decision: choice,
+        outcome: proposed(job),
+        ..Act::default()
+    };
+    actions::add(ctx, &act)
 }
 
 /// Apply an approval or save an edited proposal. The worker performs the approved change later.
@@ -543,6 +564,7 @@ fn decide(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
         return ctx.save(job);
     }
     valid(p.text.is_empty() && (p.name.is_empty() || job.has("confirmedDeletion")), "Save edits before approving.")?;
+    record(ctx, job, "approval", &p.choice)?;
     job.set("decision", "approved").set("phase", "apply");
     step(job, "Approved by the requester", "");
     for after in hooks.iter().filter_map(|h| h.approved) {
@@ -585,6 +607,7 @@ fn redirect(ctx: &Ctx, data: Value) -> Result<Value> {
         follow.set("permission", "Ask me first");
     }
     ctx.save(&mut follow)?;
+    record(ctx, &job, "refusal", "redirect")?;
     job.set("decision", "redirected").set("feedback", text).set("replacedBy", follow.id);
     step(&mut job, "Requester asked for a different action", "");
     finish(ctx, &mut job, "cancelled", "Replaced by your new request. This proposal was not saved.")?;

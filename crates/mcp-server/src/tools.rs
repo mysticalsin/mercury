@@ -146,6 +146,10 @@ pub fn definitions(access: Access) -> Vec<Value> {
         .collect()
 }
 
+pub fn known(name: &str) -> bool {
+    TOOLS.iter().any(|t| t.name == name)
+}
+
 /// `None` when there is no such tool.
 pub fn call(vault: &WorkspaceVault, client: &Client, name: &str, args: &Value) -> Option<Result<Value, String>> {
     let tool = TOOLS.iter().find(|t| t.name == name)?;

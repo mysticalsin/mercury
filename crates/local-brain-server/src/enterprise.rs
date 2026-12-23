@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use chrono::Utc;
+use crew_core::actions::{self, Act};
 use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -231,6 +232,8 @@ pub fn load_enterprise_status(root: &Path) -> EnterpriseStatus {
 
 pub fn disconnect_enterprise(root: &Path) -> Result<()> {
     if let Some(config) = load(root)? {
+        let act = Act { kind: "disconnect", destination: &config.server_url, outcome: "disconnected", ..Act::default() };
+        actions::noted(root, &act);
         delete_sealed(&vault_field(root, FIELD, &config.token), &config.token);
         delete_of_vault(root, FIELD);
     }
@@ -335,6 +338,7 @@ pub async fn connect_enterprise(root: &Path, req: EnterpriseConnectRequest) -> R
         recent_pushes: load(root)?.map(|c| c.recent_pushes).unwrap_or_default(),
     };
     save(root, &config)?;
+    actions::noted(root, &Act { kind: "sign-in", destination: &config.server_url, outcome: "connected", ..Act::default() });
     Ok(load_enterprise_status(root))
 }
 
@@ -421,7 +425,21 @@ pub async fn push_to_enterprise(vault: &WorkspaceVault, req: EnterprisePushReque
         "includePage": req.include_page,
         "includeStructured": req.include_structured,
     });
-    let mut answer = call(&config.server_url, &token, Method::POST, "/v1/personal/push-to-enterprise", Some(body)).await?;
+    // A check sends the text too. Without the row nothing is sent.
+    let decision = if req.dry_run { "check only" } else { "send" };
+    let act = Act {
+        kind: "company push",
+        destination: &config.server_url,
+        arguments: Some(&body),
+        decision,
+        outcome: "started",
+        ..Act::default()
+    };
+    actions::outside(root, &act).map_err(unrecorded)?;
+    let sent = call(&config.server_url, &token, Method::POST, "/v1/personal/push-to-enterprise", Some(body.clone())).await;
+    let outcome = if sent.is_ok() { "done" } else { "refused or failed" };
+    actions::noted(root, &Act { arguments: None, outcome, ..act });
+    let mut answer = sent?;
     if let Some(excluded) = answer.pointer_mut("/firewall/excludedSegments").and_then(Value::as_array_mut) {
         excluded.splice(0..0, checked.excluded_segments.iter().map(|s| json!(s)));
     }
@@ -525,6 +543,10 @@ pub async fn batch_push_to_enterprise(vault: &WorkspaceVault, req: BatchPushRequ
 
 // ---- Reading ----
 
+fn unrecorded(error: crew_core::Error) -> Fault {
+    Fault::new(StatusCode::INTERNAL_SERVER_ERROR, error.message)
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnterpriseMemoryHit {
@@ -564,6 +586,8 @@ pub async fn query_enterprise_memory(root: &Path, query: &str) -> Result<Vec<Ent
     if query.is_empty() {
         return Err(refuse("Write what to look for."));
     }
+    let act = Act { kind: "web read", destination: &config.server_url, outcome: "started", ..Act::default() };
+    actions::outside(root, &act).map_err(unrecorded)?;
     let found: Recalled = read(call(&config.server_url, &token, Method::POST, "/v1/memory/recall", Some(json!({ "query": query, "limit": 8 }))).await?)?;
     let hit = |m: Memory| EnterpriseMemoryHit { unit_id: m.unit.id, brain_id: m.brain_id, brain_name: m.brain_name, text: m.unit.text, score: m.final_score };
     Ok(found.results.into_iter().map(hit).collect())
@@ -603,6 +627,8 @@ struct DepartmentSkill {
 /// Copies the published skills of the departments into the vault.
 pub async fn pull_enterprise_skills(vault: &WorkspaceVault) -> Result<PullSkillsReport> {
     let (config, token) = signed_in(vault.root())?;
+    let act = Act { kind: "sync", destination: &config.server_url, outcome: "started", ..Act::default() };
+    actions::outside(vault.root(), &act).map_err(unrecorded)?;
     let registry: Registry = read(call(&config.server_url, &token, Method::GET, "/v1/skills/registry", None).await?)?;
     save_pulled(vault, registry.skills.into_iter().filter(|s| s.status == "published").collect())
 }

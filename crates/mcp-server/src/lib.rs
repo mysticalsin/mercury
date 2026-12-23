@@ -13,6 +13,7 @@ use std::io::{self, BufRead, Write};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use clients::Client;
+use crew_core::actions::{self, Act};
 use serde_json::{Value, json};
 use workspace_core::WorkspaceVault;
 
@@ -139,6 +140,9 @@ fn answer(vault: &WorkspaceVault, client: &Client, method: &str, params: &Value)
         }
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or_default();
+            // Before the call, so that nothing is read or written that the record misses. The name
+            // is only kept when it is one of ours, never other words a client sent.
+            recorded(vault, client, if tools::known(name) { name } else { "unknown tool" }, &params["arguments"])?;
             match tools::call(vault, client, name, &params["arguments"]) {
                 None => return Err(failure(PARAMS, 200, format!("There is no tool called {name}."))),
                 Some(Ok(value)) => json!({ "content": [{ "type": "text", "text": value.to_string() }], "structuredContent": value }),
@@ -168,6 +172,7 @@ fn answer(vault: &WorkspaceVault, client: &Client, method: &str, params: &Value)
             let uri = params["uri"].as_str().unwrap_or_default();
             // Clients that were set up before may still hold addresses of the older form.
             let id = uri.strip_prefix(NOTE_URI).or_else(|| uri.strip_prefix("localbrain://note/"));
+            recorded(vault, client, "read a note", &params["uri"])?;
             let note = id.and_then(|id| vault.note(id).ok()).ok_or_else(|| failure(if current { PARAMS } else { -32002 }, 200, format!("There is no note at {uri}.")))?;
             let text = tools::warning(&note).map_or_else(String::new, |w| format!("{w}\n\n")) + &note.raw_markdown;
             json!({ "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": text }] })
@@ -183,6 +188,19 @@ fn answer(vault: &WorkspaceVault, client: &Client, method: &str, params: &Value)
         }
     }
     Ok(result)
+}
+
+/// A call by an outside assistant goes into the person's record of actions.
+fn recorded(vault: &WorkspaceVault, client: &Client, what: &str, arguments: &Value) -> Result<(), Failure> {
+    let act = Act {
+        kind: "assistant call",
+        agent: &client.name,
+        destination: what,
+        arguments: Some(arguments),
+        outcome: "asked",
+        ..Act::default()
+    };
+    actions::outside(vault.root(), &act).map_err(|error| failure(ACCESS, 500, error.message))
 }
 
 /// Answers one HTTP POST. `header` looks up a request header by name.

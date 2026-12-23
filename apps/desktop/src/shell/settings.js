@@ -4,6 +4,7 @@ import {registerSettings} from './settings-search.js'
 import './account-removal.js'
 import {exportSetting} from './export-data.js'
 import {backupSetting} from './backups.js'
+import {recordSetting} from './actions.js'
 import {s,lead,get,all,agents,path,mine} from './state.js'
 import {working,frame,settingsMap,accents,appIcons} from './shell.js'
 import {supported as canDetach} from './companion.js'
@@ -161,7 +162,7 @@ function privacy(){
       setting('Nothing yet','No automatic local saves are enabled. Review each proposal to save a page, a file, a draft or a suggested memory. If you allow automatic saves for a private agent, you can return to Ask me first here. Local permission changes affect future runs. Connected tools require a separate review for each call. Website checks follow the settings you choose.')),
     'local writes in private chats')+
     block('Agent browsers',browserSettings(),'each agent and room has separate history here, with no sign-ins')+
-    block('Your data',exportSetting()+backupSetting()+
+    block('Your data',exportSetting()+backupSetting()+recordSetting()+
       setting('Analytics cookies','Mercury sets no tracking cookies.',muted('None'))+
       setting('Usage analytics','Mercury has no analytics service. Your records and activity stay on this computer.',muted('Off')))+
     block('AI and your data',

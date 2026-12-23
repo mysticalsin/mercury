@@ -91,7 +91,10 @@ pub fn ask_approval(ctx: &Ctx, job: &mut Entry, call: &ToolCall, system: &str, t
     let tool = tool.ok_or_else(|| Error::new(422, "This tool is no longer available to the agent."))?;
     let exact = look(ctx, job, &tool, &call.input)?;
     // The yes holds for this definition of the tool, and for what the call would do now.
-    job.set("modelCall", json!({"id": call.id, "name": call.name, "pin": promise(&tool, exact.as_ref())}));
+    job.set(
+        "modelCall",
+        json!({"id": call.id, "name": call.name, "pin": promise(&tool, exact.as_ref()), "to": tool.to}),
+    );
     let offer = computer::may_grant(ctx, job);
     let chat = offer && exact.as_ref().is_some_and(|e| e.chat);
     let always = offer && exact.as_ref().is_some_and(|e| e.always.is_some());
@@ -180,6 +183,7 @@ fn undo(ctx: &Ctx, data: Value) -> Result<Value> {
         job.remove(key);
     }
     job.remove("grant");
+    jobs::record(ctx, &job, "refusal", "taken back")?;
     job.set("decision", "");
     step(&mut job, "Undone before anything was sent", "");
     let title = format!("Allow {}?", job.get("proposal")["name"].as_str().unwrap_or("this").to_lowercase());
@@ -286,6 +290,7 @@ impl Host {
         let tool = self.find(&call.name).await?;
         let approved = self.approved.lock().unwrap_or_else(|held| held.into_inner()).take_if(|(id, _)| *id == call.id);
         let (seen, shown) = (approved.map(|(_, seen)| seen), tool.clone());
+        let approved = seen.is_some();
         let input = call.input.clone();
         // The last look before the effect: what was allowed, by a yes or a rule, and what the
         // call reads from elsewhere.
@@ -313,6 +318,7 @@ impl Host {
             job: self.job.clone(),
             agent,
             writes: tool.spec.risk != Risk::Read,
+            approved,
             pin,
         };
         let ToolOutput { text, citations, artifacts } = (tool.run)(context, call.input.clone()).await?;

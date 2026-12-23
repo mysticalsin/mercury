@@ -7,6 +7,7 @@ use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use crew_core::actions::{self, Act};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use workspace_core::{CreateMeetingInput, FormatError, MeetingEdit, NoteEdit, SmartFolder, TaskEdit, TidyMove, delete_smart_folder, load_smart_folders, save_smart_folder};
@@ -212,6 +213,9 @@ async fn lock_note(State(app): App, Path(id): Path<String>, Json(with): Json<Pas
             runs.note_locks_changed().map_err(locked_but)?;
         }
         let note = locked?;
+        let note_id = json!(id);
+        let act = Act { kind: "lock", arguments: Some(&note_id), outcome: "locked", ..Act::default() };
+        actions::noted(v.root(), &act);
         // Named after the conversations were cleared, so that only what really stays is listed.
         Ok(Json(json!({ "ok": true, "note": note, "warning": v.copies_left(&before) })))
     })
@@ -231,6 +235,10 @@ async fn unlock_note(State(app): App, Path(id): Path<String>, Json(with): Json<P
         // The warning names what is left sealed, or readable where an earlier version's note
         // could not be sealed, and why.
         let (note, warning) = v.unlock_saying(&id, &with.passphrase, with.persist_unlocked).map_err(refused)?;
+        let how = if with.persist_unlocked { "lock removed" } else { "shown once" };
+        let note_id = json!(id);
+        let act = Act { kind: "unlock", arguments: Some(&note_id), outcome: how, ..Act::default() };
+        actions::noted(v.root(), &act);
         // A run shows its text again from the note itself, so a failure here hides nothing.
         if let Err(why) = runs.note_locks_changed() {
             tracing::warn!("After an unlock: {why}");
