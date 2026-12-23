@@ -126,6 +126,8 @@ pub struct AlertEvalContext<'a> {
     pub connected_mac_count: usize,
     /// (provider_id, display_name, error_message)
     pub oauth_errors: &'a [(String, String, String)],
+    /// The key file of an earlier version is still in the vault.
+    pub old_key_file: bool,
 }
 
 pub fn load_alerts_state(vault_root: &Path) -> AlertsPersistedState {
@@ -278,6 +280,22 @@ fn evaluate_on(today: NaiveDate, vault_root: &Path, ctx: &AlertEvalContext<'_>) 
                 });
             }
         }
+    }
+
+    if prefs.enabled && ctx.old_key_file {
+        alerts.push(ProactiveAlert {
+            id: "security:old_vault_key".into(),
+            severity: "warning".into(),
+            category: "connector".into(),
+            source_app: "mercury".into(),
+            title: "An old key file is still in this vault".into(),
+            detail: "It can open secrets saved by earlier versions. Delete .rain/.vault_secret.key once every computer that uses this vault runs this version.".into(),
+            action_label: "Open connections".into(),
+            action_kind: "open_connections".into(),
+            target_id: None,
+            secondary_id: None,
+            created_at: now_rfc.clone(),
+        });
     }
 
     if prefs.enabled && prefs.connector_nudges {
@@ -454,6 +472,7 @@ mod tests {
             connected_oauth_count: data.connected,
             connected_mac_count: data.connected,
             oauth_errors: &[],
+            old_key_file: false,
         };
         evaluate_on("2026-03-09".parse().unwrap(), dir, &ctx)
     }

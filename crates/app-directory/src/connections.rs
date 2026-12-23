@@ -100,6 +100,10 @@ struct Secrets {
     args: Vec<String>,
     #[serde(default)]
     grant: Option<Grant>,
+    /// Where these may go: the place and typed values of the record when they were sealed. The
+    /// record is a plain file, so an edit to it must not send them elsewhere.
+    #[serde(default)]
+    bound: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -356,6 +360,7 @@ impl Apps {
             values: env.clone(),
             args: if sealed { args.into() } else { Vec::new() },
             grant: None,
+            bound: Value::Null,
         };
         let tools = client.tools().await.map_err(|e| quiet(e, &secrets))?;
         let place = Place::Command {
@@ -686,6 +691,7 @@ impl Apps {
                     values: hidden,
                     args: draft.args,
                     grant,
+                    bound: json!([draft.place, values]),
                 },
             )
             .await?;
@@ -1323,18 +1329,28 @@ impl Apps {
     }
 
     async fn secrets(&self, record: &Record) -> Result<Secrets> {
-        let Some(sealed) = record.secret.clone() else {
-            return Ok(Secrets::default());
+        let changed = || {
+            Error::Storage("its settings were changed outside Mercury. Remove it and connect it again.".into())
         };
+        let sealed = record.secret.clone();
+        let sealed = sealed.filter(|s| guard::secrets::is_sealed(s)).ok_or_else(changed)?;
         let root = self.settings.root.clone();
         let text =
             tokio::task::spawn_blocking(move || guard::secrets::open_secret(&root, &sealed)).await;
         let text = text
             .map_err(|e| Error::Storage(e.to_string()))?
             .map_err(Error::Storage)?;
-        serde_json::from_str(&text).map_err(|_| {
+        let secrets: Secrets = serde_json::from_str(&text).map_err(|_| {
             Error::Storage("its credential could not be read. Connect it again.".into())
-        })
+        })?;
+        // With nothing sealed, an edited address carries nothing away. A program still runs.
+        let guarded = matches!(record.connection.place, Place::Command { .. })
+            || !secrets.values.is_empty()
+            || secrets.grant.is_some();
+        if guarded && secrets.bound != json!([record.connection.place, record.values]) {
+            return Err(changed());
+        }
+        Ok(secrets)
     }
 
     fn folder(&self) -> PathBuf {
@@ -1421,6 +1437,7 @@ impl Access {
                 access,
                 ..Grant::default()
             }),
+            bound: Value::Null,
         }
     }
 
