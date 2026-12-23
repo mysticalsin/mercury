@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use workspace_core::defense::{scan_prompt_threats, scrub_secrets};
 
 use crate::agent_run::{self, Host};
+use crate::computer;
 use crate::entry::clip;
 use crate::jobs::{self, Scope, step};
 use crate::module::hooks;
@@ -108,6 +109,10 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
     }
     if !material.is_empty() {
         prompt = format!("{prompt}\n\nSource material:\n{}", screened(&clip(material, 25_000), &mut removed));
+    }
+    // Attached files, web pages and other material may ask for anything.
+    if !material.is_empty() || !scope.files.is_empty() {
+        computer::outside(ctx, job, None)?;
     }
     let mut messages = history::turns(ctx, &scope.thread, job, agent, room)?;
     for message in messages.iter_mut().filter(|m| m.role == Role::Assistant) {

@@ -121,6 +121,7 @@ pub struct Computer {
     keep_awake: KeepAwake,
     /// It is being kept awake right now.
     awake: bool,
+    hide_from_sharing: bool,
 }
 
 #[derive(Deserialize)]
@@ -128,12 +129,13 @@ pub struct Computer {
 pub struct Change {
     open_at_login: Option<bool>,
     keep_awake: Option<KeepAwake>,
+    hide_from_sharing: Option<bool>,
 }
 
 /// The settings that belong to this computer, after an optional change.
 #[tauri::command]
 pub async fn computer(app: AppHandle, shell: State<'_, Shell>, change: Option<Change>) -> Reply<Computer> {
-    if let Some(Change { open_at_login, keep_awake }) = change {
+    if let Some(Change { open_at_login, keep_awake, hide_from_sharing }) = change {
         if open_at_login.is_some() && app.try_state::<Apart>().is_some() {
             return Err("A test copy does not change what opens when you log in.".into());
         }
@@ -146,9 +148,17 @@ pub async fn computer(app: AppHandle, shell: State<'_, Shell>, change: Option<Ch
             shell.device().keep_awake = keep_awake;
             shell.save();
         }
+        if let Some(hide) = hide_from_sharing {
+            // Saved first, so that a window made from now on has it too.
+            shell.device().hide_from_sharing = hide;
+            shell.save();
+            on_main(&app, move |app| windows::hide_from_sharing(app, hide).map_err(text))??;
+        }
     }
     let keep_awake = shell.device().keep_awake;
-    Ok(Computer { open_at_login: app.autolaunch().is_enabled().map_err(text)?, keep_awake, awake: shell.settle_power() })
+    let hide_from_sharing = shell.device().hide_from_sharing;
+    let open_at_login = app.autolaunch().is_enabled().map_err(text)?;
+    Ok(Computer { open_at_login, keep_awake, awake: shell.settle_power(), hide_from_sharing })
 }
 
 #[tauri::command]

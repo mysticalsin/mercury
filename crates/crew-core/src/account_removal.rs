@@ -10,6 +10,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::computer;
 use crate::error::{Result, require, valid};
 use crate::fields::Text;
 use crate::store::{Config, Ctx, exists, now};
@@ -297,6 +298,7 @@ pub fn remove(db: &Connection, config: &Arc<Config>, actor: &str, p: &Confirmati
     let current = preview(db, actor)?;
     require(current.as_object() == Some(&p.review), 409, "The account changed. Review deletion again.")?;
     require(current["blocked"] == false, 409, "Transfer ownership or delete the listed workspaces first.")?;
+    computer::end_all(db, actor)?;
     for space in current["spaces"].as_array().into_iter().flatten() {
         let wid = space["id"].as_str().unwrap_or("");
         if space["action"] == "delete" {

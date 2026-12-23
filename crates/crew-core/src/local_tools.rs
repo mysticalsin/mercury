@@ -9,7 +9,7 @@ use crate::fields::{Edit, Id, Line, Text, Version, parse};
 use crate::jobs::{self, Respond, Send, Submit, step, validate_job};
 use crate::module::{Action, Hook, Module, Next, Phase};
 use crate::store::{Ctx, Store, now};
-use crate::{Entry, Error, Result, allow, require, tool_protocol, valid, worker};
+use crate::{Entry, Error, Result, allow, computer, require, tool_protocol, valid, worker};
 
 const INTERRUPTED: &str = "The local read was interrupted. Review and retry.";
 
@@ -282,6 +282,7 @@ fn received(ctx: &Ctx, job: &mut Entry, result: Result<Value>) -> Result<Next> {
     };
     checked_request(ctx, job)?;
     let text = reply.as_str().ok_or_else(|| Error::new(409, INTERRUPTED))?;
+    computer::outside(ctx, job, None)?;
     step(job, "Received a text result", "MCP");
     jobs::finish(ctx, job, "completed", text)?;
     Ok(Next::Rest)

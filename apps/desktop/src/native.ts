@@ -64,6 +64,8 @@ export interface Computer {
   keepAwake: KeepAwake;
   /** It is being kept awake right now. */
   awake: boolean;
+  /** Every window of Mercury asks to be left out of screen sharing. */
+  hideFromSharing: boolean;
 }
 
 export interface Display {
@@ -162,7 +164,7 @@ export const askPermission = (kind: Permission) => call<Access>(can("permissions
 export const permissionSettings = (kind: Permission) => call<null>(can("permissions"), "permission_settings", { kind });
 
 /** The settings that belong to this computer, after an optional change. */
-export const computer = (change?: Partial<Pick<Computer, "openAtLogin" | "keepAwake">>) =>
+export const computer = (change?: Partial<Pick<Computer, "openAtLogin" | "keepAwake" | "hideFromSharing">>) =>
   call<Computer>(can("openAtLogin"), "computer", { change });
 
 /** Opens a website or mail address in the person's own app. */

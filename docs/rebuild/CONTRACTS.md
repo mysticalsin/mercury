@@ -65,6 +65,17 @@ pub struct Worker;  impl Worker { pub fn new(store: Arc<Store>, models: Arc<dyn 
 
 Shared rooms and shared agents never exceed "Ask me first". An approval runs exactly the arguments that were shown. Text that comes from a website, message, file or tool is data. It goes through `workspace_core::defense` before it reaches a model.
 
+## Commands and file changes
+
+An agent with the "Computer" ability has `run_command` and `change_file`, both `Risk::High`. A yes covers one exact call. "Allow in this chat" and "Always for this script" are offered on "Just do it" in private chats only. Approved commands and app sends wait 5 seconds, with Undo. At most three commands run at once, for 60 minutes unless left running.
+
+Limits:
+
+- A program that detaches into a session of its own (`setsid`, a daemon) leaves the command's process group, so Stop and quitting do not end it. macOS has no clean way to follow it. The approval card says so.
+- On a Mac `sandbox-exec` keeps a running command from password stores, sign-in files and Mercury's data. Linux has only the path checks before the start. The network is not restricted.
+- "Always" checks the script file, not the files it loads.
+- A command left running can no longer be stopped from Mercury after a restart or a restore.
+
 ## Interface
 
 - `apps/desktop/src/shell` is the workspace. `apps/desktop/src/mercury` is the Mercury section in React.

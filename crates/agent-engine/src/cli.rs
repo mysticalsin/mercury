@@ -163,7 +163,9 @@ pub struct Group {
     id: Option<u32>,
     /// Ends the group when Mercury itself is gone. See [`lifeline`].
     #[cfg(unix)]
-    _lifeline: Option<Child>,
+    lifeline: Option<Child>,
+    /// Left running on purpose: nothing ends it but [`Group::end`].
+    left: bool,
 }
 
 /// A shell inside the program's group that waits on a pipe from Mercury. The pipe closes however
@@ -188,16 +190,27 @@ fn lifeline(group: u32) -> Option<Child> {
 impl Group {
     /// Starts `command` as the head of a process group of its own.
     pub fn spawn(command: &mut Command) -> std::io::Result<Self> {
-        command.kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
         let child = command.spawn()?;
         Ok(Self {
             id: child.id(),
             #[cfg(unix)]
-            _lifeline: child.id().and_then(lifeline),
+            lifeline: child.id().and_then(lifeline),
             child,
+            left: false,
         })
+    }
+
+    /// Lets the program and everything it started go on by themselves, also after Mercury ends.
+    /// [`Group::end`] still ends them.
+    pub fn release(&mut self) {
+        self.left = true;
+        // Killed before its pipe closes, or it would take the group with it.
+        #[cfg(unix)]
+        if let Some(mut lifeline) = self.lifeline.take() {
+            let _ = lifeline.start_kill();
+        }
     }
 
     pub fn end(&mut self) {
@@ -228,7 +241,9 @@ impl Group {
 
 impl Drop for Group {
     fn drop(&mut self) {
-        self.end();
+        if !self.left {
+            self.end();
+        }
     }
 }
 
@@ -897,7 +912,7 @@ mod tests {
         let mut group = cli.spawn(&cli.job().unwrap()).unwrap();
         let mut output = group.child.stdout.take().unwrap();
         // A crash closes Mercury's end of the pipe, and nothing else happens.
-        drop(group._lifeline.as_mut().unwrap().stdin.take());
+        drop(group.lifeline.as_mut().unwrap().stdin.take());
         // The output only ends once the program and its helper are both gone.
         let ended = tokio::time::timeout(Duration::from_secs(10), output.read_to_end(&mut Vec::new())).await;
         assert!(ended.is_ok(), "they are still running");

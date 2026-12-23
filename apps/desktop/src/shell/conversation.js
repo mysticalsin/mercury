@@ -8,6 +8,7 @@ import {saveChoice} from './save-file.js'
 import {isScheduledAsk} from './schedule-language.js'
 import {showThread} from './panes.js'
 import {requestCard} from './decisions.js'
+import {waitingToGo,commandCards} from './computer.js'
 import {dayKey} from './time.js'
 import {chatLink} from './reader.js'
 import {listen} from '../mercury/audio.ts'
@@ -222,6 +223,7 @@ function runCard(j,kind) {
       ${mine(j)?ib('Square','Stop','stop',j.id,'',13):''}</div>${liveReply(j.id)}`:''}
     ${workCards(j)}
     ${browseProgress(j)}
+    ${waitingToGo(j)}${commandCards(j)}
     ${j.status==='waiting'?requestCard(j):''}
     ${response}
     ${invoiceCard(j,compact)}${invoiceReference(j)}

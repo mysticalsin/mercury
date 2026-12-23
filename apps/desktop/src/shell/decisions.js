@@ -40,6 +40,8 @@ export function requestCard(j,full=false,queue=false) {
   const buttons=change?.stale?decline:decline+
     (c&&!j.toolCall&&!j.modelCall&&!change?.locked?button('Edit','edit-request',key,'btn'):'')+
     (text?button(mail?'Show whole draft':'Show all','show-request',key,'primary','hidden')+
+          (c?.chat?button('Allow in this chat','approve-chat',key,'btn','data-also disabled'):'')+
+          (c?.always?button('Always for this script','approve-always',key,'btn','data-also disabled'):'')+
           button(h(submit),'approve',key,'primary','disabled aria-keyshortcuts="Meta+Enter Control+Enter"')
       :button('Answer','answer',key,'primary'))
   return `<section class="request${full?' full-request':''}" tabindex="-1" aria-label="${label}" data-decision="${key}">
@@ -63,6 +65,7 @@ function checkSize(card) {
   allow.hidden=!full && overflow
   more.hidden=!allow.hidden
   allow.disabled=!!card.dataset.sending || pending || !content.clientHeight
+  for(const also of $$('[data-also]',card))[also.hidden,also.disabled]=[allow.hidden,allow.disabled]
   $('[data-scroll-hint]',card).hidden=!full || !pending
   content.tabIndex=overflow&&full?0:-1
   if(overflow && !full)content.scrollTop=0
@@ -125,7 +128,7 @@ on('show-request',key=>{
 async function decide(choice,key,el){
   const j=current(key),card=el.closest('.request')
   if(!j||!card||card.dataset.sending)return
-  if(choice==='approve'){
+  if(choice!=='deny'){
     checkSize(card)
     if(el.hidden||el.disabled)return
     if(j.roomRequest?.operation==='delete')return confirmRoomDeletion(j,key)
@@ -137,7 +140,7 @@ async function decide(choice,key,el){
   try{
     await action('job.respond',{...rev(j),choice})
     if(container && card.isConnected)dismiss()
-    if(choice==='approve')document.dispatchEvent(new CustomEvent('sent'))
+    if(choice!=='deny')document.dispatchEvent(new CustomEvent('sent'))
     else announce('Declined')
   }finally{
     delete card.dataset.sending
@@ -146,6 +149,8 @@ async function decide(choice,key,el){
   }
 }
 on('approve',(key,el)=>decide('approve',key,el))
+on('approve-chat',(key,el)=>decide('chat',key,el))
+on('approve-always',(key,el)=>decide('always',key,el))
 on('deny',(key,el)=>decide('deny',key,el))
 on('edit-request',key=>{
   const j=current(key)
@@ -177,7 +182,7 @@ on('request-permission',key=>{
   const j=current(key)
   if(!j)return
   dialog('What’s allowed in this chat',`<p>${h(j.agentName)} · ${h(j.permission)} · ${h(j.location)}</p>
-    <p>Each local write here needs its own decision. Nothing here gives a lasting permission to send or delete.</p>
+    <p>Each action waits for its own decision, unless you chose Allow in this chat or Always for a script. Nothing here gives a lasting permission to send or delete.</p>
     <small>Current agent tools</small><p>${h(get(j.agent)?.tools.join(', ')||'None')}</p>
     ${button('Manage automatic saves','go','settings/privacy','btn')}`,{form:false})
 })

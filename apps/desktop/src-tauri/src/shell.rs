@@ -99,6 +99,8 @@ pub struct Device {
     /// The person has been told that closing the window keeps Mercury running.
     pub closed_before: bool,
     pub asked_for_screen: bool,
+    /// Every window of Mercury asks to be left out of screen sharing and recordings. Off by default.
+    pub hide_from_sharing: bool,
 }
 
 impl Device {
@@ -264,6 +266,28 @@ pub fn on_main<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hiding_from_screen_sharing_is_off_until_chosen_and_survives_a_restart() {
+        let folder = std::env::temp_dir().join(format!("mercury-hide-{}", std::process::id()));
+        let path = folder.join("device.json");
+        let home = || Home::new("http://127.0.0.1:47200/".parse().unwrap(), "secret".into());
+        let first = Shell::new(home(), path.clone());
+        assert!(!first.device().hide_from_sharing);
+        first.device().hide_from_sharing = true;
+        first.save();
+        assert!(Shell::new(home(), path).device().hide_from_sharing);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn every_window_of_mercury_is_built_with_the_setting() {
+        for source in [include_str!("windows.rs"), include_str!("browser.rs")] {
+            let built = source.matches("WebviewWindowBuilder::new(").count();
+            assert!(built > 0);
+            assert_eq!(source.matches(".content_protected(").count(), built);
+        }
+    }
 
     #[test]
     fn the_computer_stays_awake_only_while_agents_work() {

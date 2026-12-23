@@ -167,6 +167,16 @@ impl Downloads {
     }
 }
 
+/// Whether a new window must be left out of screen sharing. Every window of Mercury is built with it.
+pub fn hidden_from_sharing(app: &AppHandle) -> bool {
+    shell(app).device().hide_from_sharing
+}
+
+/// Applies a change of that setting to the windows that are already open. Main thread only.
+pub fn hide_from_sharing(app: &AppHandle, hide: bool) -> tauri::Result<()> {
+    app.webview_windows().values().try_for_each(|window| window.set_content_protected(hide))
+}
+
 /// A window of the interface. It can show nothing but Mercury's own pages.
 fn page<'a>(app: &'a AppHandle, label: &str) -> WebviewWindowBuilder<'a, Wry, AppHandle> {
     let home = shell(app).home.clone();
@@ -183,6 +193,7 @@ fn page<'a>(app: &'a AppHandle, label: &str) -> WebviewWindowBuilder<'a, Wry, Ap
     let (handle, downloads) = (app.clone(), Downloads::default());
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(entry))
         .title("Mercury")
+        .content_protected(hidden_from_sharing(app))
         .initialization_script(format!("Object.defineProperty(window, '__MERCURY__', {{ value: Object.freeze({about}) }})"))
         .on_navigation(move |url| {
             let own = owner.owns(url) || url.scheme() == "about";

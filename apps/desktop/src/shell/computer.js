@@ -1,0 +1,41 @@
+// An agent's commands on this computer, an approved action that still waits, and the scripts that
+// were allowed every time.
+import {s,all,action,mine} from './state.js'
+import {on,h,button} from './ui.js'
+import {setting} from './settings-ui.js'
+
+const ended={finished:'Finished',failed:'Ended with an error',stopped:'Stopped','timed out':'Stopped after 60 minutes',
+  lost:'Left running. Mercury can no longer see or stop it.'}
+
+export function waitingToGo(j) {
+  if(!j.sendAt || !['queued','running'].includes(j.status) || !mine(j))return ''
+  return `<div class="flex wrap" role="status"><span>Approved. It starts in 5 seconds, and nothing has left yet.</span>
+    ${button('Undo','undo-send',j.id,'btn')}</div>`
+}
+
+function commandCard(c) {
+  const running=c.status==='running'
+  const state=!running?ended[c.status]||c.status:
+    c.left?'Running. It goes on after Mercury quits, and then Mercury can no longer stop it.':
+      'Running. It stops after 60 minutes, or when Mercury quits.'
+  return `<section class="stack" aria-label="Command ${h(c.command)}">
+    <pre tabindex="0" dir="auto">${h(c.command)}</pre>
+    <small>${h(c.folder)}</small><p role="status">${h(state)}</p>
+    ${c.output?`<pre tabindex="0" dir="auto" aria-label="Last output">${h(c.output)}</pre>`:''}
+    ${running?`<div class="flex end wrap">${c.left?'':button('Leave running','leave-command',c.id,'btn')}
+      ${button('Stop','stop-command',c.id,'btn')}</div>`:''}
+  </section>`
+}
+
+export const commandCards=j=>all('command').filter(c=>c.job===j.id && mine(c)).map(commandCard).join('')
+
+export function allowedScripts() {
+  return all('allowance').filter(a=>a.lasts==='always' && a.owner===s.ws.actor).map(a=>
+    setting(a.label,`In ${a.folder}. Runs without asking while the script ${a.script} stays exactly as it is. Other files it loads are not checked.`,
+      button('Remove','forget-allowance',a.id,'quiet'))).join('')
+}
+
+on('undo-send',id=>action('job.undo',{id}))
+on('stop-command',id=>action('command.stop',{id}))
+on('leave-command',id=>action('command.leave',{id}))
+on('forget-allowance',id=>action('allowance.remove',{id}))

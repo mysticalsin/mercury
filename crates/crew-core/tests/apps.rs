@@ -183,6 +183,31 @@ fn an_approval_shows_the_app_tool_and_arguments_and_runs_exactly_those() {
 }
 
 #[test]
+fn an_approved_send_waits_and_can_be_undone() {
+    let s = setup();
+    let asked = s.ask("delete_all", json!({"text": "Old notes"}));
+    s.c.respond(&asked, "approve", json!({})).unwrap();
+    s.c.tick();
+    s.c.tick();
+    std::thread::sleep(Duration::from_millis(1500));
+    s.c.tick();
+    assert!(s.c.get(&asked).has("sendAt") && s.calls().is_empty(), "nothing leaves before the seconds are over");
+    s.c.act("job.undo", json!({"id": asked.id})).unwrap();
+    let back = s.c.get(&asked);
+    assert_eq!((back.text("status"), back.text("wait")), ("waiting", "approval"));
+    std::thread::sleep(Duration::from_millis(4500));
+    s.c.tick();
+    assert!(s.calls().is_empty());
+
+    let from = Instant::now();
+    s.c.respond(&back, "approve", json!({})).unwrap();
+    assert_eq!(s.c.settle(&asked).text("status"), "completed");
+    assert!(from.elapsed() >= Duration::from_secs(5));
+    assert_eq!(s.calls().len(), 1);
+    assert_eq!(s.c.act("job.undo", json!({"id": asked.id})).unwrap_err().status, 409);
+}
+
+#[test]
 fn the_permission_table_decides_what_waits() {
     let s = setup();
     s.c.change(&s.c.lead, json!({"permission": "Just do it"}));

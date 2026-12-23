@@ -595,6 +595,7 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
                 },
             );
             tool.bound = held;
+            tool.outward = level != Risk::Read;
             found.push(tool);
         }
     }

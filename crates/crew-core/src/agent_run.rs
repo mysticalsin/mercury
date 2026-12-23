@@ -5,7 +5,8 @@
 //! restart. It makes exactly the call that was shown.
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use agent_engine::{ASK_USER, RunEvent, Risk, ToolCall, ToolHost, ToolReply, ToolSpec, Transcript, Verdict, ask_user_tool};
 use futures::future::BoxFuture;
@@ -14,22 +15,31 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::entry::clip;
-use crate::jobs::{self, Scope, step, validate_job, waiting};
+use crate::fields::parse;
+use crate::jobs::{self, Respond, Scope, Target, step, validate_job, waiting};
 use crate::model_run::{self, Decision, screened};
-use crate::module::{self, Hook, Module, Next, Phase, Tool, ToolContext, ToolOutput, hooks};
-use crate::{Ctx, Entry, Error, Event, Result, Store, agent_tools, apps, now, require, valid};
+use crate::module::{self, Action, Exact, Hook, Module, Next, Phase, Tool, ToolContext, ToolOutput, hooks};
+use crate::{Ctx, Entry, Error, Event, Result, Store, agent_tools, apps, computer, now, require, uid, valid};
 
 pub static MODULE: Module = Module {
     name: "agent_run",
+    actions: &[Action { name: "job.undo", run: undo }],
     hooks: &[Hook {
         on: |job| job.has("run"),
-        choices: &["approve"],
+        choices: &["approve", "chat", "always"],
+        approved: Some(approved),
         plan: Some(resume),
-        apply: Some(&Phase { name: "", run: |_, ctx, job| resume(ctx, job), done: |_, _, _| Ok(Next::Rest) }),
+        apply: Some(&Phase { name: "", run: |_, ctx, job| hold(ctx, job), done: released }),
         ..Hook::NONE
     }],
     ..Module::NONE
 };
+
+/// How long an approved send waits, so that it can be undone.
+const HOLD: i64 = 5_000;
+const NOTHING_SENT: &str = "Mercury closed before this was sent. Nothing was sent.";
+/// Tells this start of Mercury from any other, so that a send that waited across a quit never goes.
+static BOOT: LazyLock<String> = LazyLock::new(uid);
 
 /// What a suspended run needs besides the job itself.
 #[derive(Serialize, Deserialize)]
@@ -79,13 +89,102 @@ pub fn ask_approval(ctx: &Ctx, job: &mut Entry, call: &ToolCall, system: &str, t
     let agent = ctx.get(job.text("agent"), "agent")?;
     let tool = offered(ctx, job, &agent)?.into_iter().find(|tool| tool.spec.name == call.name);
     let tool = tool.ok_or_else(|| Error::new(422, "This tool is no longer available to the agent."))?;
-    // The yes holds for this definition of the tool only.
-    job.set("modelCall", json!({"id": call.id, "name": call.name, "pin": apps::approval(&tool)}));
+    let exact = look(ctx, job, &tool, &call.input)?;
+    // The yes holds for this definition of the tool, and for what the call would do now.
+    job.set("modelCall", json!({"id": call.id, "name": call.name, "pin": promise(&tool, exact.as_ref())}));
+    let offer = computer::may_grant(ctx, job);
+    let chat = offer && exact.as_ref().is_some_and(|e| e.chat);
+    let always = offer && exact.as_ref().is_some_and(|e| e.always.is_some());
+    let text = exact.map_or_else(|| written(&call.input), |exact| exact.card);
     let label = tool.label;
-    job.set("proposal", json!({"tool": call.name, "name": label, "text": written(&call.input)}));
+    job.set("proposal", json!({"tool": call.name, "name": label, "text": text, "chat": chat, "always": always}));
     keep(job, system, transcript);
     waiting(ctx, job, "approval", &format!("Allow {}?", label.to_lowercase()))?;
     Ok(Next::Rest)
+}
+
+fn look(ctx: &Ctx, job: &Entry, tool: &Tool, input: &Value) -> Result<Option<Exact>> {
+    tool.exact.as_ref().map(|exact| exact(ctx, job, input)).transpose()
+}
+
+/// What a yes is for.
+fn promise(tool: &Tool, exact: Option<&Exact>) -> String {
+    apps::approval(tool) + exact.map_or("", |exact| exact.pin.as_str())
+}
+
+/// Keeps what the person chose beyond "once", and starts the wait of a send.
+fn approved(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
+    if !job.has("modelCall") {
+        return Ok(());
+    }
+    let agent = ctx.get(job.text("agent"), "agent")?;
+    let name = job.get("modelCall")["name"].as_str().unwrap_or("").to_string();
+    let Some(tool) = offered(ctx, job, &agent)?.into_iter().find(|tool| tool.spec.name == name) else {
+        return Ok(());
+    };
+    if matches!(p.choice.as_str(), "chat" | "always") {
+        validate_job(ctx, job)?;
+        let saved: Saved =
+            serde_json::from_value(job.get("run").clone()).map_err(|_| Error::new(422, jobs::UNSUPPORTED))?;
+        let call = saved.transcript.pending.first().ok_or_else(|| Error::new(422, jobs::UNSUPPORTED))?;
+        let exact = look(ctx, job, &tool, &call.input)?;
+        let seen = job.get("modelCall")["pin"] == promise(&tool, exact.as_ref()).as_str();
+        require(seen, 409, "Something changed since this was shown. Choose Allow once to see it again.")?;
+        let exact = exact.ok_or_else(|| Error::new(422, "This can only be allowed once."))?;
+        let id = computer::grant(ctx, job, &exact, &p.choice)?;
+        job.set("granted", id);
+    }
+    if tool.outward {
+        job.set("sendAt", now() + HOLD).set("sendBoot", BOOT.as_str());
+    }
+    Ok(())
+}
+
+/// An approved send waits here. Stop, Undo or a quit in the meantime means that nothing leaves.
+fn hold(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
+    if !job.has("sendAt") {
+        return resume(ctx, job);
+    }
+    if job.text("sendBoot") != BOOT.as_str() {
+        jobs::finish(ctx, job, "cancelled", NOTHING_SENT)?;
+        return Ok(Next::Rest);
+    }
+    let wait = u64::try_from(job.int("sendAt") - now()).unwrap_or(0).min(HOLD as u64);
+    Ok(Next::Spawn(Box::pin(async move {
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        Ok(Value::Null)
+    })))
+}
+
+/// The wait is over. From here on it can no longer be undone.
+fn released(ctx: &Ctx, job: &mut Entry, waited: Result<Value>) -> Result<Next> {
+    if waited.is_err() {
+        jobs::finish(ctx, job, "cancelled", NOTHING_SENT)?;
+        return Ok(Next::Rest);
+    }
+    job.remove("sendAt");
+    job.remove("sendBoot");
+    resume(ctx, job)
+}
+
+/// Takes an approval back while the send still waits. The card returns.
+fn undo(ctx: &Ctx, data: Value) -> Result<Value> {
+    let p: Target = parse(data)?;
+    let mut job = ctx.own(&p.id, "job")?;
+    let waiting_to_go = job.has("sendAt") && matches!(job.text("status"), "queued" | "running");
+    require(waiting_to_go, 409, "It was already sent, or this run has ended.")?;
+    for key in ["sendAt", "sendBoot", "claim"] {
+        job.remove(key);
+    }
+    let granted = job.remove("granted");
+    if let Some(item) = granted.as_str().map(|id| ctx.load(id)).transpose()?.flatten() {
+        ctx.delete(&item)?;
+    }
+    job.set("decision", "");
+    step(&mut job, "Undone before anything was sent", "");
+    let title = format!("Allow {}?", job.get("proposal")["name"].as_str().unwrap_or("this").to_lowercase());
+    waiting(ctx, &mut job, "approval", &title)?;
+    Ok(job.view())
 }
 
 pub fn ask_question(ctx: &Ctx, job: &mut Entry, question: &str, system: &str, transcript: Transcript) -> Result<Next> {
@@ -125,7 +224,13 @@ fn resume(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
         valid(shown && job.text("decision") == "approved", "Approval required.")?;
         let now = offered(ctx, job, &scope.agent)?.into_iter().find(|tool| tool.spec.name == call.name);
         let seen = job.get("modelCall")["pin"].as_str().map(str::to_owned);
-        if now.zip(seen.as_ref()).is_some_and(|(tool, seen)| *seen != apps::approval(&tool)) {
+        let changed = match now.zip(seen.as_ref()) {
+            // A call that is now refused outright goes on, and the model is told why.
+            Some((tool, seen)) => look(ctx, job, &tool, &call.input)
+                .is_ok_and(|exact| *seen != promise(&tool, exact.as_ref())),
+            None => false,
+        };
+        if changed {
             job.remove("modelCall");
             job.set("decision", "").set("phase", "plan");
             let call = call.clone();
@@ -136,6 +241,7 @@ fn resume(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     };
     // The next call needs a decision of its own.
     job.remove("modelCall");
+    job.remove("granted");
     // A later question starts a deadline of its own, or none.
     job.remove("askUntil");
     job.set("proposal", Value::Null).set("decision", "").set("phase", "plan");
@@ -180,9 +286,26 @@ impl Host {
     async fn make(&self, call: &ToolCall) -> Result<ToolReply> {
         let tool = self.find(&call.name).await?;
         let approved = self.approved.lock().unwrap_or_else(|held| held.into_inner()).take_if(|(id, _)| *id == call.id);
-        if approved.is_some_and(|(_, seen)| seen != apps::approval(&tool)) {
-            return Err(Error::new(409, apps::CHANGED));
-        }
+        let (seen, shown) = (approved.map(|(_, seen)| seen), tool.clone());
+        let input = call.input.clone();
+        // The last look before the effect: what was allowed, by a yes or a rule, and what the
+        // call reads from elsewhere.
+        let pin = self
+            .with_job(move |ctx, job, _| {
+                let exact = look(ctx, job, &shown, &input)?;
+                let now = promise(&shown, exact.as_ref());
+                require(seen.as_ref().is_none_or(|seen| *seen == now), 409, apps::CHANGED)?;
+                if let Some(exact) = &exact {
+                    let allowed = seen.is_some() || computer::covers(ctx, job, exact)?;
+                    require(allowed, 409, "This changed since it was allowed. Call it again to ask the person.")?;
+                }
+                let pin = exact.map(|exact| exact.pin);
+                if shown.outside {
+                    computer::outside(ctx, job, pin.as_deref())?;
+                }
+                Ok(pin)
+            })
+            .await?;
         let agent = self.with_job(|_, _, scope| Ok(scope.agent.id.clone())).await?;
         let context = ToolContext {
             store: self.store.clone(),
@@ -191,6 +314,7 @@ impl Host {
             job: self.job.clone(),
             agent,
             writes: tool.spec.risk != Risk::Read,
+            pin,
         };
         let ToolOutput { text, citations, artifacts } = (tool.run)(context, call.input.clone()).await?;
         let mut removed = 0;
@@ -286,12 +410,25 @@ impl ToolHost for Host {
     }
 
     async fn judge(&self, call: &ToolCall) -> Verdict {
-        let name = call.name.clone();
+        let (name, input) = (call.name.clone(), call.input.clone());
         let judged = self.with_job(move |ctx, job, scope| {
             let tools = offered(ctx, job, &scope.agent)?;
             let tool = tools.iter().find(|tool| tool.spec.name == name);
             let tool = tool.ok_or_else(|| Error::new(422, "This tool is no longer available."))?;
-            Ok(verdict(job.text("permission"), tool.spec.risk))
+            let verdict = verdict(job.text("permission"), tool.spec.risk);
+            if matches!(verdict, Verdict::Refuse(_)) {
+                return Ok(verdict);
+            }
+            match look(ctx, job, tool, &input) {
+                Ok(Some(exact)) if computer::covers(ctx, job, &exact)? => Ok(Verdict::Run),
+                Ok(_) => Ok(verdict),
+                // Refused in every mode, and the step says why.
+                Err(error) => {
+                    step(job, &error.message, &tool.label);
+                    ctx.save(job)?;
+                    Ok(Verdict::Refuse(error.message))
+                }
+            }
         });
         judged.await.unwrap_or_else(|error| Verdict::Refuse(error.message))
     }

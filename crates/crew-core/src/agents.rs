@@ -33,6 +33,8 @@ enum Ability {
     Memory,
     Delegation,
     Browser,
+    /// Run commands and change files. Never on unless the person ticks it.
+    Computer,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
