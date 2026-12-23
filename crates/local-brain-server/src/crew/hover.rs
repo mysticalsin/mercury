@@ -3,6 +3,7 @@
 //! is not part of any workspace. See `docs/rebuild/HOVER.md`.
 
 mod brain;
+mod chat;
 mod gate;
 mod places;
 
@@ -17,6 +18,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use crew_core::actions::{self, Act};
 use crew_core::backup::{self, Known};
+use crew_core::mac_tools::Hands;
 use crew_core::model_run::Models;
 use crew_core::{Error, Event, Result, Store, require, valid};
 use reflexdesk::engine::Runtime;
@@ -82,6 +84,11 @@ pub struct Hover {
     settings: Mutex<()>,
 }
 
+fn saved_at(dir: &std::path::Path) -> Saved {
+    let bytes = std::fs::read(dir.join(SETTINGS)).ok();
+    bytes.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
 /// Where models are told apart: without a readable privacy setting, everything stays on this Mac.
 fn on_device(store: &Store) -> bool {
     store.config.open_vault().is_none_or(|v| guard::policy::on_device_only(Some(v.root())))
@@ -138,17 +145,25 @@ impl Hover {
 
     /// The models come from the host process. The first call wins.
     pub(super) fn connect(&self, models: Arc<dyn Models>) {
-        let _ = self.host.set(Host { models, device: Arc::new(Native), timing: Timing::default() });
+        self.host_on(Host { models, device: Arc::new(Native), timing: Timing::default() });
     }
 
     /// A stand-in for the Mac, for tests. It must be set before the server starts its background work.
     pub fn install(&self, models: Arc<dyn Models>, device: Arc<dyn DesktopDriver>, timing: Timing) {
-        let _ = self.host.set(Host { models, device, timing });
+        self.host_on(Host { models, device, timing });
+    }
+
+    /// The first call wins. Agents reach the same Mac, under the same rules, from their chats.
+    fn host_on(&self, host: Host) {
+        let (dir, actor, lock, stops) = (self.dir.clone(), self.actor.clone(), self.lock.clone(), self.stops.clone());
+        let chat = chat::Chat::new(dir, actor, &self.store, host.device.clone(), host.timing, lock, stops);
+        if self.host.set(host).is_ok() {
+            let _ = self.store.config.mac.set(Hands(Arc::new(chat)));
+        }
     }
 
     fn saved(&self) -> Saved {
-        let bytes = std::fs::read(self.dir.join(SETTINGS)).ok();
-        bytes.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        saved_at(&self.dir)
     }
 
     fn change(&self, f: impl FnOnce(&mut Saved)) -> Result<Saved> {
@@ -279,6 +294,9 @@ impl Hover {
     /// Ends the current request at once: waits for approval, model calls and input.
     pub fn stop(&self) {
         self.stops.fetch_add(1, Ordering::SeqCst);
+        if let Some(host) = self.host.get() {
+            host.device.unpoint();
+        }
         if let Some(live) = self.live() {
             live.shared.stop();
             live.brain.cancel.lock().expect("cancel").cancel();

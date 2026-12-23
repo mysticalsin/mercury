@@ -388,16 +388,11 @@ async fn run_command(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     };
     // Stopping the reply before it was told the command goes on stops the command too.
     let guard = slot.stop.clone().drop_guard();
-    // What the person chose beyond "once" counts from now, when the command has really started.
-    ctx.edit(move |ctx, job, _| {
+    // What the person chose beyond "once" counts only once the command is known to have worked.
+    let chosen = ctx.edit(move |ctx, job, _| {
         let chosen = job.remove("grant");
-        // A command that already changed what it was allowed for leaves nothing behind.
-        if let Ok(command) = look::command(ctx, job, &asked)
-            && chosen["pin"] == command.pin.as_str()
-        {
-            allow::grant(ctx, job, &command, chosen["lasts"].as_str().unwrap_or(""))?;
-        }
-        ctx.save(job)
+        ctx.save(job)?;
+        Ok(chosen)
     })
     .await?;
     let (done, ended) = oneshot::channel();
@@ -410,6 +405,19 @@ async fn run_command(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     });
     let ended = tokio::time::timeout(SOON, ended).await;
     guard.disarm();
+    // A command that failed, or whose end was not seen, leaves no standing yes behind.
+    if ended.is_ok() || ended.is_err() {
+        ctx.edit(move |ctx, job, _| {
+            // A command that already changed what it was allowed for leaves nothing behind.
+            if let Ok(command) = look::command(ctx, job, &asked)
+                && chosen["pin"] == command.pin.as_str()
+            {
+                allow::grant(ctx, job, &command, chosen["lasts"].as_str().unwrap_or(""))?;
+            }
+            Ok(())
+        })
+        .await?;
+    }
     let text = match ended {
         Ok(Ok((end, output))) => format!("{}\n{output}", end.told()),
         Ok(Err(_)) => return Err(Error::new(500, "The command could not be followed.")),

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use agent_engine::{Block, ChatRequest, Delta, EngineError, ModelInfo, Provider, Stop, Turn};
 use async_trait::async_trait;
+use crew_core::mac_tools::{Done, Mac, Move, Who};
 use crew_core::model_run::Models;
 use local_brain_server::crew::hover::Timing;
 use reflexdesk::guard::Interlock;
@@ -56,6 +57,10 @@ struct Desk {
     leaves: AtomicBool,
     /// The page moves to this address while it is being read.
     moves_to: Mutex<String>,
+    /// Whether controls offer a press of their own.
+    presses: AtomicBool,
+    /// What Mercury's own pointer showed, and `gone` when it left.
+    pointed: Mutex<Vec<String>>,
 }
 
 impl Desk {
@@ -87,6 +92,8 @@ impl Desk {
             covered: AtomicBool::new(false),
             leaves: AtomicBool::new(false),
             moves_to: Mutex::default(),
+            presses: AtomicBool::new(false),
+            pointed: Mutex::default(),
         })
     }
     fn done(&self) -> Vec<String> {
@@ -135,6 +142,20 @@ impl DesktopDriver for Device {
     }
     fn restore_apps(&self) {
         self.0.restored.fetch_add(1, SeqCst);
+    }
+    fn pressable(&self, _: &WindowInfo, _: &Target) -> bool {
+        self.0.presses.load(SeqCst)
+    }
+    fn press(&self, _: &WindowInfo, target: &Target) -> anyhow::Result<()> {
+        self.0.record(format!("Press {}", target.label));
+        Ok(())
+    }
+    fn point(&self, _: Rect, caption: &str) -> anyhow::Result<()> {
+        self.0.pointed.lock().unwrap().push(caption.into());
+        Ok(())
+    }
+    fn unpoint(&self) {
+        self.0.pointed.lock().unwrap().push("gone".into());
     }
     // As on a Mac: what is in front is told truly, while the top window that
     // can be read is never this app's own.
@@ -1128,4 +1149,81 @@ async fn enter_is_refused_when_nothing_says_which_control_has_the_keyboard() {
     let status = until(&me, finished).await;
     assert!(desk.done().is_empty(), "{status}");
     assert!(status["error"].as_str().unwrap().contains("which control"), "{status}");
+}
+
+/// The Mac as a chat reaches it, after Hover was turned on.
+async fn hands(me: &Server, job: &str) -> Arc<dyn Mac> {
+    me.post("/api/hover/start", json!({})).await;
+    let mac = me.state.store.config.mac.get().expect("hands").0.clone();
+    mac.look(job).await.expect("a look");
+    mac
+}
+
+fn who(running: bool) -> Who {
+    Who { agent: "Mercury".into(), model: "Script · tiny".into(), still: Box::new(move || running) }
+}
+
+const REFRESH: Move = Move::Press { number: 1, pointer: false };
+
+#[tokio::test]
+async fn a_step_from_a_chat_presses_the_control_itself_shows_where_and_is_confirmed_and_recorded() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    desk.presses.store(true, SeqCst);
+    let mac = hands(&me, "job").await;
+    assert_eq!(mac.seen("job").unwrap().controls[0].name, "Refresh Metrics");
+    // The control leaves the window once it was used, which the second look shows.
+    assert_eq!(mac.act("job", REFRESH, who(true)).await, Ok(Done::Confirmed));
+    assert_eq!(desk.done(), ["Press Refresh Metrics"], "no pointer and no key was sent");
+    assert_eq!(*desk.pointed.lock().unwrap(), ["Pressing Refresh Metrics", "gone"]);
+    let rows = me.state.store.read(|db| crew_core::actions::list(db, OWNER, &Default::default())).unwrap();
+    assert!(rows["entries"].as_array().unwrap().iter().any(|row| row["kind"] == "screen action" && row["outcome"] == "click"), "{rows}");
+}
+
+#[tokio::test]
+async fn the_persons_pointer_is_moved_only_after_that_was_allowed() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    let mac = hands(&me, "job").await;
+    assert_eq!(mac.act("job", REFRESH, who(true)).await, Ok(Done::NoPress));
+    assert!(desk.done().is_empty());
+    let allowed = Move::Press { number: 1, pointer: true };
+    assert_eq!(mac.act("job", allowed, who(true)).await, Ok(Done::Confirmed));
+    assert_eq!(desk.done(), ["Click Refresh Metrics"]);
+}
+
+#[tokio::test]
+async fn what_the_window_does_not_show_is_not_called_done() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    let mac = hands(&me, "job").await;
+    // The stand-in window does not change for a scroll.
+    assert_eq!(mac.act("job", Move::Scroll { down: true }, who(true)).await, Ok(Done::Unconfirmed));
+    assert_eq!(desk.done().len(), 1);
+}
+
+#[tokio::test]
+async fn a_step_does_nothing_once_the_run_ended_hover_is_off_or_the_window_changed() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    desk.presses.store(true, SeqCst);
+    let mac = hands(&me, "job").await;
+    assert!(mac.act("job", REFRESH, who(false)).await.unwrap_err().contains("run has ended"));
+    *desk.title.lock().unwrap() = "Another".into();
+    assert!(mac.act("job", REFRESH, who(true)).await.unwrap_err().contains("changed"));
+    me.post("/api/hover/off", json!({})).await;
+    assert!(!mac.ready());
+    assert!(mac.act("job", REFRESH, who(true)).await.unwrap_err().contains("Hover is off"));
+    assert!(mac.look("job").await.is_err());
+    assert!(desk.done().is_empty());
+}
+
+#[tokio::test]
+async fn showing_where_from_a_chat_touches_nothing() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    let mac = hands(&me, "job").await;
+    mac.show("job", 2, "Send is here").unwrap();
+    assert_eq!(*desk.pointed.lock().unwrap(), ["Send is here"]);
+    assert!(desk.done().is_empty());
 }

@@ -93,7 +93,8 @@ function agentForm(spec,edit,schedule) {
     <p class="dialog-hint">Instructions and rules are passed to a configured local chat model. Built-in local tools use their own fixed operations.</p>
     <div class="stack"><strong>What it can use</strong><div class="field-row">${tools.map(t=>checkbox('tools',h(t),!spec.tools||spec.tools.includes(t),t)).join('')}
       ${checkbox('tools','Browser',!!spec.tools?.includes('Browser'),'Browser')}
-      ${checkbox('tools','Change files on this Mac, with your approval',!!spec.tools?.includes('Computer'),'Computer')}</div>
+      ${checkbox('tools','Change files on this Mac, with your approval',!!spec.tools?.includes('Computer'),'Computer')}
+      ${checkbox('tools','Use other apps on this Mac, asking before each step',!!spec.tools?.includes('Mac'),'Mac')}</div>
       <small>Browser reads public text from websites enabled on this server, only when you request it with /browse.</small></div>
     ${lead?'':briefingFields(spec)}
     ${schedule?proposal(schedule):''}
@@ -135,7 +136,7 @@ on('agent-details',id=>{
     ${[['Instructions',a.instructions],['Rules',a.rules],
       ['Stops and asks before',(a.stops||[]).filter(stop=>stop.on).map(stop=>stop.text).join('\n')],
       ['Apps',(a.apps||[]).map(use=>use.name+' · '+(levels.find(([key])=>key===use.access)?.[1]||use.access)).join('\n')],
-      ['Reads first',(a.references||[]).map(id=>get(id)?.name||'A removed or private page').join('\n')],['Tools',a.tools.map(t=>t==='Computer'?'Change files on this Mac':t).join(', ')],['Model',a.model],['Reports to',a.reports],['Owner',a.owner],['Sharing',a.scope==='workspace'?'Workspace':'Just me']].filter(([,v])=>v).map(([label,v])=>`<div><small>${label}</small><p class="prewrap">${h(v)}</p></div>`).join('')}
+      ['Reads first',(a.references||[]).map(id=>get(id)?.name||'A removed or private page').join('\n')],['Tools',a.tools.map(t=>t==='Computer'?'Change files on this Mac':t==='Mac'?'Use other apps on this Mac':t).join(', ')],['Model',a.model],['Reports to',a.reports],['Owner',a.owner],['Sharing',a.scope==='workspace'?'Workspace':'Just me']].filter(([,v])=>v).map(([label,v])=>`<div><small>${label}</small><p class="prewrap">${h(v)}</p></div>`).join('')}
     ${mine(a)&&!a.lead?button('Share a copy','agent-share',a.id,'btn'):''}
     ${imported?button('Import summary','import-summary',imported.id,'btn'):''}
     ${mine(a)?button('History','history',a.id,'btn'):''}

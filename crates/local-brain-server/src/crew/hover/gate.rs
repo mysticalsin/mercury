@@ -19,6 +19,8 @@ use regex::Regex;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crew_core::mac_tools::{NEVER, never};
+
 use super::places::{self, PRIVATE};
 
 const STOPPED: &str = "Stopped. Nothing was done.";
@@ -140,6 +142,34 @@ fn short(text: &str, most: usize) -> String {
     }
 }
 
+impl Shown {
+    pub fn window(&self) -> &WindowInfo {
+        &self.window
+    }
+
+    /// The text of the fields in the window.
+    pub fn typed(&self) -> &[String] {
+        &self.values.2
+    }
+
+    /// Whether anything read is different now.
+    pub fn differs(&self, now: &Shown) -> bool {
+        !self.same_window(now)
+            || self.focused != now.focused
+            || self.text != now.text
+            || self.values != now.values
+            || self.targets != now.targets
+    }
+}
+
+/// How the one approved effect is carried out, where it is not by the mouse and keyboard.
+pub enum Way {
+    /// The control's own press.
+    Press,
+    /// An option of a pop-up list.
+    Choose(String),
+}
+
 /// A yes to Hover's own card, which covers the one action it showed.
 pub struct Grant {
     pub label: String,
@@ -161,6 +191,8 @@ pub struct Shared {
     pub lock: OnceLock<Arc<Interlock>>,
     asking: Mutex<Option<Asking>>,
     pub grant: Mutex<Option<Grant>>,
+    /// Set for one step of a chat, and taken by it.
+    way: Mutex<Option<Way>>,
     /// The window as last read.
     pub seen: Mutex<Option<Shown>>,
     /// Runs once, right after a yes, so that a test can use the mouse at that moment.
@@ -184,6 +216,7 @@ impl Shared {
             lock: OnceLock::new(),
             asking: Mutex::default(),
             grant: Mutex::default(),
+            way: Mutex::default(),
             seen: Mutex::default(),
             #[cfg(test)]
             after_yes: Mutex::default(),
@@ -222,6 +255,17 @@ impl Shared {
         let asked = open.take().expect("checked");
         let fresh = asked.since.elapsed() < self.timing.approval;
         Some(fresh && asked.answer.send(allow).is_ok())
+    }
+
+    /// The person said yes to this very step on a card of a chat: the action as `shown` had it,
+    /// and bringing its window to the front and scrolling in it.
+    pub fn allow(&self, action: &Action, way: Option<Way>, shown: Shown) {
+        let pid = shown.window.pid;
+        self.allowed.lock().expect("allowed").extend([("front", pid), ("scroll", pid)]);
+        let details = format!("{}\n{}", action.description(), shown.window.app);
+        let label = Redactor::default().display(&action.label());
+        *self.grant.lock().expect("grant") = Some(Grant { label, details, at: Instant::now(), shown });
+        *self.way.lock().expect("way") = way;
     }
 
     fn take_grant(&self, label: &str, description: &str, app: &str) -> Option<Shown> {
@@ -432,7 +476,7 @@ impl Gate {
         Ok(frame)
     }
 
-    fn look(&self, pixels: bool) -> Result<(Frame, Shown)> {
+    pub fn look(&self, pixels: bool) -> Result<(Frame, Shown)> {
         let (app, document, focused) = self.admit()?;
         // The window that would be read is settled before anything in it is.
         let top = self.inner.top_window()?;
@@ -617,6 +661,9 @@ impl Gate {
             _ => "",
         }
         .to_string();
+        // Also for Enter and Space on the control that has the keyboard.
+        let named = if matches!(action.gesture, Gesture::Click | Gesture::Double) { target.label.as_str() } else { "" };
+        let _ = named;
         self.may_press(&pressed)?;
         let clipboard = if paste { Some(self.plain_clipboard()?) } else { None };
         let shown = match granted {
@@ -634,6 +681,7 @@ impl Gate {
             }
         };
         let gesture = match &action.gesture {
+            Gesture::Click if matches!(*self.shared.way.lock().expect("way"), Some(Way::Choose(_))) => "choose",
             Gesture::Click => "click",
             Gesture::Double => "double click",
             Gesture::Type { .. } => "typing",
@@ -651,7 +699,43 @@ impl Gate {
             let now = self.plain_clipboard()?;
             ensure!(now.change == held.change && now.text == held.text, OUTDATED);
         }
-        self.inner.dispatch(window, action, lock, ticket)
+        let way = self.shared.way.lock().expect("way").take();
+        // A control's own press is preferred: the person's pointer stays where it is.
+        let way = way.or_else(|| {
+            (action.gesture == Gesture::Click && self.inner.pressable(window, target)).then_some(Way::Press)
+        });
+        match way {
+            Some(way) => {
+                ensure!(lock.live(ticket), STOPPED);
+                match way {
+                    Way::Press => self.inner.press(window, target),
+                    Way::Choose(option) => self.inner.choose(window, target, &option),
+                }
+            }
+            None => self.inner.dispatch(window, action, lock, ticket),
+        }
+    }
+
+    /// An item of the menu bar, after a yes on a card of a chat, in the window that card showed.
+    pub fn menu_step(&self, shown: &Shown, path: &[String], lock: &Interlock, ticket: u64) -> Result<()> {
+        self.on()?;
+        ensure!(!path.iter().any(|name| never(name)), NEVER);
+        let app = self.admit_window(&shown.window)?;
+        ensure!(shown.same_window(&self.steady(&shown.window, lock, ticket)?), OUTDATED);
+        self.may_press(path.last().map_or("", String::as_str))?;
+        self.acted(&app.app, "menu", &path.join(" > "))?;
+        ensure!(lock.live(ticket), STOPPED);
+        self.inner.menu(&shown.window, path)
+    }
+
+    /// Opens an app after a yes on a card of a chat.
+    pub fn open_step(&self, app: &str, lock: &Interlock, ticket: u64) -> Result<()> {
+        self.on()?;
+        places::may_open(app)?;
+        ensure!(!never(app), NEVER);
+        self.acted(app, "open app", app)?;
+        ensure!(lock.live(ticket), STOPPED);
+        self.inner.open_app(app)
     }
 }
 
@@ -687,6 +771,9 @@ impl DesktopDriver for Gate {
     }
     fn has_app_loop(&self) -> bool {
         self.inner.has_app_loop()
+    }
+    fn unpoint(&self) {
+        self.inner.unpoint()
     }
     fn observe(&self, pixels: bool) -> Result<Frame> {
         self.on()?;
@@ -806,6 +893,7 @@ impl DesktopDriver for Gate {
     }
     fn window_action(&self, action: &str, display: Option<u32>) -> Result<String> {
         self.on()?;
+        ensure!(!never(action) && !action.contains("close") && !action.contains("quit"), NEVER);
         let mark = self.mark();
         self.rested(mark)?;
         let shown = self.look(false)?.1;
@@ -1104,6 +1192,24 @@ mod tests {
         other.gesture = Gesture::Type { text: "send the money".into(), submit: true };
         assert!(rig.send(&window(), &other).contains("ran out of time"));
         assert!(rig.record.done.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn destroying_and_quitting_are_refused_whatever_was_said_yes_to() {
+        for label in ["Empty Trash", "Empty Bin", "Erase", "Delete Immediately", "Quit TextEdit", "Force Quit", "Vider la corbeille"] {
+            let rig = rig();
+            for gesture in [Gesture::Click, Gesture::Double] {
+                let action = Action { gesture, target: button(label) };
+                rig.yes(&action);
+                assert_eq!(rig.send(&window(), &action), NEVER, "{label}");
+            }
+            // Return on that control is the same press.
+            *rig.record.focused.lock().unwrap() = format!("AXButton|{label}");
+            let enter = Action { gesture: Gesture::Enter, target: button("window") };
+            rig.yes(&enter);
+            assert_eq!(rig.send(&window(), &enter), NEVER, "{label}");
+            assert!(rig.record.done.lock().unwrap().is_empty());
+        }
     }
 
     #[test]

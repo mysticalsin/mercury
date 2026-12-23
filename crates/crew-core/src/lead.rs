@@ -973,7 +973,11 @@ impl Card<'_> {
 }
 
 fn abilities(agent: &Entry) -> String {
-    let shown = |tool: String| if tool == "Computer" { "Change files on this Mac".into() } else { tool };
+    let shown = |tool: String| match tool.as_str() {
+        "Computer" => "Change files on this Mac".into(),
+        "Mac" => "Use other apps on this Mac".into(),
+        _ => tool,
+    };
     agent.strings("tools").into_iter().map(shown).collect::<Vec<_>>().join(", ")
 }
 

@@ -12,6 +12,7 @@ use regex::Regex;
 pub const PRIVATE: &str = "Hover never reads or controls password managers, private browser windows, Notes or Mercury itself.";
 pub const SECRET: &str = "Hover never types into password, code or card fields.";
 const TERMINAL: &str = "Hover never reads or types into a terminal, a script editor or a code editor with a terminal in it.";
+const SECURITY: &str = "Hover never reads or controls login windows or the security settings of the Mac.";
 const UNKNOWN: &str = "Hover cannot tell what this app is, so nothing was read.";
 pub const BANKING: &str = "Hover never reads or controls banking, payment or brokerage apps and pages.";
 
@@ -29,6 +30,20 @@ const SETTINGS: &str = "com.apple.systempreferences";
 /// The passwords pane of System Settings, in English, French, Portuguese and Spanish.
 static PASSWORD_PANE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\s*(?:passwords?|mots? de passe|senhas?|palavras?.passe|contrase[nñ]as?)\b").expect("pattern")
+});
+/// Windows of macOS itself that ask for a password or guard the Mac.
+static SECURITY_BUNDLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^com\.apple\.(?:securityagent|loginwindow|localauthentication\.|coreautha|screensaver)")
+        .expect("pattern")
+});
+/// The panes of System Settings that guard the Mac, in English, French, Portuguese and Spanish.
+static SECURITY_PANE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)privacy|security|touch ?id|lock screen|login|users (?:&|and) groups|passcode|firewall|filevault|",
+        r"confidentialit[eé]|s[eé]curit[eé]|verrouillage|utilisateurs|ouverture de session|",
+        r"privacidade|seguran[cç]a|tela de bloqueio|usu[aá]rios|privacidad|seguridad|pantalla bloqueada|usuarios",
+    ))
+    .expect("pattern")
 });
 /// Names of the same places, for apps that are asked for by name.
 static PRIVATE_NAME: LazyLock<Regex> = LazyLock::new(|| {
@@ -215,7 +230,10 @@ pub fn admit(app: &AppIdentity, title: &str) -> Result<()> {
         PRIVATE
     );
     ensure!(!BANK_BUNDLE.is_match(&app.bundle), BANKING);
-    ensure!(!(app.bundle.eq_ignore_ascii_case(SETTINGS) && PASSWORD_PANE.is_match(title)), PRIVATE);
+    ensure!(!SECURITY_BUNDLE.is_match(&app.bundle), SECURITY);
+    let settings = app.bundle.eq_ignore_ascii_case(SETTINGS);
+    ensure!(!(settings && PASSWORD_PANE.is_match(title)), PRIVATE);
+    ensure!(!(settings && SECURITY_PANE.is_match(title)), SECURITY);
     if is_browser(app) {
         ensure!(
             KNOWN_BROWSER.is_match(&app.bundle) || WEB_APP.is_match(&app.bundle),
@@ -333,6 +351,17 @@ mod tests {
         for bundle in ["com.apple.TextEdit", "com.axosoft.gitkraken", "com.example.databank"] {
             assert!(admit(&app(bundle), "Home").is_ok(), "{bundle}");
         }
+    }
+
+    #[test]
+    fn login_windows_and_security_panes_are_not_read() {
+        for bundle in ["com.apple.SecurityAgent", "com.apple.loginwindow", "com.apple.LocalAuthentication.UIAgent"] {
+            assert!(admit(&app(bundle), "").is_err(), "{bundle}");
+        }
+        for title in ["Privacy & Security", "Touch ID & Password", "Users & Groups", "Confidentialité et sécurité"] {
+            assert!(admit(&app(SETTINGS), title).is_err(), "{title}");
+        }
+        assert!(admit(&app(SETTINGS), "Appearance").is_ok());
     }
 
     #[test]

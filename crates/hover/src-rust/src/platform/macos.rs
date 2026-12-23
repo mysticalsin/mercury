@@ -11,6 +11,13 @@ use std::{
 
 extern "C" {
     fn rd_release_capture();
+fn rd_pressable(pid: i32, x: f64, y: f64, w: f64, h: f64) -> bool;
+fn rd_press(pid: i32, x: f64, y: f64, w: f64, h: f64) -> bool;
+fn rd_choose(pid: i32, x: f64, y: f64, w: f64, h: f64, option: *const c_char) -> bool;
+fn rd_menu(pid: i32, path: *const c_char) -> bool;
+fn rd_point(x: f64, y: f64, caption: *const c_char);
+fn rd_unpoint();
+fn rd_pointer(x: *mut f64, y: *mut f64) -> bool;
     fn rd_launch_info(expected_browser: u32) -> *mut c_char;
     fn rd_browser_page(read_links: bool, display: u32) -> *mut c_char;
     fn rd_chrome_close_target(
@@ -1081,6 +1088,40 @@ impl DesktopDriver for Native {
             return Ok(Some("Toggled dark mode.".into()));
         }
         Ok(None)
+    }
+    fn pressable(&self, window: &WindowInfo, target: &Target) -> bool {
+        let Rect { x, y, w, h } = target.rect;
+        unsafe { rd_pressable(window.pid as i32, x, y, w, h) }
+    }
+    fn press(&self, window: &WindowInfo, target: &Target) -> Result<()> {
+        let Rect { x, y, w, h } = target.rect;
+        ensure!(unsafe { rd_press(window.pid as i32, x, y, w, h) }, "The app did not take the press.");
+        Ok(())
+    }
+    fn choose(&self, window: &WindowInfo, target: &Target, option: &str) -> Result<()> {
+        let Rect { x, y, w, h } = target.rect;
+        let option = std::ffi::CString::new(option)?;
+        let done = unsafe { rd_choose(window.pid as i32, x, y, w, h, option.as_ptr()) };
+        ensure!(done, "That list has no option with those words.");
+        Ok(())
+    }
+    fn menu(&self, window: &WindowInfo, path: &[String]) -> Result<()> {
+        let path = std::ffi::CString::new(path.join("\n"))?;
+        ensure!(unsafe { rd_menu(window.pid as i32, path.as_ptr()) }, "The app has no menu item with those words.");
+        Ok(())
+    }
+    fn point(&self, at: Rect, caption: &str) -> Result<()> {
+        let (x, y) = at.center();
+        let caption = std::ffi::CString::new(caption.replace('\0', ""))?;
+        unsafe { rd_point(x, y, caption.as_ptr()) };
+        Ok(())
+    }
+    fn unpoint(&self) {
+        unsafe { rd_unpoint() }
+    }
+    fn pointer(&self) -> Option<(f64, f64)> {
+        let (mut x, mut y) = (0., 0.);
+        unsafe { rd_pointer(&mut x, &mut y) }.then_some((x, y))
     }
     fn dispatch(&self, win: &WindowInfo, action: &Action, lock: &Interlock, t: u64) -> Result<()> {
         let check = || -> Result<()> {

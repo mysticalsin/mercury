@@ -93,6 +93,9 @@ function dismissible(job){
 }
 function describeActivity(j){
   if(j.status==='failed')return j.result.slice(0,100)
+  // What was last done on this Mac, ticked only where the window showed it.
+  const mac=j.ended&&j.steps.findLast(step=>step.tool==='Mac')
+  if(mac)return mac.text.slice(0,100)
   if(j.wait==='approval'||j.wait==='draft'){
     const body=j.proposal?.text?.trim()
     return [j.question||'Review request',body?.slice(0,64)].filter(Boolean).join(' · ')

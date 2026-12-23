@@ -68,6 +68,8 @@ pub struct Config {
     pub commands: bool,
     /// The agents' own browser windows. Set once by a host that has them.
     pub browser: std::sync::OnceLock<crate::browser_tools::Browser>,
+    /// The other apps of this Mac. Set once by a host that can reach them.
+    pub mac: std::sync::OnceLock<crate::mac_tools::Hands>,
     /// The words each running reply has so far, and when they were last written down.
     pub partial: Mutex<HashMap<String, (String, i64)>>,
 }

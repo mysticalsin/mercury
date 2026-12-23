@@ -103,6 +103,10 @@ fn sends(verb: &str, done: &str) -> Effect {
 
 /// `name` is the tool's name and `input` what will be sent.
 pub fn effect(name: &str, input: &Value) -> Effect {
+    // A step on this Mac is allowed one at a time, and a plan is only shown.
+    if name.starts_with("mac_") {
+        return if name == "mac_plan" { whole("Start", "Started") } else { whole("One time", "Done") };
+    }
     if let Some((method, path)) = request(input) {
         return requested(method, path, input);
     }

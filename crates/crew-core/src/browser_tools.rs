@@ -343,7 +343,7 @@ fn card_digits(text: &str) -> bool {
     })
 }
 
-fn secret_text(text: &str) -> bool {
+pub(crate) fn secret_text(text: &str) -> bool {
     static IBAN: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b").expect("iban"));
     card_digits(text) || IBAN.is_match(text) || scrub_secrets(text).redacted_count > 0
