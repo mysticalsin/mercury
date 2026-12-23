@@ -108,12 +108,12 @@ impl<'a> Keys<'a> {
     pub fn open(&self, note: &str, field: &str, blob: &str) -> Result<Vec<u8>, String> {
         if !is_bound(blob) {
             let (salt, nonce, mut ciphertext) = parts(blob, PREFIX, 1)?;
-            return opened(&self.key(&salt, ITERATIONS)?, nonce, Aad::from(AAD_BYTES), &mut ciphertext);
+            return opened(&*self.key(&salt, ITERATIONS)?, nonce, Aad::from(AAD_BYTES), &mut ciphertext);
         }
         let iterations = blob.trim().split(':').nth(1).and_then(|n| n.parse::<u32>().ok()).filter(|n| (BOUND_ITERATIONS..=MOST_ITERATIONS).contains(n));
         let iterations = iterations.ok_or("The encrypted text in this file is damaged.")?;
         let (salt, nonce, mut ciphertext) = parts(blob, BOUND_PREFIX, 2)?;
-        opened(&self.key(&salt, iterations)?, nonce, Aad::from(bound_to(iterations, &salt, note, field)), &mut ciphertext)
+        opened(&*self.key(&salt, iterations)?, nonce, Aad::from(bound_to(iterations, &salt, note, field)), &mut ciphertext)
     }
 }
 
