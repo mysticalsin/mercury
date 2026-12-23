@@ -78,6 +78,7 @@ pub mod schedule_review;
 pub mod schedules;
 pub mod settings;
 pub mod shared_brain;
+pub mod sign_in;
 pub mod site_policy;
 pub mod site_reader;
 pub mod sites;

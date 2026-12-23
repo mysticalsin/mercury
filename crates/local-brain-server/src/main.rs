@@ -6,11 +6,13 @@
 //! - `local-brain init`    : Create a vault in any folder
 //! - `local-brain connect` : 1-click auto-configure Claude Desktop, Claude Code, Cursor, or Windsurf
 //! - `local-brain doctor`  : Inspect vault health, unlinked mentions, and detected MCP / local LLM status
+//! - `local-brain admin`   : Accounts of a server: first owner, links, people and sessions
 
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use crew_core::brain_mcp::BrainServer;
+use local_brain_server::admin;
 use local_brain_server::crew::launch::{self, Mercury};
 use mcp_server::connect::{detect_clients, install_client_config};
 use workspace_core::WorkspaceVault;
@@ -72,6 +74,8 @@ enum Commands {
     },
     /// Print vault diagnostics, detected MCP clients, and local Ollama / LM Studio availability
     Doctor,
+    /// Accounts of a server you run: first owner, links, people and sessions
+    Admin(admin::Admin),
 }
 
 fn current_binary_path() -> String {
@@ -106,6 +110,12 @@ async fn main() -> launch::Outcome {
         Commands::Crew(flags) => {
             log_to_stderr();
             launch::run(flags, vault).await?;
+        }
+        Commands::Admin(task) => {
+            if let Err(why) = admin::run(task) {
+                eprintln!("{why}");
+                std::process::exit(1);
+            }
         }
         Commands::Mcp => {
             // Never log to stdout in stdio MCP mode!
