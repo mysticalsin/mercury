@@ -1,6 +1,26 @@
 # Third-Party Open-Source Notices
 
-Rain Local Brain builds cleanly on open standards and MIT/Apache-2.0 ecosystems:
+This file says what Mercury takes from others. The full list of every Rust crate and npm package with its
+licence and licence texts is [apps/desktop/public/licences.txt](apps/desktop/public/licences.txt). The app shows it
+under Settings, About, Licences. `scripts/licences.py` makes it from the lock files and the sources, and CI fails
+on an unknown or a forbidden licence. Each release also carries a CycloneDX component list.
+
+Licences allowed without a new decision: MIT, MIT-0, Apache-2.0 (also with the LLVM exception), BSD-2-Clause,
+BSD-3-Clause, ISC, Zlib, 0BSD, Unlicense, CC0-1.0, BSL-1.0, Unicode-3.0, CDLA-Permissive-2.0, OFL-1.1,
+BlueOak-1.0.0, CC-BY-4.0 and MPL-2.0. MPL-2.0 asks that changes to its own files are published. The MPL-2.0 crates
+are `cssparser`, `cssparser-macros`, `dtoa-short`, `option-ext` and `selectors`, used unchanged.
+
+## Code inside other packages
+
+- **whisper.cpp and ggml** (MIT, The ggml authors), built into the app from the `whisper-rs-sys` crate
+- **SQLite** (public domain), built into the app from the `libsqlite3-sys` crate
+
+## Models downloaded on request
+
+These are not part of the app. Mercury downloads one only after a person asks for it.
+
+- **Whisper speech models** from `huggingface.co/ggerganov/whisper.cpp` (OpenAI Whisper, published under MIT)
+- **potion-base-8M** search model from `huggingface.co/minishlab/potion-base-8M` (MIT)
 
 ## Noura (`lobbystack/noura`)
 - **Repository:** https://github.com/lobbystack/noura
@@ -14,8 +34,8 @@ Rain Local Brain builds cleanly on open standards and MIT/Apache-2.0 ecosystems:
 ## hover (`promptadvisers/hover`)
 - **Repository:** https://github.com/promptadvisers/hover, version 0.9.0, commit `b25bccc`
 - **License:** MIT License, Copyright (c) 2026 Prompt Advisers. Full text in `crates/hover/LICENSE`
-- **Used for:** voice, desktop control, research, studio and workflows (`crates/hover`)
-- **Shipped with its interface:** Geist, Geist Mono and Newsreader fonts (SIL Open Font License 1.1), Phosphor icons (MIT), and the npm packages listed in `crates/hover/package-lock.json`. The interface build bundles their licence texts
+- **In Mercury:** the Rust and Objective-C engine in `crates/hover/src-rust`. Hover's own interface, its fonts, its
+  icons and its npm packages are in this repository but are not built into Mercury
 - **Not included:** the Firecrawl logo
 
 ## Lucide icons

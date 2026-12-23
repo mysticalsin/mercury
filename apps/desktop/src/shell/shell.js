@@ -24,7 +24,8 @@ export const mindViews={
 export const settingsMap={
   'You':{profile:'Profile',appearance:'Appearance',notifications:'Notifications',devices:'Devices',privacy:'Privacy'},
   'Agents':{mercury:'Mercury',hover:'Hover',notch:'Notch',plans:'Plans and keys',run:'How agents run',connected:'Connected agents',dock:'Agent dock'},
-  'Workspace':{workspace:'Workspace',billing:'Billing',connections:'Connections'}
+  'Workspace':{workspace:'Workspace',billing:'Billing',connections:'Connections'},
+  'Mercury':{about:'About'}
 }
 const defaultAccent={Graphite:'#f5f5f4',Dusk:'#c0b7f2',Light:'#242424',Harbor:'#a4c2ec',Umber:'#ece0d0'}
 export function applyTheme(prefs) {
@@ -136,7 +137,13 @@ on('status',(_,el)=>{
 })
 on('profile',(_,el)=>menu(el,`<small>${h(s.ws.actor)}</small>${row('UserRound','Profile','go','settings/profile')}${row('Palette','Appearance','go','settings/appearance')}${row('Laptop','Agent dock','go','settings/dock')}${row('CircleHelp','Keyboard shortcuts','shortcuts')}`,{above:true}))
 on('support',()=>{
-  dialog('Report a bug',`<p class="dialog-hint">Mercury cannot send reports yet. Save yours as a text file and share it yourself. Nothing is sent.</p>${field('subject','What went wrong?','','required')}${area('summary','Steps to reproduce','','required rows="5"')}${footer('Download report')}`,{submit:({subject,summary})=>download('local-report.txt',subject+'\n\n'+summary)})
+  dialog('Report a bug',`<p class="dialog-hint">Mercury cannot send reports yet. Save yours as a text file and share it yourself. Nothing is sent.</p>${field('subject','What went wrong?','','required')}${area('summary','Steps to reproduce','','required rows="5"')}<div class="line"><small class="fill">Log files for whoever helps you</small>${button('Save diagnostics…','diagnostics','','quiet')}</div>${footer('Download report')}`,{submit:({subject,summary})=>download('local-report.txt',subject+'\n\n'+summary)})
+})
+on('diagnostics',async ()=>{
+  const {files}=await api('diagnostics')
+  dialog('Save diagnostics',`<p class="dialog-hint">These files go into one zip on this computer. Nothing is sent. The logs say when something went wrong and where in Mercury’s code, not what you wrote. Look inside before you share it.</p>
+    <div class="stack">${files.map(f=>`<div class="line"><span class="fill">${h(f.name)}</span><small>${Math.max(1,Math.ceil(f.size/1024))} KB</small></div>`).join('')}</div>
+    <footer class="form-end">${button('Cancel','dismiss','','quiet')}<a class="primary" href="/api/diagnostics.zip" download>Save zip</a></footer>`,{form:false})
 })
 function searchable(q) {
   const targets=[

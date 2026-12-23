@@ -73,12 +73,7 @@ pub fn storage() -> String {
 }
 
 pub fn run() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    local_brain_server::diagnostics::start(std::io::stdout);
     tracing::info!("storage:\n{}", storage());
     let mut context = context();
     // Before any plugin starts: single instance goes by the identifier.

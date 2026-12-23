@@ -42,7 +42,7 @@ macro_rules! features {
 }
 
 features! {
-    apps, backups, brain_client, computer, files, folders, people, tools, web,
+    apps, backups, brain_client, computer, diagnostics, files, folders, people, tools, web,
 }
 
 pub struct Inner {

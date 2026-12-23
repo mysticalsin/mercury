@@ -10,6 +10,7 @@ pub mod cloud_sync;
 pub mod crew;
 mod connect_routes;
 pub mod custom_mcp;
+pub mod diagnostics;
 pub mod enterprise;
 pub mod llm;
 pub mod oauth;

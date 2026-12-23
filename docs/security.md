@@ -1,0 +1,120 @@
+# Security
+
+For IT and security teams. Outside addresses are in [outbound.md](outbound.md).
+
+## Two rules to set first
+
+1. **Require FileVault.** Mercury does not encrypt your notes, chats or files. Disk encryption is what protects them
+   on a lost or stolen Mac.
+2. **One person per Mac**, or at least one macOS account per person. Mercury has no password of its own. Whoever uses
+   the macOS account, and any program running under it, can read its files.
+
+## What is stored where
+
+Everything is on the Mac, unless a person connects something ([outbound.md](outbound.md)).
+
+| Place | What |
+|---|---|
+| `~/Mercury`, or the folder the person chose | Notes, meetings, tasks, attachments and templates as plain files. In `.rain/`: settings, older versions, trash |
+| `~/Library/Application Support/dev.rain.mercury` | `workspace.sqlite` (agents, chats, uploaded files, pages, settings), its backups, meeting recordings, speech and search models, Hover's history, app connections, logs |
+| macOS Keychain, items named `dev.rain.mercury` | Model keys, account and department tokens. Where an app connection cannot use the Keychain, its secret is encrypted with a key kept on this Mac |
+| Folders macOS keeps for the app | Window data and the cookies of agent browser windows |
+
+If the notes folder is in iCloud Drive, OneDrive or another synced folder, that service gets a copy of it.
+
+## Encrypted and not encrypted
+
+- **Encrypted:** keys and tokens (Keychain), and notes a person locks.
+- **Not encrypted by Mercury:** everything else, including the database, its backups, recordings, exports kept for
+  download and logs.
+
+## Locked notes and their limits
+
+A person locks a note with a passphrase of 12 characters or more. The text and attachments are encrypted with
+AES-256-GCM, the key derived with PBKDF2-SHA256 in 600,000 rounds. There is no recovery without the passphrase.
+
+- The folder, department, category, author, dates and pin stay readable.
+- Older backups, copies made elsewhere (sync services, Finder copies) and text already copied into other files can
+  still hold what was readable. Mercury names the files it finds and changes none of them.
+- Locked text is left out of search and is not given to agents or outside AI apps.
+- Locking a note is the only lock. Mercury itself does not ask for a password or Touch ID when it opens. Lock the
+  screen of the Mac.
+
+Details: [FOLDERS.md](rebuild/FOLDERS.md).
+
+## Approvals
+
+What an agent may do depends on its setting. New agents ask first.
+
+| Agent setting | Reading | Writing | High risk (sending, commands, changing files) |
+|---|---|---|---|
+| Read only | runs | refused | refused |
+| Ask me first | runs | asks | asks |
+| Just do it | runs | runs | asks, unless the person saved an exact always-allow rule |
+
+Shared rooms and shared agents never exceed "Ask me first". An approval runs exactly what was shown. Approved
+commands, file changes and app sends wait 5 seconds with Undo. Text from websites, messages, files and tools is
+checked for instructions before a model sees it. That check can miss things, so read what you approve.
+
+## Agent commands and the sandbox
+
+An agent has no commands until a person ticks "Computer" for it. Each command is shown first and runs under macOS
+`sandbox-exec`. It can write only the folder on the card, the agent's own folder and a temporary folder. In the home
+folder it can read only those and common developer tool folders. It gets no Keychain, no Apple events, cannot open
+apps and cannot reach Mercury's own port.
+
+Limits: **the network stays open to a command.** System files and other places outside the home folder stay readable.
+A program that detaches itself is not ended by Stop. A project can run its own code later (`Makefile`,
+`package.json`, hooks). The full list is in [CONTRACTS.md](rebuild/CONTRACTS.md).
+
+## Hover
+
+Hover controls other apps. It is off until the person turns it on, asks before every click and keystroke, and
+refuses password managers, private browser windows and banking pages it knows. No such list is complete. See
+[HOVER.md](rebuild/HOVER.md).
+
+## The app itself
+
+- The interface talks to a server inside the app on `127.0.0.1` only. Each start makes a new token, and every
+  request needs it.
+- Releases are signed with a Developer ID, notarized by Apple and built with the hardened runtime. Each release has
+  `SHA256SUMS.txt` and a CycloneDX component list.
+- It does **not** run in the Apple App Sandbox: it works with folders and apps the person chooses.
+- There is no automatic update. Someone has to install new versions.
+
+| Entitlement | Why |
+|---|---|
+| `com.apple.security.device.audio-input` | Microphone, for dictation and meeting recordings |
+| `com.apple.security.automation.apple-events` | Hover changes a setting such as dark mode through System Events, after a yes |
+
+macOS permissions, all optional and asked by macOS: Microphone, Screen Recording (sound of other apps in a meeting,
+and Hover), Accessibility (Hover and pointing at elements), Full Disk Access (reading Notes, Messages and Reminders
+once connected). Web views may load plain `http` pages so that agent browser windows can open them.
+
+Another AI app on the Mac can read notes and add to them if the person connects it (MCP). Treat that app as having
+the notes.
+
+## Logs and diagnostics
+
+`logs/` in the application support folder keeps 7 days, at most 512 KB a day. A line says when, how serious and
+where in the source code. It does not hold the words of a message, so no note text, keys or addresses. A crash is
+recorded as version and place. "Report a bug", then "Save diagnostics", lists the files and saves them as a zip.
+Nothing is sent.
+
+## Backups
+
+Mercury copies its database when it starts, at most once a day, and before an update or a restore, and keeps 5 of
+each kind beside it. Restore under Settings, Privacy. These are on the same disk. Use Time Machine or your own backup
+for the two folders above. Keychain items are not in a copy of those folders.
+
+## Deletion
+
+- A note: delete it, then "Delete for good" in the trash.
+- The account: Settings, Privacy, "Delete account". It removes the profile, private chats, files and agents from the
+  database and its backups, erases Hover's data and disconnects the apps under Settings, Connections. It does **not**
+  remove the notes folder, downloaded copies, recordings, logs, account sign-ins made under Mercury mind, Connections
+  (disconnect those there first) or anything at an outside service.
+- Everything: turn off "open at login", quit Mercury, then delete the app, the notes folder,
+  `~/Library/Application Support/dev.rain.mercury`, the folders named `dev.rain.mercury` under `~/Library/WebKit` and
+  `~/Library/Caches`, and the Keychain items named `dev.rain.mercury`. Remove Mercury's access at each connected
+  vendor.

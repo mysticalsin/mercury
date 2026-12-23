@@ -7,6 +7,7 @@ mod apps;
 mod backups;
 mod brain_client;
 mod computer;
+mod diagnostics;
 mod events;
 mod exports;
 mod files;
