@@ -132,6 +132,12 @@ impl WorkspaceVault {
         Err(FormatError::Conflict(format!("The note is locked, but this is still readable: {}.", left.join("; "))))
     }
 
+    /// Whether a lock of `before`, the note as it was, wrote the locked note. Told by its file,
+    /// which was renamed or now says so.
+    pub fn lock_happened(&self, before: &NoteItem) -> bool {
+        self.read_text(&before.path).map_or(true, |raw| fm_bool(&split_frontmatter(&raw).0, "locked") == Some(true))
+    }
+
     /// A deletion that stopped half way has moved the file to the trash and left it named on
     /// the note: it is not on the note any more.
     fn finish_deletions(&self, note: &mut NoteItem) {
@@ -270,12 +276,14 @@ impl WorkspaceVault {
         match written {
             Ok(saved) => {
                 self.settle(&at, &record);
-                Ok((self.note(&saved.id)?, self.still_open(&saved.id)))
+                let locked = self.landed(&record).unwrap_or(saved);
+                let left = self.still_open(&locked.id);
+                Ok((locked, left))
             }
             // The locked text may be on disk although a later step failed: then the record stays
             // for the next start.
-            Err(error) if self.note(&record.after).is_ok_and(|n| n.locked) => {
-                let readable = self.still_open(&record.after).join(", ");
+            Err(error) if self.landed(&record).is_some() => {
+                let readable = self.landed(&record).map(|n| self.still_open(&n.id)).unwrap_or_default().join(", ");
                 Err(FormatError::Conflict(format!("The note is locked, but Mercury could not finish: {error}. Until it can, these stay readable: {readable}.")))
             }
             Err(error) => {
@@ -294,13 +302,23 @@ impl WorkspaceVault {
     /// [`Self::unlock_note`], with what a person has to be told: what stays readable or sealed,
     /// and why a note of an earlier version could not be sealed.
     pub fn unlock_saying(&self, id: &str, passphrase: &str, keep: bool) -> Result<(NoteItem, Option<String>)> {
+        self.saying(id, passphrase, keep, false)
+    }
+
+    /// Takes the lock off although some of its files cannot be opened, for a person who was told
+    /// which and gives them up. What is left of them stays, sealed.
+    pub fn unlock_losing(&self, id: &str, passphrase: &str) -> Result<(NoteItem, Option<String>)> {
+        self.saying(id, passphrase, true, true)
+    }
+
+    fn saying(&self, id: &str, passphrase: &str, keep: bool, losing: bool) -> Result<(NoteItem, Option<String>)> {
         let mut why = None;
-        let note = self.opened(id, passphrase, keep, &mut why)?;
+        let note = self.opened(id, passphrase, keep, losing, &mut why)?;
         let warning = [self.lock_warning(&note.id), why].into_iter().flatten().collect::<Vec<_>>().join(" ");
         Ok((note, Some(warning).filter(|w| !w.is_empty())))
     }
 
-    fn opened(&self, id: &str, passphrase: &str, keep: bool, why: &mut Option<String>) -> Result<NoteItem> {
+    fn opened(&self, id: &str, passphrase: &str, keep: bool, losing: bool, why: &mut Option<String>) -> Result<NoteItem> {
         let _lock = self.lock()?;
         let mut note = self.note(id)?;
         if !note.locked {
@@ -379,27 +397,50 @@ impl WorkspaceVault {
         let mut contents = Vec::new();
         for file in &note.attachments {
             let ours = file.path.ends_with(&format!("/{}.locked", file.id));
-            let raw = match self.read_file(&file.path, "attachment") {
+            let raw = match self.read_unlinked(&file.path) {
                 Ok(raw) => Some(raw),
                 Err(error) if file.path.ends_with(".locked") => return Err(error),
                 Err(_) => None,
             };
             // Sealed or not is told by the content. A file the lock named that no longer looks
             // sealed is a damaged one.
+            // The installed version took a file whose own name ends so for a sealed one, and moved
+            // it in clear.
+            let named_so = hidden.as_ref().is_some_and(|h| h.files.iter().any(|(own, was)| *own == file.id && was.path.ends_with(".locked")));
+            // Each with whether it was sealed in the first form.
             contents.push(match raw {
                 Some(raw) if is_sealed(&raw) => {
                     let text = std::str::from_utf8(&raw).unwrap_or_default();
-                    Some(keys.open(&bound, &format!("file/{}", file.id), text).ok().map(|content| (sha(&raw), content)))
+                    let first = !is_bound(text);
+                    Some(keys.open(&bound, &format!("file/{}", file.id), text).ok().map(|content| (sha(&raw), content, first)))
                 }
+                Some(raw) if named_so && !raw.starts_with(b"rain-lock-v") => Some(Some((sha(&raw), raw, false))),
                 _ => ours.then_some(None),
             });
         }
+        // The record that could open a file later goes with the lock, so it stays until the
+        // person gives that file up.
+        let unopened: Vec<&str> = open.attachments.iter().zip(&contents).filter(|(_, content)| matches!(content, Some(None))).map(|(file, _)| file.name.as_str()).collect();
+        if !losing && !unopened.is_empty() {
+            return Err(FormatError::Conflict(format!(
+                "These files could not be opened: {}. They may still be arriving from another computer, so try again later. The note stays locked.",
+                unopened.join(", ")
+            )));
+        }
         // Deleted files are opened too, unless another note is still locked with the same record
         // of them: then they stay sealed for that one.
-        let kept_by_another = self.load_notes().iter().any(|n| n.path != note.path && n.locked && n.sealed_meta == note.sealed_meta);
+        // Without a record of its own, a copy is known by the same encrypted text.
+        let kept_by_another = self.load_notes().iter().any(|n| {
+            let same = match &note.sealed_meta {
+                Some(meta) => n.sealed_meta.as_ref() == Some(meta),
+                None => n.encrypted_blob == note.encrypted_blob,
+            };
+            n.path != note.path && n.locked && same
+        });
         let owners = [locked_id.clone(), fm_str(&written, "id").unwrap_or_default(), bound.clone()];
         let turns = match &hidden {
-            Some(hidden) if !kept_by_another => self.open_trashed(&owners, &open_id, &hidden.files, &keys, &bound, !is_bound(&blob))?,
+            Some(hidden) if !kept_by_another => self.open_trashed(&owners, &open_id, &hidden.files, &keys, &bound)?,
+            None if !is_bound(&blob) && !kept_by_another => self.open_trashed(&owners, &open_id, &[], &keys, &bound)?,
             _ => Vec::new(),
         };
         let mut record = Record {
@@ -417,13 +458,14 @@ impl WorkspaceVault {
             let current = file.path.clone();
             *file = was.unwrap_or(shown).clone();
             let Some(content) = content else { continue };
+            let first = content.as_ref().is_some_and(|content| content.2);
             file.path = match was {
                 // An earlier version kept the name of what it had sealed with its ending.
-                Some(was) if !is_bound(&blob) => was.path.trim_end_matches(".locked").to_string(),
+                Some(was) if first => was.path.trim_end_matches(".locked").to_string(),
                 Some(was) => was.path.clone(),
                 None => current.strip_suffix(".locked").unwrap_or(&current).to_string(),
             };
-            let Some((sealed_sha, content)) = content else {
+            let Some((sealed_sha, content, _)) = content else {
                 // One damaged file does not keep the note locked.
                 file.name += STILL_LOCKED;
                 file.path = current;
@@ -533,7 +575,7 @@ impl WorkspaceVault {
             {
                 (file.name, file.mime) = (was.name, was.mime);
             }
-            let content = self.read_file(&file.path, "attachment")?;
+            let content = self.read_unlinked(&file.path)?;
             if !is_sealed(&content) {
                 return Ok((file, content));
             }
@@ -544,7 +586,7 @@ impl WorkspaceVault {
         if file.name.ends_with(STILL_LOCKED) && file.path.ends_with(".locked") {
             return Err(FormatError::Unavailable("This file could not be unlocked with the passphrase of the note. It is damaged or incomplete.".into()));
         }
-        let content = self.read_file(&file.path, "attachment")?;
+        let content = self.read_unlinked(&file.path)?;
         Ok((file, content))
     }
 }

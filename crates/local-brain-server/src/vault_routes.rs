@@ -203,6 +203,9 @@ struct Passphrase {
     /// Take the lock off for good, instead of only showing the text once.
     #[serde(default)]
     persist_unlocked: bool,
+    /// Take it off although files of it cannot be opened, which the person was told and accepted.
+    #[serde(default)]
+    without_damaged: bool,
 }
 
 async fn lock_note(State(app): App, Path(id): Path<String>, Json(with): Json<Passphrase>) -> Answer {
@@ -211,17 +214,26 @@ async fn lock_note(State(app): App, Path(id): Path<String>, Json(with): Json<Pas
         let before = v.note(&id)?;
         let locked = v.lock_note(&id, &with.passphrase);
         // A step after the note was written locked may fail. Its conversations are hidden then too.
-        if locked.is_ok() || v.note(&id).map_or(true, |n| n.locked) {
-            let locked_but = |why: String| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, format!("The note is locked, but {why}"));
-            hide_locked(v.root(), &before).map_err(locked_but)?;
-            runs.note_locks_changed().map_err(locked_but)?;
+        let happened = locked.is_ok() || v.lock_happened(&before);
+        // Named after the conversations were cleared, so that only what really stays is listed.
+        let mut copies = None;
+        if happened {
+            let hidden = hide_locked(v.root(), &before).and_then(|()| runs.note_locks_changed());
+            copies = v.copies_left(&before);
+            if let Err(why) = hidden {
+                let copies = copies.unwrap_or_default();
+                return Err(Fault::new(StatusCode::INTERNAL_SERVER_ERROR, format!("The note is locked, but {why} {copies}")));
+            }
         }
-        let note = locked?;
+        let note = match (locked, &copies) {
+            (Ok(note), _) => note,
+            (Err(error), Some(copies)) => return Err(FormatError::Conflict(format!("{error} {copies}")).into()),
+            (Err(error), None) => return Err(error.into()),
+        };
         let note_id = json!(id);
         let act = Act { kind: "lock", arguments: Some(&note_id), outcome: "locked", ..Act::default() };
         actions::noted(v.root(), &act);
-        // Named after the conversations were cleared, so that only what really stays is listed.
-        Ok(Json(json!({ "ok": true, "note": note, "warning": v.copies_left(&before) })))
+        Ok(Json(json!({ "ok": true, "note": note, "warning": copies })))
     })
     .await
 }
@@ -238,7 +250,11 @@ async fn unlock_note(State(app): App, Path(id): Path<String>, Json(with): Json<P
     app.work(move |v| {
         // The warning names what is left sealed, or readable where an earlier version's note
         // could not be sealed, and why.
-        let (note, warning) = v.unlock_saying(&id, &with.passphrase, with.persist_unlocked).map_err(refused)?;
+        let opened = match with.persist_unlocked && with.without_damaged {
+            true => v.unlock_losing(&id, &with.passphrase),
+            false => v.unlock_saying(&id, &with.passphrase, with.persist_unlocked),
+        };
+        let (note, warning) = opened.map_err(refused)?;
         let how = if with.persist_unlocked { "lock removed" } else { "shown once" };
         let note_id = json!(id);
         let act = Act { kind: "unlock", arguments: Some(&note_id), outcome: how, ..Act::default() };

@@ -270,6 +270,8 @@ impl WorkspaceVault {
         let folder = if note.path.starts_with("Notes/") { note.folder.as_str() } else { places::ROOT };
         note.path = places::new_note(&self.root, folder, &note.title);
         for file in &mut note.attachments {
+            // Refuses a link before the copy below would follow it.
+            self.read_unlinked(&file.path)?;
             let from = safe_join(&self.root, &file.path)?;
             let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             file.path = format!("Attachments/{}/{name}", safe_filename(&note.id, "note"));

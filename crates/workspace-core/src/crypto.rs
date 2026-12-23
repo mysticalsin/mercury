@@ -117,8 +117,11 @@ impl<'a> Keys<'a> {
     }
 }
 
-/// Salt, nonce and ciphertext, which follow the first `skip` fields.
-fn parts(blob: &str, prefix: &str, skip: usize) -> Result<(Vec<u8>, [u8; NONCE_LEN], Vec<u8>), String> {
+/// Salt, nonce and ciphertext.
+type Parts = (Vec<u8>, [u8; NONCE_LEN], Vec<u8>);
+
+/// The parts of a blob, which follow the first `skip` fields.
+fn parts(blob: &str, prefix: &str, skip: usize) -> Result<Parts, String> {
     let parts: Vec<&str> = blob.trim().split(':').collect();
     if parts.len() != skip + 3 || parts[0] != prefix {
         return Err("The encrypted text in this file is damaged.".into());

@@ -1331,6 +1331,26 @@ describe("Mercury section", () => {
       await waitFor(() => expect(host.say).toHaveBeenCalledWith(expect.stringContaining("was not kept")));
     });
 
+    it("removes a lock without a file only once the person gives it up", async () => {
+      stored = { ...note, locked: true, body: "[Locked Note]" };
+      const error = "These files could not be opened: a.txt. The note stays locked.";
+      answer({
+        "POST /api/notes/note-dora/unlock": (init) =>
+          JSON.parse(String(init?.body)).withoutDamaged
+            ? { ok: true, note: { ...note, locked: false } }
+            : new Response(JSON.stringify({ error }), { status: 409, headers: { "Content-Type": "application/json" } }),
+      });
+      open("notes");
+      fireEvent.click(await screen.findByTestId("lb-unlock-note-btn"));
+      fireEvent.change(screen.getByPlaceholderText(/Passphrase/), { target: { value: "open sesame now" } });
+      expect(screen.queryByRole("checkbox", { name: /give up these files/ })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("checkbox", { name: /Remove lock permanently/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+      fireEvent.click(await screen.findByRole("checkbox", { name: /give up these files/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+      await waitFor(() => expect(sent("/api/notes/note-dora/unlock")[1]).toMatchObject({ withoutDamaged: true }));
+    });
+
     it("keeps the window open to name the copies a lock left readable", async () => {
       const warning = "Readable copies remain in the vault, which Mercury does not change: Notes/Plan 2.md.";
       answer({ "POST /api/notes/note-dora/lock": () => ({ ok: true, note: { ...note, locked: true }, warning }) });

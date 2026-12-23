@@ -346,7 +346,15 @@ fn progress_file(vault: &WorkspaceVault, id: &str) -> PathBuf {
 
 fn load_progress(vault: &WorkspaceVault, id: &str) -> std::result::Result<Progress, FormatError> {
     let identity = vault.identity()?;
-    let saved: Option<Progress> = fs::read(progress_file(vault, id)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let file = progress_file(vault, id);
+    // Only a file that is not there means nothing was synced. Anything else is said, or every
+    // item would be read and copied again.
+    let unread = |why: &str| FormatError::Unavailable(format!("The record of what was synced cannot be read, {}. {why}", file.display()));
+    let saved: Option<Progress> = match fs::read(&file) {
+        Ok(content) => Some(serde_json::from_slice(&content).map_err(|_| unread("It is damaged. Remove it to read the app again."))?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(unread(&e.to_string())),
+    };
     Ok(saved.filter(|p| p.vault == identity).unwrap_or(Progress { vault: identity, ..Default::default() }))
 }
 
