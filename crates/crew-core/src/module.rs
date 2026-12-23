@@ -273,6 +273,7 @@ pub static MODULES: &[&Module] = &[
     #[cfg(test)]
     &crate::hook_tests::MODULE,
     &crate::page_chats::MODULE,
+    &crate::page_folders::MODULE,
     &crate::statements::MODULE,
     &crate::note_requests::MODULE,
     &crate::room_requests::MODULE,

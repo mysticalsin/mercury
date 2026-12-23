@@ -1,13 +1,16 @@
 import {signalDraft} from './companion.js'
 import {ValidationError} from './validation.js'
-import {s,all,get,mine,who,action,afterDraw,lead,mainThread,navigate,draft} from './state.js'
+import {s,all,get,mine,who,action,afterDraw,lead,mainThread,navigate,draft,path} from './state.js'
 import {scopeLabel,readRecord,readAudience,wireAudience,audience} from './records.js'
-import {resource} from './api.js'
+import {resource,api,download} from './api.js'
 import {icon} from './icons.js'
 import {makerName,fileIcons,libraryFiles} from './artifacts.js'
 import {prose,focusComposer} from './conversation.js'
 import {$,$$,h,ib,on,button,fire,field,checkbox,area,rev,date,clock,row,menu,dialog,dismiss,footer,confirmAction,disabled,guard,toast} from './ui.js'
 import {hasPreview,activateDocument} from './document-view.js'
+import {newPage,tableSource,documentSource} from './page-tools.js'
+import {editable} from './page-view.js'
+import {readTable,parseCsv,exportRows,writeCsv} from './sheet.js'
 import {renderPage,activatePage,pageHelp} from './pages.js'
 
 function sequence(f) {
@@ -27,7 +30,7 @@ function previewBody(f) {
     case 'Images': return `<img class="file-image" src="${src}" alt="${h(f.name)}">`
     case 'Video': return `<video controls playsinline preload="metadata" src="${src}" aria-label="${h(f.name)}"></video>`
     case 'Audio': return `<audio controls preload="metadata" src="${src}" aria-label="${h(f.name)}"></audio>`
-    case 'Pages': return renderPage(f.text)
+    case 'Pages': return f.table?readTable(f.text,f.table):renderPage(f.text)
     case 'Drafts': return f.mail?`<article class="page-text">
       <h3>${h(f.mail.subject)}</h3><p>To · ${h(f.mail.to.join(', '))}</p>${f.mail.cc.length?`<p>Cc · ${h(f.mail.cc.join(', '))}</p>`:''}
       <small>Stored locally · Not sent</small><hr><p class="prewrap">${h(f.text)}</p></article>`:`<article class="page-text">${prose(f.text)}</article>`
@@ -35,7 +38,7 @@ function previewBody(f) {
   }
 }
 const saveLink=(f,fmt,label)=>`<a class="btn" download href="${resource(s.ws.id,f.id,fmt,false)}">${icon('Download',15)}${label}</a>`
-export function toolbar(f){
+export function toolbar(f,here=false){
   const edit=mine(f)
   const page=f.type==='Pages'
   const scope=edit&&page&&!f.room?button(icon(f.scope==='workspace'?'UsersRound':'Lock',14)+h(scopeLabel(f))+icon('ChevronDown',13),'file-sharing',f.id,'btn'):`<span class="pill">${h(scopeLabel(f))}</span>`
@@ -43,7 +46,12 @@ export function toolbar(f){
   const edited=edit&&page&&f.lastEdit?`<span class="page-edited flex">Edited by ${h(agent?.name||get(f.lastEdit.job)?.agentName||'agent')}
     ${button('Undo','undo-page',[f.id,f.version,f.lastEdit.revision].join('|'),'link')}</span>`:''
   return `<div class="flex wrap file-tools">${scope}${edited}
-    ${f.folderId?button(icon('Folder',14)+'Synced file','go','brain/folder/'+f.folderId,'btn'):edit?button(icon('Pencil',14)+(f.uploaded?'Rename':'Edit'),'file-editor',f.id,'btn'):`<span class="pill">Read-only</span>`}
+    ${f.folderId?button(icon('Folder',14)+'Synced file','go','brain/folder/'+f.folderId,'btn'):
+      !edit?`<span class="pill">Read-only</span>`:here?'':button(icon('Pencil',14)+(f.uploaded?'Rename':'Edit'),'file-editor',f.id,'btn')}
+    ${edit&&page?button(f.template?'Remove from templates':'Save as template','template-toggle',f.id,'quiet'):''}
+    ${page?button(icon('Folder',14)+'Move to folder','page-move',f.id,'quiet','aria-haspopup="menu"'):''}
+    ${edit&&tableSource(f)?button('Make an editable table','make-table',f.id,'btn'):''}
+    ${edit&&documentSource(f)?button('Make an editable page','make-document',f.id,'btn'):''}
     ${edit&&f.type==='Drafts'?button(f.mail?'Copy body to a page':'Save as page','file-promote',f.id,'btn'):''}
     ${edit?button('Earlier versions','history',f.id,'quiet'):''}
     <div class="fill"></div>${page?button('Export'+icon('ChevronDown',14),'file-export',f.id,'btn'):saveLink(f,'original',f.mail?'Download .eml':'Download')}
@@ -69,10 +77,10 @@ function renderPreview(f){
     <div class="preview-frame" tabindex="0" data-record="${f.id}" data-ver="${f.version}">${previewBody(f)}</div>
     <footer class="flex wrap">${adjacent(-1,'ChevronLeft','Previous file')}${pos>=0?`<small>${pos+1} of ${list.length}</small>`:''}${adjacent(1,'ChevronRight','Next file')}
       <div class="fill"></div>
-      ${f.uploaded && !f.folderCopy && mine(f) && !['Video','Audio'].includes(f.type)?button('Add to Brain','source-file',f.id,'quiet'):''}
+      ${f.uploaded && !f.folderCopy && mine(f) && !['Video','Audio','Other'].includes(f.type)?button('Add to Brain','source-file',f.id,'quiet'):''}
       ${thread && job?button(icon('MessageCircle')+'From '+h(maker),'job',job.id,'btn'):''}
       ${f.type==='Pages'&&mine(f)&&!f.room?button(icon('MessagesSquare')+'Page chat','open-page',f.id,'btn'):
-        ask?button('Ask '+h(assistant.name),'ask-file',f.id,'btn'):''}
+        ask&&f.type!=='Other'?button('Ask '+h(assistant.name),'ask-file',f.id,'btn'):''}
     </footer>`,{form:false,width:996,cls:'file-preview'})
   const media=$('video,audio,img',box)
   if(media) {
@@ -121,8 +129,13 @@ on('ask-file',key=>{
   navigate('agents/'+agent.id)
   requestAnimationFrame(()=>focusComposer(thread.id))
 })
+on('table-export',async key=>{
+  const f=await api(path()+'/item/'+encodeURIComponent(key))
+  download(f.name.toLowerCase().endsWith('.csv')?f.name:f.name+'.csv',writeCsv(exportRows(parseCsv(f.text))),'text/csv')
+})
 on('file-export', (key,el)=>{
   const f=get(key)
+  if(f.table)return menu(el,row('Download','CSV, values only','table-export',key),{width:210,label:'Export'})
   menu(el,[['md','Markdown'],['txt','Plain text'],['pdf','PDF'],['docx','Word']].map(([fmt,label])=>saveLink(f,fmt,label)).join(''),{width:186,label:'Export'})
 })
 on('file-copy',key=>{
@@ -178,4 +191,13 @@ function editor(f,type){
       if(s.page!=='pages'||s.id!==updated.id)await fire('preview',updated.id)
     }})
 }
-on('file-editor',key=>get(key)?readRecord(key,f=>editor(f,f.type)):editor({},key||'Pages'))
+on('file-editor',key=>{
+  const f=get(key)
+  if(!f)return key&&key!=='Pages'?editor({},key):newPage()
+  // Only the whole record says whether a page is one to write in: slides keep their source editor.
+  return readRecord(key,found=>{
+    if(editable(found))return navigate('pages/'+found.id)
+    if(found.table)throw new ValidationError('This table can only be read here.')
+    return editor(found,found.type)
+  })
+})

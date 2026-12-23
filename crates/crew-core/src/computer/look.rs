@@ -67,7 +67,7 @@ const PRIVATE: [&str; 22] = [
     "Library/Group Containers",
 ];
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     digest(&SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 

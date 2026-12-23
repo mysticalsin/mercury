@@ -338,7 +338,8 @@ const README: &str = "# Your Mercury export\n\nA private copy of your own record
     | `workspaces/<id>/files/` | Your uploaded files and the pages you made | The app for that kind of file |\n\
     | `left-out.md` | Only there if a file was too large or could not be read: its name, size and reason | Any text \
     editor |\n\n\
-    Files and Markdown can include text from other people and websites. Look before you open links or run anything.\n";
+    Files and Markdown can include text from other people and websites. Look before you open links or run anything. \
+    The CSV copy of a table keeps each formula as text, so a spreadsheet does not run it.\n";
 
 pub fn pack(store: &Store, owner: &str, limit: u64, stopped: &AtomicBool) -> std::result::Result<Packed, Halt> {
     let file = tempfile::tempfile().map_err(disk)?;

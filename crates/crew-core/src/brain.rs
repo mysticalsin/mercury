@@ -76,6 +76,7 @@ pub fn add(ctx: &Ctx, input: Add, job: Option<&Entry>) -> Result<Entry> {
             && item.text("agent") == audience.agent;
         valid(item.has("uploaded") && same, "The document and memory must have the same audience.")?;
         valid(!item.has("folderId"), "Use the existing folder source.")?;
+        valid(item.text("type") != "Other", "Mercury only keeps this kind of file, so the Brain cannot read it.")?;
         if !input.folder.is_empty() && !item.has("folderCopy") {
             item.set("folderCopy", true);
             ctx.save(&mut item)?;

@@ -28,9 +28,13 @@ function commandCard(c) {
   </section>`
 }
 
+// Documents and pictures. Source code and build files stay where they are.
+const KEPT=/\.(md|markdown|txt|csv|tsv|html?|rtf|svg)$/i
+
 function changeCard(c) {
   return `<div class="flex wrap" role="status"><span>${c.status==='done'?'Changed':'Put back'} <code dir="auto">${h(c.target)}</code></span>
-    ${c.status==='done'?button('Undo change','undo-change',c.id,'btn'):''}</div>`
+    ${c.status==='done'?button('Undo change','undo-change',c.id,'btn'):''}
+    ${c.status!=='done'||!KEPT.test(c.target)?'':get(c.kept)?button('Open in Files','preview',c.kept,'btn'):button('Keep in Files','keep-change',c.id,'btn')}</div>`
 }
 
 export const commandCards=j=>all('command').filter(c=>c.job===j.id && mine(c)).map(commandCard).join('')+
@@ -49,6 +53,7 @@ export function allowedScripts() {
 
 on('undo-send',id=>action('job.undo',{id}))
 on('undo-change',id=>action('change.undo',{id}))
+on('keep-change',id=>action('change.keep',{id}))
 on('stop-command',id=>action('command.stop',{id}))
 on('leave-command',id=>action('command.leave',{id}))
 on('forget-allowance',id=>action('allowance.remove',{id}))

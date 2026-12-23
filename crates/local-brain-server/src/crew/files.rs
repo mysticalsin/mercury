@@ -22,7 +22,7 @@ use tokio::time::timeout;
 use super::people::public;
 use super::{Body, CrewState, Part, Reply};
 
-const LARGEST: usize = 50_000_000;
+const LARGEST: usize = 100_000_000;
 
 /// Large documents take memory many times their size, so only two are read at a time.
 static READERS: Semaphore = Semaphore::const_new(2);
@@ -89,7 +89,7 @@ async fn received(mut form: Multipart) -> Result<(String, Vec<u8>, Upload)> {
                 let name = field.file_name().unwrap_or("File").to_string();
                 let mut data = Vec::new();
                 while let Some(part) = field.chunk().await.map_err(broken)? {
-                    valid(data.len() + part.len() <= LARGEST, "Choose a nonempty file up to 50 MB.")?;
+                    valid(data.len() + part.len() <= LARGEST, "Choose a nonempty file up to 100 MB.")?;
                     data.extend_from_slice(&part);
                 }
                 file = Some((name, data));
@@ -234,6 +234,9 @@ struct Place {
     version: i64,
     #[serde(default)]
     index: usize,
+    /// A sheet's worked-out values in place of its formulas.
+    #[serde(default)]
+    values: bool,
 }
 
 async fn preview(
@@ -244,7 +247,7 @@ async fn preview(
     let (space, id) = (wid.clone(), key.clone());
     let (file, data) = state.view(space, move |ctx| previews::source(ctx, &id, p.version)).await?;
     let reading = reader().await?;
-    let view = state.run(move |_| previews::preview(&file, &data, p.index)).await?;
+    let view = state.run(move |_| previews::read(&file, &data, p.index, !p.values)).await?;
     drop(reading);
     // Reading the document can outlive the person's access to it.
     state.view(wid, move |ctx| ctx.at(&key, "artifact", p.version)).await?;

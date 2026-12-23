@@ -7,6 +7,8 @@ import {icon,face} from './icons.js'
 import {messages,composer,focusComposer} from './conversation.js'
 import {toolbar} from './preview.js'
 import {renderPage,activatePage} from './pages.js'
+import {pageSurface,editable} from './page-view.js'
+import {readTable} from './sheet.js'
 import {frame} from './shell.js'
 import {$,h,on,fire,ib,button,empty,menu,row,rev,disabled,toast,confirmAction} from './ui.js'
 
@@ -14,6 +16,9 @@ const key=f=>f.workspace+'|'+f.id+'|'+f.version
 const threadFor=f=>all('thread').find(t=>t.type==='page'&&t.page===f.id&&mine(t))
 const inPage=f=>s.ws?.id===f.workspace && s.page==='pages' && s.id===f.id
 let loaded=null
+// A page being written in stays on screen while a newer version of it is checked.
+const held=f=>!!loaded?.surface&&loaded.page===f.workspace+'|'+f.id
+const shown=f=>!!loaded&&(loaded.key===key(f)||held(f))
 
 function discussion(file){
   const t=threadFor(file)
@@ -38,31 +43,35 @@ function discussion(file){
 }
 
 function reader(f) {
-  const content=loaded?.key===key(f)?loaded:null
+  const content=shown(f)?loaded:null
   if(content?.error)return empty('FileText','Couldn’t open the page',h(content.error),button('Retry','retry-page',f.id,'btn'))
   if(!content?.element)return '<div class="load" role="status">Opening page…</div>'
   return '<div data-page-here></div>'
 }
 export function pageChat(){
   const f=get(s.id)
-  if(f?.kind!=='artifact'||f.type!=='Pages'||f.room)return frame('',empty('Lock','Page unavailable','Check this workspace and your access.',button('Artifacts','go','artifacts','btn')))
+  if(f?.kind!=='artifact'||f.type!=='Pages')return frame('',empty('Lock','Page unavailable','Check this workspace and your access.',button('Artifacts','go','artifacts','btn')))
   const chat=discussion(f)
   const content=`<section class="page-document" aria-label="Page">
     <div class="chat-title">${ib('ChevronLeft','Back to Artifacts','go','artifacts')}${icon('FileText',18)}<h2 class="clip">${h(f.name)}</h2>
       <div class="fill"></div><small>Version ${f.version}</small>
       ${chat?button('Chat','page-switch','talk','btn page-switch'):
-        mine(f)?threadFor(f)?'<small>Page chat unavailable</small>':button('Page chat','open-page',f.id,'btn'):''}</div>
-    ${toolbar(f)}
+        mine(f)&&!f.room?threadFor(f)?'<small>Page chat unavailable</small>':button('Page chat','open-page',f.id,'btn'):''}</div>
+    ${toolbar(f,held(f))}
     ${reader(f)}
   </section>${chat}`
   return frame('',content,'page-reader'+(chat?' with-discussion':'')+(s.filters.talking===f.id?' show-discussion':''))
 }
 
-window.addEventListener('workspace-changing',()=>loaded=null)
+const release=()=>{
+  loaded?.surface?.destroy()
+  loaded=null
+}
+window.addEventListener('workspace-changing',release)
 afterDraw(()=>{
   const f=get(s.id)
-  if(!s.ws||!$('.page-reader')||!f){loaded=null;return}
-  if(loaded?.key===key(f)){
+  if(!s.ws||!$('.page-reader')||!f){release();return}
+  if(shown(f)){
     const replace=$('[data-page-here]')
     if(replace){
       // Preserve the slide, any playback controls and reader scroll while
@@ -72,10 +81,17 @@ afterDraw(()=>{
         loaded.ready=true
         activatePage(loaded.element)
       }
+      // Putting an element back on screen moves it to its top, so where it was is set again.
+      for(const [node,[top,left]] of loaded.scrolled){
+        if(node.isConnected){node.scrollTop=top;node.scrollLeft=left}
+      }
+      loaded.surface?.restore()
     }
+    if(loaded.key!==key(f))follow(f)
     return
   }
-  const request=loaded={key:key(f)}
+  loaded?.surface?.destroy()
+  const request=loaded={key:key(f),page:f.workspace+'|'+f.id,scrolled:new Map()}
   api(path()+'/item/'+encodeURIComponent(f.id)).then(async file=>{
     if(loaded!==request||!inPage(f))return
     if(key(file)!==request.key){
@@ -88,7 +104,13 @@ afterDraw(()=>{
     el.setAttribute('role','region')
     el.setAttribute('aria-label',file.name)
     el.tabIndex=0
-    el.innerHTML=renderPage(file.text)
+    el.addEventListener('scroll',event=>{
+      request.scrolled.set(event.target,[event.target.scrollTop,event.target.scrollLeft])
+    },true)
+    if(editable(file)){
+      request.surface=pageSurface(file)
+      el.append(request.surface.element)
+    }else el.innerHTML=file.table?readTable(file.text,file.table):renderPage(file.text)
     request.element=el
     draw()
   }).catch(error=>{
@@ -98,7 +120,29 @@ afterDraw(()=>{
     }
   })
 })
-on('retry-page',()=>{loaded=null;draw()})
+// The page on screen has a newer version. It is kept when its words are the ones being written on.
+async function follow(f) {
+  const request=loaded,wanted=key(f)
+  // A save draws again when it is done.
+  if(request.surface.saving()||request.following===wanted)return
+  request.following=wanted
+  try{
+    const file=await api(path()+'/item/'+encodeURIComponent(f.id))
+    if(loaded!==request||!inPage(f))return
+    if(request.surface.saving())request.following=''
+    else if(request.surface.adopt(file)){
+      request.key=key(file)
+      request.element.setAttribute('aria-label',file.name)
+    }else{
+      release()
+      draw()
+    }
+  }catch{
+    // Tried again at the next redraw.
+    request.following=''
+  }
+}
+on('retry-page',()=>{release();draw()})
 on('page-switch',key=>{
   s.filters.talking=key==='talk'?s.id:''
   draw()

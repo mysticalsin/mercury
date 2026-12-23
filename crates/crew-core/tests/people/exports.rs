@@ -90,6 +90,8 @@ fn zip_is_personal_across_workspaces_and_keeps_original_file_bytes() {
     denied(404, case.store.write(|db| exports::remove(db, OTHER, id)));
 
     let mut zip = case.archive(OWNER, id);
+    let readme = String::from_utf8(file(&mut zip, "README.md")).unwrap();
+    assert!(readme.contains("keeps each formula as text"), "{readme}");
     let all = combined(&mut zip);
     for hidden in ["Hidden by owner", "A private file", "Shared by another", "internal-worker-only"] {
         assert!(!all.contains(hidden), "{hidden}");

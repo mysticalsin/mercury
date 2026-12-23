@@ -1045,3 +1045,32 @@ fn git_data_without_a_git_name_is_never_changed() {
         assert!(d.told().contains("never") && !path.exists(), "{name}: {}", d.told());
     }
 }
+
+#[test]
+fn a_document_an_agent_wrote_is_kept_in_files_by_the_person_or_by_the_agent() {
+    let d = Desk::new("Just do it");
+    let report = d.folder().join("report.md");
+    let write = |text: &str| ("change_file", json!({"path": report, "text": text, "why": "To report"}));
+    let job = d.ask(write("# Report"));
+    d.approve(&job, "approve");
+    let change = d.c.items("change").remove(0);
+    let kept = d.c.act("change.keep", json!({"id": change.id})).unwrap();
+    assert_eq!((kept["name"].as_str(), kept["job"].as_str()), (Some("report.md"), Some(job.id.as_str())));
+    // Pressing it again makes no second copy.
+    assert_eq!(d.c.act("change.keep", json!({"id": change.id})).unwrap()["id"], kept["id"]);
+    assert_eq!(d.c.items("artifact").len(), 1);
+    assert_eq!(fs::read_to_string(&report).unwrap(), "# Report");
+
+    // The agent keeps its own words, and nothing it did not write.
+    let job = d.ask(("keep_file", json!({"path": d.folder().join("build.sh")})));
+    assert_eq!(job.text("status"), "completed");
+    assert!(d.told().contains("you wrote in this chat"), "{}", d.told());
+    fs::write(&report, "# Report\nsecret").unwrap();
+    d.ask(("keep_file", json!({"path": report})));
+    assert!(d.told().contains("changed or moved since"), "{}", d.told());
+    fs::write(&report, "# Report").unwrap();
+    d.c.sql("DELETE FROM entries WHERE kind=?1", ["artifact"]);
+    d.ask(("keep_file", json!({"path": report})));
+    assert!(d.told().contains("Kept a copy of report.md"), "{}", d.told());
+    assert_eq!(d.c.items("artifact").len(), 1);
+}
