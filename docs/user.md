@@ -33,8 +33,9 @@ they change anything.
 - **Mercury mind:** your notes, meetings, tasks, mind graph, automations and connections.
 - **Approvals:** when an agent wants to change or send something, read the card. It shows exactly what will
   happen. Say no if you are unsure. File changes and sends wait 5 seconds with Undo. Agents do not run commands.
-- **Something broke:** press the bug button. "Save diagnostics" makes a zip on your Mac to give to IT. Nothing is
-  sent by itself.
+- **Something broke, or you have an idea:** press the bug button. Choose what it is, write, and add screenshots by
+  paste, drop or file. Technical details are listed first and each can be left out. You get one file to save and
+  send yourself: Mercury sends nothing. "Save diagnostics" makes a zip of the log files for IT.
 
 ## Off until you turn it on
 
@@ -51,7 +52,18 @@ they change anything.
 
 The agent dock at the edge of the screen is on from the start. Turn it off under Settings, Agent dock.
 
+## Working with others
+
+- **Invitations** are open for seven days. Join, decline, or choose "Not now" to be asked again at the next start.
+  An invitation shows only when you are signed in with the address it was sent to.
+- **Touch ID:** before deleting a workspace or your account, exporting everything, changing roles, removing people,
+  and replacing or removing a stored key, the Mac app asks for Touch ID or your Mac's password if you last passed
+  more than ten minutes ago. The owner can switch this off under Settings, Privacy.
+
 ## Your data
+
+"Export everything" (Settings, Privacy) makes one zip. Its README explains every part. A file that is too large or
+cannot be read is left out and named in `left-out.md`.
 
 Notes are plain files in your Mercury folder. You can open them in Finder or Obsidian. What is stored, what is
 encrypted and how to delete it: [security.md](security.md).
