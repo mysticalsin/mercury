@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { beforeAll, beforeEach, expect, it } from "vitest";
-import { actions, open } from "./mac.ts";
+import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { actions, called, open } from "./mac.ts";
 
 const state = (more: object = {}) =>
   window.dispatchEvent(
@@ -67,4 +67,19 @@ it("offers to send or dismiss what was not sent, and to stop a request", async (
   expect(await press("Stop: Compare suppliers")).toEqual({ path: "talk/cancel", body: { run: "r1" } });
   window.dispatchEvent(new CustomEvent("talk-state", { detail: { live: false } }));
   expect(strip()).toBeNull();
+});
+
+it("sends the person to the chat to dictate, since this window has no message box", async () => {
+  const usual = globalThis.fetch;
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (url === "/api/talk/start") return Response.json({ detail: "No on-device model for this language." }, { status: 422 });
+    if (url === "/api/voice/models") return Response.json([{ id: "tiny", status: "installed" }]);
+    return usual(url, init);
+  });
+  const { talk } = await import("../shell/talk.js");
+  await talk();
+  expect(screen.queryByRole("button", { name: "Dictate instead" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Open the chat" }));
+  await waitFor(() => expect(called("show_main")).toEqual([{ route: "agents/mercury" }]));
+  vi.stubGlobal("fetch", usual);
 });

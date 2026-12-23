@@ -132,8 +132,8 @@ pub enum Signal {
     Test,
     /// The pointer entered or left the part of a floating window that shows something.
     Pointer { inside: bool, x: f64, y: f64 },
-    /// The quick-ask window opened and has the keyboard.
-    Asked,
+    /// The quick-ask window opened and has the keyboard. `key` when the talk key opened it.
+    Asked { key: bool },
     /// The person looks at Mercury, or no longer does.
     Front { front: bool },
     /// Displays were added, removed or changed.

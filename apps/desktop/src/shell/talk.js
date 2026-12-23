@@ -1,6 +1,6 @@
 // Talking with Mercury: the strip that shows a conversation, and its settings. The app hears, speaks
 // and decides what is sent. A window only shows where it stands and passes on what is pressed.
-import {can,view} from '../native.ts'
+import {can,view,showMain} from '../native.ts'
 import {floats,outside} from './native-host.js'
 import {api} from './api.js'
 import {s,lead,mainThread,afterDraw,draw,navigate} from './state.js'
@@ -78,14 +78,22 @@ export async function talk() {
 }
 /** Where this Mac cannot understand the language itself, the speech model it already has can still dictate. */
 async function refused(error,thread) {
+  // A rule that forbids talking forbids dictating too.
+  if(error.status===403)throw error
   const models=await api('voice/models').catch(()=>[])
   if(!Array.isArray(models)||!models.some(model=>model.status==='installed'))throw error
+  // Dictated words go into a message box, which the notch does not have.
+  const box=!floats||view==='ask'
   dialog('Talking is not available',`<p class="dialog-hint">${h(error.message)}</p>
-    <p>You can dictate a message with the speech model already on this Mac. Nothing is downloaded.</p>
-    <footer class="form-end">${button('Cancel','dismiss','','quiet')}${button('Dictate instead','talk-dictate',thread.id,'primary')}</footer>`,
+    <p>${box?'You can dictate a message':'The microphone button in the chat dictates a message'} with the speech model already on this Mac. Nothing is downloaded.</p>
+    <footer class="form-end">${button('Cancel','dismiss','','quiet')}${box?button('Dictate instead','talk-dictate',thread.id,'primary'):button('Open the chat','talk-chat','','primary')}</footer>`,
     {form:false,width:460})
 }
 on('talk-start',talk)
+on('talk-chat',()=>{
+  dismiss()
+  return showMain({route:'agents/'+lead().id})
+})
 on('talk-dictate',async id=>{
   dismiss()
   if(!floats)await navigate('agents/'+lead().id)

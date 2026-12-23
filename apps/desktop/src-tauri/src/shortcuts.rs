@@ -20,13 +20,13 @@ pub fn refused() -> Vec<String> {
 
 type Act = fn(&AppHandle) -> tauri::Result<()>;
 
-/// A second press during a conversation sends what was said. Otherwise the key opens quick ask, where
+/// A press during a conversation sends what was said, if anything was. Otherwise the key opens quick ask, where
 /// the interface starts listening when the person chose that.
 fn talk_or_ask(app: &AppHandle) -> tauri::Result<()> {
     if app.try_state::<Arc<Talk>>().is_some_and(|talk| talk.press()) {
         return Ok(());
     }
-    windows::toggle_ask(app)
+    windows::toggle_ask(app, true)
 }
 
 /// The interface writes `Meta` for the Command key.

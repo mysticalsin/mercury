@@ -70,7 +70,7 @@ pub async fn show_main(app: AppHandle, item: Option<String>, route: Option<Strin
 
 #[tauri::command]
 pub async fn toggle_ask(app: AppHandle) -> Reply {
-    on_main(&app, |app| windows::toggle_ask(app).map_err(text))?
+    on_main(&app, |app| windows::toggle_ask(app, false).map_err(text))?
 }
 
 /// Drops a sample card from the notch.

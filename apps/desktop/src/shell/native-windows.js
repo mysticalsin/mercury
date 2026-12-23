@@ -116,12 +116,13 @@ const windows={
   },
   ask:{
     pointer:point,
-    asked() {
+    asked({key}) {
       s.asked=Date.now()
       if(!s.ws)return
       draw()
       focusComposer(mainThread(lead().id)?.id,'ask')
-      if(s.ws.personal.talkStart==='Listening')return talk()
+      // The choice to listen is about the key. A menu opens the window to type in.
+      if(key&&s.ws.personal.talkStart==='Listening')return talk()
     }
   }
 }

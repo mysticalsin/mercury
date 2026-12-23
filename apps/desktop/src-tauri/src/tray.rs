@@ -144,7 +144,7 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 fn chosen(app: &AppHandle, id: &str) {
     match id.split_once(':').unwrap_or((id, "")) {
         ("open", _) => windows::show_main(app),
-        ("ask", _) => crate::report("quick ask", windows::toggle_ask(app)),
+        ("ask", _) => crate::report("quick ask", windows::toggle_ask(app, false)),
         // Forward, so that a refusal or a permission question is seen.
         ("talk", _) => tell(app, Signal::Talk),
         ("settings", _) => tell(app, Signal::Go { route: "settings".into() }),
