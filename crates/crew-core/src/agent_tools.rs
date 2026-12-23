@@ -247,7 +247,7 @@ impl<'a> Locks<'a> {
     }
 
     /// Whether `job` read a note that is locked. `None` when its vault is not the open one.
-    fn locked(&self, job: &Map<String, Value>) -> Option<bool> {
+    pub(crate) fn locked(&self, job: &Map<String, Value>) -> Option<bool> {
         let notes = job.get("notes").and_then(Value::as_array).filter(|notes| !notes.is_empty())?;
         let (open, locked) = self.open()?;
         if job.get("vault").and_then(Value::as_str).is_some_and(|vault| vault != open) {
@@ -264,7 +264,7 @@ impl<'a> Locks<'a> {
         if !self.locked(job).unwrap_or_else(recorded) {
             return;
         }
-        for key in ["result", "asked", "question"] {
+        for key in ["result", "asked", "question", "partial"] {
             if let Some(text) = job.get_mut(key).filter(|text| text.as_str().is_some_and(|t| !t.is_empty())) {
                 *text = WITHHELD.into();
             }

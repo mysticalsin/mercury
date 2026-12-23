@@ -23,23 +23,38 @@ pub(crate) fn key(name: &str) -> String {
 /// file written elsewhere, so `..` and hidden parts are dropped.
 pub(crate) fn folder(name: &str) -> String {
     let mut parts: Vec<&str> = name.split(['/', '\\']).map(|p| p.trim().trim_start_matches('.').trim()).filter(|p| !p.is_empty()).collect();
-    if parts.first().is_some_and(|p| p.eq_ignore_ascii_case(ROOT)) {
+    // `Notes/Notes` is a folder that is really called `Notes`, so it keeps both.
+    if parts.first().is_some_and(|p| p.eq_ignore_ascii_case(ROOT)) && !parts.get(1).is_some_and(|p| p.eq_ignore_ascii_case(ROOT)) {
         parts.remove(0);
     }
     if parts.is_empty() { ROOT.into() } else { parts.join("/") }
 }
 
-/// The names on disk of a folder, below `Notes`.
+/// The parts of a folder's name, below `Notes`.
 fn names(folder_name: &str) -> Vec<String> {
     let name = folder(folder_name);
     if name == ROOT {
         return Vec::new();
     }
-    name.split('/').map(|part| safe_filename(part, "Folder")).collect()
+    let mut parts: Vec<String> = name.split('/').map(String::from).collect();
+    if parts[0].eq_ignore_ascii_case(ROOT) {
+        parts.remove(0);
+    }
+    parts
 }
 
-fn same(a: &[impl AsRef<str>], b: &[impl AsRef<str>]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| key(a.as_ref()) == key(b.as_ref()))
+/// The folder that the directories `dirs` below `Notes` are.
+fn of_directories(dirs: &[&str]) -> String {
+    let under = dirs.first().is_some_and(|d| d.eq_ignore_ascii_case(ROOT));
+    folder(&format!("{}{}", if under { "Notes/" } else { "" }, dirs.join("/")))
+}
+
+/// Whether the directories `dirs` below `Notes` are the folder: under its own name, which a
+/// person may have given them in Finder, or under the name Mercury would have made for it.
+fn holds(dirs: &[&str], folder_name: &str) -> bool {
+    let parts = names(folder_name);
+    key(&of_directories(dirs)) == key(&folder(folder_name))
+        || (parts.len() == dirs.len() && parts.iter().zip(dirs).all(|(part, dir)| key(&safe_filename(part, "Folder")) == key(dir)))
 }
 
 /// The folder of a note read from `rel`, whose file says `written`. The disk wins: a file in a
@@ -52,9 +67,9 @@ pub(crate) fn folder_of(rel: &str, written: Option<String>) -> String {
     }
     let written = written.map(|w| folder(&w));
     match written {
-        Some(written) if dirs.is_empty() || same(&names(&written), dirs) => written,
+        Some(written) if dirs.is_empty() || holds(dirs, &written) => written,
         _ if dirs.is_empty() => ROOT.into(),
-        _ => dirs.join("/"),
+        _ => of_directories(dirs),
     }
 }
 
@@ -65,13 +80,19 @@ fn parent(rel: &str) -> &str {
 /// True when the file at `rel` is in the directory of `folder_name`. Only notes under `Notes` move.
 pub(crate) fn in_place(rel: &str, folder_name: &str) -> bool {
     let dirs: Vec<&str> = parent(rel).split('/').collect();
-    dirs[0] != ROOT || same(&names(folder_name), &dirs[1..])
+    dirs[0] != ROOT || holds(&dirs[1..], folder_name)
 }
 
 /// The directory of a folder, relative to the vault, spelled as the directories that are there.
 /// `None` when a link or a file is in the way.
 pub(crate) fn directory(root: &Path, folder_name: &str) -> Option<String> {
-    spelled(root, ROOT.into(), &names(folder_name))
+    // A directory that is there under the folder's own name is used. Only a new one is named safely.
+    let mut dir = ROOT.to_string();
+    for part in names(folder_name) {
+        let own = spelled(root, dir.clone(), &[part.as_str()])?;
+        dir = if root.join(&own).is_dir() { own } else { spelled(root, dir, &[safe_filename(&part, "Folder")])? };
+    }
+    Some(dir)
 }
 
 /// `dir` with `parts` below it, each spelled as what is there. `None` for a link or a file.

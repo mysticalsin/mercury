@@ -549,3 +549,26 @@ async fn tidy_folders_lists_moves_and_undoes() {
     assert_eq!(back["moved"].as_array().unwrap().len(), 1, "{back}");
     assert!(root.join("Notes/Old.md").exists() && !root.join("Notes/Work").exists());
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_lock_that_fails_at_a_late_step_still_clears_the_conversations() {
+    let mercury = Mercury::open().await;
+    let asked = mercury.post("/api/agent/ask", json!({ "prompt": "Remember that the harbour gate opens with zephyr-9988" })).await;
+    let note = mercury.save_draft(&asked).await;
+    mercury.post("/api/agent/ask", json!({ "prompt": "What opens the harbour gate?", "threadId": id(&asked["thread"]) })).await;
+    let vault = mercury.vault();
+    let file = vault.add_note_attachment(&note, "gate.txt", "text/plain", b"zephyr-9988").unwrap().1;
+    let file = vault.root().join(file.path);
+    let flag = |flag: &str| assert!(std::process::Command::new("chflags").arg(flag).arg(&file).status().unwrap().success());
+    // It can be read but not removed, which is found out after the note was written locked.
+    flag("uchg");
+    let (status, answer) = mercury.ask(Method::POST, &format!("/api/notes/{note}/lock"), json!({ "passphrase": "rain-mac-pass" })).await;
+    flag("nouchg");
+    assert!(status >= 400, "{status} {answer}");
+    assert!(vault.note(&note).unwrap().locked);
+    for chat in fs::read_dir(vault.root().join(".rain/chats")).unwrap() {
+        let text = fs::read_to_string(chat.unwrap().path()).unwrap();
+        assert!(!text.contains("zephyr-9988"), "{text}");
+    }
+}

@@ -62,8 +62,13 @@ pub(crate) async fn run(app: AppState) {
 
 pub(crate) async fn tick(app: &AppState, from: DateTime<Local>, to: DateTime<Local>) {
     let now = to.to_utc();
+    let runs = app.clone();
     let _ = app
         .work(move |v| {
+            // A lock can arrive from another computer, with nobody here to tell.
+            if let Err(why) = runs.note_locks_changed() {
+                tracing::warn!("Runs that read locked notes could not be checked: {why}");
+            }
             for outcome in orbs_runtime::run_schedules(v, from, to) {
                 if let Err(why) = outcome {
                     tracing::warn!("An automation did not run on its schedule: {why}");

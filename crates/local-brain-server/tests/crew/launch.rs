@@ -207,3 +207,17 @@ fn serve_refuses_a_vault_that_would_hold_the_workspace_file() {
     let message = String::from_utf8_lossy(&run.stderr).to_string();
     assert!(message.contains("Error: \"Choose a vault outside the application support folder.\""), "{message}");
 }
+
+#[test]
+fn a_test_copy_never_falls_back_to_the_everyday_notes() {
+    let home = tempfile::tempdir().unwrap();
+    for args in [&["init"][..], &["doctor"]] {
+        let mut command = command(home.path(), args);
+        command.env("MERCURY_STATE_DIR", home.path().join("state"));
+        command.env_remove("MERCURY_VAULT").env_remove("RAIN_LOCAL_BRAIN_VAULT").stderr(Stdio::piped());
+        let ran = command.output().unwrap();
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(!ran.status.success() && said.contains("test copy"), "{args:?}: {said}");
+        assert!(!home.path().join("Mercury").exists(), "{args:?}");
+    }
+}

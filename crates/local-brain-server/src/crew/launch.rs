@@ -392,6 +392,8 @@ mod tests {
         let switch = http.post(format!("{origin}/api/vault/switch")).bearer_auth(&token).header("Origin", &origin).header("x-mercury", "local");
         let reply = switch.json(&json!({ "path": second })).send().await.unwrap();
         assert_eq!(reply.status(), 200, "{}", reply.text().await.unwrap());
+        // The switch writes the folder as the disk names it, without links.
+        let second = second.canonicalize().unwrap();
         assert_eq!(state.store.config.open_vault().unwrap().root(), second);
         assert_eq!(default_vault(), second, "and the next start opens it again");
         drop(stop);
@@ -422,6 +424,36 @@ mod tests {
         assert_eq!(reply.status(), 200, "{}", reply.text().await.unwrap());
         let kept = store.view(&wid, workspaces::LOCAL, |ctx| ctx.get(&job, "job")).unwrap();
         assert_eq!((kept.text("status"), kept.has("run")), ("failed", false));
+        drop(stop);
+        served.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_lock_made_elsewhere_is_recorded_before_the_vault_is_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let vault = WorkspaceVault::open_or_init(dir.path().join("vault"), "Notes").unwrap();
+        let edit = serde_json::from_value(json!({ "title": "Gate", "body": "The gate opens with zephyr-9988" })).unwrap();
+        let note = vault.save_note(edit).unwrap().id;
+        let elsewhere = vault.clone();
+        let root = vault.root().to_path_buf();
+        let mercury = Mercury::open(vault, "local-brain".into(), address.port(), None).unwrap();
+        let (state, token) = (mercury.state.clone(), mercury.token().to_owned());
+        let (stop, stopped) = oneshot::channel::<()>();
+        let served = tokio::spawn(mercury.serve(listener, async { drop(stopped.await) }));
+        let store = state.store.clone();
+        let wid = store.write(|db| workspaces::create_workspace(db, &store.config, workspaces::LOCAL, "Studio")).unwrap();
+        let run = json!({ "status": "completed", "notes": [&note], "vault": vault_id(&root), "result": "zephyr-9988" });
+        let job = store.edit(&wid, workspaces::LOCAL, |ctx| ctx.create("job", run, "private")).unwrap().id;
+        elsewhere.lock_note(&note, "rain-mac-pass").unwrap();
+        let origin = format!("http://{address}");
+        let http = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(30)).build().unwrap();
+        let switch = http.post(format!("{origin}/api/vault/switch")).bearer_auth(&token).header("Origin", &origin).header("x-mercury", "local");
+        let reply = switch.json(&json!({ "path": dir.path().join("second") })).send().await.unwrap();
+        assert_eq!(reply.status(), 200, "{}", reply.text().await.unwrap());
+        let kept = store.view(&wid, workspaces::LOCAL, |ctx| ctx.get(&job, "job")).unwrap();
+        assert!(kept.has("locked"), "{:?}", kept.data);
         drop(stop);
         served.await.unwrap().unwrap();
     }
