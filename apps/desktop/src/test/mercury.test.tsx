@@ -150,7 +150,7 @@ const MOCK_OVERVIEW: VaultOverview = {
       avatar: "GW",
       color: "#C7DF4E",
       effort: "medium",
-      tools: ["links__scan_unlinked", "noura__remember"],
+      tools: ["links__scan_unlinked", "mercury__remember"],
       reads: ["Notes"],
       triggers: ["schedule */30 * * * *"],
       paused: false,
@@ -1527,7 +1527,7 @@ describe("Mercury section", () => {
   it("offers the sample transcript only while nothing is written", async () => {
     open("meetings");
     fireEvent.click(await screen.findByTestId("lb-new-meeting-btn"));
-    const box = screen.getByTestId("lb-meeting-transcript-input");
+    const box = await screen.findByTestId("lb-meeting-transcript-input");
     fireEvent.change(box, { target: { value: "" } });
     expect(screen.getByRole("button", { name: "Use sample" })).toBeInTheDocument();
     fireEvent.change(box, { target: { value: "My own notes" } });
@@ -1545,7 +1545,7 @@ describe("Mercury section", () => {
     });
     open("meetings");
     fireEvent.click(await screen.findByTestId("lb-new-meeting-btn"));
-    const box = screen.getByTestId("lb-meeting-transcript-input");
+    const box = await screen.findByTestId("lb-meeting-transcript-input");
     fireEvent.change(box, { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Live Dictate" }));
     await screen.findByRole("button", { name: /^Stop/ });

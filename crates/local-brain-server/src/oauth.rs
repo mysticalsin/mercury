@@ -116,14 +116,14 @@ impl OAuthProvider {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::GoogleGmail => "Sync inbox threads into local Markdown with read-only Gmail OAuth.",
-            Self::GoogleCalendar => "Feed Today's live Schedule and meeting prep directly from Google Calendar.",
-            Self::GoogleDrive => "Index recently modified Google Docs locally with incremental watermarks.",
-            Self::Microsoft365 => "Connect Outlook mail and calendar with Microsoft Entra ID PKCE.",
-            Self::Github => "Sync assigned issues, PRs, and code reviews into Tasks & Notes.",
-            Self::Linear => "Bring assigned Linear issues and cycle priorities into Mercury Brain.",
-            Self::Slack => "Import unread channel discussions into searchable local memory.",
-            Self::Notion => "Sync Notion pages into local Markdown notes and the Hindsight graph.",
+            Self::GoogleGmail => "Copies recent mail into your vault as notes.",
+            Self::GoogleCalendar => "Brings your calendar into Mercury, so it can prepare meetings.",
+            Self::GoogleDrive => "Copies recently changed Google Docs into your vault.",
+            Self::Microsoft365 => "Copies Outlook mail and calendar events into your vault.",
+            Self::Github => "Copies the issues and pull requests assigned to you into your vault as notes.",
+            Self::Linear => "Copies the Linear issues assigned to you into your vault as notes.",
+            Self::Slack => "Copies recent channel messages into your vault, so you can search them.",
+            Self::Notion => "Copies Notion pages into your vault as notes.",
         }
     }
 

@@ -9,7 +9,7 @@ const TOOL_IDS = [
   "tasks__list",
   "tasks__create",
   "skills__list",
-  "noura__remember",
+  "mercury__remember",
 ];
 
 interface OrbsConsoleProps {
@@ -30,7 +30,7 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
     "notes__search",
     "links__scan_unlinked",
     "tasks__create",
-    "noura__remember",
+    "mercury__remember",
   ]);
   const [inspected, setInspected] = useState<string | null>(null);
   const inspectOrb = overview.orbs.find((orb) => orb.id === inspected);

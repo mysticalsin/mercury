@@ -7,7 +7,6 @@ const NAMES: Record<string, string> = {
   tasks__create: "Add tasks",
   skills__list: "List skills",
   mercury__remember: "Keep a memory",
-  noura__remember: "Keep a memory",
   note: "Note",
   meeting: "Meeting",
   task: "Task",
