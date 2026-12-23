@@ -447,6 +447,62 @@ fn shown(c: &Crew, job: &Entry) -> String {
     view.unwrap()
 }
 
+/// A run that is still writing, as the database holds it between two words.
+fn writing(c: &Crew, job: &Entry) {
+    let sql = "UPDATE entries SET data=json_set(data,'$.partial','QUOTE so far','$.status','running','$.result','') WHERE id=?";
+    assert_eq!(c.sql(sql, [&job.id]), 1);
+}
+
+fn read_the_garden(c: &Crew, vault: &WorkspaceVault) -> (Entry, String) {
+    let garden = vault.load_notes().remove(0);
+    let read = vec![uses(&[("read_note", json!({"id": garden.id}))]), Reply::Text("In March.")];
+    let job = run_with(c, "When do I plant it?", json!({}), read);
+    writing(c, &job);
+    (job, garden.id)
+}
+
+#[test]
+fn the_words_so_far_are_the_owners_alone_and_withheld_for_a_locked_note() {
+    let (c, vault) = with_notes(OWNER);
+    let (job, garden) = read_the_garden(&c, &vault);
+    c.join();
+    let to_another = c.store.view(&c.wid, jobs_base::OTHER, |ctx| {
+        let mut items = vec![c.get(&job).view()];
+        for hook in module::all().filter_map(|m| m.present) {
+            hook(ctx, &mut items)?;
+        }
+        Ok(items.remove(0).to_string())
+    });
+    assert!(!to_another.unwrap().contains("QUOTE"));
+    assert!(shown(&c, &job).contains("QUOTE so far"));
+    // As a lock that came from another computer: nothing was told about it.
+    vault.lock_note(&garden, "a long passphrase").unwrap();
+    assert!(!shown(&c, &job).contains("QUOTE"), "{}", shown(&c, &job));
+}
+
+#[test]
+fn a_run_ended_by_a_lock_keeps_none_of_its_words() {
+    let (c, vault) = with_notes(OWNER);
+    let (job, garden) = read_the_garden(&c, &vault);
+    vault.lock_note(&garden, "a long passphrase").unwrap();
+    crew_core::note_locks_changed(&c.store).unwrap();
+    assert_eq!(c.get(&job).text("status"), "failed");
+    assert!(!stored(&c, &job).contains("QUOTE"), "{}", stored(&c, &job));
+}
+
+#[test]
+fn a_retry_does_not_carry_a_prompt_into_another_vault() {
+    let (c, _, notebook) = with_notebook(OWNER);
+    let job = c.send("Say hello");
+    let ended = c.settle(&job);
+    c.sql("UPDATE entries SET data=json_set(data,'$.status','failed') WHERE id=?", [&ended.id]);
+    switch(&c, &notebook);
+    let sent = requests(&c).len();
+    let again = c.act("job.retry", json!({"id": ended.id}));
+    assert!(again.is_err(), "{again:?}");
+    assert_eq!(requests(&c).len(), sent);
+}
+
 /// The last export that was asked for, every file one after another. `None` once it is gone.
 fn archive(c: &Crew) -> Option<String> {
     let status = c.store.read(|db| exports::status(db, OWNER, now())).unwrap();

@@ -204,11 +204,14 @@ async fn lock_note(State(app): App, Path(id): Path<String>, Json(with): Json<Pas
     let runs = app.clone();
     app.work(move |v| {
         let before = v.note(&id)?;
-        let note = v.lock_note(&id, &with.passphrase)?;
-        let locked_but = |why: String| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, format!("The note is locked, but {why}"));
-        hide_locked(v.root(), &before).map_err(locked_but)?;
-        runs.note_locks_changed().map_err(locked_but)?;
-        Ok(Json(json!({ "ok": true, "note": note })))
+        let locked = v.lock_note(&id, &with.passphrase);
+        // A step after the note was written locked may fail. Its conversations are hidden then too.
+        if locked.is_ok() || v.note(&id).map_or(true, |n| n.locked) {
+            let locked_but = |why: String| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, format!("The note is locked, but {why}"));
+            hide_locked(v.root(), &before).map_err(locked_but)?;
+            runs.note_locks_changed().map_err(locked_but)?;
+        }
+        Ok(Json(json!({ "ok": true, "note": locked? })))
     })
     .await
 }

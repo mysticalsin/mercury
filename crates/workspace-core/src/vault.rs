@@ -659,7 +659,15 @@ impl WorkspaceVault {
     /// Writes one vault file, then reads and indexes it. The caller holds the lock.
     pub(crate) fn put(&self, rel: &str, content: &str) -> Result<()> {
         self.unchanged(rel)?;
-        atomic_write(&safe_join(&self.root, rel)?, content.as_bytes())?;
+        let path = safe_join(&self.root, rel)?;
+        // A new file never takes the place of one that arrived a moment ago.
+        let write = if path.symlink_metadata().is_ok() { atomic_write } else { atomic_create };
+        write(&path, content.as_bytes())?;
+        self.written(rel)
+    }
+
+    /// Reads and indexes a file that was just written.
+    fn written(&self, rel: &str) -> Result<()> {
         let item = self.reload(rel).ok();
         // A stale index entry repairs itself. A locked note's old words must be gone now.
         if let Err(e) = self.index_file(rel, item.as_ref())
@@ -700,7 +708,19 @@ impl WorkspaceVault {
         // Hashtags in the text are read from the text, so they must not outlive it.
         let inline = if note.locked { Vec::new() } else { extract_inline_tags(&note.body) };
         stored.tags.retain(|t| !inline.iter().any(|i| i.eq_ignore_ascii_case(t)));
-        self.put(&note.path, &render_note_markdown(&stored))?;
+        let content = render_note_markdown(&stored);
+        // Compared with the file this note was read from, not with what was read last: anything
+        // may have read the vault since, and an older text must never replace a newer one.
+        self.unchanged(&note.path)?;
+        match self.read_file(&note.path, "note") {
+            Ok(found) if version_of(&found) == note.version => self.put(&note.path, &content)?,
+            Err(FormatError::NotFound(_)) if note.version.is_empty() => {
+                atomic_create(&safe_join(&self.root, &note.path)?, content.as_bytes())?;
+                self.written(&note.path)?;
+            }
+            Ok(_) | Err(FormatError::NotFound(_)) => return Err(changed("note")),
+            Err(e) => return Err(e),
+        }
         self.note(&note.id)
     }
 
@@ -1199,6 +1219,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_text_changed_elsewhere_is_not_overwritten_by_an_older_copy_in_memory() {
+        let (_dir, vault) = vault();
+        let mut old = write(&vault, "Plan", "old text");
+        let changed = text(&vault, &old.path).replace("old text", "newer text");
+        fs::write(vault.root().join(&old.path), &changed).unwrap();
+        // Anything may read the vault in between, a search or another window.
+        vault.load_notes();
+        old.pinned = true;
+        assert!(vault.put_note(&old).is_err());
+        assert_eq!(text(&vault, &old.path), changed);
+    }
+
+    #[test]
     fn a_lock_cut_short_by_a_crash_is_finished_without_losing_the_only_copy() {
         let dir = tempfile::tempdir().unwrap();
         let vault = open(&dir);
@@ -1619,6 +1652,8 @@ pub(crate) mod tests {
         let (_, gone) = vault.add_note_attachment(&note.id, "gone.txt", "text/plain", b"x").unwrap();
         let (_, kept) = vault.add_note_attachment(&note.id, "kept.txt", "text/plain", b"plumquince").unwrap();
         fs::remove_file(vault.root().join(&gone.path)).unwrap();
+        assert!(vault.lock_note(&note.id, "long passphrase").is_err(), "a missing file is said, not skipped");
+        vault.delete_attachment(&note.id, &gone.id).unwrap();
         let locked = vault.lock_note(&note.id, "long passphrase").unwrap();
         assert!(locked.locked && !text(&vault, &locked.path).contains("quinceplum") && !vault.root().join(&kept.path).exists());
         assert_eq!(vault.read_attachment(&note.id, &kept.id, Some("long passphrase")).unwrap().1, b"plumquince");

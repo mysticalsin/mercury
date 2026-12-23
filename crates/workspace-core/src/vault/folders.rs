@@ -46,6 +46,7 @@ impl WorkspaceVault {
         if !same && self.list_folders().iter().any(|f| f.eq_ignore_ascii_case(&to)) {
             return Err(FormatError::Conflict(format!("There is already a folder called {to}.")));
         }
+        self.check_movable(from)?;
         // A Mac takes `work` and `Work` for one directory, so only its spelling changes.
         if same
             && let Some(dir) = places::directory(&self.root, from.trim())
@@ -65,6 +66,36 @@ impl WorkspaceVault {
         self.move_folder(name, |_| "Notes".into(), false)
     }
 
+    /// Fails before anything moves when a note of the folder cannot move, and names them all.
+    pub(super) fn check_movable(&self, from: &str) -> Result<()> {
+        let from = from.trim();
+        let inside = |folder: &str| folder.strip_prefix(from).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        let stuck: Vec<String> = self.load_notes().iter().filter(|n| inside(&n.folder)).filter_map(|n| self.stuck(n).map(|why| format!("{} ({why})", n.path))).collect();
+        if stuck.is_empty() {
+            return Ok(());
+        }
+        Err(FormatError::Conflict(format!("Nothing was changed, because these notes cannot be moved: {}.", stuck.join(", "))))
+    }
+
+    fn stuck(&self, note: &NoteItem) -> Option<String> {
+        let path = self.root.join(&note.path);
+        if places::is_away(&path) {
+            return Some("in the cloud, not on this computer".into());
+        }
+        if note.locked && note.encrypted_blob.is_none() {
+            return Some("its encrypted text is missing".into());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::macos::fs::MetadataExt;
+            // The "Locked" box of the Finder, and the flags that only allow adding.
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.st_flags() & 0x0006_0006 != 0) {
+                return Some("locked in Finder".into());
+            }
+        }
+        self.read_file(&note.path, "note").err().map(|e| e.to_string())
+    }
+
     pub(super) fn move_folder(&self, from: &str, target: impl Fn(&str) -> String, keep: bool) -> Result<Vec<String>> {
         let from = from.trim();
         if from.eq_ignore_ascii_case("Notes") {
@@ -75,22 +106,30 @@ impl WorkspaceVault {
         if !self.list_folders().iter().any(|f| inside(f).is_some()) {
             return Err(missing("folder"));
         }
+        self.check_movable(from)?;
         let moving: Vec<NoteItem> = self.load_notes().into_iter().filter(|n| inside(&n.folder).is_some()).collect();
-        // All or nothing: a folder is not left half moved.
-        if moving.iter().any(|n| places::is_away(&self.root.join(&n.path))) {
-            return Err(FormatError::Unavailable("Some notes in this folder are still in the cloud, not on this computer. Download them first.".into()));
+        // One may still fail, when something changes while this runs. The others go on, and the
+        // list of folders is saved either way.
+        let mut failed = Vec::new();
+        for note in moving {
+            let path = note.path.clone();
+            let done = self.note(&note.id).and_then(|note| match inside(&note.folder) {
+                Some(folder) => self.set_folder(note, folder).map(drop),
+                None => Ok(()),
+            });
+            if let Err(e) = done {
+                failed.push(format!("{path} ({e})"));
+            }
         }
-        for mut note in moving {
-            note.folder = inside(&note.folder).expect("chosen by it");
-            self.relocate(&mut note)?;
-            self.put_note(&note)?;
-        }
-        let mut left: BTreeSet<String> = folders.iter().filter(|f| inside(f).is_none()).cloned().collect();
+        let mut left: BTreeSet<String> = folders.iter().filter(|f| !failed.is_empty() || inside(f).is_none()).cloned().collect();
         if keep {
             left.insert(target(""));
             left.extend(folders.iter().filter_map(|f| inside(f)));
         }
         self.save_folders(&left)?;
+        if !failed.is_empty() {
+            return Err(FormatError::Conflict(format!("These notes could not be moved and are still in {from}: {}.", failed.join(", "))));
+        }
         Ok(self.list_folders())
     }
 }

@@ -6,11 +6,11 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::files::{Reader, list};
+use crate::trash::TrashItem;
 use crate::format::*;
 use crate::links::{extract_inline_tags, extract_wikilinks};
 use crate::vault::{LOCKED_BODY, WorkspaceVault, new_id, now, taken};
@@ -18,8 +18,11 @@ use crate::{connectors, crypto, places};
 
 const TITLE: &str = "Locked note";
 pub(crate) const FILE: &str = "Locked file";
-/// The notes of this computer whose lock has not been finished.
-const PENDING: &str = "locking.txt";
+/// What a lock that is under way still has to do, kept on this computer: `locking-<id>.json`.
+const PENDING: &str = "locking-";
+/// The files this computer has sealed, so that one that comes back is known again.
+const SEALED: &str = "sealed.json";
+const STILL_LOCKED: &str = " (still locked)";
 
 type Result<T> = std::result::Result<T, FormatError>;
 
@@ -36,6 +39,42 @@ struct Hidden {
     source_ref: Option<String>,
     /// Each attachment as it was, under the id it has while locked.
     files: Vec<(String, NoteAttachment)>,
+}
+
+/// Everything of a lock that follows the writing of the note.
+#[derive(Serialize, Deserialize)]
+struct Pending {
+    /// The ids of the note, locked and before.
+    id: String,
+    was: String,
+    /// The note's file before, without its ending, and its directory.
+    stem: String,
+    folder: String,
+    reference: Option<String>,
+    /// The readable attachments.
+    remove: Vec<Plain>,
+    trash: Vec<TrashItem>,
+}
+
+/// A readable file that was sealed: only exactly this one is ever removed.
+#[derive(Clone, Serialize, Deserialize)]
+struct Plain {
+    /// Where it was. Not kept once it is gone, as it may name what the note hides.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    path: String,
+    /// Where its encrypted form is.
+    sealed: String,
+    size: u64,
+    sha: String,
+    modified: u64,
+}
+
+fn modified(found: &fs::Metadata) -> u64 {
+    found.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
+}
+
+fn sha(content: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, content).as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn invalid<T>(why: &str) -> Result<T> {
@@ -81,7 +120,7 @@ pub(crate) fn digest(salt: &str, text: &str) -> String {
 fn remove_leftovers(folder: &Path, of: &str) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with(&format!(".{of}")) && name.ends_with(".tmp") {
+        if name.starts_with(of) && name.ends_with(".tmp") {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -99,12 +138,30 @@ impl WorkspaceVault {
         self.seal(note, passphrase)
     }
 
+    /// A file that must be sealed: really a file of this vault, not a link, and here.
+    fn lockable(&self, rel: &str, what: &str) -> Result<fs::Metadata> {
+        let path = safe_join(self.root(), rel)?;
+        let found = match fs::symlink_metadata(&path) {
+            Ok(found) => found,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return invalid(&format!("{what} is missing, so the note cannot be locked. Bring it back or remove it from the note first."));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let inside = || Some(path.parent()?.canonicalize().ok()?.starts_with(self.root().canonicalize().ok()?));
+        if found.is_symlink() || inside() != Some(true) {
+            return invalid(&format!("{what} is a link to a file elsewhere, which locking would leave readable. Put the file itself in the vault first."));
+        }
+        if places::is_away(&path) {
+            return Err(FormatError::Unavailable(format!("{what} is still in the cloud, not on this computer.")));
+        }
+        Ok(found)
+    }
+
     /// Writes the locked form of `plain`, which holds the readable one. The caller holds the lock.
     fn seal(&self, plain: NoteItem, passphrase: &str) -> Result<NoteItem> {
-        let source = safe_join(self.root(), &plain.path)?;
-        if places::is_away(&source) {
-            return Err(FormatError::Unavailable("This note is still in the cloud, not on this computer.".into()));
-        }
+        self.lockable(&plain.path, "The file of this note")?;
+        let found = plain.attachments.iter().map(|f| self.lockable(&f.path, &format!("The attachment \"{}\"", f.name))).collect::<Result<Vec<_>>>()?;
         let blob = crypto::encrypt_note_body(&plain.body, passphrase).map_err(FormatError::Validation)?;
         let seal = |content: &[u8]| crypto::encrypt_bytes(content, passphrase).map_err(FormatError::Validation);
 
@@ -129,24 +186,22 @@ impl WorkspaceVault {
         };
         let mut note = plain.clone();
         note.id = id;
-        for file in &mut note.attachments {
+        let mut remove = Vec::new();
+        for (file, found) in note.attachments.iter_mut().zip(found) {
             let was = file.clone();
             let neutral = hide(file, &note.id);
-            let content = match self.read_file(&was.path, "attachment") {
-                // There is nothing left to encrypt.
-                Err(FormatError::NotFound(_)) => None,
-                content => Some(content?),
-            };
-            file.path = neutral;
-            if let Some(content) = content {
-                file.path += ".locked";
-                // An earlier version may have sealed it already, under its own name.
-                let sealed = if was.path.ends_with(".locked") { content } else { seal(&content)?.into_bytes() };
-                atomic_write(&safe_join(self.root(), &file.path)?, &sealed)?;
+            let content = self.read_file(&was.path, "attachment")?;
+            file.path = neutral + ".locked";
+            // An earlier version may have sealed it already, under its own name.
+            let sealed = if was.path.ends_with(".locked") { content.clone() } else { seal(&content)?.into_bytes() };
+            atomic_write(&safe_join(self.root(), &file.path)?, &sealed)?;
+            if file.path != was.path {
+                remove.push(Plain { path: was.path.clone(), sealed: file.path.clone(), size: content.len() as u64, sha: sha(&content), modified: modified(&found) });
             }
             hidden.files.push((file.id.clone(), was));
         }
-        hidden.files.extend(self.seal_trashed(&plain.id, &note.id, passphrase)?);
+        let (trashed, trash) = self.seal_trashed(&plain.id, &note.id, passphrase)?;
+        hidden.files.extend(trashed);
 
         note.title_marks = std::iter::once(&plain.title).chain(&plain.aliases).filter_map(|t| mark(t)).collect();
         note.title = TITLE.into();
@@ -162,34 +217,79 @@ impl WorkspaceVault {
         note.body = LOCKED_BODY.into();
         note.updated = now();
 
-        // The text is replaced first and the name after. A crash between is finished at the next start.
-        let pending = self.state_dir().join(PENDING);
-        atomic_write(&pending, note.id.as_bytes())?;
-        let saved = self.put_note(&note)?;
-        let saved = self.neutral_name(saved)?;
-        let _ = fs::remove_file(pending);
+        // What is left to do once the text is replaced is written down first, so that a crash
+        // is finished at the next start.
+        let pending = Pending {
+            id: note.id.clone(),
+            was: plain.id.clone(),
+            stem: hidden.stem.clone(),
+            folder: folder_of_file(&plain.path).into(),
+            reference: plain.source_ref.clone(),
+            remove,
+            trash,
+        };
+        let record = self.pending_path(&pending.id);
+        atomic_write(&record, &serde_json::to_vec(&pending).map_err(|e| FormatError::Validation(e.to_string()))?)?;
+        let saved = self.put_note(&note).inspect_err(|_| drop(fs::remove_file(&record)))?;
+        self.finish(saved, pending)
+    }
 
-        for (_, was) in &hidden.files {
-            if note.attachments.iter().all(|sealed| sealed.path != was.path)
-                && let Ok(path) = safe_join(self.root(), &was.path)
-            {
-                match fs::remove_file(&path) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                    _ => {}
-                }
-                if let Some(folder) = path.parent() {
-                    remove_leftovers(folder, "");
-                    // Refused while it holds something.
-                    let _ = fs::remove_dir(folder);
-                }
-            }
+    fn pending_path(&self, id: &str) -> std::path::PathBuf {
+        self.state_dir().join(format!("{PENDING}{}.json", safe_filename(id, "note")))
+    }
+
+    /// Takes away what is readable of a note that has just been written locked.
+    fn finish(&self, mut note: NoteItem, pending: Pending) -> Result<NoteItem> {
+        if !stem(&note.path).starts_with("Locked ") {
+            note = self.neutral_name(note)?;
         }
-        remove_leftovers(source.parent().expect("a file in a folder"), &format!("{}.md.", hidden.stem));
-        self.forget_tidy(&[&plain.id, &saved.id]);
-        if let Some(reference) = &plain.source_ref {
+        self.commit_sealed_trash(&pending.trash)?;
+        let others = self.files_of_others(&note.path);
+        let mut removed = Vec::new();
+        for plain in pending.remove {
+            if others.contains(&plain.path) {
+                continue;
+            }
+            self.remove_sealed(&plain)?;
+            removed.push(plain);
+        }
+        remove_leftovers(&safe_join(self.root(), &pending.folder)?, &temp_prefix(&format!("{}.md", pending.stem)));
+        self.forget_tidy(&[&pending.was, &note.id]);
+        if let Some(reference) = &pending.reference {
             connectors::forget_reference(self, reference);
         }
-        Ok(saved)
+        let mut known = self.sealed();
+        known.extend(removed.into_iter().map(|plain| Plain { path: String::new(), ..plain }));
+        self.save_sealed(&known)?;
+        let _ = fs::remove_file(self.pending_path(&pending.id));
+        Ok(note)
+    }
+
+    /// Removes a readable file when it holds what was sealed, and nothing else.
+    fn remove_sealed(&self, plain: &Plain) -> Result<()> {
+        let path = safe_join(self.root(), &plain.path)?;
+        let content = match self.read_file(&plain.path, "attachment") {
+            Err(FormatError::NotFound(_)) => return Ok(()),
+            content => content?,
+        };
+        if content.len() as u64 != plain.size || sha(&content) != plain.sha {
+            return Ok(());
+        }
+        fs::remove_file(&path)?;
+        if let Some(folder) = path.parent() {
+            remove_leftovers(folder, ".");
+            // Refused while it holds something.
+            let _ = fs::remove_dir(folder);
+        }
+        Ok(())
+    }
+
+    fn sealed(&self) -> Vec<Plain> {
+        crate::files::settings(&self.state_dir().join(SEALED)).ok().flatten().unwrap_or_default()
+    }
+
+    fn save_sealed(&self, known: &[Plain]) -> Result<()> {
+        atomic_write(&self.state_dir().join(SEALED), &serde_json::to_vec(known).map_err(|e| FormatError::Validation(e.to_string()))?)
     }
 
     /// Gives a locked note's file a name that says nothing.
@@ -237,16 +337,30 @@ impl WorkspaceVault {
                 self.unchanged(&note.path)?;
                 let mut plain = open.clone();
                 (plain.locked, plain.encrypted_blob) = (false, None);
-                let sealed = self.seal(plain, passphrase)?;
-                (open.id, open.path, open.version) = (sealed.id, sealed.path, sealed.version);
-                for (file, sealed) in open.attachments.iter_mut().zip(sealed.attachments) {
-                    (file.id, file.path) = (sealed.id, sealed.path);
+                // When it cannot be sealed, the text is still shown.
+                if let Ok(sealed) = self.seal(plain, passphrase) {
+                    (open.id, open.path, open.version) = (sealed.id, sealed.path, sealed.version);
+                    for (file, sealed) in open.attachments.iter_mut().zip(sealed.attachments) {
+                        (file.id, file.path) = (sealed.id, sealed.path);
+                    }
                 }
             }
             return Ok(open);
         }
 
         self.unchanged(&note.path)?;
+        // A note copied in the Finder or Obsidian holds the same id and the same files. The
+        // copy gets its own of both.
+        let (written, _) = split_frontmatter(&self.read_text(&note.path)?);
+        let taken_by_another = |id: &str| self.load_notes().iter().any(|n| n.path != note.path && n.id == id);
+        let copy = fm_str(&written, "id").is_some_and(|id| id != note.id) || hidden.as_ref().is_some_and(|h| taken_by_another(&h.id));
+        let open_id = match &hidden {
+            _ if copy => new_id("note"),
+            Some(hidden) => hidden.id.clone(),
+            None => note.id.clone(),
+        };
+        let shared = self.files_of_others(&note.path);
+        let locked_id = note.id.clone();
         let mut sealed_files = Vec::new();
         for (file, shown) in note.attachments.iter_mut().zip(&open.attachments) {
             let was = hidden.as_ref().and_then(|h| h.files.iter().find(|(own, _)| *own == file.id)).map(|(_, was)| was);
@@ -254,24 +368,35 @@ impl WorkspaceVault {
             *file = was.unwrap_or(shown).clone();
             let Some(plain) = current.strip_suffix(".locked") else { continue };
             file.path = was.map_or(plain, |was| was.path.trim_end_matches(".locked")).to_string();
-            let content = self.unseal(&current, passphrase)?;
+            let Ok(content) = self.unseal(&current, passphrase) else {
+                // One damaged or missing file does not keep the note locked.
+                file.name += STILL_LOCKED;
+                file.path = current;
+                continue;
+            };
+            let own = |id: &str, name: &str| format!("Attachments/{}/{}-{}", safe_filename(&open_id, "note"), id, safe_filename(name, "attachment"));
+            if copy {
+                file.path = own(&file.id, &file.name);
+            }
             let mut target = safe_join(self.root(), &file.path)?;
             // Never over a file that holds something else.
             if taken(&target) && fs::read(&target).ok().as_deref() != Some(&content) {
-                file.path = format!("{}/{}-{}", folder_of_file(&file.path), new_id("att"), safe_filename(&file.name, "attachment"));
+                file.path = own(&new_id("att"), &file.name);
                 target = safe_join(self.root(), &file.path)?;
             }
-            atomic_write(&target, &content)?;
+            if !taken(&target) {
+                atomic_create(&target, &content)?;
+            }
             sealed_files.push(current);
         }
         if let Some(hidden) = &hidden {
-            note.id = hidden.id.clone();
             note.title = hidden.title.clone();
             note.aliases = hidden.aliases.clone();
             note.tags = hidden.tags.clone();
             note.extra = hidden.extra.clone();
-            note.source_ref = hidden.source_ref.clone();
+            note.source_ref = hidden.source_ref.clone().filter(|_| !copy);
         }
+        note.id = open_id.clone();
         note.body = open.body.clone();
         note.locked = false;
         note.encrypted_blob = None;
@@ -284,8 +409,17 @@ impl WorkspaceVault {
         if let Some(hidden) = &hidden {
             let to = places::free(self.root(), folder_of_file(&saved.path), &safe_filename(&hidden.stem, "Untitled"), &HashSet::new());
             self.rename_file(&mut saved, to)?;
+            if !copy {
+                self.open_trashed(&locked_id, &open_id, &hidden.files, passphrase)?;
+            }
         }
+        let mut known = self.sealed();
+        known.retain(|plain| !sealed_files.contains(&plain.sealed));
+        self.save_sealed(&known)?;
         for rel in sealed_files {
+            if shared.contains(&rel) {
+                continue;
+            }
             let path = safe_join(self.root(), &rel)?;
             fs::remove_file(&path)?;
             let _ = path.parent().map(fs::remove_dir);
@@ -325,51 +459,54 @@ impl WorkspaceVault {
                 let content = self.unseal(&file.path, passphrase)?;
                 return Ok((file, content));
             }
+        } else if file.name.ends_with(STILL_LOCKED) && file.path.ends_with(".locked") {
+            return Err(FormatError::Unavailable("This file could not be unlocked with the passphrase of the note. It is damaged or incomplete.".into()));
         }
         let content = self.read_file(&file.path, "attachment")?;
         Ok((file, content))
     }
 
-    /// Finishes a lock that a crash cut short. A readable file beside its sealed copy is removed,
-    /// and only when the sealed copy is here and whole. A readable file newer than the note is an
-    /// unlock arriving from another computer, and stays.
+    /// Finishes a lock that a crash cut short, and removes a sealed file that has come back
+    /// readable. Only the very file that was sealed here is removed: the same content, not newer,
+    /// with its encrypted form still in place. Anything else may be another computer's only copy.
     pub(crate) fn finish_locks(&self) {
-        let pending = self.state_dir().join(PENDING);
-        if let Ok(id) = fs::read_to_string(&pending)
-            && let Ok(_lock) = self.lock()
-        {
-            match self.note(&id) {
-                Ok(note) if note.locked && !stem(&note.path).starts_with("Locked ") => {
-                    if self.neutral_name(note).is_ok() {
-                        let _ = fs::remove_file(&pending);
-                    }
-                }
-                _ => drop(fs::remove_file(&pending)),
-            }
-        }
-        let files = list(self.root(), &["Attachments"], &[""], &mut Reader::default()).files;
-        let sealed: Vec<&str> = files.iter().filter_map(|(rel, _)| rel.strip_suffix(".locked")).collect();
-        // `att_1` and `att_1-map.txt` are both the readable form of `att_1.locked`.
-        let readable = |sealed: &str, rel: &str| {
-            !rel.ends_with(".locked") && rel.strip_prefix(sealed).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
-        };
-        if !sealed.iter().any(|sealed| files.iter().any(|(rel, _)| readable(sealed, rel))) {
+        let records: Vec<std::path::PathBuf> = fs::read_dir(self.state_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(PENDING))
+            .map(|e| e.path())
+            .collect();
+        let known = self.sealed();
+        if records.is_empty() && known.is_empty() {
             return;
         }
         let Ok(_lock) = self.lock() else { return };
-        for note in self.load_notes().into_iter().filter(|n| n.locked) {
-            let Ok(locked_at) = DateTime::parse_from_rfc3339(&note.updated) else { continue };
-            for file in &note.attachments {
-                let Some(base) = file.path.strip_suffix(".locked") else { continue };
-                let Ok(sealed) = self.read_file(&file.path, "attachment") else { continue };
-                for (rel, _) in files.iter().filter(|(rel, _)| readable(base, rel)) {
-                    let Ok(plain) = safe_join(self.root(), rel) else { continue };
-                    let Ok(found) = fs::symlink_metadata(&plain) else { continue };
-                    let older = found.modified().is_ok_and(|at| DateTime::<Utc>::from(at) <= locked_at);
-                    // The sealed form is always longer than what it holds.
-                    if found.is_file() && older && sealed.len() as u64 > found.len() {
-                        let _ = fs::remove_file(plain);
-                    }
+        for record in records {
+            let Ok(Some(pending)) = crate::files::settings::<Pending>(&record) else { continue };
+            match self.note(&pending.id) {
+                Ok(note) if note.locked => drop(self.finish(note, pending)),
+                // The text was never replaced.
+                _ => drop(fs::remove_file(record)),
+            }
+        }
+        let known = self.sealed();
+        if known.is_empty() {
+            return;
+        }
+        let mut referenced = None;
+        for (rel, _) in list(self.root(), &["Attachments"], &[""], &mut Reader::default()).files {
+            let Ok(path) = safe_join(self.root(), &rel) else { continue };
+            let Ok(found) = fs::symlink_metadata(&path) else { continue };
+            if rel.ends_with(".locked") || !found.is_file() {
+                continue;
+            }
+            let same = |plain: &&Plain| found.len() == plain.size && modified(&found) <= plain.modified;
+            for plain in known.iter().filter(same) {
+                // The sealed form is always longer than what it holds.
+                let whole = self.read_file(&plain.sealed, "attachment").is_ok_and(|sealed| sealed.len() as u64 > plain.size);
+                if whole && !referenced.get_or_insert_with(|| self.files_of_others("")).contains(&rel) {
+                    let _ = self.remove_sealed(&Plain { path: rel.clone(), ..plain.clone() });
                 }
             }
         }

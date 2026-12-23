@@ -60,7 +60,7 @@ fn short(bytes: &[u8]) -> String {
 
 /// The account of `field` for this vault alone, so that two vaults never share one item.
 pub fn vault_account(vault_root: &Path, field: &str) -> String {
-    format!("{field}_{}", short(vault_root.to_string_lossy().as_bytes()))
+    format!("{field}_{}", short(workspace_core::state::settled(vault_root).to_string_lossy().as_bytes()))
 }
 
 /// What `stored` may be opened as: this vault's own account, or the unmarked one of earlier versions
@@ -512,6 +512,22 @@ mod tests {
             let theirs = format!("keychain:{}", of(first.path()));
             let why = open_secret(second.path(), &of(second.path()), &theirs).unwrap_err();
             assert!(why.contains("belongs to another"), "{why}");
+        }
+    }
+
+    #[test]
+    fn one_vault_keeps_its_item_however_its_path_is_written() {
+        let home = tempdir().unwrap();
+        let vault = home.path().join("Notes");
+        fs::create_dir(&vault).unwrap();
+        let of = |root: &Path| vault_account(root, "oauth_linear_access");
+        let own = of(&vault);
+        assert_eq!(of(&PathBuf::from(format!("{}/", vault.display()))), own);
+        assert_eq!(of(&home.path().canonicalize().unwrap().join("Notes")), own);
+        let other = home.path().join("NOTES");
+        // Only where the disk takes both for one folder, as a Mac usually does.
+        if other.is_dir() {
+            assert_eq!(of(&other), own);
         }
     }
 

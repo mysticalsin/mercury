@@ -11,7 +11,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::defense::scrub_secrets;
 use crate::files::{Problem, ReadError, Reader, list};
-use crate::format::{FormatError, NoteItem, atomic_write, fm_str, safe_join, split_frontmatter};
+use crate::format::{FormatError, NoteItem, atomic_create, fm_str, safe_join, split_frontmatter};
 use crate::places;
 use crate::vault::{WorkspaceVault, parse_note};
 
@@ -54,6 +54,11 @@ fn is_text(path: &str) -> bool {
 
 fn unpacked(content: Vec<u8>) -> Result<(Vec<u8>, usize), FormatError> {
     let text = String::from_utf8(content).map_err(|_| FormatError::Validation("This file is not UTF-8 text.".into()))?;
+    // Encrypted text can spell the start of a key by chance, and one changed letter loses the note.
+    let fields = split_frontmatter(&text).0;
+    if fields.contains_key("locked") && (fields.contains_key("encrypted_blob") || fields.contains_key("sealed_meta")) {
+        return Ok((text.into_bytes(), 0));
+    }
     let clean = scrub_secrets(&text);
     Ok((clean.redacted_text.into_bytes(), clean.redacted_count))
 }
@@ -145,7 +150,7 @@ impl WorkspaceVault {
             if free != name {
                 skip(&format!("A different file with this name is here. The one from the archive is saved as {free}."));
             }
-            atomic_write(&safe_join(self.root(), &free)?, &content)?;
+            atomic_create(&safe_join(self.root(), &free)?, &content)?;
             report.paths.push(free);
             report.imported_files += 1;
         }
@@ -259,6 +264,7 @@ fn numbered(name: &str) -> impl Iterator<Item = String> + '_ {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::format::atomic_write;
     use std::fs;
 
     fn vault() -> (tempfile::TempDir, WorkspaceVault) {

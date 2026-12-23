@@ -33,6 +33,10 @@ pub static MODULE: Module = Module {
             if let Some(job) = item.as_object_mut() {
                 job.shift_remove("claim");
                 job.shift_remove("run");
+                // The words of a reply that is still being written are its owner's alone.
+                if job.get("owner").and_then(Value::as_str) != Some(ctx.actor.as_str()) {
+                    job.shift_remove("partial");
+                }
                 locks.withhold(job);
             }
         }
@@ -78,13 +82,19 @@ pub fn finish(ctx: &Ctx, job: &mut Entry, status: &str, text: &str) -> Result<()
     }
     // A run can fail after it already changed something, and a retry starts from the beginning.
     let changed = status != "completed" && job.has("acted");
+    let why = text;
     let text = if changed { format!("{text} {CHANGED}") } else { text.into() };
     // What the model had written stays, followed by why it stops there. A reply that a feature
     // reads itself is not for a person.
     let written = ctx.config.partial.lock().expect("partial").remove(&job.id);
     let written = written.map_or_else(|| job.text("partial").to_string(), |(said, _)| said);
     job.remove("partial");
-    let shown = status != "completed" && !written.trim().is_empty() && hooks(job).iter().all(|h| h.reply.is_none());
+    let mut shown = status != "completed" && !written.trim().is_empty() && hooks(job).iter().all(|h| h.reply.is_none());
+    // They may quote a note that is locked or gone, so then they are dropped.
+    if shown {
+        let locked = job.get("locked") == true || agent_tools::Locks::new(ctx.config).locked(&job.data) == Some(true);
+        shown = !locked && !why.contains(agent_tools::GONE);
+    }
     let text = if shown { format!("{}\n\n{text}", clip(written.trim_end(), 100_000)) } else { text };
     if status == "cancelled" && shown {
         job.set("stopped", true);
@@ -355,6 +365,8 @@ fn retry(ctx: &Ctx, data: Value) -> Result<Value> {
     valid(!job.has("parentJob"), "Retry the whole workflow from the lead’s receipt.")?;
     valid(!job.has("unconfirmed"), "Check the destination. This attempt cannot be retried.")?;
     valid(matches!(job.text("status"), "denied" | "cancelled" | "failed"), "Only unsuccessful runs can be retried.")?;
+    // A retry sends the same words and files again, and another vault has its own privacy setting.
+    valid(!ctx.config.moved(&job), model_run::MOVED)?;
     if proposed(&job) == "email" {
         valid(!job.has("replacedBy"), "Open the replacement draft.")?;
         valid(job.text("decision") != "deferred", "Restore this draft before reviewing it.")?;

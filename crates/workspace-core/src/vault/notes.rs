@@ -34,6 +34,31 @@ impl WorkspaceVault {
         Ok(())
     }
 
+    /// The note of a file as it is now.
+    pub(crate) fn reread(&self, rel: &str) -> Result<NoteItem> {
+        match self.reload(rel)? {
+            Item::Note(note) => Ok((*note).clone()),
+            _ => Err(missing("note")),
+        }
+    }
+
+    /// Moves a note into a folder. Only its folder changes: the file is read again after the
+    /// rename, so that a text written meanwhile is kept.
+    pub(super) fn set_folder(&self, mut note: NoteItem, folder: String) -> Result<NoteItem> {
+        note.folder = folder.clone();
+        self.relocate(&mut note)?;
+        let mut note = self.reread(&note.path)?;
+        note.folder = folder;
+        note.updated = now();
+        self.put_note(&note)
+    }
+
+    /// The attachment files that notes other than the one at `rel` refer to, as when a note
+    /// was copied in the Finder.
+    pub(crate) fn files_of_others(&self, rel: &str) -> HashSet<String> {
+        self.load_notes().into_iter().filter(|n| n.path != rel).flat_map(|n| n.attachments).map(|f| f.path).collect()
+    }
+
     pub fn save_note(&self, edit: NoteEdit) -> Result<NoteItem> {
         let _lock = self.lock()?;
         self.save_note_held(edit)
@@ -93,7 +118,8 @@ impl WorkspaceVault {
             note.body = scrub_secrets(&body).redacted_text;
         }
         let mut moved = false;
-        if let Some(folder) = edit.folder.and_then(clean) {
+        // A save that names the folder the note is in moves nothing, however long its name is.
+        if let Some(folder) = edit.folder.and_then(clean).filter(|folder| *folder != note.folder) {
             let folder = folder_name(&folder)?;
             moved = places::key(&folder) != places::key(&note.folder);
             note.folder = folder;
@@ -178,11 +204,10 @@ impl WorkspaceVault {
     }
 
     pub fn move_note_folder(&self, id: &str, folder: &str) -> Result<NoteItem> {
-        let folder = folder_name(folder)?;
-        self.change_note(id, None, |note| {
-            note.folder = folder;
-            self.relocate(note)
-        })
+        // A folder that is there may have a name that could not be typed here.
+        let folder = if self.list_folders().iter().any(|f| f == folder) { folder.to_string() } else { folder_name(folder)? };
+        let _lock = self.lock()?;
+        self.set_folder(self.note(id)?, folder)
     }
 
     /// Ticks or unticks the checkbox at `place`, counted from the top of the note.
@@ -225,6 +250,10 @@ impl WorkspaceVault {
     pub fn duplicate_note(&self, id: &str) -> Result<NoteItem> {
         let _lock = self.lock()?;
         let mut note = self.note(id)?;
+        if note.locked {
+            return invalid("This note is locked. Unlock it before you make a copy.");
+        }
+        note.version.clear();
         let titles: HashSet<String> = all!(self.shared.files.lock().expect("vault files"), Note).map(|n| n.title.to_lowercase()).collect();
         let base = format!("{} copy", note.title);
         let title = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base} {n}"))).find(|t| !titles.contains(&t.to_lowercase()));

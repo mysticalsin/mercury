@@ -1,6 +1,7 @@
 //! Deleting moves files to `.rain/trash` inside the vault, where they stay until a person
 //! restores or empties them. Nothing else in Mercury removes a person's file.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
@@ -15,6 +16,9 @@ use crate::vault::{WorkspaceVault, new_id, now, taken};
 const TRASH: &str = ".rain/trash";
 
 type Result<T> = std::result::Result<T, FormatError>;
+
+/// An attachment as it was, under the id it has while its note is locked.
+pub(crate) type Was = (String, NoteAttachment);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,17 +38,39 @@ pub struct TrashItem {
     attachment: Option<(String, NoteAttachment)>,
 }
 
+/// A new form of a trashed file is written beside the old one and takes its place in one step.
+const SEALED: &str = "0.sealed";
+const OPENED: &str = "0.open";
+
+fn settle(folder: &Path, new: &str) -> std::io::Result<()> {
+    match fs::rename(folder.join(new), folder.join("0")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
+}
+
 impl WorkspaceVault {
-    fn discard(&self, mut item: TrashItem) -> Result<TrashItem> {
+    /// Moves the files of an item into the trash. A file in `shared` belongs to another note
+    /// as well, so the trash gets a copy of it.
+    fn discard(&self, mut item: TrashItem, shared: &HashSet<String>) -> Result<TrashItem> {
         if item.files.iter().any(|rel| away(&self.root().join(rel))) {
             return Err(FormatError::Unavailable("This item is still in the cloud, not on this computer. Download it in Finder, then delete it.".into()));
         }
-        item.files.retain(|rel| safe_join(self.root(), rel).is_ok_and(|p| p.exists()));
+        let there = |rel: &String| safe_join(self.root(), rel).is_ok_and(|p| p.exists());
+        // An attachment that is gone already can still be taken off its note.
+        if item.kind != "attachment" && !item.files.first().is_some_and(there) {
+            return Err(FormatError::Unavailable("This file could not be moved to the trash. Nothing was deleted.".into()));
+        }
+        item.files.retain(there);
         let folder = self.root().join(TRASH).join(&item.id);
         let text = serde_json::to_vec_pretty(&item).map_err(|e| FormatError::Validation(e.to_string()))?;
         atomic_write(&folder.join("item.json"), &text)?;
         for (place, rel) in item.files.iter().enumerate() {
             let from = safe_join(self.root(), rel)?;
+            if shared.contains(rel) {
+                fs::copy(&from, folder.join(place.to_string()))?;
+                continue;
+            }
             fs::rename(&from, folder.join(place.to_string()))?;
             // An empty attachment folder has no further use. A folder in use is refused.
             if rel.starts_with("Attachments/") {
@@ -81,7 +107,7 @@ impl WorkspaceVault {
         };
         let mut item = self.entry("note", &note.title, &note.path, by);
         item.files.extend(note.attachments.iter().map(|f| f.path.clone()));
-        self.discard(item).map(|_| true)
+        self.discard(item, &self.files_of_others(&note.path)).map(|_| true)
     }
 
     pub fn delete_task(&self, id: &str) -> Result<bool> {
@@ -94,7 +120,7 @@ impl WorkspaceVault {
             Err(FormatError::NotFound(_)) => Ok(false),
             task => {
                 let task = task?;
-                self.discard(self.entry("task", &task.title, &task.path, by)).map(|_| true)
+                self.discard(self.entry("task", &task.title, &task.path, by), &HashSet::new()).map(|_| true)
             }
         }
     }
@@ -105,7 +131,7 @@ impl WorkspaceVault {
             Err(FormatError::NotFound(_)) => Ok(false),
             meeting => {
                 let meeting = meeting?;
-                self.discard(self.entry("meeting", &meeting.title, &meeting.path, "you")).map(|_| true)
+                self.discard(self.entry("meeting", &meeting.title, &meeting.path, "you"), &HashSet::new()).map(|_| true)
             }
         }
     }
@@ -114,13 +140,13 @@ impl WorkspaceVault {
     pub fn delete_orb(&self, id: &str) -> Result<bool> {
         let _lock = self.lock()?;
         let Some(orb) = self.load_orbs().0.into_iter().find(|o| o.id == id) else { return Ok(false) };
-        self.discard(self.entry("orb", &orb.name, &format!("Orbs/{}", orb.folder), "you")).map(|_| true)
+        self.discard(self.entry("orb", &orb.name, &format!("Orbs/{}", orb.folder), "you"), &HashSet::new()).map(|_| true)
     }
 
     pub fn delete_view(&self, id: &str) -> Result<bool> {
         let _lock = self.lock()?;
         let Some(view) = self.load_saved_views().into_iter().find(|v| v.id == id) else { return Ok(false) };
-        self.discard(self.entry("view", &view.title, &format!("Views/{}.yaml", view.slug), "you")).map(|_| true)
+        self.discard(self.entry("view", &view.title, &format!("Views/{}.yaml", view.slug), "you"), &HashSet::new()).map(|_| true)
     }
 
     pub fn delete_attachment(&self, note_id: &str, file_id: &str) -> Result<NoteItem> {
@@ -134,7 +160,7 @@ impl WorkspaceVault {
         let saved = self.put_note(&note)?;
         let mut item = self.entry("attachment", &file.name, &file.path, "you");
         item.attachment = Some((note.id, file));
-        self.discard(item)?;
+        self.discard(item, &self.files_of_others(""))?;
         Ok(saved)
     }
 
@@ -169,6 +195,8 @@ impl WorkspaceVault {
         if (0..item.files.len()).any(|place| away(&folder.join(place.to_string()))) {
             return Err(FormatError::Unavailable("This item is still in the cloud, not on this computer. Download the vault folder in Finder, then restore it.".into()));
         }
+        // One that was being opened when Mercury stopped.
+        settle(&folder, OPENED)?;
         for (place, rel) in item.files.clone().iter().enumerate() {
             let kept = folder.join(place.to_string());
             if !kept.exists() {
@@ -203,13 +231,16 @@ impl WorkspaceVault {
         Ok(item)
     }
 
-    /// Encrypts the files of a note that are in the trash and takes their names, for when the
-    /// note itself is locked. Returns each as it was, under the id it has now.
-    pub(crate) fn seal_trashed(&self, note: &str, new_owner: &str, passphrase: &str) -> Result<Vec<(String, NoteAttachment)>> {
-        let mut were = Vec::new();
+    /// Encrypts the files of a note that are in the trash, for when the note itself is locked.
+    /// Nothing is replaced yet: the encrypted form is written beside the readable one, and
+    /// [`Self::commit_sealed_trash`] takes its place once the note is locked. Returns each file as
+    /// it was, under the id it gets, and the items as they are to be.
+    pub(crate) fn seal_trashed(&self, note: &str, new_owner: &str, passphrase: &str) -> Result<(Vec<Was>, Vec<TrashItem>)> {
+        let (mut were, mut items) = (Vec::new(), Vec::new());
         for mut item in self.list_trash() {
             let Some((owner, file)) = &mut item.attachment else { continue };
-            if owner != note {
+            // One that is sealed already keeps the record of what it was.
+            if owner != note || item.title == crate::lock::FILE {
                 continue;
             }
             let folder = self.root().join(TRASH).join(&item.id);
@@ -224,18 +255,54 @@ impl WorkspaceVault {
             *owner = new_owner.to_string();
             were.push((file.id.clone(), was.clone()));
             (item.title, item.path, item.files) = (crate::lock::FILE.into(), neutral.clone(), vec![neutral]);
-            if !was.path.ends_with(".locked") {
-                let sealed = crypto::encrypt_bytes(&content, passphrase).map_err(FormatError::Validation)?;
-                atomic_write(&folder.join("0"), sealed.as_bytes())?;
+            let sealed = if was.path.ends_with(".locked") { content } else { crypto::encrypt_bytes(&content, passphrase).map_err(FormatError::Validation)?.into_bytes() };
+            atomic_write(&folder.join(SEALED), &sealed)?;
+            items.push(item);
+        }
+        Ok((were, items))
+    }
+
+    /// Puts the encrypted form of trashed files in the place of the readable one.
+    pub(crate) fn commit_sealed_trash(&self, items: &[TrashItem]) -> Result<()> {
+        for item in items {
+            let folder = self.root().join(TRASH).join(&item.id);
+            if !folder.join(SEALED).exists() {
+                continue;
             }
-            atomic_write(&folder.join("item.json"), &serde_json::to_vec_pretty(&item).map_err(|e| FormatError::Validation(e.to_string()))?)?;
+            // The record first, which still holds the name, then the readable content goes.
+            self.save_item(&folder, item)?;
+            settle(&folder, SEALED)?;
             for entry in fs::read_dir(&folder)?.flatten() {
                 if entry.file_name().to_string_lossy().ends_with(".tmp") {
                     fs::remove_file(entry.path())?;
                 }
             }
         }
-        Ok(were)
+        Ok(())
+    }
+
+    fn save_item(&self, folder: &Path, item: &TrashItem) -> Result<()> {
+        atomic_write(&folder.join("item.json"), &serde_json::to_vec_pretty(item).map_err(|e| FormatError::Validation(e.to_string()))?)
+    }
+
+    /// Gives the deleted files of a note that is being unlocked back to it, readable and under
+    /// their names. One that cannot be read or decrypted stays sealed.
+    pub(crate) fn open_trashed(&self, locked_id: &str, open_id: &str, were: &[(String, NoteAttachment)], passphrase: &str) -> Result<()> {
+        for mut item in self.list_trash() {
+            let Some((owner, file)) = &item.attachment else { continue };
+            let Some((_, was)) = were.iter().find(|(own, _)| owner == locked_id && *own == file.id) else { continue };
+            let folder = self.root().join(TRASH).join(&item.id);
+            let Ok(content) = Reader::default().text(&folder.join("0")) else { continue };
+            let Ok(content) = crypto::decrypt_bytes(&content, passphrase) else { continue };
+            let mut was = was.clone();
+            was.path = was.path.trim_end_matches(".locked").to_string();
+            atomic_write(&folder.join(OPENED), &content)?;
+            (item.title, item.path, item.files) = (was.name.clone(), was.path.clone(), vec![was.path.clone()]);
+            item.attachment = Some((open_id.to_string(), was));
+            self.save_item(&folder, &item)?;
+            settle(&folder, OPENED)?;
+        }
+        Ok(())
     }
 
     /// Deletes one item for good.

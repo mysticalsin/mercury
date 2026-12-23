@@ -236,7 +236,8 @@ pub fn safe_filename(raw: &str, fallback: &str) -> String {
 
 /// Ensures a relative path inside a workspace cannot escape via `..` or absolute prefixes.
 pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, FormatError> {
-    if rel.is_empty() || rel.starts_with('/') || rel.starts_with('\\') || rel.contains(':') {
+    // A colon names a drive on Windows. On a Mac it is what the Finder shows as "/".
+    if rel.is_empty() || rel.starts_with('/') || rel.starts_with('\\') || (cfg!(windows) && rel.contains(':')) {
         return Err(FormatError::UnsafePath(rel.into()));
     }
     let mut out = root.to_path_buf();
@@ -250,17 +251,32 @@ pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, FormatError> {
     Ok(out)
 }
 
+/// The start of the name of the file that is written first. It is cut short, so that a long name
+/// can still be saved.
+pub(crate) fn temp_prefix(name: &str) -> String {
+    let mut end = name.len().min(100);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(".{}.", &name[..end])
+}
+
 /// Atomic disk write: writes to sibling temp file, flushes, and renames over target.
 pub fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), FormatError> {
+    write_beside(path, contents, |temp| fs::rename(temp, path))
+}
+
+/// `atomic_write` for a file that must not be there yet. One that arrived meanwhile stays.
+pub(crate) fn atomic_create(path: &Path, contents: &[u8]) -> Result<(), FormatError> {
+    write_beside(path, contents, |temp| crate::places::rename_new(temp, path))
+}
+
+fn write_beside(path: &Path, contents: &[u8], place: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<(), FormatError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp_name = format!(
-        ".{}.{}.tmp",
-        path.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
-        Uuid::new_v4().simple()
-    );
-    let tmp_path = path.with_file_name(tmp_name);
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+    let tmp_path = path.with_file_name(format!("{}{}.tmp", temp_prefix(name), Uuid::new_v4().simple()));
     let write = || {
         let mut f = fs::File::create_new(&tmp_path)?;
         // A file only its owner may read must stay that way.
@@ -269,7 +285,7 @@ pub fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), FormatError> {
         }
         f.write_all(contents)?;
         f.sync_all()?;
-        fs::rename(&tmp_path, path)
+        place(&tmp_path)
     };
     write().inspect_err(|_| drop(fs::remove_file(&tmp_path)))?;
     Ok(())

@@ -94,6 +94,12 @@ async fn main() -> launch::Outcome {
     let vault_dir = cli.vault.unwrap_or_else(launch::default_vault);
     let bin = current_binary_path();
 
+    // A test copy never opens the notes of the everyday one, also when no folder was named.
+    let open = |name: &str| -> Result<WorkspaceVault, Box<dyn std::error::Error + Send + Sync>> {
+        workspace_core::state::keep_apart(&vault_dir)?;
+        Ok(WorkspaceVault::open_or_init(&vault_dir, name)?)
+    };
+
     match cli.command.unwrap_or(Commands::Serve {
         host: "127.0.0.1".into(),
         port: 47200,
@@ -105,7 +111,7 @@ async fn main() -> launch::Outcome {
         }
         Commands::Mcp => {
             // Never log to stdout in stdio MCP mode!
-            let vault = WorkspaceVault::open_or_init(&vault_dir, "Mercury")?;
+            let vault = open("Mercury")?;
             run_stdio_server(&vault)?;
         }
         Commands::BrainMcp { db, user, workspace, shared_read_only: _ } => {
@@ -113,7 +119,7 @@ async fn main() -> launch::Outcome {
             server.serve(std::io::stdin().lock(), std::io::stdout().lock())?;
         }
         Commands::Init { name } => {
-            let vault = WorkspaceVault::open_or_init(&vault_dir, &name)?;
+            let vault = open(&name)?;
             let ov = vault.overview(false);
             println!(
                 "Mercury is ready at {} ({} notes, {} tasks, {} orbs, {} skills).",
@@ -125,7 +131,7 @@ async fn main() -> launch::Outcome {
             );
         }
         Commands::Connect { client } => {
-            let vault = WorkspaceVault::open_or_init(&vault_dir, "Mercury")?;
+            let vault = open("Mercury")?;
             let report = install_client_config(
                 &client,
                 &bin,
@@ -135,7 +141,7 @@ async fn main() -> launch::Outcome {
             println!("{}", report.message);
         }
         Commands::Doctor => {
-            let vault = WorkspaceVault::open_or_init(&vault_dir, "Mercury")?;
+            let vault = open("Mercury")?;
             let ov = vault.overview(false);
             let clients = detect_clients(
                 &bin,
@@ -173,7 +179,7 @@ async fn main() -> launch::Outcome {
         }
         Commands::Serve { host, port, ui_dir } => {
             log_to_stderr();
-            let vault = WorkspaceVault::open_or_init(&vault_dir, "Mercury")?;
+            let vault = open("Mercury")?;
             let static_dir = ui_dir.or_else(|| {
                 let candidate = PathBuf::from("apps/desktop/dist");
                 if candidate.exists() { Some(candidate) } else { None }

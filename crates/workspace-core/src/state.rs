@@ -120,6 +120,38 @@ fn real(path: &Path) -> PathBuf {
     }
 }
 
+/// `path` as the disk names it, so that one folder is written one way: without links or a slash at
+/// the end, and in the letter case of its folders.
+pub fn settled(path: &Path) -> PathBuf {
+    let mut settled = PathBuf::new();
+    for part in absolute(path).components() {
+        let typed = settled.join(part);
+        let found = match part {
+            std::path::Component::Normal(name) => listed(&settled, name).map(|name| settled.join(name)),
+            _ => None,
+        };
+        settled = found.unwrap_or(typed);
+    }
+    settled
+}
+
+/// The name in `folder` of what `name` names there, where it is written differently.
+fn listed(folder: &Path, name: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    let lower = |name: &std::ffi::OsStr| name.to_string_lossy().to_lowercase();
+    let wanted = lower(name);
+    let mut close = None;
+    for entry in fs::read_dir(folder).ok()?.flatten() {
+        let found = entry.file_name();
+        if found == name {
+            return None;
+        }
+        if lower(&found) == wanted && same(&folder.join(&found), &folder.join(name)) {
+            close = Some(found);
+        }
+    }
+    close
+}
+
 /// The folder for one vault's machine-local state.
 pub fn dir_for(vault: &Path) -> PathBuf {
     base_dir().join("Vaults").join(mark(vault))

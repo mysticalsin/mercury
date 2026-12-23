@@ -238,10 +238,16 @@ async fn api_switch_vault(State(st): State<AppState>, Json(req): Json<SwitchVaul
             if !path.is_absolute() {
                 return Err(Fault::new(StatusCode::UNPROCESSABLE_ENTITY, "Write the whole path of the folder, starting with / or ~/."));
             }
+            // One folder under one name, whatever was typed: its state and its sign-ins go by it.
+            let path = workspace_core::state::settled(&path);
             workspace_core::state::keep_apart(&path).map_err(|why| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, why))?;
             crew::launch::workspace_file(&path).map_err(|error| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, error.message))?;
             let vault = WorkspaceVault::open_or_init(&path, req.name.as_deref().unwrap_or("Mercury"))?;
             let overview = overview(&vault);
+            // Locks that arrived from another computer are recorded while their vault is still open.
+            if let Err(why) = app.note_locks_changed() {
+                tracing::warn!("Before a switch of vaults: {why}");
+            }
             take_over(&app.vault, vault, workspace_core::state::remember_vault).map_err(|why| {
                 Fault::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Your choice of folder could not be saved, so nothing was changed. {why}"))
             })?;
