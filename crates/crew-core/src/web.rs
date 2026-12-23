@@ -102,6 +102,12 @@ impl From<Failure> for Error {
     }
 }
 
+/// How the record of actions notes a read nobody is waiting on, before it happens.
+pub(crate) fn outcome_before(config: &Config, address: &str) -> &'static str {
+    let refused = guard::policy::outbound(config.root().as_deref(), address, false).is_err();
+    if refused { "refused by the setting" } else { "started" }
+}
+
 /// One GET of an allowed address, with no cookies, proxy or redirect. `by_hand` is for a read the
 /// person started, which may ask them when On-device only is on.
 pub(crate) async fn get(config: &Config, address: &str, accept: &str, by_hand: bool) -> Result<reqwest::Response> {

@@ -100,7 +100,7 @@ async fn a_message_needs_a_direct_text_reply_to_the_same_request() {
     let message: Message = serde_json::from_value(json!({"prompt": "Hello"})).unwrap();
     for (body, expected) in answers {
         let (config, base, seen) = agent(vec![(200, body)]).await;
-        let result = ask(&config, &format!("{base}/a2a"), &message).await.map_err(|e| e.message);
+        let result = ask(&config, &format!("{base}/a2a"), &message, || Ok(())).await.map_err(|e| e.message);
         assert_eq!(result.as_deref().map_err(String::as_str), expected);
         let request = seen.lock().unwrap()[0].clone();
         assert!(request.contains(r#""parts":[{"kind":"text","text":"Hello"}]"#), "{request}");

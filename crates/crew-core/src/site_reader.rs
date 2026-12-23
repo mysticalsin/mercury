@@ -42,7 +42,8 @@ async fn fetch(store: Arc<Store>, task: Read) -> Result<Value> {
         }
         Ok(())
     })?;
-    let act = Act { kind: "web read", destination: &task.address, outcome: "started", ..Act::default() };
+    let outcome = web::outcome_before(&store.config, &task.address);
+    let act = Act { kind: "web read", destination: &task.address, outcome, ..Act::default() };
     store.write(|db| actions::append(db, &task.actor, &act))?;
     Ok(match task.pin {
         None => serde_json::to_value(site_policy::read(&store.config, &task.address).await?)?,

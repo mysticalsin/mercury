@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::actions::{self, Act};
 use crate::fields::parse;
 use crate::jobs::Target;
 use crate::module::Exact;
@@ -51,7 +52,18 @@ pub fn grant(ctx: &Ctx, job: &Entry, exact: &Exact, lasts: &str) -> Result<()> {
         "label": label, "folder": folder, "script": if script.is_empty() { &exact.script } else { &script },
     });
     ctx.create("allowance", fields, "private")?;
-    Ok(())
+    let pin = json!(exact.pin);
+    let act = Act {
+        kind: "setting",
+        agent: job.text("agentName"),
+        model: job.text("model"),
+        destination: "This Mac",
+        arguments: Some(&pin),
+        decision: lasts,
+        outcome: "A command may run without asking",
+        ..Act::default()
+    };
+    actions::add(ctx, &act)
 }
 
 /// The agent's own change to a script ends what was allowed for a chat with it.
@@ -85,5 +97,14 @@ pub(super) fn remove(ctx: &Ctx, data: Value) -> Result<Value> {
     let item = ctx.own(&p.id, "allowance")?;
     valid(item.text("lasts") == "always", "Choose an entry from Always allowed.")?;
     ctx.delete(&item)?;
+    let pin = json!(item.text("pin"));
+    let act = Act {
+        kind: "setting",
+        destination: "This Mac",
+        arguments: Some(&pin),
+        outcome: "A saved rule was removed",
+        ..Act::default()
+    };
+    actions::add(ctx, &act)?;
     Ok(Value::Null)
 }

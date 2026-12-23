@@ -40,7 +40,13 @@ fn check(config: &Config, url: &str) -> Result<String> {
     Ok(origin)
 }
 
-async fn request(config: &Config, url: &str, message: Option<Value>) -> Result<Value> {
+/// `leaving` runs once every check has passed, right before the request goes. An error stops it.
+async fn request(
+    config: &Config,
+    url: &str,
+    message: Option<Value>,
+    leaving: impl FnOnce() -> Result<()>,
+) -> Result<Value> {
     let origin = check(config, url)?;
     let unreadable = || Error::new(422, UNREADABLE);
     // An outside agent is a server the person added, and both calls are theirs.
@@ -56,6 +62,7 @@ async fn request(config: &Config, url: &str, message: Option<Value>) -> Result<V
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|_| unreadable())?;
+    leaving()?;
     let call = match &message {
         Some(body) => client.post(url).json(body),
         None => client.get(url),
@@ -75,7 +82,7 @@ async fn request(config: &Config, url: &str, message: Option<Value>) -> Result<V
 
 /// Read a public Agent Card. The result is the data of an `outside` entry.
 pub async fn load_card(config: &Config, p: &Card) -> Result<Value> {
-    let card = request(config, &p.url, None).await?;
+    let card = request(config, &p.url, None, || Ok(())).await?;
     let locked = truthy(&card["security"]) || truthy(&card["authentication"]);
     valid(!locked, "This agent requires sign-in. Credential storage is unavailable.")?;
     let endpoint = card["url"].as_str().ok_or_else(|| Error::new(422, "Missing agent endpoint."))?;
@@ -92,11 +99,16 @@ pub async fn load_card(config: &Config, p: &Card) -> Result<Value> {
 }
 
 /// Send one message and return the direct text reply.
-pub async fn ask(config: &Config, endpoint: &str, p: &Message) -> Result<String> {
+pub async fn ask(
+    config: &Config,
+    endpoint: &str,
+    p: &Message,
+    leaving: impl FnOnce() -> Result<()>,
+) -> Result<String> {
     let id = uid();
     let message = json!({"role": "user", "messageId": uid(), "parts": [{"kind": "text", "text": p.prompt}]});
     let body = json!({"jsonrpc": "2.0", "method": "message/send", "id": id, "params": {"message": message}});
-    let reply = request(config, endpoint, Some(body)).await?;
+    let reply = request(config, endpoint, Some(body), leaving).await?;
     let confirmed = reply["id"] == id && !truthy(&reply["error"]);
     valid(confirmed, "The outside agent did not confirm this request.")?;
     let result = &reply["result"];

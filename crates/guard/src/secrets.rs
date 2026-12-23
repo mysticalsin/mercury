@@ -363,6 +363,25 @@ pub fn delete_sealed(field: &str, stored: &str) {
     }
 }
 
+/// The Keychain item of `account`: `Ok(None)` when there is none, and an error when that cannot be
+/// told, for instance while the Keychain is locked. Always `None` where it is not used.
+pub fn keychain_item(account: &str) -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    if keychain_on() {
+        /// `errSecItemNotFound`
+        const NOT_FOUND: i32 = -25300;
+        return match security_framework::passwords::get_generic_password(&keychain_service(), account) {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map(|secret| Some(secret.trim().to_string()))
+                .map_err(|_| "Secret in macOS Keychain is not text".to_string()),
+            Err(error) if error.code() == NOT_FOUND => Ok(None),
+            Err(error) => Err(error.to_string()),
+        };
+    }
+    let _ = account;
+    Ok(None)
+}
+
 /// Deletes a secret from macOS Keychain when disconnecting.
 pub fn delete_secret(account: &str) {
     #[cfg(target_os = "macos")]

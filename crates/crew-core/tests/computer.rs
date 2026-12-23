@@ -247,6 +247,26 @@ fn a_file_or_script_that_changes_after_the_card_asks_again() {
 }
 
 #[test]
+fn a_saved_rule_is_recorded_when_it_is_added_and_removed() {
+    let d = Desk::new("Just do it");
+    let job = d.ask(d.command(&["./build.sh", "all"]));
+    d.approve(&job, "always");
+    let rule = d.c.items("allowance").remove(0);
+    d.c.act("allowance.remove", json!({"id": rule.id})).unwrap();
+    let sql = "SELECT outcome FROM action_record WHERE kind='setting' ORDER BY seq";
+    let outcomes: Vec<String> = d
+        .c
+        .store
+        .read(|db| {
+            let mut found = db.prepare(sql)?;
+            let rows = found.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+    assert_eq!(outcomes, ["A command may run without asking", "A saved rule was removed"]);
+}
+
+#[test]
 fn a_command_does_not_start_when_its_row_cannot_be_written() {
     let d = Desk::new("Ask me first");
     let job = d.ask(d.command(&["./build.sh"]));

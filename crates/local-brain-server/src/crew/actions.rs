@@ -21,12 +21,19 @@ struct Keep {
 #[serde(deny_unknown_fields)]
 struct Nothing {}
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seen {
+    entry: i64,
+}
+
 pub fn routes() -> Router<CrewState> {
     Router::new()
         .route("/api/actions", get(show))
         .route("/api/actions/export", get(export))
         .route("/api/actions/verify", post(verify))
         .route("/api/actions/keep", post(keep))
+        .route("/api/actions/confirm", post(confirm))
 }
 
 async fn show(State(state): State<CrewState>, Part(Query(filter)): Part<Query<Filter>>) -> Reply {
@@ -34,8 +41,7 @@ async fn show(State(state): State<CrewState>, Part(Query(filter)): Part<Query<Fi
 }
 
 async fn export(State(state): State<CrewState>) -> Reply<Response> {
-    // A write transaction, so that no row is added while the record is checked.
-    let lines = state.write(|db, s| actions::export(db, &s.actor)).await?;
+    let lines = state.run(|s| actions::export(&s.store, &s.actor)).await?;
     let headers = [
         (header::CONTENT_TYPE, "application/x-ndjson"),
         (header::CONTENT_DISPOSITION, "attachment; filename=\"mercury-record-of-actions.jsonl\""),
@@ -44,7 +50,16 @@ async fn export(State(state): State<CrewState>) -> Reply<Response> {
 }
 
 async fn verify(State(state): State<CrewState>, Body(_): Body<Nothing>) -> Reply {
-    state.write(|db, s| Ok(Json(json!(actions::verify(db, &s.actor)?)))).await
+    state.run(|s| Ok(Json(json!(actions::verify(&s.store, &s.actor)?)))).await
+}
+
+async fn confirm(State(state): State<CrewState>, Body(p): Body<Seen>) -> Reply {
+    state
+        .write(move |db, s| {
+            actions::confirm(db, &s.actor, p.entry)?;
+            Ok(Json(json!({"entry": p.entry})))
+        })
+        .await
 }
 
 async fn keep(State(state): State<CrewState>, Body(p): Body<Keep>) -> Reply<Json<Value>> {

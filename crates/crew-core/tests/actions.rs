@@ -48,7 +48,7 @@ impl Book {
     }
 
     fn check(&self) -> actions::Check {
-        self.store.write(|db| actions::verify(db, OWNER)).unwrap()
+        actions::verify(&self.store, OWNER).unwrap()
     }
 
     fn rows(&self) -> Vec<Value> {
@@ -103,11 +103,17 @@ fn rows_cut_off_the_end_are_noticed_and_adding_more_does_not_hide_it() {
     }
     book.sql("DELETE FROM action_record WHERE seq>1");
     let check = book.check();
-    assert_eq!(check.problems, ["The newest entries were removed or changed."]);
+    assert!(!check.ok && check.problems.is_empty(), "{check:?}");
+    assert!(check.confirm[0].text.contains("2 newer entries are not in it."), "{check:?}");
 
+    // Asked until the person has seen it, and not after.
     book.add("four");
-    assert!(!book.check().ok);
-    assert!(book.rows().iter().any(|row| row["kind"] == "break"));
+    let entry = book.check().confirm[0].entry;
+    book.store.write(|db| actions::confirm(db, OWNER, entry)).unwrap();
+    book.add("five");
+    let check = book.check();
+    assert!(check.ok, "{check:?}");
+    assert!(book.rows().iter().any(|row| row["kind"] == "check"), "the row stays");
 }
 
 #[test]
@@ -194,7 +200,7 @@ fn an_approval_makes_a_row_and_the_export_holds_no_words() {
     let asked = c.settle(&c.send("/remember Secret title | The vault code is 4711"));
     assert_eq!(asked.text("status"), "waiting", "{}", asked.text("result"));
     c.approve(&asked);
-    let out = c.store.write(|db| actions::export(db, OWNER)).unwrap();
+    let out = actions::export(&c.store, OWNER).unwrap();
     let row: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
     assert_eq!((row["kind"].as_str(), row["decision"].as_str()), (Some("approval"), Some("approve")));
     assert_eq!(row["person"], OWNER);
@@ -233,4 +239,82 @@ fn deleting_the_account_removes_its_record() {
         .collect::<rusqlite::Result<_>>()
         .unwrap();
     assert_eq!(kinds, [(account_removal::DELETED.to_string(), "account deletion".to_string())]);
+}
+
+impl Book {
+    fn verdict(&self) -> Value {
+        serde_json::to_value(self.check()).unwrap()
+    }
+
+    fn kinds(&self) -> Vec<String> {
+        self.rows().iter().map(|row| row["kind"].as_str().unwrap().to_string()).collect()
+    }
+
+    /// The sealed copies beside the database, which stand in for the Keychain in tests.
+    fn sealed(&self) -> Vec<PathBuf> {
+        let files = fs::read_dir(self.dir.path()).unwrap().flatten().map(|file| file.path());
+        files.filter(|file| file.to_string_lossy().contains(".record_")).collect()
+    }
+
+    fn home(&self) -> String {
+        let sql = "SELECT computer FROM action_record_home";
+        self.store.read(|db| Ok(db.query_row(sql, [], |r| r.get(0))?)).unwrap()
+    }
+}
+
+#[test]
+fn a_file_older_than_the_record_is_a_question_and_not_damage() {
+    let book = Book::new();
+    for place in ["one", "two", "three"] {
+        book.add(place);
+    }
+    // As after a power cut, or Time Machine: the Keychain is ahead of the file.
+    book.sql("DELETE FROM action_record WHERE seq>1");
+    book.add("four");
+    let verdict = book.verdict();
+    assert_eq!(verdict["problems"], json!([]), "{verdict}");
+    assert_eq!(verdict["confirm"].as_array().map(Vec::len), Some(1), "{verdict}");
+    let text = verdict["confirm"][0]["text"].as_str().unwrap();
+    assert!(text.contains("older than the record on this Mac: a restore, a crash or a change by hand"), "{text}");
+}
+
+#[test]
+fn a_newest_row_rewritten_with_its_own_hash_is_damage() {
+    let book = Book::new();
+    book.add("one");
+    book.add("two");
+    let other = Book::new();
+    other.add("one");
+    other.add("elsewhere");
+    let sql = "SELECT chain FROM action_record WHERE seq=2";
+    let chain: String = other.store.read(|db| Ok(db.query_row(sql, [], |r| r.get(0))?)).unwrap();
+    book.sql(&format!("UPDATE action_record SET chain='{chain}' WHERE seq=2"));
+    let check = book.check();
+    assert!(!check.problems.is_empty() && check.confirm.is_empty(), "{check:?}");
+}
+
+#[test]
+fn a_keychain_that_cannot_be_read_writes_no_history_and_changes_no_id() {
+    let mut book = Book::new();
+    book.add("one");
+    let home = book.home();
+    let saved: Vec<(PathBuf, Vec<u8>)> =
+        book.sealed().into_iter().map(|file| (file.clone(), fs::read(file).unwrap())).collect();
+    for (file, _) in &saved {
+        fs::remove_file(file).unwrap();
+        fs::create_dir(file).unwrap();
+    }
+    book.store = open(&book.path());
+    book.add("two");
+    assert_eq!(book.kinds(), ["send", "send"]);
+    assert_eq!(book.home(), home);
+    let verdict = book.verdict();
+    assert_eq!((&verdict["unchecked"], &verdict["problems"]), (&json!(true), &json!([])), "{verdict}");
+
+    for (file, content) in &saved {
+        fs::remove_dir(file).unwrap();
+        fs::write(file, content).unwrap();
+    }
+    let verdict = book.verdict();
+    assert!(verdict["ok"] == true && book.kinds() == ["send", "send"], "{verdict}");
 }

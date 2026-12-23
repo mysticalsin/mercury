@@ -9,6 +9,7 @@ use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use crew_core::actions::{self, Act};
 use crew_core::account_removal::{self, Confirmation};
 use crew_core::backup;
 use crew_core::catalog::CATALOG;
@@ -388,7 +389,25 @@ async fn ask_outside(
 ) -> Reply {
     let id = key.clone();
     let agent = state.view(wid.clone(), move |ctx| ctx.own(&id, "outside")).await?;
-    let result = outside::ask(&state.store.config, agent.text("endpoint"), &p).await?;
+    let (store, actor) = (state.store.clone(), state.actor.clone());
+    let (endpoint, name) = (agent.text("endpoint").to_string(), agent.text("name").to_string());
+    let words = json!(&*p.prompt);
+    let act = Act { kind: "send", agent: &name, destination: &endpoint, ..Act::default() };
+    let note = |act: Act| store.write(|db| actions::append(db, &actor, &act));
+    let mut left = false;
+    let result = outside::ask(&state.store.config, &endpoint, &p, || {
+        note(Act { arguments: Some(&words), decision: "asked by you", outcome: "started", ..act })?;
+        left = true;
+        Ok(())
+    })
+    .await;
+    if left {
+        let outcome = if result.is_ok() { "done" } else { "failed or unknown" };
+        if let Err(error) = note(Act { outcome, ..act }) {
+            tracing::warn!("how a message ended was not recorded: {error}");
+        }
+    }
+    let result = result?;
     let save = move |ctx: &Ctx| {
         ctx.own_at(&key, "outside", agent.version)?;
         let turn = json!({"agent": key, "prompt": p.prompt, "result": result});
