@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use async_trait::async_trait;
 use futures::future::join_all;
+use guard::secrets::OpenError;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -394,7 +395,9 @@ impl Registry {
         entry.enabled = input.enabled.unwrap_or(entry.enabled);
         match input.key.as_deref().map(str::trim) {
             Some("") => entry.key = None,
-            Some(key) => entry.key = Some(guard::secrets::seal_secret(&self.root, &account(&entry.id), key)?),
+            Some(key) => {
+                entry.key = Some(guard::secrets::seal_bound(&self.root, &account(&entry.id), key, &entry.endpoint)?);
+            }
             None => {}
         }
         let new = entry.key.clone();
@@ -438,9 +441,16 @@ impl Registry {
         // Held to the end, so no change to the key or address falls between reading and keeping it.
         let saved = self.saved.read().expect("providers");
         let key = match &entry.key {
+            // The list sits in the workspace, so whoever can edit it must not choose where a key goes.
             Some(sealed) => Some(
-                guard::secrets::open_secret(&self.root, sealed)
-                    .map_err(|_| EngineError::Auth { provider: entry.name.clone() })?,
+                guard::secrets::open_bound(&self.root, sealed, &entry.endpoint, &[entry.kind.defaults().1]).map_err(
+                    |why| match why {
+                        OpenError::Unreadable(_) => EngineError::Auth { provider: entry.name.clone() },
+                        OpenError::OtherAddress(reason) => {
+                            EngineError::KeyAddress { provider: entry.name.clone(), reason }
+                        }
+                    },
+                )?,
             ),
             None => None,
         };
@@ -511,6 +521,7 @@ impl Registry {
             Err(error) => {
                 let state = match &error {
                     EngineError::Auth { .. } => State::WrongKey,
+                    EngineError::KeyAddress { .. } => State::NoKey,
                     EngineError::Unreachable { .. } => State::NotRunning,
                     EngineError::RateLimited { .. } => State::Limited,
                     EngineError::SignIn { .. } => State::SignedOut,

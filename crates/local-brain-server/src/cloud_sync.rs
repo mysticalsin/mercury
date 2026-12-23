@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use workspace_core::{SourceText, WorkspaceVault, account_items, remove_account_items, save_account_items, scan_prompt_threats};
 
-use crate::oauth::{OAuthProvider, StoredOAuthConnection, ensure_fresh_access_token, load_all_connections, save_all_connections};
+use crate::oauth::{OAuthProvider, StoredOAuthConnection, change_connections, ensure_fresh_access_token, load_all_connections};
 use crate::security::validate_outbound_url_ssrf;
 
 /// Items of a first sync, and the most that one later sync reads.
@@ -89,8 +89,8 @@ pub async fn sync_oauth_provider(vault: &WorkspaceVault, provider: OAuthProvider
 }
 
 async fn sync_with(vault: &WorkspaceVault, provider: OAuthProvider, api: &Api) -> Result<CloudSyncReport> {
-    let connection = |v: &WorkspaceVault| load_all_connections(v.root()).remove(provider.id());
-    let last = connection(vault).and_then(|c| c.watermark);
+    let connection = |v: &WorkspaceVault| load_all_connections(v.root()).map(|mut all| all.remove(provider.id()));
+    let last = connection(vault)?.and_then(|c| c.watermark);
     let known = account_items(vault, provider.id());
     let mut fetched = Fetched { watermark: last.clone(), ..Default::default() };
     let read = match provider {
@@ -103,7 +103,7 @@ async fn sync_with(vault: &WorkspaceVault, provider: OAuthProvider, api: &Api) -
         OAuthProvider::Slack => slack(api, &known, &mut fetched).await,
         OAuthProvider::Notion => notion(api, last.as_deref(), &mut fetched).await,
     };
-    if connection(vault).is_none_or(|c| !c.connected) {
+    if connection(vault)?.is_none_or(|c| !c.connected) {
         return Err(format!("{} was disconnected while it was read. Nothing was saved.", provider.display_name()));
     }
     // What was read before a failure is kept. The watermark says how far that is.
@@ -148,12 +148,14 @@ async fn sync_with(vault: &WorkspaceVault, provider: OAuthProvider, api: &Api) -
 
 /// Changes the saved connection as it is now, not as it was before the sync.
 fn note_result(vault: &WorkspaceVault, provider: OAuthProvider, change: impl FnOnce(&mut StoredOAuthConnection)) {
-    let mut all = load_all_connections(vault.root());
-    if let Some(connection) = all.get_mut(provider.id()) {
-        change(connection);
-        if let Err(why) = save_all_connections(vault.root(), &all) {
-            tracing::warn!("The state of {} could not be saved: {why}", provider.display_name());
+    let saved = change_connections(vault.root(), |all| {
+        if let Some(connection) = all.get_mut(provider.id()) {
+            change(connection);
         }
+        Ok(())
+    });
+    if let Err(why) = saved {
+        tracing::warn!("The state of {} could not be saved: {why}", provider.display_name());
     }
 }
 
@@ -162,11 +164,15 @@ pub fn purge_oauth_synced_notes(vault: &WorkspaceVault, provider: OAuthProvider)
     remove_account_items(vault, provider.id(), provider.display_name()).map_err(|e| e.message)
 }
 
+pub(crate) fn api_client() -> Result<Client> {
+    let client = guard::net::client_builder().timeout(Duration::from_secs(30)).user_agent("Mercury").build();
+    client.map_err(|e| e.to_string())
+}
+
 impl Api {
     fn new(token: String, provider: OAuthProvider) -> Result<Self> {
-        let client = Client::builder().timeout(Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).user_agent("Mercury").build();
         Ok(Self {
-            client: client.map_err(|e| e.to_string())?,
+            client: api_client()?,
             token,
             name: provider.display_name(),
             #[cfg(test)]
@@ -206,7 +212,7 @@ impl Api {
 
     async fn json(&self, address: &str, query: &[(&str, &str)], body: Option<Value>) -> std::result::Result<Value, Refusal> {
         let response = self.request(address, query, body).await?;
-        Ok(response.json().await.map_err(|_| format!("{} sent an answer Mercury cannot read.", self.name))?)
+        Ok(crate::body::json(response).await.ok_or_else(|| format!("{} sent an answer Mercury cannot read.", self.name))?)
     }
 }
 
@@ -390,7 +396,12 @@ async fn google_drive(api: &Api, last: Option<&str>, out: &mut Fetched) -> Resul
 async fn document(api: &Api, file: &Value) -> Result<(String, String, SourceText)> {
     let (id, changed) = (text(file, "/id"), text(file, "/modifiedTime"));
     let content = match api.request(&format!("{DRIVE}/files/{id}/export"), &[("mimeType", "text/plain")], None).await {
-        Ok(content) => content.text().await.map_err(|_| format!("{} stopped in the middle of a document.", api.name))?,
+        Ok(content) => match crate::body::bytes(content, crate::body::LARGEST).await {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            // It must not hold up the others.
+            Err(crate::body::Unread::TooLarge) => "This document is too large to copy. Open it in Google Drive.".into(),
+            Err(crate::body::Unread::Broken) => return Err(format!("{} stopped in the middle of a document.", api.name)),
+        },
         // Too large, or its owner does not allow downloads. It must not hold up the others.
         Err(refusal) if matches!(refusal.status, Some(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND)) => "Google Drive does not give out the text of this document. Open it there.".into(),
         Err(refusal) => return Err(refusal.why),

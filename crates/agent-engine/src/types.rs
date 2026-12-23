@@ -151,6 +151,9 @@ pub enum EngineError {
     Auth { provider: String },
     #[error("{provider} has no key. Add one in Settings.")]
     NoKey { provider: String },
+    /// The saved key is not for the address in the settings.
+    #[error("{provider}: {reason}")]
+    KeyAddress { provider: String, reason: String },
     #[error("{provider} is not reachable. Check that it is running and retry.")]
     Unreachable { provider: String },
     #[error("{provider} is limiting requests. Try again in {}.", span(*seconds))]

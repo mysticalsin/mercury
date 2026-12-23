@@ -4,7 +4,6 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use reqwest::header::LOCATION;
-use reqwest::redirect::Policy;
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use workspace_core::embed::{self, MODEL};
@@ -78,10 +77,14 @@ pub fn remove(vault: &WorkspaceVault) -> Result<(), FormatError> {
     vault.remove_search_model()
 }
 
+pub(crate) fn client() -> Result<Client, String> {
+    let client = guard::net::client_builder().connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(30)).user_agent("Mercury");
+    client.build().map_err(|e| e.to_string())
+}
+
 /// Gets one file of a known size. Each redirect is checked like a new address.
 async fn fetch(url: &str, size: u64, loopback: bool, on: impl Fn(u64)) -> Result<Vec<u8>, String> {
-    let client = Client::builder().redirect(Policy::none()).connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(30)).user_agent("Mercury").build();
-    let client = client.map_err(|e| e.to_string())?;
+    let client = client()?;
     let lost = |e: reqwest::Error| format!("The search model could not be downloaded: {}", e.without_url());
     let mut url = Url::parse(url).map_err(|e| e.to_string())?;
     for _ in 0..5 {

@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 use chrono::Utc;
 use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 use workspace_core::embed::sha256_hex;
 use workspace_core::{MeetingRecord, WorkspaceVault, compute_routing_suggestions, load_routing_rules, preview_privacy_firewall, scrub_secrets, write_private};
@@ -229,12 +229,15 @@ pub fn disconnect_enterprise(root: &Path) -> Result<()> {
 
 // ---- Requests ----
 
+pub(crate) fn client() -> std::result::Result<Client, String> {
+    guard::net::client_builder().user_agent("Mercury").timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())
+}
+
 async fn call(server: &str, token: &str, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
     // Checked each time, because the file in the vault may have been changed since.
     let url = format!("{}{path}", validate_enterprise_url(server)?);
     validate_outbound_url_ssrf(&url, true).await?;
-    let client = Client::builder().user_agent("Mercury").timeout(Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).build();
-    let mut request = client.map_err(|e| e.to_string())?.request(method, url).bearer_auth(token).header("Accept", "application/json");
+    let mut request = client()?.request(method, url).bearer_auth(token).header("Accept", "application/json");
     if let Some(body) = body {
         let body = body.to_string();
         if body.len() > MOST_BYTES {
@@ -250,7 +253,9 @@ async fn call(server: &str, token: &str, method: Method, path: &str, body: Optio
     if status.is_redirection() {
         return Err(bad("The department server asked for a sign-in in the browser instead of taking the token. Ask its administrator to allow the bridge.".into()));
     }
-    let answer = response.json::<Value>().await.map_err(|_| bad(format!("The department server sent an answer Mercury cannot read ({status}).")))?;
+    // Every answer of the bridge is an object.
+    let answer = crate::body::json(response).await.filter(|answer| answer.is_object() || !status.is_success());
+    let answer = answer.ok_or_else(|| bad(format!("The department server sent an answer Mercury cannot read ({status}).")))?;
     if status.is_success() { Ok(answer) } else { Err(explained(status.as_u16(), &answer)) }
 }
 
@@ -403,7 +408,7 @@ pub async fn push_to_enterprise(vault: &WorkspaceVault, req: EnterprisePushReque
         "includeStructured": req.include_structured,
     });
     let mut answer = call(&config.server_url, &token, Method::POST, "/v1/personal/push-to-enterprise", Some(body)).await?;
-    if let Some(excluded) = answer["firewall"]["excludedSegments"].as_array_mut() {
+    if let Some(excluded) = answer.pointer_mut("/firewall/excludedSegments").and_then(Value::as_array_mut) {
         excluded.splice(0..0, checked.excluded_segments.iter().map(|s| json!(s)));
     }
     let made = |list: &Value| list.as_array().is_some_and(|l| !l.is_empty());
@@ -606,10 +611,12 @@ pub async fn pull_enterprise_skills(vault: &WorkspaceVault) -> Result<PullSkills
 pub async fn fetch_enterprise_ontologies(root: &Path) -> Result<Value> {
     let (config, token) = signed_in(root)?;
     let answer = call(&config.server_url, &token, Method::GET, "/v1/ontologies", None).await?;
-    let mut brains: Vec<Value> = read(answer["ontologies"].clone())?;
+    let mut brains: Vec<Map<String, Value>> = read(answer["ontologies"].clone())?;
     for brain in &mut brains {
-        brain["objectCount"] = brain["rollups"]["totalObjects"].clone();
-        brain["typeCount"] = brain["objectTypesCount"].clone();
+        let objects = brain.get("rollups").map_or(Value::Null, |r| r["totalObjects"].clone());
+        let types = brain.get("objectTypesCount").cloned().unwrap_or_default();
+        brain.insert("objectCount".into(), objects);
+        brain.insert("typeCount".into(), types);
     }
     Ok(json!({ "brains": brains }))
 }

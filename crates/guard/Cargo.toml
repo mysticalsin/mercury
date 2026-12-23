@@ -9,6 +9,7 @@ base64.workspace = true
 reqwest.workspace = true
 ring.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 url.workspace = true
 workspace-core.workspace = true
 
