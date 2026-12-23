@@ -24,8 +24,10 @@ import {
 } from "lucide-react";
 import { type ChangeEvent, type DragEvent, type ReactNode, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
+  ApiError,
   client,
   type EnterpriseStatus,
+  type NoteAttachment,
   type NoteItem,
   type NoteMentionsView,
   type VaultOverview,
@@ -58,6 +60,8 @@ interface Draft {
   department: string;
   tagsText: string;
   body: string;
+  /** The version of the note these words started from. */
+  version?: number;
 }
 
 const NEW = "";
@@ -72,6 +76,7 @@ const saved = (note: NoteItem): Draft => ({
   department: note.department ?? "",
   tagsText: note.tags.join(", "),
   body: note.body,
+  version: note.version,
 });
 
 function stripMarkdownPreview(body: string, title: string): string {
@@ -103,6 +108,12 @@ function formatShortDate(iso: string): string {
   if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
+
+/** A change the person made here must not make their own unsaved words look outdated. */
+const carry = (before: NoteItem, after: NoteItem) => {
+  const draft = drafts.get(before.id);
+  if (draft && draft.version === before.version) draft.version = after.version;
+};
 
 const CHECKBOX = /^(\s*- \[)([ xX])(\] )/;
 
@@ -326,6 +337,8 @@ export function NotesStudio({
   const [isNew, setIsNew] = useState(() => !selectedNoteId && drafts.has(NEW));
   const [viewMode, setViewMode] = useState<ViewMode>("edit");
   const [saving, setSaving] = useState(false);
+  const [viewing, setViewing] = useState<{ note: string; attachment: NoteAttachment } | null>(null);
+  const [conflict, setConflict] = useState<string | null>(null);
   const [draggingFile, setDraggingFile] = useState(false);
   const [mentions, setMentions] = useState<NoteMentionsView | null>(null);
   const [showMentions, setShowMentions] = useState(false);
@@ -446,7 +459,7 @@ export function NotesStudio({
     setMentions(null);
   };
 
-  const save = async () => {
+  const save = async (version = form.version) => {
     if (!title.trim() || saving || reading) return;
     setSaving(true);
     try {
@@ -462,17 +475,23 @@ export function NotesStudio({
         category: category.trim() || "note",
         department: department.trim() || undefined,
         tags,
+        version: isNew ? undefined : version,
       });
+      setConflict(null);
       say(`Saved "${res.note.title}" in ${res.note.folder}`);
       await onRefresh();
       const typed = drafts.get(draftKey);
       drafts.delete(draftKey);
       // Words typed while the note was being saved are still unsaved.
-      if (typed && typed !== form) drafts.set(res.note.id, typed);
+      if (typed && typed !== form) drafts.set(res.note.id, { ...typed, version: res.note.version });
       if (shown.current !== draftKey) return;
       setIsNew(false);
       onSelectNote(res.note.id);
     } catch (ex) {
+      if (ex instanceof ApiError && ex.status === 409 && !isNew) {
+        await onRefresh();
+        setConflict(draftKey);
+      }
       say(ex instanceof Error ? ex.message : "Could not save note");
     } finally {
       setSaving(false);
@@ -481,6 +500,7 @@ export function NotesStudio({
 
   const discard = () => {
     drafts.delete(draftKey);
+    setConflict(null);
     setIsNew(false);
     redraw();
   };
@@ -504,6 +524,7 @@ export function NotesStudio({
     if (!active || isNew) return;
     try {
       const res = await client.pinNote(active.id, !active.pinned);
+      carry(active, res.note);
       say(res.note.pinned ? `Pinned "${res.note.title}"` : `Unpinned "${res.note.title}"`);
       onRefresh();
     } catch (ex) {
@@ -580,6 +601,7 @@ export function NotesStudio({
       for (const b of buf) bin += String.fromCharCode(b);
       const b64 = btoa(bin);
       const res = await client.addAttachment(active.id, file.name, file.type || "application/octet-stream", b64);
+      carry(active, res.note);
       say(`Attached "${res.attachment.name}" (${Math.max(1, Math.round(res.attachment.size_bytes / 1024))} KB)`);
       onRefresh();
     } catch (ex) {
@@ -963,6 +985,18 @@ export function NotesStudio({
               ) : null}
             </div>
 
+            {conflict === draftKey && unsaved ? (
+              <div className="item-row" role="alert" style={{ gap: 8, flexWrap: "wrap", flexShrink: 0 }}>
+                <span style={{ flex: 1 }}>This note changed after you started writing. Your words are still here.</span>
+                <button type="button" className="btn sm pousse" disabled={saving} onClick={() => void save(active?.version)}>
+                  Save mine over it
+                </button>
+                <button type="button" className="btn sm ghost" onClick={discard}>
+                  Discard mine
+                </button>
+              </div>
+            ) : null}
+
             {/* Single-Row Formatting & View Mode Toolbar */}
             <div className="apple-toolbar">
               <div className="apple-toolbar-group" hidden={reading}>
@@ -1085,11 +1119,10 @@ export function NotesStudio({
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", flexShrink: 0 }}>
                 {active.attachments.map((att) =>
                   att.mime.startsWith("image/") ? (
-                    <a
+                    <button
                       key={att.id}
-                      href={client.attachmentUrl(active.id, att.id)}
-                      target="_blank"
-                      rel="noreferrer"
+                      type="button"
+                      onClick={() => setViewing({ note: active.id, attachment: att })}
                       style={{
                         display: "inline-flex",
                         alignItems: "center",
@@ -1098,18 +1131,18 @@ export function NotesStudio({
                         borderRadius: 8,
                         border: "1px solid var(--border)",
                         background: "var(--surface-2)",
-                        textDecoration: "none",
+                        cursor: "pointer",
                         color: "var(--ink)",
                         fontSize: 11.5,
                       }}
                     >
                       <img
                         src={client.attachmentUrl(active.id, att.id)}
-                        alt={att.name}
+                        alt=""
                         style={{ width: 32, height: 32, objectFit: "cover", borderRadius: 5 }}
                       />
                       <span>{att.name}</span>
-                    </a>
+                    </button>
                   ) : (
                     <a
                       key={att.id}
@@ -1254,6 +1287,22 @@ export function NotesStudio({
               onClick={() => void submitLock()}
             >
               {lockModalMode === "lock" ? "Encrypt & Lock" : "Unlock"}
+            </button>
+          </div>
+        </Modal>
+      ) : null}
+
+      {viewing && viewing.note === active?.id ? (
+        <Modal label={viewing.attachment.name} width={720} onClose={() => setViewing(null)}>
+          <h3 className="panel-title">{viewing.attachment.name}</h3>
+          <img
+            src={client.attachmentUrl(viewing.note, viewing.attachment.id)}
+            alt={viewing.attachment.name}
+            style={{ maxWidth: "100%", maxHeight: "65vh", objectFit: "contain" }}
+          />
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <button type="button" className="btn ghost sm" onClick={() => setViewing(null)}>
+              Close
             </button>
           </div>
         </Modal>

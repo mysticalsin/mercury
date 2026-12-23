@@ -168,7 +168,7 @@ async fn download_export(State(state): State<CrewState>, Path(key): Path<String>
 }
 
 /// Worker state never leaves the server.
-fn public(mut item: Value) -> Value {
+pub(super) fn public(mut item: Value) -> Value {
     if item["kind"] == "job"
         && let Some(job) = item.as_object_mut()
     {

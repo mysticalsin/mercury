@@ -1,5 +1,7 @@
 //! The loopback server behind every Mercury window.
 
+use std::net::Ipv4Addr;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -67,11 +69,7 @@ fn serve(ui: PathBuf, vault_path: PathBuf) -> Result<(Home, Running), String> {
     let vault = WorkspaceVault::open_or_init(&vault_path, "Mercury")
         .map_err(|error| format!("Mercury can’t open its folder {}: {error}", vault_path.display()))?;
     tauri::async_runtime::block_on(async {
-        // Other apps on this Mac are set up with this port, so another one is the last resort.
-        let listener = match TcpListener::bind("127.0.0.1:47200").await {
-            Ok(listener) => listener,
-            Err(_) => TcpListener::bind("127.0.0.1:0").await.map_err(|error| error.to_string())?,
-        };
+        let listener = listen(PORTS).await.map_err(|error| error.to_string())?;
         let address = listener.local_addr().map_err(|error| error.to_string())?;
         let program = std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_default();
         let mercury = Mercury::open(vault, program, address.port(), Some(ui)).map_err(|error| error.message)?;
@@ -85,6 +83,23 @@ fn serve(ui: PathBuf, vault_path: PathBuf) -> Result<(Home, Running), String> {
         });
         Ok((home, Running(Mutex::new(Some((stop, served))))))
     })
+}
+
+/// The interface keeps drafts and choices per address, so Mercury stays on the same few ports.
+const PORTS: Range<u16> = 47200..47210;
+
+/// The first free port of these. Any other port is the last resort.
+async fn listen(ports: Range<u16>) -> std::io::Result<TcpListener> {
+    let first = ports.start;
+    for port in ports {
+        if let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
+            if port != first {
+                tracing::warn!("another program uses port {first}, so Mercury uses {port}");
+            }
+            return Ok(listener);
+        }
+    }
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await
 }
 
 /// Development builds can show an interface that another local server hosts.
@@ -127,6 +142,18 @@ mod tests {
         running.stop();
         assert!(TcpStream::connect(&host).is_err(), "nothing is left running");
         running.stop();
+    }
+
+    #[test]
+    fn a_taken_port_moves_mercury_to_the_next_one_every_time() {
+        tauri::async_runtime::block_on(async {
+            let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = taken.local_addr().unwrap().port();
+            let free = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+            assert_eq!(listen(free..free + 1).await.unwrap().local_addr().unwrap().port(), free);
+            // Nothing in the range is free, yet the app still starts.
+            assert_ne!(listen(port..port + 1).await.unwrap().local_addr().unwrap().port(), port);
+        });
     }
 
     fn home() -> Home {

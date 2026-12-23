@@ -8,7 +8,7 @@ import {supported as canDetach} from './companion.js'
 import {pins} from './dock.js'
 import {icon,face,mark} from './icons.js'
 import {$,on,h,ib,button,menu,row,dialog,field,footer,disabled,toast,selected,select} from './ui.js'
-import {block,setting,open,toggle,inactiveSwitch,range,selectPref,choicesPref,change,imageInput,muted} from './settings-ui.js'
+import {block,setting,open,toggle,range,selectPref,choicesPref,change,imageInput,muted} from './settings-ui.js'
 import {workspaceSettings} from './people.js'
 import {plans} from './providers.js'
 import {connected,connections,billing} from './connections.js'
@@ -108,7 +108,7 @@ function dockSettings(){
     setting('Dock size','60 to 160%',selectPref('dockSize','Dock size',sizes.sort((a,b)=>a-b).map(v=>[v,v+'%'])))+
     setting('Hide when not in use','Move the pointer to the edge to show it.',toggle('hideDock','Hide when not in use'))+
     setting('Show a strip at the edge','It warms while an agent waits for you.',p.hideDock?toggle('strip','Show a strip at the edge'):
-      '<button type="button" role="switch" aria-label="Show a strip at the edge" aria-checked="false" class="switch" disabled><i></i></button>',p.hideDock?'':'dimmed')+
+      muted('Off'),p.hideDock?'':'dimmed')+
     setting('Mark new replies','',toggle('dots','Mark new replies'))+
     setting('Show agents with new messages','',toggle('transient','Show agents with new messages')),'','','dock-controls')+
     block('Agents on the dock',`<div class="setting-row">${face(lead(),16)}<div class="fill"><h4>Mercury</h4><p>Always first</p></div>${muted('Pinned')}</div>`+
@@ -142,7 +142,7 @@ function browserSettings(){
     const prefix=item.kind==='room'?'Room · ':''
     const status=used?.count?`${used.count} ${used.count===1?'page':'pages'} · ${used.hosts.join(', ')}`:'No cookies kept'
     return setting(item.name,prefix+status,
-      button('Clear history','browser-clear',item.id,'quiet',disabled(!used?.canClear)),'','Globe')
+      used?.canClear?button('Clear history','browser-clear',item.id,'quiet'):'','','Globe')
   }).join('')
 }
 function privacy(){
@@ -153,8 +153,8 @@ function privacy(){
     'local writes in private chats')+
     block('Agent browsers',browserSettings(),'each agent and room has separate history here, with no sign-ins')+
     block('Your data',exportSetting()+
-      setting('Analytics cookies','No tracking cookies in this build.',inactiveSwitch('Analytics cookies'))+
-      setting('Usage analytics','No analytics service is connected. Local records and the activity visible in your workspace stay on this server.',inactiveSwitch('Usage analytics')))+
+      setting('Analytics cookies','No tracking cookies in this build.',muted('None'))+
+      setting('Usage analytics','No analytics service is connected. Local records and the activity visible in your workspace stay on this server.',muted('Off')))+
     block('Danger zone',setting('Delete your account','Delete this local account, its private work and workspaces where you’re the only member.',button('Delete account…','delete-account','','quiet danger')))
 }
 window.addEventListener('beforeunload',e=>{

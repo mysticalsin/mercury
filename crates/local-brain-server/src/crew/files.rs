@@ -1,5 +1,8 @@
 //! Files, their history and the viewer, plus the times a schedule skipped.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use axum::body::Body as Bytes;
 use axum::extract::multipart::{Multipart, MultipartError};
 use axum::extract::{Path, Query, State};
@@ -7,22 +10,36 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use crew_core::extract::{Purpose, inspect};
-use crew_core::fields::{Line, Text, parse};
+use crew_core::extract::{Purpose, TEXT_LIMIT, inspect};
+use crew_core::fields::{Edit, Line, Raw, Text, parse};
 use crew_core::library::{self, Audience, Export, Share};
 use crew_core::{Error, Result, brain, previews, schedule_log, schedules, valid};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::time::timeout;
 
+use super::people::public;
 use super::{Body, CrewState, Part, Reply};
 
 const LARGEST: usize = 50_000_000;
+
+/// Large documents take memory many times their size, so only two are read at a time.
+static READERS: Semaphore = Semaphore::const_new(2);
+
+async fn reader() -> Reply<SemaphorePermit<'static>> {
+    match timeout(Duration::from_secs(20), READERS.acquire()).await {
+        Ok(Ok(permit)) => Ok(permit),
+        _ => Err(Error::new(503, "The document reader is busy. Try again.").into()),
+    }
+}
 
 pub fn routes() -> Router<CrewState> {
     Router::new()
         .route("/api/w/{wid}/library-search", post(search))
         .route("/api/w/{wid}/history/{key}", get(history))
         .route("/api/w/{wid}/upload", post(upload))
+        .route("/api/w/{wid}/action/brain.retry-file", post(read_again))
         .route("/api/w/{wid}/files/{key}", get(download))
         .route("/api/w/{wid}/preview/{key}", get(preview))
         .route("/api/w/{wid}/schedules/{key}/gaps/{gap}", get(skipped))
@@ -52,9 +69,12 @@ struct Upload {
     room: Line,
     agent: Line,
     area: Option<Text<1, 80>>,
-    slot: Text<0, 80>,
+    slot: Text<0, 100>,
     title: Text<0, 180>,
-    description: Text<0, 500>,
+    /// Replaces the text of the file, as a description does for a picture.
+    text: Raw<TEXT_LIMIT>,
+    description: Text<0, 1200>,
+    folder: Text<0, 160>,
 }
 
 fn broken(error: MultipartError) -> Error {
@@ -91,12 +111,14 @@ async fn upload(State(state): State<CrewState>, Path(wid): Path<String>, form: M
     state.view(wid.clone(), |_| Ok(())).await?;
     let (name, data, p) = received(form).await.map_err(super::Refusal)?;
     let purpose = p.purpose;
+    let reading = reader().await?;
     let (name, data, details) = state
         .run(move |_| {
             let details = inspect(&name, &data, purpose)?;
             Ok((name, data, details))
         })
         .await?;
+    drop(reading);
     let saved = state
         .edit(wid, move |ctx| {
             let audience =
@@ -112,7 +134,9 @@ async fn upload(State(state): State<CrewState>, Path(wid): Path<String>, form: M
                 area: p.area.map_or_else(|| "Business".into(), Text::into_string),
                 slot: p.slot.into_string(),
                 title: p.title.into_string(),
+                text: p.text.0,
                 description: p.description.into_string(),
+                folder: p.folder.into_string(),
                 kind: brain::SourceType::File,
                 artifact: file.id.clone(),
                 ..brain::Add::default()
@@ -121,6 +145,20 @@ async fn upload(State(state): State<CrewState>, Path(wid): Path<String>, form: M
         })
         .await?;
     Ok(Json(saved))
+}
+
+/// Reads the same file again. Not an ordinary action, because those run inside a transaction and
+/// a long document would hold up every other change.
+async fn read_again(State(state): State<CrewState>, Path(wid): Path<String>, Body(p): Body<Value>) -> Reply {
+    let p: Arc<Edit> = Arc::new(parse(p).map_err(super::Refusal)?);
+    let asked = p.clone();
+    let (file, data) = state.view(wid.clone(), move |ctx| brain::original(ctx, &asked)).await?;
+    let reading = reader().await?;
+    let (file, found) =
+        state.run(move |_| inspect(file.text("name"), &data, Purpose::Brain).map(|found| (file, found))).await?;
+    drop(reading);
+    let saved = state.edit(wid, move |ctx| brain::reread(ctx, &p, &file, found)).await?;
+    Ok(Json(public(saved.view())))
 }
 
 #[derive(Deserialize)]
@@ -205,7 +243,9 @@ async fn preview(
 ) -> Reply {
     let (space, id) = (wid.clone(), key.clone());
     let (file, data) = state.view(space, move |ctx| previews::source(ctx, &id, p.version)).await?;
+    let reading = reader().await?;
     let view = state.run(move |_| previews::preview(&file, &data, p.index)).await?;
+    drop(reading);
     // Reading the document can outlive the person's access to it.
     state.view(wid, move |ctx| ctx.at(&key, "artifact", p.version)).await?;
     Ok(Json(view))

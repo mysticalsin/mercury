@@ -2,7 +2,7 @@ import {signedIn} from './local-session.js'
 import {api} from './api.js'
 import {s,all,path,afterDraw,draw,refresh} from './state.js'
 import {on,h,button,clock,date,toast} from './ui.js'
-import {block,setting,open,toggle,inactiveSwitch,muted} from './settings-ui.js'
+import {block,setting,open,toggle,muted} from './settings-ui.js'
 import {bannerStatus} from './notifications.js'
 import {outside} from './native-host.js'
 import {macPermissions,thisComputer} from './native-settings.js'
@@ -33,9 +33,9 @@ function storage(){
     (data?`<div class="storage-list">${lines}<div class="line"><b>Free on this device</b>${bytes(data.free)}</div>
     <p>Sizes include your visible records in this workspace. Database overhead, account exports and the original files outside this app are excluded.</p></div>`:'')+
     setting('Old copies of Claude Code and Codex','The local server manages no runtime installations.',
-      '<button type="button" class="btn" disabled>Clear</button>')+
+      muted('Nothing to clear'))+
     setting('Logs and caches','No persistent app logs or page preview caches to clear.',
-      '<button type="button" class="btn" disabled>Clear</button>'))
+      muted('Nothing to clear')))
 }
 async function measure(redraw=true){
   if(s.filters.measurement?.busy)return
@@ -73,15 +73,15 @@ function folders(){
 }
 export function devices(){
   return block('This computer',
-    (outside?thisComputer():setting('Open when you log in','Requires a native app. Closing the window leaves the local server running.',inactiveSwitch('Open when you log in'))+
+    (outside?thisComputer():setting('Open when you log in','Requires a native app. Closing the window leaves the local server running.',muted('Unavailable'))+
     setting('Keep this computer awake','This server cannot prevent sleep. Work stops while your computer sleeps.',
-      '<select disabled aria-label="Keep this computer awake"><option>Off</option></select>'))+
+      muted('Off')))+
     setting('Ask before quitting',outside?'When agents are working.':'Warn before leaving this page while jobs are active.',toggle('quitWarning','Ask before quitting')),outside?'':'browser session')+
     block('Permissions',(outside?macPermissions():[
       ['MousePointer2','Accessibility','Point to elements in other apps.'],
-      ['Mic','Microphone','Talk to Mercury using a connected dictation service.'],
+      ['Mic','Microphone','Dictate messages and meeting notes.'],
       ['Monitor','Screen Recording','Share a screen with an agent.']
-    ].map(([glyph,key,detail])=>setting(key,detail,muted('No app access'),'',glyph)).join(''))+
+    ].map(([glyph,key,detail])=>setting(key,detail,muted(key==='Microphone'?'Asked when used':'No app access'),'',glyph)).join(''))+
       folders()+
       setting('Notifications','For notices outside this window.',`<div class="flex">${muted(bannerStatus())}${open('Preferences','go','settings/notifications')}</div>`,'','Bell')+
       setting('Local service','Check the connection and notification access again.',open('Check again','check-service')),

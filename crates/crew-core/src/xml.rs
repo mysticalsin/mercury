@@ -142,6 +142,23 @@ impl<'a> Node<'a> {
         (self.index..self.item().end).map(move |index| Node { index, ..self })
     }
 
+    /// The elements with one of these names, without looking inside a match. Nested copies would
+    /// repeat the same text once per level.
+    pub fn outermost(self, names: &'static [&'static str]) -> impl Iterator<Item = Node<'a>> {
+        let mut index = self.index;
+        std::iter::from_fn(move || {
+            while index < self.item().end {
+                let node = Node { index, ..self };
+                if names.contains(&node.name()) {
+                    index = node.item().end;
+                    return Some(node);
+                }
+                index += 1;
+            }
+            None
+        })
+    }
+
     /// The elements directly inside this one.
     pub fn children(self) -> impl Iterator<Item = Node<'a>> {
         let end = self.item().end;

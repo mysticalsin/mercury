@@ -82,10 +82,6 @@ function back(name) {
   return button(icon('ChevronLeft',14)+h(name),'subpanel','','panel-back')
 }
 function add(title,cmd,key='') {return button(icon('Plus',14)+h(title),cmd,key,'quiet panel-add')}
-function unavailable(title,body) {
-  return dialog(title,`<p class="dialog-hint">${h(body)}</p>${button('Close','dismiss','','btn')}`,{form:false})
-}
-on('computer-info',()=>unavailable('Computer control is disconnected','This build has no permission to read your screen, interact with applications, or run a shell. Local tools work with files you explicitly add.'))
 function panelBody(target,t,a){
   if(s.panelCheck?.error)return empty('WifiOff','Couldn’t refresh '+s.rail,s.panelCheck.error,button('Retry','retry-panel','','btn'))
   if(s.panelCheck?.loading)return panelLoading(s.rail)+
@@ -102,7 +98,7 @@ function panelBody(target,t,a){
       ${room?row('UsersRound','Room members','room-details',room):row('Pin','Agent dock','dock-menu',a.id)}</div>`
     case 'Browser': return browser(target)
     case 'Computer': return empty('Monitor',a.name+' isn’t using this computer','Apps and clicks would appear here.')+
-      button(`<span class="symbol">${icon('MousePointerClick')}</span><span class="fill">Use this computer<small>Screen access and computer control are unavailable.</small></span><span class="switch"></span>`,'computer-info','','control-row')
+      `<div class="control-row"><span class="symbol">${icon('MousePointerClick')}</span><span class="fill">Computer control is unavailable<small>Mercury has no permission to read your screen, use other apps or run commands. Local tools work with files you add.</small></span></div>`
     case 'Files': {
       const files=items('artifact').filter(i=>i.type!=='Drafts')
       const types=[...new Set(files.map(f=>f.type))]
@@ -241,10 +237,10 @@ function usage(a){
   const max=Math.max(1,...bars.map(([,n])=>n))
   const groups=[['MessageCircle','Chats',runs.filter(j=>!j.schedule)],['Repeat','Schedules',runs.filter(j=>j.schedule)],['Laptop','Local tools',runs.filter(j=>j.model==='Local tools')],['Bot','Your local model',runs.filter(j=>j.model!=='Local tools')]]
   function items(start) {return groups.slice(start,start+2).map(([glyph,title,rows],index)=>rows.length?
-    button(`<span class="symbol">${icon(glyph)}</span><span class="fill">${title}<small>${rows.length} run${rows.length===1?'':'s'}</small></span><small>0 credits</small>`,'usage-group',rows.map(j=>j.id).join(','),'control-row'):'').join('')}
-  return `<div class="usage"><div class="line"><div><h1>0</h1><small>credits this week</small></div><div class="bars">${bars.map(([letter,count])=>`<span data-tip="${count} runs"><i style="height:${Math.max(2,26*count/max)}px"></i>${letter}</span>`).join('')}</div></div>
+    button(`<span class="symbol">${icon(glyph)}</span><span class="fill">${title}<small>${rows.length} run${rows.length===1?'':'s'}</small></span>`,'usage-group',rows.map(j=>j.id).join(','),'control-row'):'').join('')}
+  return `<div class="usage"><div class="line"><div><h1>${runs.length}</h1><small>${runs.length===1?'run':'runs'} this week</small></div><div class="bars">${bars.map(([letter,count])=>`<span data-tip="${count} runs"><i style="height:${Math.max(2,26*count/max)}px"></i>${letter}</span>`).join('')}</div></div>
     <small>Your runs with ${h(a.name)}, by day over the last 7 days (UTC)</small>
-    ${runs.length?`<h4>Where it went</h4>${items(0)}<h4>Who paid</h4>${items(2)}`:'<p>No local runs this week.</p>'}</div>`
+    ${runs.length?`<h4>Where it went</h4>${items(0)}<h4>What ran it</h4>${items(2)}`:'<p>No local runs this week.</p>'}</div>`
 }
 on('usage-group',ids=>dialog('Recent runs',ids.split(',').reverse().map(key=>row('ReceiptText',get(key).prompt.slice(0,100),'receipt',key)).join(''),{form:false}))
 
@@ -260,7 +256,8 @@ function settings(a) {
     <p>Read only keeps results in chat. Ask me first waits for your approval to save a file, draft or memory.</p>
     <p>Just do it can save new local items in your private conversation. Inferred memories still need review. Existing files stay intact.</p></div>`
   function setting(key,value,cmd='subpanel',id=key) {
-    return button(`<span>${key}</span><span class="fill">${h(value)}</span>${cmd?icon('ChevronRight',14):'<small class="pill">Soon</small>'}`,cmd||'',''+id,'agent-setting',disabled(!cmd))
+    const body=`<span>${key}</span><span class="fill">${h(value)}</span>`
+    return cmd?button(body+icon('ChevronRight',14),cmd,id,'agent-setting'):`<div class="agent-setting">${body}</div>`
   }
   return `<div class="agent-settings">${setting('Runs on',a.location)}${setting('Model',a.model,'model','agent|'+a.id)}
     ${setting('Thinking',a.effort)}${setting('Permission',a.permission)}

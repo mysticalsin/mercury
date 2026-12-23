@@ -8,6 +8,7 @@ use tempfile::{TempDir, tempdir};
 use workspace_core::NoteItem;
 
 use super::*;
+use crate::oauth::save_all_connections;
 
 /// Address, part of the query, status and body.
 type Given = (String, String, u16, String);
@@ -90,7 +91,7 @@ impl Account {
     }
 
     fn connection(&self) -> StoredOAuthConnection {
-        load_all_connections(self.vault.root()).remove(self.provider.id()).unwrap()
+        load_all_connections(self.vault.root()).unwrap().remove(self.provider.id()).unwrap()
     }
 
     fn note(&self, title: &str) -> NoteItem {

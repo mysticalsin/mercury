@@ -23,10 +23,10 @@ Mercury is intentionally split from `mysticalsin/secondary` (your Cloudflare Wor
 
 | Crate / App | Responsibility |
 | :--- | :--- |
-| `crates/workspace-core` | Persistent SQLite WAL + 256MB `mmap` Porter Unicode61 FTS5 index (`fast_index.rs`), all 8 read-only macOS connectors (`apple_connectors.rs`), `ring` AES-256-GCM + PBKDF2 Locked Notes (`crypto.rs`), Meetings Intelligence (`meetings.rs`), Department Routing Rules & Smart Folders (`gateway.rs`), Proactive Insights (`insights.rs`), GenUI compiler, Knowledge Graph, Memory Defense, Noura v1 `.zip`. |
+| `crates/workspace-core` | Persistent SQLite WAL + 256MB `mmap` Porter Unicode61 FTS5 index (`search.rs`), all 8 read-only macOS connectors (`connectors/databases.rs`), `ring` AES-256-GCM + PBKDF2 Locked Notes (`crypto.rs`), Meetings Intelligence (`meetings.rs`), Department Routing Rules & Smart Folders (`gateway.rs`), Proactive Insights (`insights.rs`), GenUI compiler, Knowledge Graph, Memory Defense, Noura v1 `.zip`. |
 | `crates/orbs-runtime` | Autonomous Orbs / Automations runtime with explicit tool allowlists, `>= 5m` cron floor, anti-loop guards, bounded memory, and immutable Markdown receipts. |
 | `crates/mcp-server` | Native Rust `stdio` + Streamable HTTP `/mcp` server exposing 18 tools + 1-click config installers for Claude Desktop, Claude Code, Cursor, and Windsurf. |
-| `crates/local-brain-server` | Hardened loopback Axum server (`security.rs` DNS-rebinding + Origin/CSRF + SSRF IP guards, `keychain.rs` native macOS Keychain secret sealing, `agent.rs` Personal Agent Harness, `custom_mcp.rs`, `privacy.rs`, `enterprise.rs` live Cloudflare Edge Bridge). |
+| `crates/local-brain-server` | Hardened loopback Axum server (`security.rs` DNS-rebinding + Origin/CSRF + SSRF IP guards, `guard/src/secrets.rs` native macOS Keychain secret sealing, `agent.rs` Personal Agent Harness, `custom_mcp.rs`, `privacy.rs`, `enterprise.rs` live Cloudflare Edge Bridge). |
 | `crates/voice` | Speech recognition on this computer with whisper.cpp (Metal on a Mac): model downloads with checksums, dictation, and two-channel meeting recordings that survive a crash. Building it needs CMake (`brew install cmake`). |
 | `apps/desktop` | Rain-branded React + TypeScript + Tauri v2 desktop app (`Mind & Ask`, `Notes Studio`, `Meetings`, `Connections`, `Enterprise Gateway`, `GenUI Canvas`, `Knowledge Graph`, `Tasks`, `Automations`). |
 

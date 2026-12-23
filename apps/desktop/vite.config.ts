@@ -20,9 +20,10 @@ export default defineConfig({
   test: {
     // Opening the whole interface takes seconds when the machine also builds.
     hookTimeout: 30_000,
+    testTimeout: 20_000,
     environment: "jsdom",
     globals: true,
     setupFiles: "./src/test/setup.ts",
-    css: { include: /rain\.css\?raw$/ },
+    css: { include: /(rain|style)\.css\?raw$/ },
   },
 });

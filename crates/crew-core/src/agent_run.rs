@@ -79,7 +79,7 @@ pub fn ask_approval(ctx: &Ctx, job: &mut Entry, call: &ToolCall, system: &str, t
     let agent = ctx.get(job.text("agent"), "agent")?;
     let label = offered(ctx, job, &agent)?.into_iter().find(|tool| tool.spec.name == call.name).map(|tool| tool.label);
     let label = label.ok_or_else(|| Error::new(422, "This tool is no longer available to the agent."))?;
-    job.set("toolCall", json!({"id": call.id, "name": call.name}));
+    job.set("modelCall", json!({"id": call.id, "name": call.name}));
     job.set("proposal", json!({"tool": call.name, "name": label, "text": written(&call.input)}));
     keep(job, system, transcript);
     waiting(ctx, job, "approval", &format!("Allow {}?", label.to_lowercase()))?;
@@ -118,12 +118,12 @@ fn resume(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     let decision = if call.name == ASK_USER {
         Decision::Answer(call.id.clone(), job.text("answer").into())
     } else {
-        let shown = job.get("toolCall")["id"] == call.id.as_str();
+        let shown = job.get("modelCall")["id"] == call.id.as_str();
         valid(shown && job.text("decision") == "approved", "Approval required.")?;
         Decision::Approve(call.id.clone())
     };
     // The next call needs a decision of its own.
-    job.remove("toolCall");
+    job.remove("modelCall");
     // A later question starts a deadline of its own, or none.
     job.remove("askUntil");
     job.set("proposal", Value::Null).set("decision", "").set("phase", "plan");

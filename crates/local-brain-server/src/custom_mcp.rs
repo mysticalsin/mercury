@@ -1,9 +1,8 @@
 //! MCP servers a person adds by address, `https://` or on this computer.
 //! The protocol itself lives in `app_directory::mcp`.
 
-use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use app_directory::directory::bearer;
 use app_directory::http::{Http, Limits};
@@ -27,7 +26,11 @@ pub struct RemoteMcpTool {
 struct StoredMcpServer {
     pub id: String,
     pub name: String,
+    /// Without its query, which may hold a token.
     pub url: String,
+    /// The whole address, sealed, when it has a query.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_sealed: Option<String>,
     #[serde(default)]
     pub bearer_token: Option<String>,
     #[serde(default)]
@@ -61,7 +64,7 @@ fn to_public(s: &StoredMcpServer) -> PublicMcpServer {
     PublicMcpServer {
         id: s.id.clone(),
         name: s.name.clone(),
-        url: s.url.clone(),
+        url: shown(&s.url),
         has_token: s.bearer_token.as_deref().is_some_and(|t| !t.is_empty()),
         tools: s.tools.clone(),
         status: s.status.clone(),
@@ -73,31 +76,67 @@ async fn validate_mcp_url(raw: &str) -> Result<String, String> {
     crate::security::validate_outbound_url_ssrf(raw, true).await
 }
 
-fn load_stored(vault_root: &Path) -> Vec<StoredMcpServer> {
-    let p = vault_root.join(CUSTOM_MCP_PATH);
-    fs::read(&p)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+/// Stands for a query that is not shown.
+const HIDDEN: &str = "?***";
+
+/// The address as it may be listed and written down.
+fn shown(url: &str) -> String {
+    match url.split_once(['?', '#']) {
+        Some((base, _)) if url.contains('?') => format!("{base}{HIDDEN}"),
+        Some((base, _)) => base.to_string(),
+        None => url.to_string(),
+    }
+}
+
+/// An error may quote the address, and its query may be a token.
+fn without_query(message: String, url: &str) -> String {
+    match url.split_once('?') {
+        Some((_, query)) if !query.is_empty() => message.replace(query, "***"),
+        _ => message,
+    }
+}
+
+fn alone() -> MutexGuard<'static, ()> {
+    static CHANGING: Mutex<()> = Mutex::new(());
+    CHANGING.lock().unwrap_or_else(|held| held.into_inner())
+}
+
+fn seal_url(vault_root: &Path, id: &str, url: &str) -> Result<Option<String>, String> {
+    let account = format!("custom_mcp_{id}_url");
+    url.contains('?').then(|| crate::keychain::seal_bound(vault_root, &account, url, url)).transpose()
+}
+
+fn load_stored(vault_root: &Path) -> Result<Vec<StoredMcpServer>, String> {
+    Ok(workspace_core::files::settings(&vault_root.join(CUSTOM_MCP_PATH))?.unwrap_or_default())
 }
 
 fn save_stored(vault_root: &Path, list: &[StoredMcpServer]) -> Result<(), String> {
-    let p = vault_root.join(CUSTOM_MCP_PATH);
-    if let Some(parent) = p.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    fs::write(&p, serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    let bytes = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
+    workspace_core::write_private(&vault_root.join(CUSTOM_MCP_PATH), &bytes).map_err(|e| e.to_string())
 }
 
-pub fn list_custom_mcp_servers(vault_root: &Path) -> Vec<PublicMcpServer> {
-    load_stored(vault_root).iter().map(to_public).collect()
+/// Seals the queries that earlier versions wrote down in plain text.
+fn hide_queries(vault_root: &Path) -> Result<Vec<StoredMcpServer>, String> {
+    let _alone = alone();
+    let mut list = load_stored(vault_root)?;
+    let mut changed = false;
+    for server in &mut list {
+        if server.url_sealed.is_none() && server.url.contains('?') && !server.url.ends_with(HIDDEN) {
+            let Ok(sealed) = seal_url(vault_root, &server.id, &server.url) else { continue };
+            server.url_sealed = sealed;
+            server.url = shown(&server.url);
+            server.status = without_query(std::mem::take(&mut server.status), &server.url);
+            changed = true;
+        }
+    }
+    if changed {
+        save_stored(vault_root, &list)?;
+    }
+    Ok(list)
+}
+
+pub fn list_custom_mcp_servers(vault_root: &Path) -> Result<Vec<PublicMcpServer>, String> {
+    Ok(hide_queries(vault_root)?.iter().map(to_public).collect())
 }
 
 async fn connect(url: &str, token: Option<&str>) -> Result<Client, String> {
@@ -126,6 +165,8 @@ pub async fn add_custom_mcp_server(
         return Err("MCP server name is required.".into());
     }
     let url = validate_mcp_url(&req.url).await?;
+    // A damaged list is reported before anything is sealed or sent.
+    load_stored(vault_root)?;
     let raw_token = req
         .bearer_token
         .map(|s| s.trim().to_string())
@@ -133,38 +174,42 @@ pub async fn add_custom_mcp_server(
 
     let (tools, status) = match probe_remote_tools(&url, raw_token.as_deref()).await {
         Ok(t) => (t, "connected".to_string()),
-        Err(e) => (Vec::new(), format!("error: {e}")),
+        Err(e) => (Vec::new(), without_query(format!("error: {e}"), &url)),
     };
 
     let id = format!("mcp_{}", &Uuid::new_v4().simple().to_string()[..8]);
     let sealed_token = match raw_token {
-        Some(tok) => Some(crate::keychain::seal_secret(vault_root, &format!("custom_mcp_{id}"), &tok)?),
+        Some(tok) => Some(crate::keychain::seal_bound(vault_root, &format!("custom_mcp_{id}"), &tok, &url)?),
         None => None,
     };
 
     let server = StoredMcpServer {
+        url_sealed: seal_url(vault_root, &id, &url)?,
         id,
         name: name.to_string(),
-        url,
+        url: shown(&url),
         bearer_token: sealed_token,
         tools,
         status,
         last_probed_at: Some(Utc::now().to_rfc3339()),
     };
-    let mut list = load_stored(vault_root);
+    let _alone = alone();
+    let mut list = load_stored(vault_root)?;
     list.push(server.clone());
     save_stored(vault_root, &list)?;
     Ok(to_public(&server))
 }
 
 pub fn delete_custom_mcp_server(vault_root: &Path, id: &str) -> Result<bool, String> {
-    let mut list = load_stored(vault_root);
+    let _alone = alone();
+    let mut list = load_stored(vault_root)?;
     let before = list.len();
     list.retain(|s| s.id != id);
     if list.len() == before {
         return Ok(false);
     }
     crate::keychain::delete_secret(&format!("custom_mcp_{id}"));
+    crate::keychain::delete_secret(&format!("custom_mcp_{id}_url"));
     save_stored(vault_root, &list)?;
     Ok(true)
 }
@@ -175,16 +220,22 @@ pub async fn invoke_custom_mcp_tool(
     tool_name: &str,
     arguments: Value,
 ) -> Result<Value, String> {
-    let list = load_stored(vault_root);
+    let list = hide_queries(vault_root)?;
     let server = list
         .into_iter()
         .find(|s| s.id == server_id)
         .ok_or_else(|| format!("Custom MCP server '{server_id}' not found."))?;
-    let token = match server.bearer_token.as_deref().filter(|s| !s.is_empty()) {
-        Some(sealed) => Some(crate::keychain::open_secret(vault_root, sealed)?),
-        None => None,
+    // The list sits in the vault, so whoever can edit it must not choose where a token goes.
+    let open = |sealed: &str| {
+        crate::keychain::open_bound(vault_root, sealed, &server.url, &[])
+            .map_err(|why| format!("{why} Remove {} and add it again.", server.name))
     };
-    let client = connect(&server.url, token.as_deref()).await?;
+    let token = server.bearer_token.as_deref().filter(|s| !s.is_empty()).map(open).transpose()?;
+    let url = match server.url_sealed.as_deref() {
+        Some(sealed) => open(sealed)?,
+        None => server.url.clone(),
+    };
+    let client = connect(&url, token.as_deref()).await.map_err(|e| without_query(e, &url))?;
     let reply = async {
         let tools = client.tools().await.map_err(|e| e.to_string())?;
         let tool = tools.iter().find(|t| t.name == tool_name).ok_or_else(|| format!("{} has no tool named {tool_name}.", server.name))?;
@@ -193,7 +244,7 @@ pub async fn invoke_custom_mcp_tool(
     }
     .await;
     client.close().await;
-    let reply = reply?;
+    let reply = reply.map_err(|e| without_query(e, &url))?;
     Ok(json!({ "result": { "content": [{ "type": "text", "text": reply.content }], "isError": reply.is_error } }))
 }
 

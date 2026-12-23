@@ -4,7 +4,7 @@ use std::io::{Cursor, Write};
 
 use crew_core::extract::{Details, Purpose, inspect};
 use crew_core::library::{self, Audience, export, store_upload, versions};
-use crew_core::{Entry, Result, brain};
+use crew_core::{Entry, Result, brain, fields};
 use serde_json::{Value, json};
 
 use crate::case::{ADMIN, Case, OTHER, OWNER, denied, edit, rev};
@@ -23,6 +23,14 @@ impl Case {
             self.found(actor, "", agent, room).iter().map(|i| i["title"].as_str().unwrap().into()).collect();
         titles.sort();
         titles
+    }
+
+    /// What the server does: read the file outside of the transaction, then save.
+    fn retry(&self, actor: &str, item: &Entry) -> Result<Entry> {
+        let edit = fields::parse(rev(item))?;
+        let (file, data) = self.open(actor, |ctx| brain::original(ctx, &edit))?;
+        let found = inspect(file.text("name"), &data, Purpose::Brain)?;
+        self.open(actor, |ctx| brain::reread(ctx, &edit, &file, found))
     }
 
     fn upload(&self, name: &str, data: &[u8], details: &Details) -> Entry {
@@ -179,6 +187,14 @@ fn workbook() -> Vec<u8> {
     ])
 }
 
+/// A sheet from raw rows, with one shared string.
+fn sheet(shared: &str, rows: &str) -> Vec<u8> {
+    package(&[
+        ("xl/sharedStrings.xml", &format!("<sst><si><t>{shared}</t></si></sst>")),
+        ("xl/worksheets/sheet1.xml", &format!("<worksheet><sheetData>{rows}</sheetData></worksheet>")),
+    ])
+}
+
 fn deck() -> Vec<u8> {
     let (p, a) = ("http://schemas.openxmlformats.org/presentationml/2006/main", "http://schemas.openxmlformats.org/drawingml/2006/main");
     package(&[
@@ -199,6 +215,42 @@ fn office_files_and_pages_are_read_and_nothing_in_them_runs() {
     // A tiny file that would unpack into gigabytes is given up on, and never fills the memory.
     let entities = format!(r#"<!DOCTYPE w [<!ENTITY a "{}">]><w xmlns="x">&a;&a;</w>"#, "z".repeat(1000));
     assert!(text("bomb.docx", &package(&[("word/document.xml", &entities)])).text.is_empty());
+}
+
+#[test]
+fn small_files_that_would_fill_the_memory_are_cut() {
+    let c = Case::new();
+    let text = |name: &str, data: &[u8]| read(name, data, Purpose::Library).unwrap().text.chars().count();
+    // One long string used by many cells would be 20 GB when copied into each.
+    let shared = sheet(&"z".repeat(1_000_000), &r#"<row><c r="A1" t="s"><v>0</v></c></row>"#.repeat(20_000));
+    let sparse = sheet("", &r#"<row><c r="ZZ1"/></row>"#.repeat(200_000));
+    let nested = format!("<sld>{}<p><t>{}</t></p>{}</sld>", "<sp>".repeat(200), "y".repeat(100_000), "</sp>".repeat(200));
+    let started = std::time::Instant::now();
+    assert!(text("shared.xlsx", &shared) <= 250_000 && text("sparse.xlsx", &sparse) <= 250_000);
+    assert!(text("nested.pptx", &package(&[("ppt/slides/slide1.xml", &nested)])) < 101_000);
+    let open = |name: &str, data: &[u8]| {
+        let file = c.file(name, data);
+        crew_core::previews::preview(&file, data, 0).unwrap()
+    };
+    assert_eq!(open("shared.xlsx", &shared)["clipped"], true);
+    let commas = open("commas.csv", ",".repeat(5_000_000).as_bytes());
+    assert_eq!((&commas["clipped"], &commas["width"]), (&json!(true), &json!(64)));
+    assert_eq!(open("lines.csv", "a\n".repeat(1_000_000).as_bytes())["rows"].as_array().unwrap().len(), 2_000);
+    assert!(started.elapsed().as_secs() < 40, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_page_with_other_letters_still_becomes_a_pdf_and_says_what_is_missing() {
+    let c = Case::new();
+    let page = c.made("artifact.create", json!({"name": "Plan", "text": "Go → 東京"}));
+    let file = c.open(OWNER, |ctx| export(ctx, &page, "pdf")).unwrap();
+    let text = read("Plan.pdf", &file.data, Purpose::Library).unwrap().text;
+    assert!(text.contains("Go ? ??") && text.contains("question mark"), "{text}");
+}
+
+#[test]
+fn a_damaged_rich_text_file_is_read_without_a_crash() {
+    assert_eq!(read("x.rtf", br"{\rtf1 a}}}\fonttbl b", Purpose::Library).unwrap().kind, "Documents");
 }
 
 #[test]
@@ -288,14 +340,14 @@ fn reading_a_file_again_brings_its_text_back_for_review() {
     };
     let file = c.upload("Notes.pdf", &raw, &unread);
     let note = c.made("brain.add", json!({"artifact": file.id, "sourceType": "File"}));
-    denied(404, c.try_act("brain.retry-file", OTHER, rev(&note)));
+    denied(404, c.retry(OTHER, &note));
     denied(422, c.try_act("brain.review", OWNER, edit(&note, json!({"decision": "approved"}))));
-    let fresh = c.made("brain.retry-file", rev(&note));
+    let fresh = c.retry(OWNER, &note).unwrap();
     assert!(fresh.text("text").contains("Cedar wetlands"), "{}", fresh.text("text"));
     assert_eq!(c.get(&file.id).text("text"), fresh.text("text"));
     assert_eq!(c.get(note.text("source")).text("original"), fresh.text("text"));
     assert_eq!(fresh.text("state"), "pending");
-    denied(422, c.try_act("brain.retry-file", OWNER, rev(&fresh)));
+    denied(422, c.retry(OWNER, &fresh));
     let found = || c.found(OWNER, "Cedar", &c.lead.id, None);
     assert!(found().is_empty());
     c.act("brain.review", edit(&fresh, json!({"decision": "approved"})));

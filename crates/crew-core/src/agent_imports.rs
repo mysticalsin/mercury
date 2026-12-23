@@ -1,0 +1,230 @@
+//! Creates only reviewed text records. No source archives or provider settings.
+
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::fields::{Line, List, Text, parse};
+use crate::{Action, Ctx, Entry, Module, Result, agents, library, rooms, schedules, valid};
+
+/// A backstop for explicit labels, not a guarantee of confidentiality. The person's review stays
+/// necessary for unlabelled private information.
+static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)\b(?:api[-_ ]?key|access[-_ ]?token|auth(?:orization)?|tokens?|",
+        r#"password|passphrase|client[-_ ]?secret|secret|cookie|credential)s?["']?\s*[:=]"#,
+        r"|\bbearer\s+[\w.-]+|-----BEGIN [\w ]*PRIVATE KEY-----",
+        r"|https?://[^\s/]+@|https?://[^\s?]+\?\S+=",
+    ))
+    .expect("sensitive")
+});
+
+/// Only `true` is accepted: every record needs the person's review.
+#[derive(Debug, Serialize)]
+struct Reviewed(bool);
+
+impl<'de> Deserialize<'de> for Reviewed {
+    fn deserialize<D: Deserializer<'de>>(source: D) -> std::result::Result<Self, D::Error> {
+        match bool::deserialize(source)? {
+            true => Ok(Self(true)),
+            false => Err(D::Error::custom("Input should be True")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Page,
+    Skill,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Note {
+    name: Text<1, 80>,
+    text: Text<1, 50000>,
+    kind: Kind,
+    reviewed: Reviewed,
+}
+
+fn one() -> i64 {
+    1
+}
+
+fn evening() -> i64 {
+    20
+}
+
+/// Only wall-clock recurrences. The new owner must resume each one.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Plan {
+    name: Text<1, 120>,
+    prompt: Text<1, 12000>,
+    frequency: Frequency,
+    at: Line,
+    zone: Text<1, 80>,
+    #[serde(default)]
+    days: List<i64, 0, 7>,
+    #[serde(default = "one")]
+    month_day: i64,
+    #[serde(default = "one")]
+    interval: i64,
+    #[serde(default = "evening")]
+    end_hour: i64,
+    reviewed: Reviewed,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+enum Frequency {
+    Daily,
+    Weekdays,
+    Monthly,
+    Hourly,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+enum Origin {
+    Instructions,
+    Markdown,
+    Skill,
+    #[serde(rename = "Agent JSON")]
+    AgentJson,
+    #[serde(rename = "Claude project")]
+    ClaudeProject,
+    #[serde(rename = "Crew role")]
+    CrewRole,
+    Copilot,
+}
+
+fn star() -> Line {
+    Line::new("star")
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Role {
+    name: Text<1, 64>,
+    #[serde(default)]
+    title: Text<0, 90>,
+    #[serde(default = "star")]
+    face: Line,
+    purpose: Text<1, 1800>,
+    instructions: Text<1, 50000>,
+    #[serde(default)]
+    rules: Text<0, 10000>,
+    origin: Origin,
+    #[serde(default)]
+    notes: List<Note, 0, 15>,
+    #[serde(default)]
+    schedules: List<Plan, 0, 10>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Import {
+    roles: List<Role, 1, 12>,
+    #[serde(default)]
+    room_name: Text<0, 100>,
+    #[serde(default)]
+    lead: i64,
+    #[serde(default)]
+    goal: Text<0, 1800>,
+}
+
+fn check_content(value: &Value) -> Result<()> {
+    match value {
+        Value::Object(map) => map.values().try_for_each(check_content),
+        Value::Array(list) => list.iter().try_for_each(check_content),
+        Value::String(text) => {
+            let binary = text.chars().any(|c| matches!(c, '\0'..='\x08' | '\x0b' | '\x0c' | '\x0e'..='\x1f'));
+            let fine = !SENSITIVE.is_match(text) && !binary;
+            valid(fine, "Remove sensitive or binary content and review the import again.")
+        }
+        _ => Ok(()),
+    }
+}
+
+fn import(ctx: &Ctx, p: Import) -> Result<Entry> {
+    let roles = &p.roles.0;
+    valid(roles.len() == 1 || !p.room_name.is_empty(), "Name the team’s private room.")?;
+    let lead = usize::try_from(p.lead).ok().filter(|lead| *lead < roles.len());
+    valid(lead.is_some(), "Choose a member of the new team to lead the room.")?;
+    let names: HashSet<String> = roles.iter().map(|r| r.name.to_lowercase()).collect();
+    valid(names.len() == roles.len(), "Choose a different name for each agent on the team.")?;
+    let whole = serde_json::to_value(&p)?;
+    valid(whole.to_string().len() <= 1_500_000, "Import a smaller set of records.")?;
+    check_content(&whole)?;
+    let mut records = Vec::new();
+    let mut roster = Map::new();
+    let mut ids = Vec::new();
+    for role in roles {
+        let agent = agents::create(
+            ctx,
+            json!({"name": role.name, "title": role.title, "face": role.face, "purpose": role.purpose,
+                "instructions": role.instructions, "rules": role.rules, "permission": "Ask me first", "tools": []}),
+        )?;
+        roster.insert(role.name.to_string(), agent.id.clone().into());
+        ids.push(agent.id.clone());
+        let (mut pages, mut skills, mut plans) = (Vec::new(), Vec::new(), Vec::new());
+        for note in &role.notes.0 {
+            match note.kind {
+                Kind::Page => {
+                    let page = library::Page {
+                        scope: "private".into(),
+                        agent: agent.id.clone(),
+                        name: note.name.to_string(),
+                        text: note.text.to_string(),
+                        kind: "Pages".into(),
+                        ..library::Page::default()
+                    };
+                    pages.push(library::author(ctx, page, None)?.id);
+                }
+                Kind::Skill => {
+                    let data = json!({"name": note.name, "instructions": note.text});
+                    skills.push(ctx.create("skill", data, "private")?.id);
+                }
+            }
+        }
+        for plan in &role.schedules.0 {
+            let mut data = serde_json::to_value(plan)?;
+            if let Some(fields) = data.as_object_mut() {
+                fields.shift_remove("reviewed");
+                fields.insert("agent".into(), agent.id.as_str().into());
+                fields.insert("enabled".into(), false.into());
+            }
+            plans.push(schedules::create(ctx, data)?.id);
+        }
+        records.push(json!({"agent": agent.id, "origin": role.origin, "pages": pages, "skills": skills,
+            "schedules": plans}));
+    }
+    let mut room = String::new();
+    if !p.room_name.is_empty() {
+        let lead = ids.get(lead.unwrap_or(0)).cloned().unwrap_or_default();
+        let data = rooms::Room {
+            name: Text::new(&p.room_name),
+            agents: List(ids.iter().map(|id| Line::new(id)).collect()),
+            lead: Line::new(&lead),
+            goal: Text::new(&p.goal),
+            ..rooms::Room::default()
+        };
+        let mut saved = rooms::save(ctx, data, "")?;
+        saved.set("template", "").set("roster", roster);
+        ctx.save(&mut saved)?;
+        room = saved.id;
+    }
+    let team = !room.is_empty();
+    let target = if team { room } else { ids.first().cloned().unwrap_or_default() };
+    ctx.create("agentImport", json!({"roles": records, "target": target, "team": team}), "private")
+}
+
+pub static MODULE: Module = Module {
+    name: "agent_imports",
+    actions: &[Action { name: "agent.import", run: |c, v| Ok(import(c, parse(v)?)?.view()) }],
+    ..Module::NONE
+};

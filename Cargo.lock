@@ -1999,6 +1999,7 @@ dependencies = [
  "security-framework",
  "tempfile",
  "tokio",
+ "tracing",
  "url",
  "workspace-core",
 ]
@@ -2722,6 +2723,7 @@ dependencies = [
  "directories",
  "futures",
  "guard",
+ "image",
  "mcp-server",
  "orbs-runtime",
  "percent-encoding",

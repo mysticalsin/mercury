@@ -88,7 +88,7 @@ export function ConnectionsView({
   const [status, setStatus] = useState<ConnectStatus | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [installingId, setInstallingId] = useState<string | null>(null);
-  const [mcpTestTools, setMcpTestTools] = useState<string[] | null>(null);
+  const [mcpToolNames, setMcpToolNames] = useState<string[] | null>(null);
   const pollRef = useRef<number | null>(null);
 
   const load = async (done?: string) => {
@@ -356,14 +356,11 @@ export function ConnectionsView({
     }
   };
 
-  const testMcp = async () => {
+  const showMcpTools = async () => {
     try {
-      const res = await client.testMcpTools();
-      const names = (res.result?.tools ?? []).map((t) => t.name);
-      setMcpTestTools(names);
-      say(`Live MCP probe succeeded: ${names.length} tools ready`);
+      setMcpToolNames((await client.mcpTools()).tools.map((t) => t.name));
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "MCP probe failed");
+      say(ex instanceof Error ? ex.message : "The tools could not be listed.");
     }
   };
 
@@ -700,8 +697,8 @@ export function ConnectionsView({
       {section === "mcp" ? (
         <>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <button type="button" className="btn pousse sm" onClick={() => void testMcp()}>
-              <Zap size={13} /> Test 18 Live MCP Tools
+            <button type="button" className="btn pousse sm" onClick={() => void showMcpTools()}>
+              <Zap size={13} /> Show tools for assistants
             </button>
             <label style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, cursor: "pointer", color: "var(--ink-secondary)" }}>
               <input
@@ -714,11 +711,11 @@ export function ConnectionsView({
             </label>
           </div>
 
-          {mcpTestTools ? (
+          {mcpToolNames ? (
             <section className="panel-card" style={{ padding: 12 }}>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-                <span className="chip pousse">Local MCP Live · {mcpTestTools.length} tools</span>
-                {mcpTestTools.map((name) => (
+                <span className="chip pousse">{mcpToolNames.length} tools for assistants</span>
+                {mcpToolNames.map((name) => (
                   <span key={name} className="chip">{name}</span>
                 ))}
               </div>

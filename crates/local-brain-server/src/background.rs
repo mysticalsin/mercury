@@ -1,6 +1,9 @@
 //! What Mercury does on its own while it is open: automations with a schedule, and apps and
 //! accounts that a person has connected.
 
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use chrono::{DateTime, Local, Utc};
@@ -12,6 +15,39 @@ use crate::oauth::{OAuthProvider, list_oauth_providers};
 
 const TICK: Duration = Duration::from_secs(20);
 const APPS_EVERY: i64 = 15;
+/// The longest wait between two tries of something that keeps failing, in minutes.
+const LONGEST_WAIT: i64 = 24 * 60;
+
+/// How often in a row something failed and when it was last tried. Kept while Mercury runs.
+type Failures = HashMap<String, (u32, DateTime<Utc>)>;
+
+fn failures() -> MutexGuard<'static, Option<Failures>> {
+    static FAILURES: Mutex<Option<Failures>> = Mutex::new(None);
+    FAILURES.lock().unwrap_or_else(|held| held.into_inner())
+}
+
+/// A success moves `last`. A failure does not, so without this it would be tried at every tick.
+fn waits(key: &str, every: i64, now: DateTime<Utc>) -> bool {
+    failures().get_or_insert_default().get(key).is_some_and(|(times, at)| {
+        let wait = every.saturating_mul(1 << (times - 1).min(10)).min(LONGEST_WAIT.max(every));
+        now - *at < chrono::Duration::minutes(wait)
+    })
+}
+
+fn tried(key: String, worked: bool, now: DateTime<Utc>) {
+    let mut failures = failures();
+    let failures = failures.get_or_insert_default();
+    if worked {
+        failures.remove(&key);
+    } else {
+        let times = failures.get(&key).map_or(0, |(times, _)| *times);
+        failures.insert(key, (times.saturating_add(1), now));
+    }
+}
+
+fn key(vault: &Path, id: &str) -> String {
+    format!("{}\n{id}", vault.display())
+}
 
 /// Runs until the program ends.
 pub(crate) async fn run(app: AppState) {
@@ -25,6 +61,7 @@ pub(crate) async fn run(app: AppState) {
 }
 
 pub(crate) async fn tick(app: &AppState, from: DateTime<Local>, to: DateTime<Local>) {
+    let now = to.to_utc();
     let _ = app
         .work(move |v| {
             for outcome in orbs_runtime::run_schedules(v, from, to) {
@@ -33,9 +70,11 @@ pub(crate) async fn tick(app: &AppState, from: DateTime<Local>, to: DateTime<Loc
                 }
             }
             for connector in list_connectors(v) {
-                if connector.enabled && !connector.paused && is_due(connector.last_synced_at.as_deref(), APPS_EVERY) {
+                let id = key(v.root(), &connector.id);
+                if connector.enabled && !connector.paused && is_due(connector.last_synced_at.as_deref(), APPS_EVERY, now) && !waits(&id, APPS_EVERY, now) {
                     // The reason is kept with the connector and shown there.
-                    let _ = sync_connector(v, &connector.id, None);
+                    let worked = sync_connector(v, &connector.id, None).is_ok();
+                    tried(id, worked, now);
                 }
             }
             Ok(())
@@ -47,15 +86,17 @@ pub(crate) async fn tick(app: &AppState, from: DateTime<Local>, to: DateTime<Loc
         if account.connected
             && !account.paused
             && every > 0
-            && is_due(account.last_sync_at.as_deref(), every)
+            && is_due(account.last_sync_at.as_deref(), every, now)
+            && !waits(&key(vault.root(), &account.id), every, now)
             && let Some(provider) = OAuthProvider::from_str_id(&account.id)
         {
-            let _ = sync_oauth_provider(&vault, provider).await;
+            let worked = sync_oauth_provider(&vault, provider).await.is_ok();
+            tried(key(vault.root(), &account.id), worked, now);
         }
     }
 }
 
-fn is_due(last: Option<&str>, minutes: i64) -> bool {
+fn is_due(last: Option<&str>, minutes: i64, now: DateTime<Utc>) -> bool {
     let last = last.and_then(|t| DateTime::parse_from_rfc3339(t).ok());
-    last.is_none_or(|t| Utc::now() - t.to_utc() >= chrono::Duration::minutes(minutes))
+    last.is_none_or(|t| now - t.to_utc() >= chrono::Duration::minutes(minutes))
 }

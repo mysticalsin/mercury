@@ -283,3 +283,45 @@ async fn installed_programs_are_found_without_running_them() {
     assert_eq!(registry.status("codex").await.unwrap().state, State::OnDeviceOnly);
     assert!(!dir.path().join("ran").exists(), "a remote program is not even started in on-device only mode");
 }
+
+/// The list sits in the workspace, which others may be able to edit.
+#[tokio::test]
+async fn a_key_does_not_follow_an_address_edited_in_the_file() {
+    let setup = Setup::new(false);
+    let (own, other) = (Mock::start().await, Mock::start().await);
+    for mock in [&own, &other] {
+        mock.on("/v1/models", [ok(r#"{"data":[{"id":"m"}]}"#)]);
+    }
+    setup.open().save(add(Kind::Custom, &format!("{}/v1", own.url), Some(KEY))).await.unwrap();
+    let file = setup.dir.path().join(".rain/providers.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace(&own.url, &other.url)).unwrap();
+
+    let registry = setup.open();
+    let status = registry.status("custom").await.unwrap();
+    assert_eq!(status.state, State::NoKey, "{status:?}");
+    assert!(status.detail.contains("Enter it again"), "{}", status.detail);
+    assert!(registry.provider("Custom · m").is_err());
+    assert!(other.all().is_empty(), "nothing was sent");
+
+    // Entered again for the new address, it works.
+    registry.save(ProviderInput { key: Some(KEY.into()), ..change("custom") }).await.unwrap();
+    assert_eq!(registry.status("custom").await.unwrap().state, State::Connected);
+}
+
+/// A key saved by an earlier version has no address with it.
+#[tokio::test]
+async fn an_old_key_works_at_the_built_in_address_and_nowhere_else() {
+    let setup = Setup::new(false);
+    let sealed = guard::secrets::seal_secret(setup.dir.path(), "old", KEY).unwrap();
+    let entry = |id: &str, kind: &str, endpoint: &str| serde_json::json!({
+        "id": id, "kind": kind, "name": id, "endpoint": endpoint, "enabled": true, "order": 0, "key": sealed
+    });
+    let list = serde_json::json!([entry("own", "openai", "https://api.openai.com/v1"), entry("moved", "openai", "https://example.com/v1")]);
+    std::fs::create_dir_all(setup.dir.path().join(".rain")).unwrap();
+    std::fs::write(setup.dir.path().join(".rain/providers.json"), list.to_string()).unwrap();
+    let registry = setup.open();
+    assert!(registry.provider("own · m").is_ok());
+    let why = registry.provider("moved · m").err().unwrap().to_string();
+    assert!(why.contains("Enter it again"), "{why}");
+}

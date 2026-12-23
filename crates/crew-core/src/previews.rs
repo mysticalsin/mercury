@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use crate::office::Grid;
 use crate::{Ctx, Entry, Error, Result, extract, library, office, require, valid};
 
 const FORMATS: [&str; 7] = ["pdf", "pages", "docx", "pptx", "xlsx", "csv", "tsv"];
@@ -14,30 +15,53 @@ pub fn source(ctx: &Ctx, id: &str, version: i64) -> Result<(Entry, Vec<u8>)> {
     Ok((file, data))
 }
 
-/// Records of a CSV file. A quoted value can hold the separator, quotes and line breaks.
-fn records(text: &str, separator: char) -> Vec<Vec<String>> {
-    let (mut rows, mut row, mut value, mut quoted) = (vec![], vec![], String::new(), false);
+/// Records of a CSV file, until `each` has enough. A quoted value can hold the separator, quotes
+/// and line breaks. Only what the viewer can show is kept, so no file fills the memory.
+fn records(text: &str, separator: char, mut each: impl FnMut(Vec<String>) -> bool) {
+    let (mut row, mut value, mut count, mut quoted) = (vec![], String::new(), 0, false);
     let mut chars = text.chars().peekable();
+    // The last record may have no line break of its own.
     while let Some(c) = chars.next() {
-        match c {
-            '"' if quoted && chars.peek() == Some(&'"') => value.extend(chars.next()),
-            '"' if quoted => quoted = false,
-            '"' if value.is_empty() => quoted = true,
-            c if quoted => value.push(c),
-            c if c == separator => row.push(std::mem::take(&mut value)),
-            '\r' if chars.peek() == Some(&'\n') => {}
-            '\n' | '\r' => {
-                row.push(std::mem::take(&mut value));
-                rows.push(std::mem::take(&mut row));
+        let end = match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                chars.next();
+                None
             }
-            c => value.push(c),
+            '"' if quoted => {
+                quoted = false;
+                continue;
+            }
+            '"' if count == 0 => {
+                quoted = true;
+                continue;
+            }
+            _ if quoted => None,
+            c if c == separator => Some(false),
+            '\r' if chars.peek() == Some(&'\n') => continue,
+            '\n' | '\r' => Some(true),
+            _ => None,
+        };
+        let Some(line) = end else {
+            // One more than fits tells the viewer that something was cut.
+            if count <= Grid::CELL {
+                value.push(c);
+                count += 1;
+            }
+            continue;
+        };
+        if row.len() <= Grid::COLUMNS {
+            row.push(std::mem::take(&mut value));
+        }
+        value.clear();
+        count = 0;
+        if line && !each(std::mem::take(&mut row)) {
+            return;
         }
     }
     if !value.is_empty() || !row.is_empty() {
         row.push(value);
-        rows.push(row);
+        each(row);
     }
-    rows
 }
 
 pub fn preview(file: &Entry, data: &[u8], index: usize) -> Result<Value> {
@@ -56,8 +80,13 @@ pub fn preview(file: &Entry, data: &[u8], index: usize) -> Result<Value> {
         "csv" | "tsv" => {
             valid(index == 0, "Choose the first sheet.")?;
             let text = String::from_utf8_lossy(data);
-            let rows = records(text.trim_start_matches('\u{feff}'), if format == "csv" { ',' } else { '\t' });
-            let mut view = office::table(rows);
+            let separator = if format == "csv" { ',' } else { '\t' };
+            let (mut grid, mut number) = (Grid::default(), 0);
+            records(text.trim_start_matches('\u{feff}'), separator, |row| {
+                number += 1;
+                grid.push(number, row, false)
+            });
+            let mut view = grid.view();
             view["count"] = json!(1);
             Ok(view)
         }
@@ -75,9 +104,18 @@ mod tests {
 
     #[test]
     fn quoted_values_keep_separators_quotes_and_lines() {
-        let rows = records("a,\"b, \"\"c\"\"\nd\"\r\n1,,\n", ',');
-        assert_eq!(rows, [vec!["a", "b, \"c\"\nd"], vec!["1", "", ""]]);
-        assert_eq!(records("x\ty", '\t'), [["x", "y"]]);
-        assert!(records("", ',').is_empty());
+        let all = |text: &str, separator| {
+            let mut rows = vec![];
+            records(text, separator, |row| {
+                rows.push(row);
+                true
+            });
+            rows
+        };
+        assert_eq!(all("a,\"b, \"\"c\"\"\nd\"\r\n1,,\n", ','), [vec!["a", "b, \"c\"\nd"], vec!["1", "", ""]]);
+        assert_eq!(all("x\ty", '\t'), [["x", "y"]]);
+        assert!(all("", ',').is_empty());
+        let wide = all(&format!("{}\n{}", ",".repeat(5000), "z".repeat(5000)), ',');
+        assert_eq!((wide[0].len(), wide[1][0].len()), (Grid::COLUMNS + 1, Grid::CELL + 1));
     }
 }

@@ -9,6 +9,7 @@ use axum::Router;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use clap::Args;
+use crew_core::tool_protocol::endpoint;
 use crew_core::web::validate_address;
 use crew_core::{Config, Error, Result, model_status, valid, vault_id, workspaces};
 use directories::UserDirs;
@@ -59,18 +60,6 @@ fn home() -> Result<PathBuf> {
     home.ok_or_else(|| Error::new(500, "The home folder is unavailable. Pass --db."))
 }
 
-fn endpoint(url: &str) -> Result<String> {
-    static LOCAL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^http://127\.0\.0\.1:([1-9][0-9]{3,4})(?:/[a-zA-Z0-9_-]+){1,6}/?$").expect("endpoint")
-    });
-    let port = LOCAL.captures(url).and_then(|found| found[1].parse::<u16>().ok());
-    valid(
-        port.is_some_and(|port| port >= 1024) && url.len() <= 255,
-        "Use a local HTTP address with 127.0.0.1, a port above 1023 and a simple path. Omit keys.",
-    )?;
-    Ok(url.into())
-}
-
 fn folders(specs: &[String]) -> Result<BTreeMap<String, PathBuf>> {
     static LABEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\w[\w .()-]{0,62}$").expect("label"));
     let (mut result, home) = (BTreeMap::<String, PathBuf>::new(), home()?);
@@ -118,13 +107,14 @@ impl Flags {
             models: RwLock::new(models()),
             sites: origins(&self.site_origin)?,
             agent_origins: origins(&self.agent_origin)?,
-            tool_urls: self.tool_url.iter().map(|url| endpoint(url)).collect::<Result<_>>()?,
+            tool_urls: self.tool_url.iter().map(|url| Ok(endpoint(url)?.into())).collect::<Result<_>>()?,
             folders,
             save_folders,
             user: self.user.clone(),
             vault,
             // This workspace is served without notes.
             notebook: None,
+            text_reader: None,
         })
     }
 }

@@ -48,6 +48,8 @@ pub struct Config {
     /// The open vault, for the agents of the person at this computer. Switching vaults swaps what is
     /// inside, so this is the same handle the vault's own routes use.
     pub notebook: Option<Notebook>,
+    /// The program that reads text from pictures. `None` looks for Tesseract.
+    pub text_reader: Option<PathBuf>,
 }
 
 pub type Notebook = Arc<RwLock<workspace_core::WorkspaceVault>>;
@@ -75,7 +77,7 @@ impl Config {
 }
 
 /// Scripts numbered from 001 share `PRAGMA user_version`. Modules add named scripts of their own.
-const BASE: &[&str] = &[
+pub(crate) const BASE: &[&str] = &[
     include_str!("../migrations/001_base.sql"),
     include_str!("../migrations/002_imports.sql"),
     include_str!("../migrations/003_org.sql"),

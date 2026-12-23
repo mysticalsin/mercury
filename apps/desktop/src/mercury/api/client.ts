@@ -39,6 +39,8 @@ export interface NoteItem {
   raw_markdown: string;
   word_count: number;
   outgoing_links: string[];
+  /** Goes up with every change. A save that names an older one is refused with 409. */
+  version?: number;
 }
 
 export interface SmartFolder {
@@ -70,7 +72,8 @@ export interface MeetingRecord {
   path: string;
   title: string;
   date: string;
-  durationMinutes: number;
+  /** Null unless the meeting was recorded or the length was entered. */
+  durationMinutes: number | null;
   department?: string | null;
   attendees: string[];
   summary: string;
@@ -221,10 +224,11 @@ export interface MentionRecord {
 }
 
 export interface BrainHealth {
-  score: number;
-  status: "healthy" | "attention" | "critical";
-  link_density_pct: number;
-  task_completion_pct: number;
+  /** Null in an empty vault, and each share is null while there is nothing to count. */
+  score: number | null;
+  status: "healthy" | "attention" | "critical" | "empty";
+  link_density_pct: number | null;
+  task_completion_pct: number | null;
   orphan_notes: number;
   unlinked_opportunities: number;
   active_orbs: number;
@@ -473,6 +477,12 @@ export interface BatchPushOutcome {
   error?: string | null;
 }
 
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 async function apiReq<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -493,7 +503,7 @@ async function apiReq<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   if (!res.ok) {
     const { detail, error } = (data ?? {}) as { detail?: string; error?: string };
-    throw new Error(detail || error || `The local server answered ${res.status}.`);
+    throw new ApiError(detail || error || `The local server answered ${res.status}.`, res.status);
   }
   return data as T;
 }
@@ -538,6 +548,7 @@ export const client = {
     tags?: string[];
     folder?: string;
     pinned?: boolean;
+    version?: number;
   }) =>
     apiReq<{ ok: boolean; note: NoteItem }>("/api/notes", {
       method: "POST",
@@ -741,11 +752,8 @@ export const client = {
       method: "POST",
       body: JSON.stringify(cfg),
     }),
-  testMcpTools: () =>
-    apiReq<{ result?: { tools?: { name: string; description: string }[] } }>("/mcp", {
-      method: "POST",
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-    }),
+  // `/mcp` itself only answers assistants that have their own key.
+  mcpTools: () => apiReq<{ tools: { name: string; description: string }[] }>("/api/connect/tools"),
   importNouraZip: (bytes: Uint8Array) =>
     apiReq<{ ok: boolean; report: { imported_files: number; scrubbed_secrets: number } }>(
       "/api/import/noura",

@@ -9,6 +9,8 @@ import {$,$$,on,fire,h,ib,button,menu,row,dialog,dismiss,field,area,footer,date,
 
 function verdict(j) {
   if(j.wait==='room')return 'Run once'
+  // A model's own tool call is allowed or declined as it stands. The server refuses an edit.
+  if(j.modelCall)return 'Allow once'
   const tool=j.proposal?.tool
   if(tool==='email')return 'Save locally'
   if(j.toolCall)return 'Allow once'
@@ -32,11 +34,11 @@ export function requestCard(j,full=false,queue=false) {
   const more=can&&c&&!j.toolCall&&!change?.stale?ib('Ellipsis','More options for this request','request-menu',key,'',17,'aria-haspopup="menu"'):''
   const extra=mail?`<div class="draft-address"><p>To · ${h(c.to.join(', '))}</p>${c.cc.length?`<p>Cc · ${h(c.cc.join(', '))}</p>`:''}</div>`:j.toolCall?'<p>Only these arguments go to the local tool. The result stays in this chat. Check that the service and inputs are safe.</p>':room?`<p>${h(j.owner)} · ${h(j.agentName)} · ${h(j.model)}. This allows one run. Any proposed write still requires its own decision.</p>`:''
   const text=change?change.text:c?.text || (room?j.prompt:'')
-  const prompt=mail?'<small>Gmail and Outlook are disconnected. This saves a private .eml draft and sends nothing.</small>':c?`<p class="muted">${h(j.agentName)} · ${j.room?'Room':'Private'} · ${h(change?.operation||'Local '+c.tool)}</p>`:''
+  const prompt=mail?'<small>Gmail and Outlook are disconnected. This saves a private .eml draft and sends nothing.</small>':c?`<p class="muted">${h(j.agentName)} · ${j.room?'Room':'Private'} · ${h(j.modelCall?c.name:change?.operation||'Local '+c.tool)}</p>`:''
   const until=j.askUntil?`<small>Expires ${date(j.askUntil)} · ${clock(j.askUntil)}</small>`:''
   const decline=button(queue?'Dismiss':'No','deny',key,'quiet','aria-keyshortcuts="Escape"')
   const buttons=change?.stale?decline:decline+
-    (c&&!j.toolCall&&!change?.locked?button('Edit','edit-request',key,'btn'):'')+
+    (c&&!j.toolCall&&!j.modelCall&&!change?.locked?button('Edit','edit-request',key,'btn'):'')+
     (text?button(mail?'Show whole draft':'Show all','show-request',key,'primary','hidden')+
           button(h(submit),'approve',key,'primary','disabled aria-keyshortcuts="Meta+Enter Control+Enter"')
       :button('Answer','answer',key,'primary'))

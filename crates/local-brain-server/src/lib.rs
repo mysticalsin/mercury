@@ -5,6 +5,7 @@
 
 pub mod agent;
 mod background;
+mod body;
 pub mod cloud_sync;
 pub mod crew;
 mod connect_routes;
@@ -15,6 +16,8 @@ pub mod oauth;
 pub mod reply;
 pub mod routes_gateway;
 mod search_model;
+#[cfg(test)]
+mod secret_tests;
 pub mod security;
 mod vault_routes;
 pub mod voice_routes;
