@@ -51,22 +51,22 @@ fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 /// Cookies ignore the port, so two local servers need cookies of their own.
-fn cookie_name(state: &CrewState) -> String {
-    format!("mercury_{}", state.client.port)
+fn cookie_name(port: u16) -> String {
+    format!("mercury_{port}")
 }
 
-fn signed_in(state: &CrewState, headers: &HeaderMap) -> bool {
+pub(super) fn signed_in(expected: &Token, port: u16, headers: &HeaderMap) -> bool {
     if let Some(value) = text(headers, "authorization") {
-        return value.strip_prefix("Bearer ").is_some_and(|token| state.token.matches(token));
+        return value.strip_prefix("Bearer ").is_some_and(|token| expected.matches(token));
     }
-    let name = cookie_name(state);
+    let name = cookie_name(port);
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split("; "))
         .filter_map(|pair| pair.split_once('='))
-        .any(|(key, token)| key == name && state.token.matches(token))
+        .any(|(key, token)| key == name && expected.matches(token))
 }
 
 /// Sent to this computer by its own name.
@@ -78,7 +78,7 @@ fn addressed(headers: &HeaderMap) -> std::result::Result<(), Refusal> {
 }
 
 /// Not sent by a page of another site, or of another program on this computer.
-fn own_page(headers: &HeaderMap) -> std::result::Result<(), Refusal> {
+pub(super) fn own_page(headers: &HeaderMap) -> std::result::Result<(), Refusal> {
     addressed(headers)?;
     let host = text(headers, "host").unwrap_or("");
     let same_origin = text(headers, "origin").is_none_or(|origin| origin == format!("http://{host}"));
@@ -91,7 +91,7 @@ fn own_page(headers: &HeaderMap) -> std::result::Result<(), Refusal> {
 fn admit(state: &CrewState, request: &Request, entering: bool) -> std::result::Result<(), Refusal> {
     let headers = request.headers();
     own_page(headers)?;
-    let known = entering || signed_in(state, headers);
+    let known = entering || signed_in(&state.token, state.client.port, headers);
     require(known, 401, "Open Mercury from the app, or from the address it shows when it starts.")?;
     let same_account = text(headers, "x-account-instance").is_none_or(|instance| instance == state.instance);
     require(same_account, 410, "The local account changed. This session has ended.")?;
@@ -124,18 +124,18 @@ fn fits(request: &Request) -> std::result::Result<(), Refusal> {
 }
 
 /// `GET /?k=<token>` trades the token for a cookie, so it leaves the address bar.
-fn enter(state: &CrewState, request: &Request) -> Option<Response> {
+pub(super) fn enter(expected: &Token, port: u16, request: &Request) -> Option<Response> {
     let query = request.uri().query().filter(|_| request.uri().path() == "/" && request.method() == Method::GET)?;
     let token = query.split('&').find_map(|pair| pair.strip_prefix("k="))?;
-    if !state.token.matches(token) {
+    if !expected.matches(token) {
         return None;
     }
-    let cookie = format!("{}={token}; HttpOnly; SameSite=Strict; Path=/", cookie_name(state));
+    let cookie = format!("{}={token}; HttpOnly; SameSite=Strict; Path=/", cookie_name(port));
     Some((StatusCode::SEE_OTHER, [(header::LOCATION, "/"), (header::SET_COOKIE, &cookie)]).into_response())
 }
 
 pub async fn check(State(state): State<CrewState>, request: Request, next: Next) -> Response {
-    let entering = enter(&state, &request);
+    let entering = enter(&state.token, state.client.port, &request);
     let admitted = admit(&state, &request, entering.is_some()).and_then(|()| fits(&request));
     let mut response = match (admitted, entering) {
         (Err(refusal), _) => refusal.into_response(),
@@ -146,7 +146,7 @@ pub async fn check(State(state): State<CrewState>, request: Request, next: Next)
     response
 }
 
-fn harden(response: &mut Response) {
+pub(super) fn harden(response: &mut Response) {
     for (name, value) in HEADERS {
         response.headers_mut().insert(*name, HeaderValue::from_static(value));
     }

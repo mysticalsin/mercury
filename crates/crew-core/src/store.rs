@@ -10,6 +10,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Params, Row, params};
 use serde_json::{Map, Value};
 use tokio::sync::broadcast;
 
+use crate::backup;
 use crate::entry::Entry;
 use crate::error::{Error, Result, allow, require, stale};
 use crate::module;
@@ -113,6 +114,8 @@ pub struct Store {
     identity: RwLock<Option<(String, String)>>,
     /// Row in `local_sessions` for this process.
     session: RwLock<Option<i64>>,
+    /// What happened to a restore that was asked for before this start.
+    pub restored: Option<Result<()>>,
     pool: Mutex<Vec<Connection>>,
 }
 
@@ -135,8 +138,18 @@ fn write_ahead(db: &Connection) -> rusqlite::Result<()> {
 impl Store {
     pub fn open(path: impl AsRef<Path>, config: Arc<Config>) -> Result<Arc<Self>> {
         let path = path.as_ref().to_path_buf();
+        let known = backup::workspace();
+        // Before anything is written: a damaged or a newer file is left exactly as it is.
+        if let Some(why) = backup::trouble(&path, &known)? {
+            return Err(Error::new(500, why));
+        }
+        let restored = backup::restore_planned(&path, &known);
+        if let Some(Err(error)) = &restored {
+            tracing::error!("restore: {error}");
+        }
         prepare_file(&path).map_err(|e| Error::new(500, format!("Can’t open the workspace file: {e}")))?;
         let store = Self {
+            restored,
             path,
             config,
             events: broadcast::channel(1024).0,
@@ -145,6 +158,9 @@ impl Store {
             pool: Mutex::default(),
         };
         store.migrate()?;
+        if matches!(store.restored, Some(Ok(()))) {
+            crate::jobs::stop_restored(&store)?;
+        }
         Ok(Arc::new(store))
     }
 
@@ -175,6 +191,14 @@ impl Store {
         let run = || -> Result<()> {
             let version: usize = db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
             require(version <= BASE.len(), 500, "This workspace was opened by a newer version of Mercury.")?;
+            if outdated(&db, version)? {
+                // This transaction keeps others from writing while the copy is read.
+                backup::copy(&self.path, backup::Kind::Upgrade).map_err(|why| {
+                    let kept = "Mercury could not make a safety copy of your workspace before updating it, \
+                        so the workspace was not changed.";
+                    Error::new(500, format!("{kept} {why}"))
+                })?;
+            }
             for script in &BASE[version..] {
                 db.execute_batch(script)?;
             }
@@ -275,6 +299,22 @@ impl Store {
     pub fn edit<T>(&self, workspace: &str, actor: &str, f: impl FnOnce(&Ctx) -> Result<T>) -> Result<T> {
         self.write(|db| f(&Ctx::new(db, workspace, actor, &self.config)?))
     }
+}
+
+/// Whether an existing database is about to get a schema script.
+fn outdated(db: &Connection, version: usize) -> Result<bool> {
+    if !exists(db, "SELECT 1 FROM sqlite_schema", [])? {
+        return Ok(false);
+    }
+    if version < BASE.len() || !exists(db, "SELECT 1 FROM sqlite_schema WHERE name='module_migrations'", [])? {
+        return Ok(true);
+    }
+    for (name, _) in module::all().flat_map(|m| m.migrations) {
+        if !exists(db, "SELECT 1 FROM module_migrations WHERE name=?", [name])? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn prepare_file(path: &Path) -> std::io::Result<()> {

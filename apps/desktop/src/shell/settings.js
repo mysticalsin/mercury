@@ -2,6 +2,7 @@ import {outside} from './native-host.js'
 import {registerSettings} from './settings-search.js'
 import './account-removal.js'
 import {exportSetting} from './export-data.js'
+import {backupSetting} from './backups.js'
 import {s,lead,get,all,agents,path,mine} from './state.js'
 import {working,frame,settingsMap,accents,appIcons} from './shell.js'
 import {supported as canDetach} from './companion.js'
@@ -42,7 +43,7 @@ const description={
 const hints={
   profile:'name timezone account photo title sign out tokens streak active days keyboard shortcuts', appearance:'look graphite harbor umber dusk light colour accent text icon language size',
   notifications:'sounds quiet pause banner count', devices:'permissions storage tidy folders accessibility microphone screen recording startup update',
-  privacy:'cookies analytics export browser delete account', notch:'width height cards feedback', mercury:'voice chief',
+  privacy:'cookies analytics export backup restore browser delete account', notch:'width height cards feedback', mercury:'voice chief',
   hover:'computer control mac click type open apps volume automation permissions',
   plans:'api key claude codex opencode ollama google grok', run:'concurrency thinking effort chat enter steps links schedules calendar models',
   dock:'edge pins strip reply above', connected:'outside access code AI', workspace:'invite roles team people member admin delete logo',
@@ -155,7 +156,7 @@ function privacy(){
       setting('Nothing yet','No automatic local saves are enabled. Review each proposal to save a page, a file, a draft or a suggested memory. If you allow automatic saves for a private agent, you can return to Ask me first here. Local permission changes affect future runs. Connected tools require a separate review for each call. Website checks follow the settings you choose.')),
     'local writes in private chats')+
     block('Agent browsers',browserSettings(),'each agent and room has separate history here, with no sign-ins')+
-    block('Your data',exportSetting()+
+    block('Your data',exportSetting()+backupSetting()+
       setting('Analytics cookies','Mercury sets no tracking cookies.',muted('None'))+
       setting('Usage analytics','Mercury has no analytics service. Your records and activity stay on this computer.',muted('Off')))+
     block('Danger zone',setting('Delete your account','Delete this local account, its private work and workspaces where you’re the only member.',button('Delete account…','delete-account','','quiet danger')))
