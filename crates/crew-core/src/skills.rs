@@ -1,8 +1,6 @@
 //! Workspace skill switches, assignment and revision checks.
 
-use std::sync::LazyLock;
-
-use regex::{Regex, RegexBuilder};
+use regex::RegexBuilder;
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -12,6 +10,7 @@ use crate::entry::Entry;
 use crate::error::{Result, allow, stale, valid};
 use crate::fields::{Line, parse};
 use crate::module::{Action, Module};
+use crate::revenue;
 use crate::store::Ctx;
 
 /// The switch that turns a skill on for this workspace, if anyone has used it.
@@ -90,9 +89,6 @@ pub fn directed(text: &str, agent: &Entry) -> String {
     }
 }
 
-static REVENUE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^how did revenue do(?: in (.+?))?[?.!]?$").expect("question"));
-
 /// Route an explicit choice, a slash command or one documented read-only question to a skill.
 /// Returns the skill key and the pinned revision, both empty when none applies.
 pub fn select(ctx: &Ctx, agent: &Entry, prompt: &str, skill: &str, model: &str) -> Result<(String, Value)> {
@@ -111,7 +107,7 @@ pub fn select(ctx: &Ctx, agent: &Entry, prompt: &str, skill: &str, model: &str) 
         selected = matches.first().map(|key| key.to_string()).unwrap_or_default();
     }
     let report = "Revenue report";
-    if selected.is_empty() && model == "Local tools" && agent.contains("skills", report) && REVENUE.is_match(&prompt) {
+    if selected.is_empty() && model == "Local tools" && agent.contains("skills", report) && revenue::QUESTION.is_match(&prompt) {
         selected = report.into();
     }
     if selected.is_empty() {
