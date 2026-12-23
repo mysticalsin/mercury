@@ -78,22 +78,61 @@ async fn validate_mcp_url(raw: &str) -> Result<String, String> {
 
 /// Stands for a query that is not shown.
 const HIDDEN: &str = "?***";
+const MASKED_SEGMENT: &str = "***";
+
+/// Long path segments (>= 20 chars, not already masked) that can carry an embedded MCP token.
+fn secret_path_segments(url: &str) -> Vec<String> {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return Vec::new();
+    };
+    parsed
+        .path()
+        .split('/')
+        .filter(|seg| seg.len() >= 20 && *seg != MASKED_SEGMENT)
+        .map(String::from)
+        .collect()
+}
+
+/// True when `url` carries an unmasked query string or a long token-like path segment.
+fn has_url_secret(url: &str) -> bool {
+    let has_raw_query = url
+        .split_once('?')
+        .map(|(_, q)| q.split('#').next().unwrap_or_default())
+        .is_some_and(|q| !q.is_empty() && q != MASKED_SEGMENT);
+    has_raw_query || !secret_path_segments(url).is_empty()
+}
 
 /// The address as it may be listed and written down.
 fn shown(url: &str) -> String {
-    match url.split_once(['?', '#']) {
+    let masked = match url.split_once(['?', '#']) {
         Some((base, _)) if url.contains('?') => format!("{base}{HIDDEN}"),
         Some((base, _)) => base.to_string(),
         None => url.to_string(),
-    }
+    };
+    secret_path_segments(url)
+        .into_iter()
+        .fold(masked, |text, seg| text.replace(&seg, MASKED_SEGMENT))
 }
 
-/// An error may quote the address, and its query may be a token.
-fn without_query(message: String, url: &str) -> String {
-    match url.split_once('?') {
-        Some((_, query)) if !query.is_empty() => message.replace(query, "***"),
-        _ => message,
+/// An error or legacy status may quote the address, whose query or long path segment may be a token.
+fn without_query(mut message: String, url: &str) -> String {
+    if let Some((_, rest)) = url.split_once('?') {
+        let query = rest.split('#').next().unwrap_or_default();
+        if !query.is_empty() && query != MASKED_SEGMENT {
+            message = message.replace(query, MASKED_SEGMENT);
+        }
+        if let Ok(parsed) = reqwest::Url::parse(url) {
+            for (_, val) in parsed.query_pairs() {
+                if val.len() >= 6 && val != MASKED_SEGMENT {
+                    message = message.replace(val.as_ref(), MASKED_SEGMENT);
+                }
+            }
+        }
     }
+    for seg in secret_path_segments(url) {
+        message = message.replace(&seg, MASKED_SEGMENT);
+    }
+    message
 }
 
 fn alone() -> MutexGuard<'static, ()> {
@@ -101,9 +140,19 @@ fn alone() -> MutexGuard<'static, ()> {
     CHANGING.lock().unwrap_or_else(|held| held.into_inner())
 }
 
+fn url_purpose(id: &str) -> String {
+    format!("custom_mcp_url:{id}")
+}
+
+fn token_purpose(id: &str) -> String {
+    format!("custom_mcp_token:{id}")
+}
+
 fn seal_url(vault_root: &Path, id: &str, url: &str) -> Result<Option<String>, String> {
     let account = format!("custom_mcp_{id}_url");
-    url.contains('?').then(|| crate::keychain::seal_bound(vault_root, &account, url, url)).transpose()
+    has_url_secret(url)
+        .then(|| crate::keychain::seal_bound_as(vault_root, &account, &url_purpose(id), url, url))
+        .transpose()
 }
 
 fn load_stored(vault_root: &Path) -> Result<Vec<StoredMcpServer>, String> {
@@ -115,17 +164,19 @@ fn save_stored(vault_root: &Path, list: &[StoredMcpServer]) -> Result<(), String
     workspace_core::write_private(&vault_root.join(CUSTOM_MCP_PATH), &bytes).map_err(|e| e.to_string())
 }
 
-/// Seals the queries that earlier versions wrote down in plain text.
+/// Seals the queries and path tokens that earlier versions wrote down in plain text.
 fn hide_queries(vault_root: &Path) -> Result<Vec<StoredMcpServer>, String> {
     let _alone = alone();
     let mut list = load_stored(vault_root)?;
     let mut changed = false;
     for server in &mut list {
-        if server.url_sealed.is_none() && server.url.contains('?') && !server.url.ends_with(HIDDEN) {
-            let Ok(sealed) = seal_url(vault_root, &server.id, &server.url) else { continue };
-            server.url_sealed = sealed;
-            server.url = shown(&server.url);
-            server.status = without_query(std::mem::take(&mut server.status), &server.url);
+        if server.url_sealed.is_none() && has_url_secret(&server.url) {
+            let raw_url = server.url.clone();
+            let Ok(Some(sealed)) = seal_url(vault_root, &server.id, &raw_url) else { continue };
+            server.url_sealed = Some(sealed);
+            // Redact status BEFORE masking server.url so the original secret is still known.
+            server.status = without_query(std::mem::take(&mut server.status), &raw_url);
+            server.url = shown(&raw_url);
             changed = true;
         }
     }
@@ -179,7 +230,13 @@ pub async fn add_custom_mcp_server(
 
     let id = format!("mcp_{}", &Uuid::new_v4().simple().to_string()[..8]);
     let sealed_token = match raw_token {
-        Some(tok) => Some(crate::keychain::seal_bound(vault_root, &format!("custom_mcp_{id}"), &tok, &url)?),
+        Some(tok) => Some(crate::keychain::seal_bound_as(
+            vault_root,
+            &format!("custom_mcp_{id}"),
+            &token_purpose(&id),
+            &tok,
+            &url,
+        )?),
         None => None,
     };
 
@@ -225,14 +282,32 @@ pub async fn invoke_custom_mcp_tool(
         .into_iter()
         .find(|s| s.id == server_id)
         .ok_or_else(|| format!("Custom MCP server '{server_id}' not found."))?;
-    // The list sits in the vault, so whoever can edit it must not choose where a token goes.
-    let open = |sealed: &str| {
-        crate::keychain::open_bound(vault_root, sealed, &server.url, &[])
+    // The list sits in the vault, so whoever can edit it must not choose where a token goes
+    // or swap sealed blobs between fields/servers.
+    let open = |sealed: &str, purpose: &str| {
+        crate::keychain::open_bound_as(vault_root, sealed, purpose, &server.url, &[])
             .map_err(|why| format!("{why} Remove {} and add it again.", server.name))
     };
-    let token = server.bearer_token.as_deref().filter(|s| !s.is_empty()).map(open).transpose()?;
+    let tok_purpose = token_purpose(&server.id);
+    let url_purpose = url_purpose(&server.id);
+    let token = server
+        .bearer_token
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|s| open(s, &tok_purpose))
+        .transpose()?;
     let url = match server.url_sealed.as_deref() {
-        Some(sealed) => open(sealed)?,
+        Some(sealed) => {
+            let opened = open(sealed, &url_purpose)?;
+            let expected_origin = crate::keychain::origin(&server.url);
+            if expected_origin.is_none() || crate::keychain::origin(&opened) != expected_origin {
+                return Err(format!(
+                    "The saved address for {} does not match its server. Remove {} and add it again.",
+                    server.name, server.name
+                ));
+            }
+            opened
+        }
         None => server.url.clone(),
     };
     let client = connect(&url, token.as_deref()).await.map_err(|e| without_query(e, &url))?;

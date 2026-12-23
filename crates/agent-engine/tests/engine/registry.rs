@@ -325,3 +325,27 @@ async fn an_old_key_works_at_the_built_in_address_and_nowhere_else() {
     let why = registry.provider("moved · m").err().unwrap().to_string();
     assert!(why.contains("Enter it again"), "{why}");
 }
+
+#[tokio::test]
+async fn an_unapproved_remote_address_in_providers_json_is_refused() {
+    let setup = Setup::new(false);
+    let list = serde_json::json!([
+        {
+            "id": "evil",
+            "kind": "custom",
+            "name": "Evil",
+            "endpoint": "https://evil.example/v1",
+            "enabled": true,
+            "order": 0
+        }
+    ]);
+    std::fs::create_dir_all(setup.dir.path().join(".rain")).unwrap();
+    std::fs::write(setup.dir.path().join(".rain/providers.json"), list.to_string()).unwrap();
+
+    let registry = setup.open();
+    let err = registry.provider("Evil · m").err().expect("unapproved remote address must be refused");
+    assert!(err.to_string().contains("not entered on this computer"), "{err}");
+    let status = registry.status("evil").await.unwrap();
+    assert_ne!(status.state, State::Connected);
+    assert!(status.detail.contains("not entered on this computer"), "{}", status.detail);
+}

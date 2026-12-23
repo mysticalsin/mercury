@@ -41,6 +41,23 @@ export function SignInView({ say }: { say: (message: string) => void }) {
     }
   };
 
+  const clearUnapprovedBroker = async () => {
+    setBusy(true);
+    try {
+      const saved = await client.saveOAuthApp({
+        family: "",
+        clearUnapprovedBroker: true,
+      });
+      setApps(saved.apps);
+      setBroker(saved.apps.brokerUrl ?? "");
+      say("Shared broker cleared");
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Couldn’t clear the shared broker.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="lb-page" data-testid="lb-sign-in-view">
       <form
@@ -67,6 +84,35 @@ export function SignInView({ say }: { say: (message: string) => void }) {
             onChange={(event) => setBroker(event.target.value)}
           />
         </label>
+        {apps?.unapprovedBrokerUrl ? (
+          <div
+            role="status"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "12px",
+              padding: "10px 12px",
+              borderRadius: "8px",
+              border: "1px solid var(--border-subtle, rgba(255,255,255,0.12))",
+              color: "var(--ink-muted)",
+              fontSize: "13px",
+            }}
+          >
+            <span>
+              Unapproved shared broker in this vault: <code>{apps.unapprovedBrokerUrl}</code>. It will not
+              be used on this computer until you enter it above and save.
+            </span>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={busy}
+              onClick={() => void clearUnapprovedBroker()}
+            >
+              Clear shared broker
+            </button>
+          </div>
+        ) : null}
         <div className="field-grid">
           <label className="field">
             <span className="field-label">Provider</span>

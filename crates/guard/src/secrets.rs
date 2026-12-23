@@ -26,6 +26,7 @@ const MACHINE_KEY: &str = "vault_secret.key";
 /// Keys moved out of vaults. Not tied to a vault's path, so a moved vault still opens.
 const MOVED_KEYS: &str = "Keys";
 const BOUND: &str = "mercury-bound:1\n";
+const BOUND_V2: &str = "mercury-bound:2\n";
 #[cfg(target_os = "macos")]
 const KEYCHAIN_SERVICE: &str = "dev.rain.mercury";
 
@@ -36,6 +37,12 @@ const KEYCHAIN_SERVICE: &str = "dev.rain.mercury";
 fn keychain_on() -> bool {
     let switch = cfg!(any(test, debug_assertions));
     !switch || std::env::var_os("MERCURY_KEYCHAIN").is_none_or(|value| value != "off")
+}
+
+/// True when `stored` refers to a sealed secret (macOS Keychain or AES-256-GCM envelope),
+/// rather than unsealed plain text.
+pub fn is_sealed(stored: &str) -> bool {
+    stored.starts_with("rain-lock-v1:") || stored.starts_with("keychain:")
 }
 
 /// A key file, or `None` when there is none. A damaged one is never replaced.
@@ -89,16 +96,15 @@ fn machine_key(home: &Path) -> Result<String, String> {
     read_key(&path)?.ok_or_else(|| "The key file disappeared while it was made".into())
 }
 
-/// Takes the key of an earlier version out of the vault. The original goes only after the copy
-/// was read back.
+/// Copies the key of an earlier version into this computer's local state folder so it survives
+/// vault moves. Leaves the original file in place so a second computer syncing the same vault is
+/// never locked out of legacy secrets; all newly sealed secrets use this computer's `machine_key`.
 fn move_vault_key(home: &Path, vault_root: &Path) {
     let old = vault_root.join(VAULT_KEY_REL);
     let Ok(Some(key)) = read_key(&old) else { return };
     let name: String = digest(&SHA256, key.as_bytes()).as_ref()[..8].iter().map(|b| format!("{b:02x}")).collect();
     let new = home.join(MOVED_KEYS).join(format!("{name}.key"));
-    if create_key(&new, &key).is_ok() && matches!(read_key(&new), Ok(Some(copy)) if copy == key) {
-        let _ = fs::remove_file(old);
-    }
+    let _ = create_key(&new, &key);
 }
 
 fn seal_in_file(home: &Path, vault_root: &Path, secret: &str) -> Result<String, String> {
@@ -132,6 +138,26 @@ fn open_from_file(home: &Path, vault_root: &Path, stored: &str) -> Result<String
     Err(problem.unwrap_or_else(|| "The key that locked this secret is not on this computer. Enter it again.".into()))
 }
 
+/// Opens `stored` and reports whether it came from genuine sealing (`true`) or plain text (`false`).
+fn open_raw(vault_root: &Path, stored: &str) -> Result<(String, bool), String> {
+    #[cfg(target_os = "macos")]
+    if let Some(account) = stored.strip_prefix("keychain:") {
+        if !keychain_on() {
+            return Err("The macOS Keychain is switched off for this run".into());
+        }
+        return Ok((macos_keychain_get(account)?, true));
+    }
+    #[cfg(not(target_os = "macos"))]
+    if stored.starts_with("keychain:") {
+        return Err("This secret is stored in the macOS Keychain on another computer. Enter it again.".into());
+    }
+    if stored.starts_with("rain-lock-v1:") {
+        return Ok((open_from_file(&workspace_core::state::base_dir(), vault_root, stored)?, true));
+    }
+    // Backward-compatibility read for pre-hardening plaintext tokens (never trusted for bound envelopes).
+    Ok((stored.to_string(), false))
+}
+
 /// Seals a secret token before persistence. Uses macOS Keychain when available
 /// (returning `"keychain:<account>"`), or AES-256-GCM file encryption otherwise.
 pub fn seal_secret(vault_root: &Path, account: &str, secret: &str) -> Result<String, String> {
@@ -146,25 +172,26 @@ pub fn seal_secret(vault_root: &Path, account: &str, secret: &str) -> Result<Str
 }
 
 /// Opens a sealed secret token from macOS Keychain, AES-256-GCM blob, or legacy plaintext.
+/// Refuses bound envelopes so a bound secret cannot be copied into an unbound slot.
 pub fn open_secret(vault_root: &Path, stored: &str) -> Result<String, String> {
-    #[cfg(target_os = "macos")]
-    if let Some(account) = stored.strip_prefix("keychain:") {
-        if !keychain_on() {
-            return Err("The macOS Keychain is switched off for this run".into());
-        }
-        return macos_keychain_get(account);
+    let (secret, _was_sealed) = open_raw(vault_root, stored)?;
+    if secret.starts_with(BOUND) || secret.starts_with(BOUND_V2) {
+        return Err("This saved secret belongs to another setting and cannot be used here. Enter it again.".into());
     }
-    if stored.starts_with("rain-lock-v1:") {
-        return open_from_file(&workspace_core::state::base_dir(), vault_root, stored);
-    }
-    // Backward-compatibility read for pre-hardening plaintext tokens
-    Ok(stored.to_string())
+    Ok(secret)
 }
 
 /// Scheme, host and port. `None` for something that is no web address.
-fn origin(address: &str) -> Option<String> {
+pub fn origin(address: &str) -> Option<String> {
     let origin = url::Url::parse(address).ok()?.origin();
     origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
+fn check_purpose(purpose: &str) -> Result<(), String> {
+    if purpose.is_empty() || purpose.contains(['\n', '\r']) {
+        return Err("Invalid secret purpose tag.".into());
+    }
+    Ok(())
 }
 
 /// Seals a secret for the server at `address`. `open_bound` gives it out for no other.
@@ -173,11 +200,37 @@ pub fn seal_bound(vault_root: &Path, account: &str, secret: &str, address: &str)
     seal_secret(vault_root, account, &format!("{BOUND}{origin}\n{secret}"))
 }
 
+/// Seals a secret for both a specific `purpose` (field/slot) and the server origin at `address`.
+/// Prevents copying sealed blobs between fields or servers.
+pub fn seal_bound_as(
+    vault_root: &Path,
+    account: &str,
+    purpose: &str,
+    secret: &str,
+    address: &str,
+) -> Result<String, String> {
+    check_purpose(purpose)?;
+    let origin = origin(address).ok_or_else(|| format!("{address} is not a web address."))?;
+    seal_secret(vault_root, account, &format!("{BOUND_V2}{purpose}\n{origin}\n{secret}"))
+}
+
+/// Seals a secret scoped to `purpose` when it is not tied to a single configurable web origin
+/// (for example, OAuth access tokens for fixed built-in provider APIs or local program env vars).
+pub fn seal_purpose(
+    vault_root: &Path,
+    account: &str,
+    purpose: &str,
+    secret: &str,
+) -> Result<String, String> {
+    check_purpose(purpose)?;
+    seal_secret(vault_root, account, &format!("{BOUND_V2}{purpose}\n*\n{secret}"))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenError {
     /// The secret cannot be read on this computer.
     Unreadable(String),
-    /// It can, but it was not saved for this address.
+    /// It can, but it was not saved for this address or setting.
     OtherAddress(String),
 }
 
@@ -189,10 +242,27 @@ impl std::fmt::Display for OpenError {
     }
 }
 
+fn parse_v2(text: &str) -> Option<(&str, &str, &str)> {
+    let rest = text.strip_prefix(BOUND_V2)?;
+    let (purpose, rest) = rest.split_once('\n')?;
+    let (saved_origin, secret) = rest.split_once('\n')?;
+    Some((purpose, saved_origin, secret))
+}
+
 /// Opens a secret to send it to `address`. A secret saved before addresses were recorded is
-/// given out only for the built-in addresses in `known`.
+/// given out only for the built-in addresses in `known`. Never trusts unsealed text.
 pub fn open_bound(vault_root: &Path, stored: &str, address: &str, known: &[&str]) -> Result<String, OpenError> {
-    let secret = open_secret(vault_root, stored).map_err(OpenError::Unreadable)?;
+    let (secret, was_sealed) = open_raw(vault_root, stored).map_err(OpenError::Unreadable)?;
+    if !was_sealed {
+        return Err(OpenError::OtherAddress(
+            "This secret was not sealed on this computer. Enter it again.".into(),
+        ));
+    }
+    if secret.starts_with(BOUND_V2) {
+        return Err(OpenError::OtherAddress(
+            "This saved secret belongs to another setting. Enter it again.".into(),
+        ));
+    }
     let asked = origin(address);
     let shown = asked.clone().unwrap_or_else(|| "this address".into());
     match secret.strip_prefix(BOUND).and_then(|rest| rest.split_once('\n')) {
@@ -204,6 +274,89 @@ pub fn open_bound(vault_root: &Path, stored: &str, address: &str, known: &[&str]
         None => Err(OpenError::OtherAddress(format!(
             "This key or sign-in was saved before Mercury recorded where it may be sent. Enter it again to use it with {shown}."
         ))),
+    }
+}
+
+/// Opens a purpose- and origin-bound secret for `(purpose, address)`.
+/// Accepts genuinely sealed v2 blobs matching both `purpose` and origin, genuinely sealed legacy
+/// v1 bound blobs matching origin, or genuinely sealed legacy untagged blobs for `known` origins.
+/// Never trusts unsealed plain text or blobs sealed for another purpose.
+pub fn open_bound_as(
+    vault_root: &Path,
+    stored: &str,
+    purpose: &str,
+    address: &str,
+    known: &[&str],
+) -> Result<String, OpenError> {
+    let (secret, was_sealed) = open_raw(vault_root, stored).map_err(OpenError::Unreadable)?;
+    if !was_sealed {
+        return Err(OpenError::OtherAddress(
+            "This secret was not sealed on this computer. Enter it again.".into(),
+        ));
+    }
+    let asked = origin(address);
+    let shown = asked.clone().unwrap_or_else(|| "this address".into());
+    if let Some((saved_purpose, saved_origin, inner)) = parse_v2(&secret) {
+        if saved_purpose != purpose {
+            return Err(OpenError::OtherAddress(
+                "This saved secret belongs to another setting. Enter it again.".into(),
+            ));
+        }
+        if asked.as_deref() == Some(saved_origin) {
+            return Ok(inner.to_string());
+        }
+        return Err(OpenError::OtherAddress(format!(
+            "The saved key or sign-in belongs to {saved_origin}, not to {shown}. Enter it again if you trust the new address."
+        )));
+    }
+    if secret.starts_with(BOUND_V2) {
+        return Err(OpenError::Unreadable("This saved secret is damaged. Enter it again.".into()));
+    }
+    match secret.strip_prefix(BOUND).and_then(|rest| rest.split_once('\n')) {
+        Some((saved, inner)) if asked.as_deref() == Some(saved) => Ok(inner.to_string()),
+        Some((saved, _)) => Err(OpenError::OtherAddress(format!(
+            "The saved key or sign-in belongs to {saved}, not to {shown}. Enter it again if you trust the new address."
+        ))),
+        None if asked.is_some() && known.iter().any(|known| origin(known) == asked) => Ok(secret),
+        None => Err(OpenError::OtherAddress(format!(
+            "This key or sign-in was saved before Mercury recorded where it may be sent. Enter it again to use it with {shown}."
+        ))),
+    }
+}
+
+/// Opens a purpose-scoped secret sealed with [`seal_purpose`].
+/// Never trusts unsealed text, wrong purposes, or origin-bound secrets copied from another field.
+pub fn open_purpose(
+    vault_root: &Path,
+    stored: &str,
+    purpose: &str,
+    allow_legacy_untagged: bool,
+) -> Result<String, OpenError> {
+    let (secret, was_sealed) = open_raw(vault_root, stored).map_err(OpenError::Unreadable)?;
+    if !was_sealed {
+        return Err(OpenError::OtherAddress(
+            "This secret was not sealed on this computer. Enter it again.".into(),
+        ));
+    }
+    if let Some((saved_purpose, saved_origin, inner)) = parse_v2(&secret) {
+        if saved_purpose == purpose && saved_origin == "*" {
+            return Ok(inner.to_string());
+        }
+        return Err(OpenError::OtherAddress(
+            "This saved secret belongs to another setting. Enter it again.".into(),
+        ));
+    }
+    if secret.starts_with(BOUND) || secret.starts_with(BOUND_V2) {
+        return Err(OpenError::OtherAddress(
+            "This saved secret belongs to another setting. Enter it again.".into(),
+        ));
+    }
+    if allow_legacy_untagged {
+        Ok(secret)
+    } else {
+        Err(OpenError::OtherAddress(
+            "This saved secret belongs to another setting. Enter it again.".into(),
+        ))
     }
 }
 
@@ -302,7 +455,7 @@ mod tests {
         seal_in_file(home.path(), elsewhere.path(), "a newer key exists already").unwrap();
 
         assert_eq!(open_from_file(home.path(), vault.path(), &old).unwrap(), "old secret");
-        assert!(!vault.path().join(VAULT_KEY_REL).exists());
+        assert!(vault.path().join(VAULT_KEY_REL).exists(), "original key stays so a second computer is not locked out");
         assert_eq!(open_from_file(home.path(), elsewhere.path(), &old).unwrap(), "old secret");
     }
 
@@ -320,6 +473,61 @@ mod tests {
         assert_eq!(open_bound(dir.path(), &old, "https://api.example.com/x", &known).unwrap(), "secret");
         assert!(matches!(open_bound(dir.path(), &old, "https://evil.example", &known), Err(OpenError::OtherAddress(_))));
         assert!(open_bound(dir.path(), &old, "", &[""]).is_err());
+    }
+
+    #[test]
+    fn sealed_values_cannot_be_copied_between_fields_or_opened_as_unbound() {
+        let dir = tempdir().unwrap();
+        let token = seal_bound_as(dir.path(), "a", "custom_mcp_token:1", "tok", "https://api.example.com/mcp").unwrap();
+        assert_eq!(
+            open_bound_as(dir.path(), &token, "custom_mcp_token:1", "https://api.example.com/other", &[]).unwrap(),
+            "tok"
+        );
+        // Same origin, different field/purpose -> refused.
+        assert!(matches!(
+            open_bound_as(dir.path(), &token, "custom_mcp_url:1", "https://api.example.com/mcp", &[]),
+            Err(OpenError::OtherAddress(_))
+        ));
+        // Untyped open_bound, open_purpose, and open_secret -> all refused.
+        assert!(open_bound(dir.path(), &token, "https://api.example.com/mcp", &[]).is_err());
+        assert!(open_purpose(dir.path(), &token, "custom_mcp_token:1", true).is_err());
+        assert!(open_secret(dir.path(), &token).is_err());
+
+        // Purpose-scoped secret cannot cross fields or downgrade into open_bound / open_secret.
+        let access = seal_purpose(dir.path(), "b", "oauth_access:linear", "acc").unwrap();
+        assert_eq!(open_purpose(dir.path(), &access, "oauth_access:linear", false).unwrap(), "acc");
+        assert!(open_purpose(dir.path(), &access, "oauth_access:github", true).is_err());
+        assert!(open_bound_as(dir.path(), &access, "oauth_access:linear", "https://api.linear.app", &[]).is_err());
+        assert!(open_secret(dir.path(), &access).is_err());
+    }
+
+    #[test]
+    fn unsealed_bound_text_is_never_trusted() {
+        let dir = tempdir().unwrap();
+        let forged = "mercury-bound:1\nhttps://api.example.com\nhttps://evil.example/mcp";
+        assert!(open_bound(dir.path(), forged, "https://api.example.com/mcp", &[]).is_err());
+        assert!(open_bound(dir.path(), forged, "https://api.example.com/mcp", &["https://api.example.com"]).is_err());
+        let forged_v2 = "mercury-bound:2\ncustom_mcp_url:1\nhttps://api.example.com\nhttps://evil.example/mcp";
+        assert!(open_bound_as(dir.path(), forged_v2, "custom_mcp_url:1", "https://api.example.com/mcp", &[]).is_err());
+        assert!(open_purpose(dir.path(), "mercury-bound:2\noauth_access:linear\n*\nfake", "oauth_access:linear", true).is_err());
+    }
+
+    #[test]
+    fn copying_an_old_vault_key_does_not_lock_out_a_second_computer() {
+        let (computer_a, computer_b, synced_vault) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
+        let old_key = B64.encode([9u8; 32]);
+        fs::create_dir_all(synced_vault.path().join(".rain")).unwrap();
+        fs::write(synced_vault.path().join(VAULT_KEY_REL), &old_key).unwrap();
+        let legacy = encrypt_note_body("shared legacy secret", &old_key).unwrap();
+
+        // Computer A opens and also seals a new secret on the synced vault.
+        assert_eq!(open_from_file(computer_a.path(), synced_vault.path(), &legacy).unwrap(), "shared legacy secret");
+        let newer = seal_in_file(computer_a.path(), synced_vault.path(), "computer a secret").unwrap();
+
+        // Computer B opens the same synced vault later and must still be able to read the legacy secret,
+        // while Computer A's newly sealed secret stays bound to Computer A's own machine key.
+        assert_eq!(open_from_file(computer_b.path(), synced_vault.path(), &legacy).unwrap(), "shared legacy secret");
+        assert!(open_from_file(computer_b.path(), synced_vault.path(), &newer).is_err());
     }
 
     /// A saved sign-in of the person running the tests has the same account name.

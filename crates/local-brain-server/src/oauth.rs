@@ -26,7 +26,9 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::keychain::{OpenError, delete_secret, open_bound, open_secret, seal_bound, seal_secret};
+use crate::keychain::{
+    OpenError, delete_secret, open_bound_as, open_purpose, seal_bound_as, seal_purpose,
+};
 use crate::security::validate_outbound_url_ssrf;
 
 const CONNECTIONS_FILE: &str = ".rain/oauth_connections.json";
@@ -266,19 +268,21 @@ pub struct OAuthAppFamilyStatus {
 #[serde(rename_all = "camelCase")]
 pub struct OAuthAppsSummary {
     pub broker_url: Option<String>,
+    #[serde(default)]
+    pub broker_approved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unapproved_broker_url: Option<String>,
     pub families: Vec<OAuthAppFamilyStatus>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct SaveOAuthAppRequest {
     pub family: String,
-    #[serde(default)]
     pub client_id: Option<String>,
-    #[serde(default)]
     pub client_secret: Option<String>,
-    #[serde(default)]
     pub broker_url: Option<String>,
+    pub clear_unapproved_broker: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -441,10 +445,11 @@ fn resolve_provider_client(
     if let Some(rec) = disk.families.get(provider.app_family())
         && !rec.client_id.trim().is_empty()
     {
+        let purpose = format!("oauth_client_secret:{}", provider.app_family());
         let sec = rec
             .client_secret_sealed
             .as_deref()
-            .and_then(|s| open_secret(vault_root, s).ok())
+            .and_then(|s| open_purpose(vault_root, s, &purpose, true).ok())
             .filter(|s| !s.trim().is_empty());
         return (Some(rec.client_id.trim().to_string()), sec, "settings");
     }
@@ -462,6 +467,12 @@ fn resolve_provider_client(
 
 pub fn get_oauth_apps_summary(vault_root: &Path) -> OAuthAppsSummary {
     let broker_url = resolve_broker_url(vault_root);
+    let broker_approved = broker_url.is_some();
+    let unapproved_broker_url = if broker_approved {
+        None
+    } else {
+        configured_broker(vault_root)
+    };
     let families_meta: &[(&str, &str, OAuthProvider)] = &[
         ("google", "Google (Gmail, Calendar, Drive)", OAuthProvider::GoogleGmail),
         ("microsoft", "Microsoft 365 (Outlook & Calendar)", OAuthProvider::Microsoft365),
@@ -496,6 +507,8 @@ pub fn get_oauth_apps_summary(vault_root: &Path) -> OAuthAppsSummary {
         .collect();
     OAuthAppsSummary {
         broker_url,
+        broker_approved,
+        unapproved_broker_url,
         families,
     }
 }
@@ -505,19 +518,40 @@ pub async fn save_oauth_app_config(
     req: SaveOAuthAppRequest,
 ) -> Result<OAuthAppsSummary, String> {
     let broker = match req.broker_url.as_deref().map(str::trim) {
-        Some(url) if !url.is_empty() => Some(Some(validate_outbound_url_ssrf(url, true).await?)),
+        Some(url) if !url.is_empty() => {
+            let checked = validate_outbound_url_ssrf(url, true).await?;
+            Some(address(&checked))
+        }
         Some(_) => Some(None),
         None => None,
     };
     let alone = alone();
     let mut disk = load_apps_disk(vault_root)?;
-    if let Some(broker) = broker {
-        let approval = approval_file(vault_root);
-        match &broker {
-            Some(url) => workspace_core::write_private(&approval, url.as_bytes()).map_err(|e| e.to_string())?,
-            None => drop(fs::remove_file(approval)),
+    let approval = approval_file(vault_root);
+    let approved_now = fs::read_to_string(&approval).ok();
+    let existing_shared = disk.broker_url.as_deref().and_then(address);
+    let existing_is_approved = existing_shared
+        .as_deref()
+        .is_some_and(|u| approved_now.as_deref() == Some(u));
+
+    if req.clear_unapproved_broker {
+        let _ = fs::remove_file(&approval);
+        disk.broker_url = None;
+    } else if let Some(broker) = broker {
+        match broker {
+            Some(url) => {
+                workspace_core::write_private(&approval, url.as_bytes()).map_err(|e| e.to_string())?;
+                disk.broker_url = Some(url);
+            }
+            None => {
+                // An empty broker field must not clear a shared broker that is not approved
+                // on this computer (it is shown as unapproved instead).
+                if existing_shared.is_none() || existing_is_approved {
+                    let _ = fs::remove_file(&approval);
+                    disk.broker_url = None;
+                }
+            }
         }
-        disk.broker_url = broker;
     }
     let fam = req.family.trim().to_ascii_lowercase();
     if matches!(fam.as_str(), "google" | "microsoft" | "github" | "linear" | "slack" | "notion") {
@@ -527,9 +561,12 @@ pub async fn save_oauth_app_config(
             delete_secret(&format!("oauth_app_{fam}_secret"));
         } else {
             let sealed_sec = match req.client_secret.map(|s| s.trim().to_string()) {
-                Some(s) if !s.is_empty() => {
-                    Some(seal_secret(vault_root, &format!("oauth_app_{fam}_secret"), &s)?)
-                }
+                Some(s) if !s.is_empty() => Some(seal_purpose(
+                    vault_root,
+                    &format!("oauth_app_{fam}_secret"),
+                    &format!("oauth_client_secret:{fam}"),
+                    &s,
+                )?),
                 _ => disk
                     .families
                     .get(&fam)
@@ -891,12 +928,18 @@ pub async fn complete_oauth_callback(
     }
 
     change_connections(vault_root, |conns| {
-    let access_sealed = seal_secret(vault_root, &format!("oauth_{}_access", provider.id()), &access_token)?;
+    let access_sealed = seal_purpose(
+        vault_root,
+        &format!("oauth_{}_access", provider.id()),
+        &format!("oauth_access:{}", provider.id()),
+        &access_token,
+    )?;
     let refresh_sealed = match refresh_token {
         // The refresh token goes only where the sign-in was completed.
-        Some(rt) => Some(seal_bound(
+        Some(rt) => Some(seal_bound_as(
             vault_root,
             &format!("oauth_{}_refresh", provider.id()),
+            &format!("oauth_refresh:{}", provider.id()),
             &rt,
             &validated_token_url,
         )?),
@@ -1024,9 +1067,10 @@ pub async fn ensure_fresh_access_token(
         .map(|exp| exp.with_timezone(&Utc) <= Utc::now() + chrono::Duration::seconds(60))
         .unwrap_or(false);
 
+    let access_purpose = format!("oauth_access:{}", provider.id());
     if !needs_refresh
         && let Some(ref sealed) = rec.access_token_sealed
-        && let Ok(tok) = open_secret(vault_root, sealed)
+        && let Ok(tok) = open_purpose(vault_root, sealed, &access_purpose, true)
         && !tok.trim().is_empty()
     {
         return Ok(tok);
@@ -1040,7 +1084,8 @@ pub async fn ensure_fresh_access_token(
         // A broker from the environment was chosen on this computer.
         let env = env_broker().map(|broker| through(&broker));
         let known: Vec<&str> = [Some(provider.token_url()), env.as_deref()].into_iter().flatten().collect();
-        let rt = match open_bound(vault_root, rt_sealed, &refresh_url, &known) {
+        let refresh_purpose = format!("oauth_refresh:{}", provider.id());
+        let rt = match open_bound_as(vault_root, rt_sealed, &refresh_purpose, &refresh_url, &known) {
             Ok(rt) => Some(rt),
             Err(OpenError::Unreadable(_)) => None,
             Err(OpenError::OtherAddress(why)) => return Err(format!("Connect {name} again. {why}")),
@@ -1088,7 +1133,7 @@ pub async fn ensure_fresh_access_token(
 
     // Fall back to existing access token if refresh wasn't supported
     if let Some(ref sealed) = rec.access_token_sealed
-        && let Ok(tok) = open_secret(vault_root, sealed)
+        && let Ok(tok) = open_purpose(vault_root, sealed, &access_purpose, true)
     {
         return Ok(tok);
     }
@@ -1112,11 +1157,21 @@ fn keep_refreshed(
             .get_mut(provider.id())
             .filter(|c| c.connected && c.connected_at == before.connected_at)
             .ok_or_else(|| format!("{} was disconnected meanwhile.", provider.display_name()))?;
-        now.access_token_sealed =
-            Some(seal_secret(vault_root, &format!("oauth_{}_access", provider.id()), access)?);
+        now.access_token_sealed = Some(seal_purpose(
+            vault_root,
+            &format!("oauth_{}_access", provider.id()),
+            &format!("oauth_access:{}", provider.id()),
+            access,
+        )?);
         if let Some(rotated) = rotated {
             let account = format!("oauth_{}_refresh", provider.id());
-            now.refresh_token_sealed = Some(seal_bound(vault_root, &account, rotated, asked)?);
+            now.refresh_token_sealed = Some(seal_bound_as(
+                vault_root,
+                &account,
+                &format!("oauth_refresh:{}", provider.id()),
+                rotated,
+                asked,
+            )?);
         }
         if let Some(secs) = expires_in {
             now.expires_at = Some((Utc::now() + chrono::Duration::seconds(secs)).to_rfc3339());
@@ -1146,16 +1201,27 @@ pub fn update_oauth_connection_settings(
     })
 }
 
+fn disconnect_oauth_provider_with(
+    vault_root: &Path,
+    provider: OAuthProvider,
+    mut forget: impl FnMut(&str),
+) -> Result<(), String> {
+    let _alone = alone();
+    // Always load and update the connections file BEFORE deleting Keychain tokens so a damaged
+    // or unavailable settings file never wipes saved credentials.
+    let mut conns = load_all_connections(vault_root)?;
+    conns.remove(provider.id());
+    save_all_connections(vault_root, &conns)?;
+    forget(&format!("oauth_{}_access", provider.id()));
+    forget(&format!("oauth_{}_refresh", provider.id()));
+    Ok(())
+}
+
 pub fn disconnect_oauth_provider(
     vault_root: &Path,
     provider: OAuthProvider,
 ) -> Result<(), String> {
-    let _alone = alone();
-    delete_secret(&format!("oauth_{}_access", provider.id()));
-    delete_secret(&format!("oauth_{}_refresh", provider.id()));
-    let mut conns = load_all_connections(vault_root)?;
-    conns.remove(provider.id());
-    save_all_connections(vault_root, &conns)
+    disconnect_oauth_provider_with(vault_root, provider, delete_secret)
 }
 
 /// Renders a polished Obsidian-dark HTML completion page for the loopback OAuth callback tab.
@@ -1201,6 +1267,20 @@ mod tests {
         assert_eq!(challenge, expected);
     }
 
+    #[test]
+    fn disconnect_loads_connections_file_before_deleting_tokens() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".rain")).unwrap();
+        fs::write(dir.path().join(CONNECTIONS_FILE), "{\"half").unwrap();
+        let mut deleted = Vec::new();
+        let err = disconnect_oauth_provider_with(dir.path(), OAuthProvider::Linear, |account| {
+            deleted.push(account.to_string());
+        })
+        .unwrap_err();
+        assert!(err.contains("damaged"), "{err}");
+        assert!(deleted.is_empty(), "tokens must not be deleted when connections file fails to load: {deleted:?}");
+    }
+
     #[tokio::test]
     async fn oauth_pkce_callback_exchanges_code_seals_tokens_and_rejects_replay() {
         // Spin up a real local mock OAuth token server
@@ -1231,8 +1311,7 @@ mod tests {
             SaveOAuthAppRequest {
                 family: "google".into(),
                 client_id: Some("123456-test.apps.googleusercontent.com".into()),
-                client_secret: None,
-                broker_url: None,
+                ..SaveOAuthAppRequest::default()
             },
         )
         .await

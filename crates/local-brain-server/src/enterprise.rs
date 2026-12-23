@@ -15,7 +15,7 @@ use uuid::Uuid;
 use workspace_core::embed::sha256_hex;
 use workspace_core::{MeetingRecord, WorkspaceVault, compute_routing_suggestions, load_routing_rules, preview_privacy_firewall, scrub_secrets, write_private};
 
-use crate::keychain::{delete_secret, open_secret, seal_secret};
+use crate::keychain::{delete_secret, open_bound_as, seal_bound_as};
 use crate::reply::Fault;
 use crate::security::validate_outbound_url_ssrf;
 
@@ -182,8 +182,8 @@ fn config_path(root: &Path) -> PathBuf {
     root.join(CONFIG)
 }
 
-fn load(root: &Path) -> Option<Stored> {
-    serde_json::from_slice(&fs::read(config_path(root)).ok()?).ok()
+fn load(root: &Path) -> std::result::Result<Option<Stored>, String> {
+    workspace_core::files::settings(&config_path(root))
 }
 
 fn save(root: &Path, config: &Stored) -> Result<()> {
@@ -192,18 +192,36 @@ fn save(root: &Path, config: &Stored) -> Result<()> {
 }
 
 fn token_of(root: &Path, config: &Stored) -> std::result::Result<String, String> {
-    let token = open_secret(root, &config.token).ok().filter(|t| is_token(t));
+    let known: Vec<&str> = match parsed(&config.server_url) {
+        Ok((_, false)) => vec![config.server_url.as_str()],
+        _ => Vec::new(),
+    };
+    let token = open_bound_as(root, &config.token, "enterprise_pat", &config.server_url, &known)
+        .ok()
+        .filter(|t| is_token(t));
     token.ok_or_else(|| "The saved token of the department server cannot be opened on this computer. Sign in again.".into())
 }
 
 fn signed_in(root: &Path) -> Result<(Stored, String)> {
-    let config = load(root).ok_or_else(|| refuse("You are not signed in to a department server."))?;
+    let config = load(root)
+        .map_err(|why| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, why))?
+        .ok_or_else(|| refuse("You are not signed in to a department server."))?;
     let token = token_of(root, &config).map_err(refuse)?;
     Ok((config, token))
 }
 
 pub fn load_enterprise_status(root: &Path) -> EnterpriseStatus {
-    let Some(config) = load(root) else { return EnterpriseStatus::default() };
+    let config = match load(root) {
+        Ok(Some(config)) => config,
+        Ok(None) => return EnterpriseStatus::default(),
+        Err(problem) => {
+            return EnterpriseStatus {
+                connected: false,
+                problem: Some(problem),
+                ..EnterpriseStatus::default()
+            };
+        }
+    };
     let problem = token_of(root, &config).err();
     EnterpriseStatus {
         connected: problem.is_none(),
@@ -218,7 +236,8 @@ pub fn load_enterprise_status(root: &Path) -> EnterpriseStatus {
 }
 
 pub fn disconnect_enterprise(root: &Path) -> Result<()> {
-    if let Some(account) = load(root).as_ref().and_then(|c| c.token.strip_prefix("keychain:")) {
+    let config = load(root).map_err(|why| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, why))?;
+    if let Some(account) = config.as_ref().and_then(|c| c.token.strip_prefix("keychain:")) {
         delete_secret(account);
     }
     match fs::remove_file(config_path(root)) {
@@ -309,16 +328,19 @@ pub async fn connect_enterprise(root: &Path, req: EnterpriseConnectRequest) -> R
     if !is_token(token) {
         return Err(refuse("This is not a complete token. It starts with sec_pat_ and ends with 48 letters and digits after a dot. Copy it again."));
     }
+    // Report a damaged config before making any network call or overwriting it.
+    let existing = load(root).map_err(|why| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, why))?;
     let hub: Hub = read(call(&server_url, token, Method::GET, "/v1/personal/hub", None).await?)?;
     let account = format!("enterprise_pat_{}", &sha256_hex(root.to_string_lossy().as_bytes())[..12]);
+    let sealed_token = seal_bound_as(root, &account, "enterprise_pat", token, &server_url)?;
     let config = Stored {
         server_url,
-        token: seal_secret(root, &account, token)?,
+        token: sealed_token,
         token_hint: Some(hint(token)),
         email: hub.principal.email,
         tenant_id: hub.principal.tenant_id,
         targets: hub.targets,
-        recent_pushes: load(root).map(|c| c.recent_pushes).unwrap_or_default(),
+        recent_pushes: existing.map(|c| c.recent_pushes).unwrap_or_default(),
     };
     save(root, &config)?;
     Ok(load_enterprise_status(root))
@@ -333,7 +355,7 @@ async fn target(root: &Path, config: &Stored, token: &str, brain: &str) -> Resul
     }
     let hub: Hub = read(call(&config.server_url, token, Method::GET, "/v1/personal/hub", None).await?)?;
     let found = find(&hub.targets);
-    if let Some(now) = load(root) {
+    if let Some(now) = load(root).map_err(|why| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, why))? {
         save(root, &Stored { targets: hub.targets, ..now })?;
     }
     found.ok_or_else(|| Fault::new(StatusCode::FORBIDDEN, "You may not send to this department brain. Choose one from your list."))
@@ -421,7 +443,7 @@ pub async fn push_to_enterprise(vault: &WorkspaceVault, req: EnterprisePushReque
         let text = |key: &str| answer[key].as_str().map(str::to_string);
         let count = |list: &Value| list.as_array().map_or(0, Vec::len);
         let label = text("targetLabel").unwrap_or(target.label);
-        if let Some(mut now) = load(root) {
+        if let Some(mut now) = load(root).map_err(|why| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, why))? {
             now.recent_pushes.insert(
                 0,
                 EnterprisePushReceipt {

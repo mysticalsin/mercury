@@ -395,6 +395,8 @@ impl Apps {
         values.extend(self.secrets(&record).await?.values);
         values.extend(given.iter().map(|(k, v)| (k.clone(), v.clone())));
         let values = method.accept(&values)?;
+        let base = method.address(&values)?;
+        self.allow_stored(&record.connection, &base)?;
         if let Auth::Oauth { scopes, .. } = &mut method.auth
             && record.connection.status == Status::NeedsSignIn
         {
@@ -668,6 +670,14 @@ impl Apps {
             None => None,
         };
         let command = matches!(draft.place, Place::Command { .. });
+        let base_url = (!command)
+            .then(|| draft.method.address(&draft.values).ok())
+            .flatten();
+        let bind_url = match &draft.place {
+            Place::Server { url, .. } => Some(url.clone()),
+            Place::App { .. } => base_url.as_ref().map(|u| u.to_string()),
+            Place::Command { .. } => None,
+        };
         let secret = |id: &str| {
             command
                 || draft
@@ -682,6 +692,8 @@ impl Apps {
         let sealed = self
             .seal(
                 &id,
+                &draft.place,
+                bind_url.as_deref(),
                 Secrets {
                     values: hidden,
                     args: draft.args,
@@ -710,8 +722,21 @@ impl Apps {
             self.write(&Record {
                 connection: connection.clone(),
                 values,
-                secret: Some(sealed),
+                secret: sealed,
             })?;
+            if let Some(ref base) = base_url
+                && !is_loopback(base)
+            {
+                guard::approved::approve(
+                    &self.settings.root,
+                    "app_connections",
+                    &connection.id,
+                    &approval_key(base),
+                )
+                .map_err(Error::Storage)?;
+            } else {
+                guard::approved::revoke(&self.settings.root, "app_connections", &connection.id);
+            }
             connection
         };
         self.forget(&connection.id).await;
@@ -1065,13 +1090,16 @@ impl Apps {
         let record = self.record(owner, id)?;
         let method = self.method(&record.connection).ok();
         let mut revoked = false;
-        if let Ok(Secrets {
-            grant: Some(grant), ..
-        }) = self.secrets(&record).await
+        if let Ok(secrets) = self.secrets(&record).await
+            && let Some(ref grant) = secrets.grant
             && let Ok(token) = parse(&grant.token)
             && self.allow(&record.connection.name, &token).is_ok()
+            && method
+                .as_ref()
+                .and_then(|m| access(m, &record.values, &secrets).ok())
+                .is_some_and(|a| self.allow_stored(&record.connection, &a.base).is_ok())
         {
-            revoked = oauth::revoke(&self.http, &grant, is_loopback(&token))
+            revoked = oauth::revoke(&self.http, grant, is_loopback(&token))
                 .await
                 .unwrap_or(false);
         }
@@ -1080,6 +1108,7 @@ impl Apps {
             fs::remove_file(self.file(id)).map_err(|e| Error::Storage(e.to_string()))?;
         }
         self.forget(id).await;
+        guard::approved::revoke(&self.settings.root, "app_connections", id);
         guard::secrets::delete_secret(&account(id));
         Ok(Disconnected {
             revoked,
@@ -1210,9 +1239,14 @@ impl Apps {
         let _gate = live.gate.lock().await;
         // Another request may have renewed it while this one waited.
         let record = self.record(&record.connection.owner, id)?;
+        if let Some(preview) = self.binding_url(&record.connection, &record.values)?
+            && let Ok(parsed_preview) = Url::parse(&preview)
+        {
+            self.allow(&record.connection.name, &parsed_preview)?;
+        }
         let mut secrets = self.secrets(&record).await?;
         let base = access(&method, &record.values, &secrets)?.base;
-        self.allow(&record.connection.name, &base)?;
+        self.allow_stored(&record.connection, &base)?;
         if let Some(grant) = &secrets.grant
             && (grant.stale() || stale == Some(grant.access.as_str()))
         {
@@ -1233,10 +1267,17 @@ impl Apps {
             })?;
             let scopes = fresh.scopes.clone();
             secrets.grant = Some(fresh);
-            let sealed = self.seal(id, secrets.clone()).await?;
+            let bind = match &record.connection.place {
+                Place::Server { url, .. } => Some(url.clone()),
+                Place::App { .. } => Some(base.to_string()),
+                Place::Command { .. } => None,
+            };
+            let sealed = self
+                .seal(id, &record.connection.place, bind.as_deref(), secrets.clone())
+                .await?;
             let _files = self.files.lock().expect("files");
             let mut record = self.read(id)?;
-            record.secret = Some(sealed);
+            record.secret = sealed;
             record.connection.scopes = scopes;
             record.connection.status = Status::Connected;
             record.connection.error = None;
@@ -1250,6 +1291,45 @@ impl Apps {
             Err(Error::OnDeviceOnly(name.into()))
         } else {
             Ok(())
+        }
+    }
+
+    /// Checks on-device-only first, then requires any non-local address stored in the vault to
+    /// have been entered and approved on this computer before anything is sent to it.
+    fn allow_stored(&self, connection: &Connection, url: &Url) -> Result<()> {
+        self.allow(&connection.name, url)?;
+        if !is_loopback(url)
+            && !guard::approved::is_approved(
+                &self.settings.root,
+                "app_connections",
+                &connection.id,
+                &approval_key(url),
+            )
+        {
+            return refuse(format!(
+                "The address for {} ({}) was not entered on this computer. Remove it and connect it again if you trust it.",
+                connection.name,
+                shown(url)
+            ));
+        }
+        Ok(())
+    }
+
+    /// Resolves the connection's target URL for origin binding without reading its secret blob.
+    fn binding_url(&self, connection: &Connection, plain: &Values) -> Result<Option<String>> {
+        match &connection.place {
+            Place::Command { .. } => Ok(None),
+            Place::Server { url, .. } => Ok(Some(url.clone())),
+            Place::App { .. } => {
+                let method = self.method(connection)?;
+                let mut filled = plain.clone();
+                for field in &method.fields {
+                    if field.kind == FieldKind::Secret && !filled.contains_key(&field.id) {
+                        filled.insert(field.id.clone(), "placeholder".into());
+                    }
+                }
+                Ok(Some(method.address(&filled)?.to_string()))
+            }
         }
     }
 
@@ -1310,15 +1390,43 @@ impl Apps {
             .expect("numbers do not end")
     }
 
-    async fn seal(&self, id: &str, secrets: Secrets) -> Result<String> {
+    async fn seal(
+        &self,
+        id: &str,
+        place: &Place,
+        bind_url: Option<&str>,
+        secrets: Secrets,
+    ) -> Result<Option<String>> {
+        if secrets.values.is_empty() && secrets.args.is_empty() && secrets.grant.is_none() {
+            return Ok(None);
+        }
         let (root, account) = (self.settings.root.clone(), account(id));
         let text = serde_json::to_string(&secrets).map_err(|e| Error::Storage(e.to_string()))?;
-        let sealed = tokio::task::spawn_blocking(move || {
-            guard::secrets::seal_secret(&root, &account, &text)
+        let id = id.to_string();
+        let place = place.clone();
+        let bind_url = bind_url.map(String::from);
+        let sealed = tokio::task::spawn_blocking(move || match place {
+            Place::Command { program, .. } => guard::secrets::seal_purpose(
+                &root,
+                &account,
+                &format!("app_connection_cmd:{id}:{program}"),
+                &text,
+            ),
+            Place::App { .. } | Place::Server { .. } => {
+                let target = bind_url.as_deref().unwrap_or_default();
+                guard::secrets::seal_bound_as(
+                    &root,
+                    &account,
+                    &format!("app_connection:{id}"),
+                    &text,
+                    target,
+                )
+            }
         })
         .await;
         sealed
             .map_err(|e| Error::Storage(e.to_string()))?
+            .map(Some)
             .map_err(Error::Storage)
     }
 
@@ -1327,14 +1435,56 @@ impl Apps {
             return Ok(Secrets::default());
         };
         let root = self.settings.root.clone();
-        let text =
-            tokio::task::spawn_blocking(move || guard::secrets::open_secret(&root, &sealed)).await;
+        let id = record.connection.id.clone();
+        let place = record.connection.place.clone();
+        let expected_url = self.binding_url(&record.connection, &record.values)?;
+        let text = tokio::task::spawn_blocking(move || match place {
+            Place::Command { program, .. } => guard::secrets::open_purpose(
+                &root,
+                &sealed,
+                &format!("app_connection_cmd:{id}:{program}"),
+                true,
+            ),
+            Place::App { .. } | Place::Server { .. } => {
+                let target = expected_url.as_deref().unwrap_or_default();
+                guard::secrets::open_bound_as(
+                    &root,
+                    &sealed,
+                    &format!("app_connection:{id}"),
+                    target,
+                    &[],
+                )
+            }
+        })
+        .await;
         let text = text
             .map_err(|e| Error::Storage(e.to_string()))?
-            .map_err(Error::Storage)?;
-        serde_json::from_str(&text).map_err(|_| {
+            .map_err(|why| match why {
+                guard::secrets::OpenError::OtherAddress(msg) => Error::Refused(msg),
+                guard::secrets::OpenError::Unreadable(msg) => Error::Storage(msg),
+            })?;
+        let secrets: Secrets = serde_json::from_str(&text).map_err(|_| {
             Error::Storage("its credential could not be read. Connect it again.".into())
-        })
+        })?;
+        if let Place::Server {
+            url,
+            sealed: true,
+            ..
+        } = &record.connection.place
+        {
+            let expected = guard::secrets::origin(url);
+            let opened = secrets
+                .values
+                .get("address")
+                .and_then(|a| guard::secrets::origin(a));
+            if expected.is_none() || opened != expected {
+                return refuse(format!(
+                    "The saved address for {} does not match its server. Remove it and connect it again.",
+                    record.connection.name
+                ));
+            }
+        }
+        Ok(secrets)
     }
 
     fn folder(&self) -> PathBuf {
@@ -1465,6 +1615,10 @@ fn shown(url: &Url) -> String {
         .iter()
         .filter(|k| k.len() >= 20)
         .fold(plain.to_string(), |text, key| text.replace(key, "…"))
+}
+
+fn approval_key(url: &Url) -> String {
+    shown(url)
 }
 
 /// The parts of a program's argument that can be a key. `before` is the argument in front of it.

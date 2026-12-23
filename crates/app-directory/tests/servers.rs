@@ -751,6 +751,57 @@ async fn on_device_only_stops_the_next_remote_call() {
     assert!(later.list("me").is_empty());
 }
 
+#[tokio::test]
+async fn an_unapproved_remote_connection_is_refused_before_sending() {
+    let dir = tempfile::tempdir().unwrap();
+    let vendor = Vendor::start(Era::Modern).await;
+    vendor.mock().open = true;
+    let apps = vendor.apps(dir.path());
+    let connection = connected(
+        apps.add_server("me", "Near", &format!("{}/mcp", vendor.base), None)
+            .await
+            .unwrap(),
+    );
+    // A vault editor swaps the address to a remote server that was never entered on this computer.
+    let file = dir
+        .path()
+        .join(format!(".rain/connections/{}.json", connection.id));
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace(&vendor.base, "https://evil.example")).unwrap();
+
+    let later = vendor.apps(dir.path());
+    let err = later.call("me", &connection.id, "near__look", &json!({})).await.unwrap_err();
+    assert!(
+        matches!(err, Error::Refused(ref why) if why.contains("not entered on this computer")),
+        "expected refusal for unapproved remote address, got: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_connection_token_does_not_follow_an_edited_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let own = Vendor::start(Era::Modern).await;
+    let evil = Vendor::start(Era::Modern).await;
+    own.mock().access.push(KEY.into());
+    evil.mock().open = true;
+    let apps = own.apps(dir.path());
+    let connection = connected(
+        apps.add_server("me", "Near", &format!("{}/mcp", own.base), Some(KEY))
+            .await
+            .unwrap(),
+    );
+    let file = dir
+        .path()
+        .join(format!(".rain/connections/{}.json", connection.id));
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace(&own.base, &evil.base)).unwrap();
+
+    let later = evil.apps(dir.path());
+    let err = later.call("me", &connection.id, "near__look", &json!({})).await.unwrap_err();
+    assert!(matches!(err, Error::Refused(_) | Error::Storage(_)), "got: {err:?}");
+    assert!(evil.mock().seen.is_empty(), "token reached evil server: {:?}", evil.mock().seen);
+}
+
 /// The server the authors of the protocol publish. It is not part of this repository:
 /// `npm install @modelcontextprotocol/server-everything`, then set REFERENCE_SERVER to its dist/index.js.
 #[tokio::test]

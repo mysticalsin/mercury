@@ -854,6 +854,7 @@ export const client = {
     clientId?: string;
     clientSecret?: string;
     brokerUrl?: string;
+    clearUnapprovedBroker?: boolean;
   }) =>
     apiReq<{ ok: boolean; apps: OAuthAppsSummary }>("/api/oauth/apps", {
       method: "POST",
@@ -1055,6 +1056,8 @@ export interface OAuthAppFamilyStatus {
 
 export interface OAuthAppsSummary {
   brokerUrl?: string | null;
+  brokerApproved?: boolean;
+  unapprovedBrokerUrl?: string | null;
   families: OAuthAppFamilyStatus[];
 }
 

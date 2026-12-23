@@ -174,7 +174,7 @@ async fn signing_in_keeps_the_token_sealed() {
     assert!(!fs::read_to_string(config_path(&root)).unwrap().contains("0123456789abcdef"));
 
     // A vault copied to another computer has the file but not the key.
-    let mut config = load(&root).unwrap();
+    let mut config = load(&root).unwrap().unwrap();
     config.token = "keychain:enterprise_pat_gone".into();
     save(&root, &config).unwrap();
     let status = load_enterprise_status(&root);
@@ -185,6 +185,27 @@ async fn signing_in_keeps_the_token_sealed() {
     assert!(!config_path(&root).exists());
     let page = mercury.post("/api/enterprise/browser-connect/start", json!({ "serverUrl": "https://secondary-mcp-dev.tony-walteur.workers.dev", "openBrowser": false })).await;
     assert_eq!((page["pairingUrl"].as_str(), page["launchedBrowser"].as_bool()), (Some("https://secondary-api-dev.tony-walteur.workers.dev/settings"), Some(false)));
+}
+
+#[tokio::test]
+async fn damaged_enterprise_config_is_an_error_never_signed_out() {
+    let (mercury, _department, url) = open().await;
+    let root = mercury.vault().root().to_path_buf();
+    fs::create_dir_all(root.join(".rain")).unwrap();
+    fs::write(config_path(&root), "{\"half").unwrap();
+
+    let status = load_enterprise_status(&root);
+    assert!(!status.connected);
+    assert!(
+        status.problem.as_deref().is_some_and(|p| p.contains("damaged")),
+        "expected damaged error, got: {status:?}"
+    );
+    let err = query_enterprise_memory(&root, "mast").await.unwrap_err();
+    assert!(err.message.contains("damaged"), "expected damaged error, got: {}", err.message);
+    assert!(disconnect_enterprise(&root).is_err(), "disconnect must not silently delete a damaged config");
+    let (code, body) = mercury.ask(Method::POST, "/api/enterprise/connect", json!({ "serverUrl": url, "token": TOKEN })).await;
+    assert!(code >= 400 && body["detail"].as_str().unwrap_or_default().contains("damaged"), "{code} {body}");
+    assert_eq!(fs::read_to_string(config_path(&root)).unwrap(), "{\"half");
 }
 
 #[tokio::test]

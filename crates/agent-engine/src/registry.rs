@@ -396,17 +396,33 @@ impl Registry {
         match input.key.as_deref().map(str::trim) {
             Some("") => entry.key = None,
             Some(key) => {
-                entry.key = Some(guard::secrets::seal_bound(&self.root, &account(&entry.id), key, &entry.endpoint)?);
+                entry.key = Some(guard::secrets::seal_bound_as(
+                    &self.root,
+                    &account(&entry.id),
+                    &provider_purpose(&entry.id),
+                    key,
+                    &entry.endpoint,
+                )?);
             }
             None => {}
         }
         let new = entry.key.clone();
+        let entry_id = entry.id.clone();
+        let entry_endpoint = entry.endpoint.clone();
+        let is_program = entry.kind.program().is_some();
         let view = Self::view(&entry);
         match at {
             Some(index) => list[index] = entry,
             None => list.push(entry),
         }
         let stored = self.store(list, &mut slot);
+        if stored.is_ok() {
+            if !is_program && !entry_endpoint.is_empty() && !is_loopback(&entry_endpoint) {
+                guard::approved::approve(&self.root, "providers", &entry_id, &entry_endpoint)?;
+            } else {
+                guard::approved::revoke(&self.root, "providers", &entry_id);
+            }
+        }
         if old != new {
             forget(if stored.is_ok() { old } else { new });
         }
@@ -419,6 +435,7 @@ impl Registry {
         let at = list.iter().position(|entry| entry.id == id);
         let gone = list.remove(at.ok_or_else(|| invalid("This provider no longer exists."))?);
         self.store(list, &mut slot)?;
+        guard::approved::revoke(&self.root, "providers", &gone.id);
         forget(gone.key);
         Ok(())
     }
@@ -443,17 +460,39 @@ impl Registry {
         let key = match &entry.key {
             // The list sits in the workspace, so whoever can edit it must not choose where a key goes.
             Some(sealed) => Some(
-                guard::secrets::open_bound(&self.root, sealed, &entry.endpoint, &[entry.kind.defaults().1]).map_err(
-                    |why| match why {
-                        OpenError::Unreadable(_) => EngineError::Auth { provider: entry.name.clone() },
-                        OpenError::OtherAddress(reason) => {
-                            EngineError::KeyAddress { provider: entry.name.clone(), reason }
-                        }
-                    },
-                )?,
+                guard::secrets::open_bound_as(
+                    &self.root,
+                    sealed,
+                    &provider_purpose(&entry.id),
+                    &entry.endpoint,
+                    &[entry.kind.defaults().1],
+                )
+                .map_err(|why| match why {
+                    OpenError::Unreadable(_) => EngineError::Auth { provider: entry.name.clone() },
+                    OpenError::OtherAddress(reason) => {
+                        EngineError::KeyAddress { provider: entry.name.clone(), reason }
+                    }
+                })?,
             ),
             None => None,
         };
+        if entry.kind.program().is_none() && !entry.endpoint.is_empty() && !is_loopback(&entry.endpoint) {
+            let approved = guard::approved::is_approved(&self.root, "providers", &entry.id, &entry.endpoint);
+            // A pre-upgrade vault with a key sealed on this computer for the built-in default endpoint
+            // already proves local consent; any other non-local address must be entered here first.
+            let legacy_default = key.is_some()
+                && !entry.kind.defaults().1.is_empty()
+                && origin(&entry.endpoint) == origin(entry.kind.defaults().1);
+            if !approved && !legacy_default {
+                return Err(EngineError::KeyAddress {
+                    provider: entry.name.clone(),
+                    reason: format!(
+                        "The address {} was not entered on this computer. Enter it again in Settings if you trust it.",
+                        entry.endpoint
+                    ),
+                });
+            }
+        }
         let (name, base) = (entry.name.as_str(), entry.endpoint.as_str());
         let inner: Arc<dyn Provider> = match entry.kind {
             Kind::Ollama => Arc::new(Ollama::new(name, base, key)?),
@@ -555,6 +594,10 @@ impl Registry {
 /// The keychain is shared by every workspace on this computer, so each key gets a place of its own.
 fn account(id: &str) -> String {
     format!("model_provider_{id}_{}", unique())
+}
+
+fn provider_purpose(id: &str) -> String {
+    format!("model_provider:{id}")
 }
 
 fn forget(key: Option<String>) {

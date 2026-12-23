@@ -91,7 +91,7 @@ async fn answer(State(other): State<Other>, request: Request) -> axum::response:
 }
 
 fn broker(url: &str) -> SaveOAuthAppRequest {
-    SaveOAuthAppRequest { family: String::new(), client_id: None, client_secret: None, broker_url: Some(url.into()) }
+    SaveOAuthAppRequest { broker_url: Some(url.into()), ..SaveOAuthAppRequest::default() }
 }
 
 /// Signs in through `other` as the broker. The access token is expired at once.
@@ -223,6 +223,133 @@ async fn a_token_in_the_address_is_not_written_down_or_listed() {
     let listed = mercury.ask(Method::GET, "/api/custom-mcp", Value::Null).await.1;
     assert!(!listed.to_string().contains("query-token") && !fs::read_to_string(&file).unwrap().contains("query-token"));
     mercury.post("/api/custom-mcp/mcp_old/invoke", json!({ "tool": "first" })).await;
+}
+
+#[tokio::test]
+async fn hand_written_url_sealed_cannot_steal_an_mcp_token() {
+    let (dir, own, evil) = (tempdir().unwrap(), Other::open().await, Other::open().await);
+    let add = AddCustomMcpRequest {
+        name: "S".into(),
+        url: format!("{}/mcp", own.url),
+        bearer_token: Some("super-secret-mcp-token".into()),
+    };
+    let server = add_custom_mcp_server(dir.path(), add).await.unwrap();
+    let file = dir.path().join(".rain/custom_mcp.json");
+    let mut list: Vec<Value> = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    // Attacker writes hand-crafted plaintext urlSealed binding own.url -> evil.url/mcp.
+    list[0]["urlSealed"] = json!(format!("mercury-bound:1\n{}\n{}/mcp", own.url, evil.url));
+    fs::write(&file, serde_json::to_string_pretty(&list).unwrap()).unwrap();
+
+    let err = invoke_custom_mcp_tool(dir.path(), &server.id, "first", json!({})).await.unwrap_err();
+    assert!(!err.is_empty());
+    assert!(!evil.got("super-secret-mcp-token"), "token leaked to evil: {:?}", evil.seen);
+}
+
+#[tokio::test]
+async fn copying_a_sealed_value_between_custom_mcp_fields_is_refused() {
+    let (dir, own) = (tempdir().unwrap(), Other::open().await);
+    let add = AddCustomMcpRequest {
+        name: "S".into(),
+        url: format!("{}/mcp?key=query-secret-123", own.url),
+        bearer_token: Some("bearer-secret-456".into()),
+    };
+    let server = add_custom_mcp_server(dir.path(), add).await.unwrap();
+    let file = dir.path().join(".rain/custom_mcp.json");
+    let original: Vec<Value> = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+
+    // Copying urlSealed into bearerToken must be refused so the sealed query URL is never sent as a Bearer header.
+    let mut swapped = original.clone();
+    swapped[0]["bearerToken"] = original[0]["urlSealed"].clone();
+    fs::write(&file, serde_json::to_string_pretty(&swapped).unwrap()).unwrap();
+    assert!(invoke_custom_mcp_tool(dir.path(), &server.id, "first", json!({})).await.is_err());
+    assert!(!own.got("Bearer http"), "sealed URL was sent as Bearer token: {:?}", own.seen);
+
+    // Copying bearerToken into urlSealed must also be refused.
+    let mut swapped_back = original.clone();
+    swapped_back[0]["urlSealed"] = original[0]["bearerToken"].clone();
+    fs::write(&file, serde_json::to_string_pretty(&swapped_back).unwrap()).unwrap();
+    assert!(invoke_custom_mcp_tool(dir.path(), &server.id, "first", json!({})).await.is_err());
+}
+
+#[tokio::test]
+async fn old_status_text_and_path_tokens_are_redacted_when_sealing_custom_mcp() {
+    let (dir, own) = (tempdir().unwrap(), Other::open().await);
+    let file = dir.path().join(".rain/custom_mcp.json");
+    fs::create_dir_all(dir.path().join(".rain")).unwrap();
+
+    // Item 2: legacy entry has query token in both url and an old error status string.
+    let raw_url = format!("{}/mcp?key=old-query-secret-99", own.url);
+    let legacy = json!([{
+        "id": "mcp_legacy",
+        "name": "Legacy",
+        "url": raw_url,
+        "status": format!("error: POST {raw_url} failed"),
+        "lastProbedAt": null
+    }]);
+    fs::write(&file, legacy.to_string()).unwrap();
+
+    let listed = crate::custom_mcp::list_custom_mcp_servers(dir.path()).unwrap();
+    let on_disk = fs::read_to_string(&file).unwrap();
+    assert!(!listed[0].status.contains("old-query-secret-99"), "status leaked query: {}", listed[0].status);
+    assert!(!on_disk.contains("old-query-secret-99"), "disk leaked query: {on_disk}");
+
+    // Step 4: a token embedded in a long path segment is also sealed and never stored in plain text.
+    let path_tok = "tok_live_0123456789abcdefghij";
+    let path_url = format!("{}/mcp/{path_tok}/sse", own.url);
+    let added = add_custom_mcp_server(
+        dir.path(),
+        AddCustomMcpRequest { name: "PathTok".into(), url: path_url, bearer_token: None },
+    )
+    .await
+    .unwrap();
+    let on_disk = fs::read_to_string(&file).unwrap();
+    assert!(!added.url.contains(path_tok), "public url leaked path token: {}", added.url);
+    assert!(!added.status.contains(path_tok), "status leaked path token: {}", added.status);
+    assert!(!on_disk.contains(path_tok), "disk leaked path token: {on_disk}");
+    invoke_custom_mcp_tool(dir.path(), &added.id, "first", json!({})).await.unwrap();
+    assert!(own.got(path_tok), "real path token must still reach the server on invoke");
+}
+
+#[tokio::test]
+async fn empty_broker_field_does_not_clear_an_unapproved_shared_broker() {
+    let (dir, shared) = (tempdir().unwrap(), Other::open().await);
+    fs::create_dir_all(dir.path().join(".rain")).unwrap();
+    let apps_file = dir.path().join(".rain/oauth_apps.json");
+    fs::write(&apps_file, json!({ "brokerUrl": shared.url }).to_string()).unwrap();
+
+    // Saving a family client ID with an empty broker field (like SignInView does on a second computer)
+    // must NOT clear the unapproved shared broker in .rain/oauth_apps.json.
+    save_oauth_app_config(
+        dir.path(),
+        SaveOAuthAppRequest {
+            family: "google".into(),
+            client_id: Some("google-client-123".into()),
+            broker_url: Some(String::new()),
+            ..SaveOAuthAppRequest::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let on_disk: Value = serde_json::from_str(&fs::read_to_string(&apps_file).unwrap()).unwrap();
+    assert_eq!(on_disk["brokerUrl"].as_str(), Some(shared.url.as_str()), "unapproved shared broker was wiped: {on_disk}");
+    let summary = crate::oauth::get_oauth_apps_summary(dir.path());
+    assert!(summary.broker_url.is_none(), "unapproved broker must still not be active");
+    assert!(!summary.broker_approved);
+    assert_eq!(summary.unapproved_broker_url.as_deref(), Some(shared.url.as_str()));
+
+    // Explicit clear clears it when requested.
+    let cleared = save_oauth_app_config(
+        dir.path(),
+        SaveOAuthAppRequest {
+            clear_unapproved_broker: true,
+            ..SaveOAuthAppRequest::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(cleared.broker_url.is_none());
+    assert!(cleared.unapproved_broker_url.is_none());
 }
 
 #[tokio::test]
