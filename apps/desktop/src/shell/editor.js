@@ -1,6 +1,7 @@
 import {api,download} from './api.js'
+import {briefingFields,readBriefing,levels} from './briefing.js'
 import {clean} from './import-reader.js'
-import {s,all,action,get,mine,agents,navigate,mainThread} from './state.js'
+import {s,all,action,get,mine,agents,navigate,mainThread,path} from './state.js'
 import {findSchedule} from './schedule-language.js'
 import {cadence} from './schedule-details.js'
 import {scheduleEditor} from './schedules.js'
@@ -17,13 +18,29 @@ on('hire',()=>{
     <div class="flex wrap hire-examples">${presets.map(job=>button(h(job),'job-example',job,'quiet')).join('')}</div>
     ${footer('Draft','Not now','disabled')}`,{
     width:582,cls:'hire-prompt',header:false,
-    submit:({purpose})=>{
+    submit:async({purpose},box)=>{
       const index=presets.indexOf(purpose)
       const template=s.catalog.agents.find(a=>a.name===presetTemplates[index])
-      const schedule=findSchedule(purpose)
-      const task=schedule?.task||purpose.trim()
-      const name=template?.name || task.split(/[.!?\n]/)[0].split(' ').slice(0,4).join(' ').slice(0,56)
-      editor({...template,name,title:template?.title||'Specialist',purpose,instructions:template?template.instructions:task},'',schedule)
+      if(template){
+        editor({...listed(template),purpose,note:'This is the ready-made '+template.name+' agent.'},'',findSchedule(purpose))
+        return
+      }
+      const primary=$('[type=submit]',box)
+      primary.textContent='Drafting…'
+      let made={}, why='No model is chosen.'
+      try{made=await api(path()+'/draft-agent',{sentence:purpose.trim()})}
+      catch(error){why=error.message}
+      // Closed while the model was writing, so nothing opens.
+      if(!box.isConnected)return false
+      if(made.draft) editor(fromDraft(made,purpose),'',made.draft.schedules.length?null:findSchedule(purpose))
+      else{
+        const schedule=findSchedule(purpose)
+        const task=schedule?.task||purpose.trim()
+        const name=task.split(/[.!?\n]/)[0].split(' ').slice(0,4).join(' ').slice(0,56)
+        editor({name,title:'Specialist',purpose,instructions:task,
+          note:'This draft was made without a model. '+why},'',schedule)
+      }
+      return false
     }
   })
   form.oninput=()=>{
@@ -38,6 +55,20 @@ on('job-example',key=>{
   input.dispatchEvent(new Event('input',{bubbles:true}))
   input.focus()
 })
+/** A ready-made agent as the hire sheet starts it: its own job, rules and least access. */
+function listed(template){
+  const access=app=>(template.write||[]).includes(app)?'ask':'read'
+  return {...template,instructions:template.job,rules:(template.rules||[]).join('\n'),
+    apps:(template.apps||[]).map(name=>({name,access:access(name)})),
+    stops:(template.stops||[]).map(text=>({text,on:true})),schedules:template.time?[template.time]:[]}
+}
+function fromDraft({draft,model},sentence){
+  const left=draft.dropped.length?' Left out because Mercury does not have it: '+draft.dropped.join(', ')+'.':''
+  return {...draft,instructions:sentence.trim(),rules:draft.rules.join('\n'),
+    purpose:draft.purpose||sentence.trim(),stops:draft.stops.map(text=>({text,on:true})),
+    tools:draft.tools.length?draft.tools:undefined,
+    note:'Drafted by '+model+'. Check it before you hire.'+left}
+}
 function proposal({settings}){
   const zone=s.ws.personal.zone
   const when=cadence({...settings,zone:zone==='Automatic'?Intl.DateTimeFormat().resolvedOptions().timeZone:zone})
@@ -48,7 +79,8 @@ function agentForm(spec,edit,schedule) {
   const lead=spec.lead, canShare=s.ws.admin && !lead
   const look=`<div class="face-grid" role="group" aria-label="Choose a face">${s.catalog.faces.filter(k=>k!=='orbit').map(k=>
     `<label title="${k}"><input type="radio" name="face" value="${k}" aria-label="${h(k)}" ${checked(k===(spec.face||'star'))}>${face(k,28)}</label>`).join('')}</div>`
-  return `${!lead?look+field('name','Name',spec.name,'required maxlength="64" autofocus'):''}
+  return `${spec.note?`<p class="dialog-hint" role="note">${h(spec.note)}</p>`:''}
+    ${!lead?look+field('name','Name',spec.name,'required maxlength="64" autofocus'):''}
     ${field('title','Title',spec.title,'maxlength="90"')}
     ${area('purpose','Job',spec.purpose,'maxlength="1800" required rows="3"')}
     <div class="field-row">${select('location','Runs on',['Local'],'Local')}${select('model','Model',s.session.capabilities.models,spec.model||s.ws.workspace.model)}</div>
@@ -63,6 +95,7 @@ function agentForm(spec,edit,schedule) {
       ${checkbox('tools','Browser',!!spec.tools?.includes('Browser'),'Browser')}
       ${checkbox('tools','Change files on this Mac, with your approval',!!spec.tools?.includes('Computer'),'Computer')}</div>
       <small>Browser reads public text from websites enabled on this server, only when you request it with /browse.</small></div>
+    ${lead?'':briefingFields(spec)}
     ${schedule?proposal(schedule):''}
     ${footer(edit?'Save':'Hire')}`
 }
@@ -74,6 +107,7 @@ export function editor(spec={},template='',schedule) {
       values.tools=new FormData(form).getAll('tools')
       const review=values.schedule&&schedule
       delete values.schedule
+      if(!spec.lead)readBriefing(values,form,spec)
       const a=edit?await action('agent.change',{...rev(spec),changes:values}):
         await action('agent.hire',{...values,template})
       if(edit) return toast('Agent updated')
@@ -90,7 +124,7 @@ export function editor(spec={},template='',schedule) {
 on('agent-edit',id=>editor(get(id)))
 on('agent-template',key=>{
   const template=s.catalog.agents.find(a=>a.name===key)
-  editor(template,template.name)
+  editor({...listed(template),purpose:template.purpose},template.name)
 })
 on('agent-details',id=>{
   const a=get(id)
@@ -98,7 +132,10 @@ on('agent-details',id=>{
   dialog('How '+a.name+' works',`<div class="line"><div class="flex">${face(a,38)}<div><h3>${h(a.name)}</h3><small>${h(a.title)}</small></div></div>
     ${mine(a)&&!a.archived?button('Edit','agent-edit',a.id,'btn'):''}</div>
     <p>${h(a.purpose)}</p>
-    ${[['Instructions',a.instructions],['Rules',a.rules],['Tools',a.tools.map(t=>t==='Computer'?'Change files on this Mac':t).join(', ')],['Model',a.model],['Reports to',a.reports],['Owner',a.owner],['Sharing',a.scope==='workspace'?'Workspace':'Just me']].filter(([,v])=>v).map(([label,v])=>`<div><small>${label}</small><p class="prewrap">${h(v)}</p></div>`).join('')}
+    ${[['Instructions',a.instructions],['Rules',a.rules],
+      ['Stops and asks before',(a.stops||[]).filter(stop=>stop.on).map(stop=>stop.text).join('\n')],
+      ['Apps',(a.apps||[]).map(use=>use.name+' · '+(levels.find(([key])=>key===use.access)?.[1]||use.access)).join('\n')],
+      ['Reads first',(a.references||[]).map(id=>get(id)?.name||'A removed or private page').join('\n')],['Tools',a.tools.map(t=>t==='Computer'?'Change files on this Mac':t).join(', ')],['Model',a.model],['Reports to',a.reports],['Owner',a.owner],['Sharing',a.scope==='workspace'?'Workspace':'Just me']].filter(([,v])=>v).map(([label,v])=>`<div><small>${label}</small><p class="prewrap">${h(v)}</p></div>`).join('')}
     ${mine(a)&&!a.lead?button('Share a copy','agent-share',a.id,'btn'):''}
     ${imported?button('Import summary','import-summary',imported.id,'btn'):''}
     ${mine(a)?button('History','history',a.id,'btn'):''}

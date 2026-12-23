@@ -89,6 +89,12 @@ document.addEventListener('input',event=>{
   draw()
 })
 on('connect-app',name=>{wanted=name;navigate('settings/connections')})
+// A new agent's setup offers this beside each app it needs, without leaving the chat.
+on('app-connect',async name=>{
+  directory||=await api('apps')
+  connected||=await api('connections')
+  await fire('app-page',name)
+})
 on('find-app',()=>$('[data-focus=app-query]')?.focus())
 
 // Signing in

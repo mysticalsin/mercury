@@ -2,6 +2,7 @@ import {s,action,agents,lead,all,get,navigate,afterDraw,draw,draft,mainThread} f
 import * as mac from '../native.ts'
 import {api} from './api.js'
 import {findModels} from './models.js'
+import {zoneNow} from './briefing.js'
 import {signalDraft} from './companion.js'
 import {permissions,words} from './native-settings.js'
 import {icon,face} from './icons.js'
@@ -367,7 +368,7 @@ async function finish(skip){
   if(active.repeat&&skip){visit=null;return dismiss()}
   const task=skip?'':(active.task??suggested()).trim()
   const data=skip?{}:{model:active.model,mercuryVersion:active.leadVersion,apps:[...active.apps],
-    website:active.website,previousSite:active.previousSite,readSite:active.readSite,templates:[...active.templates]}
+    website:active.website,previousSite:active.previousSite,readSite:active.readSite,templates:[...active.templates],zone:zoneNow()}
   const form=$('#dialog.first-run form')
   form.inert=true
   try{

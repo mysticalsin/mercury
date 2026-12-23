@@ -73,7 +73,7 @@ export function firstJobCard(agent){
   return `<section class="request first-job ${split?'condensed':''}" aria-label="First task">
     <div class="line">${title}${button('Dismiss','dismiss-first-job',thread.id,'quiet')}</div>
     <div class="first-job-body" id="first-${thread.id}" ${expanded?'':'hidden'}>
-    ${spec.apps.length?`<p>Not connected to this agent: ${spec.apps.map(h).join(', ')}. You can start with your own files.</p>`:''}
+    ${spec.apps.length?`<p>Uses ${spec.apps.map(h).join(', ')} once connected and allowed for this agent. You can start with your own files.</p>`:''}
     <p>${h(detail)}</p>
     ${commandDetails(request)}
     ${['Bookkeeper','Weekly numbers'].includes(agent.template)&&agent.tools.includes('Attachments')?

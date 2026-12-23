@@ -184,7 +184,8 @@ it("keeps an edited first task across a quit and only leaves it in the chat", as
   await waitFor(() => expect(q<HTMLTextAreaElement>(`.composer[data-thread="${main().id}"] textarea`).value)
     .toBe("/draft Hello | From me"));
   expect(actions()).toEqual(["setup.finish"]);
-  expect(body("setup.finish")).toMatchObject({ apps: ["Gmail", "Slack"], templates: [], readSite: false });
+  expect(body("setup.finish")).toMatchObject({ apps: ["Gmail", "Slack"], templates: [], readSite: false,
+    zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
 });
 
 it("returns to each chosen app in Mercury's chat, one at a time", async () => {
@@ -240,7 +241,7 @@ it("names the app a first task cannot reach and starts nothing", async () => {
   const { refresh, navigate } = await import("../shell/state.js" as string);
   await refresh();
   navigate("agents/" + agent.id);
-  await waitFor(() => expect(q(".first-job")).toHaveTextContent("Not connected to this agent: Gmail"));
+  await waitFor(() => expect(q(".first-job")).toHaveTextContent("Uses Gmail once connected and allowed for this agent."));
   fireEvent.click(within(q(".first-job")).getByRole("button", { name: "Use prompt" }));
   await waitFor(() => expect(q<HTMLTextAreaElement>(`.composer[data-thread="${"d".repeat(32)}"] textarea`).value).toBe("/collections"));
   expect(sent).toEqual([]);
