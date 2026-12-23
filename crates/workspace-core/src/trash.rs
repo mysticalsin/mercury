@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::{Keys, is_sealed};
+use crate::crypto::{Keys, is_bound, is_sealed};
 use crate::files::{ReadError, Reader, away, settings};
 use crate::places;
 use crate::format::*;
@@ -308,6 +308,12 @@ impl WorkspaceVault {
         self.list_trash().into_iter().find(|t| t.id == id).ok_or_else(|| FormatError::NotFound("This item is no longer in the trash.".into()))
     }
 
+    /// Whether a deleted attachment is sealed: by a lock of this version, or by an earlier one,
+    /// which kept it under its own name.
+    pub(crate) fn trash_sealed(&self, item: &TrashItem) -> bool {
+        item.sealed_by_lock() || item.path.ends_with(".locked") && fs::read(self.root().join(item.content())).is_ok_and(|content| is_sealed(&content))
+    }
+
     /// Puts an item back where it was, beside anything that has taken its name since.
     pub fn restore(&self, id: &str) -> Result<TrashItem> {
         let _lock = self.lock()?;
@@ -318,9 +324,7 @@ impl WorkspaceVault {
         let owner = match &item.attachment {
             Some((note, _)) => {
                 let note = self.note(note).map_err(|_| FormatError::Conflict("The note this file belonged to is gone. Restore the note first.".into()))?;
-                // Sealed or not is told by what the trash holds, not by a name.
-                let sealed = item.sealed_by_lock();
-                if note.locked != sealed {
+                if note.locked != self.trash_sealed(&item) {
                     return Err(FormatError::Conflict("The note this file belonged to was locked or unlocked since. Change it back first.".into()));
                 }
                 Some(note)
@@ -423,31 +427,35 @@ impl WorkspaceVault {
 
     /// The deleted files of a note that is being unlocked, as they will be. Nothing is changed.
     /// One that does not decrypt stays sealed, and one that cannot be read is an error.
-    pub(crate) fn open_trashed(&self, owners: &[String], open_id: &str, were: &[Was], keys: &Keys, bound: &str, earlier: bool) -> Result<Vec<Turn>> {
+    pub(crate) fn open_trashed(&self, owners: &[String], open_id: &str, were: &[Was], keys: &Keys, bound: &str) -> Result<Vec<Turn>> {
         let mut turns = Vec::new();
         for mut item in self.readable_trash()? {
             let Some((owner, file)) = item.attachment.clone().filter(|(owner, _)| owners.contains(owner)) else { continue };
-            if item.title != crate::lock::FILE {
-                continue;
-            }
             let sealed = match Reader::default().read(&self.root().join(TRASH).join(&item.id).join("0")) {
                 Ok(sealed) => sealed,
                 Err(ReadError::Gone) => continue,
                 Err(ReadError::Skipped(reason)) => return Err(FormatError::Unavailable(format!("A deleted file of this note cannot be read. {reason}"))),
             };
+            let text = std::str::from_utf8(&sealed).ok().filter(|_| is_sealed(&sealed));
+            let first = text.is_some_and(|text| !is_bound(text));
+            // An earlier version kept a deleted file sealed under its own name.
+            let own_name = item.title != crate::lock::FILE;
+            if own_name && !(first && item.path.ends_with(".locked")) {
+                continue;
+            }
             let at = item.bound.clone().unwrap_or_else(|| bound.to_string());
             let open = |field: String, sealed: &str| keys.open(&at, &field, sealed).ok();
             let kept = item.was.as_deref().and_then(|was| open(format!("was/{}", file.id), was)).and_then(|text| serde_yaml_ng::from_slice::<NoteAttachment>(&text).ok());
-            let was = kept.or_else(|| {
-                let mut was = were.iter().find(|(own, _)| *own == file.id).map(|(_, was)| was.clone())?;
-                if earlier {
-                    was.path = was.path.trim_end_matches(".locked").to_string();
-                }
-                Some(was)
-            });
-            let content = std::str::from_utf8(&sealed).ok().and_then(|sealed| open(format!("file/{}", file.id), sealed));
+            let recorded = || were.iter().find(|(own, _)| *own == file.id).map(|(_, was)| was.clone());
+            let was = kept.or_else(recorded).or_else(|| own_name.then(|| file.clone()));
+            // The installed version took a file for sealed by its name and moved it in clear.
+            let plain = item.was.is_none() && text.is_none() && !sealed.starts_with(b"rain-lock-v") && was.as_ref().is_some_and(|was| was.path.ends_with(".locked"));
+            let content = if plain { Some(sealed.clone()) } else { text.and_then(|text| open(format!("file/{}", file.id), text)) };
             match (was, content) {
                 (Some(mut was), Some(content)) => {
+                    if first {
+                        was.path = was.path.trim_end_matches(".locked").to_string();
+                    }
                     // What the encrypted record names can only be a place of this note.
                     let folder = format!("Attachments/{}/", safe_filename(open_id, "note"));
                     let allowed = safe_join(self.root(), &was.path).is_ok() && (was.path.starts_with("Notes/") || was.path.starts_with(&folder));
@@ -457,7 +465,8 @@ impl WorkspaceVault {
                     (item.title, item.path, item.files) = (was.name.clone(), was.path.clone(), vec![was.path.clone()]);
                     (item.was, item.bound) = (None, None);
                     item.attachment = Some((open_id.to_string(), was));
-                    turns.push(turn(item, &sealed, Some(content)));
+                    let new = (content != sealed).then_some(content);
+                    turns.push(turn(item, &sealed, new));
                 }
                 // It follows its note, so that it is reported and keeps its name for later.
                 (was, _) if owner != open_id || (item.was.is_none() && was.is_some()) => {

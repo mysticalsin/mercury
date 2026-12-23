@@ -793,3 +793,31 @@ fn a_sync_that_read_its_progress_before_a_lock_does_not_write_the_name_back() {
     let kept = fs::read_to_string(progress_file(&s.vault, "obsidian")).unwrap();
     assert!(!kept.contains("Quinceplum"), "{kept}");
 }
+
+#[test]
+fn sync_progress_that_cannot_be_read_is_reported_and_not_taken_for_none() {
+    let s = setup();
+    let root = s.data.join("Log");
+    put(root.join("Plan.md"), "first");
+    s.sync("obsidian", &root);
+    let file = progress_file(&s.vault, "obsidian");
+    let kept = fs::read(&file).unwrap();
+    for broken in ["damaged", "a folder"] {
+        fs::remove_file(&file).unwrap();
+        match broken {
+            "damaged" => fs::write(&file, "{ not").unwrap(),
+            _ => fs::create_dir(&file).unwrap(),
+        }
+        assert!(load_progress(&s.vault, "obsidian").is_err(), "{broken}");
+        assert!(sync_connector(&s.vault, "obsidian", root.to_str()).is_err(), "{broken}");
+        match broken {
+            "damaged" => fs::write(&file, &kept).unwrap(),
+            _ => {
+                fs::remove_dir(&file).unwrap();
+                fs::write(&file, &kept).unwrap();
+            }
+        }
+    }
+    fs::remove_file(&file).unwrap();
+    assert!(load_progress(&s.vault, "obsidian").is_ok());
+}

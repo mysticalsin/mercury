@@ -752,7 +752,8 @@ impl WorkspaceVault {
             Ok(_) | Err(FormatError::NotFound(_)) => return Err(changed("note")),
             Err(e) => return Err(e),
         }
-        self.note(&note.id)
+        // By its file: a copy made by hand may hold the same id.
+        self.reread(&note.path)
     }
 
     // ---- Links ----

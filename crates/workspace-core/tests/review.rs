@@ -65,7 +65,10 @@ fn one_damaged_attachment_does_not_keep_a_note_locked() {
     attach(&vault, &made.id, "bad.txt", "sail");
     let locked = vault.lock_note(&made.id, P1).unwrap();
     fs::write(vault.root().join(&locked.attachments[1].path), "damaged").unwrap();
-    let open = vault.unlock_note(&made.id, P1, true).unwrap();
+    // Not without being told: the record that could open it later would be gone.
+    assert!(vault.unlock_note(&made.id, P1, true).is_err());
+    assert!(vault.note(&made.id).unwrap().locked);
+    let open = vault.unlock_losing(&made.id, P1).unwrap().0;
     assert!(!open.locked && open.body.contains("About Plan"));
     assert_eq!(vault.read_attachment(&made.id, &open.attachments[0].id, None).unwrap().1, b"rope");
     assert_eq!(open.attachments[1].name, "bad.txt (still locked)");

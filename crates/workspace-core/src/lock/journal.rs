@@ -150,6 +150,14 @@ impl WorkspaceVault {
         }
     }
 
+    /// The content of a file of a note, never through a link, which could lead out of the vault.
+    pub(crate) fn read_unlinked(&self, rel: &str) -> Result<Vec<u8>> {
+        if self.inside(rel)?.symlink_metadata().is_ok_and(|found| found.is_symlink()) {
+            return invalid("This file is a link to a file elsewhere, so Mercury does not read it.");
+        }
+        self.read_file(rel, "attachment")
+    }
+
     /// Makes sure the folder of a file is on the disk before something that file replaces goes.
     pub(crate) fn sync_folder(&self, rel: &str) -> Result<()> {
         let path = self.inside(rel)?;
@@ -222,15 +230,28 @@ impl WorkspaceVault {
     /// Carries a record to its end, forward or back by what the disk says happened. The record
     /// stays while anything is left that only it can find.
     pub(super) fn settle(&self, at: &Path, record: &Record) {
-        let done = match self.note(&record.after) {
-            Ok(note) if note.locked != record.unlock => self.forward(note, record),
-            _ if self.note(&record.before).is_ok_and(|n| n.locked == record.unlock) => self.back(record),
-            _ => false,
+        let done = match self.landed(record) {
+            Some(note) => self.forward(note, record),
+            None if self.stayed(record) => self.back(record),
+            None => false,
         };
         if done {
             step();
             let _ = fs::remove_file(at);
         }
+    }
+
+    /// The note as the record wants it, once written. A locked one is known by the id it was
+    /// locked under, as a copy made by hand may hold its id in memory.
+    pub(super) fn landed(&self, record: &Record) -> Option<NoteItem> {
+        let (notes, locked) = (self.load_notes(), !record.unlock);
+        let under = notes.iter().find(|n| locked && n.locked && lock_id(n) == record.after);
+        under.or_else(|| notes.iter().find(|n| n.id == record.after && n.locked == locked)).cloned()
+    }
+
+    /// Whether the note is still as it was before the operation.
+    fn stayed(&self, record: &Record) -> bool {
+        self.load_notes().iter().any(|n| n.locked == record.unlock && (n.id == record.before || record.unlock && lock_id(n) == record.before))
     }
 
     /// The note is written: what it no longer needs goes.
@@ -390,7 +411,10 @@ impl WorkspaceVault {
         let deleted = |item: &TrashItem| format!("a deleted file in .rain/trash/{}", item.id);
         if !note.locked {
             let mut left: Vec<String> = note.attachments.iter().filter(|f| f.name.ends_with(STILL_LOCKED)).map(|f| f.path.clone()).collect();
-            left.extend(around.trash.iter().filter(own).filter(|item| item.sealed_by_lock()).map(deleted));
+            // Not those a locked note of this id keeps, as of which this is a copy made by hand.
+            if !around.notes.iter().any(|n| n.locked && lock_id(n) == note.id) {
+                left.extend(around.trash.iter().filter(own).filter(|item| self.trash_sealed(item)).map(deleted));
+            }
             return left;
         }
         let mut left = Vec::new();
@@ -448,8 +472,8 @@ impl WorkspaceVault {
 
     /// What a record still has to take away, by the disk.
     pub(super) fn leftovers(&self, record: &Record) -> Vec<String> {
-        let note = self.note(&record.after).ok().filter(|n| n.locked != record.unlock);
-        let stayed = note.is_none() && self.note(&record.before).is_ok_and(|n| n.locked == record.unlock);
+        let note = self.landed(record);
+        let stayed = note.is_none() && self.stayed(record);
         // A lock that did not happen leaves the note as readable as it was.
         if stayed && !record.unlock {
             return Vec::new();
@@ -479,7 +503,7 @@ impl WorkspaceVault {
 
     fn listed(&self, note: &NoteItem, around: &Around, records: &[(PathBuf, Option<Record>)]) -> Vec<String> {
         let mut left = self.exposed(note, around);
-        for record in records.iter().filter_map(|r| r.1.as_ref()).filter(|r| r.after == note.id || r.before == note.id) {
+        for record in records.iter().filter_map(|r| r.1.as_ref()).filter(|r| [&r.after, &r.before].iter().any(|id| **id == note.id || note.locked && **id == lock_id(note))) {
             left.extend(self.leftovers(record));
         }
         let mut seen = HashSet::new();

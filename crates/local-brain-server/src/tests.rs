@@ -301,6 +301,24 @@ async fn a_conversation_does_not_keep_the_text_of_a_locked_note() {
 }
 
 #[tokio::test]
+async fn a_lock_that_reports_a_readable_file_names_the_readable_copies_too() {
+    let mercury = Mercury::open().await;
+    let note = mercury.note("Quinceplum", "first").await;
+    let path = format!("/api/notes/{}", id(&note));
+    mercury.post(&format!("{path}/attachments"), json!({ "filename": "a.txt", "mime": "text/plain", "contentBase64": "cm9wZQ==" })).await;
+    // A copy made by hand uses the same attachment, so it stays readable and the lock says so.
+    let root = mercury.vault().root().to_path_buf();
+    let original = mercury.get(&path).await;
+    let stored = original["note"]["path"].as_str().or_else(|| original["path"].as_str()).unwrap().to_string();
+    std::fs::copy(root.join(&stored), root.join("Notes/Quinceplum copied.md")).unwrap();
+    mercury.vault().sync_index().unwrap();
+    let (status, answer) = mercury.ask(Method::POST, &format!("{path}/lock"), json!({ "passphrase": "rain-mac-pass" })).await;
+    let answer = answer.to_string();
+    assert_eq!(status, 409, "{answer}");
+    assert!(answer.contains("still readable") && answer.contains("Readable copies remain") && answer.contains("Quinceplum copied.md"), "{answer}");
+}
+
+#[tokio::test]
 async fn a_lock_that_arrives_from_another_computer_leaves_the_conversations_too() {
     let mercury = Mercury::open().await;
     let asked = mercury.post("/api/agent/ask", json!({ "prompt": "Remember that the harbour gate opens with zephyr-9988" })).await;

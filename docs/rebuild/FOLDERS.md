@@ -63,6 +63,10 @@ All of it is in the Notes page. The library list opens each of them; no new page
 
 **Encryption.** A new lock needs a passphrase of at least 12 characters. The text, the encrypted record and each attachment are written as `rain-lock-v2:<rounds>:<salt>:<nonce>:<ciphertext>`: AES-256-GCM with a PBKDF2-SHA256 key of 600,000 rounds. A count below that or above 2,400,000 is refused. Each part is bound to the note it was locked in (the `lock_id` line), to what it is and to the key settings, so it opens nowhere else. Notes of the first form open as before and move to the second when they are next locked or changed; attachments that were already encrypted move when the note is next locked. A file counts as encrypted by what it holds, never by its name.
 
+**Shared folders.** Before locking notes in a folder that several computers share, update Mercury on every one of them. An older version cannot open a newer lock and can spoil it.
+
+**A file that cannot be opened.** A lock is not removed while one of the note's attachments cannot be opened, as when a sync service has not brought all of it. The person can try again later, or remove the lock and give that file up.
+
 **What stays readable.** The folder, department, category, author, dates and pin of a locked note. When a note is locked, Mercury names other files in the vault that hold its title, a line of 40 characters or more of its text, or its id (copies made by the Finder or a sync service, templates, tasks, meetings, automation memory and runs). It changes none of them. Conversations that cited, read or quoted the note are hidden as a whole. Older backups, copies made elsewhere, and conversations or runs that could not be told apart can still hold what was readable.
 
 **Titles of locked notes.** So that automations and agents never repeat one, the computer that locks a note keeps a salted hash and the length of its title in `locked.json` in its private state folder, never in the vault. Another computer that receives the vault does not have it, and does not hide that title from what it already wrote.
