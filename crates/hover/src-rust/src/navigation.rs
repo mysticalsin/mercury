@@ -573,7 +573,7 @@ pub fn parse(input: &str) -> Option<Navigation> {
     None
 }
 
-pub(crate) fn is_browser(app: &str) -> bool {
+pub fn is_browser(app: &str) -> bool {
     let trimmed = app.trim();
     let trimmed = trimmed
         .strip_suffix(".app")

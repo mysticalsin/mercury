@@ -10,7 +10,9 @@ path = "src/main.rs"
 
 [dependencies]
 agent-engine.workspace = true
+anyhow = "1"
 app-directory.workspace = true
+async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
@@ -19,6 +21,7 @@ crew-core.workspace = true
 directories.workspace = true
 futures.workspace = true
 guard.workspace = true
+hover-core = { path = "../hover/src-rust" }
 mcp-server = { path = "../mcp-server" }
 orbs-runtime = { path = "../orbs-runtime" }
 percent-encoding.workspace = true
@@ -33,12 +36,12 @@ tokio-util.workspace = true
 tower-http.workspace = true
 tracing = { workspace = true }
 tracing-subscriber.workspace = true
+url.workspace = true
 uuid.workspace = true
 voice.workspace = true
 workspace-core = { path = "../workspace-core" }
 
 [dev-dependencies]
-async-trait.workspace = true
 futures.workspace = true
 image.workspace = true
 tempfile.workspace = true

@@ -23,7 +23,7 @@ export const mindViews={
 }
 export const settingsMap={
   'You':{profile:'Profile',appearance:'Appearance',notifications:'Notifications',devices:'Devices',privacy:'Privacy'},
-  'Agents':{mercury:'Mercury',notch:'Notch',plans:'Plans and keys',run:'How agents run',connected:'Connected agents',dock:'Agent dock'},
+  'Agents':{mercury:'Mercury',hover:'Hover',notch:'Notch',plans:'Plans and keys',run:'How agents run',connected:'Connected agents',dock:'Agent dock'},
   'Workspace':{workspace:'Workspace',billing:'Billing',connections:'Connections'}
 }
 const defaultAccent={Graphite:'#f5f5f4',Dusk:'#c0b7f2',Light:'#242424',Harbor:'#a4c2ec',Umber:'#ece0d0'}

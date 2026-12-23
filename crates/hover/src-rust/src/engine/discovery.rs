@@ -525,7 +525,7 @@ impl Run<'_> {
                 } else {
                     20
                 }),
-                providers::generate(c.http, c.k, c.p, &prompt, None, false),
+                self.engine.brain.answer(c, &prompt, None, false),
             )
             .await;
             self.ready().await?;

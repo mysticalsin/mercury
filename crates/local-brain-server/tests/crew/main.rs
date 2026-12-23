@@ -8,6 +8,7 @@ mod events;
 mod exports;
 mod files;
 mod folders;
+mod hover;
 mod http;
 mod launch;
 mod local_sessions;
