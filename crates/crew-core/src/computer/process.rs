@@ -406,7 +406,8 @@ mod tests {
             try editor "mkdir .vscode"
             try envrc "echo x > .envrc"
             try move-project "mv $B/home/project $B/home/elsewhere"
-            try swap-own "rm -r $B/data/agent-folders/one; ln -s $B/home $B/data/agent-folders/one"
+            try swap-own "rm -r $B/data/agent-folders/one && ln -s $B/home $B/data/agent-folders/one"
+            try move-own "mv $B/data/agent-folders/one \"$TMPDIR/moved\""
             try to-mercury "bash -c 'exec 3<>/dev/tcp/127.0.0.1/$PORT'"
             try to-mercury-any "bash -c 'exec 3<>/dev/tcp/0.0.0.0/$PORT'"
             try socket "python3 -c \"import socket; socket.socket(socket.AF_UNIX).connect('$B/s')\""
@@ -431,7 +432,7 @@ mod tests {
         let may = ["own-folder", "temporary", "agent-folder", "toolchain", "errors", "python", "other-port"];
         let may_not = [
             "beside", "home-file", "ssh-key", "home-read", "other-name", "data", "hook", "git-config",
-            "git-config-case", "move-git", "editor", "envrc", "move-project", "swap-own", "to-mercury",
+            "git-config-case", "move-git", "editor", "envrc", "move-project", "swap-own", "move-own", "to-mercury",
             "to-mercury-any", "socket",
         ];
         for name in may {
