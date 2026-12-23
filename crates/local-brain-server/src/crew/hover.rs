@@ -427,7 +427,7 @@ impl Hover {
 
     pub(super) fn known() -> Known {
         let version = reflexdesk::store::SCHEMA_VERSION;
-        Known { what: "Hover memory", version, names: Vec::new() }
+        Known { what: "Hover memory", version, names: Vec::new(), runs: false }
     }
 
     /// Before Hover opens its memory: never over a damaged or a newer one, and a copy before an update.

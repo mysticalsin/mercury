@@ -83,21 +83,25 @@ async fn remove_account(State(state): State<CrewState>, Body(request): Body<Conf
     let removed = state
         .write(move |db, s| {
             let removed = account_removal::remove(db, &s.store.config, &s.actor, &request)?;
+            // Noted before the commit, so that a quit can't leave copies of what is being deleted.
+            backup::forget_later(s.store.path(), &s.instance)?;
             s.hover.erase()?;
             Ok(Json(removed))
         })
         .await?;
+    // Copies and free pages still hold what was just deleted. A new copy is made of what stays. This
+    // comes first, because the rest goes over the network.
+    let cleared = state
+        .run(|s| {
+            let db = s.store.path();
+            backup::finish_forgetting(db).and_then(|()| backup::copy(db, backup::Kind::Daily)).map(drop)
+        })
+        .await;
     // The account is gone, so are its sign-ins and keys.
     if let Some(hub) = state.store.config.apps.get() {
         hub.disconnect_all(&state.actor).await;
     }
-    // Copies would still hold what was just deleted. A new one is made of what stays.
-    state
-        .run(|s| {
-            let db = s.store.path();
-            backup::forget(db).and_then(|()| backup::copy(db, backup::Kind::Daily)).map(drop)
-        })
-        .await?;
+    cleared?;
     Ok(removed)
 }
 

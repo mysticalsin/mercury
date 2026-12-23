@@ -1,10 +1,13 @@
 //! The workspace file survives updates and damage.
 
+mod jobs_base;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crew_core::{Config, Error, Store, backup};
+use crew_core::{Config, Error, Store, backup, now};
+use jobs_base::Crew;
 use rusqlite::Connection;
 
 fn open(path: &Path) -> Result<Arc<Store>, Error> {
@@ -290,4 +293,133 @@ fn what_a_cut_off_copy_leaves_is_never_offered_and_is_cleared_later() {
     assert_eq!(backup::list(&path).len(), 1);
     backup::copy(&path, backup::Kind::Daily).unwrap();
     assert!(!left.exists());
+}
+
+/// A queued and a waiting run, a backup that holds both, and that backup in a folder of its own.
+fn runs_in_a_backup() -> (Crew, tempfile::TempDir, String) {
+    let c = Crew::new();
+    let queued = c.send("Old work");
+    let waiting = c.send("Old question");
+    let sql = "UPDATE entries SET data=json_set(data,'$.status','waiting') WHERE id=?";
+    c.store.write(|db| Ok(db.execute(sql, [&waiting.id])?)).unwrap();
+    assert_eq!(c.get(&queued).text("status"), "queued");
+    let file = backup::copy(c.store.path(), backup::Kind::Daily).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = backup::folder(&dir.path().join("workspace.sqlite"));
+    fs::create_dir(&folder).unwrap();
+    fs::copy(backup::folder(c.store.path()).join(&file), folder.join(&file)).unwrap();
+    (c, dir, file)
+}
+
+const UNSTOPPED: &str = "SELECT count(*) FROM entries WHERE kind='job' \
+    AND json_extract(data,'$.status') IN ('queued','running','waiting')";
+
+#[test]
+fn a_backup_put_back_from_the_recovery_page_starts_none_of_its_runs() {
+    let (_c, dir, file) = runs_in_a_backup();
+    let path = dir.path().join("workspace.sqlite");
+    fs::write(&path, vec![7u8; 9000]).unwrap();
+    backup::recover(&path, &backup::workspace(), Some(&file)).unwrap();
+    assert_eq!(number(&path, UNSTOPPED), 2, "nothing has opened it yet");
+    let _store = open(&path).unwrap();
+    assert_eq!(number(&path, UNSTOPPED), 0);
+}
+
+#[test]
+fn a_restore_cut_off_before_its_runs_were_stopped_is_finished_at_the_next_start() {
+    let (_c, dir, file) = runs_in_a_backup();
+    let path = dir.path().join("workspace.sqlite");
+    fs::copy(backup::folder(&path).join(&file), &path).unwrap();
+    // As a Mercury that died right after the file was replaced would leave it.
+    backup::restore(&path, &backup::workspace(), &file).unwrap();
+    let _store = open(&path).unwrap();
+    assert_eq!(number(&path, UNSTOPPED), 0);
+    assert!(!dir.path().join("workspace.sqlite.stop-runs").exists());
+}
+
+#[test]
+fn no_run_starts_while_restored_runs_are_still_to_be_stopped() {
+    let c = Crew::new();
+    let job = c.send("Old work");
+    let mut mark = c.store.path().as_os_str().to_owned();
+    mark.push(".stop-runs");
+    fs::write(&mark, "").unwrap();
+    c.tick();
+    assert_eq!(c.get(&job).text("status"), "queued");
+    fs::remove_file(&mark).unwrap();
+    c.tick();
+    assert_ne!(c.get(&job).text("status"), "queued");
+}
+
+#[test]
+fn a_planned_restore_waits_while_another_mercury_has_the_workspace_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace.sqlite");
+    made(&path);
+    let file = backup::copy(&path, backup::Kind::Daily).unwrap();
+    let first = open(&path).unwrap();
+    first.write(|db| Ok(db.execute("INSERT INTO accounts(address,name) VALUES('c@d.invalid','Later')", [])?)).unwrap();
+    backup::plan(&path, &backup::workspace(), &file).unwrap();
+    let second = open(&path).unwrap();
+    assert_eq!(number(&path, PEOPLE), 2, "nothing changes under the first");
+    assert_eq!(backup::planned(&path), Some(file));
+    let why = second.restored.as_ref().unwrap().as_ref().unwrap_err().message.clone();
+    assert!(why.contains("open"), "{why}");
+    drop((first, second));
+    let alone = open(&path).unwrap();
+    assert!(matches!(alone.restored, Some(Ok(()))));
+    assert_eq!((number(&path, PEOPLE), backup::planned(&path)), (1, None));
+}
+
+/// A workspace with one backup, and the note that an account deletion leaves before it commits.
+fn deleting(dir: &Path) -> (PathBuf, String) {
+    let path = dir.join("workspace.sqlite");
+    drop(open(&path).unwrap());
+    let db = Connection::open(&path).unwrap();
+    db.execute("INSERT INTO accounts(address,name,instance) VALUES('a@b.invalid','Gone','theirs')", []).unwrap();
+    drop(db);
+    let old = backup::copy(&path, backup::Kind::Daily).unwrap();
+    fs::write(dir.join("workspace.sqlite.forgetting"), "theirs").unwrap();
+    fs::write(dir.join("workspace.sqlite.restoring"), "Gone").unwrap();
+    (path, old)
+}
+
+#[test]
+fn an_account_deletion_cut_off_by_a_quit_loses_the_old_copies_at_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, old) = deleting(dir.path());
+    Connection::open(&path).unwrap().execute("DELETE FROM accounts", []).unwrap();
+    let _store = open(&path).unwrap();
+    assert!(backup::list(&path).iter().all(|copy| copy.file != old));
+    assert!(!dir.path().join("workspace.sqlite.restoring").exists());
+    assert!(!dir.path().join("workspace.sqlite.forgetting").exists());
+}
+
+#[test]
+fn an_account_deletion_that_never_happened_keeps_the_backups() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, old) = deleting(dir.path());
+    let _store = open(&path).unwrap();
+    assert!(backup::list(&path).iter().any(|copy| copy.file == old));
+    assert!(!dir.path().join("workspace.sqlite.forgetting").exists());
+}
+
+#[test]
+fn a_mercury_left_running_backs_up_again_after_a_day_when_something_changed() {
+    let c = Crew::new();
+    let path = c.store.path().to_path_buf();
+    backup::copy(&path, backup::Kind::Daily).unwrap();
+    let folder = backup::folder(&path);
+    let first = backup::list(&path)[0].file.clone();
+    fs::rename(folder.join(first), folder.join("20000101T000000000-daily.sqlite")).unwrap();
+    c.store.write(|db| Ok(db.execute("INSERT INTO accounts(address,name) VALUES('n@b.invalid','New')", [])?)).unwrap();
+    let daily = || backup::list(&path).iter().filter(|copy| copy.kind == "daily").count();
+    let start = now();
+    c.worker.tick(start).unwrap();
+    assert_eq!(daily(), 1, "the start of Mercury makes its own");
+    let hour = 60 * 60 * 1000;
+    c.worker.tick(start + hour + 1).unwrap();
+    assert_eq!(daily(), 2);
+    c.worker.tick(start + 2 * hour + 2).unwrap();
+    assert_eq!(daily(), 2, "not twice on one day");
 }

@@ -77,6 +77,10 @@ const CHANGED: &str = "Changes this run already made stay. A retry starts over a
 pub(crate) fn stop_restored(store: &Store) -> Result<()> {
     const WHY: &str = "Stopped because the workspace was restored from a backup. Retry it if you still need it.";
     store.write(|db| {
+        // A note may have been locked since the backup, and the backup does not know.
+        let unchecked = "UPDATE entries SET data=json_set(data,'$.unchecked',json('true')) \
+                         WHERE kind='job' AND json_array_length(data,'$.notes')>0";
+        db.execute(unchecked, [])?;
         let sql = "SELECT e.id,e.owner,e.workspace FROM entries e \
                    JOIN members m ON m.workspace=e.workspace AND m.address=e.owner WHERE e.kind='job'";
         let rows = db
@@ -112,7 +116,7 @@ pub fn finish(ctx: &Ctx, job: &mut Entry, status: &str, text: &str) -> Result<()
     let mut shown = status != "completed" && !written.trim().is_empty() && hooks(job).iter().all(|h| h.reply.is_none());
     // They may quote a note that is locked or gone, so then they are dropped.
     if shown {
-        let locked = job.get("locked") == true || agent_tools::Locks::new(ctx.config).locked(&job.data) == Some(true);
+        let locked = job.get("locked") == true || agent_tools::Locks::new(ctx.config).hidden(&job.data).is_some();
         shown = !locked && !why.contains(agent_tools::GONE);
     }
     let text = if shown { format!("{}\n\n{text}", clip(written.trim_end(), 100_000)) } else { text };

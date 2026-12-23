@@ -39,6 +39,7 @@ it("asks before a backup is restored and says that Mercury has to be opened agai
   expect(dialog()).toHaveTextContent("/state/workspace.sqlite.backups");
   fireEvent.click(within(dialog()).getByRole("button", { name: /Restore the Workspace backup from/ }));
   await waitFor(() => expect(dialog()).toHaveTextContent("The present state is backed up first."));
+  expect(dialog()).toHaveTextContent("text agents read from a note that was locked later");
   expect(server.api.mock.calls.map((call) => call[0])).toEqual(["backups"]);
   fireEvent.submit(dialog().querySelector("form")!);
   await waitFor(() => expect(document.body).toHaveTextContent("Quit Mercury and open it again"));

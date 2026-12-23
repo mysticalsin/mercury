@@ -143,6 +143,10 @@ impl Store {
         if let Some(why) = backup::trouble(&path, &known)? {
             return Err(Error::new(500, why));
         }
+        // Before a restore, which could bring the deleted account back.
+        if let Err(error) = backup::finish_forgetting(&path) {
+            tracing::error!("{error}");
+        }
         let restored = backup::restore_planned(&path, &known);
         if let Some(Err(error)) = &restored {
             tracing::error!("restore: {error}");
@@ -158,14 +162,21 @@ impl Store {
             pool: Mutex::default(),
         };
         store.migrate()?;
-        if matches!(store.restored, Some(Ok(()))) {
+        // Also after a recovery, or a restore that was cut off right after the file was replaced.
+        if backup::runs_to_stop(&store.path) {
             crate::jobs::stop_restored(&store)?;
+            backup::runs_stopped(&store.path)?;
         }
         Ok(Arc::new(store))
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Closes the idle connections, as quitting does.
+    pub fn release(&self) {
+        self.pool.lock().expect("pool").clear();
     }
 
     pub fn bind(&self, address: &str, instance: &str, session: i64) {

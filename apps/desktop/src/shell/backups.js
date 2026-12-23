@@ -31,7 +31,7 @@ on('backup-restore',key=>{
   const made=when(source.backups.find(copy=>copy.file===file).made)
   confirmAction(`Restore the backup from ${made}?`,
     database==='workspace'?
-      'What changed after it will be gone from your workspace. The present state is backed up first. Runs that were under way are not started again.':
+      'What changed after it will be gone from your workspace. The present state is backed up first. Runs that were under way are not started again. Older backups can still hold text agents read from a note that was locked later.':
       'What Hover learned after it will be gone. Hover stops first.',
     'Restore',async()=>{
       const done=await api('backups/restore',{database,file})
