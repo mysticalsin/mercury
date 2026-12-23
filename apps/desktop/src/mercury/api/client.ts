@@ -723,6 +723,7 @@ export const client = {
     department?: string;
     durationMinutes?: number;
     date?: string;
+    recording?: string;
   }) =>
     apiReq<{ ok: boolean; meeting: MeetingRecord }>("/api/meetings", {
       method: "POST",

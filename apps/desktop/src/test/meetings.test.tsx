@@ -193,6 +193,8 @@ describe("recording", () => {
       title: expect.stringContaining("Meeting 2026-12-23"),
       transcript: "You: Shall we ship?\nOthers: We agreed to ship.",
       durationMinutes: 2,
+      // So that finishing the same recording again cannot make a second note.
+      recording: "abc",
     });
     expect(sent("DELETE", "meetings/abc")).toHaveLength(1);
     expect(requests.some((r) => r.path.includes("actions-to-tasks"))).toBe(false);

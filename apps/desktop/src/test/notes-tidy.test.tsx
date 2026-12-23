@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NoteItem, SmartFolder, VaultOverview } from "../mercury/api/client";
-import { matches } from "../mercury/smart";
+import { linked, matches } from "../mercury/smart";
 import { NotesStudio } from "../mercury/views/NotesStudio";
 
 const note = (id: string, more: Partial<NoteItem> = {}): NoteItem => ({
@@ -75,6 +75,14 @@ describe("smart folders", () => {
     expect(matches(folder({ text: "rope" }), { ...old, locked: true }, now)).toBe(false);
   });
 
+  it("keep web links and online accounts out of what was synced from this Mac", () => {
+    const synced = folder({ sourceApp: "mac-synced" });
+    expect(matches(synced, note("a", { source_app: "apple_notes" }), now)).toBe(true);
+    for (const source_app of ["google_gmail", "github", "web", undefined]) {
+      expect(matches(synced, note("b", { source_app }), now)).toBe(false);
+    }
+  });
+
   it("are made and removed in the interface", async () => {
     studio([note("a")], [folder({ name: "Old one" })]);
     click("New smart folder");
@@ -92,6 +100,21 @@ describe("smart folders", () => {
     expect(calls.map((c) => c.at)).not.toContain("DELETE /api/smart-folders/sf");
     click("Confirm removing the smart folder Old one");
     await waitFor(() => expect(calls.map((c) => c.at)).toContain("DELETE /api/smart-folders/sf"));
+  });
+});
+
+describe("a link", () => {
+  it("leads to the note with that id, else to the one in the same folder, then the oldest", () => {
+    const notes = [
+      note("new", { title: "Plan", created: "2026-03-01T00:00:00Z" }),
+      note("old", { title: "Plan", created: "2026-01-01T00:00:00Z" }),
+      note("work", { title: "Plan", folder: "Work", created: "2026-04-01T00:00:00Z" }),
+      note("was", { title: "Other", aliases: ["Plan"], folder: "Work", created: "2025-01-01T00:00:00Z" }),
+    ];
+    expect(linked(notes, "plan", "Notes")?.id).toBe("old");
+    expect(linked(notes, "Plan#Steps", "Work")?.id).toBe("work");
+    expect(linked(notes, "new", "Work")?.id).toBe("new");
+    expect(linked(notes, "Nothing", "Notes")).toBeUndefined();
   });
 });
 
