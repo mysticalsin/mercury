@@ -1750,9 +1750,11 @@ describe("Mercury section", () => {
     it("changes only the assistants switch, on top of what the server has now", async () => {
       connections();
       await waitFor(() => expect(assistants()).toBeEnabled());
-      now = { ...SERVER, modelMode: "on_device_only" };
+      now = { ...SERVER, storageMode: "this_mac" };
       fireEvent.click(assistants());
-      await waitFor(() => expect(posted()).toEqual([{ ...now, mcpSafeAppendOnly: false }]));
+      // It does not say where models may run: that would answer the question about cloud models.
+      const { modelMode: _, ...rest } = now;
+      await waitFor(() => expect(posted()).toStrictEqual([{ ...rest, mcpSafeAppendOnly: false }]));
     });
 
     it("changes only the model switch, on top of what the server has now", async () => {

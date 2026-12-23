@@ -156,6 +156,17 @@ fn permitted(root: &Path, server: &str) -> Result<()> {
     policy.company_server(server).map_err(|why| Fault::new(StatusCode::FORBIDDEN, why.message))
 }
 
+/// With the person's own on-device only on, asks before `items` of theirs go to the server, and says
+/// how many and where. Refused outright when the organisation holds it.
+fn may_send(root: &Path, server: &str, items: usize) -> Result<()> {
+    let server = validate_enterprise_url(server)?;
+    permitted(root, &server)?;
+    let things = if items == 1 { "1 item".to_string() } else { format!("{items} items") };
+    let question = format!("On-device only is on. This would send the text of {things} to {server}. Allow it this once?");
+    let may = guard::policy::outbound_by_hand(Some(root), &server, &question);
+    may.map_err(|why| Fault::new(StatusCode::FORBIDDEN, why.message))
+}
+
 /// `sec_pat_<name>.<48 hexadecimal digits>`
 fn is_token(token: &str) -> bool {
     let Some((name, secret)) = token.strip_prefix("sec_pat_").and_then(|t| t.split_once('.')) else { return false };
@@ -393,6 +404,7 @@ fn meeting_text(meeting: &MeetingRecord) -> String {
 pub async fn push_to_enterprise(vault: &WorkspaceVault, req: EnterprisePushRequest) -> Result<Value> {
     let root = vault.root();
     let (config, token) = signed_in(root)?;
+    may_send(root, &config.server_url, 1)?;
     let target = target(root, &config, &token, &req.target_brain_id).await?;
     let place = [(target.brain_id.clone(), target.label.clone())];
     let given = |text: &Option<String>| text.clone().filter(|t| !t.trim().is_empty());
@@ -537,9 +549,7 @@ pub struct BatchPushItemOutcome {
 pub async fn batch_push_to_enterprise(vault: &WorkspaceVault, req: BatchPushRequest) -> Result<Vec<BatchPushItemOutcome>> {
     let (config, _) = signed_in(vault.root())?;
     // Refused or asked once, before the first item rather than once for each.
-    permitted(vault.root(), &config.server_url)?;
-    let may = guard::policy::outbound(Some(vault.root()), &config.server_url, true);
-    may.map_err(|why| Fault::new(StatusCode::FORBIDDEN, why.message))?;
+    may_send(vault.root(), &config.server_url, req.items.len())?;
     let mut outcomes = Vec::new();
     for item in req.items {
         let id = item.note_id.clone().or(item.meeting_id.clone()).ok_or_else(|| refuse("Each item needs a note or a meeting."))?;

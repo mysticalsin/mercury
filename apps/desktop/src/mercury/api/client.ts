@@ -752,7 +752,7 @@ export const client = {
   // Privacy & Custom Remote MCP
   policy: () => apiReq<ManagedPolicy>("/api/policy"),
   privacy: () => apiReq<PrivacySettings>("/api/privacy"),
-  setPrivacy: (body: PrivacySettings) =>
+  setPrivacy: (body: Partial<PrivacySettings>) =>
     apiReq<{ ok: boolean; privacy: PrivacySettings }>("/api/privacy", {
       method: "POST",
       body: JSON.stringify(body),
@@ -1001,12 +1001,16 @@ export const client = {
     ),
 };
 
-/** Changes only what the person changed, on top of the settings the server has at this moment. */
+/**
+ * Changes only what the person changed, on top of the settings the server has at this moment.
+ * `modelMode` is left out unless it is what changes: the value shown may not be the one the folder
+ * holds, and sending it would answer that question.
+ */
 export async function changePrivacy(patch: Partial<PrivacySettings>) {
   const now = await client.privacy().catch((error: Error) => {
     throw new Error(`The privacy settings could not be read, so nothing was changed. ${error.message}`);
   });
-  return client.setPrivacy({ ...now, ...patch });
+  return client.setPrivacy({ ...now, modelMode: undefined, ...patch });
 }
 
 export interface OntologyLabelValue {

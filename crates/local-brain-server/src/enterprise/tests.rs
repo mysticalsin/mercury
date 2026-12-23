@@ -306,3 +306,32 @@ async fn skills_knowledge_and_rules_come_from_the_department() {
     let suggested = mercury.ask(Method::GET, "/api/gateway/suggestions", Value::Null).await.1["suggestions"].clone();
     assert!(!suggested.to_string().contains(&id), "what was sent is not suggested again");
 }
+
+#[tokio::test]
+async fn with_on_device_only_on_the_question_says_how_many_items_go_where() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+    let (root, server) = (vault.root(), "https://brain.example/bridge");
+    let signed_in = Stored {
+        server_url: server.into(),
+        token: seal_bound(root, &vault_account(root, FIELD), TOKEN, server).unwrap(),
+        token_hint: None,
+        email: "kim@example.org".into(),
+        tenant_id: "tenant_demo".into(),
+        targets: Vec::new(),
+        recent_pushes: Vec::new(),
+    };
+    save(root, &signed_in).unwrap();
+    guard::approved::approve_address(root, server).unwrap();
+    let item = || BatchPushItem { note_id: Some("a".into()), meeting_id: None, target_brain_id: "c_sail".into(), acknowledged_flags: false };
+
+    let batch = BatchPushRequest { items: vec![item(), item(), item()], dry_run: false };
+    let (asked, _) = guard::policy::by_hand(None, batch_push_to_enterprise(&vault, batch)).await;
+    let why = asked.unwrap_err().message;
+    assert!(why.contains("3 items to https://brain.example/bridge"), "{why}");
+
+    let one = EnterprisePushRequest { note_id: Some("a".into()), target_brain_id: "c_sail".into(), ..Default::default() };
+    let (asked, _) = guard::policy::by_hand(None, push_to_enterprise(&vault, one)).await;
+    let why = asked.unwrap_err().message;
+    assert!(why.contains("1 item to https://brain.example/bridge"), "{why}");
+}

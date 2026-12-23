@@ -16,6 +16,11 @@ another computer, and Mercury asks before each web page, download or company ser
 organisation can hold it on and limit providers, models, apps, folders and features ([admin.md](admin.md)). What it
 covers exactly is in [outbound.md](outbound.md).
 
+Switching it off is remembered in two places: the notes folder, and Mercury's own state folder on this Mac, for that
+folder's real path and vault id. Both have to say that cloud models are allowed. A shared or synced folder that says
+so cannot switch it off by itself: Mercury keeps it on and asks once. Only the settings screen, that question and the
+end of setup write the yes on this Mac.
+
 ## What is stored where
 
 Everything is on the Mac, unless a person connects something ([outbound.md](outbound.md)).

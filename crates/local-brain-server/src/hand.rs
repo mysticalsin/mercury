@@ -60,10 +60,12 @@ pub(crate) async fn speech_rules(State(app): State<AppState>, request: Request, 
         let vault = app.current_vault();
         let model = path
             .strip_prefix("/api/voice/models/")
-            .and_then(|rest| rest.strip_suffix("/download"));
+            .and_then(|rest| rest.strip_suffix("/download"))
+            // The route reads the id decoded, so the rules have to see it that way too.
+            .map(|id| percent_decode_str(id).decode_utf8_lossy());
         let allowed = match model {
             Some(id) => match app.voice.models.list().into_iter().find(|listed| listed.model.id == id) {
-                Some(listed) => guard::policy::outbound(Some(vault.root()), &listed.url, true),
+                Some(listed) => guard::policy::download(Some(vault.root()), &listed.url),
                 None => Ok(()),
             },
             None => Policy::current(Some(vault.root())).dictation(),

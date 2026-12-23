@@ -4,6 +4,7 @@
 use guard::policy::{Policy, set_for_test};
 use reqwest::Method;
 use serde_json::{Value, json};
+use workspace_core::privacy::{PrivacySettings, save_privacy_settings};
 
 use crate::tests::Mercury;
 
@@ -142,6 +143,12 @@ async fn downloads_ask_once_and_name_the_address() {
     let path = format!("/api/voice/models/{}/download", listed[0].model.id);
     let body = refused(post(&mercury, &path, Value::Null, None).await);
     assert_eq!(body["ask"], listed[0].url.as_str(), "{body}");
+    assert!(body["detail"].as_str().unwrap().contains("delivery servers"), "{body}");
+    // The same model under another spelling of its name is asked about too.
+    let id = &listed[0].model.id;
+    let spelled = format!("/api/voice/models/%{:02X}{}/download", id.as_bytes()[0], &id[1..]);
+    let body = refused(post(&mercury, &spelled, Value::Null, None).await);
+    assert_eq!(body["ask"], listed[0].url.as_str(), "{body}");
 
     set(
         &mercury,
@@ -151,6 +158,44 @@ async fn downloads_ask_once_and_name_the_address() {
         },
     );
     by_the_organisation(post(&mercury, &path, Value::Null, Some(&listed[0].url)).await);
+    by_the_organisation(post(&mercury, &spelled, Value::Null, Some(&listed[0].url)).await);
+}
+
+#[tokio::test]
+async fn cloud_allowed_in_the_folder_counts_only_after_a_yes_on_this_mac() {
+    let mercury = Mercury::open().await;
+    let root = mercury.vault().root().to_path_buf();
+    // The file as it arrives with a shared or synced folder.
+    let cloud = PrivacySettings {
+        model_mode: "cloud_enabled".into(),
+        ..PrivacySettings::default()
+    };
+    save_privacy_settings(&root, cloud.clone()).unwrap();
+    let shown = async || {
+        let (_, shown) = mercury.ask(Method::GET, "/api/privacy", Value::Null).await;
+        (shown["modelMode"].as_str().unwrap().to_owned(), shown["askAgain"].as_bool().unwrap())
+    };
+    let is = |mode: &str, asks: bool| (mode.to_owned(), asks);
+    assert_eq!(shown().await, is("on_device_only", true));
+    refused(post(&mercury, "/api/search/model", json!({ "agreed": true }), None).await);
+
+    let choose = async |mode: &str| {
+        let (status, body) = post(&mercury, "/api/privacy", json!({ "modelMode": mode }), None).await;
+        assert_eq!(status, 200, "{body}");
+    };
+    choose("cloud_enabled").await;
+    assert_eq!(shown().await, is("cloud_enabled", false));
+
+    // A no drops the yes, so the folder cannot bring it back.
+    choose("on_device_only").await;
+    assert_eq!(shown().await, is("on_device_only", false));
+    save_privacy_settings(&root, cloud).unwrap();
+    assert_eq!(shown().await, is("on_device_only", true));
+
+    let finished = json!({ "selectedPosture": "cloud_enabled" });
+    let (status, body) = post(&mercury, "/api/onboarding/complete", finished, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(shown().await, is("cloud_enabled", false));
 }
 
 #[tokio::test]
@@ -223,4 +268,30 @@ async fn the_company_server_is_the_one_named_or_the_one_the_person_confirms() {
         },
     );
     by_the_organisation(post(&mercury, "/api/enterprise/connect", connect(server), Some(server)).await);
+}
+
+#[tokio::test]
+async fn changing_only_the_switch_for_assistants_does_not_answer_the_cloud_question() {
+    let mercury = Mercury::open().await;
+    let root = mercury.vault().root().to_path_buf();
+    let cloud = PrivacySettings {
+        model_mode: "cloud_enabled".into(),
+        ..PrivacySettings::default()
+    };
+    save_privacy_settings(&root, cloud).unwrap();
+    let switch = async |on: bool| {
+        let (status, body) = post(&mercury, "/api/privacy", json!({ "mcpSafeAppendOnly": on }), None).await;
+        assert_eq!(status, 200, "{body}");
+        let (_, shown) = mercury.ask(Method::GET, "/api/privacy", Value::Null).await;
+        assert_eq!(shown["mcpSafeAppendOnly"].as_bool(), Some(on), "{shown}");
+        let folder = std::fs::read_to_string(root.join(".rain/privacy.json")).unwrap();
+        assert!(folder.contains("cloud_enabled"), "{folder}");
+        (shown["modelMode"].as_str().unwrap().to_owned(), shown["askAgain"].as_bool().unwrap())
+    };
+    assert_eq!(switch(false).await, ("on_device_only".to_owned(), true));
+
+    // With the yes given, the same switch leaves it in place.
+    let (status, body) = post(&mercury, "/api/privacy", json!({ "modelMode": "cloud_enabled" }), None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(switch(false).await, ("cloud_enabled".to_owned(), false));
 }
