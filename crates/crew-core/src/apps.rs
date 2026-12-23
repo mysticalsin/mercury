@@ -90,7 +90,7 @@ fn refusal(error: app_directory::Error) -> Error {
         E::OnDeviceOnly(_) => 403,
         E::SignIn(_) | E::Unauthorized(_) => 409,
         E::Invalid(_) | E::Refused(_) => 422,
-        E::Unreachable(_) | E::Timeout(_) | E::TooLarge(_) | E::Redirected(_) | E::Answer { .. } => 502,
+        E::Unreachable(_) | E::Timeout(_) | E::TooLarge(_) | E::Redirected(_) | E::Answer { .. } | E::Unread(_) => 502,
         E::Storage(_) => 500,
     };
     Error::new(status, error.to_string())
@@ -741,6 +741,7 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
         }
     };
     let mut who = None;
+    let mut never_left = false;
     let call = async {
         allowed(&ctx, &hub, &id, &name).await?;
         let now = hub.look(&ctx.actor, &id).await?;
@@ -754,8 +755,15 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
         let reply = hub.apps.call(&ctx.actor, &id, &name, &input).await.map_err(|error| {
             // Without an answer nobody knows what happened.
             use app_directory::Error as E;
+            // Stopped before it was sent, or turned away at the sign-in.
+            never_left = matches!(
+                error,
+                E::Refused(_) | E::Invalid(_) | E::OnDeviceOnly(_) | E::SignIn(_) | E::Unauthorized(_)
+            );
             match error {
-                E::Timeout(_) | E::Unreachable(_) | E::Redirected(_) | E::TooLarge(_) => lost(refusal(error)),
+                E::Timeout(_) | E::Unreachable(_) | E::Redirected(_) | E::TooLarge(_) | E::Unread(_) => {
+                    lost(refusal(error))
+                }
                 other => refusal(other),
             }
         })?;
@@ -773,11 +781,32 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
         () = stop.cancelled() => Err(lost(Error::new(409, DISCONNECTED))),
         done = call => done,
     };
+    if changes && never_left {
+        unsent(&ctx).await;
+    }
     if let Some(who) = who {
-        let outcome = if done.is_ok() { "done" } else { "failed or unknown" };
+        let outcome = match () {
+            () if done.is_ok() => "done",
+            () if never_left => "not sent",
+            () => "failed or unknown",
+        };
         arrived(&ctx, to.clone(), changes, who, outcome).await;
     }
     done
+}
+
+/// The call was stopped before it left, so the job does not list it as sent. The record keeps it.
+async fn unsent(ctx: &ToolContext) {
+    let _ = ctx
+        .edit(move |ctx, job, _| {
+            if let Some(Value::Array(sent)) = job.data.get_mut("sent")
+                && let Some(last) = sent.iter().rposition(|sent| sent["state"] == "started")
+            {
+                sent.remove(last);
+            }
+            ctx.save(job)
+        })
+        .await;
 }
 
 /// The app answered. Without an answer, or once the run has ended, the line stays "started", which

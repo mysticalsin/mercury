@@ -863,10 +863,10 @@ impl Apps {
         }
         let content_type = reply.header(CONTENT_TYPE).to_string();
         let Ok(text) = String::from_utf8(reply.body) else {
-            return refuse(format!(
+            return Err(Error::Unread(format!(
                 "{} answered with a file, which can’t be read as text.",
                 record.connection.name
-            ));
+            )));
         };
         Ok(Answer {
             status: reply.status,
@@ -1534,6 +1534,7 @@ fn quiet(error: Error, secrets: &Secrets) -> Error {
             message: hide(message, secrets),
         },
         Error::Refused(message) => Error::Refused(hide(message, secrets)),
+        Error::Unread(message) => Error::Unread(hide(message, secrets)),
         other => other,
     }
 }

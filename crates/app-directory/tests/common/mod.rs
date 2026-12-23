@@ -646,7 +646,7 @@ async fn mcp(
                     json!({})
                 }
                 "huge" => json!({ "content": [{ "type": "text", "text": "x".repeat(400_000) }] }),
-                "fails" => {
+                "fails" | "create_broken" => {
                     json!({ "content": [{ "type": "text", "text": "no such item" }], "isError": true })
                 }
                 "leaks" => {

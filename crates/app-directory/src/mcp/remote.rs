@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use super::{Era, LEGACY, MODERN, Outcome, message, note, outcome, reply_to};
-use crate::error::{Error, Result, refuse};
+use crate::error::{Error, Result};
 use crate::http::{Body, Http, answer, failure, is_loopback, read, text};
 
 const SESSION: HeaderName = HeaderName::from_static("mcp-session-id");
@@ -240,10 +240,10 @@ impl Remote {
             return Ok((outcome(status, found), session));
         }
         if (200..300).contains(&status) {
-            return refuse(format!(
+            return Err(Error::Unread(format!(
                 "{} did not answer like an MCP server. Check the address.",
                 self.host()
-            ));
+            )));
         }
         let Error::Answer { code, message, .. } = answer(
             self.host(),
