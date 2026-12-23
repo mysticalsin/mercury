@@ -211,7 +211,7 @@ it("adds, removes, moves, resizes and restores widgets and saves the layout for 
   await press("Undo");
   await settle(() => expect(saved().values.layout[1].height).toBe(2));
   await press("Reset layout");
-  await settle(() => expect(names()).toEqual(start));
+  await settle(() => expect(names()).toEqual([...start, "Ask"]));
   await press(/Done/);
 });
 
@@ -222,7 +222,7 @@ it("shows empty Needs you, Working now and Handled, then running work and receip
   expect(widget("Working now").querySelector("svg")).toBeTruthy();
   expect(widget("Handled")).toHaveTextContent("Nothing handled yet");
   await go("canvas", [job("running", "running"), job("done", "completed")]);
-  expect(widget("Working now")).toHaveTextContent("Mercury · running");
+  expect(widget("Working now")).toHaveTextContent("Mercury · Working");
   expect(widget("Working now")).toHaveTextContent("running prompt");
   await click(within(widget("Handled")).getByRole("button", { name: /done prompt/ }));
   await waitFor(() => expect(dialog().getByRole("heading", { name: "Run receipt" })).toBeInTheDocument());
@@ -726,7 +726,7 @@ it("offers every to-do choice, Clear all, Check now and the handled and deferred
   expect(widget("Needs you")).toHaveTextContent("A promise is past due");
   await click(q('[data-cmd="task-options"]'));
   expect(screen.getAllByRole("menuitem").map(text)).toEqual(["Mark done", "Remind me tomorrow", "Next week",
-    "Dismiss", "Delegate with instructions", "Edit to-do", "Open in chat"]);
+    "Dismiss", "Delegate with instructions", "Pin to the top", "Edit to-do", "Open in chat"]);
   await click(screen.getByRole("menuitem", { name: "Next week" }));
   await waitFor(() => expect(posted[0]?.[1]).toMatchObject({ id: "Call Ada", choice: "week" }));
   const menu = async (name: RegExp) => {

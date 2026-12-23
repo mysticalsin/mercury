@@ -58,7 +58,7 @@ pub fn offered(ctx: &Ctx, job: &Entry, agent: &Entry) -> Result<Vec<Tool>> {
     for list in module::all().filter_map(|m| m.tools) {
         found.extend(list(ctx, agent, job)?);
     }
-    let mut names = HashSet::from([ASK_USER.to_string()]);
+    let mut names = HashSet::from([ASK_USER.to_string(), SLEEP.to_string()]);
     found.retain(|tool| {
         !matches!(verdict(job.text("permission"), tool.spec.risk), Verdict::Refuse(_))
             && names.insert(tool.spec.name.clone())

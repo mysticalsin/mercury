@@ -90,3 +90,9 @@
 @container canvas (max-width:950px){.widget {grid-column:span 6}.widget[data-widget="Today"],.widget[data-widget="Brain"]{grid-column:span 12}.widget[data-widget="Today"]{margin-bottom:0}}
 @container canvas (max-width:610px){.widget{grid-column:span 12}.greetings h1{font-size:1.5rem}.counters{gap:6px}.counters button{font-size:.86rem}.greetings{height:80px}}
 @media(max-width:720px){.canvas-body{padding:16px}.canvas .page-title .quieter{display:none}.page-title{padding:0 10px;gap:4px}.canvas .page-title .quiet{display:none}}
+.needs-first{padding:2px 0 6px}.needs-first>small{display:block;padding:0 8px 4px;color:var(--muted)}
+.needs-first .ticket{box-shadow:inset 0 0 0 1px var(--accent)}
+.needs-later>summary{padding:8px;color:var(--muted);cursor:pointer}
+.attention-tickets .ranked-row+.ranked-row,.needs-first+.ranked-row{margin-top:5px}
+.ranked-row>.ticket{min-width:0;flex:1}
+.canvas-ask>.flex{gap:8px}.canvas-ask>small,.canvas-ask>.bubble{display:block;margin-top:8px}

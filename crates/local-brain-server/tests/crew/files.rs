@@ -127,6 +127,30 @@ async fn schedules_offer_a_calendar_and_their_skipped_times() {
 }
 
 #[tokio::test]
+async fn a_calendar_address_needs_no_sign_in_and_stops_working_when_reset() {
+    let case = Case::new();
+    let (me, wid) = case.studio().await;
+    let agents = case.open(&wid, OWNER, |ctx| ctx.all("agent"));
+    let lead = agents.iter().find(|agent| agent.has("lead")).unwrap();
+    let plan = json!({"agent": lead.id, "name": "Rounds", "prompt": "/today", "frequency": "Daily", "at": "09:00"});
+    me.act(&wid, "schedule.save", plan).await;
+    let address = me.act(&wid, "calendar.link", json!({})).await["path"].as_str().unwrap().to_string();
+    // What a calendar app sends: no token and no cookie.
+    let open = |path: &str| reqwest::get(format!("{}{path}", me.base));
+    let reply = open(&address).await.unwrap();
+    assert_eq!(reply.status(), 200);
+    assert!(reply.text().await.unwrap().contains("SUMMARY:Rounds"));
+    let shown = me.get(&format!("/api/w/{wid}")).await.to_string();
+    let secret = address.trim_start_matches("/calendar/").trim_end_matches(".ics");
+    assert!(!shown.contains(secret) && !shown.contains("\"digest\""), "the secret is not kept or shown");
+    let again = me.act(&wid, "calendar.link", json!({})).await["path"].as_str().unwrap().to_string();
+    assert_eq!(open(&address).await.unwrap().status(), 404);
+    assert_eq!(open(&again).await.unwrap().status(), 200);
+    me.act(&wid, "calendar.off", json!({})).await;
+    assert_eq!(open(&again).await.unwrap().status(), 404);
+}
+
+#[tokio::test]
 async fn brain_uploads_work_as_the_interface_sends_them() {
     let case = Case::new();
     let (me, wid) = case.studio().await;

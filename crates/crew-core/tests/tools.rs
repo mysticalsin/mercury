@@ -156,7 +156,7 @@ fn read_only_agents_are_never_offered_a_write_and_cannot_force_one() {
     script(&c, vec![uses(&[page("Plan")]), Reply::Text("I may only read.")]);
     let job = c.settle(&c.send("Write a plan"));
     assert_eq!(job.text("status"), "completed");
-    assert_eq!(offered(&requests(&c)[0]), ["search_brain", "list_files", "read_file", "look_around", "ask_user"]);
+    assert_eq!(offered(&requests(&c)[0]), ["search_brain", "list_files", "read_file", "look_around", "ask_user", "sleep"]);
     assert!(results(&c)[0].1);
     assert!(c.items("artifact").is_empty());
 }
@@ -178,7 +178,7 @@ fn just_do_it_saves_without_a_card_and_never_overwrites() {
 fn a_switched_off_ability_and_a_feature_that_reads_the_reply_get_no_tools() {
     let c = connected(json!({"tools": ["Memory"]}));
     c.settle(&c.send("Hello"));
-    assert_eq!(offered(&requests(&c)[0]), ["remember", "ask_user"]);
+    assert_eq!(offered(&requests(&c)[0]), ["remember", "ask_user", "sleep"]);
     c.change(&c.lead, json!({"tools": []}));
     c.settle(&c.send("Hello"));
     let last = requests(&c).pop().unwrap();

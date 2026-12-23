@@ -1,21 +1,28 @@
 import {days} from './schedule-language.js'
 import {api} from './api.js'
 import {observeRequests,requestCard} from './decisions.js'
-import {action,get,mine,all,afterDraw,path,needsAction} from './state.js'
+import {action,get,mine,all,afterDraw,path,needsAction,asleep} from './state.js'
+import {sleepCard,sleepText} from './sleeping.js'
 import {icon,face} from './icons.js'
 import {$,on,fire,h,ib,button,row,dialog,dismiss,date,clock,disabled,rev,toast,confirmAction} from './ui.js'
 
 export const when=stamp=>stamp?date(stamp,{month:'short',day:'numeric'})+' · '+clock(stamp):'—'
 const busy=run=>run.status==='queued'||run.status==='running'
-const history=id=>all('job').filter(j=>j.schedule===id&&!j.parentJob).reverse()
+// One set of words for how a schedule is doing, wherever it is shown.
 function latestState(item,runs){
-  if(!item.enabled)return 'Off'
-  if(runs.some(busy))return 'Working'
-  if(runs.some(needsAction))return 'Needs you'
-  if(item.reason)return 'Skipped'
+  if(runs.some(run=>run.status==='running')||item.looking)return 'Working'
+  if(runs.some(run=>run.status==='queued'))return 'Waiting for this Mac'
+  const sleeping=runs.find(asleep)
+  if(sleeping)return sleepText(sleeping)
+  if(runs.some(needsAction))return 'Waiting for you'
+  if(!item.enabled)return item.frequency==='Once'&&!item.next?'Finished':'Paused'
   const last=get(item.last)
-  return ({failed:'Stuck',waiting:'Waiting'})[last?.status]||'Scheduled'
+  if(last?.status==='failed')return 'Stuck'
+  if(missed(item))return 'Missed while the Mac was off'
+  return item.next?'Next run at '+when(item.next):'Finished'
 }
+const missed=item=>item.enabled&&item.reason==='Mercury was closed.'
+const history=id=>all('job').filter(j=>j.schedule===id&&!j.parentJob).reverse()
 export const scheduleState=item=>latestState(item,history(item.id))
 
 export function cadence(item) {
@@ -40,13 +47,14 @@ export function scheduleRow(item){
   const owned=mine(item)
   return `<div class="schedule-row">${button(body,'schedule',item.id,'fill')}
     ${owned&&recent?.status==='failed'?button('Retry','retry-scheduled',recent.id,'btn'):''}
+    ${owned&&missed(item)?button('Run now','schedule-run',item.id,'btn'):''}
     ${owned&&!item.room?toggle('Enable '+item.name,item.id,'rail-toggle',item.enabled):''}</div>`
 }
 
 function recentRuns(item,runs){
   const links=runs.slice(0,30).map(j=>{
     const stamp=j.scheduledFor||j.created
-    const cmd=busy(j)?'job':j.status==='waiting'&&needsAction(j)?'review-scheduled':'receipt'
+    const cmd=busy(j)||asleep(j)?'job':j.status==='waiting'&&needsAction(j)?'review-scheduled':'receipt'
     return {stamp,html:row('ReceiptText',when(stamp),cmd,j.id,`<small>${h(j.trigger==='Run now'?'Manual':j.trigger||'Scheduled')} · ${h(j.status)}</small>`)}
   })
   for(const gap of item.gaps||[]){
@@ -66,6 +74,9 @@ function attributes(item,agent){
   const rule=item.ask?'Ask me first':agent?.permission||'Agent settings'
   return `<div class="schedule-facts">
     ${detail('When',cadence(item))}${detail('Next run',next)}
+    ${item.summary?'':detail('Looks first at',item.look?(item.sources||[]).map(source=>source.address||get(source.id)?.name||
+      (source.kind==='notes'?'Your notes':source.kind==='knowledge'?'Saved knowledge':'Unavailable')).join(', '):'Nothing, every time runs')}
+    ${item.perDay?detail('Runs a day at most',item.perDay):''}
     ${detail('Where','Local server')}${detail('Owner',item.owner)}
     ${detail('Who sees it',audience)}
     ${item.leadJob?detail('Each time','Starts a job in the room for its lead, on your behalf') : ''}
@@ -91,14 +102,15 @@ function show(id,focus){
   const item=get(id)
   if(!item)return toast('This schedule is unavailable.',true)
   const agent=get(item.agent),runs=history(id)
-  const pending=runs.filter(j=>j.status==='waiting')
+  const pending=runs.filter(j=>j.status==='waiting'&&!asleep(j))
+  const sleeping=runs.filter(asleep)
   const panel=dialog(item.name,`<div class="line" data-schedule="${id}"><span class="flex">
       ${agent?face(agent,24)+h(agent.name):item.summary?'Shared schedule':'Unavailable agent'}</span>
       <span class="pill">${latestState(item,runs)}</span></div>
     <p class="prewrap">${h(item.prompt)}</p>
     ${item.reason?`<p class="dialog-hint">${h(item.reason)}</p>`:''}
     ${mine(item)?controls(item,runs):''}
-    ${pending.map(j=>requestCard(j)).join('')}
+    ${pending.map(j=>requestCard(j)).join('')}${sleeping.map(sleepCard).join('')}
     ${attributes(item,agent)}
     ${item.summary?'<p class="dialog-hint">The chat, results and run history are private to the owner.</p>':
       `<hr><h3>Recent runs</h3><div>${recentRuns(item,runs)}</div>`}`,

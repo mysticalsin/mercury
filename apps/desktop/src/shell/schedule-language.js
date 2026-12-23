@@ -63,3 +63,44 @@ export function changeRequest(text){
   return {name:change[1],change:change[2].trim()}
 }
 export const isScheduledAsk=text=>/^Set up a schedule to /i.test(text)||!!changeRequest(text)||!!parseSchedule(text)
+
+const escaped=text=>text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
+const names=(sentence,name)=>!!name&&new RegExp('(^|[^\\p{L}\\p{N}])'+escaped(name)+'($|[^\\p{L}\\p{N}])','iu').test(sentence)
+/** Runs a time table can start in one day. */
+export const runsADay=plan=>plan.frequency!=='Hourly'?1:
+  Math.max(0,Math.floor((plan.endHour-Number(plan.at.slice(0,2)))/plan.interval))+1
+
+/** A whole schedule from one sentence, each part with the reason for it. Every part can be changed. */
+export function propose(sentence,{agent,agents,models,folders,zone}){
+  const text=sentence.trim().replace(/^Set up a schedule to /i,'')
+  const start=parseSchedule(text), found=start?{settings:start.settings,task:start.prompt}:findSchedule(text)
+  const task=(found?.task||text).trim()
+  const timing={frequency:'Daily',at:'07:00',interval:1,endHour:20,...found?.settings}
+  const named=agents.find(a=>!a.lead&&names(text,a.name))
+  const worker=named||agent
+  const model=models.find(name=>names(text,name)||names(text,name.split(' · ')[1]))||''
+  const address=text.match(/https?:\/\/[^\s,;]+[^\s,;.!?)]/i)?.[0]
+  const folder=folders.find(f=>names(text,f.name))
+  const sources=[...address?[{kind:'page',address}]:[],...folder?[{kind:'folder',id:folder.id}]:[],
+    ...names(text,'notes')?[{kind:'notes'}]:[],...names(text,'knowledge')?[{kind:'knowledge'}]:[]]
+  const news=/\b(new|news|changes?|changed|updates?|updated|since)\b/i.test(text)
+  const look=news&&!!sources.length&&timing.frequency!=='Once'
+  const ask=/\b(ask( me)? (first|before)|check with me|my (approval|yes))\b/i.test(text)
+  const values={...timing,name:task.split(/\s+/).slice(0,7).join(' ').replace(/[.,;:!?]+$/,'').slice(0,80),prompt:task,
+    agent:worker.id,model,look,sources,ask,perDay:runsADay(timing),zone}
+  const used=model||worker.model
+  const why=[
+    ['Name',values.name,'The first words of the task.'],
+    ['Instructions',task,found?'Your sentence without the time.':'Your sentence as written.'],
+    ['Time',timing.frequency+' at '+timing.at+', '+zone,found?'The time you wrote, in your time zone.':'You named no time, so this is a starting point.'],
+    ['Agent',worker.name,named?'You named it.':'The agent you are setting this up with.'],
+    ['Model',used,model?'You named it.':'The agent’s own, as you named no other.'],
+    ['Look first',look?'On':'Off',look?'You asked about what is new, and named where to look.':
+      news?'Name a page, a folder, notes or knowledge to look at.':'Every time runs.'],
+    ['Asks first',ask?'Always':worker.permission,ask?'You asked to be asked.':'No looser than the agent.'],
+    ['Runs a day',String(values.perDay),'As many as the time asks for, and no more.'],
+    ['Cost',used==='Local tools'?'No model charge':'Cost not known',
+      used==='Local tools'?'Local tools ask no model.':'Mercury has no price list for this model.'],
+  ]
+  return {values,why}
+}

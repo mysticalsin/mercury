@@ -3,13 +3,14 @@ import {todayTimeline} from './timeline.js'
 import {s,all,runs,waiting,get,draw,preference,active,deferred} from './state.js'
 import {dayKey,local} from './time.js'
 import {health} from './websites.js'
-import {scheduleState,when} from './schedules.js'
+import {scheduleState} from './schedules.js'
 import {working,frame} from './shell.js'
 import {face,icon} from './icons.js'
+import {askWidget} from './canvas-ask.js'
 import {$,on,guard,h,button,ib,row,empty,menu,dialog,disabled} from './ui.js'
 
 const defaults=[
-  ['Needs you',5,2],['Working now',4,2],['Handled',3,1],['Site health',3,1],['Today',12,1],['Schedules',5,1],['Brain',7,1]
+  ['Needs you',5,2],['Working now',4,2],['Handled',3,1],['Site health',3,1],['Today',12,1],['Schedules',5,1],['Brain',7,1],['Ask',12,1]
 ].map(([name,width,height])=>({name,width,height}))
 const layout=()=>s.ws.member.layout
 const editing=()=>!!s.filters.customize
@@ -44,7 +45,7 @@ function schedules(){
     <div class="fill"><p>Brief me every morning at 7 AM</p><small>local activity · decisions · schedules</small></div>
     ${button('Add','daily-brief','','btn')}</div>`
   return title('Schedules',list.length?ib('Plus','New schedule','schedule-new'):'')+
-    `<div class="tickets">${list.length?list.map(i=>button(`${i.summary?icon('UsersRound',20):face(get(i.agent),24)}<span class="fill"><strong>${h(i.name)}</strong><small>${h(scheduleState(i))} · ${when(i.next)}</small></span>${icon('ChevronRight')}`,'schedule',i.id,'ticket')).join(''):suggestion}</div>`
+    `<div class="tickets">${list.length?list.map(i=>button(`${i.summary?icon('UsersRound',20):face(get(i.agent),24)}<span class="fill"><strong>${h(i.name)}</strong><small>${h(scheduleState(i))}</small></span>${icon('ChevronRight')}`,'schedule',i.id,'ticket')).join(''):suggestion}</div>`
 }
 function brain(){
   const known=all('knowledge').filter(k=>k.state==='approved'&&get(k.source)?.enabled)
@@ -62,6 +63,7 @@ function widgetContent(name){
     case 'Today':return todayTimeline(title,ticket)
     case 'Schedules':return schedules()
     case 'Brain':return brain()
+    case 'Ask':return askWidget(title)
   }
 }
 function widget(w,index){

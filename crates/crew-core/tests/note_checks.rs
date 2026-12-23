@@ -1,4 +1,4 @@
-//! Weekly checks of personal notes against newer account facts.
+//! Daily checks of personal notes against newer account facts.
 
 mod jobs_base;
 
@@ -127,21 +127,27 @@ fn hidden_duplicate_disabled_or_replaced_facts_are_never_applied() {
 }
 
 #[test]
-fn a_discarded_check_stays_away_and_at_most_three_arrive_each_week() {
+fn a_discarded_check_stays_away_and_at_most_three_arrive_a_day_two_hours_apart() {
     let c = setup();
     for i in 0..5 {
         c.add_as(OWNER, json!({"title": format!("Reminder {i}")}));
     }
     c.account(json!({}));
-    let first = c.checks(OWNER);
-    assert_eq!(first.len(), 3);
-    for check in &first {
-        c.decide(OWNER, check, "discard").unwrap();
+    // One question at a time, and the next no sooner than two hours later.
+    let mut first = Vec::new();
+    for _ in 0..3 {
+        let found = c.checks(OWNER);
+        assert_eq!(found.len(), 1);
+        c.decide(OWNER, &found[0], "discard").unwrap();
+        first.extend(found);
+        c.clock.set(c.clock.get() + 2 * 3_600_000 - 1);
+        assert!(c.checks(OWNER).is_empty());
+        c.clock.set(c.clock.get() + 1);
     }
-    assert!(c.checks(OWNER).is_empty());
-    c.clock.set(c.clock.get() + note_checks::WEEK - 1);
-    assert!(c.checks(OWNER).is_empty());
-    c.clock.set(c.clock.get() + 1);
+    assert!(c.checks(OWNER).is_empty(), "a fourth within a day");
+    c.clock.set(c.clock.get() + note_checks::DAY);
+    assert_eq!(c.checks(OWNER).len(), 1);
+    c.clock.set(c.clock.get() + 2 * 3_600_000);
     let second = c.checks(OWNER);
     assert_eq!(second.len(), 2);
     assert!(second.iter().all(|s| first.iter().all(|f| f["note"] != s["note"])));

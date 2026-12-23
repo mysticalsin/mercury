@@ -136,12 +136,15 @@ fn select(db: &Connection, config: &Arc<Config>, stamp: i64) -> Result<Option<Ta
         db.query_row(sql, params![at], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
             .optional()
     };
-    const SCHEDULE: &str = "SELECT id,workspace,owner FROM entries WHERE kind='schedule' \
-        AND json_extract(data,'$.looking')>?1 ORDER BY json_extract(data,'$.looking') LIMIT 1";
-    const SLEEPER: &str = "SELECT id,workspace,owner FROM entries WHERE kind='job' \
-        AND json_extract(data,'$.status')='waiting' AND json_extract(data,'$.wait')='sleep' \
-        AND json_extract(data,'$.sleep.on')='page' AND json_extract(data,'$.sleep.checked')<=?1 \
-        ORDER BY json_extract(data,'$.sleep.checked') LIMIT 1";
+    // An owner who is no longer a member has nothing looked at.
+    const SCHEDULE: &str = "SELECT e.id,e.workspace,e.owner FROM entries e JOIN members m \
+        ON m.workspace=e.workspace AND m.address=e.owner WHERE e.kind='schedule' \
+        AND json_extract(e.data,'$.looking')>?1 ORDER BY json_extract(e.data,'$.looking') LIMIT 1";
+    const SLEEPER: &str = "SELECT e.id,e.workspace,e.owner FROM entries e JOIN members m \
+        ON m.workspace=e.workspace AND m.address=e.owner WHERE e.kind='job' \
+        AND json_extract(e.data,'$.status')='waiting' AND json_extract(e.data,'$.wait')='sleep' \
+        AND json_extract(e.data,'$.sleep.on')='page' AND json_extract(e.data,'$.sleep.checked')<=?1 \
+        ORDER BY json_extract(e.data,'$.sleep.checked') LIMIT 1";
     if let Some((id, workspace, actor)) = found(SCHEDULE, 0)? {
         let ctx = Ctx::new(db, &workspace, &actor, config)?;
         let item = ctx.own(&id, "schedule")?;

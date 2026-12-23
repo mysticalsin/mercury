@@ -51,7 +51,7 @@ pub(crate) fn tool() -> ToolSpec {
             "properties": {
                 "on": {"type": "string", "enum": ["date", "reply", "page", "folder", "file"]},
                 "until": text("A date such as 2027-01-31 or a time such as 2027-01-31T09:00:00+01:00. Needed for date; otherwise the latest time to wake."),
-                "target": text("The page address, the folder's name or the file id to watch."),
+                "target": text("The page address as the person wrote it, the folder's name or the file id to watch."),
             },
             "required": ["on"],
         }),
@@ -75,8 +75,13 @@ fn plan(ctx: &Ctx, job: &Entry, input: &Value) -> Result<(Value, String)> {
         NaiveDate::parse_from_str(until, "%Y-%m-%d").ok().map(|day| todos::stamp(day, 9, zone))
     });
     valid(until.is_empty() || named.is_some_and(|at| at > stamp), "until must be a later date or time.")?;
-    let until = named.unwrap_or(stamp + LONGEST);
-    valid(until <= stamp + LONGEST, "A run can sleep for at most 31 days.")?;
+    // All the sleeps of one run count together.
+    let last = match job.int("firstSlept") {
+        0 => stamp + LONGEST,
+        first => first + LONGEST,
+    };
+    let until = named.unwrap_or(last);
+    valid(until <= last && last > stamp, "A run can sleep for at most 31 days.")?;
     let mut sleep = json!({"on": on, "until": until, "since": stamp, "target": target, "seen": "", "checked": 0});
     let title = match on {
         "date" => {
@@ -86,6 +91,11 @@ fn plan(ctx: &Ctx, job: &Entry, input: &Value) -> Result<(Value, String)> {
         "reply" => "Sleeps until you write in this chat".to_string(),
         "page" => {
             web::checked_origin(ctx.config, target)?;
+            // Reading an address sends it, so it must be one the person wrote, never one made up here.
+            let written = job.text("prompt").split_whitespace().any(|word| {
+                word.trim_matches(|c: char| "\"'()<>[],;".contains(c)).trim_end_matches(['.', '!', '?', ':']) == target
+            });
+            valid(written, "Only a page whose address the person wrote in the request can be watched.")?;
             format!("Sleeps until this page changes: {target}")
         }
         "folder" => {
@@ -120,6 +130,9 @@ pub(crate) fn begin(ctx: &Ctx, job: &mut Entry, input: &Value) -> Result<()> {
     });
     ctx.config.partial.lock().expect("partial").remove(&job.id);
     job.remove("partial");
+    if job.int("firstSlept") == 0 && sleep.get("failed").is_none() {
+        job.set("firstSlept", now());
+    }
     job.set("sleep", sleep).set("status", "waiting").set("wait", "sleep").set("question", title.as_str());
     jobs::step(job, &title, "Sleep");
     ctx.save(job)
