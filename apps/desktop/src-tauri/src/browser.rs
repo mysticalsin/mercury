@@ -3,6 +3,7 @@
 use std::net::Ipv4Addr;
 #[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
+use std::time::Duration;
 
 use guard::net::is_blocked_ssrf_ip;
 use tauri::webview::{NewWindowResponse, PermissionResponse};
@@ -39,6 +40,47 @@ fn allowed(url: &Url) -> bool {
         "blob" => Url::parse(url.path()).is_ok_and(|maker| website(&maker)),
         _ => website(url),
     }
+}
+
+/// Read at every page: the person or the organisation may have switched it on since the window opened.
+/// A window follows links, so it cannot be allowed for one address only.
+pub fn switched_off() -> bool {
+    guard::policy::on_device_only(Some(&local_brain_server::crew::launch::default_vault()))
+}
+
+/// Why there is no window, and what to do about it.
+pub fn refusal() -> String {
+    let vault = local_brain_server::crew::launch::default_vault();
+    let way = if guard::policy::Policy::current(Some(&vault)).on_device_only {
+        "Your organisation set this. Open the page in your own browser.".to_string()
+    } else {
+        format!("Open the page in your own browser, or {}.", guard::policy::SWITCH)
+    };
+    format!("On-device only is on, so agent browser windows are off. {way}")
+}
+
+/// What a window may show. With on-device only on, nothing but an empty page.
+fn may_show(url: &Url, off: bool) -> bool {
+    allowed(url) && (!off || url.scheme() == "about")
+}
+
+/// A page that is already open can load more without navigating, so its window is closed.
+pub fn close_when_switched_off(app: AppHandle) {
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let mut open = app.webview_windows();
+            open.retain(|label, _| label.starts_with("web-"));
+            if open.is_empty() || !switched_off() {
+                continue;
+            }
+            for window in open.into_values() {
+                if let Err(error) = window.destroy() {
+                    tracing::warn!("an agent browser window did not close: {error}");
+                }
+            }
+        }
+    });
 }
 
 fn parse(url: &str) -> Result<Url, String> {
@@ -80,10 +122,10 @@ pub fn open(app: &AppHandle, agent: Uuid, url: Url) -> Result<(), String> {
         .content_protected(crate::windows::hidden_from_sharing(app))
         .inner_size(1120.0, 780.0)
         .min_inner_size(480.0, 360.0)
-        .on_navigation(allowed)
+        .on_navigation(|url| may_show(url, switched_off()))
         .on_new_window(move |url, _| {
             // One window per agent, so a link that wants its own replaces the page.
-            if let Some(window) = handle.get_webview_window(&opener).filter(|_| allowed(&url)) {
+            if let Some(window) = handle.get_webview_window(&opener).filter(|_| may_show(&url, switched_off())) {
                 let _ = window.navigate(url);
             }
             NewWindowResponse::Deny
@@ -160,6 +202,17 @@ mod tests {
         for url in ["blob:http://127.0.0.1:47200/6f1c", "blob:null/6f1c", "about:config", "data:text/html,hi", "file:///etc/passwd"] {
             assert!(!shown(url), "{url}");
         }
+    }
+
+    #[test]
+    fn on_device_only_stops_every_page_on_the_way() {
+        let shown = |url: &str, off: bool| may_show(&Url::parse(url).unwrap(), off);
+        assert!(shown("https://example.com/", false));
+        for url in ["https://example.com/", "blob:https://example.com/6f1c"] {
+            assert!(!shown(url, true), "{url}");
+        }
+        assert!(shown("about:blank", true));
+        assert!(!shown("http://127.0.0.1:47200/", false));
     }
 
     #[tokio::test]

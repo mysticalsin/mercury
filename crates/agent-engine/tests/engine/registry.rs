@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use agent_engine::registry::{Kind, ProviderInput, Registry, State};
 use agent_engine::*;
+use guard::policy::{Policy, set_for_test};
 use serde_json::json;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
@@ -369,4 +370,55 @@ async fn saving_the_form_does_not_approve_an_address_from_the_file() {
     let confirmed = ProviderInput { confirm: Some(other.into()), key: Some(KEY.into()), ..change("custom") };
     assert!(registry.save(confirmed).await.unwrap().approved);
     assert!(registry.provider("Custom · m").is_ok());
+}
+
+fn allow_only(setup: &Setup, providers: &[&str]) {
+    let allowed_providers = Some(providers.iter().map(|name| (*name).to_owned()).collect());
+    set_for_test(setup.dir.path(), Policy { allowed_providers, ..Policy::default() });
+}
+
+#[tokio::test]
+async fn a_listed_provider_goes_only_to_its_own_address() {
+    let setup = Setup::new(false);
+    let registry = setup.open();
+    allow_only(&setup, &["openai", "ollama"]);
+    let moved = registry.save(add(Kind::OpenAi, "http://127.0.0.1:1/v1", Some(KEY))).await;
+    assert!(moved.as_ref().is_err_and(|why| why.contains("another address")), "{moved:?}");
+    let remote = ProviderInput { endpoint: Some("https://1.1.1.1".into()), ..change("ollama") };
+    let moved = registry.save(remote).await;
+    assert!(moved.as_ref().is_err_and(|why| why.contains("another address")), "{moved:?}");
+    // A local kind may use any port of this computer.
+    let port = ProviderInput { endpoint: Some("http://127.0.0.1:2".into()), ..change("ollama") };
+    registry.save(port).await.unwrap();
+
+    // With custom addresses allowed as well, the kind may point anywhere.
+    allow_only(&setup, &["openai", "ollama", "custom"]);
+    registry.save(add(Kind::OpenAi, "http://127.0.0.1:1/v1", Some(KEY))).await.unwrap();
+    assert!(registry.provider("OpenAI · m").is_ok());
+    // What was saved before the list got shorter is refused at use.
+    allow_only(&setup, &["openai", "ollama"]);
+    let why = registry.provider("OpenAI · m").err().unwrap().to_string();
+    assert!(why.contains("another address"), "{why}");
+}
+
+#[tokio::test]
+async fn a_cloud_model_of_ollama_is_not_a_local_model() {
+    let mock = Mock::start().await;
+    mock.on("/api/tags", [ok(json!({ "models": [
+        { "name": "m1", "capabilities": ["completion"] },
+        { "name": "big:cloud", "capabilities": ["completion"], "remote_host": "https://ollama.com:443" } ] }).to_string())]);
+    mock.on("/api/show", [ok(json!({ "capabilities": ["completion"], "remote_host": "https://ollama.com:443" }).to_string())]);
+    let setup = Setup::new(false);
+    let registry = setup.open();
+    registry.save(ProviderInput { endpoint: Some(mock.url.clone()), ..change("ollama") }).await.unwrap();
+    registry.save(ProviderInput { enabled: Some(false), ..change("lm-studio") }).await.unwrap();
+    allow_only(&setup, &["ollama"]);
+
+    let labels: Vec<String> = registry.models().await.into_iter().map(|model| model.label).collect();
+    assert_eq!(labels, ["Ollama · m1"]);
+    let (provider, model) = registry.provider("Ollama · big:cloud").unwrap();
+    let request = ChatRequest { model, ..hello() };
+    let refused = provider.stream(&request, &|_| {}, &CancellationToken::new()).await;
+    assert!(matches!(&refused, Err(EngineError::Policy { message }) if message.contains("another address")), "{refused:?}");
+    assert!(mock.seen("/api/chat").is_empty(), "nothing was sent");
 }

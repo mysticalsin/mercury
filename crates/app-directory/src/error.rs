@@ -1,7 +1,7 @@
 /// Refusals and failures the person can read. `Display` never contains a credential.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    #[error("On-device only is on. {0} would receive this request outside your computer.")]
+    #[error("On-device only is on. {0} would receive this request outside your computer. To allow it, {switch}.", switch = guard::policy::SWITCH)]
     OnDeviceOnly(String),
     /// Stopped here, before anything was sent.
     #[error("{0}")]

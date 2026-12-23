@@ -31,7 +31,7 @@ Or double-click **`open-mac.command`** in Finder. That compiles **`Mercury.app`*
 
 ## Architecture (Separate from `mysticalsin/secondary` by Design)
 
-Mercury is intentionally split from `mysticalsin/secondary` (your Cloudflare Workers Enterprise Control Plane) to maintain a strict security boundary between a user's personal Mac data and company Department Brains. They communicate exclusively through the narrow, PAT-authenticated Cloudflare Edge Bridge (`https://secondary-mcp-dev.tony-walteur.workers.dev/bridge/v1/*`).
+Mercury is intentionally split from `mysticalsin/secondary` (your Cloudflare Workers Enterprise Control Plane) to maintain a strict security boundary between a user's personal Mac data and company Department Brains. They communicate exclusively through the narrow, PAT-authenticated Cloudflare Edge Bridge (`/bridge/v1/*` at your company's address).
 
 | Crate / App | Responsibility |
 | :--- | :--- |
@@ -46,9 +46,9 @@ Mercury is intentionally split from `mysticalsin/secondary` (your Cloudflare Wor
 
 ## Connect Mercury to Rain Enterprise on Cloudflare
 
-1. Sign in at `https://secondary-api-dev.tony-walteur.workers.dev/` (Rain Enterprise Second Brain, `mysticalsin/secondary`)
+1. Sign in at your company's address (Rain Enterprise Second Brain)
 2. Click **Connect Mercury -> Generate Mercury Token (30d)** (also available under **Connectors** and **Settings -> Security**)
-3. Open **Mercury -> Enterprise Gateway**, keep `https://secondary-mcp-dev.tony-walteur.workers.dev/bridge`, paste your `sec_pat_...` token, and click **Sign In** (stored in macOS Keychain under `dev.rain.mercury`).
+3. Open **Mercury -> Enterprise Gateway**, enter your company's address, paste your `sec_pat_...` token, and click **Sign In**, then confirm the address (stored in macOS Keychain under `dev.rain.mercury`).
 
 ---
 

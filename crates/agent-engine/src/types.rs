@@ -165,7 +165,7 @@ pub enum EngineError {
     /// Something the organisation does not allow, in its own words.
     #[error("{message}")]
     Policy { message: String },
-    #[error("On-device only is on. {provider} would send this request off your computer.")]
+    #[error("On-device only is on. {provider} would send this request off your computer. Choose a model on this computer, or {switch}.", switch = guard::policy::SWITCH)]
     OnDeviceOnly { provider: String },
     #[error("{provider} is not signed in. Run {command} in Terminal, then try again.")]
     SignIn { provider: String, command: String },

@@ -27,6 +27,7 @@ const catalog = {
   faces: ["star"],
 };
 let available = ["Local tools"];
+const modelMode = "on_device_only";
 const sent: [string, any][] = [];
 const actions = () => sent.map(([name]) => name);
 const body = (name: string) => sent.find(([sentName]) => sentName === name)?.[1];
@@ -88,6 +89,7 @@ beforeAll(async () => {
     if (path === "session") return Response.json(session);
     if (path === "models") return Response.json({ status: "ready", models: available });
     if (path === "health") return Response.json({ workspacePath: "/Users/someone/Mercury" });
+    if (path === "privacy") return Response.json({ modelMode, managed: false });
     if (path === "hover") return Response.json({ enabled: false });
     if (path === "w/studio") return Response.json(structuredClone(workspace));
     if (path === "w/studio/revision") {
@@ -134,6 +136,8 @@ it("says where notes live and what is off before anything is read", async () => 
   for (const name of ["Dictation", "Changing files"]) {
     expect(q(`#dialog [data-off="${name}"] .first-state`)).toHaveTextContent("Off");
   }
+  await waitFor(() => expect(dialog()).toHaveTextContent("agents cannot browse or read websites"));
+  expect(dialog()).toHaveTextContent("Mind, Connections, Models");
   expect(sent).toEqual([]);
 });
 
@@ -240,4 +244,19 @@ it("names the app a first task cannot reach and starts nothing", async () => {
   fireEvent.click(within(q(".first-job")).getByRole("button", { name: "Use prompt" }));
   await waitFor(() => expect(q<HTMLTextAreaElement>(`.composer[data-thread="${"d".repeat(32)}"] textarea`).value).toBe("/collections"));
   expect(sent).toEqual([]);
+});
+
+it("says on the website step that pages cannot be read, and how to change that", async () => {
+  session.capabilities.anySite = true;
+  await firstVisit();
+  next();
+  await step("This computer");
+  next();
+  await step("Your workspace");
+  const url = q<HTMLInputElement>('#dialog input[name="website"]');
+  const read = q<HTMLInputElement>('#dialog input[name="readSite"]');
+  fireEvent.input(url, { target: { value: "https://example.org" } });
+  await waitFor(() => expect(q("#dialog .first-site")).toHaveTextContent("Mind, Connections, Models"));
+  expect(read.disabled).toBe(true);
+  session.capabilities.anySite = false;
 });

@@ -10,14 +10,14 @@ shares them.
 
 ## What "Only use models on this computer" covers
 
-The setting is under Mercury's mind, Connections, Models. It is **on** for a new installation.
+The setting is under Mercury's mind, Connections, Models. It is **on** for a new installation. An organisation can
+hold it on with `onDeviceOnly` ([admin.md](admin.md)), and then nothing below is asked: it is refused.
 
 | While it is on | |
 |---|---|
-| Stopped | Models that are not on this Mac, including the command line programs Claude Code, Codex, Gemini CLI and OpenCode; connected apps, tool servers and programs under Settings, Connections; account sign-ins and syncs |
-| **Not stopped** | Reading public web pages (website watching and agents reading a site), agent browser windows, the department server, model downloads that a person starts, commands an agent runs after a yes, links you open |
-
-To stop everything in the second row, block it at the network.
+| Stopped | Models that are not on this Mac, including Ollama's cloud models and the command line programs Claude Code, Codex, Gemini CLI and OpenCode; connected apps, tool servers and programs under Settings, Connections; account sign-ins and syncs; websites read by agents, `/browse` and schedules; agent browser windows, which are also closed when it is switched on; on a Mac, the network of commands that start afterwards |
+| Asked first, once for each address | What a person does by hand: reading, refreshing or checking a page, downloading a speech or search model, contacting the company server |
+| Not stopped | Links you open in your own browser; what a command or a local server on this Mac passes on by itself |
 
 ## How to block at the network
 
@@ -72,21 +72,21 @@ read. What comes back is saved as notes on this Mac.
 ## Department server
 
 Only after a person signs in under Mercury's mind, Enterprise, with a token. Sent: the token, the notes and meetings
-the person chooses to send, searches of the department's memory, and requests for its skills and lists. Mercury
-accepts only addresses of this form, plus a server on this Mac: `secondary-mcp-{}{site}` for requests and
-`secondary-api-{}{site}` for the sign-in page, where `{site}` is `.tony-walteur.workers.dev`. The screen suggests
-`secondary-mcp-dev.tony-walteur.workers.dev`. Block `*.tony-walteur.workers.dev` to stop it.
+the person chooses to send, searches of the department's memory, and requests for its skills and lists. No address is
+built into Mercury: the person types their company's address, or the organisation sets it with `enterpriseServer`.
+It must use `https`, or be a server on this Mac. Before a token goes to a server that the organisation did not name,
+Mercury shows the address and asks. The sign-in page is `/settings` at the same address.
 
 ## Web pages
 
 | What | Triggered by | Sent | Hosts |
 |---|---|---|---|
 | Reading a public page | A person reading or watching a website, an agent asked to read one, on schedule for watched pages | A GET with the address and the agent name `MercuryLocal/1.0`. No cookies, no sign-in | Any public `https` host |
-| Agent browser window | Opening a page for an agent | What a browser sends | Any public `http` or `https` host. Private and local addresses are refused |
+| Agent browser window (off while on-device only is on) | Opening a page for an agent | What a browser sends | Any public `http` or `https` host. Private and local addresses are refused |
 | Links you open | A click | Your default browser does it | Any |
 
-Addresses typed by a person or built from them appear in the source as `{url}`, `{raw}`, `{value}`, `{host}` and
-`{}.{}`.
+Addresses typed by a person or built from them appear in the source as `{url}`, `{raw}`, `{value}`, `{host}`,
+`{}` and `{}.{}`.
 
 ## Connected apps (Settings, Connections)
 

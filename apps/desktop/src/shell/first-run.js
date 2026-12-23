@@ -106,6 +106,7 @@ function thisComputer(){
   return `<p>Nothing has been read yet. Your notes are ordinary files in <code data-notes>your Mercury folder</code>.</p>
     <p>Chats, agents and settings are also kept on this computer. Mercury has no analytics.</p>
     <p>Words leave this computer only if you use a cloud model, have a website read, connect an app or let an agent browse.</p>
+    <p data-offline hidden></p>
     <div class="first-scroll">
     ${off('Hover','Clicks and types in other apps for you. Only you can turn it on, in Settings, Hover.')}
     ${off('Dictation','Listens only after you press the microphone in a chat, and asks before downloading a speech model.')}
@@ -199,6 +200,14 @@ function bind(box,key){
   if(key==='website'){
     const url=box.elements.website
     const read=box.elements.readSite
+    // While this is on, the pages would be refused after setup, so say it here.
+    let offline=''
+    if(read)api('privacy').then(privacy=>{
+      if(privacy.modelMode!=='on_device_only')return
+      offline=privacy.managed?'Your organisation set on-device only, so its pages cannot be read. Only the link will be saved.':
+        '“Only use models on this computer” is on, so its pages cannot be read yet. Only the link will be saved. To read it later, switch that off under Mind, Connections, Models, then use Add knowledge in Brain.'
+      check()
+    }).catch(()=>{})
     const check=()=>{
       let valid=true
       if(url.value){
@@ -210,10 +219,10 @@ function bind(box,key){
       }
       url.setCustomValidity(valid?'':'Choose a public HTTPS address without sign-in details or parameters.')
       if(!read)return
-      read.disabled=!valid||!enabledSite(url.value)
+      read.disabled=!!offline||!valid||!enabledSite(url.value)
       if(read.disabled)read.checked=false
-      $('[role=status]',box).textContent=read.disabled?'Website reading is disabled for this address. Only the link can be saved.':
-        read.checked?'Your agents can use each page after review.':'Only the link will be saved.'
+      $('[role=status]',box).textContent=offline||(read.disabled?'Website reading is disabled for this address. Only the link can be saved.':
+        read.checked?'Your agents can use each page after review.':'Only the link will be saved.')
     }
     url.oninput=()=>{if(read)read.checked=false;check()}
     if(read)read.onchange=check
@@ -256,6 +265,14 @@ function bind(box,key){
 async function describe(box){
   api('health').then(({workspacePath})=>{
     if(workspacePath)$('[data-notes]',box).textContent=workspacePath
+  }).catch(()=>{})
+  api('privacy').then(privacy=>{
+    if(privacy.modelMode!=='on_device_only')return
+    const out=$('[data-offline]',box)
+    out.textContent='“Only use models on this computer” is on, so agents cannot browse or read websites until you allow it. '+
+      (privacy.managed?'Your organisation set this, and only your administrator can change it.':
+        'A page you open yourself asks you first. You can switch it off after setup, under Mind, Connections, Models.')
+    out.hidden=false
   }).catch(()=>{})
   const hover=await api('hover').catch(()=>null)
   if(hover?.enabled)$('[data-off="Hover"] .first-state',box).textContent='On'

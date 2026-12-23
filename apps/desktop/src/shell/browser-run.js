@@ -3,7 +3,7 @@ import {icon} from './icons.js'
 import {$,on,fire,h,row,button,field,area,dialog,footer,confirmAction,toast} from './ui.js'
 import {ValidationError} from './validation.js'
 import {focusComposer} from './conversation.js'
-import {anyWebsite,enabledSite} from './websites.js'
+import {sayOffline,anyWebsite,enabledSite} from './websites.js'
 
 // Manual history stays window-local. A run stores only the prompt, control
 // state and short excerpts needed for the chat and its receipt.
@@ -45,7 +45,7 @@ on('request-pages',id=>{
   const original=draft(id).text
   const initial=original.startsWith('/browse ')?original.slice(8):original
   const [addresses,...words]=initial.split('|')
-  dialog('Read public pages',`<p class="dialog-hint">List up to six pages on the same public site. The server sends each address to that site. Your search phrase stays here.${thread.room?' Everyone in this room will see your request and the results.':''}</p>
+  sayOffline(dialog('Read public pages',`<p class="dialog-hint">List up to six pages on the same public site. The server sends each address to that site. Your search phrase stays here.${thread.room?' Everyone in this room will see your request and the results.':''}</p>
     <small class="source-url">Enabled · ${sites.length?sites.map(h).join(', '):'any public HTTPS site'}</small>
     ${area('addresses','Website addresses',addresses.trim().split(/\s+/).join('\n'),'required rows="5" autofocus placeholder="One public URL per line" maxlength="12293"')}
     ${field('phrase','Find a phrase (optional)',words.join('|').trim(),'maxlength="160"')}
@@ -66,7 +66,7 @@ on('request-pages',id=>{
       }
       const text='/browse '+urls.join(' ')+(phrase.trim()?' | '+phrase.trim():'')
       requestAnimationFrame(()=>focusComposer(id,'main',text))
-    }})
+    }}))
 })
 
 export function browseProgress(j){

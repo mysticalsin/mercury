@@ -9,6 +9,13 @@ For IT and security teams. Outside addresses are in [outbound.md](outbound.md).
 2. **One person per Mac**, or at least one macOS account per person. Mercury has no password of its own. Whoever uses
    the macOS account, and any program running under it, can read its files.
 
+## What may leave the Mac
+
+"Only use models on this computer" is on for a new installation. While it is on, agents and schedules send nothing to
+another computer, and Mercury asks before each web page, download or company server that a person asks for. An
+organisation can hold it on and limit providers, models, apps, folders and features ([admin.md](admin.md)). What it
+covers exactly is in [outbound.md](outbound.md).
+
 ## What is stored where
 
 Everything is on the Mac, unless a person connects something ([outbound.md](outbound.md)).

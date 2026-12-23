@@ -10,6 +10,9 @@ use std::sync::{Arc, Mutex};
 
 use workspace_core::privacy::load_privacy_settings;
 
+/// Where the person's own setting is, for a refusal to say how to change it.
+pub const SWITCH: &str = "switch off \"Only use models on this computer\" under Mind, Connections, Models";
+
 pub const FILE: &str = "/Library/Managed Preferences/dev.rain.mercury.plist";
 
 const DAMAGED: &str = "Your organisation's Mercury settings cannot be read, so Mercury uses the strictest \
@@ -116,7 +119,10 @@ pub fn outbound(vault: Option<&Path>, address: &str, by_hand: bool) -> Result<()
         return Err(refused(DAMAGED, None));
     }
     if policy.on_device_only {
-        let why = format!("Set by your organisation: on-device only. Nothing was sent to {host}.");
+        let why = format!(
+            "Set by your organisation: on-device only. Nothing was sent to {host}. Only your administrator \
+             can change this."
+        );
         return Err(refused(why, None));
     }
     if by_hand && HAND.try_with(|_| ()).is_ok() {
@@ -126,7 +132,7 @@ pub fn outbound(vault: Option<&Path>, address: &str, by_hand: bool) -> Result<()
         );
     }
     Err(refused(
-        format!("On-device only is on, so nothing was sent to {host}."),
+        format!("On-device only is on, so nothing was sent to {host}. To allow it, {SWITCH}."),
         None,
     ))
 }
@@ -260,6 +266,19 @@ impl Policy {
         self.allow(
             Self::listed(&self.allowed_providers, &[id]),
             &format!("the model provider {id}"),
+        )
+    }
+
+    pub fn any_address(&self) -> bool {
+        Self::listed(&self.allowed_providers, &["custom"])
+    }
+
+    /// A list of providers also says where words may go: to the usual address of a listed kind, or
+    /// to this computer for a local one. `custom` on the list allows any other place.
+    pub fn destination(&self, id: &str, usual: bool) -> Result<(), Refused> {
+        self.allow(
+            usual || self.any_address(),
+            &format!("the model provider {id} at another address, or a cloud model through it,"),
         )
     }
 

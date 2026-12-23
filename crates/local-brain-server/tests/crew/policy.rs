@@ -45,6 +45,8 @@ async fn a_page_is_read_by_hand_only_after_a_yes_to_its_address() {
     let why = unattended.unwrap_err().error;
     assert_eq!(why.status, 403);
     assert!(why.message.starts_with("On-device only is on"), "{}", why.message);
+    // A refusal says how to change it.
+    assert!(why.message.contains("Mind, Connections, Models"), "{}", why.message);
 
     set_for_test(
         vault.path(),

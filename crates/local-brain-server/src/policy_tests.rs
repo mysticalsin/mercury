@@ -185,6 +185,12 @@ async fn the_company_server_is_the_one_named_or_the_one_the_person_confirms() {
         .await,
     );
     assert_eq!(body["ask"], server, "{body}");
+    // One yes answers both, so the question has to say both.
+    let asked = body["detail"].as_str().unwrap();
+    assert!(
+        asked.contains("On-device only is on") && asked.contains("token"),
+        "{asked}"
+    );
 
     set(
         &mercury,
