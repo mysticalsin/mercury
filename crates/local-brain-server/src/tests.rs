@@ -564,8 +564,10 @@ async fn a_lock_that_fails_at_a_late_step_still_clears_the_conversations() {
     // It can be read but not removed, which is found out after the note was written locked.
     flag("uchg");
     let (status, answer) = mercury.ask(Method::POST, &format!("/api/notes/{note}/lock"), json!({ "passphrase": "rain-mac-pass" })).await;
+    let alerts = mercury.get("/api/alerts").await.to_string();
     flag("nouchg");
-    assert!(status >= 400, "{status} {answer}");
+    assert!(status >= 400 && answer.to_string().contains("is locked") && answer.to_string().contains("gate.txt"), "{status} {answer}");
+    assert!(alerts.contains("still readable") && alerts.contains("gate.txt"), "{alerts}");
     assert!(vault.note(&note).unwrap().locked);
     for chat in fs::read_dir(vault.root().join(".rain/chats")).unwrap() {
         let text = fs::read_to_string(chat.unwrap().path()).unwrap();

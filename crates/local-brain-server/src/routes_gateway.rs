@@ -451,6 +451,7 @@ fn alerts_now(app: &AppState, vault: &WorkspaceVault) -> Value {
             connected_mac_count: list_connectors(vault).iter().filter(|c| c.enabled || c.synced_count > 0).count(),
             oauth_errors: &errors.collect::<Vec<_>>(),
             old_key_file: crate::keychain::vault_key_left(vault.root()),
+            unfinished: &vault.unfinished_locks(),
         },
     ))
 }
