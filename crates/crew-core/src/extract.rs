@@ -136,8 +136,22 @@ fn limit(purpose: Purpose, image: bool) -> f64 {
     }
 }
 
+/// Why the Brain cannot read a format, with what to do about it.
+pub fn save_as(format: &str) -> Option<&'static str> {
+    Some(match format {
+        "doc" => "Old Word files are not read. Save it as a .docx file.",
+        "xls" => "Old Excel files are not read. Save it as an .xlsx file.",
+        "ppt" => "Old PowerPoint files are not read. Save it as a .pptx file.",
+        "zip" => "ZIP files are not read. Unzip it and add the documents inside.",
+        _ => return None,
+    })
+}
+
 pub fn inspect(name: &str, data: &[u8], purpose: Purpose) -> Result<Details> {
     let format = extension(&filename(name)?);
+    if let Some(why) = save_as(&format).filter(|_| purpose == Purpose::Brain) {
+        return Err(Error::new(422, why));
+    }
     let image = image_type(&format);
     let limit = limit(purpose, image.is_some());
     valid(!data.is_empty() && data.len() as f64 <= limit * MB, &format!("Choose a nonempty file up to {limit} MB."))?;

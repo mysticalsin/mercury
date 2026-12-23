@@ -105,6 +105,7 @@ impl Flags {
         save_folders.dedup();
         Ok(Config {
             models: RwLock::new(models()),
+            meaning: Some(workspace_core::embed::installed),
             sites: origins(&self.site_origin)?,
             agent_origins: origins(&self.agent_origin)?,
             tool_urls: self.tool_url.iter().map(|url| Ok(endpoint(url)?.into())).collect::<Result<_>>()?,
@@ -196,6 +197,7 @@ impl Mercury {
         let vault = AppState::new(vault, program, format!("http://127.0.0.1:{port}"));
         let config = Config {
             models: RwLock::new(models()),
+            meaning: Some(workspace_core::embed::installed),
             user: workspaces::LOCAL.into(),
             vault: Some(root),
             // Shared, so a switch of vaults reaches the agents together with the privacy setting.

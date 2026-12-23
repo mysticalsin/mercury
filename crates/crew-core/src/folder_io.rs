@@ -107,9 +107,10 @@ fn reason(name: &str, regular: bool, size: u64) -> &'static str {
     if !regular {
         return "Links and special files are skipped.";
     }
+    if let Some(why) = crate::extract::save_as(&ending) {
+        return why;
+    }
     match ending.as_str() {
-        "doc" | "ppt" | "xls" => return "Save an up-to-date Office file.",
-        "zip" => return "Extract archives before choosing files.",
         ending if !EXTENSIONS.contains(&ending) => return "Unsupported format.",
         _ => {}
     }

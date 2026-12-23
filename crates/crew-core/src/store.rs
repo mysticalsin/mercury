@@ -59,6 +59,8 @@ pub struct Config {
     /// no setting, request, import, policy or environment variable reaches it. See
     /// docs/rebuild/CONTRACTS.md for what has to be true before it is switched on.
     pub commands: bool,
+    /// The on-device search model, once it is installed. `None` searches knowledge by words only.
+    pub meaning: Option<fn() -> Option<Arc<workspace_core::embed::Model>>>,
     /// The words each running reply has so far, and when they were last written down.
     pub partial: Mutex<HashMap<String, (String, i64)>>,
 }
