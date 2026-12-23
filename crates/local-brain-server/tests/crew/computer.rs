@@ -34,6 +34,23 @@ async fn folders_and_tool_addresses_are_chosen_by_the_person_at_this_computer() 
 }
 
 #[tokio::test]
+async fn deleting_the_account_drops_what_it_chose_for_agents() {
+    let case = Case::new();
+    let me = case.serve(OWNER).await;
+    let board = tempfile::Builder::new().prefix("board").tempdir().unwrap();
+    let board = board.path().canonicalize().unwrap();
+    let choice = json!({"folders": {"Board": board}, "saveFolders": ["Board"], "toolUrls": ["http://127.0.0.1:8765/mcp"]});
+    me.post("/api/computer", choice).await;
+    let review = me.get("/api/account/removal").await;
+    me.post("/api/account/removal", json!({"email": OWNER, "review": review})).await;
+
+    // A new account at the same address.
+    let next = case.serve(OWNER).await;
+    let chosen = next.get("/api/computer").await;
+    assert_eq!((&chosen["folders"], &chosen["toolUrls"]), (&json!({}), &json!([])));
+}
+
+#[tokio::test]
 async fn private_places_and_other_addresses_cannot_be_chosen() {
     let case = Case::new();
     let me = case.serve(OWNER).await;
