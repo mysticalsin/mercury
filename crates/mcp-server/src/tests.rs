@@ -286,3 +286,43 @@ fn what_an_assistant_adds_starts_automations_once() {
     tool(&vault, Access::Append, "create_task", json!({ "title": "Buy rope" })).unwrap();
     assert_eq!(runs(), 2);
 }
+
+#[test]
+fn a_key_over_its_pace_is_told_when_to_come_back() {
+    let (_dir, vault) = vault();
+    let (_, token) = clients::issue(&vault, "other", "Eager", Access::Read).unwrap();
+    let bearer = format!("Bearer {token}");
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string();
+    let send = || handle_http(&vault, |name| (name == "authorization").then(|| bearer.clone()), ping.as_bytes());
+    for _ in 0..120 {
+        assert_eq!(send().status, 200);
+    }
+    let refused = send();
+    assert_eq!(refused.status, 429);
+    let error = &refused.body.unwrap()["error"];
+    assert!(error["message"].as_str().unwrap().starts_with("Eager has reached 120 requests in a minute"), "{error}");
+    assert!((1..=60).contains(&error["data"]["retryAfterSeconds"].as_u64().unwrap()));
+}
+
+#[test]
+fn a_key_without_my_notes_sees_no_note_and_what_is_read_is_counted() {
+    let (_dir, vault) = vault();
+    let secret = note(&vault, "Harbour", "The boat is red.");
+    let (counted, _) = clients::issue(&vault, "other", "Reader", Access::Read).unwrap();
+    let call = |client: &Client, method: &str, params: Value| handle(&vault, Some(client), &json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params })).body.unwrap();
+    call(&counted, "tools/call", json!({ "name": "search_notes", "arguments": { "query": "boat" } }));
+    call(&counted, "tools/call", json!({ "name": "read_note", "arguments": { "idOrTitle": secret.id } }));
+    call(&counted, "resources/read", json!({ "uri": format!("{NOTE_URI}{}", secret.id) }));
+    let reads = clients::list(&vault).unwrap()[0].reads.clone();
+    let today = reads.values().next().unwrap();
+    assert_eq!((today.get("searches"), today.get("notes")), (Some(&1), Some(&2)));
+    assert!(!std::fs::read_to_string(vault.state_dir().join("clients.json")).unwrap().contains("boat"), "kinds and counts, never text");
+
+    let mut outside = counted;
+    outside.notes = false;
+    assert_eq!(call(&outside, "tools/list", json!({}))["result"]["tools"], json!([]));
+    assert_eq!(call(&outside, "resources/list", json!({}))["result"]["resources"], json!([]));
+    assert!(call(&outside, "resources/read", json!({ "uri": format!("{NOTE_URI}{}", secret.id) }))["error"].is_object());
+    let refused = call(&outside, "tools/call", json!({ "name": "read_note", "arguments": { "idOrTitle": secret.id } }));
+    assert!(refused["result"]["content"][0]["text"].as_str().unwrap().contains("does not cover My notes"), "{refused}");
+}

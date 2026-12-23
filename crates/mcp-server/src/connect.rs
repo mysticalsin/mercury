@@ -11,7 +11,7 @@ use toml_edit::{DocumentMut, Item, Table, value};
 use workspace_core::{WorkspaceVault, write_private};
 
 use crate::TOKEN_VARIABLE;
-use crate::clients::{self, Access, Client};
+use crate::clients::{self, Client, Rights};
 
 const ENTRY: &str = "mercury";
 /// The name earlier versions used.
@@ -264,7 +264,8 @@ pub fn install_client_config(client_id: &str, binary_path: &str, vault_path: &st
     let (mut settings, old) = Settings::read(&path)?;
     let earlier = settings.entry(ENTRY).and_then(|e| clients::find(&vault, &e.token?));
     // Setting it up again keeps the rights a person chose.
-    let (client, token) = clients::issue(&vault, app.id, app.name, earlier.as_ref().map(|c| c.access).unwrap_or_default())?;
+    let rights = earlier.as_ref().map_or_else(|| Rights::notes(Default::default()), |c| Rights { access: c.access, notes: c.notes, brain: c.brain.clone() });
+    let (client, token) = clients::issue_with(&vault, app.id, app.name, rights, earlier.as_ref().map(|c| c.id.as_str()))?;
     settings.set(&Entry { command: binary_path.into(), args: start(vault_path), token: Some(token) });
     let backup = settings.write(&path, old.as_deref()).inspect_err(|_| drop(clients::revoke(&vault, &client.id)))?;
     if let Some(earlier) = earlier {
@@ -310,8 +311,8 @@ pub struct Pasted {
     pub stdio: String,
 }
 
-pub fn connect_other(vault: &WorkspaceVault, name: &str, access: Access, binary_path: &str, http_url: &str) -> Result<Pasted, String> {
-    let (client, token) = clients::issue(vault, "other", name, access)?;
+pub fn connect_other(vault: &WorkspaceVault, kind: &str, name: &str, rights: Rights, binary_path: &str, http_url: &str) -> Result<Pasted, String> {
+    let (client, token) = clients::issue_with(vault, kind, name, rights, None)?;
     let show = |entry: Value| serde_json::to_string_pretty(&json!({ "mcpServers": { ENTRY: entry } })).expect("plain JSON");
     let entry = Entry { command: binary_path.into(), args: start(&vault.root().display().to_string()), token: Some(token.clone()) };
     Ok(Pasted {
@@ -327,6 +328,7 @@ mod tests {
     use tempfile::{TempDir, tempdir};
 
     use super::*;
+    use crate::clients::Access;
 
     const BIN: &str = "/Applications/Mercury.app/Contents/MacOS/mercury";
 
@@ -375,7 +377,7 @@ mod tests {
             let entry = &now["mcpServers"]["mercury"];
             assert_eq!((&entry["type"], &entry["command"], &entry["args"]), (&json!("stdio"), &json!(BIN), &json!(["mcp", "--vault", s.root])));
             let client = clients::check(&s.vault, entry["env"][TOKEN_VARIABLE].as_str().unwrap()).unwrap();
-            assert_eq!((client.kind.as_str(), client.access), (app, Access::Append));
+            assert_eq!((client.kind.as_str(), client.access), (app, Access::Read), "a new key only reads");
         }
     }
 
@@ -470,7 +472,7 @@ mod tests {
     #[test]
     fn other_assistants_get_settings_that_work() {
         let s = setup();
-        let pasted = connect_other(&s.vault, "My script", Access::Read, BIN, "http://127.0.0.1:47200").unwrap();
+        let pasted = connect_other(&s.vault, "other", "My script", Rights::notes(Access::Read), BIN, "http://127.0.0.1:47200").unwrap();
         let http: Value = serde_json::from_str(&pasted.http).unwrap();
         assert_eq!(http["mcpServers"]["mercury"]["url"], "http://127.0.0.1:47200/mcp");
         let header = http["mcpServers"]["mercury"]["headers"]["Authorization"].as_str().unwrap().to_string();

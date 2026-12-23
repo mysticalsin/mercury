@@ -35,6 +35,12 @@ it("tells the app about settings and work, once per change", async () => {
     waiting: [],
     working: [{ id, title: "Mercury · Compare suppliers" }],
     paused: false,
+    notchShown: true,
+    glass: true,
+    icon: "Graphite",
+    dockDisplay: "",
+    notchDisplay: "",
+    notchEvery: false,
   });
   await change(() => {});
   await new Promise((done) => setTimeout(done, 50));

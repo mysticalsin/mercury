@@ -386,6 +386,15 @@ fn load_apps_disk(vault_root: &Path) -> Result<OAuthAppsDisk, String> {
     Ok(workspace_core::files::settings(&vault_root.join(APP_CONFIGS_FILE))?.unwrap_or_default())
 }
 
+/// Whether saving `req` would replace or remove a client secret that is stored.
+pub fn replaces_app_secret(vault_root: &Path, req: &SaveOAuthAppRequest) -> Result<bool, String> {
+    let disk = load_apps_disk(vault_root)?;
+    let family = req.family.trim().to_ascii_lowercase();
+    let stored = disk.families.get(&family).is_some_and(|app| app.client_secret_sealed.is_some());
+    let blank = |value: &Option<String>| value.as_deref().is_none_or(|value| value.trim().is_empty());
+    Ok(stored && (blank(&req.client_id) || !blank(&req.client_secret)))
+}
+
 pub fn load_all_connections(vault_root: &Path) -> Result<HashMap<String, StoredOAuthConnection>, String> {
     Ok(workspace_core::files::settings(&vault_root.join(CONNECTIONS_FILE))?.unwrap_or_default())
 }

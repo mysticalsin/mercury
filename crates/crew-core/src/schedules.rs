@@ -76,6 +76,9 @@ struct Save {
     name: Text<1, 120>,
     prompt: Text<1, 12000>,
     agent: Line,
+    /// Empty means the agent's model.
+    #[serde(default)]
+    model: Line,
     #[serde(default)]
     room: Line,
     #[serde(default = "utc")]
@@ -109,9 +112,6 @@ struct Save {
     lead_job: bool,
     #[serde(default)]
     ask: bool,
-    /// Empty is the agent's own model.
-    #[serde(default)]
-    model: Line,
     /// Before a run, compare `sources` with the last run and skip when nothing is new.
     #[serde(default)]
     look: bool,
@@ -247,18 +247,19 @@ fn save(ctx: &Ctx, p: Save) -> Result<Entry> {
     valid(!p.lead_job || leads, "The room lead changed. Review the current lead before setting up this job.")?;
     check_times(&p)?;
     valid((0..=24).contains(&p.per_day), "Choose up to 24 runs a day.")?;
-    valid(p.model.is_empty() || ctx.config.models().iter().any(|m| m == &*p.model), "Choose an available model.")?;
+    let known = p.model.is_empty() || ctx.config.models().iter().any(|model| *model == *p.model);
+    valid(known, "Choose a model that is available.")?;
     let look = p.look && p.frequency != Frequency::Once;
     if look {
         watch::check(ctx, &p.sources, room.is_some())?;
     }
     let days: BTreeSet<i64> = p.days.iter().copied().collect();
     let mut data = json!({
-        "name": p.name, "prompt": p.prompt, "agent": p.agent, "room": p.room, "zone": p.zone,
+        "name": p.name, "prompt": p.prompt, "agent": p.agent, "model": p.model, "room": p.room, "zone": p.zone,
         "frequency": p.frequency, "at": p.at, "onDate": p.on_date, "interval": p.interval, "endHour": p.end_hour.0,
         "days": days, "monthDay": p.month_day.0, "enabled": p.enabled, "away": p.away,
         "notify": p.notify && room.is_none(), "skipWeekends": p.skip_weekends, "leadJob": p.lead_job, "ask": p.ask,
-        "model": p.model, "look": look, "sources": p.sources, "fullDaily": p.full_daily, "perDay": p.per_day,
+        "look": look, "sources": p.sources, "fullDaily": p.full_daily, "perDay": p.per_day,
     });
     let next = data.as_object().map_or(0, |spec| upcoming(spec, now()));
     valid(next != 0 || !p.enabled, "Choose a future date.")?;
@@ -291,6 +292,45 @@ fn save(ctx: &Ctx, p: Save) -> Result<Entry> {
 /// A new schedule from another feature, checked like one a person saved.
 pub fn create(ctx: &Ctx, data: Value) -> Result<Entry> {
     save(ctx, parse(data)?)
+}
+
+/// A working time offered with a hire, added paused. `time` is `{name, at, days, monthDay, prompt}`
+/// and `ask` is the sentence for an agent with a model.
+pub(crate) fn suggest(ctx: &Ctx, agent: &Entry, time: &Value, zone: &str) -> Result<()> {
+    let modelled = agent.text("model") != crate::jobs::LOCAL;
+    let prompt = if modelled && time["ask"].is_string() { &time["ask"] } else { &time["prompt"] };
+    let mut spec = json!({"agent": agent.id, "zone": zone, "name": time["name"], "at": time["at"],
+        "days": time["days"], "frequency": "Weekdays", "prompt": prompt, "enabled": false});
+    if time["monthDay"].is_i64() {
+        spec["frequency"] = "Monthly".into();
+        spec["monthDay"] = time["monthDay"].clone();
+        spec["days"] = json!([0]);
+    }
+    let mut item = create(ctx, spec)?;
+    item.set("suggested", true);
+    ctx.save(&mut item)
+}
+
+/// The offered times of an agent that are still paused.
+pub(crate) fn suggested(ctx: &Ctx, agent: &str) -> Result<Vec<Entry>> {
+    let mut found = ctx.all("schedule")?;
+    found.retain(|item| item.text("agent") == agent && item.has("suggested") && !item.has("enabled"));
+    Ok(found)
+}
+
+/// The person's yes to the offered times.
+pub(crate) fn start_suggested(ctx: &Ctx, agent: &str, zone: &str) -> Result<()> {
+    valid(zone != "Automatic", "Choose a time zone.")?;
+    check_zone(zone)?;
+    for mut item in suggested(ctx, agent)? {
+        item.set("zone", zone);
+        check_target(ctx, &item)?;
+        let next = upcoming(&item.data, now());
+        valid(next != 0, "Choose a future date.")?;
+        item.set("next", next).set("enabled", true).set("reason", "");
+        ctx.save(&mut item)?;
+    }
+    Ok(())
 }
 
 /// Unfinished runs of a schedule.

@@ -9,6 +9,8 @@ export const block=(heading,body,detail='',extra='',cls='',intro='')=>
 export const setting=(label,desc,control='',cls='',glyph='')=>
   `<div class="setting-row ${cls}">${glyph?`<span class="symbol">${icon(glyph)}</span>`:''}<div class="fill"><h4>${h(label)}</h4>${desc?`<p>${h(desc)}</p>`:''}</div>${control}</div>`
 export const muted=(value)=>`<span class="setting-value">${h(value)}</span>`
+/** A value that only an owner or an admin of the workspace may change. */
+export const ownersOnly=value=>`<span class="setting-value">${h(value)} <small>Only an owner or admin can change this</small></span>`
 export const open=(text,cmd,key='',arrow=false)=>button(h(text)+(arrow?icon('ChevronRight',14):''),cmd,key,'quiet')
 export const toggle=(key,label,group='personal')=>{
   const current=s.ws[group][key]

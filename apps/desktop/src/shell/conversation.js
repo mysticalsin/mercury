@@ -1,5 +1,6 @@
 import {liveReply,replying} from './live.js'
 import {invoiceCard,invoiceReference,invoiceCanRetry} from './invoices.js'
+import {stopCard,ring,limitLines,usedUpNote} from './model-card.js'
 import {roomLink} from './room-review.js'
 import {assign,roomTaskCard} from './room-tasks.js'
 import {taskCard} from './todos.js'
@@ -8,6 +9,8 @@ import {saveChoice} from './save-file.js'
 import {isScheduledAsk} from './schedule-language.js'
 import {showThread} from './panes.js'
 import {requestCard} from './decisions.js'
+import {outcomeLines,heldLine,hasStanding} from './appcall.js'
+import {tray} from './tray.js'
 import {waitingToGo,commandCards} from './computer.js'
 import {dayKey} from './time.js'
 import {chatLink} from './reader.js'
@@ -17,7 +20,7 @@ import {signalDraft} from './companion.js'
 import {workCards} from './workflows.js'
 import {suggestion} from './discovery-view.js'
 import {firstCard} from './first-run.js'
-import {proposalCard,setupCard} from './teams.js'
+import {proposalCard,setupCard,roomIntro} from './teams.js'
 import {activeSkill,slug,selectedSkill} from './skills.js'
 import {installOptions,availableRecipients,localCommands} from './composer-options.js'
 import {icon,face} from './icons.js'
@@ -127,13 +130,23 @@ function intro(target,thread) {
     <h2>${h(target.name)}</h2><p>${h((isRoom?target.goal:target.purpose)||'A room for your agents and team.')}</p>
     <small>Made by ${mine(target)?'You':h(target.owner)}, ${date(target.created)}</small></div>
     <div class="day">${dayLabel(target.created)}</div>
-    ${isRoom?`<div class="bubble">${h(target.name)} was created with ${target.agents.map(id=>h(get(id)?.name||'a former agent')).join(', ')}.</div>`:
+    ${isRoom?`<div class="bubble">${h(target.name)} was created with ${target.agents.map(id=>h(get(id)?.name||'a former agent')).join(', ')}.</div>${roomIntro(target)}`:
       `<div class="bubble">${h(greeting(target))}</div>`}`
 }
 function steps(j) {
   const open=expanded.get(j.id)??s.ws.personal.steps
   return `<div class="steps">${button(`${j.steps.length} ${j.steps.length===1?'step':'steps'} ${icon('ChevronRight',14)}`,'steps',j.id,'quiet',`aria-expanded="${open}"`)}
-    ${open?`<ol>${j.steps.map(st=>`<li><small>${clock(st.at)}</small> ${st.tool?'· '+h(st.tool)+' · ':''}${h(st.text)}</li>`).join('')}</ol>`:''}</div>`
+    ${open?`<ol>${j.steps.map(st=>`<li><small>${clock(st.at)}</small> ${st.tool?'· '+h(st.tool)+' · ':''}${h(st.text)}${took(st)}${why(j,st)}</li>`).join('')}</ol>`:''}</div>`
+}
+// Only tool calls are timed. A refused step says why, with the way to the agent's permission.
+function took(st){
+  if(st.took===undefined)return ''
+  return ` <small>· took ${st.took<1000?'under a second':Math.round(st.took/1000)+' s'}</small>`
+}
+function why(j,st){
+  const said={limit:'A fixed limit',no:'Your answer',failed:'It did not work'}[st.why]
+  if(!said)return ''
+  return ` <small>· ${said}</small>${st.why!=='failed'&&mine(j)?' '+button('Permission','permission',j.agent,'link'):''}`
 }
 function planLink(j,compact){
   if(!mine(j))return ''
@@ -219,13 +232,16 @@ function runCard(j,kind) {
     ${j.delegatedBy || j.room?`<div class="handoff flex">${face(get(j.agent),18)}${j.delegatedBy?'Delegated to ':''}${h(j.agentName)}</div>`:''}
     ${j.answer?`<div class="bubble">${h(j.asked||j.question)}</div><div class="bubble sent">${h(j.answer)}</div>`:''}
     ${showSteps?steps(j):''}
+    ${j.usedSkills?.length?`<small>Used skill ${h(j.usedSkills.join(', '))}</small>`:''}
     ${running?`<div class="thinking flex" role="status">${face(get(j.agent),18)}<span>${progress(j)}</span>
-      ${mine(j)?ib('Square','Stop','stop',j.id,'',13):''}</div>${liveReply(j.id)}`:''}
+      ${mine(j)?ib('Square','Stop','stop',j.id,'',13):''}</div>
+      ${j.about&&!j.steps.some(st=>st.took!==undefined)?`<small>Starting with ${h(j.about)}</small>`:''}${heldLine(j)}${liveReply(j.id)}`:''}
     ${workCards(j)}
     ${browseProgress(j)}
     ${waitingToGo(j)}${commandCards(j)}
     ${j.status==='waiting'?requestCard(j):''}
-    ${response}
+    ${j.blocked?stopCard(j):response}
+    ${outcomeLines(j)}
     ${invoiceCard(j,compact)}${invoiceReference(j)}
     ${deferred(j)?button('Restore draft','restore-decision',j.id+'|'+j.version,'btn'):''}
     ${plan?'':planLink(j,compact)}
@@ -236,7 +252,7 @@ function runCard(j,kind) {
       ${canReply?button('Thread','job-thread',j.id,'quiet'):''}
       ${j.status==='completed' && canReply && !j.todo && !j.inboxReport && !j.roomRequest && !j.roomLink && !j.toolCall && !j.pageTarget && !j.folderTarget && !['remember','email','correct','forget'].includes(j.proposal?.tool)?button('Hand off','handoff',j.id,'quiet'):''}
       ${j.status==='waiting' && mine(j)?button('Stop','stop',j.id,'quiet'):''}
-      ${!deferred(j) && !j.unconfirmed && !j.replacedBy && invoiceCanRetry(j) && ['failed','denied','cancelled'].includes(j.status) && mine(j)?
+      ${!j.blocked && !deferred(j) && !j.unconfirmed && !j.replacedBy && invoiceCanRetry(j) && ['failed','denied','cancelled'].includes(j.status) && mine(j)?
         (j.toolCall&&get(j.toolCall.id)?.version!==j.toolCall.version?button('Review connections','go','settings/connections','quiet'):
           button(icon('RefreshCw',13)+' Retry','retry-job',j.id,'btn')):''}
       ${j.replacedBy && get(j.replacedBy)?button(j.invoiceRequest&&get(j.replacedBy).invoiceReport?'Latest invoice review':'Replacement request','job',j.replacedBy,'btn'):''}
@@ -271,7 +287,8 @@ function commands(thread) {
   const owner=mine(agent)
   return `${ib('Plus','Add to message','compose-plus',thread.id,'',16)}
     ${button(icon('Shield',14)+h(agent.permission)+icon('ChevronDown',11),'permission',agent.id,'permission-chip',disabled(!owner))}
-    <div class="fill"></div>${button(icon('SquareTerminal',14)+`<span class="clip">${h(thread.model||agent.model)}</span>`+icon('ChevronDown',11),'model','thread|'+thread.id,'model-chip')}
+    <div class="fill"></div>${button(icon('SquareTerminal',14)+`<span class="clip">${h(thread.model||agent.model)}</span>`+ring(thread.model||agent.model)+icon('ChevronDown',11),'model','thread|'+thread.id,'model-chip',
+      limitLines(thread.model||agent.model).length?`data-tip="${h(limitLines(thread.model||agent.model).join('. '))}"`:'')}
     ${voiceButton(thread.id)}`
 }
 export function composer(thread,kind='main'){
@@ -283,6 +300,8 @@ export function composer(thread,kind='main'){
   const chips=[...d.attachments.map(id=>['file',id,get(id)?.name||'Unavailable']),['delegate',d.delegate,get(d.delegate)?.name||'Unavailable agent'],
     ['handoff',d.handoff,'Previous result'],['skill',d.skill,get(d.skill)?.name||d.skill]].filter(([,id])=>id)
   return `<div class="compose-wrap">
+    ${usedUpNote(thread.model||target.model,thread.id)}
+    ${kind==='main'?tray():''}
     <form class="composer ${kind==='main'?'':'mini'}" data-thread="${thread.id}" data-context="${kind}">
       ${chips.length?`<div class="chips flex wrap">${chips.map(([type,key,name])=>button(h(name)+icon('X',12),'remove-chip',thread.id+'|'+type+'|'+key,'btn')).join('')}</div>`:''}
       <textarea rows="1" maxlength="32000" data-focus="msg-${kind}-${thread.id}" placeholder="${h(hint)}" aria-label="${h(hint)}">${h(d.text)}</textarea>
@@ -459,6 +478,7 @@ on('compose-plus',(id,el)=>{
   ${!get(id).room && !draft(id).delegate && mine(a) && a.tools.includes('Drafts') && a.permission!=='Read only'?row('Mail','Prepare email draft','mail-new',id):''}
   ${a.skills.some(activeSkill)?row('WandSparkles','Use a skill','use-skill',id):''}
   ${threadHasWorkflow(id)?row('ListChecks','Run workflow','prefill',id+'|work'):''}
+  ${hasStanding(actorFor(get(id)).id,id)?row('Shield','Allowed in this chat','allowed-here',id):''}
   <hr><small>Local tools</small>${localCommands(a,get(id)).map(([glyph,name,tool])=>row(glyph,name,'prefill',id+'|'+tool)).join('')}`,{above:true,width:240})
 })
 on('prefill',key=>{

@@ -105,7 +105,8 @@ export function shouldNotify(job){
   const level=s.ws.member.notifyAgents[job.agent||job.lead] || s.ws.personal.notify
   if(job.parentJob||paused()||level==='Nothing')return false
   if(needsAction(job))return true
-  if(!mine(job))return false
+  // A schedule that stopped for the same reason as last time was already announced.
+  if(!mine(job)||job.blocked?.repeat)return false
   if(job.schedule){
     const schedule=get(job.schedule)
     if(job.status==='failed')return true
@@ -113,7 +114,7 @@ export function shouldNotify(job){
   }
   return job.status==='failed'||(job.status==='completed' && level==='Everything')
 }
-export const noticeTarget=job=>job.kind==='roomTask'?'room-task':job.kind==='todo'?'task-chat':job.kind==='workflowProposal'?'flow-plan':job.kind==='noteCheck'?'note-check':'job'
+export const noticeTarget=job=>job.kind==='roomTask'?'room-task':job.kind==='todo'?'task-chat':job.kind==='workflowProposal'?'flow-plan':job.kind==='noteCheck'?'note-check':job.kind==='received'?'received':'job'
 const notices=new Map()
 function closeNotice(id){
   const entry=notices.get(id)

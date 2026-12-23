@@ -1,4 +1,5 @@
 import react from "@vitejs/plugin-react";
+import { searchForWorkspaceRoot } from "vite";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
@@ -12,6 +13,8 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 1420,
     strictPort: true,
+    // The Help menu shows two pages of docs/.
+    fs: { allow: [searchForWorkspaceRoot(process.cwd()), "../../docs"] },
     proxy: {
       "/api": "http://127.0.0.1:47200",
       "/mcp": "http://127.0.0.1:47200",
@@ -24,6 +27,6 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: "./src/test/setup.ts",
-    css: { include: /(rain|style)\.css\?raw$/ },
+    css: { include: /(rain|style|native)\.css\?raw$/ },
   },
 });

@@ -134,6 +134,18 @@ fn files(folder: &Path) -> Vec<(String, NaiveDate)> {
     found
 }
 
+/// How much the log files of one state folder hold.
+pub fn log_bytes(state: &Path) -> u64 {
+    let folder = state.join("logs");
+    files(&folder).iter().filter_map(|(name, _)| fs::metadata(folder.join(name)).ok()).map(|found| found.len()).sum()
+}
+
+/// Removes the log files, and nothing else that may lie beside them.
+pub fn clear_logs(state: &Path) -> std::io::Result<()> {
+    let folder = state.join("logs");
+    files(&folder).into_iter().try_for_each(|(name, _)| fs::remove_file(folder.join(name)))
+}
+
 /// What of an event is written besides its place.
 #[derive(Default)]
 struct Facts(String);
@@ -222,7 +234,7 @@ where
     record_panics(&state);
 }
 
-fn system() -> String {
+pub fn system() -> String {
     // The version of macOS, from the file every Mac has.
     let version = fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").ok().and_then(|plist| {
         let (_, after) = plist.split_once("<key>ProductVersion</key>")?;
@@ -230,6 +242,15 @@ fn system() -> String {
         Some(after.split_once("</string>")?.0.to_string())
     });
     format!("{} {} ({})", std::env::consts::OS, version.unwrap_or_default(), std::env::consts::ARCH)
+}
+
+/// The newest lines that report something wrong, oldest first. They are log lines: no words of a message.
+pub fn errors(files: &[(String, String)]) -> Vec<String> {
+    let lines = files.iter().filter(|(name, _)| name.starts_with("logs/")).flat_map(|(_, text)| text.lines());
+    let mut found: Vec<String> =
+        lines.filter(|line| [" ERROR ", " WARN ", " PANIC "].iter().any(|level| line.contains(level))).map(String::from).collect();
+    found.drain(..found.len().saturating_sub(20));
+    found
 }
 
 /// What a saved diagnostics file holds, by name, so that a person can see it first.

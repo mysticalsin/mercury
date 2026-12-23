@@ -29,12 +29,12 @@ it("draws only the notch, around the camera housing", () => {
   expect(document.documentElement).not.toHaveClass("capsule");
 });
 
-it("hangs below the menu bar on a display without a camera housing", async () => {
+it("sits in the menu bar on a display without a camera housing", async () => {
   const both = answers.displays as object[];
   answers.displays = both.slice(0, 1);
   signal({ type: "displays" });
   await waitFor(() => expect(document.documentElement).toHaveClass("capsule"));
-  expect(document.documentElement.style.getPropertyValue("--below")).toBe("28px");
+  expect(document.documentElement.style.getPropertyValue("--below")).toBe("2px");
   answers.displays = both;
   signal({ type: "displays" });
   await waitFor(() => expect(document.documentElement).not.toHaveClass("capsule"));

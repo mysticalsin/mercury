@@ -162,3 +162,17 @@ fn changing_the_company_website_drops_the_daily_check() {
     case.set("workspace", json!({"website": "https://new.invalid"})).unwrap();
     assert!(case.items("auditPlan").is_empty());
 }
+
+#[test]
+fn the_quick_ask_key_the_screens_and_the_window_glass_are_saved_and_checked() {
+    let case = Case::new();
+    let profile = case.profile();
+    assert_eq!((&profile["askKey"], &profile["askShortcut"], &profile["glass"]), (&json!("Meta+Shift+Space"), &json!(true), &json!(true)));
+    assert_eq!((&profile["notchPlace"], &profile["notchDisplay"], &profile["notchEvery"]), (&json!("Screen"), &json!(""), &json!(false)));
+    denied(422, case.set("personal", json!({"askKey": "Shift+K"})));
+    denied(422, case.set("personal", json!({"askKey": "Meta+N"})));
+    denied(422, case.set("personal", json!({"notchPlace": "Pocket"})));
+    case.set("personal", json!({"askKey": "Control+Alt+J", "askShortcut": false, "dockDisplay": "Studio", "glass": false})).unwrap();
+    assert_eq!(case.profile()["askKey"], "Control+Alt+J");
+    assert_eq!(case.profile()["dockDisplay"], "Studio");
+}

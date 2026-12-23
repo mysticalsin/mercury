@@ -1,8 +1,10 @@
 mod access;
 mod audio;
+mod desktop;
 mod notices;
 mod power;
 mod quit;
+mod speech;
 mod windows;
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -12,11 +14,13 @@ use objc2_foundation::NSError;
 
 use crate::{Error, Result};
 
-pub use access::{access, confirm, open_settings, request};
+pub use access::{access, can_confirm, confirm, open_settings, request};
 pub use audio::SystemAudio;
+pub use desktop::{haptic, presenting, reduce_transparency, set_dock_icon};
 pub use notices::{notify, on_notice, withdraw};
 pub use power::{Awake, on_battery};
 pub use quit::on_quit;
+pub use speech::{Recognizing, Synthesizer, speech_allow, speech_languages, speech_ready, voices};
 pub use windows::{displays, float, frontmost, show};
 
 /// Long enough for a person to read a system prompt.

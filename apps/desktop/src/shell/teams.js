@@ -1,10 +1,12 @@
 import {ValidationError} from './validation.js'
-import {s,all,agents,get,mine,action,navigate,lead,mainThread} from './state.js'
+import {s,all,agents,get,mine,action,navigate,lead,mainThread,draw} from './state.js'
 import {icon,face} from './icons.js'
-import {$,$$,h,on,button,field,select,area,checkbox,choices,dialog,dismiss,footer,toast,rev,disabled} from './ui.js'
+import {$,h,on,button,field,select,area,checkbox,dialog,dismiss,footer,toast,rev} from './ui.js'
 import {appMeta} from './apps.js'
 import {scheduleEditor} from './schedules.js'
 import {firstJobCard,offerFirstJob} from './first-job.js'
+import {appRows,levels,moneyNote,zoneNow} from './briefing.js'
+import {cadence} from './schedule-details.js'
 
 const tools=['Brain','Attachments','Artifacts','Drafts','Memory','Delegation']
 export const existing=template=>agents().find(a=>a.template===template)
@@ -15,7 +17,9 @@ export const appIcons=names=>names.map(name=>{
 }).join('')
 export const teamFaces=(team,size=40)=>`<span class="team-faces">${team.agents.map(a=>face(a,size)).join('')}</span>`
 const getTeam=name=>s.catalog.teams.find(t=>t.name===name)
-const planText=team=>team.schedules.map(plan=>h(plan.name)+' · '+plan.at+' · '+(plan.days.length===1?'Monday':'Weekdays')).join('<br>')
+const weekdays=['Mondays','Tuesdays','Wednesdays','Thursdays','Fridays','Saturdays','Sundays']
+const when=plan=>plan.monthDay?'Monthly on day '+plan.monthDay:plan.days.length===1?weekdays[plan.days[0]]:'Weekdays'
+const planText=team=>team.schedules.map(plan=>h(plan.name)+' · '+plan.at+' · '+when(plan)).join('<br>')
 function appsList(apps){
   return apps.map(name=>button(appIcons([name])+h(name),'app-detail',name,'btn')).join('')
 }
@@ -56,6 +60,15 @@ on('team-detail',name=>{
     ${button('Build with Mercury '+icon('ArrowRight'),'team-propose',name,'primary')}`,
     {width:576,form:false,cls:'side-sheet team-detail'})
 })
+/** The lead's first words in a hired team's room. Written by the app from the roles, not by a model. */
+export function roomIntro(room){
+  const intro=room.intro
+  if(!intro)return ''
+  const name=get(intro.lead)?.name||'the lead'
+  return `<div class="bubble team-intro"><p>I’m ${h(name)}, the lead of this team. Here is who does what.</p>
+    <ul>${intro.members.map(m=>`<li><b>${h(get(m.id)?.name||m.name)}</b> ${h(m.does)}</li>`).join('')}</ul>
+    <small>Written by Mercury, not by a model.</small></div>`
+}
 function roleStep(team,state){
   return `${field('team','Room name',state.name,'required maxlength="100" autofocus')}
     ${team.agents.map((a,i)=>{
@@ -69,10 +82,10 @@ function roleStep(team,state){
     }).join('')}`
 }
 function permissionStep(team,state){
-  return `<p class="dialog-hint">Choose the local tools for each new agent. Existing agents keep their permissions. New agents cannot use an app until you allow it.</p>
+  return `<p class="dialog-hint">Choose the local tools for each new agent. Existing agents keep their permissions. New agents cannot use an app until you allow it. ${moneyNote}</p>
     ${team.agents.map((a,i)=>state.choices[i]!=='new'?'':`<fieldset class="team-role card stack">
       <legend>${face(a,22)} ${h(state.names[i])}</legend>
-      ${a.apps.length?`<small>Works with ${h(a.apps.join(', '))}</small>`:''}
+      ${a.apps.map(app=>select('access:'+i+':'+app,app,levels,state.access[i][app])).join('')}
       <div class="field-row">${tools.map(t=>checkbox('tool'+i,h(t),state.tools[i].includes(t),t)).join('')}</div>
     </fieldset>`).join('')}`
 }
@@ -83,8 +96,8 @@ function locationStep(team,state){
     ${s.ws.admin?select('scope','Agent visibility',[['private','Just me'],['workspace','Workspace']],state.shared?'workspace':'private'):''}
     <small>Shared agents can join a room with other people. Only the people you add to the room see its conversation.</small>
     ${plans.length?`<h3>Schedules</h3>
-      <p class="dialog-hint">These local alternatives search approved knowledge. Each is saved paused. Review and enable it in the agent’s Schedules panel.</p>
-      ${plans.map(a=>checkbox('plan',h(a.name+' · '+a.role+' · '+a.at+' '+(a.days.length===1?'Mondays':'Weekdays')),state.plans.includes(a.name),a.name)).join('')}
+      <p class="dialog-hint">An agent with a model is asked in plain words; one without runs a built-in local tool instead. Each is saved paused. Review and enable it in the agent’s Schedules panel.</p>
+      ${plans.map(a=>checkbox('plan',h(a.name+' · '+a.role+' · '+a.at+' '+when(a)),state.plans.includes(a.name),a.name)).join('')}
       ${field('zone','Time zone',state.zone,'required')}`:''}`
 }
 function finalStep(team,state){
@@ -105,7 +118,8 @@ function hireWizard(team,proposal=''){
   const state={
     name:team.name.replace(/ team$/,''),
     names:team.agents.map(a=>a.name),choices:team.agents.map((a,i)=>i&&existing(a.name)?.id||'new'),
-    tools:team.agents.map(()=>[...tools]),shared:false,plans:team.schedules.map(k=>k.name),
+    tools:team.agents.map(()=>[...tools]),shared:false,
+    access:team.agents.map(a=>Object.fromEntries((a.apps||[]).map(app=>[app,(a.write||[]).includes(app)?'ask':'read']))),plans:team.schedules.map(k=>k.name),
     zone:s.ws.personal.zone==='Automatic'?Intl.DateTimeFormat().resolvedOptions().timeZone:s.ws.personal.zone
   }
   const steps=[roleStep,permissionStep,locationStep,finalStep]
@@ -124,6 +138,9 @@ function hireWizard(team,proposal=''){
           if(reusable.length!==new Set(reusable).size) throw new ValidationError('Choose a different agent for each role.')
         }else if(i===1){
           state.tools=team.agents.map((a,n)=>state.choices[n]==='new'?list.getAll('tool'+n):state.tools[n])
+          if(team.agents.some((a,n)=>state.choices[n]==='new'&&a.apps.length)){
+            state.access=team.agents.map((a,n)=>Object.fromEntries((a.apps||[]).map(app=>[app,values['access:'+n+':'+app]||state.access[n][app]])))
+          }
         }else if(i===2){
           state.shared=values.scope==='workspace'
           if(state.shared&&state.choices.some(id=>get(id)?.scope==='private')) throw new ValidationError('Use shared agents only, or keep the team private.')
@@ -135,6 +152,8 @@ function hireWizard(team,proposal=''){
             name:state.name,template:team.custom?'':team.name,proposal,shared:state.shared,
             names:byName(state.names),choices:byName(state.choices),tools:byName(state.tools),
             zone:state.zone,schedules:state.plans,
+            access:Object.fromEntries(team.agents.flatMap((a,n)=>
+              state.choices[n]==='new'&&a.apps.length?[[a.name,state.access[n]]]:[])),
             ...(team.custom?{custom:team.agents.map(({name,purpose,face})=>({name,purpose,face})),goal:team.purpose}:{})
           })
           navigate('agents/'+result.room.id)
@@ -179,29 +198,46 @@ on('team-custom',()=>{
 on('catalog-hire',async(name,el)=>{
   el.disabled=true
   try{
-    const agent=await action('catalog.hire',{template:name})
+    const timed=s.catalog.agents.find(a=>a.name===name)?.time
+    const agent=await action('catalog.hire',{template:name,...(timed&&{zone:zoneNow()})})
     toast(agent.name+' · This computer')
     navigate('agents/'+agent.id)
   }finally{el.disabled=false}
 })
+// A job hired before apps were recorded on the agent still names them in the catalogue.
+const jobApps=a=>a.apps?.length?a.apps:
+  (s.catalog.agents.find(t=>t.name===a.template)?.apps||[]).map(name=>({name}))
+const offered=a=>all('schedule').filter(k=>k.agent===a.id&&k.suggested&&!k.enabled)
+function stopSwitches(a){
+  const kept=s.filters.stops?.[a.id]
+  return kept?.version===a.version?kept.on:(a.stops||[]).map(stop=>stop.on!==false)
+}
 export function setupCard(a){
   if(a.kind!=='agent'||!mine(a)||a.archived)return ''
   if(!a.setup)return firstJobCard(a)
-  const agent=s.catalog.agents.find(t=>t.name===a.template)
-  if(!agent) return ''
   const next=(label,cls='btn')=>button(label,'setup-next',a.id,cls)
-  const checks=s.filters.tools?.[a.id]
-  const selected=checks?.version===a.version?checks.tools:a.tools
   const inner={
-    apps:()=>`<h3>Apps</h3><p class="dialog-hint">Connect these under Settings, Connections, or continue with local files and knowledge.</p>
-      <div class="flex wrap">${appsList(agent.apps)}</div>
+    apps:()=>`<h3>Apps this job needs</h3>
+      <p class="dialog-hint">Nothing is used until an app is connected and you allow this agent. ${moneyNote}</p>
+      <div class="stack">${appRows({...a,apps:jobApps(a)})}</div>
       <div class="flex end">${next('Later')}</div>`,
-    schedule:()=>`<h3>When should I work?</h3>
-      <p class="dialog-hint">Set up a local schedule or start with a message.</p>
-      <div class="flex end">${next('Not now','quiet')}${button('New schedule','setup-schedule',a.id,'btn')}</div>`,
-    checks:()=>`<h3>What can I use?</h3><p class="dialog-hint">${h(a.permission)} · You can change these tools in agent settings.</p>
-      <div class="field-row">${a.tools.map(t=>checkbox('tools',h(t),selected.includes(t),t)).join('')}</div>
+    schedule:()=>{
+      const times=offered(a)
+      return `<h3>When should I work?</h3>
+      ${times.map(time=>`<div><b>${h(time.name)}</b><small class="block-copy">${h(cadence({...time,zone:zoneNow()}))}</small>
+        <small class="block-copy">${h(time.prompt)}</small></div>`).join('')}
+      <p class="dialog-hint">${times.length?'Paused until you say yes.':'Set up a local schedule or start with a message.'}</p>
+      <div class="flex end">${next('Not now','quiet')}${times.length?button('Set it','setup-start',a.id,'primary'):
+        button('New schedule','setup-schedule',a.id,'btn')}</div>`
+    },
+    checks:()=>{
+      const on=stopSwitches(a)
+      return `<h3>When do I stop and ask you?</h3>
+      <p class="dialog-hint">A model is told to wait for your yes at the moments switched on. What Mercury itself holds back is set by the permission, ${h(a.permission)}.</p>
+      ${(a.stops||[]).map((stop,i)=>`<div class="line"><span>${h(stop.text)}</span>${button('<i></i>','setup-stop',a.id+'|'+i,'switch',
+        `role="switch" aria-checked="${on[i]}" aria-label="${h(stop.text)}" data-focus="stop-${a.id}-${i}"`)}</div>`).join('')}
       <div class="flex end">${next('Finish setup','primary')}</div>`
+    }
   }
   return `<div class="setup-card request" data-setup="${a.id}">${inner[a.setup]()}</div>`
 }
@@ -210,22 +246,29 @@ on('setup-schedule',key=>{
   scheduleEditor({thread:mainThread(key).id,name:a.name+' briefing',prompt:'/today',
     finish:()=>action('agent.setup',{...rev(a),stage:'schedule'})})
 })
-document.addEventListener('change',e=>{
-  const card=e.target.closest('.setup-card')
-  if(!card||e.target.name!=='tools')return
-  const id=card.dataset.setup
-  s.filters.tools ||= {}
-  s.filters.tools[id]={version:get(id).version,tools:$$('input:checked',card).map(i=>i.value)}
+on('setup-stop',key=>{
+  const [id,index]=key.split('|')
+  const a=get(id)
+  const chosen=[...stopSwitches(a)]
+  chosen[index]=!chosen[index]
+  s.filters.stops||={}
+  s.filters.stops[id]={version:a.version,on:chosen}
+  draw()
 })
-on('setup-next',async(key,el)=>{
-  const a=get(key)
-  const values=a.setup==='checks'?{tools:$$('input:checked',el.closest('.setup-card')).map(i=>i.value)}:{}
-  const wid=s.ws.id
+async function finishStep(id,el,values){
+  const a=get(id), wid=s.ws.id
   el.disabled=true
   try{
     await action('agent.setup',{...rev(a),stage:a.setup,...values})
     if(s.ws?.id!==wid)return
-    if(s.filters.tools)delete s.filters.tools[key]
-    if(a.setup==='checks'&&s.page==='agents'&&s.id===key)offerFirstJob(key)
+    if(a.setup==='checks'){
+      if(s.filters.stops)delete s.filters.stops[id]
+      if(s.page==='agents'&&s.id===id)offerFirstJob(id)
+    }
   }finally{el.disabled=false}
+}
+on('setup-next',(id,el)=>{
+  const a=get(id)
+  return finishStep(id,el,a.setup==='checks'&&a.stops?.length?{stops:stopSwitches(a)}:{})
 })
+on('setup-start',(id,el)=>finishStep(id,el,{start:true,zone:zoneNow()}))

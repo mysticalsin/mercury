@@ -225,7 +225,9 @@ fn rows(sheet: Node, strings: &[String], formulas: bool, limit: usize, mut each:
             }
             let value = |name| children(cell, name).next().map_or("", Node::text);
             let (raw, formula) = (value("v"), value("f"));
-            let shown: Cow<str> = if formulas && !formula.is_empty() {
+            // A formula that was never worked out has only itself to show.
+            let cached = children(cell, "v").next().is_some();
+            let shown: Cow<str> = if !formula.is_empty() && (formulas || !cached) {
                 format!("={}", clip(formula, left)).into()
             } else {
                 match cell.attribute("t") {
@@ -485,7 +487,7 @@ fn deck(package: &mut Package, root: Node, name: &str) -> Result<Value> {
 }
 
 /// One sheet, slide or document for the file viewer.
-pub fn preview(data: &[u8], format: &str, index: usize) -> Result<Value> {
+pub fn preview(data: &[u8], format: &str, index: usize, formulas: bool) -> Result<Value> {
     let mut package = Package::open(data)?;
     let pages = package.pages(format)?;
     let Some((label, part)) = pages.get(index) else {
@@ -497,7 +499,7 @@ pub fn preview(data: &[u8], format: &str, index: usize) -> Result<Value> {
     let mut view = match format {
         "xlsx" => {
             let mut grid = Grid::default();
-            rows(root, &package.strings()?, true, MAX_COLUMNS, |row| grid.push(row.number, row.cells, row.more));
+            rows(root, &package.strings()?, formulas, MAX_COLUMNS, |row| grid.push(row.number, row.cells, row.more));
             grid.view()
         }
         "pptx" => deck(&mut package, root, part)?,

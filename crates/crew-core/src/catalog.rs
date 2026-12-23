@@ -1,18 +1,55 @@
 //! Agents, teams, skills and apps a person can add. Labels and summaries are the owner's text.
 
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 pub const AREAS: &[&str] = &["Business", "Customers", "People", "Voice", "Playbooks", "Learnings"];
-pub const KINDS: &[&str] = &["Pages", "Images", "Video", "Audio", "Documents", "Text and code"];
+pub const KINDS: &[&str] = &["Pages", "Images", "Video", "Audio", "Documents", "Text and code", "Other"];
 pub const FACES: &[&str] = &[
     "orbit", "calendar", "search", "pen", "shield", "megaphone", "tag", "receipt", "calculator", "clipboard", "badge",
     "heart", "inbox", "chart", "bug", "camera", "bank", "bubble", "cup", "page", "plane", "star",
 ];
 
+/// A working time offered with a job. It is added paused and starts only on a yes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Time {
+    pub name: String,
+    pub at: String,
+    /// Monday is 0. Empty for a monthly time.
+    pub days: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub month_day: Option<i64>,
+    /// What a model is asked, and the local command that does the same without one.
+    pub prompt: String,
+    pub local: String,
+}
+
+/// How a job is done, from `data/roles.json`.
+#[derive(Default, Deserialize)]
+struct Role {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    purpose: String,
+    #[serde(default)]
+    apps: Vec<String>,
+    job: String,
+    rules: Vec<String>,
+    stops: Vec<String>,
+    #[serde(default)]
+    write: Vec<String>,
+    #[serde(default)]
+    time: Option<Time>,
+}
+
+static ROLES: LazyLock<BTreeMap<String, Role>> =
+    LazyLock::new(|| serde_json::from_str(include_str!("../data/roles.json")).expect("roles"));
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Specialist {
     pub name: String,
     pub group: String,
@@ -21,6 +58,18 @@ pub struct Specialist {
     pub purpose: String,
     pub apps: Vec<String>,
     pub task: String,
+    #[serde(default)]
+    pub job: String,
+    #[serde(default)]
+    pub rules: Vec<String>,
+    /// Moments where the agent stops for a yes.
+    #[serde(default)]
+    pub stops: Vec<String>,
+    /// Apps it may change, each change with a yes. It only reads the others.
+    #[serde(default)]
+    pub write: Vec<String>,
+    #[serde(default)]
+    pub time: Option<Time>,
 }
 
 fn split(list: &str) -> Vec<String> {
@@ -28,7 +77,7 @@ fn split(list: &str) -> Vec<String> {
 }
 
 fn specialist([name, group, face, title, purpose, apps, task]: [&str; 7]) -> Specialist {
-    Specialist {
+    let mut found = Specialist {
         name: name.into(),
         group: group.into(),
         face: face.into(),
@@ -36,7 +85,16 @@ fn specialist([name, group, face, title, purpose, apps, task]: [&str; 7]) -> Spe
         purpose: purpose.into(),
         apps: split(apps),
         task: task.into(),
+        ..Specialist::default()
+    };
+    if let Some(role) = ROLES.get(name) {
+        found.job.clone_from(&role.job);
+        found.rules.clone_from(&role.rules);
+        found.stops.clone_from(&role.stops);
+        found.write.clone_from(&role.write);
+        found.time.clone_from(&role.time);
     }
+    found
 }
 
 pub static LEAD: LazyLock<Specialist> = LazyLock::new(|| {
@@ -193,24 +251,7 @@ pub static SPECIALISTS: LazyLock<Vec<Specialist>> = LazyLock::new(|| {
     .into()
 });
 
-/// Skills that ship with Mercury: name and instructions.
-pub const SKILLS: &[(&str, &str)] = &[
-    ("Revenue report", "Organize revenue by source. Flag missing periods and compare the totals."),
-    ("Investor update", "Summarize progress, risks, key metrics and specific asks for investors."),
-    ("Pipeline review", "Group opportunities by stage and identify missing next steps."),
-    ("Cash position brief", "Separate paid, overdue, expected and disputed amounts."),
-    ("Calendar prep", "List topics, relevant context, attendees and unresolved questions."),
-    ("Customer health check", "Review account history, renewal terms and outstanding issues."),
-    ("LinkedIn post", "Draft a short public update in a conversational voice without posting."),
-    ("sales-outreach", "Write an introduction, a relevant question and a clear invitation to talk."),
-    ("content-marketing", "Prepare a content outline for the supplied audience."),
-    ("deep-research-digest", "Use source references, compare evidence and mark unanswered questions."),
-    ("competitor-analysis", "Compare products, positioning and terms using supplied evidence."),
-    ("inbox-triage", "Group correspondence by urgency and list required responses."),
-    ("x-post", "Write a concise social post. Keep it as a draft."),
-    ("x-article", "Draft a longer article with headings. Do not publish."),
-    ("refresh-active-page", "Review the supplied document and propose revisions."),
-];
+pub use crate::skill_library::{Builtin, SKILLS};
 
 /// An export reader may send only these identifiers, never text from a chat.
 pub const DISCOVERY_RULES: &[(&str, &str)] = &[
@@ -273,29 +314,30 @@ pub fn specialist_named(name: &str) -> Option<&'static Specialist> {
     SPECIALISTS.iter().find(|s| s.name == name)
 }
 
-pub fn skill(name: &str) -> Option<&'static str> {
-    SKILLS.iter().find(|(key, _)| *key == name).map(|(_, text)| *text)
+pub fn skill(name: &str) -> Option<&'static Builtin> {
+    SKILLS.iter().find(|skill| skill.name == name)
 }
 
 fn team([name, purpose, roles, faces, apps]: &[&str; 5]) -> Value {
     let member = |(role, face): (&str, &str)| {
         specialist_named(role).cloned().unwrap_or_else(|| {
-            let purpose = format!("Handles {} work for {name}.", role.to_lowercase());
-            specialist([role, name, face, role, &purpose, apps, "brief"])
+            let own = ROLES.get(role).expect("every team role is described");
+            specialist([role, name, face, &own.title, &own.purpose, &own.apps.join(","), "brief"])
         })
     };
     let agents: Vec<_> = roles.split(',').zip(faces.split(',')).map(member).collect();
-    // Finance is the only team with schedule details in the reference guide.
-    let schedules = if *name == "Finance team" {
-        json!([
-            {"name": "Monday’s numbers", "role": "Weekly numbers", "at": "08:00", "days": [0],
-             "prompt": "/search revenue spend weekly numbers"},
-            {"name": "Overdue invoices", "role": "Ledger", "at": "09:30", "days": [0, 1, 2, 3, 4],
-             "prompt": "/search overdue invoices"},
-        ])
-    } else {
-        json!([])
-    };
+    let schedules: Vec<Value> = agents
+        .iter()
+        .filter_map(|agent| {
+            let time = agent.time.as_ref()?;
+            let mut plan = json!({"name": time.name, "role": agent.name, "at": time.at, "days": time.days,
+                "prompt": time.local, "ask": time.prompt});
+            if let Some(day) = time.month_day {
+                plan["monthDay"] = day.into();
+            }
+            Some(plan)
+        })
+        .collect();
     json!({"name": name, "purpose": purpose, "agents": agents, "apps": split(apps), "schedules": schedules})
 }
 
@@ -316,12 +358,22 @@ fn object(pairs: &[(&str, &str)]) -> Map<String, Value> {
     pairs.iter().map(|(key, text)| (key.to_string(), Value::from(*text))).collect()
 }
 
+/// When each built-in skill fits and what it uses, shown with it.
+fn skill_notes() -> Map<String, Value> {
+    let note = |s: &Builtin| (s.name.to_string(), json!({"when": s.when, "tools": s.tools}));
+    SKILLS.iter().map(note).collect()
+}
+
+fn built_in() -> Map<String, Value> {
+    SKILLS.iter().map(|s| (s.name.to_string(), s.instructions.into())).collect()
+}
+
 /// Everything `GET /api/catalog` returns.
 pub static CATALOG: LazyLock<Value> = LazyLock::new(|| {
     let apps: Vec<_> = include_str!("../data/apps.tsv").lines().skip(1).map(app).collect();
     json!({
         "discoveryRules": object(DISCOVERY_RULES), "agents": *SPECIALISTS,
-        "teams": TEAMS.iter().map(team).collect::<Vec<_>>(), "skills": object(SKILLS), "apps": apps,
+        "teams": TEAMS.iter().map(team).collect::<Vec<_>>(), "skills": built_in(), "skillNotes": skill_notes(), "apps": apps,
         "areas": AREAS, "kinds": KINDS, "faces": FACES,
     })
 });

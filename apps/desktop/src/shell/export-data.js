@@ -24,12 +24,13 @@ function show(){
       <p>You can close this window. This computer needs to be running to finish the export.</p>`:
     item.state==='failed'?`<strong>Export failed</strong><p>${h(item.error)}</p>`:
     item.state==='expired'?'<strong>The last export has expired.</strong>':''
-  const submit=ready?`<a class="primary" href="/api/exports/${item.id}" download>Download ZIP</a>`:
+  const left=ready&&item.leftOut?`<p>${count(item.leftOut,'file')} left out. The list inside, left-out.md, says which and why.</p>`:''
+  const submit=ready?button('Download ZIP','export-download',item.id,'primary'):
     pending?'':button(item.state==='failed'?'Retry export':'Request export','export-request',item.id||'','primary')
   dialog('Export everything',`
     <p>Get the current records you own in your local workspaces. Your ZIP includes JSON, Markdown and original files.</p>
     <p class="dialog-hint">This archive can contain private information. It is stored locally without encryption for seven days. Keep downloaded copies private. No email will be sent.</p>
-    <div class="stack" role="status">${message}</div>
+    <div class="stack" role="status">${message}${left}</div>
     <div class="line"><small>Only this workspace, without files</small>${button('Download JSON','export-current','','quiet')}</div>
     <footer class="flex wrap">
       ${pending||ready?button(ready?'Remove export':'Cancel export','export-remove',item.id,'quiet danger'):''}
@@ -47,6 +48,14 @@ function update(archive){
   if(s.page==='settings'&&s.id==='privacy')draw()
   if($('#dialog.export-detail[open]'))show()
 }
+on('export-download',async key=>{
+  // The prompt, where there is one, comes before the download: a link could only fail.
+  await api('identity/check',{})
+  const link=document.createElement('a')
+  link.href='/api/exports/'+key
+  link.download=''
+  link.click()
+})
 on('export-request',async(previous,el)=>{
   el.disabled=true
   const current=s.archive,actor=s.ws.actor

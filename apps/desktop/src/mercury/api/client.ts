@@ -1,6 +1,7 @@
 // Typed client for the vault routes of the local server.
 
 import { allowing, askOnce } from "../ask";
+import { prove, refused } from "../../proof";
 export interface WorkspaceManifest {
   id: string;
   name: string;
@@ -421,6 +422,25 @@ export interface RoutingSuggestion {
   pushMode: string;
 }
 
+/** A key an outside AI tool uses. `reads` counts what it read, by day and kind. */
+export interface OutsideKey {
+  id: string;
+  kind: string;
+  name: string;
+  access: "read" | "append" | "full";
+  notes: boolean;
+  brain?: { workspace: string } | null;
+  reads?: Record<string, Record<string, number>>;
+  lastUsed?: string | null;
+}
+
+export interface OutsideKeys {
+  clients: OutsideKey[];
+  workspaces: { id: string; name: string; role: string }[];
+  url: string;
+  max: number;
+}
+
 export interface ConnectStatus {
   vaultPath: string;
   binaryPath: string;
@@ -525,7 +545,7 @@ export class ApiError extends Error {
   }
 }
 
-async function apiReq<T>(path: string, init: RequestInit = {}, allowed?: string): Promise<T> {
+async function apiReq<T>(path: string, init: RequestInit = {}, allowed?: string, proved?: boolean): Promise<T> {
   const res = await fetch(path, {
     ...init,
     headers: {
@@ -545,8 +565,12 @@ async function apiReq<T>(path: string, init: RequestInit = {}, allowed?: string)
     }
   }
   if (!res.ok) {
-    const { detail, error, ask } = (data ?? {}) as { detail?: string; error?: string; ask?: string };
-    if (res.status === 403 && ask && !allowed && (await askOnce(detail || ask))) return apiReq<T>(path, init, ask);
+    const { detail, error, ask, proof } = (data ?? {}) as { detail?: string; error?: string; ask?: string; proof?: string };
+    if (res.status === 403 && proof && !proved) {
+      if (await prove(proof)) return apiReq<T>(path, init, allowed, true);
+      throw new ApiError(refused, res.status);
+    }
+    if (res.status === 403 && ask && !allowed && (await askOnce(detail || ask))) return apiReq<T>(path, init, ask, proved);
     throw new ApiError(detail || error || `Mercury could not do that (error ${res.status}). Try again.`, res.status);
   }
   return data as T;
@@ -836,7 +860,22 @@ export const client = {
       body: JSON.stringify(cfg),
     }),
   // `/mcp` itself only answers assistants that have their own key.
+  outsideKeys: () => apiReq<OutsideKeys>("/api/connect/clients"),
+  addOutsideKey: (body: { name: string; program: string; access: string; notes: boolean; brain: string }) =>
+    apiReq<{ client: OutsideKey; token: string; stdio: string }>("/api/connect/clients", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  changeOutsideKey: (id: string, body: { access: string; notes: boolean; brain: string }) =>
+    apiReq<{ ok: boolean }>(`/api/connect/clients/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  removeOutsideKey: (id: string) =>
+    apiReq<{ ok: boolean }>(`/api/connect/clients/${encodeURIComponent(id)}`, { method: "DELETE" }),
   mcpTools: () => apiReq<{ tools: { name: string; description: string }[] }>("/api/connect/tools"),
+  /** Changes nothing. Asked before a download, so that a proof of identity comes first. */
+  checkIdentity: () => apiReq<unknown>("/api/identity/check", { method: "POST", body: "{}" }),
   importNouraZip: (bytes: Uint8Array) =>
     apiReq<{ ok: boolean; report: { imported_files: number; scrubbed_secrets: number } }>(
       "/api/import/noura",

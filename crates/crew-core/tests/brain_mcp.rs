@@ -127,7 +127,7 @@ fn a_search_hit_and_a_note_carry_their_passage_source_path_revision_and_dates() 
 #[test]
 fn skills_follow_the_current_workspace_switches() {
     let c = Crew::new();
-    let (key, instructions) = SKILLS[0];
+    let (key, instructions) = (SKILLS[0].name, SKILLS[0].instructions);
     c.create("skill", json!({"name": "Personal", "instructions": "Local only."}));
     let shared = |ctx: &crew_core::Ctx| {
         ctx.create("skill", json!({"name": key, "instructions": "Review orders."}), "workspace")

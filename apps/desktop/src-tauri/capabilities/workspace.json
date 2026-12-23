@@ -24,11 +24,14 @@
     "allow-pick-folder",
     "allow-browse",
     "allow-clear-browser",
+    "allow-browser-go",
+    "allow-browser-sites",
     "allow-confirm",
     "allow-front-app",
     "allow-displays",
     "allow-hear-computer",
     "allow-stop-hearing",
-    "allow-quit"
+    "allow-quit",
+    "allow-reopen"
   ]
 }

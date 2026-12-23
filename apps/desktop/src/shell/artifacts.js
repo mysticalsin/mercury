@@ -5,10 +5,11 @@ import {$,$$,on,fire,h,ib,button,menu,row,dialog,dismiss,field,footer,guard,toas
 import {icon,face} from './icons.js'
 import {frame} from './shell.js'
 import {audience,wireAudience,readAudience,scopeLabel} from './records.js'
+import {folderNav,inFolder} from './page-tools.js'
 import './preview.js'
 
-export const fileIcons={'All':'Shapes','Pages':'CodeXml','Images':'Image','Video':'Video','Audio':'AudioLines','Documents':'FileText','Text and code':'Braces','Drafts':'Mail'}
-const filters=()=>s.filters.library??={kind:'All',maker:'Anyone',target:'',q:'',found:null,search:false}
+export const fileIcons={'All':'Shapes','Pages':'CodeXml','Images':'Image','Video':'Video','Audio':'AudioLines','Documents':'FileText','Text and code':'Braces','Other':'File','Drafts':'Mail'}
+const filters=()=>s.filters.library??={kind:'All',maker:'Anyone',target:'',folder:'',q:'',found:null,search:false}
 const makers=()=>{
   const list=all('agent').filter(a=>!a.archived || all('artifact').some(f=>f.maker===a.id))
   list.sort((a,b)=>Number(b.lead)-Number(a.lead)||b.created-a.created)
@@ -18,8 +19,9 @@ const makers=()=>{
 const filterLabel=key=>key==='support'?'Mercury Support':get(key)?.name||key
 export const makerName=f=>get(f.maker)?.name||get(f.job)?.agentName||(f.maker?'Agent':mine(f)?'Me':who(f.owner))
 export function libraryFiles(){
-  const {kind,maker,target,q,found}=filters(),scope=get(target)
+  const {kind,maker,target,folder,q,found}=filters(),scope=get(target)
   return all('artifact').filter(f=>{
+    if(get(folder)&&!inFolder(f,folder)) return false
     if(f.working&&!s.ws.member.workingFiles) return false
     if(scope && !(scope.kind==='room'?f.room===scope.id:!f.room && f.agent===scope.id)) return false
     if(f.type==='Drafts'?kind!=='Drafts':kind!=='All' && kind!==f.type) return false
@@ -30,10 +32,11 @@ export function libraryFiles(){
   }).sort((a,b)=>b.updated-a.updated||b.created-a.created)
 }
 function categories(){
-  const {kind,maker}=filters()
+  const {kind,maker,folder}=filters()
   const link=(icon,label,cmd,value,current)=>button(icon+`<span class="clip">${h(label)}</span>`,cmd,value,'file-category'+selected(value===current),`aria-pressed="${value===current}"`)
   return `<nav aria-label="File categories" class="library-nav" data-scroll="library-nav">
     ${['All',...s.catalog.kinds].map(k=>link(icon(fileIcons[k]),k==='All'?'All files':k,'file-kind',k,kind)).join('')}
+    ${folderNav(folder)}
     <h4>Made by</h4>${makers().map(a=>link(face(a,14),a.name,'file-maker',a.id,maker)).join('')}
     </nav>`
 }
@@ -57,7 +60,7 @@ function tile(f){
     <small class="clip">${h(f.type)} · ${h(maker)} · ${relative(f.updated)}${f.working?' · Working file':''}</small>
     <small class="clip file-audience">${h(scopeLabel(f))}</small></span>`
   const origin=get(f.job)?ib('MessageCircle','From '+maker,'job',f.job):''
-  return `<article class="file-tile">${button(`<span class="file-art">${art}</span>${meta}`,'preview',f.id,'file-open')}${origin}</article>`
+  return `<article class="file-tile"${f.type==='Pages'?` draggable="true" data-page-id="${h(f.id)}"`:''}>${button(`<span class="file-art">${art}</span>${meta}`,'preview',f.id,'file-open')}${origin}</article>`
 }
 function content(){
   const f=filters(),files=libraryFiles()
@@ -65,6 +68,7 @@ function content(){
   if(f.q.trim()&&!f.found) return '<div role="status" class="load">Searching…</div>'
   if(files.length) return `<div class="file-results ${s.ws.member.fileView.toLowerCase()}">${files.map(tile).join('')}</div>`
   if(f.maker==='support') return empty('Headphones','No support files','There are no support files here.',button('Clear filters','file-reset','','btn'))
+  if(get(f.folder)&&!f.q.trim()) return empty('Folder','This folder is empty','Drag a page onto it, or use Move to folder on the page.')
   const filtered=f.q.trim()||f.kind!=='All'||f.maker!=='Anyone'||f.target
   return filtered ? empty('FileSearch','No matching files','Try a different search or clear your filters.',button('Clear filters','file-reset','','btn')) :
     empty('Shapes','Nothing here yet','Files you upload, documents you write and everything your agents make land here.')
@@ -76,7 +80,7 @@ export function artifactPage(){
     <div class="drop-hint" hidden>Drop files to upload</div></div>`,'library')
 }
 on('file-kind',kind=>{
-  Object.assign(filters(),{kind,target:''})
+  Object.assign(filters(),{kind,target:'',folder:''})
   draw(true)
 })
 on('file-maker',maker=>{
@@ -149,7 +153,7 @@ function uploadFiles(initial=[],target=''){
     $('.upload-list',form).innerHTML=pending.map(f=>`<li>${h(f.name)} <small>${(f.size/1000000).toFixed(2)} MB</small></li>`).join('')
   }
   dialog('Upload files',`<label class="field">Files<input type="file" name="files" multiple></label>
-    <ul class="upload-list"></ul><p class="dialog-hint">Up to 50 MB per file. Files stay on this computer.</p>
+    <ul class="upload-list"></ul><p class="dialog-hint">Up to 100 MB per file. Files stay on this computer.</p>
     ${audience(preset)}<p role="status" class="muted progress"></p>${footer('Upload')}`,{
     init:form=>{
       wireAudience(form)

@@ -147,6 +147,11 @@ impl Stdio {
         Error::Refused(format!("{} stopped before it answered.", self.host))
     }
 
+    /// The program ended after the request was written, or while it was.
+    fn gone(&self) -> Error {
+        Error::Unread(self.stopped().to_string())
+    }
+
     pub async fn send(
         &self,
         _era: &Era,
@@ -160,10 +165,10 @@ impl Stdio {
         waiting.lock().expect("waiting").insert(id, tell);
         write(&input, &message(id, method, params))
             .await
-            .map_err(|_| self.stopped())?;
+            .map_err(|_| self.gone())?;
         match tokio::time::timeout(time, told).await {
             Ok(Ok(value)) => Ok(outcome(0, value)),
-            Ok(Err(_)) => Err(self.stopped()),
+            Ok(Err(_)) => Err(self.gone()),
             Err(_) => {
                 waiting.lock().expect("waiting").remove(&id);
                 if method != "initialize" {

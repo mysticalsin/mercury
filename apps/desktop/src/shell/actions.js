@@ -7,12 +7,12 @@ export const recordSetting=()=>setting('Record of actions','What was approved, s
 
 const kinds=[['','Everything'],['approval','Approvals'],['refusal','Refusals'],['send','Sends'],['command','Commands'],
   ['file change','File changes'],['web read','Web reads'],['sync','Syncs'],['company push','Company sends'],
-  ['assistant call','Outside assistants'],['screen action','Screen actions'],['sign-in','Sign-ins'],['disconnect','Disconnects'],['setting','Protection settings'],
+  ['assistant call','Outside assistants'],['screen action','Screen actions'],['browser','Agent browsers'],['sign-in','Sign-ins'],['disconnect','Disconnects'],['setting','Protection settings'],
   ['lock','Locks'],['unlock','Unlocks'],['restore','Restores'],['account deletion','Account deletions'],['break','Missing entries'],['check','To confirm'],['confirmed','Confirmations']]
 const names={'approval':'Approved','refusal':'Refused','send':'Sent','command':'Command','file change':'File change',
   'web read':'Web read','sync':'Sync','company push':'Company send','assistant call':'Outside assistant','sign-in':'Sign-in',
   'disconnect':'Disconnected','setting':'Setting changed','lock':'Note locked','unlock':'Note unlocked','restore':'Restore',
-  'account deletion':'Account deleted','break':'Entries missing','check':'To confirm','confirmed':'Confirmed','screen action':'Screen action'}
+  'account deletion':'Account deleted','break':'Entries missing','check':'To confirm','confirmed':'Confirmed','screen action':'Screen action','browser':'Agent browser'}
 const keeps=[['30','30 days'],['90','90 days'],['365','1 year'],['1095','3 years'],['0','Forever']]
 
 const when=stamp=>date(stamp)+' · '+clock(stamp)

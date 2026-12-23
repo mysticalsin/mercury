@@ -12,7 +12,7 @@ use crate::error::{Error, Result, allow, require, valid};
 use crate::fields::{Edit, Id, Line, List, Target, Text, Version, parse};
 use crate::module::{Action, Module};
 use crate::store::{Ctx, now};
-use crate::{history, jobs, sites, skills};
+use crate::{history, jobs, schedules, settings, sites, skills};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Permission {
@@ -26,7 +26,7 @@ pub enum Permission {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum Ability {
+pub(crate) enum Ability {
     Brain,
     Attachments,
     Artifacts,
@@ -59,6 +59,55 @@ impl Scope {
 enum Location {
     #[default]
     Local,
+}
+
+/// What an agent may do with one app its job needs. Paying and deleting always ask.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Access {
+    None,
+    #[default]
+    Read,
+    /// Reads, and changes with a yes each time.
+    Ask,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppUse {
+    name: Text<1, 80>,
+    #[serde(default)]
+    access: Access,
+}
+
+/// A moment where the agent stops for a yes. It can be switched off.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stop {
+    text: Text<1, 200>,
+    #[serde(default = "on")]
+    on: bool,
+}
+
+fn on() -> bool {
+    true
+}
+
+/// The apps of a listed job at their least access, with the person's choices over it.
+pub(crate) fn app_uses(role: &Specialist, chosen: &std::collections::BTreeMap<String, String>) -> Value {
+    let least = |app: &String| if role.write.contains(app) { "ask" } else { "read" };
+    let one = |app: &String| json!({"name": app, "access": chosen.get(app).map_or(least(app), String::as_str)});
+    role.apps.iter().map(one).collect()
+}
+
+/// What a listed job brings to a new agent.
+fn listed_fields(role: &Specialist) -> Value {
+    let stops: Vec<Value> = role.stops.iter().map(|text| json!({"text": text, "on": true})).collect();
+    json!({
+        "name": role.name, "face": role.face, "purpose": role.purpose, "title": role.title,
+        "instructions": role.job, "rules": role.rules.join("\n"), "stops": stops,
+        "apps": app_uses(role, &Default::default()),
+    })
 }
 
 fn star() -> Line {
@@ -107,12 +156,39 @@ struct Hire {
     template: Line,
     #[serde(default, skip_serializing)]
     scope: Scope,
+    #[serde(default)]
+    apps: List<AppUse, 0, 8>,
+    #[serde(default)]
+    stops: List<Stop, 0, 10>,
+    /// Pages read before each piece of work.
+    #[serde(default)]
+    references: List<Line, 0, 20>,
+    /// Working times added paused with the hire.
+    #[serde(default, skip_serializing)]
+    schedules: List<Suggested, 0, 3>,
+    #[serde(default, skip_serializing)]
+    zone: Line,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Suggested {
+    name: Text<1, 120>,
+    at: Text<5, 5>,
+    days: Vec<i64>,
+    /// Set for a monthly time, which has no weekdays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    month_day: Option<i64>,
+    prompt: Text<1, 12000>,
+    /// The local command that does the same without a model, for a job's own time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local: Option<Text<1, 12000>>,
 }
 
 /// Everything about an agent its owner can edit.
 pub const EDITABLE: &[&str] = &[
     "name", "face", "title", "purpose", "instructions", "rules", "reports", "model", "effort", "permission",
-    "location", "tools", "skills", "scope",
+    "location", "tools", "skills", "scope", "apps", "stops", "references",
 ];
 
 #[derive(Debug, Deserialize)]
@@ -142,6 +218,15 @@ fn check(ctx: &Ctx, spec: &Hire, lead: bool, previous: Option<&Entry>) -> Result
             skills::check_active(ctx, skill)?;
         }
         valid(item["scope"] == "workspace" || !shared, "A shared agent can only use shared skills.")?;
+    }
+    let apps: Vec<&str> = spec.apps.0.iter().map(|a| &*a.name).collect();
+    let once = apps.iter().enumerate().all(|(i, a)| !apps[..i].contains(a));
+    valid(once && apps.iter().all(|a| catalog::is_app(a)), "Choose each listed app once.")?;
+    for id in &spec.references.0 {
+        // A page added before may be gone by now. It is skipped when the agent works.
+        if previous.is_none_or(|p| !p.contains("references", id)) {
+            valid(ctx.get(id, "artifact")?.text("type") == "Pages", "Choose a page to read first.")?;
+        }
     }
     if !spec.reports.is_empty() {
         valid(ctx.member(&spec.reports)?.is_some(), "Choose a manager in this workspace.")?;
@@ -185,18 +270,13 @@ fn make(ctx: &Ctx, mut spec: Hire, lead: bool, template: Option<&Specialist>) ->
 
 /// Hire a listed specialist with its own look and purpose.
 pub fn from_template(ctx: &Ctx, template: &Specialist, lead: bool) -> Result<Entry> {
-    let spec = json!({
-        "name": template.name, "face": template.face, "purpose": template.purpose, "title": template.title,
-    });
-    make(ctx, parse(spec)?, lead, Some(template))
+    make(ctx, parse(listed_fields(template))?, lead, Some(template))
 }
 
 /// A new member of a team. `listed` keeps the catalog name the role came from.
 pub fn hire_role(ctx: &Ctx, role: &Specialist, listed: bool, shared: bool) -> Result<Entry> {
-    let spec = json!({
-        "name": role.name, "face": role.face, "purpose": role.purpose, "title": role.title,
-        "scope": if shared { "workspace" } else { "private" },
-    });
+    let mut spec = listed_fields(role);
+    spec["scope"] = if shared { "workspace" } else { "private" }.into();
     make(ctx, parse(spec)?, false, listed.then_some(role))
 }
 
@@ -222,7 +302,56 @@ pub fn available(ctx: &Ctx, id: &str) -> Result<Entry> {
 fn hire(ctx: &Ctx, spec: Hire) -> Result<Entry> {
     let template = catalog::specialist_named(&spec.template);
     valid(spec.template.is_empty() || template.is_some(), "Choose an available template.")?;
-    make(ctx, spec, false, template)
+    let (times, zone) = (spec.schedules.0.clone(), spec.zone.clone());
+    let mut agent = make(ctx, spec, false, template)?;
+    for time in times {
+        let time = worded(serde_json::to_value(time)?);
+        schedules::suggest(ctx, &agent, &time, &zone_or_own(ctx, &zone)?)?;
+    }
+    begin_setup(ctx, &mut agent)?;
+    Ok(agent)
+}
+
+/// A job's time carries both wordings: the local command is the prompt, the sentence is what a
+/// model is asked. A time without a local command stays as it is.
+fn worded(mut time: Value) -> Value {
+    if time["local"].is_string() {
+        time["ask"] = time["prompt"].take();
+        time["prompt"] = time["local"].take();
+    }
+    time
+}
+
+/// The window's time zone, else the one the person chose.
+fn zone_or_own(ctx: &Ctx, zone: &str) -> Result<String> {
+    if !zone.is_empty() {
+        return Ok(zone.into());
+    }
+    let own = settings::personal(ctx)?;
+    Ok(own["zone"].as_str().filter(|zone| *zone != "Automatic").unwrap_or("UTC").into())
+}
+
+/// The next card of a new agent's setup that has something to show.
+fn next_stage(ctx: &Ctx, agent: &Entry, after: &str) -> Result<&'static str> {
+    let listed = !agent.text("template").is_empty();
+    let timed = || -> Result<bool> { Ok(!schedules::suggested(ctx, &agent.id)?.is_empty()) };
+    if after.is_empty() && !agent.items("apps").is_empty() {
+        return Ok("apps");
+    }
+    if (after.is_empty() || after == "apps") && (listed || timed()?) {
+        return Ok("schedule");
+    }
+    let checks = after != "checks" && (listed || !agent.items("stops").is_empty());
+    Ok(if checks { "checks" } else { "" })
+}
+
+pub(crate) fn begin_setup(ctx: &Ctx, agent: &mut Entry) -> Result<()> {
+    let stage = next_stage(ctx, agent, "")?;
+    if !stage.is_empty() {
+        agent.set("setup", stage);
+        ctx.save(agent)?;
+    }
+    Ok(())
 }
 
 /// Apply edits to an agent the member owns, keeping the earlier version in its history.
@@ -247,7 +376,9 @@ pub fn change(ctx: &Ctx, id: &str, version: i64, changes: Map<String, Value>) ->
     }
     let mut data = serde_json::to_value(&spec)?;
     data.as_object_mut().and_then(|fields| fields.shift_remove("template"));
-    let protected = |agent: &Entry| (agent.text("permission").to_string(), agent.get("tools").clone());
+    let protected = |agent: &Entry| {
+        (agent.text("permission").to_string(), agent.get("tools").clone(), agent.items("apps").to_vec())
+    };
     let before = protected(&agent);
     agent.update(data);
     agent.scope = spec.scope.name().into();
@@ -386,9 +517,15 @@ fn branch(ctx: &Ctx, p: Branch) -> Result<Entry> {
             name = "Side chat".into();
         }
     }
+    // An empty new chat starts with the model last picked, while that one is still there. One that
+    // carries earlier words keeps the model that had them.
+    let picked = settings::member(ctx)?["lastModel"].as_str().unwrap_or_default().to_string();
+    let empty = fork.iter().all(String::is_empty);
+    let fresh = empty && ctx.config.models().contains(&picked);
+    let model = if fresh { picked.into() } else { thread.get("model").clone() };
     let data = json!({
         "target": thread.get("target"), "type": p.kind, "parent": thread.id, "fork": fork, "cutoff": now(),
-        "room": thread.get("room"), "name": name, "job": p.job, "model": thread.get("model"), "closed": false,
+        "room": thread.get("room"), "name": name, "job": p.job, "model": model, "closed": false,
     });
     ctx.create("thread", data, &thread.scope)
 }
@@ -411,12 +548,21 @@ fn change_thread(ctx: &Ctx, p: Change) -> Result<Entry> {
                 let known = |m: &str| m.is_empty() || ctx.config.models().iter().any(|known| known == m);
                 valid(value.as_str().is_some_and(known), "Unavailable model.")?;
             }
+            "effort" => {
+                let known = |e: &str| e.is_empty() || settings::EFFORTS.contains(&e);
+                valid(value.as_str().is_some_and(known), "Choose a thinking depth.")?;
+            }
             "name" if !main => {
                 let fits = |n: &str| !n.trim().is_empty() && n.trim().chars().count() <= 120;
                 valid(value.as_str().is_some_and(fits), "Enter a short chat name.")?;
             }
             "closed" if !main => valid(value.is_boolean(), "Choose open or closed.")?,
             _ => valid(false, "This chat property can’t change.")?,
+        }
+        // Picking the agent's default forgets the last pick.
+        if key == "model" {
+            let values = serde_json::Map::from_iter([("lastModel".to_string(), value.clone())]);
+            settings::update(ctx, settings::Group::Member, values, None)?;
         }
         item.set(&key, value);
     }
@@ -434,12 +580,16 @@ struct Skill {
     name: Text<1, 80>,
     instructions: Text<1, 50000>,
     #[serde(default)]
+    when: Text<0, 300>,
+    #[serde(default)]
+    tools: Vec<Ability>,
+    #[serde(default)]
     scope: Scope,
 }
 
 fn save_skill(ctx: &Ctx, p: Skill) -> Result<Entry> {
     allow(ctx.admin || p.scope == Scope::Private)?;
-    let fields = json!({"name": p.name, "instructions": p.instructions});
+    let fields = json!({"name": p.name, "instructions": p.instructions, "when": p.when, "tools": p.tools});
     if p.id.is_empty() {
         let skill = ctx.create("skill", fields, p.scope.name())?;
         skills::toggle(ctx, &skill.id, true, false)?;
@@ -470,18 +620,31 @@ fn remove_skill(ctx: &Ctx, p: Edit) -> Result<()> {
 #[serde(deny_unknown_fields)]
 struct CatalogHire {
     template: Line,
+    /// Where the person is, for the suggested time.
+    #[serde(default)]
+    zone: Line,
 }
 
-/// Add a Marketplace agent, or return the active one that is already here.
-pub fn hire_catalog(ctx: &Ctx, name: &str) -> Result<Entry> {
+/// Add a Marketplace agent, or return the active one that is already here. `true` when it is new.
+pub(crate) fn add_listed(ctx: &Ctx, name: &str) -> Result<(Entry, bool)> {
     let template = catalog::specialist_named(name).ok_or_else(|| Error::new(422, "Choose a Marketplace agent."))?;
     let installed = ctx.all("agent")?.into_iter().find(|a| a.text("template") == name && !a.has("archived"));
     if let Some(agent) = installed {
-        return Ok(agent);
+        return Ok((agent, false));
     }
     let mut agent = from_template(ctx, template, false)?;
-    agent.set("setup", if template.apps.is_empty() { "schedule" } else { "apps" });
-    ctx.save(&mut agent)?;
+    begin_setup(ctx, &mut agent)?;
+    Ok((agent, true))
+}
+
+/// [`add_listed`] with the job's suggested time, added paused.
+pub fn hire_catalog(ctx: &Ctx, name: &str, zone: &str) -> Result<Entry> {
+    let (agent, new) = add_listed(ctx, name)?;
+    let time = catalog::specialist_named(name).and_then(|t| t.time.as_ref());
+    if let Some(time) = time.filter(|_| new) {
+        let time = worded(serde_json::to_value(time)?);
+        schedules::suggest(ctx, &agent, &time, &zone_or_own(ctx, zone)?)?;
+    }
     Ok(agent)
 }
 
@@ -499,35 +662,46 @@ struct Setup {
     id: Id,
     version: Version,
     stage: Stage,
+    /// Which stop moments stay on, in the order shown.
     #[serde(default)]
-    tools: Option<Vec<Line>>,
+    stops: Option<Vec<bool>>,
+    /// "Set it": the suggested times start.
+    #[serde(default)]
+    start: bool,
+    #[serde(default)]
+    zone: Line,
 }
 
 fn configure(ctx: &Ctx, p: Setup) -> Result<Entry> {
     let mut agent = ctx.own_at(&p.id, "agent", p.version.0)?;
-    let (stage, next) = match p.stage {
-        Stage::Apps => ("apps", "schedule"),
-        Stage::Schedule => ("schedule", "checks"),
-        Stage::Checks => ("checks", ""),
+    let stage = match p.stage {
+        Stage::Apps => "apps",
+        Stage::Schedule => "schedule",
+        Stage::Checks => "checks",
     };
     valid(!agent.has("archived") && agent.text("setup") == stage, "This setup step has changed.")?;
+    if p.stage == Stage::Schedule && p.start {
+        schedules::start_suggested(ctx, &agent.id, &zone_or_own(ctx, &p.zone)?)?;
+    }
     if p.stage == Stage::Checks {
-        let chosen = p.tools.filter(|tools| tools.iter().all(|t| agent.contains("tools", t)));
-        let chosen = chosen.ok_or_else(|| Error::new(422, "Choose from available tools."))?;
-        let mut tools: Vec<String> = vec![];
-        for tool in chosen {
-            if !tools.contains(&tool.to_string()) {
-                tools.push(tool.into_string());
+        if let Some(chosen) = p.stops {
+            let mut stops = agent.items("stops").to_vec();
+            valid(chosen.len() == stops.len(), "This setup step has changed.")?;
+            for (stop, on) in stops.iter_mut().zip(chosen) {
+                stop["on"] = on.into();
             }
+            agent.set("stops", stops);
         }
-        agent.set("tools", tools);
         let mut thread = main(ctx, &agent)?;
-        if !ctx.all("job")?.iter().any(|j| j.text("thread") == thread.id && !j.has("schedule")) {
+        if !agent.text("template").is_empty()
+            && !ctx.all("job")?.iter().any(|j| j.text("thread") == thread.id && !j.has("schedule"))
+        {
             // A starting request is only an offer. Nothing runs until the person sends it.
             thread.set("firstJob", agent.get("template").clone());
             ctx.save(&mut thread)?;
         }
     }
+    let next = next_stage(ctx, &agent, stage)?;
     agent.set("setup", next);
     ctx.save(&mut agent)?;
     Ok(agent)
@@ -559,7 +733,7 @@ pub static MODULE: Module = Module {
             name: "catalog.hire",
             run: |c, v| {
                 let p: CatalogHire = parse(v)?;
-                Ok(hire_catalog(c, &p.template)?.view())
+                Ok(hire_catalog(c, &p.template, &p.zone)?.view())
             },
         },
         Action {

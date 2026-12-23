@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::extract::{Details, TEXT_LIMIT, filename};
-use crate::fields::{Edit, Id, Line, Raw, Text, Version, parse};
+use crate::fields::{Edit, Id, Line, List, Raw, Text, Version, Whole, parse};
 use crate::store::exists;
-use crate::{Action, Ctx, Entry, Error, Module, Result, agents, allow, brain, documents, mail, stale, valid};
+use crate::{Action, Ctx, Entry, Error, Module, Result, agents, allow, brain, documents, mail, stale, tables, valid};
 
 /// Who can see something new.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +133,14 @@ impl Kind {
     }
 }
 
+/// How a table page looks. Its cells are the page text, as CSV.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Table {
+    widths: List<Whole<40, 800>, 0, 1000>,
+    heading: bool,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Create {
@@ -148,6 +156,8 @@ struct Create {
     kind: Kind,
     #[serde(default)]
     working: bool,
+    #[serde(default)]
+    table: Option<Table>,
 }
 
 fn create(ctx: &Ctx, p: Create) -> Result<Entry> {
@@ -160,7 +170,29 @@ fn create(ctx: &Ctx, p: Create) -> Result<Entry> {
         kind: p.kind.name().into(),
         working: p.working,
     };
-    author(ctx, page, None)
+    let mut item = author(ctx, page, None)?;
+    if let Some(table) = p.table {
+        valid(item.text("type") == "Pages", "A table is a page.")?;
+        item.set("table", serde_json::to_value(table)?);
+        ctx.save(&mut item)?;
+    }
+    Ok(item)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Template {
+    id: Id,
+    version: Version,
+    on: bool,
+}
+
+fn template(ctx: &Ctx, p: Template) -> Result<Entry> {
+    let mut item = ctx.own_at(&p.id, "artifact", p.version.0)?;
+    valid(item.text("type") == "Pages", "Only a page can be a template.")?;
+    item.set("template", p.on);
+    ctx.save(&mut item)?;
+    Ok(item)
 }
 
 /// Whether a Brain source reads this file.
@@ -217,6 +249,8 @@ struct Revise {
     text: Option<Raw<TEXT_LIMIT>>,
     #[serde(default)]
     working: bool,
+    #[serde(default)]
+    table: Option<Table>,
 }
 
 fn edit(ctx: &Ctx, p: Revise) -> Result<Entry> {
@@ -230,6 +264,10 @@ fn edit(ctx: &Ctx, p: Revise) -> Result<Entry> {
         if item.has("mail") {
             item.set("size", mail::encode(&item).len());
         }
+    }
+    if let Some(table) = p.table {
+        valid(item.has("table"), "This page is not a table.")?;
+        item.set("table", serde_json::to_value(table)?);
     }
     ctx.save_with_history(&mut item)?;
     Ok(item)
@@ -297,7 +335,12 @@ fn copy(ctx: &Ctx, p: Copy) -> Result<Entry> {
         kind: item.text("type").into(),
         working: false,
     };
-    author(ctx, page, None)
+    let mut copied = author(ctx, page, None)?;
+    if item.has("table") {
+        copied.set("table", item.get("table").clone());
+        ctx.save(&mut copied)?;
+    }
+    Ok(copied)
 }
 
 fn delete(ctx: &Ctx, p: Edit) -> Result<()> {
@@ -376,7 +419,7 @@ fn restore(ctx: &Ctx, p: Restore) -> Result<Entry> {
         return agents::change(ctx, &item.id, item.version, values);
     }
     let fields: &[&str] = match item.kind.as_str() {
-        "artifact" => &["name", "text", "type", "working", "size"],
+        "artifact" => &["name", "text", "type", "working", "size", "table"],
         "knowledge" => &["title", "text", "area", "slot", "description"],
         "skill" => &["name", "instructions"],
         _ => return Err(Error::new(422, "That revision can only be viewed.")),
@@ -408,6 +451,12 @@ pub struct Export {
 pub fn export(ctx: &Ctx, item: &Entry, format: &str) -> Result<Export> {
     let (name, text) = (item.text("name"), item.text("text"));
     let made = |name: String, mime: &str, data: Vec<u8>| Ok(Export { name, mime: mime.into(), data });
+    // A table's formulas never leave as something a spreadsheet would run.
+    if item.has("table") {
+        valid(matches!(format, "original" | "txt" | "md"), "A table is exported as CSV.")?;
+        let name = if name.to_lowercase().ends_with(".csv") { name.into() } else { format!("{name}.csv") };
+        return made(name, "text/csv", tables::export(text).into_bytes());
+    }
     match format {
         "original" | "eml" if item.has("mail") => made(format!("{name}.eml"), "message/rfc822", mail::encode(item)),
         "original" if item.has("uploaded") => made(name.into(), item.text("mime"), content(ctx, &item.id)?),
@@ -431,6 +480,7 @@ pub static MODULE: Module = Module {
     name: "library",
     actions: &[
         Action { name: "artifact.create", run: |c, v| Ok(create(c, parse(v)?)?.view()) },
+        Action { name: "artifact.template", run: |c, v| Ok(template(c, parse(v)?)?.view()) },
         Action { name: "artifact.share", run: |c, v| Ok(share(c, parse(v)?)?.view()) },
         Action { name: "artifact.edit", run: |c, v| Ok(edit(c, parse(v)?)?.view()) },
         Action { name: "artifact.copy", run: |c, v| Ok(copy(c, parse(v)?)?.view()) },

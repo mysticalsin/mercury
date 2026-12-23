@@ -2,54 +2,121 @@
 // windows draw. A browser runs none of this.
 import * as mac from '../native.ts'
 import {floats} from './native-host.js'
-import {s,all,get,lead,runs,waiting,mine,mainThread,afterDraw,draw,navigate,preference,refresh} from './state.js'
-import {$,$$,h,ib,on,fire,guard,button,toast} from './ui.js'
+import {s,all,get,lead,runs,waiting,mine,mainThread,afterDraw,draw,navigate,preference,refresh,draft} from './state.js'
+import {$,$$,h,ib,on,fire,guard,button,toast,dialog} from './ui.js'
+import {api,upload} from './api.js'
 import {composer,focusComposer,messages} from './conversation.js'
 import {forever,noticeTarget,paused} from './notifications.js'
 import {tomorrowAtNine} from './time.js'
 import {askKey,describeKey} from './shortcuts.js'
+import {talk} from './talk.js'
 import {access,clicked} from './native-notices.js'
-import {face} from './icons.js'
+import {reading,discoveryStatus} from './discovery.js'
+import {codingReading,codingStatus} from './coding-chats.js'
+import {face,icon} from './icons.js'
 
 // The menu bar, the app icon and the shortcuts follow the workspace.
 const title=item=>item.kind==='roomTask'||item.kind==='todo'?item.title:item.kind==='noteCheck'?item.field:
   item.kind==='workflowProposal'?item.spec.name:item.agentName+' · '+(item.question||item.prompt)
 export function desk() {
   const p=s.ws?.personal
-  if(!p)return {dock:null,notch:false,notchKey:null,askKey:null,askBeforeQuitting:true,badge:0,waiting:[],working:[],paused:false}
-  const list=items=>items.map(item=>({id:item.id,title:p.discreet?'Details are hidden':title(item).replace(/\s+/g,' ').slice(0,120)}))
+  if(!p)return {dock:null,notch:false,notchKey:null,askKey:null,askBeforeQuitting:true,badge:0,waiting:[],working:[],paused:false,
+    notchShown:false,glass:false,icon:'',dockDisplay:'',notchDisplay:'',notchEvery:false}
+  const hidden=p.discreet||s.presenting?.mirrored
+  const list=items=>items.map(item=>({id:item.id,title:hidden?'Details are hidden':title(item).replace(/\s+/g,' ').slice(0,120)}))
   const needs=waiting()
+  // A notch or dock kept inside the window has no window of its own.
+  const floating=p.notch&&p.notchPlace!=='Window'
   return {
-    dock:p.dock?p.edge:null,notch:p.notch,notchKey:p.notchShortcut?p.notchKey:null,askKey,
+    dock:p.dock&&p.dockPlace!=='Window'?p.edge:null,notch:floating,
+    notchKey:floating&&p.notchShortcut?p.notchKey:null,askKey:askKey(p),
     askBeforeQuitting:p.quitWarning,badge:p.count&&!p.discreet?needs.length:0,
-    waiting:list(needs),working:list(runs().filter(j=>mine(j)&&['queued','running'].includes(j.status))),
-    paused:paused()
+    waiting:list(needs),working:[...list(runs().filter(j=>mine(j)&&['queued','running'].includes(j.status))),
+      ...reading()?[{id:'findagents',title:discoveryStatus()}]:[],
+      ...codingReading()?[{id:'codingchats',title:codingStatus()}]:[]],
+    paused:paused(),notchShown:!!p.notch,glass:p.glass!==false&&p.look!=='Light',icon:p.icon||'',
+    dockDisplay:p.dockDisplay||'',notchDisplay:p.notchDisplay||'',notchEvery:!!p.notchEvery
   }
 }
-let told='',refused=''
-async function tell() {
+let told='',sending
+function tell() {
   const next=desk(),text=JSON.stringify(next)
-  if(text===told)return
+  if(text===told)return sending
   told=text
+  return sending=send(next)
+}
+async function send(next) {
   const taken=await mac.sync(next)
-  if(taken===mac.unavailable||taken.join()===refused)return
-  refused=taken.join()
-  if(refused)toast('Another app uses '+taken.map(describeKey).join(' and ')+'. Choose another shortcut in Settings.',true)
+  if(taken===mac.unavailable||taken.join()===(s.taken||[]).join())return
+  // Settings marks these until macOS accepts them.
+  s.taken=taken
+  draw()
+  if(taken.length)toast('Another app uses '+taken.map(describeKey).join(' and ')+'. Choose another shortcut in Settings.',true)
 }
 
+/** The link that started Mercury, kept until there is a workspace to look in. */
+let later
+function openLater() {
+  if(!later||!s.ws)return
+  const link=later
+  later=null
+  guard(openLink)(link)
+}
+/** A `mercury://` address only ever shows what it names. */
+async function openLink({kind,id}) {
+  if(!s.ws){
+    later={kind,id}
+    return
+  }
+  if(!get(id))await refresh()
+  const item=get(id)
+  if(kind==='chat'){
+    if(item?.kind==='thread')return navigate('agents/'+item.target+'/'+item.id)
+    if(item?.kind==='agent'||item?.kind==='room')return navigate('agents/'+item.id)
+  }else if(kind==='page'){
+    if(item?.kind==='page')return navigate('pages/'+item.id)
+  }else if(['job','todo','roomTask','noteCheck','workflowProposal'].includes(item?.kind))return fire(noticeTarget(item),id)
+  toast('This is no longer here.',true)
+}
+function presenting({mirrored,fullScreen}) {
+  // A page that loads is told again what it may know already.
+  if(s.presenting?.mirrored===mirrored&&s.presenting?.fullScreen===fullScreen)return
+  s.presenting={mirrored,fullScreen}
+  if(s.ws)draw()
+}
 const pauses={hour:()=>Date.now()+3600000,tomorrow:tomorrowAtNine,always:()=>forever,off:()=>0}
+// Reads that are not runs, listed beside them.
+const readers={findagents:'find-agents',codingchats:'coding-chats'}
 async function open(id) {
+  if(readers[id])return fire(readers[id])
   if(!get(id))await refresh()
   const item=get(id)
   if(item)return fire(noticeTarget(item),id)
   toast('This is no longer here.',true)
 }
 const workspace={
+  talk:()=>talk(),
   show:({id})=>id.startsWith('alert:')?navigate('mind/automations/alerts'):clicked(id)||open(id.split('-').at(-1)),
   go:({route})=>navigate(route),
   pause:({until})=>preference('personal',{pause:pauses[until]()}),
-  closed:async()=>await access()==='granted'&&
-    mac.notify({id:'closed',title:'Mercury is still running',body:'Open it from the menu bar. Your agents keep working.'}),
+  closed:async()=>{
+    // The window is hidden now, so this is what the person finds when it opens again.
+    if(!$('#dialog[open]'))dialog('Mercury keeps running',`<p class="dialog-hint">Closing the window does not quit. Your agents keep working, and Mercury stays in the menu bar. To stop it, choose Quit Mercury there.</p>
+      <footer class="form-end">${button('OK','dismiss','','primary')}</footer>`,{form:false})
+    if(await access()==='granted')
+      await mac.notify({id:'closed',title:'Mercury is still running',body:'Open it from the menu bar. Your agents keep working.'})
+  },
+  link:openLink,
+  stopAsking:async()=>{
+    await preference('personal',{quitWarning:false})
+    await tell()
+    await mac.quit()
+  },
+  notch:({on})=>preference('personal',{notch:on}),
+  toggle:()=>fire('notch'),
+  help:({page})=>fire(page==='new'?'whats-new':'guide'),
+  glass:({on})=>document.documentElement.toggleAttribute('data-glass',on),
+  presenting,
   inset:({left})=>document.documentElement.style.setProperty('--window-inset',left+'px'),
   downloaded:({path,done})=>done?saved(path):toast('The download did not finish.',true)
 }
@@ -60,7 +127,7 @@ function saved(path) {
 on('reveal',path=>mac.reveal(path))
 
 // Clicks reach the app behind a floating window wherever it shows nothing.
-const parts='.agent-dock,.float-chat,.notch,.ask,#popover,dialog[open],#alerts>*'
+const parts='.agent-dock,.float-chat,.notch,.talk,.ask,#popover,dialog[open],#alerts>*'
 let shown=''
 function report() {
   const rects=$$(parts).map(el=>el.getBoundingClientRect()).filter(r=>r.width&&r.height)
@@ -107,15 +174,18 @@ const windows={
     },
     test:()=>fire('notch-preview'),
     front({front}) {s.front=front},
+    presenting,
     displays:measure
   },
   ask:{
     pointer:point,
-    asked() {
+    asked({key}) {
       s.asked=Date.now()
       if(!s.ws)return
       draw()
       focusComposer(mainThread(lead().id)?.id,'ask')
+      // The choice to listen is about the key. A menu opens the window to type in.
+      if(key&&s.ws.personal.talkStart==='Listening')return talk()
     }
   }
 }
@@ -124,11 +194,13 @@ const windows={
 async function measure() {
   const list=await mac.displays()
   if(list===mac.unavailable)return
-  const {menuBar,notch}=list.find(d=>d.notch)||list[0]||{}
+  const {menuBar,notch}=list.find(d=>d.here)||list.find(d=>d.notch)||list[0]||{}
   const css=document.documentElement.style
   css.setProperty('--camera',(notch?.width||0)+'px')
   css.setProperty('--camera-height',(notch?.height||0)+'px')
-  css.setProperty('--below',notch?'0px':(menuBar||0)+4+'px')
+  // Without a camera housing the capsule sits inside the menu bar.
+  css.setProperty('--below',notch?'0px':'2px')
+  css.setProperty('--capsule-height',Math.max((menuBar||28)-4,20)+'px')
   document.documentElement.classList.toggle('capsule',!notch)
 }
 
@@ -139,15 +211,51 @@ export function ask() {
   return `<section class="ask" aria-label="Ask ${h(agent.name)}">
     <header>${face(agent,20)}<strong class="clip fill">${h(agent.name)}</strong>
       ${ib('Maximize2','Open in Mercury','agent',agent.id,'',15)}${ib('X','Close','ask-close','','',16)}</header>
-    ${recent?messages(thread,'ask',s.asked):''}${composer(thread,'ask')}</section>`
+    ${recent?messages(thread,'ask',s.asked):''}${composer(thread,'ask')}
+    <div class="ask-capture flex">${button(icon('StickyNote',14)+'Save as note','ask-note',thread.id,'quiet')}
+      ${button(icon('Paperclip',14)+'Attach a file','ask-attach',thread.id,'quiet')}</div></section>`
 }
 on('ask-close',()=>mac.letGo())
+on('ask-note',async id=>{
+  const text=draft(id).text.trim()
+  if(!text)return toast('Type something first.')
+  await api('notes',{title:text.split('\n')[0].slice(0,80),body:text})
+  draft(id).text=''
+  draw()
+  toast('Saved to your notes.')
+})
+// The picker's input stays out of the page: a redraw would replace it, and its choice would be lost.
+on('ask-attach',async id=>{
+  await mac.keepOpen(true)
+  const input=document.createElement('input')
+  input.type='file'
+  input.oncancel=guard(()=>mac.keepOpen(false))
+  input.onchange=guard(()=>attachTo(id,input.files[0]))
+  input.click()
+})
+async function attachTo(id,file) {
+  const thread=get(id)
+  try{
+    if(!file)return
+    const record=await upload(s.ws.id,file,{purpose:'chat',scope:thread.scope,room:thread.room})
+    await refresh()
+    draft(id).attachments.push(record.id)
+    draw()
+  }finally{
+    await mac.keepOpen(false)
+  }
+}
+// A press in a floating window is felt on the trackpad.
+if(floats)document.addEventListener('pointerdown',event=>{
+  if(event.target.closest?.('.notch button'))guard(mac.tap)()
+},true)
 
 if(mac.view==='main') {
   document.documentElement.style.setProperty('--window-inset',mac.inset+'px')
   document.documentElement.classList.add('native')
   mac.onSignal(guard(signal=>workspace[signal.type]?.(signal)))
   afterDraw(guard(tell))
+  afterDraw(openLater)
 } else if(floats) {
   mac.onSignal(guard(signal=>windows[mac.view][signal.type]?.(signal)))
   if(mac.view==='notch')guard(measure)()

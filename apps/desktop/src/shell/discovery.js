@@ -14,12 +14,19 @@ function clear(){
 }
 window.addEventListener('workspace-changing',clear)
 export const reading=()=>task?.running&&task.workspace===s.ws?.id
+// Said only once enough was read to tell.
+function remaining({progress,total,since}){
+  const seconds=(Date.now()-since?.at)/1000
+  if(!(progress>since?.from&&seconds>=2))return ''
+  const left=Math.ceil(seconds*(total-progress)/(progress-since.from))
+  return ' · about '+(left<90?left+' s':Math.round(left/60)+' min')+' left'
+}
 export function discoveryStatus(){
   if(task?.workspace===s.ws?.id&&task){
     if(task.error)return 'Read failed'
     if(task.saving)return 'Saving matches…'
     if(task.paused)return 'Paused · offline'
-    if(task.running)return 'Reading '+task.progress+' of '+task.total
+    if(task.running)return 'Reading '+task.progress+' of '+task.total+remaining(task)
     return task.ready?'Choose how many to read':'Opening export…'
   }
   const last=report()
@@ -34,7 +41,8 @@ function readState(){
     <div class="flex end">
       ${task.saved?button('Retry save','discovery-retry','','btn'):''}
       ${button(task.saved?'Close':'Retry','find-reset','','btn')}</div>`
-  if(task.running||!task.ready)return `<div role="status" aria-live="polite">${h(discoveryStatus())}</div>
+  if(task.running||!task.ready)return `<b>${task.saving?'Step 3 of 3 · Saving the matches':task.running?'Step 2 of 3 · Matching your messages':'Step 1 of 3 · Opening the export'}</b>
+    <div role="status" aria-live="polite">${h(discoveryStatus())}</div>
     <progress aria-label="Reading chats" ${task.total?`value="${task.progress}" max="${task.total}"`:''}></progress>
     <small>Only catalog matches, counts and predefined choices can be saved. Closing this tab before the review finishes cancels the reader.</small>
     <div class="flex end">${task.saving?'':button('Stop','find-reset','','quiet')}${button('Run in background','dismiss','','btn')}</div>`
@@ -50,6 +58,7 @@ function choose(){
     <p class="dialog-hint">Mercury does not read your chat history by itself. Choose a ChatGPT or Claude export to look for recurring work locally.</p>
     <label class="field">Upload an export<input type="file" accept=".json,.zip"></label>
     <small>Choose conversations.json or an export ZIP up to 50 MB. This tab checks the chat count first. Choose Read my chats to start matching.</small>
+    <div class="line"><span>Or use the chats of coding assistants kept on this Mac.</span>${button('Look on this Mac','coding-chats','','btn')}</div>
     ${report()?button('Back to suggestions','find-agents','','quiet'):''}`
 }
 function populate(box,fresh=false){
@@ -141,6 +150,7 @@ on('discovery-read',async()=>{
   state.total=recent?Math.min(state.ready,1000):state.ready
   state.running=true
   state.paused=!navigator.onLine
+  state.since={at:Date.now(),from:0}
   draw()
   render()
   function start(){
@@ -159,6 +169,7 @@ on('discovery-read',async()=>{
 function pause(paused){
   if(!reading()||task.saving)return
   task.paused=paused
+  task.since={at:Date.now(),from:task.progress}
   if(task.saved&&!paused)return persist(task)
   task.worker.postMessage({pause:paused})
   render()

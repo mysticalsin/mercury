@@ -6,6 +6,9 @@ pub enum Error {
     /// Stopped here, before anything was sent.
     #[error("{0}")]
     Refused(String),
+    /// The request left, and what came back can't be used. It may have taken effect.
+    #[error("{0}")]
+    Unread(String),
     #[error("{0}")]
     Invalid(String),
     #[error("{0} is not reachable. Check the address and your connection, then retry.")]

@@ -8,12 +8,12 @@ use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::brain::passages;
+use crate::brain::{passages, words};
 use crate::catalog::SKILLS;
 use crate::entry::clip;
 use crate::fields::{Text, Whole, parse};
 use crate::skills::slug;
-use crate::{Ctx, Entry, Error, Result, valid};
+use crate::{Ctx, Entry, Error, Result, valid, workspaces};
 
 fn date(milliseconds: i64) -> String {
     DateTime::from_timestamp_millis(milliseconds).map(|at| at.to_rfc3339()).unwrap_or_default()
@@ -35,6 +35,62 @@ pub fn approved(ctx: &Ctx) -> Result<Vec<(Entry, Entry)>> {
         usable.then(|| (item, source.clone()))
     };
     Ok(shared(ctx, "knowledge")?.into_iter().filter_map(pair).collect())
+}
+
+/// What is said about one approved item, without its text.
+fn about(item: &Entry, source: &Entry) -> Value {
+    json!({"itemId": item.id, "title": item.text("title"), "area": item.text("area"), "revision": item.version,
+        "updatedAt": date(item.updated),
+        "source": {"id": source.id, "title": source.text("title"), "type": source.text("type"),
+            "savedAt": date(source.created), "sentBy": source.text("outside")}})
+}
+
+fn found(ctx: &Ctx, id: &str) -> Result<(Entry, Entry)> {
+    let found = approved(ctx)?.into_iter().find(|(item, _)| item.id == id);
+    found.ok_or_else(|| Error::new(422, "Shared item unavailable."))
+}
+
+fn newest(ctx: &Ctx, limit: usize) -> Result<Vec<Value>> {
+    let mut records = approved(ctx)?;
+    records.sort_by_key(|(item, _)| std::cmp::Reverse(item.updated));
+    Ok(records.iter().take(limit).map(|(item, source)| about(item, source)).collect())
+}
+
+/// Who is in the workspace, as every member sees it in the app.
+fn people(ctx: &Ctx, query: &str, limit: usize) -> Result<Vec<Value>> {
+    let members = workspaces::members(ctx)?;
+    let named = |address: &Value| members.iter().find(|m| m["address"] == *address).map(|m| m["name"].clone());
+    let wanted = query.to_lowercase();
+    let fits = |m: &&Value| ["name", "title"].iter().any(|key| m[*key].as_str().unwrap_or("").to_lowercase().contains(&wanted));
+    let view = |m: &Value| json!({"name": m["name"], "title": m["title"], "role": m["role"], "manager": named(&m["manager"])});
+    Ok(members.iter().filter(fits).take(limit).map(view).collect())
+}
+
+/// Items from the same source, then the same area, then with words in common with the title.
+fn related(ctx: &Ctx, id: &str, limit: usize) -> Result<Vec<Value>> {
+    let (item, source) = found(ctx, id)?;
+    let title = words(item.text("title"));
+    let mut others: Vec<(u8, i64, Value)> = approved(ctx)?
+        .into_iter()
+        .filter(|(other, _)| other.id != item.id)
+        .filter_map(|(other, from)| {
+            let shares = || !title.is_disjoint(&words(&format!("{} {}", other.text("title"), other.text("text"))));
+            let (rank, why) = if from.id == source.id {
+                (0, "same source")
+            } else if shares() {
+                (1, "words in common")
+            } else if other.text("area") == item.text("area") {
+                (2, "same area")
+            } else {
+                return None;
+            };
+            let mut view = about(&other, &from);
+            view["why"] = why.into();
+            Some((rank, -other.updated, view))
+        })
+        .collect();
+    others.sort_by_key(|(rank, updated, _)| (*rank, *updated));
+    Ok(others.into_iter().take(limit).map(|(_, _, view)| view).collect())
 }
 
 fn matches(ctx: &Ctx, query: &str, limit: usize) -> Result<Vec<Value>> {
@@ -86,7 +142,7 @@ pub fn active_skills(ctx: &Ctx) -> Result<Vec<Skill>> {
         instructions: instructions.into(),
     };
     let mut found: Vec<Skill> =
-        SKILLS.iter().filter(|(key, _)| on(key)).map(|(key, text)| skill(key, key, true, 1, text)).collect();
+        SKILLS.iter().filter(|s| on(s.name)).map(|s| skill(s.name, s.name, true, 1, s.instructions)).collect();
     for item in shared(ctx, "skill")?.iter().filter(|item| on(&item.id)) {
         found.push(skill(&item.id, item.text("name"), false, item.version, item.text("instructions")));
     }
@@ -112,6 +168,30 @@ pub struct Query {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Nothing {}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recent {
+    #[serde(default = "ten")]
+    limit: Whole<1, 50>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct People {
+    #[serde(default)]
+    query: Text<0, 100>,
+    #[serde(default = "twenty")]
+    limit: Whole<1, 50>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Related {
+    item_id: Text<32, 32>,
+    #[serde(default = "ten")]
+    limit: Whole<1, 50>,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -155,9 +235,14 @@ pub enum Call {
     ReadMemory(Note),
     ListSkills(FindSkill),
     GetSkill(ReadSkill),
+    ReadItem(Note),
+    Newest(Recent),
+    People(People),
+    Related(Related),
 }
 
-pub const TOOLS: [&str; 5] = ["search", "list_memories", "read_memory", "list_skills", "get_skill"];
+pub const TOOLS: [&str; 9] =
+    ["search", "list_memories", "read_memory", "list_skills", "get_skill", "read_item", "newest", "people", "related"];
 
 /// Refuses arguments outside the tool's schema. `name` is one of [`TOOLS`].
 pub fn call(name: &str, arguments: Value) -> Result<Call> {
@@ -175,6 +260,10 @@ pub fn call(name: &str, arguments: Value) -> Result<Call> {
         }
         "list_skills" => Call::ListSkills(parse(arguments)?),
         "get_skill" => Call::GetSkill(parse(arguments)?),
+        "read_item" => Call::ReadItem(parse(arguments)?),
+        "newest" => Call::Newest(parse(arguments)?),
+        "people" => Call::People(parse(arguments)?),
+        "related" => Call::Related(parse(arguments)?),
         _ => return Err(Error::new(422, "Unknown read tool")),
     })
 }
@@ -186,6 +275,7 @@ pub fn definitions() -> Vec<Value> {
     };
     let text = |min: usize, max: usize| json!({"type": "string", "minLength": min, "maxLength": max});
     let limit = |default: u8| json!({"type": "integer", "minimum": 1, "maximum": 50, "default": default});
+    let id = || json!({"type": "string", "pattern": "^[a-f0-9]{32}$"});
     let tools = [
         (
             "Find approved shared knowledge with source references and dates.",
@@ -207,6 +297,19 @@ pub fn definitions() -> Vec<Value> {
                     "format": {"type": "string", "enum": ["skill_md", "json"], "default": "skill_md"}}),
                 &[],
             ),
+        ),
+        (
+            "Read one shared item of any kind by item ID, with its text and source.",
+            schema(json!({"itemId": id()}), &["itemId"]),
+        ),
+        ("List the newest shared items.", schema(json!({"limit": limit(10)}), &[])),
+        (
+            "List the people in the workspace with their titles, roles and managers.",
+            schema(json!({"query": text(0, 100), "limit": limit(20)}), &[]),
+        ),
+        (
+            "List shared items related to one item: same source, words in common or same area.",
+            schema(json!({"itemId": id(), "limit": limit(10)}), &["itemId"]),
         ),
     ];
     let tools = TOOLS.into_iter().zip(tools);
@@ -240,6 +343,15 @@ pub fn run(ctx: &Ctx, call: &Call) -> Result<Value> {
             json!({"skills": found.take(p.limit.0 as usize).map(|s| s.meta).collect::<Vec<_>>()})
         }
         Call::GetSkill(p) => get_skill(ctx, p)?,
+        Call::ReadItem(p) => {
+            let (item, source) = found(ctx, &p.item_id)?;
+            let mut out = about(&item, &source);
+            out["content"] = item.text("text").into();
+            out
+        }
+        Call::Newest(p) => json!({"items": newest(ctx, p.limit.0 as usize)?}),
+        Call::People(p) => json!({"people": people(ctx, &p.query, p.limit.0 as usize)?}),
+        Call::Related(p) => json!({"items": related(ctx, &p.item_id, p.limit.0 as usize)?}),
     })
 }
 
