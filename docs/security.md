@@ -105,7 +105,8 @@ the notes.
 Speech is turned into text by Apple's Speech framework with on-device recognition required. A language without an
 on-device model is refused; there is no server fallback and nothing is downloaded. Replies are read by the voices
 installed on the Mac. Sound is never written to disk or sent. The words are kept only as the chat message. Words
-that were not sent stay in memory for at most ten minutes. Nothing said can approve a card.
+that were not sent stay in memory for at most ten minutes. Nothing said can approve a card. An organisation that
+switches off dictation switches off talking as well, also during a conversation.
 
 ## Logs and diagnostics
 

@@ -90,7 +90,9 @@ pub struct Session {
     saying: String,
     said_at: u64,
     /// What Mercury said lately, so that hearing itself is not taken for the person.
-    echoes: VecDeque<(String, u64)>,
+    echoes: VecDeque<String>,
+    /// The last time its voice was going.
+    voiced_at: u64,
     requests: Vec<Request>,
     held: Vec<Held>,
     next_held: u32,
@@ -133,7 +135,7 @@ impl Session {
         if heard.is_empty() {
             return false;
         }
-        let said: Vec<&str> = self.echoes.iter().map(|(text, _)| text.as_str()).collect();
+        let said: Vec<&str> = self.echoes.iter().map(String::as_str).collect();
         let said = format!(" {} ", said.join(" "));
         let count = heard.split(' ').count();
         let found = heard.split(' ').filter(|word| said.contains(&format!(" {word} "))).count();
@@ -315,6 +317,12 @@ impl Session {
     pub fn mute(&mut self, world: &mut impl World, muted: bool, now: u64) {
         if muted {
             world.deafen();
+            // What was said and not sent yet waits, so that nothing is lost without a trace.
+            let unsent: Vec<String> = self.ending.drain(..).map(|(_, words, _)| words).chain([std::mem::take(&mut self.heard)]).collect();
+            for words in unsent.iter().filter(|words| !words.is_empty() && command(words).is_none()) {
+                let why = if self.echo(words) { "It sounded like my own voice." } else { "You muted before it was sent." };
+                self.hold(words, why, now);
+            }
         } else if self.muted {
             if let Err(why) = world.listen() {
                 // Still muted, and the button says so, so the person can try again.
@@ -324,6 +332,7 @@ impl Session {
             self.floor = 0;
             self.utterance = 0;
             self.failures = 0;
+            self.note = "";
         }
         self.muted = muted;
         self.error.clear();
@@ -369,11 +378,13 @@ impl Session {
         }
         if !self.saying.is_empty() {
             self.stirred = now;
-            if let Some(last) = self.echoes.back_mut() {
-                last.1 = now;
-            }
+            self.voiced_at = now;
         }
-        self.echoes.retain(|(_, at)| now.saturating_sub(*at) < 5_000);
+        // A message being heard may hold everything said since it began, so nothing is forgotten before it ends.
+        let quiet = self.saying.is_empty() && self.heard.is_empty() && self.ending.is_empty();
+        if quiet && now.saturating_sub(self.voiced_at) >= 5_000 {
+            self.echoes.clear();
+        }
         if !self.heard.is_empty() && now.saturating_sub(self.heard_at) >= PAUSE {
             self.close(world, self.utterance, now);
         }
@@ -386,7 +397,8 @@ impl Session {
         if self.saying.is_empty() && !talking
             && let Some((_, sentence)) = self.queue.pop_front()
         {
-            self.echoes.push_back((plain(&sentence), now));
+            self.echoes.push_back(plain(&sentence));
+            self.voiced_at = now;
             world.say(&sentence);
             self.saying = sentence;
             self.said_at = now;
@@ -401,7 +413,15 @@ impl Session {
             !old
         });
         // Work that is still running may yet have something to say.
-        now.saturating_sub(self.stirred) < SILENT || self.requests.iter().any(Request::active)
+        let going = now.saturating_sub(self.stirred) < SILENT || self.requests.iter().any(Request::active);
+        // What was not sent still waits for an answer, but the microphone does not stay open for it.
+        if !going && !self.muted && !self.held.is_empty() {
+            world.deafen();
+            self.muted = true;
+            self.level = 0.0;
+            self.note = "I stopped listening after four silent minutes.";
+        }
+        going || !self.held.is_empty()
     }
 
     /// Runs whose state the conversation still follows.
@@ -431,6 +451,8 @@ impl Session {
             // In steps, so that a window is not told of every flicker.
             "level": (self.level * 10.0).round() / 10.0, "error": self.error, "note": self.note,
             "work": work, "held": held,
+            // Ended by a pause or a press, and waiting for the recogniser's last word.
+            "sending": self.ending.iter().any(|(_, words, _)| !words.is_empty()),
         })
     }
 }

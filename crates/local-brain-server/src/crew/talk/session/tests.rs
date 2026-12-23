@@ -279,3 +279,58 @@ fn a_recogniser_that_keeps_failing_is_shown_and_not_retried_for_ever() {
     assert_eq!(t.view()["error"], "No microphone.");
     assert!(!t.fake.listening);
 }
+
+#[test]
+fn a_reply_of_several_sentences_coming_back_through_the_speakers_is_not_the_person() {
+    let mut t = Talking::new();
+    t.say("brief me", 0.9);
+    let sentences = [
+        "The quarterly report is due on Friday morning.",
+        "Your supplier contract ends at the start of March.",
+        "Nobody has answered the invitation for the workshop yet.",
+    ];
+    t.session.status("run1", "completed", &sentences.join(" "));
+    t.wait(1);
+    // The microphone hears the voice without a pause, so it stays one message.
+    let mut heard = String::new();
+    for sentence in sentences {
+        for word in sentence.split(' ') {
+            heard = format!("{heard} {word}");
+            t.words(&heard, false, 0.0);
+            t.wait(500);
+        }
+        t.fake.speaking = false;
+        t.wait(500);
+    }
+    t.wait(PAUSE);
+    t.words(&heard, true, 0.9);
+    t.wait(10_000);
+    assert_eq!(t.fake.hushed, 0);
+    assert_eq!(t.fake.said, sentences);
+    assert_eq!(t.fake.sent, ["brief me"]);
+}
+
+#[test]
+fn what_was_not_sent_still_waits_after_four_silent_minutes_with_the_microphone_off() {
+    let mut t = Talking::new();
+    t.say("mumble", 0.1);
+    assert!(t.wait(SILENT));
+    assert!(!t.fake.listening);
+    assert_eq!((t.view()["muted"].clone(), t.view()["held"][0]["words"].clone()), (json!(true), json!("mumble")));
+    assert!(!t.wait(HELD_FOR - SILENT));
+}
+
+#[test]
+fn muting_right_after_speaking_keeps_the_words_as_not_sent() {
+    let mut t = Talking::new();
+    t.words("call the bank", false, 0.0);
+    t.session.mute(&mut t.fake, true, 100);
+    assert_eq!(t.view()["held"][0]["words"], "call the bank");
+    t.session.mute(&mut t.fake, false, 200);
+    t.words("and the landlord", false, 0.0);
+    t.wait(PAUSE);
+    // Ended by the pause, its last word not in yet.
+    t.session.mute(&mut t.fake, true, t.now);
+    assert_eq!(t.view()["held"][1]["words"], "and the landlord");
+    assert!(t.fake.sent.is_empty());
+}

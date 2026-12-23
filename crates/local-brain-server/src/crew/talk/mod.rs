@@ -13,6 +13,7 @@ use axum::extract::{Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use crew_core::{Event, Store, execute, require, settings};
+use guard::policy::Policy;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -82,6 +83,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 const NO_DEVICE: &str = "Talking needs Mercury for Mac.";
 
+/// Talking is dictation, so an organisation that switched that off has switched this off too.
+fn allowed(store: &Store) -> Result<(), String> {
+    Policy::current(store.config.root().as_deref()).dictation().map_err(|refused| refused.message)
+}
+
 impl Talk {
     pub fn connect(&self, device: Arc<dyn Device>) {
         let _ = self.device.set(device);
@@ -99,10 +105,15 @@ impl Talk {
         lock(&self.live).as_ref().is_some_and(|live| live.send(message).is_ok())
     }
 
-    /// The talk key was pressed. `true` when a conversation took it. Never waits.
+    /// The talk key was pressed. `true` when a conversation took it, which it does only while there is
+    /// something to send. Never waits for a conversation to start.
     pub fn press(&self) -> bool {
         match self.live.try_lock() {
-            Ok(live) => live.as_ref().is_some_and(|live| live.send(Message::Press).is_ok()),
+            Ok(live) => live.as_ref().is_some_and(|live| {
+                let view = self.view();
+                let said = view["sending"] == true || view["heard"].as_str().is_some_and(|heard| !heard.is_empty());
+                said && live.send(Message::Press).is_ok()
+            }),
             // One is just starting.
             Err(TryLockError::WouldBlock) => true,
             Err(TryLockError::Poisoned(_)) => false,
@@ -116,6 +127,7 @@ impl Talk {
             return Ok(());
         }
         lock(&self.sample).take();
+        allowed(&chat.store).map_err(|why| crew_core::Error::new(403, why))?;
         device.ready(&chat.setting("talkLanguage")?).map_err(|why| crew_core::Error::new(422, why))?;
         let (to, from) = mpsc::channel();
         let (started, start) = mpsc::channel();
@@ -206,6 +218,7 @@ struct Room {
 
 impl World for Room {
     fn listen(&mut self) -> Result<(), String> {
+        allowed(&self.chat.store)?;
         let language = self.chat.setting("talkLanguage").map_err(|error| error.message)?;
         let heard = Mutex::new(self.heard.clone());
         let deliver = move |words| drop(lock(&heard).send(Message::Heard(words)));
@@ -239,6 +252,7 @@ impl World for Room {
     }
 
     fn send(&mut self, words: &str) -> Result<String, String> {
+        allowed(&self.chat.store)?;
         self.chat.send(words).map_err(|error| error.message)
     }
 
@@ -295,6 +309,8 @@ fn drive(
         }
         if changed {
             looked = now();
+            // The organisation's rule applies at once, to a conversation that is going on too.
+            over |= allowed(&store).is_err();
             for run in session.following() {
                 match room.chat.status(&run) {
                     Ok((status, result)) => session.status(&run, &status, &result),
@@ -377,7 +393,7 @@ async fn show(State(state): State<CrewState>, Part(Query(at)): Part<Query<Where>
             let Ok(device) = s.talk.device() else {
                 return Ok(Json(json!({"supported": false, "why": NO_DEVICE, "state": s.talk.view()})));
             };
-            let why = device.ready(&language).err();
+            let why = allowed(&s.store).err().or_else(|| device.ready(&language).err());
             Ok(Json(json!({
                 "supported": true, "why": why, "languages": device.languages(), "voices": device.voices(),
                 "state": s.talk.view(),

@@ -3,10 +3,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crew_core::Config;
+use guard::policy::{Policy, set_for_test};
 use local_brain_server::crew::talk::{Device, Ears, Heard, Mouth, VoiceName};
 use serde_json::{Value, json};
 
-use crate::case::{Case, Server, refused};
+use crate::case::{Case, OWNER, Server, config, refused};
 
 type Sink = Box<dyn Fn(Heard) + Send + Sync>;
 
@@ -140,4 +142,46 @@ async fn spoken_words_become_a_chat_message_and_the_reply_is_read_in_the_chosen_
     me.post("/api/talk/end", json!({})).await;
     until(|| speech.0.ears.lock().unwrap().is_none()).await;
     assert_eq!(me.post("/api/talk/send", json!({})).await["live"], false);
+}
+
+#[tokio::test]
+async fn the_organisation_can_switch_talking_off() {
+    let (case, vault) = (Case::new(), tempfile::tempdir().unwrap());
+    let me = case.serve_with(Config { vault: Some(vault.path().into()), ..config(OWNER) }, 0, None).await;
+    let made = me.post("/api/workspaces", json!({"name": "Studio"})).await;
+    let wid = made["id"].as_str().unwrap().to_string();
+    let speech = Speech::default();
+    me.state.talk.connect(Arc::new(speech.clone()));
+    let start = json!({"workspace": wid, "thread": main_chat(&me, &wid).await});
+
+    // Switched off during a conversation: the microphone is let go.
+    me.post("/api/talk/start", start.clone()).await;
+    assert!(speech.0.ears.lock().unwrap().is_some());
+    set_for_test(vault.path(), Policy { no_dictation: true, ..Policy::default() });
+    until(|| speech.0.ears.lock().unwrap().is_none()).await;
+
+    let why = refused(me.try_post("/api/talk/start", start).await, 403).await;
+    assert!(why.contains("organisation"), "{why}");
+    assert!(speech.0.ears.lock().unwrap().is_none());
+    let shown = me.get(&format!("/api/talk?workspace={wid}")).await;
+    assert_eq!(shown["why"], why, "{shown}");
+}
+
+#[tokio::test]
+async fn the_talk_key_is_only_taken_when_there_is_something_to_send() {
+    let case = Case::new();
+    let (me, wid) = case.studio().await;
+    let speech = Speech::default();
+    me.state.talk.connect(Arc::new(speech.clone()));
+    let thread = main_chat(&me, &wid).await;
+    me.post("/api/talk/start", json!({"workspace": wid, "thread": thread})).await;
+    assert!(!me.state.talk.press(), "nothing is heard yet");
+    let words = Heard::Words { utterance: 0, text: "call the bank".into(), last: false, sure: 0.0 };
+    (speech.0.ears.lock().unwrap().as_ref().unwrap())(words);
+    let by = Instant::now() + Duration::from_secs(20);
+    while !me.state.talk.press() {
+        assert!(Instant::now() < by, "the press was never taken");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    me.post("/api/talk/end", json!({})).await;
 }
