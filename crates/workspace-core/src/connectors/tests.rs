@@ -544,7 +544,7 @@ fn a_person_can_edit_delete_lock_and_move_copies() {
     s.vault.save_note(NoteEdit { id: Some(id("Edited")), body: Some("my own words".into()), ..Default::default() }).unwrap();
     s.vault.delete_note(&id("Deleted")).unwrap();
     let locked = id("Locked");
-    s.vault.lock_note(&locked, "passphrase").unwrap();
+    s.vault.lock_note(&locked, "a long passphrase").unwrap();
     s.vault.move_note_folder(&id("Moved"), "Mine").unwrap();
     assert_eq!(counts(&s.sync("obsidian", &root)), [0, 0, 4, 0], "a deleted copy stays deleted");
 
@@ -557,7 +557,7 @@ fn a_person_can_edit_delete_lock_and_move_copies() {
     assert_eq!((kept.body.trim(), kept.source_app), ("my own words", None));
     let moved = s.copy("obsidian", "Moved");
     assert_eq!((moved.folder.as_str(), moved.body.trim()), ("Mine", "second text"));
-    assert!(s.vault.unlock_note(&locked, "passphrase", false).unwrap().body.contains("first"));
+    assert!(s.vault.unlock_note(&locked, "a long passphrase", false).unwrap().body.contains("first"));
     assert_eq!(s.copies("obsidian").len(), 3, "no second copy of the locked one");
 }
 
@@ -778,4 +778,18 @@ fn one_item_that_cannot_be_saved_does_not_lose_the_others() {
     assert_eq!(account_items(&s.vault, "x"), BTreeMap::from([("x:a".into(), "first".into()), ("x:b".into(), "second".into())]));
     fs::write(&path, kept).unwrap();
     assert_eq!(send("second").unwrap().updated, 1);
+}
+
+#[test]
+fn a_sync_that_read_its_progress_before_a_lock_does_not_write_the_name_back() {
+    let s = setup();
+    let root = s.data.join("Log");
+    put(root.join("Quinceplum.md"), "first");
+    s.sync("obsidian", &root);
+    let stale = load_progress(&s.vault, "obsidian").unwrap();
+    assert!(stale.items.keys().any(|reference| reference.contains("Quinceplum")));
+    s.vault.lock_note(&s.copy("obsidian", "Quinceplum").id, "a long passphrase").unwrap();
+    save_progress(&s.vault, "obsidian", &stale).unwrap();
+    let kept = fs::read_to_string(progress_file(&s.vault, "obsidian")).unwrap();
+    assert!(!kept.contains("Quinceplum"), "{kept}");
 }

@@ -3,12 +3,11 @@
 
 use serde::Deserialize;
 
-use super::{Result, invalid, mark};
-use crate::defense::scrub_secrets;
+use super::{LOCK_ID, Result, invalid};
 use crate::format::*;
 use crate::links::{extract_inline_tags, extract_wikilinks};
 use crate::vault::{WorkspaceVault, link_name, now, same_version};
-use crate::crypto;
+use crate::crypto::{Keys, is_bound};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LockedEdit {
@@ -31,15 +30,18 @@ impl WorkspaceVault {
         same_version(edit.version.as_deref(), &note.version, "note")?;
         self.unchanged(&note.path)?;
         // Only the passphrase of this note may write it.
-        crypto::decrypt_note_body(&blob, passphrase).map_err(FormatError::Validation)?;
-        let Some(mut hidden) = self.hidden(&note, passphrase)? else {
+        let keys = Keys::like(passphrase, &blob).map_err(FormatError::Validation)?;
+        let bound = self.bound(&note)?;
+        keys.open(&bound, "body", &blob).map_err(FormatError::Validation)?;
+        let Some(mut hidden) = self.hidden(&note, &keys, &bound)? else {
             return invalid("Close this note and open it with its passphrase again before you change it.");
         };
         let title = edit.title.split_whitespace().collect::<Vec<_>>().join(" ");
         if title.is_empty() {
             return invalid("Give the note a title.");
         }
-        let body = scrub_secrets(&edit.body).redacted_text;
+        // Kept as written: it is encrypted, and a key that was taken out could not be got back.
+        let body = edit.body;
         let inline = extract_inline_tags(&body);
         if title != hidden.title {
             // Links to the old title keep working once the lock is taken off.
@@ -53,10 +55,18 @@ impl WorkspaceVault {
         }
         hidden.tags = edit.tags.into_iter().filter(|t| !inline.iter().any(|i| i.eq_ignore_ascii_case(t))).collect();
 
-        let seal = |content: &[u8]| crypto::encrypt_bytes(content, passphrase).map_err(FormatError::Validation);
-        note.encrypted_blob = Some(crypto::encrypt_note_body(&body, passphrase).map_err(FormatError::Validation)?);
-        note.sealed_meta = Some(seal(serde_yaml_ng::to_string(&hidden)?.as_bytes())?);
-        note.title_marks = std::iter::once(&hidden.title).chain(&hidden.aliases).filter_map(|t| mark(t)).collect();
+        // A note of the first form moves to the second.
+        if !is_bound(&blob) {
+            for (_, was) in &mut hidden.files {
+                was.path = was.path.trim_end_matches(".locked").to_string();
+            }
+        }
+        let seal = |field: &str, content: &[u8]| keys.seal(&bound, field, content).map_err(FormatError::Validation);
+        note.encrypted_blob = Some(seal("body", body.as_bytes())?);
+        note.sealed_meta = Some(seal("meta", serde_yaml_ng::to_string(&hidden)?.as_bytes())?);
+        note.title_marks.clear();
+        note.extra.insert(LOCK_ID.into(), serde_yaml_ng::Value::String(bound.clone()));
+        self.remember_locked(&bound, std::iter::once(&hidden.title).chain(&hidden.aliases), &hidden.id)?;
         note.updated = now();
 
         let mut open = self.put_note(&note)?;

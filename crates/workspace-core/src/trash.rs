@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::crypto;
+use crate::crypto::{Keys, is_sealed};
 use crate::files::{ReadError, Reader, away, settings};
 use crate::places;
 use crate::format::*;
@@ -45,6 +45,9 @@ pub struct TrashItem {
     /// name stays with it however often its note is locked and unlocked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     was: Option<String>,
+    /// The note id that a sealed attachment and its `was` are bound to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bound: Option<String>,
     /// Why the record of this item cannot be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
@@ -59,6 +62,15 @@ impl TrashItem {
     /// Whether this is that attachment of that note, with its file here in the trash.
     pub(crate) fn holds(&self, note: &str, file: &str) -> bool {
         !self.files.is_empty() && self.attachment.as_ref().is_some_and(|(of, attachment)| of == note && attachment.id == file)
+    }
+
+    pub(crate) fn attached_file(&self) -> Option<&str> {
+        self.attachment.as_ref().map(|(_, file)| file.id.as_str())
+    }
+
+    /// Where the content of a deleted attachment is.
+    pub(crate) fn content(&self) -> String {
+        format!("{TRASH}/{}/0", self.id)
     }
 
     pub(crate) fn deleted_note(&self) -> Option<&str> {
@@ -108,11 +120,15 @@ impl WorkspaceVault {
             return Err(FormatError::Unavailable("This file could not be moved to the trash. Nothing was deleted.".into()));
         }
         item.files.retain(there);
+        // Checked before anything is written: a link must not take the move outside the vault.
+        for rel in &item.files {
+            self.inside(rel)?;
+        }
         let folder = self.root().join(TRASH).join(&item.id);
         let text = serde_json::to_vec_pretty(&item).map_err(|e| FormatError::Validation(e.to_string()))?;
         atomic_write(&folder.join("item.json"), &text)?;
         for (place, rel) in item.files.iter().enumerate() {
-            let from = safe_join(self.root(), rel)?;
+            let from = self.inside(rel)?;
             if shared.contains(rel) {
                 fs::copy(&from, folder.join(place.to_string()))?;
                 continue;
@@ -141,6 +157,7 @@ impl WorkspaceVault {
             attachment: None,
             note: None,
             was: None,
+            bound: None,
             problem: None,
         }
     }
@@ -289,7 +306,9 @@ impl WorkspaceVault {
         let owner = match &item.attachment {
             Some((note, _)) => {
                 let note = self.note(note).map_err(|_| FormatError::Conflict("The note this file belonged to is gone. Restore the note first.".into()))?;
-                if note.locked != item.path.ends_with(".locked") {
+                // Sealed or not is told by what the trash holds, not by a name.
+                let sealed = item.title == crate::lock::FILE && fs::read(self.root().join(item.content())).is_ok_and(|c| is_sealed(&c));
+                if note.locked != sealed {
                     return Err(FormatError::Conflict("The note this file belonged to was locked or unlocked since. Change it back first.".into()));
                 }
                 Some(note)
@@ -323,7 +342,8 @@ impl WorkspaceVault {
             if taken(&self.root().join(&rel)) {
                 rel = beside(self.root(), &rel);
             }
-            let target = safe_join(self.root(), &rel)?;
+            // Never through a link that leads out of the vault.
+            let target = self.inside(&rel)?;
             fs::create_dir_all(target.parent().expect("a file in a folder"))?;
             places::rename_new(&kept, &target)?;
             if place == 0 {
@@ -347,9 +367,10 @@ impl WorkspaceVault {
 
     /// The files of a note that are in the trash, encrypted, for when the note is locked. Nothing
     /// is changed here. Returns each file as it was, under the id it gets, and what to change.
-    pub(crate) fn seal_trashed(&self, note: &str, new_owner: &str, passphrase: &str) -> Result<(Vec<Was>, Vec<Turn>)> {
+    pub(crate) fn seal_trashed(&self, note: &str, new_owner: &str, keys: &Keys, earlier: bool) -> Result<(Vec<Was>, Vec<Turn>)> {
         let (mut were, mut turns) = (Vec::new(), Vec::new());
         for mut item in self.readable_trash()? {
+            let title = item.title.clone();
             let Some((owner, file)) = &mut item.attachment else { continue };
             if owner != note {
                 continue;
@@ -360,22 +381,28 @@ impl WorkspaceVault {
                 Err(ReadError::Skipped(reason)) => return Err(FormatError::Unavailable(format!("A deleted file of this note is in the trash and cannot be encrypted. {reason}"))),
             };
             // One that stayed sealed only follows its note to a new id.
-            if item.title == crate::lock::FILE {
+            if title == crate::lock::FILE && is_sealed(&content) {
                 if owner != new_owner {
                     *owner = new_owner.to_string();
                     turns.push(turn(item, &content, None));
                 }
                 continue;
             }
-            let was = file.clone();
+            let mut was = file.clone();
+            let inner = crate::lock::unwrapped(keys, new_owner, &was.id, earlier, &content);
+            if inner.is_some() {
+                was.path = was.path.trim_end_matches(".locked").to_string();
+            }
             let neutral = crate::lock::hide(file, new_owner) + ".locked";
             file.path = neutral.clone();
             *owner = new_owner.to_string();
-            were.push((file.id.clone(), was.clone()));
+            let id = file.id.clone();
+            were.push((id.clone(), was.clone()));
             (item.title, item.path, item.files) = (crate::lock::FILE.into(), neutral.clone(), vec![neutral]);
-            let seal = |content: &[u8]| crypto::encrypt_bytes(content, passphrase).map_err(FormatError::Validation);
-            item.was = Some(seal(serde_yaml_ng::to_string(&was)?.as_bytes())?);
-            let sealed = if was.path.ends_with(".locked") { content.clone() } else { seal(&content)?.into_bytes() };
+            let seal = |field: String, content: &[u8]| keys.seal(new_owner, &field, content).map_err(FormatError::Validation);
+            item.was = Some(seal(format!("was/{id}"), serde_yaml_ng::to_string(&was)?.as_bytes())?);
+            item.bound = Some(new_owner.to_string());
+            let sealed = seal(format!("file/{id}"), inner.as_deref().unwrap_or(&content))?.into_bytes();
             turns.push(turn(item, &content, Some(sealed)));
         }
         Ok((were, turns))
@@ -383,7 +410,7 @@ impl WorkspaceVault {
 
     /// The deleted files of a note that is being unlocked, as they will be. Nothing is changed.
     /// One that does not decrypt stays sealed, and one that cannot be read is an error.
-    pub(crate) fn open_trashed(&self, owners: &[String], open_id: &str, were: &[Was], passphrase: &str) -> Result<Vec<Turn>> {
+    pub(crate) fn open_trashed(&self, owners: &[String], open_id: &str, were: &[Was], keys: &Keys, bound: &str, earlier: bool) -> Result<Vec<Turn>> {
         let mut turns = Vec::new();
         for mut item in self.readable_trash()? {
             let Some((owner, file)) = item.attachment.clone().filter(|(owner, _)| owners.contains(owner)) else { continue };
@@ -395,22 +422,37 @@ impl WorkspaceVault {
                 Err(ReadError::Gone) => continue,
                 Err(ReadError::Skipped(reason)) => return Err(FormatError::Unavailable(format!("A deleted file of this note cannot be read. {reason}"))),
             };
-            let open = |sealed: &str| crypto::decrypt_bytes(sealed, passphrase).ok();
-            let kept = item.was.as_deref().and_then(open).and_then(|text| serde_yaml_ng::from_slice::<NoteAttachment>(&text).ok());
-            let was = kept.or_else(|| were.iter().find(|(own, _)| *own == file.id).map(|(_, was)| was.clone()));
-            let content = std::str::from_utf8(&sealed).ok().and_then(open);
+            let at = item.bound.clone().unwrap_or_else(|| bound.to_string());
+            let open = |field: String, sealed: &str| keys.open(&at, &field, sealed).ok();
+            let kept = item.was.as_deref().and_then(|was| open(format!("was/{}", file.id), was)).and_then(|text| serde_yaml_ng::from_slice::<NoteAttachment>(&text).ok());
+            let was = kept.or_else(|| {
+                let mut was = were.iter().find(|(own, _)| *own == file.id).map(|(_, was)| was.clone())?;
+                if earlier {
+                    was.path = was.path.trim_end_matches(".locked").to_string();
+                }
+                Some(was)
+            });
+            let content = std::str::from_utf8(&sealed).ok().and_then(|sealed| open(format!("file/{}", file.id), sealed));
             match (was, content) {
                 (Some(mut was), Some(content)) => {
-                    was.path = was.path.trim_end_matches(".locked").to_string();
-                    (item.title, item.path, item.files, item.was) = (was.name.clone(), was.path.clone(), vec![was.path.clone()], None);
+                    // What the encrypted record names can only be a place of this note.
+                    let folder = format!("Attachments/{}/", safe_filename(open_id, "note"));
+                    let allowed = safe_join(self.root(), &was.path).is_ok() && (was.path.starts_with("Notes/") || was.path.starts_with(&folder));
+                    if !allowed {
+                        was.path = format!("{folder}{}-{}", safe_filename(&was.id, "att"), safe_filename(&was.name, "attachment"));
+                    }
+                    (item.title, item.path, item.files) = (was.name.clone(), was.path.clone(), vec![was.path.clone()]);
+                    (item.was, item.bound) = (None, None);
                     item.attachment = Some((open_id.to_string(), was));
                     turns.push(turn(item, &sealed, Some(content)));
                 }
                 // It follows its note, so that it is reported and keeps its name for later.
                 (was, _) if owner != open_id || (item.was.is_none() && was.is_some()) => {
                     if let (None, Some(was)) = (&item.was, was) {
-                        item.was = Some(crypto::encrypt_bytes(serde_yaml_ng::to_string(&was)?.as_bytes(), passphrase).map_err(FormatError::Validation)?);
+                        let text = serde_yaml_ng::to_string(&was)?;
+                        item.was = Some(keys.seal(&at, &format!("was/{}", file.id), text.as_bytes()).map_err(FormatError::Validation)?);
                     }
+                    item.bound = Some(at.clone());
                     item.attachment = Some((open_id.to_string(), file));
                     turns.push(turn(item, &sealed, None));
                 }
@@ -430,6 +472,7 @@ impl WorkspaceVault {
         let holds = |path: &Path| fs::read(path).ok().map(|c| sha(&c));
         let (old, new) = (folder.join("0"), self.root().join(new_form(&swap.item, unlock)));
         if swap.was != swap.now && holds(&new).as_ref() == Some(&swap.now) && holds(&old).is_none_or(|of| of == swap.was) {
+            self.sync_folder(&swap.item.content())?;
             crate::format::step();
             fs::rename(&new, &old)?;
         }

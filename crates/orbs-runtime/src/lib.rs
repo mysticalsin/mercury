@@ -556,7 +556,7 @@ mod tests {
     fn locked_notes_are_never_read() {
         let (_dir, vault) = vault();
         let secret = note(&vault, "Hidden harbour", "gold is buried");
-        vault.lock_note(&secret.id, "passphrase").unwrap();
+        vault.lock_note(&secret.id, "a long passphrase").unwrap();
         note(&vault, "Open", "We sail to Hidden harbour");
         let orb = orb(&vault, "All", &["notes__search", "links__scan_unlinked"], &[]);
         let run = run_orb(&vault, &orb.id, RunOrbRequest { prompt: Some("gold harbour".into()), ..Default::default() }).unwrap().run;

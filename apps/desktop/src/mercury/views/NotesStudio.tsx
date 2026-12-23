@@ -501,7 +501,16 @@ export function NotesStudio({
         });
       }
       setConflict(null);
-      say(sealed ? "Saved. The note stays locked on this computer." : `Saved "${res.note.title}" in ${res.note.folder}`);
+      // A note that is not locked is saved without passwords and keys. The person is told.
+      const marked = (text: string) => text.split("[REDACTED:").length;
+      const removed = !sealed && marked(res.note.body) > marked(body);
+      say(
+        sealed
+          ? "Saved. The note stays locked on this computer."
+          : removed
+            ? "Saved, but a password or key in the text was replaced with [REDACTED] and was not kept."
+            : `Saved "${res.note.title}" in ${res.note.folder}`,
+      );
       await onRefresh();
       const typed = drafts.get(draftKey);
       drafts.delete(draftKey);
@@ -592,16 +601,22 @@ export function NotesStudio({
 
   // A lost passphrase loses the note, so a new one is typed twice.
   const lockDone = lockModalMode === "lock" && Boolean(rawActive?.locked);
-  const lockReady = passphrase.length >= 4 && !lockDone && (lockModalMode !== "lock" || passphrase === repeated);
+  // A new lock asks for more than a note that was locked before may have.
+  const lockReady = passphrase.length >= (lockModalMode === "lock" ? 12 : 4) && !lockDone && (lockModalMode !== "lock" || passphrase === repeated);
 
   const submitLock = async () => {
     if (!rawActive || !lockReady) return;
     try {
       if (lockModalMode === "lock") {
-        await client.lockNote(rawActive.id, passphrase);
+        const res = await client.lockNote(rawActive.id, passphrase);
         forget(rawActive.id);
         say(`Locked "${rawActive.title}"`);
         onRefresh();
+        // The window stays to name the copies that are still readable.
+        if (res.warning) {
+          setLockProblem(res.warning);
+          return;
+        }
       } else if (lockModalMode === "unlock") {
         const res = await client.unlockNote(rawActive.id, passphrase, persistUnlock);
         if (persistUnlock) {
@@ -1448,7 +1463,7 @@ export function NotesStudio({
           </h3>
           <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
             {lockModalMode === "lock"
-              ? "The note is encrypted on this computer. Agents, search and connected apps can no longer read it. Older versions of it are removed. Nobody can recover a lost passphrase, so keep it somewhere safe. Older backups and copies made elsewhere can still hold what was readable before."
+              ? "The note is encrypted on this computer. Agents, search and connected apps can no longer read it. Older versions of it are removed. Nobody can recover a lost passphrase, so keep it somewhere safe. Older backups and copies made elsewhere can still hold what was readable before. The folder, department, category and author stay readable, and so can conversations or runs on this computer that were not found."
               : "Enter the passphrase of this note."}
           </p>
           {lockProblem ? (
@@ -1459,7 +1474,7 @@ export function NotesStudio({
           <input
             type="password"
             className="input"
-            placeholder="Passphrase (min 4 characters)"
+            placeholder={lockModalMode === "lock" ? "Passphrase (min 12 characters)" : "Passphrase"}
             value={passphrase}
             onChange={(e) => setPassphrase(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && void submitLock()}

@@ -54,7 +54,7 @@ fn a_locked_note_hides_its_title_tags_and_file_names_and_gets_them_back() {
     let (_, gone) = vault.add_note_attachment(&note.id, "platypusfile.txt", "text/plain", b"insidefile two").unwrap();
     vault.delete_attachment(&note.id, &gone.id).unwrap();
     let before = vault.note(&note.id).unwrap();
-    fs::write(vault.root().join("Notes/Work/.Quinceplum salary.md.123.tmp"), "bodyword").unwrap();
+    fs::write(vault.root().join("Notes/Work/.Quinceplum salary.md.0123456789abcdef0123456789abcdef.tmp"), "bodyword").unwrap();
     vault.sync_index().unwrap();
 
     let locked = vault.lock_note(&note.id, PASSPHRASE).unwrap();

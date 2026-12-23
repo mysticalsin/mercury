@@ -290,7 +290,7 @@ mod tests {
         let note = from.upsert_note(None, "Plan", "Body with key ghp_1234567890abcdefghij", None, None, vec!["x".into()]).unwrap();
         from.add_note_attachment(&note.id, "pic.png", "image/png", &[0, 159, 146, 150]).unwrap();
         let secret = from.upsert_note(None, "Secret", "hidden words", None, None, vec![]).unwrap();
-        from.lock_note(&secret.id, "passphrase").unwrap();
+        from.lock_note(&secret.id, "a long passphrase").unwrap();
         from.save_task(crate::TaskEdit { title: Some("Call".into()), ..Default::default() }).unwrap();
         atomic_write(&from.root().join(".rain/privacy.json"), b"{}").unwrap();
         let export = from.export_zip().unwrap();
@@ -304,7 +304,7 @@ mod tests {
         let moved = to.note(&note.id).unwrap();
         assert_eq!(to.read_attachment(&moved.id, &moved.attachments[0].id, None).unwrap().1, [0, 159, 146, 150]);
         assert!(!moved.body.contains("ghp_"));
-        assert!(to.unlock_note(&secret.id, "passphrase", false).unwrap().body.contains("hidden words"));
+        assert!(to.unlock_note(&secret.id, "a long passphrase", false).unwrap().body.contains("hidden words"));
         assert_eq!(to.search("Plan", 5)[0].id, note.id);
         assert_eq!(to.import_zip(&export.content).unwrap().imported_files, 0, "a second import changes nothing");
     }
@@ -363,7 +363,7 @@ mod tests {
         vault.add_note_attachment(&note.id, "a.txt", "text/plain", b"file").unwrap();
         let export = vault.export_note(&note.id).unwrap();
         assert_eq!((export.filename.as_str(), ZipArchive::new(Cursor::new(export.content)).unwrap().len()), ("Plan.zip", 2));
-        vault.lock_note(&note.id, "passphrase").unwrap();
+        vault.lock_note(&note.id, "a long passphrase").unwrap();
         let locked = String::from_utf8(vault.export_note(&note.id).unwrap().content).unwrap();
         assert!(locked.contains("rain-lock-v1:") && !locked.contains("text\n"));
     }

@@ -216,12 +216,12 @@ async fn attachments_are_kept_opened_and_locked_with_the_note() {
     assert!(answer.headers()["content-disposition"].to_str().unwrap().starts_with("attachment;"));
     assert_eq!(answer.headers()["content-type"], "application/octet-stream");
 
-    mercury.post(&format!("{path}/lock"), json!({ "passphrase": "seven seas" })).await;
+    mercury.post(&format!("{path}/lock"), json!({ "passphrase": "seven seas west" })).await;
     assert_eq!(mercury.ask(Method::GET, &file, Value::Null).await.0, 422);
     assert_eq!(mercury.ask(Method::POST, &file, json!({ "passphrase": "wrong seas" })).await.0, 401);
-    let answer = mercury.http.post(format!("{}{file}", mercury.base)).json(&json!({ "passphrase": "seven seas" })).send().await.unwrap();
+    let answer = mercury.http.post(format!("{}{file}", mercury.base)).json(&json!({ "passphrase": "seven seas west" })).send().await.unwrap();
     assert_eq!(answer.bytes().await.unwrap(), content);
-    mercury.post(&format!("{path}/unlock"), json!({ "passphrase": "seven seas", "persistUnlocked": true })).await;
+    mercury.post(&format!("{path}/unlock"), json!({ "passphrase": "seven seas west", "persistUnlocked": true })).await;
     let (status, left) = mercury.ask(Method::DELETE, &file, Value::Null).await;
     assert_eq!((status, left["note"]["attachments"].as_array().unwrap().len()), (200, 1));
     assert_eq!(mercury.ask(Method::GET, &file, Value::Null).await.0, 404);

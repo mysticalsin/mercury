@@ -222,7 +222,7 @@ async fn private_lines_stay_and_the_rest_is_sent_as_the_bridge_expects() {
 async fn what_must_not_leave_is_refused_before_anything_is_sent() {
     let (mercury, department) = signed_in().await;
     let locked = note(&mercury, "Code", "The code is 4711.");
-    mercury.vault().lock_note(&locked, "seven seas").unwrap();
+    mercury.vault().lock_note(&locked, "seven seas west").unwrap();
     let plain = note(&mercury, "Mast", "The mast is carbon.");
     let private = note(&mercury, "Private", "I saw my doctor.");
     let before = department.seen.lock().unwrap().len();

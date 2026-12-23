@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use workspace_core::{CreateMeetingInput, FormatError, MeetingEdit, NoteEdit, SmartFolder, TaskEdit, TidyMove, delete_smart_folder, load_smart_folders, save_smart_folder};
 
-use crate::agent::hide_locked;
+use crate::agent::{hide_locked, hide_now_locked};
 use crate::reply::{Answer, Fault, Reply, file};
 use crate::{AppState, search_model};
 
@@ -211,7 +211,9 @@ async fn lock_note(State(app): App, Path(id): Path<String>, Json(with): Json<Pas
             hide_locked(v.root(), &before).map_err(locked_but)?;
             runs.note_locks_changed().map_err(locked_but)?;
         }
-        Ok(Json(json!({ "ok": true, "note": locked? })))
+        let note = locked?;
+        // Named after the conversations were cleared, so that only what really stays is listed.
+        Ok(Json(json!({ "ok": true, "note": note, "warning": v.copies_left(&before) })))
     })
     .await
 }
@@ -233,6 +235,11 @@ async fn unlock_note(State(app): App, Path(id): Path<String>, Json(with): Json<P
         if let Err(why) = runs.note_locks_changed() {
             tracing::warn!("After an unlock: {why}");
         }
+        // Opening a note of an earlier version seals it, which is a lock for its conversations.
+        let warning = match hide_now_locked(v) {
+            Ok(()) => warning,
+            Err(why) => Some([warning.unwrap_or_default(), why].join(" ").trim().to_string()),
+        };
         Ok(Json(json!({ "ok": true, "note": note, "warning": warning })))
     })
     .await

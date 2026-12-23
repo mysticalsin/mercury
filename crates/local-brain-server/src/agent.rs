@@ -153,9 +153,11 @@ fn save_thread(vault_root: &Path, thread: &ChatThread) -> Result<(), String> {
 const HIDDEN: &str = "This part of the conversation used a note that is locked now.";
 
 /// Takes the text of a note out of one conversation. `note` is the note as it was before the lock,
-/// or the locked note when its text was never seen. `during` says the lock came while the last answer
-/// was being made. Says whether anything changed.
-fn redact(thread: &mut ChatThread, note: &NoteItem, during: bool) -> bool {
+/// or the locked note when its text was never seen, and `was` says whether it had another id
+/// before. `during` says the lock came while the last answer was being made. A conversation that
+/// cited, read or quoted the note is hidden as a whole: any later message of it can retell the
+/// note, so too much is better hidden than too little. Says whether anything changed.
+fn redact(thread: &mut ChatThread, note: &NoteItem, was: &dyn Fn(&str) -> bool, during: bool) -> bool {
     let text = if note.locked { "" } else { &note.body };
     let mut lines: Vec<&str> = text.lines().map(str::trim).filter(|l| l.chars().count() >= 12).collect();
     if !note.locked {
@@ -163,38 +165,25 @@ fn redact(thread: &mut ChatThread, note: &NoteItem, during: bool) -> bool {
         let names = std::iter::once(&note.title).chain(note.attachments.iter().map(|a| &a.name));
         lines.extend(names.map(|n| n.trim()).filter(|n| n.chars().count() >= 8));
     }
-    let cites = |c: &AgentCitation| c.kind == "note" && c.id == note.id;
-    let saved = |m: &ChatMessage| m.citations.iter().any(cites) && m.tool_calls.iter().any(|t| t.tool == "save_memory_note");
-    // What a person asked to be kept is in the message before the answer.
-    let kept: Vec<bool> = (0..thread.messages.len()).map(|at| thread.messages.get(at + 1).is_some_and(saved)).collect();
+    let cites = |c: &AgentCitation| c.kind == "note" && (c.id == note.id || was(&c.id));
+    let quotes = |text: &str| lines.iter().any(|l| text.contains(l));
+    let uses = |m: &ChatMessage| m.citations.iter().any(cites) || quotes(&m.text) || m.drafts.iter().any(|d| quotes(&d.body));
+    // What was hidden before starts nothing new: what was said since had no note to draw on.
+    if !thread.messages.iter().any(|m| uses(m) && (during || m.text != HIDDEN)) {
+        return false;
+    }
     let before = serde_json::to_vec(thread).ok();
-    let mut carries = false;
-    for (at, message) in thread.messages.iter_mut().enumerate() {
-        // A model reads the whole conversation, so its later answers can repeat the note.
-        let retold = carries && message.role == "assistant" && message.planner.as_deref().is_some_and(|p| p != "rust-local");
-        let quotes = |text: &str| lines.iter().any(|l| text.contains(l));
-        if !(kept[at] || retold || message.citations.iter().any(cites) || quotes(&message.text) || message.drafts.iter().any(|d| quotes(&d.body))) {
-            continue;
-        }
-        // A message hidden earlier starts nothing new: what followed it was hidden with it,
-        // or was made from a conversation that no longer had the note.
-        carries |= during || message.text != HIDDEN;
+    for message in &mut thread.messages {
         message.text = HIDDEN.into();
         message.drafts.clear();
         for citation in message.citations.iter_mut().filter(|c| cites(c)) {
             (citation.title, citation.source, citation.excerpt) = ("A locked note".into(), String::new(), String::new());
         }
         for call in &mut message.tool_calls {
-            // A lock from another computer leaves no title to look for.
-            call.summary = match call.tool.as_str() {
-                "draft_note" | "save_memory_note" if note.locked => "A locked note".into(),
-                _ => call.summary.replace(&note.title, "a locked note"),
-            };
-        }
-        if at == 0 {
-            thread.title = "A locked note".into();
+            call.summary = "A locked note".into();
         }
     }
+    thread.title = "A locked note".into();
     serde_json::to_vec(thread).ok() != before
 }
 
@@ -209,7 +198,7 @@ pub fn hide_locked(vault_root: &Path, note: &NoteItem) -> Result<(), String> {
             unread += 1;
             continue;
         };
-        if redact(&mut thread, note, false) {
+        if redact(&mut thread, note, &|_| false, false) {
             save_thread(vault_root, &thread)?;
         }
     }
@@ -219,8 +208,9 @@ pub fn hide_locked(vault_root: &Path, note: &NoteItem) -> Result<(), String> {
     Ok(())
 }
 
-/// The same for notes that are locked now but were not locked here: the lock arrived from another
-/// computer. Only what cites such a note can be told apart.
+/// The same for every note that is locked now: a lock that arrived from another computer or was
+/// finished at a start, or an older note sealed when it was opened. Only what cites such a note,
+/// under its id of now or of before, can be told apart.
 pub fn hide_now_locked(vault: &WorkspaceVault) -> Result<(), String> {
     let locked: Vec<NoteItem> = vault.load_notes().into_iter().filter(|n| n.locked).collect();
     if locked.is_empty() {
@@ -229,7 +219,7 @@ pub fn hide_now_locked(vault: &WorkspaceVault) -> Result<(), String> {
     let _chats = chats();
     for mut thread in list_threads(vault.root()) {
         // Every one is applied, so no short circuit.
-        if locked.iter().fold(false, |changed, note| redact(&mut thread, note, false) | changed) {
+        if locked.iter().fold(false, |changed, note| redact(&mut thread, note, &|id| vault.was_locked_as(note, id), false) | changed) {
             save_thread(vault.root(), &thread)?;
         }
     }
@@ -632,7 +622,7 @@ fn keep(
     for note in &locked {
         // With its text as it was, when the lock came while the answer was made.
         let open = before.iter().find(|n| n.id == note.id && !n.locked);
-        redact(&mut thread, open.unwrap_or(note), open.is_some());
+        redact(&mut thread, open.unwrap_or(note), &|id| vault.was_locked_as(note, id), open.is_some());
     }
     if !deleted {
         save_thread(vault.root(), &thread)?;
@@ -971,6 +961,36 @@ mod tests {
             drafts: found.drafts,
         };
         keep(vault, found.thread, found.existed, [found.asked, reply], &found.all_notes).unwrap().0
+    }
+
+    #[test]
+    fn a_conversation_that_cited_a_note_is_hidden_whole_also_under_its_old_id() {
+        let dir = tempdir().unwrap();
+        let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+        // With no id of its own the note has one made of its title, which a lock does not keep.
+        fs::write(vault.root().join("Notes/Gate code.md"), "zephyr\n").unwrap();
+        vault.sync_index().unwrap();
+        let note = vault.load_notes().into_iter().find(|n| n.title == "Gate code").unwrap();
+        let message = |role: &str, text: &str, citations: Vec<AgentCitation>| ChatMessage {
+            id: format!("msg_{text}"),
+            role: role.into(),
+            text: text.into(),
+            created_at: Utc::now().to_rfc3339(),
+            planner: None,
+            citations,
+            tool_calls: vec![],
+            drafts: vec![],
+        };
+        let cited = AgentCitation { index: 1, kind: "note".into(), id: note.id.clone(), title: note.title.clone(), source: note.path.clone(), excerpt: "zephyr".into() };
+        let messages = vec![message("user", "before", vec![]), message("assistant", "z", vec![cited]), message("user", "after", vec![])];
+        save_thread(vault.root(), &ChatThread { id: "chat_a".into(), title: "Gate".into(), updated_at: Utc::now().to_rfc3339(), messages }).unwrap();
+        let locked = vault.lock_note(&note.id, "rain-mac-pass").unwrap();
+        assert_ne!(locked.id, note.id);
+        // As after a lock finished at a start: the note as it was is not at hand.
+        hide_now_locked(&vault).unwrap();
+        let kept = list_threads(vault.root()).remove(0);
+        assert!(kept.messages.iter().all(|m| m.text == HIDDEN), "{kept:?}");
+        assert!(!serde_json::to_string(&kept).unwrap().contains("zephyr"), "{kept:?}");
     }
 
     #[tokio::test]

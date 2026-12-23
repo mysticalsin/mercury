@@ -100,27 +100,50 @@ fn a_note_of_an_earlier_version_that_cannot_be_sealed_says_why() {
     assert!(warning.contains("its title") && warning.contains("could not be sealed") && warning.contains("is missing"), "{warning}");
 }
 
-#[test]
-fn locking_two_copies_of_a_note_keeps_the_attachment_of_each() {
-    let (_dir, vault) = vault();
-    let id = note(&vault, "Plan");
-    attach(&vault, &id, "a.txt", "rope");
-    let original = path_of(&vault, &id);
-    fs::copy(&original, original.with_file_name("Plan copied by hand.md")).unwrap();
+/// A note "Plan" with an attachment, and a copy of its file made by hand, under the same id. Once
+/// the original is locked its file has the longer name, so the copy then holds the id.
+fn twins(vault: &WorkspaceVault) -> String {
+    let id = note(vault, "Plan");
+    attach(vault, &id, "a.txt", "rope");
+    let original = path_of(vault, &id);
+    fs::copy(&original, original.with_file_name("Plan 2.md")).unwrap();
     vault.sync_index().unwrap();
-    let both = |vault: &WorkspaceVault| vault.load_notes().into_iter().filter(|n| !n.attachments.is_empty()).map(|n| n.id).collect::<Vec<_>>();
-    for (passphrase, locked) in [(P1, 0), (P2, 1)] {
-        let next = vault.load_notes().into_iter().find(|n| !n.locked && !n.attachments.is_empty()).unwrap();
-        // The attachment is also the other note's until that one is locked too.
-        let done = vault.lock_note(&next.id, passphrase);
-        assert!(done.is_ok() || locked == 0, "{done:?}");
+    id
+}
+
+fn reads(vault: &WorkspaceVault, locked: &workspace_core::NoteItem, passphrase: &str) -> Option<Vec<u8>> {
+    vault.read_attachment(&locked.id, &locked.attachments[0].id, Some(passphrase)).ok().map(|read| read.1)
+}
+
+#[test]
+fn the_second_copy_of_a_locked_note_is_locked_under_an_id_of_its_own() {
+    let (_dir, vault) = vault();
+    let id = twins(&vault);
+    // The attachment is also the copy's until that one is locked too.
+    let _ = vault.lock_note(&id, P1);
+    vault.sync_index().unwrap();
+    let _ = vault.lock_note(&id, P2);
+    let locked: Vec<_> = vault.load_notes().into_iter().filter(|n| n.locked).collect();
+    assert_eq!(locked.len(), 2);
+    let bound = |n: &workspace_core::NoteItem| n.extra["lock_id"].as_str().unwrap().to_string();
+    assert_ne!(bound(&locked[0]), bound(&locked[1]));
+    for note in &locked {
+        assert_eq!([P1, P2].iter().find_map(|p| reads(&vault, note, p)), Some(b"rope".to_vec()), "{}", note.path);
     }
-    assert_eq!(both(&vault).len(), 2);
-    for id in both(&vault) {
-        let note = vault.note(&id).unwrap();
-        let read = [P1, P2].iter().find_map(|p| vault.read_attachment(&id, &note.attachments[0].id, Some(p)).ok());
-        assert_eq!(read.map(|r| r.1), Some(b"rope".to_vec()), "{}", note.path);
-    }
+}
+
+#[test]
+fn a_sealed_file_that_is_already_there_is_never_written_over() {
+    let (dir, vault) = vault();
+    let id = twins(&vault);
+    let _ = vault.lock_note(&id, P1);
+    // The note that was locked has not arrived on this computer: only its attachment has.
+    let first = vault.load_notes().into_iter().find(|n| n.locked).unwrap();
+    fs::rename(vault.root().join(&first.path), dir.path().join("away.md")).unwrap();
+    let kept = fs::read(vault.root().join(&first.attachments[0].path)).unwrap();
+    vault.sync_index().unwrap();
+    vault.lock_note(&id, P2).unwrap();
+    assert_eq!(fs::read(vault.root().join(&first.attachments[0].path)).unwrap(), kept);
 }
 
 #[test]
@@ -156,6 +179,138 @@ fn an_older_version_that_arrives_late_under_another_id_is_reported() {
     drop(vault);
     let vault = open(&dir);
     assert!(said(&vault).contains(".rain/versions/note_from_elsewhere"), "{}", said(&vault));
+}
+
+// ---- What a second review found ----
+
+#[test]
+fn an_attachment_named_like_a_sealed_file_is_sealed_all_the_same() {
+    let (_dir, vault) = vault();
+    let id = note(&vault, "Plan");
+    attach(&vault, &id, "x.locked", "rope");
+    let gone = attach(&vault, &id, "y.locked", "sail");
+    vault.delete_attachment(&id, &gone).unwrap();
+    let locked = vault.lock_note(&id, P1).unwrap();
+    assert!(!holds(vault.root(), b"rope") && !holds(vault.root(), b"sail"));
+    assert_eq!(said(&vault), "");
+    assert_eq!(reads(&vault, &locked, P1), Some(b"rope".to_vec()));
+    // One that is readable beside a locked note is named, whatever it is called.
+    fs::write(vault.root().join(&locked.attachments[0].path), "rope").unwrap();
+    assert!(said(&vault).contains(&locked.attachments[0].path), "{}", said(&vault));
+    fs::remove_file(vault.root().join(&locked.attachments[0].path)).unwrap();
+    vault.delete_attachment(&id, &locked.attachments[0].id).unwrap();
+    let open = vault.unlock_note(&id, P1, true).unwrap();
+    assert!(open.attachments.is_empty());
+    let item = vault.list_trash().into_iter().find(|item| item.title == "y.locked").unwrap();
+    vault.restore(&item.id).unwrap();
+    assert_eq!(content(&vault, &id), [("y.locked".to_string(), b"sail".to_vec())]);
+}
+
+fn content(vault: &WorkspaceVault, id: &str) -> Vec<(String, Vec<u8>)> {
+    let note = vault.note(id).unwrap();
+    note.attachments.iter().map(|f| (f.name.clone(), vault.read_attachment(id, &f.id, None).unwrap().1)).collect()
+}
+
+#[test]
+fn a_locked_note_keeps_a_key_exactly_as_it_was_typed() {
+    let (_dir, vault) = vault();
+    let id = note(&vault, "Keys");
+    vault.lock_note(&id, P1).unwrap();
+    let body = format!("The key is sk-ant-api03-{}", "A".repeat(40));
+    let edit = workspace_core::LockedEdit { title: "Keys".into(), body: body.clone(), tags: vec![], version: Some(vault.note(&id).unwrap().version) };
+    assert_eq!(vault.save_locked(&id, P1, edit).unwrap().body, body);
+    assert_eq!(vault.unlock_note(&id, P1, false).unwrap().body, body);
+}
+
+#[test]
+fn a_new_lock_is_of_the_second_form_and_asks_for_a_long_passphrase() {
+    let (_dir, vault) = vault();
+    let id = note(&vault, "Quinceplum salary");
+    assert!(vault.lock_note(&id, "eleven char").is_err());
+    let locked = vault.lock_note(&id, "twelve chars").unwrap();
+    let file = vault.root().join(&locked.path);
+    let written = fs::read_to_string(&file).unwrap();
+    assert!(written.contains("rain-lock-v2:600000:") && written.contains("lock_id:"), "{written}");
+    assert!(!written.contains("title_marks") && !written.to_lowercase().contains("quinceplum"), "{written}");
+
+    // Removing the encrypted record is noticed. The text is still shown and nothing changes.
+    let without: String = written.lines().filter(|l| !l.starts_with("sealed_meta:")).map(|l| format!("{l}\n")).collect();
+    fs::write(&file, &without).unwrap();
+    assert!(vault.unlock_note(&id, "twelve chars", true).is_err());
+    let (shown, warning) = vault.unlock_saying(&id, "twelve chars", false).unwrap();
+    assert_eq!(shown.body.trim(), "The text.");
+    assert!(warning.unwrap().contains("removed"));
+    assert!(said(&vault).contains("removed"), "{}", said(&vault));
+    assert_eq!(fs::read_to_string(&file).unwrap(), without);
+}
+
+#[test]
+fn the_encrypted_text_of_one_note_does_not_open_in_another() {
+    let (_dir, vault) = vault();
+    let (one, two) = (note(&vault, "One"), note(&vault, "Two"));
+    let (one, two) = (vault.lock_note(&one, P1).unwrap(), vault.lock_note(&two, P1).unwrap());
+    let line = |text: &str, key: &str| text.lines().find(|l| l.starts_with(key)).unwrap().to_string();
+    let other = fs::read_to_string(vault.root().join(&two.path)).unwrap();
+    let file = vault.root().join(&one.path);
+    let mut mine = fs::read_to_string(&file).unwrap();
+    for key in ["encrypted_blob:", "sealed_meta:"] {
+        mine = mine.replace(&line(&mine.clone(), key), &line(&other, key));
+    }
+    fs::write(&file, mine).unwrap();
+    assert!(vault.unlock_note(&one.id, P1, false).is_err());
+}
+
+#[test]
+fn locking_names_the_copies_that_stay_readable() {
+    let (_dir, vault) = vault();
+    let passage = "The sum that was agreed for the quarry is kept between us two.";
+    let id = vault.save_note(NoteEdit { title: Some("Quinceplum".into()), body: Some(passage.into()), ..Default::default() }).unwrap().id;
+    fs::create_dir_all(vault.root().join("Templates")).unwrap();
+    fs::write(vault.root().join("Templates/Old.md"), format!("{passage}\n")).unwrap();
+    fs::write(vault.root().join("Notes/Other.md"), "Ask about Quinceplum on Monday.\n").unwrap();
+    fs::write(vault.root().join("Notes/Unrelated.md"), "Quinceplums are fruit.\n").unwrap();
+    fs::write(vault.root().join("Notes/.Other.md.123.tmp"), passage).unwrap();
+    vault.sync_index().unwrap();
+    let before = vault.note(&id).unwrap();
+    vault.lock_note(&id, P1).unwrap();
+    let named = vault.copies_left(&before).unwrap();
+    for path in ["Templates/Old.md", "Notes/Other.md", "Notes/.Other.md.123.tmp"] {
+        assert!(named.contains(path), "{path}: {named}");
+    }
+    assert!(!named.contains("Unrelated"), "{named}");
+    // A temporary file that Mercury did not name is named, and left where it is.
+    assert!(vault.root().join("Notes/.Other.md.123.tmp").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_attachments_never_leads_outside_the_vault() {
+    let (dir, vault) = vault();
+    let id = note(&vault, "Plan");
+    let file = attach(&vault, &id, "a.txt", "rope");
+    let folder = vault.root().join(&vault.note(&id).unwrap().attachments[0].path).parent().unwrap().to_path_buf();
+    let outside = dir.path().join("outside");
+    fs::rename(&folder, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &folder).unwrap();
+    assert!(vault.delete_attachment(&id, &file).is_err());
+    assert!(vault.lock_note(&id, P1).is_err());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+}
+
+#[test]
+fn what_an_encrypted_record_names_stays_among_the_files_of_its_note() {
+    let (_dir, vault) = vault();
+    let seal = |text: &str| encrypt_note_body(text, P1).unwrap();
+    fs::create_dir_all(vault.root().join("Attachments/note_old")).unwrap();
+    fs::write(vault.root().join("Attachments/note_old/att_a.locked"), seal("rope")).unwrap();
+    let was = |path: &str| serde_json::json!({ "id": "att_a", "name": "a.txt", "path": path, "mime": "", "size_bytes": 4 });
+    let hidden = serde_json::json!({ "id": "note_old", "stem": "Plan", "title": "Plan", "aliases": [], "tags": [], "extra": {}, "source_ref": null, "files": [["att_a", was(".noura/planted.yaml")]] });
+    let list = serde_json::json!([{ "id": "att_a", "name": "Locked file", "path": "Attachments/note_old/att_a.locked", "mime": "", "size_bytes": 4 }]).to_string();
+    let text = format!("---\nid: \"note_old\"\ntitle: \"Locked note\"\nlocked: true\nencrypted_blob: \"{}\"\nsealed_meta: \"{}\"\nattachments_json: {}\n---\n\n[Locked Note]\n", seal("The text."), seal(&hidden.to_string()), serde_json::Value::from(list));
+    fs::write(vault.root().join("Notes/Locked t_old.md"), text).unwrap();
+    let open = vault.unlock_note("note_old", P1, true).unwrap();
+    assert!(!vault.root().join(".noura/planted.yaml").exists());
+    assert!(open.attachments[0].path.starts_with("Attachments/note_old/"), "{}", open.attachments[0].path);
 }
 
 // ---- Records of the installed earlier version ----

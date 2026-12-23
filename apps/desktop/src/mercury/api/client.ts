@@ -600,7 +600,7 @@ export const client = {
       body: JSON.stringify({ folder }),
     }),
   lockNote: (id: string, passphrase: string) =>
-    apiReq<{ ok: boolean; note: NoteItem }>(`/api/notes/${encodeURIComponent(id)}/lock`, {
+    apiReq<{ ok: boolean; note: NoteItem; warning?: string | null }>(`/api/notes/${encodeURIComponent(id)}/lock`, {
       method: "POST",
       body: JSON.stringify({ passphrase }),
     }),

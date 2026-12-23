@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::files::{Problem, ReadError, Reader, Stamp, away, list, settings};
 use crate::format::*;
+use crate::lock::{Known, lock_id};
 use crate::graph::MOST_MENTIONS;
 use crate::links::{extract_inline_tags, extract_wikilinks, link_first_mention};
 use crate::meetings::{self, CreateMeetingInput, MeetingEdit, MeetingRecord};
@@ -439,8 +440,15 @@ impl WorkspaceVault {
 
     /// What an automation wrote down before a note was locked still names the note.
     fn hidden_titles(&self, files: &Files) -> Option<Titles> {
-        let locked = |n: &&Arc<NoteItem>| self.for_assistants && n.locked;
-        Titles::of(all!(files, Note).filter(locked))
+        if !self.for_assistants {
+            return None;
+        }
+        Titles::of(all!(files, Note).filter(|n| n.locked), &self.locked_here())
+    }
+
+    /// Whether a text, such as the name of a file, holds a title of this locked note.
+    pub(crate) fn names_title(&self, note: &NoteItem, text: &str) -> bool {
+        Titles::of(std::iter::once(&Arc::new(note.clone())), &self.locked_here()).is_some_and(|titles| !titles.found(text).is_empty())
     }
 
     pub fn load_skills(&self) -> Vec<SkillItem> {
@@ -986,11 +994,6 @@ pub(crate) fn due_date(due: &str) -> Option<chrono::NaiveDate> {
     chrono::NaiveDate::parse_from_str(due.get(..10)?, "%Y-%m-%d").ok()
 }
 
-/// Whether a text, such as the name of a file, holds a title of this locked note.
-pub(crate) fn names_title(note: &NoteItem, text: &str) -> bool {
-    Titles::of(std::iter::once(&Arc::new(note.clone()))).is_some_and(|titles| !titles.found(text).is_empty())
-}
-
 /// The titles of locked notes, looked for as whole words. A note locked by an earlier version
 /// still has its title to read. Of the others there are only marks, see [`crate::lock`].
 struct Titles {
@@ -1000,13 +1003,16 @@ struct Titles {
 }
 
 impl Titles {
-    fn of<'a>(notes: impl Iterator<Item = &'a Arc<NoteItem>>) -> Option<Self> {
+    fn of<'a>(notes: impl Iterator<Item = &'a Arc<NoteItem>>, here: &BTreeMap<String, Known>) -> Option<Self> {
         let (mut titles, mut marks) = (Vec::new(), Vec::new());
         for note in notes {
             if note.sealed_meta.is_none() {
                 titles.extend(std::iter::once(&note.title).chain(&note.aliases).map(|t| t.trim()).filter(|t| !t.is_empty()));
             }
-            marks.extend(note.title_marks.iter().filter_map(|mark| {
+            // A note of the first form carries its marks. Since then they stay on the computer
+            // that locked it.
+            let local = here.get(lock_id(note)).into_iter().flat_map(|known| &known.titles);
+            marks.extend(note.title_marks.iter().chain(local).filter_map(|mark| {
                 let mut parts = mark.splitn(3, ':');
                 Some((parts.next()?.to_string(), parts.next()?.parse().ok().filter(|n| *n > 0)?, parts.next()?.to_string()))
             }));
@@ -1460,7 +1466,7 @@ pub(crate) mod tests {
         let secret = write(&vault, "Secret", "y");
         vault.move_note_folder(&note.id, "Work/Bids").unwrap();
         vault.move_note_folder(&secret.id, "Work").unwrap();
-        vault.lock_note(&secret.id, "passphrase").unwrap();
+        vault.lock_note(&secret.id, "a long passphrase").unwrap();
         assert_eq!(vault.rename_folder("Work", "Office").unwrap(), ["Notes", "Office", "Office/Bids"]);
         assert_eq!(vault.note(&note.id).unwrap().folder, "Office/Bids");
         assert!(matches!(vault.rename_folder("Office", "notes"), Err(FormatError::Conflict(_))));
@@ -1468,7 +1474,7 @@ pub(crate) mod tests {
         assert!(vault.delete_folder("Notes").is_err() && vault.create_folder("../up").is_err());
         assert_eq!(vault.delete_folder("Office").unwrap(), ["Notes"]);
         assert_eq!((vault.note(&note.id).unwrap().folder.as_str(), vault.load_notes().len()), ("Notes", 2));
-        assert!(vault.unlock_note(&secret.id, "passphrase", false).unwrap().body.contains('y'));
+        assert!(vault.unlock_note(&secret.id, "a long passphrase", false).unwrap().body.contains('y'));
     }
 
     #[test]

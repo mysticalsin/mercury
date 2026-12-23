@@ -8,7 +8,7 @@ pub mod documents;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -167,7 +167,7 @@ struct ConnectorConfig {
 }
 
 /// What the last sync left behind. Kept per connector, outside the vault.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Progress {
     vault: String,
@@ -350,7 +350,17 @@ fn load_progress(vault: &WorkspaceVault, id: &str) -> std::result::Result<Progre
     Ok(saved.filter(|p| p.vault == identity).unwrap_or(Progress { vault: identity, ..Default::default() }))
 }
 
+/// Never with the name of a note that is locked, also when a sync read its progress before the
+/// lock: the vault is held while it is checked and written.
 fn save_progress(vault: &WorkspaceVault, id: &str, progress: &Progress) -> Result<()> {
+    let _lock = vault.lock()?;
+    let locked: HashSet<String> = vault.load_notes().into_iter().filter(|n| n.locked).filter_map(|n| n.source_ref).collect();
+    let mut kept = progress.clone();
+    kept.items.retain(|reference, _| !locked.contains(&hidden_ref(reference)));
+    write_progress(vault, id, &kept)
+}
+
+fn write_progress(vault: &WorkspaceVault, id: &str, progress: &Progress) -> Result<()> {
     Ok(atomic_write(&progress_file(vault, id), &serde_json::to_vec(progress).map_err(ConnectorError::failed)?)?)
 }
 
@@ -368,17 +378,36 @@ fn copy_of<'a>(copies: &'a HashMap<String, NoteItem>, reference: &str) -> Option
     copies.get(reference).or_else(|| copies.get(&hidden_ref(reference)))
 }
 
-/// Takes the app's name for a note out of the sync progress, for when the note is locked.
-pub(crate) fn forget_reference(vault: &WorkspaceVault, reference: &str) {
-    for entry in fs::read_dir(vault.state_dir()).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(id) = name.strip_prefix("sync-").and_then(|n| n.strip_suffix(".json")) else { continue };
-        if let Ok(mut progress) = load_progress(vault, id)
-            && progress.items.remove(reference).is_some()
-        {
-            let _ = save_progress(vault, id, &progress);
+/// The connectors that have sync progress on this computer.
+fn synced(vault: &WorkspaceVault) -> std::io::Result<Vec<String>> {
+    let mut ids = Vec::new();
+    for entry in fs::read_dir(vault.state_dir())? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        ids.extend(name.strip_prefix("sync-").and_then(|n| n.strip_suffix(".json")).map(String::from));
+    }
+    Ok(ids)
+}
+
+/// Takes the app's name for a note out of the sync progress, for when the note is locked. False
+/// when that could not be done everywhere. The caller holds the vault.
+pub(crate) fn forget_reference(vault: &WorkspaceVault, reference: &str) -> bool {
+    let Ok(ids) = synced(vault) else { return false };
+    let mut done = true;
+    for id in ids {
+        match load_progress(vault, &id) {
+            Ok(mut progress) => {
+                if progress.items.remove(reference).is_some() {
+                    done &= write_progress(vault, &id, &progress).is_ok();
+                }
+            }
+            Err(_) => done = false,
         }
     }
+    done
+}
+
+pub(crate) fn references_left(vault: &WorkspaceVault, reference: &str) -> bool {
+    synced(vault).map_or(true, |ids| ids.iter().any(|id| load_progress(vault, id).map_or(true, |p| p.items.contains_key(reference))))
 }
 
 /// Holds off a second sync, also one in another Mercury window.

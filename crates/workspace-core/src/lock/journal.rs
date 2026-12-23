@@ -16,11 +16,12 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{FILE, Result, STILL_LOCKED, digest, folder_of_file, is_neutral, neutral, sha, stem};
+use super::{FILE, Result, STILL_LOCKED, copies::LOCKED_HERE, digest, folder_of_file, invalid, is_neutral, neutral, sha, stem};
+use crate::crypto::{is_bound, is_sealed};
 use crate::files::{Reader, list, settings};
 use crate::format::*;
 use crate::trash::{Swap, TrashItem, new_form};
-use crate::vault::{WorkspaceVault, names_title};
+use crate::vault::WorkspaceVault;
 use crate::{connectors, places, versions};
 
 /// `locking-<id>.json`, one lock or unlock under way.
@@ -129,7 +130,33 @@ impl WorkspaceVault {
     /// Writes a file the record names. An attachment never takes the place of another.
     pub(super) fn make(&self, made: &Made, content: &[u8]) -> Result<()> {
         let new = made.path.starts_with("Attachments/");
-        atomic_through(&safe_join(self.root(), &made.temp)?, &safe_join(self.root(), &made.path)?, content, new)
+        atomic_through(&self.inside(&made.temp)?, &self.inside(&made.path)?, content, new)
+    }
+
+    /// A place below the vault that no link leads out of, so that nothing is read, written or
+    /// moved outside it.
+    pub(crate) fn inside(&self, rel: &str) -> Result<PathBuf> {
+        let path = safe_join(self.root(), rel)?;
+        let root = self.root().canonicalize()?;
+        let mut folder = path.parent();
+        // What is not there yet is made below the nearest folder that is.
+        while let Some(at) = folder.filter(|at| at.symlink_metadata().is_err()) {
+            folder = at.parent();
+        }
+        match folder.map(Path::canonicalize) {
+            Some(Ok(real)) if real.starts_with(&root) => Ok(path),
+            _ => invalid(&format!("{rel} leads through a link to a place outside the vault, so it was left alone.")),
+        }
+    }
+
+    /// Makes sure the folder of a file is on the disk before something that file replaces goes.
+    pub(crate) fn sync_folder(&self, rel: &str) -> Result<()> {
+        let path = self.inside(rel)?;
+        #[cfg(unix)]
+        if let Some(folder) = path.parent() {
+            fs::File::open(folder)?.sync_all()?;
+        }
+        Ok(())
     }
 
     /// The temporary files that saves of `rel` which were cut short left beside it.
@@ -137,7 +164,12 @@ impl WorkspaceVault {
         let folder = folder_of_file(rel);
         let start = temp_prefix(rel.rsplit_once('/').map_or(rel, |p| p.1));
         let entries = fs::read_dir(self.root().join(folder)).into_iter().flatten().flatten();
-        let names = entries.map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(&start) && n.ends_with(".tmp"));
+        // Only a name that Mercury gives: the file's, then 32 hex digits.
+        let ours = |name: &str| {
+            let id = name.strip_prefix(&start).and_then(|rest| rest.strip_suffix(".tmp"));
+            id.is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        };
+        let names = entries.map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| ours(n));
         let found = names.filter_map(|name| {
             let path = format!("{folder}/{name}");
             let content = self.read_file(&path, "file").ok()?;
@@ -158,8 +190,11 @@ impl WorkspaceVault {
             Some(found) if found != plain.sha => return Ok(false),
             _ => {}
         }
-        if !plain.sealed.is_empty() && holds(&plain.sealed)?.as_ref() != Some(&plain.sealed_sha) {
-            return Ok(false);
+        if !plain.sealed.is_empty() {
+            if holds(&plain.sealed)?.as_ref() != Some(&plain.sealed_sha) {
+                return Ok(false);
+            }
+            self.sync_folder(&plain.sealed)?;
         }
         step();
         self.remove(&plain.path)?;
@@ -167,7 +202,7 @@ impl WorkspaceVault {
     }
 
     fn remove(&self, rel: &str) -> Result<()> {
-        let path = safe_join(self.root(), rel)?;
+        let path = self.inside(rel)?;
         match fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
@@ -216,6 +251,7 @@ impl WorkspaceVault {
             done &= self.swap(record.unlock, swap).is_ok();
         }
         done &= !record.earlier.iter().any(|item| self.there(&new_form(item, false)));
+        done &= self.sync_folder(&note.path).is_ok();
         let others = self.files_of_others(&note.path);
         for plain in record.gone.iter().filter(|p| !others.contains(&p.path)) {
             // A readable file that stays is found again by the list below. Anything else only here.
@@ -229,7 +265,7 @@ impl WorkspaceVault {
             }
             self.forget_tidy(&[&record.before, &note.id]);
             if let Some(reference) = &record.reference {
-                connectors::forget_reference(self, reference);
+                done &= connectors::forget_reference(self, reference);
             }
             let _ = fs::remove_file(self.root().join(OLD_SUMMARIES));
         }
@@ -285,7 +321,7 @@ impl WorkspaceVault {
         // Records and lists that were not fully written. They hold names.
         let halves: Vec<PathBuf> = entries.filter(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            name.ends_with(".tmp") && (name.starts_with(&format!(".{PENDING}")) || name.starts_with(&temp_prefix(SEALED)))
+            name.ends_with(".tmp") && (name.starts_with(&format!(".{PENDING}")) || name.starts_with(&temp_prefix(SEALED)) || name.starts_with(&temp_prefix(LOCKED_HERE)))
         }).map(|e| e.path()).collect();
         let records = self.records();
         let before = self.state_dir().join(PENDING_BEFORE);
@@ -326,7 +362,7 @@ impl WorkspaceVault {
         let mut used = None;
         for (rel, _) in list(self.root(), &["Attachments"], &[""], &mut Reader::default()).files {
             let Ok(found) = fs::symlink_metadata(self.root().join(&rel)) else { continue };
-            if rel.ends_with(".locked") || !found.is_file() {
+            if !found.is_file() {
                 continue;
             }
             let same = |plain: &&Plain| found.len() == plain.size && super::modified(&found) <= plain.modified;
@@ -353,16 +389,18 @@ impl WorkspaceVault {
         let deleted = |item: &TrashItem| format!("a deleted file in .rain/trash/{}", item.id);
         if !note.locked {
             let mut left: Vec<String> = note.attachments.iter().filter(|f| f.name.ends_with(STILL_LOCKED)).map(|f| f.path.clone()).collect();
-            left.extend(around.trash.iter().filter(own).filter(|item| item.title == FILE).map(deleted));
+            left.extend(around.trash.iter().filter(own).filter(|item| item.title == FILE && self.sealed_file(&item.content())).map(deleted));
             return left;
         }
         let mut left = Vec::new();
-        if note.sealed_meta.is_none() {
+        if note.sealed_meta.is_none() && note.encrypted_blob.as_deref().is_some_and(is_bound) {
+            left.push("part of its encrypted record was removed from its file".to_string());
+        } else if note.sealed_meta.is_none() {
             left.push("its title, which an earlier version left in its file (open it with its passphrase to seal it)".to_string());
-        } else if names_title(note, stem(&note.path)) {
+        } else if self.names_title(note, stem(&note.path)) {
             left.push(format!("the name of its file, {}", note.path));
         }
-        left.extend(note.attachments.iter().filter(|f| !f.path.ends_with(".locked") && self.there(&f.path)).map(|f| f.path.clone()));
+        left.extend(note.attachments.iter().filter(|f| self.there(&f.path) && !self.sealed_file(&f.path)).map(|f| f.path.clone()));
         // Readable files that were sealed, and are there again or could not be removed.
         let folder = format!("Attachments/{}/", safe_filename(&note.id, "note"));
         for plain in around.known.iter().filter(|k| k.sealed.starts_with(&folder) || note.attachments.iter().any(|f| f.path == k.sealed)) {
@@ -371,10 +409,18 @@ impl WorkspaceVault {
                 left.push(if shared { format!("{rel} (another note uses it)") } else { rel.clone() });
             }
         }
-        let unsealed = |item: &&TrashItem| item.title != FILE || self.there(&new_form(item, false)) || self.there(&new_form(item, true));
+        let unsealed = |item: &&TrashItem| {
+            let readable = self.there(&item.content()) && !self.sealed_file(&item.content());
+            item.title != FILE || readable || self.there(&new_form(item, false)) || self.there(&new_form(item, true))
+        };
         left.extend(around.trash.iter().filter(own).filter(unsealed).map(deleted));
         left.extend(self.old_texts(note, around).into_iter().map(|dir| format!("older versions in {}/{dir}", versions::FOLDER)));
         left
+    }
+
+    /// Whether a file holds something encrypted. One that cannot be read now goes by its name.
+    fn sealed_file(&self, rel: &str) -> bool {
+        self.read_file(rel, "file").map_or_else(|_| rel.ends_with(".locked"), |content| is_sealed(&content))
     }
 
     /// Version folders of a locked note: under its id, or under an id no note has any more whose
@@ -390,7 +436,7 @@ impl WorkspaceVault {
                 let mut versions = fs::read_dir(folder.path()).into_iter().flatten().flatten();
                 versions.any(|v| {
                     let text = Reader::default().text(&v.path()).unwrap_or_default();
-                    fm_str(&split_frontmatter(&text).0, "title").is_some_and(|title| names_title(note, &title))
+                    fm_str(&split_frontmatter(&text).0, "title").is_some_and(|title| self.names_title(note, &title))
                 })
             };
             (dir == safe_filename(&note.id, "note") || !used(&dir) && titled()).then_some(dir)
@@ -418,6 +464,9 @@ impl WorkspaceVault {
             left.extend(record.swaps.iter().filter(waiting).map(|s| format!("a deleted file in .rain/trash/{}", s.item.id)));
             let earlier = record.earlier.iter().filter(|item| self.there(&new_form(item, false)));
             left.extend(earlier.map(|item| format!("a deleted file in .rain/trash/{}", item.id)));
+            if record.reference.as_ref().is_some_and(|r| !record.unlock && connectors::references_left(self, r)) {
+                left.push("the name the connected app has for it, in the sync progress on this computer".into());
+            }
             if let Some(note) = note.filter(|n| !record.unlock && !is_neutral(&n.path, &n.id)) {
                 left.push(format!("the name of its file, {}", note.path));
             }

@@ -1318,6 +1318,28 @@ describe("Mercury section", () => {
       expect(shown.getByText("Nowhere").tagName).toBe("SPAN");
     });
 
+    it("says when saving took a key out of the words", async () => {
+      answer({ "POST /api/notes": () => ({ ok: true, note: { ...note, body: "Key [REDACTED:API_KEY]" } }) });
+      const host = open("notes");
+      await screen.findByTestId("lb-notes-studio");
+      write("Key sk-something-secret");
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(host.say).toHaveBeenCalledWith(expect.stringContaining("was not kept")));
+    });
+
+    it("keeps the window open to name the copies a lock left readable", async () => {
+      const warning = "Readable copies remain in the vault, which Mercury does not change: Notes/Plan 2.md.";
+      answer({ "POST /api/notes/note-dora/lock": () => ({ ok: true, note: { ...note, locked: true }, warning }) });
+      open("notes");
+      await screen.findByTestId("lb-notes-studio");
+      fireEvent.click(screen.getByRole("button", { name: "Lock note" }));
+      const form = within(screen.getByRole("dialog", { name: "Lock note" }));
+      for (const box of [/Passphrase/, "Type it again"])
+        fireEvent.change(form.getByPlaceholderText(box), { target: { value: "open sesame now" } });
+      fireEvent.click(form.getByRole("button", { name: "Lock note" }));
+      expect(await form.findByRole("alert")).toHaveTextContent("Notes/Plan 2.md");
+    });
+
     it("keeps the words typed while it is being saved", async () => {
       let finish = () => {};
       answer({
@@ -1431,15 +1453,15 @@ describe("Mercury section", () => {
       fireEvent.click(screen.getByRole("button", { name: "Lock note" }));
       const form = within(screen.getByRole("dialog", { name: "Lock note" }));
       const lock = form.getByRole("button", { name: "Lock note" });
-      fireEvent.change(form.getByPlaceholderText(/Passphrase/), { target: { value: "open sesame" } });
+      fireEvent.change(form.getByPlaceholderText(/Passphrase/), { target: { value: "open sesame now" } });
       expect(lock).toBeDisabled();
       fireEvent.change(form.getByPlaceholderText("Type it again"), { target: { value: "open sesami" } });
       expect(form.getByRole("status")).toHaveTextContent("The two passphrases are different.");
       fireEvent.keyDown(form.getByPlaceholderText("Type it again"), { key: "Enter" });
       expect(sent("/api/notes/note-dora/lock")).toEqual([]);
-      fireEvent.change(form.getByPlaceholderText("Type it again"), { target: { value: "open sesame" } });
+      fireEvent.change(form.getByPlaceholderText("Type it again"), { target: { value: "open sesame now" } });
       fireEvent.click(lock);
-      await waitFor(() => expect(sent("/api/notes/note-dora/lock")).toEqual([{ passphrase: "open sesame" }]));
+      await waitFor(() => expect(sent("/api/notes/note-dora/lock")).toEqual([{ passphrase: "open sesame now" }]));
     });
 
     it("says in its window which file a lock left readable, and shows the note as locked", async () => {
@@ -1455,7 +1477,7 @@ describe("Mercury section", () => {
       fireEvent.click(screen.getByRole("button", { name: "Lock note" }));
       const form = within(screen.getByRole("dialog", { name: "Lock note" }));
       for (const box of [/Passphrase/, "Type it again"])
-        fireEvent.change(form.getByPlaceholderText(box), { target: { value: "open sesame" } });
+        fireEvent.change(form.getByPlaceholderText(box), { target: { value: "open sesame now" } });
       fireEvent.click(form.getByRole("button", { name: "Lock note" }));
       expect(await form.findByRole("alert")).toHaveTextContent("still readable: Attachments/plan.png");
       fireEvent.click(await form.findByRole("button", { name: "Close" }));
@@ -1475,7 +1497,7 @@ describe("Mercury section", () => {
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       fireEvent.click(screen.getByTestId("lb-unlock-note-btn"));
       expect(passphrase()).toHaveValue("");
-      fireEvent.change(passphrase(), { target: { value: "open sesame" } });
+      fireEvent.change(passphrase(), { target: { value: "open sesame now" } });
       fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
 
       await waitFor(() => expect(page()).toHaveValue("The secret"));
