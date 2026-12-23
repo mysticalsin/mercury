@@ -157,8 +157,11 @@ fn workspace(store: &Store, name: &str) -> String {
 
 impl Crew {
     pub fn new() -> Self {
+        Self::with(Config::default())
+    }
+
+    pub fn with(config: Config) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let config = Config::default();
         *config.models.write().unwrap() = vec!["Local tools".into(), FIXTURE.into(), "Cloud · fixture".into()];
         let store = Store::open(dir.path().join("w.sqlite"), Arc::new(config)).unwrap();
         store

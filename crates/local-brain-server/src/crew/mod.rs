@@ -17,6 +17,7 @@ use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use crew_core::exports::Dispatcher;
+use crew_core::folder_sync::Monitor;
 use crew_core::local_sessions::{self, Client, Contact};
 use crew_core::model_run::Models;
 use crew_core::worker::Worker;
@@ -38,7 +39,7 @@ macro_rules! features {
 }
 
 features! {
-    files, people, tools,
+    brain_client, files, folders, people, tools,
 }
 
 pub struct Inner {
@@ -142,8 +143,12 @@ impl CrewState {
     pub fn start(&self, models: Arc<dyn Models>) -> Background {
         let worker = Worker::new(self.store.clone(), models);
         worker.start();
-        let leader = worker.clone();
-        Background { exports: Dispatcher::start(self.store.clone(), move || leader.leading()), worker }
+        let (leader, folder_leader) = (worker.clone(), worker.clone());
+        Background {
+            exports: Dispatcher::start(self.store.clone(), move || leader.leading()),
+            folders: Monitor::start(self.store.clone(), move || folder_leader.leading()),
+            worker,
+        }
     }
 
     /// Ends open streams and this local session.
@@ -157,6 +162,7 @@ impl CrewState {
 
 pub struct Background {
     exports: Dispatcher,
+    folders: Monitor,
     worker: Arc<Worker>,
 }
 
@@ -164,6 +170,7 @@ impl Background {
     pub fn stop(self) {
         self.worker.stop();
         self.exports.stop();
+        self.folders.stop();
     }
 }
 

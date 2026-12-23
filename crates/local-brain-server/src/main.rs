@@ -2,6 +2,7 @@
 //! - `local-brain serve`   : Start Mercury: the interface, its API and MCP over HTTP
 //! - `local-brain crew`    : Start the agent workspace on loopback
 //! - `local-brain mcp`     : Start the zero-config stdio MCP server for Claude Desktop, Claude Code & Cursor
+//! - `local-brain brain-mcp` : Let a local client read one workspace's approved shared knowledge and skills
 //! - `local-brain init`    : Create a vault in any folder
 //! - `local-brain connect` : 1-click auto-configure Claude Desktop, Claude Code, Cursor, or Windsurf
 //! - `local-brain doctor`  : Inspect vault health, unlinked mentions, and detected MCP / local LLM status
@@ -9,6 +10,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
+use crew_core::brain_mcp::BrainServer;
 use local_brain_server::crew::launch::{self, Mercury};
 use mcp_server::connect::{detect_clients, install_client_config};
 use mcp_server::run_stdio_server;
@@ -45,6 +47,21 @@ enum Commands {
     Crew(launch::Flags),
     /// Start the native stdio MCP server for Claude Desktop, Claude Code, Cursor, or Windsurf
     Mcp,
+    /// Read-only stdio MCP server over one agent workspace's approved shared knowledge
+    BrainMcp {
+        /// Existing local workspace database
+        #[arg(long)]
+        db: PathBuf,
+        /// Trusted local workspace owner or admin
+        #[arg(long)]
+        user: String,
+        /// One workspace ID
+        #[arg(long)]
+        workspace: String,
+        /// Allow this trusted local client to read approved workspace knowledge and skills
+        #[arg(long, required = true)]
+        shared_read_only: bool,
+    },
     /// Create a vault in the chosen folder
     Init {
         #[arg(long, default_value = "Mercury")]
@@ -90,6 +107,10 @@ async fn main() -> launch::Outcome {
             // Never log to stdout in stdio MCP mode!
             let vault = WorkspaceVault::open_or_init(&vault_dir, "Mercury")?;
             run_stdio_server(&vault)?;
+        }
+        Commands::BrainMcp { db, user, workspace, shared_read_only: _ } => {
+            let mut server = BrainServer::new(db, &workspace, &user).map_err(|error| error.message)?;
+            server.serve(std::io::stdin().lock(), std::io::stdout().lock())?;
         }
         Commands::Init { name } => {
             let vault = WorkspaceVault::open_or_init(&vault_dir, &name)?;

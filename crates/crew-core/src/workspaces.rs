@@ -12,7 +12,7 @@ use crate::error::{Error, Result, allow, stale, valid};
 use crate::fields::{Edit, Line, List, Text, parse};
 use crate::module::{Action, Module};
 use crate::store::{Config, Ctx, now, uid};
-use crate::{agents, jobs, links, room_tasks};
+use crate::{agents, folders, jobs, links, room_tasks};
 
 static ADDRESS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[^\s@]{1,80}@[^\s@.]{1,80}(?:\.[^\s@.]{1,50})+$").expect("address"));
@@ -254,7 +254,7 @@ pub fn remove_member(ctx: &Ctx, address: &str) -> Result<()> {
             "import" if ["queued", "paused", "failed"].contains(&item.text("status")) => {
                 links::cancel_import(&departing, &mut item)?;
             }
-            "folder" => links::pause_folder(&departing, &mut item)?,
+            "folder" => folders::retire(&departing, &mut item)?,
             "website" => {
                 links::cancel_website(&mut item, "Membership ended.");
                 departing.save(&mut item)?;
