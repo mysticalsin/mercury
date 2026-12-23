@@ -552,6 +552,16 @@ static bool browserWindowIsPrivate(AXUIElementRef window) {
     }
     return false;
 }
+// The window server's number of an accessibility window, 0 when it cannot be had. Bounds cannot
+// tell two windows in the same place apart, and there is no public call for this.
+// Weak, so that Mercury still opens on a macOS without it: windows then count as unknown.
+extern AXError _AXUIElementGetWindow(AXUIElementRef element, CGWindowID *number) __attribute__((weak_import));
+static CGWindowID windowNumber(id element) {
+    CGWindowID number = 0;
+    if (!element || _AXUIElementGetWindow == NULL ||
+        _AXUIElementGetWindow((__bridge AXUIElementRef)element, &number) != kAXErrorSuccess) return 0;
+    return number;
+}
 static void enhance(AXUIElementRef app, pid_t pid, CFStringRef name);
 char *rd_launch_info(uint32_t expectedBrowser) {
     @autoreleasepool {
@@ -564,6 +574,7 @@ char *rd_launch_info(uint32_t expectedBrowser) {
         pid_t pid = app.processIdentifier;
         if (!app || pid == getpid()) return NULL;
         NSString *title = @"", *document = @"";
+        NSNumber *readFrom = nil;
         BOOL wantDoc = (expectedBrowser == UINT32_MAX && isBrowserBundle(app.bundleIdentifier)) ||
                        (expectedBrowser != 0 && expectedBrowser != UINT32_MAX && (uint32_t)pid == expectedBrowser);
         if (wantDoc && AXIsProcessTrusted()) {
@@ -574,6 +585,7 @@ char *rd_launch_info(uint32_t expectedBrowser) {
             id win = attribute(process, @"AXFocusedWindow");
             if (win) {
                 AXUIElementRef window = (__bridge AXUIElementRef)win;
+                readFrom = @(windowNumber(win));
                 title = validText(attribute(window, @"AXTitle"));
                 if (!atomic_load(&incognitoShieldOn) || !browserWindowIsPrivate(window))
                     document = documentAddress(window);
@@ -589,7 +601,8 @@ char *rd_launch_info(uint32_t expectedBrowser) {
         } else if (pid != NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier) return NULL;
         return encoded(@{@"app":app.localizedName ?: @"", @"pid":@(pid),
                          @"title":title, @"document":document ?: @"",
-                         @"window": [frontWindow[@"pid"] intValue] == pid ? frontWindow[@"id"] : @0});
+                         // The window the title and address were read from, else the one on top.
+                         @"window": readFrom ?: ([frontWindow[@"pid"] intValue] == pid ? frontWindow[@"id"] : @0)});
     }
 }
 static CGRect boundsOf(id position, id size) {
@@ -2498,7 +2511,15 @@ bool rd_window_action(int pid, uint32_t wid, int action, uint32_t targetDisplay)
         if ([front[@"id"] unsignedIntValue] != wid || [front[@"pid"] intValue] != pid) return false;
         AXUIElementRef app = AXUIElementCreateApplication(pid);
         AXUIElementSetMessagingTimeout(app, .12);
-        id target = standardWindowForBounds(app, front);
+        // The window that was shown, by number: a panel or dialog of the app can lie exactly over
+        // another of its windows.
+        id target = nil;
+        for (id entry in attribute(app, @"AXWindows"))
+            if (windowNumber(entry) == wid &&
+                [attribute((__bridge AXUIElementRef)entry, @"AXSubrole") isEqual:@"AXStandardWindow"]) {
+                target = entry;
+                break;
+            }
         if (!target || [top()[@"id"] unsignedIntValue] != wid) { CFRelease(app); return false; }
         AXUIElementRef window = (__bridge AXUIElementRef)target;
         if (action == 5) {

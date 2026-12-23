@@ -75,15 +75,21 @@ static WEB_APP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:com\.apple\.safari\.webapp|(?:com\.google\.chrome|org\.chromium\.chromium|com\.microsoft\.edgemac|com\.brave\.browser)(?:\.(?:beta|dev|canary|nightly))?\.app)\.")
         .expect("pattern")
 });
-/// Banking, payment, trading and wallet apps. No list of them is complete.
+/// Banking, payment, trading and wallet apps. Each word must be a whole part of the bundle id
+/// (between dots, hyphens or underscores, a version number aside), so that `itau` is not found in
+/// `gitauth`. No list of them is complete.
 static BANK_BUNDLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i)(?:^|[.\-])(?:bank|banque|banco|kraken|futu)|banking|paypal|venmo|revolut|transferwise|\.n26\.|",
-        r"coinbase|binance|robinhood|wealthsimple|questrade|^com\.metaquotes\.|tradingview|thinkorswim|interactivebrokers|",
-        r"webull|moomoo|ledger\.live|^io\.trezor|exodus|quicken|moneymoney|banktivity|^com\.apple\.passbook$|",
-        r"bankofamerica|^com\.chase\.|wellsfargo|capitalone|tdbank|royalbank|scotiabank|desjardins|tangerine|",
-        r"barclays|lloyds|natwest|monzo|starlingbank|hsbc|santander|boursorama|boursobank|bnpparibas|societegenerale|",
-        r"creditagricole|creditmutuel|itau|bradesco|nubank|bancolombia|davivienda|nequi|vietcombank|techcombank|mbbank",
+        r"(?i)^com\.(?:chase|metaquotes)\.|^com\.apple\.passbook$|^io\.trezor|ledger\.live|",
+        r"(?:^|[.\-_])(?:[a-z0-9]*banking|bank(?:s|app|mobile)?|banque(?:populaire)?|",
+        r"banco(?:app|mobile|debogota|deoccidente|falabella|popular)?|",
+        r"paypal|venmo|revolut|transferwise|n26|kraken|futu|futunn|coinbase|binance(?:us)?|robinhood|",
+        r"wealthsimple|questrade|tradingview|thinkorswim|interactivebrokers|webull|moomoo|exodus|",
+        r"quicken|moneymoney|banktivity|bankofamerica|chase|wellsfargo|capitalone|tdbank|royalbank|",
+        r"rbcroyalbank|scotiabank|desjardins|tangerine|barclays|lloyds(?:bank)?|natwest(?:group)?|monzo|",
+        r"starlingbank|hsbc|santander(?:bank)?|boursorama|boursobank|bnpparibas|societegenerale|",
+        r"creditagricole|creditmutuel|itau|bradesco|nubank|bancolombia|davivienda|nequi|vietcombank|",
+        r"techcombank|mbbank)\d*(?:$|[.\-_])",
     ))
     .expect("pattern")
 });
@@ -230,9 +236,31 @@ pub fn admit(app: &AppIdentity, title: &str) -> Result<()> {
     Ok(())
 }
 
+/// The page an address really shows: `blob:`, `view-source:`, `filesystem:` and Firefox's reader
+/// carry the address of the page they belong to. `None` when whose page it is cannot be known.
+fn origin(address: &str) -> Option<url::Url> {
+    let mut page = url::Url::parse(address).ok()?;
+    loop {
+        let inner = match page.scheme() {
+            "blob" | "view-source" | "filesystem" => page.path().to_string(),
+            "about" if page.path() == "reader" => page.query_pairs().find(|(name, _)| name == "url")?.1.into_owned(),
+            "about" if matches!(page.path(), "blank" | "srcdoc") => return None,
+            // Sites, local files and the browser's own pages. An extension's page has only a number for a
+            // name, and password vaults open as one, so it stays unknown.
+            "http" | "https" | "file" | "about" | "chrome" | "edge" | "brave" | "favorites" => return Some(page),
+            _ => return None,
+        };
+        // Each step must get shorter, so that this ends.
+        if inner.len() >= page.as_str().len() {
+            return None;
+        }
+        page = url::Url::parse(&inner).ok()?;
+    }
+}
+
 /// Whether a page in a browser may be read, by its address.
 pub fn admit_page(address: &str) -> Result<()> {
-    let page = url::Url::parse(address).ok();
+    let page = origin(address);
     ensure!(page.is_some(), "Hover cannot tell which page this is, so nothing was read.");
     let page = page.expect("checked");
     let host = page.host_str().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
@@ -243,7 +271,7 @@ pub fn admit_page(address: &str) -> Result<()> {
         || (host.ends_with("icloud.com") && ["/passwords", "/keychain"].iter().any(|p| page.path().starts_with(p)))
         // A browser's own password pages.
         || (!matches!(page.scheme(), "http" | "https")
-            && ["password", "logins"].iter().any(|word| address.to_ascii_lowercase().contains(word)));
+            && ["password", "logins"].iter().any(|word| page.as_str().to_ascii_lowercase().contains(word)));
     ensure!(!vault, PRIVATE);
     Ok(())
 }
@@ -304,6 +332,52 @@ mod tests {
         }
         for bundle in ["com.apple.TextEdit", "com.axosoft.gitkraken", "com.example.databank"] {
             assert!(admit(&app(bundle), "Home").is_ok(), "{bundle}");
+        }
+    }
+
+    #[test]
+    fn a_wrapped_address_is_judged_by_the_page_inside_it() {
+        for address in [
+            "blob:https://secure.chase.com/6f1c0d4e-1111-4222-8333-944444444444",
+            "view-source:https://www.paypal.com/myaccount",
+            "filesystem:https://www.chase.com/temporary/statement.pdf",
+            "view-source:blob:https://secure.chase.com/1",
+            "about:reader?url=https%3A%2F%2Fsecure.chase.com%2Fweb",
+            "blob:https://vault.bitwarden.com/1",
+        ] {
+            assert!(admit_page(address).is_err(), "{address}");
+        }
+        // Whose page these are cannot be known.
+        for address in [
+            "blob:null/6f1c0d4e", "data:text/html,<p>Balance</p>", "about:blank", "about:srcdoc", "javascript:void(0)",
+            "view-source:data:text/html,x", "unheard-of:thing",
+            "chrome-extension://nngceckbapebfimnlniiiahkandclblb/popup/index.html",
+        ] {
+            assert!(admit_page(address).is_err(), "{address}");
+        }
+        for address in [
+            "blob:https://example.com/1", "view-source:https://example.com/", "file:///Users/someone/notes.html",
+            "chrome://newtab/", "about:preferences",
+        ] {
+            assert!(admit_page(address).is_ok(), "{address}");
+        }
+    }
+
+    #[test]
+    fn a_bank_is_recognised_by_a_whole_part_of_its_bundle_id() {
+        for bundle in [
+            "com.example.gitauth", "com.example.onequick", "com.example.revolution", "com.example.futureapp",
+            "com.example.bankruptcy", "com.example.bancodedatos", "com.example.tdbanknotes",
+        ] {
+            assert!(admit(&app(bundle), "Home").is_ok(), "{bundle}");
+        }
+        for bundle in [
+            "br.com.itau", "co.com.nequi.app", "com.revolut.revolut", "cn.futu.Niuniu", "com.example.bankapp",
+            "com.example.banco", "com.example.mobilebanking", "com.rbc.RBCRoyalBank", "com.iggsoftware.Banktivity8",
+            "com.bankofamerica.BofA", "co.com.bancolombia.app", "com.moneymoney-app.retail", "de.n26.app",
+            "vn.com.vietcombank", "com.lloydsbank.business", "fr.banquepopulaire.cyberplus",
+        ] {
+            assert!(admit(&app(bundle), "Home").is_err(), "{bundle}");
         }
     }
 
