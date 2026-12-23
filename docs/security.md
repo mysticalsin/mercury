@@ -73,6 +73,10 @@ What an agent may do depends on its setting. New agents ask first.
 | Ask me first | runs | asks | asks |
 | Just do it | runs | runs | asks |
 
+Work that one agent hands to another, a plan's task and a helper get no more permission than the run they come
+from. An "always allow" you gave does not cover handed-over work. A room can only hold an agent to less than its own
+setting. A helper can only read.
+
 Shared rooms and shared agents never exceed "Ask me first". An approval runs exactly what was shown. Approved
 file changes and app sends wait 5 seconds with Undo. Text from websites, messages, files and tools is
 checked for instructions before a model sees it. That check can miss things, so read what you approve.

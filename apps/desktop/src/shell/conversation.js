@@ -18,6 +18,7 @@ import {listen} from '../mercury/audio.ts'
 import {speechSetup} from './speech.js'
 import {signalDraft} from './companion.js'
 import {workCards} from './workflows.js'
+import {ruleOffer} from './room-rules.js'
 import {suggestion} from './discovery-view.js'
 import {firstCard} from './first-run.js'
 import {proposalCard,setupCard,roomIntro} from './teams.js'
@@ -236,6 +237,7 @@ function runCard(j,kind) {
     ${running?`<div class="thinking flex" role="status">${face(get(j.agent),18)}<span>${progress(j)}</span>
       ${mine(j)?ib('Square','Stop','stop',j.id,'',13):''}</div>
       ${j.about&&!j.steps.some(st=>st.took!==undefined)?`<small>Starting with ${h(j.about)}</small>`:''}${heldLine(j)}${liveReply(j.id)}`:''}
+    ${ruleOffer(j)}
     ${workCards(j)}
     ${browseProgress(j)}
     ${waitingToGo(j)}${commandCards(j)}

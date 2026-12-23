@@ -18,6 +18,8 @@ function verdict(j) {
   if(tool==='email')return 'Save locally'
   if(j.toolCall)return 'Allow once'
   if(tool==='remember')return 'Submit for review'
+  if(tool==='plan')return 'Start the plan'
+  if(tool==='rules')return 'Add to the rules'
   return tool==='brief'?'Save brief':'Save '+tool
 }
 const identity=j=>j.id+'|'+j.version

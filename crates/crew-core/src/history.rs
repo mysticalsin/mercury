@@ -122,7 +122,7 @@ pub fn handoff(ctx: &Ctx, job: &mut Entry, prior: &Entry, agent: &Entry, room: O
 
 /// Earlier turns this agent may see, recorded in the job's `historyIds` and `evidence`.
 pub fn turns(ctx: &Ctx, thread: &Entry, job: &mut Entry, agent: &Entry, room: Option<&Entry>) -> Result<Vec<Message>> {
-    if ["parentJob", "folderEvent", "delegatedBy", "handoff"].iter().any(|key| job.has(key)) {
+    if ["parentJob", "planJob", "folderEvent", "delegatedBy", "handoff"].iter().any(|key| job.has(key)) {
         // A delegate receives just this request and any explicitly chosen result.
         return Ok(vec![]);
     }

@@ -16,7 +16,7 @@ export const lead=()=>all('agent').find(a=>a.lead)
 export const mine=obj=>obj?.owner===s.ws.actor
 export const agents=()=>all('agent').filter(a=>!a.archived)
 export const mainThread=id=>all('thread').find(t=>t.type==='main' && t.target===id)
-export const runs=()=>all('job').filter(j=>!j.parentJob)
+export const runs=()=>all('job').filter(j=>!j.parentJob&&!j.planCheck)
 // A shared run can be visible to many people. Only the current decision maker
 // sees it in their attention count. The conversation still explains who can act.
 export function needsAction(item){

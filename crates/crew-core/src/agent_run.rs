@@ -217,6 +217,10 @@ fn undo(ctx: &Ctx, data: Value) -> Result<Value> {
     }
     job.remove("grant");
     jobs::record(ctx, &job, "refusal", "taken back")?;
+    // The yes no longer stands, so it is not counted.
+    let mut decisions = job.items("decisions").to_vec();
+    decisions.pop();
+    job.set("decisions", decisions);
     job.set("decision", "");
     step(&mut job, "Undone before anything was sent", "");
     let title = format!("Allow {}?", job.get("proposal")["name"].as_str().unwrap_or("this").to_lowercase());
@@ -301,11 +305,15 @@ pub struct Host {
     pub cancel: CancellationToken,
     /// The call the person said yes to, with the definition they saw. Spent on first use.
     pub approved: Arc<Mutex<Option<(String, String)>>>,
+    /// The run's model, for its helpers. A helper has none, so it starts no helpers.
+    pub model: Option<crate::delegation::Model>,
+    /// Stands before the steps of a helper.
+    pub prefix: String,
 }
 
 impl Host {
     /// Reads or writes as the job's owner while the job is still running with unchanged settings.
-    async fn with_job<T: Send + 'static>(
+    pub(crate) async fn with_job<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Ctx, &mut Entry, &Scope) -> Result<T> + Send + 'static,
     ) -> Result<T> {
@@ -381,14 +389,19 @@ impl Host {
             pin,
         };
         let started = now();
-        let ToolOutput { text, citations, artifacts } = (tool.run)(context, call.input.clone()).await?;
+        let made = match call.name == crate::delegation::HELPERS {
+            true => crate::delegation::helpers(self, &call.input, &self.cancel).await,
+            false => (tool.run)(context, call.input.clone()).await,
+        };
+        let ToolOutput { text, citations, artifacts } = made?;
         let took = now() - started;
         // Words from files, apps or the computer. A browser notes the websites it reads itself.
         let private = tool.outside && tool.weigh.is_none();
         let mut removed = 0;
         let content = screened(&text, &mut removed);
+        let label = format!("{}{}", self.prefix, tool.label);
         self.with_job(move |ctx, job, _| {
-            job.push("steps", json!({"at": now(), "text": tool.label, "tool": "Tool", "took": took}));
+            job.push("steps", json!({"at": now(), "text": label, "tool": "Tool", "took": took}));
             if private {
                 job.set("readPrivate", true);
             }

@@ -20,6 +20,10 @@ on('room-form',key=>{
         ${select('permission','Room access',r?.shared?['Ask me first','Read only']:['Ask me first','Read only','Just do it'],r?.permission)}
       </div>
       <small>Local runs on this computer. When selected, other members need your approval for each run. Agent default uses each agent’s configured location.</small>
+      <details><summary>Hold an agent lower in this room</summary>
+        <p class="dialog-hint">A room can only narrow what an agent may do, never widen it.</p>
+        ${agentsList.map(a=>`<div data-access="${a.id}">${select('access-'+a.id,a.name,narrower(a),r?.access?.[a.id]||'')}</div>`).join('')}
+      </details>
       ${area('goal','Goal',r?.goal,'maxlength="4000"')}${area('rules','Rules',r?.rules,'maxlength="10000"')}
       ${select('reports','Reports to',[['','No manager'],...s.ws.members.map(m=>[m.address,m.name])],r?.reports)}
       ${checkbox('shared','People in the workspace you add',r?.shared)}
@@ -44,6 +48,7 @@ on('room-form',key=>{
           moderator.innerHTML=choices(next.map(id=>[id,roster.get(id).name]),key)
         }
         order=next
+        for(const row of $$('[data-access]',box))row.hidden=!order.includes(row.dataset.access)
         const total=1+order.length+people.filter(el=>el.checked).length
         const limit=order.length>=12 || total>=50
         for(const el of options)el.disabled=limit&&!el.checked
@@ -91,12 +96,25 @@ on('room-form',key=>{
     },submit:async (data,box)=>{
       const input=new FormData(box)
       const shareAgents=input.getAll('shareAgents').map(key=>rev(roster.get(key)))
-      const saved=await action('room.save',{...data,agents:order,shareAgents,members:input.getAll('members'),shared:!!data.shared,plan:plan?.id||'',
+      // Each agent's own setting in this room travels as one map.
+      const access={}
+      for(const [name,value] of Object.entries(data))if(name.startsWith('access-')){
+        const id=name.slice(7)
+        if(value&&order.includes(id))access[id]=value
+        delete data[name]
+      }
+      const saved=await action('room.save',{...data,...(r?{access}:{}),agents:order,shareAgents,members:input.getAll('members'),shared:!!data.shared,plan:plan?.id||'',
         lead:order.includes(data.lead)?data.lead:order[0],...(r?rev(r):{})})
       navigate('agents/'+saved.id)
     }
   })
 })
+
+// The settings stricter than the agent's own.
+function narrower(a){
+  const stricter=a.permission==='Read only'?[]:a.permission==='Just do it'?['Ask me first','Read only']:['Read only']
+  return [['','Its own: '+a.permission],...stricter.map(level=>[level,level])]
+}
 
 function review(a){
   const eligible=s.ws.admin&&mine(a)&&!a.lead&&a.permission!=='Just do it'

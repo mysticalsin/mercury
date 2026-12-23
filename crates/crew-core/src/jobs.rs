@@ -130,7 +130,8 @@ pub fn finish(ctx: &Ctx, job: &mut Entry, status: &str, text: &str) -> Result<()
     // The result becomes part of what the agent reads next. Unless the model wrote it here, on the
     // person's own words, it may carry words from elsewhere. What the model read along the way has
     // already ended what was allowed.
-    let elsewhere = ["browser", "toolCall", "folderEvent", "handoff", "delegatedBy", "parentJob", "schedule"];
+    let elsewhere = ["browser", "toolCall", "folderEvent", "handoff", "delegatedBy", "parentJob", "schedule",
+        "planJob"];
     if !job.has("modelled") || elsewhere.iter().any(|key| job.has(key)) {
         computer::outside(ctx, job, None)?;
     }
@@ -245,11 +246,19 @@ fn level(permission: &str) -> usize {
     LEVELS.iter().position(|level| *level == permission).unwrap_or(0)
 }
 
-/// The strictest permission of everyone involved.
+/// The stricter of two settings.
+pub(crate) fn narrower(one: &str, other: &str) -> &'static str {
+    LEVELS[level(one).min(level(other))]
+}
+
+/// The strictest permission of everyone involved. A room may hold one of its agents lower still.
 fn permission(original: &Entry, agent: &Entry, shared: bool, room: Option<&Entry>) -> &'static str {
-    let level = |entry: &Entry| level(entry.text("permission"));
-    let room = room.filter(|r| r.data.contains_key("permission")).map_or(2, level);
-    LEVELS[level(original).min(level(agent)).min(room).min(if shared { 1 } else { 2 })]
+    let own = |entry: &Entry| {
+        let here = room.and_then(|room| room.get("access")[&entry.id].as_str()).map_or(2, level);
+        level(entry.text("permission")).min(here)
+    };
+    let room = room.filter(|r| r.data.contains_key("permission")).map_or(2, |r| level(r.text("permission")));
+    LEVELS[own(original).min(own(agent)).min(room).min(if shared { 1 } else { 2 })]
 }
 
 fn addressed(text: &str, agent: &Entry) -> bool {
@@ -415,6 +424,7 @@ fn retry(ctx: &Ctx, data: Value) -> Result<Value> {
     let p: Target = input(data)?;
     let mut job = ctx.own(&p.id, "job")?;
     valid(!job.has("parentJob"), "Retry the whole workflow from the lead’s receipt.")?;
+    valid(!job.has("planJob"), "This was one task of a plan. Ask the lead again.")?;
     valid(!job.has("unconfirmed"), "Check the destination. This attempt cannot be retried.")?;
     valid(matches!(job.text("status"), "denied" | "cancelled" | "failed"), "Only unsuccessful runs can be retried.")?;
     // A retry sends the same words and files again, and another vault has its own privacy setting.
@@ -503,6 +513,7 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
     valid(job.text("wait") != "browser", "Use the browser controls or Stop.")?;
     if p.choice == "deny" {
         record(ctx, &job, "refusal", &p.choice)?;
+        decided(&mut job, false);
         job.set("decision", "denied").set("feedback", p.text);
         if job.text("wait") == "approval" {
             approval::refused(&mut job, "You said no", "", "no");
@@ -529,6 +540,13 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
     job.set("wait", "").set("status", "queued");
     ctx.save(&mut job)?;
     Ok(job.view())
+}
+
+/// Keeps each yes and no on the run, the same way for both. A card and its decision are cleared once
+/// the call has run, so this is what a room counts.
+fn decided(job: &mut Entry, yes: bool) {
+    let edited = job.has("edited");
+    job.push("decisions", json!({"at": now(), "yes": yes, "edited": edited}));
 }
 
 /// Writes down who decided what. The arguments are those of the call that waits, or the proposal.
@@ -574,7 +592,7 @@ fn decide(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
             proposal.insert("name".into(), name.clone());
             proposal.insert("text".into(), p.text.as_str().into());
         }
-        if !matches!(tool.as_str(), "remember" | "correct" | "revise" | "save") {
+        if !matches!(tool.as_str(), "remember" | "correct" | "revise" | "save" | "plan") {
             job.set("question", format!("Save {}?", name.as_str().unwrap_or("")));
         }
         job.set("edited", true);
@@ -583,6 +601,7 @@ fn decide(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
     }
     valid(p.text.is_empty() && (p.name.is_empty() || job.has("confirmedDeletion")), "Save edits before approving.")?;
     record(ctx, job, "approval", &p.choice)?;
+    decided(job, true);
     job.set("decision", "approved").set("phase", "apply");
     step(job, "Approved by the requester", "");
     for after in hooks.iter().filter_map(|h| h.approved) {

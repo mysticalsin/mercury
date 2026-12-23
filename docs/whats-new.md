@@ -1,5 +1,12 @@
 # What is new in Mercury
 
+## In rooms
+
+- A message that names nobody goes to the lead, which can pass it to the right member.
+- Larger jobs start as a plan you edit, with one report at the end.
+- Agents can start temporary helpers for parts that stand alone.
+- Rules from "From now on ...", with history, restore and a weekly review you switch on.
+
 ## On your Mac
 
 - Answer an approval card in the notch, with the same choices and details as in the chat.

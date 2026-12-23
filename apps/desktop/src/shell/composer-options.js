@@ -12,6 +12,8 @@ export function localCommands(a,thread){
       [['ReceiptText','Review overdue invoices from a private CSV','collections']]:[]),
     ...(a.tools.includes('Attachments')&&a.template==='Bookkeeper'?[['Calculator','Close a month from a ledger CSV','month-close']]:[]),
     ...(a.tools.includes('Attachments')&&a.template==='Weekly numbers'?[['ChartColumn','Compare two weeks of transactions','weekly-numbers']]:[]),
+    ...(a.tools.includes('Delegation')?[['ListChecks','Plan first','plan-first']]:[]),
+    ...(get(thread?.room)?.lead===a.id?[['UsersRound','Way of working','way']]:[]),
     ['Search','Search Brain','search'],
     ['FileText','Prepare a page','page'],
     ['Mail','Write a draft','draft'],
