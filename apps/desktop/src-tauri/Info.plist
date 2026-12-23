@@ -7,7 +7,7 @@
   <key>NSScreenCaptureUsageDescription</key>
   <string>Mercury records the sound of other apps when you record a meeting. Hover takes a picture of a window in memory to read its words, and never keeps or sends it.</string>
   <key>NSAppleEventsUsageDescription</key>
-  <string>Mercury reads your reminders when you connect Apple Reminders, and changes Mac settings you approve in Hover.</string>
+  <string>Mercury changes a Mac setting, such as dark mode, when you approve it in Hover.</string>
   <key>NSAppDataUsageDescription</key>
   <string>Mercury reads the apps you connect, such as Notes or Messages. It never changes their data.</string>
   <key>NSDesktopFolderUsageDescription</key>
@@ -20,6 +20,9 @@
   <string>Mercury reads this disk when you connect a folder on it.</string>
   <key>NSNetworkVolumesUsageDescription</key>
   <string>Mercury reads this disk when you connect a folder on it.</string>
+  <!-- Local networking: the windows load Mercury's own server over http on this Mac.
+       Arbitrary loads in web content: agent browser windows open public websites, http ones too
+       (src/browser.rs). It covers pages in web views only, not requests made by the app itself. -->
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key>

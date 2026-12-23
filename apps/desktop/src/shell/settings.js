@@ -1,3 +1,4 @@
+import {ApiError} from './api.js'
 import {outside} from './native-host.js'
 import {registerSettings} from './settings-search.js'
 import './account-removal.js'
@@ -23,7 +24,7 @@ import {shortcutSettings} from './shortcuts.js'
 import {notchSettings} from './notch.js'
 import {hoverSettings} from './hover.js'
 
-const settingIcons={profile:'UserRound',appearance:'Palette',notifications:'Bell',devices:'Monitor',privacy:'Shield',mercury:'Mic',hover:'SlidersHorizontal',notch:'Monitor',plans:'Sparkles',run:'SlidersHorizontal',connected:'Plug',dock:'Laptop',workspace:'Building2',billing:'CreditCard',connections:'Plug'}
+const settingIcons={profile:'UserRound',appearance:'Palette',notifications:'Bell',devices:'Monitor',privacy:'Shield',mercury:'Mic',hover:'SlidersHorizontal',notch:'Monitor',plans:'Sparkles',run:'SlidersHorizontal',connected:'Plug',dock:'Laptop',workspace:'Building2',billing:'CreditCard',connections:'Plug',about:'CircleHelp'}
 const description={
   profile:'Your details on this computer.',
   appearance:'How Mercury looks to you.',
@@ -39,7 +40,8 @@ const description={
   dock:'Your agents along the edge of the screen, one click away, with a floating chat.',
   workspace:'Manage this workspace, teams and people.',
   billing:'Plans, usage, credits and invoices.',
-  connections:'The apps your agents work in, and the AI tools that read your Brain.'
+  connections:'The apps your agents work in, and the AI tools that read your Brain.',
+  about:'What Mercury is made of.'
 }
 const hints={
   profile:'name timezone account photo title sign out tokens streak active days keyboard shortcuts', appearance:'look graphite harbor umber dusk light colour accent text icon language size',
@@ -48,7 +50,8 @@ const hints={
   hover:'computer control mac click type open apps volume automation permissions',
   plans:'api key claude codex opencode ollama google grok', run:'concurrency thinking effort chat enter steps links schedules calendar models',
   dock:'edge pins strip reply above', connected:'outside access code AI', workspace:'invite roles team people member admin delete logo',
-  billing:'invoice plan payments',connections:'mcp custom server import tools brain apps connect sign in key program directory'
+  billing:'invoice plan payments',connections:'mcp custom server import tools brain apps connect sign in key program directory',
+  about:'licences licenses open source third party components notices version'
 }
 function sidebar(id) {
   return `<div class="settings-menu" data-scroll="settings-menu">
@@ -177,7 +180,17 @@ function mercury(){
     block('Quick access',setting('At the edge of your screen','Keep Mercury in reach.',open('Agent dock','go','settings/dock',true))+
       setting('Work and decisions','See activity in the notch.',open('Notch','go','settings/notch',true)))
 }
-const pages={profile,appearance,notifications:notificationSettings,privacy,run:runDefaults,devices,mercury,hover:hoverSettings,notch:notchSettings,dock:dockSettings,workspace:workspaceSettings,plans,connected,connections,billing}
+function about(){
+  return block('About',setting('Licences','The open source parts inside Mercury, and their licence texts.',open('Show','licences')))
+}
+on('licences',async()=>{
+  const reply=await fetch('/licences.txt')
+  // A server without the file answers with a refusal, not with a list.
+  if(!reply.ok)throw new ApiError('This copy of Mercury has no licence list.',reply.status)
+  dialog('Licences',`<pre class="licences" tabindex="0">${h(await reply.text())}</pre>
+    <footer class="form-end">${button('Close','dismiss','','quiet')}</footer>`,{form:false,width:680,showClose:false})
+})
+const pages={profile,appearance,notifications:notificationSettings,privacy,run:runDefaults,devices,mercury,hover:hoverSettings,notch:notchSettings,dock:dockSettings,workspace:workspaceSettings,plans,connected,connections,billing,about}
 registerSettings(pages)
 export function settingsPage(){
   const id=Object.hasOwn(pages,s.id)?s.id:'profile'

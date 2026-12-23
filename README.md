@@ -6,6 +6,18 @@ Mercury is a local-first macOS desktop application built in **pure Rust + Tauri 
 
 ---
 
+## Not a developer? Start here
+
+Mercury is a Mac app in which AI agents work for you. Your notes and chats stay on your Mac unless you connect a
+service, and agents ask before they change anything. Needs macOS 14 or later.
+
+- [Using Mercury](docs/user.md): the first hour, everyday use, what is off until you turn it on
+- [Security](docs/security.md): for IT and security teams
+- [Outside addresses](docs/outbound.md): every address the app can contact, and how to block it
+- [Open source parts](THIRD_PARTY_NOTICES.md): for legal
+
+---
+
 ## Quick Start on Mac
 
 ```bash

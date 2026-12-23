@@ -83,8 +83,7 @@ fn current_binary_path() -> String {
 
 /// Standard output belongs to the address line and to the stdio MCP protocol.
 fn log_to_stderr() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
-    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
+    local_brain_server::diagnostics::start(std::io::stderr);
 }
 
 #[tokio::main]

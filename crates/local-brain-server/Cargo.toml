@@ -40,10 +40,10 @@ url.workspace = true
 uuid.workspace = true
 voice.workspace = true
 workspace-core = { path = "../workspace-core" }
+zip.workspace = true
 
 [dev-dependencies]
 futures.workspace = true
 image.workspace = true
 tempfile.workspace = true
 url.workspace = true
-zip.workspace = true

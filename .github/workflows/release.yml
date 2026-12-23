@@ -7,20 +7,15 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
+# Nothing is built before the tag, the signing secrets and the full checks are good.
 jobs:
-  mac-app:
-    name: Mercury for Mac (${{ matrix.name }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Apple silicon
-            target: aarch64-apple-darwin
-          - name: Intel
-            target: x86_64-apple-darwin
-    runs-on: macos-latest
+  gate:
+    name: Tag and signing secrets
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
@@ -38,6 +33,36 @@ jobs:
           fi
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
 
+      - name: Require the Apple secrets
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/apple-secrets.sh
+
+  checks:
+    needs: gate
+    uses: ./.github/workflows/ci.yml
+
+  mac-app:
+    name: Mercury for Mac (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Apple silicon
+            target: aarch64-apple-darwin
+          - name: Intel
+            target: x86_64-apple-darwin
+    needs: [gate, checks]
+    permissions:
+      contents: write
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
       - uses: pnpm/action-setup@v4
         with:
           version: 12
@@ -54,18 +79,14 @@ jobs:
         working-directory: apps/desktop
         run: pnpm install --frozen-lockfile
 
-      - name: Look for the Apple secrets
-        id: apple
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: scripts/apple-secrets.sh >> "$GITHUB_OUTPUT"
+      # The list shown in Settings, About, made here from every source.
+      - name: Write the licence list
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+          python3 scripts/licences.py --check --notices apps/desktop/public/licences.txt
 
       - name: Build, sign and notarize
-        if: steps.apple.outputs.signed == 'true'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -77,39 +98,54 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           projectPath: apps/desktop
-          tagName: ${{ steps.release.outputs.tag }}
-          releaseName: Mercury ${{ steps.release.outputs.tag }}
+          tagName: ${{ needs.gate.outputs.tag }}
+          releaseName: Mercury ${{ needs.gate.outputs.tag }}
           releaseBody: Mercury for Mac. Needs macOS 14 or later. Signed and notarized by Apple.
           releaseDraft: true
           args: --target ${{ matrix.target }}
 
-      - name: Check the signature and the notarization
-        if: steps.apple.outputs.signed == 'true'
+      - name: Check the signature, the hardened runtime and the notarization
         run: |
           app="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos/Mercury.app"
           codesign --verify --deep --strict --verbose=2 "$app"
+          codesign --display --verbose=2 "$app" 2>&1 | grep -E 'flags=.*runtime'
           spctl --assess --type execute --verbose=2 "$app"
           xcrun stapler validate "$app"
 
-      - name: Build without a signature
-        if: steps.apple.outputs.signed != 'true'
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  sums:
+    name: Component list and SHA-256 sums
+    needs: [gate, mac-app]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: pnpm/action-setup@v4
         with:
-          projectPath: apps/desktop
-          tagName: ${{ steps.release.outputs.tag }}
-          releaseName: Mercury ${{ steps.release.outputs.tag }} (unsigned)
-          releaseBody: |
-            Mercury for Mac. Needs macOS 14 or later.
-
-            This build is unsigned. macOS blocks it the first time it is opened. To open it, go to System Settings, Privacy & Security, and choose Open Anyway.
-          releaseDraft: true
-          prerelease: true
-          args: --target ${{ matrix.target }}
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Get the sources that name their licences
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+          pnpm --dir apps/desktop install --frozen-lockfile
+      - name: Attach the component list and the sums of every file of the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.gate.outputs.tag }}
+        run: |
+          gh release download "$TAG" --dir assets
+          rm -f assets/SHA256SUMS.txt
+          python3 scripts/licences.py --check --sbom "assets/mercury-$TAG.cdx.json"
+          (cd assets && sha256sum -- * > ../SHA256SUMS.txt)
+          gh release upload "$TAG" "assets/mercury-$TAG.cdx.json" SHA256SUMS.txt --clobber
 
   cli-binaries:
     name: Command line tool (${{ matrix.target }})
+    needs: checks
     strategy:
       fail-fast: false
       matrix:
