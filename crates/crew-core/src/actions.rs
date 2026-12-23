@@ -6,9 +6,8 @@
 //! locked. What cannot be read is unknown, not absent: then nothing is concluded from it.
 
 use std::cell::RefCell;
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use guard::secrets;
@@ -21,7 +20,10 @@ use crate::{Ctx, Error, Module, Result, Store, now, uid, valid};
 
 pub static MODULE: Module = Module {
     name: "actions",
-    migrations: &[("actions", include_str!("../migrations/actions.sql"))],
+    migrations: &[
+        ("actions", include_str!("../migrations/actions.sql")),
+        ("actions_uncompared", include_str!("../migrations/actions_uncompared.sql")),
+    ],
     tick: Some(|db, _, at| prune(db, at)),
     ..Module::NONE
 };
@@ -157,21 +159,29 @@ type Held<T> = std::result::Result<Option<T>, Unknown>;
 fn keep(path: &Path, name: &str, value: &str) -> Result<()> {
     let account = account(path, name);
     let sealed = secrets::seal_secret(folder(path), &account, value).map_err(|why| Error::new(500, why))?;
-    one_copy(&beside(path, &account), &account, &sealed)
+    one_copy(&beside(path, &account), &account, &sealed, drop_item)
 }
 
 /// Only one of the Keychain item and the file beside the database may live: the one written last.
-fn one_copy(file: &Path, account: &str, sealed: &str) -> Result<()> {
+fn one_copy(file: &Path, account: &str, sealed: &str, drop_item: fn(&str) -> bool) -> Result<()> {
     let done = if sealed.starts_with("keychain:") {
         match fs::remove_file(file) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         }
     } else {
-        secrets::delete_secret(account);
-        fs::write(file, sealed)
+        fs::write(file, sealed).and_then(|()| {
+            // An item that stays would be read before the file, and it holds the older value.
+            if drop_item(account) { Ok(()) } else { Err(std::io::ErrorKind::PermissionDenied.into()) }
+        })
     };
     done.map_err(|_| Error::new(500, UNRECORDED))
+}
+
+/// Deletes the Keychain item, and says whether it is certainly gone.
+fn drop_item(account: &str) -> bool {
+    secrets::delete_secret(account);
+    matches!(secrets::keychain_item(account), Ok(None))
 }
 
 fn kept(path: &Path, name: &str) -> Held<String> {
@@ -348,13 +358,25 @@ pub fn append_at(path: &Path, person: &str, act: &Act) -> Result<()> {
 
 // ---- Comparing with the Keychain ----
 
-/// One comparison or removal at a time, so that none remembers what another has just changed.
-static KEYCHAIN: Mutex<()> = Mutex::new(());
+/// One comparison or removal at a time, so that none remembers what another has just changed. The
+/// lock is a file beside the database, because the MCP server writes it from a process of its own.
+fn alone(path: &Path) -> Result<File> {
+    let lock = fs::OpenOptions::new().create(true).append(true).open(beside(path, "record-lock"));
+    lock.and_then(|file| file.lock().map(|()| file)).map_err(|_| Error::new(500, UNRECORDED))
+}
+
+/// The first row that was added while the Keychain could not be read, if none was compared since.
+fn uncompared(db: &Connection, person: &str) -> Result<Option<i64>> {
+    let sql = "SELECT seq FROM action_record_uncompared WHERE person=?";
+    Ok(db.query_row(sql, [person], |r| r.get(0)).optional()?)
+}
 
 const ELSEWHERE: &str = "This record came from another computer.";
 const OLDER: &str =
     "The file is older than the record on this Mac: a restore, a crash or a change by hand.";
-const NO_VALUE: &str = "The Keychain had no check value for this record: a crash, or someone removed it.";
+const NO_VALUE: &str = "The Keychain had no check value for this record: a crash, or someone removed it. \
+    How many entries are missing cannot be told.";
+const UNREAD: &str = "Mercury could not read the Keychain for a while.";
 const BROKEN: &str = "Entries were removed or changed before this one.";
 
 /// What the committed rows lack of what the Keychain remembers, as the kind and words of a row.
@@ -366,13 +388,24 @@ fn missing(db: &Connection, person: &str, anchor: &Anchor, before: i64) -> Resul
     }
     let sql = "SELECT chain FROM action_record WHERE person=? AND seq=?";
     let chain: Option<String> = db.query_row(sql, params![person, anchor.last], |r| r.get(0)).optional()?;
+    let since = uncompared(db, person)?.filter(|since| *since <= anchor.last);
     Ok(match chain {
         Some(chain) if chain == anchor.head => None,
+        // Entries written meanwhile took the numbers of the missing ones.
+        _ if since.is_some() => {
+            let since = since.unwrap_or_default();
+            let lost = anchor.last - since + 1;
+            let outcome = format!("{UNREAD} Nothing was compared from entry {since} on. {lost} newer entries are not in it.");
+            Some(("check", outcome))
+        }
         // It was there before and reads otherwise now.
         Some(_) if anchor.last <= before => Some(("break", BROKEN.into())),
         _ => {
             let lost = anchor.last - before;
-            let lost = if lost > 0 { format!(" {lost} newer entries are not in it.") } else { String::new() };
+            let lost = match lost > 0 {
+                true => format!(" {lost} newer entries are not in it."),
+                false => " How many entries are missing cannot be told.".into(),
+            };
             Some(("check", format!("{OLDER}{lost}")))
         }
     })
@@ -384,16 +417,20 @@ fn missing(db: &Connection, person: &str, anchor: &Anchor, before: i64) -> Resul
 fn reconcile(db: &Connection, person: &str, before: Option<i64>, restored: bool) -> Result<bool> {
     debug_assert!(db.is_autocommit());
     let path = database(db)?;
-    let _alone = KEYCHAIN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _alone = alone(&path)?;
     // Read first: whatever they promise is committed by now.
     let known = anchor(&path, person).and_then(|anchor| Ok((anchor, kept(&path, "computer")?)));
     db.execute_batch("BEGIN IMMEDIATE")?;
-    let found = (|| -> Result<Option<String>> {
+    let found = (|| -> Result<Option<(String, bool)>> {
         let last = tip(db, person)?.map_or(0, |tip| tip.last);
         let before = before.unwrap_or(last).min(last);
         let Ok((anchor, computer)) = &known else {
+            let sql = "INSERT INTO action_record_uncompared VALUES(?,?) \
+                       ON CONFLICT(person) DO UPDATE SET seq=MIN(seq,excluded.seq)";
+            db.execute(sql, params![person, before + 1])?;
             if restored && before > 0 {
-                insert(db, person, &Act { kind: "restore", outcome: "A backup was restored.", ..Act::default() }, 0)?;
+                let outcome = "A backup was restored. How many entries are not in it cannot be told.";
+                insert(db, person, &Act { kind: "restore", outcome, ..Act::default() }, 0)?;
             }
             return Ok(None);
         };
@@ -419,7 +456,7 @@ fn reconcile(db: &Connection, person: &str, before: Option<i64>, restored: bool)
         if home.as_ref() != Some(&here) {
             db.execute("INSERT OR REPLACE INTO action_record_home VALUES(1,?)", [&here])?;
         }
-        Ok(Some(here))
+        Ok(Some((here, uncompared(db, person)?.is_some())))
     })()
     .and_then(|here| {
         db.execute_batch("COMMIT")?;
@@ -428,7 +465,7 @@ fn reconcile(db: &Connection, person: &str, before: Option<i64>, restored: bool)
     if found.is_err() && !db.is_autocommit() {
         db.execute_batch("ROLLBACK")?;
     }
-    let (Some(here), Ok((old, computer))) = (found?, known) else { return Ok(false) };
+    let (Some((here, marked)), Ok((old, computer))) = (found?, known) else { return Ok(false) };
     if computer.is_none() {
         keep(&path, "computer", &here)?;
     }
@@ -437,6 +474,9 @@ fn reconcile(db: &Connection, person: &str, before: Option<i64>, restored: bool)
         if !same {
             keep_anchor(&path, person, &Anchor { first: tip.first, last: tip.last, head: tip.head })?;
         }
+    }
+    if marked {
+        db.execute("DELETE FROM action_record_uncompared WHERE person=?", [person])?;
     }
     Ok(true)
 }
@@ -536,7 +576,7 @@ pub fn prune(db: &Connection, at: i64) -> Result<()> {
 /// Removes rows older than the person keeps them, from the old end only. The newest row stays.
 fn remove_old(db: &Connection, person: &str, at: i64) -> Result<()> {
     let path = database(db)?;
-    let _alone = KEYCHAIN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _alone = alone(&path)?;
     let sql = "SELECT COALESCE((SELECT MIN(seq) FROM action_record WHERE person=?1 AND at>=?2),\
                (SELECT MAX(seq) FROM action_record WHERE person=?1))";
     let first: i64 = db.query_row(sql, params![person, at - days(db, person)? * DAY], |r| r.get(0))?;
@@ -565,6 +605,7 @@ pub fn set_days(db: &Connection, person: &str, days: i64) -> Result<()> {
 pub(crate) fn forget(db: &Connection, person: &str) -> Result<()> {
     db.execute("DELETE FROM action_record WHERE person=?", [person])?;
     db.execute("DELETE FROM action_record_keep WHERE person=?", [person])?;
+    db.execute("DELETE FROM action_record_uncompared WHERE person=?", [person])?;
     changed(&database(db)?, person, |change| change.forgotten = true);
     Ok(())
 }
@@ -611,6 +652,8 @@ pub struct Check {
     pub problems: Vec<String>,
     /// Things worth knowing that are no sign of tampering.
     pub notes: Vec<String>,
+    /// Restores and missing entries. They stay in the result after the person confirmed them.
+    pub gaps: Vec<Gap>,
     /// What the person is asked to confirm once.
     pub confirm: Vec<Question>,
     /// The Keychain could not be read, so missing rows would go unnoticed.
@@ -623,14 +666,26 @@ pub struct Question {
     pub text: String,
 }
 
+#[derive(Debug, Serialize)]
+pub struct Gap {
+    pub entry: i64,
+    /// When it was noticed.
+    pub at: i64,
+    pub text: String,
+    /// Who confirmed it and when. A restore is not asked about.
+    pub by: Option<String>,
+    pub confirmed: Option<i64>,
+}
+
+/// The entry a `confirmed` row answers, with every one before it.
+fn answers(row: &Row) -> Option<i64> {
+    let entry = (row.kind == "confirmed" && row.hash() == row.chain).then(|| row.decision.parse().ok())?;
+    entry.filter(|entry| *entry < row.seq)
+}
+
 /// The `check` rows that no later row confirms.
 fn waiting(rows: &[Row]) -> Vec<Question> {
-    let answered = rows
-        .iter()
-        .filter(|row| row.kind == "confirmed" && row.hash() == row.chain)
-        .filter_map(|row| row.decision.parse::<i64>().ok().filter(|entry| *entry < row.seq))
-        .max()
-        .unwrap_or(0);
+    let answered = rows.iter().filter_map(answers).max().unwrap_or(0);
     let open = rows.iter().filter(|row| row.kind == "check" && row.seq > answered);
     open.map(|row| Question { entry: row.seq, text: row.outcome.clone() }).collect()
 }
@@ -654,17 +709,24 @@ fn checked(rows: &[Row], unchecked: bool) -> Check {
         if row.kind == "break" {
             problems.push(format!("Entries were removed or changed before entry {}.", row.seq));
         }
-        if row.kind == "restore" {
-            notes.push(format!("Entry {}: {}", row.seq, row.outcome));
-        }
         before = Some(row);
     }
     if unchecked {
         notes.push("The check value could not be read from the Keychain, so missing entries cannot be seen.".into());
     }
     let confirm = waiting(rows);
+    let noticed = rows.iter().filter(|row| matches!(row.kind.as_str(), "restore" | "check"));
+    let gaps = noticed
+        .filter(|row| !confirm.iter().any(|open| open.entry == row.seq))
+        .map(|row| {
+            let asked = row.kind == "check";
+            let yes = rows.iter().find(|yes| asked && answers(yes).is_some_and(|entry| entry >= row.seq));
+            let (by, confirmed) = (yes.map(|yes| yes.person.clone()), yes.map(|yes| yes.at));
+            Gap { entry: row.seq, at: row.at, text: row.outcome.clone(), by, confirmed }
+        })
+        .collect();
     let ok = problems.is_empty() && confirm.is_empty() && !unchecked;
-    Check { ok, entries: rows.len(), problems, notes, confirm, unchecked }
+    Check { ok, entries: rows.len(), problems, notes, gaps, confirm, unchecked }
 }
 
 fn compared(store: &Store, person: &str) -> Result<(Vec<Row>, Check)> {
@@ -707,9 +769,16 @@ mod tests {
     fn the_file_does_not_outlive_a_later_keychain_write() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("copy");
-        one_copy(&file, "record_test", "rain-lock-v1:older").unwrap();
+        one_copy(&file, "record_test", "rain-lock-v1:older", |_| true).unwrap();
         assert!(file.is_file());
-        one_copy(&file, "record_test", "keychain:record_test").unwrap();
+        one_copy(&file, "record_test", "keychain:record_test", |_| true).unwrap();
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_keychain_item_that_stays_is_no_successful_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("copy");
+        assert!(one_copy(&file, "record_test", "rain-lock-v1:newer", |_| false).is_err());
     }
 }

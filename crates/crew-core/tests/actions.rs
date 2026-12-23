@@ -114,6 +114,12 @@ fn rows_cut_off_the_end_are_noticed_and_adding_more_does_not_hide_it() {
     let check = book.check();
     assert!(check.ok, "{check:?}");
     assert!(book.rows().iter().any(|row| row["kind"] == "check"), "the row stays");
+
+    // Confirmed is not forgotten: the result still says what was missing, when and who saw it.
+    let gap = &check.gaps[0];
+    assert_eq!((gap.entry, gap.by.as_deref()), (entry, Some(OWNER)), "{check:?}");
+    assert!(gap.text.contains("2 newer entries are not in it."), "{check:?}");
+    assert!(gap.at > 0 && gap.confirmed.is_some_and(|at| at >= gap.at), "{check:?}");
 }
 
 #[test]
@@ -147,6 +153,7 @@ fn a_restored_backup_says_so_instead_of_raising_an_alarm() {
     let rows = book.rows();
     assert_eq!(rows[0]["kind"], "restore");
     assert_eq!(rows[0]["outcome"], "A backup was restored. 2 newer entries are not in it.");
+    assert_eq!((check.gaps.len(), check.gaps[0].by.as_deref()), (1, None), "{check:?}");
 }
 
 #[test]
@@ -317,4 +324,65 @@ fn a_keychain_that_cannot_be_read_writes_no_history_and_changes_no_id() {
     }
     let verdict = book.verdict();
     assert!(verdict["ok"] == true && book.kinds() == ["send", "send"], "{verdict}");
+}
+
+#[test]
+fn rows_added_while_the_keychain_is_unreadable_are_never_called_tampering() {
+    let mut book = Book::new();
+    for place in ["one", "two", "three"] {
+        book.add(place);
+    }
+    let saved: Vec<(PathBuf, Vec<u8>)> =
+        book.sealed().into_iter().map(|file| (file.clone(), fs::read(file).unwrap())).collect();
+    for (file, _) in &saved {
+        fs::remove_file(file).unwrap();
+        fs::create_dir(file).unwrap();
+    }
+    // The file falls behind and new rows take the numbers of the lost ones.
+    book.sql("DELETE FROM action_record WHERE seq>1");
+    book.store = open(&book.path());
+    for place in ["four", "five", "six"] {
+        book.add(place);
+    }
+    for (file, content) in &saved {
+        fs::remove_dir(file).unwrap();
+        fs::write(file, content).unwrap();
+    }
+
+    let check = book.check();
+    assert!(check.problems.is_empty() && check.confirm.len() == 1, "{check:?}");
+    let text = &check.confirm[0].text;
+    assert!(text.contains("from entry 2 on. 2 newer entries are not in it."), "{text}");
+
+    // Once compared again, a changed newest row is tampering as before.
+    let last = book.rows()[0]["seq"].as_i64().unwrap();
+    book.sql(&format!("UPDATE action_record SET chain='other' WHERE seq={last}"));
+    assert!(!book.check().problems.is_empty());
+}
+
+/// Holds the lock another process would hold, and says whether `work` waited for it.
+fn waits_for_the_lock(path: &Path, work: impl FnOnce() + Send) -> bool {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".record-lock");
+    let other = fs::OpenOptions::new().create(true).append(true).open(name).unwrap();
+    other.lock().unwrap();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(work);
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let waited = !running.is_finished();
+        other.unlock().unwrap();
+        waited
+    })
+}
+
+#[test]
+fn comparing_and_pruning_wait_for_another_process() {
+    let book = Book::new();
+    let now = crew_core::now();
+    book.add_at("old", now - 400 * 24 * 60 * 60 * 1000);
+    book.add("new");
+    let path = book.path();
+    assert!(waits_for_the_lock(&path, || assert!(book.check().ok)));
+    assert!(waits_for_the_lock(&path, || book.store.write(|db| actions::prune(db, now)).unwrap()));
+    assert_eq!(book.rows().len(), 1);
 }
