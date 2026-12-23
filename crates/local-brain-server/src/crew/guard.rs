@@ -142,10 +142,14 @@ pub async fn check(State(state): State<CrewState>, request: Request, next: Next)
         (Ok(()), Some(response)) => response,
         (Ok(()), None) => next.run(request).await,
     };
+    harden(&mut response);
+    response
+}
+
+fn harden(response: &mut Response) {
     for (name, value) in HEADERS {
         response.headers_mut().insert(*name, HeaderValue::from_static(value));
     }
-    response
 }
 
 /// The same sign-in for the vault's routes, which set their own size limits. Two callers cannot hold
@@ -166,6 +170,10 @@ pub async fn check_vault(State(state): State<CrewState>, request: Request, next:
     };
     match admitted {
         Ok(()) => next.run(request).await,
-        Err(refusal) => refusal.into_response(),
+        Err(refusal) => {
+            let mut response = refusal.into_response();
+            harden(&mut response);
+            response
+        }
     }
 }

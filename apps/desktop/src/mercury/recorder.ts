@@ -1,0 +1,452 @@
+// The meeting recording and the file transcriptions of this window. They carry on while the person is on other pages.
+
+import { useSyncExternalStore } from "react";
+import { can, hearComputer, stopHearing } from "../native";
+import { client } from "./api/client";
+import {
+  Cancelled,
+  type ComputerSound,
+  type Meeting,
+  type MeetingLine,
+  type Recording,
+  recordMeeting,
+  speech,
+  transcribeFile,
+} from "./audio";
+import { keep, keptText } from "./kept";
+import "./recorder.css";
+
+export type Phase = "idle" | "starting" | "recording" | "paused" | "stopping" | "writing" | "saving";
+
+export interface FileJob {
+  key: number;
+  name: string;
+  status: "waiting" | "working" | "done" | "failed" | "cancelled";
+  /** From 0 to 1. */
+  done: number;
+  error?: string;
+}
+
+export interface State {
+  phase: Phase;
+  lines: MeetingLine[];
+  /** Milliseconds recorded before `since`. */
+  ran: number;
+  since: number | null;
+  /** True while the computer's sound is recorded too. */
+  computer: boolean;
+  /** Things the person should know while the recording goes on. */
+  warnings: string[];
+  /** Why it did not end the usual way. */
+  problem: string;
+  /** The note made from the last recording, until the Meetings page has shown it. */
+  saved: { id: string; message: string } | null;
+  files: FileJob[];
+}
+
+const IDLE: State = {
+  phase: "idle",
+  lines: [],
+  ran: 0,
+  since: null,
+  computer: false,
+  warnings: [],
+  problem: "",
+  saved: null,
+  files: [],
+};
+const POLL_MS = 1000;
+/** A server on this computer that is silent for this many answers in a row is gone. */
+const GONE_AFTER = 15;
+
+let state = IDLE;
+const watchers = new Set<() => void>();
+function set(change: Partial<State>) {
+  state = { ...state, ...change };
+  watchers.forEach((tell) => tell());
+  indicate();
+}
+const watch = (tell: () => void) => {
+  watchers.add(tell);
+  return () => void watchers.delete(tell);
+};
+export const useRecorder = () => useSyncExternalStore(watch, () => state);
+export const snapshot = () => state;
+
+export const elapsed = (s: State) => s.ran + (s.since === null ? 0 : Date.now() - s.since);
+export function clock(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${s >= 3600 ? `${Math.floor(s / 3600)}:` : ""}${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+}
+
+const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** Moves to a phase and runs the elapsed time only while recording. */
+function enter(phase: Phase) {
+  const runs = phase === "recording";
+  if (runs === (state.since !== null)) return set({ phase });
+  set({ phase, ran: elapsed(state), since: runs ? Date.now() : null });
+}
+
+const warn = (text: string) => set({ warnings: [...state.warnings.filter((w) => w !== text), text] });
+
+interface Session {
+  /** Empty until the server has answered. */
+  id: string;
+  /** Started on this page, so what is filled in there belongs to it. */
+  here: boolean;
+  /** No longer listening, whatever a late answer says. */
+  ended: boolean;
+  /** Null for a recording this window did not start. */
+  recording: Recording | null;
+  abort: AbortController;
+  silent: number;
+  poll?: ReturnType<typeof setTimeout>;
+  over: boolean;
+}
+let session: Session | null = null;
+
+function open(here: boolean): Session {
+  session = { id: "", here, ended: false, recording: null, abort: new AbortController(), silent: 0, over: false };
+  set({ ...IDLE, files: state.files, phase: "starting" });
+  return session;
+}
+
+function close(mine: Session, change: Partial<State> = {}) {
+  clearTimeout(mine.poll);
+  mine.over = true;
+  if (session === mine) session = null;
+  set({ ...change, phase: "idle", since: null, computer: false });
+}
+
+function computerSound(): ComputerSound | undefined {
+  if (!can("computerSound")) return undefined;
+  return {
+    async start(heard, ended) {
+      await hearComputer(heard, ended);
+      return () => stopHearing();
+    },
+    missing(why) {
+      set({ computer: false });
+      warn(`Only your microphone is being recorded. ${why}`);
+    },
+  };
+}
+
+function follow(mine: Session, meeting: Meeting) {
+  if (mine.over) return;
+  if (!mine.id) {
+    mine.id = meeting.id;
+    poll(mine);
+  }
+  if (meeting.error) warn(meeting.error);
+  if (meeting.status === "recording" || meeting.status === "paused") {
+    if (!mine.ended && state.phase !== "stopping") enter(meeting.status);
+  } else if (meeting.status === "transcribing") {
+    mine.ended = true;
+    mine.recording = null;
+    if (meeting.endedBy === "silence") warn("Recording stopped by itself after a long silence.");
+    if (state.phase !== "saving") enter("writing");
+  } else void finish(mine, meeting);
+}
+
+/** Fetches the new words, and notices a recording that ended without this window asking. */
+function poll(mine: Session) {
+  clearTimeout(mine.poll);
+  mine.poll = setTimeout(async () => {
+    try {
+      const had = state.lines.length;
+      const answer = await speech.meeting(mine.id, had);
+      if (mine.over || state.phase === "saving") return;
+      mine.silent = 0;
+      if (answer.lines.length && state.lines.length === had) set({ lines: [...state.lines, ...answer.lines] });
+      follow(mine, answer.meeting);
+    } catch (error) {
+      if (mine.over) return;
+      if (++mine.silent >= GONE_AFTER && !mine.recording) {
+        return close(mine, {
+          problem: `Mercury stopped answering (${reason(error)}). What was heard is shown here, and the recording can be finished from this page later.`,
+        });
+      }
+    }
+    if (!mine.over && state.phase !== "saving") poll(mine);
+  }, POLL_MS);
+}
+
+/** Both sides in the order said, one line each, so that a decision stays a sentence. */
+export const inOrder = (lines: MeetingLine[]) => [...lines].sort((a, b) => a.start - b.start || a.seq - b.seq);
+export const speaker = (line: MeetingLine) => (line.speaker === "you" ? "You" : "Others");
+
+const two = (n: number) => String(n).padStart(2, "0");
+
+/** Makes the note in Meetings. The recording on the server goes only after the note is written. */
+async function finish(mine: Session, meeting: Meeting) {
+  if (mine.over) return;
+  mine.over = true;
+  clearTimeout(mine.poll);
+  mine.recording = null;
+  enter("saving");
+  try {
+    const all = await speech.meeting(mine.id);
+    const lines = all.lines.length >= state.lines.length ? all.lines : state.lines;
+    set({ lines });
+    if (meeting.status !== "done") {
+      const why = meeting.error ?? "The transcript is not complete.";
+      return close(mine, { problem: `${why} The recording is kept under Unfinished recordings.`, warnings: [] });
+    }
+    if (!lines.length) {
+      await speech.deleteMeeting(mine.id);
+      return close(mine, { problem: state.problem || "No words were heard, so no note was made.", warnings: [] });
+    }
+    const started = new Date(meeting.started);
+    const day = `${started.getFullYear()}-${two(started.getMonth() + 1)}-${two(started.getDate())}`;
+    const time = `${two(started.getHours())}:${two(started.getMinutes())}`;
+    // Only a recording started here takes what is filled in on the page.
+    const form = (key: string) => (mine.here ? keptText(`meeting.${key}`).trim() : "");
+    const { meeting: note } = await client.createMeeting({
+      title: meeting.title || `Meeting ${day} ${time}`,
+      transcript: inOrder(lines).map((line) => `${speaker(line)}: ${line.text.trim()}`).join("\n"),
+      attendees: form("attendees").split(",").map((name) => name.trim()).filter(Boolean),
+      department: form("department") || undefined,
+      durationMinutes: Math.max(1, Math.round(meeting.recorded / 60_000)),
+      date: day,
+    });
+    if (mine.here) for (const key of ["title", "department", "attendees"]) keep(`meeting.${key}`, "");
+    await speech.deleteMeeting(mine.id).catch(() => {});
+    const message = `Saved “${note.title}” (${note.decisions.length} decisions, ${note.actionItems.length} actions, ${note.risks.length} risks)`;
+    const silence = meeting.endedBy === "silence" ? "Recording stopped by itself after a long silence." : "";
+    const problem = meeting.error ?? (state.problem || silence);
+    close(mine, { saved: { id: note.id, message }, lines: [], warnings: [], problem });
+  } catch (error) {
+    close(mine, { problem: `The note could not be saved: ${reason(error)} The recording is kept under Unfinished recordings.` });
+  }
+}
+
+export const recorder = {
+  /** Starts only with `agreed`, which the person gives anew for each recording. Says if a speech model is needed first. */
+  async start(agreed: boolean): Promise<"no-model" | void> {
+    if (!agreed || session) return;
+    const title = keptText("meeting.title").trim();
+    const mine = open(true);
+    try {
+      const models = await speech.models();
+      if (mine.over) return;
+      if (!models.some((model) => model.status === "installed")) {
+        close(mine);
+        return "no-model";
+      }
+      const computer = computerSound();
+      set({ computer: !!computer });
+      const recording = await recordMeeting(
+        { title, keepAudio: false },
+        (meeting) => follow(mine, meeting),
+        (error) => {
+          mine.ended = true;
+          set({ problem: `${error.message} What was heard is kept.`, computer: false });
+          if (mine.id) enter("writing");
+          else close(mine);
+        },
+        { computer, signal: mine.abort.signal },
+      );
+      if (!mine.ended) mine.recording = recording;
+    } catch (error) {
+      if (!mine.over) close(mine, { problem: error instanceof Cancelled ? "" : reason(error) });
+    }
+  },
+  async pause() {
+    await session?.recording?.pause().catch((error) => warn(reason(error)));
+  },
+  async resume() {
+    await session?.recording?.resume().catch((error) => warn(reason(error)));
+  },
+  async stop() {
+    const mine = session;
+    if (!mine) return;
+    const { recording } = mine;
+    if (!recording) {
+      // Still opening the microphone or the server.
+      if (state.phase === "starting") {
+        mine.abort.abort();
+        close(mine);
+      }
+      return;
+    }
+    mine.recording = null;
+    enter("stopping");
+    try {
+      follow(mine, await recording.stop());
+    } catch (error) {
+      if (!mine.over) close(mine, { problem: `${reason(error)} What was heard is shown here.`, warnings: [] });
+    }
+  },
+  /** Finishes a recording left over from earlier, or one that could not be saved. */
+  async takeUp(meeting: Meeting) {
+    if (session) return;
+    const mine = open(false);
+    mine.id = meeting.id;
+    try {
+      if (meeting.status === "recording" || meeting.status === "paused") follow(mine, await speech.stopMeeting(meeting.id));
+      else if (meeting.status === "interrupted" || meeting.status === "failed") follow(mine, await speech.recover(meeting.id));
+      else follow(mine, meeting);
+      if (!mine.over) poll(mine);
+    } catch (error) {
+      close(mine, { problem: reason(error) });
+    }
+  },
+  /** The id of the recording in hand. */
+  current: () => session?.id,
+  dismiss: () => set({ problem: "", warnings: [], lines: [] }),
+  seen: () => set({ saved: null }),
+};
+
+// ---- Sound and video files ----
+
+const MEDIA = /\.(aac|aiff?|avi|caf|flac|m4a|m4v|mka|mkv|mov|mp3|mp4|oga|ogg|opus|wav|webm|wma)$/i;
+const LARGEST = 1 << 30;
+const waiting: { key: number; file: File; abort: AbortController }[] = [];
+let keys = 0;
+let working = false;
+
+const change = (key: number, patch: Partial<FileJob>) =>
+  set({ files: state.files.map((job) => (job.key === key ? { ...job, ...patch } : job)) });
+
+function refusal(file: File): string {
+  if (!/^(audio|video)\//.test(file.type) && !MEDIA.test(file.name)) return "This is not a sound or video file.";
+  if (!file.size) return "This file is empty.";
+  return file.size > LARGEST ? "This file is larger than 1 GB. Cut it into smaller parts first." : "";
+}
+
+async function work() {
+  if (working) return;
+  working = true;
+  while (waiting.length) {
+    const { key, file, abort } = waiting[0];
+    change(key, { status: "working" });
+    try {
+      const words = await transcribeFile(file, { signal: abort.signal, progress: (done) => change(key, { done }) });
+      if (!words) throw new Error("No speech was found in this file.");
+      const before = keptText("meeting.transcript");
+      keep("meeting.transcript", `${before}${before && !before.endsWith("\n") ? "\n" : ""}${words}\n`);
+      if (!keptText("meeting.title").trim()) keep("meeting.title", file.name.replace(/\.[^.]+$/, ""));
+      keep("meeting.form", "open");
+      change(key, { status: "done", done: 1 });
+    } catch (error) {
+      if (!abort.signal.aborted) change(key, { status: "failed", error: reason(error) });
+    }
+    if (waiting[0]?.key === key) waiting.shift();
+  }
+  working = false;
+}
+
+export const files = {
+  /** Says if a speech model is needed first. */
+  async add(chosen: File[]): Promise<"no-model" | void> {
+    const jobs = chosen.map((file) => {
+      const key = ++keys;
+      const error = refusal(file);
+      return { file, job: { key, name: file.name, status: error ? "failed" : "waiting", done: 0, error } as FileJob };
+    });
+    const good = jobs.filter(({ job }) => !job.error);
+    if (good.length) {
+      const models = await speech.models().catch(() => null);
+      if (models && !models.some((model) => model.status === "installed")) return "no-model";
+    }
+    set({ files: [...state.files, ...jobs.map(({ job }) => job)] });
+    waiting.push(...good.map(({ file, job }) => ({ key: job.key, file, abort: new AbortController() })));
+    void work();
+  },
+  cancel(key: number) {
+    const at = waiting.findIndex((job) => job.key === key);
+    if (at < 0) return;
+    waiting[at].abort.abort();
+    // The one in hand is taken off by the worker.
+    if (at > 0) waiting.splice(at, 1);
+    change(key, { status: "cancelled" });
+  },
+  clear: (key: number) => set({ files: state.files.filter((job) => job.key !== key) }),
+};
+
+// ---- The indicator on other pages ----
+
+let watching = 0;
+let badge: HTMLElement | null = null;
+let ticking: ReturnType<typeof setInterval> | undefined;
+
+/** The Meetings page shows the recording itself. */
+export function onPage() {
+  watching++;
+  indicate();
+  return () => {
+    watching--;
+    indicate();
+  };
+}
+
+const SAYS: Record<Phase, string> = {
+  idle: "",
+  starting: "Starting the recording",
+  recording: "Recording meeting",
+  paused: "Recording paused",
+  stopping: "Stopping the recording",
+  writing: "Writing the transcript",
+  saving: "Saving the meeting note",
+};
+
+function control(label: string, run: () => void) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  button.onclick = run;
+  return button;
+}
+
+function indicate() {
+  const text =
+    SAYS[state.phase] ||
+    (state.problem ? "The recording stopped" : state.saved ? "Meeting note saved" : "");
+  if (watching || !text) {
+    clearInterval(ticking);
+    ticking = undefined;
+    badge?.remove();
+    badge = null;
+    return;
+  }
+  const listening = state.phase === "recording" || state.phase === "paused";
+  const shown = `${state.phase} ${text}`;
+  if (badge?.dataset.shown !== shown) {
+    badge?.remove();
+    badge = document.createElement("div");
+    badge.className = "meeting-badge";
+    badge.dataset.shown = shown;
+    badge.setAttribute("role", "region");
+    badge.setAttribute("aria-label", "Meeting recording");
+    const status = document.createElement("span");
+    status.setAttribute("role", "status");
+    status.textContent = text;
+    badge.append(status, document.createElement("time"));
+    badge.append(control("Open Meetings", () => (location.hash = "#mind/meetings")));
+    if (listening || state.phase === "starting") badge.append(control("Stop recording", () => void recorder.stop()));
+    document.body.append(badge);
+  }
+  badge.querySelector("time")!.textContent = listening ? clock(elapsed(state)) : "";
+  if (state.phase === "recording") ticking ??= setInterval(indicate, 1000);
+  else {
+    clearInterval(ticking);
+    ticking = undefined;
+  }
+}
+
+/** Tests start each case from nothing. */
+export function reset() {
+  if (session) {
+    session.over = true;
+    clearTimeout(session.poll);
+    session.abort.abort();
+    session = null;
+  }
+  waiting.splice(0).forEach((job) => job.abort.abort());
+  working = false;
+  state = IDLE;
+  indicate();
+}

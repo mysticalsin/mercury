@@ -80,15 +80,33 @@ impl AppState {
 
     /// The model providers of the open workspace. Everything that uses a model shares this one.
     pub fn registry(&self) -> Result<Arc<Registry>, String> {
-        let root = self.current_vault().root().to_owned();
+        Ok(self.opened_registry()?.1)
+    }
+
+    /// The open vault and its own providers. Taken together, so a switch in between cannot pair
+    /// the notes of one vault with the privacy setting of another.
+    pub(crate) fn opened_registry(&self) -> Result<(WorkspaceVault, Arc<Registry>), String> {
+        let vault = self.current_vault();
+        let registry = self.registry_of(vault.root())?;
+        Ok((vault, registry))
+    }
+
+    /// [`AppState::opened_registry`], away from the threads that answer requests.
+    pub(crate) async fn opened(&self) -> Result<(WorkspaceVault, Arc<Registry>), String> {
+        let app = self.clone();
+        let opened = tokio::task::spawn_blocking(move || app.opened_registry()).await;
+        opened.unwrap_or_else(|_| Err("Mercury could not open the model providers.".into()))
+    }
+
+    fn registry_of(&self, root: &std::path::Path) -> Result<Arc<Registry>, String> {
         let mut open = self.registry.lock().expect("registry lock");
         if let Some((at, registry)) = &*open
-            && *at == root
+            && at == root
         {
             return Ok(registry.clone());
         }
-        let registry = Arc::new(llm::open_registry(&root)?);
-        *open = Some((root, registry.clone()));
+        let registry = Arc::new(llm::open_registry(root)?);
+        *open = Some((root.to_owned(), registry.clone()));
         Ok(registry)
     }
 
@@ -202,6 +220,9 @@ async fn api_switch_vault(State(st): State<AppState>, Json(req): Json<SwitchVaul
             crew::launch::workspace_file(&path).map_err(|error| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, error.message))?;
             let vault = WorkspaceVault::open_or_init(&path, req.name.as_deref().unwrap_or("Mercury"))?;
             let overview = overview(&vault);
+            workspace_core::state::remember_vault(vault.root()).map_err(|why| {
+                Fault::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Your choice of folder could not be saved, so nothing was changed. {why}"))
+            })?;
             Ok((vault, overview))
         })
         .await?;
@@ -242,26 +263,31 @@ struct GenUiReq {
     prompt: String,
 }
 
-async fn api_genui(State(st): State<AppState>, Json(req): Json<GenUiReq>) -> Json<Value> {
-    let vault = st.current_vault();
-    let ov = overview(&vault);
-    let brief = format!(
-        "{} notes, {} tasks, {} automations, {} skills",
-        ov.notes.len(),
-        ov.tasks.len(),
-        ov.orbs.len(),
-        ov.skills.len()
-    );
-    let chosen = llm::chosen(vault.root());
-    let summary = match (&chosen, st.registry()) {
-        (None, _) => None,
-        (Some(_), Err(error)) => Some(Err(error)),
-        (Some(label), Ok(registry)) => {
-            let summary = llm::summarize(&registry, label, &req.prompt, &brief).await;
-            Some(summary.map_err(|error| error.to_string()))
-        }
+async fn api_genui(State(st): State<AppState>, Json(req): Json<GenUiReq>) -> Answer {
+    let (brief, chosen) = st
+        .work(|v| {
+            let ov = overview(v);
+            let brief = format!(
+                "{} notes, {} tasks, {} automations, {} skills",
+                ov.notes.len(),
+                ov.tasks.len(),
+                ov.orbs.len(),
+                ov.skills.len()
+            );
+            Ok((brief, llm::chosen(v.root())))
+        })
+        .await?;
+    let (vault, summary) = match &chosen {
+        None => (st.current_vault(), None),
+        Some(label) => match st.opened().await {
+            Ok((vault, registry)) => {
+                let summary = llm::summarize(&registry, label, &req.prompt, &brief).await;
+                (vault, Some(summary.map_err(|error| error.to_string())))
+            }
+            Err(error) => (st.current_vault(), Some(Err(error))),
+        },
     };
-    let doc = match summary {
+    let doc = tokio::task::spawn_blocking(move || match summary {
         Some(Ok(text)) => vault.generate_genui(&req.prompt, chosen.as_deref().unwrap_or_default(), Some(text)),
         other => {
             let mut doc = vault.generate_genui(&req.prompt, "rust-local", None);
@@ -270,18 +296,21 @@ async fn api_genui(State(st): State<AppState>, Json(req): Json<GenUiReq>) -> Jso
             }
             doc
         }
-    };
-    Json(serde_json::to_value(doc).unwrap_or_default())
+    })
+    .await
+    .map_err(|_| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, "Mercury could not make this view."))?;
+    Ok(Json(serde_json::to_value(doc).unwrap_or_default()))
 }
 
 async fn api_connect_status(State(st): State<AppState>) -> Response {
-    let registry = match st.registry() {
-        Ok(registry) => registry,
+    let (vault, registry) = match st.opened().await {
+        Ok(opened) => opened,
         Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": error }))).into_response(),
     };
-    let vault = st.current_vault();
     let vault_path = vault.root().display().to_string();
-    let clients = detect_clients(&st.binary_path, &vault_path, &st.public_url);
+    let (binary, path, url) = (st.binary_path.clone(), vault_path.clone(), st.public_url.clone());
+    // Reads the settings of the other apps on this computer.
+    let clients = tokio::task::spawn_blocking(move || detect_clients(&binary, &path, &url)).await.unwrap_or_default();
     let llms = probe_local_llms(&registry).await;
     Json(json!({
         "vaultPath": vault_path,
@@ -295,8 +324,8 @@ async fn api_connect_status(State(st): State<AppState>) -> Response {
 }
 
 async fn api_set_llm_config(State(st): State<AppState>, Json(cfg): Json<LlmConfig>) -> Response {
-    let saved = match st.registry() {
-        Ok(registry) => llm::configure(&registry, st.current_vault().root(), cfg).await,
+    let saved = match st.opened().await {
+        Ok((vault, registry)) => llm::configure(&registry, vault.root(), cfg).await,
         Err(error) => Err(error),
     };
     match saved {
@@ -305,8 +334,8 @@ async fn api_set_llm_config(State(st): State<AppState>, Json(cfg): Json<LlmConfi
     }
 }
 
-async fn api_enterprise_status(State(st): State<AppState>) -> Json<Value> {
-    Json(json!(load_enterprise_status(st.current_vault().root())))
+async fn api_enterprise_status(State(st): State<AppState>) -> Answer {
+    st.work(|v| Ok(Json(json!(load_enterprise_status(v.root()))))).await
 }
 
 async fn api_enterprise_connect(State(st): State<AppState>, Json(req): Json<EnterpriseConnectRequest>) -> Answer {
@@ -314,8 +343,11 @@ async fn api_enterprise_connect(State(st): State<AppState>, Json(req): Json<Ente
 }
 
 async fn api_enterprise_disconnect(State(st): State<AppState>) -> Answer {
-    disconnect_enterprise(st.current_vault().root())?;
-    Ok(Json(json!({ "ok": true })))
+    st.work(|v| {
+        disconnect_enterprise(v.root())?;
+        Ok(Json(json!({ "ok": true })))
+    })
+    .await
 }
 
 async fn api_enterprise_push(State(st): State<AppState>, Json(req): Json<EnterprisePushRequest>) -> Answer {

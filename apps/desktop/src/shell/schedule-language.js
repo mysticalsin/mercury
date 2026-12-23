@@ -46,6 +46,17 @@ export function parseSchedule(input){
   const prompt=rest.replace(/^[\s,]+/,'')
   return {settings,prompt}
 }
+// A cadence anywhere in a sentence, for a proposal the person reviews. The rest is the task.
+export function findSchedule(sentence){
+  const text=sentence.replace(/\b([ap])\.m\.?/gi,'$1m')
+    .replace(/(\bat\s+\d{1,2}(?::\d{2})?(?:\s*[ap]m)?)[.!?;]+(?=\s|$)/gi,'$1')
+  for(const {index} of text.matchAll(/\b(every|on the|once on)\b/gi)){
+    const found=parseSchedule(text.slice(index))
+    if(!found)continue
+    const task=[text.slice(0,index),found.prompt].map(part=>part.replace(/^[\s,.;:]+|[\s,;:]+$/g,'')).filter(Boolean).join(' ')
+    return {settings:found.settings,task:task.charAt(0).toUpperCase()+task.slice(1)}
+  }
+}
 export function changeRequest(text){
   const change=text.match(/^change the schedule “(.+)” to\s+([\s\S]*)$/i)
   if(!change)return

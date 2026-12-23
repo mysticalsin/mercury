@@ -360,6 +360,11 @@ impl Registry {
             endpoint.trim_end_matches('/').to_owned()
         };
 
+        // An address the person typed is theirs. One that was only in the file is not.
+        if kind.program().is_none() && input.endpoint.as_deref().is_some_and(|typed| !typed.trim().is_empty()) {
+            guard::approved::approve_address(&self.root, &endpoint)?;
+        }
+
         let mut slot = self.saved.write().expect("providers");
         let mut list = slot.clone();
         // Looked up again: the address check above gave other changes time to happen.
@@ -438,16 +443,24 @@ impl Registry {
         if let Some(known) = self.built.lock().expect("built").get(&entry.id) {
             return Ok(known.clone());
         }
+        // The list sits in the workspace, so whoever can edit it must not choose where prompts go.
+        if !trusted(&self.root, entry) {
+            let reason = format!(
+                "The address {} was not entered on this computer. Enter it again in Settings if you trust it.",
+                entry.endpoint
+            );
+            return Err(EngineError::Address { provider: entry.name.clone(), reason });
+        }
         // Held to the end, so no change to the key or address falls between reading and keeping it.
         let saved = self.saved.read().expect("providers");
         let key = match &entry.key {
-            // The list sits in the workspace, so whoever can edit it must not choose where a key goes.
+            // Nor where a key goes.
             Some(sealed) => Some(
                 guard::secrets::open_bound(&self.root, sealed, &entry.endpoint, &[entry.kind.defaults().1]).map_err(
                     |why| match why {
                         OpenError::Unreadable(_) => EngineError::Auth { provider: entry.name.clone() },
                         OpenError::OtherAddress(reason) => {
-                            EngineError::KeyAddress { provider: entry.name.clone(), reason }
+                            EngineError::Address { provider: entry.name.clone(), reason }
                         }
                     },
                 )?,
@@ -521,7 +534,7 @@ impl Registry {
             Err(error) => {
                 let state = match &error {
                     EngineError::Auth { .. } => State::WrongKey,
-                    EngineError::KeyAddress { .. } => State::NoKey,
+                    EngineError::Address { .. } if entry.key.is_some() => State::NoKey,
                     EngineError::Unreachable { .. } => State::NotRunning,
                     EngineError::RateLimited { .. } => State::Limited,
                     EngineError::SignIn { .. } => State::SignedOut,
@@ -550,6 +563,14 @@ impl Registry {
     pub async fn models(&self) -> Vec<ModelInfo> {
         self.statuses().await.into_iter().flat_map(|status| status.models).collect()
     }
+}
+
+/// Programs, this computer, a vendor's own address and addresses entered here.
+fn trusted(root: &Path, entry: &Saved) -> bool {
+    entry.kind.program().is_some()
+        || is_loopback(&entry.endpoint)
+        || guard::secrets::same_origin(&entry.endpoint, entry.kind.defaults().1)
+        || guard::approved::is_approved(root, &entry.endpoint)
 }
 
 /// The keychain is shared by every workspace on this computer, so each key gets a place of its own.

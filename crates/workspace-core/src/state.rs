@@ -17,6 +17,28 @@ pub fn base_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".mercury"))
 }
 
+const CHOSEN: &str = "vault-choice.txt";
+
+/// Keeps the vault a person switched to, so that the next start opens it again.
+pub fn remember_vault(root: &Path) -> std::io::Result<()> {
+    remember_in(&base_dir(), root)
+}
+
+/// The vault last switched to, also while its folder is away.
+pub fn chosen_vault() -> Option<PathBuf> {
+    chosen_in(&base_dir())
+}
+
+fn remember_in(base: &Path, root: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(base)?;
+    crate::format::atomic_write(&base.join(CHOSEN), root.to_string_lossy().as_bytes()).map_err(std::io::Error::other)
+}
+
+fn chosen_in(base: &Path) -> Option<PathBuf> {
+    let saved = fs::read_to_string(base.join(CHOSEN)).ok()?;
+    Some(PathBuf::from(saved)).filter(|path| path.is_absolute())
+}
+
 /// `path` without links. A folder that is away resolves as it did while it was there, as long as
 /// the folders above it still exist.
 fn real(path: &Path) -> PathBuf {
@@ -113,6 +135,15 @@ mod tests {
         fs::write(vault.path().join(".rain/connectors.json"), b"[]").unwrap();
         prepare(vault.path()).unwrap();
         assert_eq!(fs::read(dir.join("connectors.json")).unwrap(), b"[]", "it moves on a later start");
+    }
+
+    #[test]
+    fn a_chosen_vault_is_remembered_even_while_it_is_away() {
+        let base = tempfile::tempdir().unwrap();
+        assert_eq!(chosen_in(base.path()), None);
+        let away = base.path().join("unplugged/vault");
+        remember_in(base.path(), &away).unwrap();
+        assert_eq!(chosen_in(base.path()), Some(away));
     }
 
     #[test]

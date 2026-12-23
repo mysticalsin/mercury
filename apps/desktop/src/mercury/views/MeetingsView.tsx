@@ -10,7 +10,7 @@ import {
   Upload,
   Users,
 } from "lucide-react";
-import { type ChangeEvent, useEffect, useRef, useState } from "react";
+import { type ChangeEvent, type DragEvent, useEffect, useRef, useState } from "react";
 import {
   client,
   type EnterpriseStatus,
@@ -19,7 +19,11 @@ import {
 } from "../api/client";
 import { listen, type Listening } from "../audio";
 import { useKept } from "../kept";
+import { files, recorder, useRecorder } from "../recorder";
 import { EnterprisePushModal } from "./EnterprisePushModal";
+import { Recorder } from "./Recorder";
+
+const TEXT_FILE = /\.(txt|md|vtt|srt)$/i;
 
 interface MeetingsViewProps {
   overview: VaultOverview;
@@ -87,6 +91,17 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
     setCreating(false);
   }, [openId]);
 
+  const meeting = useRecorder();
+  const { saved } = meeting;
+  useEffect(() => {
+    if (!saved) return;
+    recorder.seen();
+    setSelectedId(saved.id);
+    setCreating(false);
+    say(saved.message);
+    onRefresh();
+  }, [saved]);
+
   const active = overview.meetings.find((m) => m.id === selectedId) ?? overview.meetings[0] ?? null;
 
   const addWords = (words: string) =>
@@ -120,9 +135,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
     }
   };
 
-  const uploadTranscriptFile = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const loadTranscriptFile = async (file: File) => {
     try {
       const text = await file.text();
       setTranscript(text);
@@ -130,9 +143,27 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
       say(`Loaded transcript from ${file.name}`);
     } catch {
       say("Could not read transcript file");
-    } finally {
-      e.target.value = "";
     }
+  };
+
+  const uploadTranscriptFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) await loadTranscriptFile(file);
+    e.target.value = "";
+  };
+
+  const dragged = (e: DragEvent) => e.dataTransfer.types.includes("Files");
+  const dropFiles = async (e: DragEvent) => {
+    if (!dragged(e)) return;
+    e.preventDefault();
+    const dropped = Array.from(e.dataTransfer.files);
+    const text = dropped.find((file) => TEXT_FILE.test(file.name));
+    if (text) {
+      setCreating(true);
+      await loadTranscriptFile(text);
+    }
+    const media = dropped.filter((file) => !TEXT_FILE.test(file.name));
+    if (media.length && (await files.add(media)) === "no-model") onSetupSpeech();
   };
 
   const loadSample = () => {
@@ -195,7 +226,12 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
   };
 
   return (
-    <div className="meetings-split" data-testid="lb-meetings-view">
+    <div
+      className="meetings-split"
+      data-testid="lb-meetings-view"
+      onDragOver={(e) => dragged(e) && e.preventDefault()}
+      onDrop={(e) => void dropFiles(e)}
+    >
       {/* Left pane: Meetings Library */}
       <aside className="panel-card" style={{ padding: 12 }}>
         <div className="panel-head">
@@ -219,7 +255,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
             <Mic size={22} />
             <h3>No meetings saved yet</h3>
             <p>
-              Dictate live, upload a `.vtt`/`.txt` transcript, or load a sample to extract
+              Record a meeting, transcribe a sound file, upload a `.vtt`/`.txt` transcript, or load a sample to extract
               decisions, owners, due dates, and risks offline.
             </p>
             {transcript.trim() ? null : (
@@ -263,8 +299,9 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
 
       {/* Right pane: Composer OR Structured Intelligence Detail */}
       <section className="panel-card" style={{ padding: 18 }}>
+        <Recorder dictating={recording} onSetupSpeech={onSetupSpeech} say={say} />
         {creating || !active ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 14, height: "100%" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 14, flex: "1 0 auto" }}>
             <div className="panel-head">
               <div>
                 <h1 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: 19, fontWeight: 600 }}>
@@ -279,6 +316,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                   type="button"
                   className={`btn sm ${recording ? "danger" : "pousse"}`}
                   onClick={() => void toggleRecording()}
+                  disabled={meeting.phase !== "idle"}
                 >
                   {recording ? <MicOff size={13} /> : <Mic size={13} />}
                   {recording ? `Stop (${formatTimer(elapsedSec)})` : "Live Dictate"}

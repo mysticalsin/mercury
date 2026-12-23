@@ -12,7 +12,10 @@ export function closeLocalSession(signedOut=false,broadcast=true){
   if(user&&broadcast)tabs?.postMessage({instance:user.instance,epoch:s.session.local.epoch,signedOut})
   window.dispatchEvent(new Event('workspace-changing'))
   pruneDrafts({workspaces:[]})
-  if(user)try{localStorage.removeItem('workspace-'+user.address)}catch{}
+  if(user)try{
+    localStorage.removeItem('workspace-'+user.address)
+    for(const key of Object.keys(localStorage))if(key.startsWith('setup-'+user.address+'/'))localStorage.removeItem(key)
+  }catch{}
   s.drafts.clear()
   if(window.mercuryCompanion)return window.mercuryCompanion.close()
   location.replace(signedOut?'/signed-out.html':'/closed.html')

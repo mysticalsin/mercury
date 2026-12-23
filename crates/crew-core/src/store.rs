@@ -45,13 +45,32 @@ pub struct Config {
     pub user: String,
     /// The Markdown vault behind Notes, Meetings and Tasks.
     pub vault: Option<PathBuf>,
-    /// The same vault, open, for the agents of the person at this computer.
-    pub notebook: Option<workspace_core::WorkspaceVault>,
+    /// The open vault, for the agents of the person at this computer. Switching vaults swaps what is
+    /// inside, so this is the same handle the vault's own routes use.
+    pub notebook: Option<Notebook>,
     /// The program that reads text from pictures. `None` looks for Tesseract.
     pub text_reader: Option<PathBuf>,
 }
 
+pub type Notebook = Arc<RwLock<workspace_core::WorkspaceVault>>;
+
+/// Names a vault on this computer without telling anyone where it is.
+pub fn vault_id(root: &std::path::Path) -> String {
+    let dir = workspace_core::state::dir_for(root);
+    dir.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 impl Config {
+    /// The vault that is open now.
+    pub fn open_vault(&self) -> Option<workspace_core::WorkspaceVault> {
+        Some(self.notebook.as_ref()?.read().expect("vault lock").clone())
+    }
+
+    /// The open vault, unless `job` has already worked in another one.
+    pub(crate) fn vault_of(&self, job: &crate::Entry) -> Option<workspace_core::WorkspaceVault> {
+        self.open_vault().filter(|vault| !job.has("vault") || job.text("vault") == vault_id(vault.root()))
+    }
+
     pub fn models(&self) -> Vec<String> {
         self.models.read().expect("models").clone()
     }

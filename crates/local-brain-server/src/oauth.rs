@@ -266,6 +266,8 @@ pub struct OAuthAppFamilyStatus {
 #[serde(rename_all = "camelCase")]
 pub struct OAuthAppsSummary {
     pub broker_url: Option<String>,
+    /// A broker the vault names that was not entered on this computer. It is not used.
+    pub unapproved_broker_url: Option<String>,
     pub families: Vec<OAuthAppFamilyStatus>,
 }
 
@@ -422,6 +424,11 @@ fn configured_broker(vault_root: &Path) -> Option<String> {
     env_broker().or_else(|| load_apps_disk(vault_root).ok()?.broker_url.as_deref().and_then(address))
 }
 
+/// The broker the settings name while this computer does not use it.
+fn unapproved_broker(vault_root: &Path) -> Option<String> {
+    configured_broker(vault_root).filter(|_| resolve_broker_url(vault_root).is_none())
+}
+
 /// The broker that new sign-ins may use.
 fn resolve_broker_url(vault_root: &Path) -> Option<String> {
     let approved = || fs::read_to_string(approval_file(vault_root)).ok();
@@ -495,6 +502,7 @@ pub fn get_oauth_apps_summary(vault_root: &Path) -> OAuthAppsSummary {
         })
         .collect();
     OAuthAppsSummary {
+        unapproved_broker_url: unapproved_broker(vault_root),
         broker_url,
         families,
     }
@@ -511,7 +519,8 @@ pub async fn save_oauth_app_config(
     };
     let alone = alone();
     let mut disk = load_apps_disk(vault_root)?;
-    if let Some(broker) = broker {
+    // The form is blank for a broker that was not entered here, so blank does not mean remove it.
+    if let Some(broker) = broker.filter(|url| url.is_some() || unapproved_broker(vault_root).is_none()) {
         let approval = approval_file(vault_root);
         match &broker {
             Some(url) => workspace_core::write_private(&approval, url.as_bytes()).map_err(|e| e.to_string())?,
@@ -642,11 +651,9 @@ pub fn start_oauth_flow(
 ) -> Result<StartOAuthResponse, String> {
     load_apps_disk(vault_root)?;
     let broker_url = resolve_broker_url(vault_root);
-    if broker_url.is_none()
-        && let Some(other) = configured_broker(vault_root)
-    {
+    if let Some(other) = unapproved_broker(vault_root) {
         return Err(format!(
-            "This vault names a sign-in broker ({other}) that was not entered on this computer. Enter its address again in Settings → OAuth Apps, or clear it."
+            "This vault names a sign-in broker ({other}) that was not entered on this computer. Enter its address in Settings → OAuth Apps if you trust it."
         ));
     }
     let (client_id_opt, _, _) = resolve_provider_client(vault_root, provider);
@@ -1151,9 +1158,10 @@ pub fn disconnect_oauth_provider(
     provider: OAuthProvider,
 ) -> Result<(), String> {
     let _alone = alone();
+    // Read first: with a damaged file the sign-in stays whole.
+    let mut conns = load_all_connections(vault_root)?;
     delete_secret(&format!("oauth_{}_access", provider.id()));
     delete_secret(&format!("oauth_{}_refresh", provider.id()));
-    let mut conns = load_all_connections(vault_root)?;
     conns.remove(provider.id());
     save_all_connections(vault_root, &conns)
 }

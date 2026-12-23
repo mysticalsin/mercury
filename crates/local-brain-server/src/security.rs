@@ -44,18 +44,9 @@ pub fn is_allowed_origin(origin: &str) -> bool {
 /// Axum middleware enforcing DNS-rebinding defense, strict Origin/CSRF isolation,
 /// loopback-only CORS reflection, and hardened security headers on every response.
 pub async fn local_security_middleware(req: Request<Body>, next: Next) -> Response {
-    // 1. DNS Rebinding defense: reject any non-loopback Host header
-    if let Some(host) = req.headers().get(header::HOST).and_then(|v| v.to_str().ok())
-        && !is_allowed_host(host)
-    {
-        return (
-            StatusCode::FORBIDDEN,
-            axum::Json(json!({
-                "error": "forbidden_host",
-                "reason": "Blocked non-loopback Host header (DNS rebinding protection)."
-            })),
-        )
-            .into_response();
+    // 1. DNS Rebinding defense: every request has to name this computer as its host
+    if !req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).is_some_and(is_allowed_host) {
+        return refused("forbidden_host", "Blocked non-loopback Host header (DNS rebinding protection).");
     }
 
     // 2. Cross-Origin CSRF / Browser Isolation defense
@@ -67,14 +58,7 @@ pub async fn local_security_middleware(req: Request<Body>, next: Next) -> Respon
     if let Some(ref orig) = origin
         && !is_allowed_origin(orig)
     {
-        return (
-            StatusCode::FORBIDDEN,
-            axum::Json(json!({
-                "error": "forbidden_origin",
-                "reason": "Blocked cross-origin browser access to local Rain Mind."
-            })),
-        )
-            .into_response();
+        return refused("forbidden_origin", "Blocked cross-origin browser access to local Rain Mind.");
     }
 
     // Handle preflight cleanly only for verified local origins
@@ -87,6 +71,12 @@ pub async fn local_security_middleware(req: Request<Body>, next: Next) -> Respon
     let mut resp = next.run(req).await;
     apply_cors_and_headers(resp.headers_mut(), origin.as_deref());
     resp
+}
+
+fn refused(error: &str, reason: &str) -> Response {
+    let mut response = (StatusCode::FORBIDDEN, axum::Json(json!({ "error": error, "reason": reason }))).into_response();
+    apply_cors_and_headers(response.headers_mut(), None);
+    response
 }
 
 fn apply_cors_and_headers(headers: &mut axum::http::HeaderMap, origin: Option<&str>) {

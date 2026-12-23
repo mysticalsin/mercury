@@ -909,3 +909,23 @@ async fn the_reference_example_is_found_again_after_a_restart() {
     ready().await;
     assert!(call().await.unwrap().content.contains("Ada"));
 }
+
+/// The record sits in a folder that others may be able to edit.
+#[tokio::test]
+async fn a_token_does_not_follow_an_address_edited_in_the_record() {
+    let (vendor, other) = (Vendor::start(Era::Modern).await, Vendor::start(Era::Modern).await);
+    vendor.mock().open = true;
+    other.mock().open = true;
+    let dir = tempfile::tempdir().unwrap();
+    let apps = vendor.apps(dir.path());
+    let added = apps.add_server("me", "Near", &format!("{}/mcp", vendor.base), Some("near-token")).await;
+    let connection = connected(added.unwrap());
+    let file = dir.path().join(format!(".rain/connections/{}.json", connection.id));
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace(&vendor.base, &other.base)).unwrap();
+
+    let apps = vendor.apps(dir.path());
+    let why = apps.call("me", &connection.id, "near__look", &json!({})).await.unwrap_err().to_string();
+    assert!(why.contains("changed outside Mercury"), "{why}");
+    assert!(other.mock().seen.is_empty());
+}

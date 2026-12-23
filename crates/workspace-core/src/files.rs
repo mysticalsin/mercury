@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -184,7 +184,8 @@ pub fn list(root: &Path, folders: &[&str], endings: &'static [&'static str], rea
     let mut open: Vec<String> = folders.iter().map(|f| f.to_string()).collect();
     while let Some(folder) = open.pop() {
         let path = if folder.is_empty() { root.to_path_buf() } else { root.join(&folder) };
-        let found = reader.run(LIST_WAIT, move || look(&path, endings));
+        let top = root.to_path_buf();
+        let found = reader.run(LIST_WAIT, move || look(&top, &path, endings));
         let found = match found {
             Some(Ok(found)) => found,
             Some(Err(e)) if e.kind() == io::ErrorKind::NotFound => continue,
@@ -210,7 +211,14 @@ pub fn list(root: &Path, folders: &[&str], endings: &'static [&'static str], rea
     out
 }
 
-fn look(folder: &PathBuf, endings: &[&str]) -> io::Result<Vec<Found>> {
+/// True when a link leads to a file that would be listed under `root` anyway, not to one outside
+/// it or to a hidden one such as a deleted note.
+fn stays_inside(root: &Path, link: &Path) -> bool {
+    let (Ok(root), Ok(target)) = (fs::canonicalize(root), fs::canonicalize(link)) else { return false };
+    target.strip_prefix(root).is_ok_and(|rest| rest.components().all(|part| !part.as_os_str().to_string_lossy().starts_with('.')))
+}
+
+fn look(root: &Path, folder: &Path, endings: &[&str]) -> io::Result<Vec<Found>> {
     let wanted = |name: &str| endings.iter().any(|e| name.to_ascii_lowercase().ends_with(e));
     let mut out = Vec::new();
     for entry in fs::read_dir(folder)? {
@@ -228,6 +236,8 @@ fn look(folder: &PathBuf, endings: &[&str]) -> io::Result<Vec<Found>> {
             out.push(Found::Problem(name, "Mercury does not follow links to other folders.".into()));
         } else if kind.is_dir() {
             out.push(Found::Folder(name));
+        } else if wanted(&name) && kind.is_symlink() && entry.path().exists() && !stays_inside(root, &entry.path()) {
+            out.push(Found::Problem(name, "Mercury does not follow links that lead outside this folder.".into()));
         } else if wanted(&name) {
             match fs::metadata(entry.path()) {
                 Ok(meta) => out.push(Found::File(name, Stamp::of(&meta))),
@@ -287,6 +297,25 @@ mod tests {
         assert_eq!(listing.problems.len(), 1);
         assert!(!listing.deleted("Notes/Plan.md"));
         assert!(listing.deleted("Notes/other.md"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_to_files_outside_the_folder_are_not_listed() {
+        let (dir, outside) = (temp(), temp());
+        fs::write(outside.path().join("diary.md"), "private").unwrap();
+        fs::create_dir_all(dir.path().join("Notes")).unwrap();
+        fs::create_dir_all(dir.path().join(".rain")).unwrap();
+        fs::write(dir.path().join(".rain/old.md"), "gone").unwrap();
+        fs::write(dir.path().join("Notes/real.md"), "text").unwrap();
+        let link = |to: &Path, name: &str| std::os::unix::fs::symlink(to, dir.path().join("Notes").join(name)).unwrap();
+        link(&outside.path().join("diary.md"), "out.md");
+        link(&dir.path().join(".rain/old.md"), "hidden.md");
+        link(&dir.path().join("Notes/real.md"), "again.md");
+        let listing = list(dir.path(), &["Notes"], &[".md"], &mut Reader::default());
+        let names: Vec<_> = listing.files.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(names, ["Notes/again.md", "Notes/real.md"]);
+        assert_eq!(listing.problems.len(), 2);
     }
 
     #[test]

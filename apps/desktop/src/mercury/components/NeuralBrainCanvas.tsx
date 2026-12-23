@@ -214,6 +214,8 @@ export function NeuralBrainCanvas({
 
     let raf = 0;
     let prevTs = 0;
+    // Animation time. It only advances while frames are drawn, so nothing jumps after the window was hidden.
+    let elapsed = 0;
     let energy = 0;
     let width = 320;
     let height = 320;
@@ -257,17 +259,21 @@ export function NeuralBrainCanvas({
       if (!reduced && !document.hidden) {
         raf = requestAnimationFrame(draw);
       }
-      if (ts > 0 && ts - prevTs < 16) return;
+      // About 60 frames a second at most. Motion follows the clock, not the frame count.
+      if (prevTs && ts - prevTs < 15) return;
+      const passed = prevTs ? Math.min(ts - prevTs, 100) : 0;
       prevTs = ts;
+      elapsed += passed;
+      const step = passed / (1000 / 60);
 
-      const t = reduced ? 1.2 : ts * 0.00055;
+      const t = reduced ? 1.2 : elapsed * 0.00055;
       const cam = cameraRef.current;
       if (!dragRef.current.down && !reduced) {
-        cam.rotY += isOrb ? 0.0042 : 0.0024;
+        cam.rotY += (isOrb ? 0.0042 : 0.0024) * step;
       }
 
       const targetEnergy = activeRef.current || highlightRef.current.size > 0 ? 1 : 0;
-      energy += (targetEnergy - energy) * 0.06;
+      energy += (targetEnergy - energy) * (reduced ? 0.06 : 1 - 0.94 ** step);
 
       ctx.clearRect(0, 0, width, height);
 
@@ -432,7 +438,7 @@ export function NeuralBrainCanvas({
           const pa = proj[l.a];
           const pb = proj[l.b];
           if (!reduced) {
-            el.t = (el.t + el.speed * (1 + energy * 1.4)) % 1;
+            el.t = (el.t + el.speed * (1 + energy * 1.4) * step) % 1;
           }
           const u = el.t;
           const mx = (pa.sx + pb.sx) * 0.5 + (cy - (pa.sy + pb.sy) * 0.5) * 0.08;
@@ -554,11 +560,17 @@ export function NeuralBrainCanvas({
 
     const onVisibility = () => {
       cancelAnimationFrame(raf);
-      if (!document.hidden) draw(performance.now());
+      prevTs = 0;
+      if (!document.hidden) draw(0);
     };
 
     resize();
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(resize) : null;
+    // Resizing clears the canvas. A still picture has no next frame, so draw it again.
+    const onResize = () => {
+      resize();
+      if (reduced) draw(0);
+    };
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(onResize) : null;
     ro?.observe(canvas);
     document.addEventListener("visibilitychange", onVisibility);
     draw(0);

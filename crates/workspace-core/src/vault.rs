@@ -211,7 +211,34 @@ impl WorkspaceVault {
                 shared
             }
         };
-        Ok(Self { root, shared, for_assistants: false })
+        drop(open);
+        let vault = Self { root, shared, for_assistants: false };
+        vault.finish_locks();
+        Ok(vault)
+    }
+
+    /// A crash while a note was being locked can leave a readable file beside its sealed copy.
+    /// The readable one is removed, and only when the sealed copy is here and whole. A readable
+    /// file newer than the note is an unlock arriving from another computer, and stays.
+    fn finish_locks(&self) {
+        let sealed = list(&self.root, &["Attachments"], &[".locked"], &mut Reader::default()).files;
+        if !sealed.iter().any(|(rel, _)| self.root.join(rel.trim_end_matches(".locked")).is_file()) {
+            return;
+        }
+        let Ok(_lock) = self.lock() else { return };
+        for note in self.load_notes().into_iter().filter(|n| n.locked) {
+            let Ok(locked_at) = chrono::DateTime::parse_from_rfc3339(&note.updated) else { continue };
+            for file in &note.attachments {
+                let Some(plain) = file.path.strip_suffix(".locked") else { continue };
+                let (Ok(plain), Ok(sealed)) = (safe_join(&self.root, plain), self.read_file(&file.path, "attachment")) else { continue };
+                let Ok(found) = fs::symlink_metadata(&plain) else { continue };
+                let older = found.modified().is_ok_and(|at| chrono::DateTime::<Utc>::from(at) <= locked_at);
+                // The sealed form is always longer than what it holds.
+                if found.is_file() && older && sealed.len() as u64 > found.len() {
+                    let _ = fs::remove_file(plain);
+                }
+            }
+        }
     }
 
     /// The same vault as programs outside Mercury see it: locked notes do not exist.
@@ -1743,6 +1770,31 @@ pub(crate) mod tests {
         vault.delete_note("note_welcome").unwrap();
         vault.empty_trash().unwrap();
         vault
+    }
+
+    #[test]
+    fn a_lock_cut_short_by_a_crash_is_finished_without_losing_the_only_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = open(&dir);
+        let note = vault.save_note(NoteEdit { title: Some("Plan".into()), ..Default::default() }).unwrap();
+        let (_, file) = vault.add_note_attachment(&note.id, "map.txt", "text/plain", b"the hidden cove").unwrap();
+        let locked = vault.lock_note(&note.id, "a long passphrase").unwrap();
+        let plain = vault.root().join(&file.path);
+        let sealed = vault.root().join(&locked.attachments[0].path);
+        let left_behind = |age: std::time::Duration, ahead: std::time::Duration| {
+            fs::write(&plain, b"the hidden cove").unwrap();
+            let at = std::time::SystemTime::now() - age + ahead;
+            fs::File::options().write(true).open(&plain).unwrap().set_modified(at).unwrap();
+            WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+        };
+        let (hour, none) = (std::time::Duration::from_secs(3600), std::time::Duration::ZERO);
+        left_behind(none, hour);
+        assert!(plain.exists(), "a newer file is an unlock on its way");
+        left_behind(hour, none);
+        assert!(!plain.exists() && sealed.exists());
+        fs::remove_file(&sealed).unwrap();
+        left_behind(hour, none);
+        assert!(plain.exists(), "the only copy stays");
     }
 
     fn vault() -> (tempfile::TempDir, WorkspaceVault) {

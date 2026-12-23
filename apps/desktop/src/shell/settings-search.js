@@ -10,6 +10,24 @@ let renderers,needleRoute
 export function registerSettings(pages){
   renderers=pages
 }
+// Plain words for settings whose label does not say them.
+const words={
+  'Look':'theme dark light mode night graphite harbor umber dusk',
+  'Accent':'color colour highlight',
+  'Text size':'font bigger smaller zoom',
+  'Language':'english french translation locale',
+  'Time zone':'timezone clock'
+}
+const labelsOf=(template,key)=>{
+  template.innerHTML=renderers[key]()
+  return $$(targets,template.content).map(el=>el.textContent.trim())
+}
+// Every setting on every page as a command-palette entry, read from the pages themselves.
+export function settingEntries(pages){
+  const template=document.createElement('template')
+  return pages.flatMap(([key,title])=>labelsOf(template,key).map((label,index)=>
+    [label,'setting-result','settings/'+key+'/'+index,'Settings',words[label]||'',title]))
+}
 function search(text){
   const list=$('.settings-menu')
   if(!list)return

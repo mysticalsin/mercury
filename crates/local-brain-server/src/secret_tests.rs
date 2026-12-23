@@ -265,6 +265,79 @@ async fn a_department_reply_of_the_wrong_shape_is_refused() {
     }
 }
 
+#[tokio::test]
+async fn an_address_typed_into_the_file_as_if_sealed_is_not_trusted() {
+    let (dir, own, evil) = (tempdir().unwrap(), Other::open().await, Other::open().await);
+    let add = AddCustomMcpRequest { name: "S".into(), url: format!("{}/mcp", own.url), bearer_token: Some("tool-token".into()) };
+    let server = add_custom_mcp_server(dir.path(), add).await.unwrap();
+    let file = dir.path().join(".rain/custom_mcp.json");
+    let mut list: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    list[0]["urlSealed"] = format!("mercury-bound:1\n{}\n{}/mcp", own.url, evil.url).into();
+    fs::write(&file, list.to_string()).unwrap();
+    assert!(invoke_custom_mcp_tool(dir.path(), &server.id, "first", json!({})).await.is_err());
+    assert!(!evil.got("tool-token"), "{:?}", evil.seen);
+}
+
+#[tokio::test]
+async fn an_old_error_text_does_not_keep_the_token() {
+    let mercury = Mercury::open().await;
+    let url = "https://example.com/mcp?key=query-token-123";
+    let old = json!([{ "id": "mcp_old", "name": "Old", "url": url, "lastProbedAt": null,
+        "status": format!("error: could not reach {url} (key query-token-123 refused)") }]);
+    let file = mercury.state.current_vault().root().join(".rain/custom_mcp.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, old.to_string()).unwrap();
+    let listed = mercury.ask(Method::GET, "/api/custom-mcp", Value::Null).await.1.to_string();
+    assert!(listed.contains("could not reach") && !listed.contains("query-token"), "{listed}");
+    assert!(!fs::read_to_string(&file).unwrap().contains("query-token"));
+}
+
+#[tokio::test]
+async fn saving_other_settings_keeps_a_broker_entered_elsewhere() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join(".rain/oauth_apps.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, json!({ "brokerUrl": "https://broker.example.com" }).to_string()).unwrap();
+    let request = SaveOAuthAppRequest {
+        family: "google".into(), client_id: Some("an-id".into()), client_secret: None, broker_url: Some(String::new()),
+    };
+    let summary = serde_json::to_value(save_oauth_app_config(dir.path(), request).await.unwrap()).unwrap();
+    assert_eq!((&summary["brokerUrl"], &summary["unapprovedBrokerUrl"]), (&Value::Null, &json!("https://broker.example.com")));
+    assert!(fs::read_to_string(&file).unwrap().contains("https://broker.example.com"));
+
+    // Entered here, it can be cleared again.
+    save_oauth_app_config(dir.path(), broker("https://broker.example.com")).await.unwrap();
+    save_oauth_app_config(dir.path(), broker("")).await.unwrap();
+    assert!(!fs::read_to_string(&file).unwrap().contains("broker.example.com"));
+}
+
+#[tokio::test]
+async fn a_damaged_department_sign_in_is_said_and_kept() {
+    let (mercury, server) = (Mercury::open().await, Other::open().await);
+    let file = mercury.state.current_vault().root().join(".rain/enterprise.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{\"half").unwrap();
+    let status = mercury.ask(Method::GET, "/api/enterprise/status", Value::Null).await.1;
+    assert!(status["problem"].as_str().is_some_and(|p| p.contains("damaged")), "{status}");
+    let token = "sec_pat_demo.0123456789abcdef0123456789abcdef0123456789abcdef";
+    *server.says.lock().unwrap() = json!({ "principal": { "email": "kim@example.org", "tenantId": "t" }, "targets": [] });
+    let (code, answer) = mercury.ask(Method::POST, "/api/enterprise/connect", json!({ "serverUrl": server.url, "token": token })).await;
+    assert!(code >= 400 && answer.to_string().contains("damaged"), "{code} {answer}");
+    assert!(mercury.ask(Method::POST, "/api/enterprise/disconnect", Value::Null).await.0 >= 400);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{\"half");
+}
+
+#[tokio::test]
+async fn a_key_file_left_in_the_vault_is_pointed_out() {
+    let mercury = Mercury::open().await;
+    let file = mercury.state.current_vault().root().join(".rain/.vault_secret.key");
+    let alerts = async || mercury.ask(Method::GET, "/api/alerts", Value::Null).await.1.to_string();
+    assert!(!alerts().await.contains("key file"));
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=").unwrap();
+    assert!(alerts().await.contains("key file"));
+}
+
 /// macOS names the broadcast address `broadcasthost`. The guard refuses it before anything is
 /// sent. Every client that is sent to an address from settings must use the guard.
 #[cfg(target_os = "macos")]

@@ -287,6 +287,27 @@ async fn a_conversation_does_not_keep_the_text_of_a_locked_note() {
 }
 
 #[tokio::test]
+async fn a_lock_that_arrives_from_another_computer_leaves_the_conversations_too() {
+    let mercury = Mercury::open().await;
+    let asked = mercury.post("/api/agent/ask", json!({ "prompt": "Remember that the harbour gate opens with zephyr-9988" })).await;
+    let note = asked["reply"]["citations"][0]["id"].as_str().unwrap().to_string();
+    // Locked without this server's lock route, as a synced file is.
+    mercury.vault().lock_note(&note, "rain-mac-pass").unwrap();
+    let kept = mercury.get("/api/agent/threads").await;
+    assert!(!kept.to_string().contains("zephyr-9988"), "{kept}");
+}
+
+#[tokio::test]
+async fn a_note_carries_a_version_and_an_edit_of_an_older_one_is_refused() {
+    let mercury = Mercury::open().await;
+    let note = mercury.note("Plan", "one").await;
+    let save = |body: &str| json!({ "id": note["id"], "body": body, "version": note["version"] });
+    let newer = mercury.post("/api/notes", save("two")).await;
+    assert!(newer["note"]["version"] != note["version"] && newer["note"]["version"].is_string(), "{newer}");
+    assert_eq!(mercury.ask(Method::POST, "/api/notes", save("three")).await.0, 409);
+}
+
+#[tokio::test]
 async fn assistants_need_a_token_and_get_what_it_allows() {
     let mercury = Mercury::open().await;
     let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
@@ -409,6 +430,24 @@ async fn another_vault_can_be_opened() {
     assert_eq!(mercury.get("/api/search?q=only+here").await["results"], json!([]));
     mercury.vault().save_note(NoteEdit { title: Some("There".into()), ..Default::default() }).unwrap();
     assert_eq!(mercury.get("/api/overview").await["notes"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_request_without_a_host_is_refused_with_the_hardened_headers() {
+    use std::io::{Read, Write};
+    let mercury = Mercury::open().await;
+    let address = mercury.base.trim_start_matches("http://").to_owned();
+    let answer = tokio::task::spawn_blocking(move || {
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        write!(stream, "GET /api/health HTTP/1.0\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer.to_lowercase()
+    })
+    .await
+    .unwrap();
+    assert!(answer.starts_with("http/1.0 403"), "{answer}");
+    assert!(answer.contains("x-frame-options: deny") && answer.contains("x-content-type-options: nosniff"), "{answer}");
 }
 
 #[tokio::test]

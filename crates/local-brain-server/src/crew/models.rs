@@ -6,12 +6,13 @@ use agent_engine::{EngineError, Provider, Registry};
 use crew_core::model_run::Models;
 use crew_core::{Config, model_status};
 
-type Open = dyn Fn() -> Result<Arc<Registry>, String> + Send + Sync;
+/// The providers of the open vault, and which vault that is.
+type Open = dyn Fn() -> Result<(Option<String>, Arc<Registry>), String> + Send + Sync;
 
 pub struct Providers(Box<Open>);
 
 impl Providers {
-    pub fn new(open: impl Fn() -> Result<Arc<Registry>, String> + Send + Sync + 'static) -> Arc<Self> {
+    pub fn new(open: impl Fn() -> Result<(Option<String>, Arc<Registry>), String> + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self(Box::new(open)))
     }
 
@@ -21,7 +22,7 @@ impl Providers {
             return;
         }
         let found = match (self.0)() {
-            Ok(registry) => registry.models().await,
+            Ok((_, registry)) => registry.models().await,
             Err(error) => return tracing::error!("model providers: {error}"),
         };
         let labels = std::iter::once(model_status::LOCAL.to_string()).chain(found.into_iter().map(|model| model.label));
@@ -29,13 +30,27 @@ impl Providers {
     }
 }
 
-impl Models for Providers {
-    fn provider(&self, label: &str) -> Result<Arc<dyn Provider>, EngineError> {
-        let registry = (self.0)().map_err(|message| EngineError::Provider {
+impl Providers {
+    fn lookup(&self, label: &str, vault: Option<&str>) -> Result<Arc<dyn Provider>, EngineError> {
+        let refused = |message: &str| EngineError::Provider {
             provider: "Mercury".into(),
             message: message.trim_end_matches('.').into(),
             retryable: false,
-        })?;
+        };
+        let (open, registry) = (self.0)().map_err(|message| refused(&message))?;
+        if vault.is_some() && vault != open.as_deref() {
+            return Err(refused("The notes folder was changed after this run started. Start it again."));
+        }
         registry.provider(label).map(|(provider, _)| provider)
+    }
+}
+
+impl Models for Providers {
+    fn provider(&self, label: &str) -> Result<Arc<dyn Provider>, EngineError> {
+        self.lookup(label, None)
+    }
+
+    fn provider_in(&self, label: &str, vault: Option<&str>) -> Result<Arc<dyn Provider>, EngineError> {
+        self.lookup(label, vault)
     }
 }

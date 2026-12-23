@@ -171,7 +171,7 @@ export function dismiss() {
   if (!dlg.open) return
   dlg.close()
   dlg.replaceChildren()
-  const back=opener?.isConnected?opener:openedBy&&$(openedBy)
+  const back=opener?.isConnected?opener:openedBy?$(openedBy):null
   back?.focus({preventScroll:true})
 }
 on('dismiss',dismiss)

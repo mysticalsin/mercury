@@ -17,6 +17,7 @@ use crate::agent_run::{self, Host};
 use crate::entry::clip;
 use crate::jobs::{self, Scope, step};
 use crate::module::hooks;
+use crate::store::vault_id;
 use crate::{Ctx, Entry, Error, Next, Result, Store, brain, history, now, valid};
 
 pub const INTERRUPTED: &str = "The model connection was interrupted by restart. Review and retry.";
@@ -24,7 +25,15 @@ pub const INTERRUPTED: &str = "The model connection was interrupted by restart. 
 /// Finds the provider behind a label such as `Ollama · qwen3`. Implemented by the host process.
 pub trait Models: Send + Sync {
     fn provider(&self, label: &str) -> std::result::Result<Arc<dyn Provider>, EngineError>;
+
+    /// As [`Models::provider`], under the privacy setting of the vault [`vault_id`] names. A host
+    /// whose vault can change must refuse any other.
+    fn provider_in(&self, label: &str, _vault: Option<&str>) -> std::result::Result<Arc<dyn Provider>, EngineError> {
+        self.provider(label)
+    }
 }
+
+const MOVED: &str = "The notes folder was changed after this run started. Start it again.";
 
 /// The name shown beside a model step.
 fn source(label: &str) -> &str {
@@ -117,7 +126,7 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
 /// Starts or continues the conversation in `transcript` with the tools the agent may use now.
 pub(crate) fn ask(
     ctx: &Ctx,
-    job: &Entry,
+    job: &mut Entry,
     scope: &Scope,
     system: String,
     transcript: Transcript,
@@ -132,8 +141,14 @@ pub(crate) fn ask(
         _ => (Effort::Auto, 2048),
     };
     let model = label.split_once(" · ").map_or(label, |(_, model)| model).into();
+    // One run stays with one vault: its notes, its providers and its privacy setting.
+    if let Some(vault) = ctx.config.open_vault() {
+        valid(ctx.config.vault_of(job).is_some(), MOVED)?;
+        job.set("vault", vault_id(vault.root()));
+    }
+    let vault = job.has("vault").then(|| job.text("vault").to_string());
     let tools = agent_run::specs(ctx, job, &scope.agent)?;
-    Ok(Next::Model(Box::new(Ask { model, system, tools, effort, max_tokens, transcript, decision })))
+    Ok(Next::Model(Box::new(Ask { model, system, tools, effort, max_tokens, transcript, decision, vault })))
 }
 
 /// The last eight lessons the room taught its agents.
@@ -164,6 +179,7 @@ pub struct Ask {
     max_tokens: u32,
     transcript: Transcript,
     decision: Option<Decision>,
+    vault: Option<String>,
 }
 
 /// What the person decided about the first pending call.
@@ -255,8 +271,8 @@ impl Run {
     }
 
     async fn work(self) -> std::result::Result<Reply, EngineError> {
-        let provider = self.models.provider(&self.label)?;
-        let Ask { model, system, mut tools, effort, max_tokens, mut transcript, decision } = self.ask;
+        let Ask { model, system, mut tools, effort, max_tokens, mut transcript, decision, vault } = self.ask;
+        let provider = self.models.provider_in(&self.label, vault.as_deref())?;
         let mut without_tools = !tools.is_empty() && !provider.can_use_tools(&model).await?;
         if without_tools {
             tools.clear();
