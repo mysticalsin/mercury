@@ -51,6 +51,13 @@ impl Desk {
         fs::read_to_string(self.folder().join("ran.txt")).map_or(0, |text| text.lines().count())
     }
 
+    /// What the record of actions says became of each action of this kind.
+    fn outcomes(&self, kind: &str) -> Vec<String> {
+        let sql = "SELECT outcome FROM action_record WHERE kind=?1 ORDER BY seq";
+        let all = self.c.store.read(|db| Ok(db.prepare(sql)?.query_map([kind], |r| r.get(0))?.collect::<Result<_, _>>()?));
+        all.unwrap()
+    }
+
     fn command(&self, argv: &[&str]) -> (&'static str, Value) {
         ("run_command", json!({"command": argv, "folder": self.folder(), "why": "To build the project"}))
     }
@@ -254,17 +261,7 @@ fn a_saved_rule_is_recorded_when_it_is_added_and_removed() {
     d.approve(&job, "always");
     let rule = d.c.items("allowance").remove(0);
     d.c.act("allowance.remove", json!({"id": rule.id})).unwrap();
-    let sql = "SELECT outcome FROM action_record WHERE kind='setting' ORDER BY seq";
-    let outcomes: Vec<String> = d
-        .c
-        .store
-        .read(|db| {
-            let mut found = db.prepare(sql)?;
-            let rows = found.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-            Ok(rows)
-        })
-        .unwrap();
-    assert_eq!(outcomes, ["A command may run without asking", "A saved rule was removed"]);
+    assert_eq!(d.outcomes("setting"), ["A command may run without asking", "A saved rule was removed"]);
 }
 
 #[test]
@@ -985,6 +982,23 @@ fn a_change_is_on_record_before_the_file_is_written() {
     d.c.restart();
     d.c.tick();
     assert!(d.c.items("change").is_empty(), "nothing was changed, so nothing is kept");
+}
+
+#[test]
+fn a_change_that_could_not_be_written_is_not_called_a_change() {
+    let d = Desk::new("Ask me first");
+    let closed = d.folder().join("closed");
+    fs::create_dir(&closed).unwrap();
+    let call = ("change_file", json!({"path": closed.join("notes.txt"), "text": "new", "why": "To test"}));
+    d.script_model(vec![call, d.command(&["./build.sh"])]);
+    let first = d.wait(&d.c.send("Do it"));
+    assert!(waits(&first), "{}", first.text("result"));
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o555)).unwrap();
+    let second = d.approve(&first, "approve");
+    assert!(waits(&second) && d.c.items("change").is_empty(), "{}", second.text("result"));
+    d.respond(&second, "deny").unwrap();
+    assert_eq!(d.c.get(&second).text("result"), "Declined. No changes were made.");
+    assert_eq!(d.outcomes("file change"), ["started", "not made"]);
 }
 
 #[test]

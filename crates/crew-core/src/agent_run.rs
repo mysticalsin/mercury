@@ -387,6 +387,15 @@ impl ToolContext {
         };
         within(self.store.clone(), self.workspace.clone(), self.actor.clone(), self.job.clone(), work).await
     }
+
+    /// [`Self::edit`] for what has to be on record before a change is made. It does not count as a
+    /// change that the run made.
+    pub async fn announce<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Ctx, &mut Entry, &Scope) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        within(self.store.clone(), self.workspace.clone(), self.actor.clone(), self.job.clone(), f).await
+    }
 }
 
 impl Host {

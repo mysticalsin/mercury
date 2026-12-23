@@ -159,7 +159,7 @@ async fn change_file(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     let approved = ctx.approved;
     let (pin, asked) = (allowed.clone(), input.clone());
     let row = ctx
-        .edit(move |ctx, job, _| {
+        .announce(move |ctx, job, _| {
             let change = look::Change::of(ctx, job, &asked)?;
             require(pin.as_deref() == Some(change.pin.as_str()), 409, CHANGED)?;
             permitted(ctx, false, &change.target)?;
@@ -209,7 +209,11 @@ async fn change_file(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     let dropped = tokio::task::spawn_blocking(move || {
         store.edit(&workspace, &actor, |ctx| {
             let row = ctx.own(&id, "change")?;
-            if changed { settle(ctx, row) } else { ctx.delete(&row) }
+            if changed {
+                return settle(ctx, row);
+            }
+            ctx.delete(&row)?;
+            actions::add(ctx, &Act { kind: "file change", destination: HERE, outcome: "not made", ..Act::default() })
         })
     })
     .await;
@@ -227,7 +231,13 @@ fn settle(ctx: &Ctx, mut row: Entry) -> Result<()> {
         return ctx.delete(&row);
     }
     row.set("status", "done");
-    ctx.save(&mut row)
+    ctx.save(&mut row)?;
+    // The run did change something, whatever became of it.
+    if let Some(mut job) = ctx.load(row.text("job"))?.filter(|job| !job.has("acted")) {
+        job.set("acted", true);
+        ctx.save(&mut job)?;
+    }
+    Ok(())
 }
 
 /// Puts the old words aside, out of any command's reach, so that the change can be undone. Only the
