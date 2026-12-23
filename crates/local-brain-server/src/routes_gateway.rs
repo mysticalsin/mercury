@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use workspace_core::{
     AlertEvalContext, AlertPreferences, ConnectorUpdateInput, CreateRoutingRuleInput, OntologyLabelsConfig, WorkspaceVault, add_routing_rule,
-    compute_routing_suggestions, delete_routing_rule, disconnect_connector, dismiss_alert, evaluate_proactive_alerts, list_connectors,
+    compute_routing_suggestions, delete_routing_rule, disconnect_connector, dismiss_alert, evaluate_proactive_alerts_on, list_connectors,
     load_alerts_state, load_onboarding_state, load_ontology_labels, load_routing_rules, preview_privacy_firewall, restore_dismissed_alerts,
     save_onboarding_state, save_ontology_labels, snooze_alert, sync_connector, update_alert_preferences, update_connector,
 };
@@ -514,7 +514,8 @@ fn alerts_now(app: &AppState, vault: &WorkspaceVault) -> Value {
     let hindsight = vault.hindsight_graph();
     let accounts = list_oauth_providers(vault.root(), &app.public_url, &app.pending_oauth);
     let errors = accounts.iter().filter_map(|a| Some((a.id.clone(), a.name.clone(), a.last_error.clone().filter(|e| !e.trim().is_empty())?)));
-    json!(evaluate_proactive_alerts(
+    json!(evaluate_proactive_alerts_on(
+        vault.today(),
         vault.root(),
         &AlertEvalContext {
             notes: &overview.notes,

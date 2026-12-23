@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::format::{NoteItem, OrbItem, SkillItem, TaskItem};
 use crate::links::find_unlinked_mentions;
-use crate::vault::link_name;
+use crate::names::NoteNames;
 
 /// A drawing with more nodes than this cannot be read. The best connected ones are kept.
 const MOST_NODES: usize = 300;
@@ -147,15 +147,10 @@ pub fn build_knowledge_graph(
     let t0 = std::time::Instant::now();
     let mut nodes: Vec<GraphNode> = Vec::new();
     let mut edges: Vec<GraphEdge> = Vec::new();
-    let mut note_lookup: HashMap<String, String> = HashMap::new();
+    let names = NoteNames::of(notes);
 
     for n in notes {
         let nid = format!("note:{}", n.id);
-        note_lookup.insert(n.id.to_ascii_lowercase(), nid.clone());
-        note_lookup.insert(n.title.to_ascii_lowercase(), nid.clone());
-        for a in &n.aliases {
-            note_lookup.insert(a.to_ascii_lowercase(), nid.clone());
-        }
         nodes.push(GraphNode {
             id: nid,
             kind: "note".into(),
@@ -182,16 +177,13 @@ pub fn build_knowledge_graph(
             fy: 0.0,
             meta: format!("{} · {}", t.status, t.priority),
         });
-        if let Some(src) = &t.source {
-            let clean = link_name(src).to_ascii_lowercase();
-            if let Some(target_nid) = note_lookup.get(&clean) {
-                edges.push(GraphEdge {
-                    from: tid.clone(),
-                    to: target_nid.clone(),
-                    kind: "task_source".into(),
-                    label: Some("source".into()),
-                });
-            }
+        if let Some(target_nid) = t.source.as_ref().and_then(|src| names.find(src, "")).map(|n| format!("note:{}", n.id)) {
+            edges.push(GraphEdge {
+                from: tid.clone(),
+                to: target_nid,
+                kind: "task_source".into(),
+                label: Some("source".into()),
+            });
         }
         if let Some(orb_ref) = &t.orb {
             let oid = format!("orb:{}", orb_ref.trim());
@@ -236,11 +228,11 @@ pub fn build_knowledge_graph(
     for n in notes {
         let from_id = format!("note:{}", n.id);
         for link in &n.outgoing_links {
-            if let Some(to_id) = note_lookup.get(&link_name(link).to_ascii_lowercase())
-                && to_id != &from_id {
+            if let Some(to_id) = names.find(link, &n.folder).map(|t| format!("note:{}", t.id))
+                && to_id != from_id {
                     edges.push(GraphEdge {
                         from: from_id.clone(),
-                        to: to_id.clone(),
+                        to: to_id,
                         kind: "wikilink".into(),
                         label: None,
                     });
@@ -445,16 +437,11 @@ pub fn build_knowledge_graph(
 /// How connected the notes are and how many tasks are done. Nothing here is a fixed number.
 pub fn compute_brain_health(notes: &[NoteItem], tasks: &[TaskItem], orbs: &[OrbItem], unlinked: &[MentionRecord]) -> BrainHealth {
     let mut linked: HashSet<&str> = HashSet::new();
-    let mut by_name: HashMap<String, &str> = HashMap::new();
-    for note in notes {
-        for name in std::iter::once(&note.title).chain([&note.id]).chain(&note.aliases) {
-            by_name.entry(name.to_ascii_lowercase()).or_insert(&note.id);
-        }
-    }
+    let names = NoteNames::of(notes);
     for note in notes {
         for link in &note.outgoing_links {
-            if let Some(target) = by_name.get(&link_name(link).to_ascii_lowercase()).filter(|t| **t != note.id) {
-                linked.extend([note.id.as_str(), target]);
+            if let Some(target) = names.find(link, &note.folder).filter(|t| t.id != note.id) {
+                linked.extend([note.id.as_str(), &target.id]);
             }
         }
     }

@@ -41,7 +41,7 @@ import { SmartFolderModal } from "../components/SmartFolderModal";
 import { TemplatesModal } from "../components/TemplatesModal";
 import { TrashModal } from "../components/TrashModal";
 import { VersionsModal } from "../components/VersionsModal";
-import { matches } from "../smart";
+import { linked, matches } from "../smart";
 import { preview as previewText } from "../words";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 
@@ -118,7 +118,7 @@ function toggleLine(body: string, idx: number): string {
 
 function renderInlineMarkdown(
   text: string,
-  allNotes: NoteItem[],
+  find: (name: string) => NoteItem | undefined,
   onJumpNote: (id: string) => void,
 ): ReactNode[] {
   const parts = text.split(/(\[\[[^\]]+\]\]|\*\*[^*]+\*\*|`[^`]+`)/g);
@@ -126,11 +126,7 @@ function renderInlineMarkdown(
     if (part.startsWith("[[") && part.endsWith("]]")) {
       const inner = part.slice(2, -2);
       const [targetName, alias] = inner.split("|");
-      const target = allNotes.find(
-        (n) =>
-          n.title.toLowerCase() === targetName.trim().toLowerCase() ||
-          n.aliases.some((a) => a.toLowerCase() === targetName.trim().toLowerCase()),
-      );
+      const target = find(targetName);
       return target ? (
         <button
           key={idx}
@@ -172,14 +168,17 @@ function renderInlineMarkdown(
 function RichMarkdownPreview({
   body,
   allNotes,
+  folder,
   onToggleCheckbox,
   onJumpNote,
 }: {
   body: string;
   allNotes: NoteItem[];
+  folder: string;
   onToggleCheckbox: (idx: number) => void;
   onJumpNote: (noteId: string) => void;
 }) {
+  const find = (name: string) => linked(allNotes, name, folder);
   const lines = body.split("\n");
   const blocks: ReactNode[] = [];
   let checkboxCounter = 0;
@@ -243,7 +242,7 @@ function RichMarkdownPreview({
             {rows.map((r, ri) => (
               <tr key={ri}>
                 {r.map((c, ci) => (
-                  <td key={ci}>{renderInlineMarkdown(c, allNotes, onJumpNote)}</td>
+                  <td key={ci}>{renderInlineMarkdown(c, find, onJumpNote)}</td>
                 ))}
               </tr>
             ))}
@@ -271,7 +270,7 @@ function RichMarkdownPreview({
               opacity: checked ? 0.6 : 1,
             }}
           >
-            {renderInlineMarkdown(label, allNotes, onJumpNote)}
+            {renderInlineMarkdown(label, find, onJumpNote)}
           </span>
         </label>,
       );
@@ -289,7 +288,7 @@ function RichMarkdownPreview({
       blocks.push(
         <div key={`li-${i}`} style={{ display: "flex", gap: 8, padding: "2px 0 2px 6px" }}>
           <span style={{ color: "var(--ink-muted)" }}>·</span>
-          <div>{renderInlineMarkdown(trimmed.slice(2), allNotes, onJumpNote)}</div>
+          <div>{renderInlineMarkdown(trimmed.slice(2), find, onJumpNote)}</div>
         </div>,
       );
     } else if (!trimmed) {
@@ -297,7 +296,7 @@ function RichMarkdownPreview({
     } else {
       blocks.push(
         <p key={`p-${i}`} style={{ margin: "4px 0" }}>
-          {renderInlineMarkdown(raw, allNotes, onJumpNote)}
+          {renderInlineMarkdown(raw, find, onJumpNote)}
         </p>,
       );
     }
@@ -1370,6 +1369,7 @@ export function NotesStudio({
                   <RichMarkdownPreview
                     body={body}
                     allNotes={overview.notes}
+                    folder={folder}
                     onToggleCheckbox={(idx) => void toggleChecklistLine(idx)}
                     onJumpNote={(nid) => {
                       setIsNew(false);

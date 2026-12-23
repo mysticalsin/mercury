@@ -7,13 +7,14 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::files::settings;
-use crate::format::{FormatError, NoteItem, OrbItem, SkillItem, TaskItem, atomic_write};
+use crate::format::{FormatError, NoteItem, OrbItem, SkillItem, TaskItem, atomic_write, fm_str};
 use crate::insights::counted;
 use crate::meetings::MeetingRecord;
+use crate::names::NoteNames;
 use crate::vault::{due_date, link_name};
 
 const LABELS_PATH: &str = ".rain/ontology_labels.json";
@@ -472,6 +473,7 @@ fn labels_in(text: &str, labels: &OntologyLabelsConfig) -> Vec<String> {
 }
 
 /// Notes the time, so the graph can say what changed since.
+#[allow(clippy::too_many_arguments)]
 pub fn run_hindsight_reflect(
     vault_root: &Path,
     state: &Path,
@@ -480,11 +482,13 @@ pub fn run_hindsight_reflect(
     tasks: &[TaskItem],
     orbs: &[OrbItem],
     skills: &[SkillItem],
+    today: NaiveDate,
 ) -> Result<HindsightGraphPayload, FormatError> {
     atomic_write(&state.join(REFLECTED), Utc::now().to_rfc3339().as_bytes())?;
-    Ok(build_hindsight_graph(vault_root, state, notes, meetings, tasks, orbs, skills))
+    Ok(build_hindsight_graph(vault_root, state, notes, meetings, tasks, orbs, skills, today))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_hindsight_graph(
     vault_root: &Path,
     state: &Path,
@@ -493,6 +497,7 @@ pub fn build_hindsight_graph(
     tasks: &[TaskItem],
     orbs: &[OrbItem],
     skills: &[SkillItem],
+    today: NaiveDate,
 ) -> HindsightGraphPayload {
     let started = Instant::now();
     let _ = fs::remove_file(vault_root.join(OLD_MODELS_PATH));
@@ -582,7 +587,7 @@ pub fn build_hindsight_graph(
 
     let mut ranked: Vec<&HindsightEntity> = entities.iter().filter(|e| e.mention_count >= 2).collect();
     ranked.sort_by(|a, b| b.mention_count.cmp(&a.mention_count).then(a.canonical_name.cmp(&b.canonical_name)));
-    let observations = observe(&ranked, meetings, tasks);
+    let observations = observe(&ranked, meetings, tasks, today);
     let mental_models = model(&ranked, &sources, &named, &display, meetings, tasks);
 
     let mut nodes: Vec<HindsightGraphNode> = Vec::new();
@@ -650,26 +655,25 @@ pub fn build_hindsight_graph(
         });
     }
 
-    let mut titles: HashMap<String, String> = HashMap::new();
-    for n in notes.iter().filter(|n| !n.locked) {
-        for name in std::iter::once(&n.title).chain(&n.aliases) {
-            titles.entry(name.to_lowercase()).or_insert_with(|| format!("note:{}", n.id));
-        }
-    }
+    let names = NoteNames::of(notes.iter().filter(|n| !n.locked));
     let meeting_titles: HashMap<String, String> = meetings.iter().map(|m| (m.title.to_lowercase(), format!("meeting:{}", m.id))).collect();
     for n in notes.iter().filter(|n| !n.locked) {
         for link in &n.outgoing_links {
-            if let Some(to) = titles.get(&link_name(link).to_lowercase()) {
-                edge(&format!("note:{}", n.id), to, "causal", 1.0, None, Some("links to".into()));
+            if let Some(to) = names.find(link, &n.folder) {
+                edge(&format!("note:{}", n.id), &format!("note:{}", to.id), "causal", 1.0, None, Some("links to".into()));
             }
         }
     }
     for t in tasks {
         let from = format!("task:{}", t.id);
-        if let Some(source) = t.source.as_deref().map(|s| link_name(s).to_lowercase())
-            && let Some(to) = titles.get(&source).or_else(|| meeting_titles.get(&source)) {
-                edge(&from, to, "causal", 1.0, None, Some("came from".into()));
-            }
+        // A task made of a meeting's action knows the meeting by its id.
+        let meeting = fm_str(&t.extra, "meeting").map(|id| format!("meeting:{id}"));
+        let named = t.source.as_deref().and_then(|s| {
+            names.find(s, "").map(|n| format!("note:{}", n.id)).or_else(|| meeting_titles.get(&link_name(s).to_lowercase()).cloned())
+        });
+        if let Some(to) = meeting.or(named) {
+            edge(&from, &to, "causal", 1.0, None, Some("came from".into()));
+        }
         if let Some(orb) = t.orb.as_deref().and_then(|name| orbs.iter().find(|o| o.id == name || o.name.eq_ignore_ascii_case(name))) {
             edge(&format!("orb:{}", orb.id), &from, "causal", 1.0, None, Some("created".into()));
         }
@@ -768,7 +772,7 @@ pub fn build_hindsight_graph(
 }
 
 /// What is named in more than one item, and what is late or at risk.
-fn observe(ranked: &[&HindsightEntity], meetings: &[MeetingRecord], tasks: &[TaskItem]) -> Vec<HindsightObservation> {
+fn observe(ranked: &[&HindsightEntity], meetings: &[MeetingRecord], tasks: &[TaskItem], today: NaiveDate) -> Vec<HindsightObservation> {
     let mut out = Vec::new();
     for entity in ranked.iter().take(8) {
         let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
@@ -790,7 +794,6 @@ fn observe(ranked: &[&HindsightEntity], meetings: &[MeetingRecord], tasks: &[Tas
         });
     }
 
-    let today = Local::now().date_naive();
     let late: Vec<&TaskItem> = tasks.iter().filter(|t| t.status != "done" && t.status != "cancelled" && t.due.as_deref().and_then(due_date).is_some_and(|d| d < today)).collect();
     let risks: Vec<(&MeetingRecord, &String)> = meetings.iter().flat_map(|m| m.risks.iter().map(move |r| (m, r))).collect();
     if !late.is_empty() || !risks.is_empty() {
@@ -911,7 +914,7 @@ mod tests {
     use tempfile::tempdir;
 
     fn graph(dir: &Path, notes: &[NoteItem], meetings: &[MeetingRecord], tasks: &[TaskItem]) -> HindsightGraphPayload {
-        build_hindsight_graph(dir, dir, notes, meetings, tasks, &[], &[])
+        build_hindsight_graph(dir, dir, notes, meetings, tasks, &[], &[], chrono::Local::now().date_naive())
     }
 
     #[test]
@@ -972,7 +975,7 @@ mod tests {
     fn reflecting_marks_the_time_for_later_changes() {
         let dir = tempdir().unwrap();
         let mut one = note("a", "One", "text");
-        let done = run_hindsight_reflect(dir.path(), dir.path(), std::slice::from_ref(&one), &[], &[], &[], &[]).unwrap();
+        let done = run_hindsight_reflect(dir.path(), dir.path(), std::slice::from_ref(&one), &[], &[], &[], &[], chrono::Local::now().date_naive()).unwrap();
         assert_eq!(done.stats.changed_since, Some(0));
         one.updated = "2999-01-01T00:00:00Z".into();
         assert_eq!(graph(dir.path(), &[one], &[], &[]).stats.changed_since, Some(1));

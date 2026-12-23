@@ -640,3 +640,53 @@ async fn a_locked_note_is_saved_locked_with_its_passphrase() {
     let stored = mercury.get(&path).await;
     assert!(!stored.to_string().contains("quinceplum"), "{stored}");
 }
+
+#[tokio::test]
+async fn a_phrase_for_a_day_does_not_stop_the_tasks_of_a_meeting() {
+    let mercury = Mercury::open().await;
+    let transcript = "Action: Call the yard by friday\nAction: Send the offer by tomorrow\nAction: Book the crane by 2026-13-45\nAction: Pay the fee";
+    let meeting = mercury.post("/api/meetings", json!({ "title": "Yard", "transcript": transcript, "date": "2026-03-04" })).await["meeting"].clone();
+    let made = mercury.post(&format!("/api/meetings/{}/actions-to-tasks", id(&meeting)), Value::Null).await;
+    let tasks = made["tasks"].as_array().unwrap();
+    let due: Vec<_> = tasks.iter().map(|t| t["due"].as_str()).collect();
+    assert_eq!(due, [None, Some("2026-03-05"), None, None], "{made}");
+    assert!(tasks[0]["body"].as_str().unwrap().contains("by friday"), "{made}");
+}
+
+#[tokio::test]
+async fn a_task_and_its_meeting_action_stay_one_thing() {
+    let mercury = Mercury::open().await;
+    let meeting = mercury.post("/api/meetings", json!({ "title": "Yard", "transcript": "Action: Call the yard\nAction: Pay the fee" })).await["meeting"].clone();
+    let path = format!("/api/meetings/{}", id(&meeting));
+    let made = mercury.post(&format!("{path}/actions-to-tasks"), Value::Null).await;
+    let task = id(&made["tasks"][0]).to_string();
+    assert_eq!(mercury.ask(Method::PATCH, &format!("/api/tasks/{task}"), json!({ "title": "Ring the yard" })).await.0, 200);
+    assert_eq!(mercury.ask(Method::PATCH, &path, json!({ "title": "Harbour" })).await.0, 200);
+    assert_eq!(mercury.post(&format!("{path}/actions-to-tasks"), Value::Null).await["createdCount"], 0);
+    assert_eq!(mercury.ask(Method::PATCH, &format!("/api/tasks/{task}"), json!({ "status": "done" })).await.0, 200);
+    let actions = mercury.vault().meeting(id(&meeting)).unwrap().action_items;
+    assert_eq!(actions.iter().map(|a| (a.text.as_str(), a.done)).collect::<Vec<_>>(), [("Call the yard", true), ("Pay the fee", false)]);
+}
+
+#[tokio::test]
+async fn a_recording_makes_one_note_however_often_it_is_finished() {
+    let mercury = Mercury::open().await;
+    let body = json!({ "title": "Yard", "transcript": "You: Hello", "recording": "rec-1" });
+    let first = mercury.post("/api/meetings", body.clone()).await;
+    let again = mercury.post("/api/meetings", body).await;
+    assert_eq!(id(&first["meeting"]), id(&again["meeting"]));
+    assert_eq!(mercury.get("/api/meetings").await["meetings"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn today_is_the_day_in_the_chosen_time_zone() {
+    let mercury = Mercury::open().await;
+    let day = chrono::NaiveDate::from_ymd_opt(2001, 5, 4).unwrap();
+    assert!(mercury.state.chosen_day.set(Box::new(move || Some(day))).is_ok());
+    mercury.post("/api/tasks", json!({ "title": "Call", "due": "2001-05-04" })).await;
+    let alerts = mercury.get("/api/alerts").await.to_string();
+    assert!(alerts.contains("Due today"), "{alerts}");
+    assert!(mercury.get("/api/overview").await["insights"]["insights"].to_string().contains("Due today"));
+    let asked = mercury.post("/api/agent/ask", json!({ "prompt": "Remind me to ring tomorrow" })).await;
+    assert!(asked.to_string().contains("2001-05-05"), "{asked}");
+}

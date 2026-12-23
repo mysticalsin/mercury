@@ -374,7 +374,17 @@ fn write_progress(vault: &WorkspaceVault, id: &str, progress: &Progress) -> Resu
 
 /// The notes that came from one app or account, by their reference there.
 fn copies_of(vault: &WorkspaceVault, id: &str) -> HashMap<String, NoteItem> {
-    vault.load_notes().into_iter().filter(|n| n.source_app.as_deref() == Some(id)).filter_map(|n| Some((n.source_ref.clone()?, n))).collect()
+    let mut notes: Vec<NoteItem> = vault.load_notes().into_iter().filter(|n| n.source_app.as_deref() == Some(id)).collect();
+    // A file copied in the Finder names the same item. The one with the shorter name is Mercury's,
+    // which is also how the two are told apart by their ids.
+    notes.sort_by_key(|n| (n.path.rsplit('/').next().map_or(0, str::len), n.path.clone()));
+    let mut copies = HashMap::new();
+    for note in notes {
+        if let Some(reference) = note.source_ref.clone() {
+            copies.entry(reference).or_insert(note);
+        }
+    }
+    copies
 }
 
 /// What a locked copy keeps of the app's own name for it, which may hold the title.
@@ -577,6 +587,14 @@ fn run(vault: &WorkspaceVault, config: &ConnectorConfig) -> Result<SyncConnector
             report.unchanged += 1;
             continue;
         }
+        // Its copy was made here or elsewhere and is gone: the person removed it. It stays so.
+        // The new stamp is not noted, and the source is listed again next time, so that a copy
+        // restored from the trash is brought up to date.
+        if !unreadable && seen.is_some_and(|s| s.copied) && copy_of(&copies, reference).is_none() {
+            complete = false;
+            report.unchanged += 1;
+            continue;
+        }
         let text = match source.read(reference) {
             Ok(Some(text)) => text,
             Ok(None) => {
@@ -663,7 +681,13 @@ pub fn save_account_items(vault: &WorkspaceVault, id: &str, name: &str, items: V
             report.unchanged += 1;
             continue;
         }
-        let away = unreadable && progress.items.get(&reference).is_some_and(|s| s.copied);
+        let copied = progress.items.get(&reference).is_some_and(|s| s.copied);
+        // As in `run`: a copy the person removed is not made again.
+        if copied && !unreadable && copy_of(&copies, &reference).is_none() {
+            report.unchanged += 1;
+            continue;
+        }
+        let away = unreadable && copied;
         match save(vault, id, &reference, text, copy_of(&copies, &reference), away) {
             Ok(change) => {
                 match change {

@@ -5,9 +5,11 @@ use std::sync::LazyLock;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use chrono::NaiveDate;
+use chrono_tz::Tz;
 use image::{ImageFormat, ImageReader};
 use regex::Regex;
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -277,6 +279,14 @@ pub fn personal(ctx: &Ctx) -> Result<Map<String, Value>> {
     Ok(out)
 }
 
+/// The day it is in the time zone this person chose. `None` when they left it to the computer.
+pub fn chosen_day(db: &Connection, address: &str) -> Result<Option<NaiveDate>> {
+    let prefs: String = db.query_row("SELECT prefs FROM accounts WHERE address=?", [address], |r| r.get(0))?;
+    let prefs: Value = serde_json::from_str(&prefs)?;
+    let zone: Option<Tz> = prefs["zone"].as_str().and_then(|zone| zone.parse().ok());
+    Ok(zone.map(|zone| chrono::Utc::now().with_timezone(&zone).date_naive()))
+}
+
 pub fn member(ctx: &Ctx) -> Result<Map<String, Value>> {
     complete(MEMBER, ctx.prefs.clone())
 }
@@ -425,3 +435,21 @@ pub static MODULE: Module = Module {
     }],
     ..Module::NONE
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_day_is_the_one_in_the_chosen_zone() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE accounts(address TEXT, prefs TEXT); INSERT INTO accounts VALUES
+             ('east', '{\"zone\":\"Pacific/Kiritimati\"}'), ('west', '{\"zone\":\"Etc/GMT+12\"}'), ('none', '{}');",
+        )
+        .unwrap();
+        // The two zones are a whole day apart at every moment.
+        assert!(chosen_day(&db, "east").unwrap() > chosen_day(&db, "west").unwrap());
+        assert_eq!(chosen_day(&db, "none").unwrap(), None);
+    }
+}

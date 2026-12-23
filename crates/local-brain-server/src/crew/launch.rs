@@ -210,6 +210,9 @@ impl Mercury {
             tracing::warn!("Runs that read locked notes could not be checked: {why}");
         }
         let _ = vault.note_locks.set(Box::new(tell));
+        // "Today" goes by the time zone chosen in the settings.
+        let store = state.store.clone();
+        let _ = vault.chosen_day.set(Box::new(move || store.read(|db| crew_core::settings::chosen_day(db, workspaces::LOCAL)).ok().flatten()));
         let providers = Providers::new({
             let vault = vault.clone();
             move || vault.opened_registry().map(|(open, registry)| (Some(vault_id(open.root())), registry))

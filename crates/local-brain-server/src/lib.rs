@@ -66,8 +66,11 @@ pub struct AppState {
     pub voice: Arc<voice::Voice>,
     /// What else has to happen after a note was locked or unlocked.
     pub(crate) note_locks: Arc<OnceLock<NoteLocks>>,
+    /// The day in the time zone the person chose. Unset, or `None`, goes by this computer's.
+    pub(crate) chosen_day: Arc<OnceLock<ChosenDay>>,
 }
 
+pub(crate) type ChosenDay = Box<dyn Fn() -> Option<chrono::NaiveDate> + Send + Sync>;
 pub(crate) type NoteLocks = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
 
 impl AppState {
@@ -81,6 +84,7 @@ impl AppState {
             clock: Arc::new(Once::new()),
             voice: voice::Voice::open(voice_routes::folder()),
             note_locks: Arc::default(),
+            chosen_day: Arc::default(),
         }
     }
 
@@ -90,6 +94,12 @@ impl AppState {
 
     pub(crate) fn current_vault(&self) -> WorkspaceVault {
         self.vault.read().expect("vault lock").clone()
+    }
+
+    /// The same vault with the person's day. It reads their settings, so not on a thread that
+    /// answers requests.
+    fn dated(&self, vault: WorkspaceVault) -> WorkspaceVault {
+        vault.on_day(self.chosen_day.get().and_then(|day| day()))
     }
 
     /// The model providers of the open workspace. Everything that uses a model shares this one.
@@ -108,7 +118,7 @@ impl AppState {
     /// [`AppState::opened_registry`], away from the threads that answer requests.
     pub(crate) async fn opened(&self) -> Result<(WorkspaceVault, Arc<Registry>), String> {
         let app = self.clone();
-        let opened = tokio::task::spawn_blocking(move || app.opened_registry()).await;
+        let opened = tokio::task::spawn_blocking(move || app.opened_registry().map(|(vault, registry)| (app.dated(vault), registry))).await;
         opened.unwrap_or_else(|_| Err("Mercury could not open the model providers.".into()))
     }
 
@@ -126,8 +136,8 @@ impl AppState {
 
     /// Works on the vault's files away from the threads that answer requests.
     pub(crate) async fn work<T: Send + 'static>(&self, work: impl FnOnce(&WorkspaceVault) -> Result<T, Fault> + Send + 'static) -> Result<T, Fault> {
-        let vault = self.current_vault();
-        let done = tokio::task::spawn_blocking(move || work(&vault)).await;
+        let (app, vault) = (self.clone(), self.current_vault());
+        let done = tokio::task::spawn_blocking(move || work(&app.dated(vault))).await;
         done.unwrap_or_else(|_| Err(Fault::new(StatusCode::INTERNAL_SERVER_ERROR, "Mercury could not finish this because of an error of its own.")))
     }
 
@@ -239,7 +249,7 @@ fn take_over(open: &RwLock<WorkspaceVault>, vault: WorkspaceVault, remember: imp
 async fn api_switch_vault(State(st): State<AppState>, Json(req): Json<SwitchVaultReq>) -> Answer {
     let app = st.clone();
     let overview = st
-        .work(move |_| {
+        .work(move |old| {
             let path = req.path.trim();
             let path = match path.strip_prefix("~/").and_then(|rest| Some(directories::UserDirs::new()?.home_dir().join(rest))) {
                 Some(path) => path,
@@ -253,7 +263,7 @@ async fn api_switch_vault(State(st): State<AppState>, Json(req): Json<SwitchVaul
             workspace_core::state::keep_apart(&path).map_err(|why| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, why))?;
             crew::launch::workspace_file(&path).map_err(|error| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, error.message))?;
             let vault = WorkspaceVault::open_or_init(&path, req.name.as_deref().unwrap_or("Mercury"))?;
-            let overview = overview(&vault);
+            let overview = overview(&vault.on_day(Some(old.today())));
             // Locks that arrived from another computer are recorded while their vault is still open.
             if let Err(why) = app.note_locks_changed() {
                 tracing::warn!("Before a switch of vaults: {why}");

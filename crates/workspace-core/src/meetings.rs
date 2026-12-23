@@ -161,6 +161,9 @@ pub struct CreateMeetingInput {
     pub duration_minutes: Option<u32>,
     #[serde(default)]
     pub date: Option<String>,
+    /// The recording this note is made from.
+    #[serde(default)]
+    pub recording: Option<String>,
 }
 
 pub fn analyze_transcript(title: &str, raw_transcript: &str, explicit_attendees: &[String]) -> TranscriptFacts {
@@ -677,6 +680,7 @@ Risk: The legal review could slip.
             department: Some("Sales".into()),
             duration_minutes: None,
             date: Some("2026-12-20".into()),
+            recording: None,
         }
     }
 

@@ -45,7 +45,9 @@ impl WorkspaceVault {
         let inline = extract_inline_tags(&body);
         if title != hidden.title {
             // Links to the old title keep working once the lock is taken off.
-            let used = self.load_notes().iter().any(|n| n.outgoing_links.iter().any(|l| link_name(l).eq_ignore_ascii_case(&hidden.title)));
+            let named = |l: &str| link_name(l).eq_ignore_ascii_case(&hidden.title);
+            let used = self.load_notes().iter().any(|n| n.outgoing_links.iter().any(|l| named(l)))
+                || self.load_tasks().iter().any(|t| t.source.as_deref().is_some_and(named));
             hidden.aliases.retain(|a| !a.eq_ignore_ascii_case(&title));
             if used && !hidden.aliases.iter().any(|a| a.eq_ignore_ascii_case(&hidden.title)) {
                 hidden.aliases.push(hidden.title.clone());

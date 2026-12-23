@@ -18,6 +18,7 @@ pub mod insights;
 pub mod links;
 mod lock;
 pub mod meetings;
+mod names;
 mod places;
 pub mod privacy;
 pub mod search;
@@ -33,7 +34,7 @@ use serde::{Deserialize, Serialize};
 
 pub use alerts::{
     AlertEvalContext, AlertPreferences, AlertsPersistedState, OnboardingState, ProactiveAlert, ProactiveAlertsPayload,
-    dismiss_alert, evaluate_proactive_alerts, load_alerts_state, load_onboarding_state, restore_dismissed_alerts,
+    dismiss_alert, evaluate_proactive_alerts, evaluate_proactive_alerts_on, load_alerts_state, load_onboarding_state, restore_dismissed_alerts,
     save_onboarding_state, snooze_alert, update_alert_preferences,
 };
 pub use connectors::{
@@ -66,6 +67,7 @@ pub use hindsight::{
     HindsightMentalModel, HindsightObservation, HindsightStats, OntologyLabelGroup, OntologyLabelValue, OntologyLabelsConfig,
     build_hindsight_graph, load_ontology_labels, run_hindsight_reflect, save_ontology_labels,
 };
+pub use names::NoteNames;
 pub use insights::{DailyBrief, ProactiveInsight, generate_proactive_insights};
 pub use links::{UnlinkedMention, extract_inline_tags, extract_wikilinks, find_unlinked_mentions, link_first_mention};
 pub use meetings::{

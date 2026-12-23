@@ -70,7 +70,7 @@ pub fn generate_proactive_insights(
     brief_on(Local::now().date_naive(), notes, tasks, meetings, unlinked, connected)
 }
 
-fn brief_on(today: NaiveDate, notes: &[NoteItem], tasks: &[TaskItem], meetings: &[MeetingRecord], unlinked: &[MentionRecord], connected: bool) -> DailyBrief {
+pub(crate) fn brief_on(today: NaiveDate, notes: &[NoteItem], tasks: &[TaskItem], meetings: &[MeetingRecord], unlinked: &[MentionRecord], connected: bool) -> DailyBrief {
     let mut insights = Vec::new();
     let card = |id: String, kind: &str, urgency: &str, title: String, detail: String, action: &str, tab: &str, item: &str| ProactiveInsight {
         id,

@@ -206,7 +206,7 @@ async fn private_lines_stay_and_the_rest_is_sent_as_the_bridge_expects() {
     let receipt = &status.recent_pushes[0];
     assert_eq!((status.recent_pushes.len(), receipt.target_label.as_str(), receipt.route.as_str(), receipt.excluded_private_count, receipt.created_objects_count), (1, "Sailing", "review_queue", 2, 1));
 
-    let meeting = CreateMeetingInput { title: "Crew".into(), transcript: "Decision: buy the mast.".into(), attendees: vec![], department: None, duration_minutes: None, date: None };
+    let meeting = CreateMeetingInput { title: "Crew".into(), transcript: "Decision: buy the mast.".into(), attendees: vec![], department: None, duration_minutes: None, date: None, recording: None };
     let meeting = mercury.vault().create_meeting(meeting).unwrap();
     mercury.post("/api/enterprise/push", json!({ "meetingId": meeting.id, "targetBrainId": "c_dock" })).await;
     let (_, body) = department.seen.lock().unwrap().last().unwrap().clone();

@@ -220,6 +220,8 @@ async function finish(mine: Session, meeting: Meeting) {
       department: form("department") || undefined,
       durationMinutes: Math.max(1, Math.round(meeting.recorded / 60_000)),
       date: day,
+      // If this window closes before the recording is deleted, finishing it again finds this note.
+      recording: meeting.id,
     });
     if (mine.here) for (const key of ["title", "department", "attendees"]) keep(`meeting.${key}`, "", mine.folder);
     await speech.deleteMeeting(mine.id).catch(() => {});
