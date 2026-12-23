@@ -40,6 +40,8 @@ pub struct Script {
     pub requests: Mutex<Vec<ChatRequest>>,
     pub without_tools: AtomicBool,
     pub blind: AtomicBool,
+    /// Runs once when a stretch of work begins, before an approved call is made.
+    pub meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 pub fn turn(text: &str) -> Turn {
@@ -62,6 +64,10 @@ impl Provider for Script {
         Ok(!self.blind.load(Ordering::Relaxed))
     }
     async fn can_use_tools(&self, _: &str) -> std::result::Result<bool, EngineError> {
+        let meanwhile = self.meanwhile.lock().unwrap().take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
         Ok(!self.without_tools.load(Ordering::Relaxed))
     }
     async fn models(&self) -> std::result::Result<Vec<ModelInfo>, EngineError> {

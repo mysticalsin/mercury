@@ -440,7 +440,11 @@ impl Listener {
                     reading.push(tokio::time::timeout(Duration::from_secs(10), request_target(stream)));
                     continue;
                 }
-                Some(Ok(Some(found))) = reading.next() => found,
+                // One that closed or said nothing is dropped, and the others are still read.
+                Some(done) = reading.next() => match done {
+                    Ok(Some(found)) => found,
+                    _ => continue,
+                },
                 else => {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
@@ -719,4 +723,31 @@ pub fn documented(endpoints: &Endpoints, values: &Values) -> Result<Server> {
         auth: vec!["client_secret_post".into()],
         ..Server::default()
     })
+}
+
+#[cfg(test)]
+mod listener_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_connection_that_says_nothing_does_not_lose_the_callback() {
+        let listener = Listener::open(None).await.unwrap();
+        let url = Url::parse(&listener.redirect).unwrap();
+        let address = ("127.0.0.1", url.port().unwrap());
+        let browser = async {
+            let pause = || tokio::time::sleep(Duration::from_millis(100));
+            let mut real = TcpStream::connect(address).await.unwrap();
+            pause().await;
+            // Opened ahead of time by the browser and closed unused.
+            drop(TcpStream::connect(address).await.unwrap());
+            pause().await;
+            let request = format!("GET {}?state=s&code=abc HTTP/1.1\r\nHost: x\r\n\r\n", url.path());
+            real.write_all(request.as_bytes()).await.unwrap();
+            real
+        };
+        let server = Server::default();
+        let waiting = tokio::time::timeout(Duration::from_secs(3), listener.code("s", &server));
+        let (code, _open) = tokio::join!(waiting, browser);
+        assert_eq!(code.expect("the callback was never read").unwrap(), "abc");
+    }
 }

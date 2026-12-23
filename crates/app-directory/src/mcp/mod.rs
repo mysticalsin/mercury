@@ -381,10 +381,16 @@ impl Client {
 
     /// Ends the session or stops the program.
     pub async fn close(&self) {
-        let era = self.era.lock().await.take();
         match &self.transport {
-            Transport::Remote(remote) => remote.close(era).await,
-            Transport::Stdio(stdio) => stdio.stop().await,
+            Transport::Remote(remote) => remote.close(self.era.lock().await.take()).await,
+            Transport::Stdio(stdio) => stdio.stop(Duration::from_secs(3)).await,
+        }
+    }
+
+    /// Ends a program at once, for one that must not run any longer.
+    pub async fn kill(&self) {
+        if let Transport::Stdio(stdio) = &self.transport {
+            stdio.stop(Duration::ZERO).await;
         }
     }
 }
@@ -591,4 +597,27 @@ fn outcome(http: u16, mut answer: Value) -> Outcome {
         };
     }
     Outcome::Result(answer["result"].take())
+}
+
+#[cfg(all(test, unix))]
+mod closed_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_closed_client_does_not_start_its_program_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("pid");
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/program.sh");
+        let command = Command {
+            program: "/bin/sh".into(),
+            args: vec![script.into(), note.display().to_string(), dir.path().join("calls").display().to_string()],
+            env: Default::default(),
+        };
+        let client = Client::command("Mercury", command, crate::http::WORK);
+        client.tools().await.unwrap();
+        client.close().await;
+        std::fs::remove_file(&note).unwrap();
+        assert!(client.tools().await.is_err());
+        assert!(!note.exists(), "the program was started again");
+    }
 }

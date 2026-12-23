@@ -172,9 +172,14 @@ fn connect_apps(db: &std::path::Path, config: &Config) -> Result<()> {
         return Ok(());
     }
     let root = db.parent().map(PathBuf::from).unwrap_or_default();
-    let privacy = config.vault.clone().unwrap_or_else(|| root.clone());
+    let (notebook, vault) = (config.notebook.clone(), config.vault.clone().unwrap_or_else(|| root.clone()));
     // The same reading of the privacy setting as for models: anything but "cloud enabled" is strict.
-    let strict = move || workspace_core::privacy::load_privacy_settings(&privacy).model_mode != "cloud_enabled";
+    let strict = move || {
+        // The vault that is open now, which a switch changes.
+        let open = notebook.as_ref().map(|open| open.read().expect("vault lock").root().to_path_buf());
+        let privacy = open.as_deref().unwrap_or(&vault);
+        workspace_core::privacy::load_privacy_settings(privacy).model_mode != "cloud_enabled"
+    };
     let hub = Hub::open(app_directory::Settings::new(root, strict))?;
     let _ = config.apps.set(hub);
     Ok(())

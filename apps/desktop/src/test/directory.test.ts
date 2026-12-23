@@ -45,7 +45,7 @@ const detail = () => ({
   connection, agents: [] as string[], problem: null,
   tools: [
     { name: "ledger__look", tool: "look", description: "<img src=x onerror=alert(1)>", risk: "read", on: true, state: null },
-    { name: "ledger__pay", tool: "pay", description: "Pays", risk: "high", on: true, state: "changed" },
+    { name: "ledger__pay", tool: "pay", description: "Pays", risk: "high", on: true, state: "changed", pin: "p2" },
   ],
 });
 
@@ -143,7 +143,7 @@ it("connects with a key, then shows the tools and which agents may use them", as
   await waitFor(() => expect(posted().at(-1)).toEqual(["connections/c1/tools", { name: "ledger__look", on: false }]));
   await waitFor(() => expect(dialog().getByRole("button", { name: "Accept pay" })).toBeEnabled());
   fireEvent.click(dialog().getByRole("button", { name: "Accept pay" }));
-  await waitFor(() => expect(posted().at(-1)).toEqual(["connections/c1/tools", { name: "ledger__pay", on: true }]));
+  await waitFor(() => expect(posted().at(-1)).toEqual(["connections/c1/tools", { name: "ledger__pay", on: true, pin: "p2" }]));
 });
 
 it("disconnects only after a yes", async () => {
@@ -192,4 +192,37 @@ it("offers a retry when the connections cannot be read", async () => {
   paint();
   await screen.findByText("Connections could not be read");
   expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+});
+
+it("shows the tool again when it changed before it was accepted", async () => {
+  connections = [connection];
+  let reads = 0;
+  server.api.mockImplementation(async (path: string, body?: unknown) => {
+    if (path === "connections/c1/tools") throw Object.assign(new Error("This tool changed since it was shown. Look at it again."), { status: 409 });
+    if (path === "connections/c1") reads += 1;
+    return structuredClone(answer(path, body));
+  });
+  await opened();
+  fireEvent.click(screen.getByRole("button", { name: "Ledger: Connected" }));
+  await waitFor(() => expect(dialog().getByRole("button", { name: "Accept pay" })).toBeEnabled());
+  fireEvent.click(dialog().getByRole("button", { name: "Accept pay" }));
+  await screen.findByText("This tool changed since it was shown. Look at it again.");
+  expect(reads).toBe(2);
+});
+
+it("removes a damaged connection after a yes", async () => {
+  let damaged = ["x1"];
+  server.api.mockImplementation(async (path: string, body?: unknown) => {
+    if (path === "connections/x1/disconnect") {
+      damaged = [];
+      return { revoked: false, manage: null };
+    }
+    if (path === "connections") return { connections, pending, damaged, onDeviceOnly: false };
+    return structuredClone(answer(path, body));
+  });
+  await opened();
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  await waitFor(() => expect(dialog().getByText(/Remove the access at the vendor too/)).toBeInTheDocument());
+  fireEvent.submit(dialog().getByRole("button", { name: "Remove" }).closest("form")!);
+  await waitFor(() => expect(screen.queryByText("Damaged connection")).toBeNull());
 });

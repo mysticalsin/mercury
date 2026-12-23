@@ -5,7 +5,7 @@
 //! restart. It makes exactly the call that was shown.
 
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use agent_engine::{ASK_USER, RunEvent, Risk, ToolCall, ToolHost, ToolReply, ToolSpec, Transcript, Verdict, ask_user_tool};
 use futures::future::BoxFuture;
@@ -79,9 +79,9 @@ pub fn ask_approval(ctx: &Ctx, job: &mut Entry, call: &ToolCall, system: &str, t
     let agent = ctx.get(job.text("agent"), "agent")?;
     let tool = offered(ctx, job, &agent)?.into_iter().find(|tool| tool.spec.name == call.name);
     let tool = tool.ok_or_else(|| Error::new(422, "This tool is no longer available to the agent."))?;
-    let label = tool.label;
     // The yes holds for this definition of the tool only.
-    job.set("modelCall", json!({"id": call.id, "name": call.name, "pin": apps::pin(&tool.spec)}));
+    job.set("modelCall", json!({"id": call.id, "name": call.name, "pin": apps::approval(&tool)}));
+    let label = tool.label;
     job.set("proposal", json!({"tool": call.name, "name": label, "text": written(&call.input)}));
     keep(job, system, transcript);
     waiting(ctx, job, "approval", &format!("Allow {}?", label.to_lowercase()))?;
@@ -117,18 +117,21 @@ fn resume(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     let saved = serde_json::from_value(job.remove("run"));
     let Saved { system, transcript } = saved.map_err(|_| Error::new(422, jobs::UNSUPPORTED))?;
     let call = transcript.pending.first().ok_or_else(|| Error::new(422, jobs::UNSUPPORTED))?;
+    let mut approved = None;
     let decision = if call.name == ASK_USER {
         Decision::Answer(call.id.clone(), job.text("answer").into())
     } else {
         let shown = job.get("modelCall")["id"] == call.id.as_str();
         valid(shown && job.text("decision") == "approved", "Approval required.")?;
         let now = offered(ctx, job, &scope.agent)?.into_iter().find(|tool| tool.spec.name == call.name);
-        if now.is_some_and(|tool| job.get("modelCall")["pin"].as_str().is_some_and(|seen| seen != apps::pin(&tool.spec))) {
+        let seen = job.get("modelCall")["pin"].as_str().map(str::to_owned);
+        if now.zip(seen.as_ref()).is_some_and(|(tool, seen)| *seen != apps::approval(&tool)) {
             job.remove("modelCall");
             job.set("decision", "").set("phase", "plan");
             let call = call.clone();
             return ask_approval(ctx, job, &call, &system, transcript);
         }
+        approved = seen;
         Decision::Approve(call.id.clone())
     };
     // The next call needs a decision of its own.
@@ -136,7 +139,11 @@ fn resume(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     // A later question starts a deadline of its own, or none.
     job.remove("askUntil");
     job.set("proposal", Value::Null).set("decision", "").set("phase", "plan");
-    model_run::ask(ctx, job, &scope, system, transcript, Some(decision))
+    let mut next = model_run::ask(ctx, job, &scope, system, transcript, Some(decision))?;
+    if let Next::Model(ask) = &mut next {
+        ask.approved = approved;
+    }
+    Ok(next)
 }
 
 /// Gives the engine the tools of one job.
@@ -148,6 +155,8 @@ pub struct Host {
     pub job: String,
     pub tools: Vec<ToolSpec>,
     pub cancel: CancellationToken,
+    /// The call the person said yes to, with the definition they saw. Spent on first use.
+    pub approved: Arc<Mutex<Option<(String, String)>>>,
 }
 
 impl Host {
@@ -170,6 +179,10 @@ impl Host {
 
     async fn make(&self, call: &ToolCall) -> Result<ToolReply> {
         let tool = self.find(&call.name).await?;
+        let approved = self.approved.lock().unwrap_or_else(|held| held.into_inner()).take_if(|(id, _)| *id == call.id);
+        if approved.is_some_and(|(_, seen)| seen != apps::approval(&tool)) {
+            return Err(Error::new(409, apps::CHANGED));
+        }
         let agent = self.with_job(|_, _, scope| Ok(scope.agent.id.clone())).await?;
         let context = ToolContext {
             store: self.store.clone(),

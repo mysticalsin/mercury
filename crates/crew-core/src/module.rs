@@ -134,6 +134,8 @@ pub struct Tool {
     pub spec: ToolSpec,
     /// Shown in the step list, for example `Brain` or `GitHub`.
     pub label: String,
+    /// What an approval holds for beyond the definition, such as a connection and its sign-in.
+    pub bound: String,
     pub run: ToolRun,
 }
 
@@ -146,6 +148,7 @@ impl Tool {
         Self {
             spec: ToolSpec { name: name.into(), description: description.into(), input_schema, risk },
             label: label.into(),
+            bound: String::new(),
             run: Arc::new(move |ctx, input| Box::pin(run(ctx, input))),
         }
     }

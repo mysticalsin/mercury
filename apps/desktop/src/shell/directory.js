@@ -55,11 +55,19 @@ function appRows(){
   return found.map(a=>setting(a.name,a.category,open(connected.connections.some(c=>c.app===a.name)?'Add another':'Connect','app-page',a.name))).join('')
 }
 
+/** A record that can no longer be read can only be removed. */
+const damagedRow=id=>setting('Damaged connection','Its settings can’t be read. Remove it and connect again.',
+  button('Remove','conn-remove',id,'quiet danger'),'','Plug')
+on('conn-remove',id=>confirmAction('Remove the damaged connection?','What this computer keeps about it is deleted. Remove the access at the vendor too.','Remove',async()=>{
+  await api(`connections/${id}/disconnect`,{})
+  await reload()
+},true))
+
 export function appDirectory(){
   if(!connected&&!failure)load()
   if(failure)return block('Apps',setting('Connections could not be read',failure,button('Retry','apps-retry','','btn')))
   if(!connected)return block('Apps',setting('Reading your connections…',''))
-  const rows=connected.connections.map(row).join('')+connected.pending.map(pendingRow).join('')
+  const rows=connected.connections.map(row).join('')+connected.pending.map(pendingRow).join('')+(connected.damaged||[]).map(damagedRow).join('')
   return block('Apps',
     (connected.onDeviceOnly?setting('On-device only',offText,open('Open','go','mind/connections/models',true),'','Shield'):'')+
     (rows||setting('No app yet','Connect one below. No agent can use it until you allow that agent.'))+
@@ -239,13 +247,19 @@ async function change(el,path,body){
     const next=data.tools?data:await api('connections/'+id)
     if(box.isConnected)connectionPage(next,el.dataset.focus)
     draw()
+  }catch(error){
+    // It changed since it was shown, so it is shown again before anyone accepts it.
+    if(error.status===409&&box.isConnected)connectionPage(await api('connections/'+id),el.dataset.focus)
+    throw error
   }finally{
     box.removeAttribute('aria-busy')
     el.disabled=false
   }
 }
-on('conn-tool',(name,el)=>change(el,'tools',{name,on:el.getAttribute('aria-checked')!=='true'}))
-on('conn-accept',(name,el)=>change(el,'tools',{name,on:true}))
+/** Switching a tool on accepts the definition on the page, and no other. */
+const switched=(el,name,isOn)=>change(el,'tools',{name,on:isOn,...(isOn&&{pin:shown.tools.find(t=>t.name===name)?.pin})})
+on('conn-tool',(name,el)=>switched(el,name,el.getAttribute('aria-checked')!=='true'))
+on('conn-accept',(name,el)=>switched(el,name,true))
 on('conn-agent',(agent,el)=>change(el,'agents',{workspace:s.ws.id,agent,allowed:el.getAttribute('aria-checked')!=='true'}))
 on('conn-check',(_,el)=>change(el,'check',{}))
 on('conn-again',()=>{

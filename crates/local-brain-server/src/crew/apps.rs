@@ -135,11 +135,13 @@ async fn check(State(state): State<CrewState>, Path(id): Path<String>) -> Reply 
 struct Switch {
     name: String,
     on: bool,
+    /// Of the definition shown, to switch a tool on.
+    pin: Option<String>,
 }
 
 async fn set_tool(State(state): State<CrewState>, Path(id): Path<String>, Body(p): Body<Switch>) -> Reply {
     let hub = hub(&state).await?;
-    state.run(move |s| hub.set_tool(&s.actor, &id, &p.name, p.on).map(Json)).await
+    state.run(move |s| hub.set_tool(&s.actor, &id, &p.name, p.on, p.pin.as_deref()).map(Json)).await
 }
 
 #[derive(Deserialize)]

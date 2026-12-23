@@ -929,3 +929,50 @@ async fn a_token_does_not_follow_an_address_edited_in_the_record() {
     assert!(why.contains("changed outside Mercury"), "{why}");
     assert!(other.mock().seen.is_empty());
 }
+
+/// A wrapper whose helper does not notice that its input ended.
+#[cfg(unix)]
+async fn wrapped(apps: &Arc<Apps>, note: &std::path::Path) -> (Connection, String) {
+    let script = format!("sleep 30 & echo $! > '{}'; exec \"$@\"", note.display());
+    let exe = std::env::current_exe().unwrap();
+    let args: Vec<String> = ["-c", &script, "sh", exe.to_str().unwrap(), "--exact", "local_server", "--nocapture", "--test-threads=1"]
+        .map(String::from)
+        .to_vec();
+    let connection = apps
+        .add_command("me", "Files", "/bin/sh", &args, &values(&[("LOCAL_SERVER", "modern")]))
+        .await
+        .unwrap();
+    let helper = std::fs::read_to_string(note).unwrap().trim().to_string();
+    assert!(running(&helper));
+    (connection, helper)
+}
+
+#[cfg(unix)]
+fn running(pid: &str) -> bool {
+    std::process::Command::new("kill").args(["-0", pid]).output().unwrap().status.success()
+}
+
+#[cfg(unix)]
+async fn ends(pid: &str) -> bool {
+    for _ in 0..100 {
+        if !running(pid) {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    false
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn disconnect_and_exit_end_everything_a_program_started() {
+    let vendor = Vendor::start(Era::Modern).await;
+    let dir = tempfile::tempdir().unwrap();
+    let apps = vendor.apps(dir.path());
+    let (connection, helper) = wrapped(&apps, &dir.path().join("first")).await;
+    apps.disconnect("me", &connection.id).await.unwrap();
+    assert!(ends(&helper).await, "disconnect left a helper running");
+    let (_, helper) = wrapped(&apps, &dir.path().join("second")).await;
+    drop(apps);
+    assert!(ends(&helper).await, "exit left a helper running");
+}

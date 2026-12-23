@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use agent_engine::{Risk, ToolSpec};
 use app_directory::directory::Values;
@@ -13,6 +15,7 @@ use app_directory::{Apps, Auth, Connection, Method, Place, Settings, Started, St
 use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 use workspace_core::defense::scan_prompt_threats;
@@ -25,8 +28,12 @@ use crate::{Ctx, Entry, Error, Result, require, valid};
 pub static MODULE: Module = Module { name: "apps", tools: Some(tools), ..Module::NONE };
 
 const DISCONNECTED: &str = "This app was disconnected. Nothing more is taken from it.";
-const CHANGED: &str = "This tool changed since it was offered, so it was not run. Ask for it again to review it.";
+pub(crate) const CHANGED: &str = "This tool changed since it was offered, so it was not run. Ask for it again to review it.";
 const GONE: &str = "This app is no longer available to this agent.";
+const UNKNOWN: &str = "The call was already sent, so its outcome is unknown. It may have taken effect. Check in \
+    the app before doing it again.";
+/// How often a running program is checked against On-device only.
+const WATCH: Duration = Duration::from_millis(500);
 
 /// What the owner decided about one connection, and the tool list they were shown.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -60,6 +67,7 @@ pub struct Hub {
     stops: Mutex<HashMap<String, CancellationToken>>,
     pending: Mutex<BTreeMap<String, Pending>>,
     on_device_only: Arc<dyn Fn() -> bool + Send + Sync>,
+    watch: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl std::fmt::Debug for Hub {
@@ -98,6 +106,31 @@ fn canonical(value: &Value) -> String {
 pub(crate) fn pin(spec: &ToolSpec) -> String {
     let whole = json!([spec.name, spec.description, canonical(&spec.input_schema), spec.risk]).to_string();
     digest(&SHA256, whole.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What the person says yes to: the definition, and whose it is.
+pub(crate) fn approval(tool: &Tool) -> String {
+    format!("{}{}", pin(&tool.spec), tool.bound)
+}
+
+/// One connection at one address with one sign-in.
+fn bound(connection: &Connection) -> String {
+    let whole = json!([connection.id, connection.place, connection.generation]).to_string();
+    digest(&SHA256, whole.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The name, with what tells it apart when the person has two of them.
+fn titled(connection: &Connection, all: &[Connection]) -> String {
+    let twice = all.iter().filter(|other| other.name == connection.name).count() > 1;
+    if !twice {
+        return connection.name.clone();
+    }
+    let which = match (&connection.account, &connection.place) {
+        (Some(account), _) => screened(&clip(account, 60), &mut 0),
+        (None, Place::Server { url, .. }) => url.clone(),
+        _ => connection.handle.clone(),
+    };
+    format!("{} ({which})", connection.name)
 }
 
 /// The name without the connection's prefix.
@@ -168,7 +201,27 @@ impl Hub {
             stops: Mutex::default(),
             pending: Mutex::default(),
             on_device_only,
+            watch: Mutex::default(),
         }))
+    }
+
+    /// Ends running programs as soon as On-device only is on, also after a switch of vaults. Started
+    /// by whoever may start a program, so it always has a runtime.
+    fn watch(&self) {
+        let mut watch = lock(&self.watch);
+        if watch.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        let (apps, strict) = (Arc::downgrade(&self.apps), self.on_device_only.clone());
+        *watch = Some(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(WATCH).await;
+                let Some(apps) = apps.upgrade() else { return };
+                if strict() {
+                    apps.stop_programs().await;
+                }
+            }
+        }));
     }
 
     fn change(&self, id: &str, edit: impl FnOnce(&mut Kept)) -> Result<()> {
@@ -227,6 +280,7 @@ impl Hub {
     /// Reads the tool list now and remembers it.
     async fn look(&self, owner: &str, id: &str) -> Result<Vec<ToolSpec>> {
         self.open_to(&self.get(owner, id)?)?;
+        self.watch();
         let tools = self.apps.fresh_tools(owner, id).await.map_err(refusal)?;
         // Not kept when it was disconnected meanwhile.
         self.get(owner, id)?;
@@ -286,7 +340,8 @@ impl Hub {
             .filter(|(_, p)| p.owner == owner)
             .map(|(id, p)| json!({"id": id, "name": p.name, "url": p.url}))
             .collect();
-        json!({"connections": connections, "pending": pending, "onDeviceOnly": (self.on_device_only)()})
+        json!({"connections": connections, "pending": pending, "damaged": self.apps.unreadable(owner),
+            "onDeviceOnly": (self.on_device_only)()})
     }
 
     async fn started(&self, owner: &str, name: &str, started: Started) -> Result<Value> {
@@ -328,6 +383,7 @@ impl Hub {
         if (self.on_device_only)() {
             return Err(refusal(app_directory::Error::OnDeviceOnly(name.into())));
         }
+        self.watch();
         let added = self.apps.add_command(owner, name, program, args, env).await.map_err(refusal)?;
         self.started(owner, name, Started::Connected(Box::new(added))).await
     }
@@ -359,12 +415,14 @@ impl Hub {
     pub async fn reconnect(&self, owner: &str, id: &str, values: &Values) -> Result<Value> {
         let connection = self.get(owner, id)?;
         self.open_to(&connection)?;
+        self.watch();
         let started = self.apps.reconnect(owner, id, values).await.map_err(refusal)?;
         self.started(owner, &connection.name, started).await
     }
 
     pub async fn check(&self, owner: &str, id: &str) -> Result<Value> {
         self.open_to(&self.get(owner, id)?)?;
+        self.watch();
         let connection = self.apps.check(owner, id).await.map_err(refusal)?;
         Ok(json!({"connection": self.view(&connection)}))
     }
@@ -385,19 +443,20 @@ impl Hub {
             .map(|spec| {
                 json!({"name": spec.name, "tool": short(&connection, &spec.name), "description": clean(&json!(spec.description)),
                     "risk": risk(&connection.place, &kept, spec), "on": !kept.off.contains(&spec.name), "state": state(&kept, spec),
-                    "undescribed": spec.description.trim().is_empty()})
+                    "undescribed": spec.description.trim().is_empty(), "pin": pin(spec)})
             })
             .collect();
         Ok(json!({"connection": self.view(&connection), "tools": tools, "agents": kept.agents, "problem": problem}))
     }
 
-    /// Switching a tool on also accepts its definition as it is now.
-    pub fn set_tool(&self, owner: &str, id: &str, name: &str, on: bool) -> Result<Value> {
+    /// Switching a tool on also accepts its definition, the one with the pin the person was shown.
+    pub fn set_tool(&self, owner: &str, id: &str, name: &str, on: bool, shown: Option<&str>) -> Result<Value> {
         self.get(owner, id)?;
         let kept = self.kept(id);
         let spec = kept.tools.iter().find(|spec| spec.name == name);
         let spec = spec.ok_or_else(|| Error::new(422, "This app has no such tool."))?;
         let seen = pin(spec);
+        require(!on || shown == Some(seen.as_str()), 409, "This tool changed since it was shown. Look at it again.")?;
         self.change(id, |kept| {
             if on {
                 kept.off.remove(name);
@@ -424,11 +483,16 @@ impl Hub {
 
     /// Stops running calls, ends the access at the vendor and deletes what is stored here.
     pub async fn disconnect(&self, owner: &str, id: &str) -> Result<Value> {
-        self.get(owner, id)?;
-        if let Some(stop) = lock(&self.stops).remove(id) {
-            stop.cancel();
+        if !self.apps.unreadable(owner).iter().any(|found| found == id) {
+            self.get(owner, id)?;
         }
-        let done = self.apps.disconnect(owner, id).await.map_err(refusal)?;
+        // Stays cancelled, so a call that starts now stops at once.
+        let stop = self.stop(id);
+        stop.cancel();
+        let done = self.apps.disconnect(owner, id).await.map_err(|error| {
+            lock(&self.stops).remove(id);
+            refusal(error)
+        })?;
         let mut all = lock(&self.kept);
         all.remove(id);
         self.save(&all)?;
@@ -442,9 +506,10 @@ impl Hub {
         for sign_in in waiting {
             let _ = self.cancel(owner, &sign_in).await;
         }
-        for connection in self.apps.list(owner) {
-            if let Err(error) = self.disconnect(owner, &connection.id).await {
-                tracing::error!("disconnecting {}: {error}", connection.id);
+        let listed = self.apps.list(owner).into_iter().map(|connection| connection.id);
+        for id in listed.chain(self.apps.unreadable(owner)) {
+            if let Err(error) = self.disconnect(owner, &id).await {
+                tracing::error!("disconnecting {id}: {error}");
             }
         }
     }
@@ -509,37 +574,72 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
         return Ok(vec![]);
     }
     let mut found = Vec::new();
+    let all = hub.apps.list(&ctx.actor);
     for (connection, kept) in hub.usable(&ctx.actor, &agent.id) {
         for spec in kept.tools.iter().filter(|spec| !kept.off.contains(&spec.name)) {
             let changed = if state(&kept, spec) == Some("changed") { " (changed)" } else { "" };
-            let label = format!("{} · {}{changed}", connection.name, short(&connection, &spec.name));
+            let label = format!("{} · {}{changed}", titled(&connection, &all), short(&connection, &spec.name));
             let (id, name, seen) = (connection.id.clone(), spec.name.clone(), pin(spec));
+            let (held, level) = (bound(&connection), risk(&connection.place, &kept, spec));
+            let whose = held.clone();
             let description = screened(&clip(&spec.description, 1000), &mut 0);
-            found.push(Tool::new(
+            let mut tool = Tool::new(
                 &spec.name,
                 &label,
-                risk(&connection.place, &kept, spec),
+                level,
                 &description,
                 clean(&spec.input_schema),
-                move |ctx: ToolContext, input: Value| run(ctx, id.clone(), name.clone(), seen.clone(), input),
-            ));
+                move |ctx: ToolContext, input: Value| {
+                    let target = Target { id: id.clone(), name: name.clone(), seen: seen.clone(), bound: whose.clone() };
+                    run(ctx, target, level != Risk::Read, input)
+                },
+            );
+            tool.bound = held;
+            found.push(tool);
         }
     }
     Ok(found)
 }
 
-async fn run(ctx: ToolContext, id: String, name: String, seen: String, input: Value) -> Result<ToolOutput> {
+/// The one tool a call was made for.
+struct Target {
+    id: String,
+    name: String,
+    seen: String,
+    bound: String,
+}
+
+async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> Result<ToolOutput> {
+    let Target { id, name, seen, bound: whose } = target;
     let hub = ctx.store.config.apps.get().cloned().ok_or_else(|| Error::new(422, GONE))?;
     let stop = hub.stop(&id);
+    // Once a change has left, stopping or refusing afterwards does not undo it.
+    let sent = AtomicBool::new(false);
+    let lost = |error: Error| {
+        if changes && sent.load(Ordering::Acquire) {
+            Error::new(error.status, format!("{} {UNKNOWN}", error.message))
+        } else {
+            error
+        }
+    };
     let call = async {
         allowed(&ctx, &hub, &id, &name).await?;
         let now = hub.look(&ctx.actor, &id).await?;
-        let same = now.iter().any(|spec| spec.name == name && pin(spec) == seen);
+        let same = now.iter().any(|spec| spec.name == name && pin(spec) == seen)
+            && bound(&hub.get(&ctx.actor, &id)?) == whose;
         valid(same, CHANGED)?;
         // Reading the list took a while, so everything is checked once more.
         allowed(&ctx, &hub, &id, &name).await?;
-        let reply = hub.apps.call(&ctx.actor, &id, &name, &input).await.map_err(refusal)?;
-        allowed(&ctx, &hub, &id, &name).await?;
+        sent.store(true, Ordering::Release);
+        let reply = hub.apps.call(&ctx.actor, &id, &name, &input).await.map_err(|error| {
+            // Without an answer nobody knows what happened.
+            use app_directory::Error as E;
+            match error {
+                E::Timeout(_) | E::Unreachable(_) | E::Redirected(_) | E::TooLarge(_) => lost(refusal(error)),
+                other => refusal(other),
+            }
+        })?;
+        allowed(&ctx, &hub, &id, &name).await.map_err(lost)?;
         if reply.is_error {
             return Err(Error::new(502, reply.content));
         }
@@ -547,7 +647,7 @@ async fn run(ctx: ToolContext, id: String, name: String, seen: String, input: Va
     };
     tokio::select! {
         biased;
-        () = stop.cancelled() => Err(Error::new(409, DISCONNECTED)),
+        () = stop.cancelled() => Err(lost(Error::new(409, DISCONNECTED))),
         done = call => done,
     }
 }
@@ -603,6 +703,20 @@ mod tests {
         let hub = Hub::open(Settings::new(root.path(), || false)).unwrap();
         assert!(lock(&hub.kept).is_empty());
         assert!(root.path().join(".rain/connection-access.damaged").is_file());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_call_that_starts_while_disconnecting_is_already_stopped() {
+        let root = tempfile::tempdir().unwrap();
+        let hub = Hub::open(Settings::new(root.path(), || false)).unwrap();
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../app-directory/tests/common/program.sh");
+        let file = |name: &str| root.path().join(name).display().to_string();
+        let args = [script.to_string(), file("pid"), file("calls")];
+        let added = hub.add_program("me", "Files", "/bin/sh", &args, &Values::new()).await.unwrap();
+        let id = added["connection"]["id"].as_str().unwrap().to_string();
+        hub.disconnect("me", &id).await.unwrap();
+        assert!(hub.stop(&id).is_cancelled(), "a late call would not be stopped");
     }
 
     #[test]

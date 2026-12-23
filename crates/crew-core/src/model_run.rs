@@ -165,7 +165,7 @@ pub(crate) fn ask(
             pictures.push(Picture { id: file.id.clone(), raw: library::content(ctx, &file.id)?, described: file.has("text") });
         }
     }
-    Ok(Next::Model(Box::new(Ask { model, system, tools, effort, max_tokens, transcript, decision, vault, pictures })))
+    Ok(Next::Model(Box::new(Ask { model, system, tools, effort, max_tokens, transcript, decision, approved: None, vault, pictures })))
 }
 
 /// The last eight lessons the room taught its agents.
@@ -196,6 +196,8 @@ pub struct Ask {
     max_tokens: u32,
     transcript: Transcript,
     decision: Option<Decision>,
+    /// The definition an approved call was shown with.
+    pub(crate) approved: Option<String>,
     vault: Option<String>,
     pictures: Vec<Picture>,
 }
@@ -363,7 +365,7 @@ impl Run {
     }
 
     async fn work(self) -> std::result::Result<Reply, EngineError> {
-        let Ask { model, system, mut tools, effort, max_tokens, mut transcript, decision, vault, pictures } = self.ask;
+        let Ask { model, system, mut tools, effort, max_tokens, mut transcript, decision, approved, vault, pictures } = self.ask;
         let provider = self.models.provider_in(&self.label, vault.as_deref())?;
         let (shown, without_pictures) = show(&*provider, &model, pictures, &mut transcript).await?;
         let mut without_tools = !tools.is_empty() && !provider.can_use_tools(&model).await?;
@@ -382,6 +384,10 @@ impl Run {
             job: self.job,
             tools,
             cancel: self.cancel.clone(),
+            approved: Arc::new(Mutex::new(match &decision {
+                Some(Decision::Approve(id)) => approved.map(|seen| (id.clone(), seen)),
+                _ => None,
+            })),
         };
         match decision {
             Some(Decision::Approve(id)) => {

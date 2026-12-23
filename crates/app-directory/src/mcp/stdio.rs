@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agent_engine::cli::search_path;
+use agent_engine::cli::{Group, search_path};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::oneshot;
 
 use super::{Era, Outcome, message, note, outcome, reply_to};
@@ -41,7 +41,8 @@ type Input = Arc<tokio::sync::Mutex<Option<ChildStdin>>>;
 type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
 
 struct Running {
-    child: Child,
+    /// Ends the program and its helpers when dropped.
+    group: Box<Group>,
     input: Input,
     waiting: Waiting,
     ended: Arc<AtomicBool>,
@@ -52,6 +53,8 @@ pub struct Stdio {
     host: String,
     running: tokio::sync::Mutex<Option<Running>>,
     next: AtomicU64,
+    /// Set by `stop`. Whoever still holds this client may not start the program again.
+    closed: AtomicBool,
     /// Longest line it may send.
     limit: usize,
 }
@@ -67,6 +70,7 @@ impl Stdio {
             host,
             running: tokio::sync::Mutex::default(),
             next: AtomicU64::new(1),
+            closed: AtomicBool::new(false),
             limit,
         }
     }
@@ -78,6 +82,9 @@ impl Stdio {
     /// Starts the program unless it runs. True when it is a new process.
     pub async fn start(&self) -> Result<bool> {
         let mut running = self.running.lock().await;
+        if self.closed.load(Ordering::Acquire) {
+            return Err(self.stopped());
+        }
         if running
             .as_ref()
             .is_some_and(|r| !r.ended.load(Ordering::Acquire))
@@ -88,7 +95,8 @@ impl Stdio {
         let kept = INHERITED
             .iter()
             .filter_map(|k| Some((*k, std::env::var(k).ok()?)));
-        let mut child = tokio::process::Command::new(&self.command.program)
+        let mut command = tokio::process::Command::new(&self.command.program);
+        command
             .args(&self.command.args)
             .env_clear()
             .env("PATH", places())
@@ -96,16 +104,15 @@ impl Stdio {
             .envs(&self.command.env)
             .stdin(Pipe::piped())
             .stdout(Pipe::piped())
-            .stderr(Pipe::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| {
-                Error::Refused(format!(
-                    "{} could not be started: {}.",
-                    self.host,
-                    reason(&e)
-                ))
-            })?;
+            .stderr(Pipe::null());
+        let mut group = Group::spawn(&mut command).map_err(|e| {
+            Error::Refused(format!(
+                "{} could not be started: {}.",
+                self.host,
+                reason(&e)
+            ))
+        })?;
+        let child = &mut group.child;
         let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
             return refuse(format!("{} could not be started.", self.host));
         };
@@ -119,7 +126,7 @@ impl Stdio {
             self.limit,
         ));
         *running = Some(Running {
-            child,
+            group: Box::new(group),
             input,
             waiting,
             ended,
@@ -181,21 +188,28 @@ impl Stdio {
             .map_err(|_| self.stopped())
     }
 
-    /// Closes the input, gives the program a moment, then ends it.
-    pub async fn stop(&self) {
+    /// Closes the input, gives the program a moment, then ends it and everything it started.
+    pub async fn stop(&self, patience: Duration) {
+        let taken = {
+            let mut running = self.running.lock().await;
+            self.closed.store(true, Ordering::Release);
+            running.take()
+        };
         let Some(Running {
-            mut child, input, ..
-        }) = self.running.lock().await.take()
+            mut group, input, ..
+        }) = taken
         else {
             return;
         };
-        input.lock().await.take();
-        if tokio::time::timeout(Duration::from_secs(3), child.wait())
-            .await
-            .is_err()
-        {
-            let _ = child.kill().await;
+        if !patience.is_zero() {
+            // A program that reads nothing may hold the input.
+            let _ = tokio::time::timeout(patience, async {
+                input.lock().await.take();
+                group.wait().await;
+            })
+            .await;
         }
+        group.end();
     }
 }
 
