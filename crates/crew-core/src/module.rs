@@ -148,6 +148,8 @@ pub struct Tool {
     pub run: ToolRun,
     /// The app or computer a call goes to, for the record of actions.
     pub to: String,
+    /// Where one call goes, when only its arguments say.
+    pub aim: Option<fn(&Value) -> Option<String>>,
     /// An approved call can leave this computer, so it waits a few seconds and can be undone.
     pub outward: bool,
     /// Its result can carry words from elsewhere. Reading it ends what was allowed for the chat.
@@ -157,9 +159,17 @@ pub struct Tool {
     pub exact: Option<Look>,
     /// Why one call with these arguments is refused in every mode, when it is.
     pub barred: Option<Barred>,
+    /// How risky this very call is, where that depends on what it would do. Without it, the
+    /// definition's risk. A call weighed as one that may run alone needs no yes for its [`Exact`].
+    pub weigh: Option<Weigh>,
+    /// Only fills the card of the request. It runs without a question, one after another in the order
+    /// the model gave, and counts as having changed nothing.
+    pub drafts: bool,
 }
 
 pub type Barred = Arc<dyn Fn(&Value) -> Option<String> + Send + Sync>;
+
+pub type Weigh = Arc<dyn Fn(&Ctx, &Entry, &Value) -> Risk + Send + Sync>;
 
 pub type Look = Arc<dyn Fn(&Ctx, &Entry, &Value) -> Result<Exact> + Send + Sync>;
 
@@ -189,11 +199,14 @@ impl Tool {
             label: label.into(),
             bound: String::new(),
             to: String::new(),
+            aim: None,
             run: Arc::new(move |ctx, input| Box::pin(run(ctx, input))),
             outward: false,
             outside: true,
             exact: None,
             barred: None,
+            weigh: None,
+            drafts: false,
         }
     }
 }
@@ -265,17 +278,20 @@ pub static MODULES: &[&Module] = &[
     #[cfg(test)]
     &crate::hook_tests::MODULE,
     &crate::page_chats::MODULE,
+    &crate::page_folders::MODULE,
     &crate::statements::MODULE,
     &crate::note_requests::MODULE,
     &crate::room_requests::MODULE,
     &crate::invoices::MODULE,
     &crate::mail::MODULE,
     &crate::computer::MODULE,
+    &crate::browser_tools::MODULE,
     &crate::todos::MODULE,
     &crate::revenue::MODULE,
     &crate::plans::MODULE,
     &crate::agent_run::MODULE,
     &crate::agent_tools::MODULE,
+    &crate::lead::MODULE,
     &crate::apps::MODULE,
     &crate::agents::MODULE,
     &crate::agent_imports::MODULE,
@@ -284,6 +300,7 @@ pub static MODULES: &[&Module] = &[
     &crate::rooms::MODULE,
     &crate::workflows::MODULE,
     &crate::brain::MODULE,
+    &crate::company::MODULE,
     &crate::exports::MODULE,
     &crate::first_run::MODULE,
     &crate::folder_output::MODULE,
@@ -296,6 +313,7 @@ pub static MODULES: &[&Module] = &[
     &crate::org::MODULE,
     &crate::outside::MODULE,
     &crate::read_markers::MODULE,
+    &crate::received::MODULE,
     &crate::settings::MODULE,
     &crate::site_reader::MODULE,
     &crate::sites::MODULE,
@@ -303,6 +321,8 @@ pub static MODULES: &[&Module] = &[
     &crate::transcription::MODULE,
     &crate::updates::MODULE,
     &crate::workspaces::MODULE,
+    &crate::handover::MODULE,
+    &crate::proof::MODULE,
 ];
 
 pub fn all() -> impl Iterator<Item = &'static Module> {

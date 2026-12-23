@@ -13,6 +13,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 use workspace_core::state;
 
+use crate::browser;
 use crate::instance::Apart;
 use crate::server::{self, Home, Running};
 
@@ -41,7 +42,8 @@ pub fn open(app: &AppHandle) -> Result<(Home, Running), String> {
     let ports = server::ports(app.try_state::<Apart>().is_some());
     let (vault, chosen) = settle(app)?;
     let (folder, shown) = (vault.clone(), vault.display().to_string());
-    let opened = patiently(PATIENCE, move || server::serve(ui, folder, ports), || {
+    let pages = browser::pages(app);
+    let opened = patiently(PATIENCE, move || server::serve(ui, folder, ports, Some(pages)), || {
         let text = format!(
             "Still opening {shown}.\n\nA cloud folder or a drive that is slow to answer can hold this up, and so can \
              another copy of Mercury that is busy with it."

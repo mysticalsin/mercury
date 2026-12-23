@@ -55,7 +55,7 @@ async fn an_upload_with_wrong_details_is_refused() {
     }
     refused(upload(&me, &wid, "folder/sample.md", b"text", "{}").await, 422).await;
     refused(upload(&me, &wid, "empty.md", b"", "{}").await, 422).await;
-    refused(upload(&me, &wid, "big.md", &vec![b'x'; 50_000_001], "{}").await, 422).await;
+    refused(upload(&me, &wid, "big.md", &vec![b'x'; 100_000_001], "{}").await, 422).await;
     refused(upload(&stranger, &wid, "sample.md", b"text", "{}").await, 404).await;
     assert_eq!(case.open(&wid, OWNER, |ctx| ctx.all("artifact")).len(), 0);
 }
@@ -158,4 +158,14 @@ async fn an_unread_document_is_read_again_through_its_own_route() {
     assert_eq!((&again["state"], &again["version"]), (&json!("pending"), &json!(2)));
     refused(me.try_post(&path, json!({"id": note, "version": 1})).await, 409).await;
     refused(me.try_post(&path, json!({"id": note})).await, 422).await;
+}
+
+#[tokio::test]
+async fn a_file_of_an_unknown_kind_past_the_old_limit_is_kept() {
+    let case = Case::new();
+    let (me, wid) = case.studio().await;
+    let key = saved(&me, &wid, "scan.bin", &vec![0; 60_000_000]).await;
+    let reply = me.try_get(&format!("/api/w/{wid}/files/{key}?inline=true")).await;
+    assert_eq!(reply.headers()["content-type"], "application/octet-stream");
+    assert!(reply.headers()["content-disposition"].to_str().unwrap().starts_with("attachment"));
 }

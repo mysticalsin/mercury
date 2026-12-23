@@ -158,3 +158,11 @@
 .browser .address label {min-width:0}
 .browser-request .source-url {overflow-wrap:anywhere;color:var(--muted)}
 .reading-progress .btn {max-width:100%}
+.model-picker .models-foot {padding:8px 4px 0}
+.model-picker .model-depth {display:flex;align-items:center;gap:8px;padding:2px 8px 6px 28px;font-size:.86rem;color:var(--muted)}
+.own-address {display:flex;gap:6px;align-items:center}
+.own-address .ib {width:28px;flex-shrink:0}
+.own-address label {display:flex;align-items:center;gap:8px;flex:1;min-width:0;padding:0 11px;background:var(--hover);border:1px solid var(--edge);border-radius:8px;height:32px;color:var(--quiet)}
+.own-address input {border:0;background:transparent;outline:none;flex:1;min-width:0;height:100%;font-size:.93rem;padding:0}
+.own-address label:focus-within {border-color:var(--border)}
+.agent-browser small {color:var(--muted)}

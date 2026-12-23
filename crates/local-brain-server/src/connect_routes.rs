@@ -1,19 +1,25 @@
 //! Assistants outside Mercury: who has access, how they are set up, and the server they use.
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
-use mcp_server::clients::{self, Access};
+use crew_core::actions::{self, Act};
+use mcp_server::clients::{self, Access, Client, Reach, Rights};
 use mcp_server::connect::{connect_other, install_client_config, remove_client_config};
-use mcp_server::{handle_http, tools};
+use mcp_server::{Company, handle_http_with, tools};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
+use workspace_core::WorkspaceVault;
 
 use crate::AppState;
 use crate::reply::{Answer, Fault, Reply};
+use crate::shared_tools::Shared;
+
+/// Room for a page of 2 MB once it is written as JSON.
+const MCP_LIMIT: usize = 6 * 1024 * 1024;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -22,7 +28,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/connect/clients", get(list).post(create))
         .route("/api/connect/clients/{id}", patch(change).delete(revoke))
         .route("/api/connect/tools", get(tool_list))
-        .route("/mcp", post(mcp))
+        .route("/mcp", post(mcp).layer(DefaultBodyLimit::max(MCP_LIMIT)))
 }
 
 type App = State<AppState>;
@@ -32,44 +38,134 @@ struct Named {
     client_id: String,
 }
 
+/// A row in the record before who may reach Mercury changes.
+fn recorded(vault: &WorkspaceVault, kind: &str, name: &str, outcome: &str) -> Result<(), Fault> {
+    let act = Act { kind, agent: name, destination: "outside tool access", outcome, ..Act::default() };
+    actions::outside(vault.root(), &act).map_err(|error| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, error.message))
+}
+
+fn described(rights: &Rights) -> String {
+    let access = match rights.access {
+        Access::Read => "Read only",
+        Access::Append => "Can add",
+        Access::Full => "Can change",
+    };
+    let covers = [(rights.notes, "My notes"), (rights.brain.is_some(), "Company Brain")];
+    let covers: Vec<&str> = covers.iter().filter(|c| c.0).map(|c| c.1).collect();
+    format!("{access}: {}", covers.join(" and "))
+}
+
 async fn install(State(app): App, Json(which): Json<Named>) -> Answer {
     let binary = app.binary_path.clone();
-    app.work(move |v| Ok(Json(json!(install_client_config(&which.client_id, &binary, &v.root().display().to_string(), None)?)))).await
+    app.work(move |v| {
+        recorded(v, "setting", &which.client_id, "set up to use Mercury")?;
+        Ok(Json(json!(install_client_config(&which.client_id, &binary, &v.root().display().to_string(), None)?)))
+    })
+    .await
 }
 
 async fn uninstall(State(app): App, Json(which): Json<Named>) -> Answer {
-    app.work(move |v| Ok(Json(json!(remove_client_config(&which.client_id, &v.root().display().to_string(), None)?)))).await
+    app.work(move |v| {
+        recorded(v, "disconnect", &which.client_id, "removed")?;
+        Ok(Json(json!(remove_client_config(&which.client_id, &v.root().display().to_string(), None)?)))
+    })
+    .await
+}
+
+fn workspaces(company: Option<&Shared>) -> Result<Vec<Value>, Fault> {
+    let listed = company.map_or_else(|| Ok(Vec::new()), Shared::workspaces);
+    listed.map_err(|error| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, error.message))
+}
+
+/// The company Brain of one of the person's own workspaces, or none when no id is named.
+fn reach(company: Option<&Shared>, workspace: &str) -> Result<Option<Reach>, Fault> {
+    if workspace.is_empty() {
+        return Ok(None);
+    }
+    let known = workspaces(company)?.iter().any(|w| w["id"] == workspace);
+    let person = company.and_then(Shared::person).filter(|_| known);
+    let person = person.ok_or_else(|| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, "Choose one of your workspaces."))?;
+    Ok(Some(Reach { workspace: workspace.into(), person: person.into() }))
 }
 
 async fn list(State(app): App) -> Answer {
-    app.work(|v| Ok(Json(json!({ "clients": clients::list(v)? })))).await
+    let (company, url) = (app.company.clone(), format!("{}/mcp", app.public_url));
+    app.work(move |v| {
+        let listed = json!({ "clients": clients::list(v)?, "workspaces": workspaces(company.get())?, "url": url, "max": clients::MAX_KEYS });
+        Ok(Json(listed))
+    })
+    .await
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
 struct New {
     name: String,
+    /// Read only unless the person chose more.
     #[serde(default)]
     access: Access,
+    #[serde(default = "yes")]
+    notes: bool,
+    /// The workspace whose Brain the key covers, or empty.
+    #[serde(default)]
+    brain: String,
+    /// The program the steps are for.
+    #[serde(default)]
+    program: String,
 }
 
 /// The answer holds the token. It cannot be asked for again.
 async fn create(State(app): App, Json(new): Json<New>) -> Reply {
-    let (binary, url) = (app.binary_path.clone(), app.public_url.clone());
-    let made = app.work(move |v| Ok(connect_other(v, &new.name, new.access, &binary, &url)?)).await?;
+    let (binary, url, company) = (app.binary_path.clone(), app.public_url.clone(), app.company.clone());
+    let made = app
+        .work(move |v| {
+            let rights = Rights { access: new.access, notes: new.notes, brain: reach(company.get(), &new.brain)? };
+            let program = if new.program.is_empty() { "other" } else { &new.program };
+            recorded(v, "setting", &new.name, &format!("key added. {}", described(&rights)))?;
+            Ok(connect_other(v, program, &new.name, rights, &binary, &url)?)
+        })
+        .await?;
     Ok((StatusCode::CREATED, [(header::CACHE_CONTROL, "no-store")], Json(json!(made))).into_response())
 }
 
+/// What is not named stays as it is.
 #[derive(Deserialize)]
 struct Change {
-    access: Access,
+    access: Option<Access>,
+    notes: Option<bool>,
+    brain: Option<String>,
+}
+
+fn known(vault: &WorkspaceVault, id: &str) -> Result<Client, Fault> {
+    clients::list(vault)?.into_iter().find(|c| c.id == id).ok_or_else(|| Fault::missing("access"))
 }
 
 async fn change(State(app): App, Path(id): Path<String>, Json(to): Json<Change>) -> Answer {
-    app.work(move |v| Ok(Json(json!({ "ok": true, "client": clients::set_access(v, &id, to.access)? })))).await
+    let company = app.company.clone();
+    app.work(move |v| {
+        let now = known(v, &id)?;
+        let brain = match &to.brain {
+            Some(workspace) => reach(company.get(), workspace)?,
+            None => now.brain,
+        };
+        let rights = Rights { access: to.access.unwrap_or(now.access), notes: to.notes.unwrap_or(now.notes), brain };
+        recorded(v, "setting", &now.name, &format!("key changed. {}", described(&rights)))?;
+        Ok(Json(json!({ "ok": true, "client": clients::set_rights(v, &id, rights)? })))
+    })
+    .await
 }
 
 async fn revoke(State(app): App, Path(id): Path<String>) -> Answer {
-    app.work(move |v| if clients::revoke(v, &id)? { Ok(Json(json!({ "ok": true, "deleted": id }))) } else { Err(Fault::missing("access")) }).await
+    app.work(move |v| {
+        let now = known(v, &id)?;
+        recorded(v, "disconnect", &now.name, "key removed")?;
+        clients::revoke(v, &id)?;
+        Ok(Json(json!({ "ok": true, "deleted": id })))
+    })
+    .await
 }
 
 async fn tool_list() -> Answer {
@@ -77,14 +173,24 @@ async fn tool_list() -> Answer {
 }
 
 async fn mcp(State(app): App, headers: HeaderMap, body: Bytes) -> Result<Response, Fault> {
-    let reply = app.work(move |v| Ok(handle_http(v, |name| headers.get(name)?.to_str().ok().map(str::to_string), &body))).await?;
+    let company = app.company.clone();
+    let reply = app
+        .work(move |v| {
+            let company = company.get().map(|c| c as &dyn Company);
+            Ok(handle_http_with(v, company, |name| headers.get(name)?.to_str().ok().map(str::to_string), &body))
+        })
+        .await?;
     let status = StatusCode::from_u16(reply.status).expect("a valid status");
+    let wait = reply.body.as_ref().and_then(|body| body["error"]["data"]["retryAfterSeconds"].as_u64());
     let mut response = match reply.body {
         Some(body) => (status, Json(body)).into_response(),
         None => status.into_response(),
     };
     if status == StatusCode::UNAUTHORIZED {
         response.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    }
+    if let Some(wait) = wait {
+        response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait));
     }
     Ok(response)
 }

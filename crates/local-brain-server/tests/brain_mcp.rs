@@ -68,7 +68,7 @@ fn the_program_handshakes_reads_and_refuses_every_change() {
     assert_eq!(rows[1]["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(rows[2]["result"], json!({}));
     let tools = rows[3]["result"]["tools"].as_array().unwrap();
-    assert!(tools.len() == 5 && tools.iter().all(|t| t["annotations"]["readOnlyHint"] == true));
+    assert!(tools.len() == 9 && tools.iter().all(|t| t["annotations"]["readOnlyHint"] == true));
     let body = &rows[4]["result"]["structuredContent"];
     assert_eq!((&body["content"], &body["revision"]), (&json!("Refund period 30 days."), &json!(1)));
     assert!(body["path"].as_str().unwrap().ends_with(".md"));

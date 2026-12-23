@@ -1,7 +1,8 @@
 import {signedIn} from './local-session.js'
 import {api} from './api.js'
 import {s,all,path,afterDraw,draw,refresh} from './state.js'
-import {on,h,button,clock,date,toast} from './ui.js'
+import {on,h,button,clock,date,toast,confirmAction} from './ui.js'
+import {version} from '../native.ts'
 import {block,setting,open,toggle,muted} from './settings-ui.js'
 import {bannerStatus} from './notifications.js'
 import {outside} from './native-host.js'
@@ -37,9 +38,25 @@ function storage(){
     tidySetting()+
     setting('Old copies of Claude Code and Codex','Mercury does not install or remove them.',
       muted('Nothing to clear'))+
-    setting('Logs and caches','No persistent app logs or page preview caches to clear.',
-      muted('Nothing to clear')))
+    setting('Logs and caches',logHint(),s.filters.logs?.size?button('Clear logs','logs-clear','','btn'):muted('Nothing to clear')))
 }
+// Mercury keeps no cache of pages or previews, so the logs are all there is to clear.
+const logHint=()=>s.filters.logs?.size?`${bytes(s.filters.logs.size)} of logs. They hold no words of yours.`:'No logs to clear, and Mercury keeps no page or preview caches.'
+async function measureLogs(){
+  s.filters.logs={size:s.filters.logs?.size||0}
+  const logs=s.filters.logs
+  // A copy of Mercury that cannot say shows nothing to clear.
+  try{logs.size=(await api('diagnostics')).logs||0}
+  catch{return}
+  if(s.filters.logs===logs&&logs.size&&s.page==='settings'&&s.id==='devices')draw()
+}
+on('logs-clear',()=>confirmAction('Clear the logs?','Whoever helps you with a problem has less to go on. Your notes and chats are not touched.','Clear logs',async()=>{
+  await api('diagnostics/clear',{})
+  delete s.filters.logs
+  await measureLogs()
+  draw()
+  toast('Logs cleared.')
+}))
 async function measure(redraw=true){
   if(s.filters.measurement?.busy)return
   const result=s.filters.measurement={busy:true,data:s.filters.measurement?.data}
@@ -54,7 +71,11 @@ async function measure(redraw=true){
 afterDraw(()=>{
   if(s.page==='settings'&&s.id==='devices'&&s.ws){
     if(!s.filters.measurement)measure(false)
-  }else delete s.filters.measurement
+    if(!s.filters.logs)measureLogs()
+  }else{
+    delete s.filters.measurement
+    delete s.filters.logs
+  }
 })
 on('measure',()=>measure())
 on('check-service',async()=>{
@@ -89,7 +110,8 @@ export function devices(){
       setting('Notifications','For notices outside this window.',`<div class="flex">${muted(bannerStatus())}${open('Preferences','go','settings/notifications')}</div>`,'','Bell')+
       setting('Connection','Check the connection and notification access again.',open('Check again','check-service')),
       outside?'':'this browser')+
-    block('Updates',setting('Local build','Mercury does not update itself. Install a newer copy when you get one.',muted('No automatic downloads')))+
+    block('Updates',setting('Local build','Mercury does not update itself. Install a newer copy when you get one.',muted('No automatic downloads'))+
+      setting(version?'Version '+version:'About this copy','What changed, and how to use Mercury.',`<div class="flex">${open('What’s new','whats-new')}${open('Guide','guide')}</div>`))+
     storage()+
     block('Your phone',setting('Pair a device','Requires a connected service.',muted('Unavailable')))+
     signedIn()

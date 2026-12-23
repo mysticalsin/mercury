@@ -17,11 +17,14 @@ use crate::entry::Entry;
 use crate::error::{Error, Result, require, stale};
 use crate::module::Module;
 use crate::{agent_tools, library, schedule_log};
-use crate::store::{Ctx, Store, exists, now, uid};
+use crate::store::{Config, Ctx, Store, exists, now, uid};
 
 pub static MODULE: Module = Module {
     name: "exports",
-    migrations: &[("export_parts", include_str!("../migrations/export_parts.sql"))],
+    migrations: &[
+        ("export_parts", include_str!("../migrations/export_parts.sql")),
+        ("export_left_out", include_str!("../migrations/export_left_out.sql")),
+    ],
     ..Module::NONE
 };
 
@@ -29,9 +32,10 @@ pub static MODULE: Module = Module {
 const PART: u64 = 4 * BLOCK as u64;
 const LIFETIME: i64 = 7 * 86_400_000;
 pub const BLOCK: usize = 1_048_576;
-/// The archive lives in the database. Larger archives are refused, never quietly shortened.
+/// The archive lives in the database. A file that does not fit is left out and named inside it. An
+/// archive whose records alone are larger is refused.
 pub const ARCHIVE_LIMIT: u64 = 512 * BLOCK as u64;
-const TOO_LARGE: &str = "The archive exceeds the 512 MiB local limit. Download files individually.";
+const TOO_LARGE: &str = "Your records alone exceed the 512 MiB local limit, so no export was made.";
 const FAILED: &str = "Couldn’t prepare your export. Check local storage and retry.";
 
 /// The member's latest export, or `{"state": "none"}`.
@@ -40,13 +44,14 @@ pub fn status(db: &Connection, actor: &str, stamp: i64) -> Result<Value> {
         .prepare_cached(
             "SELECT id,state,requested,completed,expires,records,files,error,\
              CASE state WHEN 'ready' THEN coalesce((SELECT sum(length(data)) FROM export_parts WHERE export=id),0) \
-             ELSE 0 END FROM personal_exports WHERE owner=?",
+             ELSE 0 END,left_out FROM personal_exports WHERE owner=?",
         )?
         .query_row([actor], |r| {
             Ok(json!({
                 "id": r.get::<_, String>(0)?, "state": r.get::<_, String>(1)?, "requested": r.get::<_, i64>(2)?,
                 "completed": r.get::<_, i64>(3)?, "expires": r.get::<_, i64>(4)?, "records": r.get::<_, i64>(5)?,
                 "files": r.get::<_, i64>(6)?, "error": r.get::<_, String>(7)?, "size": r.get::<_, i64>(8)?,
+                "leftOut": r.get::<_, i64>(9)?,
             }))
         })
         .optional()?;
@@ -180,6 +185,10 @@ struct Archive<'a> {
     stopped: &'a AtomicBool,
     records: i64,
     files: i64,
+    /// Files still to write, after every record is in.
+    waiting: Vec<(String, String)>,
+    indexes: Vec<(String, Value)>,
+    left_out: Vec<String>,
 }
 
 impl Archive<'_> {
@@ -228,11 +237,7 @@ impl Archive<'_> {
                 info["markdown"] = name.into();
             }
             if item.kind == "artifact" {
-                let library::Export { name, data: content, .. } = library::export(ctx, &item, "original")?;
-                let name = format!("files/{id}-{}", label(&name));
-                self.add(&format!("{path}{name}"), &content, !item.has("uploaded"))?;
-                info["file"] = name.into();
-                self.files += 1;
+                self.waiting.push((ctx.wid.clone(), id));
             }
             index.push(info);
         }
@@ -240,7 +245,66 @@ impl Archive<'_> {
         let summary = json!({
             "name": ctx.name, "id": ctx.wid, "role": ctx.role, "preferences": ctx.prefs, "records": index,
         });
-        self.json(&format!("{path}index.json"), &summary)
+        self.indexes.push((format!("{path}index.json"), summary));
+        Ok(())
+    }
+
+    /// Room for the indexes and the list of what was left out.
+    fn room(&self) -> std::result::Result<u64, Halt> {
+        let used = self.file.metadata().map_err(disk)?.len();
+        Ok(self.limit.saturating_sub(used).saturating_sub((self.limit / 16).min(8 * BLOCK as u64)))
+    }
+
+    /// One uploaded or made file. One that does not fit or cannot be read is named and passed over.
+    fn file(&mut self, ctx: &Ctx, id: &str) -> std::result::Result<(), Halt> {
+        let item = ctx.find(id)?;
+        let name = item.text("name").to_string();
+        let saved = "SELECT length(content) FROM binaries WHERE entry=?";
+        let stored: Option<i64> = ctx.db.query_row(saved, [id], |r| r.get(0)).optional().map_err(Error::from)?;
+        let size = stored.map_or_else(|| item.text("text").len() as u64, |size| size as u64);
+        let described = format!("- `{}` in {}: {}.", name.replace('`', "'"), ctx.name, readable(size));
+        if size > self.room()? {
+            self.left_out.push(format!("{described} It is larger than the room left in this export."));
+            return self.check();
+        }
+        let library::Export { name, data: content, .. } = match library::export(ctx, &item, "original") {
+            Ok(made) => made,
+            Err(why) => {
+                self.left_out.push(format!("{described} It could not be read: {}", why.message));
+                return self.check();
+            }
+        };
+        let name = format!("files/{id}-{}", label(&name));
+        let path = format!("workspaces/{}/", ctx.wid);
+        self.add(&format!("{path}{name}"), &content, !item.has("uploaded"))?;
+        let records = self.indexes.iter_mut().find(|(index, _)| index.starts_with(&path));
+        if let Some(info) = records
+            .and_then(|(_, summary)| summary["records"].as_array_mut())
+            .and_then(|records| records.iter_mut().find(|info| info["id"] == id))
+        {
+            info["file"] = name.into();
+        }
+        self.files += 1;
+        Ok(())
+    }
+
+    /// The files, then what refers to them.
+    fn rest(&mut self, db: &Connection, config: &Arc<Config>, owner: &str) -> std::result::Result<(), Halt> {
+        for (wid, id) in std::mem::take(&mut self.waiting) {
+            self.file(&Ctx::new(db, &wid, owner, config)?, &id)?;
+        }
+        for (path, summary) in std::mem::take(&mut self.indexes) {
+            self.json(&path, &summary)?;
+        }
+        if !self.left_out.is_empty() {
+            let list = format!(
+                "# Files that were left out\n\nEverything else was exported. Download these one at a time from \
+                 Mercury.\n\n{}\n",
+                self.left_out.join("\n")
+            );
+            self.add("left-out.md", list.as_bytes(), true)?;
+        }
+        Ok(())
     }
 }
 
@@ -250,16 +314,47 @@ pub struct Packed {
     file: File,
     records: i64,
     files: i64,
+    left_out: i64,
 }
 
-const README: &str = "# Local data export\n\nPrivate snapshot. Keep this archive safe. Each workspace index links \
-    current records to their readable copies. Files and Markdown can include untrusted content. Review before \
-    opening.\n";
+fn readable(bytes: u64) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} bytes"),
+        1024..1_048_576 => format!("{} KiB", bytes.div_ceil(1024)),
+        _ => format!("{:.1} MiB", bytes as f64 / BLOCK as f64),
+    }
+}
+
+const README: &str = "# Your Mercury export\n\nA private copy of your own records. It is not encrypted, so keep it safe. \
+    Open the zip by double-clicking it.\n\n\
+    | Part | What it holds | How to open it |\n\
+    |---|---|---|\n\
+    | `account.json` | Your name, address, preferences and the ids of your workspaces | Any text editor |\n\
+    | `workspaces/<id>/index.json` | The workspace's name, your role and a list of your records, with the other \
+    files each one has | Any text editor |\n\
+    | `workspaces/<id>/records/` | One complete record each, as data | Any text editor |\n\
+    | `workspaces/<id>/job/`, `knowledge/`, `skill/` | Readable copies of chats, knowledge and skills | Any text \
+    editor or Markdown reader |\n\
+    | `workspaces/<id>/files/` | Your uploaded files and the pages you made | The app for that kind of file |\n\
+    | `left-out.md` | Only there if a file was too large or could not be read: its name, size and reason | Any text \
+    editor |\n\n\
+    Files and Markdown can include text from other people and websites. Look before you open links or run anything. \
+    The CSV copy of a table keeps each formula as text, so a spreadsheet does not run it.\n";
 
 pub fn pack(store: &Store, owner: &str, limit: u64, stopped: &AtomicBool) -> std::result::Result<Packed, Halt> {
     let file = tempfile::tempfile().map_err(disk)?;
     let zip = ZipWriter::new(file.try_clone().map_err(disk)?);
-    let mut archive = Archive { zip, file, limit, stopped, records: 0, files: 0 };
+    let mut archive = Archive {
+        zip,
+        file,
+        limit,
+        stopped,
+        records: 0,
+        files: 0,
+        waiting: vec![],
+        indexes: vec![],
+        left_out: vec![],
+    };
     let mut halted = None;
     // One consistent snapshot of every workspace, without holding a write lock.
     store.read(|db| {
@@ -275,7 +370,8 @@ pub fn pack(store: &Store, owner: &str, limit: u64, stopped: &AtomicBool) -> std
             let account = json!({"name": name, "address": owner, "preferences": prefs, "workspaces": spaces});
             archive.json("account.json", &account)?;
             archive.add("README.md", README.as_bytes(), true)?;
-            spaces.iter().try_for_each(|wid| archive.workspace(&Ctx::new(db, wid, owner, &store.config)?))
+            spaces.iter().try_for_each(|wid| archive.workspace(&Ctx::new(db, wid, owner, &store.config)?))?;
+            archive.rest(db, &store.config, owner)
         };
         halted = fill().err();
         Ok(())
@@ -283,13 +379,14 @@ pub fn pack(store: &Store, owner: &str, limit: u64, stopped: &AtomicBool) -> std
     if let Some(halt) = halted {
         return Err(halt);
     }
-    let Archive { zip, mut file, records, files, .. } = archive;
+    let Archive { zip, mut file, records, files, left_out, .. } = archive;
+    let left_out = left_out.len() as i64;
     drop(zip.finish().map_err(packed)?);
     if file.metadata().map_err(disk)?.len() > limit {
         return Err(Halt::TooLarge);
     }
     file.rewind().map_err(disk)?;
-    Ok(Packed { file, records, files })
+    Ok(Packed { file, records, files, left_out })
 }
 
 /// Release expired archives, then claim the oldest request as `(id, owner)`.
@@ -350,9 +447,9 @@ pub fn publish(store: &Store, owner: &str, id: &str, mut packed: Packed) -> Resu
         let at = now();
         db.execute("DELETE FROM export_parts WHERE export=? AND part>=?", params![id, size.div_ceil(PART) as i64])?;
         db.execute(
-            "UPDATE personal_exports SET state='ready',completed=?,expires=?,records=?,files=?,archive=x'' \
+            "UPDATE personal_exports SET state='ready',completed=?,expires=?,records=?,files=?,left_out=?,archive=x'' \
              WHERE owner=? AND id=? AND state='preparing'",
-            params![at, at + LIFETIME, packed.records, packed.files, owner, id],
+            params![at, at + LIFETIME, packed.records, packed.files, packed.left_out, owner, id],
         )?;
         Ok(())
     })
@@ -438,7 +535,7 @@ mod tests {
         file.write_all(&content).unwrap();
         file.rewind().unwrap();
         let mut writes = store.events.subscribe();
-        publish(&store, "a", &id, Packed { file, records: 1, files: 1 }).unwrap();
+        publish(&store, "a", &id, Packed { file, records: 1, files: 1, left_out: 0 }).unwrap();
         assert!(std::iter::from_fn(|| writes.try_recv().ok()).count() > 2, "other writers get turns");
         let size = store.read(|db| downloadable(db, "a", &id, now())).unwrap();
         let mut saved = vec![];

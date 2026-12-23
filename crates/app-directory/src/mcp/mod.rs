@@ -228,14 +228,14 @@ impl Client {
             }),
             Outcome::Result(value) => match value["resultType"].as_str() {
                 None | Some("complete") => Ok(value),
-                Some("input_required") => refuse(format!(
+                Some("input_required") => Err(Error::Unread(format!(
                     "{} asked for more input in the middle of a call, which Mercury does not offer.",
                     self.host()
-                )),
-                Some(_) => refuse(format!(
+                ))),
+                Some(_) => Err(Error::Unread(format!(
                     "{} sent an answer Mercury does not understand.",
                     self.host()
-                )),
+                ))),
             },
         }
     }

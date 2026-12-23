@@ -76,6 +76,10 @@ const PERSONAL: Fields = &[
     ("notch", Flag, B(false)),
     ("notchShortcut", Flag, B(true)),
     ("notchKey", Key, S("Alt+Space")),
+    ("talkStart", One(&["Typing", "Listening"]), S("Typing")),
+    ("talkLanguage", Text(2, 20), S("en-US")),
+    ("talkVoice", Text(0, 200), S("")),
+    ("talkSpeed", Range(70, 160), N(100)),
     ("notchWidth", Range(80, 130), N(100)),
     ("notchHeight", Range(100, 125), N(100)),
     ("live", Flag, B(true)),
@@ -94,6 +98,14 @@ const PERSONAL: Fields = &[
     ("transient", Flag, B(true)),
     ("setup", Flag, B(false)),
     ("quitWarning", Flag, B(true)),
+    ("glass", Flag, B(true)),
+    ("askShortcut", Flag, B(true)),
+    ("askKey", Key, S("Meta+Shift+Space")),
+    ("notchPlace", One(&["Screen", "Window"]), S("Screen")),
+    ("dockPlace", One(&["Screen", "Window"]), S("Screen")),
+    ("notchDisplay", Text(0, 200), S("")),
+    ("dockDisplay", Text(0, 200), S("")),
+    ("notchEvery", Flag, B(false)),
 ];
 
 const WORKSPACE: Fields = &[
@@ -113,6 +125,8 @@ const MEMBER: Fields = &[
     ("panelWidth", Range(280, 1200), N(381)),
     ("listWidth", Range(190, 480), N(248)),
     ("fileView", One(&["Grid", "List"]), S("Grid")),
+    // The model last picked for a chat. A new chat starts with it.
+    ("lastModel", Text(0, 200), S("")),
     ("workingFiles", Flag, B(false)),
     ("collapsed", Flag, B(false)),
     ("read", Other(marks), J(|| json!({}))),
@@ -348,12 +362,13 @@ fn save_personal(ctx: &Ctx, old: &Map<String, Value>, mut data: Map<String, Valu
     let prefs = complete(PERSONAL, data)?;
     let text = |key: &str| prefs[key].as_str().unwrap_or("");
     check_zone(text("zone"))?;
-    let key = text("notchKey");
-    let held = ["Control+", "Alt+", "Meta+"].iter().any(|modifier| key.starts_with(modifier));
-    valid(held, "Hold Control, Option or Command.")?;
-    let single = key.strip_prefix("Control+").or(key.strip_prefix("Meta+")).unwrap_or("");
-    let taken = single.len() == 1 && "KN123456789".contains(single);
-    valid(!taken, "That key already opens a workspace command.")?;
+    for key in [text("notchKey"), text("askKey")] {
+        let held = ["Control+", "Alt+", "Meta+"].iter().any(|modifier| key.starts_with(modifier));
+        valid(held, "Hold Control, Option or Command.")?;
+        let single = key.strip_prefix("Control+").or(key.strip_prefix("Meta+")).unwrap_or("");
+        let taken = single.len() == 1 && "KN123456789".contains(single);
+        valid(!taken, "That key already opens a workspace command.")?;
+    }
     valid(old["setup"] == false || prefs["setup"] == true, "This person has already finished setup.")?;
     if prefs["photo"] != old["photo"] {
         validate_image(text("photo"))?;

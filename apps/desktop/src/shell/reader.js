@@ -1,6 +1,8 @@
 import {s,current,get,draw,path,afterDraw} from './state.js'
 import {usingBrowser,controlStrip,readProgress,replaceAddress} from './browser-run.js'
 import {api} from './api.js'
+import {ownBrowser} from './agent-browser.js'
+import {can} from '../native.ts'
 import {icon} from './icons.js'
 import {$,on,fire,h,ib,button,dialog,dismiss,confirmAction,disabled,fields,guard,toast} from './ui.js'
 
@@ -33,6 +35,7 @@ export function browser(a){
   const task=usingBrowser(a.id),locked=task&&task.status!=='waiting'
   const url=locked?task.browser.urls[task.browser.pages.length]:b.url
   return `<div class="browser">
+    ${ownBrowser(a)}
     <form class="address" data-agent="${a.id}">
       ${ib('ChevronLeft','Back','browser-back',a.id,'',16,disabled(locked||b.index<=0))}
       ${ib('ChevronRight','Forward','browser-forward',a.id,'',16,disabled(locked||b.index+1>=b.entries.length))}
@@ -46,8 +49,8 @@ export function browser(a){
       page?article(page,a.id,b.index):task?.browser.pages.length?readProgress(task):
       `<div class="browser-empty">${icon('Globe',28,2)}<strong>${h(a.name)}’s browser</strong>
         <p>Read public pages enabled on this computer. Each room and agent has a separate history in this window.</p>
-        <p class="muted">Website sign-ins require an isolated native browser.</p></div>`}
-    <div class="browser-foot"><small>On this computer</small>${button('Clear browser data','browser-clear',a.id,'quiet')}</div>
+        <p class="muted">${can('browser')?'This reader has no sign-ins.':'Website sign-ins require an isolated native browser.'}</p></div>`}
+    <div class="browser-foot"><small>On this computer</small>${button(can('browser')?'Clear reading history':'Clear browser data','browser-clear',a.id,'quiet')}</div>
   </div>`
 }
 

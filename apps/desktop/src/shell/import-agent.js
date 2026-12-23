@@ -2,7 +2,8 @@ import {ValidationError} from './validation.js'
 import {s,action,get} from './state.js'
 import {face,icon} from './icons.js'
 import {openDiscovery} from './discovery.js'
-import {readAgents,pasted,reviewLines,hasSensitive} from './import-reader.js'
+import {readAgents,pasted,reviewLines,hasSensitive,usedApps,remedies} from './import-reader.js'
+import {api} from './api.js'
 import {$,$$,h,field,area,button,checkbox,select,dialog,footer,guard,disabled,on} from './ui.js'
 
 function pick(){
@@ -49,6 +50,8 @@ function pick(){
   }
 }
 on('agent-import',pick)
+/** The same preview for instructions that did not come from a file or the form. */
+export const reviewInstructions=(text,name)=>review(pasted(text,name))
 on('choose-agent-file',(name,el)=>el.form.elements[name].click())
 
 function extraRow(item,key) {
@@ -64,6 +67,22 @@ function extraRow(item,key) {
       ${details}<pre tabindex="0">${h(text)}</pre></details>
     <div data-ack hidden>${checkbox('read-'+key,'I’ve read this '+kind,false)}</div></div>`
 }
+const appNames=()=>(s.catalog.apps||[]).map(app=>app.name)
+function carried(a,i){
+  const names=kind=>a.extras.filter(e=>e.kind===kind).map(e=>e.name)
+  const rows=[['Instructions and tone',a.rules?'Yes, with its rules':'Yes'],['Skills',names('skill').join(', ')],
+    ['Files, as private pages',names('page').join(', ')],['Schedules, paused',names('schedule').join(', ')],
+    ['Made by',a.madeBy]].filter(([,value])=>value)
+  const apps=usedApps(a,appNames())
+  return `<div class="stack"><strong>Comes along</strong>
+    ${rows.map(([label,value])=>`<small>${label}: ${h(value)}</small>`).join('')}
+    ${apps.length?`<fieldset><legend>Apps it used</legend>
+      <p class="dialog-hint">After hiring, Mercury asks you about each ticked app. Nothing is connected yet.</p>
+      ${apps.map(app=>checkbox('app-'+i,h(app),true,app)).join('')}</fieldset>`:''}
+    ${a.model?`<small>It asked for the model ${h(a.model)}. It will use your workspace model; you can change that on its page.</small>`:''}
+  </div>`
+}
+const leftLines=report=>report.left.map(({name,reason})=>`${name}: ${reason}. ${remedies[reason]||''}`.trim())
 function candidate(a,i,report) {
   if(!s.catalog.faces.includes(a.face)||a.face==='orbit')a.face='star'
   const flags=reviewLines(a)
@@ -80,7 +99,7 @@ function candidate(a,i,report) {
       ${flags.length?`<details class="check-lines" open><summary>Review these lines · ${flags.length}</summary>
         ${flags.slice(0,20).map(([label,line,text])=>`<p><small>${h(label)} · ${line}</small> ${h(text)}</p>`).join('')}
         ${flags.length>20?'<p>Read the complete instructions above before continuing.</p>':''}</details>`:''}
-      ${a.model?'<small>Requested model omitted. The workspace default will be used.</small>':''}
+      ${carried(a,i)}
       ${a.extras.map((item,n)=>extraRow(item,i+'-'+n)).join('')}
     </div>
   </section>`
@@ -94,9 +113,10 @@ function review(report,file){
   }
   const count=report.omitted
   const masked=JSON.stringify(report.roles).includes('[sensitive line removed]')
-  const form=dialog('Review the import',`<p class="dialog-hint">Only the information below can come over. Read it for names and sensitive details. No apps, permissions, tools, commands or scripts will be imported.</p>
+  const form=dialog('Review the import',`<p class="dialog-hint">Only the information below can come over. Read it for names and sensitive details. Nothing is connected or switched on unless you tick or allow it. Commands and scripts never come over.</p>
     ${count?`<div class="stack"><strong>${count} ${count===1?'entry':'entries'} omitted</strong>
-      ${Object.entries(report.reasons).map(([reason,n])=>`<small>${n} · ${h(reason)}</small>`).join('')}</div>`:''}
+      ${leftLines(report).slice(0,60).map(line=>`<small>${h(line)}</small>`).join('')}
+      ${count>60?`<small>And ${count-60} more.</small>`:''}</div>`:''}
     ${masked?'<p role="status" class="danger">Sensitive lines were removed. Check the remaining text.</p>':''}
     ${report.warnings.map(w=>`<small>${h(w)}</small>`).join('')}
     ${report.history?'<small>Conversation history excluded. Use Your AI history to review it separately.</small>':''}
@@ -108,19 +128,23 @@ function review(report,file){
       for(const panel of $$('[data-role]',form)){
         const i=Number(panel.dataset.role),pick=$('[name="role"]',panel)
         if(pick&&!pick.checked)continue
-        const {extras,model,...spec}=report.roles[i]
-        const newRole={...spec,name:values['display-'+i],notes:[],schedules:[]}
+        const {extras,model,used,...spec}=report.roles[i]
+        const apps=$$('input[name="app-'+i+'"]:checked',panel).map(input=>input.value)
+        const newRole={...spec,name:values['display-'+i],notes:[],schedules:[],apps}
         for(const [n,extra] of extras.entries()){
           const key=i+'-'+n
           if(!values['include-'+key])continue
           if(!values['read-'+key])throw new ValidationError('Read each item you selected and confirm the review.')
           if(extra.kind==='schedule')newRole.schedules.push({...extra.plan,reviewed:true})
-          else newRole.notes.push({kind:extra.kind,name:extra.name,text:extra.text,reviewed:true})
+          else newRole.notes.push({kind:extra.kind,name:extra.name,text:extra.text,reviewed:true,
+            ...(extra.kind==='skill'?{when:extra.when||'',tools:extra.tools||[]}:{})})
         }
         selected.push(newRole)
       }
       if(!selected.length||selected.length>12)throw new ValidationError('Choose between one and twelve agents.')
-      hire(selected,report.team)
+      const skipped=[...form.querySelectorAll('[data-extra]')].filter(row=>!row.closest('[hidden]')&&!$('input',row).checked)
+        .map(row=>$('label',row).textContent.trim().replace(/\s+/g,' ')+': you did not include it.')
+      hire(selected,report.team,[...skipped,...leftLines(report)].slice(0,60).map(line=>line.slice(0,200)))
     }
   })
   function update(){
@@ -141,7 +165,7 @@ function review(report,file){
   form.onchange=update
   update()
 }
-function hire(roles,team) {
+function hire(roles,team,omitted) {
   const people=roles.map((r,i)=>[i,r.name])
   const setup=team?field('roomName','Room name','Imported team','required maxlength="100"')+
     field('goal','Goal',roles[0].purpose,'maxlength="1800"')+select('lead','Lead',people,0):''
@@ -156,19 +180,25 @@ function hire(roles,team) {
     ${area('instructions-'+i,'Instructions',a.instructions,'required maxlength="50000" rows="5"')}
     ${area('rules-'+i,'Rules',a.rules,'maxlength="10000" rows="2"')}
     ${[...a.notes,...a.schedules].map(item=>`<small>${h(item.kind||'schedule')} · ${h(item.name)}</small>`).join('')}
+    ${a.wants?.length?checkbox('wants-'+i,'Switch on the tools it had: '+h(a.wants.join(', ')),false):''}
     </section>`).join('')
   const nonce=crypto.randomUUID(),wid=s.ws.id
   const form=dialog(team?'Hire team':'Hire an agent',`<p>Private · Ask me first · ${h(s.ws.workspace.model)}</p>
-    <p class="dialog-hint">Your agent starts with tools off. You can choose its tools and add connections after review.</p>
+    <p class="dialog-hint">Your agent starts with tools off unless you tick them below. You can change its tools and connections later.</p>
     ${setup}${specs}${footer(team?'Hire team':'Hire')}`,{width:570,cls:'side-sheet import-sheet',submit:async values=>{
       const body=roles.map((a,i)=>{
-        const copy={...a}
+        const {wants,madeBy,...copy}=a
         for(const k of ['name','title','face','purpose','instructions','rules'])copy[k]=values[k+'-'+i]
         return copy
       })
       for(const text of Object.values(values))if(hasSensitive(text))throw new ValidationError('Remove sensitive lines before hiring.')
-      const data=team?{roles:body,roomName:values.roomName,goal:values.goal,lead:Number(values.lead)}:{roles:body}
+      const data=team?{roles:body,roomName:values.roomName,goal:values.goal,lead:Number(values.lead),omitted}:
+        {roles:body,omitted}
       const result=await action('agent.import',data,{nonce})
+      for(const [i,role] of roles.entries()){
+        const made=result&&get(result.roles[i]?.agent)
+        if(made&&values['wants-'+i])await action('agent.change',{id:made.id,version:made.version,changes:{tools:role.wants}})
+      }
       if(form.isConnected&&s.ws?.id===wid)showReceipt(result)
     }})
   for(const selector of $$('[name^="face-"]',form))selector.onchange=()=>{
@@ -193,7 +223,37 @@ function showReceipt(record){
       ${button('How it works','agent-details',a.id,'quiet')}</section>`
   }).join('')
   const open=target?button(record.team?'Open the room':'Open '+h(target.name),'agent',target.id,'primary'):''
-  dialog('Import summary',`<p class="dialog-hint">Imported privately with Ask me first and no app connections. Skills and schedules begin off.</p>
-    ${cards}<div class="flex end">${button('Done','dismiss','','quiet')}${open}</div>`,{form:false,width:528})
+  const wanted=record.roles.flatMap(r=>(r.apps||[]).map(app=>({app,agent:r.agent}))).filter(w=>get(w.agent))
+  const left=record.omitted||[]
+  const panel=dialog('Import summary',`<p class="dialog-hint">Imported privately with Ask me first and no app connections. Skills and schedules begin off.</p>
+    ${cards}
+    ${left.length?`<section class="stack import-record"><strong>Left out</strong>
+      ${left.map(line=>`<small>${h(line)}</small>`).join('')}</section>`:''}
+    ${wanted.length?`<section class="stack import-record"><strong>Apps they used before</strong>
+      <p class="dialog-hint">Allow an app to let that agent read it and prepare drafts. Anything sent or changed there still waits for your yes.</p>
+      <div data-wanted class="stack"><small>Looking at your connections…</small></div></section>`:''}
+    <div class="flex end">${button('Done','dismiss','','quiet')}${open}</div>`,{form:false,width:528})
+  if(wanted.length)guard(askForApps)(panel,wanted)
 }
+async function askForApps(panel,wanted){
+  const {connections}=await api('connections')
+  const box=$('[data-wanted]',panel)
+  if(!box)return
+  box.innerHTML=wanted.map(({app,agent})=>{
+    const found=connections.find(c=>c.app===app&&c.status==='connected'&&!c.blocked)
+    return `<div class="line"><span>${h(get(agent).name)} used ${h(app)}</span>
+      ${found?button('Allow '+h(app),'import-allow',found.id+'|'+agent,'btn'):button('Connect '+h(app),'connect-app',app,'btn')}</div>`
+  }).join('')
+}
+on('import-allow',async(key,el)=>{
+  const [connection,agent]=key.split('|')
+  el.disabled=true
+  try{
+    await api('connections/'+connection+'/agents',{workspace:s.ws.id,agent,allowed:true})
+    el.textContent='Allowed'
+  }catch(error){
+    el.disabled=false
+    throw error
+  }
+})
 on('import-summary',id=>showReceipt(get(id)))

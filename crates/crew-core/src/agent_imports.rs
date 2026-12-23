@@ -8,8 +8,9 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::agents::Ability;
 use crate::fields::{Line, List, Text, parse};
-use crate::{Action, Ctx, Entry, Module, Result, agents, library, rooms, schedules, valid};
+use crate::{Action, Ctx, Entry, Module, Result, agents, catalog, library, rooms, schedules, valid};
 
 /// A backstop for explicit labels, not a guarantee of confidentiality. The person's review stays
 /// necessary for unlabelled private information.
@@ -50,6 +51,11 @@ struct Note {
     text: Text<1, 50000>,
     kind: Kind,
     reviewed: Reviewed,
+    /// For a skill: when it fits and what it uses.
+    #[serde(default)]
+    when: Text<0, 300>,
+    #[serde(default)]
+    tools: Vec<Ability>,
 }
 
 fn one() -> i64 {
@@ -100,6 +106,8 @@ enum Origin {
     #[serde(rename = "Crew role")]
     CrewRole,
     Copilot,
+    #[serde(rename = "Assistant folder")]
+    Assistant,
 }
 
 fn star() -> Line {
@@ -120,9 +128,12 @@ struct Role {
     rules: Text<0, 10000>,
     origin: Origin,
     #[serde(default)]
-    notes: List<Note, 0, 15>,
+    notes: List<Note, 0, 40>,
     #[serde(default)]
     schedules: List<Plan, 0, 10>,
+    /// Apps it used where it came from. Each is asked for, never granted by the import.
+    #[serde(default)]
+    apps: List<Line, 0, 12>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -135,6 +146,9 @@ struct Import {
     lead: i64,
     #[serde(default)]
     goal: Text<0, 1800>,
+    /// What did not come along, as the review showed it.
+    #[serde(default)]
+    omitted: List<Line, 0, 60>,
 }
 
 fn check_content(value: &Value) -> Result<()> {
@@ -164,11 +178,16 @@ fn import(ctx: &Ctx, p: Import) -> Result<Entry> {
     let mut roster = Map::new();
     let mut ids = Vec::new();
     for role in roles {
-        let agent = agents::create(
+        valid(role.apps.0.iter().all(|app| catalog::is_app(app)), "Choose listed apps only.")?;
+        let mut agent = agents::create(
             ctx,
             json!({"name": role.name, "title": role.title, "face": role.face, "purpose": role.purpose,
                 "instructions": role.instructions, "rules": role.rules, "permission": "Ask me first", "tools": []}),
         )?;
+        if !role.apps.0.is_empty() {
+            agent.set("needs", serde_json::to_value(&role.apps)?);
+            ctx.save(&mut agent)?;
+        }
         roster.insert(role.name.to_string(), agent.id.clone().into());
         ids.push(agent.id.clone());
         let (mut pages, mut skills, mut plans) = (Vec::new(), Vec::new(), Vec::new());
@@ -186,7 +205,8 @@ fn import(ctx: &Ctx, p: Import) -> Result<Entry> {
                     pages.push(library::author(ctx, page, None)?.id);
                 }
                 Kind::Skill => {
-                    let data = json!({"name": note.name, "instructions": note.text});
+                    let data = json!({"name": note.name, "instructions": note.text, "when": note.when,
+                        "tools": note.tools});
                     skills.push(ctx.create("skill", data, "private")?.id);
                 }
             }
@@ -201,7 +221,7 @@ fn import(ctx: &Ctx, p: Import) -> Result<Entry> {
             plans.push(schedules::create(ctx, data)?.id);
         }
         records.push(json!({"agent": agent.id, "origin": role.origin, "pages": pages, "skills": skills,
-            "schedules": plans}));
+            "schedules": plans, "apps": role.apps}));
     }
     let mut room = String::new();
     if !p.room_name.is_empty() {
@@ -220,7 +240,29 @@ fn import(ctx: &Ctx, p: Import) -> Result<Entry> {
     }
     let team = !room.is_empty();
     let target = if team { room } else { ids.first().cloned().unwrap_or_default() };
-    ctx.create("agentImport", json!({"roles": records, "target": target, "team": team}), "private")
+    let data = json!({"roles": records, "target": target, "team": team, "omitted": p.omitted});
+    ctx.create("agentImport", data, "private")
+}
+
+/// A line for an agent's instructions naming the apps its job needs that it cannot use now, so that
+/// it says what is missing and does not guess. Empty when nothing is missing.
+pub(crate) fn missing_apps(ctx: &Ctx, agent: &Entry) -> String {
+    let mut needed = agent.strings("needs");
+    if let Some(listed) = catalog::specialist_named(agent.text("template")) {
+        needed.extend(listed.apps.iter().cloned());
+    }
+    let used = ctx.config.apps.get().map(|hub| hub.used_by(&ctx.actor, &agent.id)).unwrap_or_default();
+    needed.retain(|app| !used.contains(app));
+    needed.sort();
+    needed.dedup();
+    if needed.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Apps your job needs that are not connected for you: {}. When a request needs one of them, say which \
+         is missing and that it can be connected under Settings, Connections. Never guess what it holds.",
+        needed.join(", ")
+    )
 }
 
 pub static MODULE: Module = Module {

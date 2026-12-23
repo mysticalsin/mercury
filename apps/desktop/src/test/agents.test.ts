@@ -292,12 +292,13 @@ it("the model sheet searches, shows three then all, and saves only a change", as
   const sheet = await opened();
   const rows = () => [...sheet.querySelectorAll("[data-model]")].map((el) => el.getAttribute("data-model")).filter(Boolean);
   const save = within(sheet).getByRole("button", { name: "Save" });
-  expect(rows()).toHaveLength(3);
+  // "Local tools" uses no model, so it is offered apart and not counted as one.
+  expect(rows()).toHaveLength(4);
   expect(save).toBeDisabled();
-  press(/Show all 14/, sheet);
+  press(/Show all 13/, sheet);
   expect(rows()).toHaveLength(14);
   press(/Show fewer/, sheet);
-  expect(rows()).toHaveLength(3);
+  expect(rows()).toHaveLength(4);
   const search = within(sheet).getByRole("searchbox", { name: "Search models" });
   type(search, "model-k");
   expect(rows()).toEqual(["Ollama · model-k"]);
@@ -807,4 +808,91 @@ it("a change to a schedule typed in the chat shows before and after, and saves o
   expect(sent("schedule.save")).toEqual([]);
   fireEvent.submit(dialog().querySelector("form")!);
   await waitFor(() => expect(sent("schedule.save")).toMatchObject([{ id: "sc1", version: 3, at: "09:00", frequency: "Weekdays", days: [0] }]));
+});
+
+it("shows a change asked of Mercury with its own button, and lets it be asked differently", async () => {
+  const nadia = agent("nadia", "Nadia", { version: 3 });
+  const card = { pins: { nadia: 3 }, text: "Agent · Nadia\nName · Nadia → Nina", button: "Change Nadia", said: "Here is the change." };
+  const waiting = job("w1", "waiting", { wait: "approval", question: "Change Nadia?", leadCard: card, proposal: { tool: "lead", name: "Change Nadia", text: card.text } });
+  await fresh(nadia, waiting);
+  const request = await waitFor(() => $(".request"));
+  expect(request).toHaveTextContent("Name · Nadia → Nina");
+  expect(request).toHaveTextContent("Here is the change.");
+  expect(within(request).getByRole("button", { name: "Change Nadia" })).toBeInTheDocument();
+  expect(within(request).queryByRole("button", { name: "Edit" })).toBeNull();
+  press("Change something", request);
+  await waitFor(() => expect($(".new-request input")).not.toBeNull());
+  type($(".new-request input"), "Call her Noor");
+  press("Send", request);
+  await waitFor(() => expect(sent("job.redirect")).toEqual([{ id: "w1", version: 1, text: "Call her Noor" }]));
+});
+
+it("says when what a change card was made from has changed, and offers no yes", async () => {
+  const nadia = agent("nadia", "Nadia", { version: 4 });
+  const card = { pins: { nadia: 3 }, text: "Name · Nadia → Nina", button: "Change Nadia", said: "" };
+  const waiting = job("w1", "waiting", { wait: "approval", question: "Change Nadia?", leadCard: card, proposal: { tool: "lead", name: "Change Nadia", text: card.text } });
+  await fresh(nadia, waiting);
+  const request = await waitFor(() => $(".request"));
+  expect(request).toHaveTextContent("Nothing was changed");
+  expect(within(request).queryByRole("button", { name: "Change Nadia" })).toBeNull();
+  expect(within(request).getByRole("button", { name: "No" })).toBeInTheDocument();
+  expect(within(request).getByRole("button", { name: "Change something" })).toBeInTheDocument();
+});
+
+it("shows the memory to forget from the Brain, and asks once more before deleting it", async () => {
+  const nadia = agent("nadia", "Nadia", { version: 3 });
+  const memory = { id: "k1", version: 1, kind: "knowledge", workspace: "w", owner: "me", scope: "private", created: 1, updated: 1, title: "Door code", text: "It is in the blue folder." };
+  const card = { pins: { k1: 1 }, text: "Also · Forgetting deletes it.", button: "Forget memory", said: "", forgets: ["k1"] };
+  const waiting = job("w1", "waiting", { wait: "approval", question: "Forget memory?", leadCard: card, proposal: { tool: "forget", name: "Forget memory", text: card.text } });
+  const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(40);
+  await fresh(nadia, memory, waiting);
+  const request = await waitFor(() => $(".request"));
+  expect(request).toHaveTextContent("It is in the blue folder.");
+  await waitFor(() => expect(within(request).getByRole("button", { name: "Forget memory…" })).toBeEnabled());
+  press("Forget memory…", request);
+  await waitFor(() => expect($("#dialog")).toHaveTextContent("Forget this memory?"));
+  expect($("#dialog")).toHaveTextContent("It is in the blue folder.");
+  expect(sent("job.respond")).toEqual([]);
+  press("Forget permanently", $("#dialog"));
+  await waitFor(() => expect(sent("job.respond")).toEqual([{ id: "w1", version: 1, choice: "forget" }]));
+  height.mockRestore();
+});
+
+const card = (id: string, type: string, title: string, more = {}) => ({ ...made, kind: "received", id, type, title, agentName: "Claude Code", prompt: title, status: "waiting", wait: "to review", warning: "", ...more });
+/** Opens a card the way Needs you does. */
+const openCard = async (...entries: { id: string }[]) => {
+  await fresh(...entries);
+  const ui = await import("../shell/ui.js");
+  ui.fire("received", entries[0].id);
+  return opened();
+};
+
+it("a summary from another program is kept only as the person left it", async () => {
+  const sum = card("c1", "conversation", "Lease talk", { summary: "We looked at the lease.", decisions: ["Sign in May"], sources: ["lease.pdf"] });
+  const box = await openCard(sum);
+  expect(box).toHaveTextContent("Claude Code, a program outside Mercury, sent this.");
+  expect(sent("received.save")).toEqual([]);
+  type(within(box).getByLabelText("Summary"), "We agreed the lease.");
+  fireEvent.submit(box.querySelector("form")!);
+  await waitFor(() => expect(sent("received.save")).toMatchObject([{ id: "c1", version: 1, title: "Lease talk", summary: "We agreed the lease.", decisions: "Sign in May", sources: "lease.pdf", scope: "private" }]));
+});
+
+it("an agent from another program opens the import preview and hires nothing by itself", async () => {
+  const box = await openCard(card("c2", "agent", "Clerk", { text: "You are Clerk. <b>Keep</b> the books." }));
+  expect(box.querySelector("pre")!.textContent).toBe("You are Clerk. <b>Keep</b> the books.");
+  press("Open", box);
+  await waitFor(() => expect(dialog()).toHaveTextContent("Clerk"));
+  await waitFor(() => expect(dialog().querySelector("form")).not.toBeNull());
+  expect(posts.filter(([path]) => path.includes("/action/"))).toEqual([]);
+});
+
+it("a skill from another program is shown in full before it is saved, and can be dismissed", async () => {
+  const sent_ = card("c3", "skill", "Minutes", { text: "Write short minutes." });
+  let box = await openCard(sent_);
+  press("Open", box);
+  await waitFor(() => expect(within(dialog()).getByDisplayValue("Write short minutes.")).toBeInTheDocument());
+  expect(posts.filter(([path]) => path.includes("/action/"))).toEqual([]);
+  box = await openCard(sent_);
+  press("Dismiss", box);
+  await waitFor(() => expect(sent("received.dismiss")).toMatchObject([{ id: "c3", version: 1 }]));
 });

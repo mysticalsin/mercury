@@ -1,4 +1,5 @@
-import {s,get,all,agents,mine,draw,navigate} from './state.js'
+import {s,get,all,agents,mine,draw,navigate,preference} from './state.js'
+import {connections} from './briefing.js'
 import {icon,face} from './icons.js'
 import {$,h,on,button,ib,dialog,field,footer,toast,segment,empty,choices,searchField,disabled} from './ui.js'
 import {frame} from './shell.js'
@@ -44,6 +45,33 @@ function teamCard(team){
     <footer class="line">${arrow('Build with Mercury','team-propose',team.name)}${link('See the team','team-detail',team.name)}</footer>
     </article>`
 }
+/** The one ready-made agent that fits what is connected, chosen in setup or written about the company. */
+function suggested(){
+  const open=s.catalog.agents.filter(spec=>spec.apps.length&&!existing(spec.name))
+  if(!open.length)return ''
+  const known=connections()
+  if(!known)return ''
+  const connected=new Set((known.connections||[]).map(c=>c.app))
+  const chosen=new Set(all('welcome').flatMap(plan=>plan.apps||[]))
+  const company=all('knowledge').filter(k=>k.area==='Business'&&k.state==='approved').map(k=>k.title+' '+k.text).join('\n')
+  // As a word of its own and written as the app is, so "linear growth" does not name Linear.
+  const named=app=>new RegExp('(?<![\\p{L}\\p{N}])'+app.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?![\\p{L}\\p{N}])','u').test(company)
+  const fits=[[connected,3,'which you connected'],[chosen,2,'which you chose in setup'],
+    [{has:named},1,'which your Business knowledge names']]
+  const ranked=open.map(spec=>{
+    const found=fits.map(([set,weight,why])=>({apps:spec.apps.filter(app=>set.has(app)),weight,why}))
+    const best=found.find(f=>f.apps.length)
+    return {spec,score:found.reduce((sum,f)=>sum+f.weight*f.apps.length,0),
+      reason:best&&'Works with '+best.apps.join(' and ')+', '+best.why+'.'}
+  }).filter(f=>f.score).sort((a,b)=>b.score-a.score)
+  const top=ranked[0]
+  if(!top||s.ws.member.dismissed.includes('suggest:'+top.spec.name))return ''
+  return `<section class="market-section suggested-agent" aria-label="Suggested for you">
+    <div class="line"><div class="flex">${face(top.spec,36)}<div><b>${h(top.spec.name)}</b>
+      <small class="block-copy">${h(top.reason)}</small></div></div>
+      <div class="flex">${button('Put away','suggestion-away',top.spec.name,'quiet')}${agentButton(top.spec)}</div></div></section>`
+}
+on('suggestion-away',name=>preference('member',{dismissed:[...s.ws.member.dismissed,'suggest:'+name].slice(-200)}))
 function browseCards(){
   return `<article class="market-card specialist">
     ${title(`<span class="symbol">${icon('Sparkles',18)}</span>`,'From your chats','Agents from your AI history','find-agents')}
@@ -119,7 +147,7 @@ function build(type){
       skills.length?section('Skills',skills.slice(0,6).map(skillCard).join(''),go('skills',skills)):'',
       apps.length?section('Apps',apps.slice(0,6).map(appCard).join(''),go('apps',apps)):''
     ]
-    return collections.join('')||section('Search Marketplace','')
+    return (search?'':suggested())+(collections.join('')||section('Search Marketplace',''))
   }
   if(type==='agents') return section('Ready-made agents',specialists.map(specialist).join(''),link('Build an agent','hire'))
   if(type==='teams') return section('Ready-made teams',teams.map(teamCard).join(''))

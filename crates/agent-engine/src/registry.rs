@@ -16,6 +16,7 @@ use crate::anthropic::Anthropic;
 use crate::cli::{Cli, Program, find, search_path};
 use crate::compat::{Compat, Flavor};
 use crate::gemini::Gemini;
+use crate::health::{Health, Records};
 use crate::http::is_loopback;
 use crate::ollama::Ollama;
 use crate::openai::OpenAi;
@@ -88,6 +89,28 @@ impl Kind {
         }
     }
 
+    /// The kinds a person gives a key to, each called at its maker's own address.
+    pub const KEYED: [Self; 8] = [
+        Self::Anthropic, Self::OpenAi, Self::OpenRouter, Self::Gemini, Self::DeepSeek, Self::Xai, Self::Mistral,
+        Self::Groq,
+    ];
+
+    /// Whose key this is, when its first characters say so. A plain `sk-` is used by several.
+    pub fn of_key(key: &str) -> Option<Self> {
+        [
+            ("sk-ant-", Self::Anthropic),
+            ("sk-or-", Self::OpenRouter),
+            ("sk-proj-", Self::OpenAi),
+            ("sk-svcacct-", Self::OpenAi),
+            ("AIza", Self::Gemini),
+            ("xai-", Self::Xai),
+            ("gsk_", Self::Groq),
+        ]
+        .into_iter()
+        .find(|(start, _)| key.trim_start().starts_with(start))
+        .map(|(_, kind)| kind)
+    }
+
     pub fn needs_key(self) -> bool {
         self.program().is_none() && !matches!(self, Self::Ollama | Self::LmStudio | Self::Custom)
     }
@@ -104,6 +127,9 @@ struct Saved {
     /// A `guard::secrets` reference, never the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key: Option<String>,
+    /// The last four characters of the key, so the person can tell which one is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tail: Option<String>,
 }
 
 /// One provider as the settings page sees it.
@@ -121,6 +147,9 @@ pub struct ProviderView {
     pub on_device: bool,
     /// False for an address that came with the vault and was not entered on this computer.
     pub approved: bool,
+    pub tail: Option<String>,
+    #[serde(flatten)]
+    pub health: Health,
 }
 
 /// A new provider, or changes to the one with this `id`. It holds a key as typed, so it cannot be
@@ -155,6 +184,35 @@ pub enum State {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgramState {
+    Ready,
+    SignedOut,
+    NotInstalled,
+    NeedsUpdate,
+    /// On-device only is on or the organisation does not allow it. It was not started.
+    Off,
+    Failed,
+}
+
+/// One of the subscription programs, as found on this computer.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgramRow {
+    pub kind: Kind,
+    pub name: String,
+    /// The id of the saved provider when Mercury uses this program.
+    pub added: Option<String>,
+    pub path: Option<String>,
+    pub version: Option<String>,
+    pub state: ProgramState,
+    /// Why it cannot be used, in one sentence. Empty when it can.
+    pub detail: String,
+    /// What to type in Terminal to sign in.
+    pub sign_in: &'static str,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Status {
     pub id: String,
@@ -175,6 +233,7 @@ pub struct Registry {
     saved: RwLock<Vec<Saved>>,
     /// Kept between requests because each remembers what its models accept.
     built: Mutex<HashMap<String, Arc<dyn Provider>>>,
+    health: Arc<Records>,
 }
 
 /// Checks the rule at the moment of use. A provider handed out earlier cannot get around it.
@@ -185,6 +244,8 @@ struct Gated {
     kind: Kind,
     endpoint: String,
     root: PathBuf,
+    id: String,
+    health: Arc<Records>,
 }
 
 impl Gated {
@@ -239,7 +300,11 @@ impl Provider for Gated {
 
     async fn models(&self) -> Result<Vec<ModelInfo>, EngineError> {
         self.check()?;
-        let mut models = self.inner.models().await?;
+        let listed = self.inner.models().await;
+        if listed.is_err() {
+            self.health.saw(&self.id, &listed);
+        }
+        let mut models = listed?;
         if self.cloud_refused() {
             models.retain(|model| model.on_device);
         }
@@ -269,7 +334,9 @@ impl Provider for Gated {
                 policy.destination(&kind_name(self.kind), false).map_err(forbidden)?;
             }
         }
-        self.inner.stream(request, sink, cancel).await
+        let answer = self.inner.stream(request, sink, cancel).await;
+        self.health.saw(&self.id, &answer);
+        answer
     }
 }
 
@@ -321,12 +388,13 @@ impl Registry {
                 .map(|(kind, order)| {
                     let (name, endpoint) = kind.defaults();
                     let id = name.to_lowercase().replace(' ', "-");
-                    Saved { id, kind, name: name.into(), endpoint: endpoint.into(), enabled: true, order, key: None }
+                    Saved { id, kind, name: name.into(), endpoint: endpoint.into(), enabled: true, order, key: None, tail: None }
                 })
                 .collect(),
             Err(error) => return Err(format!("The saved model providers could not be read: {error}")),
         };
         Ok(Self {
+            health: Arc::new(Records::open(root)),
             root: root.into(),
             on_device_only,
             places,
@@ -371,6 +439,8 @@ impl Registry {
             has_key: entry.key.is_some(),
             needs_key: entry.kind.needs_key(),
             on_device: entry.kind.program().is_none() && is_loopback(&entry.endpoint),
+            tail: entry.tail.clone(),
+            health: self.health.get(&entry.id),
         }
     }
 
@@ -382,6 +452,76 @@ impl Registry {
     pub fn installed(&self) -> Vec<Kind> {
         let present = |kind: &Kind| kind.program().is_some_and(|program| find(program, &self.places).is_some());
         Kind::ALL.into_iter().filter(present).collect()
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// One request for the list of models with a key that is not saved yet. Nothing is kept. The
+    /// caller has asked the person where On-device only calls for that.
+    pub async fn probe(&self, kind: Kind, endpoint: &str, key: Option<String>) -> Result<(), EngineError> {
+        let name = kind.defaults().0;
+        permitted(&Policy::current(Some(&self.root)), kind, endpoint).map_err(forbidden)?;
+        guard::net::validate_outbound_url_ssrf(endpoint, true)
+            .await
+            .map_err(|reason| EngineError::Address { provider: name.into(), reason })?;
+        if kind.program().is_some() {
+            return Err(EngineError::NotConfigured { label: name.into() });
+        }
+        adapter(kind, name, endpoint, key)?.models().await.map(drop)
+    }
+
+    /// Like [`Registry::probe`] for a saved provider, and marks its row by what came back.
+    pub async fn test(&self, id: &str) -> Result<(), EngineError> {
+        let gone = || EngineError::NotConfigured { label: id.into() };
+        let entry = self.snapshot().into_iter().find(|entry| entry.id == id).ok_or_else(gone)?;
+        permitted(&Policy::current(Some(&self.root)), entry.kind, &entry.endpoint).map_err(forbidden)?;
+        let provider = adapter(entry.kind, &entry.name, &entry.endpoint, self.opened_key(&entry)?)?;
+        let listed = provider.models().await;
+        self.health.saw(&entry.id, &listed);
+        listed.map(drop)
+    }
+
+    /// Whether each subscription program can be used. A program is only started where it may be.
+    pub async fn programs(&self) -> Vec<ProgramRow> {
+        join_all(Kind::ALL.into_iter().filter_map(|kind| kind.program().map(|program| self.program(kind, program)))).await
+    }
+
+    async fn program(&self, kind: Kind, program: Program) -> ProgramRow {
+        let known = self.snapshot().into_iter().find(|entry| entry.kind == kind);
+        let name = known.as_ref().map_or_else(|| kind.defaults().0.into(), |entry| entry.name.clone());
+        let path = find(program, &self.places);
+        let mut row = ProgramRow {
+            kind,
+            name: name.clone(),
+            added: known.map(|entry| entry.id),
+            path: path.map(|path| path.display().to_string()),
+            version: None,
+            state: ProgramState::NotInstalled,
+            detail: String::new(),
+            sign_in: program.sign_in(),
+        };
+        if let Err(why) = permitted(&Policy::current(Some(&self.root)), kind, "") {
+            (row.state, row.detail) = (ProgramState::Off, why.message);
+            return row;
+        }
+        if (self.on_device_only)() {
+            row.state = ProgramState::Off;
+            row.detail = format!("On-device only is on. {name} sends what it reads to its maker.");
+            return row;
+        }
+        let Some(cli) = Cli::new(&name, program, self.places.clone(), &self.root.join(".rain/runs")) else {
+            return row;
+        };
+        row.version = cli.version().await;
+        (row.state, row.detail) = match cli.models().await {
+            Ok(_) => (ProgramState::Ready, String::new()),
+            Err(EngineError::SignIn { .. }) => (ProgramState::SignedOut, String::new()),
+            Err(error) if cli.outdated(&error) => (ProgramState::NeedsUpdate, error.to_string()),
+            Err(error) => (ProgramState::Failed, error.to_string()),
+        };
+        row
     }
 
     /// Adds or changes a provider. The error is a sentence for the person.
@@ -474,25 +614,32 @@ impl Registry {
                 let free = |id: &String| list.iter().all(|entry| entry.id != *id);
                 let id = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))).find(free);
                 let order = list.iter().map(|entry| entry.order + 1).max().unwrap_or(0);
-                Saved { id: id.expect("endless"), kind, name: String::new(), endpoint: endpoint.clone(), enabled: true, order, key: None }
+                Saved { id: id.expect("endless"), kind, name: String::new(), endpoint: endpoint.clone(), enabled: true, order, key: None, tail: None }
             }
         };
         let old = entry.key.clone();
         // A saved key belongs to the server it was entered for.
         if origin(&entry.endpoint) != origin(&endpoint) {
             entry.key = None;
+            entry.tail = None;
         }
         entry.name = name;
         entry.endpoint = endpoint;
         entry.enabled = input.enabled.unwrap_or(entry.enabled);
         match input.key.as_deref().map(str::trim) {
-            Some("") => entry.key = None,
+            Some("") => (entry.key, entry.tail) = (None, None),
             Some(key) => {
+                // Four characters of a short secret would say too much of it.
+                let count = key.chars().count();
+                entry.tail = (count >= 12).then(|| key.chars().skip(count - 4).collect());
                 entry.key = Some(guard::secrets::seal_bound(&self.root, &account(&entry.id), key, &entry.endpoint)?);
             }
             None => {}
         }
         let new = entry.key.clone();
+        if old != new {
+            self.health.forget(&entry.id);
+        }
         let view = self.view(&entry);
         match at {
             Some(index) => list[index] = entry,
@@ -511,6 +658,7 @@ impl Registry {
         let at = list.iter().position(|entry| entry.id == id);
         let gone = list.remove(at.ok_or_else(|| invalid("This provider no longer exists."))?);
         self.store(list, &mut slot)?;
+        self.health.forget(&gone.id);
         forget(&gone.id, gone.key);
         Ok(())
     }
@@ -539,36 +687,16 @@ impl Registry {
             return Err(EngineError::Address { provider: entry.name.clone(), reason });
         }
         // Not under the list's lock: the Keychain may wait for the person.
-        let key = match &entry.key {
-            // Nor where a key goes.
-            Some(sealed) => Some(
-                guard::secrets::open_bound(&self.root, &field(&entry.id), sealed, &entry.endpoint, &[entry.kind.defaults().1]).map_err(
-                    |why| match why {
-                        OpenError::Unreadable(_) => EngineError::Auth { provider: entry.name.clone() },
-                        OpenError::OtherAddress(reason) => {
-                            EngineError::Address { provider: entry.name.clone(), reason }
-                        }
-                    },
-                )?,
-            ),
-            None => None,
-        };
+        let key = self.opened_key(entry)?;
         let (name, base) = (entry.name.as_str(), entry.endpoint.as_str());
-        let inner: Arc<dyn Provider> = match entry.kind {
-            Kind::Ollama => Arc::new(Ollama::new(name, base, key)?),
-            Kind::Anthropic => Arc::new(Anthropic::new(name, base, key)?),
-            Kind::OpenAi => Arc::new(OpenAi::new(name, base, key)?),
-            Kind::Gemini => Arc::new(Gemini::new(name, base, key)?),
-            Kind::LmStudio => Arc::new(Compat::new(name, base, key, Flavor::LmStudio)?),
-            Kind::OpenRouter => Arc::new(Compat::new(name, base, key, Flavor::OpenRouter)?),
-            Kind::Xai | Kind::Groq | Kind::DeepSeek | Kind::Mistral | Kind::Custom => {
-                Arc::new(Compat::new(name, base, key, Flavor::Plain)?)
-            }
-            Kind::ClaudeCode | Kind::Codex | Kind::GeminiCli | Kind::OpenCode => {
-                let program = entry.kind.program().expect("a program");
+        let inner = match entry.kind.program() {
+            Some(program) => {
                 let cli = Cli::new(name, program, self.places.clone(), &self.root.join(".rain/runs"));
-                Arc::new(cli.ok_or_else(|| EngineError::NotConfigured { label: name.into() })?)
+                let cli = cli.ok_or_else(|| EngineError::NotConfigured { label: name.into() })?;
+                let (health, id) = (self.health.clone(), entry.id.clone());
+                Arc::new(cli.reporting(Arc::new(move |window| health.window(&id, window))))
             }
+            None => adapter(entry.kind, name, base, key)?,
         };
         let gated: Arc<dyn Provider> = Arc::new(Gated {
             inner,
@@ -576,6 +704,8 @@ impl Registry {
             kind: entry.kind,
             endpoint: entry.endpoint.clone(),
             root: self.root.clone(),
+            id: entry.id.clone(),
+            health: self.health.clone(),
         });
         // Kept only if neither the key nor the address changed while it was made.
         let saved = self.saved.read().expect("providers");
@@ -583,6 +713,16 @@ impl Registry {
             self.built.lock().expect("built").insert(entry.id.clone(), gated.clone());
         }
         Ok(gated)
+    }
+
+    fn opened_key(&self, entry: &Saved) -> Result<Option<String>, EngineError> {
+        let Some(sealed) = &entry.key else { return Ok(None) };
+        // Nor where a key goes.
+        let opened = guard::secrets::open_bound(&self.root, &field(&entry.id), sealed, &entry.endpoint, &[entry.kind.defaults().1]);
+        opened.map(Some).map_err(|why| match why {
+            OpenError::Unreadable(_) => EngineError::Auth { provider: entry.name.clone() },
+            OpenError::OtherAddress(reason) => EngineError::Address { provider: entry.name.clone(), reason },
+        })
     }
 
     /// The provider and model a label such as `Ollama · qwen3:0.6b` stands for. Nothing is sent.
@@ -637,7 +777,7 @@ impl Registry {
                     EngineError::Auth { .. } => State::WrongKey,
                     EngineError::Address { .. } if entry.key.is_some() => State::NoKey,
                     EngineError::Unreachable { .. } => State::NotRunning,
-                    EngineError::RateLimited { .. } => State::Limited,
+                    EngineError::RateLimited { .. } | EngineError::UsedUp { .. } => State::Limited,
                     EngineError::SignIn { .. } => State::SignedOut,
                     EngineError::NotConfigured { .. } => State::NotInstalled,
                     EngineError::OnDeviceOnly { .. } => State::OnDeviceOnly,
@@ -664,6 +804,24 @@ impl Registry {
     pub async fn models(&self) -> Vec<ModelInfo> {
         self.statuses().await.into_iter().flat_map(|status| status.models).collect()
     }
+}
+
+/// What speaks to an address. Programs are made where their reports can be kept.
+fn adapter(kind: Kind, name: &str, base: &str, key: Option<String>) -> Result<Arc<dyn Provider>, EngineError> {
+    Ok(match kind {
+        Kind::Ollama => Arc::new(Ollama::new(name, base, key)?),
+        Kind::Anthropic => Arc::new(Anthropic::new(name, base, key)?),
+        Kind::OpenAi => Arc::new(OpenAi::new(name, base, key)?),
+        Kind::Gemini => Arc::new(Gemini::new(name, base, key)?),
+        Kind::LmStudio => Arc::new(Compat::new(name, base, key, Flavor::LmStudio)?),
+        Kind::OpenRouter => Arc::new(Compat::new(name, base, key, Flavor::OpenRouter)?),
+        Kind::Xai | Kind::Groq | Kind::DeepSeek | Kind::Mistral | Kind::Custom => {
+            Arc::new(Compat::new(name, base, key, Flavor::Plain)?)
+        }
+        Kind::ClaudeCode | Kind::Codex | Kind::GeminiCli | Kind::OpenCode => {
+            return Err(EngineError::NotConfigured { label: name.into() });
+        }
+    })
 }
 
 /// Programs, this computer, a vendor's own address and addresses entered here.
@@ -768,6 +926,8 @@ mod tests {
                 kind: Kind::OpenAi,
                 endpoint: Kind::OpenAi.defaults().1.into(),
                 root: PathBuf::new(),
+                id: "openai".into(),
+                health: Arc::new(Records::open(Path::new("/nonexistent"))),
             };
             let _ = gated.models().await;
             let _ = gated.stream(&request, &|_| {}, &CancellationToken::new()).await;

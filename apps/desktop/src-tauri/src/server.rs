@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
-use local_brain_server::crew::launch::Mercury;
+use local_brain_server::Identity;
+use local_brain_server::crew::launch::{Mercury, Pages};
+use local_brain_server::crew::talk::Talk;
 use tauri::Url;
 use tauri::async_runtime::JoinHandle;
 use tokio::net::TcpListener;
@@ -43,25 +45,43 @@ impl Home {
     }
 }
 
-/// The server inside this app, and the notes folder it has open. A development server is another
-/// program, so nothing is known about its folder.
-pub struct Running(Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>>, Option<Arc<RwLock<WorkspaceVault>>>);
+/// The server inside this app, the notes folder it has open, its spoken conversation and the proof
+/// that the person is there. A development server is another program, so nothing is known about these.
+#[derive(Default)]
+pub struct Running {
+    served: Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>>,
+    notes: Option<Arc<RwLock<WorkspaceVault>>>,
+    talk: Option<Arc<Talk>>,
+    identity: Option<Arc<Identity>>,
+}
 
 impl Running {
+    /// The person just passed Touch ID or the Mac's password, in this app's own prompt.
+    pub fn proved(&self) {
+        if let Some(identity) = &self.identity {
+            identity.proved();
+        }
+    }
+
     /// The notes folder that is open now, which may not be the one Mercury started with.
     pub fn open_folder(&self) -> Option<PathBuf> {
-        let notes = self.1.as_ref()?;
+        let notes = self.notes.as_ref()?;
         Some(notes.read().unwrap_or_else(PoisonError::into_inner).root().to_path_buf())
+    }
+
+    /// Nothing when the workspace file is damaged.
+    pub fn talk(&self) -> Option<Arc<Talk>> {
+        self.talk.clone()
     }
 
     #[cfg(test)]
     pub fn over(notes: Arc<RwLock<WorkspaceVault>>) -> Self {
-        Self(Mutex::new(None), Some(notes))
+        Self { notes: Some(notes), ..Self::default() }
     }
 
     /// Lets running work save its state. A speech model needs up to 10 seconds to let go, and the app waits a little longer than that.
     pub fn stop(&self) {
-        let Some((stop, served)) = self.0.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+        let Some((stop, served)) = self.served.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
         let _ = stop.send(());
         let ended = async { tokio::time::timeout(Duration::from_secs(12), served).await };
         if tauri::async_runtime::block_on(ended).is_err() {
@@ -70,7 +90,12 @@ impl Running {
     }
 }
 
-pub fn serve(ui: PathBuf, vault_path: PathBuf, ports: Range<u16>) -> Result<(Home, Running), String> {
+pub fn serve(
+    ui: PathBuf,
+    vault_path: PathBuf,
+    ports: Range<u16>,
+    pages: Option<Arc<dyn Pages>>,
+) -> Result<(Home, Running), String> {
     let vault = WorkspaceVault::open_or_init(&vault_path, "Mercury").map_err(|error| {
         format!("Mercury can’t open its folder {}: {error}\n\nThen open Mercury again.", vault_path.display())
     })?;
@@ -81,16 +106,24 @@ pub fn serve(ui: PathBuf, vault_path: PathBuf, ports: Range<u16>) -> Result<(Hom
         let mercury = Mercury::open(vault, program, address.port(), Some(ui)).map_err(|error| {
             workspace_help(&workspace_core::state::base_dir().join("workspace.sqlite"), &error.message)
         })?;
+        let mercury = match pages {
+            Some(pages) => mercury.with_browser(pages),
+            None => mercury,
+        };
+        let identity = mercury.identity();
+        if let Some(identity) = &identity {
+            identity.attach(macos_bridge::can_confirm);
+        }
         let base = Url::parse(&format!("http://{address}/")).map_err(|error| error.to_string())?;
         let home = Home::new(base, mercury.token().into());
-        let notes = mercury.notes();
+        let (notes, talk) = (mercury.notes(), mercury.talk());
         let (stop, stopped) = oneshot::channel::<()>();
         let served = tauri::async_runtime::spawn(async move {
             if let Err(error) = mercury.serve(listener, async { drop(stopped.await) }).await {
                 tracing::error!("the local server stopped: {error}");
             }
         });
-        Ok((home, Running(Mutex::new(Some((stop, served))), notes)))
+        Ok((home, Running { served: Mutex::new(Some((stop, served))), notes, talk, identity }))
     })
 }
 
@@ -135,7 +168,7 @@ pub fn development() -> Result<Option<(Home, Running)>, String> {
     };
     match Url::parse(&address) {
         Ok(url) if url.scheme() == "http" && url.host_str() == Some("127.0.0.1") => {
-            Ok(Some((Home::new(url, uuid::Uuid::new_v4().simple().to_string()), Running(Mutex::new(None), None))))
+            Ok(Some((Home::new(url, uuid::Uuid::new_v4().simple().to_string()), Running::default())))
         }
         _ => Err("MERCURY_DEV_URL has to start with http://127.0.0.1:".into()),
     }
@@ -152,7 +185,7 @@ mod tests {
     fn the_bundled_interface_is_served_to_this_computer_only() {
         let (ui, vault) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::write(ui.path().join("index.html"), "<title>Mercury</title>").unwrap();
-        let (home, running) = serve(ui.path().into(), vault.path().join("Mercury"), PORTS).unwrap();
+        let (home, running) = serve(ui.path().into(), vault.path().join("Mercury"), PORTS, None).unwrap();
         let host = format!("127.0.0.1:{}", home.base.port().unwrap());
         let get = |name: &str, path: &str| {
             let mut stream = TcpStream::connect(&host).unwrap();

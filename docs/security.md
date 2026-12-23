@@ -34,6 +34,15 @@ Everything is on the Mac, unless a person connects something ([outbound.md](outb
 
 If the notes folder is in iCloud Drive, OneDrive or another synced folder, that service gets a copy of it.
 
+## Chats of coding assistants
+
+Mercury looks into `~/.claude/projects` and `~/.codex/sessions` only when a person asks it to. It first reads names,
+sizes and dates. Files are opened only after a yes, which is written into the record of actions. Only the person's own
+messages are used. Code, paths, addresses and what looks like a secret are dropped as they are read; this is a filter,
+not a guarantee. What is read stays in memory, is grouped by words or by a model that runs on this Mac, and is never
+sent to another computer. Only the job descriptions the person keeps are stored. An organisation's list of allowed
+folders applies.
+
 ## Encrypted and not encrypted
 
 - **Encrypted:** keys and tokens (Keychain), and notes a person locks.
@@ -50,7 +59,7 @@ AES-256-GCM, the key derived with PBKDF2-SHA256 in 600,000 rounds. There is no r
   still hold what was readable. Mercury names the files it finds and changes none of them.
 - Locked text is left out of search and is not given to agents or outside AI apps.
 - Locking a note is the only lock. Mercury itself does not ask for a password or Touch ID when it opens. Lock the
-  screen of the Mac.
+  screen of the Mac. (Some changes ask for it: see "Proof of identity".)
 
 Details: [FOLDERS.md](rebuild/FOLDERS.md).
 
@@ -67,6 +76,17 @@ What an agent may do depends on its setting. New agents ask first.
 Shared rooms and shared agents never exceed "Ask me first". An approval runs exactly what was shown. Approved
 file changes and app sends wait 5 seconds with Undo. Text from websites, messages, files and tools is
 checked for instructions before a model sees it. That check can miss things, so read what you approve.
+
+## Proof of identity
+
+The Mac app asks for Touch ID or the Mac's password, if the last proof is older than ten minutes, before: deleting
+a workspace or an account, exporting everything (the notes vault too) or downloading an export, changing roles, removing people, and
+replacing or removing a stored key (connections, model keys, sign-in apps, the company server). The server holds
+the rule. The app runs the server in its own process and tells it directly that the prompt succeeded, so no page
+or other program can claim it through a request. The owner can switch it off under Settings, Privacy, which needs
+the proof itself and is recorded. A Mac without a password, and the server run without the Mac app, keep only the
+usual confirmation cards, and Settings says so. This guards an unlocked, unattended screen. It does not guard
+against someone who can change the files on the Mac.
 
 ## Files an agent may change
 
@@ -85,6 +105,38 @@ The old version is kept for "Undo change", readable by your user only. It is rem
 is older than you keep the record of actions, or with the account. The full rules are in
 [CONTRACTS.md](rebuild/CONTRACTS.md).
 
+## Agent browsers
+
+Each agent has a browser window of its own, with cookies and sign-ins that no other agent and no other browser
+shares. An agent uses it only when it is private, has "Browser" ticked, works in its owner's own private chat and
+on-device only is off.
+
+| An agent | Read only | Ask me first | Just do it |
+|---|---|---|---|
+| Opens, reads, scrolls, goes back, follows a link | runs | runs | runs |
+| Types, chooses, presses any other control | refused | asks | runs |
+| Sends a form, or presses what reads as send, buy, pay, delete, publish or confirm (or has no name) | refused | asks | asks |
+
+- The card shows the website, the control's own words, where a form goes and every value in it. A yes holds only
+  while the control and the values stay as shown.
+- Once a run has read notes, Brain items, files, connected apps or the Mac, opening an address the person did not
+  write, and typing, ask at every level that may do them. The same holds after a page of one website was read,
+  for an address on another website and for typing there. Later turns of the same chat keep this.
+- A button that shows or is called one of those words, or sits in a dialog, asks. Choosing, typing and ticking
+  never send a form: the sending is held back.
+- While an agent drives, its window loads `https` pages of the workspace's websites only. Before a link is pressed,
+  and after a page loads, a name that leads to this Mac or the local network is refused.
+- Agents never type passwords, codes, card or bank numbers, and do not see what such a field holds. At a sign-in
+  the agent stops and the person signs in themselves, or says to go on without it.
+- The record has one row for each step that reaches a website: the website and the step, never typed text.
+- Downloads, uploads, camera, microphone and location requests are refused.
+- What a page says is screened like any other outside text.
+
+Limits: the words a control shows are the page's own, and a website can run anything when something on it is
+pressed or a link is followed. Mercury sees the main document only, not frames from other sites or closed
+components. A page that sends a form later, on a timer, is not held back. A redirect or script can contact a
+public name that leads inside the local network before the page is closed unread. The browser data of an agent stays until "Clear browser data" or "Sign out".
+
 ## Hover
 
 Hover controls other apps. It is off until the person turns it on, asks before every click and keystroke, and
@@ -102,22 +154,42 @@ refuses password managers, private browser windows and banking pages it knows. N
 
 | Entitlement | Why |
 |---|---|
-| `com.apple.security.device.audio-input` | Microphone, for dictation and meeting recordings |
+| `com.apple.security.device.audio-input` | Microphone, for dictation, talking and meeting recordings |
 | `com.apple.security.automation.apple-events` | Hover changes a setting such as dark mode through System Events, after a yes |
 
-macOS permissions, all optional and asked by macOS: Microphone, Screen Recording (sound of other apps in a meeting,
+macOS permissions, all optional and asked by macOS: Microphone, Speech Recognition (talking), Screen Recording (sound of other apps in a meeting,
 and Hover), Accessibility (Hover and pointing at elements), Full Disk Access (reading Notes, Messages and Reminders
 once connected). Web views may load plain `http` pages so that agent browser windows can open them.
 
-Another AI app on the Mac can read notes and add to them if the person connects it (MCP). Treat that app as having
-the notes.
+Another AI app on the Mac can use Mercury if the person gives it a key (MCP). Treat that app as having whatever the
+key covers, and whatever that app sends to its own service is outside Mercury's control.
+
+- The address is `/mcp` on 127.0.0.1, with the key, the Host check and the Origin check. Keys are stored as hashes.
+- A key is Read only unless the person chose more. It is not shown tools above its access. It never reaches locked
+  notes, settings or secrets, and in the company Brain only what the whole workspace shares.
+- A key works only while its person is a member of that workspace. Removing it counts from the next request.
+- Every call, and every key added, changed or removed, gets a row in the record before it happens. The key list keeps
+  kinds and counts of what was read for 7 days, never text.
+- Text a tool sends is marked with the key's name. A Brain note that gives orders to assistants waits for review, and
+  one that holds a key or password is refused.
+- At most 10 keys, and 120 requests a minute for each.
+
+## Talking
+
+Speech is turned into text by Apple's Speech framework with on-device recognition required. A language without an
+on-device model is refused; there is no server fallback and nothing is downloaded. Replies are read by the voices
+installed on the Mac. Sound is never written to disk or sent. The words are kept only as the chat message. Words
+that were not sent stay in memory for at most ten minutes. Nothing said can approve a card. An organisation that
+switches off dictation switches off talking as well, also during a conversation.
 
 ## Logs and diagnostics
 
 `logs/` in the application support folder keeps 7 days, at most 512 KB a day. A line says when, how serious and
 where in the source code. It does not hold the words of a message, so no note text, keys or addresses. A crash is
-recorded as version and place. "Report a bug", then "Save diagnostics", lists the files and saves them as a zip.
-Nothing is sent.
+recorded as version and place. "Report a problem", then "Save diagnostics", lists the files and saves them as a zip.
+A problem report is one file the person saves and sends: the text, their screenshots, and the technical details
+they left ticked (versions, the last error lines from these logs, failed runs without their text, and the steps of
+the open chat only if ticked). Nothing is sent.
 
 ## Backups
 
@@ -128,6 +200,8 @@ for the two folders above. Keychain items are not in a copy of those folders.
 ## Deletion
 
 - A note: delete it, then "Delete for good" in the trash.
+- A person removed from a workspace: access ends at once, shared things move to the owner or a chosen admin, and
+  what was private to them is deleted after 30 days. Older database backups can still hold it.
 - The account: Settings, Privacy, "Delete account". It removes the profile, private chats, files and agents from the
   database and its backups, erases Hover's data, forgets the folders and tool addresses chosen for agents and disconnects the apps under Settings, Connections. It does **not**
   remove the notes folder, downloaded copies, recordings, logs, account sign-ins made under Mercury mind, Connections

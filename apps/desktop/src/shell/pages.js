@@ -1,8 +1,10 @@
 // Only declarative data blocks are interpreted. Files never provide executable markup.
-import {all,runs,waiting,afterDraw} from './state.js'
+import {s,get,all,runs,waiting,afterDraw} from './state.js'
 import {$,$$,h,button,ib,empty} from './ui.js'
 import {icon} from './icons.js'
-import {prose} from './conversation.js'
+import {render} from './markdown.js'
+import {chatLink} from './reader.js'
+import {resource} from './api.js'
 
 const fence='\x60\x60\x60'
 const linesOf=text=>text.trim().split(/\r?\n/).map(k=>k.trim()).filter(Boolean)
@@ -45,36 +47,24 @@ function dashboard(){
   return data.map(([k,n,link])=>button(`<b>${n}</b>${k}`,'go',link)).join('')
 }
 afterDraw(()=>{ for(const grid of $$('.preview-frame .page-dashboard')) grid.innerHTML=dashboard() })
-function paragraph(line){
-  if(/^#{1,4} /.test(line)){
-    const level=line.indexOf(' ')+1
-    return `<h${level}>${h(line.slice(level))}</h${level}>`
-  }
-  return prose(line)
+function fenced(lang,body) {
+  if(lang==='chart')return chart(body)
+  if(lang==='diagram')return diagram(body)
+  if(lang==='dashboard')return `<div class="page-dashboard">${dashboard()}</div>`
+  return null
 }
-function documentBlocks(text) {
-  let markup='',part=[],block=null
-  function flush() {
-    const body=part.join('\n')
-    if(block==='chart') markup+=chart(body)
-    else if(block==='diagram') markup+=diagram(body)
-    else if(block==='dashboard') markup+=`<div class="page-dashboard">${dashboard()}</div>`
-    else if(block!==null) markup+='<pre>'+h(body)+'</pre>'
-    else if(body) markup+=prose(body)
-    part=[]
+/** How a page's links, pictures and data blocks are drawn. A picture from anywhere else is never loaded. */
+export const hooks={
+  fenced,
+  link:(url,label)=>label===undefined?chatLink(url):
+    /^https?:\/\//i.test(url)?`<button type="button" class="link chat-link" data-cmd="open-web" data-key="${h(url)}">${h(label)}</button>`:h(label),
+  picture:(address,words)=>{
+    const id=address.match(/^mercury:file\/([\w-]+)$/)?.[1]
+    if(id&&get(id)?.type==='Images')return `<img class="page-picture" src="${resource(s.ws.id,id)}" alt="${h(words)}">`
+    return `<span class="muted">Picture not available${words?': '+h(words):''}</span>`
   }
-  for(const line of text.split(/\r?\n/)){
-    if(line.startsWith(fence)){
-      flush()
-      block=block===null?line.slice(3).trim():null
-    } else if(block===null && /^#{1,4} /.test(line)){
-      flush()
-      markup+=paragraph(line)
-    } else part.push(line)
-  }
-  flush()
-  return markup
 }
+const documentBlocks=text=>render(text,hooks)
 export function renderPage(text) {
   if(!text.trim()) return empty('FileText','This page is empty','')
   const start=text.match(/^#!(slides|play)\r?\n/)

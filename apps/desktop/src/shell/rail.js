@@ -1,5 +1,6 @@
 import './model-picker.js'
 import {showThread} from './panes.js'
+import {payer} from './model-picker.js'
 import {panelLoading} from './panel-loading.js'
 import './resize.js'
 import {browser} from './reader.js'
@@ -7,7 +8,7 @@ import {scheduleRow} from './schedule-details.js'
 import {draftRail} from './mail.js'
 import {toolRail} from './local-tools.js'
 import {skillRail} from './skills.js'
-import {s,all,get,mine,needsAction,agents,current,action,refresh,mainThread,draft,draw,navigate,path} from './state.js'
+import {s,all,get,mine,needsAction,active,who,agents,current,action,refresh,mainThread,draft,draw,navigate,path} from './state.js'
 import {api} from './api.js'
 import {$,$$,on,h,ib,button,menu,row,dialog,dismiss,field,area,footer,date,disabled,rev,guard,toast,relative,selected,empty,confirmAction,fields,segment} from './ui.js'
 import {icon,face} from './icons.js'
@@ -82,6 +83,15 @@ function back(name) {
   return button(icon('ChevronLeft',14)+h(name),'subpanel','','panel-back')
 }
 function add(title,cmd,key='') {return button(icon('Plus',14)+h(title),cmd,key,'quiet panel-add')}
+/** What the agent is doing this moment, from its runs. */
+function rightNow(a){
+  const open=all('job').filter(j=>j.agent===a.id&&active(j))
+  const asks=open.find(needsAction)
+  if(asks)return 'Waiting for you: '+(asks.question||asks.proposal?.name||asks.prompt)+' · since '+relative(asks.updated)
+  const running=open.find(j=>j.status==='running')
+  if(running)return running.steps?.at(-1)?.text||'Replying to: '+running.prompt
+  return open.length?'Waiting to start':'Nothing at the moment'
+}
 function panelBody(target,t,a){
   if(s.panelCheck?.error)return empty('WifiOff','Couldn’t refresh '+s.rail,s.panelCheck.error,button('Retry','retry-panel','','btn'))
   if(s.panelCheck?.loading)return panelLoading(s.rail)+
@@ -92,6 +102,8 @@ function panelBody(target,t,a){
   switch (s.rail){
     case 'Agent': return `<div class="stack agent-info">${face(a,64)}<h2>${h(a.name)}</h2><small>${h(a.title)}</small>
       <p>${h(a.purpose)}</p>${mine(a)?button('Change look','agent-edit',a.id,'btn'):''}
+      <div class="about-agent"><small>Right now</small><p>${h(rightNow(a))}</p>
+        <small>Made by</small><p>${h(mine(a)?'You':who(a.owner))}${a.template?' · from the Marketplace':''}</p></div>
       ${row('BookOpen','How it works','agent-details',a.id,icon('ChevronRight'))}
       ${row('SlidersHorizontal','Agent settings','panel','Agent settings',icon('ChevronRight'))}
       ${row('Brain','Memory','panel','Memory',icon('ChevronRight'))}
@@ -227,6 +239,9 @@ document.addEventListener('submit',guard(async e=>{
   delete s.filters['memory-'+target.id]
   openPanel('Memory')
 }))
+// A cloud model is never counted as local.
+const RAN_ON=[['tools','Laptop','Local tools'],['mac','Bot','On this Mac'],['key','Bot','Your key'],['plan','Bot','Your plan'],
+  ['server','Bot','Another computer'],['other','Bot','Other models']]
 function usage(a){
   const day=86400000, today=Math.floor(Date.now()/day)
   const runs=all('job').filter(j=>j.agent===a.id && mine(j)&&j.started && Math.floor(j.started/day)>today-7)
@@ -235,12 +250,12 @@ function usage(a){
     return [date(n*day,{weekday:'narrow',timeZone:'UTC'}),runs.filter(j=>Math.floor(j.started/day)===n).length]
   })
   const max=Math.max(1,...bars.map(([,n])=>n))
-  const groups=[['MessageCircle','Chats',runs.filter(j=>!j.schedule)],['Repeat','Schedules',runs.filter(j=>j.schedule)],['Laptop','Local tools',runs.filter(j=>j.model==='Local tools')],['Bot','Your local model',runs.filter(j=>j.model!=='Local tools')]]
-  function items(start) {return groups.slice(start,start+2).map(([glyph,title,rows],index)=>rows.length?
+  const groups=[['MessageCircle','Chats',runs.filter(j=>!j.schedule)],['Repeat','Schedules',runs.filter(j=>j.schedule)],...RAN_ON.map(([key,glyph,title])=>[glyph,title,runs.filter(j=>(j.model==='Local tools'?'tools':payer(j.model))===key)])]
+  function items(start,end) {return groups.slice(start,end).map(([glyph,title,rows],index)=>rows.length?
     button(`<span class="symbol">${icon(glyph)}</span><span class="fill">${title}<small>${rows.length} run${rows.length===1?'':'s'}</small></span>`,'usage-group',rows.map(j=>j.id).join(','),'control-row'):'').join('')}
   return `<div class="usage"><div class="line"><div><h1>${runs.length}</h1><small>${runs.length===1?'run':'runs'} this week</small></div><div class="bars">${bars.map(([letter,count])=>`<span data-tip="${count} runs"><i style="height:${Math.max(2,26*count/max)}px"></i>${letter}</span>`).join('')}</div></div>
     <small>Your runs with ${h(a.name)}, by day over the last 7 days (UTC)</small>
-    ${runs.length?`<h4>Where it went</h4>${items(0)}<h4>What ran it</h4>${items(2)}`:'<p>No local runs this week.</p>'}</div>`
+    ${runs.length?`<h4>Where it went</h4>${items(0,2)}<h4>What ran it</h4>${items(2)}`:'<p>No local runs this week.</p>'}</div>`
 }
 on('usage-group',ids=>dialog('Recent runs',ids.split(',').reverse().map(key=>row('ReceiptText',get(key).prompt.slice(0,100),'receipt',key)).join(''),{form:false}))
 

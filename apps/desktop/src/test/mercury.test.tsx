@@ -837,6 +837,15 @@ describe("Mercury section", () => {
     const host = open("notes/vault");
     expect(await screen.findByText(/on\s+Tony's MacBook Pro/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Export the vault" })).toHaveAttribute("href", "/api/export/noura");
+    // The server may want a proof of identity first, and a plain link would only fail.
+    const downloads: [string | null, boolean][] = [];
+    const asked = () => vi.mocked(globalThis.fetch).mock.calls.some(([url]) => url === "/api/identity/check");
+    const clicked = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push([this.getAttribute("href"), asked()]);
+    });
+    fireEvent(screen.getByRole("link", { name: "Export the vault" }), new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await waitFor(() => expect(downloads).toEqual([["/api/export/noura", true]]));
+    clicked.mockRestore();
 
     fireEvent.change(screen.getByLabelText("Folder"), { target: { value: "/tmp/other" } });
     fireEvent.click(screen.getByRole("button", { name: "Use this folder" }));

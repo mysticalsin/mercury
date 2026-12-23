@@ -1,0 +1,129 @@
+//! The company Brain for keys that cover it: the same tools for the server in the app and for the
+//! program on standard streams. The second only reads, from a connection that cannot write.
+
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crew_core::brain_tools::{self, Level};
+use crew_core::{Config, Ctx, Result, Store, brain_mcp, shared_brain, workspaces};
+use mcp_server::clients::{Access, Client};
+use mcp_server::{Company, TOKEN_VARIABLE};
+use serde_json::Value;
+use workspace_core::WorkspaceVault;
+
+/// Sets the Brain's own tools apart from those of the notes, some of which have the same names.
+const PREFIX: &str = "company_";
+
+#[derive(Clone)]
+pub(crate) enum Shared {
+    /// The app's own workspace, for the person it serves.
+    App(Arc<Store>, String),
+    File(PathBuf),
+}
+
+fn inner(name: &str) -> Option<&str> {
+    if brain_tools::ADDING.contains(&name) {
+        return Some(name);
+    }
+    let plain = name.strip_prefix(PREFIX)?;
+    (shared_brain::TOOLS.contains(&plain) || brain_tools::CHANGING.contains(&plain)).then_some(plain)
+}
+
+fn level(access: Access) -> Level {
+    match access {
+        Access::Read => Level::Read,
+        Access::Append => Level::Add,
+        Access::Full => Level::Change,
+    }
+}
+
+impl Shared {
+    /// Runs `work` as the person who made the key, who must still be a member.
+    fn with<T>(&self, client: &Client, writes: bool, work: impl FnOnce(&Ctx, Level) -> Result<T>) -> Option<Result<T>> {
+        let reach = client.brain.as_ref()?;
+        match self {
+            Self::App(store, actor) if *actor == reach.person => {
+                let run = |ctx: &Ctx| work(ctx, level(client.access));
+                Some(if writes { store.edit(&reach.workspace, actor, run) } else { store.view(&reach.workspace, actor, run) })
+            }
+            Self::App(..) => None,
+            Self::File(path) => Some((|| {
+                let db = brain_mcp::open_read_only(path)?;
+                let config = Arc::new(Config::default());
+                work(&Ctx::new(&db, &reach.workspace, &reach.person, &config)?, Level::Read)
+            })()),
+        }
+    }
+
+    /// The person's workspaces, for the screen where keys are made.
+    pub(crate) fn workspaces(&self) -> Result<Vec<Value>> {
+        let Self::App(store, actor) = self else { return Ok(Vec::new()) };
+        let session = store.read(|db| workspaces::session(db, actor))?;
+        Ok(session["workspaces"].as_array().cloned().unwrap_or_default())
+    }
+
+    pub(crate) fn person(&self) -> Option<&str> {
+        match self {
+            Self::App(_, actor) => Some(actor),
+            Self::File(_) => None,
+        }
+    }
+}
+
+impl Company for Shared {
+    fn definitions(&self, client: &Client) -> Vec<Value> {
+        let listed = self.with(client, false, |ctx, level| Ok(brain_tools::definitions(ctx, level)));
+        let mut tools = listed.and_then(Result::ok).unwrap_or_default();
+        for tool in &mut tools {
+            let name = tool["name"].as_str().unwrap_or_default();
+            if !brain_tools::ADDING.contains(&name) {
+                tool["name"] = format!("{PREFIX}{name}").into();
+            }
+        }
+        tools
+    }
+
+    fn call(&self, client: &Client, name: &str, arguments: &Value) -> Option<std::result::Result<Value, String>> {
+        let name = inner(name)?;
+        let writes = !shared_brain::TOOLS.contains(&name);
+        if writes && matches!(self, Self::File(_)) {
+            return Some(Err("Through this connection the company Brain can only be read, whatever access the key has. A program that connects to Mercury's address can add to it.".into()));
+        }
+        let arguments = if arguments.is_null() { serde_json::json!({}) } else { arguments.clone() };
+        let done = self.with(client, writes, |ctx, level| brain_tools::run(ctx, level, &client.name, name, arguments));
+        Some(match done {
+            Some(Ok(value)) => Ok(value),
+            Some(Err(error)) if error.status < 500 => Err(error.message),
+            Some(Err(error)) => {
+                tracing::error!("a tool of the company Brain: {}", error.message);
+                Err("Mercury could not reach the workspace. Try again.".into())
+            }
+            None => Err("This key was made for another account.".into()),
+        })
+    }
+
+    fn counts_as(&self, name: &str) -> Option<&'static str> {
+        Some(match inner(name)? {
+            "search" => "Brain searches",
+            "read_item" | "read_memory" | "get_skill" => "Brain items",
+            "people" => "people lists",
+            "newest" | "related" | "list_memories" | "list_skills" => "Brain lists",
+            _ => "",
+        })
+    }
+}
+
+/// The program a client starts itself (`mcp --vault FOLDER`). Its key is checked on every line.
+pub fn run_stdio(vault: &WorkspaceVault) -> io::Result<()> {
+    let token = std::env::var(TOKEN_VARIABLE).unwrap_or_default();
+    let file = crate::crew::launch::workspace_file(vault.root()).ok();
+    serve_reading(vault, file, &token, io::stdin().lock(), io::stdout())
+}
+
+/// [`run_stdio`] over any streams. `file` is the workspace database, which is only read.
+pub fn serve_reading(vault: &WorkspaceVault, file: Option<PathBuf>, token: &str, input: impl BufRead, output: impl Write) -> io::Result<()> {
+    let company = file.filter(|file| file.is_file()).map(Shared::File);
+    let company = company.as_ref().map(|c| c as &dyn Company);
+    mcp_server::serve_lines_with(vault, company, token, input, output)
+}

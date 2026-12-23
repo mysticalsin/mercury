@@ -1,0 +1,16 @@
+/* A conversation hangs under the notch, or at the top of the window where there is none. */
+.talk {position:fixed;z-index:35;top:52px;left:50%;translate:-50% 0;width:min(420px,calc(100vw - 24px));max-height:min(380px,70dvh);overflow:auto;
+  padding:10px 12px;background:var(--base);border:1px solid var(--border);border-radius:16px;box-shadow:0 14px 34px #0008;animation:talk-in .18s ease-out}
+.notch-window .talk {top:calc(var(--below,0px) + max(var(--camera-height,0px),34px) + 6px);background:#000e;color:#fff}
+.talk-top {display:flex;align-items:center;gap:8px}
+.talk-light {width:9px;height:9px;border-radius:50%;background:var(--accent);transition:transform .12s linear}
+.talk [aria-pressed=true] {background:var(--hover)}
+.talk p {margin:8px 0 0}
+.talk-caption:empty {display:none}
+.talk-error {color:#f2a09a}
+.talk ul {list-style:none;margin:8px 0 0;padding:0}
+.talk li {display:flex;align-items:center;gap:8px;padding:5px 0;border-top:1px solid var(--border)}
+.talk li>span:first-child {flex:1;min-width:0}
+.talk li small {display:block;opacity:.7}
+@keyframes talk-in {from {opacity:0;transform:translateY(-6px)}}
+@media (prefers-reduced-motion:reduce) {.talk {animation:none}.talk-light {transition:none;transform:none!important}}

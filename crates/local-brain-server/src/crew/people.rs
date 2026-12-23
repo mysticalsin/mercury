@@ -14,9 +14,10 @@ use crew_core::account_removal::{self, Confirmation};
 use crew_core::backup;
 use crew_core::catalog::CATALOG;
 use crew_core::fields::{Line, List, Text};
+use crew_core::model_run::Models;
 use crew_core::outside::{self, Card, Message};
-use crew_core::{Ctx, Entry, Error, Result, attention, execute, exports, local_sessions, model_status, module, notch};
-use crew_core::{now, org, settings, storage, valid, workspaces};
+use crew_core::{Config, Ctx, Entry, Error, Result, attention, execute, exports, local_sessions, model_status, module};
+use crew_core::{notch, now, org, settings, storage, valid, workspaces};
 use futures::stream::try_unfold;
 use regex::Regex;
 use rusqlite::{OptionalExtension, params};
@@ -50,17 +51,26 @@ pub fn routes() -> Router<CrewState> {
         .route("/api/w/{wid}/outside/{key}", post(ask_outside))
 }
 
+/// Who pays for each found model and where it runs. Left out until one has been found.
+fn add_offers(config: &Config, into: &mut Value) {
+    let offers = config.offers.read().expect("offers");
+    if !offers.is_empty() {
+        into["offers"] = json!(&*offers);
+    }
+}
+
 async fn session(State(state): State<CrewState>) -> Reply {
     state.touch().await?;
     let session = state.read(|db, s| {
         let config = &s.store.config;
         let mut result = workspaces::session(db, &s.actor)?;
         result.insert("local".into(), serde_json::to_value(&s.client)?);
-        let capabilities = json!({
+        let mut capabilities = json!({
             "models": config.models(), "sites": config.sites, "anySite": config.sites.is_empty(),
             "saveFolders": config.save_folders, "folders": config.folders.keys().collect::<Vec<_>>(),
             "localTools": !config.tool_urls.is_empty(),
         });
+        add_offers(config, &mut capabilities);
         result.insert("capabilities".into(), capabilities);
         result.insert("archive".into(), exports::status(db, &s.actor, now())?);
         Ok(Json(result.into()))
@@ -125,6 +135,21 @@ async fn models(State(state): State<CrewState>) -> Reply {
         model_status::check(&models, model_status::OLLAMA).await
     };
     found["models"] = json!(models);
+    add_offers(config, &mut found);
+    // Setup says "on this computer" only about a model its provider vouches for.
+    let mut here = Vec::new();
+    if let Some(providers) = state.providers.get() {
+        for label in &models {
+            let model = label.split_once(" · ").map_or(label.as_str(), |(_, model)| model);
+            let Ok(provider) = Models::provider(&**providers, label) else { continue };
+            if matches!(provider.model_on_device(model).await, Ok(true)) {
+                here.push(label);
+            }
+        }
+    }
+    if !here.is_empty() {
+        found["onDevice"] = json!(here);
+    }
     Ok(Json(found))
 }
 

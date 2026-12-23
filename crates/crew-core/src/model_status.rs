@@ -3,12 +3,55 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+use agent_engine::registry::{Kind, ProviderView};
+use agent_engine::{ModelInfo, Window};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 pub const OLLAMA: &str = "http://127.0.0.1:11434";
 /// Answers from saved sources without a model.
 pub const LOCAL: &str = "Local tools";
 const PREFIX: &str = "Ollama · ";
+
+/// What the person should know about a model before choosing it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Offer {
+    pub provider: String,
+    /// No request leaves this Mac.
+    pub on_device: bool,
+    /// Who pays: `mac` (nobody), `plan`, `key` or `server` (another computer, without a key).
+    pub payer: &'static str,
+    /// Whether the thinking depth reaches the model.
+    pub effort: bool,
+    pub images: bool,
+    /// What the program behind a plan last said about its limits.
+    pub windows: Vec<Window>,
+}
+
+impl Offer {
+    pub fn new(model: &ModelInfo, provider: &ProviderView) -> Self {
+        let plan = provider.kind.program().is_some();
+        let payer = match () {
+            () if model.on_device => "mac",
+            () if plan => "plan",
+            () if provider.has_key => "key",
+            () => "server",
+        };
+        let effort = matches!(
+            provider.kind,
+            Kind::Anthropic | Kind::OpenAi | Kind::Gemini | Kind::OpenRouter | Kind::ClaudeCode | Kind::Codex
+        );
+        Self {
+            provider: provider.name.clone(),
+            on_device: model.on_device,
+            payer,
+            effort,
+            images: model.images,
+            windows: provider.health.windows.clone(),
+        }
+    }
+}
 
 /// The model labels offered to agents: `Local tools`, then each named Ollama model once.
 pub fn labels<'a>(ollama: impl IntoIterator<Item = &'a str>) -> Vec<String> {

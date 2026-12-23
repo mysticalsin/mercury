@@ -590,3 +590,135 @@ it("gives a clicked button the focus, so dialogs and questions can return to it"
   expect(button).toHaveFocus();
   button.remove();
 });
+
+// A connected-app call that waits, as the server stores it.
+const appCall = (id: string, thread: string, more: Record<string, unknown> = {}) =>
+  job("waiting", {
+    id,
+    thread,
+    wait: "approval",
+    prompt: "File it",
+    modelCall: { id: "toolu_" + id, name: "desk__create_issue", to: "Desk" },
+    proposal: {
+      tool: "desk__create_issue",
+      name: "Desk · create_issue",
+      text: "title: Broken link",
+      verb: "Create issue",
+      bulk: true,
+      view: [["Title", "Broken link"]],
+    },
+    question: "Allow desk · create_issue?",
+    ...more,
+  });
+
+// Earlier tests leave runs behind. These start with none waiting.
+const settled = () =>
+  change(() => {
+    for (let i = entries.length - 1; i >= 0; i--) if (entries[i].status === "waiting") entries.splice(i, 1);
+  });
+
+const inbox = () => (workspace as unknown as { inbox: { ids: string[] } }).inbox;
+
+it("names the yes for the action, shows the call as it arrives and only lets a secret be declined", async () => {
+  location.hash = "#agents";
+  const { refresh } = await import("../shell/state.js");
+  settled();
+  change(() => entries.push(appCall("app1", "main")));
+  await refresh();
+  let card = await screen.findByRole("region", { name: "Approval required" });
+  expect(within(card).getByRole("button", { name: "Create issue", hidden: true })).toBeInTheDocument();
+  expect(card.querySelector(".laid dt")).toHaveTextContent("Title");
+  expect(card.querySelector(".laid dd")).toHaveTextContent("Broken link");
+  expect(within(card).getByText("Arguments as sent")).toBeInTheDocument();
+
+  const hidden = { tool: "desk__create_issue", name: "Desk · create_issue", text: "title: •••• hidden", secret: true, verb: "Create issue" };
+  change(() => entries.splice(-1, 1, appCall("app1", "main", { version: 2, proposal: hidden })));
+  await refresh();
+  card = await screen.findByRole("region", { name: "Approval required" });
+  expect(card).toHaveTextContent("can only be declined");
+  expect(within(card).getByRole("button", { name: "No" })).toBeInTheDocument();
+  expect(within(card).queryByRole("button", { name: "Create issue", hidden: true })).toBeNull();
+  change(() => entries.splice(-1, 1));
+  await refresh();
+});
+
+it("folds an answered request into what was done, where and what was not", async () => {
+  const { refresh } = await import("../shell/state.js");
+  const sent = [{ tool: "desk__send_email", done: "Sent", to: "Desk", at: Date.now(), state: "done", view: [["To", "ana@x.example"]], raw: "{}" }];
+  const undone = [{ name: "Desk · delete_issue", to: "Desk", why: "no" }];
+  change(() => entries.push(job("failed", { id: "done1", sent, undone, result: "It stopped." })));
+  await refresh();
+  const turn = await screen.findByRole("article", { name: "Mercury · failed" });
+  expect(turn).toHaveTextContent("Sent in Desk");
+  expect(turn).toHaveTextContent("Not done: Desk · delete_issue, because you said no.");
+  expect(turn).toHaveTextContent("Retry does not repeat what already went out.");
+  fireEvent.click(within(turn).getByRole("button", { name: "Show what was sent" }));
+  const box = await screen.findByRole("dialog");
+  expect(box).toHaveTextContent("ana@x.example");
+  fireEvent.click(within(box).getByRole("button", { name: "Close" }));
+  change(() => entries.splice(-1, 1));
+  await refresh();
+});
+
+it("stacks waiting requests above the message box and answers equal ones once", async () => {
+  const { refresh } = await import("../shell/state.js");
+  const real = globalThis.fetch;
+  const answers: Record<string, unknown>[] = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (!url.endsWith("/action/job.respond")) return real(url, init);
+    answers.push(JSON.parse(String(init?.body)));
+    return Response.json({});
+  });
+  const pay = { tool: "desk__pay", name: "Desk · pay", text: "amount: 5", verb: "Pay, amount unknown", bulk: false };
+  change(() => {
+    entries.push(appCall("a1", "other1"), appCall("a2", "other2"),
+      appCall("a3", "other3", { modelCall: { id: "t", name: "desk__pay", to: "Desk" }, proposal: pay }));
+    inbox().ids.push("a1", "a2", "a3");
+  });
+  await refresh();
+  const tray = await screen.findByRole("complementary", { name: "Waiting requests" });
+  expect(tray).toHaveTextContent("3 requests wait for you");
+  expect(tray).toHaveTextContent("2 times");
+  expect(within(tray).getByRole("button", { name: "Create issue (2 times)" })).toBeInTheDocument();
+  expect(within(tray).getByRole("button", { name: "Decline all" })).toBeInTheDocument();
+  // The payment is never part of Allow all.
+  fireEvent.click(within(tray).getByRole("button", { name: "Allow 2 of 3" }));
+  await waitFor(() => expect(answers).toHaveLength(2));
+  expect(answers.map((a) => [a.id, a.choice])).toEqual([["a1", "approve"], ["a2", "approve"]]);
+  vi.stubGlobal("fetch", real);
+  change(() => {
+    entries.splice(-3, 3);
+    inbox().ids.splice(-3, 3);
+  });
+  await refresh();
+  expect(screen.queryByRole("complementary", { name: "Waiting requests" })).toBeNull();
+});
+
+it("holds a message written while a request waits, and can decline and send it", async () => {
+  const { refresh } = await import("../shell/state.js");
+  const real = globalThis.fetch;
+  const answers: Record<string, unknown>[] = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (!url.endsWith("/action/job.respond")) return real(url, init);
+    answers.push(JSON.parse(String(init?.body)));
+    return Response.json({});
+  });
+  settled();
+  change(() => entries.push(appCall("h1", "main"), job("queued", { id: "h2", prompt: "Actually, wait", queuedFor: "chat", created: Date.now() + 5 })));
+  await refresh();
+  const turn = await screen.findByRole("article", { name: "Mercury · queued" });
+  expect(turn).toHaveTextContent("Held until you answer the request above.");
+  fireEvent.click(within(turn).getByRole("button", { name: "Decline and send now" }));
+  await waitFor(() => expect(answers).toEqual([expect.objectContaining({ id: "h1", choice: "deny" })]));
+  vi.stubGlobal("fetch", real);
+  change(() => entries.splice(-2, 2));
+  await refresh();
+});
+
+it("changes a fast status line at a readable pace", async () => {
+  const { paced } = await import("../shell/pace.js" as string);
+  const redraw = vi.fn();
+  expect(paced("p", "Reading", redraw, 1000)).toBe("Reading");
+  expect(paced("p", "Writing", redraw, 1100)).toBe("Reading");
+  expect(paced("p", "Writing", redraw, 2600)).toBe("Writing");
+});

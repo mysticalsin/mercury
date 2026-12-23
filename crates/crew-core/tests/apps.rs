@@ -508,3 +508,248 @@ fn a_switch_off_while_a_change_runs_says_that_its_outcome_is_unknown() {
     let (content, error) = s.result();
     assert!(error && content.contains("outcome is unknown"), "{content}");
 }
+
+#[test]
+fn asking_cannot_connect_an_app_to_a_teammates_agent() {
+    let s = setup();
+    s.c.join();
+    let (theirs, _) = s.c.hire("Helper", json!({"model": FIXTURE, "shared": true}));
+    s.c.sql("UPDATE entries SET owner=? WHERE id=?", [OTHER, &theirs.id]);
+    let change = uses("change_agent", json!({"agent": "Helper", "apps": ["Acme Desk"]}));
+    s.c.script.replies.lock().unwrap().extend([change, Reply::Text("Done.")]);
+    let job = s.c.settle(&s.c.send("Let Helper use Acme Desk"));
+    assert_eq!(job.text("status"), "completed");
+    let (result, _) = s.result();
+    assert!(result.contains("You can connect apps only to your own agents."), "{result}");
+}
+
+#[test]
+fn what_the_person_chose_for_an_app_narrows_what_the_agent_gets() {
+    let s = setup();
+    let offered = || -> Vec<String> {
+        s.c.script.replies.lock().unwrap().push_back(Reply::Text("Done."));
+        s.c.settle(&s.c.send("Look around"));
+        let requests = s.c.script.requests.lock().unwrap();
+        let tools = requests.last().unwrap().tools.iter();
+        tools.map(|tool| tool.name.clone()).filter(|name| name.starts_with("acme_desk__")).collect()
+    };
+    let everything = offered();
+    let choose = |access: &str| {
+        let lead = s.c.get(&s.c.lead);
+        s.c.change(&lead, json!({"apps": [{"name": "Acme Desk", "access": access}]}));
+    };
+    choose("read");
+    let reading = offered();
+    assert!(!reading.is_empty() && reading.len() < everything.len(), "{reading:?} of {everything:?}");
+    choose("none");
+    assert!(offered().is_empty());
+}
+
+impl Setup {
+    /// The app gains tools that change something inside it, and the person has looked at them.
+    fn with_tools(&self, names: &[&'static str]) {
+        self.vendor.mock().extra = names.to_vec();
+        for tool in self.look()["tools"].as_array().unwrap().clone() {
+            if tool["state"] == "new" {
+                let name = tool["name"].as_str().unwrap();
+                self.hub.set_tool(OWNER, &self.id, name, true, tool["pin"].as_str()).unwrap();
+            }
+        }
+    }
+
+    fn outcome(&self, asked: &Entry) -> Entry {
+        self.c.settle(asked)
+    }
+}
+
+#[test]
+fn a_waiting_call_is_named_for_the_action_and_shown_as_it_will_arrive() {
+    let s = setup();
+    s.with_tools(&["send_email"]);
+    let input = json!({"body": "Hi Ana,\n  see you.", "subject": "Plan", "to": "ana@x.example"});
+    let asked = s.ask("send_email", input.clone());
+    let card = asked.get("proposal");
+    assert_eq!((card["verb"].as_str(), card["bulk"].as_bool(), card["stop"].as_bool()), (Some("Send"), Some(false), Some(false)));
+    assert_eq!(card["view"], json!([["To", "ana@x.example"], ["Subject", "Plan"], ["Text", "Hi Ana,\n  see you."]]));
+    s.c.respond(&asked, "approve", json!({})).unwrap();
+    let done = s.outcome(&asked);
+    assert_eq!(s.calls()[0]["arguments"], input, "what was shown is what was sent");
+    let sent = &done.items("sent")[0];
+    assert_eq!((sent["done"].as_str(), sent["to"].as_str(), sent["state"].as_str()), (Some("Sent"), Some("Acme Desk"), Some("done")));
+    assert_eq!(sent["view"], card["view"]);
+    assert!(done.items("steps").iter().any(|step| step["took"].is_i64()));
+}
+
+#[test]
+fn money_always_asks_and_never_gets_a_standing_yes() {
+    let s = setup();
+    s.with_tools(&["create_payment"]);
+    s.c.change(&s.c.lead, json!({"permission": "Just do it"}));
+    let asked = s.ask("create_payment", json!({"amount": "120.00", "currency": "eur"}));
+    assert_eq!(asked.text("status"), "waiting", "money asks although the agent may just do things");
+    assert_eq!(asked.get("proposal")["verb"], "Pay 120.00 EUR");
+    assert_eq!((asked.get("proposal")["chat"].as_bool(), asked.get("proposal")["stop"].as_bool()), (Some(false), Some(false)));
+    for choice in ["chat", "always"] {
+        assert_eq!(s.c.respond(&asked, choice, json!({})).unwrap_err().status, 403);
+    }
+    assert!(s.calls().is_empty());
+}
+
+#[test]
+fn a_secret_is_hidden_on_the_card_and_the_request_can_only_be_declined() {
+    let s = setup();
+    let asked = s.ask("draft", json!({"text": "use ghp_abcdefghijklmnopqrstuvwxyz0123456789 today"}));
+    let card = asked.get("proposal");
+    assert_eq!((card["secret"].as_bool(), card["text"].as_str()), (Some(true), Some("text: use •••• hidden today")));
+    assert!(!card.to_string().contains("ghp_"));
+    let refused = s.c.respond(&asked, "approve", json!({})).unwrap_err();
+    assert!(refused.message.contains("only be declined"), "{}", refused.message);
+    s.c.respond(&asked, "deny", json!({})).unwrap();
+    assert!(s.calls().is_empty());
+}
+
+#[test]
+fn a_no_says_what_was_not_done() {
+    let s = setup();
+    let asked = s.ask("delete_all", json!({"text": "Old notes"}));
+    s.c.respond(&asked, "deny", json!({})).unwrap();
+    let done = s.c.get(&asked);
+    assert_eq!(done.get("undone"), &json!([{"name": "Acme Desk · delete_all", "to": "Acme Desk", "why": "no"}]));
+    assert!(done.items("steps").iter().any(|step| step["why"] == "no"));
+}
+
+#[test]
+fn a_yes_for_the_chat_covers_that_change_only_until_something_else_is_read() {
+    let s = setup();
+    s.with_tools(&["create_issue"]);
+    s.c.change(&s.c.lead, json!({"permission": "Ask me first"}));
+    let asked = s.ask("create_issue", json!({"text": "One"}));
+    assert_eq!((asked.get("proposal")["verb"].as_str(), asked.get("proposal")["chat"].as_bool()), (Some("Create issue"), Some(true)));
+    let note = asked.get("proposal")["note"].as_str().unwrap_or_default().to_string();
+    assert!(note.contains("same change"), "the card says what does not end it: {note}");
+    s.c.respond(&asked, "chat", json!({})).unwrap();
+    s.outcome(&asked);
+    assert_eq!(s.ask("create_issue", json!({"text": "Two"})).text("status"), "completed", "no second card");
+    assert_eq!(s.calls().len(), 2);
+    s.ask("look", json!({}));
+    assert_eq!(s.ask("create_issue", json!({"text": "Three"})).text("status"), "waiting");
+}
+
+#[test]
+fn an_agent_is_no_longer_asked_for_one_kind_of_change_until_the_person_removes_it() {
+    let s = setup();
+    s.with_tools(&["create_issue"]);
+    s.c.change(&s.c.lead, json!({"permission": "Ask me first"}));
+    let asked = s.ask("create_issue", json!({"text": "One"}));
+    s.c.respond(&asked, "always", json!({})).unwrap();
+    s.outcome(&asked);
+    s.ask("look", json!({}));
+    assert_eq!(s.ask("create_issue", json!({"text": "Two"})).text("status"), "completed", "reading does not end it");
+    let kept = s.c.store.view(&s.c.wid, OWNER, |ctx| ctx.all("allowance")).unwrap();
+    assert_eq!((kept.len(), kept[0].text("lasts"), kept[0].text("label")), (1, "agent", "Acme Desk · create_issue"));
+    s.c.act("allowance.remove", json!({"id": kept[0].id})).unwrap();
+    assert_eq!(s.ask("create_issue", json!({"text": "Three"})).text("status"), "waiting");
+}
+
+#[test]
+fn a_retry_leaves_out_what_already_went_out() {
+    let s = setup();
+    s.with_tools(&["create_issue"]);
+    let replies = [
+        uses("acme_desk__create_issue", json!({"text": "One"})),
+        uses("acme_desk__delete_all", json!({})),
+    ];
+    s.c.script.replies.lock().unwrap().extend(replies);
+    let first = s.c.settle(&s.c.send("Do both"));
+    s.c.respond(&first, "approve", json!({})).unwrap();
+    let second = s.c.settle(&first);
+    assert_eq!(second.text("status"), "waiting");
+    s.c.respond(&second, "deny", json!({})).unwrap();
+    assert_eq!(s.calls().len(), 1);
+
+    s.c.change(&s.c.lead, json!({"permission": "Just do it"}));
+    let job = s.c.get(&second);
+    let replies = [uses("acme_desk__create_issue", json!({"text": "One"})), Reply::Text("Done.")];
+    s.c.script.replies.lock().unwrap().extend(replies);
+    let again = s.c.act("job.retry", json!({"id": job.id})).unwrap();
+    let attempt = s.c.store.view(&s.c.wid, OWNER, |ctx| ctx.find(again["id"].as_str().unwrap())).unwrap();
+    assert_eq!(attempt.items("priorSent")[0]["done"], "Created issue");
+    let attempt = s.c.settle(&attempt);
+    assert_eq!(s.calls().len(), 1, "the issue is not created twice");
+    assert!(s.result().0.contains("already went out"), "{:?}", s.result());
+    assert_eq!(attempt.items("undone")[0]["why"], "repeat");
+}
+
+#[test]
+fn an_unfamiliar_name_gets_no_standing_yes_and_a_prefixed_refund_still_asks() {
+    let s = setup();
+    s.with_tools(&["frobnicate", "stripe_create_refund"]);
+    s.c.change(&s.c.lead, json!({"permission": "Ask me first"}));
+    let asked = s.ask("frobnicate", json!({}));
+    let card = asked.get("proposal");
+    assert_eq!(
+        (card["bulk"].as_bool(), card["stop"].as_bool(), card["chat"].as_bool()),
+        (Some(false), Some(false), Some(false))
+    );
+    s.c.respond(&asked, "deny", json!({})).unwrap();
+    // The declined run never asked for the rest of its script.
+    s.c.script.replies.lock().unwrap().clear();
+    s.c.change(&s.c.lead, json!({"permission": "Just do it"}));
+    assert_eq!(s.ask("stripe_create_refund", json!({})).text("status"), "waiting");
+    assert!(s.calls().is_empty());
+}
+
+#[test]
+fn a_standing_yes_is_not_used_by_handed_over_work() {
+    let s = setup();
+    s.with_tools(&["create_issue"]);
+    s.c.change(&s.c.lead, json!({"permission": "Ask me first"}));
+    let asked = s.ask("create_issue", json!({"text": "One"}));
+    s.c.respond(&asked, "always", json!({})).unwrap();
+    let done = s.outcome(&asked);
+    let replies = [uses("acme_desk__create_issue", json!({"text": "Two"})), Reply::Text("Done.")];
+    s.c.script.replies.lock().unwrap().extend(replies);
+    let next = s.c.settle(&s.c.send_with("Carry on", json!({"handoff": done.id})));
+    assert_eq!((next.text("status"), next.text("wait")), ("waiting", "approval"));
+    assert_eq!(s.calls().len(), 1);
+}
+
+#[test]
+fn a_call_that_never_left_is_not_listed_as_sent_and_a_retry_may_make_it() {
+    let s = setup();
+    s.with_key();
+    let input = json!({"method": "DELETE", "path": "/things"});
+    let asked = s.waiting_with("acme_desk_2_write", input.clone());
+    let done = s.approve(&asked);
+    assert!(s.result().0.contains("changes something"), "{:?}", s.result());
+    assert!(done.items("sent").is_empty(), "{:?}", done.items("sent"));
+    assert_eq!(done.items("undone")[0]["why"], "failed");
+}
+
+#[test]
+fn an_answer_that_cannot_be_read_leaves_the_outcome_unknown() {
+    let s = setup();
+    s.with_key();
+    let asked = s.waiting_with("acme_desk_2_change", json!({"method": "POST", "path": "/file"}));
+    let done = s.approve(&asked);
+    assert_eq!(done.items("sent")[0]["state"], "started");
+}
+
+#[test]
+fn a_retry_asks_again_about_a_send_that_answered_with_an_error() {
+    let s = setup();
+    s.with_tools(&["create_broken"]);
+    s.c.change(&s.c.lead, json!({"permission": "Just do it"}));
+    let call = || uses("acme_desk__create_broken", json!({"text": "One"}));
+    let replies = [call(), uses("acme_desk__delete_all", json!({}))];
+    s.c.script.replies.lock().unwrap().extend(replies);
+    let job = s.c.settle(&s.c.send("Do both"));
+    assert_eq!(job.items("sent")[0]["state"], "failed", "{:?}", s.result());
+    s.c.respond(&job, "deny", json!({})).unwrap();
+    s.c.script.replies.lock().unwrap().extend([call(), Reply::Text("Done.")]);
+    let again = s.c.act("job.retry", json!({"id": job.id})).unwrap();
+    let attempt = s.c.store.view(&s.c.wid, OWNER, |ctx| ctx.find(again["id"].as_str().unwrap())).unwrap();
+    let attempt = s.c.settle(&attempt);
+    assert_eq!((attempt.text("status"), attempt.text("wait")), ("waiting", "approval"));
+    assert_eq!(s.calls().len(), 1);
+}

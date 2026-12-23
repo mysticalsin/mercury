@@ -7,6 +7,7 @@ This repository (`mysticalsin/mercury`) is the standalone, pure-Rust + Tauri v2 
 - **Isolate Native macOS FFI:** Keep `#![forbid(unsafe_code)]` in core crates; isolate any Swift / Objective-C / CoreAudio / ScreenCaptureKit / EventKit / Touch ID (`LAContext`) bindings in one dedicated `crates/macos-bridge` crate.
 - **Zero Fake Features / Zero Telemetry:** Every connector, model adapter, MCP tool, and Enterprise Gateway button must execute real logic and have an automated test. Never emit third-party telemetry.
 - **Single Narrow Cloud Contract:** Talk to Rain Enterprise ONLY via `https://secondary-mcp-dev.tony-walteur.workers.dev/bridge/v1/*` (`personal/hub`, `personal/push-to-enterprise`, `skills/registry`, `ontologies`, `brains/:id/ontology/overview`, `memory/recall`, `memory/reflect`) using a scoped `sec_pat_...` Bearer token.
+- **One place to push:** Push only to GitHub, `mysticalsin/mercury`. Never to Azure or any other place, and never merge into `main` yourself: the owner merges. `scripts/pre-push` refuses every other address; install it once per clone (the command is in the file) and never go around it.
 
 ## 2. Performance Targets (Apple Silicon SLOs)
 - **< 1 ms** FTS5 search at 10,000+ docs (`crates/workspace-core/src/search.rs`: SQLite WAL + 256MB `mmap_size` + `porter unicode61` + incremental `(mtime, size)` diffing).

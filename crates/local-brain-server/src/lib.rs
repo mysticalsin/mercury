@@ -20,6 +20,7 @@ mod policy_tests;
 pub mod reply;
 pub mod routes_gateway;
 mod search_model;
+pub mod shared_tools;
 #[cfg(test)]
 mod secret_tests;
 pub mod security;
@@ -27,6 +28,7 @@ mod note_routes;
 mod vault_routes;
 pub mod voice_routes;
 
+pub use crew_core::proof::Identity;
 pub use guard::secrets as keychain;
 pub use workspace_core::privacy;
 
@@ -52,6 +54,9 @@ use crate::llm::{LlmConfig, probe_local_llms};
 use crate::oauth::{PendingOAuthStore, new_pending_oauth_store};
 use crate::reply::{Answer, Fault, Reply};
 
+/// Present when a stored key may only be replaced after a proof of identity.
+pub(crate) type Due = Option<axum::Extension<crew::identity::ProofDue>>;
+
 /// The providers of the workspace they were opened for.
 type OpenRegistry = Arc<Mutex<Option<(PathBuf, Arc<Registry>)>>>;
 
@@ -68,6 +73,8 @@ pub struct AppState {
     pub(crate) note_locks: Arc<OnceLock<NoteLocks>>,
     /// The day in the time zone the person chose. Unset, or `None`, goes by this computer's.
     pub(crate) chosen_day: Arc<OnceLock<ChosenDay>>,
+    /// The workspace whose Brain outside tools reach, once one is open.
+    pub(crate) company: Arc<OnceLock<shared_tools::Shared>>,
 }
 
 pub(crate) type ChosenDay = Box<dyn Fn() -> Option<chrono::NaiveDate> + Send + Sync>;
@@ -85,7 +92,13 @@ impl AppState {
             voice: voice::Voice::open(voice_routes::folder()),
             note_locks: Arc::default(),
             chosen_day: Arc::default(),
+            company: Arc::default(),
         }
+    }
+
+    /// Lets keys that cover the company Brain reach this workspace, as `actor`.
+    pub fn share_workspace(&self, store: Arc<crew_core::Store>, actor: &str) {
+        let _ = self.company.set(shared_tools::Shared::App(store, actor.into()));
     }
 
     pub(crate) fn note_locks_changed(&self) -> Result<(), String> {
@@ -375,7 +388,14 @@ async fn api_connect_status(State(st): State<AppState>) -> Response {
     .into_response()
 }
 
-async fn api_set_llm_config(State(st): State<AppState>, Json(cfg): Json<LlmConfig>) -> Response {
+async fn api_set_llm_config(State(st): State<AppState>, due: Due, Json(cfg): Json<LlmConfig>) -> Response {
+    if due.is_some()
+        && cfg.api_key.as_deref().is_some_and(|key| !key.trim().is_empty())
+        && let Ok((_, registry)) = st.opened().await
+        && llm::has_key(&registry, cfg.provider.as_deref().unwrap_or(""))
+    {
+        return crew::identity::refusal("replace a stored key");
+    }
     let saved = match st.opened().await {
         Ok((vault, registry)) => llm::configure(&registry, vault.root(), cfg).await,
         Err(error) => Err(error),
@@ -390,8 +410,11 @@ async fn api_enterprise_status(State(st): State<AppState>) -> Answer {
     st.work(|v| Ok(Json(json!(load_enterprise_status(v.root()))))).await
 }
 
-async fn api_enterprise_connect(State(st): State<AppState>, Json(req): Json<EnterpriseConnectRequest>) -> Answer {
-    Ok(Json(json!(connect_enterprise(st.current_vault().root(), req).await?)))
+async fn api_enterprise_connect(State(st): State<AppState>, due: Due, Json(req): Json<EnterpriseConnectRequest>) -> Result<Response, Fault> {
+    if due.is_some() && load_enterprise_status(st.current_vault().root()).connected {
+        return Ok(crew::identity::refusal("replace a stored key"));
+    }
+    Ok(Json(json!(connect_enterprise(st.current_vault().root(), req).await?)).into_response())
 }
 
 async fn api_enterprise_disconnect(State(st): State<AppState>) -> Answer {

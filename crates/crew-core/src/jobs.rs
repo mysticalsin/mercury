@@ -10,7 +10,7 @@ use crate::entry::clip;
 use crate::extract::filename;
 use crate::module::{self, Action, Module, hooks};
 use crate::store::vault_id;
-use crate::{Ctx, Entry, Error, Result, Store, agent_tools, agents, brain, history, input, now, require, schedule_review};
+use crate::{Ctx, Entry, Error, Result, Store, agent_tools, agents, approval, brain, history, input, now, require, schedule_review};
 use crate::model_run;
 use crate::{schedules, skills, valid};
 
@@ -134,6 +134,7 @@ pub fn finish(ctx: &Ctx, job: &mut Entry, status: &str, text: &str) -> Result<()
     if !job.has("modelled") || elsewhere.iter().any(|key| job.has(key)) {
         computer::outside(ctx, job, None)?;
     }
+    approval::left_undone(job, status);
     job.set("status", status).set("result", text).set("ended", now()).set("wait", "").set("phase", "done");
     job.remove("claim");
     job.remove("run");
@@ -191,6 +192,11 @@ fn stop(ctx: &Ctx, data: Value) -> Result<Value> {
             text = format!("{text} {}", hook.stopped);
         }
     }
+    // A model that runs elsewhere may not have heard yet.
+    let elsewhere = !["", LOCAL].contains(&job.text("model")) && !job.text("model").starts_with("Ollama");
+    if job.has("claim") && elsewhere && is_active(&job) {
+        job.set("maybeRunning", true);
+    }
     interrupt(ctx, &mut job, &text)?;
     Ok(job.view())
 }
@@ -219,6 +225,8 @@ pub struct Submit {
     pub retry: String,
     pub schedule: String,
     pub child_of: String,
+    /// Sent on the person's behalf in words they never wrote, so it never becomes a room's goal.
+    pub aside: bool,
 }
 
 /// Everyone and everything a job may currently use.
@@ -310,7 +318,12 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
     valid(!thread.has("closed"), "Reopen this chat before sending.")?;
     let (mut room, sender, agent) = participants(ctx, &thread, &send)?;
     let shared = room.as_ref().is_some_and(|r| r.has("shared"));
-    let model = if thread.has("model") { thread.text("model") } else { agent.text("model") }.to_string();
+    // A schedule may name its own model, which then wins over the chat's.
+    let planned = if options.schedule.is_empty() { None } else { ctx.load(&options.schedule)? };
+    let own = planned.as_ref().map(|item| item.text("model")).filter(|model| !model.is_empty());
+    let chosen = if thread.has("model") { thread.text("model") } else { agent.text("model") };
+    let model = own.unwrap_or(chosen).to_string();
+    let effort = if thread.has("effort") { thread.text("effort") } else { agent.text("effort") }.to_string();
     let (skill, pinned) = skills::select(ctx, &agent, &send.prompt, &send.skill, &model)?;
     let mut unique = send.attachments.clone();
     unique.sort();
@@ -332,7 +345,7 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
         "thread": send.thread, "room": thread.text("room"), "agent": agent.id, "agentName": agent.text("name"),
         "prompt": send.prompt, "skill": skill, "skillRevision": pinned, "attachments": send.attachments,
         "delegatedBy": if delegated { &sender.id } else { "" },
-        "model": model, "location": agent.text("location"), "effort": agent.text("effort"),
+        "model": model, "location": agent.text("location"), "effort": effort,
         "permission": ceiling, "configVersion": agent.version, "senderVersion": sender.version,
         "phase": "plan", "status": "queued", "steps": [], "citations": [], "wait": "", "question": "",
         "started": 0, "ended": 0, "answer": "", "result": "", "output": "", "proposal": null, "decision": "",
@@ -371,7 +384,7 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
     job.set("fileVersions", versions(&files));
     if let Some(room) = &mut room {
         let top = options.child_of.is_empty();
-        if !room.has("goal") && top && thread.text("type") == "main" {
+        if !room.has("goal") && top && !options.aside && thread.text("type") == "main" {
             room.set("goal", clip(&send.prompt, 4000));
             ctx.save_with_history(room)?;
         }
@@ -430,6 +443,8 @@ fn retry(ctx: &Ctx, data: Value) -> Result<Value> {
     };
     let from = Submit { retry: p.id, schedule: job.text("schedule").into(), ..Submit::default() };
     let mut attempt = submit(ctx, send, from)?;
+    approval::carry(&job, &mut attempt);
+    ctx.save(&mut attempt)?;
     if let Some(item) = &mut schedule {
         if job.has("folderEvent") {
             attempt.set("folderEvent", true);
@@ -489,6 +504,9 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
     if p.choice == "deny" {
         record(ctx, &job, "refusal", &p.choice)?;
         job.set("decision", "denied").set("feedback", p.text);
+        if job.text("wait") == "approval" {
+            approval::refused(&mut job, "You said no", "", "no");
+        }
         let result = match job.text("wait") {
             "draft" => "Not sent.",
             _ if job.has("acted") => "Declined.",

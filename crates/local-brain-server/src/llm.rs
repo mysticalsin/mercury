@@ -50,7 +50,8 @@ pub fn open_registry(root: &Path) -> Result<Registry, String> {
 /// would be started, each time the settings are opened.
 pub async fn probe_local_llms(registry: &Registry) -> Vec<LlmProviderProbe> {
     let mut out = Vec::new();
-    for provider in registry.list() {
+    // A server at another address is not on this computer, so this check does not contact it.
+    for provider in registry.list().into_iter().filter(|provider| provider.on_device) {
         let Some((id, _)) = KINDS[..2].iter().find(|(_, kind)| *kind == provider.kind) else { continue };
         let Some(status) = registry.status(&provider.id).await else { continue };
         out.push(LlmProviderProbe {
@@ -75,6 +76,12 @@ pub fn choose(root: &Path, label: Option<&str>) -> Result<(), String> {
     std::fs::create_dir_all(path.parent().expect("inside the workspace"))
         .and_then(|()| std::fs::write(path, json!({ "model": label }).to_string()))
         .map_err(|error| format!("Your choice could not be saved: {error}"))
+}
+
+/// Whether a key is already stored for the provider `/api/connect` calls `name`.
+pub fn has_key(registry: &Registry, name: &str) -> bool {
+    let Some((_, kind)) = KINDS.into_iter().find(|(id, _)| *id == name) else { return false };
+    registry.list().into_iter().any(|provider| provider.kind == kind && provider.has_key)
 }
 
 /// Saves the provider and makes the model the one that answers.

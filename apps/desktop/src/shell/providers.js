@@ -1,114 +1,131 @@
-import {s} from './state.js'
+import {s,draw} from './state.js'
+import {api} from './api.js'
 import {findModels} from './models.js'
+import {limitLines} from './model-card.js'
+import {$,h,button,on,dialog,footer,toast,guard} from './ui.js'
 import {icon} from './icons.js'
-import {$,h,button,on,dialog} from './ui.js'
 import {block,setting,open,muted} from './settings-ui.js'
 
-const localPlan='OpenCode free models, Ollama'
-const providers={
-  'Your Claude plan':['Claude Code','Sun','Claude plans use Claude Code, Anthropic’s command-line app. No Claude account is connected here.'],
-  'Your ChatGPT plan':['Codex','Sparkles','ChatGPT plans use Codex, OpenAI’s coding agent. This workspace has no access to a ChatGPT account.'],
-  [localPlan]:['OpenCode','SquareTerminal','OpenCode is not connected. Mercury can use Ollama or LM Studio on this computer without it. It downloads no models.'],
-  'Your Google AI plan':['Antigravity CLI','Star','Gemini uses the Antigravity CLI with a Google AI account. Mercury cannot use it yet.'],
-  'Your Grok plan':['Grok Build','X','Grok uses Grok Build with a Grok plan or xAI key. Neither is connected here.']
-}
-const keys=['OpenCode Zen','OpenCode Go','OpenAI','Anthropic','Google Gemini','OpenRouter','xAI','Groq','DeepSeek','Mistral']
-const accountLimit='This app does not sign into external accounts. Your sign-ins in other apps are not affected.'
-const symbol=glyph=>`<span class="symbol">${icon(glyph,16)}</span>`
-const modelNames=()=>s.session.capabilities.models.slice(1)
-const ollamaDescription=()=>modelNames().length?
-  modelNames().length+(modelNames().length===1?' model':' models')+' ready for your agents.':'No model found yet. Start Ollama or LM Studio, then check again.'
-export function plans(){
-  const rows=Object.entries(providers).map(([name,[,glyph,desc]])=>{
-    const local=name===localPlan
-    return button(`${symbol(glyph)}<div class="fill"><h4>${h(name)}</h4>
-      <p>${h(local?ollamaDescription():desc)}</p></div>
-      ${icon('ChevronRight',15)}`,
-    'provider',name,'setting-row provider-row'+(local?' local':''),'aria-haspopup="dialog"')
-  }).join('')
-  return block('Your plans',rows,
-    'for agents on this computer',open('Check again','check-models'),'provider-list')+
-    block('Your API keys',setting('Keys and model servers','Add an API key or a model server under Mind, Models.',open('Open','go','mind/connections/models',true)),'your provider bills you')+
-    block('On Mercury',setting('Cloud models','Hosted runs and plan credits require a connected account.',open('Billing','go','settings/billing')),'remote services')+
-    block('When your plan runs out',setting('Fallback','Failed runs stay visible with a retry option. There is no automatic provider switch.',muted('Off')))
-}
-function report(data){
-  const captions={
-    ready:'Your agents can use these models now.',
-    partial:'Some of the models you set up were not found.',
-    disabled:'No Ollama models are enabled.',
-    none:'No model answered. Start Ollama or LM Studio on this computer, then check again.',
-    missing:'None of the models you set up were found.',
-    disconnected:'Could not reach the local Ollama service.',
-    invalid:'The local service returned an unreadable model list.'
+// What the server last said. Asked once per visit to the workspace, and again after a change or
+// Check again, because asking about a program starts it.
+let setup=null,programs=null,asked=false,failed=''
+export async function load(){
+  asked=true
+  failed=''
+  const got=async(path,keep)=>{
+    try{keep(await api(path))}catch(error){failed=error.message}
+    draw()
   }
-  return `<p>${h(captions[data.status]||captions.invalid)}</p>
-    ${(data.available||[]).map(m=>`<p>${icon('Check',14)} ${h(m)}</p>`).join('')}
-    ${(data.missing||[]).map(m=>`<p>${icon('CircleHelp',14)} ${h(m)} · unavailable</p>`).join('')}`
+  await Promise.all([got('model-setup',v=>setup=v),got('model-setup/programs',v=>programs=v.programs)])
 }
-async function inspect(box){
-  const out=$('.model-state',box)
-  const control=$('[data-cmd=recheck]',box)
-  out.setAttribute('aria-busy','true')
-  control.disabled=true
-  out.textContent='Checking providers…'
-  try{
-    const data=await findModels()
-    if(out.isConnected)out.innerHTML=report(data)
-  }catch(error){
-    out.textContent=error.message
-  }finally{
-    out.setAttribute('aria-busy','false')
-    control.disabled=false
-  }
-}
-function checkRow(){
-  return `<div class="setting-row"><div class="fill"><h4>Your models</h4>
-    <div class="model-state" role="status"></div></div>${open('Check again','recheck')}</div>`
-}
-on('recheck',(_,el)=>inspect(el.closest('.dialog-body')))
-on('check-models',()=>inspect(dialog('Local models',checkRow()+
-  '<p class="dialog-hint">Local tools are built in. This check only asks which models are there. It does not run one or download anything.</p>',{form:false})))
+window.addEventListener('workspace-changing',()=>{setup=programs=null;asked=false})
+// A key can be refused in a chat, so the saved rows are read again. This starts no program.
+const reread=()=>api('model-setup').then(found=>{setup=found;draw()}).catch(()=>{})
+window.addEventListener('hashchange',()=>{if(asked&&location.hash==='#settings/plans')reread()})
+document.addEventListener('job-state',event=>{if(asked&&event.detail.blocked?.why==='key')reread()})
 
-function providerChoices(){
-  return `<div class="setting-box">
-    ${setting('OpenCode free models','Hosted models may use your prompts to improve their services. For private work, use Local tools or a model already running on your computer.',muted('Disconnected'))}
-    ${checkRow()}
-    ${setting('GitHub Copilot','Mercury cannot sign in to GitHub yet.',muted('Unavailable'))}
-    ${keys.map(key=>`<section class="key-row"><div class="setting-row">
-      <div class="fill"><h4>${h(key)}</h4><p>Requires a key from your provider.</p></div>
-      ${muted('Not set up here')}</div></section>`).join('')}
-    <p class="dialog-hint">Add keys under Mind, Models.</p>
-    ${setting('Models',modelNames().join(', ')||'Local tools only. Start Ollama or LM Studio, then check again. Mercury does not install models.')}
-    ${setting('Agent browser','A read-only local reader is available on approved sites. It has no sign-in session.',muted('Local'))}</div>`
+const STATES={ready:'Ready',signed_out:'Signed out',not_installed:'Not installed',needs_update:'Needs an update',off:'Off',failed:'Not working'}
+const symbol=glyph=>`<span class="symbol">${icon(glyph,16)}</span>`
+const line=text=>`<p>${h(text)}</p>`
+
+function programRow(row){
+  const about=[row.version?'Version '+row.version:'',row.path||''].filter(Boolean).join(' · ')
+  const lines=row.added?[...new Set((s.session.capabilities.models||[]).filter(m=>m.startsWith(row.name+' · ')).flatMap(limitLines))]:[]
+  return `<section class="setting-row plan-row" aria-label="${h(row.name)}">${symbol('SquareTerminal')}<div class="fill">
+    <h4>${h(row.name)}</h4>
+    <p><strong>${h(STATES[row.state])}</strong>${row.added?' · In use':''}</p>
+    ${about?line(about):''}${row.detail?line(row.detail):''}
+    ${row.state==='not_installed'?line('Install it from its maker, then check again.'):
+      line('It uses its own sign-in, which Mercury never sees. What it is asked goes to its maker.')}
+    ${row.state==='signed_out'?`<p>Type this in Terminal, then check again.</p><div class="flex"><code>${h(row.signIn)}</code>${button('Copy','copy-command',row.signIn,'quiet')}</div>`:''}
+    ${lines.map(line).join('')}</div>
+    <div class="flex">${row.added?button('Stop using','model-remove',row.added,'quiet'):
+      row.state==='ready'?button('Use in Mercury','use-program',row.kind,'btn'):''}</div></section>`
 }
-function hostSetup(cli,glyph){
-  const signedOut=cli==='Codex'
-  const hostInfo=signedOut?'This workspace has no Codex installation to manage or remove.':
-    'Mercury cannot install or update '+cli+'.'
-  return `<div class="setting-box host-setup" data-cli="${h(cli)}">
-    ${setting(cli,'On this computer','','',glyph)}
-    <p class="dialog-hint flex"><i class="dot"></i> Not set up</p>
-    <div class="card">
-      ${setting(cli,hostInfo)}
-      ${setting('Use another installation','Mercury cannot open another installation yet.')}
-      ${signedOut?setting('Not signed in','Mercury cannot sign in to ChatGPT yet.','','plan-signin'):''}
-    </div>
-  </div>`
+function keyState(saved){
+  if(saved.refused)return 'Key not accepted'
+  return 'Saved'+(saved.tail?' · ends in '+saved.tail:'')
 }
-function accountControls(cli){
-  if(cli==='Grok Build')return ''
-  return `<div class="setting-box">
-    ${cli==='Codex'?`<div class="plan-account"><h4>ChatGPT</h4>
-      <p class="dialog-hint">Signed out. No ChatGPT account is connected.</p>
-    </div>`:''}
-    <p class="dialog-hint">${h(accountLimit)}</p></div>`
+function keyRow(name,kind,saved,note){
+  return `<section class="setting-row key-row" aria-label="${h(name)}"><div class="fill"><h4>${h(name)}</h4>
+    <p data-key-state>${h(saved?(saved.id===worked&&!saved.refused?'Working · ':'')+keyState(saved):note)}</p></div>
+    <div class="flex">${saved?button('Test','model-test',saved.id,'quiet')+button('Replace','add-key',kind+'|'+saved.id,'quiet')+button('Remove','model-remove',saved.id,'quiet'):
+      button(kind==='custom'?'Add a server':'Add key','add-key',kind+'|','btn')}</div></section>`
 }
-on('provider',name=>{
-  const [cli,glyph,desc]=providers[name]
-  const local=name===localPlan
-  const setup=`<div class="provider-scroll" data-provider="${h(cli)}"><p class="dialog-hint">${h(desc)}</p>
-    ${local?providerChoices():accountControls(cli)}${hostSetup(cli,glyph)}</div>`
-  const body=dialog(name,setup,{form:false,cls:'side-sheet provider-sheet',width:450})
-  if(local)return inspect(body)
+// The key that was just checked or tested and did answer.
+let worked=''
+
+export function plans(){
+  if(!asked)load()
+  const failure=failed?`<p class="form-error" role="alert">${h(failed)}</p>`:''
+  const waiting=text=>`<p class="dialog-hint" role="status">${h(text)}</p>`
+  const lock=setup?.onDeviceOnly?line('“Only use models on this computer” is on. Programs and keys below are not used while it is.'):''
+  const models=(s.session.capabilities.models||[]).filter(m=>m!=='Local tools')
+  return failure+lock+
+    block('Your plans',programs?programs.map(programRow).join(''):waiting('Looking for programs on this Mac…'),
+      'their own programs on this Mac',open('Check again','check-programs'),'provider-list')+
+    block('Your API keys',setup?setup.keys.map(k=>keyRow(k.name,k.kind,k.saved,'No key saved')).join('')+
+      setup.others.map(o=>keyRow(o.name,'custom',o,'')).join('')+
+      keyRow('Another server','custom',null,'Any server that works like OpenAI, at an address you enter.'):waiting('Reading your keys…'),
+      'your provider bills you')+
+    block('Models',setting('Ready to choose',models.length?models.join(', '):'No model found. Start Ollama or LM Studio, add a key or use a plan, then check again.',
+      open('Check again','check-programs')))+
+    block('When a model cannot run',setting('Mercury stops and asks','The chat says what happened and offers to try again or choose another model. It never moves by itself.',muted('Always')))
+}
+
+async function changed(){
+  await findModels().catch(()=>{})
+  await load()
+}
+on('check-programs',async()=>{
+  programs=setup=null
+  draw()
+  await changed()
 })
+on('use-program',async kind=>{
+  await api('model-setup/program',{kind})
+  await changed()
+})
+on('model-remove',async id=>{
+  await api('model-setup/remove',{id})
+  worked=''
+  await changed()
+})
+on('model-test',async id=>{
+  const result=await api('model-setup/test',{id})
+  worked=result.working?id:''
+  toast(result.working?'Working':result.detail,!result.working)
+  await load()
+})
+
+on('add-key',value=>{
+  const [kind,id]=value.split('|')
+  const custom=kind==='custom'
+  const known=custom?setup.others.find(o=>o.id===id):null
+  const row=setup.keys.find(k=>k.kind===kind)
+  const title=custom?'Another server':(id?'Replace the ':'Add your ')+row.name+' key'
+  const form=dialog(title,`<p class="dialog-hint">${custom?'The key is sent only to the address below.':
+      'Mercury checks the key by asking '+h(row.name)+' for its list of models. It is kept in your keychain and sent only to '+h(row.address)+'.'}</p>
+    ${custom?`<label class="field">Address<input name="address" value="${h(known?.endpoint||'')}" spellcheck="false" autofocus></label>
+      <label class="field">Name<input name="name" value="${h(known?.name||'')}" maxlength="40" placeholder="Another server"></label>`:''}
+    <label class="field">${custom?'API key, if it needs one':'API key'}<input name="key" type="password" autocomplete="off" ${custom?'':'autofocus'}></label>
+    <div data-offline hidden><p class="dialog-hint" role="status"></p>${button('Save without checking','save-unchecked','','btn')}</div>
+    ${footer('Save')}`,{submit:(values,box)=>send(box,values,false)})
+  const send=async(box,values,unchecked)=>{
+    const result=await api('model-setup/key',{kind,id,unchecked,...values})
+    if(!result.saved){
+      const offline=$('[data-offline]',box)
+      $('p',offline).textContent=result.detail
+      offline.hidden=false
+      return false
+    }
+    worked=result.checked?result.id:''
+    await changed()
+  }
+  form.addEventListener('click',guard(async event=>{
+    if(!event.target.closest('[data-cmd=save-unchecked]'))return
+    if(await send(form,Object.fromEntries(new FormData(form)),true)!==false)$('[data-cmd=dismiss]',form)?.click()
+  }))
+})
+// The dialog handles its own press.
+on('save-unchecked',()=>{})

@@ -81,6 +81,16 @@ pub struct App {
     pub pid: i32,
 }
 
+/// Signs that the person is showing their screen, or has one app filling it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Presenting {
+    /// The main display is mirrored, as on a projector or a shared television.
+    pub mirrored: bool,
+    /// The app in front fills the screen.
+    pub full_screen: bool,
+}
+
 /// Where a floating window sits among other apps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
@@ -88,6 +98,23 @@ pub enum Layer {
     Floating,
     /// Above the menu bar too.
     MenuBar,
+}
+
+/// A voice installed on this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemVoice {
+    pub id: String,
+    pub name: String,
+    pub language: String,
+}
+
+/// What a running [`Recognizing`] delivers, on a background thread. Messages are numbered from zero.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Spoken {
+    /// `sure` is how confident the recogniser is, from 0 to 1. Zero means it did not say.
+    Words { utterance: u32, text: String, last: bool, sure: f32 },
+    Level(f32),
+    Failed { utterance: u32, why: String },
 }
 
 /// What a running [`SystemAudio`] capture delivers, on a background thread.
@@ -123,6 +150,10 @@ mod tests {
         assert_eq!(frontmost(), Err(Error::Unsupported));
         assert_eq!(confirm("test"), Err(Error::Unsupported));
         assert_eq!(on_battery(), Err(Error::Unsupported));
+        assert_eq!(set_dock_icon(&[]), Err(Error::Unsupported));
+        assert_eq!(haptic(), Err(Error::Unsupported));
+        assert_eq!(presenting(), Err(Error::Unsupported));
+        assert_eq!(reduce_transparency(), Err(Error::Unsupported));
         assert_eq!(float(&NoWindow, Layer::MenuBar), Err(Error::Unsupported));
         assert_eq!(show(&NoWindow, true), Err(Error::Unsupported));
         assert_eq!(notify("id", "title", "body"), Err(Error::Unsupported));
@@ -131,6 +162,11 @@ mod tests {
         assert_eq!(on_quit(|| true), Err(Error::Unsupported));
         assert_eq!(Awake::hold("test").err(), Some(Error::Unsupported));
         assert_eq!(SystemAudio::start(16_000, |_| {}).err(), Some(Error::Unsupported));
+        assert_eq!(speech_allow(), Err(Error::Unsupported));
+        assert_eq!(speech_ready("en-US"), Err(Error::Unsupported));
+        assert_eq!(Recognizing::start("en-US", |_| {}).err(), Some(Error::Unsupported));
+        assert_eq!(Synthesizer::new().err(), Some(Error::Unsupported));
+        assert_eq!(voices(), Err(Error::Unsupported));
     }
 }
 
@@ -173,6 +209,31 @@ mod tests {
     fn screens_are_named_the_way_macos_14_can() {
         let source = include_str!("mac/windows.rs");
         assert!(!source.contains(concat!(".CGDirectDisplayID", "()")));
+    }
+
+    /// Speech recognition ends a program that does not say why it wants it, so a test is refused first.
+    #[test]
+    fn speech_recognition_needs_the_app_and_its_reason() {
+        for refused in [speech_allow(), speech_ready("en-US"), Recognizing::start("en-US", |_| {}).map(drop)] {
+            assert!(matches!(refused, Err(Error::Failed(_))), "{refused:?}");
+        }
+    }
+
+    /// Runs the calls behind reading aloud on a real Mac, without making a sound.
+    #[test]
+    fn the_voices_of_this_mac_are_listed_and_a_new_voice_is_silent() {
+        assert!(voices().unwrap().iter().all(|voice| !voice.id.is_empty() && !voice.name.is_empty()));
+        let mouth = Synthesizer::new().unwrap();
+        assert!(!mouth.speaking());
+        mouth.stop();
+    }
+
+    #[test]
+    fn the_desktop_is_only_touched_from_the_main_thread() {
+        assert_eq!(haptic(), Err(Error::MainThread));
+        assert_eq!(presenting(), Err(Error::MainThread));
+        assert_eq!(set_dock_icon(&[]), Err(Error::MainThread));
+        reduce_transparency().unwrap();
     }
 
     #[test]

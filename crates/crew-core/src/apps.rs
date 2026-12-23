@@ -28,7 +28,7 @@ use crate::actions::{self, Act};
 use crate::entry::clip;
 use crate::model_run::screened;
 use crate::module::{Module, Tool, ToolContext, ToolOutput};
-use crate::{Ctx, Entry, Error, Result, require, valid};
+use crate::{Ctx, Entry, Error, Result, approval, now, require, valid};
 
 pub static MODULE: Module = Module { name: "apps", tools: Some(tools), ..Module::NONE };
 
@@ -100,14 +100,14 @@ fn refusal(error: app_directory::Error) -> Error {
         E::OnDeviceOnly(_) => 403,
         E::SignIn(_) | E::Unauthorized(_) => 409,
         E::Invalid(_) | E::Refused(_) => 422,
-        E::Unreachable(_) | E::Timeout(_) | E::TooLarge(_) | E::Redirected(_) | E::Answer { .. } => 502,
+        E::Unreachable(_) | E::Timeout(_) | E::TooLarge(_) | E::Redirected(_) | E::Answer { .. } | E::Unread(_) => 502,
         E::Storage(_) => 500,
     };
     Error::new(status, error.to_string())
 }
 
 /// JSON with its keys in order, so that a server that only reorders them changes nothing.
-fn canonical(value: &Value) -> String {
+pub(crate) fn canonical(value: &Value) -> String {
     match value {
         Value::Object(fields) => {
             let sorted: BTreeMap<_, _> = fields.iter().map(|(k, v)| (k, canonical(v))).collect();
@@ -418,7 +418,7 @@ impl Hub {
             "sendOnly": self.apps.send_only(connection),
             "app": app.map(|a| a.0), "account": connection.account, "status": connection.status,
             "error": connection.error, "checked": connection.checked, "connected": connection.connected,
-            "blocked": !self.allowed_here(connection), "forbidden": self.permitted(connection).is_err(), "agents": self.kept(&connection.id).agents.len(),
+            "blocked": !self.allowed_here(connection), "forbidden": self.permitted(connection).is_err(), "agents": self.kept(&connection.id).agents.len(), "who": self.kept(&connection.id).agents,
             "fields": method.map(|m| &m.fields),
         })
     }
@@ -672,6 +672,15 @@ impl Hub {
         }
     }
 
+    /// The names of the listed apps `agent` can use now.
+    pub(crate) fn used_by(&self, owner: &str, agent: &str) -> Vec<String> {
+        let app = |(connection, _): (Connection, Kept)| match connection.place {
+            Place::App { app, .. } => Some(app),
+            _ => None,
+        };
+        self.usable(owner, agent).into_iter().filter_map(app).collect()
+    }
+
     /// The connections `agent` may use, with what was decided about each.
     fn usable(&self, owner: &str, agent: &str) -> Vec<(Connection, Kept)> {
         let allowed: Vec<(String, Kept)> = lock(&self.kept)
@@ -687,6 +696,12 @@ impl Hub {
         // The chosen account of an app comes first, then the oldest.
         usable.sort_by_key(|(c, kept)| (!kept.preferred, c.connected));
         usable
+    }
+
+    /// `(id, name, allowed)` of every connection of `owner`, as `agent` stands with it.
+    pub(crate) fn connected(&self, owner: &str, agent: &str) -> Vec<(String, String, bool)> {
+        let all = self.apps.list(owner);
+        all.iter().map(|c| (c.id.clone(), titled(c, &all), self.kept(&c.id).agents.contains(agent))).collect()
     }
 
     /// The check right before a call: connection, owner, agent, tool switch and level.
@@ -747,6 +762,7 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
     let usable = hub.usable(&ctx.actor, &agent.id);
     let mut seen_apps = BTreeSet::new();
     for (connection, kept) in &usable {
+        let access = access(agent, connection);
         let twins = usable.iter().filter(|(other, _)| other.name == connection.name).count() > 1;
         let account = match (twins, seen_apps.insert(connection.name.clone())) {
             (false, _) => String::new(),
@@ -764,7 +780,9 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
             let changed = if state(kept, spec) == Some("changed") { " (changed)" } else { "" };
             let label = format!("{} · {}{changed}", titled(connection, &all), short(connection, &spec.name));
             let (id, name, seen) = (connection.id.clone(), spec.name.clone(), pin(spec));
-            let (held, danger) = (bound(connection), risk(&connection.place, kept, spec));
+            let danger = limited(risk(&connection.place, kept, spec), access, short(connection, &spec.name));
+            let Some(danger) = danger else { continue };
+            let held = bound(connection);
             let whose = held.clone();
             let to = reached(connection);
             let reach = to.clone();
@@ -801,6 +819,29 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
     Ok(found)
 }
 
+/// What the person chose for this app when the agent was hired or edited. Empty when nothing.
+fn access<'a>(agent: &'a Entry, connection: &Connection) -> &'a str {
+    let app = match &connection.place {
+        Place::App { app, .. } => app,
+        _ => &connection.name,
+    };
+    let chosen = agent.items("apps").iter().find(|chosen| chosen["name"] == app.as_str());
+    chosen.and_then(|chosen| chosen["access"].as_str()).unwrap_or("")
+}
+
+/// The risk a call runs under for one agent, or nothing when the agent may not make it. Access only
+/// ever narrows: a change with "ask" asks even on "Just do it", and paying or deleting always does.
+fn limited(risk: Risk, access: &str, name: &str) -> Option<Risk> {
+    match (access, risk) {
+        ("none", _) => None,
+        (_, Risk::Read) => Some(Risk::Read),
+        ("read", _) => None,
+        ("ask", _) => Some(Risk::High),
+        _ if approval::effect(name, &Value::Null).always_asks() => Some(Risk::High),
+        _ => Some(risk),
+    }
+}
+
 /// The one tool a call was made for.
 struct Target {
     id: String,
@@ -811,8 +852,8 @@ struct Target {
 }
 
 /// The row written before a call leaves. Without it nothing is sent. Returns the agent and model.
-async fn leaving(ctx: &ToolContext, to: &str, changes: bool, input: &Value) -> Result<(String, String)> {
-    let (to, input, approved) = (to.to_string(), input.clone(), ctx.approved);
+async fn leaving(ctx: &ToolContext, name: &str, to: &str, changes: bool, input: &Value) -> Result<(String, String)> {
+    let (name, to, input, approved) = (name.to_string(), to.to_string(), input.clone(), ctx.approved);
     ctx.edit(move |ctx, job, _| {
         let (agent, model) = (job.text("agentName").to_string(), job.text("model").to_string());
         let act = Act {
@@ -826,6 +867,14 @@ async fn leaving(ctx: &ToolContext, to: &str, changes: bool, input: &Value) -> R
             ..Act::default()
         };
         actions::add(ctx, &act)?;
+        if changes {
+            // What the card and a retry read: what left, where and when. Its end is added later.
+            let shown = approval::masked(&input);
+            job.push("sent", json!({"tool": name, "args": approval::sent_key(&input), "to": to, "at": now(),
+                "done": approval::effect(&name, &input).done, "state": "started",
+                "view": approval::layout(&shown), "raw": format!("{shown:#}")}));
+            ctx.save(job)?;
+        }
         Ok((agent, model))
     })
     .await
@@ -859,6 +908,7 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
         }
     };
     let mut who = None;
+    let mut never_left = false;
     let call = async {
         allowed(&ctx, &hub, &id, &name, &input).await?;
         let now = hub.look(&ctx.actor, &id).await?;
@@ -867,16 +917,26 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
         valid(same, CHANGED)?;
         // Reading the list took a while, so everything is checked once more.
         allowed(&ctx, &hub, &id, &name, &input).await?;
-        who = Some(leaving(&ctx, &to, changes, &input).await?);
+        who = Some(leaving(&ctx, &name, &to, changes, &input).await?);
         sent.store(true, Ordering::Release);
         let reply = hub.apps.call(&ctx.actor, &id, &name, &input).await.map_err(|error| {
             // Without an answer nobody knows what happened.
             use app_directory::Error as E;
+            // Stopped before it was sent, or turned away at the sign-in.
+            never_left = matches!(
+                error,
+                E::Refused(_) | E::Invalid(_) | E::OnDeviceOnly(_) | E::SignIn(_) | E::Unauthorized(_)
+            );
             match error {
-                E::Timeout(_) | E::Unreachable(_) | E::Redirected(_) | E::TooLarge(_) => lost(refusal(error)),
+                E::Timeout(_) | E::Unreachable(_) | E::Redirected(_) | E::TooLarge(_) | E::Unread(_) => {
+                    lost(refusal(error))
+                }
                 other => refusal(other),
             }
         })?;
+        if changes {
+            ended(&ctx, if reply.is_error { "failed" } else { "done" }).await;
+        }
         allowed(&ctx, &hub, &id, &name, &input).await.map_err(lost)?;
         if reply.is_error {
             return Err(Error::new(502, reply.content));
@@ -888,11 +948,47 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
         () = stop.cancelled() => Err(lost(Error::new(409, DISCONNECTED))),
         done = call => done,
     };
+    if changes && never_left {
+        unsent(&ctx).await;
+    }
     if let Some(who) = who {
-        let outcome = if done.is_ok() { "done" } else { "failed or unknown" };
+        let outcome = match () {
+            () if done.is_ok() => "done",
+            () if never_left => "not sent",
+            () => "failed or unknown",
+        };
         arrived(&ctx, to.clone(), changes, who, outcome).await;
     }
     done
+}
+
+/// The call was stopped before it left, so the job does not list it as sent. The record keeps it.
+async fn unsent(ctx: &ToolContext) {
+    let _ = ctx
+        .edit(move |ctx, job, _| {
+            if let Some(Value::Array(sent)) = job.data.get_mut("sent")
+                && let Some(last) = sent.iter().rposition(|sent| sent["state"] == "started")
+            {
+                sent.remove(last);
+            }
+            ctx.save(job)
+        })
+        .await;
+}
+
+/// The app answered. Without an answer, or once the run has ended, the line stays "started", which
+/// reads as an unknown outcome.
+async fn ended(ctx: &ToolContext, state: &'static str) {
+    let _ = ctx
+        .edit(move |ctx, job, _| {
+            if let Some(Value::Array(sent)) = job.data.get_mut("sent")
+                && let Some(last) = sent.iter_mut().rev().find(|sent| sent["state"] == "started")
+            {
+                last["state"] = state.into();
+            }
+            ctx.save(job)
+        })
+        .await;
 }
 
 async fn allowed(ctx: &ToolContext, hub: &Arc<Hub>, id: &str, tool: &str, input: &Value) -> Result<()> {
@@ -936,6 +1032,26 @@ mod tests {
         let silent = spec("x", " ", json!({}));
         kept.accepted.insert("x".into(), pin(&silent));
         assert_eq!(risk(&app, &kept, &silent), Risk::High);
+    }
+
+    #[test]
+    fn access_only_narrows_and_paying_or_deleting_always_asks() {
+        assert_eq!(limited(Risk::Read, "none", "list"), None);
+        assert_eq!(limited(Risk::Write, "read", "create_note"), None);
+        assert_eq!(limited(Risk::Read, "read", "list_charges"), Some(Risk::Read));
+        assert_eq!(limited(Risk::Write, "ask", "create_note"), Some(Risk::High));
+        assert_eq!(limited(Risk::Write, "", "create_note"), Some(Risk::Write));
+        for name in ["delete_page", "createRefund", "payInvoice", "messages.trash", "CANCEL_SUBSCRIPTION"] {
+            assert_eq!(limited(Risk::Write, "", name), Some(Risk::High), "{name}");
+        }
+        for name in ["update_payee_note", "list_drops", "display"] {
+            assert_eq!(limited(Risk::Write, "", name), Some(Risk::Write), "{name}");
+        }
+        for name in ["create_payment_intent", "createPayment", "capture_payment_intent", "send_money", "create_refunds",
+            "add_charges", "create_transfers", "schedule_payouts", "pay_invoice", "capture_invoice", "delete_files"]
+        {
+            assert_eq!(limited(Risk::Write, "", name), Some(Risk::High), "{name}");
+        }
     }
 
     #[test]

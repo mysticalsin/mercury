@@ -63,6 +63,7 @@ function open() {
   }
   source.addEventListener('revision',changed)
   source.addEventListener('delta',delta)
+  source.addEventListener('talk',event=>window.dispatchEvent(new CustomEvent('talk-state',{detail:JSON.parse(event.data)})))
   source.addEventListener('hover',()=>window.dispatchEvent(new Event('hover-changed')))
 }
 afterDraw(()=>{
