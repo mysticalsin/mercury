@@ -41,3 +41,8 @@ zbus = "5"
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
 tempfile = "3"
+
+# The strip tool of macOS 27 writes libraries that macOS then refuses to load ("mis-aligned LINKEDIT
+# string pool"), and with them the macros of a release build.
+[profile.release]
+strip = "none"

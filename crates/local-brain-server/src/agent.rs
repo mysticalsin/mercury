@@ -1005,6 +1005,7 @@ mod tests {
             text: text.into(),
             created_at: Utc::now().to_rfc3339(),
             planner: Some("Ollama".into()),
+            drafts: vec![],
             citations: vec![],
             tool_calls: vec![],
         };
@@ -1016,8 +1017,8 @@ mod tests {
         let dir = tempdir().unwrap();
         let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
         let models = llm::open_registry(dir.path()).unwrap();
-        let (first, _) = ask_mind(&vault, &models, question("Remember that the gate opens with zephyr-9988", None)).await.unwrap();
-        let note = first.messages[1].citations[0].id.clone();
+        let (first, reply) = ask_mind(&vault, &models, question("Remember that the gate opens with zephyr-9988", None)).await.unwrap();
+        let note = save_draft(&vault, &first, &reply).citations.pop().unwrap().id;
         let slow = gather(&vault, &question("What starts the word?", Some(first.id.clone()))).unwrap();
         let before = vault.note(&note).unwrap();
         vault.lock_note(&note, "rain-mac-pass").unwrap();
