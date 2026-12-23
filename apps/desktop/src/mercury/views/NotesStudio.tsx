@@ -324,6 +324,7 @@ export function NotesStudio({
   // Locked notes
   const [lockModalMode, setLockModalMode] = useState<"lock" | "unlock" | null>(null);
   const [passphrase, setPassphrase] = useState("");
+  const [lockProblem, setLockProblem] = useState("");
   const [repeated, setRepeated] = useState("");
   const [persistUnlock, setPersistUnlock] = useState(false);
   const [unlockedCache, setUnlockedCache] = useState<Record<string, NoteItem>>({});
@@ -512,13 +513,15 @@ export function NotesStudio({
 
   const closeLock = () => {
     setLockModalMode(null);
+    setLockProblem("");
     setPassphrase("");
     setRepeated("");
     setPersistUnlock(false);
   };
 
   // A lost passphrase loses the note, so a new one is typed twice.
-  const lockReady = passphrase.length >= 4 && (lockModalMode !== "lock" || passphrase === repeated);
+  const lockDone = lockModalMode === "lock" && Boolean(rawActive?.locked);
+  const lockReady = passphrase.length >= 4 && !lockDone && (lockModalMode !== "lock" || passphrase === repeated);
 
   const submitLock = async () => {
     if (!rawActive || !lockReady) return;
@@ -548,7 +551,9 @@ export function NotesStudio({
       }
       closeLock();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Passphrase rejected");
+      // A lock can be in place and still have left a file readable. The message says so, and the page shows what is true now.
+      setLockProblem(ex instanceof Error ? ex.message : "Passphrase rejected");
+      onRefresh();
     }
   };
 
@@ -1238,6 +1243,11 @@ export function NotesStudio({
               ? "The note is encrypted on this computer. Agents, search and connected apps can no longer read it. Nobody can recover a lost passphrase, so keep it somewhere safe."
               : "Enter the passphrase of this note."}
           </p>
+          {lockProblem ? (
+            <p role="alert" style={{ margin: 0, fontSize: 12.5 }}>
+              {lockProblem}
+            </p>
+          ) : null}
           <input
             type="password"
             className="input"
@@ -1274,7 +1284,7 @@ export function NotesStudio({
           ) : null}
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
             <button type="button" className="btn ghost sm" onClick={closeLock}>
-              Cancel
+              {lockDone ? "Close" : "Cancel"}
             </button>
             <button
               type="button"

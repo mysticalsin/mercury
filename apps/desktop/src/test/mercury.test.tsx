@@ -10,6 +10,7 @@ import type {
   VaultOverview,
 } from "../mercury/api/client";
 import * as audio from "../mercury/audio";
+import { keep } from "../mercury/kept";
 import { type Host, Section } from "../mercury/Section";
 import styles from "../mercury/styles/rain.css?raw";
 
@@ -599,6 +600,7 @@ describe("Mercury section", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     localStorage.clear();
+    keep("meeting.form", "");
     vi.spyOn(window, "open").mockImplementation(() => null);
     let enterpriseState: Record<string, unknown> = {
       connected: false,
@@ -1436,6 +1438,27 @@ describe("Mercury section", () => {
       await waitFor(() => expect(sent("/api/notes/note-dora/lock")).toEqual([{ passphrase: "open sesame" }]));
     });
 
+    it("says in its window which file a lock left readable, and shows the note as locked", async () => {
+      const error = "The note is locked, but this is still readable: Attachments/plan.png (another note uses it).";
+      answer({
+        "POST /api/notes/note-dora/lock": () => {
+          stored = { ...note, locked: true, body: "[Locked Note]" };
+          return new Response(JSON.stringify({ error }), { status: 409, headers: { "Content-Type": "application/json" } });
+        },
+      });
+      open("notes");
+      await screen.findByTestId("lb-notes-studio");
+      fireEvent.click(screen.getByRole("button", { name: "Lock note" }));
+      const form = within(screen.getByRole("dialog", { name: "Lock note" }));
+      for (const box of [/Passphrase/, "Type it again"])
+        fireEvent.change(form.getByPlaceholderText(box), { target: { value: "open sesame" } });
+      fireEvent.click(form.getByRole("button", { name: "Lock note" }));
+      expect(await form.findByRole("alert")).toHaveTextContent("still readable: Attachments/plan.png");
+      fireEvent.click(await form.findByRole("button", { name: "Close" }));
+      expect(await screen.findByTestId("lb-unlock-note-btn")).toBeInTheDocument();
+      expect(sent("/api/notes/note-dora/lock")).toHaveLength(1);
+    });
+
     it("can only be read, not changed or sent, while its lock is on", async () => {
       stored = { ...note, locked: true, body: "[Locked Note]" };
       answer({
@@ -1499,7 +1522,7 @@ describe("Mercury section", () => {
     const listening = vi.spyOn(audio, "listen").mockResolvedValue(null);
     const host = open("meetings");
     fireEvent.click(await screen.findByTestId("lb-new-meeting-btn"));
-    fireEvent.click(screen.getByRole("button", { name: "Live Dictate" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Live Dictate" }));
     await waitFor(() => expect(host.speechSetup).toHaveBeenCalled());
     expect(start).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
