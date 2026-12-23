@@ -10,7 +10,7 @@ use workspace_core::{NoteEdit, TaskEdit, WorkspaceVault};
 
 use crate::entry::clip;
 use crate::module::{Module, Tool, ToolContext, ToolOutput};
-use crate::store::{Config, Store, vault_id};
+use crate::store::{Config, Store, is_vault};
 use crate::{Ctx, Entry, Error, Result, brain, history, jobs, library, valid};
 
 pub static MODULE: Module = Module { name: "agent_tools", tools: Some(tools), ..Module::NONE };
@@ -236,7 +236,7 @@ const UNCHECKED: &str = "This came back from a backup, and Mercury can’t check
 
 /// The open vault and the ids of its notes.
 struct Notes {
-    vault: String,
+    root: std::path::PathBuf,
     all: HashSet<String>,
     locked: HashSet<String>,
     /// Whether a note that is locked now had this id before the lock.
@@ -261,7 +261,7 @@ impl<'a> Locks<'a> {
             let locked = notes.iter().filter(|note| note.locked).map(|note| note.id.clone()).collect();
             let formerly = vault.formerly(notes.iter().filter(|note| note.locked));
             let all = notes.into_iter().map(|note| note.id).collect();
-            Some(Notes { vault: vault_id(vault.root()), all, locked, formerly })
+            Some(Notes { root: vault.root().to_path_buf(), all, locked, formerly })
         };
         self.read.get_or_init(read).as_ref()
     }
@@ -270,7 +270,7 @@ impl<'a> Locks<'a> {
     pub(crate) fn locked(&self, job: &Map<String, Value>) -> Option<bool> {
         let notes = job.get("notes").and_then(Value::as_array).filter(|notes| !notes.is_empty())?;
         let open = self.open()?;
-        if job.get("vault").and_then(Value::as_str).is_some_and(|vault| vault != open.vault) {
+        if job.get("vault").and_then(Value::as_str).is_some_and(|vault| !is_vault(&open.root, vault)) {
             return None;
         }
         Some(notes.iter().filter_map(Value::as_str).any(|id| open.locked.contains(id) || (open.formerly)(id)))

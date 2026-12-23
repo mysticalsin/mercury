@@ -41,7 +41,7 @@ import { SmartFolderModal } from "../components/SmartFolderModal";
 import { TemplatesModal } from "../components/TemplatesModal";
 import { TrashModal } from "../components/TrashModal";
 import { VersionsModal } from "../components/VersionsModal";
-import { linked, matches } from "../smart";
+import { linked, matches, type InText } from "../smart";
 import { preview as previewText } from "../words";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 
@@ -75,6 +75,14 @@ interface Draft {
 }
 
 const NEW = "";
+
+/** What a new title did to the links that led to the note. */
+function renamedWords({ links, locked, failed }: { links: number; locked: string[]; failed: string[] }): string {
+  const rewritten = `. ${links} ${links === 1 ? "link" : "links"} rewritten`;
+  const closed = locked.length ? `. Not looked into, because they are locked: ${locked.join(", ")}. Links in them still work` : "";
+  const stuck = failed.length ? `. Could not be changed: ${failed.join(", ")}. Links in them still work` : "";
+  return rewritten + closed + stuck;
+}
 const BLANK: Draft = { title: "", folder: "Notes", category: "note", department: "", tagsText: "", body: "" };
 /** Unsaved text by vault folder and note, kept while the person visits other pages of this window. */
 const folders = new Map<string, Map<string, Draft>>();
@@ -387,6 +395,32 @@ export function NotesStudio({
     return [...counts.entries()].sort((a, b) => b[1] - a[1]);
   }, [overview.notes]);
 
+  // In a very large folder only the beginnings of the texts are here, so the vault searches them.
+  const short = useMemo(() => overview.notes.some((n) => n.partial), [overview.notes]);
+  const smart = filter.kind === "smart" ? overview.smart_folders.find((s) => s.id === filter.id) : undefined;
+  const [inQuery, setInQuery] = useState(() => new Set<string>());
+  const [inSmart, setInSmart] = useState<InText>(() => ({ words: new Set(), checklist: new Set() }));
+  useEffect(() => {
+    const q = listQuery.trim();
+    if (!short || !q) return;
+    let here = true;
+    void client.matchingNotes(q).then(({ ids }) => here && setInQuery(new Set(ids)));
+    return () => {
+      here = false;
+    };
+  }, [short, listQuery, overview.notes]);
+  useEffect(() => {
+    if (!short || !smart) return;
+    let here = true;
+    const words = smart.text?.trim() ?? "";
+    void Promise.all([client.matchingNotes(words), client.matchingNotes("", true)]).then(([found, boxed]) => {
+      if (here) setInSmart({ words: new Set(found.ids), checklist: new Set(boxed.ids) });
+    });
+    return () => {
+      here = false;
+    };
+  }, [short, smart?.id, smart?.text, overview.notes]);
+
   const filteredNotes = useMemo(() => {
     const q = listQuery.trim().toLowerCase();
     return overview.notes.filter((n) => {
@@ -396,19 +430,19 @@ export function NotesStudio({
       if (filter.kind === "tag" && !n.tags.includes(filter.tag)) return false;
       if (filter.kind === "smart") {
         const sf = overview.smart_folders.find((s) => s.id === filter.id);
-        if (sf && !matches(sf, n)) return false;
+        if (sf && !matches(sf, n, Date.now(), inSmart)) return false;
       }
       if (q) {
         return (
           n.title.toLowerCase().includes(q) ||
           n.folder.toLowerCase().includes(q) ||
           n.tags.some((t) => t.toLowerCase().includes(q)) ||
-          (!n.locked && n.body.toLowerCase().includes(q))
+          (!n.locked && (n.partial ? inQuery.has(n.id) : n.body.toLowerCase().includes(q)))
         );
       }
       return true;
     });
-  }, [overview.notes, overview.smart_folders, filter, listQuery]);
+  }, [overview.notes, overview.smart_folders, filter, listQuery, inQuery, inSmart]);
 
   // The list is sorted by its newest change. A note that is open stays open when another one moves up.
   const onScreen = useRef<string | null>(null);
@@ -420,7 +454,23 @@ export function NotesStudio({
     null;
   onScreen.current = rawActive?.id ?? null;
   const opened = rawActive ? unlockedCache[rawActive.id] : undefined;
-  const active = opened?.note ?? rawActive;
+  // A note of which only the beginning is here is read whole before it is shown or changed.
+  const cut = rawActive?.partial && !rawActive.locked ? rawActive : null;
+  const [whole, setWhole] = useState<{ asked: NoteItem["version"]; note: NoteItem } | null>(null);
+  const read = cut && whole?.note.id === cut.id && whole.asked === cut.version ? whole.note : null;
+  const reading = Boolean(cut && !read && !isNew);
+  const active = opened?.note ?? (cut ? read : rawActive);
+  useEffect(() => {
+    if (!cut || read) return;
+    let here = true;
+    void client
+      .note(cut.id)
+      .then(({ note }) => here && setWhole({ asked: cut.version, note }))
+      .catch((ex) => here && say(ex instanceof Error ? ex.message : "Could not read the note"));
+    return () => {
+      here = false;
+    };
+  }, [cut?.id, cut?.version, read]);
   const isLockedView = Boolean(rawActive?.locked && !unlockedCache[rawActive.id]);
 
   // Opened with its passphrase but still encrypted on disk: it is saved encrypted, and the text must not leave this view.
@@ -521,7 +571,7 @@ export function NotesStudio({
           ? "Saved. The note stays locked on this computer."
           : removed
             ? "Saved, but a password or key in the text was replaced with [REDACTED] and was not kept."
-            : `Saved "${res.note.title}" in ${res.note.folder}`,
+            : `Saved "${res.note.title}" in ${res.note.folder}${"renamed" in res && res.renamed ? renamedWords(res.renamed) : ""}`,
       );
       await onRefresh();
       const typed = store.get(draftKey);
@@ -1019,7 +1069,11 @@ export function NotesStudio({
           borderColor: draggingFile ? "var(--pousse-border)" : undefined,
         }}
       >
-        {isLockedView && rawActive ? (
+        {reading ? (
+          <p role="status" className="mind-note">
+            Reading the note…
+          </p>
+        ) : isLockedView && rawActive ? (
           <div className="empty-state">
             <Lock size={28} />
             <h3>{rawActive.title}</h3>

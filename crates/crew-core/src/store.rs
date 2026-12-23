@@ -80,6 +80,12 @@ pub fn vault_id(root: &std::path::Path) -> String {
     dir.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
+/// Whether `name`, as written on a job, is this vault: its name now, or one it had while the state
+/// of a folder went by its path.
+pub(crate) fn is_vault(root: &std::path::Path, name: &str) -> bool {
+    name == vault_id(root) || workspace_core::state::former_names(root).iter().any(|former| former == name)
+}
+
 impl Config {
     /// The vault whose settings apply: the open one, or else the one named at the start.
     pub fn root(&self) -> Option<PathBuf> {
@@ -93,7 +99,7 @@ impl Config {
 
     /// The open vault, unless `job` has already worked in another one.
     pub(crate) fn vault_of(&self, job: &crate::Entry) -> Option<workspace_core::WorkspaceVault> {
-        self.open_vault().filter(|vault| !job.has("vault") || job.text("vault") == vault_id(vault.root()))
+        self.open_vault().filter(|vault| !job.has("vault") || is_vault(vault.root(), job.text("vault")))
     }
 
     /// Whether a vault is open that is not the one `job` was sent in.

@@ -1,6 +1,18 @@
 //! Writing, moving, copying and attaching to notes.
 
 use super::*;
+use crate::links::rename_links;
+
+/// What a change of a note's title did to the links that led to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Renamed {
+    /// How many links were written anew.
+    pub links: usize,
+    /// Locked notes, which cannot be looked into. A link in one still leads here by the old name.
+    pub locked: Vec<String>,
+    /// Files with such a link that could not be written.
+    pub failed: Vec<String>,
+}
 
 impl WorkspaceVault {
     /// Renames the file of a note. The caller holds the lock, and `to` is free.
@@ -46,9 +58,12 @@ impl WorkspaceVault {
         if places::is_away(&safe_join(&self.root, &note.path)?) {
             return Err(FormatError::Unavailable("This note is still in the cloud, not on this computer, so it was not moved.".into()));
         }
-        let dir = places::directory(&self.root, &note.folder).unwrap_or_else(|| places::ROOT.into());
         let was = note.path.clone();
-        let Some((old, name)) = was.rsplit_once('/').filter(|(old, _)| *old != dir) else { return Ok(()) };
+        let dir = places::directory_of_move(&self.root, &note.folder, &was).unwrap_or_else(|| places::ROOT.into());
+        let (old, name) = was.rsplit_once('/').unwrap_or(("", &was));
+        if old == dir {
+            return Ok(());
+        }
         let stem = name.rsplit_once('.').map_or(name, |p| p.0);
         self.rename_file(note, places::free(&self.root, &dir, stem, &HashSet::new()))?;
         places::prune(&self.root, old);
@@ -81,11 +96,20 @@ impl WorkspaceVault {
     }
 
     pub fn save_note(&self, edit: NoteEdit) -> Result<NoteItem> {
+        Ok(self.save_note_renaming(edit)?.0)
+    }
+
+    /// `save_note`, saying what a new title did to the links.
+    pub fn save_note_renaming(&self, edit: NoteEdit) -> Result<(NoteItem, Option<Renamed>)> {
         let _lock = self.lock()?;
-        self.save_note_held(edit)
+        self.save_note_naming(edit)
     }
 
     pub(crate) fn save_note_held(&self, edit: NoteEdit) -> Result<NoteItem> {
+        Ok(self.save_note_naming(edit)?.0)
+    }
+
+    fn save_note_naming(&self, edit: NoteEdit) -> Result<(NoteItem, Option<Renamed>)> {
         let clean = |s: String| Some(s.trim().to_string()).filter(|s| !s.is_empty());
         let stamp = now();
         let mut note = match &edit.id {
@@ -153,26 +177,120 @@ impl WorkspaceVault {
         note.source_ref = edit.source_ref.and_then(clean).or(note.source_ref);
         note.source_copy = edit.source_title.map(|title| copy_mark(&note.body, &title)).or(note.source_copy);
         note.updated = edit.updated.unwrap_or(stamp);
+        let renaming = !note.path.is_empty() && !old_title.is_empty() && old_title != note.title;
+        // Who the links of the vault lead to is settled before anything changes its name.
+        let before = if renaming { all!(self.files(), Note).cloned().collect::<Vec<_>>() } else { Vec::new() };
+        let was = note.path.clone();
         if !note.path.is_empty() && moved {
             self.relocate(&mut note)?;
         }
         if note.path.is_empty() {
             note.path = places::new_note(&self.root, &note.folder, &note.title);
-        } else if !old_title.is_empty() && old_title != note.title {
-            // Links to the old title keep working.
-            let linked = |n: &&Arc<NoteItem>| n.outgoing_links.iter().any(|l| link_name(l).eq_ignore_ascii_case(&old_title));
-            let used = {
-                let files = self.shared.files.lock().expect("vault files");
-                let named = |t: &&Arc<TaskItem>| t.source.as_deref().is_some_and(|s| link_name(s).eq_ignore_ascii_case(&old_title));
-                all!(files, Note).find(linked).is_some() || all!(files, Task).find(named).is_some()
+        } else if renaming {
+            self.rename_to_title(&mut note)?;
+        }
+        if !renaming {
+            return Ok((self.put_note(&note)?, None));
+        }
+        let title = note.title.clone();
+        note.aliases.retain(|a| !a.eq_ignore_ascii_case(&title));
+        let locked: Vec<String> = before.iter().filter(|n| n.locked && n.id != note.id).map(|n| n.title.clone()).collect();
+        let saved = self.put_note(&note)?;
+        let mut renamed = self.relink(&before, &was, &old_title, &saved);
+        // A link that could not be written anew, or not be looked at, still finds the note.
+        let saved = if (locked.is_empty() && renamed.failed.is_empty()) || saved.aliases.iter().any(|a| a.eq_ignore_ascii_case(&old_title)) {
+            self.reread(&saved.path)?
+        } else {
+            let mut saved = self.reread(&saved.path)?;
+            saved.aliases.push(old_title);
+            self.put_note(&saved)?
+        };
+        // Programs outside Mercury do not learn that there are locked notes.
+        renamed.locked = if self.is_for_assistants() { Vec::new() } else { locked };
+        Ok((saved, Some(renamed)))
+    }
+
+    /// Gives the file of a note the name of its title. The caller holds the lock.
+    fn rename_to_title(&self, note: &mut NoteItem) -> Result<()> {
+        let (dir, name) = note.path.rsplit_once('/').unwrap_or(("", &note.path));
+        let (old, stem) = (name.rsplit_once('.').map_or(name, |p| p.0), safe_filename(&note.title, "Untitled"));
+        if old == stem {
+            return Ok(());
+        }
+        // A Mac takes `plan.md` and `Plan.md` for one file, so only its spelling changes.
+        let to = if places::key(old) == places::key(&stem) {
+            places::join(dir, &format!("{stem}.md"))
+        } else {
+            places::free(&self.root, dir, &stem, &HashSet::new())
+        };
+        if places::key(&to) != places::key(&note.path) {
+            return self.rename_file(note, to);
+        }
+        self.keep_ids(note)?;
+        fs::rename(safe_join(&self.root, &note.path)?, safe_join(&self.root, &to)?)?;
+        self.forget(&note.path);
+        note.path = to;
+        self.reload(&note.path).map(drop)
+    }
+
+    /// Writes anew every link that led to the note when it was at `was` under `old_title`.
+    fn relink(&self, before: &[Arc<NoteItem>], was: &str, old_title: &str, note: &NoteItem) -> Renamed {
+        let names = crate::NoteNames::of(before.iter().map(|n| &**n));
+        let stem = note.path.rsplit('/').next().and_then(|name| name.rsplit_once('.')).map_or(note.title.as_str(), |p| p.0);
+        let new_path = note.path.strip_suffix(".md").unwrap_or(&note.path);
+        // The files that hold text a person links from. Locked notes are not among them.
+        let paths: Vec<(String, String)> = {
+            let files = self.shared.files.lock().expect("vault files");
+            let held = files.items.iter().filter_map(|(rel, (_, item))| match item {
+                Item::Note(n) if !n.locked => Some((rel.clone(), n.folder.clone())),
+                Item::Task(_) | Item::Meeting(_) => Some((rel.clone(), String::new())),
+                _ => None,
+            });
+            held.collect()
+        };
+        let old_names: Vec<&str> = before.iter().map(|n| n.path.as_str()).collect();
+        let mut renamed = Renamed::default();
+        for (rel, folder) in paths {
+            let Ok(raw) = self.read_text(&rel) else {
+                continue;
             };
-            let title = note.title.clone();
-            note.aliases.retain(|a| !a.eq_ignore_ascii_case(&title));
-            if used && !note.aliases.iter().any(|a| a.eq_ignore_ascii_case(&old_title)) {
-                note.aliases.push(old_title);
+            let folder = if rel == note.path { note.folder.as_str() } else { &folder };
+            let wiki = |name: &str| {
+                let target = names.find(name, folder).filter(|n| n.id == note.id || n.path == was)?;
+                if name.eq_ignore_ascii_case(&target.id) {
+                    return None;
+                }
+                let ending = if name.to_lowercase().ends_with(".md") { ".md" } else { "" };
+                Some(if name.contains('/') {
+                    (format!("{new_path}{ending}"), None)
+                } else {
+                    (format!("{stem}{ending}"), Some(note.title.clone()).filter(|title| title != stem))
+                })
+            };
+            let address = |address: &str| new_target(address, if rel == note.path { was } else { &rel }, was, &note.path, &old_names);
+            let (text, mut count) = rename_links(&raw, wiki, address);
+            // A task may name its note in its settings without brackets.
+            let mut text = text;
+            if rel.starts_with("Tasks/") {
+                let (settings, _) = split_frontmatter(&text);
+                if fm_str(&settings, "source").is_some_and(|source| source.eq_ignore_ascii_case(old_title)) {
+                    let lines = text.split_inclusive('\n').map(|line| match line.starts_with("source:") {
+                        true => format!("source: {}\n", serde_json::Value::from(note.title.as_str())),
+                        false => line.to_string(),
+                    });
+                    text = lines.collect();
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                continue;
+            }
+            match self.put(&rel, &text) {
+                Ok(()) => renamed.links += count,
+                Err(_) => renamed.failed.push(rel),
             }
         }
-        self.put_note(&note)
+        renamed
     }
 
     /// Creates or replaces a note's title, text and tags.
@@ -292,7 +410,7 @@ impl WorkspaceVault {
         note.pushed_to = None;
         note.created = now();
         note.updated = note.created.clone();
-        let folder = if note.path.starts_with("Notes/") { note.folder.as_str() } else { places::ROOT };
+        let folder = if note.path.starts_with("Memory/") { places::ROOT } else { note.folder.as_str() };
         note.path = places::new_note(&self.root, folder, &note.title);
         for file in &mut note.attachments {
             // Refuses a link before the copy below would follow it.
@@ -369,4 +487,37 @@ fn with_id(raw: &str, id: &str, dates: [(&str, &str); 2]) -> Option<String> {
         }
     }
     Some(lines.concat())
+}
+
+/// The new address for a Markdown link in the file at `from`, when it led to the file that was at
+/// `was` and is now at `now`. It is written the way the old one was: beside the linking file, from
+/// the top of the vault, or by the name of the file alone.
+fn new_target(address: &str, from: &str, was: &str, now: &str, others: &[&str]) -> Option<String> {
+    if !address.to_lowercase().ends_with(".md") {
+        return None;
+    }
+    let dir: Vec<&str> = from.split('/').rev().skip(1).collect::<Vec<_>>().into_iter().rev().collect();
+    let mut beside = dir.clone();
+    for part in address.split('/') {
+        match part {
+            "." | "" => {}
+            ".." => {
+                beside.pop()?;
+            }
+            part => beside.push(part),
+        }
+    }
+    let same = |a: &str, b: &str| places::key(a) == places::key(b);
+    if !address.starts_with('/') && same(&beside.join("/"), was) {
+        let target: Vec<&str> = now.split('/').collect();
+        let shared = dir.iter().zip(&target).take_while(|(a, b)| a == b).count();
+        let up = std::iter::repeat_n("..", dir.len() - shared);
+        return Some(up.chain(target[shared..].iter().copied()).collect::<Vec<_>>().join("/"));
+    }
+    if same(address.trim_start_matches('/'), was) {
+        return Some(if address.starts_with('/') { format!("/{now}") } else { now.into() });
+    }
+    let name = |path: &str| places::key(path.rsplit('/').next().unwrap_or(path));
+    let only = others.iter().filter(|other| name(other) == name(was)).count() == 1;
+    (!address.contains('/') && only && name(was) == places::key(address)).then(|| now.rsplit('/').next().unwrap_or(now).into())
 }

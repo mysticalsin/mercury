@@ -17,7 +17,7 @@ use crate::vault::{WorkspaceVault, parse_note};
 
 /// Settings, tokens and rules are not in here: an archive must never change them.
 const FOLDERS: &[&str] = &["Notes", "Memory", "Tasks", "Meetings", "Orbs", "Skills", "Views", "Templates", "Attachments"];
-const TEXT: &[&str] = &[".md", ".yaml", ".yml", ".json"];
+const TEXT: &[&str] = &[".md", ".yaml", ".yml", ".json", ".canvas"];
 const MOST_BYTES: usize = 200 * 1024 * 1024;
 const MOST_UNPACKED: u64 = 1024 * 1024 * 1024;
 const MOST_ENTRIES: usize = 100_000;
@@ -46,6 +46,12 @@ pub struct Export {
 
 fn broken(error: impl std::fmt::Display) -> FormatError {
     FormatError::Validation(format!("This zip file could not be read: {error}"))
+}
+
+/// Mercury's own folders, and notes and canvases wherever a person keeps them.
+fn in_archive(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    FOLDERS.contains(&path.split('/').next().unwrap_or_default()) || lower.ends_with(".md") || lower.ends_with(".canvas")
 }
 
 fn is_text(path: &str) -> bool {
@@ -91,7 +97,7 @@ impl WorkspaceVault {
             if name == ".noura/workspace.yaml" {
                 continue;
             }
-            if hidden || !FOLDERS.contains(&name.split('/').next().unwrap_or_default()) || !(is_text(&name) || name.starts_with("Attachments/")) {
+            if hidden || !in_archive(&name) || !(is_text(&name) || name.starts_with("Attachments/")) {
                 skip("Not a vault file.");
                 continue;
             }
@@ -122,7 +128,8 @@ impl WorkspaceVault {
                     }
                 }
             }
-            let is_note = name.starts_with("Notes/") && name.to_lowercase().ends_with(".md");
+            let top = name.split('/').next().unwrap_or_default();
+            let is_note = (top == "Notes" || !FOLDERS.contains(&top)) && name.to_lowercase().ends_with(".md");
             let fields = if is_note { split_frontmatter(&String::from_utf8_lossy(&content)).0 } else { Default::default() };
             let id = fm_str(&fields, "id");
             let Some(name) = place(self.root(), &name, fm_str(&fields, "folder")) else {
@@ -163,7 +170,8 @@ impl WorkspaceVault {
     /// The whole vault as a zip file. Files that cannot be read are listed, not written empty.
     pub fn export_zip(&self) -> Result<Export, FormatError> {
         let mut reader = Reader::default();
-        let listing = list(self.root(), FOLDERS, &[""], &mut reader);
+        let mut listing = list(self.root(), &[""], &[""], &mut reader);
+        listing.files.retain(|(path, _)| in_archive(path));
         let mut problems = listing.problems;
         let mut out = Cursor::new(Vec::new());
         let mut zip = ZipWriter::new(&mut out);
@@ -242,7 +250,7 @@ fn content_of(note: &NoteItem) -> serde_json::Value {
 fn place(root: &Path, name: &str, folder: Option<String>) -> Option<String> {
     let mut parts: Vec<&str> = name.split('/').collect();
     let file = parts.pop()?;
-    let top = parts.first().copied()?;
+    let Some(top) = parts.first().copied() else { return Some(file.to_string()) };
     let dir = match folder {
         Some(folder) if top == "Notes" && parts.len() == 1 => places::directory(root, &folder).unwrap_or_else(|| top.into()),
         _ => places::spelled(root, top.into(), &parts[1..])?,

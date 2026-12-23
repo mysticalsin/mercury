@@ -38,6 +38,8 @@ export interface NoteItem {
   created: string;
   updated: string;
   body: string;
+  /** Only the beginning of the text is here, as in a very large folder. `client.note` reads it whole. */
+  partial?: boolean;
   raw_markdown: string;
   word_count: number;
   outgoing_links: string[];
@@ -540,6 +542,8 @@ export interface BatchPushOutcome {
 }
 
 export class ApiError extends Error {
+  /** The other folder, when two folders carry one identity and the person has to say which is the copy. */
+  twin?: string;
   constructor(message: string, readonly status: number) {
     super(message);
   }
@@ -571,7 +575,9 @@ async function apiReq<T>(path: string, init: RequestInit = {}, allowed?: string,
       throw new ApiError(refused, res.status);
     }
     if (res.status === 403 && ask && !allowed && (await askOnce(detail || ask))) return apiReq<T>(path, init, ask, proved);
-    throw new ApiError(detail || error || `Mercury could not do that (error ${res.status}). Try again.`, res.status);
+    const failed = new ApiError(detail || error || `Mercury could not do that (error ${res.status}). Try again.`, res.status);
+    failed.twin = (data as { twin?: string } | null)?.twin;
+    throw failed;
   }
   return data as T;
 }
@@ -591,10 +597,15 @@ export const client = {
     apiReq<{ query: string; engine?: string; elapsedMs?: number; results: SearchHit[] }>(
       `/api/search?q=${encodeURIComponent(q)}`,
     ),
-  switchVault: (path: string, name?: string) =>
+  /** Goes up when another program changed something in the folder. */
+  changes: () => apiReq<{ revision: number }>("/api/changes"),
+  note: (id: string) => apiReq<{ note: NoteItem }>(`/api/notes/${encodeURIComponent(id)}`),
+  matchingNotes: (words: string, checklist = false) =>
+    apiReq<{ ids: string[] }>(`/api/notes/matching?words=${encodeURIComponent(words)}&checklist=${checklist}`),
+  switchVault: (path: string, name?: string, copy?: "this" | "other") =>
     apiReq<{ ok: boolean; overview: VaultOverview }>("/api/vault/switch", {
       method: "POST",
-      body: JSON.stringify({ path, name }),
+      body: JSON.stringify({ path, name, copy }),
     }),
   genui: (prompt: string) =>
     apiReq<GenUiDocument>("/api/genui", {
@@ -618,7 +629,7 @@ export const client = {
     pinned?: boolean;
     version?: number;
   }) =>
-    apiReq<{ ok: boolean; note: NoteItem }>("/api/notes", {
+    apiReq<{ ok: boolean; note: NoteItem; renamed?: { links: number; locked: string[]; failed: string[] } | null }>("/api/notes", {
       method: "POST",
       body: JSON.stringify(body),
     }),

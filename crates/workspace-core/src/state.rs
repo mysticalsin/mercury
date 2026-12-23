@@ -152,13 +152,103 @@ fn listed(folder: &Path, name: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
     close
 }
 
-/// The folder for one vault's machine-local state.
+/// The folder for one vault's machine-local state. It goes by the id inside the vault, so that a
+/// vault that is moved or renamed keeps it. A copy that was not opened yet gets none of it.
 pub fn dir_for(vault: &Path) -> PathBuf {
-    base_dir().join("Vaults").join(mark(vault))
+    dir_in(&base_dir(), vault)
 }
 
+fn dir_in(base: &Path, vault: &Path) -> PathBuf {
+    let (vaults, here) = (base.join("Vaults"), real(vault));
+    let by_path = vaults.join(mark(vault));
+    match folder_id(vault) {
+        Some(id) if belongs(&vaults.join(&id), &here) => vaults.join(id),
+        Some(_) => by_path,
+        // The folder is away or cannot be read: the state of the vault that was last there.
+        None if by_path.exists() => by_path,
+        None => fs::read_dir(&vaults).into_iter().flatten().flatten().map(|entry| entry.path()).find(|dir| belongs(dir, &here)).unwrap_or(by_path),
+    }
+}
+
+/// The name state was kept under before it went by the id.
 fn mark(vault: &Path) -> String {
     version_of(real(vault).to_string_lossy().as_bytes())
+}
+
+const MANIFEST: &str = ".noura/workspace.yaml";
+
+/// The id inside the vault. One that could not name a folder, or could pass for the mark of a path,
+/// counts as none.
+pub fn folder_id(vault: &Path) -> Option<String> {
+    let text = Reader::default().text(&vault.join(MANIFEST)).ok()?;
+    let id = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&text).ok()?.get("id")?.as_str()?.to_string();
+    let plain = (1..=80).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let like_a_mark = id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    (plain && !like_a_mark).then_some(id)
+}
+
+/// Writes a new id into the vault's own settings file, and into no other file.
+fn new_identity(vault: &Path) -> std::io::Result<()> {
+    let path = vault.join(MANIFEST);
+    let old = Reader::default().text(&path).map_err(|_| std::io::Error::other("The settings of this vault cannot be read right now."))?;
+    let mut text = format!("id: \"vault_{}\"\n", uuid::Uuid::new_v4().simple());
+    text.extend(old.split_inclusive('\n').filter(|line| !line.starts_with("id:")));
+    crate::format::atomic_write(&path, text.as_bytes()).map_err(std::io::Error::other)
+}
+
+const LABEL: &str = "vault.txt";
+/// Every path this vault has had on this computer, one to a line. Jobs and sign-ins made under an
+/// earlier one still belong to it.
+const PATHS: &str = "paths.txt";
+
+fn recorded(dir: &Path) -> Option<PathBuf> {
+    fs::read_to_string(dir.join(LABEL)).ok().map(PathBuf::from)
+}
+
+fn belongs(dir: &Path, here: &Path) -> bool {
+    recorded(dir).is_some_and(|path| same(&real(&path), here))
+}
+
+/// The paths this vault has had, the present one among them.
+pub fn formerly(vault: &Path) -> Vec<PathBuf> {
+    fs::read_to_string(dir_for(vault).join(PATHS)).unwrap_or_default().lines().map(PathBuf::from).collect()
+}
+
+/// The names this vault's state has had when they went by its path.
+pub fn former_names(vault: &Path) -> Vec<String> {
+    formerly(vault).iter().map(|path| mark(path)).collect()
+}
+
+fn remember_path(dir: &Path, path: &Path) -> std::io::Result<()> {
+    let mut list = fs::read_to_string(dir.join(PATHS)).unwrap_or_default();
+    let path = path.to_string_lossy();
+    if !list.lines().any(|line| line == path) {
+        list.push_str(&path);
+        list.push('\n');
+        fs::write(dir.join(PATHS), list)?;
+    }
+    Ok(())
+}
+
+/// Another folder that is there now and carries the same id, when this one is not the folder the
+/// state of that id was kept for. Only a person knows which of the two is the copy.
+pub fn twin_of(vault: &Path) -> Option<PathBuf> {
+    twin_in(&base_dir(), vault)
+}
+
+fn twin_in(base: &Path, vault: &Path) -> Option<PathBuf> {
+    let id = folder_id(vault)?;
+    let other = recorded(&base.join("Vaults").join(&id))?;
+    (other.is_dir() && !same(&real(&other), &real(vault)) && folder_id(&other) == Some(id)).then_some(other)
+}
+
+/// Gives the copy of two folders with one id its own, so that each is one vault again.
+pub fn settle_twin(vault: &Path, this_is_the_copy: bool) -> std::io::Result<()> {
+    match twin_of(vault) {
+        Some(_) if this_is_the_copy => new_identity(vault),
+        Some(other) => new_identity(&other),
+        None => Ok(()),
+    }
 }
 
 /// Whether this computer has kept state for no vault but `vault`.
@@ -169,23 +259,59 @@ pub fn only_vault(vault: &Path) -> bool {
 fn only_in(base: &Path, vault: &Path) -> bool {
     match fs::read_dir(base.join("Vaults")) {
         Ok(entries) => {
-            let own = mark(vault);
-            entries.flatten().all(|entry| entry.file_name() == own.as_str())
+            let own = dir_in(base, vault);
+            entries.flatten().all(|entry| Some(entry.file_name().as_os_str()) == own.file_name())
         }
         Err(error) => error.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
+/// Finds the state of a vault, creating it, taking over what an earlier version kept under the
+/// path, or following a folder that was moved. State is only ever renamed, never deleted.
+fn take_over(base: &Path, vault: &Path) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(base.join("Vaults"))?;
+    let lock = fs::File::create(base.join("vaults.lock"))?;
+    lock.lock()?;
+    if vault.join(MANIFEST).is_file() && folder_id(vault).is_none() {
+        // Without one the state goes by the path, as before. The next start tries again.
+        let _ = new_identity(vault);
+    }
+    let (here, by_path) = (real(vault), base.join("Vaults").join(mark(vault)));
+    let dir = match folder_id(vault) {
+        None => by_path,
+        Some(id) => {
+            let dir = base.join("Vaults").join(id);
+            if let Some(other) = twin_in(base, vault) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!(
+                        "Two folders carry the same identity: {} and {}. Open the second one from the Files and folder page and say which is the copy.",
+                        other.display(),
+                        vault.display()
+                    ),
+                ));
+            }
+            // One that cannot be renamed now stays where it is, and nothing is lost.
+            if !dir.exists() && by_path.exists() && fs::rename(&by_path, &dir).is_err() { by_path } else { dir }
+        }
+    };
+    fs::create_dir_all(&dir)?;
+    if !belongs(&dir, &here) {
+        if let Some(before) = recorded(&dir) {
+            remember_path(&dir, &before)?;
+        }
+        crate::format::atomic_write(&dir.join(LABEL), vault.to_string_lossy().as_bytes()).map_err(std::io::Error::other)?;
+    }
+    remember_path(&dir, vault)?;
+    remember_path(&dir, &here)?;
+    Ok(dir)
+}
+
 /// Creates the folder and moves state that earlier versions kept inside the vault.
 pub fn prepare(vault: &Path) -> std::io::Result<PathBuf> {
-    let dir = dir_for(vault);
-    fs::create_dir_all(&dir)?;
+    let dir = take_over(&base_dir(), vault)?;
     let lock = fs::File::create(dir.join("move.lock"))?;
     lock.lock()?;
-    let label = dir.join("vault.txt");
-    if !label.exists() {
-        fs::write(&label, vault.to_string_lossy().as_bytes())?;
-    }
     // A cloud service can hold these files back. The next start tries again.
     let _ = move_file(&vault.join(".rain/connectors.json"), &dir.join("connectors.json"));
     // The old index held titles of locked notes, so it is replaced rather than reused.
@@ -311,6 +437,62 @@ mod tests {
         for folder in ["Mercury-Test", "Other"] {
             assert!(!reaches(&home.path().join(folder), &protected), "{folder}");
         }
+    }
+
+    fn folder(at: &Path, id: &str) {
+        fs::create_dir_all(at.join(".noura")).unwrap();
+        fs::write(at.join(MANIFEST), format!("id: \"{id}\"\nname: \"Mine\"\n")).unwrap();
+    }
+
+    #[test]
+    fn state_made_by_the_path_is_moved_to_the_id_and_follows_the_folder() {
+        let (base, disk) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let before = disk.path().join("Before");
+        folder(&before, "vault_abc");
+        // As the version before this one left it.
+        let old = base.path().join("Vaults").join(mark(&before));
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("vault.txt"), before.to_string_lossy().as_bytes()).unwrap();
+        fs::write(old.join("approved_addresses.txt"), "https://kept.example\n").unwrap();
+        assert_eq!(dir_in(base.path(), &before), old);
+
+        let dir = take_over(base.path(), &before).unwrap();
+        assert_eq!(dir, base.path().join("Vaults/vault_abc"));
+        assert!(!old.exists());
+        assert_eq!(fs::read_to_string(dir.join("approved_addresses.txt")).unwrap(), "https://kept.example\n");
+        assert_eq!(dir_in(base.path(), &before), dir);
+
+        let after = disk.path().join("After");
+        fs::rename(&before, &after).unwrap();
+        assert_eq!(take_over(base.path(), &after).unwrap(), dir);
+        assert!(fs::read_to_string(dir.join(PATHS)).unwrap().contains("Before"));
+        assert!(only_in(base.path(), &after));
+    }
+
+    #[test]
+    fn a_folder_that_is_away_is_still_known_by_where_it_was() {
+        let (base, disk) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let at = disk.path().join("Notes");
+        folder(&at, "vault_away");
+        let dir = take_over(base.path(), &at).unwrap();
+        fs::rename(&at, disk.path().join("elsewhere")).unwrap();
+        assert_eq!(dir_in(base.path(), &at), dir);
+    }
+
+    #[test]
+    fn a_copy_gets_nothing_until_a_person_says_which_it_is() {
+        let (base, disk) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (one, two) = (disk.path().join("one"), disk.path().join("two"));
+        folder(&one, "vault_same");
+        folder(&two, "vault_same");
+        let dir = take_over(base.path(), &one).unwrap();
+        assert_ne!(dir_in(base.path(), &two), dir);
+        assert_eq!(twin_in(base.path(), &two), Some(one.clone()));
+        assert_eq!(take_over(base.path(), &two).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        new_identity(&two).unwrap();
+        assert_ne!(folder_id(&two), folder_id(&one));
+        assert_ne!(take_over(base.path(), &two).unwrap(), dir);
+        assert!(fs::read_to_string(two.join(MANIFEST)).unwrap().contains("name: \"Mine\""));
     }
 
     #[test]

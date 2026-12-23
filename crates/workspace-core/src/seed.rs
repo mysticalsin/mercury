@@ -20,16 +20,20 @@ const WELCOME: &str = "Mercury keeps notes, tasks and meetings as plain Markdown
 You can delete this note.
 ";
 
-/// Prepares `root` as a vault. A folder that already has a manifest is left alone, and one
-/// that already has notes gets no welcome note.
+/// Prepares `root` as a vault. A folder that already has a manifest is left alone, and one that
+/// already holds something keeps its shape: it only gets the manifest, under `.noura`.
 pub fn prepare_vault(root: &Path, name: &str) -> Result<bool, FormatError> {
     let manifest = root.join(".noura/workspace.yaml");
     if manifest.exists() || away(&manifest) {
         return Ok(false);
     }
-    let used = root.join("Notes").exists();
-    for folder in FOLDERS {
-        std::fs::create_dir_all(root.join(folder))?;
+    // Obsidian's own folder marks a folder of notes too, also while it holds none.
+    let used = root.join(".obsidian").exists()
+        || std::fs::read_dir(root).is_ok_and(|entries| entries.flatten().any(|entry| !entry.file_name().to_string_lossy().starts_with('.')));
+    if !used {
+        for folder in FOLDERS {
+            std::fs::create_dir_all(root.join(folder))?;
+        }
     }
     let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let text = |s: &str| serde_json::Value::from(s).to_string();

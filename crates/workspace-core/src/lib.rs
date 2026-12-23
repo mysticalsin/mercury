@@ -79,7 +79,7 @@ pub use tidy::{TidyMove, TidyPlan, TidyResult};
 pub use lock::LockedEdit;
 pub use trash::TrashItem;
 pub use versions::NoteVersion;
-pub use vault::{BacklinkEntry, NoteEdit, NoteMentionsView, TaskEdit, WorkspaceVault};
+pub use vault::{BacklinkEntry, NoteEdit, NoteMentionsView, Renamed, TaskEdit, WorkspaceVault};
 
 /// The name of this computer.
 pub fn detect_device_name() -> String {

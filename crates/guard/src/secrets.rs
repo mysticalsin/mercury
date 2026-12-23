@@ -75,14 +75,23 @@ pub fn vault_field(vault_root: &Path, field: &str, stored: &str) -> String {
     if unmarked && workspace_core::state::only_vault(vault_root) {
         return field.into();
     }
-    let typed = typed_account(vault_root, field);
-    if stored.strip_prefix("keychain:") == Some(typed.as_str()) { typed } else { vault_account(vault_root, field) }
+    // Also what was sealed before the folder was moved or renamed.
+    let mut paths = vec![vault_root.to_path_buf()];
+    paths.extend(workspace_core::state::formerly(vault_root));
+    let known = paths.iter().flat_map(|path| [typed_account(path, field), vault_account(path, field)]);
+    let mut known = known.filter(|account| stored.strip_prefix("keychain:") == Some(account.as_str()));
+    known.next().unwrap_or_else(|| vault_account(vault_root, field))
 }
 
 /// Deletes this vault's item for `field`, and the unmarked one only where it is certainly this vault's.
 pub fn delete_of_vault(vault_root: &Path, field: &str) {
     delete_secret(&vault_account(vault_root, field));
     delete_secret(&typed_account(vault_root, field));
+    // A path where another folder sits now may be a copy that still signs in with these.
+    for path in workspace_core::state::formerly(vault_root).into_iter().filter(|path| !path.exists()) {
+        delete_secret(&vault_account(&path, field));
+        delete_secret(&typed_account(&path, field));
+    }
     if workspace_core::state::only_vault(vault_root) {
         delete_secret(field);
     }
@@ -422,6 +431,19 @@ mod tests {
         assert!(!sealed.contains("sec_pat_tenant_demo"));
         let opened = open_secret(dir.path(), "enterprise_pat", &sealed).unwrap();
         assert_eq!(opened, raw_pat);
+    }
+
+    #[test]
+    fn a_sign_in_made_before_the_folder_was_moved_is_still_its_own() {
+        let disk = tempdir().unwrap();
+        let (before, after) = (disk.path().join("before"), disk.path().join("after"));
+        workspace_core::WorkspaceVault::open_or_init(&before, "Mine").unwrap();
+        let account = vault_account(&before, "oauth_x_access");
+        let stored = format!("keychain:{account}");
+        fs::rename(&before, &after).unwrap();
+        assert_ne!(vault_field(&after, "oauth_x_access", &stored), account, "not before it was opened there");
+        workspace_core::WorkspaceVault::open_or_init(&after, "Mine").unwrap();
+        assert_eq!(vault_field(&after, "oauth_x_access", &stored), account);
     }
 
     #[test]

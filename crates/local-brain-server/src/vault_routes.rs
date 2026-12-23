@@ -141,11 +141,11 @@ async fn note(State(app): App, Path(id): Path<String>) -> Answer {
 async fn save_note(State(app): App, Json(mut edit): Json<NoteEdit>) -> Reply {
     edit.id = some(edit.id);
     let new = edit.id.is_none();
-    let note = app.work(move |v| Ok(v.save_note(edit)?)).await?;
+    let (note, renamed) = app.work(move |v| Ok(v.save_note_renaming(edit)?)).await?;
     if new {
         app.announce("note.created", &note.id);
     }
-    created(new, json!({ "ok": true, "note": note }))
+    created(new, json!({ "ok": true, "note": note, "renamed": renamed }))
 }
 
 async fn delete_note(State(app): App, Path(id): Path<String>) -> Answer {

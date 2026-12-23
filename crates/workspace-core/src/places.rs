@@ -14,6 +14,16 @@ use crate::format::safe_filename;
 /// The folder of a note that has none.
 pub(crate) const ROOT: &str = "Notes";
 
+/// The folders Mercury uses itself. What is in them is not a note.
+const NOT_NOTES: [&str; 6] = ["Tasks", "Meetings", "Skills", "Orbs", "Templates", "Attachments"];
+/// The folder an agent's memory is kept in. Its notes stay where they are.
+const MEMORY: &str = "Memory";
+
+/// The name of the folder of Mercury's own that `top` is, in any letter case.
+pub(crate) fn own(top: &str) -> Option<&'static str> {
+    NOT_NOTES.into_iter().find(|name| name.eq_ignore_ascii_case(top))
+}
+
 /// What two names that a Mac takes for one have in common.
 pub(crate) fn key(name: &str) -> String {
     name.nfc().flat_map(char::to_lowercase).nfc().collect()
@@ -62,8 +72,13 @@ fn holds(dirs: &[&str], folder_name: &str) -> bool {
 pub(crate) fn folder_of(rel: &str, written: Option<String>) -> String {
     let parts: Vec<&str> = rel.split('/').collect();
     let dirs = &parts[1..parts.len().saturating_sub(1).max(1)];
-    if parts[0] != ROOT {
+    if parts[0] == MEMORY {
         return written.unwrap_or_else(|| parts[..parts.len() - 1].join("/"));
+    }
+    if parts[0] != ROOT {
+        // A file of a folder as a person arranged it. Only one at the very top goes by its line.
+        let dir = parts[..parts.len() - 1].join("/");
+        return folder(if dir.is_empty() { written.as_deref().unwrap_or(ROOT) } else { &dir });
     }
     let written = written.map(|w| folder(&w));
     match written {
@@ -77,18 +92,45 @@ fn parent(rel: &str) -> &str {
     rel.rsplit_once('/').map_or("", |p| p.0)
 }
 
-/// True when the file at `rel` is in the directory of `folder_name`. Only notes under `Notes` move.
+/// True when the file at `rel` is in the directory of `folder_name`. An agent's memory never moves.
 pub(crate) fn in_place(rel: &str, folder_name: &str) -> bool {
     let dirs: Vec<&str> = parent(rel).split('/').collect();
-    dirs[0] != ROOT || holds(&dirs[1..], folder_name)
+    match dirs[0] {
+        MEMORY => true,
+        ROOT => holds(&dirs[1..], folder_name),
+        dir => key(&folder(if dir.is_empty() { ROOT } else { parent(rel) })) == key(&folder(folder_name)),
+    }
 }
 
 /// The directory of a folder, relative to the vault, spelled as the directories that are there.
 /// `None` when a link or a file is in the way.
 pub(crate) fn directory(root: &Path, folder_name: &str) -> Option<String> {
+    directory_for(root, folder_name, false)
+}
+
+/// `directory` for a note that is now at `rel`: one from the top of the folder stays up there.
+pub(crate) fn directory_of_move(root: &Path, folder_name: &str, rel: &str) -> Option<String> {
+    directory_for(root, folder_name, parent(rel).split('/').next() != Some(ROOT))
+}
+
+fn directory_for(root: &Path, folder_name: &str, outside: bool) -> Option<String> {
     // A directory that is there under the folder's own name is used. Only a new one is named safely.
+    let mut parts = names(folder_name);
     let mut dir = ROOT.to_string();
-    for part in names(folder_name) {
+    // A folder that a person has beside `Notes` keeps its notes there.
+    if let Some(first) = parts.first().filter(|first| own(first).is_none() && !first.eq_ignore_ascii_case(MEMORY) && !first.eq_ignore_ascii_case(ROOT)) {
+        let there = fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).find(|n| key(n) == key(first));
+        let under = root.join(ROOT).join(first).is_dir() || root.join(ROOT).join(safe_filename(first, "Folder")).is_dir();
+        match there {
+            Some(there) if !under && fs::symlink_metadata(root.join(&there)).is_ok_and(|m| m.is_dir()) => dir = there,
+            None if !under && outside => dir = safe_filename(first, "Folder"),
+            _ => {}
+        }
+        if dir != ROOT {
+            parts.remove(0);
+        }
+    }
+    for part in parts {
         let own = spelled(root, dir.clone(), &[part.as_str()])?;
         dir = if root.join(&own).is_dir() { own } else { spelled(root, dir, &[safe_filename(&part, "Folder")])? };
     }
@@ -131,12 +173,17 @@ fn used(root: &Path, dir: &str) -> HashSet<String> {
         .collect()
 }
 
+/// `dir/name`, where an empty `dir` is the top of the vault.
+pub(crate) fn join(dir: &str, name: &str) -> String {
+    if dir.is_empty() { name.into() } else { format!("{dir}/{name}") }
+}
+
 /// The first of `Title.md`, `Title 2.md`, ... in `dir` that nothing has, on disk or in `claimed`.
 pub(crate) fn free(root: &Path, dir: &str, stem: &str, claimed: &HashSet<String>) -> String {
     let used = used(root, dir);
-    let open = |name: &String| !used.contains(&key(name)) && !claimed.contains(&key(&format!("{dir}/{name}")));
+    let open = |name: &String| !used.contains(&key(name)) && !claimed.contains(&key(&join(dir, name)));
     let name = std::iter::once(format!("{stem}.md")).chain((2..).map(|n| format!("{stem} {n}.md"))).find(open);
-    format!("{dir}/{}", name.expect("an endless range"))
+    join(dir, &name.expect("an endless range"))
 }
 
 /// Where a new note goes. When its folder cannot hold it, it goes into `Notes`, where the line
