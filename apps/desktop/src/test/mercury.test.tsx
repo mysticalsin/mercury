@@ -9,6 +9,7 @@ import type {
   OAuthProviderView,
   VaultOverview,
 } from "../mercury/api/client";
+import * as audio from "../mercury/audio";
 import { type Host, Section } from "../mercury/Section";
 import styles from "../mercury/styles/rain.css?raw";
 
@@ -515,9 +516,12 @@ function answer(replies: Record<string, Reply>) {
   const usual = vi.mocked(globalThis.fetch).getMockImplementation() as typeof fetch;
   vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
     const reply = replies[`${init?.method ?? "GET"} ${String(input)}`];
-    return reply ? makeJsonResponse(await reply(init)) : usual(input, init);
+    if (!reply) return usual(input, init);
+    const body = await reply(init);
+    return body instanceof Response ? body : makeJsonResponse(body);
   });
 }
+const PICTURE = { id: "a1", name: "plan.png", mime: "image/png", path: "a1.png", size_bytes: 2048 };
 const sent = (path: string) =>
   vi
     .mocked(globalThis.fetch)
@@ -533,6 +537,7 @@ function open(route: string) {
   const host = {
     say: vi.fn(),
     alerts: vi.fn(),
+    speechSetup: vi.fn(),
     open: vi.fn(),
     go: vi.fn((next: string) => page.rerender(element(next))),
   } satisfies Host;
@@ -1288,6 +1293,49 @@ describe("Mercury section", () => {
       expect(page()).toHaveValue(others[0].body);
     });
 
+    it("saves with the version the writing began from, and asks before writing over a newer one", async () => {
+      stored = { ...note, version: 3 };
+      const newer = { ...note, version: 4, body: "Changed somewhere else" };
+      answer({
+        "POST /api/notes": (init) => {
+          const sentNote = JSON.parse(String(init?.body));
+          if (sentNote.version !== stored.version) {
+            return new Response(JSON.stringify({ detail: "This note changed. Refresh and try again." }), { status: 409 });
+          }
+          stored = { ...stored, body: sentNote.body, version: (stored.version ?? 0) + 1 };
+          return { ok: true, note: stored };
+        },
+      });
+      open("notes");
+      await screen.findByTestId("lb-notes-studio");
+      write("My words");
+      stored = newer;
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      const mine = await screen.findByRole("button", { name: "Save mine over it" });
+      expect(sent("/api/notes")[0].version).toBe(3);
+      expect(page()).toHaveValue("My words");
+      fireEvent.click(mine);
+      await waitFor(() => expect(sent("/api/notes")[1].version).toBe(4));
+      await waitFor(() => expect(screen.queryByText(/Unsaved changes/)).not.toBeInTheDocument());
+      expect(screen.queryByRole("button", { name: "Save mine over it" })).not.toBeInTheDocument();
+
+      write("Second try");
+      stored = { ...newer, version: 9 };
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Discard mine" }));
+      expect(page()).toHaveValue(newer.body);
+    });
+
+    it("shows an attached picture inside the window", async () => {
+      stored = { ...note, attachments: [{ ...PICTURE }] };
+      open("notes");
+      fireEvent.click(await screen.findByRole("button", { name: "plan.png" }));
+      const viewer = within(screen.getByRole("dialog", { name: "plan.png" }));
+      expect(viewer.getByRole("img", { name: "plan.png" })).toHaveAttribute("src", "/api/notes/note-dora/attachments/a1");
+      fireEvent.click(viewer.getByRole("button", { name: "Close" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
     it("ticks a box in unsaved words without saving them", async () => {
       open("notes");
       await screen.findByTestId("lb-notes-studio");
@@ -1355,18 +1403,37 @@ describe("Mercury section", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   });
 
-  it("does not dictate through the browser while only models on this computer may run", async () => {
+  it("never dictates through the browser, and offers a speech model when none is installed", async () => {
     const start = vi.fn();
     vi.stubGlobal("webkitSpeechRecognition", function Ear() {
       return { start };
     });
+    const listening = vi.spyOn(audio, "listen").mockResolvedValue(null);
     const host = open("meetings");
     fireEvent.click(await screen.findByTestId("lb-new-meeting-btn"));
     fireEvent.click(screen.getByRole("button", { name: "Live Dictate" }));
+    await waitFor(() => expect(host.speechSetup).toHaveBeenCalled());
     expect(start).not.toHaveBeenCalled();
-    expect(host.say).toHaveBeenCalledWith(expect.stringContaining("Only use models on this computer"));
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    listening.mockRestore();
     vi.unstubAllGlobals();
+  });
+
+  it("leaves out a meeting length and a health score that are not known", async () => {
+    const [meeting] = MOCK_OVERVIEW.meetings;
+    const health = { score: null, status: "empty", link_density_pct: null, task_completion_pct: null, orphan_notes: 0, recommendations: [] };
+    const block = { id: "h", component: "health_radar", title: "Health", span: "full", data: health };
+    const doc = { id: "g", prompt: "", title: "Canvas", summary: "", lens: "overview", generated_at: "", planner: "vault", blocks: [block] };
+    answer({
+      "GET /api/overview": () => ({ ...MOCK_OVERVIEW, meetings: [{ ...meeting, durationMinutes: null }] }),
+      "POST /api/genui": () => doc,
+    });
+    const host = open("meetings");
+    expect(await screen.findByText(/^2026-12-20 · Bid & Pre-sales$/)).toBeInTheDocument();
+    act(() => host.go("graph/canvas"));
+    expect(await screen.findByLabelText("Brain health unknown")).toHaveTextContent("—");
+    expect(screen.queryByText(/^(Links|Tasks) %?$/)).not.toBeInTheDocument();
+    expect(screen.queryByText("0%")).not.toBeInTheDocument();
   });
 
   it("offers the sample transcript only while nothing is written", async () => {
@@ -1381,25 +1448,25 @@ describe("Mercury section", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   });
 
-  it("adds each dictated sentence once", async () => {
-    answer({ "GET /api/privacy": () => ({ storageMode: "this_mac", modelMode: "cloud_enabled", mcpSafeAppendOnly: true }) });
-    const ear = { start: vi.fn(), stop: vi.fn(), onresult: (_event: object) => {} };
-    vi.stubGlobal("webkitSpeechRecognition", function Ear() {
-      return ear;
+  it("adds what is dictated on this computer and stops when asked", async () => {
+    let add = (_words: string) => {};
+    const stop = vi.fn(async () => add("We agree."));
+    const listening = vi.spyOn(audio, "listen").mockImplementation(async (heard) => {
+      add = heard;
+      return { stop, cancel: vi.fn() };
     });
     open("meetings");
     fireEvent.click(await screen.findByTestId("lb-new-meeting-btn"));
     const box = screen.getByTestId("lb-meeting-transcript-input");
     fireEvent.change(box, { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Live Dictate" }));
-    const said = ["We start.", "We agree."].map((transcript) => ({ 0: { transcript }, isFinal: true }));
-    act(() => ear.onresult({ resultIndex: 0, results: said.slice(0, 1) }));
-    act(() => ear.onresult({ resultIndex: 1, results: said }));
-    expect(box).toHaveValue("We start.\nWe agree.\n");
+    await screen.findByRole("button", { name: /^Stop/ });
+    act(() => add("We start."));
     fireEvent.click(screen.getByRole("button", { name: /^Stop/ }));
-    expect(ear.stop).toHaveBeenCalled();
+    await waitFor(() => expect(box).toHaveValue("We start.\nWe agree.\n"));
+    expect(stop).toHaveBeenCalledTimes(1);
     fireEvent.change(box, { target: { value: "" } });
-    vi.unstubAllGlobals();
+    listening.mockRestore();
   });
 
   it("opens the source of an answer, and shows one without a page as plain text", async () => {

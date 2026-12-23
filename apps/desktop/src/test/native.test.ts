@@ -103,3 +103,13 @@ describe("in the Mac app", () => {
     ]);
   });
 });
+
+describe("banners of the Mac app", () => {
+  it("can be asked for the way a page asks for them", async () => {
+    await load(mac);
+    answer = (command) => (command === "permission" ? "missing" : command === "ask_permission" ? "granted" : null);
+    await import("../shell/native-notices.js");
+    expect(await Notification.requestPermission()).toBe("granted");
+    expect(Notification.permission).toBe("granted");
+  });
+});

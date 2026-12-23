@@ -6,6 +6,7 @@ const shown=new Map()
 
 class Banner {
   static permission='default'
+  static requestPermission() { return access(true) }
   constructor(title,{body='',tag=crypto.randomUUID()}={}) {
     this.tag=tag
     shown.set(tag,this)

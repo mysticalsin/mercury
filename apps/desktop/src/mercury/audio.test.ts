@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type Heard, type Meeting, Refused, dictate, recordMeeting, speech, transcribeFile } from "./audio";
+import { type Heard, type Meeting, Refused, dictate, listen, recordMeeting, speech, transcribeFile } from "./audio";
 
 const RATE = 48_000;
 
@@ -64,6 +64,22 @@ afterEach(() => {
 });
 
 describe("dictation", () => {
+  it("hands over each stretch of words once, and nothing before a model is installed", async () => {
+    let status = "available";
+    let text = "We start.";
+    answer = (_, path) => (path === "models" ? { models: [{ status }] } : { id: "abc", status: "listening", text });
+    const words: string[] = [];
+    expect(await listen((w) => words.push(w), () => {})).toBeNull();
+    expect(sent("dictation")).toEqual([]);
+    status = "installed";
+    const session = (await listen((w) => words.push(w), () => {}))!;
+    sound();
+    await vi.waitFor(() => expect(words).toEqual(["We start."]));
+    text = "We start. We agree.";
+    await session.stop();
+    expect(words).toEqual(["We start.", "We agree."]);
+  });
+
   it("streams the microphone in order and returns the final text", async () => {
     const heard: Heard[] = [];
     const dictation = await dictate({ language: "en" }, (h) => heard.push(h), () => {});

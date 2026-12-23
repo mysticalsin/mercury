@@ -17,27 +17,17 @@ import {
   type MeetingRecord,
   type VaultOverview,
 } from "../api/client";
+import { listen, type Listening } from "../audio";
 import { useKept } from "../kept";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 
 interface MeetingsViewProps {
   overview: VaultOverview;
   enterprise: EnterpriseStatus | null;
-  onDevice: boolean;
+  onSetupSpeech: () => void;
   openId?: string | null;
   onRefresh: () => void;
   say: (msg: string) => void;
-}
-
-interface SpeechRecognitionLike {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((ev: { resultIndex: number; results: ArrayLike<{ 0: { transcript: string }; isFinal: boolean }> }) => void) | null;
-  onerror: ((ev: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
 }
 
 const SAMPLE_TRANSCRIPT = `Attendees: Claire Martin, Marc Dupont, Sarah Chen
@@ -55,7 +45,7 @@ function formatTimer(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-export function MeetingsView({ overview, enterprise, onDevice, openId = null, onRefresh, say }: MeetingsViewProps) {
+export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = null, onRefresh, say }: MeetingsViewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(openId ?? overview.meetings[0]?.id ?? null);
   const [title, setTitle] = useKept("meeting.title");
   const [department, setDepartment] = useKept("meeting.department");
@@ -70,13 +60,24 @@ export function MeetingsView({ overview, enterprise, onDevice, openId = null, on
   const [showTranscript, setShowTranscript] = useState(true);
   const [pushTarget, setPushTarget] = useState<MeetingRecord | null>(null);
 
-  const recRef = useRef<SpeechRecognitionLike | null>(null);
+  const dictation = useRef<Listening | null>(null);
+  const starting = useRef(false);
+  const alive = useRef(true);
   const timerRef = useRef<number | null>(null);
+  // Sending the words stays possible after the person left: kept text is written at once.
+  const finish = () => {
+    const current = dictation.current;
+    dictation.current = null;
+    if (timerRef.current) window.clearInterval(timerRef.current);
+    setRecording(false);
+    return current?.stop();
+  };
 
   useEffect(() => {
+    alive.current = true;
     return () => {
-      recRef.current?.stop();
-      if (timerRef.current) window.clearInterval(timerRef.current);
+      alive.current = false;
+      void finish()?.catch(() => {});
     };
   }, []);
 
@@ -88,57 +89,35 @@ export function MeetingsView({ overview, enterprise, onDevice, openId = null, on
 
   const active = overview.meetings.find((m) => m.id === selectedId) ?? overview.meetings[0] ?? null;
 
-  const toggleRecording = () => {
-    if (recording) {
-      recRef.current?.stop();
-      setRecording(false);
-      if (timerRef.current) window.clearInterval(timerRef.current);
-      say("Stopped live dictation");
-      return;
-    }
-    if (onDevice) {
-      say("Live dictation uses your browser, which may send the audio to its maker. Turn off “Only use models on this computer” to allow that, or paste or upload a transcript.");
-      return;
-    }
-    const w = window as unknown as {
-      SpeechRecognition?: new () => SpeechRecognitionLike;
-      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-    };
-    const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
-    if (!Ctor) {
-      say("Live microphone dictation is unavailable in this webview; paste or upload a transcript instead");
-      return;
-    }
-    const rec = new Ctor();
-    rec.continuous = true;
-    rec.interimResults = false;
-    rec.lang = "en-US";
-    rec.onresult = (ev) => {
-      let chunk = "";
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        if (ev.results[i].isFinal) {
-          chunk += `${ev.results[i][0].transcript.trim()}\n`;
-        }
+  const addWords = (words: string) =>
+    setTranscript((prev) => `${prev}${prev && !prev.endsWith("\n") ? "\n" : ""}${words}\n`);
+
+  const toggleRecording = async () => {
+    try {
+      if (recording) {
+        await finish();
+        say("Stopped live dictation");
+        return;
       }
-      if (chunk) {
-        setTranscript((prev) => `${prev}${prev && !prev.endsWith("\n") ? "\n" : ""}${chunk}`);
-      }
-    };
-    rec.onerror = (ev) => {
-      setRecording(false);
-      if (timerRef.current) window.clearInterval(timerRef.current);
-      say(`Microphone status: ${ev.error}`);
-    };
-    rec.onend = () => {
-      setRecording(false);
-      if (timerRef.current) window.clearInterval(timerRef.current);
-    };
-    recRef.current = rec;
-    setElapsedSec(0);
-    setRecording(true);
-    timerRef.current = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
-    rec.start();
-    say("Listening. Your browser turns speech into text and may send the audio to its maker.");
+      if (starting.current) return;
+      starting.current = true;
+      const next = await listen(addWords, (error) => {
+        dictation.current = null;
+        void finish();
+        say(error.message);
+      });
+      if (!next) return onSetupSpeech();
+      if (!alive.current) return void next.cancel();
+      dictation.current = next;
+      setElapsedSec(0);
+      setRecording(true);
+      timerRef.current = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
+      say("Listening. Speech is turned into text on this computer.");
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not start dictation");
+    } finally {
+      starting.current = false;
+    }
   };
 
   const uploadTranscriptFile = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -175,7 +154,7 @@ export function MeetingsView({ overview, enterprise, onDevice, openId = null, on
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean),
-        durationMinutes: Math.max(5, Math.round(elapsedSec / 60) || 30),
+        durationMinutes: elapsedSec ? Math.max(1, Math.round(elapsedSec / 60)) : undefined,
       });
       setTitle("");
       setDepartment("");
@@ -299,7 +278,7 @@ export function MeetingsView({ overview, enterprise, onDevice, openId = null, on
                 <button
                   type="button"
                   className={`btn sm ${recording ? "danger" : "pousse"}`}
-                  onClick={toggleRecording}
+                  onClick={() => void toggleRecording()}
                 >
                   {recording ? <MicOff size={13} /> : <Mic size={13} />}
                   {recording ? `Stop (${formatTimer(elapsedSec)})` : "Live Dictate"}
@@ -366,14 +345,21 @@ export function MeetingsView({ overview, enterprise, onDevice, openId = null, on
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
               {active ? (
-                <button type="button" className="btn ghost" onClick={() => setCreating(false)}>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => {
+                    void finish()?.catch(() => {});
+                    setCreating(false);
+                  }}
+                >
                   Cancel
                 </button>
               ) : null}
               <button
                 type="button"
                 className="btn primary"
-                disabled={saving || !title.trim() || !transcript.trim()}
+                disabled={saving || recording || !title.trim() || !transcript.trim()}
                 onClick={() => void saveMeeting()}
                 data-testid="lb-meeting-save-btn"
               >
@@ -389,7 +375,7 @@ export function MeetingsView({ overview, enterprise, onDevice, openId = null, on
                   {active.title}
                 </h1>
                 <div style={{ fontSize: 12, color: "var(--ink-muted)", fontFamily: "var(--font-mono)", marginTop: 4 }}>
-                  {active.date} · {active.durationMinutes} min{active.department ? ` · ${active.department}` : ""}
+                  {active.date}{active.durationMinutes ? ` · ${active.durationMinutes} min` : ""}{active.department ? ` · ${active.department}` : ""}
                 </div>
               </div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>

@@ -393,3 +393,22 @@ export async function recordMeeting(
     },
   };
 }
+
+export interface Listening {
+  /** Delivers the last words, then turns the microphone off. */
+  stop(): Promise<void>;
+  cancel(): Promise<void>;
+}
+
+/** Dictation that hands over each new stretch of final words once. Null means no speech model is installed yet. */
+export async function listen(add: (words: string) => void, onLost: (error: Error) => void): Promise<Listening | null> {
+  if (!(await speech.models()).some((model) => model.status === "installed")) return null;
+  let had = 0;
+  const take = (text: string) => {
+    const words = text.slice(had).trim();
+    had = Math.max(had, text.length);
+    if (words) add(words);
+  };
+  const dictation = await dictate({}, (heard) => take(heard.text), onLost);
+  return { stop: async () => take(await dictation.stop()), cancel: () => dictation.cancel() };
+}

@@ -196,19 +196,21 @@ export function GenUiStudio({
 
       case "health_radar": {
         const h = block.data as unknown as BrainHealth;
-        const pct = Math.max(0, Math.min(100, h.score ?? 0));
+        const pct = h.score === null ? null : Math.max(0, Math.min(100, h.score));
+        const shown = pct === null ? "—" : `${pct}%`;
+        const tone = (pct ?? 0) >= 80;
         const circ = 2 * Math.PI * 38;
-        const dash = (pct / 100) * circ;
+        const dash = ((pct ?? 0) / 100) * circ;
         return (
           <div style={{ display: "flex", gap: 18, alignItems: "center", flexWrap: "wrap" }}>
-            <svg width="92" height="92" viewBox="0 0 96 96" aria-label={`Brain health ${pct}%`}>
+            <svg width="92" height="92" viewBox="0 0 96 96" aria-label={pct === null ? "Brain health unknown" : `Brain health ${shown}`}>
               <circle cx="48" cy="48" r="38" fill="none" stroke="var(--border-strong)" strokeWidth="7" />
               <circle
                 cx="48"
                 cy="48"
                 r="38"
                 fill="none"
-                stroke={pct >= 80 ? "#C7DF4E" : "#FF9A62"}
+                stroke={tone ? "#C7DF4E" : "#FF9A62"}
                 strokeWidth="7"
                 strokeDasharray={`${dash} ${circ}`}
                 strokeLinecap="round"
@@ -223,14 +225,14 @@ export function GenUiStudio({
                 fontWeight="600"
                 fontSize="20"
               >
-                {pct}%
+                {shown}
               </text>
             </svg>
             <div style={{ flex: 1, minWidth: 210, display: "flex", flexDirection: "column", gap: 6 }}>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                <span className={`chip ${pct >= 80 ? "pousse" : "eclaircie"}`}>{h.status}</span>
-                <span className="chip">Links {h.link_density_pct}%</span>
-                <span className="chip">Tasks {h.task_completion_pct}%</span>
+                <span className={`chip ${pct === null ? "" : tone ? "pousse" : "eclaircie"}`}>{h.status}</span>
+                {h.link_density_pct === null ? null : <span className="chip">Links {h.link_density_pct}%</span>}
+                {h.task_completion_pct === null ? null : <span className="chip">Tasks {h.task_completion_pct}%</span>}
                 <span className="chip">Orphans {h.orphan_notes}</span>
               </div>
               <ul style={{ margin: "4px 0 0", paddingLeft: 18, fontSize: 12.5, color: "var(--ink-muted)" }}>
