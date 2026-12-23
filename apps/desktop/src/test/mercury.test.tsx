@@ -1336,7 +1336,7 @@ describe("Mercury section", () => {
       const error = "These files could not be opened: a.txt. The note stays locked.";
       answer({
         "POST /api/notes/note-dora/unlock": (init) =>
-          JSON.parse(String(init?.body)).withoutDamaged
+          JSON.parse(String(init?.body)).giveUp === error
             ? { ok: true, note: { ...note, locked: false } }
             : new Response(JSON.stringify({ error }), { status: 409, headers: { "Content-Type": "application/json" } }),
       });
@@ -1348,7 +1348,31 @@ describe("Mercury section", () => {
       fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
       fireEvent.click(await screen.findByRole("checkbox", { name: /give up these files/ }));
       fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
-      await waitFor(() => expect(sent("/api/notes/note-dora/unlock")[1]).toMatchObject({ withoutDamaged: true }));
+      await waitFor(() => expect(sent("/api/notes/note-dora/unlock")[1]).toMatchObject({ giveUp: error }));
+    });
+
+    it("asks for the tick again after any failure", async () => {
+      stored = { ...note, locked: true, body: "[Locked Note]" };
+      let error = "These files could not be opened: a.txt. The note stays locked.";
+      answer({
+        "POST /api/notes/note-dora/unlock": () =>
+          new Response(JSON.stringify({ error }), { status: 409, headers: { "Content-Type": "application/json" } }),
+      });
+      open("notes");
+      fireEvent.click(await screen.findByTestId("lb-unlock-note-btn"));
+      fireEvent.change(screen.getByPlaceholderText(/Passphrase/), { target: { value: "open sesame now" } });
+      fireEvent.click(screen.getByRole("checkbox", { name: /Remove lock permanently/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+      fireEvent.click(await screen.findByRole("checkbox", { name: /give up these files/ }));
+      // As a mistyped passphrase, which takes the box away.
+      const first = error;
+      error = "Incorrect passphrase";
+      fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+      await screen.findByText("Incorrect passphrase");
+      error = first;
+      fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+      expect(await screen.findByRole("checkbox", { name: /give up these files/ })).not.toBeChecked();
+      expect(sent("/api/notes/note-dora/unlock").at(-1)).not.toHaveProperty("giveUp");
     });
 
     it("keeps the window open to name the copies a lock left readable", async () => {

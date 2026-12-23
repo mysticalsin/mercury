@@ -228,6 +228,21 @@ async fn attachments_are_kept_opened_and_locked_with_the_note() {
 }
 
 #[tokio::test]
+async fn a_lock_comes_off_without_a_file_only_for_the_files_that_were_named() {
+    let mercury = Mercury::open().await;
+    let note = mercury.note("Chart", "See the map.").await;
+    let path = format!("/api/notes/{}", id(&note));
+    mercury.post(&format!("{path}/attachments"), json!({ "filename": "a.txt", "mime": "text/plain", "contentBase64": "cm9wZQ==" })).await;
+    let locked = mercury.post(&format!("{path}/lock"), json!({ "passphrase": "seven seas west" })).await;
+    std::fs::write(mercury.vault().root().join(locked["note"]["attachments"][0]["path"].as_str().unwrap()), "damaged").unwrap();
+    let unlock = |give_up: &str| json!({ "passphrase": "seven seas west", "persistUnlocked": true, "giveUp": give_up });
+    let (status, refused) = mercury.ask(Method::POST, &format!("{path}/unlock"), unlock("another list of files")).await;
+    assert_eq!(status, 409, "{refused}");
+    let opened = mercury.post(&format!("{path}/unlock"), unlock(refused["error"].as_str().unwrap())).await;
+    assert_eq!(opened["note"]["locked"], false);
+}
+
+#[tokio::test]
 async fn notes_lists_locks_meetings_and_questions_work_together() {
     let mercury = Mercury::open().await;
     let created = mercury.post("/api/notes", json!({ "title": "Board Checklist", "folder": "Office", "pinned": true, "body": "- [ ] Approve budget\n- [ ] Secret token zephyr-9988\n", "tags": ["board"] })).await["note"].clone();

@@ -108,6 +108,9 @@ pub(crate) struct Swap {
 /// A change to make, and the new content when it has one.
 pub(crate) type Turn = (Swap, Option<Vec<u8>>);
 
+/// A change a lock makes, and what its new content holds, to be checked against.
+type Sealing = (Turn, Vec<u8>);
+
 fn turn(item: TrashItem, was: &[u8], new: Option<Vec<u8>>) -> Turn {
     let temp = temp_beside(&format!("{TRASH}/{}/item.json", item.id));
     let (was, now) = (sha(was), sha(new.as_deref().unwrap_or(was)));
@@ -383,7 +386,7 @@ impl WorkspaceVault {
 
     /// The files of a note that are in the trash, encrypted, for when the note is locked. Nothing
     /// is changed here. Returns each file as it was, under the id it gets, and what to change.
-    pub(crate) fn seal_trashed(&self, note: &str, new_owner: &str, keys: &Keys, earlier: bool) -> Result<(Vec<Was>, Vec<Turn>)> {
+    pub(crate) fn seal_trashed(&self, note: &str, new_owner: &str, keys: &Keys, earlier: bool) -> Result<(Vec<Was>, Vec<Sealing>)> {
         let (mut were, mut turns) = (Vec::new(), Vec::new());
         for mut item in self.readable_trash()? {
             let (title, kept) = (item.title.clone(), item.kept_sealed());
@@ -401,12 +404,15 @@ impl WorkspaceVault {
                 // Not from a twin of this note that is locked and keeps them.
                 if owner != new_owner && !self.load_notes().iter().any(|n| n.locked && n.sealed_meta.is_some() && crate::lock::lock_id(n) == note) {
                     *owner = new_owner.to_string();
-                    turns.push(turn(item, &content, None));
+                    turns.push((turn(item, &content, None), Vec::new()));
                 }
                 continue;
             }
             let mut was = file.clone();
-            let inner = crate::lock::unwrapped(keys, new_owner, &was.id, earlier, &content);
+            // An item under its own name was left sealed by an earlier version: that layer is
+            // taken off here, so that a second one is not put around it.
+            let own_name = title != crate::lock::FILE && item.path.ends_with(".locked");
+            let inner = crate::lock::unwrapped(keys, new_owner, &was.id, earlier || own_name, &content);
             if inner.is_some() {
                 was.path = was.path.trim_end_matches(".locked").to_string();
             }
@@ -419,8 +425,9 @@ impl WorkspaceVault {
             let seal = |field: String, content: &[u8]| keys.seal(new_owner, &field, content).map_err(FormatError::Validation);
             item.was = Some(seal(format!("was/{id}"), serde_yaml_ng::to_string(&was)?.as_bytes())?);
             item.bound = Some(new_owner.to_string());
-            let sealed = seal(format!("file/{id}"), inner.as_deref().unwrap_or(&content))?.into_bytes();
-            turns.push(turn(item, &content, Some(sealed)));
+            let holds = inner.unwrap_or_else(|| content.clone());
+            let sealed = seal(format!("file/{id}"), &holds)?.into_bytes();
+            turns.push((turn(item, &content, Some(sealed)), holds));
         }
         Ok((were, turns))
     }
@@ -448,8 +455,7 @@ impl WorkspaceVault {
             let kept = item.was.as_deref().and_then(|was| open(format!("was/{}", file.id), was)).and_then(|text| serde_yaml_ng::from_slice::<NoteAttachment>(&text).ok());
             let recorded = || were.iter().find(|(own, _)| *own == file.id).map(|(_, was)| was.clone());
             let was = kept.or_else(recorded).or_else(|| own_name.then(|| file.clone()));
-            // The installed version took a file for sealed by its name and moved it in clear.
-            let plain = item.was.is_none() && text.is_none() && !sealed.starts_with(b"rain-lock-v") && was.as_ref().is_some_and(|was| was.path.ends_with(".locked"));
+            let plain = item.was.is_none() && text.is_none() && was.as_ref().is_some_and(|was| crate::lock::moved_in_clear(was, &sealed));
             let content = if plain { Some(sealed.clone()) } else { text.and_then(|text| open(format!("file/{}", file.id), text)) };
             match (was, content) {
                 (Some(mut was), Some(content)) => {
