@@ -12,7 +12,7 @@ use objc2_foundation::NSError;
 
 use crate::{Error, Result};
 
-pub use access::{access, confirm, open_settings, request};
+pub use access::{access, can_confirm, confirm, open_settings, request};
 pub use audio::SystemAudio;
 pub use notices::{notify, on_notice, withdraw};
 pub use power::{Awake, on_battery};

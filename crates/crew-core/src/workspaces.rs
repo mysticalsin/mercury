@@ -8,16 +8,23 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::error::{Error, Result, allow, stale, valid};
+use crate::error::{Error, Result, allow, require, stale, valid};
 use crate::fields::{Edit, Line, List, Text, parse};
 use crate::module::{Action, Module};
-use crate::store::{Config, Ctx, now, uid};
-use crate::{agents, folders, imports, jobs, room_tasks, sites, updates};
+use crate::store::{Config, Ctx, exists, now, uid};
+use crate::{agents, folders, handover, imports, jobs, room_tasks, sites, updates};
 
 static ADDRESS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[^\s@]{1,80}@[^\s@.]{1,80}(?:\.[^\s@.]{1,50})+$").expect("address"));
 
 pub const LOCAL: &str = "local@example.invalid";
+
+/// How long an invitation can be accepted.
+pub const INVITED_FOR: i64 = 7 * 86_400_000;
+
+fn lapsed(created: i64, at: i64) -> bool {
+    at >= created + INVITED_FOR
+}
 
 pub fn address(value: &str) -> Result<String> {
     let value = value.to_lowercase().trim().to_string();
@@ -64,9 +71,11 @@ pub fn session(db: &Connection, actor: &str) -> Result<Map<String, Value>> {
              WHERE i.address=?",
         )?
         .query_map([actor], |r| {
+            let created: i64 = r.get(3)?;
             Ok(json!({
                 "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "role": r.get::<_, String>(2)?,
-                "created": r.get::<_, i64>(3)?, "inviter": r.get::<_, String>(4)?,
+                "created": created, "inviter": r.get::<_, String>(4)?, "expires": created + INVITED_FOR,
+                "expired": lapsed(created, now()),
             }))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -89,10 +98,27 @@ pub fn create_workspace(db: &Connection, config: &Arc<Config>, actor: &str, name
 }
 
 pub fn answer_invite(db: &Connection, config: &Arc<Config>, actor: &str, wid: &str, accept: bool) -> Result<()> {
-    let role: Option<String> = db
-        .query_row("SELECT role FROM invitations WHERE workspace=? AND address=?", params![wid, actor], |r| r.get(0))
+    let found: Option<(String, i64)> = db
+        .query_row("SELECT role,created FROM invitations WHERE workspace=? AND address=?", params![wid, actor], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
         .optional()?;
-    let role = role.ok_or_else(|| Error::new(404, "No pending invitation for this account."))?;
+    let Some((role, created)) = found else {
+        // Never whose it is, only that it is not this address's.
+        let other = exists(db, "SELECT 1 FROM invitations WHERE workspace=?", [wid])?;
+        let why = if other {
+            "This invitation is for a different address than the one you are signed in with."
+        } else {
+            "No pending invitation for this account."
+        };
+        return Err(Error::new(404, why));
+    };
+    let late = "This invitation has expired. Ask the person who invited you for a new one.";
+    require(!accept || !lapsed(created, now()), 410, late)?;
+    // Before the invitation goes: while it is open, what was kept for this person is not purged.
+    if accept {
+        handover::returned(db, wid, actor)?;
+    }
     db.execute("DELETE FROM invitations WHERE workspace=? AND address=?", params![wid, actor])?;
     db.execute("UPDATE workspaces SET revision=revision+1 WHERE id=?", [wid])?;
     if accept {
@@ -389,9 +415,10 @@ pub fn invitations(ctx: &Ctx) -> Result<Vec<Value>> {
         .db
         .prepare_cached("SELECT address,role,created,inviter FROM invitations WHERE workspace=?")?
         .query_map([&ctx.wid], |r| {
+            let created: i64 = r.get(2)?;
             Ok(json!({
-                "address": r.get::<_, String>(0)?, "role": r.get::<_, String>(1)?, "created": r.get::<_, i64>(2)?,
-                "inviter": r.get::<_, String>(3)?,
+                "address": r.get::<_, String>(0)?, "role": r.get::<_, String>(1)?, "created": created,
+                "inviter": r.get::<_, String>(3)?, "expires": created + INVITED_FOR, "expired": lapsed(created, now()),
             }))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -411,13 +438,8 @@ pub static MODULE: Module = Module {
         Action { name: "people.revoke", run: |c, v| done(revoke(c, parse(v)?)) },
         Action { name: "people.role", run: |c, v| done(change_role(c, parse(v)?)) },
         Action { name: "people.report", run: |c, v| done(report(c, parse(v)?)) },
-        Action {
-            name: "people.remove",
-            run: |c, v| {
-                let person: Person = parse(v)?;
-                done(remove_member(c, &person.address))
-            },
-        },
+        Action { name: "people.shared", run: |c, v| handover::preview(c, parse(v)?) },
+        Action { name: "people.remove", run: |c, v| done(handover::remove(c, parse(v)?)) },
         Action { name: "group.save", run: |c, v| save_group(c, parse(v)?) },
         Action { name: "group.delete", run: |c, v| done(delete_group(c, parse(v)?)) },
     ],

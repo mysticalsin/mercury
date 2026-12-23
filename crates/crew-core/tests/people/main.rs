@@ -6,6 +6,7 @@ mod account_removal;
 mod catalog;
 mod exports;
 mod first_run;
+mod handover;
 mod library;
 mod local_sessions;
 mod local_tools;

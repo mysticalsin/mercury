@@ -3,10 +3,11 @@
 use std::net::Ipv4Addr;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use local_brain_server::crew::launch::Mercury;
+use local_brain_server::Identity;
 use tauri::Url;
 use tauri::async_runtime::JoinHandle;
 use tokio::net::TcpListener;
@@ -44,9 +45,16 @@ impl Home {
 }
 
 /// The server inside this app.
-pub struct Running(Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>>);
+pub struct Running(Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>>, Option<Arc<Identity>>);
 
 impl Running {
+    /// The person just passed Touch ID or the Mac's password, in this app's own prompt.
+    pub fn proved(&self) {
+        if let Some(identity) = &self.1 {
+            identity.proved();
+        }
+    }
+
     /// Lets running work save its state. A speech model needs up to 10 seconds to let go, and the app waits a little longer than that.
     pub fn stop(&self) {
         let Some((stop, served)) = self.0.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
@@ -69,6 +77,10 @@ pub fn serve(ui: PathBuf, vault_path: PathBuf, ports: Range<u16>) -> Result<(Hom
         let mercury = Mercury::open(vault, program, address.port(), Some(ui)).map_err(|error| {
             workspace_help(&workspace_core::state::base_dir().join("workspace.sqlite"), &error.message)
         })?;
+        let identity = mercury.identity();
+        if let Some(identity) = &identity {
+            identity.attach(macos_bridge::can_confirm);
+        }
         let base = Url::parse(&format!("http://{address}/")).map_err(|error| error.to_string())?;
         let home = Home::new(base, mercury.token().into());
         let (stop, stopped) = oneshot::channel::<()>();
@@ -77,7 +89,7 @@ pub fn serve(ui: PathBuf, vault_path: PathBuf, ports: Range<u16>) -> Result<(Hom
                 tracing::error!("the local server stopped: {error}");
             }
         });
-        Ok((home, Running(Mutex::new(Some((stop, served))))))
+        Ok((home, Running(Mutex::new(Some((stop, served))), identity)))
     })
 }
 
@@ -122,7 +134,7 @@ pub fn development() -> Result<Option<(Home, Running)>, String> {
     };
     match Url::parse(&address) {
         Ok(url) if url.scheme() == "http" && url.host_str() == Some("127.0.0.1") => {
-            Ok(Some((Home::new(url, uuid::Uuid::new_v4().simple().to_string()), Running(Mutex::new(None)))))
+            Ok(Some((Home::new(url, uuid::Uuid::new_v4().simple().to_string()), Running(Mutex::new(None), None))))
         }
         _ => Err("MERCURY_DEV_URL has to start with http://127.0.0.1:".into()),
     }

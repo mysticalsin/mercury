@@ -127,7 +127,8 @@ fn departed_private_history_and_profile_are_removed_but_shared_work_stays() {
     }
     case.missing("PRAGMA foreign_key_check");
     let kept = case.get(&shared.id);
-    assert_eq!((kept.text("text"), &*kept.owner, kept.text("job")), ("Approved copy", DELETED, ""));
+    // Removal already handed the shared page to the owner, without its links to private work.
+    assert_eq!((kept.text("text"), &*kept.owner, kept.text("job")), ("Approved copy", OWNER, ""));
     assert!(!kept.data.contains_key("lastEdit"));
     assert_eq!(case.items("group")[0].strings("people"), [OWNER]);
     denied(422, case.try_act("people.invite", OWNER, json!({"address": DELETED})));

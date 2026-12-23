@@ -115,7 +115,14 @@ fn workspace_owner(db: &Connection, wid: &str) -> Result<String> {
 }
 
 /// Move only schedules that were already shared. Private run history never goes with them.
-fn pass_schedules(db: &Connection, config: &Arc<Config>, actor: &str) -> Result<()> {
+/// `only` limits this to one workspace and names who takes over there. Without it, every workspace's owner does.
+pub(crate) fn pass_schedules(
+    db: &Connection,
+    config: &Arc<Config>,
+    actor: &str,
+    only: Option<(&str, &str)>,
+    reason: &str,
+) -> Result<()> {
     let items = db
         .prepare("SELECT id,workspace,scope,data FROM entries WHERE owner=? AND kind='schedule' AND scope!='private'")?
         .query_map([actor], |r| {
@@ -123,8 +130,14 @@ fn pass_schedules(db: &Connection, config: &Arc<Config>, actor: &str) -> Result<
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, wid, scope, data) in items {
+        if only.is_some_and(|(one, _)| one != wid) {
+            continue;
+        }
         let mut data: Map<String, Value> = serde_json::from_str(&data)?;
-        let mut owner = workspace_owner(db, &wid)?;
+        let mut owner = match only {
+            Some((_, taker)) => taker.to_string(),
+            None => workspace_owner(db, &wid)?,
+        };
         if scope == "room" {
             let room = data.get("room").and_then(Value::as_str).unwrap_or("");
             let host = "SELECT owner FROM entries WHERE id=? AND workspace=? AND kind='room'";
@@ -142,8 +155,16 @@ fn pass_schedules(db: &Connection, config: &Arc<Config>, actor: &str) -> Result<
                 "name", "prompt", "zone", "at", "frequency", "days", "monthDay", "onDate", "interval", "endHour",
                 "skipWeekends", "away", "next",
             ];
+            // An agent that was shared stays with the schedule when somebody takes it over.
+            let kept = match (only, data.get("agent").and_then(Value::as_str)) {
+                (Some(_), Some(agent)) => ctx.load(agent)?.filter(|a| a.kind == "agent" && a.scope == "workspace"),
+                _ => None,
+            };
             data.retain(|key, _| SHARED.contains(&key.as_str()));
-            let lead = agents::lead(&ctx)?;
+            let lead = match kept {
+                Some(agent) => agent,
+                None => agents::lead(&ctx)?,
+            };
             data.insert("agent".into(), lead.id.as_str().into());
             data.insert("room".into(), "".into());
             data.insert("leadJob".into(), false.into());
@@ -154,7 +175,7 @@ fn pass_schedules(db: &Connection, config: &Arc<Config>, actor: &str) -> Result<
             ("enabled", json!(false)),
             ("notify", json!(false)),
             ("ask", json!(true)),
-            ("reason", json!(REASON)),
+            ("reason", json!(reason)),
             ("last", json!("")),
             ("skipped", json!(0)),
         ] {
@@ -234,6 +255,21 @@ fn clean(data: &mut Map<String, Value>, actor: &str) {
     }
 }
 
+/// Takes out of a shared page or file what points at private work of the person leaving it.
+pub(crate) fn unlink(db: &Connection, data: &mut Map<String, Value>) -> Result<()> {
+    data.shift_remove("lastEdit");
+    data.shift_remove("sharingChanged");
+    for key in ["job", "thread", "maker", "agent"] {
+        let shared = "SELECT 1 FROM entries WHERE id=? AND scope='workspace'";
+        if let Some(link) = data.get(key).and_then(Value::as_str).filter(|link| !link.is_empty())
+            && !exists(db, shared, [link])?
+        {
+            data.insert(key.into(), "".into());
+        }
+    }
+    Ok(())
+}
+
 fn anonymize(db: &Connection, actor: &str) -> Result<()> {
     // Versions of shared work may predate sharing. Only the current shared version of a departing
     // person's own work stays.
@@ -270,16 +306,7 @@ fn anonymize(db: &Connection, actor: &str) -> Result<()> {
             continue;
         }
         if retired && kind == "artifact" && scope == "workspace" {
-            data.shift_remove("lastEdit");
-            data.shift_remove("sharingChanged");
-            for key in ["job", "thread", "maker", "agent"] {
-                let shared = "SELECT 1 FROM entries WHERE id=? AND scope='workspace'";
-                if let Some(link) = data.get(key).and_then(Value::as_str).filter(|link| !link.is_empty())
-                    && !exists(db, shared, [link])?
-                {
-                    data.insert(key.into(), "".into());
-                }
-            }
+            unlink(db, &mut data)?;
         }
         db.execute(
             "UPDATE entries SET owner=?,data=?,version=version+1 WHERE id=?",
@@ -315,13 +342,15 @@ pub fn remove(db: &Connection, config: &Arc<Config>, actor: &str, p: &Confirmati
          (SELECT workspace FROM invitations WHERE address=?1 OR inviter=?1)",
         "DELETE FROM invitations WHERE address=?1 OR inviter=?1",
         "DELETE FROM submissions WHERE actor=?1",
+        "DELETE FROM departures WHERE address=?1",
+        "DELETE FROM proof_off WHERE address=?1",
         "DELETE FROM entries WHERE scope='room' AND json_extract(data,'$.room') IN \
          (SELECT id FROM entries WHERE owner=?1 AND kind='room')",
         "DELETE FROM entries WHERE owner=?1 AND scope='private'",
     ] {
         db.execute(sql, [actor])?;
     }
-    pass_schedules(db, config, actor)?;
+    pass_schedules(db, config, actor, None, REASON)?;
     charts(db, actor)?;
     anonymize(db, actor)?;
     db.execute("DELETE FROM accounts WHERE address=?", [actor])?;

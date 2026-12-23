@@ -54,6 +54,11 @@ function act(name: string, data: any) {
     workspace.name = data.name;
     touch();
   }
+  if (name === "people.shared") {
+    const none = { count: 0, names: [] };
+    const shared = { rooms: none, agents: none, pages: none, schedules: none, files: none, other: none, theirs: none };
+    return Response.json({ address: data.address, takers: [workspace.actor], shared });
+  }
   return Response.json({});
 }
 
@@ -585,7 +590,7 @@ it("lists people and invitations, changes roles and removes, and lets an admin i
   for (const [item, path, body] of [
     ["Make admin", "people.role", { address: "ana@example.com", role: "admin" }],
     ["Make owner", "people.role", { address: "ana@example.com", role: "owner" }],
-    ["Remove from workspace", "people.remove", { address: "ana@example.com" }],
+    ["Remove from workspace", "people.remove", { address: "ana@example.com", takeover: "you@example.com" }],
   ] as const) {
     sent.length = 0;
     press("Manage Ana");

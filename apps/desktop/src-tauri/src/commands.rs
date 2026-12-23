@@ -203,10 +203,14 @@ pub async fn clear_browser(app: AppHandle, agent: Uuid) -> Reply {
     browser::clear(&app, agent).await
 }
 
-/// Asks for Touch ID or the login password.
+/// Asks for Touch ID or the login password, and tells the server when the person passed.
 #[tauri::command]
-pub async fn confirm(reason: String) -> Reply<bool> {
-    patiently(move || macos_bridge::confirm(&reason).map_err(text)).await
+pub async fn confirm(app: AppHandle, reason: String) -> Reply<bool> {
+    let passed = patiently(move || macos_bridge::confirm(&reason).map_err(text)).await?;
+    if passed && let Some(server) = app.try_state::<crate::server::Running>() {
+        server.proved();
+    }
+    Ok(passed)
 }
 
 #[tauri::command]

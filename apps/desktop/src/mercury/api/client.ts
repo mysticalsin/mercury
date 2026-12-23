@@ -1,6 +1,7 @@
 // Typed client for the vault routes of the local server.
 
 import { allowing, askOnce } from "../ask";
+import { prove, refused } from "../../proof";
 export interface WorkspaceManifest {
   id: string;
   name: string;
@@ -525,7 +526,7 @@ export class ApiError extends Error {
   }
 }
 
-async function apiReq<T>(path: string, init: RequestInit = {}, allowed?: string): Promise<T> {
+async function apiReq<T>(path: string, init: RequestInit = {}, allowed?: string, proved?: boolean): Promise<T> {
   const res = await fetch(path, {
     ...init,
     headers: {
@@ -545,8 +546,12 @@ async function apiReq<T>(path: string, init: RequestInit = {}, allowed?: string)
     }
   }
   if (!res.ok) {
-    const { detail, error, ask } = (data ?? {}) as { detail?: string; error?: string; ask?: string };
-    if (res.status === 403 && ask && !allowed && (await askOnce(detail || ask))) return apiReq<T>(path, init, ask);
+    const { detail, error, ask, proof } = (data ?? {}) as { detail?: string; error?: string; ask?: string; proof?: string };
+    if (res.status === 403 && proof && !proved) {
+      if (await prove(proof)) return apiReq<T>(path, init, allowed, true);
+      throw new ApiError(refused, res.status);
+    }
+    if (res.status === 403 && ask && !allowed && (await askOnce(detail || ask))) return apiReq<T>(path, init, ask, proved);
     throw new ApiError(detail || error || `Mercury could not do that (error ${res.status}). Try again.`, res.status);
   }
   return data as T;
@@ -836,6 +841,8 @@ export const client = {
     }),
   // `/mcp` itself only answers assistants that have their own key.
   mcpTools: () => apiReq<{ tools: { name: string; description: string }[] }>("/api/connect/tools"),
+  /** Changes nothing. Asked before a download, so that a proof of identity comes first. */
+  checkIdentity: () => apiReq<unknown>("/api/identity/check", { method: "POST", body: "{}" }),
   importNouraZip: (bytes: Uint8Array) =>
     apiReq<{ ok: boolean; report: { imported_files: number; scrubbed_secrets: number } }>(
       "/api/import/noura",

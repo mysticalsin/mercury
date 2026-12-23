@@ -17,6 +17,9 @@ pub fn displays() -> Result<Vec<Display>> {
 pub fn frontmost() -> Result<App> {
     Err(Error::Unsupported)
 }
+pub fn can_confirm() -> bool {
+    false
+}
 pub fn confirm(_: &str) -> Result<bool> {
     Err(Error::Unsupported)
 }
