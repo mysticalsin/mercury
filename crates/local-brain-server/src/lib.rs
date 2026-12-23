@@ -238,6 +238,7 @@ async fn api_switch_vault(State(st): State<AppState>, Json(req): Json<SwitchVaul
             if !path.is_absolute() {
                 return Err(Fault::new(StatusCode::UNPROCESSABLE_ENTITY, "Write the whole path of the folder, starting with / or ~/."));
             }
+            workspace_core::state::keep_apart(&path).map_err(|why| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, why))?;
             crew::launch::workspace_file(&path).map_err(|error| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, error.message))?;
             let vault = WorkspaceVault::open_or_init(&path, req.name.as_deref().unwrap_or("Mercury"))?;
             let overview = overview(&vault);

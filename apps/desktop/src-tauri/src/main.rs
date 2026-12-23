@@ -3,8 +3,11 @@
 
 fn main() {
     let mut arguments = std::env::args_os().skip(1);
-    if arguments.next().is_none_or(|first| first != "mcp") {
-        return mercury_desktop::run();
+    match arguments.next() {
+        Some(first) if first == "mcp" => {}
+        // Says which folders a start would use, and starts nothing.
+        Some(first) if first == "paths" => return println!("{}", mercury_desktop::storage()),
+        _ => return mercury_desktop::run(),
     }
     if let Err(error) = mercury_desktop::assistant::serve(arguments) {
         eprintln!("{error}");

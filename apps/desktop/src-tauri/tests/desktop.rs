@@ -378,6 +378,9 @@ fn mercury(home: &Path) -> Command {
         .env("XDG_DATA_HOME", home.join("data"))
         .env("XDG_CACHE_HOME", home.join("cache"))
         .env("PATH", path)
+        // The throwaway home above is this copy's everyday one.
+        .env_remove("MERCURY_STATE_DIR")
+        .env_remove("MERCURY_VAULT")
         .stdout(Stdio::null());
     command
 }

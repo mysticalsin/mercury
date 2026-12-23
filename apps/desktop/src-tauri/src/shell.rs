@@ -166,8 +166,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Shell {
     pub fn new(home: Home, path: PathBuf) -> Self {
-        let device: Device =
-            std::fs::read(&path).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+        let read = std::fs::read(&path).ok().map(|text| serde_json::from_slice::<Device>(&text));
+        let device = match read {
+            Some(Ok(device)) => device,
+            // Kept for whoever wants to see it, as the next change writes a new file.
+            Some(Err(error)) => {
+                tracing::warn!("device settings are damaged, so the usual ones apply: {error}");
+                let _ = std::fs::rename(&path, path.with_extension("damaged"));
+                Device::default()
+            }
+            None => Device::default(),
+        };
         Self {
             home,
             path,
@@ -266,6 +275,15 @@ mod tests {
             assert_eq!(setting.applies(true, true), battery, "{setting:?} on battery");
             assert!(!setting.applies(false, false), "{setting:?} at rest");
         }
+    }
+
+    #[test]
+    fn damaged_device_settings_are_kept_beside_the_new_ones() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("device.json");
+        std::fs::write(&path, "{ half").unwrap();
+        Shell::new(Home::new("http://127.0.0.1:1/".parse().unwrap(), String::new()), path.clone());
+        assert_eq!(std::fs::read_to_string(path.with_extension("damaged")).unwrap(), "{ half");
     }
 
     #[test]

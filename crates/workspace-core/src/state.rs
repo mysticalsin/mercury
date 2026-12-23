@@ -9,17 +9,81 @@ use crate::format::version_of;
 
 /// Mercury's application-support folder. `MERCURY_STATE_DIR` replaces it.
 pub fn base_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("MERCURY_STATE_DIR").filter(|d| !d.is_empty()) {
-        return PathBuf::from(dir);
-    }
-    everyday_dir()
+    named_dir().unwrap_or_else(everyday_dir)
 }
 
-/// The folder of the copy of Mercury a person uses, whatever `MERCURY_STATE_DIR` says.
+fn named_dir() -> Option<PathBuf> {
+    std::env::var_os("MERCURY_STATE_DIR").filter(|d| !d.is_empty()).map(PathBuf::from)
+}
+
+/// Mercury's usual state folder, also while `MERCURY_STATE_DIR` names another.
 pub fn everyday_dir() -> PathBuf {
     directories::BaseDirs::new()
         .map(|d| d.data_dir().join("dev.rain.mercury"))
         .unwrap_or_else(|| PathBuf::from(".mercury"))
+}
+
+/// The state folder of a test copy: `MERCURY_STATE_DIR` naming a folder other than the usual one.
+/// This, and nothing else, makes a copy of Mercury a test copy. Whatever must not be shared with the
+/// everyday one goes by it.
+pub fn own_dir() -> Option<PathBuf> {
+    own_of(named_dir().as_deref(), &everyday_dir())
+}
+
+fn own_of(named: Option<&Path>, everyday: &Path) -> Option<PathBuf> {
+    let named = absolute(named.filter(|folder| !folder.as_os_str().is_empty())?);
+    (!same(&named, &absolute(everyday))).then_some(named)
+}
+
+/// Refuses, in a test copy, a folder that is, holds or lies in the everyday notes or state.
+/// A vault named by `MERCURY_VAULT` alone and never switched to in the app cannot be known here.
+pub fn keep_apart(folder: &Path) -> Result<(), String> {
+    if own_dir().is_none() {
+        return Ok(());
+    }
+    let everyday = everyday_dir();
+    let home = directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf()).unwrap_or_default();
+    let mut protected = vec![home.join("Mercury"), home.join("RainLocalBrain")];
+    protected.extend(chosen_in(&everyday));
+    protected.push(everyday);
+    if !reaches(folder, &protected) {
+        return Ok(());
+    }
+    Err(format!(
+        "This is a test copy of Mercury (MERCURY_STATE_DIR is set), so it does not open {}, which belongs to your \
+         usual Mercury. Set MERCURY_VAULT to a folder of its own.",
+        folder.display()
+    ))
+}
+
+fn reaches(folder: &Path, protected: &[PathBuf]) -> bool {
+    let folder = absolute(folder);
+    let inside = |inner: &Path, outer: &Path| inner.ancestors().any(|at| same(at, outer));
+    protected.iter().map(|p| absolute(p)).any(|p| inside(&folder, &p) || inside(&p, &folder))
+}
+
+fn absolute(path: &Path) -> PathBuf {
+    real(&std::path::absolute(path).unwrap_or_else(|_| path.into()))
+}
+
+/// One folder under any name. Folders that do not exist yet are compared without regard to case,
+/// which errs towards "the same" as the disk of a Mac does.
+fn same(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    if let (Ok(a), Ok(b)) = (fs::metadata(a), fs::metadata(b)) {
+        use std::os::unix::fs::MetadataExt;
+        return (a.dev(), a.ino()) == (b.dev(), b.ino());
+    }
+    a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+}
+
+/// Whether the state folder can be written to, which everything else depends on.
+pub fn writable() -> std::io::Result<()> {
+    let base = base_dir();
+    fs::create_dir_all(&base)?;
+    let probe = base.join(format!("write-check.{}", std::process::id()));
+    fs::write(&probe, b"ok")?;
+    fs::remove_file(probe)
 }
 
 const CHOSEN: &str = "vault-choice.txt";
@@ -179,6 +243,42 @@ mod tests {
         let away = base.path().join("unplugged/vault");
         remember_in(base.path(), &away).unwrap();
         assert_eq!(chosen_in(base.path()), Some(away));
+    }
+
+    #[test]
+    fn only_a_separate_state_folder_makes_a_test_copy() {
+        let home = tempfile::tempdir().unwrap();
+        let everyday = home.path().join("dev.rain.mercury");
+        assert_eq!(own_of(None, &everyday), None);
+        assert_eq!(own_of(Some(Path::new("")), &everyday), None);
+        assert_eq!(own_of(Some(&everyday.join(".")), &everyday), None);
+        fs::create_dir(&everyday).unwrap();
+        assert_eq!(own_of(Some(&home.path().join("DEV.rain.mercury")), &everyday), None, "another spelling, same folder");
+        let test = home.path().join("state");
+        assert!(own_of(Some(&test), &everyday).is_some_and(|found| found.ends_with("state")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_test_copy_cannot_reach_the_everyday_folders_by_any_name() {
+        let home = tempfile::tempdir().unwrap();
+        let notes = home.path().join("Mercury");
+        fs::create_dir_all(notes.join("Notes")).unwrap();
+        std::os::unix::fs::symlink(&notes, home.path().join("link")).unwrap();
+        let protected = [notes.clone(), home.path().join("RainLocalBrain")];
+        for folder in [
+            notes.clone(),
+            notes.join("Notes"),
+            notes.join("not yet there"),
+            home.path().to_path_buf(),
+            home.path().join("link"),
+            home.path().join("rainlocalbrain"),
+        ] {
+            assert!(reaches(&folder, &protected), "{}", folder.display());
+        }
+        for folder in ["Mercury-Test", "Other"] {
+            assert!(!reaches(&home.path().join(folder), &protected), "{folder}");
+        }
     }
 
     #[test]

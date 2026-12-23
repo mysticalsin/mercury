@@ -156,7 +156,12 @@ pub(crate) fn workspace_file(vault: &Path) -> Result<PathBuf> {
 pub fn default_vault() -> PathBuf {
     let named = ["MERCURY_VAULT", "RAIN_LOCAL_BRAIN_VAULT"].into_iter().find_map(std::env::var_os);
     let chosen = named.map(PathBuf::from).or_else(workspace_core::state::chosen_vault);
-    chosen.unwrap_or_else(|| vault_in(&home().unwrap_or_default()))
+    chosen.unwrap_or_else(standard_vault)
+}
+
+/// The folder with the notes of someone who never chose one.
+pub fn standard_vault() -> PathBuf {
+    vault_in(&home().unwrap_or_default())
 }
 
 fn vault_in(home: &Path) -> PathBuf {
