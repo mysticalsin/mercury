@@ -459,9 +459,12 @@ pub fn compute_brain_health(notes: &[NoteItem], tasks: &[TaskItem], orbs: &[OrbI
         }
     }
     let share = |part: usize, whole: usize| (whole > 0).then(|| (part * 100 / whole) as u8);
+    // The links of a locked note cannot be read, so it is not counted as having none.
+    let readable: Vec<&NoteItem> = notes.iter().filter(|note| !note.locked).collect();
+    let connected = readable.iter().filter(|note| linked.contains(note.id.as_str())).count();
     // A single note has nothing to link to.
-    let can_link = notes.len() > 1;
-    let link_density_pct = share(linked.len(), notes.len()).filter(|_| can_link);
+    let can_link = readable.len() > 1;
+    let link_density_pct = share(connected, readable.len()).filter(|_| can_link);
     let done = tasks.iter().filter(|t| t.status == "done").count();
     let open = tasks.iter().filter(|t| t.status == "todo" || t.status == "in-progress").count();
     let task_completion_pct = share(done, done + open);
@@ -473,7 +476,7 @@ pub fn compute_brain_health(notes: &[NoteItem], tasks: &[TaskItem], orbs: &[OrbI
         Some(40..) => "attention",
         Some(_) => "critical",
     };
-    let orphan_notes = if can_link { notes.len() - linked.len() } else { 0 };
+    let orphan_notes = if can_link { readable.len() - connected } else { 0 };
     let count = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let mut recommendations = Vec::new();
     if !unlinked.is_empty() {
@@ -502,6 +505,16 @@ pub fn compute_brain_health(notes: &[NoteItem], tasks: &[TaskItem], orbs: &[OrbI
 mod tests {
     use super::*;
     use crate::vault::tests::{note, task};
+
+    #[test]
+    fn a_locked_note_does_not_lower_the_score() {
+        let mut locked = note("c", "Locked note", "[Locked Note]");
+        locked.locked = true;
+        let mut notes = vec![note("a", "One", "See [[Two]]."), note("b", "Two", "Text"), locked];
+        notes[0].outgoing_links = vec!["Two".into()];
+        let health = compute_brain_health(&notes, &[], &[], &[]);
+        assert_eq!((health.link_density_pct, health.orphan_notes), (Some(100), 0));
+    }
 
     #[test]
     fn mentions_ignore_code_links_and_longer_words() {
