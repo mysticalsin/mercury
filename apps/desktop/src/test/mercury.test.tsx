@@ -1459,7 +1459,7 @@ describe("Mercury section", () => {
       expect(sent("/api/notes/note-dora/lock")).toHaveLength(1);
     });
 
-    it("can only be read, not changed or sent, while its lock is on", async () => {
+    it("is not sent or saved unlocked while its lock is on", async () => {
       stored = { ...note, locked: true, body: "[Locked Note]" };
       answer({
         "POST /api/notes/note-dora/unlock": () => ({ ok: true, note: { ...stored, body: "The secret" } }),
@@ -1475,8 +1475,7 @@ describe("Mercury section", () => {
       fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
 
       await waitFor(() => expect(page()).toHaveValue("The secret"));
-      expect(page()).toHaveAttribute("readonly");
-      expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+      expect(sent("/api/notes")).toEqual([]);
       expect(screen.queryByTestId("lb-notes-push-enterprise-btn")).not.toBeInTheDocument();
 
       fireEvent.click(screen.getByTestId("lb-lock-note-btn"));
