@@ -128,6 +128,8 @@ pub struct AlertEvalContext<'a> {
     pub oauth_errors: &'a [(String, String, String)],
     /// The key file of an earlier version is still in the vault.
     pub old_key_file: bool,
+    /// Locks and unlocks that did not finish.
+    pub unfinished: &'a [crate::Problem],
 }
 
 pub fn load_alerts_state(vault_root: &Path) -> AlertsPersistedState {
@@ -280,6 +282,24 @@ fn evaluate_on(today: NaiveDate, vault_root: &Path, ctx: &AlertEvalContext<'_>) 
                 });
             }
         }
+    }
+
+    // Said whatever the settings: something a person asked to have locked is readable, or the
+    // other way round.
+    for (at, problem) in ctx.unfinished.iter().enumerate() {
+        alerts.push(ProactiveAlert {
+            id: format!("security:unfinished:{at}:{}", problem.path),
+            severity: "critical".into(),
+            category: "security".into(),
+            source_app: "mercury".into(),
+            title: "A note was not fully locked or unlocked".into(),
+            detail: problem.reason.clone(),
+            action_label: "Open note".into(),
+            action_kind: "open_note".into(),
+            target_id: ctx.notes.iter().find(|n| n.path == problem.path).map(|n| n.id.clone()),
+            secondary_id: None,
+            created_at: now_rfc.clone(),
+        });
     }
 
     if prefs.enabled && ctx.old_key_file {
@@ -473,6 +493,7 @@ mod tests {
             connected_mac_count: data.connected,
             oauth_errors: &[],
             old_key_file: false,
+            unfinished: &[],
         };
         evaluate_on("2026-03-09".parse().unwrap(), dir, &ctx)
     }

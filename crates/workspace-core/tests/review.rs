@@ -90,7 +90,10 @@ fn locking_or_deleting_a_note_leaves_the_files_of_its_copy() {
         let made = vault.note(&made.id).unwrap();
         let copy = copied_by_hand(&vault, &made);
         if lock {
-            vault.lock_note(&made.id, P1).unwrap();
+            // It is locked, and says which file is still readable.
+            let said = vault.lock_note(&made.id, P1).unwrap_err().to_string();
+            assert!(said.contains("is locked") && said.contains("a.txt"), "{said}");
+            assert!(vault.note(&made.id).unwrap().locked);
         } else {
             vault.delete_note(&made.id).unwrap();
         }
@@ -464,4 +467,123 @@ fn a_file_that_is_lost_for_good_can_be_removed_and_the_note_unlocked() {
     fs::remove_file(vault.root().join(&locked.attachments[0].path)).unwrap();
     vault.delete_attachment(&made.id, &locked.attachments[0].id).unwrap();
     assert!(!vault.unlock_note(&made.id, P1, true).unwrap().locked);
+}
+
+// ---- Third round ----
+
+/// The `0` of the only item in the trash, and its folder.
+fn trashed(vault: &WorkspaceVault) -> (std::path::PathBuf, String) {
+    let item = vault.list_trash().remove(0);
+    (vault.root().join(".rain/trash").join(&item.id), item.id)
+}
+
+fn with_deleted(vault: &WorkspaceVault) -> NoteItem {
+    let made = note(vault, "Plan", "");
+    let gone = attach(vault, &made.id, "a.txt", "rope");
+    vault.delete_attachment(&made.id, &gone).unwrap();
+    made
+}
+
+#[test]
+fn a_title_that_starts_with_locked_gets_a_neutral_name_too() {
+    let (_dir, vault) = vault();
+    let made = note(&vault, "Locked out of the bank, PIN reset", "");
+    let locked = vault.lock_note(&made.id, P1).unwrap();
+    assert!(!locked.path.contains("bank"), "{}", locked.path);
+}
+
+#[test]
+fn a_half_opened_file_never_takes_the_place_of_the_sealed_one() {
+    let (_dir, vault) = vault();
+    let made = with_deleted(&vault);
+    vault.lock_note(&made.id, P1).unwrap();
+    let (folder, item) = trashed(&vault);
+    fs::write(folder.join("0.open"), "junk").unwrap();
+    vault.restore(&item).unwrap();
+    assert!(!folder.join("0.open").exists());
+    vault.unlock_note(&made.id, P1, true).unwrap();
+    assert_eq!(content(&vault, &made.id), [("a.txt".to_string(), "rope".to_string())]);
+}
+
+#[test]
+fn a_damaged_record_in_the_trash_stops_locking_and_unlocking() {
+    let (_dir, vault) = vault();
+    let made = with_deleted(&vault);
+    attach(&vault, &made.id, "b.txt", "sail");
+    let (folder, _) = trashed(&vault);
+    let record = fs::read(folder.join("item.json")).unwrap();
+    fs::write(folder.join("item.json"), "{").unwrap();
+    assert!(vault.lock_note(&made.id, P1).is_err());
+    assert!(!vault.note(&made.id).unwrap().locked);
+    assert_eq!(fs::read_dir(vault.root().join("Attachments").join(&made.id)).unwrap().count(), 1);
+    fs::write(folder.join("item.json"), &record).unwrap();
+    vault.lock_note(&made.id, P1).unwrap();
+    let sealed = fs::read(folder.join("item.json")).unwrap();
+    fs::write(folder.join("item.json"), "{").unwrap();
+    assert!(vault.unlock_note(&made.id, P1, true).is_err());
+    assert!(vault.note(&made.id).unwrap().locked);
+    fs::write(folder.join("item.json"), &sealed).unwrap();
+    vault.unlock_note(&made.id, P1, true).unwrap();
+}
+
+#[test]
+fn an_older_note_with_the_same_id_does_not_leave_the_deleted_files_sealed() {
+    let (_dir, vault) = vault();
+    let made = with_deleted(&vault);
+    vault.lock_note(&made.id, P1).unwrap();
+    fs::write(vault.root().join("Notes/Aaa.md"), format!("---\nid: {}\n---\nOld\n", made.id)).unwrap();
+    let locked = vault.load_notes().into_iter().find(|n| n.locked).unwrap();
+    let open = vault.unlock_note(&locked.id, P1, true).unwrap();
+    let (_, item) = trashed(&vault);
+    vault.restore(&item).unwrap();
+    assert_eq!(content(&vault, &open.id), [("a.txt".to_string(), "rope".to_string())]);
+}
+
+#[test]
+fn an_attachment_in_the_cloud_is_not_taken_off_its_note() {
+    let (_dir, vault) = vault();
+    let made = note(&vault, "Plan", "");
+    let file = attach(&vault, &made.id, "a.txt", "rope");
+    let path = vault.root().join(&vault.note(&made.id).unwrap().attachments[0].path);
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    fs::rename(&path, path.with_file_name(format!(".{name}.icloud"))).unwrap();
+    assert!(vault.delete_attachment(&made.id, &file).is_err());
+    assert_eq!(vault.note(&made.id).unwrap().attachments.len(), 1);
+}
+
+#[test]
+fn a_restore_of_a_file_that_is_not_there_keeps_the_item() {
+    let (_dir, vault) = vault();
+    let made = with_deleted(&vault);
+    let (folder, item) = trashed(&vault);
+    fs::rename(folder.join("0"), folder.join("aside")).unwrap();
+    assert!(vault.restore(&item).is_err());
+    assert!(folder.join("item.json").exists() && vault.note(&made.id).unwrap().attachments.is_empty());
+    fs::rename(folder.join("aside"), folder.join("0")).unwrap();
+    vault.restore(&item).unwrap();
+    assert_eq!(content(&vault, &made.id), [("a.txt".to_string(), "rope".to_string())]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_lock_that_cannot_finish_says_so_and_keeps_saying_so() {
+    let (dir, vault) = vault();
+    let made = note(&vault, "Plan", "");
+    attach(&vault, &made.id, "a.txt", "rope");
+    let file = vault.root().join(&vault.note(&made.id).unwrap().attachments[0].path);
+    let flag = |flag: &str| assert!(std::process::Command::new("chflags").arg(flag).arg(&file).status().unwrap().success());
+    flag("uchg");
+    let said = vault.lock_note(&made.id, P1).unwrap_err().to_string();
+    assert!(said.contains("is locked") && said.contains("a.txt"), "{said}");
+    let vault = restart(&dir, vault);
+    assert!(vault.unfinished_locks().iter().any(|p| p.reason.contains("a.txt")));
+    // Changed meanwhile: it is never removed, and it is still reported.
+    flag("nouchg");
+    fs::write(&file, "rope and more").unwrap();
+    let vault = restart(&dir, vault);
+    assert!(file.exists());
+    assert!(vault.unfinished_locks().iter().any(|p| p.reason.contains("a.txt")));
+    fs::remove_file(&file).unwrap();
+    let vault = restart(&dir, vault);
+    assert!(vault.unfinished_locks().is_empty());
 }

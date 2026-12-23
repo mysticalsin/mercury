@@ -20,12 +20,6 @@ type Result<T> = std::result::Result<T, FormatError>;
 /// An attachment as it was, under the id it has while its note is locked.
 pub(crate) type Was = (String, NoteAttachment);
 
-/// A sealed item of the trash as it was before it was opened.
-pub(crate) struct Sealed {
-    content: Vec<u8>,
-    item: TrashItem,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrashItem {
@@ -161,6 +155,10 @@ impl WorkspaceVault {
         let Some(place) = note.attachments.iter().position(|f| f.id == file_id) else {
             return Err(FormatError::NotFound("This attachment no longer exists.".into()));
         };
+        // It could not be moved to the trash, so it is not taken off the note either.
+        if places::is_away(&safe_join(self.root(), &note.attachments[place].path)?) {
+            return Err(FormatError::Unavailable("This file is still in the cloud, not on this computer. Download it in Finder, then delete it.".into()));
+        }
         let file = note.attachments.remove(place);
         note.updated = now();
         let saved = self.put_note(&note)?;
@@ -168,6 +166,21 @@ impl WorkspaceVault {
         item.attachment = Some((note.id, file));
         self.discard(item, &self.files_of_others(""))?;
         Ok(saved)
+    }
+
+    /// Every item of the trash, or an error when one cannot be read: it may hold a file of the
+    /// note that is about to be locked or unlocked.
+    pub(crate) fn readable_trash(&self) -> Result<Vec<TrashItem>> {
+        let mut out = Vec::new();
+        for entry in fs::read_dir(self.root().join(TRASH)).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let item = settings::<TrashItem>(&entry.path().join("item.json"))
+                .map_err(|why| FormatError::Unavailable(format!("An item in the trash cannot be read (.rain/trash/{name}), so nothing was changed. {why}")));
+            if entry.path().is_dir() {
+                out.extend(item?.filter(|item| item.id == name));
+            }
+        }
+        Ok(out)
     }
 
     pub fn list_trash(&self) -> Vec<TrashItem> {
@@ -201,8 +214,13 @@ impl WorkspaceVault {
         if (0..item.files.len()).any(|place| away(&folder.join(place.to_string()))) {
             return Err(FormatError::Unavailable("This item is still in the cloud, not on this computer. Download the vault folder in Finder, then restore it.".into()));
         }
-        // One that was being opened when Mercury stopped.
-        settle(&folder, OPENED)?;
+        let there = |place: usize| folder.join(place.to_string()).exists();
+        if !item.files.is_empty() && !(0..item.files.len()).any(there) {
+            return Err(FormatError::Unavailable("The file of this item is not in the trash, so nothing was restored.".into()));
+        }
+        let complete = (0..item.files.len()).all(there);
+        // What an unlock that stopped had written beside the sealed file.
+        remove_if_there(&folder.join(OPENED))?;
         for (place, rel) in item.files.clone().iter().enumerate() {
             let kept = folder.join(place.to_string());
             if !kept.exists() {
@@ -232,7 +250,10 @@ impl WorkspaceVault {
             note.updated = now();
             self.put_note(&note)?;
         }
-        fs::remove_dir_all(&folder)?;
+        // What was not here may still arrive.
+        if complete {
+            fs::remove_dir_all(&folder)?;
+        }
         self.sync_index()?;
         Ok(item)
     }
@@ -243,9 +264,12 @@ impl WorkspaceVault {
     /// it was, under the id it gets, and the items as they are to be.
     pub(crate) fn seal_trashed(&self, note: &str, new_owner: &str, passphrase: &str) -> Result<(Vec<Was>, Vec<TrashItem>)> {
         let (mut were, mut items) = (Vec::new(), Vec::new());
-        for mut item in self.list_trash() {
+        for mut item in self.readable_trash()? {
             let Some((owner, file)) = &mut item.attachment else { continue };
             // One that is sealed already keeps the record of what it was.
+            if owner == note && item.title == crate::lock::FILE {
+                remove_if_there(&self.root().join(TRASH).join(&item.id).join(OPENED))?;
+            }
             if owner != note || item.title == crate::lock::FILE {
                 continue;
             }
@@ -279,7 +303,8 @@ impl WorkspaceVault {
             self.save_item(&folder, item)?;
             settle(&folder, SEALED)?;
             for entry in fs::read_dir(&folder)?.flatten() {
-                if entry.file_name().to_string_lossy().ends_with(".tmp") {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".tmp") || name == OPENED {
                     fs::remove_file(entry.path())?;
                 }
             }
@@ -291,14 +316,14 @@ impl WorkspaceVault {
         atomic_write(&folder.join("item.json"), &serde_json::to_vec_pretty(item).map_err(|e| FormatError::Validation(e.to_string()))?)
     }
 
-    /// Gives the deleted files of a note that is being unlocked back to it, readable and under
-    /// their names, and returns them as they were. One that does not decrypt stays sealed. One
-    /// that cannot be read is an error, before anything is changed.
-    pub(crate) fn open_trashed(&self, locked_id: &str, open_id: &str, were: &[(String, NoteAttachment)], passphrase: &str) -> Result<Vec<Sealed>> {
+    /// The deleted files of a note that is being unlocked, as they will be: each item with its
+    /// readable content. Nothing is changed. One that does not decrypt is left out and stays
+    /// sealed, and one that cannot be read is an error.
+    pub(crate) fn open_trashed(&self, owners: &[String], open_id: &str, were: &[(String, NoteAttachment)], passphrase: &str) -> Result<Vec<(TrashItem, Vec<u8>)>> {
         let mut found = Vec::new();
-        for item in self.list_trash() {
+        for mut item in self.readable_trash()? {
             let Some((owner, file)) = &item.attachment else { continue };
-            let Some((_, was)) = were.iter().find(|(own, _)| owner == locked_id && *own == file.id) else { continue };
+            let Some((_, was)) = were.iter().find(|(own, _)| owners.contains(owner) && *own == file.id) else { continue };
             let sealed = match Reader::default().read(&self.root().join(TRASH).join(&item.id).join("0")) {
                 Ok(sealed) => sealed,
                 Err(ReadError::Gone) => continue,
@@ -307,37 +332,38 @@ impl WorkspaceVault {
             let Some(content) = std::str::from_utf8(&sealed).ok().and_then(|sealed| crypto::decrypt_bytes(sealed, passphrase).ok()) else { continue };
             let mut was = was.clone();
             was.path = was.path.trim_end_matches(".locked").to_string();
-            found.push((Sealed { content: sealed, item }, was, content));
+            (item.title, item.path, item.files) = (was.name.clone(), was.path.clone(), vec![was.path.clone()]);
+            item.attachment = Some((open_id.to_string(), was));
+            found.push((item, content));
         }
-        let mut opened = Vec::new();
-        for (sealed, was, content) in found {
-            let folder = self.root().join(TRASH).join(&sealed.item.id);
-            let mut item = sealed.item.clone();
-            opened.push(sealed);
-            let mut open = || {
-                atomic_write(&folder.join(OPENED), &content)?;
-                (item.title, item.path, item.files) = (was.name.clone(), was.path.clone(), vec![was.path.clone()]);
-                item.attachment = Some((open_id.to_string(), was.clone()));
-                self.save_item(&folder, &item)?;
-                Ok(settle(&folder, OPENED)?)
-            };
-            if let Err(error) = open() {
-                self.close_trashed(&opened)?;
-                return Err(error);
-            }
-        }
-        Ok(opened)
+        Ok(found)
     }
 
-    /// Seals them again as they were, when the unlock did not happen.
-    pub(crate) fn close_trashed(&self, items: &[Sealed]) -> Result<()> {
-        for Sealed { content, item } in items {
-            let folder = self.root().join(TRASH).join(&item.id);
-            atomic_write(&folder.join(SEALED), content)?;
+    /// Writes the readable content beside the sealed one, which stays.
+    pub(crate) fn open_beside(&self, items: &[(TrashItem, Vec<u8>)]) -> Result<()> {
+        for (item, content) in items {
+            atomic_write(&self.root().join(TRASH).join(&item.id).join(OPENED), content)?;
+        }
+        Ok(())
+    }
+
+    /// The readable content takes the place of the sealed one, once the note is unlocked.
+    pub(crate) fn keep_opened(&self, item: &TrashItem) -> Result<()> {
+        let folder = self.root().join(TRASH).join(&item.id);
+        if folder.is_dir() {
+            settle(&folder, OPENED)?;
             self.save_item(&folder, item)?;
-            settle(&folder, SEALED)?;
-            if folder.join(OPENED).exists() {
-                fs::remove_file(folder.join(OPENED))?;
+        }
+        Ok(())
+    }
+
+    /// Removes it again, when the note stayed locked.
+    pub(crate) fn drop_opened(&self, item: &TrashItem) -> Result<()> {
+        let folder = self.root().join(TRASH).join(&item.id);
+        remove_if_there(&folder.join(OPENED))?;
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if entry.file_name().to_string_lossy().ends_with(".tmp") {
+                fs::remove_file(entry.path())?;
             }
         }
         Ok(())
@@ -354,6 +380,13 @@ impl WorkspaceVault {
         let items = self.list_trash();
         items.iter().try_for_each(|item| self.purge(&item.id))?;
         Ok(items.len())
+    }
+}
+
+fn remove_if_there(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        done => done,
     }
 }
 
