@@ -660,6 +660,10 @@ fn save_pulled(vault: &WorkspaceVault, published: Vec<DepartmentSkill>) -> Resul
     let mut paths = Vec::new();
     let mut held = Vec::new();
     let before = vault.load_skills();
+    // A published skill that is already here keeps its folder, or it would be in the vault twice.
+    let folder = |path: &str| Some(path.strip_prefix("Skills/ent-")?.strip_suffix("/SKILL.md")?.to_string());
+    let kept = |id: &str| before.iter().filter(|copy| copy.id == id).find_map(|copy| folder(&copy.path));
+    let taken: Vec<String> = published.iter().filter_map(|s| kept(&s.id)).collect();
     for skill in &published {
         let texts = [&skill.name, &skill.summary, &skill.department_label, &skill.skill_md];
         if texts.iter().any(|text| !workspace_core::scan_prompt_threats(text).is_empty()) {
@@ -668,13 +672,12 @@ fn save_pulled(vault: &WorkspaceVault, published: Vec<DepartmentSkill>) -> Resul
             report.held_back.push(skill.name.clone());
             continue;
         }
-        // Two departments may use the same short name.
-        let shared = published.iter().filter(|s| s.slug == skill.slug).count() > 1;
-        let slug = if shared { format!("{}-{}", skill.slug, skill.department_id) } else { skill.slug.clone() };
-        // A skill that is already here keeps its folder, or it would be in the vault twice.
-        let here = before.iter().filter(|copy| copy.id == skill.id);
-        let folder = |path: &str| Some(path.strip_prefix("Skills/ent-")?.strip_suffix("/SKILL.md")?.to_string());
-        let slug = here.filter_map(|copy| folder(&copy.path)).next().unwrap_or(slug);
+        let slug = kept(&skill.id).unwrap_or_else(|| {
+            // Two departments may use the same short name, and another skill may keep its folder.
+            let shared = published.iter().filter(|s| s.slug == skill.slug).count() > 1;
+            let shared = shared || taken.contains(&workspace_core::slugify(&skill.slug));
+            if shared { format!("{}-{}", skill.slug, skill.department_id) } else { skill.slug.clone() }
+        });
         let saved = vault.save_enterprise_skill(&skill.id, &slug, &skill.name, &skill.summary, &skill.department_label, &skill.version, &skill.skill_md)?;
         paths.push(saved.path);
         report.skills.push(skill.name.clone());
@@ -708,6 +711,28 @@ mod skill_scan_tests {
             let mut ids: Vec<_> = vault.load_skills().into_iter().map(|s| s.id).filter(|id| id == "one" || id == "two").collect();
             ids.sort();
             assert_eq!(ids, ["one", "two"]);
+        }
+    }
+
+    #[test]
+    fn a_new_skill_does_not_take_the_folder_another_one_keeps() {
+        let skill = |id: &str, slug: &str| {
+            let fields = json!({ "id": id, "slug": slug, "name": id, "summary": "Knots", "departmentId": "dock",
+                "departmentLabel": "Dock", "status": "published", "version": "1", "skillMd": "Tie it twice." });
+            serde_json::from_value::<DepartmentSkill>(fields).unwrap()
+        };
+        for new_first in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+            save_pulled(&vault, vec![skill("one", "knots")]).unwrap();
+            let mut published = vec![skill("one", "ropes"), skill("two", "knots")];
+            if new_first {
+                published.reverse();
+            }
+            save_pulled(&vault, published).unwrap();
+            let mut ids: Vec<_> = vault.load_skills().into_iter().map(|s| s.id).filter(|id| id == "one" || id == "two").collect();
+            ids.sort();
+            assert_eq!(ids, ["one", "two"], "new first: {new_first}");
         }
     }
 
