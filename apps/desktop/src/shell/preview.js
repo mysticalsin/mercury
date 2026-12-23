@@ -31,7 +31,7 @@ function previewBody(f) {
     case 'Drafts': return f.mail?`<article class="page-text">
       <h3>${h(f.mail.subject)}</h3><p>To · ${h(f.mail.to.join(', '))}</p>${f.mail.cc.length?`<p>Cc · ${h(f.mail.cc.join(', '))}</p>`:''}
       <small>Stored locally · Not sent</small><hr><p class="prewrap">${h(f.text)}</p></article>`:`<article class="page-text">${prose(f.text)}</article>`
-    default: return f.text?`<pre>${h(f.text)}</pre>`:''
+    default: return f.text?`<pre>${h(f.text)}</pre>`:'<p class="muted">No text could be read from this file. Download it to open it in another app.</p>'
   }
 }
 const saveLink=(f,fmt,label)=>`<a class="btn" download href="${resource(s.ws.id,f.id,fmt,false)}">${icon('Download',15)}${label}</a>`

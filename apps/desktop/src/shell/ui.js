@@ -121,12 +121,14 @@ export function menu(el,html,{align='start',width=220,above=false,side=false,at=
   return pop
 }
 let modalSequence=0
-let opener
+let opener, openedBy
+// The page may be drawn again while a dialog is open, so the opener is also remembered by what it does.
+const same=el=>el?.dataset?.cmd?`[data-cmd="${CSS.escape(el.dataset.cmd)}"][data-key="${CSS.escape(el.dataset.key)}"]`:''
 export function dialog(title,html,{cls='',width=460,submit,init,form=true,close=true,header=true,showClose=true}={}) {
   closeMenu()
   const dlg=$('#dialog')
   const sequence=++modalSequence
-  if (!dlg.open) opener=document.activeElement
+  if (!dlg.open) {opener=document.activeElement;openedBy=same(opener)}
   const tag=form?'form':'div'
   dlg.className=cls
   dlg.style.width=width+'px'
@@ -169,7 +171,8 @@ export function dismiss() {
   if (!dlg.open) return
   dlg.close()
   dlg.replaceChildren()
-  if (opener?.isConnected) opener.focus({preventScroll:true})
+  const back=opener?.isConnected?opener:openedBy&&$(openedBy)
+  back?.focus({preventScroll:true})
 }
 on('dismiss',dismiss)
 export function confirmAction(title,message,label,fn,danger=false) {

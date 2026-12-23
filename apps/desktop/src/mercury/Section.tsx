@@ -30,6 +30,8 @@ export interface Host {
   /** Put the open note or meeting in the address without leaving the page. */
   open: (id: string | null) => void;
   alerts: (payload: ProactiveAlertsPayload) => void;
+  /** Offers to download a speech model, which dictation needs. */
+  speechSetup: () => void;
 }
 
 const FLUSH = ["notes", "meetings", "graph/brain", "graph/ask"];
@@ -178,7 +180,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
           <MeetingsView
             {...shared}
             enterprise={enterprise}
-            onDevice={privacy.modelMode === "on_device_only"}
+            onSetupSpeech={host.speechSetup}
             openId={item}
           />
         );

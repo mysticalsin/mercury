@@ -3,6 +3,7 @@ import {api} from './api.js'
 import {s,afterDraw,draw,navigate} from './state.js'
 import {$,button,empty,h,on,segment,selected,toast} from './ui.js'
 import {icon} from './icons.js'
+import {speechSetup} from './speech.js'
 import {frame,mindViews} from './shell.js'
 
 const view=()=>Object.hasOwn(mindViews,s.id)?s.id:'notes'
@@ -21,6 +22,7 @@ export function mindPage() {
 const host={
   say:toast,
   alerts:showAlerts,
+  speechSetup,
   go:route=>navigate('mind/'+route),
   open(id) {
     s.sub=id?'open:'+encodeURIComponent(id):''

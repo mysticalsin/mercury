@@ -10,6 +10,8 @@ import {showThread} from './panes.js'
 import {requestCard} from './decisions.js'
 import {dayKey} from './time.js'
 import {chatLink} from './reader.js'
+import {listen} from '../mercury/audio.ts'
+import {speechSetup} from './speech.js'
 import {signalDraft} from './companion.js'
 import {workCards} from './workflows.js'
 import {suggestion} from './discovery-view.js'
@@ -239,7 +241,7 @@ function commands(thread) {
   return `${ib('Plus','Add to message','compose-plus',thread.id,'',16)}
     ${button(icon('Shield',14)+h(agent.permission)+icon('ChevronDown',11),'permission',agent.id,'permission-chip',disabled(!owner))}
     <div class="fill"></div>${button(icon('SquareTerminal',14)+`<span class="clip">${h(thread.model||agent.model)}</span>`+icon('ChevronDown',11),'model','thread|'+thread.id,'model-chip')}
-    ${ib('Mic','Voice input requires a connected dictation service','voice',thread.id,'voice',16)}`
+    ${voiceButton(thread.id)}`
 }
 export function composer(thread,kind='main'){
   const d=draft(thread.id)
@@ -301,7 +303,10 @@ document.addEventListener('keydown',e=>{
 document.addEventListener('submit',guard(async e=>{
   const form=e.target
   if(!form.matches('.composer')) return
-  const {thread:id,context}=form.dataset, d=draft(id)
+  const {thread:id,context}=form.dataset
+  // The last words belong to this message.
+  if(ear?.thread===id)await stopVoice()
+  const d=draft(id)
   if(d.sending) return
   if(!d.text.trim()){
     const j=jobs(id).find(j=>mine(j)&&['running','queued'].includes(j.status))
@@ -367,7 +372,48 @@ on('job-thread',async id=>{
   showThread(t)
 })
 on('copy-reply',async id=>{await navigator.clipboard.writeText(get(id).result);toast('Response copied')})
-on('voice',()=>toast('Voice input is disconnected. You can use system dictation in the message field.'))
+
+// One microphone at a time. Its words go into the draft of the chat that started it.
+let ear=null
+function voiceButton(id){
+  const live=ear?.thread===id
+  return ib(live?'Square':'Mic',live?'Stop dictation':'Dictate','voice',id,'voice'+(live?' listening':''),16,`aria-pressed="${live}" data-focus="voice-${id}"`)
+}
+function hear(current,words){
+  if(s.ws?.id!==current.workspace)return
+  const d=draft(current.thread)
+  d.text=d.text?d.text.replace(/\s*$/,' ')+words:words
+  d.nonce=null
+  signalDraft(current.thread)
+  const el=$('.composer[data-thread="'+current.thread+'"] textarea')
+  if(el){el.value=d.text;syncComposer(el)}
+}
+async function stopVoice(){
+  const current=ear
+  if(!current)return
+  ear=null
+  draw()
+  await current.session?.stop()
+}
+on('voice',async id=>{
+  if(ear?.thread===id)return stopVoice()
+  await stopVoice()
+  const current=ear={thread:id,workspace:s.ws.id}
+  draw()
+  const lost=error=>{if(ear===current){ear=null;draw()}toast(error.message,true)}
+  let session
+  try{session=await listen(words=>hear(current,words),lost)}
+  catch(error){return lost(error)}
+  if(!session){if(ear===current){ear=null;draw()}return speechSetup()}
+  // The chat was left or the button pressed again while the microphone opened.
+  if(ear!==current)return session.cancel()
+  current.session=session
+})
+// A microphone never stays open without its chat on screen.
+window.addEventListener('workspace-changing',()=>{stopVoice().catch(()=>{})})
+afterDraw(()=>{
+  if(ear&&!$('.composer[data-thread="'+ear.thread+'"]'))stopVoice().catch(error=>toast(error.message,true))
+})
 on('stop',id=>action('job.stop',rev(get(id))))
 on('retry-job',id=>action('job.retry',{id}))
 function threadHasWorkflow(id){

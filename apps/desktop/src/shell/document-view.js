@@ -5,7 +5,9 @@ import {$,$$,h,searchField} from './ui.js'
 
 const unit={pdf:'Page',pages:'Page',pptx:'Slide',xlsx:'Sheet',docx:'Document',csv:'Table',tsv:'Table'}
 const format=file=>file.fileFormat||(file.mime==='application/pdf'?'pdf':file.name.split('.').at(-1).toLowerCase())
-export const hasPreview=file=>file.uploaded&&Object.hasOwn(unit,format(file))&&['Documents','Text and code'].includes(file.type)
+// The server cannot draw PDF or Pages files yet. They are offered as text and as a download.
+const undrawn=['pdf','pages']
+export const hasPreview=file=>file.uploaded&&Object.hasOwn(unit,format(file))&&!undrawn.includes(format(file))&&['Documents','Text and code'].includes(file.type)
 const control=(id,name,body,off=false)=>`<button type="button" class="${body?'ib':'quiet'}"
     aria-label="${h(name)}" data-preview-action="${h(id)}" ${off?'disabled':''}>${body||h(name)}</button>`
 const columns=width=>Array.from({length:width},(_,i)=>

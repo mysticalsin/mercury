@@ -38,7 +38,7 @@ function planValues(box,rooms){
   const agent=box.elements.agent.value
   return {...data,agent,room:room?.id||'',roomVersion:room?.version,enabled:!!data.enabled,notify:!room&&!!data.notify,
     leadJob:!!room&&!!data.leadJob,ask:!!data.ask,skipWeekends:!!data.skipWeekends,
-    interval:+data.interval,days:new FormData(box).getAll('days').map(Number)}
+    interval:+data.interval,endHour:+data.endHour,monthDay:+data.monthDay,days:new FormData(box).getAll('days').map(Number)}
 }
 export function scheduleEditor({existing,thread,prompt,name,finish,parsed}={}) {
   const t=thread&&get(thread), target=t&&get(t.target)

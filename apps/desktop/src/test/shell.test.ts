@@ -47,6 +47,9 @@ function answer(path: string): unknown {
   if (path === "w/studio/revision") {
     return { workspace: workspace.revision, user: workspace.userRevision, archive: { state: "none" }, listener: 1 };
   }
+  if (path === "voice/models") {
+    return { models: [{ id: "base", name: "Base", bytes: 148e6, status: "available", downloaded: 0, englishOnly: false }] };
+  }
   if (path.startsWith("search?q=")) return { results: path.endsWith("=dora") ? hits : [] };
 }
 
@@ -266,4 +269,116 @@ it("keeps the stream of a hidden window open until the reply is finished, and ma
   expect(stream().readyState).toBe(2);
   hide(false);
   expect(stream().readyState).toBe(0);
+});
+
+it("renders no control that can never be used", async () => {
+  const stuck: string[] = [];
+  for (const page of ["devices", "connected", "privacy", "dock", "billing", "plans"]) {
+    location.hash = "#settings/" + page;
+    await waitFor(() => expect(document.querySelector('.setting-link[aria-current="page"]')).toHaveAttribute("data-key", "settings/" + page));
+    for (const el of document.querySelectorAll("#app :disabled")) {
+      if (!el.textContent?.includes("Measur")) stuck.push(page + ": " + (el.getAttribute("aria-label") || el.textContent));
+    }
+  }
+  expect(stuck).toEqual([]);
+  location.hash = "#agents";
+});
+
+it("offers a speech model for dictation, then puts the dictated words in the message", async () => {
+  location.hash = "#agents";
+  const mic = () => screen.findByRole("button", { name: "Dictate" });
+  fireEvent.click(await mic());
+  expect(await screen.findByRole("button", { name: "Download Base" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+  const audio = await import("../mercury/audio");
+  let add = (_words: string) => {};
+  const listening = vi.spyOn(audio, "listen").mockImplementation(async (heard) => {
+    add = heard;
+    return { stop: async () => add("tomorrow."), cancel: async () => {} };
+  });
+  const box = () => document.querySelector<HTMLTextAreaElement>(".conversation .composer textarea")!;
+  fireEvent.input(box(), { target: { value: "Call Claire" } });
+  fireEvent.click(await mic());
+  const stop = await screen.findByRole("button", { name: "Stop dictation" });
+  await waitFor(() => expect(listening).toHaveBeenCalled());
+  add("about the bid");
+  expect(box()).toHaveValue("Call Claire about the bid");
+  fireEvent.click(stop);
+  await waitFor(() => expect(box()).toHaveValue("Call Claire about the bid tomorrow."));
+  expect(await mic()).toBeInTheDocument();
+  fireEvent.input(box(), { target: { value: "" } });
+  listening.mockRestore();
+});
+
+it("offers text for PDF and Pages files and a formatted view only where the server can draw one", async () => {
+  const { hasPreview } = await import("../shell/document-view.js");
+  const file = (name: string, mime = "") => ({ uploaded: true, type: "Documents", name, mime });
+  expect([file("a.pdf", "application/pdf"), file("a.pages")].map(hasPreview)).toEqual([false, false]);
+  expect(["a.docx", "a.xlsx", "a.pptx", "a.csv", "a.tsv"].map((name) => hasPreview(file(name)))).toEqual([true, true, true, true, true]);
+});
+
+it("returns focus to the control that opened a dialog, even after the page was drawn again", async () => {
+  // @ts-ignore The shell is plain JavaScript.
+  const ui = await import("../shell/ui.js");
+  const host = document.createElement("div");
+  document.body.append(host);
+  host.innerHTML = '<button data-cmd="probe" data-key="a">Open</button>';
+  host.querySelector("button")!.focus();
+  ui.dialog("Probe", "<p>Body</p>", { form: false });
+  host.innerHTML = '<button data-cmd="probe" data-key="b">Other</button><button data-cmd="probe" data-key="a">Open</button>';
+  ui.dismiss();
+  expect(document.activeElement).toBe(host.querySelector('[data-key="a"]'));
+  host.remove();
+});
+
+it("sends a schedule's numbers as numbers", async () => {
+  location.hash = "#agents";
+  const real = globalThis.fetch;
+  const bodies: Record<string, unknown>[] = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (!url.endsWith("/action/schedule.save")) return real(url, init);
+    bodies.push(JSON.parse(String(init?.body)));
+    return Response.json({});
+  });
+  // @ts-ignore The shell is plain JavaScript.
+  const { fire } = await import("../shell/ui.js");
+  await fire("schedule-new", "");
+  const form = document.querySelector<HTMLFormElement>("#dialog form")!;
+  for (const [name, value] of Object.entries({ name: "Brief", prompt: "/today", endHour: "18", monthDay: "5" })) {
+    fireEvent.input(form.querySelector(`[name="${name}"]`)!, { target: { value } });
+  }
+  fireEvent.submit(form);
+  await waitFor(() => expect(bodies).toHaveLength(1));
+  expect(bodies[0]).toMatchObject({ interval: 1, endHour: 18, monthDay: 5, days: [0, 1, 2, 3, 4] });
+  vi.stubGlobal("fetch", real);
+});
+
+it("asks to allow a model's own tool call once, with no way to edit it", async () => {
+  location.hash = "#agents";
+  // @ts-ignore The shell is plain JavaScript.
+  const { refresh } = await import("../shell/state.js");
+  const call = {
+    id: "call1",
+    wait: "approval",
+    modelCall: { id: "toolu_1", name: "save_page" },
+    proposal: { tool: "save_page", name: "Save a page", text: "title: Notes" },
+    question: "Allow save a page?",
+  };
+  change(() => entries.push(job("waiting", call)));
+  await refresh();
+  const card = await screen.findByRole("region", { name: "Approval required" });
+  expect(within(card).getByRole("button", { name: "Allow once", hidden: true })).toBeInTheDocument();
+  expect(within(card).getByRole("button", { name: "No" })).toBeInTheDocument();
+  expect(within(card).queryByRole("button", { name: "Edit" })).toBeNull();
+  expect(card).toHaveTextContent("Save a page");
+  expect(card).not.toHaveTextContent("local tool");
+  expect(card).not.toHaveTextContent("Local save_page");
+  fireEvent.click(within(card).getByRole("button", { name: "More options for this request" }));
+  const menu = within(await screen.findByRole("menu", { name: "Request options" }));
+  expect(menu.getByRole("menuitem", { name: "Tell the agent what to do instead" })).toBeInTheDocument();
+  expect(menu.queryByRole("menuitem", { name: /Edit|Replace/ })).toBeNull();
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  change(() => entries.splice(entries.findIndex((entry) => entry.id === "call1"), 1));
+  await refresh();
 });

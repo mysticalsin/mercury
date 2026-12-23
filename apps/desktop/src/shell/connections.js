@@ -10,7 +10,7 @@ const disconnected='This host cannot store credentials. Only cards with no sign-
 
 export function billing(){
   return block('Plan',setting('Local workspace','No billing account or subscription is linked.',muted('Disconnected'))+
-    setting('Usage',all('job').filter(j=>j.started).length+' visible runs. Local tools do not use hosted credits.',muted('0 credits')))+
+    setting('Usage',all('job').filter(j=>j.started).length+' visible runs. Local tools do not use hosted credits.'))+
     block('Invoices',setting('No invoices','Billing history, payments and plan changes require an authorized billing provider.'))+
     block('Models',setting('Plans and keys','Review local capabilities.',open('Open','go','settings/plans',true)))
 }
@@ -18,7 +18,7 @@ export function connected(){
   const outside=all('outside')
   return block('Outside agents',(outside.length?outside.map(a=>setting(a.name,a.operator||a.url,open('Open','outside',a.id))).join(''):
     setting('No outside agents yet','These agents run on their operator’s servers. Add a public Agent Card by address. Only servers enabled by your local operator are reachable.')),'',button(icon('Cloud',15)+' Connect your agents','outside-form','','quiet'))+
-    block('Access code',setting('Agent access code','Approving requests to join requires a trusted identity service.','<button type="button" disabled class="btn">Make a code</button>'))+
+    block('Access code',setting('Agent access code','Approving requests to join requires a trusted identity service.',muted('Unavailable')))+
     block('Your AI apps',setting('Connect your AI app','To connect Claude Desktop, ChatGPT or Codex you need a trusted account and a way to grant access to individual rooms. This server has no such grants.',muted('Disconnected'),'','Plus'))
 }
 export function connections(){
@@ -77,8 +77,7 @@ on('outside-form',()=>{
     const auth=form.elements.signIn.value
     const creds=auth!=='None'
     $('#sign-in-value',form).textContent=auth
-    $('.auth-method',form).innerHTML=creds?`<small id="sign-in-help">${disconnected}</small>
-      ${(auth==='OAuth client credentials'?['Client ID','Client secret','Token URL']:[auth==='An API key'?'API key':'Bearer token']).map(k=>`<label class="field">${k}<input disabled autocomplete="off" aria-describedby="sign-in-help" placeholder="Credential storage unavailable"></label>`).join('')}`:
+    $('.auth-method',form).innerHTML=creds?`<small id="sign-in-help">${disconnected}</small>`:
       '<small id="sign-in-help">Only enabled origins with no sign-in are available. No conversation history is shared.</small>'
     $('[type=submit]',form).disabled=creds||!form.elements.url.value.trim()
   }
