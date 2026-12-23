@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use reflexdesk::guard::{self, Interlock, Redactor};
 use reflexdesk::model::{Action, Frame, Gesture, Permissions, Rect, Target, WindowInfo};
 use reflexdesk::platform::{
-    AppIdentity, BrowserPage, Capabilities, ChromeClose, DesktopDriver, Display, LaunchInfo,
+    AppIdentity, BrowserPage, Capabilities, ChromeClose, Clipboard, DesktopDriver, Display, LaunchInfo,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -21,7 +21,6 @@ use uuid::Uuid;
 use super::places::{self, PRIVATE};
 
 const STOPPED: &str = "Stopped. Nothing was done.";
-const PAUSED: &str = "Paused because you used the mouse or keyboard. Nothing was done.";
 const OUTDATED: &str = "The window changed while Hover waited, so the approval is out of date. Nothing was done.";
 const NO_WEB: &str = "On-device only is on. Inside Mercury, Hover opens no web addresses.";
 const FRONT_ONLY: &str = "Hover reads only the window in front.";
@@ -80,6 +79,12 @@ impl Shown {
         if !beside.is_empty() {
             lines.push_str(&format!("\nBeside it: {}", clean(&beside)));
         }
+        let mut keyboard = self.focused.split('|');
+        let (role, name) = (keyboard.next().unwrap_or(""), keyboard.next().unwrap_or(""));
+        if !role.is_empty() {
+            let name = if name.trim().is_empty() { "an unnamed control".into() } else { clean(name) };
+            lines.push_str(&format!("\nKeyboard is in: {name} ({role})"));
+        }
         format!("{lines}\nOn {}", self.display)
     }
 
@@ -100,12 +105,14 @@ impl Shown {
                 t.label == target.label && t.role == target.role && t.rect == target.rect && !t.protected
             })
         };
+        // Anything read may be what the action means: the row, a name above the control, a value,
+        // the far end of a drag.
         self.same_window(now)
-            && if listed {
-                there(now) && self.beside(target.rect) == now.beside(target.rect)
-            } else {
-                self.focused == now.focused && self.text == now.text && self.values == now.values
-            }
+            && self.focused == now.focused
+            && self.text == now.text
+            && self.values == now.values
+            && self.targets == now.targets
+            && (!listed || there(now))
     }
 }
 
@@ -265,9 +272,35 @@ impl Gate {
         Ok(())
     }
 
-    fn live(&self, lock: &Interlock, ticket: u64) -> Result<()> {
-        ensure!(lock.live(ticket), if lock.state() == "paused" { PAUSED } else { STOPPED });
-        Ok(())
+    /// What has been stopped so far, to be compared right before an effect.
+    fn mark(&self) -> (u64, u64) {
+        let emergencies = self.shared.lock.get().map_or(0, |lock| lock.emergencies());
+        (self.shared.stops.load(Ordering::SeqCst), emergencies)
+    }
+
+    fn unstopped(&self, mark: (u64, u64)) -> Result<()> {
+        ensure!(self.mark() == mark, STOPPED);
+        self.on()
+    }
+
+    /// Reads the run's window while nobody is using the Mac. A pause, also one that lands during
+    /// the read, waits for Resume and reads anew.
+    fn steady(&self, window: &WindowInfo, lock: &Interlock, ticket: u64) -> Result<Shown> {
+        let mark = self.mark();
+        let paused = || lock.state() == "paused" && lock.belongs(ticket);
+        loop {
+            while paused() {
+                self.unstopped(mark)?;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            ensure!(lock.live(ticket), STOPPED);
+            let shown = self.look_at(window);
+            if !paused() {
+                self.unstopped(mark)?;
+                ensure!(lock.live(ticket), STOPPED);
+                return shown;
+            }
+        }
     }
 
     /// The app in front once it is not Mercury, which is in front when a request was just typed.
@@ -354,8 +387,13 @@ impl Gate {
 
     fn look(&self, pixels: bool) -> Result<(Frame, Shown)> {
         let (app, document) = self.admit()?;
-        let frame = self.screened(self.inner.observe(pixels)?)?;
+        // The window that would be read is settled before anything in it is.
+        let top = self.inner.top_window()?;
+        ensure!(top.pid == app.pid, "Another app's window lies over the one in front, so nothing was read.");
+        self.admit_window(&top)?;
+        let frame = self.screened(self.inner.observe_window(&top, pixels)?)?;
         ensure!(frame.window.pid == app.pid, "Another window took the front. Nothing was done.");
+        self.unchanged(&app, &document)?;
         let display = self
             .inner
             .displays(true)
@@ -376,6 +414,19 @@ impl Gate {
         };
         *self.shared.seen.lock().expect("seen") = Some(shown.clone());
         Ok((frame, shown))
+    }
+
+    /// Whether the app and the page are still the ones admitted before a read.
+    fn unchanged(&self, app: &AppIdentity, document: &str) -> Result<()> {
+        const MOVED: &str = "The window in front changed while Hover read it, so what was read was dropped.";
+        ensure!(self.inner.front_app()?.pid == app.pid, MOVED);
+        if places::is_browser(app) {
+            let page = self.inner.launch_info(Some(app.pid))?;
+            ensure!(page.pid == app.pid && page.document == document, MOVED);
+            places::admit(app, &page.title)?;
+            places::admit_page(&page.document)?;
+        }
+        Ok(())
     }
 
     /// Reads the window a run is working in again, bringing it back to the front first.
@@ -402,9 +453,19 @@ impl Gate {
         Ok(())
     }
 
+    /// The clipboard, when it holds nothing but text.
+    fn plain_clipboard(&self) -> Result<Clipboard> {
+        let held = self.inner.clipboard()?;
+        ensure!(
+            held.chars > 0 && !held.other,
+            "Hover pastes plain text only. The clipboard holds none, or has files or pictures beside it."
+        );
+        Ok(held)
+    }
+
     fn send(&self, window: &WindowInfo, action: &Action, lock: &Interlock, ticket: u64) -> Result<()> {
         self.on()?;
-        self.live(lock, ticket)?;
+        ensure!(lock.live(ticket) || (lock.state() == "paused" && lock.belongs(ticket)), STOPPED);
         let app = self.admit_window(window)?;
         let target = &action.target;
         ensure!(!target.protected, places::SECRET);
@@ -415,11 +476,10 @@ impl Gate {
         }
         // Scrolling only moves what is shown.
         if matches!(action.gesture, Gesture::Scroll { .. }) {
-            let shown = self.look_at(window)?;
+            let shown = self.steady(window, lock, ticket)?;
             let details = format!("Scroll in {}\n{}", app.app, shown.place(None));
             self.once("scroll", window.pid, "Scroll this window", &details)?;
-            self.look_at(window)?;
-            self.live(lock, ticket)?;
+            self.steady(window, lock, ticket)?;
             return self.inner.dispatch(window, action, lock, ticket);
         }
         let paste = matches!(&action.gesture, Gesture::Shortcut { key } if key == "paste");
@@ -432,7 +492,7 @@ impl Gate {
         let (label, description) = (redactor.display(&action.label()), action.description());
         // Hover's own card cannot show what is on the clipboard, so a paste always asks here.
         let granted = self.shared.take_grant(&label, &description, &window.app).filter(|_| !paste);
-        let before = self.look_at(window)?;
+        let before = self.steady(window, lock, ticket)?;
         if writes {
             let mut focus = before.focused.split('|');
             let (role, name) = (focus.next().unwrap_or(""), focus.next().unwrap_or(""));
@@ -442,6 +502,10 @@ impl Gate {
                 format!("{} {} {}", target.label, target.context, target.role)
             };
             ensure!(!places::secret_field(&field), places::SECRET);
+            ensure!(
+                !keyed || !role.trim().is_empty(),
+                "Hover cannot tell which control has the keyboard, so it does not press Enter, Space or paste there."
+            );
             let unnamed = if keyed {
                 name.trim().is_empty()
             } else {
@@ -452,14 +516,14 @@ impl Gate {
                 "This field on a web page has no name, so Hover cannot tell what it is for and does not write in it."
             );
         }
-        let clipboard = if paste { Some(self.inner.clipboard()?) } else { None };
+        let clipboard = if paste { Some(self.plain_clipboard()?) } else { None };
         let shown = match granted {
             Some(shown) => shown,
             None => {
                 let mut details = description.clone();
-                if let Some(text) = &clipboard {
-                    let text = short(&redactor.clean(text), 200);
-                    details.push_str(&format!("\nPastes: {}", if text.is_empty() { "nothing readable" } else { &text }));
+                if let Some(held) = &clipboard {
+                    let text = short(&redactor.clean(&held.text), 200);
+                    details.push_str(&format!("\nPastes: {text}\n{} characters in all", held.chars));
                 }
                 let control = (!keyed).then_some(target.rect);
                 let details = format!("{details}\n{}", before.place(control));
@@ -467,12 +531,12 @@ impl Gate {
                 before
             }
         };
-        let now = self.look_at(window)?;
+        let now = self.steady(window, lock, ticket)?;
         ensure!(shown.same(&now, action), OUTDATED);
-        if let Some(text) = clipboard {
-            ensure!(self.inner.clipboard()? == text, OUTDATED);
+        if let Some(held) = clipboard {
+            let now = self.plain_clipboard()?;
+            ensure!(now.change == held.change && now.text == held.text, OUTDATED);
         }
-        self.live(lock, ticket)?;
         self.inner.dispatch(window, action, lock, ticket)
     }
 }
@@ -527,8 +591,9 @@ impl DesktopDriver for Gate {
     }
     fn browser_page(&self, read_links: bool) -> Result<Option<BrowserPage>> {
         self.on()?;
-        self.admit()?;
+        let (app, document) = self.admit()?;
         let page = self.inner.browser_page(read_links)?;
+        self.unchanged(&app, &document)?;
         Ok(page.filter(|p| !p.restricted && self.admit_window(&p.window).is_ok()))
     }
     fn browser_page_on(&self, _: u32) -> Result<Option<BrowserPage>> {
@@ -592,7 +657,9 @@ impl DesktopDriver for Gate {
     fn open_app(&self, app: &str) -> Result<()> {
         self.on()?;
         places::may_open(app)?;
+        let mark = self.mark();
         self.effect(&format!("Open {app}"), &format!("Open the app {app}"))?;
+        self.unstopped(mark)?;
         self.inner.open_app(app)
     }
     fn system_command(&self, command: &str) -> Result<Option<String>> {
@@ -601,7 +668,9 @@ impl DesktopDriver for Gate {
         if ["dark", "light", "appearance"].iter().any(|word| lower.contains(word)) {
             details.push_str("\nThe first time, macOS asks you to let Mercury control System Events.");
         }
+        let mark = self.mark();
         self.effect(&format!("Mac setting: {command}"), &details)?;
+        self.unstopped(mark)?;
         self.inner.system_command(command)
     }
     fn window_action(&self, action: &str, display: Option<u32>) -> Result<String> {
@@ -609,16 +678,22 @@ impl DesktopDriver for Gate {
         let shown = self.look(false)?.1;
         let change = action.replace('_', " ");
         let details = format!("{change} the window in front\n{}", shown.place(None));
+        let mark = self.mark();
         self.effect(&format!("Window: {change}"), &details)?;
         ensure!(shown.same_window(&self.look_at(&shown.window)?), OUTDATED);
+        self.unstopped(mark)?;
         self.inner.window_action(action, display)
     }
     fn hide_app(&self, app: &str) -> Result<bool> {
+        let mark = self.mark();
         self.effect(&format!("Hide {app}"), &format!("Hide the app {app}"))?;
+        self.unstopped(mark)?;
         self.inner.hide_app(app)
     }
     fn place_launch(&self, display: u32, info: &LaunchInfo) -> Result<()> {
+        let mark = self.mark();
         self.effect("Move a window", &format!("Move the new {} window to another screen", info.app))?;
+        self.unstopped(mark)?;
         self.inner.place_launch(display, info)
     }
     fn press_chrome_close(
@@ -629,20 +704,20 @@ impl DesktopDriver for Gate {
         lock: &Interlock,
         ticket: u64,
     ) -> Result<()> {
-        let shown = self.look_at(window)?;
+        let shown = self.steady(window, lock, ticket)?;
         let details = format!("Close the {} tab \"{title}\"\n{}", window.app, shown.place(None));
         self.effect(&format!("Close the tab {title}"), &details)?;
-        ensure!(shown.same_window(&self.look_at(window)?), OUTDATED);
+        ensure!(shown.same_window(&self.steady(window, lock, ticket)?), OUTDATED);
         self.inner.press_chrome_close(window, title, expected, lock, ticket)
     }
     fn open_browser_tab(&self, _: &BrowserPage, _: &str, _: bool, _: &Interlock, _: u64) -> Result<()> {
         bail!(NO_WEB)
     }
     fn close_browser_tab(&self, window: &WindowInfo, tab: u64, lock: &Interlock, ticket: u64) -> Result<()> {
-        let shown = self.look_at(window)?;
+        let shown = self.steady(window, lock, ticket)?;
         let details = format!("Close a {} tab that Hover opened\n{}", window.app, shown.place(None));
         self.effect("Close a tab Hover opened", &details)?;
-        ensure!(shown.same_window(&self.look_at(window)?), OUTDATED);
+        ensure!(shown.same_window(&self.steady(window, lock, ticket)?), OUTDATED);
         self.inner.close_browser_tab(window, tab, lock, ticket)
     }
     fn open_browser_window(&self, _: &BrowserPage, _: &str, _: bool, _: &Interlock, _: u64) -> Result<()> {
@@ -653,6 +728,7 @@ impl DesktopDriver for Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
     use reflexdesk::model::{Rect, Target};
 
     /// Records what would have reached the Mac.
@@ -661,7 +737,15 @@ mod tests {
         done: Mutex<Vec<String>>,
         focused: Mutex<String>,
         clipboard: Mutex<String>,
+        files: AtomicBool,
+        copies: AtomicU64,
+        value: Mutex<String>,
+        above: Mutex<Vec<Target>>,
+        /// Runs once, during the given read from now.
+        during: Mutex<Option<(usize, Hook)>>,
     }
+
+    type Hook = Box<dyn FnOnce() + Send>;
 
     impl DesktopDriver for Record {
         fn supports(&self) -> Capabilities {
@@ -686,11 +770,30 @@ mod tests {
         fn focused_control(&self, _: u32) -> Result<String> {
             Ok(self.focused.lock().unwrap().clone())
         }
-        fn clipboard(&self) -> Result<String> {
-            Ok(self.clipboard.lock().unwrap().clone())
+        fn clipboard(&self) -> Result<Clipboard> {
+            let text = self.clipboard.lock().unwrap().clone();
+            let change = self.copies.load(Ordering::SeqCst) as i64;
+            Ok(Clipboard { chars: text.chars().count(), text, change, other: self.files.load(Ordering::SeqCst) })
+        }
+        fn top_window(&self) -> Result<WindowInfo> {
+            Ok(window())
+        }
+        fn window_action(&self, action: &str, _: Option<u32>) -> Result<String> {
+            self.done.lock().unwrap().push(action.into());
+            Ok("moved".into())
         }
         fn observe(&self, _: bool) -> Result<Frame> {
-            Ok(Frame { window: window(), targets: vec![button("Body")], ..Default::default() })
+            let mut during = self.during.lock().unwrap();
+            if let Some((reads, hook)) = during.take() {
+                if reads > 1 {
+                    *during = Some((reads - 1, hook));
+                } else {
+                    hook();
+                }
+            }
+            let mut targets = vec![button("Body")];
+            targets.extend(self.above.lock().unwrap().clone());
+            Ok(Frame { window: window(), targets, field_values: vec![self.value.lock().unwrap().clone()], ..Default::default() })
         }
         fn dispatch(&self, _: &WindowInfo, action: &Action, _: &Interlock, _: u64) -> Result<()> {
             self.done.lock().unwrap().push(action.description());
@@ -843,5 +946,83 @@ mod tests {
 
         *rig.record.focused.lock().unwrap() = "AXTextField|Contraseña".into();
         assert!(rig.send(&window(), &paste).contains("never types"));
+    }
+
+    #[test]
+    fn a_click_type_or_drag_dies_when_a_value_or_a_name_above_it_changes() {
+        let drag = Action { gesture: Gesture::Drag { to: Rect { x: 50., y: 50., w: 9., h: 9. } }, target: button("Body") };
+        let click = Action { gesture: Gesture::Click, target: button("Body") };
+        for action in [click, type_into("Body"), drag] {
+            for value in [true, false] {
+                let rig = rig();
+                *rig.record.focused.lock().unwrap() = "AXTextArea|Body".into();
+                let record = rig.record.clone();
+                let asked = yes_to(&rig, move || {
+                    if value {
+                        *record.value.lock().unwrap() = "1 000 000".into();
+                    } else {
+                        let mut name = button("Delete account of Ana");
+                        name.rect.y = 40.;
+                        record.above.lock().unwrap().push(name);
+                    }
+                });
+                assert!(rig.send(&window(), &action).contains("out of date"), "{action:?} {value}");
+                asked.join().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_paste_of_files_or_of_a_rewritten_clipboard_is_refused_and_the_card_says_how_long() {
+        let rig = rig();
+        let paste = Action { gesture: Gesture::Shortcut { key: "paste".into() }, target: button("window") };
+        *rig.record.focused.lock().unwrap() = "AXTextArea|Commentaire".into();
+        *rig.record.clipboard.lock().unwrap() = "x ".repeat(400);
+        let record = rig.record.clone();
+        // The same words, copied again.
+        let asked = yes_to(&rig, move || {
+            record.copies.fetch_add(1, Ordering::SeqCst);
+        });
+        assert!(rig.send(&window(), &paste).contains("out of date"));
+        let details = asked.join().unwrap();
+        assert!(details.contains("800 characters") && details.contains("Commentaire"), "{details}");
+
+        rig.record.files.store(true, Ordering::SeqCst);
+        assert!(rig.send(&window(), &paste).contains("plain text"));
+        rig.record.files.store(false, Ordering::SeqCst);
+        rig.record.clipboard.lock().unwrap().clear();
+        assert!(rig.send(&window(), &paste).contains("plain text"));
+    }
+
+    #[test]
+    fn a_stop_during_the_rescan_keeps_the_window_where_it_is() {
+        let rig = rig();
+        let shared = rig.gate.shared.clone();
+        let record = rig.record.clone();
+        let asked = yes_to(&rig, move || {
+            *record.during.lock().unwrap() = Some((1, Box::new(move || shared.stop())));
+        });
+        assert!(rig.gate.window_action("left_half", None).is_err());
+        asked.join().unwrap();
+        assert!(rig.record.done.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_mouse_move_during_the_rescan_pauses_and_resume_finishes() {
+        let rig = rig();
+        let (lock, ticket) = (rig.lock.clone(), rig.ticket);
+        let record = rig.record.clone();
+        let asked = yes_to(&rig, move || {
+            *record.during.lock().unwrap() = Some((1, Box::new(move || {
+                lock.input(false, 10);
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(150));
+                    lock.resume(ticket);
+                });
+            })));
+        });
+        let action = Action { gesture: Gesture::Click, target: button("Body") };
+        assert_eq!(rig.send(&window(), &action), "sent");
+        asked.join().unwrap();
     }
 }

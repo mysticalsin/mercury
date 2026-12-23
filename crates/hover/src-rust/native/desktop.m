@@ -1076,6 +1076,34 @@ char *rd_browser_executable(const char *bundle) {
         return executable ? encoded(@[executable]) : NULL;
     }
 }
+// One attribute that could not be read comes back as an error in its place. Having no value, or no
+// such attribute, is ordinary.
+static BOOL failedValue(id value) {
+    if (!value || CFGetTypeID((__bridge CFTypeRef)value) != AXValueGetTypeID() ||
+        AXValueGetType((__bridge AXValueRef)value) != kAXValueAXErrorType) return NO;
+    AXError error = kAXErrorSuccess;
+    AXValueGetValue((__bridge AXValueRef)value, kAXValueAXErrorType, &error);
+    return error != kAXErrorNoValue && error != kAXErrorAttributeUnsupported;
+}
+// Whether a clipboard holds files or pictures, which a paste would put in along with any text.
+static BOOL carriesMore(NSArray<NSString *> *types) {
+    NSSet *more = [NSSet setWithArray:@[
+        @"public.file-url", @"NSFilenamesPboardType", @"com.apple.pasteboard.promised-file-url",
+        @"Apple files promise pasteboard type", @"public.png", @"public.tiff", @"public.jpeg", @"public.heic",
+        @"com.compuserve.gif", @"com.adobe.pdf", @"Apple PNG pasteboard type", @"NeXT TIFF v4.0 pasteboard type" ]];
+    for (NSString *type in types)
+        if ([more containsObject:type]) return YES;
+    return NO;
+}
+bool rd_value_failed(int error) {
+    @autoreleasepool {
+        AXError code = (AXError)error;
+        return failedValue(CFBridgingRelease(AXValueCreate(kAXValueAXErrorType, &code)));
+    }
+}
+bool rd_type_carries_more(const char *type) {
+    @autoreleasepool { return carriesMore(@[ [NSString stringWithUTF8String:type] ]); }
+}
 static NSArray *readAttributes(AXUIElementRef e) {
     static NSArray *names;
     static dispatch_once_t once;
@@ -1302,6 +1330,9 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
                 changed = YES;
                 continue;
             }
+            // An unread subrole could be a password field, and unread children could hold one.
+            if (failedValue(v[1]) || failedValue(v[8]))
+                dropped = YES;
             NSString *role = validText(v[0]);
             BOOL password = [validText(v[1]) isEqualToString:@"AXSecureTextField"];
             if (password) {
@@ -1994,7 +2025,7 @@ bool rd_text_focus(int pid, double x, double y) {
         NSArray *arr = CFBridgingRelease(vals);
         if (arr.count < 4)
             return false;
-        if ([validText(arr[0]) isEqualToString:@"AXSecureTextField"])
+        if (failedValue(arr[0]) || [validText(arr[0]) isEqualToString:@"AXSecureTextField"])
             return false;
         NSString *role = validText(arr[1]);
         if ([textRoles containsObject:role])
@@ -2538,7 +2569,17 @@ char *rd_focused(int pid) {
 }
 char *rd_clipboard(void) {
     @autoreleasepool {
-        NSString *text = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString] ?: @"";
-        return encoded(@[ text.length > 20000 ? [text substringToIndex:20000] : text ]);
+        NSPasteboard *board = NSPasteboard.generalPasteboard;
+        // Taken first: a write while the rest is read then shows at the next look.
+        NSInteger change = board.changeCount;
+        NSString *text = [board stringForType:NSPasteboardTypeString] ?: @"";
+        BOOL other = NO;
+        for (NSPasteboardItem *item in board.pasteboardItems)
+            other = other || carriesMore(item.types);
+        NSUInteger chars = 0;
+        for (NSUInteger at = 0; at < text.length; chars++)
+            at = NSMaxRange([text rangeOfComposedCharacterSequenceAtIndex:at]);
+        return encoded(@{@"text" : text.length > 20000 ? [text substringToIndex:20000] : text,
+                         @"chars" : @(chars), @"change" : @(change), @"other" : other ? @YES : @NO});
     }
 }

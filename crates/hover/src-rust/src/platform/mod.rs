@@ -261,6 +261,18 @@ pub struct AppIdentity {
 }
 
 /// Never serialize a document address into a prompt, journal, or client reply.
+#[derive(Clone, Default, Debug, serde::Deserialize)]
+#[serde(default)]
+pub struct Clipboard {
+    /// The plain text, possibly cut short.
+    pub text: String,
+    /// Characters a paste would insert.
+    pub chars: usize,
+    /// Moves every time the clipboard is written.
+    pub change: i64,
+    /// Files or pictures sit beside the text.
+    pub other: bool,
+}
 #[derive(Clone, Default, serde::Deserialize)]
 #[serde(default)]
 pub struct LaunchInfo {
@@ -430,8 +442,21 @@ pub trait DesktopDriver: Send + Sync + 'static {
     fn focused_control(&self, _pid: u32) -> Result<String> {
         Ok(String::new())
     }
-    fn clipboard(&self) -> Result<String> {
-        Ok(String::new())
+    fn clipboard(&self) -> Result<Clipboard> {
+        Ok(Clipboard::default())
+    }
+    /// The window `observe` would read, without reading anything in it.
+    fn top_window(&self) -> Result<WindowInfo> {
+        anyhow::bail!("This driver cannot tell which window is on top")
+    }
+    /// Reads that window and no other.
+    fn observe_window(&self, window: &WindowInfo, pixels: bool) -> Result<Frame> {
+        let frame = self.observe(pixels)?;
+        anyhow::ensure!(
+            frame.window.id == window.id && frame.window.pid == window.pid,
+            "Another window took the front. Nothing was done."
+        );
+        Ok(frame)
     }
     /// Whether the process runs the app loop that screen control needs.
     fn has_app_loop(&self) -> bool {

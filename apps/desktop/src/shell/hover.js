@@ -83,7 +83,7 @@ function log(){
 export function hoverSettings(){
   if(!status&&!loading&&!problem)queueMicrotask(load)
   if(!status)return block('Hover',setting(problem?'Hover can’t be reached':'Loading…',problem,problem?button('Retry','hover-retry','','btn'):''))
-  const about='Hover reads the window in front and, after you say yes each time, clicks, types, opens apps and changes Mac settings such as volume. It never reads password managers, private browser windows, Notes, terminals, protected fields or Mercury itself. To read words it takes a picture of the window in memory, and never keeps or sends it. The first change to dark or light mode makes macOS ask you to let Mercury control System Events.'
+  const about='Hover reads the window in front and, after you say yes each time, clicks, types, opens apps and changes Mac settings such as volume. It never reads password managers or web vaults it knows, private browser windows, Notes, terminals, code editors, protected fields or Mercury itself. A vault you host yourself cannot be recognised, so keep it closed while Hover works. To read words it takes a picture of the window in memory, and never keeps or sends it. The first change to dark or light mode makes macOS ask you to let Mercury control System Events.'
   const power=status.enabled?button('Turn off','hover-off','','btn'):button('Turn on Hover','hover-start','','primary',status.available?'':'disabled')
   return block('Hover',setting(status.enabled?'Hover is on':'Hover is off',about,power))+
     (status.enabled?requests()+setup()+log():'')+

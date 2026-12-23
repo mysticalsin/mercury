@@ -11,7 +11,7 @@ use regex::Regex;
 
 pub const PRIVATE: &str = "Hover never reads or controls password managers, private browser windows, Notes or Mercury itself.";
 pub const SECRET: &str = "Hover never types into password, code or card fields.";
-const TERMINAL: &str = "Hover never reads or types into a terminal or a script editor.";
+const TERMINAL: &str = "Hover never reads or types into a terminal, a script editor or a code editor with a terminal in it.";
 const UNKNOWN: &str = "Hover cannot tell what this app is, so nothing was read.";
 
 const MERCURY: &str = "dev.rain.mercury";
@@ -21,8 +21,13 @@ static PRIVATE_BUNDLE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("pattern")
 });
 static TERMINAL_BUNDLE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^com\.apple\.(?:terminal|scripteditor2)$|iterm|^dev\.warp\.|kitty|alacritty|wezterm|ghostty|^co\.zeit\.hyper$|^org\.tabby$|termius|^com\.raphaelamorim\.rio$")
+    Regex::new(r"(?i)^com\.apple\.(?:terminal|scripteditor2)$|iterm|^dev\.warp\.|kitty|alacritty|wezterm|ghostty|^co\.zeit\.hyper$|^org\.tabby$|termius|^com\.raphaelamorim\.rio$|^com\.microsoft\.vscode|^com\.visualstudio\.code|^com\.todesktop\.230313mzl4w4u92$|^com\.exafunction\.windsurf|^dev\.zed\.|^com\.apple\.dt\.xcode$|^com\.jetbrains\.|^com\.google\.(?:android\.studio|antigravity)|^com\.trae\.|^com\.sublimetext\.|^com\.panic\.nova$|^org\.vim\.macvim$|^org\.gnu\.emacs|^com\.qvacua\.vimr$|^com\.neovide\.")
         .expect("pattern")
+});
+const SETTINGS: &str = "com.apple.systempreferences";
+/// The passwords pane of System Settings, in English, French, Portuguese and Spanish.
+static PASSWORD_PANE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*(?:passwords?|mots? de passe|senhas?|palavras?.passe|contrase[nñ]as?)\b").expect("pattern")
 });
 /// Names of the same places, for apps that are asked for by name.
 static PRIVATE_NAME: LazyLock<Regex> = LazyLock::new(|| {
@@ -67,7 +72,9 @@ static SECRET_FIELD: LazyLock<Regex> = LazyLock::new(|| {
 const VAULTS: &[&str] = &[
     "1password.com", "1password.ca", "1password.eu", "bitwarden.com", "bitwarden.eu", "lastpass.com",
     "dashlane.com", "pass.proton.me", "keepersecurity.com", "keepersecurity.eu", "keepersecurity.ca",
-    "keepersecurity.com.au", "nordpass.com", "passwords.google.com",
+    "keepersecurity.com.au", "nordpass.com", "passwords.google.com", "roboform.com", "vault.zoho.com",
+    "vault.zoho.eu", "vault.zoho.in", "vault.zoho.com.au", "vault.zoho.jp", "vault.zoho.com.cn",
+    "vault.zohocloud.ca",
 ];
 
 pub fn secret_field(field: &str) -> bool {
@@ -95,6 +102,7 @@ pub fn admit(app: &AppIdentity, title: &str) -> Result<()> {
             && !guard::browser_private_window(&window),
         PRIVATE
     );
+    ensure!(!(app.bundle.eq_ignore_ascii_case(SETTINGS) && PASSWORD_PANE.is_match(title)), PRIVATE);
     if is_browser(app) {
         ensure!(
             KNOWN_BROWSER.is_match(&app.bundle),
