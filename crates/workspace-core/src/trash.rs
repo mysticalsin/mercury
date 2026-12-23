@@ -68,6 +68,18 @@ impl TrashItem {
         self.attachment.as_ref().map(|(_, file)| file.id.as_str())
     }
 
+    /// Whether a lock sealed this, told by the name the lock gave it, so that one whose content
+    /// is damaged is still known.
+    pub(crate) fn sealed_by_lock(&self) -> bool {
+        self.title == crate::lock::FILE && self.attached_file().is_some_and(|file| self.path.ends_with(&format!("/{file}.locked")))
+    }
+
+    /// The same, sealed since its name has been kept with it: what it holds is not readable text,
+    /// whatever has happened to it.
+    pub(crate) fn kept_sealed(&self) -> bool {
+        self.sealed_by_lock() && self.was.is_some()
+    }
+
     /// Where the content of a deleted attachment is.
     pub(crate) fn content(&self) -> String {
         format!("{TRASH}/{}/0", self.id)
@@ -307,7 +319,7 @@ impl WorkspaceVault {
             Some((note, _)) => {
                 let note = self.note(note).map_err(|_| FormatError::Conflict("The note this file belonged to is gone. Restore the note first.".into()))?;
                 // Sealed or not is told by what the trash holds, not by a name.
-                let sealed = item.title == crate::lock::FILE && fs::read(self.root().join(item.content())).is_ok_and(|c| is_sealed(&c));
+                let sealed = item.sealed_by_lock();
                 if note.locked != sealed {
                     return Err(FormatError::Conflict("The note this file belonged to was locked or unlocked since. Change it back first.".into()));
                 }
@@ -370,7 +382,7 @@ impl WorkspaceVault {
     pub(crate) fn seal_trashed(&self, note: &str, new_owner: &str, keys: &Keys, earlier: bool) -> Result<(Vec<Was>, Vec<Turn>)> {
         let (mut were, mut turns) = (Vec::new(), Vec::new());
         for mut item in self.readable_trash()? {
-            let title = item.title.clone();
+            let (title, kept) = (item.title.clone(), item.kept_sealed());
             let Some((owner, file)) = &mut item.attachment else { continue };
             if owner != note {
                 continue;
@@ -381,8 +393,9 @@ impl WorkspaceVault {
                 Err(ReadError::Skipped(reason)) => return Err(FormatError::Unavailable(format!("A deleted file of this note is in the trash and cannot be encrypted. {reason}"))),
             };
             // One that stayed sealed only follows its note to a new id.
-            if title == crate::lock::FILE && is_sealed(&content) {
-                if owner != new_owner {
+            if kept || title == crate::lock::FILE && is_sealed(&content) {
+                // Not from a twin of this note that is locked and keeps them.
+                if owner != new_owner && !self.load_notes().iter().any(|n| n.locked && n.sealed_meta.is_some() && crate::lock::lock_id(n) == note) {
                     *owner = new_owner.to_string();
                     turns.push(turn(item, &content, None));
                 }

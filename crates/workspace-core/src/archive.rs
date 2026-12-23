@@ -365,6 +365,6 @@ mod tests {
         assert_eq!((export.filename.as_str(), ZipArchive::new(Cursor::new(export.content)).unwrap().len()), ("Plan.zip", 2));
         vault.lock_note(&note.id, "a long passphrase").unwrap();
         let locked = String::from_utf8(vault.export_note(&note.id).unwrap().content).unwrap();
-        assert!(locked.contains("rain-lock-v1:") && !locked.contains("text\n"));
+        assert!(locked.contains("rain-lock-v2:") && !locked.contains("text\n"));
     }
 }

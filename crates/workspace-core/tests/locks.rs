@@ -111,6 +111,15 @@ fn twins(vault: &WorkspaceVault) -> String {
     id
 }
 
+/// As at a new start, where the file with the shorter name holds the id: a file is read again
+/// only when it changed.
+fn read_copy_again(vault: &WorkspaceVault) {
+    let copy = vault.root().join("Notes/Plan 2.md");
+    let text = fs::read_to_string(&copy).unwrap();
+    fs::write(&copy, text + "\n").unwrap();
+    vault.sync_index().unwrap();
+}
+
 fn reads(vault: &WorkspaceVault, locked: &workspace_core::NoteItem, passphrase: &str) -> Option<Vec<u8>> {
     vault.read_attachment(&locked.id, &locked.attachments[0].id, Some(passphrase)).ok().map(|read| read.1)
 }
@@ -121,7 +130,7 @@ fn the_second_copy_of_a_locked_note_is_locked_under_an_id_of_its_own() {
     let id = twins(&vault);
     // The attachment is also the copy's until that one is locked too.
     let _ = vault.lock_note(&id, P1);
-    vault.sync_index().unwrap();
+    read_copy_again(&vault);
     let _ = vault.lock_note(&id, P2);
     let locked: Vec<_> = vault.load_notes().into_iter().filter(|n| n.locked).collect();
     assert_eq!(locked.len(), 2);
@@ -141,7 +150,7 @@ fn a_sealed_file_that_is_already_there_is_never_written_over() {
     let first = vault.load_notes().into_iter().find(|n| n.locked).unwrap();
     fs::rename(vault.root().join(&first.path), dir.path().join("away.md")).unwrap();
     let kept = fs::read(vault.root().join(&first.attachments[0].path)).unwrap();
-    vault.sync_index().unwrap();
+    read_copy_again(&vault);
     vault.lock_note(&id, P2).unwrap();
     assert_eq!(fs::read(vault.root().join(&first.attachments[0].path)).unwrap(), kept);
 }

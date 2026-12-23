@@ -292,8 +292,12 @@ async fn a_conversation_does_not_keep_the_text_of_a_locked_note() {
 
     mercury.post(&format!("/api/notes/{note}/lock"), json!({ "passphrase": "rain-mac-pass" })).await;
     let kept = mercury.get("/api/agent/threads").await;
-    assert!(!kept.to_string().contains("zephyr-9988") && kept.to_string().contains("What is due today?"), "{kept}");
-    assert_eq!(kept["threads"][0]["messages"].as_array().unwrap().len(), 6);
+    // The whole conversation is hidden, also what did not quote the note: any later message of it
+    // could retell it.
+    assert!(!kept.to_string().contains("zephyr-9988") && !kept.to_string().contains("What is due today?"), "{kept}");
+    let messages = kept["threads"][0]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 6);
+    assert!(messages.iter().all(|m| m["text"] == "This part of the conversation used a note that is locked now."), "{kept}");
 }
 
 #[tokio::test]

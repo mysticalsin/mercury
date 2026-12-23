@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{FILE, Result, STILL_LOCKED, copies::LOCKED_HERE, digest, folder_of_file, invalid, is_neutral, neutral, sha, stem};
+use super::{FILE, Result, STILL_LOCKED, copies::{LOCKED_HERE, lock_id}, digest, folder_of_file, invalid, is_neutral, neutral, sha, stem};
 use crate::crypto::{is_bound, is_sealed};
 use crate::files::{Reader, list, settings};
 use crate::format::*;
@@ -56,8 +56,9 @@ pub(super) struct Record {
     pub earlier: Vec<TrashItem>,
     /// The temporary file of the note.
     pub note_temp: String,
-    /// The name an unlocked note's file gets back.
+    /// The name an unlocked note's file gets back, and where the file is until then.
     pub stem: Option<String>,
+    pub from: String,
     /// The app's own name for a note that is locked, which its sync forgets.
     pub reference: Option<String>,
 }
@@ -239,7 +240,7 @@ impl WorkspaceVault {
         // The record of an earlier version also has a `stem` for a lock: it is not read for one.
         let to = match (record.unlock, &record.stem) {
             (false, _) if !is_neutral(&note.path, &note.id) => Some(neutral(&note.id)),
-            (true, Some(stem)) if is_neutral(&note.path, &record.before) => Some(safe_filename(stem, "Untitled")),
+            (true, Some(wanted)) if note.path == record.from => Some(safe_filename(wanted, "Untitled")).filter(|wanted| wanted != stem(&note.path)),
             _ => None,
         };
         if let Some(to) = to {
@@ -389,7 +390,7 @@ impl WorkspaceVault {
         let deleted = |item: &TrashItem| format!("a deleted file in .rain/trash/{}", item.id);
         if !note.locked {
             let mut left: Vec<String> = note.attachments.iter().filter(|f| f.name.ends_with(STILL_LOCKED)).map(|f| f.path.clone()).collect();
-            left.extend(around.trash.iter().filter(own).filter(|item| item.title == FILE && self.sealed_file(&item.content())).map(deleted));
+            left.extend(around.trash.iter().filter(own).filter(|item| item.sealed_by_lock()).map(deleted));
             return left;
         }
         let mut left = Vec::new();
@@ -397,7 +398,7 @@ impl WorkspaceVault {
             left.push("part of its encrypted record was removed from its file".to_string());
         } else if note.sealed_meta.is_none() {
             left.push("its title, which an earlier version left in its file (open it with its passphrase to seal it)".to_string());
-        } else if self.names_title(note, stem(&note.path)) {
+        } else if !is_neutral(&note.path, lock_id(note)) && self.names_title(note, stem(&note.path)) {
             left.push(format!("the name of its file, {}", note.path));
         }
         left.extend(note.attachments.iter().filter(|f| self.there(&f.path) && !self.sealed_file(&f.path)).map(|f| f.path.clone()));
@@ -410,8 +411,9 @@ impl WorkspaceVault {
             }
         }
         let unsealed = |item: &&TrashItem| {
-            let readable = self.there(&item.content()) && !self.sealed_file(&item.content());
-            item.title != FILE || readable || self.there(&new_form(item, false)) || self.there(&new_form(item, true))
+            let content = item.content();
+            let there = self.there(&content) || places::is_away(&self.root().join(&content));
+            there && (item.title != FILE || !item.kept_sealed() && !self.sealed_file(&content)) || self.there(&new_form(item, false)) || self.there(&new_form(item, true))
         };
         left.extend(around.trash.iter().filter(own).filter(unsealed).map(deleted));
         left.extend(self.old_texts(note, around).into_iter().map(|dir| format!("older versions in {}/{dir}", versions::FOLDER)));
@@ -454,9 +456,10 @@ impl WorkspaceVault {
         }
         // While the note cannot be read: what an unlock made, or what a lock has to remove.
         let undo = stayed || note.is_none() && record.unlock;
+        let shared = note.as_ref().filter(|_| record.unlock).map(|n| self.files_of_others(&n.path)).unwrap_or_default();
         let mut left: Vec<String> = match undo {
             true => record.made.iter().map(|m| m.path.clone()).filter(|p| self.there(p)).collect(),
-            false => record.gone.iter().map(|p| p.path.clone()).filter(|p| self.there(p)).collect(),
+            false => record.gone.iter().map(|p| p.path.clone()).filter(|p| self.there(p) && !shared.contains(p)).collect(),
         };
         left.extend(record.temps().filter(|t| self.there(t)).cloned());
         if !undo {

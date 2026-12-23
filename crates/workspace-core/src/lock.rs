@@ -175,7 +175,7 @@ impl WorkspaceVault {
         let (written, _) = split_frontmatter(&self.read_text(&plain.path)?);
         let says = |name: &str| Some(crate::slugify(name)).is_some_and(|s| s.len() > 2 && crate::slugify(&plain.id).contains(&s));
         let id = match fm_str(&written, "id") {
-            Some(_) if !says(&plain.title) && !says(stem(&plain.path)) && !self.load_notes().iter().any(|n| n.locked && (n.id == plain.id || lock_id(n) == plain.id)) => plain.id.clone(),
+            Some(_) if !says(&plain.title) && !says(stem(&plain.path)) && !self.load_notes().iter().any(|n| n.path != plain.path && n.locked && (n.id == plain.id || lock_id(n) == plain.id)) => plain.id.clone(),
             _ => new_id("note"),
         };
 
@@ -407,6 +407,7 @@ impl WorkspaceVault {
             before: locked_id,
             after: open_id.clone(),
             note_temp: temp_beside(&note.path),
+            from: note.path.clone(),
             stem: hidden.as_ref().map(|h| h.stem.clone()),
             ..Record::default()
         };
