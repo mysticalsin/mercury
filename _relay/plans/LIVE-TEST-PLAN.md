@@ -3,7 +3,9 @@
 Prove each feature in `/Applications/Mercury.app`, not only in unit tests. Record PASS, FAIL or BLOCKED with evidence (picture, response, file on disk) in `_relay/evidence/RESULTS.md`. Fix a FAIL with a failing test first, rebuild, and repeat that row.
 
 ## Safety
-- Use a separate test vault, never Tony's notes: `open -n --env MERCURY_VAULT="$HOME/Mercury-Test" --env MERCURY_STATE_DIR="$HOME/Mercury-Test-State" /Applications/Mercury.app`. Confirm in Settings, Storage that the test folder is shown before writing anything. Then leave the normal app open for Tony.
+- Use a separate test vault and state folder, never Tony's notes: `open -n --env MERCURY_VAULT="$HOME/Mercury-Test" --env MERCURY_STATE_DIR="$HOME/Mercury-Test-State" /Applications/Mercury.app`. Both are needed: with only the vault, Mercury refuses to open, because the agents and chats would be shared.
+- The test copy has its own single instance, device settings, web storage and ports (47210 to 47219), and may run beside the normal app. It does not offer Open when you log in. Confirm in Settings, Storage that the test folder is shown before writing anything. Then leave the normal app open for Tony.
+- **The Keychain is still shared** (service `dev.rain.mercury`). In the test copy, do not connect, save or disconnect any key or account that the normal app uses until `crates/guard/src/secrets.rs` gives a test copy a service name of its own.
 - All content is invented and labelled "Test".
 - No message, mail, post or push to a real service. No password or key typed by an agent.
 - Real accounts (Google, Microsoft, Slack, Notion, GitHub, Linear) need Tony to sign in. Until then their rows are BLOCKED, and only the local stand-in is proven.
@@ -52,3 +54,19 @@ Prove each feature in `/Applications/Mercury.app`, not only in unit tests. Recor
 
 ## End
 A table of all rows with result and evidence. Say what was not proven. Ask Tony before removing the test vault.
+
+## Mac suspicions
+Not settled by reading the code. Run `/Applications/Mercury.app/Contents/MacOS/mercury-desktop` from Terminal to see its log and any crash text.
+
+| Suspicion | How to check | Fix if it is true |
+|---|---|---|
+| The DMG step of `pnpm tauri build` (it scripts Finder) fails, so `mac-open.sh` stops before installing | Read the end of the build output | Build with `--bundles app`, or set `CI=true` |
+| Dock or notch do not show over a full-screen app, because Mercury keeps its Dock icon (Regular activation policy) | MAC-CHECK step 9 | Accessory policy while the workspace is hidden |
+| Quit from the Dock icon does not ask first (the question is added to the app delegate at run time) | MAC-CHECK step 8; the log says "will not ask first" if adding it failed | Provide the delegate method another way |
+| App Nap delays schedules while Mercury is only in the menu bar and keep-awake is off | Close the window and run A6 for 10 minutes | `NSProcessInfo beginActivity` while work is scheduled or running |
+| The notch is misplaced when the notched screen is not the main display | Make an external display the main one, turn the notch on | Treat `auxiliaryTopLeftArea` as local to its screen |
+| An empty Touch ID reason raises an exception. No control calls it yet | When a control exists | Refuse an empty reason |
+| The microphone is unavailable to the page on `http://127.0.0.1` | MAC-CHECK step 17 | Depends on the error |
+| Escape after Option-Space, and focus staying with the other app when Mercury starts, were fixed by reading only | MAC-CHECK step 14 without clicking first; start Mercury and switch away at once | See `show` in `crates/macos-bridge/src/mac/windows.rs` |
+| Dock badge (now requested with the notification permission) | Allow notifications, then let a task wait for you | An app that already answered has to turn on badges in System Settings |
+

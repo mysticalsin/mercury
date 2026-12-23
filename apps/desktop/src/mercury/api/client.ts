@@ -752,11 +752,8 @@ export const client = {
       method: "POST",
       body: JSON.stringify(cfg),
     }),
-  testMcpTools: () =>
-    apiReq<{ result?: { tools?: { name: string; description: string }[] } }>("/mcp", {
-      method: "POST",
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-    }),
+  // `/mcp` itself only answers assistants that have their own key.
+  mcpTools: () => apiReq<{ tools: { name: string; description: string }[] }>("/api/connect/tools"),
   importNouraZip: (bytes: Uint8Array) =>
     apiReq<{ ok: boolean; report: { imported_files: number; scrubbed_secrets: number } }>(
       "/api/import/noura",

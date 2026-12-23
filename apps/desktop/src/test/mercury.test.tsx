@@ -721,6 +721,7 @@ describe("Mercury section", () => {
         });
       }
       if (url === "/api/connect/status") return makeJsonResponse(MOCK_CONNECT);
+      if (url === "/api/connect/tools") return makeJsonResponse({ tools: [{ name: "ask_mind", description: "" }] });
       if (url === "/api/enterprise/status") return makeJsonResponse(enterpriseState);
       if (url === "/api/enterprise/connect" && method === "POST") {
         enterpriseState = {
@@ -917,7 +918,7 @@ describe("Mercury section", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: /mcp clients/i }));
     expect(await screen.findByText("Claude Desktop")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /test 18 live mcp tools/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Show tools for assistants" }));
     await waitFor(() => {
       expect(screen.getByText(/ask_mind/i)).toBeInTheDocument();
     });
@@ -946,6 +947,13 @@ describe("Mercury section", () => {
   it("opens the tab of Connections that its address names", async () => {
     open("connections/mcp");
     expect(await screen.findByText("Claude Desktop")).toBeInTheDocument();
+  });
+
+  it("lists the tools for assistants without a client key", async () => {
+    open("connections/mcp");
+    fireEvent.click(await screen.findByRole("button", { name: "Show tools for assistants" }));
+    expect(await screen.findByText("ask_mind")).toBeInTheDocument();
+    expect(vi.mocked(globalThis.fetch).mock.calls.some(([url]) => url === "/mcp")).toBe(false);
   });
 
   it("keeps the on-device lock and the model in Connections", async () => {

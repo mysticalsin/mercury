@@ -37,7 +37,6 @@ Specification: `docs/rebuild/FOLDERS.md`. Today `vault.rs` writes every note to 
 
 ## Step 4. Gaps to close or state openly
 - Folder choice for connected folders exists only as command line flags (`--brain-folder`, `--save-folder`). The Mac app needs a setting.
-- `skill.save` has no action in `crew-core`. Check the reference and port it if the interface calls it.
 - Not ported: pictures of PDF pages, text recognition in PDFs, reading GIF pictures. Refused in plain words today.
 - With a system proxy the DNS guard is bypassed. An MCP token inside an address path is stored as plain text. A crash can leave `.mercury-<job>.part`.
 - Large modules to consider after Step 3: `app-directory/src/connections.rs`, `local-brain-server/src/oauth.rs`, `workspace-core/src/hindsight.rs`. Split only what is tangled.

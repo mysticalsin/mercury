@@ -15,10 +15,11 @@ Finish everything remaining on Mercury. Done when: open branches merged and revi
 
 - Detailed steps: `_relay/plans/FINISH-PLAN.md`
 - Live test: `_relay/plans/LIVE-TEST-PLAN.md`
+- What is still missing, as tickets with owners: `_relay/plans/REMAINING-WORK.md`. Audit: `_relay/evidence/ACCEPTANCE-MAP.md` (27 of 209 checks proven, 69 missing)
 - Rules for coding agents: `_relay/plans/AGENT-BRIEF.md`
 
 ## Who may write
-Claude Code session `928f5ae3` is working here, with agents in `target/swarm/web`, `vault` and `secrets`. Four more audit the interface, the Mac code, the acceptance list and MCP, and write only in `_relay/evidence` and `_relay/tools`. Until `status` says `handed-over`, or Tony tells you that Claude is out, only read and review. When you take over: check that no `cargo` or agent process writes in the worktree, read `git status` in all four trees, write a new baton with your name, then start.
+Claude Code session `928f5ae3` is working here, with agents in `target/swarm/web`, `vault`, `secrets`, `apps`, `meet` and `polish`, and one that fixes the Mac code in this tree (`src-tauri`, `macos-bridge`). Tickets without an owner in `REMAINING-WORK.md` are free: Tony can give them to you now, in your own clone or worktree. Until `status` says `handed-over`, or Tony tells you that Claude is out, only read and review. When you take over: check that no `cargo` or agent process writes in the worktree, read `git status` in all four trees, write a new baton with your name, then start.
 
 ## Current state
 - Python app's features ported to Rust, except websites, browsing, updates and imports, which are in `target/swarm/web`.
