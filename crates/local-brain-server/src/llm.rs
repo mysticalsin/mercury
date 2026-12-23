@@ -50,7 +50,8 @@ pub fn open_registry(root: &Path) -> Result<Registry, String> {
 /// would be started, each time the settings are opened.
 pub async fn probe_local_llms(registry: &Registry) -> Vec<LlmProviderProbe> {
     let mut out = Vec::new();
-    for provider in registry.list() {
+    // A server at another address is not on this computer, so this check does not contact it.
+    for provider in registry.list().into_iter().filter(|provider| provider.on_device) {
         let Some((id, _)) = KINDS[..2].iter().find(|(_, kind)| *kind == provider.kind) else { continue };
         let Some(status) = registry.status(&provider.id).await else { continue };
         out.push(LlmProviderProbe {

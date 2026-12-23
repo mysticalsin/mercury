@@ -105,6 +105,8 @@ impl Flags {
         save_folders.dedup();
         Ok(Config {
             models: RwLock::new(models()),
+            offers: Default::default(),
+            stopped: Default::default(),
             sites: origins(&self.site_origin)?,
             agent_origins: origins(&self.agent_origin)?,
             tool_urls: self.tool_url.iter().map(|url| Ok(endpoint(url)?.into())).collect::<Result<_>>()?,
@@ -244,7 +246,7 @@ impl Mercury {
         let background = state.as_ref().map(|state| {
             let background = state.start(providers.clone());
             let store = state.store.clone();
-            let _ = state.providers.set(providers.clone());
+            state.use_models(providers.clone());
             tokio::spawn(async move { providers.refresh(&store.config).await });
             background
         });

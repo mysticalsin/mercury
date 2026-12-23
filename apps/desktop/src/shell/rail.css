@@ -158,3 +158,5 @@
 .browser .address label {min-width:0}
 .browser-request .source-url {overflow-wrap:anywhere;color:var(--muted)}
 .reading-progress .btn {max-width:100%}
+.model-picker .models-foot {padding:8px 4px 0}
+.model-picker .model-depth {display:flex;align-items:center;gap:8px;padding:2px 8px 6px 28px;font-size:.86rem;color:var(--muted)}

@@ -17,6 +17,7 @@ mod hover;
 mod http;
 mod launch;
 mod local_sessions;
+mod model_setup;
 mod money;
 mod policy;
 mod refusals;

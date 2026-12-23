@@ -2,9 +2,11 @@
 
 use std::sync::Arc;
 
+use agent_engine::registry::State;
 use agent_engine::{EngineError, Provider, Registry};
 use crew_core::model_run::Models;
 use crew_core::{Config, model_status};
+use crew_core::model_status::Offer;
 
 /// The providers of the open vault, and which vault that is.
 type Open = dyn Fn() -> Result<(Option<String>, Arc<Registry>), String> + Send + Sync;
@@ -21,13 +23,21 @@ impl Providers {
         if super::launch::named_models().is_some() {
             return false;
         }
-        let found = match (self.0)() {
-            Ok((_, registry)) => registry.models().await,
+        let (statuses, providers) = match (self.0)() {
+            Ok((_, registry)) => (registry.statuses().await, registry.list()),
             Err(error) => {
                 tracing::error!("model providers: {error}");
                 return true;
             }
         };
+        let stopped = statuses.iter().filter(|status| matches!(status.state, State::WrongKey | State::SignedOut | State::Limited));
+        *config.stopped.write().expect("stopped lock") = stopped.map(|status| status.name.clone()).collect();
+        let found: Vec<_> = statuses.into_iter().flat_map(|status| status.models).collect();
+        let offers = found.iter().filter_map(|model| {
+            let provider = providers.iter().find(|provider| provider.name == model.provider)?;
+            Some((model.label.clone(), Offer::new(model, provider)))
+        });
+        *config.offers.write().expect("offers lock") = offers.collect();
         let labels = std::iter::once(model_status::LOCAL.to_string()).chain(found.into_iter().map(|model| model.label));
         *config.models.write().expect("models lock") = labels.collect();
         true
@@ -35,6 +45,22 @@ impl Providers {
 }
 
 impl Providers {
+    /// The providers of the open vault.
+    pub fn registry(&self) -> Result<Arc<Registry>, String> {
+        (self.0)().map(|(_, registry)| registry)
+    }
+
+    /// Brings what each model says about its plan up to date. Nothing is asked of any provider.
+    pub fn refresh_limits(&self, config: &Config) {
+        let Ok(registry) = self.registry() else { return };
+        let providers = registry.list();
+        for offer in config.offers.write().expect("offers lock").values_mut() {
+            if let Some(provider) = providers.iter().find(|provider| provider.name == offer.provider) {
+                offer.windows.clone_from(&provider.health.windows);
+            }
+        }
+    }
+
     fn lookup(&self, label: &str, vault: Option<&str>) -> Result<Arc<dyn Provider>, EngineError> {
         let refused = |message: &str| EngineError::Provider {
             provider: "Mercury".into(),

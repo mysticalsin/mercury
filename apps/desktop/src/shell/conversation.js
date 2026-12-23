@@ -1,5 +1,6 @@
 import {liveReply,replying} from './live.js'
 import {invoiceCard,invoiceReference,invoiceCanRetry} from './invoices.js'
+import {stopCard,ring,limitLines,usedUpNote} from './model-card.js'
 import {roomLink} from './room-review.js'
 import {assign,roomTaskCard} from './room-tasks.js'
 import {taskCard} from './todos.js'
@@ -225,7 +226,7 @@ function runCard(j,kind) {
     ${browseProgress(j)}
     ${waitingToGo(j)}${commandCards(j)}
     ${j.status==='waiting'?requestCard(j):''}
-    ${response}
+    ${j.blocked?stopCard(j):response}
     ${invoiceCard(j,compact)}${invoiceReference(j)}
     ${deferred(j)?button('Restore draft','restore-decision',j.id+'|'+j.version,'btn'):''}
     ${plan?'':planLink(j,compact)}
@@ -236,7 +237,7 @@ function runCard(j,kind) {
       ${canReply?button('Thread','job-thread',j.id,'quiet'):''}
       ${j.status==='completed' && canReply && !j.todo && !j.inboxReport && !j.roomRequest && !j.roomLink && !j.toolCall && !j.pageTarget && !j.folderTarget && !['remember','email','correct','forget'].includes(j.proposal?.tool)?button('Hand off','handoff',j.id,'quiet'):''}
       ${j.status==='waiting' && mine(j)?button('Stop','stop',j.id,'quiet'):''}
-      ${!deferred(j) && !j.unconfirmed && !j.replacedBy && invoiceCanRetry(j) && ['failed','denied','cancelled'].includes(j.status) && mine(j)?
+      ${!j.blocked && !deferred(j) && !j.unconfirmed && !j.replacedBy && invoiceCanRetry(j) && ['failed','denied','cancelled'].includes(j.status) && mine(j)?
         (j.toolCall&&get(j.toolCall.id)?.version!==j.toolCall.version?button('Review connections','go','settings/connections','quiet'):
           button(icon('RefreshCw',13)+' Retry','retry-job',j.id,'btn')):''}
       ${j.replacedBy && get(j.replacedBy)?button(j.invoiceRequest&&get(j.replacedBy).invoiceReport?'Latest invoice review':'Replacement request','job',j.replacedBy,'btn'):''}
@@ -271,7 +272,8 @@ function commands(thread) {
   const owner=mine(agent)
   return `${ib('Plus','Add to message','compose-plus',thread.id,'',16)}
     ${button(icon('Shield',14)+h(agent.permission)+icon('ChevronDown',11),'permission',agent.id,'permission-chip',disabled(!owner))}
-    <div class="fill"></div>${button(icon('SquareTerminal',14)+`<span class="clip">${h(thread.model||agent.model)}</span>`+icon('ChevronDown',11),'model','thread|'+thread.id,'model-chip')}
+    <div class="fill"></div>${button(icon('SquareTerminal',14)+`<span class="clip">${h(thread.model||agent.model)}</span>`+ring(thread.model||agent.model)+icon('ChevronDown',11),'model','thread|'+thread.id,'model-chip',
+      limitLines(thread.model||agent.model).length?`data-tip="${h(limitLines(thread.model||agent.model).join('. '))}"`:'')}
     ${voiceButton(thread.id)}`
 }
 export function composer(thread,kind='main'){
@@ -283,6 +285,7 @@ export function composer(thread,kind='main'){
   const chips=[...d.attachments.map(id=>['file',id,get(id)?.name||'Unavailable']),['delegate',d.delegate,get(d.delegate)?.name||'Unavailable agent'],
     ['handoff',d.handoff,'Previous result'],['skill',d.skill,get(d.skill)?.name||d.skill]].filter(([,id])=>id)
   return `<div class="compose-wrap">
+    ${usedUpNote(thread.model||target.model,thread.id)}
     <form class="composer ${kind==='main'?'':'mini'}" data-thread="${thread.id}" data-context="${kind}">
       ${chips.length?`<div class="chips flex wrap">${chips.map(([type,key,name])=>button(h(name)+icon('X',12),'remove-chip',thread.id+'|'+type+'|'+key,'btn')).join('')}</div>`:''}
       <textarea rows="1" maxlength="32000" data-focus="msg-${kind}-${thread.id}" placeholder="${h(hint)}" aria-label="${h(hint)}">${h(d.text)}</textarea>

@@ -105,7 +105,8 @@ export function shouldNotify(job){
   const level=s.ws.member.notifyAgents[job.agent||job.lead] || s.ws.personal.notify
   if(job.parentJob||paused()||level==='Nothing')return false
   if(needsAction(job))return true
-  if(!mine(job))return false
+  // A schedule that stopped for the same reason as last time was already announced.
+  if(!mine(job)||job.blocked?.repeat)return false
   if(job.schedule){
     const schedule=get(job.schedule)
     if(job.status==='failed')return true
