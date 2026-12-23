@@ -160,6 +160,9 @@ pub struct Tool {
     /// How risky this very call is, where that depends on what it would do. Without it, the
     /// definition's risk. A call weighed as one that may run alone needs no yes for its [`Exact`].
     pub weigh: Option<Weigh>,
+    /// Only fills the card of the request. It runs without a question, one after another in the order
+    /// the model gave, and counts as having changed nothing.
+    pub drafts: bool,
 }
 
 pub type Weigh = Arc<dyn Fn(&Ctx, &Entry, &Value) -> Risk + Send + Sync>;
@@ -198,6 +201,7 @@ impl Tool {
             outside: true,
             exact: None,
             weigh: None,
+            drafts: false,
         }
     }
 }
@@ -281,6 +285,7 @@ pub static MODULES: &[&Module] = &[
     &crate::plans::MODULE,
     &crate::agent_run::MODULE,
     &crate::agent_tools::MODULE,
+    &crate::lead::MODULE,
     &crate::apps::MODULE,
     &crate::agents::MODULE,
     &crate::agent_imports::MODULE,

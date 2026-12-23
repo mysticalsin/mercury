@@ -1,5 +1,6 @@
 // A job stores the target revision. Render the earlier text directly from
 // the visible record, never a stale copy in an approval or a receipt.
+import {changeCard} from './change-card.js'
 import {roomReview} from './room-review.js'
 import {folderReview} from './save-file.js'
 import {get,action} from './state.js'
@@ -8,6 +9,7 @@ import {h,button,dialog,area,footer,rev} from './ui.js'
 export function review(j){
   if(!j.proposal)return null
   if(j.roomRequest)return roomReview(j)
+  if(j.leadCard)return changeCard(j)
   if(j.followupFor){
     const item=get(j.followupFor)
     if(!item?.available||item.version!==j.followupVersion||item.state!=='open'||item.followup!==j.id)
@@ -38,11 +40,13 @@ export function review(j){
 }
 
 export function confirmRemoval(j,key){
-  const note=get(j.noteTarget.id)
+  const asked=!!j.leadCard // Mercury's card names what goes by id
+  const note=get(asked?j.leadCard.forgets[0]:j.noteTarget.id)
   if(!note||review(j).stale)return
-  dialog('Forget this note?',`<div data-decision="${h(key)}" class="review-target">
-    <strong>${h(note.title)}</strong><p>${h(j.proposal.text)}</p><p>You can’t undo this.</p>
-    </div>`+footer('Forget permanently','Keep note'),
+  const what=asked?`<p class="prewrap" dir="auto">${h(review(j).text)}</p>`:`<strong>${h(note.title)}</strong><p>${h(j.proposal.text)}</p>`
+  dialog(asked?'Forget this memory?':'Forget this note?',`<div data-decision="${h(key)}" class="review-target">
+    ${what}<p>You can’t undo this.</p>
+    </div>`+footer('Forget permanently',asked?'Keep memory':'Keep note'),
     {init:panel=>panel.querySelector('[type=submit]').classList.add('destructive'),submit:async(_,panel)=>{
       panel.querySelector('.review-target').dataset.sending='true'
       try{

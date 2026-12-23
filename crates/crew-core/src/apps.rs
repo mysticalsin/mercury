@@ -588,6 +588,12 @@ impl Hub {
             .collect()
     }
 
+    /// `(id, name, allowed)` of every connection of `owner`, as `agent` stands with it.
+    pub(crate) fn connected(&self, owner: &str, agent: &str) -> Vec<(String, String, bool)> {
+        let all = self.apps.list(owner);
+        all.iter().map(|c| (c.id.clone(), titled(c, &all), self.kept(&c.id).agents.contains(agent))).collect()
+    }
+
     /// The check right before a call: connection, owner, agent and tool switch.
     fn may(&self, owner: &str, agent: &str, id: &str, tool: &str) -> Result<()> {
         let found = self.usable(owner, agent).into_iter().find(|(c, _)| c.id == id);

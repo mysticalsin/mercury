@@ -316,6 +316,10 @@ impl Host {
                 let pin = exact.map(|exact| exact.pin);
                 if shown.outside {
                     computer::outside(ctx, job, pin.as_deref())?;
+                    if !job.has("readOutside") {
+                        job.set("readOutside", true);
+                        ctx.save(job)?;
+                    }
                 }
                 Ok((pin, weight))
             })
@@ -327,7 +331,7 @@ impl Host {
             actor: self.owner.clone(),
             job: self.job.clone(),
             agent,
-            writes: weight != Risk::Read,
+            writes: weight != Risk::Read && !tool.drafts,
             approved,
             pin,
         };
@@ -447,6 +451,9 @@ impl ToolHost for Host {
             let verdict = verdict(job.text("permission"), risk(ctx, job, tool, &input));
             if matches!(verdict, Verdict::Refuse(_)) {
                 return Ok(verdict);
+            }
+            if tool.drafts {
+                return Ok(Verdict::Run);
             }
             match look(ctx, job, tool, &input) {
                 Ok(Some(exact)) if computer::covers(ctx, job, &exact)? => Ok(Verdict::Run),

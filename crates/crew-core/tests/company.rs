@@ -203,7 +203,8 @@ fn every_agent_is_told_the_brief_and_who_it_works_for() {
     let system = told(&c);
     let start = "You are Mercury, ";
     assert!(system.starts_with(start), "{system}");
-    assert!(system.contains("You work for Ada Byron. Their role: Founder. Call them Ada.\n"), "{system}");
+    let person = "You work for Ada Byron. Their role: Founder. Use it to judge what needs them now and what can wait. Call them Ada.\n";
+    assert!(system.contains(person), "{system}");
     assert!(system.contains(&format!("{}\nName: Fern Ledger\n", company::HEADING)), "{system}");
     assert!(system.contains("Tone of voice: Never use exclamation marks."), "{system}");
     assert!(!system.contains("private diary"), "{system}");

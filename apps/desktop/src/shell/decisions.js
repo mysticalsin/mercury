@@ -39,7 +39,8 @@ export function requestCard(j,full=false,queue=false) {
   const prompt=mail?'<small>This saves a private .eml draft and sends nothing.</small>':c?`<p class="muted">${h(j.agentName)} · ${j.room?'Room':'Private'} · ${h(j.modelCall?c.name:change?.operation||'Local '+c.tool)}</p>`:''
   const until=j.askUntil?`<small>Expires ${date(j.askUntil)} · ${clock(j.askUntil)}</small>`:''
   const decline=button(queue?'Dismiss':'No','deny',key,'quiet','aria-keyshortcuts="Escape"')
-  const buttons=change?.stale?decline:decline+
+  const other=change?.redirect?button('Change something','request-redirect',key,'btn'):''
+  const buttons=change?.stale?decline+other:decline+other+
     (c&&!j.toolCall&&!j.modelCall&&!change?.locked?button('Edit','edit-request',key,'btn'):'')+
     (text?button(mail?'Show whole draft':'Show all','show-request',key,'primary','hidden')+
           (c?.chat?button('Allow in this chat','approve-chat',key,'btn','data-also disabled'):'')+
@@ -189,7 +190,7 @@ on('request-permission',key=>{
     ${button('Manage automatic saves','go','settings/privacy','btn')}`,{form:false})
 })
 on('request-redirect',(key,el)=>{
-  const j=current(key),card=el.origin
+  const j=current(key),card=el.origin || el.closest('.request')
   if(!j || !card?.isConnected)return
   const buttons=$('[data-answers]',card)
   buttons.hidden=true
@@ -214,7 +215,7 @@ on('cancel-redirect',(_,el)=>{
   if(s.filters.redirect?.box===$('.new-request',card))delete s.filters.redirect
   $('.new-request',card).remove()
   $('[data-answers]',card).hidden=false
-  $('[data-cmd="request-menu"]',card).focus()
+  $('[data-cmd="request-menu"]',card)?.focus()
 })
 on('send-redirect',async (key,el)=>{
   const j=current(key),card=el.closest('.request')

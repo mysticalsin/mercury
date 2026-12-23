@@ -219,6 +219,8 @@ pub struct Submit {
     pub retry: String,
     pub schedule: String,
     pub child_of: String,
+    /// Sent on the person's behalf in words they never wrote, so it never becomes a room's goal.
+    pub aside: bool,
 }
 
 /// Everyone and everything a job may currently use.
@@ -376,7 +378,7 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
     job.set("fileVersions", versions(&files));
     if let Some(room) = &mut room {
         let top = options.child_of.is_empty();
-        if !room.has("goal") && top && thread.text("type") == "main" {
+        if !room.has("goal") && top && !options.aside && thread.text("type") == "main" {
             room.set("goal", clip(&send.prompt, 4000));
             ctx.save_with_history(room)?;
         }

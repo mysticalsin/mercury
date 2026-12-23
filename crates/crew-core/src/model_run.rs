@@ -85,13 +85,14 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
     let (agent, room) = (&scope.agent, scope.room.as_ref());
     let system: Vec<String> = [
         format!("You are {}, {}.", agent.text("name"), agent.text("title")),
-        person(ctx)?,
+        person(ctx, job, room)?,
         company::brief(ctx, agent)?,
         agent.text("purpose").into(),
         agent.text("instructions").into(),
         agent.text("rules").into(),
         room.map_or("", |r| r.text("rules")).into(),
         skill.into(),
+        crate::lead::revising(ctx, job),
     ]
     .into_iter()
     .filter(|part| !part.is_empty())
@@ -181,8 +182,12 @@ pub(crate) fn ask(
     Ok(Next::Model(Box::new(Ask { model, system, tools, effort, max_tokens, transcript, decision, approved: None, vault, pictures })))
 }
 
-/// Who the agent works for, in the words that person gave. A name nobody chose is left out.
-fn person(ctx: &Ctx) -> Result<String> {
+/// Who the agent works for, in the words that person gave. A name nobody chose is left out, and in a
+/// shared room nobody is named, because the agent works for everyone there.
+fn person(ctx: &Ctx, job: &Entry, room: Option<&Entry>) -> Result<String> {
+    if job.owner != ctx.actor || room.is_some_and(|room| room.has("shared")) {
+        return Ok(String::new());
+    }
     let mine = settings::personal(ctx)?;
     let text = |key: &str| mine.get(key).and_then(Value::as_str).unwrap_or("").trim();
     let made_up = ctx.actor.split('@').next().unwrap_or("");
@@ -193,7 +198,7 @@ fn person(ctx: &Ctx) -> Result<String> {
         said = format!("You work for {name}.");
     }
     if !role.is_empty() {
-        said = format!("{said} Their role: {role}.");
+        said = format!("{said} Their role: {role}. Use it to judge what needs them now and what can wait.");
     }
     if !called.is_empty() {
         said = format!("{said} Call them {called}.");
@@ -517,10 +522,13 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
             return Err(Error::new(422, "The model declined to answer this request."));
         }
         Outcome::Failed(EngineError::Provider { .. } | EngineError::Limit { .. })
-            if matches!(last, Some(Last { stop: Stop::End | Stop::MaxTokens, text: false, .. })) =>
+            if matches!(last, Some(Last { stop: Stop::End | Stop::MaxTokens, text: false, .. })) && !job.has("leadCalls") =>
         {
             return Err(Error::new(422, "The model returned an empty reply. Retry or choose another model."));
         }
+        // Some models say nothing after filling a card.
+        Outcome::Failed(EngineError::Provider { .. } | EngineError::Limit { .. })
+            if matches!(last, Some(Last { stop: Stop::End, text: false, .. })) => String::new(),
         Outcome::Failed(error) => {
             let Some(mut blocked) = blocked(&error) else { return Err(Error::new(502, error.to_string())) };
             // A refused key or a lost sign-in is reported once, and so is whatever stops a schedule.
@@ -545,6 +553,7 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
         job.set("cut", true);
     }
     match hooks(job).iter().find_map(|h| h.reply) {
+        _ if job.has("leadCalls") => crate::lead::card(ctx, job, &reply)?,
         Some(used) => used(ctx, job, &reply)?,
         None => jobs::finish(ctx, job, "completed", &reply)?,
     }

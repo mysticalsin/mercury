@@ -508,3 +508,17 @@ fn a_switch_off_while_a_change_runs_says_that_its_outcome_is_unknown() {
     let (content, error) = s.result();
     assert!(error && content.contains("outcome is unknown"), "{content}");
 }
+
+#[test]
+fn asking_cannot_connect_an_app_to_a_teammates_agent() {
+    let s = setup();
+    s.c.join();
+    let (theirs, _) = s.c.hire("Helper", json!({"model": FIXTURE, "shared": true}));
+    s.c.sql("UPDATE entries SET owner=? WHERE id=?", [OTHER, &theirs.id]);
+    let change = uses("change_agent", json!({"agent": "Helper", "apps": ["Acme Desk"]}));
+    s.c.script.replies.lock().unwrap().extend([change, Reply::Text("Done.")]);
+    let job = s.c.settle(&s.c.send("Let Helper use Acme Desk"));
+    assert_eq!(job.text("status"), "completed");
+    let (result, _) = s.result();
+    assert!(result.contains("You can connect apps only to your own agents."), "{result}");
+}
