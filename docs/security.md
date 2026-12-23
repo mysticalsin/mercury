@@ -65,13 +65,20 @@ checked for instructions before a model sees it. That check can miss things, so 
 
 ## Files an agent may change
 
-**Agents cannot run commands, scripts or `git` in this version.** No setting turns it on.
+**Agents cannot run commands, scripts or `git` in this version.** No setting turns it on. Mercury has no command tool
+of its own for them, but a program you connect runs with your full rights and can do whatever its tools offer,
+outside the file rules below.
 
 An agent changes files only after a person ticks "Change files on this Mac" for it, and asks before every change.
 The card shows the file, the reason and the lines that go and come. Mercury refuses hidden files, Git data, shell
 profiles, editor settings, login items and other files that run by themselves, password stores, its own data, and
 files directly in the home folder, in its settings folders or in system folders. It does not write through links.
-The old version is kept for "Undo change". The full rules are in [CONTRACTS.md](rebuild/CONTRACTS.md).
+It also refuses what your shell and Git profiles link to and folders that hold Git data under another name. It cannot
+know about your own hook folders or other scripts that something else runs, so read the card.
+
+The old version is kept for "Undo change", readable by your user only. It is removed once it is used, once the change
+is older than you keep the record of actions, or with the account. The full rules are in
+[CONTRACTS.md](rebuild/CONTRACTS.md).
 
 ## Hover
 
@@ -117,7 +124,7 @@ for the two folders above. Keychain items are not in a copy of those folders.
 
 - A note: delete it, then "Delete for good" in the trash.
 - The account: Settings, Privacy, "Delete account". It removes the profile, private chats, files and agents from the
-  database and its backups, erases Hover's data and disconnects the apps under Settings, Connections. It does **not**
+  database and its backups, erases Hover's data, forgets the folders and tool addresses chosen for agents and disconnects the apps under Settings, Connections. It does **not**
   remove the notes folder, downloaded copies, recordings, logs, account sign-ins made under Mercury mind, Connections
   (disconnect those there first) or anything at an outside service.
 - Everything: turn off "open at login", quit Mercury, then delete the app, the notes folder,

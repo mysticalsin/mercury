@@ -32,7 +32,8 @@ they change anything.
 - **Brain:** what agents may know. **Artifacts:** what they made. **Marketplace:** more agents.
 - **Mercury mind:** your notes, meetings, tasks, mind graph, automations and connections.
 - **Approvals:** when an agent wants to change or send something, read the card. It shows exactly what will
-  happen. Say no if you are unsure. File changes and sends wait 5 seconds with Undo. Agents do not run commands.
+  happen. Say no if you are unsure. File changes and sends wait 5 seconds with Undo. Agents do not run commands. A
+  program you connect is different: it runs with your full rights and can do whatever its tools offer.
 - **Something broke:** press the bug button. "Save diagnostics" makes a zip on your Mac to give to IT. Nothing is
   sent by itself.
 

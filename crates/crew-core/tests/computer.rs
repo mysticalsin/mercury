@@ -925,3 +925,109 @@ fn hidden_files_git_data_and_what_runs_by_itself_are_never_changed() {
     let job = d.ask(("change_file", json!({"path": d.folder().join(".gitignore"), "text": "x", "why": "To test"})));
     assert!(waits(&job), "an ignore file is ordinary: {}", d.told());
 }
+
+#[test]
+fn work_handed_over_asks_even_when_a_rule_says_always() {
+    let d = Desk::new("Just do it");
+    let job = d.ask(d.command(&["./build.sh"]));
+    let done = d.approve(&job, "always");
+    assert_eq!(d.ran(), 1);
+    d.script_model(vec![d.command(&["./build.sh"])]);
+    let handed = d.wait(&d.c.send_with("Carry on", json!({"handoff": done.id})));
+    assert!(waits(&handed) && d.ran() == 1, "{}", d.told());
+    assert_eq!((&handed.get("proposal")["always"], &handed.get("proposal")["chat"]), (&json!(false), &json!(false)));
+}
+
+/// A file of two lines that the agent has just changed.
+fn changed() -> (Desk, PathBuf, String) {
+    let d = Desk::new("Ask me first");
+    let notes = d.folder().join("notes.txt");
+    fs::write(&notes, "old").unwrap();
+    let job = d.ask(("change_file", json!({"path": notes, "text": "new", "why": "To test"})));
+    d.approve(&job, "approve");
+    let id = d.c.items("change")[0].id.clone();
+    (d, notes, id)
+}
+
+/// The statements that make the next commit fail after a change row was updated.
+fn commits_fail(d: &Desk) {
+    d.c.sql("CREATE TABLE wanted(id INTEGER PRIMARY KEY)", []);
+    d.c.sql("CREATE TABLE late(id INTEGER REFERENCES wanted(id) DEFERRABLE INITIALLY DEFERRED)", []);
+    d.c.sql("CREATE TRIGGER late AFTER UPDATE ON entries WHEN NEW.kind='change' BEGIN INSERT INTO late VALUES(1); END", []);
+}
+
+#[test]
+fn an_undo_whose_commit_fails_can_be_asked_for_again() {
+    let (d, notes, id) = changed();
+    commits_fail(&d);
+    assert!(d.c.act("change.undo", json!({"id": id})).is_err());
+    d.c.sql("DROP TRIGGER late", []);
+    d.c.act("change.undo", json!({"id": id})).unwrap();
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "old");
+    assert_eq!(d.c.items("change")[0].text("status"), "undone");
+}
+
+#[test]
+fn a_change_is_on_record_before_the_file_is_written() {
+    let mut d = Desk::new("Ask me first");
+    let notes = d.folder().join("notes.txt");
+    fs::write(&notes, "old").unwrap();
+    // Neither marking it done nor taking the row away works, so what was saved first is what stays.
+    d.c.sql("CREATE TRIGGER no_done BEFORE UPDATE ON entries WHEN OLD.kind='change' BEGIN SELECT RAISE(ABORT,'no'); END", []);
+    d.c.sql("CREATE TRIGGER no_drop BEFORE DELETE ON entries WHEN OLD.kind='change' BEGIN SELECT RAISE(ABORT,'no'); END", []);
+    let job = d.ask(("change_file", json!({"path": notes, "text": "new", "why": "To test"})));
+    d.approve(&job, "approve");
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "old", "{}", d.told());
+    let rows = d.c.items("change");
+    assert_eq!((rows.len(), rows[0].text("status")), (1, "writing"));
+    d.c.sql("DROP TRIGGER no_done", []);
+    d.c.sql("DROP TRIGGER no_drop", []);
+    d.c.restart();
+    d.c.tick();
+    assert!(d.c.items("change").is_empty(), "nothing was changed, so nothing is kept");
+}
+
+#[test]
+fn a_change_cut_off_by_a_quit_is_settled_at_the_next_start() {
+    let (mut d, notes, id) = changed();
+    // As a quit between the write and the commit leaves it.
+    d.c.sql("UPDATE entries SET data=json_set(data,'$.status','writing') WHERE id=?1", [&id]);
+    d.c.restart();
+    d.c.tick();
+    assert_eq!(d.c.items("change")[0].text("status"), "done");
+    d.c.act("change.undo", json!({"id": id})).unwrap();
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "old");
+}
+
+#[test]
+fn old_copies_are_private_and_go_when_nothing_needs_them() {
+    let (d, _, id) = changed();
+    let kept = PathBuf::from(d.c.items("change")[0].text("copy"));
+    assert_eq!(fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
+    let stray = kept.with_file_name("stray");
+    fs::write(&stray, "words").unwrap();
+    let hour = 60 * 60 * 1000;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    d.c.worker.tick(now + 2 * hour).unwrap();
+    assert!(!stray.exists() && kept.exists());
+    // Older than the record is kept.
+    d.c.sql("UPDATE entries SET data=json_set(data,'$.at',1) WHERE id=?1", [&id]);
+    d.c.worker.tick(now + 4 * hour).unwrap();
+    assert!(!kept.exists() && d.c.items("change").is_empty());
+}
+
+#[test]
+fn git_data_without_a_git_name_is_never_changed() {
+    let d = Desk::new("Ask me first");
+    let bare = d.folder().join("repo.git");
+    for folder in ["objects", "refs", "hooks"] {
+        fs::create_dir_all(bare.join(folder)).unwrap();
+    }
+    fs::write(bare.join("HEAD"), "ref: refs/heads/main").unwrap();
+    for name in ["config", "hooks/pre-commit"] {
+        let path = bare.join(name);
+        let job = d.ask(("change_file", json!({"path": path, "text": "x", "why": "To test"})));
+        assert_eq!(job.text("status"), "completed", "{name}: a card was shown");
+        assert!(d.told().contains("never") && !path.exists(), "{name}: {}", d.told());
+    }
+}

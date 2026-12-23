@@ -27,7 +27,7 @@ pub static MODULE: Module = Module {
 };
 
 const UNRECORDED: &str = "Mercury could not write this into the record of actions, so it was not done.";
-const DAY: i64 = 24 * 60 * 60 * 1000;
+pub(crate) const DAY: i64 = 24 * 60 * 60 * 1000;
 /// How long rows stay unless the person chooses otherwise.
 pub const KEPT_DAYS: i64 = 365;
 /// Says which database holds the record of a vault. Kept in the vault's state folder.
@@ -512,7 +512,7 @@ pub(crate) fn opened(db: &Connection, restored: bool) -> Result<()> {
     Ok(())
 }
 
-fn days(db: &Connection, person: &str) -> Result<i64> {
+pub(crate) fn days(db: &Connection, person: &str) -> Result<i64> {
     let sql = "SELECT days FROM action_record_keep WHERE person=?";
     Ok(db.query_row(sql, [person], |r| r.get(0)).optional()?.unwrap_or(KEPT_DAYS))
 }

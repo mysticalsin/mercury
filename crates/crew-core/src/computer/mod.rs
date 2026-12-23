@@ -7,9 +7,10 @@ mod look;
 mod place;
 mod process;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use agent_engine::Risk;
@@ -136,57 +137,121 @@ fn note(ctx: &Ctx, job: &Entry, kind: &str, approved: bool, input: &Value) -> Re
     actions::add(ctx, &act)
 }
 
+/// Changes this process is writing right now. Any other row left as "writing" is settled.
+static WRITING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+fn writing() -> std::sync::MutexGuard<'static, HashSet<String>> {
+    WRITING.lock().unwrap_or_else(|held| held.into_inner())
+}
+
+struct Writing(String);
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        writing().remove(&self.0);
+    }
+}
+
+/// The row about the change is saved before the file is touched, so that a changed file is never
+/// without one, and marked done once the file is written.
 async fn change_file(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     let allowed = ctx.pin.clone();
     let approved = ctx.approved;
-    // What was written, until its row is saved.
+    let (pin, asked) = (allowed.clone(), input.clone());
+    let row = ctx
+        .edit(move |ctx, job, _| {
+            let change = look::Change::of(ctx, job, &asked)?;
+            require(pin.as_deref() == Some(change.pin.as_str()), 409, CHANGED)?;
+            permitted(ctx, false, &change.target)?;
+            note(ctx, job, "file change", approved, &asked)?;
+            let copy = keep(&database(ctx)?, change.old.as_deref())?;
+            allow::changed(ctx, &change.target)?;
+            let fields = json!({
+                "job": job.id, "thread": job.text("thread"), "target": change.target, "copy": copy,
+                "after": change.after, "status": "writing", "at": now(),
+            });
+            let row = ctx.create("change", fields, "private")?;
+            writing().insert(row.id.clone());
+            Ok(Writing(row.id))
+        })
+        .await?;
+    // What was written, until its row says so.
     let written = Arc::new(Mutex::new(None));
     let kept = written.clone();
+    let id = row.0.clone();
     let done = ctx
         .edit(move |ctx, job, _| {
             // Looked at again here, right before the write.
             let change = look::Change::of(ctx, job, &input)?;
             require(allowed.as_deref() == Some(change.pin.as_str()), 409, CHANGED)?;
             permitted(ctx, false, &change.target)?;
-            note(ctx, job, "file change", approved, &input)?;
-            let copy = keep(&database(ctx)?, change.old.as_deref())?;
+            let mut row = ctx.own(&id, "change")?;
             change.write()?;
             *kept.lock().unwrap_or_else(|held| held.into_inner()) =
-                Some((change.target.clone(), copy.clone(), change.after.clone()));
-            allow::changed(ctx, &change.target)?;
-            let fields = json!({
-                "job": job.id, "thread": job.text("thread"), "target": change.target, "copy": copy,
-                "after": change.after, "status": "done", "at": now(),
-            });
-            ctx.create("change", fields, "private")?;
+                Some((change.target.clone(), row.text("copy").to_string(), change.after.clone()));
+            row.set("status", "done");
+            ctx.save(&mut row)?;
             Ok(ToolOutput { text: format!("Saved {}.", change.target.display()), ..ToolOutput::default() })
         })
         .await;
-    let unsaved = written.lock().unwrap_or_else(|held| held.into_inner()).take();
-    if done.is_err()
-        && let Some((target, copy, after)) = unsaved
-    {
-        look::undo(&target, &copy, &after).map_err(|why| {
-            let kept = if copy.is_empty() { String::new() } else { format!(" The old words are in {copy}.") };
-            Error::new(500, format!("{} was changed but could not be recorded or put back. {why}{kept}", target.display()))
-        })?;
-        let _ = std::fs::remove_file(copy);
+    if done.is_ok() {
+        return done;
     }
-    done
+    let unsaved = written.lock().unwrap_or_else(|held| held.into_inner()).take();
+    let stuck = unsaved.and_then(|(target, copy, after)| {
+        let why = look::undo(&target, &copy, &after).err()?;
+        let kept = if copy.is_empty() { String::new() } else { format!(" The old words are in {copy}.") };
+        let told = format!("{} was changed but could not be recorded or put back. {why}{kept}", target.display());
+        Some(Error::new(500, told))
+    });
+    let (store, workspace, actor) = (ctx.store.clone(), ctx.workspace.clone(), ctx.actor.clone());
+    let (id, changed) = (row.0.clone(), stuck.is_some());
+    let dropped = tokio::task::spawn_blocking(move || {
+        store.edit(&workspace, &actor, |ctx| {
+            let row = ctx.own(&id, "change")?;
+            if changed { settle(ctx, row) } else { ctx.delete(&row) }
+        })
+    })
+    .await;
+    if !matches!(dropped, Ok(Ok(()))) {
+        // The next tick settles it.
+        tracing::warn!("a file change that was not made is still on record");
+    }
+    stuck.map_or(done, Err)
 }
 
-/// Puts the old words aside, out of any command's reach, so that the change can be undone.
+/// Says what became of a change that was cut off. A file that still holds what it held before was
+/// not changed. Anything else keeps its row, and with it the old words.
+fn settle(ctx: &Ctx, mut row: Entry) -> Result<()> {
+    if look::untouched(Path::new(row.text("target")), row.text("copy")) {
+        return ctx.delete(&row);
+    }
+    row.set("status", "done");
+    ctx.save(&mut row)
+}
+
+/// Puts the old words aside, out of any command's reach, so that the change can be undone. Only the
+/// person can read them.
 fn keep(database: &str, old: Option<&[u8]>) -> Result<String> {
     let Some(old) = old else { return Ok(String::new()) };
-    let folder = Path::new(database).parent().unwrap_or(Path::new(".")).join("replaced");
+    let folder = replaced(database);
     let file = folder.join(uid());
+    let mut new = std::fs::OpenOptions::new();
+    new.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
     std::fs::create_dir_all(&folder)
-        .and_then(|()| std::fs::write(&file, old))
+        .and_then(|()| new.open(&file)?.write_all(old))
         .map_err(|_| Error::new(500, "The old file could not be kept, so nothing was changed."))?;
     Ok(file.display().to_string())
 }
 
-/// Puts back what a change replaced, unless the file was changed again since.
+fn replaced(database: &str) -> std::path::PathBuf {
+    Path::new(database).parent().unwrap_or(Path::new(".")).join("replaced")
+}
+
+/// Puts back what a change replaced, unless the file was changed again since. Asking twice is safe:
+/// a file that is already as it was is only recorded as put back.
 fn undo_change(ctx: &Ctx, data: Value) -> Result<Value> {
     let p: Target = parse(data)?;
     require(ctx.actor == ctx.config.user, 403, "Files are changed for the person at this computer only.")?;
@@ -198,14 +263,69 @@ fn undo_change(ctx: &Ctx, data: Value) -> Result<Value> {
     actions::add(ctx, &act)?;
     let replaced = look::undo(target, change.text("copy"), change.text("after"))?;
     let (path, copy) = (target.to_path_buf(), change.text("copy").to_string());
+    // The old copy stays until a sweep sees this row saved as undone.
     change.set("status", "undone");
     if let Err(error) = allow::changed(ctx, &path).and_then(|()| ctx.save(&mut change)) {
         // Not recorded, so the change stays as the record has it.
-        look::redo(&path, &replaced, &copy)?;
+        if let Some(replaced) = replaced {
+            look::redo(&path, &replaced, &copy)?;
+        }
         return Err(error);
     }
-    let _ = std::fs::remove_file(copy);
     Ok(change.view())
+}
+
+/// Ids, workspaces and owners of the rows a query finds.
+fn rows(db: &Connection, sql: &str) -> Result<Vec<(String, String, String)>> {
+    let mut statement = db.prepare_cached(sql)?;
+    let found = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(found.collect::<rusqlite::Result<_>>()?)
+}
+
+/// How often old copies are looked over, after the first tick of a start.
+const SWEEP: i64 = 60 * 60 * 1000;
+static SWEPT: LazyLock<Mutex<HashMap<String, i64>>> = LazyLock::new(Mutex::default);
+
+/// Removes changes older than the person keeps their record, and every old copy that no change
+/// still needs.
+fn sweep(db: &Connection, config: &Arc<Config>, at: i64) -> Result<()> {
+    let database = db.path().unwrap_or_default();
+    if database.is_empty() {
+        return Ok(());
+    }
+    {
+        let mut swept = SWEPT.lock().unwrap_or_else(|held| held.into_inner());
+        if swept.get(database).is_some_and(|last| at - last < SWEEP) {
+            return Ok(());
+        }
+        swept.insert(database.into(), at);
+    }
+    for (id, workspace, owner) in rows(db, "SELECT id,workspace,owner FROM entries WHERE kind='change'")? {
+        let days = actions::days(db, &owner)?;
+        let Ok(ctx) = Ctx::new(db, &workspace, &owner, config) else { continue };
+        let Some(change) = ctx.load(&id)? else { continue };
+        if days > 0 && change.int("at") < at - days * actions::DAY && !writing().contains(&id) {
+            ctx.delete(&change)?;
+        }
+    }
+    let needed: HashSet<String> = db
+        .prepare_cached(
+            "SELECT json_extract(data,'$.copy') FROM entries WHERE kind='change' \
+             AND json_extract(data,'$.status')!='undone'",
+        )?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let names: HashSet<_> = needed.iter().filter_map(|copy| Path::new(copy).file_name()).collect();
+    for file in std::fs::read_dir(replaced(database)).into_iter().flatten().flatten() {
+        if !names.contains(file.file_name().as_os_str()) {
+            let _ = std::fs::remove_file(file.path());
+            continue;
+        }
+        // Copies kept by an earlier version were readable by others.
+        #[cfg(unix)]
+        let _ = std::fs::set_permissions(file.path(), std::os::unix::fs::PermissionsExt::from_mode(0o600));
+    }
+    Ok(())
 }
 
 async fn run_command(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
@@ -369,15 +489,23 @@ pub(crate) fn forget_restored(db: &Connection) -> Result<()> {
 }
 
 /// Says what became of commands this process is no longer watching, after a quit for example, and
-/// ends those whose record is gone, with its workspace for example.
+/// ends those whose record is gone, with its workspace for example. File changes that were cut off
+/// are settled, and old copies swept.
 fn tick(db: &Connection, config: &Arc<Config>, at: i64) -> Result<()> {
+    let cut_off = "SELECT id,workspace,owner FROM entries WHERE kind='change' AND json_extract(data,'$.status')='writing'";
+    for (id, workspace, owner) in rows(db, cut_off)? {
+        if writing().contains(&id) {
+            continue;
+        }
+        let Ok(ctx) = Ctx::new(db, &workspace, &owner, config) else { continue };
+        if let Some(row) = ctx.load(&id)? {
+            settle(&ctx, row)?;
+        }
+    }
+    sweep(db, config, at)?;
     let sql = "SELECT id,workspace,owner FROM entries WHERE kind='command' AND json_extract(data,'$.status')='running'";
-    let rows = db
-        .prepare_cached(sql)?
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut recorded = HashSet::new();
-    for (id, workspace, owner) in rows {
+    for (id, workspace, owner) in rows(db, sql)? {
         let ctx = Ctx::new(db, &workspace, &owner, config)?;
         let Some(mut command) = ctx.load(&id)? else { continue };
         recorded.insert(command.text("process").to_string());
