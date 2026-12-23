@@ -73,9 +73,12 @@ async function showCheck(){
   const head=check.problems.length?'<strong>This record was changed.</strong>':
     check.unchecked?'<strong>The record could not be fully checked.</strong>':
     check.confirm.length?'<strong>Please confirm.</strong>':
+    check.gaps.length?`<strong>A restore or missing entries are in this record.</strong> ${check.entries} entries checked.`:
     `<strong>Nothing was changed or removed.</strong> ${check.entries} entries checked.`
+  const past=check.gaps.map(gap=>`Entry ${gap.entry}: ${gap.text} Noticed ${when(gap.at)}.`+
+    (gap.by?` Confirmed by ${gap.by} on ${when(gap.confirmed)}.`:''))
   const ask=check.confirm.map(item=>`<p>${h(item.text)} ${button('I have seen this','action-record-confirm',String(item.entry),'quiet')}</p>`).join('')
-  show(`<p>${head}</p>`+check.problems.concat(check.notes).map(text=>`<p>${h(text)}</p>`).join('')+ask)
+  show(`<p>${head}</p>`+check.problems.concat(past,check.notes).map(text=>`<p>${h(text)}</p>`).join('')+ask)
 }
 on('action-record-confirm',async entry=>{
   await api('actions/confirm',{entry:Number(entry)})

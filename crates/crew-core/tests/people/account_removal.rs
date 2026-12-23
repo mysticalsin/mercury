@@ -218,3 +218,24 @@ fn room_task_attribution_is_retired_and_reminders_cancelled() {
     assert!(!serde_json::to_string(&record.view()).unwrap().contains(OTHER));
     assert_eq!(record.items("events")[1]["note"], "Checking.");
 }
+
+#[test]
+fn a_deleted_address_leaves_the_room_proposals_of_others() {
+    let case = Case::new();
+    case.join(OTHER, "member");
+    case.join(ADMIN, "admin");
+    let data = json!({"name": "Editor", "purpose": "Proofread", "scope": "workspace"});
+    let agent = case.entry(&case.act_as(ADMIN, "agent.hire", data));
+    let (_, thread) = case.room(ADMIN, "Studio", &agent, &[OTHER]);
+    let asked = format!("Studio | exclude {OTHER} | goal Write to {OTHER}");
+    let text = format!("Goal · None → Write to {OTHER}\nRemove person · {OTHER}");
+    let proposal = json!({"tool": "change-room", "name": "Studio", "text": text});
+    let job = case.job(ADMIN, &thread, json!({"proposal": proposal, "roomArgument": asked}));
+
+    case.retire(OTHER);
+    let job = case.open(ADMIN, |ctx| ctx.find(&job.id)).unwrap();
+    // The goal is what a person wrote and stays.
+    let expected = format!("Goal · None → Write to {OTHER}\nRemove person · {DELETED}");
+    assert_eq!(job.get("proposal")["text"], expected.as_str());
+    assert_eq!(job.text("roomArgument"), format!("Studio | exclude {DELETED} | goal Write to {OTHER}"));
+}

@@ -227,6 +227,25 @@ fn clean(data: &mut Map<String, Value>, actor: &str) {
     if let Some(reports) = data.get_mut("reports").filter(|reports| **reports == actor) {
         *reports = "".into();
     }
+    // What a change to a room lists and was asked as, which Mercury wrote and not the person.
+    if let Some(Value::String(text)) = data.get_mut("proposal").and_then(|proposal| proposal.get_mut("text")) {
+        let line = |line: &str| match line.split_once(" · ") {
+            Some((what @ ("Add person" | "Remove person"), who)) if who == actor => format!("{what} · {DELETED}"),
+            _ => line.into(),
+        };
+        *text = text.split('\n').map(line).collect::<Vec<_>>().join("\n");
+    }
+    if let Some(Value::String(asked)) = data.get_mut("roomArgument") {
+        let part = |part: &str| match part.trim().split_once(' ') {
+            Some((what, who))
+                if matches!(what.to_lowercase().as_str(), "invite" | "exclude") && who.trim().to_lowercase() == actor =>
+            {
+                format!(" {what} {DELETED} ")
+            }
+            _ => part.into(),
+        };
+        *asked = asked.split('|').map(part).collect::<Vec<_>>().join("|").trim_end().into();
+    }
     for key in ["people", "members"] {
         if let Some(list) = data.get_mut(key).and_then(Value::as_array_mut) {
             list.retain(|address| address != actor);
