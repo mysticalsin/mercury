@@ -739,6 +739,7 @@ impl WorkspaceVault {
             },
         };
         let old_title = note.title.clone();
+        let old_folder = note.folder.clone();
         if let Some(title) = edit.title {
             note.title = title.split_whitespace().collect::<Vec<_>>().join(" ");
         }
@@ -748,8 +749,12 @@ impl WorkspaceVault {
         if let Some(body) = edit.body {
             note.body = scrub_secrets(&body).redacted_text;
         }
-        if let Some(folder) = edit.folder.and_then(clean) {
-            note.folder = folder_name(&folder)?;
+        let target_folder = match edit.folder.and_then(clean) {
+            Some(folder) => Some(folder_name(&folder)?),
+            None => None,
+        };
+        if let Some(ref folder) = target_folder {
+            note.folder = folder.clone();
         }
         note.category = edit.category.and_then(clean).unwrap_or(note.category);
         note.department = edit.department.map_or(note.department, clean);
@@ -760,18 +765,44 @@ impl WorkspaceVault {
         note.source_copy = edit.source_title.map(|title| copy_mark(&note.body, &title)).or(note.source_copy);
         note.updated = edit.updated.unwrap_or(stamp);
         if note.path.is_empty() {
-            note.path = self.free_path("Notes", &note.title, "Untitled");
-        } else if !old_title.is_empty() && old_title != note.title {
-            // Links to the old title keep working.
-            let linked = |n: &&Arc<NoteItem>| n.outgoing_links.iter().any(|l| link_name(l).eq_ignore_ascii_case(&old_title));
-            let used = all!(self.shared.files.lock().expect("vault files"), Note).find(linked).is_some();
-            let title = note.title.clone();
-            note.aliases.retain(|a| !a.eq_ignore_ascii_case(&title));
-            if used && !note.aliases.iter().any(|a| a.eq_ignore_ascii_case(&old_title)) {
-                note.aliases.push(old_title);
+            note.path = crate::places::note_place(&self.root, &note.folder, &note.title, "Untitled", None)?;
+        } else {
+            if let Some(ref folder) = target_folder
+                && *folder != old_folder
+            {
+                // Move the file on disk first (Rule 5), then write updated frontmatter below.
+                self.relocate_note_held(&mut note, folder)?;
+            }
+            if !old_title.is_empty() && old_title != note.title {
+                // Links to the old title keep working.
+                let linked = |n: &&Arc<NoteItem>| n.outgoing_links.iter().any(|l| link_name(l).eq_ignore_ascii_case(&old_title));
+                let used = all!(self.shared.files.lock().expect("vault files"), Note).find(linked).is_some();
+                let title = note.title.clone();
+                note.aliases.retain(|a| !a.eq_ignore_ascii_case(&title));
+                if used && !note.aliases.iter().any(|a| a.eq_ignore_ascii_case(&old_title)) {
+                    note.aliases.push(old_title);
+                }
             }
         }
         self.put_note(&note)
+    }
+
+    /// Moves a note's file into `target_folder` FIRST, forgets its old index/cache entry, and
+    /// updates `note.path` and `note.folder`. Caller holds `self.lock()`.
+    fn relocate_note_held(&self, note: &mut NoteItem, target_folder: &str) -> Result<()> {
+        if note.locked && note.encrypted_blob.is_none() {
+            return invalid("The encrypted text of this note is missing from its file. Mercury leaves the file as it is.");
+        }
+        self.unchanged(&note.path)?;
+        let dest = crate::places::note_place(&self.root, target_folder, &note.title, "Untitled", Some(&note.path))?;
+        if dest != note.path {
+            let old_path = note.path.clone();
+            crate::places::move_note_file(&self.root, &old_path, &dest)?;
+            self.forget(&old_path);
+            note.path = dest;
+        }
+        note.folder = target_folder.to_string();
+        Ok(())
     }
 
     /// Creates or replaces a note's title, text and tags.
@@ -829,10 +860,12 @@ impl WorkspaceVault {
 
     pub fn move_note_folder(&self, id: &str, folder: &str) -> Result<NoteItem> {
         let folder = folder_name(folder)?;
-        self.change_note(id, None, |note| {
-            note.folder = folder;
-            Ok(())
-        })
+        let _lock = self.lock()?;
+        let mut note = self.note(id)?;
+        // Move the file on disk first (Rule 2 & Rule 5), then write updated frontmatter.
+        self.relocate_note_held(&mut note, &folder)?;
+        note.updated = now();
+        self.put_note(&note)
     }
 
     /// Ticks or unticks the checkbox at `place`, counted from the top of the note.
@@ -965,7 +998,7 @@ impl WorkspaceVault {
         note.pushed_to = None;
         note.created = now();
         note.updated = note.created.clone();
-        note.path = self.free_path("Notes", &note.title, "Untitled");
+        note.path = crate::places::note_place(&self.root, &note.folder, &note.title, "Untitled", None)?;
         for file in &mut note.attachments {
             let from = safe_join(&self.root, &file.path)?;
             let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1092,11 +1125,29 @@ impl WorkspaceVault {
         if !self.list_folders().iter().any(|f| inside(f).is_some()) {
             return Err(missing("folder"));
         }
-        for mut note in self.load_notes() {
+        let mut to_move: Vec<(NoteItem, String)> = Vec::new();
+        for note in self.load_notes() {
             if let Some(folder) = inside(&note.folder) {
-                note.folder = folder;
-                self.put_note(&note)?;
+                let normalized = folder_name(&folder)?;
+                if note.locked && note.encrypted_blob.is_none() {
+                    return invalid("The encrypted text of this note is missing from its file. Mercury leaves the file as it is.");
+                }
+                self.unchanged(&note.path)?;
+                let abs = crate::places::ensure_no_symlink_escape(&self.root, &note.path)?;
+                if away(&abs) {
+                    return Err(FormatError::Unavailable(
+                        "A note in this folder is still in the cloud, not on this computer. Download it first before moving the folder.".into(),
+                    ));
+                }
+                to_move.push((note, normalized));
             }
+        }
+        for (mut note, target_folder) in to_move {
+            self.relocate_note_held(&mut note, &target_folder)?;
+            self.put_note(&note)?;
+        }
+        if let Ok(old_dir_rel) = crate::places::dir_rel(from) {
+            let _ = crate::places::prune_empty_dirs(&self.root, &old_dir_rel);
         }
         let mut left: BTreeSet<String> = folders.iter().filter(|f| inside(f).is_none()).cloned().collect();
         if keep {
@@ -1105,6 +1156,51 @@ impl WorkspaceVault {
         }
         self.save_folders(&left)?;
         Ok(self.list_folders())
+    }
+
+    // ---- Tidy folders ----
+
+    /// Previews which existing notes under `Notes/` are not yet in their folder on disk.
+    /// Performs zero writes.
+    pub fn preview_tidy_folders(&self) -> crate::places::TidyPlan {
+        let locations: Vec<crate::places::NoteLocation> = self
+            .load_notes()
+            .into_iter()
+            .filter(|n| n.path.starts_with("Notes/"))
+            .map(|n| crate::places::NoteLocation {
+                id: n.id,
+                path: n.path,
+                folder: n.folder,
+                title: n.title,
+            })
+            .collect();
+        crate::places::plan_tidy(&self.root, &locations)
+    }
+
+    /// Moves all previewed notes into their `Notes/<folder>/<Title>.md` subdirectories without
+    /// overwriting existing files, and updates the in-memory cache and search index.
+    pub fn apply_tidy_folders(&self) -> Result<crate::places::TidyReport> {
+        let _lock = self.lock()?;
+        let plan = self.preview_tidy_folders();
+        let report = crate::places::apply_tidy(&self.root, &plan);
+        for mv in &report.moved {
+            self.forget(&mv.from);
+            let item = self.reload(&mv.to).ok();
+            let _ = self.index_file(&mv.to, item.as_ref());
+        }
+        Ok(report)
+    }
+
+    /// Restores files moved by a previous tidy run that are still where Mercury put them.
+    pub fn undo_tidy_folders(&self, moved: &[crate::places::TidyMove]) -> Result<crate::places::TidyReport> {
+        let _lock = self.lock()?;
+        let report = crate::places::undo_tidy(&self.root, moved);
+        for mv in &report.moved {
+            self.forget(&mv.from);
+            let item = self.reload(&mv.to).ok();
+            let _ = self.index_file(&mv.to, item.as_ref());
+        }
+        Ok(report)
     }
 
     // ---- Links ----
@@ -1347,12 +1443,10 @@ pub(crate) fn due_date(due: &str) -> Option<chrono::NaiveDate> {
 }
 
 fn folder_name(name: &str) -> Result<String> {
-    let parts: Vec<&str> = name.split('/').map(str::trim).filter(|p| !p.is_empty()).collect();
-    let clean = parts.join("/");
-    if clean.is_empty() || clean.len() > 120 || parts.iter().any(|p| p.starts_with('.')) || clean.contains(['\\', '\n', '\r', '\t']) {
+    if name.trim().is_empty() {
         return invalid("Choose a folder name without a leading dot or a backslash.");
     }
-    Ok(clean)
+    crate::places::normalize_folder(name)
 }
 
 /// The titles of locked notes, looked for as whole words.
@@ -1587,11 +1681,16 @@ fn parse_note(rel: &str, stem: &str, raw: &str, times: impl Fn() -> (String, Str
     }
     let place = rel.rsplit_once('/').map_or("Notes", |p| p.0);
     let memory = place == "Memory" || place.starts_with("Memory/");
+    let folder = if memory {
+        fm_str(&fm, "folder").unwrap_or_else(|| place.into())
+    } else {
+        crate::places::folder_from_disk(rel, fm_str(&fm, "folder").as_deref())
+    };
     NoteItem {
         id: fm_str(&fm, "id").unwrap_or_else(|| Some(crate::slugify(stem)).filter(|s| !s.is_empty()).unwrap_or_else(|| version_of(rel.as_bytes()))),
         path: rel.into(),
         title: fm_str(&fm, "title").unwrap_or_else(|| stem.into()),
-        folder: fm_str(&fm, "folder").unwrap_or_else(|| place.into()),
+        folder,
         category: fm_str(&fm, "category").or_else(|| fm_str(&fm, "type")).unwrap_or_else(|| if memory { "memory" } else { "note" }.into()),
         tags,
         aliases: fm_str_list(&fm, "aliases"),

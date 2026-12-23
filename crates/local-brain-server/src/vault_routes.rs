@@ -9,7 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use workspace_core::{CreateMeetingInput, FormatError, MeetingEdit, NoteEdit, SmartFolder, TaskEdit, delete_smart_folder, load_smart_folders, save_smart_folder};
+use workspace_core::{CreateMeetingInput, FormatError, MeetingEdit, NoteEdit, SmartFolder, TaskEdit, TidyMove, delete_smart_folder, load_smart_folders, save_smart_folder};
 
 use crate::agent::hide_locked;
 use crate::reply::{Answer, Fault, Reply, file};
@@ -38,6 +38,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/notes/{id}/attachments", post(add_attachment).layer(DefaultBodyLimit::max(ATTACHMENT_BODY)))
         .route("/api/notes/{id}/attachments/{file}", get(open_attachment).post(open_locked_attachment).delete(delete_attachment))
         .route("/api/folders", get(folders).post(create_folder).patch(rename_folder).delete(delete_folder))
+        .route("/api/vault/tidy", get(preview_tidy).post(apply_tidy))
+        .route("/api/vault/tidy/undo", post(undo_tidy))
         .route("/api/smart-folders", get(smart_folders).post(put_smart_folder))
         .route("/api/smart-folders/{id}", delete(remove_smart_folder))
         .route("/api/tasks", post(save_task))
@@ -274,6 +276,23 @@ async fn rename_folder(State(app): App, Json(folder): Json<Rename>) -> Answer {
 /// The notes inside move up. Nothing is deleted with the folder.
 async fn delete_folder(State(app): App, Query(folder): Query<Folder>) -> Answer {
     app.work(move |v| Ok(Json(json!({ "ok": true, "folders": v.delete_folder(&folder.name)? })))).await
+}
+
+async fn preview_tidy(State(app): App) -> Answer {
+    app.work(|v| Ok(Json(json!({ "ok": true, "plan": v.preview_tidy_folders() })))).await
+}
+
+async fn apply_tidy(State(app): App) -> Answer {
+    app.work(|v| Ok(Json(json!({ "ok": true, "report": v.apply_tidy_folders()? })))).await
+}
+
+#[derive(Deserialize)]
+struct UndoTidy {
+    moved: Vec<TidyMove>,
+}
+
+async fn undo_tidy(State(app): App, Json(body): Json<UndoTidy>) -> Answer {
+    app.work(move |v| Ok(Json(json!({ "ok": true, "report": v.undo_tidy_folders(&body.moved)? })))).await
 }
 
 async fn smart_folders(State(app): App) -> Answer {

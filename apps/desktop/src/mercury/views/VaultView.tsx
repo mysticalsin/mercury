@@ -1,6 +1,6 @@
-import { Download, FolderOpen, RefreshCw, Upload } from "lucide-react";
-import { type ChangeEvent, useState } from "react";
-import { client, type VaultOverview } from "../api/client";
+import { Download, FolderOpen, FolderSync, RefreshCw, RotateCcw, Upload } from "lucide-react";
+import { type ChangeEvent, useEffect, useState } from "react";
+import { client, type TidyPlan, type TidyReport, type VaultOverview } from "../api/client";
 
 interface VaultViewProps {
   overview: VaultOverview;
@@ -13,12 +13,25 @@ const count = (n: number, thing: string) => `${n} ${thing}${n === 1 ? "" : "s"}`
 export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
   const [folder, setFolder] = useState(overview.workspace_path);
   const [busy, setBusy] = useState(false);
+  const [tidyPlan, setTidyPlan] = useState<TidyPlan | null>(null);
+  const [lastTidy, setLastTidy] = useState<TidyReport | null>(null);
+
+  const loadTidyPlan = () =>
+    client
+      .previewTidyFolders()
+      .then((res) => setTidyPlan(res.plan))
+      .catch(() => setTidyPlan(null));
+
+  useEffect(() => {
+    void loadTidyPlan();
+  }, [overview.workspace_path, overview.notes.length]);
 
   const run = async (work: () => Promise<string>, fallback: string) => {
     setBusy(true);
     try {
       const done = await work();
       await onRefresh();
+      await loadTidyPlan();
       say(done);
     } catch (ex) {
       say(ex instanceof Error ? ex.message : fallback);
@@ -30,6 +43,7 @@ export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
     run(async () => {
       const { overview: next } = await client.switchVault(folder.trim());
       setFolder(next.workspace_path);
+      setLastTidy(null);
       return `Using the vault in ${next.workspace_path}`;
     }, "Couldn’t switch the folder.");
   const readAgain = () =>
@@ -47,6 +61,23 @@ export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
     }, "Couldn’t import the file.");
     input.value = "";
   };
+  const applyTidy = () =>
+    run(async () => {
+      const { report } = await client.applyTidyFolders();
+      setLastTidy(report);
+      return `Moved ${count(report.moved.length, "note")}${report.skipped.length ? `, skipped ${report.skipped.length}` : ""}`;
+    }, "Couldn’t tidy folders.");
+  const undoTidy = () => {
+    if (!lastTidy?.moved.length) return;
+    return run(async () => {
+      const { report } = await client.undoTidyFolders(lastTidy.moved);
+      setLastTidy(report.skipped.length ? report : null);
+      return `Restored ${count(report.moved.length, "note")}${report.skipped.length ? `, skipped ${report.skipped.length}` : ""}`;
+    }, "Couldn’t undo tidy folders.");
+  };
+
+  const hasMoves = (tidyPlan?.moves.length ?? 0) > 0;
+  const showTidy = hasMoves || !!lastTidy;
 
   return (
     <div className="lb-page" data-testid="lb-vault-view">
@@ -87,6 +118,64 @@ export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
           </button>
         </div>
       </section>
+      {showTidy ? (
+        <section className="panel-card" data-testid="lb-tidy-folders">
+          <h2 className="panel-title">
+            <FolderSync size={15} /> Tidy folders
+          </h2>
+          {hasMoves && tidyPlan ? (
+            <>
+              <p style={{ margin: 0, color: "var(--ink-muted)" }}>
+                {count(tidyPlan.moves.length, "note")} would move into subfolders matching their folders in
+                Mercury. Links, search, attachments and versions keep working.
+              </p>
+              <ul className="item-list">
+                {tidyPlan.moves.map((mv) => (
+                  <li key={mv.noteId} className="item-row">
+                    <div>
+                      <strong>{mv.title}</strong>
+                      <div style={{ color: "var(--ink-muted)", fontSize: "12px" }}>
+                        <code>{mv.from}</code> → <code>{mv.to}</code>
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button type="button" className="btn primary sm" disabled={busy} onClick={() => void applyTidy()}>
+                  Move files
+                </button>
+              </div>
+            </>
+          ) : null}
+          {lastTidy ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <p style={{ margin: 0, color: "var(--ink-muted)" }}>
+                Moved {count(lastTidy.moved.length, "file")}.
+                {lastTidy.skipped.length ? ` Skipped ${count(lastTidy.skipped.length, "file")}.` : ""}
+              </p>
+              {lastTidy.skipped.length ? (
+                <ul className="item-list">
+                  {lastTidy.skipped.map((sk) => (
+                    <li key={sk.noteId} className="item-row">
+                      <span>
+                        <code>{sk.path}</code> — {sk.reason}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {lastTidy.moved.length ? (
+                <div>
+                  <button type="button" className="btn sm" disabled={busy} onClick={() => void undoTidy()}>
+                    <RotateCcw size={13} /> Undo
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
       <section className="panel-card">
         <h2 className="panel-title">Import and export</h2>
         <p style={{ margin: 0, color: "var(--ink-muted)" }}>

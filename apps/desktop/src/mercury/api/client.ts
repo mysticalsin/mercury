@@ -762,6 +762,14 @@ export const client = {
       "/api/import/noura",
       { method: "POST", headers: { "Content-Type": "application/zip" }, body: bytes as BodyInit },
     ),
+  previewTidyFolders: () => apiReq<{ ok: boolean; plan: TidyPlan }>("/api/vault/tidy"),
+  applyTidyFolders: () =>
+    apiReq<{ ok: boolean; report: TidyReport }>("/api/vault/tidy", { method: "POST" }),
+  undoTidyFolders: (moved: TidyMove[]) =>
+    apiReq<{ ok: boolean; report: TidyReport }>("/api/vault/tidy/undo", {
+      method: "POST",
+      body: JSON.stringify({ moved }),
+    }),
   // Enterprise Department Brain Gateway
   enterpriseStatus: () => apiReq<EnterpriseStatus>("/api/enterprise/status"),
   enterpriseConnect: (serverUrl: string, token: string) =>
@@ -1151,4 +1159,28 @@ export interface ProactiveAlertsPayload {
   snoozedCount: number;
   preferences: AlertPreferences;
   evaluatedAt: string;
+}
+
+export interface TidyMove {
+  noteId: string;
+  title: string;
+  from: string;
+  to: string;
+}
+
+export interface TidySkip {
+  noteId: string;
+  path: string;
+  reason: string;
+}
+
+export interface TidyPlan {
+  moves: TidyMove[];
+  skipped: TidySkip[];
+}
+
+export interface TidyReport {
+  moved: TidyMove[];
+  skipped: TidySkip[];
+  prunedDirs: string[];
 }

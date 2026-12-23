@@ -68,6 +68,7 @@ pub use meetings::{
     ActionEdit, CreateMeetingInput, MeetingActionItem, MeetingEdit, MeetingOntologyCandidate, MeetingRecord, TranscriptFacts,
     analyze_transcript,
 };
+pub use places::{MoveOutcome, TidyMove, TidyPlan, TidyReport, TidySkip};
 pub use search::{IndexStats, SearchHit, SearchResults};
 pub use trash::TrashItem;
 pub use vault::{BacklinkEntry, NoteEdit, NoteMentionsView, TaskEdit, WorkspaceVault};

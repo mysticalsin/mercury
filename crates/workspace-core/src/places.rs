@@ -260,7 +260,8 @@ pub fn move_note_file(root: &Path, from_rel: &str, to_rel: &str) -> Result<MoveO
     if from_rel == to_rel {
         return Ok(MoveOutcome { from: from_rel.into(), to: to_rel.into(), pruned_dirs: Vec::new() });
     }
-    if away(&to_abs) || to_abs.exists() {
+    let case_only = from_rel.eq_ignore_ascii_case(to_rel);
+    if !case_only && (away(&to_abs) || to_abs.exists()) {
         return Err(FormatError::Conflict(format!("Destination already exists: {to_rel}")));
     }
     if let Some(parent) = to_abs.parent() {
@@ -269,20 +270,30 @@ pub fn move_note_file(root: &Path, from_rel: &str, to_rel: &str) -> Result<MoveO
     // Re-check symlinks after creating parent directories.
     let to_abs = ensure_no_symlink_escape(root, to_rel)?;
 
-    // Prefer non-clobbering hard_link + remove_file so concurrent writers can never overwrite `to_abs`.
-    match fs::hard_link(&from_abs, &to_abs) {
-        Ok(()) => {
-            fs::remove_file(&from_abs)?;
+    if case_only {
+        // Two-step rename handles case-insensitive filesystems (macOS APFS) cleanly without clobbering.
+        let staging = from_abs.with_extension(format!("mercury-case-{}.tmp", uuid::Uuid::new_v4().simple()));
+        fs::rename(&from_abs, &staging)?;
+        if let Err(err) = fs::rename(&staging, &to_abs) {
+            let _ = fs::rename(&staging, &from_abs);
+            return Err(FormatError::Io(err));
         }
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-            return Err(FormatError::Conflict(format!("Destination already exists: {to_rel}")));
-        }
-        Err(_) => {
-            // Fallback for filesystems that do not support hard links: verify target absent then rename.
-            if to_abs.exists() || away(&to_abs) {
+    } else {
+        // Prefer non-clobbering hard_link + remove_file so concurrent writers can never overwrite `to_abs`.
+        match fs::hard_link(&from_abs, &to_abs) {
+            Ok(()) => {
+                fs::remove_file(&from_abs)?;
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 return Err(FormatError::Conflict(format!("Destination already exists: {to_rel}")));
             }
-            fs::rename(&from_abs, &to_abs)?;
+            Err(_) => {
+                // Fallback for filesystems that do not support hard links: verify target absent then rename.
+                if to_abs.exists() || away(&to_abs) {
+                    return Err(FormatError::Conflict(format!("Destination already exists: {to_rel}")));
+                }
+                fs::rename(&from_abs, &to_abs)?;
+            }
         }
     }
 
@@ -379,6 +390,9 @@ pub fn plan_tidy(root: &Path, notes: &[NoteLocation]) -> TidyPlan {
     let mut reserved: HashSet<String> = HashSet::new();
 
     for note in notes {
+        if !note.path.replace('\\', "/").starts_with("Notes/") {
+            continue;
+        }
         let Ok(in_place) = is_in_folder(&note.path, &note.folder) else {
             plan.skipped.push(TidySkip {
                 note_id: note.id.clone(),

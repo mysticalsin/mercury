@@ -147,6 +147,21 @@ fn every_tool_answers_and_wrong_arguments_are_named() {
 }
 
 #[test]
+fn mcp_write_note_lands_in_its_folder_on_disk() {
+    let (_dir, vault) = vault();
+    let reply = tool(
+        &vault,
+        Access::Append,
+        "write_note",
+        json!({ "title": "MCP Brief", "body": "Notes from MCP", "folder": "Research/AI" }),
+    )
+    .unwrap();
+    assert_eq!(reply["note"]["path"], "Notes/Research/AI/MCP Brief.md");
+    assert_eq!(reply["note"]["folder"], "Research/AI");
+    assert!(vault.root().join("Notes/Research/AI/MCP Brief.md").exists());
+}
+
+#[test]
 fn locked_notes_do_not_exist_for_a_client() {
     let (_dir, vault) = vault();
     let secret = note(&vault, "Quiet cove", "The word is quinceplum");

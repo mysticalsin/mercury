@@ -17,6 +17,25 @@ function bytes(n){
   const unit=Math.min(4,Math.floor(Math.log10(n)/3))
   return (n/(1000**unit)).toFixed(2)+' '+['B','KB','MB','GB','TB'][unit]
 }
+function tidyRow(){
+  const t=s.filters.tidy
+  const moves=t?.plan?.moves||[]
+  const last=t?.last
+  if(!moves.length&&!last)return ''
+  const preview=moves.length?`<div class="storage-list">${moves.map(m=>
+    `<div class="line"><span>${h(m.from)}</span><span>→ ${h(m.to)}</span></div>`).join('')}</div>`:''
+  const skipped=(last?.skipped||t?.plan?.skipped||[])
+  const skipList=skipped.length?`<div class="storage-list">${skipped.map(k=>
+    `<div class="line"><span>${h(k.path)}</span><span>${h(k.reason)}</span></div>`).join('')}</div>`:''
+  const detail=moves.length
+    ?`${moves.length} note${moves.length===1?'':'s'} would move into subfolders matching their folders in Mercury.`
+    :`Moved ${last.moved.length} file${last.moved.length===1?'':'s'}${skipped.length?` · ${skipped.length} skipped`:''}.`
+  const controls=[
+    moves.length?button(t?.busy?'Moving…':'Move files','tidy-move','','btn primary',t?.busy?'disabled':''):'',
+    last?.moved?.length?button(t?.busy?'Undoing…':'Undo','tidy-undo','','btn',t?.busy?'disabled':''):''
+  ].filter(Boolean).join(' ')
+  return setting('Tidy folders',detail,`<div class="flex">${controls}</div>`)+preview+skipList
+}
 function storage(){
   const {data,error,busy}=s.filters.measurement||{}
   const hint=error || (busy||!data?'Measuring…':[
@@ -32,10 +51,21 @@ function storage(){
       <h4>Here in ${h(s.ws.name)} · ${summary}</h4><p class="${error?'danger':''}">${h(hint)}</p></div>${control}</div>`+
     (data?`<div class="storage-list">${lines}<div class="line"><b>Free on this device</b>${bytes(data.free)}</div>
     <p>Sizes include your visible records in this workspace. Database overhead, account exports and the original files outside this app are excluded.</p></div>`:'')+
+    tidyRow()+
     setting('Old copies of Claude Code and Codex','The local server manages no runtime installations.',
       muted('Nothing to clear'))+
     setting('Logs and caches','No persistent app logs or page preview caches to clear.',
       muted('Nothing to clear')))
+}
+async function loadTidy(){
+  const slot=s.filters.tidy=s.filters.tidy||{busy:false}
+  try{
+    const res=await api('vault/tidy')
+    slot.plan=res?.plan||null
+  }catch{
+    slot.plan=null
+  }
+  if(s.page==='settings'&&s.id==='devices')draw()
 }
 async function measure(redraw=true){
   if(s.filters.measurement?.busy)return
@@ -51,9 +81,45 @@ async function measure(redraw=true){
 afterDraw(()=>{
   if(s.page==='settings'&&s.id==='devices'&&s.ws){
     if(!s.filters.measurement)measure(false)
-  }else delete s.filters.measurement
+    if(!s.filters.tidy)loadTidy()
+  }else{
+    delete s.filters.measurement
+    delete s.filters.tidy
+  }
 })
 on('measure',()=>measure())
+on('tidy-move',async()=>{
+  const slot=s.filters.tidy=s.filters.tidy||{busy:false}
+  if(slot.busy)return
+  slot.busy=true;draw()
+  try{
+    const res=await api('vault/tidy',{})
+    slot.last=res.report
+    toast(`Moved ${res.report.moved.length} file${res.report.moved.length===1?'':'s'}.`)
+    await loadTidy()
+  }catch(error){
+    toast(error.message||'Couldn’t tidy folders.',true)
+  }finally{
+    slot.busy=false
+    if(s.page==='settings'&&s.id==='devices')draw()
+  }
+})
+on('tidy-undo',async()=>{
+  const slot=s.filters.tidy
+  if(!slot?.last?.moved?.length||slot.busy)return
+  slot.busy=true;draw()
+  try{
+    const res=await api('vault/tidy/undo',{moved:slot.last.moved})
+    slot.last=res.report.skipped?.length?res.report:null
+    toast(`Restored ${res.report.moved.length} file${res.report.moved.length===1?'':'s'}.`)
+    await loadTidy()
+  }catch(error){
+    toast(error.message||'Couldn’t undo tidy folders.',true)
+  }finally{
+    slot.busy=false
+    if(s.page==='settings'&&s.id==='devices')draw()
+  }
+})
 on('check-service',async()=>{
   await refresh(true)
   if(s.page!=='settings'||s.id!=='devices')return

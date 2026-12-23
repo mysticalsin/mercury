@@ -48,6 +48,10 @@ impl WorkspaceVault {
             // An empty attachment folder has no further use. A folder in use is refused.
             if rel.starts_with("Attachments/") {
                 let _ = from.parent().map(fs::remove_dir);
+            } else if rel.starts_with("Notes/")
+                && let Some((parent, _)) = rel.rsplit_once('/')
+            {
+                let _ = crate::places::prune_empty_dirs(self.root(), parent);
             }
             self.forget(rel);
         }

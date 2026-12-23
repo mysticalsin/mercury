@@ -10,7 +10,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::defense::scrub_secrets;
 use crate::files::{Problem, ReadError, Reader, list};
-use crate::format::{FormatError, NoteItem, atomic_write, safe_join};
+use crate::format::{FormatError, NoteItem, atomic_write};
 use crate::vault::WorkspaceVault;
 
 /// Settings, tokens and rules are not in here: an archive must never change them.
@@ -86,7 +86,7 @@ impl WorkspaceVault {
                 skip("Not a vault file.");
                 continue;
             }
-            let Ok(target) = safe_join(self.root(), &name) else {
+            let Ok(_checked) = crate::places::ensure_no_symlink_escape(self.root(), &name) else {
                 skip("This path is not allowed.");
                 continue;
             };
@@ -113,8 +113,24 @@ impl WorkspaceVault {
                     }
                 }
             }
+            // Place imported notes in their folder (`Notes/<folder>/<file>.md`) via places.rs.
+            let dest_name = if name.starts_with("Notes/") && name.to_ascii_lowercase().ends_with(".md") {
+                let text = std::str::from_utf8(&content).unwrap_or_default();
+                let (fm, _) = crate::format::split_frontmatter(text);
+                let logical = crate::places::folder_from_disk(&name, crate::format::fm_str(&fm, "folder").as_deref());
+                match (crate::places::dir_rel(&logical), Path::new(&name).file_name().and_then(|n| n.to_str())) {
+                    (Ok(dir), Some(file_name)) => format!("{dir}/{file_name}"),
+                    _ => name.clone(),
+                }
+            } else {
+                name.clone()
+            };
+            if crate::places::ensure_no_symlink_escape(self.root(), &dest_name).is_err() {
+                skip("This path is not allowed.");
+                continue;
+            }
             // The first of `Plan.md`, `Plan 2.md`, ... that is free, unless one of them is this file.
-            let place = numbered(&name).map(|path| (reader.read(&self.root().join(&path)), path)).find(|(here, _)| match here {
+            let place = numbered(&dest_name).map(|path| (reader.read(&self.root().join(&path)), path)).find(|(here, _)| match here {
                 Ok(here) => *here == content,
                 Err(why) => *why == ReadError::Gone,
             });
@@ -123,10 +139,17 @@ impl WorkspaceVault {
                 report.unchanged_files += 1;
                 continue;
             }
-            if free != name {
+            if free != dest_name {
                 skip(&format!("A different file with this name is here. The one from the archive is saved as {free}."));
             }
-            atomic_write(&target.with_file_name(Path::new(&free).file_name().unwrap_or_default()), &content)?;
+            let dest_abs = match crate::places::ensure_no_symlink_escape(self.root(), &free) {
+                Ok(path) => path,
+                Err(_) => {
+                    skip("This path is not allowed.");
+                    continue;
+                }
+            };
+            atomic_write(&dest_abs, &content)?;
             report.paths.push(free);
             report.imported_files += 1;
         }

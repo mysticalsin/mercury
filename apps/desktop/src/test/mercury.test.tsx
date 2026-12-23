@@ -663,6 +663,9 @@ describe("Mercury section", () => {
         return makeJsonResponse({ ok: true, privacy: JSON.parse(String(init?.body)) });
       }
       if (url === "/api/vault/switch") return makeJsonResponse({ ok: true, overview: MOCK_OVERVIEW });
+      if (url === "/api/vault/tidy") {
+        return makeJsonResponse({ ok: true, plan: { moves: [], skipped: [] } });
+      }
       if (url === "/api/import/noura") {
         return makeJsonResponse({ ok: true, report: { imported_files: 3, scrubbed_secrets: 1 } });
       }
@@ -846,6 +849,84 @@ describe("Mercury section", () => {
     zip.arrayBuffer = () => Promise.resolve(new Uint8Array([80, 75]).buffer);
     fireEvent.change(screen.getByLabelText("Import a zip"), { target: { files: [zip] } });
     await waitFor(() => expect(host.say).toHaveBeenCalledWith("Imported 3 files and removed 1 secrets"));
+    expect(screen.queryByTestId("lb-tidy-folders")).not.toBeInTheDocument();
+  });
+
+  it("previews, moves and undoes Tidy folders only when notes are outside their folder", async () => {
+    let tidied = false;
+    const baseFetch = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+    const prevImpl = baseFetch.getMockImplementation()!;
+    baseFetch.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url === "/api/vault/tidy" && method === "GET") {
+        return makeJsonResponse({
+          ok: true,
+          plan: tidied
+            ? { moves: [], skipped: [] }
+            : {
+                moves: [
+                  {
+                    noteId: "n1",
+                    title: "Spec",
+                    from: "Notes/Spec.md",
+                    to: "Notes/Work/Plans/Spec.md",
+                  },
+                ],
+                skipped: [],
+              },
+        });
+      }
+      if (url === "/api/vault/tidy" && method === "POST") {
+        tidied = true;
+        return makeJsonResponse({
+          ok: true,
+          report: {
+            moved: [
+              {
+                noteId: "n1",
+                title: "Spec",
+                from: "Notes/Spec.md",
+                to: "Notes/Work/Plans/Spec.md",
+              },
+            ],
+            skipped: [{ noteId: "n2", path: "Notes/Away.md", reason: "File is still in the cloud (.icloud placeholder)." }],
+            prunedDirs: [],
+          },
+        });
+      }
+      if (url === "/api/vault/tidy/undo" && method === "POST") {
+        tidied = false;
+        return makeJsonResponse({
+          ok: true,
+          report: {
+            moved: [
+              {
+                noteId: "n1",
+                title: "Spec",
+                from: "Notes/Work/Plans/Spec.md",
+                to: "Notes/Spec.md",
+              },
+            ],
+            skipped: [],
+            prunedDirs: ["Notes/Work/Plans", "Notes/Work"],
+          },
+        });
+      }
+      return prevImpl(input, init);
+    });
+
+    const host = open("notes/vault");
+    expect(await screen.findByTestId("lb-tidy-folders")).toBeInTheDocument();
+    expect(screen.getByText("Notes/Spec.md")).toBeInTheDocument();
+    expect(screen.getByText("Notes/Work/Plans/Spec.md")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Move files" }));
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith("Moved 1 note, skipped 1"));
+    expect(await screen.findByText(/File is still in the cloud/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith("Restored 1 note"));
   });
 
   it("lists alerts with app logos, runs and dismisses them, and saves what to watch", async () => {

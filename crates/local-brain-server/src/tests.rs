@@ -463,3 +463,43 @@ async fn security_middleware_blocks_dns_rebinding_csrf_and_ssrf_and_seals_pat() 
         .unwrap();
     assert_eq!(ssrf.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn tidy_folders_http_preview_apply_and_undo_work_end_to_end() {
+    let mercury = Mercury::open().await;
+    // Link capture lands directly in Notes/Links/.
+    let link = mercury
+        .post("/api/capture/link", json!({ "url": "https://example.org/handbook", "note": "Handbook" }))
+        .await["note"]
+        .clone();
+    assert!(link["path"].as_str().unwrap().starts_with("Notes/Links/"), "{link}");
+
+    // Plant an untidied legacy note directly in Notes/ with folder: Work/Plans.
+    let root = mercury.vault().root().to_path_buf();
+    std::fs::write(
+        root.join("Notes/LegacyPlan.md"),
+        "---\nid: note_legacy_http\ntitle: LegacyPlan\nfolder: Work/Plans\n---\n\nLegacy http body\n",
+    )
+    .unwrap();
+
+    // Preview shows the pending move without touching disk.
+    let preview = mercury.get("/api/vault/tidy").await;
+    assert_eq!(preview["plan"]["moves"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["plan"]["moves"][0]["from"], "Notes/LegacyPlan.md");
+    assert_eq!(preview["plan"]["moves"][0]["to"], "Notes/Work/Plans/LegacyPlan.md");
+    assert!(root.join("Notes/LegacyPlan.md").exists());
+
+    // Apply moves the file and empties the preview list.
+    let applied = mercury.post("/api/vault/tidy", json!({})).await;
+    let moved = applied["report"]["moved"].clone();
+    assert_eq!(moved.as_array().unwrap().len(), 1);
+    assert!(root.join("Notes/Work/Plans/LegacyPlan.md").exists());
+    assert!(!root.join("Notes/LegacyPlan.md").exists());
+    assert!(mercury.get("/api/vault/tidy").await["plan"]["moves"].as_array().unwrap().is_empty());
+
+    // Undo restores it and prunes the emptied folders.
+    let undone = mercury.post("/api/vault/tidy/undo", json!({ "moved": moved })).await;
+    assert_eq!(undone["report"]["moved"].as_array().unwrap().len(), 1);
+    assert!(root.join("Notes/LegacyPlan.md").exists());
+    assert!(!root.join("Notes/Work").exists());
+}
