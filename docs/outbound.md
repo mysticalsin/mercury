@@ -26,6 +26,11 @@ hold it on with `onDeviceOnly` ([admin.md](admin.md)), and then nothing below is
 - Blocking everything outbound leaves notes, meetings, search, speech recognition with a model already on the Mac,
   and a model on the Mac (Ollama, LM Studio) working.
 
+## Talking
+
+Nothing. Speech is recognised with Apple's on-device recognition only, and spoken with voices on the Mac. What is
+said becomes a chat message, which goes wherever that chat's model is, like a typed one.
+
 ## Models
 
 Contacted only when a person has added that provider with a key, or picked it: to check the key and list models,

@@ -36,6 +36,22 @@ they change anything.
 - **Something broke:** press the bug button. "Save diagnostics" makes a zip on your Mac to give to IT. Nothing is
   sent by itself.
 
+## Talking to Mercury
+
+Press Command-Shift-Space in any app. The small window opens ready to type. Under Settings, Mercury you can make
+it start listening instead, or start from "Talk to Mercury" in the menu bar menu. macOS asks for the microphone
+and for speech recognition the first time.
+
+- Say what you want and pause, or press the key again. It becomes a normal message in Mercury's chat, and the
+  reply is read to you. Long replies are read at the start only.
+- Under the notch you see what is heard and what is said. Mute (Command-Shift-M while a Mercury window has the
+  keyboard), Stop talking and End are there. Speaking over Mercury stops its voice.
+- "Stop" or "hold on" stops the voice. "Cancel that" stops your newest request. Two requests can run at once.
+- Words it is unsure of, or that sound like its own voice, wait as "Not sent" for ten minutes.
+- You cannot approve anything by voice. Press the button on the card.
+- After four silent minutes the conversation ends. It stays open while a request is still running.
+- Voice, speed, language and the key are under Settings, Mercury. Headphones give the cleanest results.
+
 ## Off until you turn it on
 
 | What | Where to turn it on |

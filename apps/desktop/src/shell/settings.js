@@ -12,6 +12,7 @@ import {pins} from './dock.js'
 import {icon,face,mark} from './icons.js'
 import {$,on,h,ib,button,menu,row,dialog,field,footer,disabled,toast,selected,select} from './ui.js'
 import {block,setting,open,toggle,range,selectPref,choicesPref,change,imageInput,muted} from './settings-ui.js'
+import {talkSettings} from './talk.js'
 import {workspaceSettings} from './people.js'
 import {plans} from './providers.js'
 import {connected,connections,billing} from './connections.js'
@@ -176,8 +177,7 @@ window.addEventListener('beforeunload',e=>{
 function mercury(){
   return block('Mercury',setting('Chief of staff','Your personal lead for this workspace.',open('Open','agent',lead().id,true))+
     setting('How Mercury works','Instructions, rules, effort and permissions.',open('Edit','agent-edit',lead().id))+
-    setting('Setup','Choose models, apps and agents again. Nothing you have is removed.',open('Run setup again','setup-again'))+
-    setting('Hey Mercury','Listening for your voice is not available yet.',muted('Unavailable')))+
+    setting('Setup','Choose models, apps and agents again. Nothing you have is removed.',open('Run setup again','setup-again')))+talkSettings()+
     block('Quick access',setting('At the edge of your screen','Keep Mercury in reach.',open('Agent dock','go','settings/dock',true))+
       setting('Work and decisions','See activity in the notch.',open('Notch','go','settings/notch',true)))
 }

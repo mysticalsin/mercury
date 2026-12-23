@@ -94,6 +94,8 @@ export type Signal =
   | { type: "inset"; left: number }
   | { type: "downloaded"; path: string; done: boolean }
   | { type: "toggle" }
+  /** Talking was chosen in a menu. */
+  | { type: "talk" }
   /** Show the sample card. */
   | { type: "test" }
   | { type: "pointer"; inside: boolean; x: number; y: number }

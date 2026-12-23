@@ -7,7 +7,8 @@ import {$,$$,h,ib,on,fire,guard,button,toast} from './ui.js'
 import {composer,focusComposer,messages} from './conversation.js'
 import {forever,noticeTarget,paused} from './notifications.js'
 import {tomorrowAtNine} from './time.js'
-import {askKey,describeKey} from './shortcuts.js'
+import {describeKey,talkKey} from './shortcuts.js'
+import {talk} from './talk.js'
 import {access,clicked} from './native-notices.js'
 import {face} from './icons.js'
 
@@ -20,7 +21,7 @@ export function desk() {
   const list=items=>items.map(item=>({id:item.id,title:p.discreet?'Details are hidden':title(item).replace(/\s+/g,' ').slice(0,120)}))
   const needs=waiting()
   return {
-    dock:p.dock?p.edge:null,notch:p.notch,notchKey:p.notchShortcut?p.notchKey:null,askKey,
+    dock:p.dock?p.edge:null,notch:p.notch,notchKey:p.notchShortcut?p.notchKey:null,askKey:talkKey(p),
     askBeforeQuitting:p.quitWarning,badge:p.count&&!p.discreet?needs.length:0,
     waiting:list(needs),working:list(runs().filter(j=>mine(j)&&['queued','running'].includes(j.status))),
     paused:paused()
@@ -34,6 +35,9 @@ async function tell() {
   const taken=await mac.sync(next)
   if(taken===mac.unavailable||taken.join()===refused)return
   refused=taken.join()
+  // Settings says which key is not working.
+  s.refused=taken
+  if(s.page==='settings')draw()
   if(refused)toast('Another app uses '+taken.map(describeKey).join(' and ')+'. Choose another shortcut in Settings.',true)
 }
 
@@ -45,6 +49,7 @@ async function open(id) {
   toast('This is no longer here.',true)
 }
 const workspace={
+  talk:()=>talk(),
   show:({id})=>clicked(id)||open(id.split('-').at(-1)),
   go:({route})=>navigate(route),
   pause:({until})=>preference('personal',{pause:pauses[until]()}),
@@ -60,7 +65,7 @@ function saved(path) {
 on('reveal',path=>mac.reveal(path))
 
 // Clicks reach the app behind a floating window wherever it shows nothing.
-const parts='.agent-dock,.float-chat,.notch,.ask,#popover,dialog[open],#alerts>*'
+const parts='.agent-dock,.float-chat,.notch,.talk,.ask,#popover,dialog[open],#alerts>*'
 let shown=''
 function report() {
   const rects=$$(parts).map(el=>el.getBoundingClientRect()).filter(r=>r.width&&r.height)
@@ -116,6 +121,7 @@ const windows={
       if(!s.ws)return
       draw()
       focusComposer(mainThread(lead().id)?.id,'ask')
+      if(s.ws.personal.talkStart==='Listening')return talk()
     }
   }
 }

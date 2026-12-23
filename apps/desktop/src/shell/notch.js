@@ -22,7 +22,7 @@ export function notchSettings(){
     setting('Width','',range('notchWidth','Width',80,130,5))+setting('Height','',range('notchHeight','Height',100,125,5))+
     `<div class="flex end">${open('Reset','reset-notch')}</div>`,'','','notch-size')+
     block('Behaviour',setting('Live in the notch','Show work in progress. Questions and approval requests still appear when this is off.',toggle('live','Live in the notch'))+
-      setting('Show answers as cards','Include recent local results in the activity list. Spoken answers require a voice integration, which is unavailable.',toggle('cards','Show answers as cards'))+
+      setting('Show answers as cards','Include recent local results in the activity list.',toggle('cards','Show answers as cards'))+
       setting('At rest','Choose what to show when nothing is running.'+(outside?'':' Here the notch stays at the top of this window.'),choicesPref('rest','At rest',['Logo','Mercury']))+
       setting('On displays without a notch',`Keep the capsule visible at rest. Off, it appears only when there is activity${hotkey?' or you press '+hotkey+(outside?'':' in this window'):''}.`,toggle('showIdle','On displays without a notch'))+
       (outside?'':setting('Haptic feedback','Needs the Mac app and a trackpad.',muted('Unavailable'))))+
@@ -179,7 +179,7 @@ export function notch(){
   const label=compact?(work.length?'Working':icon('Ellipsis',18)):restingLabel(pending,live,summary)
   return `<div class="notch ${s.notch||drop?'open':''}" style="--nw:${284*p.notchWidth/100}px;--nh:${33*p.notchHeight/100}px">
     ${button(`${first&&!compact?face(get(first.agent||first.lead),18):resting}<span class="fill"></span>${label}`,'notch','','notch-trigger',`aria-label="Agent activity" aria-expanded="${s.notch}" ${p.notchShortcut?'aria-keyshortcuts="'+h(p.notchKey)+'"':''} ${!compact&&pending.length?'aria-description="'+pending.length+' waiting"':''}`)}
-    ${s.notch?`<div class="notch-content" data-scroll="notch">${content}<div class="line">${button('Canvas','go','canvas','quiet')}${button('Notch settings','go','settings/notch','quiet')}</div></div>`:
+    ${s.notch?`<div class="notch-content" data-scroll="notch">${content}<div class="line">${outside?button('Talk','talk-start','','quiet'):''}${button('Canvas','go','canvas','quiet')}${button('Notch settings','go','settings/notch','quiet')}</div></div>`:
       drop?`<div class="notch-content" role="status">${card(temporary,true)}</div>`:''}</div>`
 }
 on('dismiss-update',id=>preference('member',{dismissed:[...s.ws.member.dismissed,id].slice(-200)}))
