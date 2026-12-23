@@ -6,6 +6,8 @@ import {icon,face} from './icons.js'
 import {messages,composer,focusComposer} from './conversation.js'
 import {toolbar} from './preview.js'
 import {renderPage,activatePage} from './pages.js'
+import {pageSurface,editable} from './page-view.js'
+import {readTable} from './sheet.js'
 import {frame} from './shell.js'
 import {$,h,on,fire,ib,button,empty,menu,row,rev,disabled,toast,confirmAction} from './ui.js'
 
@@ -44,23 +46,27 @@ function reader(f) {
 }
 export function pageChat(){
   const f=get(s.id)
-  if(f?.kind!=='artifact'||f.type!=='Pages'||f.room)return frame('',empty('Lock','Page unavailable','Check this workspace and your access.',button('Artifacts','go','artifacts','btn')))
+  if(f?.kind!=='artifact'||f.type!=='Pages')return frame('',empty('Lock','Page unavailable','Check this workspace and your access.',button('Artifacts','go','artifacts','btn')))
   const chat=discussion(f)
   const content=`<section class="page-document" aria-label="Page">
     <div class="chat-title">${ib('ChevronLeft','Back to Artifacts','go','artifacts')}${icon('FileText',18)}<h2 class="clip">${h(f.name)}</h2>
       <div class="fill"></div><small>Version ${f.version}</small>
       ${chat?button('Chat','page-switch','talk','btn page-switch'):
-        mine(f)?threadFor(f)?'<small>Page chat unavailable</small>':button('Page chat','open-page',f.id,'btn'):''}</div>
-    ${toolbar(f)}
+        mine(f)&&!f.room?threadFor(f)?'<small>Page chat unavailable</small>':button('Page chat','open-page',f.id,'btn'):''}</div>
+    ${toolbar(f,true)}
     ${reader(f)}
   </section>${chat}`
   return frame('',content,'page-reader'+(chat?' with-discussion':'')+(s.filters.talking===f.id?' show-discussion':''))
 }
 
-window.addEventListener('workspace-changing',()=>loaded=null)
+const release=()=>{
+  loaded?.surface?.destroy()
+  loaded=null
+}
+window.addEventListener('workspace-changing',release)
 afterDraw(()=>{
   const f=get(s.id)
-  if(!s.ws||!$('.page-reader')||!f){loaded=null;return}
+  if(!s.ws||!$('.page-reader')||!f){release();return}
   if(loaded?.key===key(f)){
     const replace=$('[data-page-here]')
     if(replace){
@@ -71,9 +77,11 @@ afterDraw(()=>{
         loaded.ready=true
         activatePage(loaded.element)
       }
+      loaded.surface?.restore()
     }
     return
   }
+  loaded?.surface?.destroy()
   const request=loaded={key:key(f)}
   api(path()+'/item/'+encodeURIComponent(f.id)).then(async file=>{
     if(loaded!==request||!inPage(f))return
@@ -87,7 +95,10 @@ afterDraw(()=>{
     el.setAttribute('role','region')
     el.setAttribute('aria-label',file.name)
     el.tabIndex=0
-    el.innerHTML=renderPage(file.text)
+    if(editable(file)){
+      request.surface=pageSurface(file)
+      el.append(request.surface.element)
+    }else el.innerHTML=file.table?readTable(file.text,file.table):renderPage(file.text)
     request.element=el
     draw()
   }).catch(error=>{
@@ -97,7 +108,7 @@ afterDraw(()=>{
     }
   })
 })
-on('retry-page',()=>{loaded=null;draw()})
+on('retry-page',()=>{release();draw()})
 on('page-switch',key=>{
   s.filters.talking=key==='talk'?s.id:''
   draw()
