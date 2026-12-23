@@ -589,6 +589,8 @@ fn a_yes_for_the_chat_covers_that_change_only_until_something_else_is_read() {
     s.c.change(&s.c.lead, json!({"permission": "Ask me first"}));
     let asked = s.ask("create_issue", json!({"text": "One"}));
     assert_eq!((asked.get("proposal")["verb"].as_str(), asked.get("proposal")["chat"].as_bool()), (Some("Create issue"), Some(true)));
+    let note = asked.get("proposal")["note"].as_str().unwrap_or_default().to_string();
+    assert!(note.contains("same change"), "the card says what does not end it: {note}");
     s.c.respond(&asked, "chat", json!({})).unwrap();
     s.outcome(&asked);
     assert_eq!(s.ask("create_issue", json!({"text": "Two"})).text("status"), "completed", "no second card");
@@ -640,4 +642,78 @@ fn a_retry_leaves_out_what_already_went_out() {
     assert_eq!(s.calls().len(), 1, "the issue is not created twice");
     assert!(s.result().0.contains("already went out"), "{:?}", s.result());
     assert_eq!(attempt.items("undone")[0]["why"], "repeat");
+}
+
+#[test]
+fn an_unfamiliar_name_gets_no_standing_yes_and_a_prefixed_refund_still_asks() {
+    let s = setup();
+    s.with_tools(&["frobnicate", "stripe_create_refund"]);
+    s.c.change(&s.c.lead, json!({"permission": "Ask me first"}));
+    let asked = s.ask("frobnicate", json!({}));
+    let card = asked.get("proposal");
+    assert_eq!(
+        (card["bulk"].as_bool(), card["stop"].as_bool(), card["chat"].as_bool()),
+        (Some(false), Some(false), Some(false))
+    );
+    s.c.respond(&asked, "deny", json!({})).unwrap();
+    // The declined run never asked for the rest of its script.
+    s.c.script.replies.lock().unwrap().clear();
+    s.c.change(&s.c.lead, json!({"permission": "Just do it"}));
+    assert_eq!(s.ask("stripe_create_refund", json!({})).text("status"), "waiting");
+    assert!(s.calls().is_empty());
+}
+
+#[test]
+fn a_standing_yes_is_not_used_by_handed_over_work() {
+    let s = setup();
+    s.with_tools(&["create_issue"]);
+    s.c.change(&s.c.lead, json!({"permission": "Ask me first"}));
+    let asked = s.ask("create_issue", json!({"text": "One"}));
+    s.c.respond(&asked, "always", json!({})).unwrap();
+    let done = s.outcome(&asked);
+    let replies = [uses("acme_desk__create_issue", json!({"text": "Two"})), Reply::Text("Done.")];
+    s.c.script.replies.lock().unwrap().extend(replies);
+    let next = s.c.settle(&s.c.send_with("Carry on", json!({"handoff": done.id})));
+    assert_eq!((next.text("status"), next.text("wait")), ("waiting", "approval"));
+    assert_eq!(s.calls().len(), 1);
+}
+
+#[test]
+fn a_call_that_never_left_is_not_listed_as_sent_and_a_retry_may_make_it() {
+    let s = setup();
+    s.with_key();
+    let input = json!({"method": "DELETE", "path": "/things"});
+    let asked = s.waiting_with("acme_desk_2_write", input.clone());
+    let done = s.approve(&asked);
+    assert!(s.result().0.contains("changes something"), "{:?}", s.result());
+    assert!(done.items("sent").is_empty(), "{:?}", done.items("sent"));
+    assert_eq!(done.items("undone")[0]["why"], "failed");
+}
+
+#[test]
+fn an_answer_that_cannot_be_read_leaves_the_outcome_unknown() {
+    let s = setup();
+    s.with_key();
+    let asked = s.waiting_with("acme_desk_2_change", json!({"method": "POST", "path": "/file"}));
+    let done = s.approve(&asked);
+    assert_eq!(done.items("sent")[0]["state"], "started");
+}
+
+#[test]
+fn a_retry_asks_again_about_a_send_that_answered_with_an_error() {
+    let s = setup();
+    s.with_tools(&["create_broken"]);
+    s.c.change(&s.c.lead, json!({"permission": "Just do it"}));
+    let call = || uses("acme_desk__create_broken", json!({"text": "One"}));
+    let replies = [call(), uses("acme_desk__delete_all", json!({}))];
+    s.c.script.replies.lock().unwrap().extend(replies);
+    let job = s.c.settle(&s.c.send("Do both"));
+    assert_eq!(job.items("sent")[0]["state"], "failed", "{:?}", s.result());
+    s.c.respond(&job, "deny", json!({})).unwrap();
+    s.c.script.replies.lock().unwrap().extend([call(), Reply::Text("Done.")]);
+    let again = s.c.act("job.retry", json!({"id": job.id})).unwrap();
+    let attempt = s.c.store.view(&s.c.wid, OWNER, |ctx| ctx.find(again["id"].as_str().unwrap())).unwrap();
+    let attempt = s.c.settle(&attempt);
+    assert_eq!((attempt.text("status"), attempt.text("wait")), ("waiting", "approval"));
+    assert_eq!(s.calls().len(), 1);
 }

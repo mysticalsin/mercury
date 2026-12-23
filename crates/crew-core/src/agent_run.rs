@@ -105,14 +105,21 @@ pub fn ask_approval(ctx: &Ctx, job: &mut Entry, call: &ToolCall, system: &str, t
     let chat = remember || offer && exact.as_ref().is_some_and(|e| e.chat);
     let always = offer && exact.as_ref().is_some_and(|e| e.always.is_some());
     // What Allow all may answer: an ordinary change that is shown whole.
-    let bulk = !secret && !effect.grave() && tool.spec.risk == Risk::Write && exact.is_none();
+    let bulk = !secret && !effect.grave() && tool.spec.risk == Risk::Write && exact.is_none()
+        && approval::together(&tool, &call.input);
+    // The app's own answer to a change is words from elsewhere too, and it does not end this yes.
+    let note = if remember && effect.note.is_empty() {
+        "Allow in this chat lasts until something else is read. The app’s answers to this same change do not end it."
+    } else {
+        effect.note
+    };
     let view = approval::app(&tool).then(|| approval::layout(&shown));
     let text = exact.map_or_else(|| written(&shown), |exact| approval::masked_text(&exact.card));
     let label = tool.label;
     job.set(
         "proposal",
         json!({"tool": call.name, "name": label, "text": text, "chat": chat, "always": always, "stop": remember,
-            "verb": effect.verb, "note": effect.note, "secret": secret, "bulk": bulk, "view": view}),
+            "verb": effect.verb, "note": note, "secret": secret, "bulk": bulk, "view": view}),
     );
     keep(job, system, transcript);
     waiting(ctx, job, "approval", &format!("Allow {}?", label.to_lowercase()))?;

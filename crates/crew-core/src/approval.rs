@@ -57,81 +57,142 @@ fn words(name: &str) -> Vec<String> {
 }
 
 const LOOKING: [&str; 8] = ["get", "list", "search", "read", "find", "fetch", "look", "check"];
-const PAYING: [&str; 9] =
-    ["pay", "charge", "refund", "transfer", "buy", "purchase", "checkout", "withdraw", "donate"];
-const MONEY: [&str; 8] =
-    ["payment", "payments", "payout", "payouts", "transfer", "refund", "charge", "money"];
-const MAKING: [&str; 11] =
-    ["create", "make", "send", "submit", "add", "new", "place", "capture", "confirm", "issue", "execute"];
+// Money and messages are looked for anywhere in a name, so that a service's prefix hides neither.
+const MONEY: [&str; 19] = ["pay", "pays", "payment", "payments", "payout", "payouts", "charge", "charges",
+    "refund", "refunds", "transfer", "transfers", "wire", "buy", "purchase", "checkout", "withdraw",
+    "donate", "money"];
+const SHIFTING: [&str; 6] = ["modify", "move", "untrash", "archive", "mark", "star"];
+const DELETING: [&str; 5] = ["delete", "remove", "destroy", "trash", "purge"];
+const SENDING: [&str; 4] = ["send", "reply", "forward", "sendmail"];
+const PUBLIC: [&str; 6] = ["post", "publish", "comment", "tweet", "announce", "share"];
+const MESSAGES: [&str; 8] = ["email", "emails", "message", "messages", "sms", "dm", "invite", "invites"];
+/// A change that only files or words something, so a message named after it is not sent by it.
+const FILING: [&str; 11] =
+    ["update", "edit", "set", "rename", "label", "tag", "mark", "move", "archive", "modify", "star"];
+/// The only changes that can be allowed ahead of time or all at once. An unknown name is asked about.
+const HARMLESS: [&str; 13] = ["create", "add", "update", "edit", "set", "rename", "change", "save",
+    "draft", "label", "tag", "mark", "assign"];
 
 /// A request to an app's own API carries its method and path.
 fn request(input: &Value) -> Option<(&str, &str)> {
     Some((input["method"].as_str()?, input["path"].as_str()?))
 }
 
+/// Whether a connected app's tool is one of the known harmless changes. A request can be anything.
+fn harmless(name: &str, input: &Value) -> bool {
+    request(input).is_none()
+        && !effect(name, input).grave()
+        && words(name).first().is_some_and(|first| HARMLESS.contains(&first.as_str()))
+}
+
+fn whole(verb: &str, done: &str) -> Effect {
+    Effect { verb: verb.into(), done: done.into(), ..Effect::default() }
+}
+
+fn sends(verb: &str, done: &str) -> Effect {
+    Effect { sends: true, ..whole(verb, done) }
+}
+
 /// `name` is the tool's name and `input` what will be sent.
 pub fn effect(name: &str, input: &Value) -> Effect {
-    let mut said = words(name);
     if let Some((method, path)) = request(input) {
-        let mut parts: Vec<String> = path.split(['/', '.', '?']).flat_map(words).collect();
-        parts.retain(|part| !part.chars().any(|c| c.is_ascii_digit()) || part.len() < 3);
-        let verb = match method {
-            "DELETE" => "delete",
-            "POST" => "create",
-            "PUT" | "PATCH" => "update",
-            _ => "read",
-        };
-        let speaks = parts.iter().any(|part| ["send", "messages", "postmessage"].contains(&part.as_str()))
-            || path.to_ascii_lowercase().contains("postmessage");
-        said = if verb == "create" && speaks {
-            vec!["send".into()]
-        } else {
-            let thing = parts.iter().rev().find(|part| !["v1", "v2", "v3", "api"].contains(&part.as_str()));
-            let thing = thing.map(|part| part.strip_suffix('s').unwrap_or(part).to_string());
-            let money = verb != "read" && parts.iter().any(|part| MONEY.contains(&part.as_str()));
-            let paid = money.then(|| "payment".to_string());
-            [verb.to_string()].into_iter().chain(paid.or(thing)).collect()
-        };
+        return requested(method, path, input);
     }
+    let said = words(name);
     let Some(first) = said.first().map(String::as_str) else { return plain() };
-    if LOOKING.contains(&first) || first == "run" {
+    let has = |any: &[&str]| said.iter().any(|word| any.contains(&word.as_str()));
+    // A look, also behind a service's name such as `stripe_list_payments`.
+    let second = said.get(1).map(String::as_str);
+    let acts = [&MONEY[..], &DELETING, &SENDING].iter().any(|any| any.contains(&first));
+    if LOOKING.contains(&first) || first == "run" || !acts && second.is_some_and(|w| LOOKING[..6].contains(&w)) {
         return plain();
     }
-    let has = |any: &[&str]| said.iter().any(|word| any.contains(&word.as_str()));
-    let pays = PAYING.contains(&first)
-        || (MAKING.contains(&first) && said[1..].iter().any(|word| MONEY.contains(&word.as_str())))
-        || (["place", "submit"].contains(&first) && has(&["order"]));
-    if pays {
+    let thing = said.iter().skip(1).filter(|word| !["a", "an", "the", "new"].contains(&word.as_str()));
+    let thing: String = thing.take(3).map(|word| format!(" {word}")).collect();
+    let named = |verb: &str, done: &str| whole(&format!("{verb}{thing}"), &format!("{done}{thing}"));
+    let delete = || Effect { deletes: true, ..named("Delete", "Deleted") };
+    if DELETING.contains(&first) {
+        return delete();
+    }
+    if has(&MONEY) || has(&["order"]) && has(&["place", "submit"]) {
         return paying(&said, input);
     }
-    let thing = |skip: &str| {
-        let rest = said.iter().skip(1).filter(|word| !["a", "an", "the", "new", skip].contains(&word.as_str()));
-        rest.take(3).map(|word| format!(" {word}")).collect::<String>()
-    };
-    let named = |verb: &str, done: &str| Effect {
-        verb: format!("{verb}{}", thing("")),
-        done: format!("{done}{}", thing("")),
-        ..Effect::default()
-    };
-    let whole = |verb: &str, done: &str| Effect { verb: verb.into(), done: done.into(), ..Effect::default() };
-    if has(&["delete", "remove", "destroy", "trash", "purge"]) {
-        return Effect { deletes: true, ..named("Delete", "Deleted") };
+    if has(&DELETING) {
+        return delete();
     }
-    let sending = has(&["send", "reply", "forward"]) || ["email", "message", "invite"].contains(&first);
-    if sending {
-        return Effect { sends: true, ..whole("Send", "Sent") };
+    if has(&SENDING) {
+        return sends("Send", "Sent");
     }
     if has(&["draft"]) && !has(&["publish", "post"]) {
         return whole("Save draft", "Draft saved");
     }
-    if ["post", "publish", "comment", "tweet", "announce", "share"].contains(&first) {
-        return Effect { sends: true, ..whole("Post", "Posted") };
+    let filing = FILING.contains(&first);
+    if PUBLIC.contains(&first) || !filing && has(&PUBLIC) {
+        return sends("Post", "Posted");
+    }
+    if !filing && has(&MESSAGES) {
+        return sends("Send", "Sent");
     }
     match first {
         "create" | "add" | "open" => named("Create", "Created"),
         "update" | "edit" | "set" | "change" | "rename" => named("Update", "Updated"),
         "save" => named("Save", "Saved"),
         _ => plain(),
+    }
+}
+
+/// A request to an app's API. The last step of its path can name the action, and it outranks the
+/// method: a POST can delete, pay or only keep a draft.
+fn requested(method: &str, path: &str, input: &Value) -> Effect {
+    if ["GET", "HEAD"].contains(&method) {
+        return plain();
+    }
+    let path = path.split(['?', '#']).next().unwrap_or(path);
+    let segments: Vec<&str> = path.split('/').filter(|segment| !segment.is_empty()).collect();
+    let last = segments.last().copied().unwrap_or_default();
+    let action = words(last.strip_suffix(".json").unwrap_or(last));
+    let does = |any: &[&str]| action.iter().any(|word| any.contains(&word.as_str()));
+    let mut parts: Vec<String> = segments.iter().flat_map(|s| s.split('.')).flat_map(words).collect();
+    parts.retain(|part| !part.chars().any(|c| c.is_ascii_digit()) || part.len() < 3);
+    let skipped = ["v1", "v2", "v3", "api", "json", "batch"];
+    let thing = parts.iter().rev().find(|p| ![&skipped[..], &DELETING, &SHIFTING].iter().any(|any| any.contains(&p.as_str())));
+    let thing = thing.map_or(String::new(), |p| format!(" {}", p.strip_suffix('s').unwrap_or(p)));
+    let named = |verb: &str, done: &str| whole(&format!("{verb}{thing}"), &format!("{done}{thing}"));
+    if method == "DELETE" || does(&DELETING) {
+        return Effect { deletes: true, ..named("Delete", "Deleted") };
+    }
+    if does(&MONEY) || parts.iter().any(|part| MONEY.contains(&part.as_str())) {
+        if does(&["cancel", "void"]) {
+            return Effect { pays: true, ..whole("Cancel payment", "Cancelled payment") };
+        }
+        return paying(&parts, input);
+    }
+    if method == "POST" {
+        let only = |nouns: &[&str]| action.len() == 1 && nouns.contains(&action[0].as_str());
+        // Outlook keeps a draft when something is posted to a mailbox rather than sent from it.
+        let at = |back: usize| segments.len().checked_sub(back).map(|i| segments[i]);
+        let mailbox = at(2) == Some("me") || at(3) == Some("users") || segments.contains(&"mailFolders");
+        if does(&["create"]) && does(&["reply", "forward"]) {
+            return whole("Save draft", "Draft saved");
+        }
+        if only(&["messages"]) && mailbox {
+            let gmail = segments.first() == Some(&"gmail");
+            return if gmail { named("Create", "Created") } else { whole("Save draft", "Draft saved") };
+        }
+        if only(&["comments", "posts", "tweets"]) {
+            return sends("Post", "Posted");
+        }
+        if does(&SENDING) || does(&["post", "schedule", "replies"]) && does(&["message", "ephemeral", "replies"])
+            || only(&["messages", "emails", "sms"])
+            || parts.iter().any(|part| part == "send")
+        {
+            return sends("Send", "Sent");
+        }
+    }
+    if method == "POST" && !does(&SHIFTING) {
+        named("Create", "Created")
+    } else {
+        named("Update", "Updated")
     }
 }
 
@@ -219,7 +280,6 @@ fn amount(input: &Value) -> Option<(String, Option<String>, bool)> {
     }
     let mut found = Found::default();
     walk(input, false, &mut found);
-    found.sums.dedup();
     found.currencies.sort();
     found.currencies.dedup();
     if found.unclear || found.sums.len() != 1 || found.currencies.len() > 1 {
@@ -231,11 +291,13 @@ fn amount(input: &Value) -> Option<(String, Option<String>, bool)> {
 
 static SECRETS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"sk-[A-Za-z0-9_-]{20,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{30,}",
-        r"|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}",
-        r"|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+        // A key starts a word of its own and has an unbroken run, which words joined by hyphens lack.
+        r"\bsk-[A-Za-z0-9_-]*?[A-Za-z0-9]{16,}[A-Za-z0-9_-]*",
+        r"|\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|\bgh[pousr]_[A-Za-z0-9]{30,}",
+        r"|\bgithub_pat_[A-Za-z0-9_]{30,}|\bAKIA[0-9A-Z]{16}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{35}",
+        r"|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
         r"|-----BEGIN [A-Z ]*PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z ]*-----|\z)",
-        r"|Bearer [A-Za-z0-9._~+/=-]{20,}",
+        r"|\bBearer [A-Za-z0-9._~+/=-]{20,}",
         r#"|(?i:password|passwd|api[_-]?key|client[_-]?secret)\s*[:=]\s*[^\s"']{8,}"#,
     ))
     .expect("secret patterns")
@@ -310,6 +372,11 @@ pub fn app(tool: &Tool) -> bool {
     tool.exact.is_none() && !tool.to.is_empty()
 }
 
+/// Whether Allow all may answer this call of a connected app.
+pub fn together(tool: &Tool, input: &Value) -> bool {
+    !app(tool) || harmless(&tool.spec.name, input)
+}
+
 /// Which one kind of change a standing yes is for.
 pub fn kind_key(tool: &Tool) -> String {
     let whole = json!([tool.spec.name, crate::apps::approval(tool)]).to_string();
@@ -320,11 +387,10 @@ pub fn kind_key(tool: &Tool) -> String {
 /// does not send, pay or delete, in their own private chat and on their own word. A request to an
 /// app's API can be anything, so it is always asked.
 pub fn may_remember(ctx: &Ctx, job: &Entry, tool: &Tool, input: &Value) -> bool {
-    let other = ["room", "schedule", "delegatedBy", "parentJob", "pageTarget"].iter().any(|key| job.has(key));
+    let other = ["room", "schedule", "delegatedBy", "parentJob", "pageTarget", "handoff", "folderEvent"].iter().any(|key| job.has(key));
     app(tool)
         && tool.spec.risk == Risk::Write
-        && request(input).is_none()
-        && !effect(&tool.spec.name, input).grave()
+        && harmless(&tool.spec.name, input)
         && masked(input) == *input
         && !other
         && job.scope == "private"
@@ -383,7 +449,9 @@ pub fn sent_key(input: &Value) -> String {
 fn went(job: &Entry, tool: &str, input: Option<&Value>) -> bool {
     let key = input.map(sent_key);
     job.items("priorSent").iter().any(|sent| {
-        sent["tool"] == tool && key.as_ref().is_none_or(|key| sent["args"] == key.as_str())
+        // A call that got an error may or may not have happened, so it is asked about, not refused.
+        let same = |key: &String| sent["args"] == key.as_str() && sent["uncertain"] != true;
+        sent["tool"] == tool && key.as_ref().is_none_or(same)
     })
 }
 
@@ -440,9 +508,9 @@ pub fn left_undone(job: &mut Entry, status: &str) {
 /// A retry knows what already went out, so that it is not done twice.
 pub fn carry(job: &Entry, attempt: &mut Entry) {
     let mut before = job.items("priorSent").to_vec();
-    for sent in job.items("sent").iter().filter(|sent| sent["state"] != "failed") {
+    for sent in job.items("sent") {
         before.push(json!({"tool": sent["tool"], "args": sent["args"], "done": sent["done"],
-            "to": sent["to"], "at": sent["at"]}));
+            "to": sent["to"], "at": sent["at"], "uncertain": sent["state"] == "failed"}));
     }
     if !before.is_empty() {
         attempt.set("priorSent", before);
@@ -498,5 +566,59 @@ mod tests {
             layout(&input),
             json!([["To", "a@x.example, b@x.example"], ["Subject", "Plan"], ["priority", "2"], ["Text", "Hi,\n  two spaces"]])
         );
+    }
+
+    #[test]
+    fn money_messages_and_posts_are_found_behind_a_service_name() {
+        for name in ["process_refund", "approve_payment", "stripe_create_refund", "wire_transfer", "payments_create"] {
+            let effect = effect(name, &json!({}));
+            assert!(effect.pays && effect.verb.ends_with("amount unknown"), "{name}: {effect:?}");
+        }
+        for (name, verb) in [
+            ("slack_post_message", "Post"),
+            ("slack_message_channel", "Send"),
+            ("gmail_send_email", "Send"),
+            ("mail__create_email_draft", "Save draft"),
+            ("stripe_list_payments", "Allow once"),
+            ("mail__label_message", "Allow once"),
+        ] {
+            assert_eq!(effect(name, &json!({})).verb, verb, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_request_is_named_by_the_last_step_of_its_path() {
+        for (method, path, verb, grave) in [
+            ("POST", "/gmail/v1/users/me/messages/batchDelete", "Delete message", true),
+            ("POST", "/gmail/v1/users/me/messages/18c2f/trash", "Delete message", true),
+            ("POST", "/gmail/v1/users/me/messages/18c2f/modify", "Update message", false),
+            ("POST", "/gmail/v1/users/me/messages/send", "Send", true),
+            ("POST", "/me/messages", "Save draft", false),
+            ("POST", "/me/messages/AAMk1/createReply", "Save draft", false),
+            ("POST", "/me/sendMail", "Send", true),
+            ("POST", "/teams/T1/channels/C1/messages", "Send", true),
+            ("POST", "/chat.scheduleMessage", "Send", true),
+            ("POST", "/2010-04-01/Accounts/AC1/Messages.json", "Send", true),
+            ("POST", "/v1/invoices/in_1/pay", "Pay, amount unknown", true),
+            ("POST", "/v1/charges", "Pay, amount unknown", true),
+        ] {
+            let effect = effect("app_change", &json!({"method": method, "path": path}));
+            assert_eq!((effect.verb.as_str(), effect.grave()), (verb, grave), "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn two_lines_of_the_same_price_are_not_one_amount() {
+        let input = json!({"currency": "usd", "line_items": [{"unit_amount": 500}, {"unit_amount": 500}]});
+        assert_eq!(effect("shop__pay", &input).verb, "Pay, amount unknown");
+    }
+
+    #[test]
+    fn words_joined_by_hyphens_are_not_a_key() {
+        let input = json!({"text": "https://x.example/risk-assessment-for-the-new-vendor and \
+            task-management-and-planning-notes and sk-translation-of-the-whole-page"});
+        assert_eq!(masked(&input), input);
+        let key = json!({"text": "sk-proj-Ab3dEf6hIj9kLm2nOp5q_Rs8t"});
+        assert_eq!(masked(&key)["text"], HIDDEN);
     }
 }

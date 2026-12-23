@@ -27,7 +27,9 @@ const WHY={no:'you said no',stopped:'it was stopped',failed:'it did not work',re
 
 export function outcomeLines(j) {
   const sent=j.sent||[]
-  const before=(j.priorSent||[]).map(x=>`<div class="outcome">Sent by an earlier attempt, so left out here: ${h(did(x))} in ${h(x.to)} · ${when(x.at)}</div>`)
+  const before=(j.priorSent||[]).map(x=>`<div class="outcome">${x.uncertain?
+    `An earlier attempt got an error from ${h(x.to)}, so this asks again. Check there first: ${h(did(x))}`:
+    `Sent by an earlier attempt, so left out here: ${h(did(x))} in ${h(x.to)}`} · ${when(x.at)}</div>`)
   const undone=(j.undone||[]).map(u=>`<div class="outcome">Not done: ${h(u.name)}, because ${h(WHY[u.why]||u.why)}.</div>`)
   const kept=['failed','cancelled','denied'].includes(j.status)&&mine(j)&&sent.some(x=>x.state!=='failed')
   return before.join('')+sent.map((x,i)=>sentLine(j,x,i)).join('')+undone.join('')+
@@ -63,7 +65,7 @@ export function standingList(agent,thread) {
   const list=standing(agent,thread)
   if(!list.length)return '<p>Each change waits for your answer. Sending, paying and deleting always do.</p>'
   return `<p>These changes run without asking. Sending, paying and deleting always ask.</p>${list.map(a=>`<div class="line">
-    <span class="fill"><strong>${h(a.label)}</strong><small>${a.lasts==='chat'?'In this chat, until something else is read':'For this agent, in any of your chats'} · since ${when(a.created)}</small></span>
+    <span class="fill"><strong>${h(a.label)}</strong><small>${a.lasts==='chat'?'In this chat, until something else is read. The app’s answers to this change do not end it':'For this agent, in any of your chats'} · since ${when(a.created)}</small></span>
     ${button('<i></i>','end-allowance',a.id,'switch',`role="switch" aria-checked="true" aria-label="Allow ${h(a.label)}"`)}</div>`).join('')}`
 }
 export const hasStanding=(agent,thread)=>standing(agent,thread).length>0
