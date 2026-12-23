@@ -35,7 +35,7 @@ function storage(){
     (data?`<div class="storage-list">${lines}<div class="line"><b>Free on this device</b>${bytes(data.free)}</div>
     <p>Sizes include your visible records in this workspace. Database overhead, account exports and the original files outside this app are excluded.</p></div>`:'')+
     tidySetting()+
-    setting('Old copies of Claude Code and Codex','The local server manages no runtime installations.',
+    setting('Old copies of Claude Code and Codex','Mercury does not install or remove them.',
       muted('Nothing to clear'))+
     setting('Logs and caches','No persistent app logs or page preview caches to clear.',
       muted('Nothing to clear')))
@@ -60,7 +60,7 @@ on('measure',()=>measure())
 on('check-service',async()=>{
   await refresh(true)
   if(s.page!=='settings'||s.id!=='devices')return
-  toast('Local server reachable. Notifications · '+bannerStatus())
+  toast('Mercury is reachable. Notifications · '+bannerStatus())
 })
 
 function folders(){
@@ -71,13 +71,13 @@ function folders(){
   const enabled=folders.length||plans.length
   const label=enabled?open('Manage folders','go','brain/folders',true):muted('No folder access')
   const intro=enabled?`${folders.length} enabled here · ${running.length} active · ${destinations.length} set up to save new files. Sync reads the folders you choose. Every new file needs a separate review.`:
-    'Only files you add are available here.'+(outside?'':' This browser cannot grant general access to your computer. To sync a private folder, start the local server with a dedicated folder enabled and choose its files in Brain. File saves need separate setup and your approval each time.')
+    'Only files you add are available here.'+(outside?'':' To sync a private folder, add it under Folders and local tools below. Every file save needs your approval.')
   return setting('Use files outside uploads',intro,label,'','HardDrive')
 }
 export function devices(){
   return block('This computer',
-    (outside?thisComputer():setting('Open when you log in','Requires a native app. Closing the window leaves the local server running.',muted('Unavailable'))+
-    setting('Keep this computer awake','This server cannot prevent sleep. Work stops while your computer sleeps.',
+    (outside?thisComputer():setting('Open when you log in','Only the Mac app can do this.',muted('Unavailable'))+
+    setting('Keep this computer awake','Only the Mac app can do this. Work stops while your computer sleeps.',
       muted('Off')))+
     setting('Ask before quitting',outside?'When agents are working.':'Warn before leaving this page while jobs are active.',toggle('quitWarning','Ask before quitting')),outside?'':'browser session')+
     block('Permissions',(outside?macPermissions():[
@@ -87,9 +87,9 @@ export function devices(){
     ].map(([glyph,key,detail])=>setting(key,detail,muted(key==='Microphone'?'Asked when used':'No app access'),'',glyph)).join(''))+
       folders()+computerFolders()+
       setting('Notifications','For notices outside this window.',`<div class="flex">${muted(bannerStatus())}${open('Preferences','go','settings/notifications')}</div>`,'','Bell')+
-      setting('Local service','Check the connection and notification access again.',open('Check again','check-service')),
-      outside?'':'this browser and local service')+
-    block('Updates',setting('Local build','Update manually from the Git project.',muted('No automatic downloads')))+
+      setting('Connection','Check the connection and notification access again.',open('Check again','check-service')),
+      outside?'':'this browser')+
+    block('Updates',setting('Local build','Mercury does not update itself. Install a newer copy when you get one.',muted('No automatic downloads')))+
     storage()+
     block('Your phone',setting('Pair a device','Requires a connected service.',muted('Unavailable')))+
     signedIn()

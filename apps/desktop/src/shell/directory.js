@@ -1,13 +1,13 @@
 // Settings, Connections: the app directory and the person's own connections.
 // Everything a server or a vendor wrote is inert text here.
 import {can,openLink} from '../native.ts'
-import {s,all,mine,draw} from './state.js'
+import {s,all,mine,draw,navigate} from './state.js'
 import {api} from './api.js'
 import {icon,face} from './icons.js'
-import {$,on,h,button,dialog,dismiss,field,area,select,footer,confirmAction,toast,fail,searchField} from './ui.js'
+import {$,on,h,button,dialog,dismiss,field,area,select,footer,confirmAction,toast,fail,fire,searchField} from './ui.js'
 import {block,setting,open} from './settings-ui.js'
 
-let connected=null, directory=null, loading=false, failure='', query=''
+let connected=null, directory=null, loading=false, failure='', query='', wanted=''
 const waiting=new Set()
 window.addEventListener('hashchange',()=>{connected=null;failure=''})
 
@@ -29,7 +29,7 @@ async function load(){
     failure=''
     // A sign-in opened before this page was drawn is still waited for.
     for(const p of connections.pending)wait(p.id)
-  }catch(error){failure=error.message}
+  }catch(error){failure=error.message;wanted=''}
   loading=false
   draw()
 }
@@ -67,6 +67,12 @@ export function appDirectory(){
   if(!connected&&!failure)load()
   if(failure)return block('Apps',setting('Connections could not be read',failure,button('Retry','apps-retry','','btn')))
   if(!connected)return block('Apps',setting('Reading your connections…',''))
+  // Another page asked for one app. It opens once this page is on screen.
+  if(wanted&&s.page==='settings'&&s.id==='connections'){
+    const name=wanted
+    wanted=''
+    setTimeout(()=>fire('app-page',name))
+  }
   const rows=connected.connections.map(row).join('')+connected.pending.map(pendingRow).join('')+(connected.damaged||[]).map(damagedRow).join('')
   return block('Apps',
     (connected.onDeviceOnly?setting('On-device only',offText,open('Open','go','mind/connections/models',true),'','Shield'):'')+
@@ -82,6 +88,7 @@ document.addEventListener('input',event=>{
   query=event.target.value
   draw()
 })
+on('connect-app',name=>{wanted=name;navigate('settings/connections')})
 on('find-app',()=>$('[data-focus=app-query]')?.focus())
 
 // Signing in

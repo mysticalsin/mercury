@@ -7,23 +7,6 @@ import {catalogSkills,skillCard,activeSkill} from './skills.js'
 import {appMeta} from './apps.js'
 import {discoveryStatus} from './discovery.js'
 
-const tags={
-  'Meeting prep':'Walk into every conversation prepared.',
-  'Research partner':'Turn open questions into useful answers.',
-  'Company writer':'A consistent voice, in every first draft.',
-  'Security review':'Security questionnaires answered from what you already said.',
-  'Launch desk':'Every launch planned, drafted and announced.',
-  'Pricing desk':'The same prices and discounts on every quote.',
-  'Collections':'Overdue invoices chased until they are paid.',
-  'Bookkeeper':'Every Stripe payment sorted, and the month closed with you.',
-  'Ops runner':'What was agreed in the meeting gets done.',
-  'Recruiter':'Applicants screened and interviews booked.',
-  'Customer success':'Quiet accounts noticed before they churn.',
-  'Inbox triage':'Your inbox sorted before you open it.',
-  'Weekly numbers':'Revenue, customers and what moved, every Monday at 8.',
-  'Bug triage':'New bugs sorted, deduplicated and owned.',
-  'Social':'Plan, write and illustrate a week of posts.'
-}
 const tabs={browse:'Browse',teams:'Teams',agents:'Agents',skills:'Skills',apps:'Apps',yours:'Yours'}
 const tab=()=>Object.hasOwn(tabs,s.id)?s.id:'browse'
 const settings=()=>s.filters.market??={q:'',offset:0,sections:{}}
@@ -46,7 +29,7 @@ function specialist(spec){
     spec.apps.length?'Works with '+appIcons(spec.apps):''
   return `<article class="market-card specialist">
     ${title(face(spec,48),spec.group,spec.name,'specialist',spec.name)}
-    <p>${h(tags[spec.name]||spec.purpose)}</p>
+    <p>${h(spec.purpose)}</p>
     <div class="market-use flex">${footer}</div>
     <footer>${agentButton(spec)}</footer>
     </article>`
@@ -78,7 +61,7 @@ function appCard(app){
   return `<article class="market-card app-card">
     ${title(meta.badge,app.category,app.name,'app-detail',app.name)}
     <p>${h(meta.summary)}</p><footer class="line">
-    ${link('Details','app-detail',app.name)}<small>${app.status==='listed'?'Disconnected':'Docs only'}</small></footer>
+    ${link('Details','app-detail',app.name)}${app.status==='listed'?'':'<small>Not available yet</small>'}</footer>
     </article>`
 }
 function yoursCard(a){
@@ -174,7 +157,7 @@ on('specialist',name=>{
   const spec=s.catalog.agents.find(a=>a.name===name)
   dialog(name,`<div class="flex">${face(spec,58)}<div><b>${h(spec.title)}</b><small class="block-copy">${h(spec.group)}</small></div></div>
     <p>${h(spec.purpose)}</p>
-    ${spec.apps.length?`<h3>Works with</h3>${spec.apps.map(name=>button(appIcons([name])+h(name)+'<small>Disconnected</small>','app-detail',name,'btn')).join('')}`:''}
+    ${spec.apps.length?`<h3>Works with</h3>${spec.apps.map(name=>button(appIcons([name])+h(name),'app-detail',name,'btn')).join('')}`:''}
     <p class="dialog-hint">This computer · ${h(s.ws.workspace.model)}. Local tools use your files and approved Brain knowledge. External services and open-ended model work require separate setup.</p>
     <div class="line">${button('Customize','agent-template',name,'btn')}${agentButton(spec)}</div>`,{width:480,form:false})
 })

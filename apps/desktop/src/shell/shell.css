@@ -36,4 +36,15 @@
 .palette .matches [data-cmd=ask-search] {position:sticky;bottom:0;background:var(--card)}
 .palette .matches [data-cmd=ask-search]:is(:hover,:focus-visible) {background:linear-gradient(var(--selected),var(--selected)),var(--card)}
 @media(max-width:870px){.workspace{max-width:25vw}.side-list{width:min(32vw,var(--list))}.omni{width:42vw}}
+.top .narrow-list {display:none}
 @media(max-width:620px){.omni kbd,.workspace>.ico,.omni .ico{display:none}.omni{font-size:.8rem}.workspace{font-size:.82rem}.work-area{padding-right:3px}.nav-rail{width:40px}.side-list{width:175px}.statusbar{padding-left:4px}}
+/* A narrow window holds one column: the page, or its list in place of the page. */
+@media(max-width:640px){
+  .top {justify-content:flex-start;gap:6px;padding:0 6px}
+  .top .narrow-list {display:inline-flex}
+  header.top .workspace {max-width:40%}
+  .omni {position:relative;left:auto;transform:none;flex:1;width:auto;overflow:hidden;white-space:nowrap}
+  #app .side-list {display:none}
+  #app.show-list .side-list {display:flex;position:static;flex:1;width:auto;overflow:auto}
+  #app.show-list .side-list+.frame,#app .resize-side {display:none}
+}

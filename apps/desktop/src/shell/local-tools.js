@@ -6,9 +6,9 @@ import {icon} from './icons.js'
 import {$,on,h,fire,button,dialog,dismiss,field,select,row,disabled,confirmAction,footer,rev,date,clock,toast} from './ui.js'
 import {block,setting,open} from './settings-ui.js'
 
-const enabledNote='Only exact local URLs enabled by the operator are reachable. Never enter secrets or sign-in links.'
-const offNote='Local service access is off. The operator must enable one exact loopback URL with --tool-url before you can connect.'
-const limited='Only stateless, no-auth JSON services with explicitly local read tools are supported.'
+const enabledNote='Only addresses chosen under Settings, Devices can be connected. Never enter secrets or sign-in links.'
+const offNote='Add the address under Settings, Devices first, then quit and reopen Mercury.'
+const limited='Only tools on this computer that need no sign-in and only read are supported.'
 const title=server=>!server.available?'Access off':server.failure?'Error':'Connected'
 const live=server=>server?.available&&!server.failure
 
@@ -37,7 +37,7 @@ on('tool-connect',()=>{
   function check(){
     const e=form.elements, auth=e.auth.value==='No sign-in'
     $('.auth-note',form).textContent=auth?(can?enabledNote:offNote):
-      'Sign-in and secure credential storage are unavailable. Do not paste keys into the address.'
+      'Sign-in is not supported here. Do not paste keys into the address.'
     $('[type=submit]',form).disabled=!auth||!can||!e.name.value.trim()||!e.url.value.trim()
   }
   form.oninput=check

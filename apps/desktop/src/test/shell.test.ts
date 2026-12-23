@@ -34,7 +34,14 @@ const { workspace } = structuredClone(fixture);
 const entries = workspace.entries as Record<string, unknown>[];
 const asked = vi.fn((_path: string) => {});
 const slow: (() => void)[] = [];
-const catalog = { discoveryRules: [], agents: [], teams: [], skills: [], apps: [], areas: {}, kinds: [], faces: [] };
+const app = (name: string) => ({ name, category: "Finance", status: "listed", sourcePosition: 0, icon: "Plug", tint: "#999", description: "" });
+const catalog = { discoveryRules: [], agents: [], teams: [], skills: [], apps: [app("Ledger"), app("Basecamp")], areas: {}, kinds: [], faces: [] };
+const ledger = {
+  name: "Ledger",
+  category: "Finance",
+  methods: [{ id: "key", label: "API key", needs: "You need a key.", redirect: null, fields: [], get: null, docs: null, note: null }],
+};
+let connections: object[] = [];
 const hits = [
   { kind: "note", id: "dora margin", title: "Margin floor" },
   { kind: "task", id: "t1", title: "Check the floor" },
@@ -50,6 +57,8 @@ function answer(path: string): unknown {
     return { status: "ready", enabled: true, available: models.slice(1), missing: [], models };
   }
   if (path === "session") return fixture.session;
+  if (path === "apps") return { apps: [ledger], onDeviceOnly: false };
+  if (path === "connections") return { connections, pending: [], onDeviceOnly: false };
   if (path === "tidy") return tidy;
   if (path === "tidy/undo") return { moved: [{ id: "n1", from: "Notes/Work/Plan.md", to: "Notes/Plan.md" }], skipped: [] };
   if (path === "w/studio") return workspace;
@@ -444,4 +453,97 @@ it("offers a model that was started or chosen after Mercury opened", async () =>
   models = ["Local tools"];
   window.dispatchEvent(new CustomEvent("models-changed"));
   await waitFor(() => expect(s.session.capabilities.models).toEqual(models));
+});
+
+const details = async (name: string) => {
+  location.hash = "#marketplace/apps";
+  const card = (await screen.findByRole("button", { name: new RegExp(name) })).closest("article") as HTMLElement;
+  fireEvent.click(within(card).getByRole("button", { name: "Details" }));
+  return { card, box: await screen.findByRole("dialog") };
+};
+
+it("offers Connect for an app in the connector directory and opens it under Connections", async () => {
+  const { card, box } = await details("Ledger");
+  expect(card).not.toHaveTextContent(/connected/i);
+  expect(within(box).queryByRole("button", { name: "Connections" })).toBeNull();
+  expect(box).not.toHaveTextContent(/connected/i);
+  fireEvent.click(within(box).getByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(location.hash).toBe("#settings/connections"));
+  const form = await screen.findByRole("dialog");
+  expect(await within(form).findByRole("heading", { name: "Ledger" })).toBeInTheDocument();
+  expect(within(form).getByText("You need a key.")).toBeInTheDocument();
+  fireEvent.click(within(form).getByRole("button", { name: "Close" }));
+});
+
+it("says an app is connected only when it is", async () => {
+  connections = [{ id: "c1", name: "Ledger", kind: "app", app: "Ledger", status: "needs_sign_in", blocked: false }];
+  let { box } = await details("Ledger");
+  expect(box).not.toHaveTextContent("Ledger is connected.");
+  fireEvent.click(within(box).getByRole("button", { name: "Close" }));
+  connections = [{ id: "c1", name: "Ledger", kind: "app", app: "Ledger", status: "connected", blocked: false }];
+  ({ box } = await details("Ledger"));
+  expect(box).toHaveTextContent("Ledger is connected.");
+  fireEvent.click(within(box).getByRole("button", { name: "Close" }));
+  connections = [];
+});
+
+it("says plainly that an app outside the directory cannot be connected, with no dead button", async () => {
+  const { box } = await details("Basecamp");
+  expect(box).toHaveTextContent("Mercury cannot connect Basecamp yet.");
+  expect(within(box).getAllByRole("button").map((el) => el.textContent || el.getAttribute("aria-label"))).toEqual(["Close"]);
+  fireEvent.click(within(box).getByRole("button", { name: "Close" }));
+});
+
+it("keeps the list of a narrow window behind one button", async () => {
+  const root = document.querySelector("#app")!;
+  location.hash = "#marketplace";
+  await screen.findByRole("heading", { level: 1, name: "Marketplace" });
+  expect(screen.queryByRole("button", { name: "Show the list" })).toBeNull();
+  location.hash = "#settings/profile";
+  const toggle = () => screen.getByRole("button", { name: "Show the list" });
+  await waitFor(toggle);
+  expect(toggle()).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(toggle());
+  await waitFor(() => expect(root).toHaveClass("show-list"));
+  expect(toggle()).toHaveAttribute("aria-expanded", "true");
+  fireEvent.keyDown(toggle(), { key: "Escape" });
+  expect(root).not.toHaveClass("show-list");
+  expect(toggle()).toHaveFocus();
+  fireEvent.click(toggle());
+  await waitFor(() => expect(root).toHaveClass("show-list"));
+  fireEvent.click(document.querySelector('[data-key="settings/appearance"]')!);
+  await waitFor(() => expect(location.hash).toBe("#settings/appearance"));
+  expect(root).not.toHaveClass("show-list");
+});
+
+it("announces a request for a decision once", async () => {
+  location.hash = "#agents";
+  document.querySelector("#announcer")!.textContent = "";
+  change(() => entries.push(job("waiting", { id: "job3", wait: "approval", proposal: { tool: "page", title: "Plan", text: "x" } })));
+  const { refresh } = await import("../shell/state.js");
+  await refresh(true);
+  await waitFor(() => expect(document.querySelector('#alerts [data-notice="job3"]')).not.toBeNull());
+  expect(document.querySelector("#announcer")).toHaveTextContent(/^$/);
+});
+
+it("names every button, and shows no developer words or made up records in settings", async () => {
+  const nameless: string[] = [];
+  const words: string[] = [];
+  for (const page of ["profile", "appearance", "notifications", "devices", "privacy", "mercury", "notch", "plans", "run", "connected", "dock", "billing", "connections"]) {
+    location.hash = "#settings/" + page;
+    await waitFor(() => expect(document.querySelector(".settings-page")).toHaveAttribute("data-section", page));
+    for (const el of document.querySelectorAll("#app button"))
+      if (!(el.getAttribute("aria-label") || el.getAttribute("aria-labelledby") || el.textContent?.trim())) nameless.push(page + " " + el.outerHTML);
+    const found = document.querySelector(".settings-page")!.textContent!.match(
+      /local server|this server|this host|native host|in this build|--[a-z]|wherever you sign in|Example Co|keys cannot be added|Key storage is unavailable/i,
+    );
+    if (found) words.push(page + ": " + found[0]);
+  }
+  expect(nameless).toEqual([]);
+  expect(words).toEqual([]);
+});
+
+it("stops repeating animations when motion is reduced", async () => {
+  const css = (await import("../shell/style.css?raw")).default;
+  expect(css).toMatch(/prefers-reduced-motion:reduce\)[^}]*animation-iteration-count:1!important/);
 });

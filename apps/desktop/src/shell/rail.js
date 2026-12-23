@@ -98,7 +98,7 @@ function panelBody(target,t,a){
       ${room?row('UsersRound','Room members','room-details',room):row('Pin','Agent dock','dock-menu',a.id)}</div>`
     case 'Browser': return browser(target)
     case 'Computer': return empty('Monitor',a.name+' isn’t using this computer','Apps and clicks would appear here.')+
-      `<div class="control-row"><span class="symbol">${icon('MousePointerClick')}</span><span class="fill">Computer control is unavailable<small>Mercury has no permission to read your screen, use other apps or run commands. Local tools work with files you add.</small></span></div>`
+      `<div class="control-row"><span class="symbol">${icon('MousePointerClick')}</span><span class="fill">Computer control is unavailable<small>Agents cannot read your screen or use other apps from a chat. Hover, under Settings, can help on a Mac and asks first.</small></span></div>`
     case 'Files': {
       const files=items('artifact').filter(i=>i.type!=='Drafts')
       const types=[...new Set(files.map(f=>f.type))]
@@ -126,7 +126,7 @@ function panelBody(target,t,a){
         empty('WandSparkles','No skills on yet','Turn one on in the Marketplace, or write one, and '+a.name+' can use it.'))+
         add('Add from Marketplace','skill-market',a.id)
     case 'Apps': return toolRail(t,a)||empty('LayoutGrid','No apps yet','Connect an app and '+a.name+' can work in it.')+
-      add('Connect an app','go','marketplace/apps')+'<p class="small-copy muted">No connected apps or permissions. Review availability in Marketplace.</p>'
+      add('Connect an app','go','marketplace/apps')+'<p class="small-copy muted">An agent uses an app only after you connect it and allow that agent.</p>'
     case 'Schedules': {
       const schedules=items('schedule')
       return (schedules.length?schedules.map(scheduleRow).join(''):
@@ -246,7 +246,7 @@ on('usage-group',ids=>dialog('Recent runs',ids.split(',').reverse().map(key=>row
 
 function settings(a) {
   if(s.pane==='Runs on') return `${back(s.pane)}<div class="stack runner-settings"><div class="card">Local</div>
-    <p>Local tools and models you configure here run on this computer. Cloud runtimes are disconnected.</p>
+    <p>Local tools and models you configure here run on this computer. Agents cannot run in a cloud yet.</p>
     <p>The composer can select a model for one conversation. Schedules use the main chat.</p></div>`
   if(s.pane==='Thinking') return `${back(s.pane)}<div class="stack runner-settings">
     ${segment(['Auto','Low','Medium','High'],a.effort,'thinking','Thinking')}
