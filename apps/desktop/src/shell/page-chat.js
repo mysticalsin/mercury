@@ -1,3 +1,4 @@
+import {ring} from './model-card.js'
 // The live reader and the discussion use separate data sources. Never keep
 // an old page rendered after a revision, removal or workspace change.
 import {s,get,mine,all,afterDraw,draw,action,navigate,path,refresh,draft} from './state.js'
@@ -21,7 +22,7 @@ function discussion(file){
   if(!a)return ''
   const missing=!a.tools.includes('Artifacts')||!a.tools.includes('Attachments')
   const notice=a.archived?'Restore this agent to continue.':missing?'Enable Artifacts and Attachments to use this page.':''
-  const model=button(icon('SquareTerminal',14)+`<span class="clip">${h(t.model||a.model)}</span>`+icon('ChevronDown',12),'model','thread|'+t.id,'model-chip')
+  const model=button(icon('SquareTerminal',14)+`<span class="clip">${h(t.model||a.model)}</span>`+ring(t.model||a.model)+icon('ChevronDown',12),'model','thread|'+t.id,'model-chip')
   const permission=button(icon('Shield',14)+h(a.permission)+icon('ChevronDown',12),'permission',a.id,'permission-chip',disabled(!mine(a)))
   return `<aside class="page-discussion" aria-label="Page chat" style="--width:${s.ws.member.pageWidth}px">
     <div class="resize-panel" data-focus="resize-page" data-resize="pageWidth" tabindex="0" role="separator" aria-label="Resize page chat" aria-orientation="vertical" aria-valuemin="316" aria-valuemax="920" aria-valuenow="${s.ws.member.pageWidth}"></div>

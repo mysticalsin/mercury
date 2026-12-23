@@ -292,12 +292,13 @@ it("the model sheet searches, shows three then all, and saves only a change", as
   const sheet = await opened();
   const rows = () => [...sheet.querySelectorAll("[data-model]")].map((el) => el.getAttribute("data-model")).filter(Boolean);
   const save = within(sheet).getByRole("button", { name: "Save" });
-  expect(rows()).toHaveLength(3);
+  // "Local tools" uses no model, so it is offered apart and not counted as one.
+  expect(rows()).toHaveLength(4);
   expect(save).toBeDisabled();
-  press(/Show all 14/, sheet);
+  press(/Show all 13/, sheet);
   expect(rows()).toHaveLength(14);
   press(/Show fewer/, sheet);
-  expect(rows()).toHaveLength(3);
+  expect(rows()).toHaveLength(4);
   const search = within(sheet).getByRole("searchbox", { name: "Search models" });
   type(search, "model-k");
   expect(rows()).toEqual(["Ollama · model-k"]);

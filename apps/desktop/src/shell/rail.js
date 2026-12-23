@@ -1,5 +1,6 @@
 import './model-picker.js'
 import {showThread} from './panes.js'
+import {payer} from './model-picker.js'
 import {panelLoading} from './panel-loading.js'
 import './resize.js'
 import {browser} from './reader.js'
@@ -227,6 +228,9 @@ document.addEventListener('submit',guard(async e=>{
   delete s.filters['memory-'+target.id]
   openPanel('Memory')
 }))
+// A cloud model is never counted as local.
+const RAN_ON=[['tools','Laptop','Local tools'],['mac','Bot','On this Mac'],['key','Bot','Your key'],['plan','Bot','Your plan'],
+  ['server','Bot','Another computer'],['other','Bot','Other models']]
 function usage(a){
   const day=86400000, today=Math.floor(Date.now()/day)
   const runs=all('job').filter(j=>j.agent===a.id && mine(j)&&j.started && Math.floor(j.started/day)>today-7)
@@ -235,12 +239,12 @@ function usage(a){
     return [date(n*day,{weekday:'narrow',timeZone:'UTC'}),runs.filter(j=>Math.floor(j.started/day)===n).length]
   })
   const max=Math.max(1,...bars.map(([,n])=>n))
-  const groups=[['MessageCircle','Chats',runs.filter(j=>!j.schedule)],['Repeat','Schedules',runs.filter(j=>j.schedule)],['Laptop','Local tools',runs.filter(j=>j.model==='Local tools')],['Bot','Your local model',runs.filter(j=>j.model!=='Local tools')]]
-  function items(start) {return groups.slice(start,start+2).map(([glyph,title,rows],index)=>rows.length?
+  const groups=[['MessageCircle','Chats',runs.filter(j=>!j.schedule)],['Repeat','Schedules',runs.filter(j=>j.schedule)],...RAN_ON.map(([key,glyph,title])=>[glyph,title,runs.filter(j=>(j.model==='Local tools'?'tools':payer(j.model))===key)])]
+  function items(start,end) {return groups.slice(start,end).map(([glyph,title,rows],index)=>rows.length?
     button(`<span class="symbol">${icon(glyph)}</span><span class="fill">${title}<small>${rows.length} run${rows.length===1?'':'s'}</small></span>`,'usage-group',rows.map(j=>j.id).join(','),'control-row'):'').join('')}
   return `<div class="usage"><div class="line"><div><h1>${runs.length}</h1><small>${runs.length===1?'run':'runs'} this week</small></div><div class="bars">${bars.map(([letter,count])=>`<span data-tip="${count} runs"><i style="height:${Math.max(2,26*count/max)}px"></i>${letter}</span>`).join('')}</div></div>
     <small>Your runs with ${h(a.name)}, by day over the last 7 days (UTC)</small>
-    ${runs.length?`<h4>Where it went</h4>${items(0)}<h4>What ran it</h4>${items(2)}`:'<p>No local runs this week.</p>'}</div>`
+    ${runs.length?`<h4>Where it went</h4>${items(0,2)}<h4>What ran it</h4>${items(2)}`:'<p>No local runs this week.</p>'}</div>`
 }
 on('usage-group',ids=>dialog('Recent runs',ids.split(',').reverse().map(key=>row('ReceiptText',get(key).prompt.slice(0,100),'receipt',key)).join(''),{form:false}))
 

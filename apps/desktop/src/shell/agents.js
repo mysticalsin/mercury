@@ -102,7 +102,7 @@ on('reopen',id=>action('thread.change',{...rev(get(id)),changes:{closed:false}})
 on('room-details',id=>{
   const r=get(id)
   const box=dialog(r.name,`<p>${h(r.goal)}</p><small>${r.shared?'Shared with selected teammates':'Only you and its agents'}</small>
-    <div>${r.agents.map(key=>get(key)?row('Bot',get(key).name,'agent',key,key===r.lead?'<small>Lead</small>':''):'<p>Unavailable agent</p>').join('')}</div>
+    <div>${r.agents.map(key=>get(key)?row('Bot',get(key).name,'agent',key,`<small class="clip">${h(get(key).model||'')}${key===r.lead?' · Lead':''}</small>`):'<p>Unavailable agent</p>').join('')}</div>
     <div class="stack">${[r.owner,...r.members].map(person=>`<div class="flex">${icon('UserRound')}${h(person)}</div>`).join('')}</div>
     ${r.rules?`<h4>Rules</h4><p>${h(r.rules)}</p>`:''}
     <small>${h(r.permission||'Ask me first')} · ${h(r.location)}</small>

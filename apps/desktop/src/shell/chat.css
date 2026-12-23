@@ -219,3 +219,11 @@ li.task {list-style:none}
 .invoice-row {padding:10px 0 2px;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .invoice-row .fill {flex:1 1 210px}
 .invoice-row small {display:block;margin-top:4px}
+.plan-ring {width:13px;height:13px;flex:none;fill:none;stroke-width:2.5}
+.plan-ring circle {stroke:var(--line)}
+.plan-ring .left {stroke:var(--good)}
+.plan-ring.mid .left {stroke:color-mix(in srgb,var(--good),var(--danger))}
+.plan-ring.low .left {stroke:var(--danger)}
+.stop-card {display:flex;flex-direction:column;gap:6px;align-items:flex-start;padding:12px 14px;overflow-wrap:anywhere}
+.stop-card p {margin:0;white-space:pre-wrap}
+.stop-again {color:var(--muted);font-size:.9rem}
