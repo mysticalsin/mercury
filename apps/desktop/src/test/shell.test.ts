@@ -40,9 +40,14 @@ const hits = [
   { kind: "task", id: "t1", title: "Check the floor" },
 ];
 
+const none = { moves: [] as object[], skipped: [] as object[], canUndo: false, moved: undefined as object[] | undefined };
+let tidy = none;
+
 function answer(path: string): unknown {
   if (path === "catalog") return catalog;
   if (path === "session") return fixture.session;
+  if (path === "tidy") return tidy;
+  if (path === "tidy/undo") return { moved: [{ id: "n1", from: "Notes/Work/Plan.md", to: "Notes/Plan.md" }], skipped: [] };
   if (path === "w/studio") return workspace;
   if (path === "w/studio/revision") {
     return { workspace: workspace.revision, user: workspace.userRevision, archive: { state: "none" }, listener: 1 };
@@ -381,4 +386,37 @@ it("asks to allow a model's own tool call once, with no way to edit it", async (
   fireEvent.keyDown(document.body, { key: "Escape" });
   change(() => entries.splice(entries.findIndex((entry) => entry.id === "call1"), 1));
   await refresh();
+});
+
+it("offers to tidy folders only when notes are out of place, then moves them and can undo", async () => {
+  const visit = async () => {
+    location.hash = "#settings/devices";
+    await screen.findByRole("heading", { name: "Storage on this computer" });
+  };
+  await visit();
+  expect(screen.queryByText("Tidy folders")).toBeNull();
+  location.hash = "#agents";
+  await waitFor(() => expect(screen.queryByRole("heading", { name: "Storage on this computer" })).toBeNull());
+
+  const move = { id: "n1", from: "Notes/Plan.md", to: "Notes/Work/Plan.md" };
+  tidy = { ...none, moves: [move], skipped: [{ path: "Notes/Away.md", reason: "This file is in the cloud, not on this computer." }] };
+  await visit();
+  expect(await screen.findByText("1 note is not in its folder on disk.")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Review…" }));
+  const list = within(await screen.findByRole("dialog"));
+  expect(list.getByText("Notes/Plan.md")).toBeInTheDocument();
+  expect(list.getByText("to Notes/Work/Plan.md")).toBeInTheDocument();
+  expect(list.getByText("This file is in the cloud, not on this computer.")).toBeInTheDocument();
+
+  // The server answers a move with what it moved, and the next look finds nothing left.
+  tidy = { ...none, moved: [move], canUndo: true };
+  fireEvent.click(list.getByRole("button", { name: "Move files" }));
+  expect(await screen.findByText("1 note moved.")).toBeInTheDocument();
+  expect(await screen.findByText("Moved 1 note.")).toBeInTheDocument();
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Undo" }));
+  expect(await screen.findByRole("heading", { name: "Moved back" })).toBeInTheDocument();
+  expect(asked.mock.calls.some(([path]) => path === "tidy/undo")).toBe(true);
+  fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
+  tidy = none;
+  location.hash = "#agents";
 });

@@ -359,6 +359,28 @@ fn copies_of(vault: &WorkspaceVault, id: &str) -> HashMap<String, NoteItem> {
     vault.load_notes().into_iter().filter(|n| n.source_app.as_deref() == Some(id)).filter_map(|n| Some((n.source_ref.clone()?, n))).collect()
 }
 
+/// What a locked copy keeps of the app's own name for it, which may hold the title.
+pub(crate) fn hidden_ref(reference: &str) -> String {
+    format!("locked:{}", crate::lock::digest("", reference))
+}
+
+fn copy_of<'a>(copies: &'a HashMap<String, NoteItem>, reference: &str) -> Option<&'a NoteItem> {
+    copies.get(reference).or_else(|| copies.get(&hidden_ref(reference)))
+}
+
+/// Takes the app's name for a note out of the sync progress, for when the note is locked.
+pub(crate) fn forget_reference(vault: &WorkspaceVault, reference: &str) {
+    for entry in fs::read_dir(vault.state_dir()).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(id) = name.strip_prefix("sync-").and_then(|n| n.strip_suffix(".json")) else { continue };
+        if let Ok(mut progress) = load_progress(vault, id)
+            && progress.items.remove(reference).is_some()
+        {
+            let _ = save_progress(vault, id, &progress);
+        }
+    }
+}
+
 /// Holds off a second sync, also one in another Mercury window.
 fn alone(vault: &WorkspaceVault) -> Result<fs::File> {
     let file = fs::File::options().create(true).truncate(false).write(true).open(vault.state_dir().join("connectors.lock"))?;
@@ -507,6 +529,12 @@ fn run(vault: &WorkspaceVault, config: &ConnectorConfig) -> Result<SyncConnector
     report.locked = found.locked;
     let mut complete = found.problems.is_empty();
     for (reference, stamp) in &found.items {
+        // A sync never touches a locked note, and keeps no record that names it.
+        if copy_of(&copies, reference).is_some_and(|n| n.locked) {
+            progress.items.remove(reference);
+            report.unchanged += 1;
+            continue;
+        }
         let seen = progress.items.get(reference);
         if seen.is_some_and(|s| s.stamp == *stamp) {
             report.unchanged += 1;
@@ -527,7 +555,7 @@ fn run(vault: &WorkspaceVault, config: &ConnectorConfig) -> Result<SyncConnector
             }
         };
         let away = unreadable && seen.is_some_and(|s| s.copied);
-        match save(vault, id, reference, text, copies.get(reference), away) {
+        match save(vault, id, reference, text, copy_of(&copies, reference), away) {
             Ok(change) => {
                 match change {
                     Change::Added => report.added += 1,
@@ -593,8 +621,13 @@ pub fn save_account_items(vault: &WorkspaceVault, id: &str, name: &str, items: V
     let mut failed = None;
     let mut report = SyncConnectorReport { connector_id: id.into(), synced_at: now(), ..Default::default() };
     for (reference, stamp, text) in items {
+        if copy_of(&copies, &reference).is_some_and(|n| n.locked) {
+            progress.items.remove(&reference);
+            report.unchanged += 1;
+            continue;
+        }
         let away = unreadable && progress.items.get(&reference).is_some_and(|s| s.copied);
-        match save(vault, id, &reference, text, copies.get(&reference), away) {
+        match save(vault, id, &reference, text, copy_of(&copies, &reference), away) {
             Ok(change) => {
                 match change {
                     Change::Added => report.added += 1,

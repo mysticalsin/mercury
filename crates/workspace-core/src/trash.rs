@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::crypto;
 use crate::files::{ReadError, Reader, away, settings};
+use crate::places;
 use crate::format::*;
 use crate::vault::{WorkspaceVault, new_id, now, taken};
 
@@ -50,6 +51,7 @@ impl WorkspaceVault {
                 let _ = from.parent().map(fs::remove_dir);
             }
             self.forget(rel);
+            places::prune(self.root(), rel.rsplit_once('/').map_or("", |p| p.0));
         }
         Ok(item)
     }
@@ -172,13 +174,20 @@ impl WorkspaceVault {
             if !kept.exists() {
                 continue;
             }
-            let rel = match taken(&self.root().join(rel)) {
-                true => beside(self.root(), rel),
-                false => rel.clone(),
-            };
+            let mut rel = rel.clone();
+            // A folder that has become a link could lead out of the vault.
+            if let Some((dir, name)) = rel.rsplit_once('/')
+                && let Some(below) = dir.strip_prefix("Notes/")
+                && places::spelled(self.root(), "Notes".into(), &below.split('/').collect::<Vec<_>>()).is_none()
+            {
+                rel = format!("Notes/{name}");
+            }
+            if taken(&self.root().join(&rel)) {
+                rel = beside(self.root(), &rel);
+            }
             let target = safe_join(self.root(), &rel)?;
             fs::create_dir_all(target.parent().expect("a file in a folder"))?;
-            fs::rename(&kept, &target)?;
+            places::rename_new(&kept, &target)?;
             if place == 0 {
                 item.path = rel;
             }
@@ -194,11 +203,13 @@ impl WorkspaceVault {
         Ok(item)
     }
 
-    /// Encrypts the files of a note that are in the trash, for when the note itself is locked.
-    pub(crate) fn seal_trashed(&self, note: &str, passphrase: &str) -> Result<()> {
+    /// Encrypts the files of a note that are in the trash and takes their names, for when the
+    /// note itself is locked. Returns each as it was, under the id it has now.
+    pub(crate) fn seal_trashed(&self, note: &str, new_owner: &str, passphrase: &str) -> Result<Vec<(String, NoteAttachment)>> {
+        let mut were = Vec::new();
         for mut item in self.list_trash() {
             let Some((owner, file)) = &mut item.attachment else { continue };
-            if owner != note || file.path.ends_with(".locked") {
+            if owner != note {
                 continue;
             }
             let folder = self.root().join(TRASH).join(&item.id);
@@ -207,13 +218,24 @@ impl WorkspaceVault {
                 Err(ReadError::Gone) => continue,
                 Err(ReadError::Skipped(reason)) => return Err(FormatError::Unavailable(format!("A deleted file of this note is in the trash and cannot be encrypted. {reason}"))),
             };
-            let sealed = crypto::encrypt_bytes(&content, passphrase).map_err(FormatError::Validation)?;
-            file.path += ".locked";
-            (item.path, item.files) = (file.path.clone(), vec![file.path.clone()]);
-            atomic_write(&folder.join("0"), sealed.as_bytes())?;
+            let was = file.clone();
+            let neutral = crate::lock::hide(file, new_owner) + ".locked";
+            file.path = neutral.clone();
+            *owner = new_owner.to_string();
+            were.push((file.id.clone(), was.clone()));
+            (item.title, item.path, item.files) = (crate::lock::FILE.into(), neutral.clone(), vec![neutral]);
+            if !was.path.ends_with(".locked") {
+                let sealed = crypto::encrypt_bytes(&content, passphrase).map_err(FormatError::Validation)?;
+                atomic_write(&folder.join("0"), sealed.as_bytes())?;
+            }
             atomic_write(&folder.join("item.json"), &serde_json::to_vec_pretty(&item).map_err(|e| FormatError::Validation(e.to_string()))?)?;
+            for entry in fs::read_dir(&folder)?.flatten() {
+                if entry.file_name().to_string_lossy().ends_with(".tmp") {
+                    fs::remove_file(entry.path())?;
+                }
+            }
         }
-        Ok(())
+        Ok(were)
     }
 
     /// Deletes one item for good.

@@ -17,7 +17,7 @@ use workspace_core::{
 };
 
 use crate::AppState;
-use crate::agent::{AskMindRequest, ask_mind, delete_thread, hide_now_locked, list_threads};
+use crate::agent::{AskMindRequest, ask_mind, delete_thread, hide_now_locked, list_threads, resolve_draft};
 use crate::cloud_sync::{purge_oauth_synced_notes, sync_oauth_provider};
 use crate::custom_mcp::{AddCustomMcpRequest, add_custom_mcp_server, delete_custom_mcp_server, invoke_custom_mcp_tool, list_custom_mcp_servers};
 use crate::enterprise::{
@@ -60,6 +60,7 @@ pub fn gateway_router() -> Router<AppState> {
         .route("/api/agent/threads", get(threads))
         .route("/api/agent/ask", post(api_ask_mind))
         .route("/api/agent/threads/{id}", delete(remove_thread))
+        .route("/api/agent/threads/{id}/messages/{message}/drafts/{index}", post(decide_draft))
         .route("/api/insights", get(insights))
         .route("/api/privacy", get(privacy).post(set_privacy))
         .route("/api/custom-mcp", get(custom_mcp).post(add_custom_mcp))
@@ -140,6 +141,19 @@ async fn api_ask_mind(State(st): App, Json(req): Json<AskMindRequest>) -> Respon
 
 async fn remove_thread(State(app): App, AxumPath(id): AxumPath<String>) -> Answer {
     app.work(move |v| gone(delete_thread(v.root(), &id)?, id, "conversation")).await
+}
+
+#[derive(Deserialize)]
+struct Decision {
+    save: bool,
+}
+
+async fn decide_draft(State(app): App, AxumPath((thread, message, index)): AxumPath<(String, String, usize)>, Json(decision): Json<Decision>) -> Answer {
+    let (thread, made) = app.work(move |v| resolve_draft(v, &thread, &message, index, decision.save)).await?;
+    if let Some((event, id)) = made {
+        app.announce(event, &id);
+    }
+    Ok(Json(json!({ "ok": true, "thread": thread })))
 }
 
 // ---- Insights and privacy ----

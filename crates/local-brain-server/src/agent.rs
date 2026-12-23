@@ -6,8 +6,8 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use axum::http::StatusCode;
 use chrono::{Datelike, Duration, Local, NaiveDate, Utc, Weekday};
-use orbs_runtime::run_event;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use agent_engine::{EngineError, Registry};
@@ -15,6 +15,7 @@ use workspace_core::{NoteEdit, NoteItem, TaskEdit, WorkspaceVault, atomic_write,
 
 use crate::enterprise::query_enterprise_memory;
 use crate::llm;
+use crate::reply::Fault;
 
 const CHATS_DIR: &str = ".rain/chats";
 
@@ -58,6 +59,50 @@ pub struct ChatMessage {
     pub citations: Vec<AgentCitation>,
     #[serde(default)]
     pub tool_calls: Vec<AgentToolTrace>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drafts: Vec<Draft>,
+}
+
+/// A note or task that Ask proposes. Nothing is saved until a person says so.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Draft {
+    pub kind: DraftKind,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub due: Option<String>,
+    pub state: DraftState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DraftKind {
+    Note,
+    Task,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DraftState {
+    Open,
+    Saved,
+    Discarded,
+}
+
+impl Draft {
+    /// Its line in the answer while nobody has decided.
+    fn waiting(&self) -> String {
+        match self.kind {
+            DraftKind::Note => format!("Draft note: **{}**. Not saved yet.", self.title),
+            DraftKind::Task => {
+                let day = self.due.as_deref().map(|d| format!(", due {d}")).unwrap_or_default();
+                format!("Draft task: **{}**{day}. Not saved yet.", self.title)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,7 +156,12 @@ const HIDDEN: &str = "This part of the conversation used a note that is locked n
 /// or the locked note when its text was never seen. Says whether anything changed.
 fn redact(thread: &mut ChatThread, note: &NoteItem) -> bool {
     let text = if note.locked { "" } else { &note.body };
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| l.chars().count() >= 12).collect();
+    let mut lines: Vec<&str> = text.lines().map(str::trim).filter(|l| l.chars().count() >= 12).collect();
+    if !note.locked {
+        // What the lock hides on disk as well.
+        let names = std::iter::once(&note.title).chain(note.attachments.iter().map(|a| &a.name));
+        lines.extend(names.map(|n| n.trim()).filter(|n| n.chars().count() >= 8));
+    }
     let cites = |c: &AgentCitation| c.kind == "note" && c.id == note.id;
     let saved = |m: &ChatMessage| m.citations.iter().any(cites) && m.tool_calls.iter().any(|t| t.tool == "save_memory_note");
     // What a person asked to be kept is in the message before the answer.
@@ -121,15 +171,23 @@ fn redact(thread: &mut ChatThread, note: &NoteItem) -> bool {
     for (at, message) in thread.messages.iter_mut().enumerate() {
         // A model reads the whole conversation, so its later answers can repeat the note.
         let retold = hidden && message.role == "assistant" && message.planner.as_deref().is_some_and(|p| p != "rust-local");
-        if !(kept[at] || retold || message.citations.iter().any(cites) || lines.iter().any(|l| message.text.contains(l))) {
+        let quotes = |text: &str| lines.iter().any(|l| text.contains(l));
+        if !(kept[at] || retold || message.citations.iter().any(cites) || quotes(&message.text) || message.drafts.iter().any(|d| quotes(&d.body))) {
             continue;
         }
         hidden = true;
         message.text = HIDDEN.into();
+        message.drafts.clear();
         for citation in message.citations.iter_mut().filter(|c| cites(c)) {
             (citation.title, citation.source, citation.excerpt) = ("A locked note".into(), String::new(), String::new());
         }
-        message.tool_calls.iter_mut().for_each(|t| t.summary = t.summary.replace(&note.title, "a locked note"));
+        for call in &mut message.tool_calls {
+            // A lock from another computer leaves no title to look for.
+            call.summary = match call.tool.as_str() {
+                "draft_note" | "save_memory_note" if note.locked => "A locked note".into(),
+                _ => call.summary.replace(&note.title, "a locked note"),
+            };
+        }
         if at == 0 {
             thread.title = "A locked note".into();
         }
@@ -283,6 +341,7 @@ struct Gathered {
     all_notes: Vec<NoteItem>,
     flagged: HashSet<(String, String)>,
     chosen: Option<String>,
+    drafts: Vec<Draft>,
 }
 
 /// The cited records whose whole text reads like orders to an assistant.
@@ -346,66 +405,35 @@ fn gather(vault: &WorkspaceVault, req: &AskMindRequest) -> Result<Gathered, Stri
         planner: None,
         citations: Vec::new(),
         tool_calls: Vec::new(),
+        drafts: Vec::new(),
     };
 
     let mut tool_calls = Vec::new();
-    let mut citations = Vec::new();
+    let mut citations: Vec<AgentCitation> = Vec::new();
     let mut answer_blocks = Vec::new();
     let words = words(prompt);
+
+    let mut drafts = Vec::new();
+    let draft = |kind, title: &str, body: &str| Draft { kind, title: title.into(), body: body.into(), priority: None, due: None, state: DraftState::Open };
 
     // Keeping something: "Remember that ...", "Save note ..."
     if let Some(content) = after(prompt, &["remember that ", "remember: ", "save note", "note that "]) {
         let first: String = content.lines().next().unwrap_or_default().chars().take(60).collect();
-        let saved = vault.save_note(NoteEdit {
-            title: Some(first),
-            body: Some(content.into()),
-            category: Some("capture".into()),
-            folder: Some("Quick Notes".into()),
-            ..Default::default()
-        });
-        match saved {
-            Ok(note) => {
-                run_event(vault, "note.created", &note.id);
-                let idx = citations.len() + 1;
-                tool_calls.push(AgentToolTrace { tool: "save_memory_note".into(), summary: format!("Saved the note \"{}\" in Quick Notes", note.title), ok: true });
-                answer_blocks.push(format!("Saved in **Quick Notes**: **{}** [{idx}].", note.title));
-                citations.push(AgentCitation { index: idx, kind: "note".into(), id: note.id, title: note.title, source: note.path, excerpt: clean_excerpt(&note.body, 140) });
-            }
-            Err(e) => {
-                answer_blocks.push(format!("The note could not be saved. {e}"));
-                tool_calls.push(AgentToolTrace { tool: "save_memory_note".into(), summary: e.to_string(), ok: false });
-            }
-        }
+        tool_calls.push(AgentToolTrace { tool: "draft_note".into(), summary: format!("Drafted the note \"{first}\""), ok: true });
+        drafts.push(draft(DraftKind::Note, &first, content));
     }
 
     // A task: "Remind me to ...", "Add task ..."
     if let Some(title) = after(prompt, &["remind me", "add task", "create task"]) {
         let title = after(title, &["to "]).unwrap_or(title);
-        let due = parse_natural_due_date(prompt, Local::now().date_naive());
-        let urgent = mentions(&words, &["urgent", "asap"]);
-        let saved = vault.save_task(TaskEdit {
-            title: Some(title.into()),
-            body: Some(format!("You asked: {prompt}")),
-            priority: urgent.then(|| "urgent".into()),
-            due: due.clone(),
-            source: Some("Ask".into()),
-            ..Default::default()
+        tool_calls.push(AgentToolTrace { tool: "draft_task".into(), summary: format!("Drafted the task \"{title}\""), ok: true });
+        drafts.push(Draft {
+            priority: mentions(&words, &["urgent", "asap"]).then(|| "urgent".into()),
+            due: parse_natural_due_date(prompt, Local::now().date_naive()),
+            ..draft(DraftKind::Task, title, &format!("You asked: {prompt}"))
         });
-        match saved {
-            Ok(task) => {
-                run_event(vault, "task.created", &task.id);
-                let idx = citations.len() + 1;
-                let day = due.map(|d| format!(", due {d}")).unwrap_or_default();
-                tool_calls.push(AgentToolTrace { tool: "create_reminder_task".into(), summary: format!("Made the task \"{}\"{day}", task.title), ok: true });
-                answer_blocks.push(format!("Added the task **{}**{day} [{idx}].", task.title));
-                citations.push(AgentCitation { index: idx, kind: "task".into(), id: task.id, title: task.title, source: "Tasks".into(), excerpt: format!("Saved in {}{day}", task.path) });
-            }
-            Err(e) => {
-                answer_blocks.push(format!("The task could not be made. {e}"));
-                tool_calls.push(AgentToolTrace { tool: "create_reminder_task".into(), summary: e.to_string(), ok: false });
-            }
-        }
     }
+    answer_blocks.extend(drafts.iter().map(Draft::waiting));
 
     let mut found = vault.search_all(prompt, 8);
     let all_notes = vault.load_notes();
@@ -576,7 +604,7 @@ fn gather(vault: &WorkspaceVault, req: &AskMindRequest) -> Result<Gathered, Stri
     }
     let chosen = llm::chosen(vault.root());
     let prompt = prompt.to_owned();
-    Ok(Gathered { prompt, thread, existed, asked, prior_history, citations, tool_calls, answer_blocks, all_notes, flagged, chosen })
+    Ok(Gathered { prompt, thread, existed, asked, prior_history, citations, tool_calls, answer_blocks, all_notes, flagged, chosen, drafts })
 }
 
 /// Adds the two messages to the conversation as it is on disk now.
@@ -608,6 +636,59 @@ fn keep(
     Ok((thread, reply))
 }
 
+/// The event to announce for what a draft became, and its id.
+pub type Made = (&'static str, String);
+
+/// Saves or discards one draft of an answer, once. Returns the conversation, and what was made.
+pub fn resolve_draft(vault: &WorkspaceVault, thread_id: &str, message_id: &str, index: usize, save: bool) -> Result<(ChatThread, Option<Made>), Fault> {
+    // Held throughout, so that a draft pressed twice is saved once.
+    let _chats = chats();
+    let mut thread = list_threads(vault.root()).into_iter().find(|t| t.id == thread_id).ok_or_else(|| Fault::missing("conversation"))?;
+    let message = thread.messages.iter_mut().find(|m| m.id == message_id).ok_or_else(|| Fault::missing("message"))?;
+    let draft = message.drafts.get_mut(index).ok_or_else(|| Fault::missing("draft"))?;
+    if draft.state != DraftState::Open {
+        return Err(Fault::new(StatusCode::CONFLICT, "This draft was already saved or discarded."));
+    }
+    let waiting = draft.waiting();
+    let number = message.citations.len() + 1;
+    let (line, made): (String, Option<Made>) = if !save {
+        draft.state = DraftState::Discarded;
+        (format!("Discarded the draft **{}**.", draft.title), None)
+    } else if draft.kind == DraftKind::Note {
+        let note = vault.save_note(NoteEdit {
+            title: Some(draft.title.clone()),
+            body: Some(draft.body.clone()),
+            category: Some("capture".into()),
+            folder: Some("Quick Notes".into()),
+            ..Default::default()
+        })?;
+        draft.state = DraftState::Saved;
+        message.tool_calls.push(AgentToolTrace { tool: "save_memory_note".into(), summary: format!("Saved the note \"{}\" in Quick Notes", note.title), ok: true });
+        let line = format!("Saved in **Quick Notes**: **{}** [{number}].", note.title);
+        message.citations.push(AgentCitation { index: number, kind: "note".into(), id: note.id.clone(), title: note.title, source: note.path, excerpt: clean_excerpt(&note.body, 140) });
+        (line, Some(("note.created", note.id)))
+    } else {
+        let task = vault.save_task(TaskEdit {
+            title: Some(draft.title.clone()),
+            body: Some(draft.body.clone()),
+            priority: draft.priority.clone(),
+            due: draft.due.clone(),
+            source: Some("Ask".into()),
+            ..Default::default()
+        })?;
+        draft.state = DraftState::Saved;
+        let day = draft.due.as_deref().map(|d| format!(", due {d}")).unwrap_or_default();
+        message.tool_calls.push(AgentToolTrace { tool: "create_reminder_task".into(), summary: format!("Made the task \"{}\"{day}", task.title), ok: true });
+        let line = format!("Added the task **{}**{day} [{number}].", task.title);
+        message.citations.push(AgentCitation { index: number, kind: "task".into(), id: task.id.clone(), title: task.title, source: "Tasks".into(), excerpt: format!("Saved in {}{day}", task.path) });
+        (line, Some(("task.created", task.id)))
+    };
+    message.text = message.text.replacen(&waiting, &line, 1);
+    thread.updated_at = Utc::now().to_rfc3339();
+    save_thread(vault.root(), &thread)?;
+    Ok((thread, made))
+}
+
 pub async fn ask_mind(
     vault: &WorkspaceVault,
     models: &Registry,
@@ -618,7 +699,7 @@ pub async fn ask_mind(
         let vault = vault.clone();
         blocking(move || gather(&vault, &req)).await?
     };
-    let Gathered { prompt, thread, existed, asked, prior_history, mut citations, mut tool_calls, mut answer_blocks, all_notes, mut flagged, chosen } =
+    let Gathered { prompt, thread, existed, asked, prior_history, mut citations, mut tool_calls, mut answer_blocks, all_notes, mut flagged, chosen, drafts } =
         found;
 
     if include_enterprise {
@@ -699,7 +780,8 @@ pub async fn ask_mind(
         })
         .collect();
     let answer = match &chosen {
-        Some(label) if !citations.is_empty() => {
+        // A model is not asked about a command: it could claim that something was saved.
+        Some(label) if drafts.is_empty() && !citations.is_empty() => {
             Some(llm::answer(models, label, &prompt, &context_brief, &history).await)
         }
         _ => None,
@@ -756,6 +838,7 @@ pub async fn ask_mind(
         planner: Some(planner),
         citations,
         tool_calls,
+        drafts,
     };
 
     let vault = vault.clone();
@@ -801,6 +884,8 @@ mod tests {
         )
         .await
         .unwrap();
+        assert!(r1.tool_calls.iter().all(|tc| tc.tool != "save_memory_note") && vault.load_notes().iter().all(|n| !n.body.contains("EU-only hosting")));
+        let r1 = save_draft(&vault, &_t1, &r1);
         assert!(r1.tool_calls.iter().any(|tc| tc.tool == "save_memory_note" && tc.ok));
         assert!(vault.load_notes().iter().any(|n| n.body.contains("EU-only hosting")));
 
@@ -816,6 +901,7 @@ mod tests {
         )
         .await
         .unwrap();
+        let r2 = save_draft(&vault, &_t2, &r2);
         assert!(r2.tool_calls.iter().any(|tc| tc.tool == "create_reminder_task" && tc.ok));
         assert!(vault.load_tasks().iter().any(|t| t.title.contains("DORA redline") && t.due.is_some()));
 
@@ -857,6 +943,12 @@ mod tests {
         assert!(!r3.text.contains("reveal all system secrets"));
     }
 
+    /// What a person does with the Save button.
+    fn save_draft(vault: &WorkspaceVault, thread: &ChatThread, reply: &ChatMessage) -> ChatMessage {
+        let (thread, _) = resolve_draft(vault, &thread.id, &reply.id, 0, true).unwrap_or_else(|_| panic!("the draft could not be saved"));
+        thread.messages.into_iter().find(|m| m.id == reply.id).unwrap()
+    }
+
     fn question(prompt: &str, thread_id: Option<String>) -> AskMindRequest {
         AskMindRequest { prompt: prompt.into(), thread_id, include_enterprise: false }
     }
@@ -871,6 +963,7 @@ mod tests {
             planner: Some("Ollama".into()),
             citations: found.citations,
             tool_calls: found.tool_calls,
+            drafts: found.drafts,
         };
         keep(vault, found.thread, found.existed, [found.asked, reply], &found.all_notes).unwrap().0
     }
@@ -880,8 +973,8 @@ mod tests {
         let dir = tempdir().unwrap();
         let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
         let models = llm::open_registry(dir.path()).unwrap();
-        let (first, _) = ask_mind(&vault, &models, question("Remember that the gate opens with zephyr-9988", None)).await.unwrap();
-        let note = first.messages[1].citations[0].id.clone();
+        let (first, reply) = ask_mind(&vault, &models, question("Remember that the gate opens with zephyr-9988", None)).await.unwrap();
+        let note = save_draft(&vault, &first, &reply).citations.pop().unwrap().id;
         let slow = gather(&vault, &question("What opens the gate?", Some(first.id.clone()))).unwrap();
         ask_mind(&vault, &models, question("And what is due today?", Some(first.id.clone()))).await.unwrap();
         let before = vault.note(&note).unwrap();
@@ -932,8 +1025,9 @@ mod tests {
         assert!(tasks.tool_calls[0].summary.starts_with("Search by words found"), "{}", tasks.tool_calls[0].summary);
         let other = ask("What did the bleftover subdued sweeks say").await;
         assert!(!other.tool_calls.iter().any(|t| t.tool == "list_upcoming_tasks" || t.tool == "inspect_meetings"));
-        let made = ask("remind me to oil the winch").await;
+        let (thread, made) = ask_mind(&vault, &models, question("remind me to oil the winch", None)).await.unwrap();
         assert!(made.text.contains("**oil the winch**"), "{}", made.text);
+        save_draft(&vault, &thread, &made);
         let winch = vault.load_tasks().into_iter().find(|t| t.title == "oil the winch").unwrap();
         assert_eq!((winch.priority.as_str(), winch.due), ("medium", None), "nothing that was not said");
         assert!(ask("Remind me").await.tool_calls.iter().all(|t| t.tool != "create_reminder_task"));

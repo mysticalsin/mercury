@@ -74,6 +74,12 @@ pub struct NoteItem {
     /// Stays on disk. It is never sent to a window or an assistant.
     #[serde(default, skip_serializing)]
     pub encrypted_blob: Option<String>,
+    /// The encrypted title, tags and file names of a locked note. Stays on disk too.
+    #[serde(default, skip_serializing)]
+    pub sealed_meta: Option<String>,
+    /// Lets a locked note's title be recognised in other texts without keeping it.
+    #[serde(default, skip_serializing)]
+    pub title_marks: Vec<String>,
     #[serde(default)]
     pub source_app: Option<String>,
     #[serde(default)]
@@ -217,7 +223,8 @@ pub fn safe_filename(raw: &str, fallback: &str) -> String {
             break;
         }
     }
-    let mut trimmed = out.trim().trim_matches('.').trim().to_string();
+    // Both at once: "../x" must not be left starting with a dot, which hides a file.
+    let mut trimmed = out.trim_matches(|c: char| c == '.' || c.is_whitespace()).to_string();
     if trimmed.is_empty() {
         trimmed = fallback.to_string();
     }
@@ -399,6 +406,12 @@ pub fn render_note_markdown(note: &NoteItem) -> String {
     }
     if let Some(blob) = &note.encrypted_blob {
         fm.push_str(&format!("encrypted_blob: {}\n", yaml_scalar(blob)));
+    }
+    if let Some(sealed) = &note.sealed_meta {
+        fm.push_str(&format!("sealed_meta: {}\n", yaml_scalar(sealed)));
+    }
+    if !note.title_marks.is_empty() {
+        fm.push_str(&render_yaml_list("title_marks", &note.title_marks));
     }
     if let Some(src) = &note.source_app {
         fm.push_str(&format!("source_app: {}\n", yaml_scalar(src)));

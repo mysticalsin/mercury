@@ -6508,6 +6508,7 @@ dependencies = [
  "pdf-extract",
  "ring",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "serde_yaml_ng",
