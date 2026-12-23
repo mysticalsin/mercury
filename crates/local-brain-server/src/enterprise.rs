@@ -659,6 +659,7 @@ fn save_pulled(vault: &WorkspaceVault, published: Vec<DepartmentSkill>) -> Resul
     let mut report = PullSkillsReport::default();
     let mut paths = Vec::new();
     let mut held = Vec::new();
+    let before = vault.load_skills();
     for skill in &published {
         let texts = [&skill.name, &skill.summary, &skill.department_label, &skill.skill_md];
         if texts.iter().any(|text| !workspace_core::scan_prompt_threats(text).is_empty()) {
@@ -670,6 +671,10 @@ fn save_pulled(vault: &WorkspaceVault, published: Vec<DepartmentSkill>) -> Resul
         // Two departments may use the same short name.
         let shared = published.iter().filter(|s| s.slug == skill.slug).count() > 1;
         let slug = if shared { format!("{}-{}", skill.slug, skill.department_id) } else { skill.slug.clone() };
+        // A skill that is already here keeps its folder, or it would be in the vault twice.
+        let here = before.iter().filter(|copy| copy.id == skill.id);
+        let folder = |path: &str| Some(path.strip_prefix("Skills/ent-")?.strip_suffix("/SKILL.md")?.to_string());
+        let slug = here.filter_map(|copy| folder(&copy.path)).next().unwrap_or(slug);
         let saved = vault.save_enterprise_skill(&skill.id, &slug, &skill.name, &skill.summary, &skill.department_label, &skill.version, &skill.skill_md)?;
         paths.push(saved.path);
         report.skills.push(skill.name.clone());
@@ -686,6 +691,25 @@ fn save_pulled(vault: &WorkspaceVault, published: Vec<DepartmentSkill>) -> Resul
 #[cfg(test)]
 mod skill_scan_tests {
     use super::*;
+
+    #[test]
+    fn a_second_department_with_the_same_name_leaves_one_copy_of_each_skill() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+        let skill = |id: &str, department: &str| {
+            let fields = json!({ "id": id, "slug": "knots", "name": id, "summary": "Knots", "departmentId": department,
+                "departmentLabel": department, "status": "published", "version": "1", "skillMd": "Tie it twice." });
+            serde_json::from_value::<DepartmentSkill>(fields).unwrap()
+        };
+        save_pulled(&vault, vec![skill("one", "sail")]).unwrap();
+        for _ in 0..2 {
+            let report = save_pulled(&vault, vec![skill("one", "sail"), skill("two", "dock")]).unwrap();
+            assert_eq!((report.pulled_count, report.withdrawn.len()), (2, 0), "{:?}", report.withdrawn);
+            let mut ids: Vec<_> = vault.load_skills().into_iter().map(|s| s.id).filter(|id| id == "one" || id == "two").collect();
+            ids.sort();
+            assert_eq!(ids, ["one", "two"]);
+        }
+    }
 
     #[test]
     fn a_published_skill_that_gives_orders_is_not_copied() {
