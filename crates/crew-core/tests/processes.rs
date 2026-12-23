@@ -63,7 +63,7 @@ fn a_killed_process_hands_over_without_repeating_its_call() {
     assert_eq!(c.get(&call).text("status"), "running");
     other.0.kill().unwrap();
     until(|| ended(&call), "nobody took over");
-    assert_eq!(c.get(&call).text("result"), "The model connection was interrupted by restart. Review and retry.");
+    assert_eq!(c.get(&call).text("result"), "Partial\n\nThe model connection was interrupted by restart. Review and retry.");
     assert!(c.script.requests.lock().unwrap().is_empty());
     let again = c.entry(c.act("job.retry", json!({"id": call.id})));
     until(|| ended(&again), "the retry did not run");

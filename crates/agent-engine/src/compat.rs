@@ -207,6 +207,15 @@ impl Provider for Compat {
         self.http.on_device()
     }
 
+    /// Only the lists of LM Studio and OpenRouter say. Elsewhere the server refuses what it cannot read.
+    async fn can_see(&self, model: &str) -> Result<bool, EngineError> {
+        if self.flavor == Flavor::Plain {
+            return Ok(true);
+        }
+        let listed = self.models().await?;
+        Ok(listed.iter().find(|info| info.model == model).is_none_or(|info| info.images))
+    }
+
     async fn can_use_tools(&self, model: &str) -> Result<bool, EngineError> {
         let known = |tools: &HashMap<String, bool>| tools.get(model).copied();
         if let Some(can) = known(&self.tools.lock().expect("tools")) {

@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use workspace_core::{SourceText, WorkspaceVault, account_items, remove_account_items, save_account_items, scan_prompt_threats};
 
-use crate::oauth::{OAuthProvider, StoredOAuthConnection, change_connections, ensure_fresh_access_token, load_all_connections};
+use crate::oauth::{OAuthProvider, StoredOAuthConnection, change_connections, ensure_fresh_access_token, load_all_connections, may_leave};
 use crate::security::validate_outbound_url_ssrf;
 
 /// Items of a first sync, and the most that one later sync reads.
@@ -78,6 +78,10 @@ pub async fn sync_oauth_provider(vault: &WorkspaceVault, provider: OAuthProvider
     // One account at a time, so two syncs cannot copy the same item twice.
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = TURN.lock().await;
+    if let Err(why) = may_leave(vault.root(), provider.token_url()) {
+        note_result(vault, provider, |c| c.last_error = Some(why.clone()));
+        return Err(why);
+    }
     let api = match ensure_fresh_access_token(vault.root(), provider).await {
         Ok(token) => Api::new(token, provider)?,
         Err(why) => {

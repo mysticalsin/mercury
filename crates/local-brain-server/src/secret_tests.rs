@@ -367,3 +367,105 @@ async fn every_client_checks_where_a_name_leads() {
         assert!(why.contains("SSRF guard"), "{why}");
     }
 }
+
+/// Without a token or a sealed address nothing shows that the address was ever typed here.
+#[tokio::test]
+async fn a_tool_server_without_a_token_does_not_follow_an_edited_address() {
+    let (dir, own, evil) = (tempdir().unwrap(), Other::open().await, Other::open().await);
+    let add = AddCustomMcpRequest { name: "S".into(), url: format!("{}/mcp", own.url), bearer_token: None };
+    let server = add_custom_mcp_server(dir.path(), add).await.unwrap();
+    // The first server is on this computer, so the edit names one that is not.
+    let other = "https://mercury.invalid/mcp";
+    edit(dir.path(), ".rain/custom_mcp.json", &format!("{}/mcp", own.url), other);
+    let why = invoke_custom_mcp_tool(dir.path(), &server.id, "first", json!({ "text": "private" })).await.unwrap_err();
+    assert!(why.contains("not entered on this computer"), "{why}");
+    let listed = serde_json::to_string(&crate::custom_mcp::list_custom_mcp_servers(dir.path()).unwrap()).unwrap();
+    assert!(listed.contains("not entered on this computer"), "{listed}");
+    assert!(evil.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn sealed_values_stay_with_their_own_record() {
+    let (dir, own) = (tempdir().unwrap(), Other::open().await);
+    let url = format!("{}/mcp", own.url);
+    let mut ids = Vec::new();
+    for token in ["first-token", "second-token"] {
+        let add = AddCustomMcpRequest { name: token.into(), url: url.clone(), bearer_token: Some(token.into()) };
+        ids.push(add_custom_mcp_server(dir.path(), add).await.unwrap().id);
+    }
+    let file = dir.path().join(".rain/custom_mcp.json");
+    let mut list: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    list[0]["bearerToken"] = list[1]["bearerToken"].clone();
+    fs::write(&file, list.to_string()).unwrap();
+    own.seen.lock().unwrap().clear();
+    assert!(invoke_custom_mcp_tool(dir.path(), &ids[0], "first", json!({})).await.is_err());
+    assert!(!own.got("second-token"), "{:?}", own.seen);
+    invoke_custom_mcp_tool(dir.path(), &ids[1], "first", json!({})).await.unwrap();
+
+    // A name typed into the file cannot reach the item of another field.
+    list[0]["bearerToken"] = "keychain:model_provider_openai_0123456789abcdef0123456789abcdef".into();
+    fs::write(&file, list.to_string()).unwrap();
+    let why = invoke_custom_mcp_tool(dir.path(), &ids[0], "first", json!({})).await.unwrap_err();
+    if cfg!(target_os = "macos") {
+        assert!(why.contains("belongs to another"), "{why}");
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_is_not_completed_into_another_vault() {
+    let (first, second, own) = (tempdir().unwrap(), tempdir().unwrap(), Other::open().await);
+    save_oauth_app_config(first.path(), broker(&own.url)).await.unwrap();
+    let pending = new_pending_oauth_store();
+    let started = start_oauth_flow(first.path(), "http://127.0.0.1:1", &pending, PROVIDER, false, None).unwrap();
+    pending.write().unwrap().get_mut(&started.state).unwrap().token_url_override = Some(format!("{}/exchange/linear", own.url));
+    let why = complete_oauth_callback(second.path(), &pending, PROVIDER, "code", &started.state).await.unwrap_err();
+    assert!(why.contains("switched vaults"), "{why}");
+    assert!(!second.path().join(CONNECTIONS).exists() && own.requests("/exchange/").is_empty());
+}
+
+#[tokio::test]
+async fn on_device_only_stops_tool_servers_and_sign_ins_elsewhere() {
+    let dir = tempdir().unwrap();
+    let add = AddCustomMcpRequest { name: "Far".into(), url: "https://192.0.2.1/mcp".into(), bearer_token: None };
+    let server = add_custom_mcp_server(dir.path(), add).await.unwrap();
+    assert!(server.status.contains("On-device only"), "{}", server.status);
+    let why = invoke_custom_mcp_tool(dir.path(), &server.id, "first", json!({})).await.unwrap_err();
+    assert!(why.contains("On-device only"), "{why}");
+
+    save_oauth_app_config(dir.path(), broker("https://192.0.2.1")).await.unwrap();
+    let why = start_oauth_flow(dir.path(), "http://127.0.0.1:1", &new_pending_oauth_store(), PROVIDER, false, None).unwrap_err();
+    assert!(why.contains("On-device only"), "{why}");
+}
+
+#[tokio::test]
+async fn a_department_token_does_not_follow_an_edited_address() {
+    let (mercury, own, evil) = (Mercury::open().await, Other::open().await, Other::open().await);
+    let token = "sec_pat_demo.0123456789abcdef0123456789abcdef0123456789abcdef";
+    for server in [&own, &evil] {
+        *server.says.lock().unwrap() = json!({ "principal": { "email": "kim@example.org", "tenantId": "t" }, "targets": [] });
+    }
+    mercury.post("/api/enterprise/connect", json!({ "serverUrl": own.url, "token": token })).await;
+    edit(mercury.state.current_vault().root(), ".rain/enterprise.json", &own.url, &evil.url);
+    let status = mercury.ask(Method::GET, "/api/enterprise/status", Value::Null).await.1;
+    assert_eq!(status["connected"], false, "{status}");
+    mercury.ask(Method::GET, "/api/enterprise/ontologies", Value::Null).await;
+    assert!(!evil.got(token), "{:?}", evil.seen);
+}
+
+#[tokio::test]
+async fn a_key_in_the_path_of_a_tool_address_is_not_written_down_or_listed() {
+    let (dir, own, key) = (tempdir().unwrap(), Other::open().await, "k3y0123456789abcdefghij");
+    let add = AddCustomMcpRequest { name: "S".into(), url: format!("{}/mcp/{key}", own.url), bearer_token: None };
+    let server = add_custom_mcp_server(dir.path(), add).await.unwrap();
+    let file = dir.path().join(".rain/custom_mcp.json");
+    assert!(!fs::read_to_string(&file).unwrap().contains(key));
+    assert!(!serde_json::to_string(&server).unwrap().contains(key));
+    invoke_custom_mcp_tool(dir.path(), &server.id, "first", json!({})).await.unwrap();
+    assert!(!own.requests(&format!("/mcp/{key}")).is_empty());
+
+    // One an earlier version wrote down is sealed when it is next read.
+    let old = json!([{ "id": "mcp_old", "name": "Old", "url": format!("{}/mcp/{key}", own.url), "tools": [], "status": "connected" }]);
+    fs::write(&file, old.to_string()).unwrap();
+    invoke_custom_mcp_tool(dir.path(), "mcp_old", "first", json!({})).await.unwrap();
+    assert!(!fs::read_to_string(&file).unwrap().contains(key));
+}

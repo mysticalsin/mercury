@@ -1,6 +1,6 @@
 //! Transactional SQLite store and the single read boundary for a workspace.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -52,6 +52,8 @@ pub struct Config {
     pub text_reader: Option<PathBuf>,
     /// The person's connected apps. Set once by the host process.
     pub apps: std::sync::OnceLock<Arc<crate::apps::Hub>>,
+    /// The words each running reply has so far, and when they were last written down.
+    pub partial: Mutex<HashMap<String, (String, i64)>>,
 }
 
 pub type Notebook = Arc<RwLock<workspace_core::WorkspaceVault>>;
@@ -226,6 +228,21 @@ impl Store {
             let _ = self.events.send(Event::Revision { workspace: String::new() });
         }
         Ok(value)
+    }
+
+    /// Writes down the words a reply has so far, for a run that a crash cuts off. No window is told:
+    /// they already have them.
+    pub(crate) fn keep_partial(&self, job: &str, text: &str) {
+        let kept = self.transaction("BEGIN IMMEDIATE", |db| {
+            // Only ever longer, so a write that arrives late changes nothing.
+            let sql = "UPDATE entries SET data=json_set(data,'$.partial',?1) WHERE id=?2 \
+                AND json_extract(data,'$.status')='running' \
+                AND length(coalesce(json_extract(data,'$.partial'),''))<length(?1)";
+            Ok(db.execute(sql, params![text, job])?)
+        });
+        if let Err(error) = kept {
+            tracing::warn!("The reply so far could not be saved: {error}");
+        }
     }
 
     pub fn view<T>(&self, workspace: &str, actor: &str, f: impl FnOnce(&Ctx) -> Result<T>) -> Result<T> {

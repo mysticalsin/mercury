@@ -187,10 +187,16 @@ pub fn analyze_transcript(title: &str, raw_transcript: &str, explicit_attendees:
             .trim_start_matches("- ")
             .trim_start_matches("* ")
             .trim();
+        // The recorder writes who spoke as "You" or "Others". Neither is a name, and what follows
+        // is what was said.
+        let said = ["You: ", "Others: "].iter().find_map(|who| stripped.strip_prefix(who)).map(str::trim);
+        let stripped = said.unwrap_or(stripped);
         let lower = stripped.to_ascii_lowercase();
 
         // Detect speaker prefixes like "Sarah:" or "Marc Dupont:"
-        if let Some((speaker, rest)) = stripped.split_once(':') {
+        if said.is_none()
+            && let Some((speaker, rest)) = stripped.split_once(':')
+        {
             let sp = speaker.trim();
             let sp_lower = sp.to_ascii_lowercase();
             let is_keyword = matches!(
@@ -386,8 +392,10 @@ fn extract_owner(text: &str) -> Option<String> {
         }
     }
     if let Some((head, _)) = text.split_once(" will ") {
-        let candidate = head.trim();
+        // "The plan is: Marc will" names Marc. A pronoun names nobody.
+        let candidate = head.rsplit([':', '.', ',']).next().unwrap_or(head).trim();
         if !candidate.is_empty()
+            && !["I", "We", "You", "They", "He", "She", "It"].contains(&candidate)
             && candidate.split_whitespace().count() <= 2
             && candidate.chars().next().is_some_and(|c| c.is_ascii_uppercase())
         {
@@ -649,6 +657,19 @@ Risk: The legal review could slip.
             duration_minutes: None,
             date: Some("2026-12-20".into()),
         }
+    }
+
+    /// The recorder writes who spoke as "You" or "Others". Neither is a name.
+    #[test]
+    fn recorded_speakers_are_not_people() {
+        let said = "You: I will send the deck by 2026-12-28.\nOthers: Decision: Ship on Monday.\n\
+            Others: The plan is: Marc will review the draft.\nYou: Action: Lea will book the room.\n";
+        let m = new_meeting(input(said), "2026-12-20T10:00:00Z").unwrap();
+        assert!(m.attendees.is_empty(), "{:?}", m.attendees);
+        assert_eq!(m.decisions, ["Ship on Monday."]);
+        let owners: Vec<_> = m.action_items.iter().map(|a| a.owner.as_deref()).collect();
+        assert_eq!(owners, [None, Some("Marc"), Some("Lea")]);
+        assert_eq!(m.action_items[0].text, "I will send the deck by 2026-12-28.");
     }
 
     #[test]

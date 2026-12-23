@@ -788,6 +788,10 @@ impl Provider for Cli {
         Ok(self.names().await?.into_iter().map(info).collect())
     }
 
+    async fn can_see(&self, _model: &str) -> Result<bool, EngineError> {
+        Ok(self.program == Program::ClaudeCode)
+    }
+
     async fn stream(
         &self,
         request: &ChatRequest,

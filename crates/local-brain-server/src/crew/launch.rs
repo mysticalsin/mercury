@@ -116,6 +116,7 @@ impl Flags {
             notebook: None,
             text_reader: None,
             apps: Default::default(),
+            partial: Default::default(),
         })
     }
 }

@@ -6,6 +6,7 @@ import {block,setting,open,toggle,muted} from './settings-ui.js'
 import {bannerStatus} from './notifications.js'
 import {outside} from './native-host.js'
 import {macPermissions,thisComputer} from './native-settings.js'
+import {computerFolders} from './computer-folders.js'
 
 const groups={
   uploads:'Original uploads',library:'Pages, drafts and file details',chats:'Conversations and runs',
@@ -82,7 +83,7 @@ export function devices(){
       ['Mic','Microphone','Dictate messages and meeting notes.'],
       ['Monitor','Screen Recording','Share a screen with an agent.']
     ].map(([glyph,key,detail])=>setting(key,detail,muted(key==='Microphone'?'Asked when used':'No app access'),'',glyph)).join(''))+
-      folders()+
+      folders()+computerFolders()+
       setting('Notifications','For notices outside this window.',`<div class="flex">${muted(bannerStatus())}${open('Preferences','go','settings/notifications')}</div>`,'','Bell')+
       setting('Local service','Check the connection and notification access again.',open('Check again','check-service')),
       outside?'':'this browser and local service')+

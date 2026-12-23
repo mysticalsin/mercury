@@ -12,10 +12,9 @@ use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
-use workspace_core::embed::sha256_hex;
 use workspace_core::{MeetingRecord, WorkspaceVault, compute_routing_suggestions, load_routing_rules, preview_privacy_firewall, scrub_secrets, write_private};
 
-use crate::keychain::{delete_secret, open_secret, seal_secret};
+use crate::keychain::{delete_sealed, open_bound, seal_bound, vault_account, vault_field};
 use crate::reply::Fault;
 use crate::security::validate_outbound_url_ssrf;
 
@@ -182,6 +181,9 @@ fn config_path(root: &Path) -> PathBuf {
     root.join(CONFIG)
 }
 
+/// What the saved token is sealed under, followed by a mark of the vault.
+const FIELD: &str = "enterprise_pat";
+
 /// `None` when nobody is signed in. A damaged file is an error and is left as it is.
 fn load(root: &Path) -> Result<Option<Stored>> {
     Ok(workspace_core::files::settings(&config_path(root))?)
@@ -193,8 +195,13 @@ fn save(root: &Path, config: &Stored) -> Result<()> {
 }
 
 fn token_of(root: &Path, config: &Stored) -> std::result::Result<String, String> {
-    let token = open_secret(root, &config.token).ok().filter(|t| is_token(t));
-    token.ok_or_else(|| "The saved token of the department server cannot be opened on this computer. Sign in again.".into())
+    // An earlier version saved the token without its address. Only a vendor's address gets that one.
+    let vendor = parsed(&config.server_url).is_ok_and(|(_, here)| !here);
+    let known = [config.server_url.as_str()];
+    let field = vault_field(root, FIELD, &config.token);
+    let known: &[&str] = if vendor { &known } else { &[] };
+    let token = open_bound(root, &field, &config.token, &config.server_url, known).ok().filter(|t| is_token(t));
+    token.ok_or_else(|| "The saved token of the department server cannot be used on this computer. Sign in again.".into())
 }
 
 fn signed_in(root: &Path) -> Result<(Stored, String)> {
@@ -223,8 +230,8 @@ pub fn load_enterprise_status(root: &Path) -> EnterpriseStatus {
 }
 
 pub fn disconnect_enterprise(root: &Path) -> Result<()> {
-    if let Some(account) = load(root)?.as_ref().and_then(|c| c.token.strip_prefix("keychain:")) {
-        delete_secret(account);
+    if let Some(config) = load(root)? {
+        delete_sealed(&vault_field(root, FIELD, &config.token), &config.token);
     }
     match fs::remove_file(config_path(root)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("The sign-in could not be removed: {e}").into()),
@@ -317,10 +324,9 @@ pub async fn connect_enterprise(root: &Path, req: EnterpriseConnectRequest) -> R
     // A damaged file is reported before anything is sent or replaced.
     load(root)?;
     let hub: Hub = read(call(&server_url, token, Method::GET, "/v1/personal/hub", None).await?)?;
-    let account = format!("enterprise_pat_{}", &sha256_hex(root.to_string_lossy().as_bytes())[..12]);
     let config = Stored {
+        token: seal_bound(root, &vault_account(root, FIELD), token, &server_url)?,
         server_url,
-        token: seal_secret(root, &account, token)?,
         token_hint: Some(hint(token)),
         email: hub.principal.email,
         tenant_id: hub.principal.tenant_id,

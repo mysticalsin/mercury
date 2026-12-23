@@ -40,7 +40,7 @@ macro_rules! features {
 }
 
 features! {
-    apps, brain_client, files, folders, people, tools, web,
+    apps, brain_client, computer, files, folders, people, tools, web,
 }
 
 pub struct Inner {
@@ -48,6 +48,8 @@ pub struct Inner {
     /// The only identity this process answers for.
     pub actor: String,
     pub client: Client,
+    /// The saved choice as it was when this server started.
+    chosen: computer::Choice,
     instance: String,
     token: guard::Token,
     contact: Contact,
@@ -68,7 +70,8 @@ impl CrewState {
     /// `port` is the one already bound, so a failed launch never touches the running one's session.
     pub fn open(db: PathBuf, config: Config, port: u16, token: &str) -> Result<Self> {
         let actor = workspaces::address(&config.user)?;
-        let config = Config { user: actor.clone(), ..config };
+        let mut config = Config { user: actor.clone(), ..config };
+        let chosen = computer::apply(&db, &actor, &mut config);
         connect_apps(&db, &config)?;
         let store = Store::open(db, Arc::new(config))?;
         let (instance, client) = store.write(|db| {
@@ -80,6 +83,7 @@ impl CrewState {
         store.bind(&actor, &instance, client.id);
         Ok(Self(Arc::new(Inner {
             store,
+            chosen,
             actor,
             client,
             instance,

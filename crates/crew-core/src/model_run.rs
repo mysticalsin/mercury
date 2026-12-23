@@ -9,6 +9,9 @@ use agent_engine::{
     Block, ChatRequest, Delta, Effort, EngineError, Limits, Message, ModelInfo, Outcome, Provider, Role, Stop, ToolSpec,
     Transcript, Turn,
 };
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use image::codecs::jpeg::JpegEncoder;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 use workspace_core::defense::{scan_prompt_threats, scrub_secrets};
@@ -18,7 +21,7 @@ use crate::entry::clip;
 use crate::jobs::{self, Scope, step};
 use crate::module::hooks;
 use crate::store::vault_id;
-use crate::{Ctx, Entry, Error, Next, Result, Store, brain, history, now, valid};
+use crate::{Ctx, Entry, Error, Next, Result, Store, brain, history, library, now, transcription, valid};
 
 pub const INTERRUPTED: &str = "The model connection was interrupted by restart. Review and retry.";
 
@@ -114,7 +117,11 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
             }
         }
     }
-    messages.push(Message::text(Role::User, prompt));
+    let mut asked = Message::text(Role::User, prompt);
+    let pictures = scope.files.iter().filter(|file| file.text("type") == "Images");
+    asked.blocks.extend(pictures.map(|file| Block::Image { media_type: PICTURE.into(), data: file.id.clone() }));
+    valid(asked.blocks.len() <= 1 + PICTURES, "Attach up to 10 pictures for a model to see.")?;
+    messages.push(asked);
     if removed > 0 {
         let passages = if removed == 1 { "passage" } else { "passages" };
         step(job, &format!("Kept {removed} unsafe {passages} out of the model request"), "Safety");
@@ -148,7 +155,17 @@ pub(crate) fn ask(
     }
     let vault = job.has("vault").then(|| job.text("vault").to_string());
     let tools = agent_run::specs(ctx, job, &scope.agent)?;
-    Ok(Next::Model(Box::new(Ask { model, system, tools, effort, max_tokens, transcript, decision, vault })))
+    let mut pictures = Vec::new();
+    for block in transcript.messages.iter().flat_map(|message| &message.blocks) {
+        if let Block::Image { media_type, data } = block
+            && media_type == PICTURE
+        {
+            let file = scope.files.iter().find(|file| file.id == *data);
+            let file = file.ok_or_else(|| Error::new(422, "An attachment is no longer available."))?;
+            pictures.push(Picture { id: file.id.clone(), raw: library::content(ctx, &file.id)?, described: file.has("text") });
+        }
+    }
+    Ok(Next::Model(Box::new(Ask { model, system, tools, effort, max_tokens, transcript, decision, vault, pictures })))
 }
 
 /// The last eight lessons the room taught its agents.
@@ -180,6 +197,79 @@ pub struct Ask {
     transcript: Transcript,
     decision: Option<Decision>,
     vault: Option<String>,
+    pictures: Vec<Picture>,
+}
+
+/// Stands for an attached picture in a stored conversation, with the file's id as its data. The
+/// bytes are put in for the length of one call only.
+const PICTURE: &str = "attachment";
+const PICTURES: usize = 10;
+
+struct Picture {
+    id: String,
+    raw: Vec<u8>,
+    /// Its text is in the prompt as well.
+    described: bool,
+}
+
+/// A copy every provider accepts: a JPEG of at most 2000 pixels a side, without metadata.
+fn prepared(raw: &[u8]) -> Result<String> {
+    const GIF: &str = "GIF pictures can’t be shown to a model. Attach a PNG or JPEG copy.";
+    let (picture, _) = transcription::flat(raw, 2000, GIF)?;
+    let mut jpeg = Vec::new();
+    let written = JpegEncoder::new_with_quality(&mut jpeg, 85).encode_image(&picture);
+    written.map_err(|_| Error::new(422, "A picture could not be prepared. Attach a PNG or JPEG copy."))?;
+    Ok(STANDARD.encode(jpeg))
+}
+
+/// Puts the pictures into the conversation for a model that can see them. Returns what each block
+/// stood for, and whether they were left out for one that cannot.
+async fn show(
+    provider: &dyn Provider,
+    model: &str,
+    pictures: Vec<Picture>,
+    transcript: &mut Transcript,
+) -> std::result::Result<(Vec<(String, String)>, bool), EngineError> {
+    if pictures.is_empty() {
+        return Ok((vec![], false));
+    }
+    let refused = |message: String| EngineError::Provider { provider: provider.name().into(), message, retryable: false };
+    let sees = provider.can_see(model).await?;
+    if !sees && pictures.iter().any(|picture| !picture.described) {
+        let why = format!("{model} cannot see pictures, so nothing was sent. Choose a model that can, or remove the picture");
+        return Err(refused(why));
+    }
+    let mut shown = Vec::new();
+    if sees {
+        let ready = tokio::task::spawn_blocking(move || {
+            pictures.into_iter().map(|p| Ok((p.id, prepared(&p.raw)?))).collect::<Result<Vec<_>>>()
+        });
+        let ready = ready.await.map_err(|_| refused("a picture could not be prepared".into()))?;
+        shown = ready.map_err(|error| refused(error.message.trim_end_matches('.').into()))?;
+    }
+    for message in &mut transcript.messages {
+        message.blocks.retain_mut(|block| {
+            let Block::Image { media_type, data } = block else { return true };
+            if media_type != PICTURE {
+                return true;
+            }
+            let Some((_, jpeg)) = shown.iter().find(|(id, _)| id == data) else { return false };
+            (*media_type, *data) = ("image/jpeg".into(), jpeg.clone());
+            true
+        });
+    }
+    Ok((shown, !sees))
+}
+
+/// Takes the bytes out again, so the job keeps only which file it was.
+fn hide(transcript: &mut Transcript, shown: &[(String, String)]) {
+    for block in transcript.messages.iter_mut().flat_map(|message| &mut message.blocks) {
+        if let Block::Image { media_type, data } = block
+            && let Some((id, _)) = shown.iter().find(|(_, jpeg)| jpeg == data)
+        {
+            (*media_type, *data) = (PICTURE.into(), id.clone());
+        }
+    }
 }
 
 /// What the person decided about the first pending call.
@@ -197,6 +287,8 @@ pub struct Reply {
     last: Option<Last>,
     /// The model cannot use the tools it was meant to get.
     without_tools: bool,
+    /// The model cannot see the pictures, so only their text went.
+    without_pictures: bool,
 }
 
 /// How the model's last answer ended.
@@ -271,8 +363,9 @@ impl Run {
     }
 
     async fn work(self) -> std::result::Result<Reply, EngineError> {
-        let Ask { model, system, mut tools, effort, max_tokens, mut transcript, decision, vault } = self.ask;
+        let Ask { model, system, mut tools, effort, max_tokens, mut transcript, decision, vault, pictures } = self.ask;
         let provider = self.models.provider_in(&self.label, vault.as_deref())?;
+        let (shown, without_pictures) = show(&*provider, &model, pictures, &mut transcript).await?;
         let mut without_tools = !tools.is_empty() && !provider.can_use_tools(&model).await?;
         if without_tools {
             tools.clear();
@@ -312,19 +405,23 @@ impl Run {
                 agent_engine::run(&watched, &whole, &model, effort, &mut transcript, &host, &limits, &self.cancel).await;
         }
         let last = *watched.last.lock().expect("last");
-        Ok(Reply { outcome, transcript, system, last, without_tools })
+        hide(&mut transcript, &shown);
+        Ok(Reply { outcome, transcript, system, last, without_tools, without_pictures })
     }
 }
 
 /// Apply a finished stretch in a new transaction, after checking that its inputs still stand.
 pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Next> {
     jobs::validate_job(ctx, job)?;
-    let Reply { outcome, transcript, system, last, without_tools } = result?;
+    let Reply { outcome, transcript, system, last, without_tools, without_pictures } = result?;
     // A provider that reports nothing leaves zero. Never show that as a real count.
     let counts = [("prompt_eval_count", transcript.usage.input), ("eval_count", transcript.usage.output)];
     let usage: Map<String, Value> =
         counts.into_iter().filter(|(_, n)| *n > 0).map(|(key, n)| (key.into(), n.into())).collect();
     let tool = source(job.text("model")).to_string();
+    if without_pictures {
+        step(job, "This model cannot see pictures, so only their text was sent", &tool);
+    }
     if without_tools {
         step(job, "This model cannot use tools, so it only answered", &tool);
     }

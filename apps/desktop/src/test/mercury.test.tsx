@@ -974,8 +974,21 @@ describe("Mercury section", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(host.say).toHaveBeenCalledWith("Model saved"));
     const sent = vi.mocked(globalThis.fetch).mock.calls.find(([url]) => String(url).endsWith("/api/connect/llm"));
-    expect(JSON.parse(String(sent?.[1]?.body))).toMatchObject({
-      provider: "ollama", endpoint: "http://127.0.0.1:11434", model: "qwen2.5:1.5b",
+    const body = JSON.parse(String(sent?.[1]?.body));
+    expect(body).toMatchObject({ provider: "ollama", model: "qwen2.5:1.5b" });
+    // What the form was filled with is not sent back as if the person had typed it.
+    expect(body).not.toHaveProperty("endpoint");
+  });
+
+  it("sends the address of a model only when the person typed it", async () => {
+    open("connections/models");
+    fireEvent.change(await screen.findByLabelText("Runs on"), { target: { value: "custom" } });
+    fireEvent.change(screen.getByLabelText("Address"), { target: { value: "http://127.0.0.1:9/v1" } });
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "m" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      const sent = vi.mocked(globalThis.fetch).mock.calls.find(([url]) => String(url).endsWith("/api/connect/llm"));
+      expect(JSON.parse(String(sent?.[1]?.body))).toMatchObject({ endpoint: "http://127.0.0.1:9/v1" });
     });
   });
 

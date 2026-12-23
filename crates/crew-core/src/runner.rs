@@ -198,7 +198,9 @@ pub fn material(ctx: &Ctx, job: &mut Entry, files: &[Entry]) -> Result<Vec<Strin
         let readable = files.iter().filter(|f| f.has("text"));
         docs = readable.map(|f| format!("{}\n{}", f.text("name"), f.text("text"))).collect();
         step(job, &format!("Read {} of {} attachments as text", docs.len(), files.len()), "Attachments");
-        valid(docs.len() == files.len(), "An attachment has no readable text. Add a description first.")?;
+        // A picture without text can still be seen. `prepare` checks that something will look.
+        let unread = files.iter().any(|f| !f.has("text") && f.text("type") != "Images");
+        valid(!unread, "An attachment has no readable text. Add a description first.")?;
     }
     if job.has("handoff") {
         docs.push(ctx.get(job.text("handoff"), "job")?.text("result").into());
@@ -206,6 +208,9 @@ pub fn material(ctx: &Ctx, job: &mut Entry, files: &[Entry]) -> Result<Vec<Strin
     }
     Ok(docs)
 }
+
+const NO_EYES: &str =
+    "Only a connected model answering a chat message can see a picture. Add a description first, or remove it.";
 
 fn prepare(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     if let Some(plan) = hooks(job).iter().find_map(|h| h.plan) {
@@ -215,6 +220,7 @@ fn prepare(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     let (mut tool, mut arg) = parse(job.text("prompt"), &scope.agent);
     let mut docs = material(ctx, job, &scope.files)?;
     let mut skill = String::new();
+    let unseen = scope.files.iter().any(|f| !f.has("text") && f.text("type") == "Images");
     if job.has("skill") {
         let spec = skills::resolve(ctx, job.text("skill"))?;
         let name = spec["name"].as_str().unwrap_or("");
@@ -225,6 +231,7 @@ fn prepare(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
         }
         valid(tool == "chat", "Use this skill with a plain message.")?;
         if let Some(run) = hooks(job).iter().find_map(|h| h.skill) {
+            valid(!unseen, NO_EYES)?;
             return run(ctx, job, &scope, &arg);
         }
         valid(job.text("model") != LOCAL, "This instruction skill needs a connected model.")?;
@@ -240,6 +247,8 @@ fn prepare(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
             }
         }
     }
+    // Skills can rename the tool above, so this looks at what will really run.
+    valid(!unseen || (tool == "chat" && job.text("model") != LOCAL), NO_EYES)?;
     let result = match tool.as_str() {
         "needs" => {
             let agent = &scope.agent;

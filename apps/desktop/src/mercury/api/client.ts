@@ -408,6 +408,8 @@ export interface ConnectStatus {
     endpoint?: string | null;
     model?: string | null;
     hasApiKey: boolean;
+    /** False for an address that came with the vault and was not entered on this computer. */
+    endpointApproved?: boolean;
   };
 }
 
@@ -747,7 +749,7 @@ export const client = {
       method: "POST",
       body: JSON.stringify({ client_id: clientId }),
     }),
-  setLlmConfig: (cfg: { provider: string; endpoint?: string; model?: string; api_key?: string }) =>
+  setLlmConfig: (cfg: { provider: string; endpoint?: string; model?: string; api_key?: string; confirm_address?: string }) =>
     apiReq<{ ok: boolean }>("/api/connect/llm", {
       method: "POST",
       body: JSON.stringify(cfg),

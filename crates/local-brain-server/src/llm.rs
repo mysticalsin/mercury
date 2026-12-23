@@ -31,6 +31,8 @@ pub struct LlmConfig {
     pub endpoint: Option<String>,
     pub model: Option<String>,
     pub api_key: Option<String>,
+    /// The address the person says they trust, for one that came with the vault.
+    pub confirm_address: Option<String>,
 }
 
 /// The names `/api/connect` uses.
@@ -97,6 +99,7 @@ pub async fn configure(registry: &Registry, root: &Path, cfg: LlmConfig) -> Resu
             endpoint: cfg.endpoint.filter(|_| kind != Kind::Anthropic),
             enabled: Some(true),
             key: cfg.api_key,
+            confirm: cfg.confirm_address,
             name: None,
         })
         .await?;
@@ -108,7 +111,12 @@ pub fn active(registry: &Registry, root: &Path) -> Value {
     let found = label.split_once(" · ").and_then(|(name, model)| {
         let provider = registry.list().into_iter().find(|provider| provider.name == name)?;
         let (id, _) = KINDS.into_iter().find(|(_, kind)| *kind == provider.kind)?;
-        Some(json!({ "provider": id, "endpoint": provider.endpoint, "model": model, "hasApiKey": provider.has_key }))
+        let mut active = json!({ "provider": id, "endpoint": provider.endpoint, "model": model, "hasApiKey": provider.has_key });
+        // Said only when something is wrong: the address came with the vault.
+        if !provider.approved {
+            active["endpointApproved"] = json!(false);
+        }
+        Some(active)
     });
     found.unwrap_or_else(|| json!({ "provider": "rust-local", "endpoint": null, "model": null, "hasApiKey": false }))
 }
