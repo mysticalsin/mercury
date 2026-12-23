@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::error::{Result, require, valid};
 use crate::fields::Text;
 use crate::store::{Config, Ctx, exists, now};
-use crate::{agents, links, workspaces};
+use crate::{agents, room_tasks, workspaces};
 
 /// Invalid as a host address or invitation. Retained work keeps an author without an email, and a
 /// new person with the same address gains no rights to it.
@@ -88,7 +88,7 @@ fn pass_rooms(ctx: &Ctx, owner: &str) -> Result<()> {
             continue;
         }
         agents::stop_dependent(ctx, &room.id, "The room owner left the workspace.", true, "")?;
-        links::retire_tasks(ctx, &room, &HashSet::from([ctx.actor.clone()]))?;
+        room_tasks::retire(ctx, &room, &HashSet::from([ctx.actor.clone()]))?;
         let mut candidates = vec![];
         for person in room.strings("members") {
             if ctx.member(&person)?.is_some() {

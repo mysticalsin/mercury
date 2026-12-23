@@ -11,4 +11,5 @@ mod launch;
 mod local_sessions;
 mod refusals;
 mod replies;
+mod rooms;
 mod tools;

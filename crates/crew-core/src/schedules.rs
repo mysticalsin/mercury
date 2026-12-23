@@ -14,7 +14,7 @@ use crate::fields::{Edit, Id, Line, Text, Version, Whole, parse};
 use crate::jobs::{Send, Submit, submit};
 use crate::settings::check_zone;
 use crate::{
-    Action, Config, Ctx, Entry, Module, Result, agents, links, now, schedule_log, schedule_review, stale, valid,
+    Action, Config, Ctx, Entry, Module, Result, agents, now, schedule_log, schedule_review, stale, valid, workflows,
 };
 
 const HOUR: i64 = 3_600_000;
@@ -262,6 +262,11 @@ fn save(ctx: &Ctx, p: Save) -> Result<Entry> {
     Ok(item)
 }
 
+/// A new schedule from another feature, checked like one a person saved.
+pub fn create(ctx: &Ctx, data: Value) -> Result<Entry> {
+    save(ctx, parse(data)?)
+}
+
 /// Unfinished runs of a schedule.
 fn active(ctx: &Ctx, item: &Entry) -> Result<Vec<Entry>> {
     let mut jobs = ctx.select(
@@ -283,7 +288,7 @@ fn check_target(ctx: &Ctx, item: &Entry) -> Result<bool> {
     valid(room.contains("agents", item.text("agent")), "This agent is no longer in the room.")?;
     let leads = room.text("lead") == item.text("agent");
     valid(!item.has("leadJob") || leads, "The room lead changed. Review the lead before starting another job.")?;
-    Ok(!links::paused(ctx, &room.id)?)
+    Ok(!workflows::paused(ctx, &room.id)?)
 }
 
 pub fn check_manual(ctx: &Ctx, item: &Entry) -> Result<()> {

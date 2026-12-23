@@ -12,7 +12,7 @@ use crate::error::{Error, Result, allow, stale, valid};
 use crate::fields::{Edit, Line, List, Text, parse};
 use crate::module::{Action, Module};
 use crate::store::{Config, Ctx, now, uid};
-use crate::{agents, jobs, links};
+use crate::{agents, jobs, links, room_tasks};
 
 static ADDRESS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[^\s@]{1,80}@[^\s@.]{1,80}(?:\.[^\s@.]{1,50})+$").expect("address"));
@@ -273,13 +273,13 @@ pub fn remove_member(ctx: &Ctx, address: &str) -> Result<()> {
     for mut room in departing.all("room")? {
         if room.contains("members", address) {
             agents::stop_dependent(&departing, &room.id, "A member left the workspace.", true, "")?;
-            links::retire_tasks(&departing, &room, &HashSet::from([address.to_string()]))?;
+            room_tasks::retire(&departing, &room, &HashSet::from([address.to_string()]))?;
             let members: Vec<_> = room.strings("members").into_iter().filter(|m| m != address).collect();
             room.set("members", members);
             departing.save(&mut room)?;
         } else if room.owner == address {
             let leaving = room.strings("members").into_iter().chain([address.to_string()]).collect();
-            links::retire_tasks(&departing, &room, &leaving)?;
+            room_tasks::retire(&departing, &room, &leaving)?;
             if !room.has("shared") {
                 continue;
             }
