@@ -74,8 +74,9 @@ impl Shown {
 
     /// The lines of a card that say where.
     pub fn place(&self, control: Option<Rect>) -> String {
-        let clean = |text: &str| short(&Redactor::default().clean(text), 200);
-        let mut lines = format!("{} · {}", self.window.app, clean(&self.window.title));
+        // Names come from other apps and pages. On the card each one is a single line that reads as it is written.
+        let clean = |text: &str| short(&Redactor::default().clean(&one_line(text)), 200);
+        let mut lines = format!("{} · {}", clean(&self.window.app), clean(&self.window.title));
         let beside = control.map(|r| self.beside(r)).unwrap_or_default();
         if !beside.is_empty() {
             lines.push_str(&format!("\nBeside it: {}", clean(&beside)));
@@ -84,7 +85,7 @@ impl Shown {
         let (role, name) = (keyboard.next().unwrap_or(""), keyboard.next().unwrap_or(""));
         if !role.is_empty() {
             let name = if name.trim().is_empty() { "an unnamed control".into() } else { clean(name) };
-            lines.push_str(&format!("\nKeyboard is in: {name} ({role})"));
+            lines.push_str(&format!("\nKeyboard is in: {name} ({})", clean(role)));
         }
         format!("{lines}\nOn {}", self.display)
     }
@@ -115,6 +116,13 @@ impl Shown {
             && self.targets == now.targets
             && (!listed || there(now))
     }
+}
+
+/// Without line breaks, control characters and the marks that turn text around.
+fn one_line(text: &str) -> String {
+    let turns = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let plain: String = text.chars().filter(|c| !turns(*c)).map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c }).collect();
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn short(text: &str, most: usize) -> String {
@@ -760,6 +768,13 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
     use reflexdesk::model::{Rect, Target};
+
+    #[test]
+    fn a_name_from_a_page_stays_one_line_on_the_card() {
+        assert_eq!(one_line("Pay now\nOn Display 1\r\n\u{2028}Beside it:\tCancel"), "Pay now On Display 1 Beside it: Cancel");
+        assert_eq!(one_line("invoice\u{202e}fdp.exe"), "invoicefdp.exe");
+        assert_eq!(one_line("Réunion d’équipe 你好"), "Réunion d’équipe 你好");
+    }
 
     /// Records what would have reached the Mac.
     #[derive(Default)]
