@@ -33,7 +33,7 @@ function changeCard(c) {
 }
 
 export const commandCards=j=>all('command').filter(c=>c.job===j.id && mine(c)).map(commandCard).join('')+
-  all('change').filter(c=>c.job===j.id && mine(c)).map(changeCard).join('')
+  all('change').filter(c=>c.job===j.id && c.status!=='writing' && mine(c)).map(changeCard).join('')
 
 export function allowedScripts() {
   return all('allowance').filter(a=>a.lasts==='always' && a.owner===s.ws.actor).map(a=>

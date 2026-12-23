@@ -837,9 +837,18 @@ impl DesktopDriver for Gate {
         lock: &Interlock,
         ticket: u64,
     ) -> Result<()> {
-        let shown = self.steady(window, lock, ticket)?;
+        self.on()?;
+        // Hover's own card already named this tab. A yes to it is not asked for again.
+        let label = Redactor::default().display(&reflexdesk::model::close_tab_label(title));
+        let granted = self.shared.take_grant(&label, reflexdesk::model::CLOSE_TAB_DETAILS, "");
+        let shown = match &granted {
+            Some(shown) => shown.clone(),
+            None => self.steady(window, lock, ticket)?,
+        };
         let details = format!("Close the {} tab \"{title}\"\n{}", window.app, shown.place(None));
-        self.effect(&format!("Close the tab {title}"), &details)?;
+        if granted.is_none() {
+            self.effect(&format!("Close the tab {title}"), &details)?;
+        }
         ensure!(shown.same_window(&self.steady(window, lock, ticket)?), OUTDATED);
         self.acted(&window.app, "close tab", &details)?;
         self.inner.press_chrome_close(window, title, expected, lock, ticket)
@@ -999,6 +1008,10 @@ mod tests {
             let field_values = vec![self.value.lock().unwrap().clone()];
             Ok(Frame { window: window(), targets, field_values, whole_digest, ..Default::default() })
         }
+        fn press_chrome_close(&self, _: &WindowInfo, title: &str, _: &ChromeClose, _: &Interlock, _: u64) -> Result<()> {
+            self.done.lock().unwrap().push(format!("close {title}"));
+            Ok(())
+        }
         fn dispatch(&self, _: &WindowInfo, action: &Action, _: &Interlock, _: u64) -> Result<()> {
             self.done.lock().unwrap().push(action.description());
             Ok(())
@@ -1046,6 +1059,30 @@ mod tests {
             let grant = Grant { label: redactor.display(&action.label()), details, at: Instant::now(), shown };
             *self.gate.shared.grant.lock().unwrap() = Some(grant);
         }
+    }
+
+    #[test]
+    fn a_yes_to_hovers_card_closes_the_named_tab_without_asking_again() {
+        let rig = rig();
+        let close = |title: &str| {
+            let tab = ChromeClose { ids: vec![1, 2], tab: 1, rect: Rect { x: 1., y: 1., w: 9., h: 9. } };
+            let done = rig.gate.press_chrome_close(&window(), title, &tab, &rig.lock, rig.ticket);
+            done.map_or_else(|e| e.to_string(), |()| "closed".into())
+        };
+        let yes = || {
+            let shown = rig.gate.look(false).unwrap().1;
+            let label = reflexdesk::model::close_tab_label("News");
+            let details = reflexdesk::model::CLOSE_TAB_DETAILS.into();
+            *rig.gate.shared.grant.lock().unwrap() = Some(Grant { label, details, at: Instant::now(), shown });
+        };
+        yes();
+        assert_eq!(close("News"), "closed");
+        // Used up, and never good for another tab.
+        assert!(close("News").contains("ran out of time"));
+        rig.gate.shared.begin();
+        yes();
+        assert!(close("Bank").contains("ran out of time"));
+        assert_eq!(rig.record.done.lock().unwrap().len(), 1);
     }
 
     #[test]

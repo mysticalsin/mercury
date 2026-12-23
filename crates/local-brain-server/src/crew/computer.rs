@@ -42,6 +42,25 @@ fn saved(db: &Path) -> Result<BTreeMap<String, Choice>> {
     }
 }
 
+fn store(db: &Path, all: &BTreeMap<String, Choice>) -> Result<()> {
+    let (file, next) = (db.with_file_name(FILE), db.with_file_name("connected.json.new"));
+    let written = serde_json::to_vec_pretty(all)
+        .map_err(std::io::Error::from)
+        .and_then(|text| fs::write(&next, text))
+        .and_then(|()| fs::rename(&next, &file));
+    written.map_err(|_| Error::new(500, "The choice could not be saved on this computer."))
+}
+
+/// Drops what a deleted account chose, so that a new one at its address starts with nothing. A
+/// damaged list grants nothing and is left as it is.
+pub fn forget(db: &Path, actor: &str) -> Result<()> {
+    let Ok(mut all) = saved(db) else { return Ok(()) };
+    if all.remove(actor).is_none() {
+        return Ok(());
+    }
+    store(db, &all)
+}
+
 /// Adds what `actor` chose to the start options. A folder that no longer passes is left out.
 pub fn apply(db: &Path, actor: &str, config: &mut Config) -> Choice {
     let chosen = saved(db).map(|mut all| all.remove(actor).unwrap_or_default());
@@ -153,12 +172,7 @@ async fn choose(axum::extract::State(state): axum::extract::State<CrewState>, Bo
             // A damaged list is replaced: what it held can't be read anyway.
             let mut all = saved(db).unwrap_or_default();
             all.insert(s.actor.clone(), choice.clone());
-            let (file, next) = (db.with_file_name(FILE), db.with_file_name("connected.json.new"));
-            let written = serde_json::to_vec_pretty(&all)
-                .map_err(std::io::Error::from)
-                .and_then(|text| fs::write(&next, text))
-                .and_then(|()| fs::rename(&next, &file));
-            written.map_err(|_| Error::new(500, "The choice could not be saved on this computer."))?;
+            store(db, &all)?;
             Ok(Json(reply(&choice, &s.chosen)))
         })
         .await

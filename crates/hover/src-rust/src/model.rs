@@ -935,3 +935,10 @@ fn timer_fingerprint_preserves_row_identity_and_other_numbers() {
         assert_ne!(f.content_identity(), after.content_identity());
     }
 }
+/// The words of the card that asks before a named Chrome tab is closed, so that a host that asks
+/// for itself can tell that its yes was for this.
+pub const CLOSE_TAB_DETAILS: &str = "Close one tab. Unsaved work may be lost.";
+pub fn close_tab_label(title: &str) -> String {
+    format!("Close Chrome tab “{title}”")
+}
+

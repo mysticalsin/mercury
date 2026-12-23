@@ -23,7 +23,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{Body, CrewState, Reply};
+use super::{Body, CrewState, Reply, computer};
 
 pub fn routes() -> Router<CrewState> {
     Router::new()
@@ -87,6 +87,8 @@ async fn remove_account(State(state): State<CrewState>, Body(request): Body<Conf
             // Noted before the commit, so that a quit can't leave copies of what is being deleted.
             backup::forget_later(s.store.path(), &s.instance)?;
             s.hover.erase()?;
+            // The folders and tool addresses chosen for agents are kept by address too.
+            computer::forget(s.store.path(), &s.actor)?;
             Ok(Json(removed))
         })
         .await?;

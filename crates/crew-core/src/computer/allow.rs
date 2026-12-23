@@ -14,7 +14,8 @@ use crate::{Ctx, Entry, Result, require, valid};
 /// Only a person's own agent on "Just do it", working in its own chat on the person's word. Rooms,
 /// schedules, handed-over work and every other mode ask each time.
 pub fn may_grant(ctx: &Ctx, job: &Entry) -> bool {
-    let other = ["room", "schedule", "delegatedBy", "parentJob", "pageTarget"].iter().any(|key| job.has(key));
+    let other = ["room", "schedule", "delegatedBy", "handoff", "parentJob", "pageTarget"];
+    let other = other.iter().any(|key| job.has(key));
     !other && job.scope == "private" && job.text("permission") == "Just do it" && ctx.actor == ctx.config.user
 }
 

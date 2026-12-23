@@ -65,7 +65,7 @@ impl Run<'_> {
         );
         self.via = "Direct · Chrome tab".into();
         self.step = 1;
-        let proposal = c.k.redactor.display(&format!("Close Chrome tab “{title}”"));
+        let proposal = c.k.redactor.display(&crate::model::close_tab_label(title));
         if !self.mode.drives_desktop() {
             return Ok(
                 json!({"message":format!("Preview · {proposal}"),"proposed":proposal,"needs_drive":self.mode==Mode::DryRun}),
@@ -121,7 +121,7 @@ impl Run<'_> {
                         label: proposal,
                         context: "Google Chrome".into(),
                         reason,
-                        details: "Close one tab. Unsaved work may be lost.".into(),
+                        details: crate::model::CLOSE_TAB_DETAILS.into(),
                         probability: 0.,
                         rect: target.rect,
                         expires: review_expiry(),

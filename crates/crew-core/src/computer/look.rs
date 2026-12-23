@@ -29,6 +29,11 @@ const ORDINARY: [&str; 4] = [".gitignore", ".dockerignore", ".editorconfig", ".e
 const ON_THEIR_OWN: [&str; 7] =
     ["commondir", "launchagents", "launchdaemons", "bunfig.toml", "lefthook.yml", "sitecustomize.py", "usercustomize.py"];
 const ON_THEIR_OWN_KINDS: [&str; 4] = [".code-workspace", ".sublime-project", ".sublime-workspace", ".pth"];
+/// Read by a shell or by Git in the home folder, often as a link to a file with another name.
+const PROFILES: [&str; 11] = [
+    ".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout", ".bash_profile", ".bash_login", ".bashrc",
+    ".bash_logout", ".profile", ".gitconfig",
+];
 /// Names that run something the next time the person works in a project.
 const SELF_RUNNING: [&str; 9] =
     [".vscode", ".idea", ".devcontainer", ".zed", ".husky", ".githooks", ".claude", ".cursor", ".envrc"];
@@ -107,6 +112,21 @@ fn runs_by_itself(path: &Path) -> bool {
     })
 }
 
+/// Whether `target` is what a profile in the home folder is, or links to.
+fn profile(target: &Path, home: &Path) -> bool {
+    let same = |other: PathBuf| under(target, &other) && under(&other, target);
+    PROFILES.iter().any(|name| {
+        let path = home.join(name);
+        // A link to a file that is not there yet would be read once it is.
+        same(settled(&path)) || std::fs::read_link(&path).is_ok_and(|to| same(settled(&home.join(to))))
+    })
+}
+
+/// Whether the folder lies in Git data kept without a `.git` name, as in a bare repository.
+fn repository(folder: &Path) -> bool {
+    folder.ancestors().any(|at| at.join("HEAD").is_file() && at.join("objects").is_dir() && at.join("refs").is_dir())
+}
+
 /// What no agent may reach, and the one folder inside it that is the agent's own.
 struct Guard {
     home: PathBuf,
@@ -181,22 +201,21 @@ fn hides(c: char) -> bool {
             | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
-fn visible(text: &str, lines: bool) -> String {
+fn visible(text: &str, kept: &[char]) -> String {
     let shown = |c: char| {
-        let kept = lines && matches!(c, '\n' | '\t');
-        if hides(c) && !kept { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() }
+        if hides(c) && !kept.contains(&c) { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() }
     };
     text.chars().map(shown).collect()
 }
 
 /// Nothing on a card may hide or reorder what stands beside it.
 fn plain(text: &str) -> String {
-    visible(text, true)
+    visible(text, &['\n', '\t'])
 }
 
 /// For a name: also no line break, which would look like the next line of the card.
 fn line(text: &str) -> String {
-    visible(text, false)
+    visible(text, &[])
 }
 
 fn quoted(argument: &str) -> String {
@@ -444,9 +463,19 @@ fn put(target: &Path, bytes: &[u8], before: Option<&[u8]>) -> Result<()> {
     Place::of(target)?.put(bytes, before)
 }
 
-/// Puts back the words a change replaced, or takes away the file it made. Returns what was there.
-pub(super) fn undo(target: &Path, copy: &str, after: &str) -> Result<Vec<u8>> {
+/// Whether the file holds what it held before a change that kept `copy`.
+pub(super) fn untouched(target: &Path, copy: &str) -> bool {
+    let Ok(now) = Place::of(target).and_then(|place| place.held()) else { return false };
+    if copy.is_empty() { now.is_none() } else { now.is_some() && std::fs::read(copy).ok() == now }
+}
+
+/// Puts back the words a change replaced, or takes away the file it made. Returns what was there,
+/// or nothing when the file was already as before.
+pub(super) fn undo(target: &Path, copy: &str, after: &str) -> Result<Option<Vec<u8>>> {
     const SINCE: &str = "The file was changed or moved since, so it was left as it is.";
+    if untouched(target, copy) {
+        return Ok(None);
+    }
     let place = Place::of(target).map_err(|_| Error::new(409, SINCE))?;
     let now = place.held()?.filter(|now| hex(now) == after);
     let now = now.ok_or_else(|| Error::new(409, SINCE))?;
@@ -456,7 +485,7 @@ pub(super) fn undo(target: &Path, copy: &str, after: &str) -> Result<Vec<u8>> {
         let old = std::fs::read(copy).map_err(|_| Error::new(409, "The old file is no longer there."))?;
         place.put(&old, Some(&now))?;
     }
-    Ok(now)
+    Ok(Some(now))
 }
 
 /// Takes an undo back, when it could not be recorded.
@@ -513,7 +542,7 @@ fn differences(old: &str, new: &str) -> String {
         let whole = text.strip_suffix('\n');
         let bare = whole.unwrap_or(text);
         let unended = if whole.is_none() { "  (no line break at the end)" } else { "" };
-        shown += &format!("{mark} {}{unended}\n", line(bare).replace("\\u{9}", "\t"));
+        shown += &format!("{mark} {}{unended}\n", visible(bare, &['\t']));
     }
     shown
 }
@@ -535,7 +564,8 @@ impl Change {
         require(!guard.refuses(&target), 403, SECRET)?;
         // The same rules as for a command that runs in the file's folder.
         guard.project(&folder)?;
-        require(under(&target, &guard.own) || !runs_by_itself(&target), 403, RUNS_ALONE)?;
+        let alone = runs_by_itself(&target) || profile(&target, &guard.home) || repository(&folder);
+        require(under(&target, &guard.own) || !alone, 403, RUNS_ALONE)?;
         // Opened once, without following a link, and everything below is read through it.
         let opened = Place::of(&target)?;
         let old = opened.held()?;
@@ -640,6 +670,27 @@ mod tests {
         }
         assert!(self_running(Path::new("/p/.git/config")) && self_running(Path::new("/p/.VSCode/tasks.json")));
         assert!(!self_running(Path::new("/p/.github/workflows/ci.yml")) && !self_running(Path::new("/p/config")));
+    }
+
+    #[test]
+    fn a_tab_and_the_letters_that_name_one_look_different() {
+        assert_eq!(differences("a\\u{9}b\n", "a\tb\n"), "- a\\u{9}b\n+ a\tb\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_profile_links_to_is_a_profile() {
+        let base = tempfile::tempdir().unwrap();
+        let home = base.path().canonicalize().unwrap();
+        std::fs::create_dir(home.join("dotfiles")).unwrap();
+        std::fs::write(home.join("dotfiles/zshrc"), "").unwrap();
+        std::os::unix::fs::symlink(home.join("dotfiles/zshrc"), home.join(".zshrc")).unwrap();
+        // Nothing is there yet.
+        std::os::unix::fs::symlink("dotfiles/gitconfig", home.join(".gitconfig")).unwrap();
+        for name in ["dotfiles/zshrc", "dotfiles/ZSHRC", "dotfiles/gitconfig"] {
+            assert!(profile(&home.join(name), &home), "{name}");
+        }
+        assert!(!profile(&home.join("dotfiles/notes"), &home));
     }
 
     #[test]

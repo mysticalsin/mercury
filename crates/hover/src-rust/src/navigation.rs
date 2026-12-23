@@ -584,6 +584,8 @@ pub fn is_browser(app: &str) -> bool {
         "Google Chrome",
         "Chrome",
         "Firefox",
+        "Firefox Nightly",
+        "Nightly",
         "Microsoft Edge",
         "msedge",
         "Brave Browser",
