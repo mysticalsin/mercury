@@ -150,6 +150,18 @@ pub fn known(name: &str) -> bool {
     TOOLS.iter().any(|t| t.name == name)
 }
 
+/// What a use of a reading tool counts as. Empty for a tool that changes something.
+pub(crate) fn counts_as(name: &str) -> &'static str {
+    match name {
+        "search_notes" | "ask_mind" => "searches",
+        "read_note" => "notes",
+        "list_tasks" => "task lists",
+        "list_meetings" => "meeting lists",
+        _ if TOOLS.iter().any(|t| t.name == name && t.access == Access::Read) => "overviews",
+        _ => "",
+    }
+}
+
 /// `None` when there is no such tool.
 pub fn call(vault: &WorkspaceVault, client: &Client, name: &str, args: &Value) -> Option<Result<Value, String>> {
     let tool = TOOLS.iter().find(|t| t.name == name)?;

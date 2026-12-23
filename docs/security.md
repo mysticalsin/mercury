@@ -141,8 +141,18 @@ macOS permissions, all optional and asked by macOS: Microphone, Speech Recogniti
 and Hover), Accessibility (Hover and pointing at elements), Full Disk Access (reading Notes, Messages and Reminders
 once connected). Web views may load plain `http` pages so that agent browser windows can open them.
 
-Another AI app on the Mac can read notes and add to them if the person connects it (MCP). Treat that app as having
-the notes.
+Another AI app on the Mac can use Mercury if the person gives it a key (MCP). Treat that app as having whatever the
+key covers, and whatever that app sends to its own service is outside Mercury's control.
+
+- The address is `/mcp` on 127.0.0.1, with the key, the Host check and the Origin check. Keys are stored as hashes.
+- A key is Read only unless the person chose more. It is not shown tools above its access. It never reaches locked
+  notes, settings or secrets, and in the company Brain only what the whole workspace shares.
+- A key works only while its person is a member of that workspace. Removing it counts from the next request.
+- Every call, and every key added, changed or removed, gets a row in the record before it happens. The key list keeps
+  kinds and counts of what was read for 7 days, never text.
+- Text a tool sends is marked with the key's name. A Brain note that gives orders to assistants waits for review, and
+  one that holds a key or password is refused.
+- At most 10 keys, and 120 requests a minute for each.
 
 ## Talking
 

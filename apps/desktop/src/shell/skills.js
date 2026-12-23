@@ -98,6 +98,8 @@ function edit(item,asCopy=false){
     }})
 }
 on('new-skill',key=>edit(key?selectedSkill(key):{},true))
+/** A skill from elsewhere, shown in full before it is saved. */
+export const reviewSkill=(name,instructions)=>edit({name,instructions})
 on('skill-edit',key=>edit(get(key)))
 on('skill-remove',key=>{
   const item=get(key)

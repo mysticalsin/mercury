@@ -20,6 +20,7 @@ mod policy_tests;
 pub mod reply;
 pub mod routes_gateway;
 mod search_model;
+pub mod shared_tools;
 #[cfg(test)]
 mod secret_tests;
 pub mod security;
@@ -68,6 +69,8 @@ pub struct AppState {
     pub(crate) note_locks: Arc<OnceLock<NoteLocks>>,
     /// The day in the time zone the person chose. Unset, or `None`, goes by this computer's.
     pub(crate) chosen_day: Arc<OnceLock<ChosenDay>>,
+    /// The workspace whose Brain outside tools reach, once one is open.
+    pub(crate) company: Arc<OnceLock<shared_tools::Shared>>,
 }
 
 pub(crate) type ChosenDay = Box<dyn Fn() -> Option<chrono::NaiveDate> + Send + Sync>;
@@ -85,7 +88,13 @@ impl AppState {
             voice: voice::Voice::open(voice_routes::folder()),
             note_locks: Arc::default(),
             chosen_day: Arc::default(),
+            company: Arc::default(),
         }
+    }
+
+    /// Lets keys that cover the company Brain reach this workspace, as `actor`.
+    pub fn share_workspace(&self, store: Arc<crew_core::Store>, actor: &str) {
+        let _ = self.company.set(shared_tools::Shared::App(store, actor.into()));
     }
 
     pub(crate) fn note_locks_changed(&self) -> Result<(), String> {

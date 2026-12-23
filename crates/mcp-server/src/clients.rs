@@ -1,6 +1,7 @@
 //! Programs a person has let into a vault. Each has its own token and its own rights, and
 //! can be removed without touching the others. Only the hash of a token is kept.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::PathBuf;
 
@@ -11,17 +12,53 @@ use workspace_core::embed::sha256_hex;
 use workspace_core::privacy::load_privacy_settings;
 use workspace_core::{WorkspaceVault, write_private};
 
+/// How many tools a vault can have connected at once.
+pub const MAX_KEYS: usize = 10;
+/// For how many days Mercury counts what a tool read.
+const READ_DAYS: i64 = 7;
+
 /// What a client may do. Each level includes the ones before it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Access {
-    /// Search and read.
+    /// Search and read. A new key has no more than this unless the person chooses more.
+    #[default]
     Read,
     /// Also add notes, tasks and views.
-    #[default]
     Append,
     /// Also change existing notes and tasks.
     Full,
+}
+
+/// The company Brain a key reaches, as the person who made the key sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reach {
+    pub workspace: String,
+    pub person: String,
+}
+
+/// What a key covers and may do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rights {
+    pub access: Access,
+    /// My notes: the vault.
+    pub notes: bool,
+    pub brain: Option<Reach>,
+}
+
+impl Rights {
+    /// My notes alone.
+    pub fn notes(access: Access) -> Self {
+        Self { access, notes: true, brain: None }
+    }
+
+    fn checked(&self) -> Result<(), String> {
+        if self.notes || self.brain.is_some() { Ok(()) } else { Err("Choose what the tool may reach: My notes, the Company Brain, or both.".into()) }
+    }
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,6 +70,14 @@ pub struct Client {
     pub name: String,
     #[serde(default)]
     pub access: Access,
+    /// Keys made before there was a choice cover the notes.
+    #[serde(default = "yes")]
+    pub notes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brain: Option<Reach>,
+    /// What it read lately: by day, then by kind, a count. Never any text.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reads: BTreeMap<String, BTreeMap<String, u32>>,
     pub created: String,
     #[serde(default)]
     pub last_used: Option<String>,
@@ -72,29 +117,63 @@ pub fn list(vault: &WorkspaceVault) -> Result<Vec<Client>, String> {
     Ok(read(vault)?.into_iter().map(|c| Client { token_hash: String::new(), ..c }).collect())
 }
 
-/// Lets a client in. The token is returned once and cannot be shown again.
+/// Lets a client into the notes. The token is returned once and cannot be shown again.
 pub fn issue(vault: &WorkspaceVault, kind: &str, name: &str, access: Access) -> Result<(Client, String), String> {
+    issue_with(vault, kind, name, Rights::notes(access), None)
+}
+
+/// [`issue`] with a chosen coverage. `replaces` is a key of the same program that goes away next.
+pub fn issue_with(vault: &WorkspaceVault, kind: &str, name: &str, rights: Rights, replaces: Option<&str>) -> Result<(Client, String), String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 60 {
         return Err("Give the assistant a name of up to 60 characters.".into());
     }
+    rights.checked()?;
     let token = format!("mcy_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let id = format!("client_{}", &Uuid::new_v4().simple().to_string()[..12]);
-    let client = Client { id, kind: kind.into(), name: name.into(), access, created: now(), last_used: None, token_hash: sha256_hex(token.as_bytes()) };
+    let Rights { access, notes, brain } = rights;
+    let client = Client { id, kind: kind.into(), name: name.into(), access, notes, brain, reads: BTreeMap::new(), created: now(), last_used: None, token_hash: sha256_hex(token.as_bytes()) };
     let stored = client.clone();
     change(vault, |all| {
+        if all.iter().filter(|c| Some(c.id.as_str()) != replaces).count() >= MAX_KEYS {
+            return Err(format!("{MAX_KEYS} tools are connected, which is the most. Remove one first."));
+        }
         all.push(stored);
         Ok(())
     })?;
     Ok((Client { token_hash: String::new(), ..client }, token))
 }
 
-pub fn set_access(vault: &WorkspaceVault, id: &str, access: Access) -> Result<Client, String> {
+fn altered(vault: &WorkspaceVault, id: &str, work: impl FnOnce(&mut Client)) -> Result<Client, String> {
     change(vault, |all| {
         let client = all.iter_mut().find(|c| c.id == id).ok_or("This assistant is not connected any more.")?;
-        client.access = access;
+        work(client);
         Ok(Client { token_hash: String::new(), ..client.clone() })
     })
+}
+
+pub fn set_access(vault: &WorkspaceVault, id: &str, access: Access) -> Result<Client, String> {
+    altered(vault, id, |client| client.access = access)
+}
+
+/// Changes what a key covers and may do. It counts from the key's next request.
+pub fn set_rights(vault: &WorkspaceVault, id: &str, rights: Rights) -> Result<Client, String> {
+    rights.checked()?;
+    altered(vault, id, |client| (client.access, client.notes, client.brain) = (rights.access, rights.notes, rights.brain))
+}
+
+/// Counts one read of one kind, and forgets days that are no longer shown.
+pub fn note_read(vault: &WorkspaceVault, id: &str, kind: &str) {
+    let day = |back: i64| (Utc::now() - Duration::days(back)).format("%Y-%m-%d").to_string();
+    let (today, oldest) = (day(0), day(READ_DAYS - 1));
+    let counted = altered(vault, id, |client| {
+        client.reads.retain(|at, _| *at >= oldest);
+        let count = client.reads.entry(today).or_default().entry(kind.into()).or_default();
+        *count = count.saturating_add(1);
+    });
+    if let Err(why) = counted {
+        eprintln!("What an assistant read was not counted: {why}");
+    }
 }
 
 pub fn revoke(vault: &WorkspaceVault, id: &str) -> Result<bool, String> {
@@ -159,5 +238,29 @@ mod tests {
         assert_eq!(set_access(&vault, &other.id, Access::Append).unwrap().access, Access::Append);
         assert!(revoke(&vault, &cursor.id).unwrap() && !revoke(&vault, &cursor.id).unwrap());
         assert!(check(&vault, &first).is_none() && check(&vault, &second).is_some());
+    }
+
+    #[test]
+    fn a_new_key_only_reads_and_ten_is_the_most() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+        assert_eq!(Access::default(), Access::Read);
+        let ids: Vec<String> = (0..MAX_KEYS).map(|n| issue(&vault, "other", &format!("Tool {n}"), Access::Read).unwrap().0.id).collect();
+        assert!(issue(&vault, "other", "One more", Access::Read).unwrap_err().contains("10 tools"));
+        issue_with(&vault, "cursor", "Again", Rights::notes(Access::Read), Some(&ids[0])).expect("a program set up again keeps its place");
+        assert!(issue_with(&vault, "other", "Nothing", Rights { access: Access::Read, notes: false, brain: None }, None).unwrap_err().contains("Choose what"));
+    }
+
+    #[test]
+    fn what_was_read_is_counted_by_kind_for_a_week() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+        let (client, _) = issue(&vault, "other", "Tool", Access::Read).unwrap();
+        altered(&vault, &client.id, |c| drop(c.reads.insert("2000-01-01".into(), BTreeMap::from([("notes".into(), 9)])))).unwrap();
+        note_read(&vault, &client.id, "notes");
+        note_read(&vault, &client.id, "notes");
+        note_read(&vault, &client.id, "searches");
+        let reads = list(&vault).unwrap()[0].reads.clone();
+        assert_eq!(reads.values().collect::<Vec<_>>(), [&BTreeMap::from([("notes".into(), 2), ("searches".into(), 1)])]);
     }
 }

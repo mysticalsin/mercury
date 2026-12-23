@@ -49,6 +49,8 @@ function pick(){
   }
 }
 on('agent-import',pick)
+/** The same preview for instructions that did not come from a file or the form. */
+export const reviewInstructions=(text,name)=>review(pasted(text,name))
 on('choose-agent-file',(name,el)=>el.form.elements[name].click())
 
 function extraRow(item,key) {

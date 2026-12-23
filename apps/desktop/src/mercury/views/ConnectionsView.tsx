@@ -27,6 +27,7 @@ import {
 import { tabKeys } from "../tabs";
 import { AppBrandTile } from "../components/BrandIcons";
 import { count, plain } from "../words";
+import { OutsideTools } from "./OutsideTools";
 
 interface ConnectionsViewProps {
   onRefresh: () => void;
@@ -728,6 +729,8 @@ export function ConnectionsView({
               </div>
             </section>
           ) : null}
+
+          <OutsideTools say={say} appendOnly={Boolean(privacy?.mcpSafeAppendOnly)} reloadWhen={status} />
 
           <section className="panel-card" aria-label="Other tool servers">
             <h2 className="panel-title">

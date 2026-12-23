@@ -44,6 +44,20 @@ fn unavailable(error: &Error) -> Failure {
     }
 }
 
+/// The workspace database as it is, in one read transaction that can neither create nor change it.
+pub fn open_read_only(path: &std::path::Path) -> Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let db = Connection::open_with_flags(path, flags)?;
+    db.busy_timeout(Duration::from_secs(2))?;
+    db.execute_batch("PRAGMA query_only=ON; BEGIN")?;
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    require(version as usize == BASE.len(), 403, "This workspace has another version.")?;
+    for (name, _) in module::all().flat_map(|m| m.migrations) {
+        db.query_row("SELECT 1 FROM module_migrations WHERE name=?", [name], |_| Ok(()))?;
+    }
+    Ok(db)
+}
+
 /// One client, reading one workspace as one trusted local person.
 pub struct BrainServer {
     path: PathBuf,
@@ -63,19 +77,7 @@ impl BrainServer {
 
     /// One read transaction. Never creates, migrates or writes a database from a client's process.
     fn reading<T>(&mut self, f: impl FnOnce(&Ctx) -> Result<T>) -> std::result::Result<Result<T>, Failure> {
-        let open = || -> Result<Connection> {
-            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-            let db = Connection::open_with_flags(&self.path, flags)?;
-            db.busy_timeout(Duration::from_secs(2))?;
-            db.execute_batch("PRAGMA query_only=ON; BEGIN")?;
-            let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-            require(version as usize == BASE.len(), 403, "This workspace has another version.")?;
-            for (name, _) in module::all().flat_map(|m| m.migrations) {
-                db.query_row("SELECT 1 FROM module_migrations WHERE name=?", [name], |_| Ok(()))?;
-            }
-            Ok(db)
-        };
-        let db = open().map_err(|error| unavailable(&error))?;
+        let db = open_read_only(&self.path).map_err(|error| unavailable(&error))?;
         let config = Arc::new(Config::default());
         let admitted = || -> Result<(Ctx, String)> {
             let ctx = Ctx::new(&db, &self.workspace, &self.actor, &config)?;
