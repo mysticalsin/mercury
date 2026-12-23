@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 pub const AREAS: &[&str] = &["Business", "Customers", "People", "Voice", "Playbooks", "Learnings"];
@@ -12,7 +12,7 @@ pub const FACES: &[&str] = &[
     "heart", "inbox", "chart", "bug", "camera", "bank", "bubble", "cup", "page", "plane", "star",
 ];
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Specialist {
     pub name: String,
     pub group: String,

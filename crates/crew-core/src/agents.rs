@@ -188,6 +188,20 @@ pub fn from_template(ctx: &Ctx, template: &Specialist, lead: bool) -> Result<Ent
     make(ctx, parse(spec)?, lead, Some(template))
 }
 
+/// A new member of a team. `listed` keeps the catalog name the role came from.
+pub fn hire_role(ctx: &Ctx, role: &Specialist, listed: bool, shared: bool) -> Result<Entry> {
+    let spec = json!({
+        "name": role.name, "face": role.face, "purpose": role.purpose, "title": role.title,
+        "scope": if shared { "workspace" } else { "private" },
+    });
+    make(ctx, parse(spec)?, false, listed.then_some(role))
+}
+
+/// A new specialist from reviewed fields.
+pub fn create(ctx: &Ctx, fields: Value) -> Result<Entry> {
+    make(ctx, parse(fields)?, false, None)
+}
+
 /// The acting member's own Mercury, created on first use.
 pub fn lead(ctx: &Ctx) -> Result<Entry> {
     match ctx.all("agent")?.into_iter().find(|a| a.has("lead") && a.owner == ctx.actor) {

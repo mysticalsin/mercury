@@ -2,12 +2,14 @@
 #![forbid(unsafe_code)]
 
 pub mod account_removal;
+pub mod agent_imports;
 mod agent_run;
 mod agent_tools;
 pub mod agents;
 pub mod attention;
 pub mod brain;
 pub mod catalog;
+pub mod discovery;
 pub mod documents;
 pub mod entry;
 pub mod error;
@@ -35,6 +37,10 @@ pub mod plans;
 pub mod previews;
 pub mod queueing;
 pub mod read_markers;
+pub mod room_changes;
+pub mod room_requests;
+pub mod room_tasks;
+pub mod rooms;
 pub mod runner;
 pub mod schedule_log;
 pub mod schedule_review;
@@ -45,6 +51,7 @@ pub mod storage;
 pub mod store;
 pub mod web;
 pub mod worker;
+pub mod workflows;
 pub mod workspaces;
 mod xml;
 
