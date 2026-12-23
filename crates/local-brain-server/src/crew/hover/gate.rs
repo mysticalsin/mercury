@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -15,6 +15,7 @@ use reflexdesk::model::{Action, Frame, Gesture, Permissions, Rect, Target, Windo
 use reflexdesk::platform::{
     AppIdentity, BrowserPage, Capabilities, ChromeClose, Clipboard, DesktopDriver, Display, LaunchInfo,
 };
+use regex::Regex;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -24,6 +25,13 @@ const STOPPED: &str = "Stopped. Nothing was done.";
 const OUTDATED: &str = "The window changed while Hover waited, so the approval is out of date. Nothing was done.";
 const NO_WEB: &str = "On-device only is on. Inside Mercury, Hover opens no web addresses.";
 const FRONT_ONLY: &str = "Hover reads only the window in front.";
+const ELSEWHERE: &str = "The browser's focused window is not the one on top, so nothing was read.";
+const PASTE_HELD: &str = "The clipboard is marked as private or holds no text, so Hover does not press a Paste control.";
+/// A control that pastes, in English, French, Portuguese, Spanish, German, Italian and Vietnamese.
+/// The second spellings are the same letters written with separate accents.
+static PASTE_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new("(?i)\\b(?:paste|coller|colar|pegar|einfügen|einfu\u{308}gen|incolla|dán|da\u{301}n)\\b").expect("pattern")
+});
 
 /// How long an approval stays open, and how long Hover waits for the person to bring the window it
 /// should work in to the front.
@@ -356,8 +364,8 @@ impl Gate {
     }
 
     /// Whether the window in front may be read, settled before anything in it is. Returns the app
-    /// and, in a browser, the address of the page.
-    fn admit(&self) -> Result<(AppIdentity, String)> {
+    /// and, in a browser, the address of the page and the id of the window that shows it.
+    fn admit(&self) -> Result<(AppIdentity, String, u32)> {
         ensure!(
             self.inner.permissions().accessibility,
             "Allow Accessibility in Settings, Hover. Without it Hover cannot tell a password field from any other, so nothing is read."
@@ -372,12 +380,12 @@ impl Gate {
             places::admit(&app, &page.title)?;
         }
         if !places::is_browser(&app) {
-            return Ok((app, page.map(|p| p.document).unwrap_or_default()));
+            return Ok((app, page.map(|p| p.document).unwrap_or_default(), 0));
         }
         let page = page?;
         ensure!(page.pid == app.pid, OUTDATED);
         places::admit_page(&page.document)?;
-        Ok((app, page.document))
+        Ok((app, page.document, page.window))
     }
 
     /// The app a window belongs to, refused when Hover keeps out of it.
@@ -385,6 +393,18 @@ impl Gate {
         let app = self.inner.identity(window.pid)?;
         places::admit(&app, &window.title)?;
         Ok(app)
+    }
+
+    /// The browser window in front, by process and id, when its page was admitted. It is the only
+    /// browser window whose title Hover may give.
+    fn admitted_window(&self) -> Option<(u32, u64)> {
+        let app = self.inner.front_app().ok().filter(places::is_browser)?;
+        let page = self.inner.launch_info(Some(app.pid)).ok()?;
+        let open = page.pid == app.pid
+            && page.window != 0
+            && places::admit(&app, &page.title).is_ok()
+            && places::admit_page(&page.document).is_ok();
+        open.then(|| (app.pid, u64::from(page.window)))
     }
 
     fn screened(&self, mut frame: Frame) -> Result<Frame> {
@@ -404,14 +424,15 @@ impl Gate {
     }
 
     fn look(&self, pixels: bool) -> Result<(Frame, Shown)> {
-        let (app, document) = self.admit()?;
+        let (app, document, focused) = self.admit()?;
         // The window that would be read is settled before anything in it is.
         let top = self.inner.top_window()?;
         ensure!(top.pid == app.pid, "Another app's window lies over the one in front, so nothing was read.");
         self.admit_window(&top)?;
+        ensure!(!places::is_browser(&app) || top.id == u64::from(focused), ELSEWHERE);
         let frame = self.screened(self.inner.observe_window(&top, pixels)?)?;
         ensure!(frame.window.pid == app.pid, "Another window took the front. Nothing was done.");
-        self.unchanged(&app, &document)?;
+        self.unchanged(&app, &document, focused)?;
         let display = self
             .inner
             .displays(true)
@@ -435,12 +456,12 @@ impl Gate {
     }
 
     /// Whether the app and the page are still the ones admitted before a read.
-    fn unchanged(&self, app: &AppIdentity, document: &str) -> Result<()> {
+    fn unchanged(&self, app: &AppIdentity, document: &str, window: u32) -> Result<()> {
         const MOVED: &str = "The window in front changed while Hover read it, so what was read was dropped.";
         ensure!(self.inner.front_app()?.pid == app.pid, MOVED);
         if places::is_browser(app) {
             let page = self.inner.launch_info(Some(app.pid))?;
-            ensure!(page.pid == app.pid && page.document == document, MOVED);
+            ensure!(page.pid == app.pid && page.document == document && page.window == window, MOVED);
             places::admit(app, &page.title)?;
             places::admit_page(&page.document)?;
         }
@@ -502,6 +523,16 @@ impl Gate {
         Ok(held)
     }
 
+    /// Refuses a press on a Paste control while the clipboard gives no text: marked as concealed,
+    /// which is how the driver hands it over, or holding only something else.
+    fn may_press(&self, name: &str) -> Result<()> {
+        if PASTE_NAME.is_match(name) {
+            let held = self.inner.clipboard()?;
+            ensure!(held.chars > 0 || !held.other, PASTE_HELD);
+        }
+        Ok(())
+    }
+
     fn send(&self, window: &WindowInfo, action: &Action, lock: &Interlock, ticket: u64) -> Result<()> {
         self.on()?;
         ensure!(lock.live(ticket) || (lock.state() == "paused" && lock.belongs(ticket)), STOPPED);
@@ -555,6 +586,14 @@ impl Gate {
                 "This field on a web page has no name, so Hover cannot tell what it is for and does not write in it."
             );
         }
+        // What a click presses, or what Enter or Space would press.
+        let pressed = match &action.gesture {
+            Gesture::Click | Gesture::Double => target.label.as_str(),
+            _ if keyed && !paste => before.focused.split('|').nth(1).unwrap_or(""),
+            _ => "",
+        }
+        .to_string();
+        self.may_press(&pressed)?;
         let clipboard = if paste { Some(self.plain_clipboard()?) } else { None };
         let shown = match granted {
             Some(shown) => shown,
@@ -572,6 +611,7 @@ impl Gate {
         };
         let now = self.steady(window, lock, ticket)?;
         ensure!(shown.same(&now, action), OUTDATED);
+        self.may_press(&pressed)?;
         if let Some(held) = clipboard {
             let now = self.plain_clipboard()?;
             ensure!(now.change == held.change && now.text == held.text, OUTDATED);
@@ -623,16 +663,23 @@ impl DesktopDriver for Gate {
     fn displays(&self, list_windows: bool) -> Result<Vec<Display>> {
         self.on()?;
         let mut screens = self.inner.displays(list_windows)?;
+        let admitted = self.admitted_window();
         for screen in &mut screens {
-            screen.windows.retain(|w| self.admit_window(w).is_ok());
+            screen.windows.retain_mut(|w| {
+                let Ok(app) = self.admit_window(w) else { return false };
+                if places::is_browser(&app) && admitted != Some((w.pid, w.id)) {
+                    w.title.clear();
+                }
+                true
+            });
         }
         Ok(screens)
     }
     fn browser_page(&self, read_links: bool) -> Result<Option<BrowserPage>> {
         self.on()?;
-        let (app, document) = self.admit()?;
+        let (app, document, window) = self.admit()?;
         let page = self.inner.browser_page(read_links)?;
-        self.unchanged(&app, &document)?;
+        self.unchanged(&app, &document, window)?;
         Ok(page.filter(|p| !p.restricted && self.admit_window(&p.window).is_ok()))
     }
     fn browser_page_on(&self, _: u32) -> Result<Option<BrowserPage>> {
@@ -654,9 +701,14 @@ impl DesktopDriver for Gate {
         if places::admit(&app, "").is_err() {
             return Ok(LaunchInfo::default());
         }
-        let info = self.inner.launch_info(expected_browser)?;
-        let page = !places::is_browser(&app) || info.document.is_empty() || places::admit_page(&info.document).is_ok();
+        let mut info = self.inner.launch_info(expected_browser)?;
+        let browser = places::is_browser(&app);
+        let page = !browser || info.document.is_empty() || places::admit_page(&info.document).is_ok();
         let open = info.pid == app.pid && places::admit(&app, &info.title).is_ok() && page;
+        // With no address the page was not judged, so its title stays behind.
+        if browser && info.document.is_empty() {
+            info.title.clear();
+        }
         Ok(if open { info } else { LaunchInfo::default() })
     }
     fn launch_info_auto(&self) -> Result<LaunchInfo> {
@@ -793,6 +845,9 @@ mod tests {
         whole: Mutex<String>,
         browser: AtomicBool,
         document: Mutex<String>,
+        /// The browser's focused window is not the one on top.
+        focused_elsewhere: AtomicBool,
+        screens: Mutex<Vec<Display>>,
         /// Runs once, during the given read from now.
         during: Mutex<Option<(usize, Hook)>>,
     }
@@ -854,7 +909,7 @@ mod tests {
                     hook();
                 }
             }
-            Ok(Vec::new())
+            Ok(self.screens.lock().unwrap().clone())
         }
         fn system_command(&self, command: &str) -> Result<Option<String>> {
             self.done.lock().unwrap().push(command.into());
@@ -881,7 +936,8 @@ mod tests {
         }
         fn launch_info(&self, _: Option<u32>) -> Result<LaunchInfo> {
             let document = self.document.lock().unwrap().clone();
-            Ok(LaunchInfo { app: "Safari".into(), pid: 9, title: "Accounts".into(), document, ..Default::default() })
+            let window = if self.focused_elsewhere.load(Ordering::SeqCst) { 4 } else { window().id as u32 };
+            Ok(LaunchInfo { app: "Safari".into(), pid: 9, title: "Accounts".into(), document, window })
         }
         fn observe(&self, _: bool) -> Result<Frame> {
             let mut during = self.during.lock().unwrap();
@@ -1199,6 +1255,79 @@ mod tests {
         assert_eq!(rig.gate.launch_info(None).unwrap().document, "https://example.com/");
         *rig.record.document.lock().unwrap() = "https://secure.chase.com/web/auth/dashboard".into();
         assert_eq!(rig.gate.launch_info(None).unwrap().document, "");
+    }
+
+    #[test]
+    fn a_click_on_paste_is_refused_while_the_clipboard_is_marked_private() {
+        let rig = rig();
+        // What the driver gives for a concealed clipboard: nothing of it.
+        rig.record.files.store(true, Ordering::SeqCst);
+        for label in ["Paste", "Paste and Match Style", "Coller", "Colar", "Pegar", "Einfügen", "Incolla", "Dán"] {
+            for gesture in [Gesture::Click, Gesture::Double] {
+                let action = Action { gesture, target: button(label) };
+                rig.yes(&action);
+                assert!(rig.send(&window(), &action).contains("marked as private"), "{label}");
+            }
+        }
+        // Enter or Space on a focused Paste button is the same click.
+        *rig.record.focused.lock().unwrap() = "AXButton|Paste".into();
+        let enter = Action { gesture: Gesture::Enter, target: button("window") };
+        rig.yes(&enter);
+        assert!(rig.send(&window(), &enter).contains("marked as private"));
+        assert!(rig.record.done.lock().unwrap().is_empty());
+        // Another control, and Paste with plain text on the clipboard, work as before.
+        rig.record.above.lock().unwrap().extend([button("Pasteboard settings"), button("Paste")]);
+        let other = Action { gesture: Gesture::Click, target: button("Pasteboard settings") };
+        rig.yes(&other);
+        assert_eq!(rig.send(&window(), &other), "sent");
+        rig.record.files.store(false, Ordering::SeqCst);
+        *rig.record.clipboard.lock().unwrap() = "Bonjour".into();
+        let paste = Action { gesture: Gesture::Click, target: button("Paste") };
+        rig.yes(&paste);
+        assert_eq!(rig.send(&window(), &paste), "sent");
+    }
+
+    #[test]
+    fn a_clipboard_marked_private_while_the_card_waits_stops_a_click_on_paste() {
+        let rig = rig();
+        rig.record.above.lock().unwrap().push(button("Paste"));
+        let record = rig.record.clone();
+        let asked = yes_to(&rig, move || record.files.store(true, Ordering::SeqCst));
+        let paste = Action { gesture: Gesture::Click, target: button("Paste") };
+        assert!(rig.send(&window(), &paste).contains("marked as private"));
+        asked.join().unwrap();
+        assert!(rig.record.done.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn browser_titles_are_given_only_for_the_page_that_was_admitted() {
+        let rig = rig();
+        rig.record.browser.store(true, Ordering::SeqCst);
+        let on = |id, title: &str| WindowInfo { id, title: title.into(), app: "Safari".into(), ..window() };
+        let windows = vec![on(3, "Recipes"), on(5, "Ana Ruiz - 4 210,00")];
+        rig.record.screens.lock().unwrap().push(Display { id: 1, name: "Built-in".into(), primary: true, widget: false, windows });
+        let titles = || {
+            let screens = rig.gate.displays(true).unwrap();
+            screens[0].windows.iter().map(|w| format!("{}:{}", w.app, w.title)).collect::<Vec<_>>()
+        };
+        *rig.record.document.lock().unwrap() = "https://example.com/".into();
+        assert_eq!(titles(), ["Safari:Recipes", "Safari:"]);
+        *rig.record.document.lock().unwrap() = "https://secure.chase.com/web".into();
+        assert_eq!(titles(), ["Safari:", "Safari:"]);
+        *rig.record.document.lock().unwrap() = String::new();
+        assert_eq!(titles(), ["Safari:", "Safari:"]);
+        let front = rig.gate.launch_info(None).unwrap();
+        assert_eq!((front.app.as_str(), front.pid, front.title.as_str()), ("Safari", 9, ""));
+    }
+
+    #[test]
+    fn a_page_is_not_read_when_the_focused_window_is_not_the_one_on_top() {
+        let rig = rig();
+        rig.record.browser.store(true, Ordering::SeqCst);
+        *rig.record.document.lock().unwrap() = "https://example.com/".into();
+        assert!(rig.gate.observe(false).is_ok());
+        rig.record.focused_elsewhere.store(true, Ordering::SeqCst);
+        assert!(rig.gate.observe(false).is_err());
     }
 
     #[test]
