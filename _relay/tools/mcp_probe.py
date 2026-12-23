@@ -459,8 +459,8 @@ def main():
             p.error("only http addresses on this computer are allowed")
         vault = options.vault
     vault = os.path.realpath(vault)
-    if "Test" not in os.path.basename(vault):
-        sys.exit('Refused: the vault folder name must contain "Test".')
+    if not any("Test" in part for part in os.path.normpath(vault).split(os.sep)[-2:]):
+        sys.exit('Refused: the vault folder, or the one it lies in, must contain "Test".')
     if not os.path.isdir(vault):
         sys.exit(f"Refused: there is no folder {vault}.")
     token = os.environ.get(options.token_env, "")
