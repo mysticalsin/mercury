@@ -2,10 +2,10 @@
 project: mercury
 shift: 1
 agent: claude-code
-updated: 2026-12-22 21:00 America/Toronto
+updated: 2026-12-22 21:30 America/Toronto
 status: in-progress
 branch: tony/mercury-finish (worktree /Users/tony/dev/mercury-wt)
-head: 901bfa9
+head: b4d68bd
 ---
 
 # Handoff: Mercury
@@ -18,22 +18,22 @@ Finish everything remaining on Mercury. Done when: open branches merged and revi
 - Rules for coding agents: `_relay/plans/AGENT-BRIEF.md`
 
 ## Who may write
-Claude Code session `928f5ae3` is working here, with agents in `target/swarm/web`, `vault` and `secrets`. Until `status` says `handed-over`, or Tony tells you that Claude is out, only read and review. When you take over: check that no `cargo` or agent process writes in the worktree, read `git status` in all four trees, write a new baton with your name, then start.
+Claude Code session `928f5ae3` is working here, with agents in `target/swarm/web`, `vault` and `secrets`. Four more audit the interface, the Mac code, the acceptance list and MCP, and write only in `_relay/evidence` and `_relay/tools`. Until `status` says `handed-over`, or Tony tells you that Claude is out, only read and review. When you take over: check that no `cargo` or agent process writes in the worktree, read `git status` in all four trees, write a new baton with your name, then start.
 
 ## Current state
 - Python app's features ported to Rust, except websites, browsing, updates and imports, which are in `target/swarm/web`.
 - Merged on this branch: rooms, workflows, local tools, money, folders, shared Brain, saved keys, interface.
 - The Mac app has never been built on this Mac. No Mercury in `/Applications`, no `~/Mercury` data.
-- Nothing pushed. Draft PR 2 on GitHub is the older base work.
+- Pushed to GitHub: branch `tony/mercury-finish`. No pull request for it yet. Draft PR 2 on GitHub is the older base work.
 
 ## Done this shift
 - About 50 commits over `cadbeb3`. Three independent reviews of the merged features.
-- Fixed from review, uncommitted: cut-off `/rewrite`, invisible characters in room names, links in finance reports, GIF wording.
+- Fixed from review, committed in `b4d68bd`: cut-off `/rewrite`, invisible characters in room names, links in finance reports, GIF wording.
 - Design for tidy folders: `docs/rebuild/FOLDERS.md`. No code yet.
 
 ## Changed files (uncommitted)
-- This tree: 21 tracked files plus `docs/rebuild/FOLDERS.md` and `_relay/`. See `git status`.
-- `target/swarm/web` about 25 files, `vault` 22, `secrets` 15 and growing. NOT committed. Never delete `target/` or run `cargo clean`: it would destroy this work.
+- This tree: clean at `b4d68bd`.
+- `target/swarm/web` about 25 files, `vault` 22, `secrets` 15 and growing. NOT committed and NOT on GitHub, so a clone does not have it. Never delete `target/` or run `cargo clean`: it would destroy this work.
 
 ## Tests actually run
 - Merged features before the review fixes: 535 passed, 0 failed, 10 ignored. Clippy 0.
@@ -43,7 +43,7 @@ Claude Code session `928f5ae3` is working here, with agents in `target/swarm/web
 - NOT run: whole workspace after the merges, `src-tauri` tests (compiling now), Mac build, live app, real model, 6 speech tests.
 
 ## Executed side effects: do NOT repeat blindly
-- Commits and merges on local branches only. No push, deploy, message or install.
+- 2026-12-22 21:28: pushed `tony/mercury-finish` to `origin`. No deploy, message or install.
 
 ## Blockers
 - GitHub Actions is stopped by the account's budget. Only the owner can raise it.
@@ -52,7 +52,7 @@ Claude Code session `928f5ae3` is working here, with agents in `target/swarm/web
 - Real accounts need Tony to sign in.
 
 ## Next steps (in order)
-1. Read the results of the rerun, run Clippy once more, commit this tree (plan step 1).
+1. Read the results of the rerun and run Clippy once more (plan step 1).
 2. Commit and merge `web`, `vault`, `secrets` (step 2). The critical token fix is in `secrets`.
 3. Build tidy folders (step 3), then close or state the gaps (step 4).
 4. Independent review, then full tests (steps 5 and 6).
