@@ -31,7 +31,8 @@ fn sensitive(method: &Method, parts: &[&str]) -> Option<&'static str> {
         (&Method::POST, ["", "api", "w", _, "action", "people.role"]) => "change a role",
         (&Method::POST, ["", "api", "w", _, "action", "people.remove"]) => "remove a person",
         (&Method::POST, ["", "api", "account", "removal"]) => "delete your account",
-        (&Method::POST, ["", "api", "exports"]) => "export your data",
+        (&Method::POST, ["", "api", "exports"] | ["", "api", "keep", "everything" | "on"]) => "export your data",
+        (&Method::POST, ["", "api", "keep", "bring"]) => "replace your workspace",
         (_, ["", "api", "exports", _] | ["", "api", "w", _, "export"] | ["", "api", "export", "noura"]) if read => {
             "export your data"
         }

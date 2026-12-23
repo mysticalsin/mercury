@@ -43,6 +43,7 @@ mod hook_tests;
 pub mod imports;
 pub mod invoices;
 pub mod jobs;
+pub mod keep;
 mod lead;
 pub mod library;
 pub mod local_sessions;

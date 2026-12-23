@@ -1,0 +1,415 @@
+//! What goes into a backup or an export of everything, and the list inside that says what is in it
+//! and what is not. Mercury's keys and sign-ins never do.
+
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::{Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use ring::digest::{Context, SHA256};
+use rusqlite::{Connection, OpenFlags, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use workspace_core::files::Reader;
+use zip::write::{SimpleFileOptions, ZipWriter};
+use zip::{CompressionMethod, ZipArchive};
+
+use crate::agent_tools::Locks;
+use crate::error::{Error, Result, require};
+use crate::store::Config;
+
+/// The list inside, with checksums.
+pub const LIST: &str = "contents.json";
+/// The notes folder inside.
+pub const NOTES: &str = "notes/";
+pub const DATABASE: &str = "workspace.sqlite";
+const FORMAT: u32 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Listed {
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Left {
+    pub what: String,
+    pub why: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Contents {
+    pub format: u32,
+    /// `backup` or `everything`.
+    pub kind: String,
+    pub made: i64,
+    pub files: Vec<Listed>,
+    /// What has to be signed in to or chosen again, by name.
+    pub sign_ins: Vec<String>,
+    pub not_included: Vec<Left>,
+}
+
+fn disk(error: std::io::Error) -> Error {
+    Error::new(500, format!("A file could not be written or read: {error}"))
+}
+
+fn zipped(error: zip::result::ZipError) -> Error {
+    Error::new(500, format!("The archive could not be written or read: {error}"))
+}
+
+pub fn sha(content: &[u8]) -> String {
+    hex(ring::digest::digest(&SHA256, content).as_ref())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A zip being filled, which remembers what it was given.
+pub struct Pack {
+    zip: ZipWriter<File>,
+    pub contents: Contents,
+}
+
+impl Pack {
+    pub fn new(to: File, kind: &str, made: i64) -> Self {
+        let contents = Contents {
+            format: FORMAT,
+            kind: kind.into(),
+            made,
+            files: Vec::new(),
+            sign_ins: Vec::new(),
+            not_included: Vec::new(),
+        };
+        Self { zip: ZipWriter::new(to), contents }
+    }
+
+    fn start(&mut self, path: &str) -> Result<()> {
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        self.zip.start_file(path, options.compression_level(Some(4)).large_file(true)).map_err(zipped)
+    }
+
+    pub fn add(&mut self, path: &str, content: &[u8]) -> Result<()> {
+        self.start(path)?;
+        self.zip.write_all(content).map_err(disk)?;
+        let size = content.len() as u64;
+        self.contents.files.push(Listed { path: path.into(), size, sha256: sha(content) });
+        Ok(())
+    }
+
+    pub fn leave(&mut self, what: impl Into<String>, why: impl Into<String>) {
+        self.contents.not_included.push(Left { what: what.into(), why: why.into() });
+    }
+
+    pub fn finish(mut self) -> Result<(File, Contents)> {
+        let list = serde_json::to_vec_pretty(&self.contents)?;
+        self.start(LIST)?;
+        self.zip.write_all(&list).map_err(disk)?;
+        let mut file = self.zip.finish().map_err(zipped)?;
+        file.rewind().map_err(disk)?;
+        Ok((file, self.contents))
+    }
+}
+
+/// Reads the list and checks every file of the archive against it. Nothing else may be in there.
+pub fn check(zip: &mut ZipArchive<File>) -> Result<Contents> {
+    let damaged = || Error::new(422, super::seal::DAMAGED);
+    let contents: Contents = {
+        let list = zip.by_name(LIST).map_err(|_| Error::new(422, "This file is not a Mercury backup or export."))?;
+        serde_json::from_reader(list).map_err(|_| damaged())?
+    };
+    require(contents.format == FORMAT, 422, "This was made by a newer version of Mercury. Update Mercury first.")?;
+    require(zip.len() == contents.files.len() + 1, 422, super::seal::DAMAGED)?;
+    let mut seen = BTreeSet::new();
+    for listed in &contents.files {
+        require(seen.insert(&listed.path), 422, super::seal::DAMAGED)?;
+        let mut file = zip.by_name(&listed.path).map_err(|_| damaged())?;
+        let (mut hash, mut size, mut part) = (Context::new(&SHA256), 0u64, vec![0u8; 1 << 16]);
+        loop {
+            let read = file.read(&mut part).map_err(|_| damaged())?;
+            if read == 0 {
+                break;
+            }
+            hash.update(&part[..read]);
+            size += read as u64;
+            require(size <= listed.size, 422, super::seal::DAMAGED)?;
+        }
+        require(size == listed.size && hex(hash.finish().as_ref()) == listed.sha256, 422, super::seal::DAMAGED)?;
+    }
+    Ok(contents)
+}
+
+// ---- Keys and sign-ins ----
+
+/// A sealed value of `guard::secrets`: a Keychain reference or ciphertext, never words.
+fn sealed(text: &str) -> bool {
+    (text.starts_with("keychain:") || text.starts_with("rain-lock-v1:")) && !text.contains(char::is_whitespace)
+}
+
+/// Takes every sealed value out. Whether there was one.
+pub fn unseal(value: &mut Value) -> bool {
+    match value {
+        Value::String(text) if sealed(text) => {
+            text.clear();
+            true
+        }
+        Value::Array(items) => items.iter_mut().fold(false, |found, item| unseal(item) | found),
+        Value::Object(fields) => {
+            let before = fields.len();
+            fields.retain(|_, value| !value.as_str().is_some_and(sealed));
+            let removed = fields.len() != before;
+            fields.values_mut().fold(removed, |found, item| unseal(item) | found)
+        }
+        _ => false,
+    }
+}
+
+/// Files of the notes folder that are keys or sign-ins. Matched by name, so that a temporary or a
+/// damaged copy of one stays out too.
+fn holds_keys(rel: &str) -> bool {
+    let rel = rel.to_lowercase();
+    let Some(name) = rel.strip_prefix(".rain/") else { return false };
+    rel.starts_with(".rain/connections/")
+        || ["oauth", "enterprise", "custom_mcp", "secret", ".key"].iter().any(|mark| name.contains(mark))
+}
+
+/// Made again by itself, or only of use to a program that is running.
+fn passing(rel: &str) -> bool {
+    let rel = rel.to_lowercase();
+    rel.starts_with(".rain/index.db") || rel == ".rain/runs" || rel == ".rain/model-health.json"
+}
+
+fn json_at(path: &Path) -> Option<Value> {
+    let small = fs::metadata(path).is_ok_and(|found| found.len() < 4_000_000);
+    serde_json::from_slice(&small.then(|| fs::read(path).ok()).flatten()?).ok()
+}
+
+/// Every text under one of `keys`, wherever it is in `value`.
+fn named(value: &Value, keys: &[&str], into: &mut Vec<String>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|item| named(item, keys, into)),
+        Value::Object(fields) => {
+            if let Some(name) = keys.iter().find_map(|key| fields.get(*key)?.as_str()) {
+                into.push(name.to_string());
+            }
+            fields.values().for_each(|item| named(item, keys, into));
+        }
+        _ => {}
+    }
+}
+
+/// What has a sign-in or key on this computer, which the archive does not carry.
+pub fn sign_ins(state: &Path, notes: Option<&Path>) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    for entry in fs::read_dir(state.join(".rain/connections")).into_iter().flatten().flatten() {
+        if let Some(name) = json_at(&entry.path()).and_then(|v| Some(v["connection"]["name"].as_str()?.to_string())) {
+            found.insert(format!("Connected app: {name}"));
+        }
+    }
+    let Some(rain) = notes.map(|root| root.join(".rain")) else { return found.into_iter().collect() };
+    let mut names = |file: &str, what: &str, keys: &[&str]| {
+        let mut list = Vec::new();
+        if let Some(value) = json_at(&rain.join(file)) {
+            named(&value, keys, &mut list);
+        }
+        found.extend(list.into_iter().map(|name| format!("{what}: {name}")));
+    };
+    names("oauth_connections.json", "Online account", &["provider"]);
+    names("custom_mcp.json", "Outside tool server (add it again)", &["name"]);
+    names("enterprise.json", "Company server", &["serverUrl", "server_url"]);
+    if let Some(value) = json_at(&rain.join("providers.json")) {
+        let mut keyed = Vec::new();
+        fn with_key(value: &Value, into: &mut Vec<String>) {
+            match value {
+                Value::Array(items) => items.iter().for_each(|item| with_key(item, into)),
+                Value::Object(fields) => {
+                    if fields.get("key").is_some_and(Value::is_string)
+                        && let Some(name) = fields.get("name").and_then(Value::as_str)
+                    {
+                        into.push(format!("Model key: {name}"));
+                    }
+                    fields.values().for_each(|item| with_key(item, into));
+                }
+                _ => {}
+            }
+        }
+        with_key(&value, &mut keyed);
+        found.extend(keyed);
+    }
+    found.into_iter().collect()
+}
+
+// ---- The notes folder ----
+
+/// Everything in the folder of the person, except keys, sign-ins, what a running program leaves and
+/// whatever starts with a path in `own`. `plain` takes key-looking text out of notes, for an archive
+/// that is not sealed. `add` is given each file.
+pub fn notes(pack: &mut Pack, root: &Path, own: &[PathBuf], plain: bool) -> Result<()> {
+    require(root.is_dir(), 503, "The notes folder is not there right now, so nothing was saved.")?;
+    let mut reader = Reader::with(Duration::from_secs(120), |path| fs::read(path));
+    let mut open = vec![String::new()];
+    while let Some(folder) = open.pop() {
+        let listed = fs::read_dir(root.join(&folder)).and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>());
+        let mut entries = match listed {
+            Ok(entries) => entries,
+            Err(error) if folder.is_empty() => return Err(disk(error)),
+            Err(error) => {
+                pack.leave(folder, format!("This folder could not be read: {error}"));
+                continue;
+            }
+        };
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                pack.leave(format!("{folder}{}", name.to_string_lossy()), "Its name is not plain text.");
+                continue;
+            };
+            let rel = format!("{folder}{name}");
+            let path = entry.path();
+            if name == ".DS_Store" || passing(&rel) || own.iter().any(|at| path.starts_with(at)) {
+                continue;
+            }
+            if let Some(away) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".icloud")) {
+                pack.leave(format!("{folder}{away}"), "It was still in the cloud, not on this computer.");
+                continue;
+            }
+            if holds_keys(&rel) {
+                pack.leave(rel, "Keys and sign-ins are never saved.");
+                continue;
+            }
+            let kind = entry.file_type().map_err(disk)?;
+            if kind.is_symlink() {
+                pack.leave(rel, "It is a link to a place outside this list.");
+            } else if kind.is_dir() {
+                if name == ".git" {
+                    pack.leave(rel, "The history of a Git folder is left to Git.");
+                } else {
+                    open.push(format!("{rel}/"));
+                }
+            } else {
+                match reader.read(&path) {
+                    Ok(content) => note(pack, &rel, content, plain)?,
+                    Err(workspace_core::files::ReadError::Gone) => {}
+                    Err(workspace_core::files::ReadError::Skipped(why)) => pack.leave(rel, why),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn note(pack: &mut Pack, rel: &str, mut content: Vec<u8>, plain: bool) -> Result<()> {
+    let lower = rel.to_lowercase();
+    if (lower.starts_with(".rain/") || lower.starts_with(".noura/")) && lower.ends_with(".json") {
+        if let Ok(mut value) = serde_json::from_slice::<Value>(&content)
+            && unseal(&mut value)
+        {
+            content = serde_json::to_vec_pretty(&value)?;
+        }
+    } else if plain
+        && !lower.starts_with("attachments/")
+        && [".md", ".txt", ".yaml", ".yml", ".json"].iter().any(|ending| lower.ends_with(ending))
+        && let Ok((clean, removed)) = workspace_core::archive::unpacked(content.clone())
+        && removed > 0
+    {
+        content = clean;
+        pack.leave(rel, "Something in it looked like a key or password and was taken out of this copy.");
+    }
+    pack.add(&format!("{NOTES}{rel}"), &content)
+}
+
+// ---- The database ----
+
+/// A copy of the database at `to` without keys, sign-ins and finished downloads, and without words
+/// read from notes that are locked now.
+pub fn database(from: &Path, to: &Path, config: &Config) -> Result<()> {
+    let text = to.to_str().ok_or_else(|| Error::new(500, "The folder name is not plain text."))?;
+    let source = Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    source.busy_timeout(Duration::from_secs(8))?;
+    source.execute("VACUUM INTO ?", [text])?;
+    let db = Connection::open(to)?;
+    db.execute_batch("PRAGMA secure_delete=ON")?;
+    let triggers = drop_triggers(&db)?;
+    db.execute_batch("DELETE FROM local_sessions; DELETE FROM export_parts; DELETE FROM personal_exports")?;
+    let locks = Locks::new(config);
+    for (table, key) in [("entries", "id"), ("revisions", "entry")] {
+        let sql = format!(
+            "SELECT t.rowid,t.data FROM {table} t JOIN entries e ON e.id=t.{key} \
+             WHERE e.kind='job' AND json_extract(t.data,'$.notes') IS NOT NULL"
+        );
+        let rows = db
+            .prepare(&sql)?
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (row, data) in rows {
+            let mut job = serde_json::from_str(&data)?;
+            let before = Value::Object(Clone::clone(&job));
+            locks.withhold(&mut job);
+            let after = Value::Object(job);
+            if after != before {
+                db.execute(&format!("UPDATE {table} SET data=? WHERE rowid=?"), params![after.to_string(), row])?;
+            }
+        }
+    }
+    for table in tables(&db)? {
+        for column in columns(&db, &table)? {
+            let sql = format!(
+                "SELECT DISTINCT \"{column}\" FROM \"{table}\" WHERE typeof(\"{column}\")='text' AND \
+                 (\"{column}\" LIKE '%keychain:%' OR \"{column}\" LIKE '%rain-lock-v1:%')"
+            );
+            let found = db
+                .prepare(&sql)?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for old in found {
+                let new = match serde_json::from_str::<Value>(&old) {
+                    Ok(mut value) if value.is_object() || value.is_array() => {
+                        if !unseal(&mut value) {
+                            continue;
+                        }
+                        value.to_string()
+                    }
+                    _ if sealed(&old) => String::new(),
+                    _ => continue,
+                };
+                let update = format!("UPDATE \"{table}\" SET \"{column}\"=?1 WHERE \"{column}\"=?2");
+                db.execute(&update, params![new, old])?;
+            }
+        }
+    }
+    for trigger in triggers {
+        db.execute_batch(&trigger)?;
+    }
+    db.execute_batch("VACUUM")?;
+    Ok(())
+}
+
+/// Drops every trigger, so that rows can be written as they are, and returns how to make them again.
+pub fn drop_triggers(db: &Connection) -> Result<Vec<String>> {
+    let found = db
+        .prepare("SELECT name,sql FROM sqlite_schema WHERE type='trigger'")?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (name, _) in &found {
+        db.execute_batch(&format!("DROP TRIGGER \"{name}\""))?;
+    }
+    Ok(found.into_iter().map(|(_, sql)| sql).collect())
+}
+
+/// The tables that hold the workspace, by the names the database itself gives.
+pub fn tables(db: &Connection) -> Result<Vec<String>> {
+    let sql = "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN \
+               ('module_migrations','local_sessions','export_parts','personal_exports') ORDER BY name";
+    let found = db.prepare(sql)?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(found)
+}
+
+pub fn columns(db: &Connection, table: &str) -> Result<Vec<String>> {
+    let mut statement = db.prepare("SELECT name FROM pragma_table_info(?)")?;
+    let found = statement.query_map([table], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(found)
+}

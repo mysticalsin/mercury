@@ -52,7 +52,7 @@ fn is_text(path: &str) -> bool {
     !path.starts_with("Attachments/") && TEXT.iter().any(|e| path.to_lowercase().ends_with(e))
 }
 
-fn unpacked(content: Vec<u8>) -> Result<(Vec<u8>, usize), FormatError> {
+pub fn unpacked(content: Vec<u8>) -> Result<(Vec<u8>, usize), FormatError> {
     let text = String::from_utf8(content).map_err(|_| FormatError::Validation("This file is not UTF-8 text.".into()))?;
     // Encrypted text can spell the start of a key by chance, and one changed letter loses the note.
     let fields = split_frontmatter(&text).0;

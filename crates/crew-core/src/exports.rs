@@ -128,7 +128,7 @@ fn label(name: &str) -> String {
     if safe.is_empty() { "item".into() } else { safe }
 }
 
-fn markdown(item: &Entry) -> Option<String> {
+pub(crate) fn markdown(item: &Entry) -> Option<String> {
     match item.kind.as_str() {
         "knowledge" => Some(format!(
             "# {}\n\n{} · {}\n\n{}\n",

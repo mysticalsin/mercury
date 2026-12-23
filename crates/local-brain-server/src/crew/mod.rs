@@ -46,7 +46,7 @@ macro_rules! features {
 }
 
 features! {
-    actions, apps, backups, brain_client, company, computer, diagnostics, drafting, files, folders, model_setup, people, tools, web,
+    actions, apps, backups, brain_client, company, computer, diagnostics, drafting, files, folders, full_backup, model_setup, people, tools, web,
 }
 
 pub struct Inner {
@@ -200,7 +200,9 @@ impl CrewState {
         let worker = Worker::new(self.store.clone(), models);
         worker.start();
         let (leader, folder_leader) = (worker.clone(), worker.clone());
+        let backup_leader = worker.clone();
         Background {
+            backups: crew_core::keep::Dispatcher::start(self.store.clone(), move || backup_leader.leading()),
             exports: Dispatcher::start(self.store.clone(), move || leader.leading()),
             folders: Monitor::start(self.store.clone(), move || folder_leader.leading()),
             worker,
@@ -239,6 +241,7 @@ fn connect_apps(db: &std::path::Path, config: &Config) -> Result<()> {
 pub struct Background {
     exports: Dispatcher,
     folders: Monitor,
+    backups: crew_core::keep::Dispatcher,
     worker: Arc<Worker>,
 }
 
@@ -247,6 +250,7 @@ impl Background {
         self.worker.stop();
         self.exports.stop();
         self.folders.stop();
+        self.backups.stop();
     }
 }
 
