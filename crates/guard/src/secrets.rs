@@ -63,16 +63,26 @@ pub fn vault_account(vault_root: &Path, field: &str) -> String {
     format!("{field}_{}", short(workspace_core::state::settled(vault_root).to_string_lossy().as_bytes()))
 }
 
+/// The account as earlier versions named it: by the path as it happened to be written.
+fn typed_account(vault_root: &Path, field: &str) -> String {
+    format!("{field}_{}", short(vault_root.to_string_lossy().as_bytes()))
+}
+
 /// What `stored` may be opened as: this vault's own account, or the unmarked one of earlier versions
 /// on a computer where no other vault can have written it.
 pub fn vault_field(vault_root: &Path, field: &str, stored: &str) -> String {
     let unmarked = stored.strip_prefix("keychain:") == Some(field);
-    if unmarked && workspace_core::state::only_vault(vault_root) { field.into() } else { vault_account(vault_root, field) }
+    if unmarked && workspace_core::state::only_vault(vault_root) {
+        return field.into();
+    }
+    let typed = typed_account(vault_root, field);
+    if stored.strip_prefix("keychain:") == Some(typed.as_str()) { typed } else { vault_account(vault_root, field) }
 }
 
 /// Deletes this vault's item for `field`, and the unmarked one only where it is certainly this vault's.
 pub fn delete_of_vault(vault_root: &Path, field: &str) {
     delete_secret(&vault_account(vault_root, field));
+    delete_secret(&typed_account(vault_root, field));
     if workspace_core::state::only_vault(vault_root) {
         delete_secret(field);
     }
@@ -529,6 +539,16 @@ mod tests {
         if other.is_dir() {
             assert_eq!(of(&other), own);
         }
+    }
+
+    #[test]
+    fn an_item_saved_under_the_path_as_it_was_written_is_still_this_vaults() {
+        let home = tempdir().unwrap();
+        fs::create_dir(home.path().join("Notes")).unwrap();
+        let typed = PathBuf::from(format!("{}/", home.path().join("Notes").display()));
+        let before = format!("oauth_linear_access_{}", short(typed.to_string_lossy().as_bytes()));
+        assert_ne!(vault_account(&typed, "oauth_linear_access"), before);
+        assert_eq!(vault_field(&typed, "oauth_linear_access", &format!("keychain:{before}")), before);
     }
 
     /// Live tests run on the computer of a person who uses Mercury.

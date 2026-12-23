@@ -20,6 +20,12 @@ type Result<T> = std::result::Result<T, FormatError>;
 /// An attachment as it was, under the id it has while its note is locked.
 pub(crate) type Was = (String, NoteAttachment);
 
+/// A sealed item of the trash as it was before it was opened.
+pub(crate) struct Sealed {
+    content: Vec<u8>,
+    item: TrashItem,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrashItem {
@@ -286,21 +292,53 @@ impl WorkspaceVault {
     }
 
     /// Gives the deleted files of a note that is being unlocked back to it, readable and under
-    /// their names. One that cannot be read or decrypted stays sealed.
-    pub(crate) fn open_trashed(&self, locked_id: &str, open_id: &str, were: &[(String, NoteAttachment)], passphrase: &str) -> Result<()> {
-        for mut item in self.list_trash() {
+    /// their names, and returns them as they were. One that does not decrypt stays sealed. One
+    /// that cannot be read is an error, before anything is changed.
+    pub(crate) fn open_trashed(&self, locked_id: &str, open_id: &str, were: &[(String, NoteAttachment)], passphrase: &str) -> Result<Vec<Sealed>> {
+        let mut found = Vec::new();
+        for item in self.list_trash() {
             let Some((owner, file)) = &item.attachment else { continue };
             let Some((_, was)) = were.iter().find(|(own, _)| owner == locked_id && *own == file.id) else { continue };
-            let folder = self.root().join(TRASH).join(&item.id);
-            let Ok(content) = Reader::default().text(&folder.join("0")) else { continue };
-            let Ok(content) = crypto::decrypt_bytes(&content, passphrase) else { continue };
+            let sealed = match Reader::default().read(&self.root().join(TRASH).join(&item.id).join("0")) {
+                Ok(sealed) => sealed,
+                Err(ReadError::Gone) => continue,
+                Err(ReadError::Skipped(reason)) => return Err(FormatError::Unavailable(format!("A deleted file of this note cannot be read. {reason}"))),
+            };
+            let Some(content) = std::str::from_utf8(&sealed).ok().and_then(|sealed| crypto::decrypt_bytes(sealed, passphrase).ok()) else { continue };
             let mut was = was.clone();
             was.path = was.path.trim_end_matches(".locked").to_string();
-            atomic_write(&folder.join(OPENED), &content)?;
-            (item.title, item.path, item.files) = (was.name.clone(), was.path.clone(), vec![was.path.clone()]);
-            item.attachment = Some((open_id.to_string(), was));
-            self.save_item(&folder, &item)?;
-            settle(&folder, OPENED)?;
+            found.push((Sealed { content: sealed, item }, was, content));
+        }
+        let mut opened = Vec::new();
+        for (sealed, was, content) in found {
+            let folder = self.root().join(TRASH).join(&sealed.item.id);
+            let mut item = sealed.item.clone();
+            opened.push(sealed);
+            let mut open = || {
+                atomic_write(&folder.join(OPENED), &content)?;
+                (item.title, item.path, item.files) = (was.name.clone(), was.path.clone(), vec![was.path.clone()]);
+                item.attachment = Some((open_id.to_string(), was.clone()));
+                self.save_item(&folder, &item)?;
+                Ok(settle(&folder, OPENED)?)
+            };
+            if let Err(error) = open() {
+                self.close_trashed(&opened)?;
+                return Err(error);
+            }
+        }
+        Ok(opened)
+    }
+
+    /// Seals them again as they were, when the unlock did not happen.
+    pub(crate) fn close_trashed(&self, items: &[Sealed]) -> Result<()> {
+        for Sealed { content, item } in items {
+            let folder = self.root().join(TRASH).join(&item.id);
+            atomic_write(&folder.join(SEALED), content)?;
+            self.save_item(&folder, item)?;
+            settle(&folder, SEALED)?;
+            if folder.join(OPENED).exists() {
+                fs::remove_file(folder.join(OPENED))?;
+            }
         }
         Ok(())
     }

@@ -20,6 +20,8 @@ const TITLE: &str = "Locked note";
 pub(crate) const FILE: &str = "Locked file";
 /// What a lock that is under way still has to do, kept on this computer: `locking-<id>.json`.
 const PENDING: &str = "locking-";
+/// The same as the version before wrote it: only the id of the note.
+const PENDING_BEFORE: &str = "locking.txt";
 /// The files this computer has sealed, so that one that comes back is known again.
 const SEALED: &str = "sealed.json";
 const STILL_LOCKED: &str = " (still locked)";
@@ -62,6 +64,9 @@ struct Plain {
     /// Where it was. Not kept once it is gone, as it may name what the note hides.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     path: String,
+    /// What recognises that place after it: `salt:digest`.
+    #[serde(default)]
+    at: String,
     /// Where its encrypted form is.
     sealed: String,
     size: u64,
@@ -75,6 +80,20 @@ fn modified(found: &fs::Metadata) -> u64 {
 
 fn sha(content: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, content).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl Plain {
+    /// Without its path, which is only recognised from then on.
+    fn kept(mut self) -> Self {
+        let salt = &Uuid::new_v4().simple().to_string()[..16];
+        self.at = format!("{salt}:{}", digest(salt, &self.path));
+        self.path.clear();
+        self
+    }
+
+    fn was_at(&self, rel: &str) -> bool {
+        self.at.split_once(':').is_some_and(|(salt, of)| digest(salt, rel) == of)
+    }
 }
 
 fn invalid<T>(why: &str) -> Result<T> {
@@ -196,7 +215,7 @@ impl WorkspaceVault {
             let sealed = if was.path.ends_with(".locked") { content.clone() } else { seal(&content)?.into_bytes() };
             atomic_write(&safe_join(self.root(), &file.path)?, &sealed)?;
             if file.path != was.path {
-                remove.push(Plain { path: was.path.clone(), sealed: file.path.clone(), size: content.len() as u64, sha: sha(&content), modified: modified(&found) });
+                remove.push(Plain { path: was.path.clone(), at: String::new(), sealed: file.path.clone(), size: content.len() as u64, sha: sha(&content), modified: modified(&found) });
             }
             hidden.files.push((file.id.clone(), was));
         }
@@ -230,7 +249,13 @@ impl WorkspaceVault {
         };
         let record = self.pending_path(&pending.id);
         atomic_write(&record, &serde_json::to_vec(&pending).map_err(|e| FormatError::Validation(e.to_string()))?)?;
-        let saved = self.put_note(&note).inspect_err(|_| drop(fs::remove_file(&record)))?;
+        // The record stays unless the note is known to be as readable as before: the locked text
+        // may be on disk although a later step failed.
+        let saved = self.put_note(&note).inspect_err(|_| {
+            if self.note(&plain.id).is_ok_and(|n| !n.locked) {
+                let _ = fs::remove_file(&record);
+            }
+        })?;
         self.finish(saved, pending)
     }
 
@@ -259,7 +284,7 @@ impl WorkspaceVault {
             connectors::forget_reference(self, reference);
         }
         let mut known = self.sealed();
-        known.extend(removed.into_iter().map(|plain| Plain { path: String::new(), ..plain }));
+        known.extend(removed.into_iter().map(Plain::kept));
         self.save_sealed(&known)?;
         let _ = fs::remove_file(self.pending_path(&pending.id));
         Ok(note)
@@ -361,57 +386,84 @@ impl WorkspaceVault {
         };
         let shared = self.files_of_others(&note.path);
         let locked_id = note.id.clone();
+        // Every file is read before anything is written: one that is away or missing stops the
+        // unlock, and only one that does not decrypt stays behind as it is.
+        let mut contents = Vec::new();
+        for file in &note.attachments {
+            contents.push(match file.path.ends_with(".locked") {
+                true => String::from_utf8(self.read_file(&file.path, "attachment")?).ok().and_then(|sealed| crypto::decrypt_bytes(&sealed, passphrase).ok()),
+                false => None,
+            });
+        }
+        // Deleted files are opened while the note can still say what they were.
+        let trash = match &hidden {
+            Some(hidden) if !copy => self.open_trashed(&locked_id, &open_id, &hidden.files, passphrase)?,
+            _ => Vec::new(),
+        };
         let mut sealed_files = Vec::new();
-        for (file, shown) in note.attachments.iter_mut().zip(&open.attachments) {
-            let was = hidden.as_ref().and_then(|h| h.files.iter().find(|(own, _)| *own == file.id)).map(|(_, was)| was);
-            let current = file.path.clone();
-            *file = was.unwrap_or(shown).clone();
-            let Some(plain) = current.strip_suffix(".locked") else { continue };
-            file.path = was.map_or(plain, |was| was.path.trim_end_matches(".locked")).to_string();
-            let Ok(content) = self.unseal(&current, passphrase) else {
-                // One damaged or missing file does not keep the note locked.
-                file.name += STILL_LOCKED;
-                file.path = current;
-                continue;
-            };
-            let own = |id: &str, name: &str| format!("Attachments/{}/{}-{}", safe_filename(&open_id, "note"), id, safe_filename(name, "attachment"));
-            if copy {
-                file.path = own(&file.id, &file.name);
+        let mut created = Vec::new();
+        let written = (|| {
+            for ((file, shown), content) in note.attachments.iter_mut().zip(&open.attachments).zip(contents) {
+                let was = hidden.as_ref().and_then(|h| h.files.iter().find(|(own, _)| *own == file.id)).map(|(_, was)| was);
+                let current = file.path.clone();
+                *file = was.unwrap_or(shown).clone();
+                let Some(plain) = current.strip_suffix(".locked") else { continue };
+                file.path = was.map_or(plain, |was| was.path.trim_end_matches(".locked")).to_string();
+                let Some(content) = content else {
+                    // One damaged file does not keep the note locked.
+                    file.name += STILL_LOCKED;
+                    file.path = current;
+                    continue;
+                };
+                let own = |id: &str, name: &str| format!("Attachments/{}/{}-{}", safe_filename(&open_id, "note"), id, safe_filename(name, "attachment"));
+                if copy {
+                    file.path = own(&file.id, &file.name);
+                }
+                let mut target = safe_join(self.root(), &file.path)?;
+                // Never over a file that holds something else.
+                if taken(&target) && fs::read(&target).ok().as_deref() != Some(&content) {
+                    file.path = own(&new_id("att"), &file.name);
+                    target = safe_join(self.root(), &file.path)?;
+                }
+                if !taken(&target) {
+                    atomic_create(&target, &content)?;
+                    created.push(target);
+                }
+                sealed_files.push(current);
             }
-            let mut target = safe_join(self.root(), &file.path)?;
-            // Never over a file that holds something else.
-            if taken(&target) && fs::read(&target).ok().as_deref() != Some(&content) {
-                file.path = own(&new_id("att"), &file.name);
-                target = safe_join(self.root(), &file.path)?;
+            if let Some(hidden) = &hidden {
+                note.title = hidden.title.clone();
+                note.aliases = hidden.aliases.clone();
+                note.tags = hidden.tags.clone();
+                note.extra = hidden.extra.clone();
+                note.source_ref = hidden.source_ref.clone().filter(|_| !copy);
             }
-            if !taken(&target) {
-                atomic_create(&target, &content)?;
+            note.id = open_id.clone();
+            note.body = open.body.clone();
+            note.locked = false;
+            note.encrypted_blob = None;
+            note.sealed_meta = None;
+            note.title_marks.clear();
+            // What the app sent is not known any more, so a sync must keep this text.
+            note.source_copy = note.source_ref.as_ref().map(|_| "unlocked".into());
+            note.updated = now();
+            self.put_note(&note)
+        })();
+        // Nothing readable is left of a note that could not be written unlocked.
+        let mut saved = match written {
+            Ok(saved) => saved,
+            Err(error) => {
+                for path in created {
+                    fs::remove_file(&path)?;
+                    let _ = path.parent().map(fs::remove_dir);
+                }
+                self.close_trashed(&trash)?;
+                return Err(error);
             }
-            sealed_files.push(current);
-        }
-        if let Some(hidden) = &hidden {
-            note.title = hidden.title.clone();
-            note.aliases = hidden.aliases.clone();
-            note.tags = hidden.tags.clone();
-            note.extra = hidden.extra.clone();
-            note.source_ref = hidden.source_ref.clone().filter(|_| !copy);
-        }
-        note.id = open_id.clone();
-        note.body = open.body.clone();
-        note.locked = false;
-        note.encrypted_blob = None;
-        note.sealed_meta = None;
-        note.title_marks.clear();
-        // What the app sent is not known any more, so a sync must keep this text.
-        note.source_copy = note.source_ref.as_ref().map(|_| "unlocked".into());
-        note.updated = now();
-        let mut saved = self.put_note(&note)?;
+        };
         if let Some(hidden) = &hidden {
             let to = places::free(self.root(), folder_of_file(&saved.path), &safe_filename(&hidden.stem, "Untitled"), &HashSet::new());
             self.rename_file(&mut saved, to)?;
-            if !copy {
-                self.open_trashed(&locked_id, &open_id, &hidden.files, passphrase)?;
-            }
         }
         let mut known = self.sealed();
         known.retain(|plain| !sealed_files.contains(&plain.sealed));
@@ -477,17 +529,30 @@ impl WorkspaceVault {
             .filter(|e| e.file_name().to_string_lossy().starts_with(PENDING))
             .map(|e| e.path())
             .collect();
-        let known = self.sealed();
-        if records.is_empty() && known.is_empty() {
+        let before = self.state_dir().join(PENDING_BEFORE);
+        if records.is_empty() && !before.exists() && self.sealed().is_empty() {
             return;
         }
         let Ok(_lock) = self.lock() else { return };
+        if let Ok(id) = fs::read_to_string(&before) {
+            match self.note(id.trim()) {
+                Ok(note) if note.locked && !stem(&note.path).starts_with("Locked ") => {
+                    if self.neutral_name(note).is_ok() {
+                        let _ = fs::remove_file(&before);
+                    }
+                }
+                Ok(_) => drop(fs::remove_file(&before)),
+                Err(_) => {}
+            }
+        }
         for record in records {
             let Ok(Some(pending)) = crate::files::settings::<Pending>(&record) else { continue };
+            // Dropped only once the note was read and is not locked.
             match self.note(&pending.id) {
                 Ok(note) if note.locked => drop(self.finish(note, pending)),
-                // The text was never replaced.
-                _ => drop(fs::remove_file(record)),
+                Ok(_) => drop(fs::remove_file(record)),
+                Err(_) if self.note(&pending.was).is_ok_and(|n| !n.locked) => drop(fs::remove_file(record)),
+                Err(_) => {}
             }
         }
         let known = self.sealed();
@@ -502,7 +567,7 @@ impl WorkspaceVault {
                 continue;
             }
             let same = |plain: &&Plain| found.len() == plain.size && modified(&found) <= plain.modified;
-            for plain in known.iter().filter(same) {
+            for plain in known.iter().filter(same).filter(|plain| plain.was_at(&rel)) {
                 // The sealed form is always longer than what it holds.
                 let whole = self.read_file(&plain.sealed, "attachment").is_ok_and(|sealed| sealed.len() as u64 > plain.size);
                 if whole && !referenced.get_or_insert_with(|| self.files_of_others("")).contains(&rel) {

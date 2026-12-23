@@ -284,3 +284,184 @@ fn an_export_does_not_rewrite_encrypted_text() {
     zip.by_name("Notes/Sealed.md").unwrap().read_to_string(&mut kept).unwrap();
     assert_eq!(kept, locked);
 }
+
+// ---- Recheck ----
+
+#[cfg(unix)]
+fn mode(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// As a new start of Mercury: nothing is remembered of the files.
+fn restart(dir: &tempfile::TempDir, vault: WorkspaceVault) -> WorkspaceVault {
+    let index = vault.state_dir().join("search.db");
+    drop(vault);
+    for end in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{end}", index.display()));
+    }
+    open(dir)
+}
+
+/// Every file below `Attachments` that is not encrypted.
+fn readable(vault: &WorkspaceVault) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for folder in fs::read_dir(vault.root().join("Attachments")).into_iter().flatten().flatten() {
+        let files = fs::read_dir(folder.path()).unwrap().flatten().map(|e| e.path());
+        found.extend(files.filter(|p| !p.to_string_lossy().ends_with(".locked")));
+    }
+    found
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_is_missing_or_cannot_be_read_stops_the_unlock() {
+    let (_dir, vault) = vault();
+    let made = note(&vault, "Plan", "");
+    attach(&vault, &made.id, "a.txt", "rope");
+    let locked = vault.lock_note(&made.id, P1).unwrap();
+    let sealed = vault.root().join(&locked.attachments[0].path);
+    let aside = vault.root().join("aside");
+    let stays_locked = |why: &str| {
+        assert!(vault.unlock_note(&made.id, P1, true).is_err(), "{why}");
+        let now = vault.note(&made.id).unwrap();
+        assert!(now.locked && now.attachments[0].path == locked.attachments[0].path, "{why}");
+        assert_eq!(readable(&vault), Vec::<std::path::PathBuf>::new(), "{why}");
+    };
+    fs::rename(&sealed, &aside).unwrap();
+    stays_locked("missing");
+    fs::rename(&aside, &sealed).unwrap();
+    mode(&sealed, 0o000);
+    stays_locked("cannot be read");
+    mode(&sealed, 0o600);
+    vault.unlock_note(&made.id, P1, true).unwrap();
+    assert_eq!(content(&vault, &made.id), [("a.txt".to_string(), "rope".to_string())]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_deleted_file_that_cannot_be_read_stops_the_unlock() {
+    let (_dir, vault) = vault();
+    let made = note(&vault, "Plan", "");
+    let gone = attach(&vault, &made.id, "a.txt", "rope");
+    vault.delete_attachment(&made.id, &gone).unwrap();
+    vault.lock_note(&made.id, P1).unwrap();
+    let item = vault.list_trash().remove(0);
+    let kept = vault.root().join(".rain/trash").join(&item.id).join("0");
+    mode(&kept, 0o000);
+    assert!(vault.unlock_note(&made.id, P1, true).is_err());
+    assert!(vault.note(&made.id).unwrap().locked);
+    mode(&kept, 0o600);
+    vault.unlock_note(&made.id, P1, true).unwrap();
+    vault.restore(&item.id).unwrap();
+    assert_eq!(content(&vault, &made.id), [("a.txt".to_string(), "rope".to_string())]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unlock_that_cannot_write_the_note_leaves_nothing_readable() {
+    let (_dir, vault) = vault();
+    let made = note(&vault, "Plan", "Deep");
+    attach(&vault, &made.id, "a.txt", "rope");
+    let gone = attach(&vault, &made.id, "b.txt", "sail");
+    vault.delete_attachment(&made.id, &gone).unwrap();
+    let locked = vault.lock_note(&made.id, P1).unwrap();
+    let item = vault.list_trash().remove(0);
+    let trashed = vault.root().join(".rain/trash").join(&item.id);
+    let before = (fs::read(trashed.join("0")).unwrap(), fs::read(trashed.join("item.json")).unwrap());
+    let folder = vault.root().join(&locked.path).parent().unwrap().to_path_buf();
+    mode(&folder, 0o500);
+    let refused = vault.unlock_note(&made.id, P1, true);
+    mode(&folder, 0o700);
+    assert!(refused.is_err());
+    assert_eq!(readable(&vault), Vec::<std::path::PathBuf>::new());
+    assert_eq!((fs::read(trashed.join("0")).unwrap(), fs::read(trashed.join("item.json")).unwrap()), before);
+    vault.unlock_note(&made.id, P1, true).unwrap();
+    vault.restore(&item.id).unwrap();
+    assert_eq!(content(&vault, &made.id).len(), 2);
+}
+
+#[test]
+fn a_lock_whose_last_step_fails_is_finished_at_the_next_start() {
+    let (dir, vault) = vault();
+    let made = note(&vault, "Plan", "");
+    attach(&vault, &made.id, "a.txt", "rope");
+    // Without its tables the index refuses the locked note, after its file was written.
+    vault.sync_index().unwrap();
+    let db = rusqlite::Connection::open(vault.state_dir().join("search.db")).unwrap();
+    let tables: Vec<String> = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+    // All but the one that says the index is ready.
+    for table in tables.iter().filter(|t| *t != "meta") {
+        let _ = db.execute_batch(&format!("DROP TABLE \"{table}\""));
+    }
+    drop(db);
+    assert!(vault.lock_note(&made.id, P1).is_err());
+    assert!(vault.note(&made.id).unwrap().locked);
+    assert_eq!(readable(&vault).len(), 1);
+    let vault = restart(&dir, vault);
+    assert!(vault.note(&made.id).unwrap().locked);
+    assert_eq!(readable(&vault), Vec::<std::path::PathBuf>::new());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_note_that_cannot_be_read_at_start_keeps_its_unfinished_lock() {
+    let (dir, vault) = vault();
+    let made = note(&vault, "Plan", "");
+    attach(&vault, &made.id, "a.txt", "rope");
+    let file = vault.root().join(&vault.note(&made.id).unwrap().attachments[0].path);
+    let flag = |flag: &str| assert!(std::process::Command::new("chflags").arg(flag).arg(&file).status().unwrap().success());
+    flag("uchg");
+    assert!(vault.lock_note(&made.id, P1).is_err());
+    flag("nouchg");
+    let written = vault.root().join(vault.note(&made.id).unwrap().path);
+    mode(&written, 0o000);
+    let vault = restart(&dir, vault);
+    mode(&written, 0o600);
+    let vault = restart(&dir, vault);
+    assert!(vault.note(&made.id).unwrap().locked);
+    assert_eq!(readable(&vault), Vec::<std::path::PathBuf>::new());
+}
+
+#[test]
+fn the_same_picture_added_elsewhere_is_not_taken_for_a_sealed_one() {
+    let (dir, vault) = vault();
+    let made = note(&vault, "Plan", "");
+    attach(&vault, &made.id, "photo.png", "pixels");
+    vault.lock_note(&made.id, P1).unwrap();
+    let copy = vault.root().join("Attachments/mine/photo.png");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::write(&copy, "pixels").unwrap();
+    let old = SystemTime::now() - Duration::from_secs(3600);
+    fs::File::options().write(true).open(&copy).unwrap().set_modified(old).unwrap();
+    fs::write(vault.root().join("Notes/Album.md"), "![[photo.png]]\n").unwrap();
+    drop(vault);
+    let _vault = open(&dir);
+    assert!(copy.exists());
+}
+
+#[test]
+fn an_unfinished_lock_of_the_version_before_is_picked_up() {
+    let (dir, vault) = vault();
+    let made = note(&vault, "Plan", "");
+    let locked = vault.lock_note(&made.id, P1).unwrap();
+    // As that version left it: locked, and the file still under its old name.
+    fs::rename(vault.root().join(&locked.path), vault.root().join("Notes/Plan.md")).unwrap();
+    let record = vault.state_dir().join("locking.txt");
+    fs::write(&record, &locked.id).unwrap();
+    drop(vault);
+    let vault = open(&dir);
+    assert!(vault.note(&locked.id).unwrap().path.starts_with("Notes/Locked "));
+    assert!(!record.exists());
+}
+
+#[test]
+fn a_file_that_is_lost_for_good_can_be_removed_and_the_note_unlocked() {
+    let (_dir, vault) = vault();
+    let made = note(&vault, "Plan", "");
+    attach(&vault, &made.id, "a.txt", "rope");
+    let locked = vault.lock_note(&made.id, P1).unwrap();
+    fs::remove_file(vault.root().join(&locked.attachments[0].path)).unwrap();
+    vault.delete_attachment(&made.id, &locked.attachments[0].id).unwrap();
+    assert!(!vault.unlock_note(&made.id, P1, true).unwrap().locked);
+}
