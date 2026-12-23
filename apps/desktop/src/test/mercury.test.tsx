@@ -1389,6 +1389,24 @@ describe("Mercury section", () => {
       fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     });
 
+    it("locks only once the new passphrase was typed the same way twice", async () => {
+      answer({ "POST /api/notes/note-dora/lock": () => ({ ok: true, note: { ...note, locked: true } }) });
+      open("notes");
+      await screen.findByTestId("lb-notes-studio");
+      fireEvent.click(screen.getByRole("button", { name: "Lock note" }));
+      const form = within(screen.getByRole("dialog", { name: "Lock note" }));
+      const lock = form.getByRole("button", { name: "Lock note" });
+      fireEvent.change(form.getByPlaceholderText(/Passphrase/), { target: { value: "open sesame" } });
+      expect(lock).toBeDisabled();
+      fireEvent.change(form.getByPlaceholderText("Type it again"), { target: { value: "open sesami" } });
+      expect(form.getByRole("status")).toHaveTextContent("The two passphrases are different.");
+      fireEvent.keyDown(form.getByPlaceholderText("Type it again"), { key: "Enter" });
+      expect(sent("/api/notes/note-dora/lock")).toEqual([]);
+      fireEvent.change(form.getByPlaceholderText("Type it again"), { target: { value: "open sesame" } });
+      fireEvent.click(lock);
+      await waitFor(() => expect(sent("/api/notes/note-dora/lock")).toEqual([{ passphrase: "open sesame" }]));
+    });
+
     it("can only be read, not changed or sent, while its lock is on", async () => {
       stored = { ...note, locked: true, body: "[Locked Note]" };
       answer({

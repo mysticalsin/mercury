@@ -54,7 +54,7 @@ async fn the_session_names_what_this_server_can_do() {
     assert_eq!(session["archive"], json!({"state": "none"}));
     assert_eq!(session["user"]["name"], "owner");
     assert_eq!((&session["local"]["port"], &session["local"]["epoch"]), (&json!(me.port), &json!(0)));
-    let disabled = json!({"enabled": false, "available": [], "missing": [], "status": "disabled"});
+    let disabled = json!({"enabled": false, "available": [], "missing": [], "status": "disabled", "models": ["Local tools"]});
     assert_eq!(me.get("/api/models").await, disabled);
 }
 

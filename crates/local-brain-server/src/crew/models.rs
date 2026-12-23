@@ -16,17 +16,21 @@ impl Providers {
         Arc::new(Self(Box::new(open)))
     }
 
-    /// Offers every model that answers now. Models named in the environment replace this search.
-    pub async fn refresh(&self, config: &Config) {
+    /// Offers every model that answers now. Models named in the environment replace this search: then it is `false`.
+    pub async fn refresh(&self, config: &Config) -> bool {
         if super::launch::named_models().is_some() {
-            return;
+            return false;
         }
         let found = match (self.0)() {
             Ok((_, registry)) => registry.models().await,
-            Err(error) => return tracing::error!("model providers: {error}"),
+            Err(error) => {
+                tracing::error!("model providers: {error}");
+                return true;
+            }
         };
         let labels = std::iter::once(model_status::LOCAL.to_string()).chain(found.into_iter().map(|model| model.label));
         *config.models.write().expect("models lock") = labels.collect();
+        true
     }
 }
 

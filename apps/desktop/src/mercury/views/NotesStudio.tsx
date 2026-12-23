@@ -344,9 +344,10 @@ export function NotesStudio({
   const [showMentions, setShowMentions] = useState(false);
   const [armedDelete, setArmedDelete] = useState(false);
 
-  // AES-256-GCM Locked Notes state
+  // Locked notes
   const [lockModalMode, setLockModalMode] = useState<"lock" | "unlock" | null>(null);
   const [passphrase, setPassphrase] = useState("");
+  const [repeated, setRepeated] = useState("");
   const [persistUnlock, setPersistUnlock] = useState(false);
   const [unlockedCache, setUnlockedCache] = useState<Record<string, NoteItem>>({});
 
@@ -535,11 +536,15 @@ export function NotesStudio({
   const closeLock = () => {
     setLockModalMode(null);
     setPassphrase("");
+    setRepeated("");
     setPersistUnlock(false);
   };
 
+  // A lost passphrase loses the note, so a new one is typed twice.
+  const lockReady = passphrase.length >= 4 && (lockModalMode !== "lock" || passphrase === repeated);
+
   const submitLock = async () => {
-    if (!rawActive || !passphrase) return;
+    if (!rawActive || !lockReady) return;
     try {
       if (lockModalMode === "lock") {
         await client.lockNote(rawActive.id, passphrase);
@@ -548,7 +553,7 @@ export function NotesStudio({
           delete copy[rawActive.id];
           return copy;
         });
-        say(`Encrypted "${rawActive.title}" with AES-256-GCM`);
+        say(`Locked "${rawActive.title}"`);
         onRefresh();
       } else if (lockModalMode === "unlock") {
         const res = await client.unlockNote(rawActive.id, passphrase, persistUnlock);
@@ -877,8 +882,7 @@ export function NotesStudio({
             <Lock size={28} />
             <h3>{rawActive.title}</h3>
             <p>
-              Encrypted on disk with AES-256-GCM + PBKDF2-HMAC-SHA256. Excluded from FTS5,
-              vectors, MCP responses, and Enterprise pushes.
+              This note is encrypted. Agents, search and connected apps can’t read it. Open it with its passphrase.
             </p>
             <button
               type="button"
@@ -966,7 +970,7 @@ export function NotesStudio({
                       else if (unsaved) say("Save or discard your changes first");
                       else setLockModalMode("lock");
                     }}
-                    title={reading ? "Lock note again" : "Lock note with AES-256-GCM"}
+                    title={reading ? "Lock note again" : "Lock note"}
                     aria-label="Lock note"
                     data-testid="lb-lock-note-btn"
                   >
@@ -1243,19 +1247,19 @@ export function NotesStudio({
         )}
       </section>
 
-      {/* Lock / Unlock AES-256-GCM Passphrase Dialog */}
+      {/* Lock or unlock with a passphrase */}
       {lockModalMode ? (
         <Modal
           label={lockModalMode === "lock" ? "Lock note" : "Unlock note"}
           onClose={closeLock}
         >
           <h3 className="panel-title">
-            {lockModalMode === "lock" ? "Lock Note (AES-256-GCM)" : "Unlock Encrypted Note"}
+            {lockModalMode === "lock" ? "Lock this note" : "Unlock this note"}
           </h3>
           <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
             {lockModalMode === "lock"
-              ? "Encrypts note content on disk using PBKDF2-HMAC-SHA256 + AES-256-GCM and excludes it from FTS5, vectors, MCP, and Enterprise."
-              : "Enter your passphrase to decrypt this note locally."}
+              ? "The note is encrypted on this computer. Agents, search and connected apps can no longer read it. Nobody can recover a lost passphrase, so keep it somewhere safe."
+              : "Enter the passphrase of this note."}
           </p>
           <input
             type="password"
@@ -1266,6 +1270,21 @@ export function NotesStudio({
             onKeyDown={(e) => e.key === "Enter" && void submitLock()}
             autoFocus
           />
+          {lockModalMode === "lock" ? (
+            <>
+              <input
+                type="password"
+                className="input"
+                placeholder="Type it again"
+                value={repeated}
+                onChange={(e) => setRepeated(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && void submitLock()}
+              />
+              <p role="status" style={{ margin: 0, minHeight: 18, fontSize: 12.5, color: "var(--ink-muted)" }}>
+                {repeated && !passphrase.startsWith(repeated) ? "The two passphrases are different." : ""}
+              </p>
+            </>
+          ) : null}
           {lockModalMode === "unlock" ? (
             <label style={{ display: "flex", gap: 6, fontSize: 12 }}>
               <input
@@ -1283,10 +1302,10 @@ export function NotesStudio({
             <button
               type="button"
               className="btn primary sm"
-              disabled={passphrase.length < 4}
+              disabled={!lockReady}
               onClick={() => void submitLock()}
             >
-              {lockModalMode === "lock" ? "Encrypt & Lock" : "Unlock"}
+              {lockModalMode === "lock" ? "Lock note" : "Unlock"}
             </button>
           </div>
         </Modal>
@@ -1333,7 +1352,7 @@ function NoteListCard({
   onSelect: () => void;
 }) {
   const preview = note.locked
-    ? "Encrypted with AES-256-GCM"
+    ? "Encrypted"
     : stripMarkdownPreview(note.body, note.title);
   return (
     <button

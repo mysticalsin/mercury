@@ -93,9 +93,24 @@ async fn remove_account(State(state): State<CrewState>, Body(request): Body<Conf
     Ok(removed)
 }
 
+/// Searches again, because a model program may have started or a choice may have changed since the last time.
 async fn models(State(state): State<CrewState>) -> Reply {
     state.read(|_, _| Ok(())).await?;
-    Ok(Json(model_status::check(&state.store.config.models(), model_status::OLLAMA).await))
+    let config = &state.store.config;
+    let searched = match state.providers.get() {
+        Some(providers) => providers.refresh(config).await,
+        None => false,
+    };
+    let models = config.models();
+    let mut found = if searched {
+        let available: Vec<_> = models.iter().filter(|label| *label != model_status::LOCAL).collect();
+        let status = if available.is_empty() { "none" } else { "ready" };
+        json!({"status": status, "enabled": !available.is_empty(), "available": available, "missing": []})
+    } else {
+        model_status::check(&models, model_status::OLLAMA).await
+    };
+    found["models"] = json!(models);
+    Ok(Json(found))
 }
 
 async fn catalog(State(state): State<CrewState>) -> Reply<Json<&'static Value>> {

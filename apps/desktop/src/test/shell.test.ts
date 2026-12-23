@@ -42,9 +42,13 @@ const hits = [
 
 const none = { moves: [] as object[], skipped: [] as object[], canUndo: false, moved: undefined as object[] | undefined };
 let tidy = none;
+let models = ["Local tools"];
 
 function answer(path: string): unknown {
   if (path === "catalog") return catalog;
+  if (path === "models") {
+    return { status: "ready", enabled: true, available: models.slice(1), missing: [], models };
+  }
   if (path === "session") return fixture.session;
   if (path === "tidy") return tidy;
   if (path === "tidy/undo") return { moved: [{ id: "n1", from: "Notes/Work/Plan.md", to: "Notes/Plan.md" }], skipped: [] };
@@ -419,4 +423,25 @@ it("offers to tidy folders only when notes are out of place, then moves them and
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
   tidy = none;
   location.hash = "#agents";
+});
+
+it("offers a model that was started or chosen after Mercury opened", async () => {
+  const { fire } = await import("../shell/ui.js" as string);
+  const { s } = await import("../shell/state.js" as string);
+  // Going to another page closes an open window.
+  await waitFor(() => expect(screen.queryByRole("heading", { name: "Storage on this computer" })).toBeNull());
+  models = ["Local tools", "Ollama · small:1b"];
+  await fire("model", "agent|mercury");
+  const list = within(await screen.findByRole("dialog"));
+  expect(await list.findByRole("button", { name: "small:1b · Ollama" })).toBeEnabled();
+  fireEvent.click(list.getByRole("button", { name: "Cancel" }));
+
+  // Saving a model in the notes part tells the shell to look again.
+  models = [...models, "Ollama · large:7b"];
+  window.dispatchEvent(new CustomEvent("models-changed"));
+  await waitFor(() => expect(s.session.capabilities.models).toEqual(models));
+
+  models = ["Local tools"];
+  window.dispatchEvent(new CustomEvent("models-changed"));
+  await waitFor(() => expect(s.session.capabilities.models).toEqual(models));
 });

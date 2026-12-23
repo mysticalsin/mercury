@@ -63,6 +63,7 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
       });
       setApiKey("");
       say("Model saved");
+      window.dispatchEvent(new CustomEvent("models-changed"));
       await load();
     } catch (ex) {
       say(ex instanceof Error ? ex.message : "Couldn’t save the model.");

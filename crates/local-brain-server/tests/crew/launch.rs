@@ -121,6 +121,42 @@ async fn crew_makes_a_new_token_every_time_and_keeps_its_data_at_home() {
     assert_ne!(first.token(), second.token());
 }
 
+#[tokio::test]
+async fn a_model_program_started_after_mercury_is_found_when_asked() {
+    let home = tempfile::tempdir().unwrap();
+    let place = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let row = |id: &str, name: &str, port: u16, order: u8| {
+        json!({"id": id, "kind": id, "name": name, "endpoint": format!("http://127.0.0.1:{port}"), "enabled": true, "order": order})
+    };
+    fs::create_dir(home.path().join(".rain")).unwrap();
+    let rows = json!([row("ollama", "Ollama", place.port(), 0), row("lm-studio", "LM Studio", 9, 1)]);
+    fs::write(home.path().join(".rain/providers.json"), rows.to_string()).unwrap();
+    let db = home.path().join("workspace.sqlite");
+    let program = Program::start(command(home.path(), &["crew", "--db", db.to_str().unwrap(), "--port", "0"]));
+    let base = program.url.split_once("/?k=").unwrap().0.to_string();
+    let ask = || async {
+        let reply = client().get(format!("{base}/api/models")).bearer_auth(program.token()).send().await.unwrap();
+        reply.json::<Value>().await.unwrap()
+    };
+    let nothing = json!({"enabled": false, "available": [], "missing": [], "status": "none", "models": ["Local tools"]});
+    assert_eq!(ask().await, nothing);
+
+    let tags = || async { axum::Json(json!({"models": [{"name": "small:1b"}]})) };
+    let ollama = axum::Router::new().route("/api/tags", axum::routing::get(tags));
+    let listener = tokio::net::TcpListener::bind(place).await.unwrap();
+    let running = tokio::spawn(async move { axum::serve(listener, ollama).await });
+    let label = "Ollama · small:1b";
+    let found = json!({
+        "enabled": true, "available": [label], "missing": [], "status": "ready", "models": ["Local tools", label],
+    });
+    assert_eq!(ask().await, found);
+    assert_eq!(program.session().await["capabilities"]["models"], found["models"]);
+
+    running.abort();
+    let _ = running.await;
+    assert_eq!(ask().await, nothing);
+}
+
 #[test]
 fn crew_refuses_settings_it_cannot_honour() {
     let home = tempfile::tempdir().unwrap();

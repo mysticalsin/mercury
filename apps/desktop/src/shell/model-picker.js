@@ -1,6 +1,7 @@
 import {s,get,mine,action} from './state.js'
 import {$,$$,on,h,dialog,footer,rev,disabled,button} from './ui.js'
 import {icon} from './icons.js'
+import {findModels} from './models.js'
 
 // Keep the provider in the stored value, but put the distinguishing model name first.
 const display=name=>name.startsWith('Ollama · ')?name.slice('Ollama · '.length)+' · Ollama':name
@@ -13,7 +14,7 @@ on('model',key=>{
   const title=thread?'Model for this chat':'Model for '+obj.name
   const can=thread && obj.room?
     mine(get(obj.room)) || (obj.type!=='main' && mine(obj)):mine(obj)
-  const choices=s.session.capabilities.models
+  let choices=s.session.capabilities.models
   let value=obj.model,expanded=false
   const currentAvailable=!value || choices.includes(value)
   const detail=thread?'A chat selection takes priority over the agent’s default. Applies from the next run.':
@@ -78,4 +79,12 @@ on('model',key=>{
   }
   input.oninput=()=>{area.scrollTop=0;update()}
   update()
+  findModels().then(()=>{
+    const found=s.session.capabilities.models
+    if(!form.isConnected || found.join()===choices.join())return
+    const held=area.contains(document.activeElement)
+    choices=found
+    update()
+    if(held)input.focus({preventScroll:true})
+  }).catch(()=>{})
 })

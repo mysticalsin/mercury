@@ -1,5 +1,5 @@
 import {s} from './state.js'
-import {api} from './api.js'
+import {findModels} from './models.js'
 import {icon} from './icons.js'
 import {$,h,button,on,dialog} from './ui.js'
 import {block,setting,open,muted} from './settings-ui.js'
@@ -17,7 +17,7 @@ const accountLimit='This app does not sign into external accounts. Sign-in requi
 const symbol=glyph=>`<span class="symbol">${icon(glyph,16)}</span>`
 const modelNames=()=>s.session.capabilities.models.slice(1)
 const ollamaDescription=()=>modelNames().length?
-  modelNames().length+' local model choices configured. Check availability before use.':'No local Ollama models configured'
+  modelNames().length+(modelNames().length===1?' model':' models')+' ready for your agents.':'No model found yet. Start Ollama or LM Studio, then check again.'
 export function plans(){
   const rows=Object.entries(providers).map(([name,[,glyph,desc]])=>{
     const local=name===localPlan
@@ -34,9 +34,10 @@ export function plans(){
 }
 function report(data){
   const captions={
-    ready:'All configured Ollama models were listed on this computer.',
+    ready:'Your agents can use these models now.',
     partial:'Some configured models were absent from the local server.',
     disabled:'No Ollama models are enabled.',
+    none:'No model answered. Start Ollama or LM Studio on this computer, then check again.',
     missing:'None of the configured models were listed on the local server.',
     disconnected:'Could not reach the local Ollama service.',
     invalid:'The local service returned an unreadable model list.'
@@ -52,7 +53,7 @@ async function inspect(box){
   control.disabled=true
   out.textContent='Checking providers…'
   try{
-    const data=await api('models')
+    const data=await findModels()
     if(out.isConnected)out.innerHTML=report(data)
   }catch(error){
     out.textContent=error.message
@@ -62,12 +63,12 @@ async function inspect(box){
   }
 }
 function checkRow(){
-  return `<div class="setting-row"><div class="fill"><h4>Ollama</h4>
+  return `<div class="setting-row"><div class="fill"><h4>Your models</h4>
     <div class="model-state" role="status"></div></div>${open('Check again','recheck')}</div>`
 }
 on('recheck',(_,el)=>inspect(el.closest('.dialog-body')))
 on('check-models',()=>inspect(dialog('Local models',checkRow()+
-  '<p class="dialog-hint">Local tools are built in. The server only checks the list of explicitly configured Ollama models. This check does not run a model.</p>',{form:false})))
+  '<p class="dialog-hint">Local tools are built in. This check only asks which models are there. It does not run one or download anything.</p>',{form:false})))
 
 function providerChoices(){
   return `<div class="setting-box">
@@ -78,8 +79,7 @@ function providerChoices(){
       <div class="fill"><h4>${h(key)}</h4><p>Requires a key from your provider.</p></div>
       ${muted('Unavailable')}</div></section>`).join('')}
     <p class="dialog-hint">No secure key storage is connected, so keys cannot be added. Do not paste one here.</p>
-    ${setting('LM Studio','This host works with Local tools and Ollama. LM Studio is unavailable.',muted('Disconnected'))}
-    ${setting('Models',modelNames().join(', ')||'Local tools only. To enable existing Ollama models, list them in MERCURY_OLLAMA_MODELS before starting this server. This does not install any model.')}
+    ${setting('Models',modelNames().join(', ')||'Local tools only. Start Ollama or LM Studio, then check again. Mercury does not install models.')}
     ${setting('Agent browser','A read-only local reader is available on approved sites. It has no sign-in session.',muted('Local'))}</div>`
 }
 function hostSetup(cli,glyph){

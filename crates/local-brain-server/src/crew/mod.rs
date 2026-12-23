@@ -7,7 +7,7 @@ pub mod launch;
 pub mod models;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Request};
@@ -54,6 +54,8 @@ pub struct Inner {
     instance: String,
     token: guard::Token,
     contact: Contact,
+    /// Where agents find their models, once this server runs.
+    providers: OnceLock<Arc<models::Providers>>,
     /// Control of this Mac, for this identity alone.
     pub hover: hover::Hover,
     closing: CancellationToken,
@@ -94,6 +96,7 @@ impl CrewState {
             instance,
             token: guard::Token::new(token)?,
             contact: Contact::default(),
+            providers: OnceLock::new(),
             hover,
             closing: CancellationToken::new(),
         })))

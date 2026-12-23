@@ -221,6 +221,7 @@ impl Mercury {
         let Self { app, state, providers, voice, .. } = self;
         let background = state.start(providers.clone());
         let store = state.store.clone();
+        let _ = state.providers.set(providers.clone());
         tokio::spawn(async move { providers.refresh(&store.config).await });
         let (silent, speech) = oneshot::channel();
         let stop = async move {
