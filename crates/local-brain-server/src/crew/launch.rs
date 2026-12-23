@@ -180,6 +180,8 @@ pub struct Mercury {
     providers: Arc<Providers>,
     /// Speech comes with the vault.
     voice: Option<Arc<voice::Voice>>,
+    /// The open notes folder, which a switch changes.
+    notes: Option<Arc<RwLock<WorkspaceVault>>>,
     token: String,
 }
 
@@ -213,13 +215,20 @@ impl Mercury {
             move || vault.opened_registry().map(|(open, registry)| (Some(vault_id(open.root())), registry))
         });
         let voice = Some(vault.voice.clone());
+        let notes = Some(vault.vault.clone());
         let app = behind_sign_in(&state, build_router(vault, None)).merge(router(state.clone(), ui));
-        Ok(Self { app, state: Some(state), providers, voice, token })
+        Ok(Self { app, state: Some(state), providers, voice, notes, token })
     }
 
     fn damaged(app: Router, token: String) -> Self {
         let providers = Providers::new(|| Err("The workspace is not open.".into()));
-        Self { app, state: None, providers, voice: None, token }
+        Self { app, state: None, providers, voice: None, notes: None, token }
+    }
+
+    /// The open notes folder, for whoever serves this and has to follow a switch. `None` when only
+    /// the page about a damaged workspace is served.
+    pub fn notes(&self) -> Option<Arc<RwLock<WorkspaceVault>>> {
+        self.notes.clone()
     }
 
     pub fn token(&self) -> &str {
@@ -282,7 +291,7 @@ pub async fn run(flags: Flags, vault: Option<PathBuf>) -> Outcome {
     }
     let state = CrewState::open(db, config, port, &token).map_err(|error| error.message)?;
     let app = router(state.clone(), flags.ui_dir);
-    Mercury { app, state: Some(state), providers, voice: None, token }.serve_process(listener).await
+    Mercury { app, state: Some(state), providers, voice: None, notes: None, token }.serve_process(listener).await
 }
 
 async fn stopped() {
@@ -386,6 +395,7 @@ mod tests {
             state: Some(CrewState::open(dir.path().join("workspace.sqlite"), config, port, "token").unwrap()),
             providers: Providers::new(|| Err("No models here.".into())),
             voice: Some(speech),
+            notes: None,
             token: "token".into(),
         };
         mercury.serve(listener, async {}).await.unwrap();

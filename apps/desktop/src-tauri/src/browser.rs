@@ -1,14 +1,15 @@
 //! Browser windows for agents. Each agent has a data store of its own, and no page in one can reach Mercury.
 
 use std::net::Ipv4Addr;
-#[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
 use std::time::Duration;
 
 use guard::net::is_blocked_ssrf_ip;
 use tauri::webview::{NewWindowResponse, PermissionResponse};
-use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindowBuilder};
 use uuid::Uuid;
+
+use crate::server::Running;
 
 /// No capability names windows that start with this.
 fn label(agent: Uuid) -> String {
@@ -42,16 +43,23 @@ fn allowed(url: &Url) -> bool {
     }
 }
 
+/// The notes folder the running server has open. Never the one Mercury would start with: after a
+/// switch its setting is another one.
+fn open_folder<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    app.try_state::<Running>().and_then(|server| server.open_folder())
+}
+
 /// Read at every page: the person or the organisation may have switched it on since the window opened.
 /// A window follows links, so it cannot be allowed for one address only.
-pub fn switched_off() -> bool {
-    guard::policy::on_device_only(Some(&local_brain_server::crew::launch::default_vault()))
+/// Off while no folder is known.
+pub fn switched_off<R: Runtime>(app: &AppHandle<R>) -> bool {
+    open_folder(app).is_none_or(|folder| guard::policy::on_device_only(Some(&folder)))
 }
 
 /// Why there is no window, and what to do about it.
-pub fn refusal() -> String {
-    let vault = local_brain_server::crew::launch::default_vault();
-    let way = if guard::policy::Policy::current(Some(&vault)).on_device_only {
+pub fn refusal<R: Runtime>(app: &AppHandle<R>) -> String {
+    let folder = open_folder(app);
+    let way = if guard::policy::Policy::current(folder.as_deref()).on_device_only {
         "Your organisation set this. Open the page in your own browser.".to_string()
     } else {
         format!("Open the page in your own browser, or {}.", guard::policy::SWITCH)
@@ -71,7 +79,7 @@ pub fn close_when_switched_off(app: AppHandle) {
             std::thread::sleep(Duration::from_secs(1));
             let mut open = app.webview_windows();
             open.retain(|label, _| label.starts_with("web-"));
-            if open.is_empty() || !switched_off() {
+            if open.is_empty() || !switched_off(&app) {
                 continue;
             }
             for window in open.into_values() {
@@ -117,15 +125,16 @@ pub fn open(app: &AppHandle, agent: Uuid, url: Url) -> Result<(), String> {
     }
     let handle = app.clone();
     let opener = label.clone();
+    let asking = app.clone();
     let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
         .title("Agent browser")
         .content_protected(crate::windows::hidden_from_sharing(app))
         .inner_size(1120.0, 780.0)
         .min_inner_size(480.0, 360.0)
-        .on_navigation(|url| may_show(url, switched_off()))
+        .on_navigation(move |url| may_show(url, switched_off(&asking)))
         .on_new_window(move |url, _| {
             // One window per agent, so a link that wants its own replaces the page.
-            if let Some(window) = handle.get_webview_window(&opener).filter(|_| may_show(&url, switched_off())) {
+            if let Some(window) = handle.get_webview_window(&opener).filter(|_| may_show(&url, switched_off(&handle))) {
                 let _ = window.navigate(url);
             }
             NewWindowResponse::Deny
@@ -163,6 +172,28 @@ pub async fn clear(app: &AppHandle, agent: Uuid) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_browser_follows_the_folder_the_server_has_open() {
+        use std::sync::{Arc, RwLock};
+
+        use workspace_core::WorkspaceVault;
+        use workspace_core::privacy::{PrivacySettings, remember_cloud_yes, save_privacy_settings};
+
+        let app = tauri::test::mock_app();
+        assert!(switched_off(app.handle()), "no server to ask");
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let folder = |dir: &tempfile::TempDir| WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+        let (cloud, strict) = (folder(&first), folder(&second));
+        let allowed = PrivacySettings { model_mode: "cloud_enabled".into(), ..PrivacySettings::default() };
+        save_privacy_settings(cloud.root(), allowed).unwrap();
+        remember_cloud_yes(cloud.root(), true).unwrap();
+        let open = Arc::new(RwLock::new(cloud));
+        app.manage(Running::over(open.clone()));
+        assert!(!switched_off(app.handle()));
+        *open.write().unwrap() = strict;
+        assert!(switched_off(app.handle()), "the folder switched to says on-device only");
+    }
 
     #[test]
     fn agents_reach_websites_but_nothing_local() {

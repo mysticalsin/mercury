@@ -190,8 +190,8 @@ pub async fn pick_folder(app: AppHandle, title: Option<String>) -> Reply<Option<
 /// Shows a website in the agent's own browser window.
 #[tauri::command]
 pub async fn browse(app: AppHandle, agent: Uuid, url: String) -> Reply {
-    if browser::switched_off() {
-        return Err(browser::refusal());
+    if browser::switched_off(&app) {
+        return Err(browser::refusal(&app));
     }
     let url = browser::reachable(&url).await?;
     on_main(&app, move |app| browser::open(app, agent, url))?
