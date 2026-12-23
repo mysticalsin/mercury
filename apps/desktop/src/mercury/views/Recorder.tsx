@@ -1,0 +1,236 @@
+import { FileAudio, Mic, Pause, Play, Square } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { can } from "../../native";
+import { type Meeting, speech } from "../audio";
+import { clock, elapsed, files, inOrder, onPage, recorder, speaker, useRecorder, type Phase } from "../recorder";
+
+const HEADING: Record<Phase, string> = {
+  idle: "",
+  starting: "Starting…",
+  recording: "● Recording",
+  paused: "Paused. Nothing is being recorded.",
+  stopping: "Stopping…",
+  writing: "Microphone off. Writing the transcript…",
+  saving: "Saving the meeting note…",
+};
+
+const LEFT: Record<string, string> = {
+  recording: "Stop and make note",
+  paused: "Stop and make note",
+  interrupted: "Recover",
+  failed: "Try again",
+  done: "Make note",
+};
+
+/** Recordings that never became a note: cut off, failed, or not saved. */
+function Unfinished({ idle, say }: { idle: boolean; say: (message: string) => void }) {
+  const [left, setLeft] = useState<Meeting[]>([]);
+  const [doomed, setDoomed] = useState("");
+  const load = () =>
+    speech.meetings().then(
+      (all) => setLeft((all ?? []).filter((m) => m.id !== recorder.current() && m.status !== "transcribing")),
+      () => {},
+    );
+  useEffect(() => {
+    if (idle) void load();
+  }, [idle]);
+  if (!idle || !left.length) return null;
+  const remove = async (id: string) => {
+    if (doomed !== id) return setDoomed(id);
+    try {
+      await speech.deleteMeeting(id);
+      await load();
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not delete the recording");
+    }
+  };
+  return (
+    <div aria-label="Unfinished recordings" role="group">
+      <strong style={{ fontSize: 12.5 }}>Unfinished recordings</strong>
+      {left.map((m) => {
+        const name = m.title || new Date(m.started).toLocaleString();
+        return (
+          <div key={m.id} className="recorder-row">
+            <span>{name}</span>
+            <button type="button" className="btn sm" aria-label={`${LEFT[m.status]}: ${name}`} onClick={() => void recorder.takeUp(m)}>
+              {LEFT[m.status]}
+            </button>
+            <button type="button" className="btn ghost sm" aria-label={`${doomed === m.id ? "Delete for good" : "Delete"}: ${name}`} onClick={() => void remove(m.id)}>
+              {doomed === m.id ? "Delete for good" : "Delete"}
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+interface Props {
+  /** True while dictation has the microphone. */
+  dictating: boolean;
+  onSetupSpeech: () => void;
+  say: (message: string) => void;
+}
+
+export function Recorder({ dictating, onSetupSpeech, say }: Props) {
+  const state = useRecorder();
+  const { phase } = state;
+  const [asking, setAsking] = useState(false);
+  const [agreed, setAgreed] = useState(false);
+  const [, tick] = useState(0);
+  const chooser = useRef<HTMLInputElement>(null);
+  const both = can("computerSound");
+  const listening = phase === "recording" || phase === "paused";
+
+  useEffect(() => onPage(), []);
+  useEffect(() => {
+    if (phase !== "recording") return;
+    const timer = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [phase]);
+
+  const ask = (on: boolean) => {
+    // Agreed anew for every recording.
+    setAgreed(false);
+    setAsking(on);
+  };
+  const start = async () => {
+    const answer = recorder.start(agreed);
+    ask(false);
+    if ((await answer) === "no-model") onSetupSpeech();
+  };
+  const transcribe = async (chosen: File[]) => {
+    if (chosen.length && (await files.add(chosen)) === "no-model") onSetupSpeech();
+  };
+
+  return (
+    <div className="recorder">
+      {phase === "idle" && !asking ? (
+        <div className="recorder-row">
+          <button type="button" className="btn pousse sm" disabled={dictating} onClick={() => ask(true)}>
+            <Mic size={13} aria-hidden /> Record meeting
+          </button>
+          <button type="button" className="btn sm" onClick={() => chooser.current?.click()}>
+            <FileAudio size={13} aria-hidden /> Transcribe audio or video
+          </button>
+          <span>or drop a file on this page</span>
+          <input
+            ref={chooser}
+            type="file"
+            accept="audio/*,video/*"
+            multiple
+            hidden
+            data-testid="lb-audio-file"
+            onChange={(e) => {
+              void transcribe(Array.from(e.target.files ?? []));
+              e.target.value = "";
+            }}
+          />
+        </div>
+      ) : null}
+
+      {phase === "idle" && asking ? (
+        <fieldset onKeyDown={(e) => e.key === "Escape" && ask(false)}>
+          <legend>Before recording</legend>
+          <span>
+            {both
+              ? "Mercury records your microphone and the sound this computer plays."
+              : "Microphone only: a browser cannot hear what the computer plays. Use the Mac app to record both sides."}{" "}
+            The sound stays on this computer and is deleted once the transcript is written.
+          </span>
+          <label className="recorder-row">
+            <input type="checkbox" autoFocus checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
+            Everyone in this meeting knows it is being recorded
+          </label>
+          <div className="recorder-row">
+            <button type="button" className="btn primary sm" disabled={!agreed} onClick={() => void start()}>
+              Start recording
+            </button>
+            <button type="button" className="btn ghost sm" onClick={() => ask(false)}>
+              Not now
+            </button>
+          </div>
+        </fieldset>
+      ) : null}
+
+      {phase !== "idle" ? (
+        <div className="recorder-row">
+          <strong role="status">{HEADING[phase]}</strong>
+          {listening ? <time aria-label="Elapsed time">{clock(elapsed(state))}</time> : null}
+          {listening ? <span>{state.computer ? "Microphone and computer sound" : "Microphone only"}</span> : null}
+          {phase === "recording" ? (
+            <button type="button" className="btn sm" onClick={() => void recorder.pause()}>
+              <Pause size={13} aria-hidden /> Pause
+            </button>
+          ) : null}
+          {phase === "paused" ? (
+            <button type="button" className="btn sm" onClick={() => void recorder.resume()}>
+              <Play size={13} aria-hidden /> Resume
+            </button>
+          ) : null}
+          {listening || phase === "starting" ? (
+            <button type="button" className="btn danger sm" autoFocus onClick={() => void recorder.stop()}>
+              <Square size={13} aria-hidden /> Stop recording
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {state.warnings.map((warning) => (
+        <div key={warning} role="alert" className="recorder-row recorder-problem">
+          {warning}
+        </div>
+      ))}
+      {state.problem ? (
+        <div className="recorder-row">
+          <span role="alert" className="recorder-problem">{state.problem}</span>
+          {phase === "idle" ? (
+            <button type="button" className="btn ghost sm" onClick={recorder.dismiss}>
+              Dismiss
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {phase !== "idle" || state.lines.length ? (
+        <ol className="recorder-lines" role="log" aria-label="Live transcript" tabIndex={0}>
+          {inOrder(state.lines).map((line) => (
+            <li key={line.seq}>
+              <strong>{speaker(line)}:</strong> {line.text}
+            </li>
+          ))}
+          {!state.lines.length ? <li>Words appear here as they are recognized.</li> : null}
+        </ol>
+      ) : null}
+
+      {state.files.map((job) => {
+        const busy = job.status === "waiting" || job.status === "working";
+        return (
+          <div key={job.key} className="recorder-row">
+            <span>{job.name}</span>
+            {busy ? (
+              <>
+                <progress aria-label={`Transcribing ${job.name}`} max={1} value={job.done} />
+                <span>{job.status === "waiting" ? "Waiting" : `${Math.round(job.done * 100)}%`}</span>
+              </>
+            ) : (
+              <span role={job.error ? "alert" : "status"} className={job.error ? "recorder-problem" : undefined}>
+                {job.error || (job.status === "done" ? "Added to the transcript below" : "Cancelled")}
+              </span>
+            )}
+            <button
+              type="button"
+              className="btn ghost sm"
+              aria-label={`${busy ? "Cancel" : "Clear"} ${job.name}`}
+              onClick={() => (busy ? files.cancel(job.key) : files.clear(job.key))}
+            >
+              {busy ? "Cancel" : "Clear"}
+            </button>
+          </div>
+        );
+      })}
+
+      <Unfinished idle={phase === "idle"} say={say} />
+    </div>
+  );
+}

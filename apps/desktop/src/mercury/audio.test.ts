@@ -155,6 +155,22 @@ describe("dictation", () => {
 });
 
 describe("meetings", () => {
+  it("records the computer's sound as the others, and stops it with the recording", async () => {
+    const stop = vi.fn();
+    let hear = (_: Float32Array) => {};
+    const computer = { start: async (heard: typeof hear) => ((hear = heard), stop), missing: vi.fn() };
+    const recording = await recordMeeting({}, () => {}, () => {}, { computer });
+    hear(new Float32Array([1, -2, 0]));
+    await vi.waitFor(() => expect(sent("meetings/abc/audio")).toHaveLength(1));
+    expect(sent("meetings/abc/audio")[0].query.toString()).toBe("speaker=others&rate=16000&at=0");
+    expect(new Int16Array(sent("meetings/abc/audio")[0].body as ArrayBuffer)).toEqual(new Int16Array([32767, -32767, 0]));
+    await recording.stop();
+    expect(stop).toHaveBeenCalledTimes(1);
+    hear(new Float32Array(100));
+    expect(sent("meetings/abc/audio")).toHaveLength(1);
+    expect(computer.missing).not.toHaveBeenCalled();
+  });
+
   it("records as You, holds during a pause and stops after the last sound", async () => {
     const recording = await recordMeeting({ title: "Weekly" }, () => {}, () => {});
     sound();
