@@ -47,7 +47,7 @@ fn utc() -> Text<1, 120> {
     Text::new("UTC")
 }
 
-fn clock(ctx: &Ctx, fallback: &str) -> Result<Tz> {
+pub(crate) fn clock(ctx: &Ctx, fallback: &str) -> Result<Tz> {
     let prefs = settings::personal(ctx)?;
     let mut key = prefs.get("zone").and_then(Value::as_str).unwrap_or("Automatic");
     if key == "Automatic" {

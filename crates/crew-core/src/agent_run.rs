@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use agent_engine::{ASK_USER, RunEvent, Risk, ToolCall, ToolHost, ToolReply, ToolSpec, Transcript, Verdict, ask_user_tool};
+use agent_engine::{ASK_USER, SLEEP, RunEvent, Risk, ToolCall, ToolHost, ToolReply, ToolSpec, Transcript, Verdict, ask_user_tool};
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ use crate::fields::parse;
 use crate::jobs::{self, Respond, Scope, Target, step, validate_job, waiting};
 use crate::model_run::{self, Decision, screened};
 use crate::module::{self, Action, Exact, Hook, Module, Next, Phase, Tool, ToolContext, ToolOutput, hooks};
-use crate::{Ctx, Entry, Error, Event, Result, Store, agent_tools, apps, computer, now, require, uid, valid};
+use crate::{Ctx, Entry, Error, Event, Result, Store, agent_tools, apps, computer, now, require, sleeping, uid, valid};
 
 pub static MODULE: Module = Module {
     name: "agent_run",
@@ -71,6 +71,9 @@ pub fn specs(ctx: &Ctx, job: &Entry, agent: &Entry) -> Result<Vec<ToolSpec>> {
     let mut specs: Vec<ToolSpec> = offered(ctx, job, agent)?.into_iter().map(|tool| tool.spec).collect();
     if !specs.is_empty() {
         specs.push(ask_user_tool());
+        if sleeping::may(job) {
+            specs.push(sleeping::tool());
+        }
     }
     Ok(specs)
 }
@@ -198,6 +201,13 @@ pub fn ask_question(ctx: &Ctx, job: &mut Entry, question: &str, system: &str, tr
     Ok(Next::Rest)
 }
 
+/// The run keeps what it knows and waits for a time or an event.
+pub fn sleep(ctx: &Ctx, job: &mut Entry, input: &Value, system: &str, transcript: Transcript) -> Result<Next> {
+    keep(job, system, transcript);
+    sleeping::begin(ctx, job, input)?;
+    Ok(Next::Rest)
+}
+
 fn keep(job: &mut Entry, system: &str, transcript: Transcript) {
     job.set("run", json!(Saved { system: system.into(), transcript }));
 }
@@ -224,7 +234,7 @@ fn resume(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     // A yes given before commands were switched off ends the run here.
     computer::usable(ctx, &call.name)?;
     let mut approved = None;
-    let decision = if call.name == ASK_USER {
+    let decision = if call.name == ASK_USER || call.name == SLEEP {
         Decision::Answer(call.id.clone(), job.text("answer").into())
     } else {
         let shown = job.get("modelCall")["id"] == call.id.as_str();

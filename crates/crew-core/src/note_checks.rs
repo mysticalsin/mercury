@@ -17,6 +17,8 @@ use crate::{Action, Config, Ctx, Entry, Error, Module, Result, require, uid, val
 
 pub const WEEK: i64 = 7 * 86_400_000;
 const LIMIT: usize = 3;
+/// Two questions never come closer together than this.
+const APART: i64 = 2 * 3_600_000;
 
 type Companies = HashMap<String, (String, HashMap<&'static str, Fact>)>;
 
@@ -108,6 +110,10 @@ fn process(db: &Connection, workspace: &str, stamp: i64) -> Result<()> {
         )?
         .query_map(params![workspace, stamp - WEEK], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
         .collect::<rusqlite::Result<_>>()?;
+    let mut latest: HashMap<String, i64> = db
+        .prepare_cached("SELECT actor,max(opened) FROM note_checks WHERE workspace=? GROUP BY actor")?
+        .query_map([workspace], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
     let (mut changed, mut resume) = (false, None::<i64>);
     for note in &facts.memory {
         let Some((account, _)) = compare(note, &facts) else { continue };
@@ -123,8 +129,9 @@ fn process(db: &Connection, workspace: &str, stamp: i64) -> Result<()> {
                 continue;
             }
             let budget = counts.entry(user.into()).or_insert((0, stamp));
-            if budget.0 >= LIMIT {
-                let deadline = budget.1 + WEEK;
+            let spaced = latest.get(user).map_or(0, |at| at + APART);
+            if budget.0 >= LIMIT || spaced > stamp {
+                let deadline = if budget.0 >= LIMIT { budget.1 + WEEK } else { spaced };
                 resume = Some(resume.map_or(deadline, |known| known.min(deadline)));
                 continue;
             }
@@ -134,6 +141,7 @@ fn process(db: &Connection, workspace: &str, stamp: i64) -> Result<()> {
                 params![uid(), workspace, user, note.id, note.version, account.id, account.version, stamp],
             )?;
             budget.0 += 1;
+            latest.insert(user.into(), stamp);
             changed = true;
         }
     }

@@ -271,6 +271,10 @@ async fn work(
                     break;
                 }
             };
+            if call.name == SLEEP {
+                settled = Some(Settled::Out(Outcome::NeedsAnswer { call: call.clone(), question: String::new() }));
+                break;
+            }
             if call.name == ASK_USER {
                 settled = Some(match call.input["question"].as_str().map(str::trim) {
                     Some(question) if !question.is_empty() => {
@@ -405,7 +409,7 @@ pub fn refuse(
 
 /// The person answered an `ask_user` question. Continue with [`run`].
 pub fn answer(id: &str, transcript: &mut Transcript, host: &dyn ToolHost, text: &str) -> Result<(), EngineError> {
-    if waiting(transcript, id)?.name != ASK_USER {
+    if ![ASK_USER, SLEEP].contains(&waiting(transcript, id)?.name.as_str()) {
         return Err(EngineError::NotWaiting);
     }
     record(id, transcript, host, ToolReply { content: text.into(), is_error: false })

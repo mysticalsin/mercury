@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::{Action, Config, Ctx, Entry, Module, Result, input, module, now, stale, valid};
+use crate::{Action, Config, Ctx, Entry, Module, Result, inbox_marks, input, module, now, stale, valid};
 
 pub const DAY: i64 = 86_400_000;
 
@@ -87,10 +87,12 @@ fn order<'e>(ctx: &Ctx, entries: &'e [Entry], policy: &Policy, stamp: i64) -> Re
             pending.push((item, label));
         }
     }
+    let marks = inbox_marks::read(ctx)?;
+    pending.retain(|(item, _)| !marks.hides(item, stamp));
     pending.sort_by_key(|(item, _)| {
         let direct = item.kind != "todo" && !item.has("schedule") && item.created >= stamp - DAY;
         let place = rank.get(item.id.as_str()).copied().unwrap_or(rank.len());
-        (place, !direct, -weight(policy, item), -item.updated)
+        (!marks.pinned(&item.id), place, !direct, -weight(policy, item), -item.updated)
     });
     Ok(pending)
 }
@@ -103,6 +105,7 @@ pub fn summary(ctx: &Ctx, entries: &[Entry]) -> Result<Value> {
         "ids": ids, "version": policy.version,
         "expires": if policy.expires > stamp { policy.expires } else { 0 },
         "learned": !policy.weights.is_empty(),
+        "marks": inbox_marks::read(ctx)?.view(entries, stamp),
     }))
 }
 

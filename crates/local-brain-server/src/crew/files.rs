@@ -13,14 +13,14 @@ use axum::{Json, Router};
 use crew_core::extract::{Purpose, TEXT_LIMIT, inspect};
 use crew_core::fields::{Edit, Line, Raw, Text, parse};
 use crew_core::library::{self, Audience, Export, Share};
-use crew_core::{Error, Result, brain, previews, schedule_log, schedules, valid};
+use crew_core::{Error, Result, brain, calendar_link, previews, schedule_log, schedules, valid};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::timeout;
 
 use super::people::public;
-use super::{Body, CrewState, Part, Reply};
+use super::{Body, CrewState, Part, Refusal, Reply};
 
 const LARGEST: usize = 50_000_000;
 
@@ -44,6 +44,8 @@ pub fn routes() -> Router<CrewState> {
         .route("/api/w/{wid}/preview/{key}", get(preview))
         .route("/api/w/{wid}/schedules/{key}/gaps/{gap}", get(skipped))
         .route("/api/w/{wid}/schedules.ics", get(calendar))
+        // Opened by calendar apps, which cannot sign in. The secret in the address is the key.
+        .route("/calendar/{file}", get(subscribed))
 }
 
 #[derive(Deserialize)]
@@ -278,6 +280,13 @@ async fn calendar(State(state): State<CrewState>, Path(wid): Path<String>) -> Re
         (header::CONTENT_DISPOSITION, "attachment; filename=\"schedules.ics\""),
     ];
     Ok((headers, text).into_response())
+}
+
+async fn subscribed(State(state): State<CrewState>, Path(file): Path<String>) -> Reply<Response> {
+    let secret = file.strip_suffix(".ics").unwrap_or("").to_string();
+    let text = state.run(move |s| calendar_link::open(&s.store, &s.actor, &secret)).await?;
+    let text = text.ok_or_else(|| Refusal(Error::new(404, "This calendar address no longer works.")))?;
+    Ok(([(header::CONTENT_TYPE, "text/calendar; charset=utf-8")], text).into_response())
 }
 
 #[cfg(test)]
