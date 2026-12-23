@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_engine::Risk;
+use guard::policy::Policy;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -88,7 +89,24 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
     write.outward = true;
     // Only Mercury's own words come back.
     write.outside = false;
-    Ok(vec![run, write])
+    let commands = Policy::current(ctx.config.root().as_deref()).command().is_ok();
+    Ok(if commands { vec![run, write] } else { vec![write] })
+}
+
+/// The organisation's rules for what an agent's hands may touch, read again right before the act.
+/// The agent's own folder is Mercury's and always open to it.
+fn permitted(ctx: &Ctx, command: bool, place: &Path) -> Result<()> {
+    let policy = Policy::current(ctx.config.root().as_deref());
+    let refuse = |why: guard::policy::Refused| Error::new(403, why.message);
+    if command {
+        policy.command().map_err(refuse)?;
+    }
+    let data = database(ctx)?;
+    let agents = Path::new(&data).parent().unwrap_or(Path::new(".")).join("agent-folders");
+    if agents.canonicalize().is_ok_and(|agents| place.starts_with(agents)) {
+        return Ok(());
+    }
+    policy.folder(place).map_err(refuse)
 }
 
 async fn change_file(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
@@ -97,6 +115,7 @@ async fn change_file(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
         // Looked at again here, right before the write.
         let change = look::Change::of(ctx, job, &input)?;
         require(allowed.as_deref() == Some(change.pin.as_str()), 409, CHANGED)?;
+        permitted(ctx, false, &change.target)?;
         let copy = keep(&database(ctx)?, change.old.as_deref())?;
         change.write()?;
         allow::changed(ctx, &change.target)?;
@@ -144,6 +163,7 @@ async fn run_command(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
             // Looked at again here, right before the start.
             let command = look::Command::of(ctx, job, &input)?;
             require(allowed.as_deref() == Some(command.pin.as_str()), 409, CHANGED)?;
+            permitted(ctx, true, &command.spec.folder)?;
             let slot = process::reserve(&database(ctx)?)?;
             let started = now();
             let fields = json!({

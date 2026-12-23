@@ -130,24 +130,20 @@ fn note(mercury: &Mercury, title: &str, body: &str) -> String {
 }
 
 #[test]
-fn a_token_goes_to_the_department_server_only() {
-    let real = "https://secondary-mcp-dev.tony-walteur.workers.dev/bridge";
-    for raw in ["https://secondary-api-dev.tony-walteur.workers.dev", "https://secondary-mcp-dev.tony-walteur.workers.dev/", "https://secondary-mcp-dev.tony-walteur.workers.dev/bridge/", " https://secondary-api-dev.tony-walteur.workers.dev/settings?tab=1 "] {
+fn a_token_goes_to_the_address_given_and_no_domain_is_built_in() {
+    let real = "https://brain.example/bridge";
+    for raw in ["https://brain.example", "https://brain.example/", "https://brain.example/bridge/", " https://brain.example/bridge?tab=1 "] {
         assert_eq!(validate_enterprise_url(raw).unwrap(), real, "{raw}");
-        assert_eq!(sign_in_page(raw).unwrap(), "https://secondary-api-dev.tony-walteur.workers.dev/settings", "{raw}");
+        assert_eq!(sign_in_page(raw).unwrap(), "https://brain.example/settings", "{raw}");
     }
+    assert_eq!(validate_enterprise_url("https://a.b.example:8443/x/bridge").unwrap(), "https://a.b.example:8443/x/bridge");
     assert_eq!(validate_enterprise_url("http://localhost:8787/").unwrap(), "http://localhost:8787");
     for raw in [
         "http://insecure.example.com",
-        "https://example.com/bridge",
-        "http://secondary-mcp-dev.tony-walteur.workers.dev",
-        "https://secondary-mcp-dev.tony-walteur.workers.dev.example.com",
-        "https://secondary-mcp-dev.tony-walteur.workers.dev@example.com",
-        "https://secondary-mcp-a.b.tony-walteur.workers.dev",
-        "https://other.tony-walteur.workers.dev",
+        "https://brain.example@example.com",
         "http://localhost.example.com",
         "http://127.0.0.1@example.com",
-        "secondary-mcp-dev",
+        "brain.example",
         "",
     ] {
         assert!(validate_enterprise_url(raw).is_err(), "{raw}");
@@ -183,8 +179,8 @@ async fn signing_in_keeps_the_token_sealed() {
 
     mercury.post("/api/enterprise/disconnect", Value::Null).await;
     assert!(!config_path(&root).exists());
-    let page = mercury.post("/api/enterprise/browser-connect/start", json!({ "serverUrl": "https://secondary-mcp-dev.tony-walteur.workers.dev", "openBrowser": false })).await;
-    assert_eq!((page["pairingUrl"].as_str(), page["launchedBrowser"].as_bool()), (Some("https://secondary-api-dev.tony-walteur.workers.dev/settings"), Some(false)));
+    let page = mercury.post("/api/enterprise/browser-connect/start", json!({ "serverUrl": "https://brain.example/bridge", "openBrowser": false })).await;
+    assert_eq!((page["pairingUrl"].as_str(), page["launchedBrowser"].as_bool()), (Some("https://brain.example/settings"), Some(false)));
 }
 
 #[tokio::test]

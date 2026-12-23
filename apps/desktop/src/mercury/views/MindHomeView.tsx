@@ -644,6 +644,8 @@ export function MindHomeView({
               <button
                 type="button"
                 onClick={onTogglePrivacy}
+                disabled={privacy.managed}
+                title={privacy.managed ? "Set by your organisation" : undefined}
                 style={{
                   background: "transparent",
                   border: 0,

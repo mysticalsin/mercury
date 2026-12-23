@@ -1,9 +1,10 @@
+import {askOnce,allowing} from '../mercury/ask.ts'
 let instance,sessionEpoch
 export class ApiError extends Error {
   constructor(message, status=0) { super(message); this.status = status }
 }
-export async function api(path, data, nonce) {
-  const init = {headers:{'X-Mercury':'local'}}
+export async function api(path, data, nonce, allowed) {
+  const init = {headers:{'X-Mercury':'local',...(allowed?allowing(allowed):{})}}
   if (sessionEpoch!==undefined) init.headers['X-Session-Epoch']=String(sessionEpoch)
   if (instance) init.headers['X-Account-Instance']=instance
   if (nonce) init.headers['X-Request-Id'] = nonce
@@ -21,6 +22,7 @@ export async function api(path, data, nonce) {
   if(response.status===410)window.dispatchEvent(new CustomEvent('account-closed',{
     detail:response.headers.get('X-Session-Ended')==='signed-out'
   }))
+  if(response.status===403&&result.ask&&!allowed&&await askOnce(result.detail))return api(path,data,nonce,result.ask)
   if (!response.ok) throw new ApiError(result.detail || 'Couldn’t finish that action.',response.status)
   if(path==='session'){
     instance=result.user.instance

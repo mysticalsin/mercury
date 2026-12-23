@@ -12,6 +12,7 @@ use agent_engine::{Risk, ToolSpec};
 use app_directory::directory::Values;
 use app_directory::http::is_loopback;
 use app_directory::{Apps, Auth, Connection, Method, Place, Settings, Started, Status};
+use guard::policy::Policy;
 use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -61,6 +62,8 @@ struct Pending {
 
 /// The one set of connections of this computer.
 pub struct Hub {
+    /// Beside the workspace database, and what the policy is looked up by.
+    root: PathBuf,
     apps: Arc<Apps>,
     file: PathBuf,
     kept: Mutex<BTreeMap<String, Kept>>,
@@ -195,6 +198,7 @@ impl Hub {
             Err(_) => return Err(Error::new(500, "The connection settings could not be read.")),
         };
         Ok(Arc::new(Self {
+            root: settings.root.clone(),
             apps: Apps::open(settings).map_err(refusal)?,
             file,
             kept: Mutex::new(kept),
@@ -213,11 +217,12 @@ impl Hub {
             return;
         }
         let (apps, strict) = (Arc::downgrade(&self.apps), self.on_device_only.clone());
+        let root = self.root.clone();
         *watch = Some(tokio::spawn(async move {
             loop {
                 tokio::time::sleep(WATCH).await;
                 let Some(apps) = apps.upgrade() else { return };
-                if strict() {
+                if strict() || Policy::current(Some(&root)).no_programs {
                     apps.stop_programs().await;
                 }
             }
@@ -252,8 +257,22 @@ impl Hub {
         lock(&self.stops).entry(id.into()).or_default().clone()
     }
 
-    /// Whether On-device only still allows this connection.
+    /// What the organisation says about this kind of connection.
+    fn permitted(&self, connection: &Connection) -> Result<()> {
+        let policy = Policy::current(Some(&self.root));
+        let allowed = match &connection.place {
+            Place::Server { .. } => policy.custom_server(),
+            Place::App { app, .. } => policy.app(&[app]),
+            Place::Command { .. } => policy.program(),
+        };
+        allowed.map_err(forbidden)
+    }
+
+    /// Whether the organisation and On-device only still allow this connection.
     fn allowed_here(&self, connection: &Connection) -> bool {
+        if self.permitted(connection).is_err() {
+            return false;
+        }
         if !(self.on_device_only)() {
             return true;
         }
@@ -266,6 +285,7 @@ impl Hub {
     }
 
     fn open_to(&self, connection: &Connection) -> Result<()> {
+        self.permitted(connection)?;
         if self.allowed_here(connection) {
             Ok(())
         } else {
@@ -314,7 +334,7 @@ impl Hub {
             "id": connection.id, "name": connection.name, "kind": kind, "where": place,
             "app": app.map(|a| a.0), "account": connection.account, "status": connection.status,
             "error": connection.error, "checked": connection.checked, "connected": connection.connected,
-            "blocked": !self.allowed_here(connection), "agents": self.kept(&connection.id).agents.len(),
+            "blocked": !self.allowed_here(connection), "forbidden": self.permitted(connection).is_err(), "agents": self.kept(&connection.id).agents.len(),
             "fields": method.map(|m| &m.fields),
         })
     }
@@ -340,7 +360,9 @@ impl Hub {
             .filter(|(_, p)| p.owner == owner)
             .map(|(id, p)| json!({"id": id, "name": p.name, "url": p.url}))
             .collect();
+        let policy = Policy::current(Some(&self.root));
         json!({"connections": connections, "pending": pending, "damaged": self.apps.unreadable(owner),
+            "noCustomServers": policy.no_custom_servers, "noPrograms": policy.no_programs,
             "onDeviceOnly": (self.on_device_only)()})
     }
 
@@ -362,11 +384,13 @@ impl Hub {
     }
 
     pub async fn connect(&self, owner: &str, app: &str, method: &str, values: &Values) -> Result<Value> {
+        Policy::current(Some(&self.root)).app(&[app]).map_err(forbidden)?;
         let started = self.apps.connect(owner, app, method, values).await.map_err(refusal)?;
         self.started(owner, app, started).await
     }
 
     pub async fn add_server(&self, owner: &str, name: &str, url: &str, token: &str) -> Result<Value> {
+        Policy::current(Some(&self.root)).custom_server().map_err(forbidden)?;
         let token = Some(token).filter(|t| !t.is_empty());
         let started = self.apps.add_server(owner, name, url, token).await.map_err(refusal)?;
         self.started(owner, name.trim(), started).await
@@ -380,6 +404,7 @@ impl Hub {
         args: &[String],
         env: &Values,
     ) -> Result<Value> {
+        Policy::current(Some(&self.root)).program().map_err(forbidden)?;
         if (self.on_device_only)() {
             return Err(refusal(app_directory::Error::OnDeviceOnly(name.into())));
         }
@@ -534,6 +559,10 @@ impl Hub {
         let on = found.is_some_and(|(_, kept)| !kept.off.contains(tool));
         require(on, 403, GONE)
     }
+}
+
+fn forbidden(why: guard::policy::Refused) -> Error {
+    Error::new(403, why.message)
 }
 
 /// One way to connect, and what the person needs for it, in plain words.

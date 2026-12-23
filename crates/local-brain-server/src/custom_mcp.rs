@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::privacy::load_privacy_settings;
 
 const CUSTOM_MCP_PATH: &str = ".rain/custom_mcp.json";
 
@@ -168,10 +167,13 @@ pub fn list_custom_mcp_servers(vault_root: &Path) -> Result<Vec<PublicMcpServer>
 }
 
 async fn connect(vault_root: &Path, url: &str, token: Option<&str>) -> Result<Client, String> {
+    // Both ways here, adding a server and using one of its tools, pass through this.
+    let policy = guard::policy::Policy::current(Some(vault_root));
+    policy.custom_server().map_err(|why| why.message)?;
     let url = validate_mcp_url(url).await?;
     let mut http = Http::new("Mercury", Limits::new(20, 4 * 1024 * 1024)).map_err(|e| e.to_string())?;
     let root = vault_root.to_path_buf();
-    http.on_device_only = Arc::new(move || load_privacy_settings(&root).model_mode != "cloud_enabled");
+    http.on_device_only = Arc::new(move || guard::policy::on_device_only(Some(&root)));
     let client = Client::remote(Arc::new(http), reqwest::Url::parse(&url).map_err(|e| e.to_string())?);
     if let Some(token) = token.map(str::trim).filter(|t| !t.is_empty()) {
         client.authorize(bearer(token).map_err(|e| e.to_string())?);
@@ -198,6 +200,7 @@ pub async fn add_custom_mcp_server(
     if name.is_empty() {
         return Err("MCP server name is required.".into());
     }
+    guard::policy::Policy::current(Some(vault_root)).custom_server().map_err(|why| why.message)?;
     let url = validate_mcp_url(&req.url).await?;
     // A damaged list is reported before anything is sealed or sent.
     load_stored(vault_root)?;

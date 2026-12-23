@@ -102,12 +102,15 @@ impl From<Failure> for Error {
     }
 }
 
-/// One GET of an allowed address, with no cookies, proxy or redirect.
-pub(crate) async fn get(config: &Config, address: &str, accept: &str) -> Result<reqwest::Response> {
+/// One GET of an allowed address, with no cookies, proxy or redirect. `by_hand` is for a read the
+/// person started, which may ask them when On-device only is on.
+pub(crate) async fn get(config: &Config, address: &str, accept: &str, by_hand: bool) -> Result<reqwest::Response> {
     let origin = checked_origin(config, address)?;
     // This computer's own addresses are only for tests and development. A release never reads them.
     let loopback = cfg!(any(test, debug_assertions)) && config.sites.contains(&origin);
     let unreachable = || Error::new(422, UNREACHABLE);
+    // Before the name is even looked up.
+    guard::policy::outbound(config.root().as_deref(), address, by_hand).map_err(|why| Error::new(403, why.message))?;
     // The system resolver has no limit of its own that can be relied on.
     tokio::time::timeout(Duration::from_secs(8), guard::net::validate_outbound_url_ssrf(address, loopback))
         .await
@@ -296,9 +299,19 @@ fn page(address: &str, data: &[u8], html: bool, robots: &str, duration: i64) -> 
     })
 }
 
+/// A read nobody is waiting on: an agent's or a schedule's.
 pub async fn fetch(config: &Config, address: &str) -> std::result::Result<Page, Failure> {
+    read(config, address, false).await
+}
+
+/// A read the person pressed a button for.
+pub async fn fetch_by_hand(config: &Config, address: &str) -> std::result::Result<Page, Failure> {
+    read(config, address, true).await
+}
+
+async fn read(config: &Config, address: &str, by_hand: bool) -> std::result::Result<Page, Failure> {
     let started = Instant::now();
-    let mut reply = get(config, address, "text/html,text/plain").await?;
+    let mut reply = get(config, address, "text/html,text/plain", by_hand).await?;
     let status = reply.status().as_u16();
     let answered = format!("The website returned HTTP {status}.");
     if matches!(status, 401 | 403) {

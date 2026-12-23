@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
+use guard::policy::Policy;
 use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -63,6 +64,7 @@ pub fn gateway_router() -> Router<AppState> {
         .route("/api/agent/threads/{id}/messages/{message}/drafts/{index}", post(decide_draft))
         .route("/api/insights", get(insights))
         .route("/api/privacy", get(privacy).post(set_privacy))
+        .route("/api/policy", get(policy))
         .route("/api/custom-mcp", get(custom_mcp).post(add_custom_mcp))
         .route("/api/custom-mcp/{id}", delete(remove_custom_mcp))
         .route("/api/custom-mcp/{id}/invoke", post(invoke_custom_mcp))
@@ -162,12 +164,57 @@ async fn insights(State(app): App) -> Answer {
     app.work(|v| Ok(Json(json!(crate::overview(v).insights)))).await
 }
 
+/// The settings in force. `managed` says that the organisation holds "on-device only" on.
+fn privacy_in_force(root: &std::path::Path) -> Value {
+    let mut settings = load_privacy_settings(root);
+    let managed = Policy::current(Some(root)).on_device_only;
+    if managed {
+        settings.model_mode = PrivacySettings::default().model_mode;
+    }
+    let mut shown = json!(settings);
+    shown["managed"] = managed.into();
+    shown
+}
+
+/// Refused before anything is saved, so that nothing changes when the organisation's rule ends.
+fn may_choose(root: &std::path::Path, model_mode: &str) -> Result<(), Fault> {
+    if model_mode == "cloud_enabled" && Policy::current(Some(root)).on_device_only {
+        let why = "Set by your organisation: on-device only. It cannot be switched off on this Mac.";
+        return Err(Fault::new(StatusCode::FORBIDDEN, why));
+    }
+    Ok(())
+}
+
 async fn privacy(State(app): App) -> Answer {
-    app.work(|v| Ok(Json(json!(load_privacy_settings(v.root()))))).await
+    app.work(|v| Ok(Json(privacy_in_force(v.root())))).await
 }
 
 async fn set_privacy(State(app): App, Json(settings): Json<PrivacySettings>) -> Answer {
-    app.work(move |v| Ok(Json(json!({ "ok": true, "privacy": save_privacy_settings(v.root(), settings)? })))).await
+    app.work(move |v| {
+        may_choose(v.root(), &settings.model_mode)?;
+        save_privacy_settings(v.root(), settings)?;
+        Ok(Json(json!({ "ok": true, "privacy": privacy_in_force(v.root()) })))
+    })
+    .await
+}
+
+// ---- What the organisation set ----
+
+async fn policy(State(app): App) -> Answer {
+    app.work(|v| {
+        let policy = Policy::current(Some(v.root()));
+        Ok(Json(json!({
+            "onDeviceOnly": policy.on_device_only,
+            "allowCustomServers": !policy.no_custom_servers,
+            "allowPrograms": !policy.no_programs,
+            "allowHover": !policy.no_hover,
+            "allowDictation": !policy.no_dictation,
+            "allowCommands": !policy.no_commands,
+            "enterpriseServer": policy.enterprise_server,
+            "damaged": policy.damaged,
+        })))
+    })
+    .await
 }
 
 // ---- Other servers with tools ----
@@ -515,6 +562,7 @@ async fn complete_onboarding(State(app): App, body: Option<Json<Finished>>) -> A
     app.work(move |v| {
         let mode = done.selected_posture.as_deref();
         if let Some(mode) = mode.filter(|m| matches!(*m, "on_device_only" | "cloud_enabled")) {
+            may_choose(v.root(), mode)?;
             let settings = PrivacySettings { model_mode: mode.into(), ..load_privacy_settings(v.root()) };
             save_privacy_settings(v.root(), settings)?;
         }

@@ -28,7 +28,6 @@ use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
-use workspace_core::privacy::load_privacy_settings;
 
 use self::brain::MercuryBrain;
 use self::gate::{Gate, Grant, Shared};
@@ -84,7 +83,7 @@ pub struct Hover {
 
 /// Where models are told apart: without a readable privacy setting, everything stays on this Mac.
 fn on_device(store: &Store) -> bool {
-    store.config.open_vault().is_none_or(|v| load_privacy_settings(v.root()).model_mode != "cloud_enabled")
+    store.config.open_vault().is_none_or(|v| guard::policy::on_device_only(Some(v.root())))
 }
 
 /// Every request of Hover's own client goes to a closed port on this computer. Mercury's models do
@@ -181,9 +180,16 @@ impl Hover {
         self.live.lock().expect("live").clone()
     }
 
+    /// Whether the organisation allows Hover, asked again before it is switched on and used.
+    fn permitted(&self) -> Result<()> {
+        let policy = guard::policy::Policy::current(self.store.config.root().as_deref());
+        policy.hover().map_err(|why| Error::new(403, why.message))
+    }
+
     fn build(&self) -> Result<Live> {
         let saved = self.saved();
         require(saved.enabled, 409, OFF)?;
+        self.permitted()?;
         let host = self.usable()?;
         let mut live = self.live.lock().expect("live");
         if let Some(live) = &*live {
@@ -315,7 +321,8 @@ impl Hover {
             self.store.config.models().into_iter().filter(|m| m != crew_core::model_status::LOCAL).collect();
         let view = self.view.lock().expect("view");
         json!({
-            "enabled": saved.enabled,
+            "enabled": saved.enabled && self.permitted().is_ok(),
+            "forbidden": self.permitted().is_err(),
             "available": self.usable().is_ok(),
             "supported": supported,
             "permissions": permissions,
@@ -332,6 +339,9 @@ impl Hover {
     }
 
     fn approve(&self, nonce: &str, allow: bool) -> Result<()> {
+        if allow {
+            self.permitted()?;
+        }
         let stale = || Error::new(409, "That approval is out of date. Nothing was done.");
         let live = self.live().ok_or_else(stale)?;
         if let Some(done) = live.shared.answer(nonce, allow) {
@@ -355,6 +365,7 @@ impl Hover {
 
     /// Carries on after the mouse or keyboard paused a run.
     fn resume(&self) -> Result<()> {
+        self.permitted()?;
         let paused = || Error::new(409, "Nothing is paused.");
         let live = self.live().ok_or_else(paused)?;
         require(live.engine.lock.state() == "paused", 409, "Nothing is paused.")?;
@@ -521,6 +532,7 @@ async fn status(State(state): State<CrewState>) -> Reply {
 
 async fn start(State(state): State<CrewState>, Body(_): Body<Nothing>) -> Reply {
     done(state, |s| {
+        s.hover.permitted()?;
         s.hover.usable()?;
         s.hover.change(|saved| saved.enabled = true).map(drop)
     })

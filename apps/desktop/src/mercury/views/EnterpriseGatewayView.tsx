@@ -47,9 +47,9 @@ export function EnterpriseGatewayView({
   onRefresh,
   say,
 }: EnterpriseGatewayViewProps) {
-  const [entUrl, setEntUrl] = useState(
-    enterprise?.serverUrl || "https://secondary-mcp-dev.tony-walteur.workers.dev/bridge",
-  );
+  const [entUrl, setEntUrl] = useState(enterprise?.serverUrl || "");
+  // The one server the organisation allows, when it names one.
+  const [managedUrl, setManagedUrl] = useState<string | null>(null);
   const [entToken, setEntToken] = useState("");
   const [entBusy, setEntBusy] = useState(false);
 
@@ -118,6 +118,14 @@ export function EnterpriseGatewayView({
   };
 
   useEffect(() => {
+    void client
+      .policy()
+      .then((set) => {
+        if (!set?.enterpriseServer) return;
+        setManagedUrl(set.enterpriseServer);
+        setEntUrl(set.enterpriseServer);
+      })
+      .catch(() => {});
     void loadGateway();
     void runFirewallSim(SAMPLE_FIREWALL_NOTE);
   }, []);
@@ -342,10 +350,12 @@ export function EnterpriseGatewayView({
                   className="input"
                   spellCheck={false}
                   aria-label="Enterprise Brain address"
-                  placeholder="https://secondary-mcp-dev.tony-walteur.workers.dev/bridge"
+                  placeholder="https://your-company-server/bridge"
+                  disabled={managedUrl !== null}
                   value={entUrl}
                   onChange={(e) => setEntUrl(e.target.value)}
                 />
+                {managedUrl !== null ? <span className="field-label">Set by your organisation</span> : null}
               </label>
               <label className="field">
                 <span className="field-label">Access token</span>

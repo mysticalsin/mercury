@@ -1994,6 +1994,7 @@ name = "guard"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "plist",
  "reqwest 0.12.28",
  "ring",
  "security-framework",

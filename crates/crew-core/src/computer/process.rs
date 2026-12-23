@@ -29,6 +29,8 @@ pub(super) struct Rules {
     pub closed: Vec<PathBuf>,
     /// The agent's own folder.
     pub own: PathBuf,
+    /// On-device only is on: the command reaches nothing outside this computer.
+    pub offline: bool,
 }
 
 /// Mercury's own ports on this computer. A command never reaches them.
@@ -169,6 +171,23 @@ fn profile(rules: &Rules, folder: &Path, temp: &Path, program: &Path) -> String 
         .iter()
         .map(|port| format!("(deny network-outbound (remote ip \"localhost:{port}\"))"))
         .collect();
+    let sockets: String = [folder, own, temp]
+        .iter()
+        .map(|path| format!(" (remote unix-socket (subpath {}))", text(path)))
+        .collect();
+    // Names are looked up by a system service, which would carry them outside. So would the service
+    // that transfers files for other programs.
+    let network = if rules.offline {
+        format!(
+            "(deny network-outbound)(deny mach-lookup (global-name \"com.apple.nsurlsessiond\"))\
+             (allow network-outbound (remote ip \"localhost:*\"){sockets})"
+        )
+    } else {
+        format!(
+            "(deny network-outbound (remote unix-socket))\
+             (allow network-outbound (literal \"/private/var/run/mDNSResponder\"){sockets})"
+        )
+    };
     format!(
         "(version 1)(allow default)(deny appleevent-send)(deny lsopen)(deny process-exec{never})\
          (deny mach-lookup (global-name \"com.apple.SecurityServer\"))\
@@ -177,18 +196,13 @@ fn profile(rules: &Rules, folder: &Path, temp: &Path, program: &Path) -> String 
          (deny file-read* (subpath {home}))(allow file-read*{read}{programs})(allow file-read-metadata{way})\
          (deny file-read* file-write*{closed})(allow file-read* file-write* (subpath {own}))\
          (deny file-write-create file-write-unlink{roots})\
-         (deny network-outbound (remote unix-socket))\
-         (allow network-outbound (literal \"/private/var/run/mDNSResponder\"){sockets}){ports}",
+         {network}{ports}",
         home = text(&rules.home),
         read = each("subpath", &readable),
         programs = each("literal", &[program, &real]),
         closed = each("subpath", &closed),
         own = text(own),
         roots = each("literal", &[folder, own, temp]),
-        sockets = [folder, own, temp]
-            .iter()
-            .map(|path| format!(" (remote unix-socket (subpath {}))", text(path)))
-            .collect::<String>(),
     )
 }
 
@@ -358,6 +372,16 @@ mod tests {
     }
 
     #[test]
+    fn with_on_device_only_a_command_may_only_reach_this_computer() {
+        let rules = |offline| Rules { home: "/h".into(), closed: vec![], own: "/o".into(), offline };
+        let said = |offline| profile(&rules(offline), Path::new("/p"), Path::new("/t"), Path::new("/bin/sh"));
+        let (shut, open) = (said(true), said(false));
+        assert!(shut.contains("(deny network-outbound)(deny mach-lookup"), "{shut}");
+        assert!(shut.contains("(remote ip \"localhost:*\")") && !shut.contains("mDNSResponder"), "{shut}");
+        assert!(open.contains("mDNSResponder") && !open.contains("(deny network-outbound)"), "{open}");
+    }
+
+    #[test]
     fn at_most_three_run_at_once() {
         let held: Vec<Slot> = (0..3).map(|_| reserve("three").unwrap()).collect();
         assert_eq!(reserve("three").err().map(|e| e.status), Some(409));
@@ -420,7 +444,7 @@ mod tests {
             folder: project.clone(),
             env: vec![("PATH", "/usr/bin:/bin".into()), ("B", base.clone().into()), ("PORT", port.to_string().into()),
                 ("OPEN", other.local_addr().unwrap().port().to_string().into())],
-            rules: Some(Rules { home: home.clone(), closed: vec![data.clone()], own: own.clone() }),
+            rules: Some(Rules { home: home.clone(), closed: vec![data.clone()], own: own.clone(), offline: false }),
             logs: data.join("command-logs"),
         };
         let slot = reserve("sandbox").unwrap();
