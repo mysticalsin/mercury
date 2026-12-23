@@ -30,7 +30,7 @@ use crate::oauth::{
     OAuthProvider, SaveOAuthAppRequest, complete_oauth_callback, disconnect_oauth_provider, get_oauth_apps_summary, launch_system_browser,
     list_oauth_providers, render_callback_html, save_oauth_app_config, start_oauth_flow, update_oauth_connection_settings,
 };
-use crate::privacy::{PrivacySettings, asks_again, load_privacy_settings, remember_cloud_yes, save_privacy_settings};
+use crate::privacy::{PrivacySettings, asks_again, in_folder, load_privacy_settings, remember_cloud_yes, save_privacy_settings};
 use crate::reply::{Answer, Fault, Reply};
 
 pub fn gateway_router() -> Router<AppState> {
@@ -191,10 +191,21 @@ async fn privacy(State(app): App) -> Answer {
     app.work(|v| Ok(Json(privacy_in_force(v.root())))).await
 }
 
-async fn set_privacy(State(app): App, Json(settings): Json<PrivacySettings>) -> Answer {
+/// Without `modelMode` nothing is said about where models may run: the folder's own value and the
+/// yes on this Mac both stay as they are.
+async fn set_privacy(State(app): App, Json(asked): Json<Value>) -> Answer {
+    let says_where = asked.get("modelMode").is_some();
+    let mut settings: PrivacySettings = serde_json::from_value(asked)
+        .map_err(|e| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, format!("Those settings could not be read: {e}")))?;
     app.work(move |v| {
-        may_choose(v.root(), &settings.model_mode)?;
-        choose(v.root(), settings)?;
+        if says_where {
+            may_choose(v.root(), &settings.model_mode)?;
+            choose(v.root(), settings)?;
+        } else {
+            settings.model_mode = in_folder(v.root()).model_mode;
+            save_privacy_settings(v.root(), settings)?;
+            privacy_recorded(v.root());
+        }
         Ok(Json(json!({ "ok": true, "privacy": privacy_in_force(v.root()) })))
     })
     .await

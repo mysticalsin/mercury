@@ -269,3 +269,29 @@ async fn the_company_server_is_the_one_named_or_the_one_the_person_confirms() {
     );
     by_the_organisation(post(&mercury, "/api/enterprise/connect", connect(server), Some(server)).await);
 }
+
+#[tokio::test]
+async fn changing_only_the_switch_for_assistants_does_not_answer_the_cloud_question() {
+    let mercury = Mercury::open().await;
+    let root = mercury.vault().root().to_path_buf();
+    let cloud = PrivacySettings {
+        model_mode: "cloud_enabled".into(),
+        ..PrivacySettings::default()
+    };
+    save_privacy_settings(&root, cloud).unwrap();
+    let switch = async |on: bool| {
+        let (status, body) = post(&mercury, "/api/privacy", json!({ "mcpSafeAppendOnly": on }), None).await;
+        assert_eq!(status, 200, "{body}");
+        let (_, shown) = mercury.ask(Method::GET, "/api/privacy", Value::Null).await;
+        assert_eq!(shown["mcpSafeAppendOnly"].as_bool(), Some(on), "{shown}");
+        let folder = std::fs::read_to_string(root.join(".rain/privacy.json")).unwrap();
+        assert!(folder.contains("cloud_enabled"), "{folder}");
+        (shown["modelMode"].as_str().unwrap().to_owned(), shown["askAgain"].as_bool().unwrap())
+    };
+    assert_eq!(switch(false).await, ("on_device_only".to_owned(), true));
+
+    // With the yes given, the same switch leaves it in place.
+    let (status, body) = post(&mercury, "/api/privacy", json!({ "modelMode": "cloud_enabled" }), None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(switch(false).await, ("cloud_enabled".to_owned(), false));
+}

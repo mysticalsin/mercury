@@ -946,6 +946,16 @@ describe("Mercury section", () => {
     await waitFor(() => expect(sent("/api/oauth/google_gmail/start")).toHaveLength(1));
   });
 
+  it("changes the switch for assistants without saying where models may run", async () => {
+    open("connections/mcp");
+    fireEvent.click(await screen.findByRole("checkbox", { name: /cannot change existing ones/ }));
+    const posted = () => vi.mocked(globalThis.fetch).mock.calls.find(([url, init]) => url === "/api/privacy" && init?.method === "POST");
+    await waitFor(() => expect(posted()).toBeDefined());
+    const body = JSON.parse(String(posted()![1]!.body));
+    expect(body).toMatchObject({ mcpSafeAppendOnly: false });
+    expect(body).not.toHaveProperty("modelMode");
+  });
+
   it("opens the tab of Connections that its address names", async () => {
     open("connections/mcp");
     expect(await screen.findByText("Claude Desktop")).toBeInTheDocument();

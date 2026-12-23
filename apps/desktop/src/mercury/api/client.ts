@@ -752,7 +752,7 @@ export const client = {
   // Privacy & Custom Remote MCP
   policy: () => apiReq<ManagedPolicy>("/api/policy"),
   privacy: () => apiReq<PrivacySettings>("/api/privacy"),
-  setPrivacy: (body: PrivacySettings) =>
+  setPrivacy: (body: Partial<PrivacySettings>) =>
     apiReq<{ ok: boolean; privacy: PrivacySettings }>("/api/privacy", {
       method: "POST",
       body: JSON.stringify(body),

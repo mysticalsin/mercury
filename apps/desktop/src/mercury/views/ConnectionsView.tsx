@@ -321,7 +321,8 @@ export function ConnectionsView({
 
   const toggleSafeMcp = async () => {
     try {
-      const next = { ...privacy, mcpSafeAppendOnly: !privacy.mcpSafeAppendOnly };
+      // Without modelMode: the value shown may not be what the folder holds, and this is not an answer to it.
+      const next = { ...privacy, modelMode: undefined, mcpSafeAppendOnly: !privacy.mcpSafeAppendOnly };
       const res = await client.setPrivacy(next);
       setPrivacy(res.privacy);
       say(

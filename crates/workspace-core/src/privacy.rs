@@ -74,7 +74,8 @@ pub fn remember_cloud_yes(vault_root: &Path, yes: bool) -> Result<(), String> {
     }
 }
 
-fn in_folder(vault_root: &Path) -> PrivacySettings {
+/// What the folder itself says, whether or not this Mac has a yes for it.
+pub fn in_folder(vault_root: &Path) -> PrivacySettings {
     settings::<PrivacySettings>(&vault_root.join(PATH)).ok().flatten().unwrap_or_default().known()
 }
 
