@@ -23,7 +23,6 @@ import {connected,connections,billing} from './connections.js'
 
 import {browserData} from './reader.js'
 import {cookieSites} from './agent-browser.js'
-import {can} from '../native.ts'
 import {devices} from './devices.js'
 import {notificationSettings} from './notifications.js'
 import {activityBlock} from './activity.js'

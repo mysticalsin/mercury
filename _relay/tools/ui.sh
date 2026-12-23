@@ -18,4 +18,7 @@ o=$(mktemp "${TMPDIR:-/tmp}/ui.XXXXXX") || o="$S/ui-$w-$$.log"; node_modules/.bi
 node_modules/.bin/vitest run --maxWorkers=3 "$@" > "$o" 2>&1; v=$?
 /usr/bin/grep -vE 'trust settings|Not implemented: HTMLCanvas' "$o" | /usr/bin/grep -E '^ *(×|FAIL|❯)|Error:|expected|received|Test Files|^ +Tests' | head -60 | cut -c1-240
 echo "interface tests exit $v (full output: $o)"
-[ $t -eq 0 ] && [ $v -eq 0 ]
+# Not every file is loaded by a test, so the real build runs too.
+d=$(mktemp -d "${TMPDIR:-/tmp}/uib.XXXXXX"); node_modules/.bin/vite build --outDir "$d" --emptyOutDir > "$o.build" 2>&1; b=$?
+[ $b -eq 0 ] || head -12 "$o.build"; echo "interface build exit $b"
+[ $t -eq 0 ] && [ $v -eq 0 ] && [ $b -eq 0 ]
