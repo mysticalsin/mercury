@@ -232,6 +232,7 @@ function runCard(j,kind) {
     ${j.delegatedBy || j.room?`<div class="handoff flex">${face(get(j.agent),18)}${j.delegatedBy?'Delegated to ':''}${h(j.agentName)}</div>`:''}
     ${j.answer?`<div class="bubble">${h(j.asked||j.question)}</div><div class="bubble sent">${h(j.answer)}</div>`:''}
     ${showSteps?steps(j):''}
+    ${j.usedSkills?.length?`<small>Used skill ${h(j.usedSkills.join(', '))}</small>`:''}
     ${running?`<div class="thinking flex" role="status">${face(get(j.agent),18)}<span>${progress(j)}</span>
       ${mine(j)?ib('Square','Stop','stop',j.id,'',13):''}</div>
       ${j.about&&!j.steps.some(st=>st.took!==undefined)?`<small>Starting with ${h(j.about)}</small>`:''}${heldLine(j)}${liveReply(j.id)}`:''}

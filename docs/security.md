@@ -34,6 +34,15 @@ Everything is on the Mac, unless a person connects something ([outbound.md](outb
 
 If the notes folder is in iCloud Drive, OneDrive or another synced folder, that service gets a copy of it.
 
+## Chats of coding assistants
+
+Mercury looks into `~/.claude/projects` and `~/.codex/sessions` only when a person asks it to. It first reads names,
+sizes and dates. Files are opened only after a yes, which is written into the record of actions. Only the person's own
+messages are used. Code, paths, addresses and what looks like a secret are dropped as they are read; this is a filter,
+not a guarantee. What is read stays in memory, is grouped by words or by a model that runs on this Mac, and is never
+sent to another computer. Only the job descriptions the person keeps are stored. An organisation's list of allowed
+folders applies.
+
 ## Encrypted and not encrypted
 
 - **Encrypted:** keys and tokens (Keychain), and notes a person locks.

@@ -1,4 +1,5 @@
 import {reading,discoveryStatus} from './discovery.js'
+import {codingReading,codingStatus} from './coding-chats.js'
 import './invitations.js'
 import './report.js'
 import {atPosition} from './roster.js'
@@ -76,7 +77,7 @@ export function working() {
 }
 function statusBar() {
   // Agents, not tasks: one agent with two tasks is one agent at work.
-  const work=working(), wait=waiting(), count=new Set(work.map(j=>j.agent)).size+Number(!!reading())
+  const work=working(), wait=waiting(), count=new Set(work.map(j=>j.agent)).size+Number(!!reading())+Number(codingReading())
   return `<footer class="statusbar">${button(`<i class="dot ${count?'busy':''}"></i>${count} working`,'status','','quiet')}${wait.length?button(wait.length+' need you','go','canvas','quiet'):''}<span class="fill"></span>${s.detached?button('Return dock','attach-dock','','quiet'):''}</footer>`
 }
 export const frame=(list,main,cls='')=>`${list?`<aside class="side-list ${cls}-list">${list}</aside>`:''}<main class="frame ${cls}" tabindex="-1" id="page">${main}</main>`
@@ -125,7 +126,8 @@ on('switcher',async (_,el)=>{
 })
 on('status',(_,el)=>{
   const jobs=working().map(j=>row('Activity',j.agentName+' · '+j.status,'job',j.id)).join('')
-  const history=reading()?row('Search',discoveryStatus(),'find-agents'):''
+  const history=(reading()?row('Search',discoveryStatus(),'find-agents'):'')+
+    (codingReading()?row('Search',codingStatus(),'coding-chats'):'')
   menu(el,jobs+history||'<small>No agents working right now</small>'+row('LayoutDashboard','Open Canvas','go','canvas'),{above:true,width:250})
 })
 on('profile',(_,el)=>menu(el,`<small>${h(s.ws.actor)}</small>${row('UserRound','Profile','go','settings/profile')}${row('Palette','Appearance','go','settings/appearance')}${row('Laptop','Agent dock','go','settings/dock')}${row('CircleHelp','Keyboard shortcuts','shortcuts')}`,{above:true}))

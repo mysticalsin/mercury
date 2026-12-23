@@ -11,6 +11,8 @@ import {tomorrowAtNine} from './time.js'
 import {askKey,describeKey} from './shortcuts.js'
 import {talk} from './talk.js'
 import {access,clicked} from './native-notices.js'
+import {reading,discoveryStatus} from './discovery.js'
+import {codingReading,codingStatus} from './coding-chats.js'
 import {face,icon} from './icons.js'
 
 // The menu bar, the app icon and the shortcuts follow the workspace.
@@ -29,7 +31,9 @@ export function desk() {
     dock:p.dock&&p.dockPlace!=='Window'?p.edge:null,notch:floating,
     notchKey:floating&&p.notchShortcut?p.notchKey:null,askKey:askKey(p),
     askBeforeQuitting:p.quitWarning,badge:p.count&&!p.discreet?needs.length:0,
-    waiting:list(needs),working:list(runs().filter(j=>mine(j)&&['queued','running'].includes(j.status))),
+    waiting:list(needs),working:[...list(runs().filter(j=>mine(j)&&['queued','running'].includes(j.status))),
+      ...reading()?[{id:'findagents',title:discoveryStatus()}]:[],
+      ...codingReading()?[{id:'codingchats',title:codingStatus()}]:[]],
     paused:paused(),notchShown:!!p.notch,glass:p.glass!==false&&p.look!=='Light',icon:p.icon||'',
     dockDisplay:p.dockDisplay||'',notchDisplay:p.notchDisplay||'',notchEvery:!!p.notchEvery
   }
@@ -81,7 +85,10 @@ function presenting({mirrored,fullScreen}) {
   if(s.ws)draw()
 }
 const pauses={hour:()=>Date.now()+3600000,tomorrow:tomorrowAtNine,always:()=>forever,off:()=>0}
+// Reads that are not runs, listed beside them.
+const readers={findagents:'find-agents',codingchats:'coding-chats'}
 async function open(id) {
+  if(readers[id])return fire(readers[id])
   if(!get(id))await refresh()
   const item=get(id)
   if(item)return fire(noticeTarget(item),id)

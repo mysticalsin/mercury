@@ -94,6 +94,7 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
         briefing::stops(agent),
         room.map_or("", |r| r.text("rules")).into(),
         skill.into(),
+        crate::agent_imports::missing_apps(ctx, agent),
         crate::lead::revising(ctx, job),
     ]
     .into_iter()

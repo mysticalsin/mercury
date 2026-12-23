@@ -109,6 +109,25 @@ knows. Under Mercury mind, Connections, AI apps, press "Add a tool".
 - **What an agent writes.** When it changes a document on your Mac, press "Keep in Files" on that reply to keep a
   copy.
 
+## Bringing your agents, skills and habits
+
+- **Import an agent** (Marketplace): a file, a folder or a ZIP. The review lists what comes along and what does not,
+  with what to do instead. The folder or ZIP of a personal assistant (with a `SOUL.md`, `IDENTITY.md` or `persona.md`
+  at its top or in `workspace`, and no agent definitions of its own) becomes one
+  agent with its notes as private pages and its skills. Long texts are split into numbered pages; a skill that
+  is too long keeps its first part and says so. `.tar.gz` backups
+  are not opened: unpack them first. After hiring, Mercury asks about each app the agent used. Nothing is allowed
+  until you press Allow.
+- **Chats of coding assistants:** in Marketplace, "From your chats", "Look on this Mac". Mercury counts the Claude
+  Code and Codex chats by file name, size and date, then asks. After your yes it reads your own messages of the last
+  90 days (at most 400 chats and 200 MB), on this Mac, and suggests up to five agents. You can stop and resume.
+- **Share a copy** (an agent's "How it works"): instructions, skills, tools and apps it works with, schedules and your
+  name. A list shows names, addresses, numbers and links that look private. A key, a password or
+  a sign-in line blocks the copy.
+- **Skills:** each says when to use it and which tools it needs. Describe one in a sentence and your chosen model
+  drafts it for you to check, or bring in several `SKILL.md` files or a folder, one review each (the first 25 at a time). An agent may open one
+  of its own switched-on skills when it fits; the reply says "Used skill".
+
 ## Off until you turn it on
 
 | What | Where to turn it on |

@@ -208,6 +208,9 @@ impl Mercury {
             ..Config::default()
         };
         let state = CrewState::open(db, config, port, &token)?;
+        if let Ok(home) = home() {
+            super::coding_chats::look_in(state.store.path(), home);
+        }
         let store = state.store.clone();
         let tell = move || crew_core::note_locks_changed(&store).map_err(|error| error.message);
         // Once at the start too, for locks made while Mercury was closed.
@@ -317,6 +320,9 @@ pub async fn run(flags: Flags, vault: Option<PathBuf>) -> Outcome {
         return Mercury::damaged(app, token).serve_process(listener).await;
     }
     let state = CrewState::open(db, config, port, &token).map_err(|error| error.message)?;
+    if let Ok(home) = home() {
+        super::coding_chats::look_in(state.store.path(), home);
+    }
     let app = router(state.clone(), flags.ui_dir);
     Mercury { app, state: Some(state), providers, voice: None, notes: None, token }.serve_process(listener).await
 }

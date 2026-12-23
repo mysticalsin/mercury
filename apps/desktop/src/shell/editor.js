@@ -150,13 +150,3 @@ on('archive',id=>{
       if(!a.archived && s.page==='agents')navigate('marketplace/yours')
     },!a.archived)
 })
-on('agent-share',id=>{
-  const a=get(id)
-  const spec=Object.fromEntries(['name','face','title','purpose','instructions','rules'].map(k=>[k,clean(a[k])]))
-  const content=JSON.stringify(spec,null,2)
-  const warning=/(?:@|key|token|secret|password)/i.test(content)||s.ws.members.some(m=>m.name.length>3&&content.includes(m.name))
-  dialog('Share a copy',`<p class="dialog-hint">Review the export before sharing. Chats, files, models, connections, private skills and memory are excluded. There are no public links.</p>
-    ${content.includes('[sensitive line removed]')?'<p>Sensitive lines were removed from this copy.</p>':''}
-    ${warning?'<p class="danger">Check for names, addresses and sensitive instructions before downloading.</p>':''}
-    <pre>${h(content)}</pre>${footer('Download copy')}`,{width:540,submit:()=>download('agent.json',content,'application/json')})
-})

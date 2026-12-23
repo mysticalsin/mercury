@@ -142,7 +142,7 @@ pub fn active_skills(ctx: &Ctx) -> Result<Vec<Skill>> {
         instructions: instructions.into(),
     };
     let mut found: Vec<Skill> =
-        SKILLS.iter().filter(|(key, _)| on(key)).map(|(key, text)| skill(key, key, true, 1, text)).collect();
+        SKILLS.iter().filter(|s| on(s.name)).map(|s| skill(s.name, s.name, true, 1, s.instructions)).collect();
     for item in shared(ctx, "skill")?.iter().filter(|item| on(&item.id)) {
         found.push(skill(&item.id, item.text("name"), false, item.version, item.text("instructions")));
     }

@@ -1,15 +1,17 @@
 //! Workspace skill switches, assignment and revision checks.
 
+use agent_engine::Risk;
 use regex::RegexBuilder;
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::catalog;
-use crate::entry::Entry;
-use crate::error::{Result, allow, stale, valid};
+use crate::entry::{Entry, clip};
+use crate::error::{Error, Result, allow, stale, valid};
 use crate::fields::{Line, parse};
-use crate::module::{Action, Module};
+use crate::jobs::step;
+use crate::module::{Action, Module, Tool, ToolContext, ToolOutput};
 use crate::revenue;
 use crate::store::Ctx;
 
@@ -21,7 +23,8 @@ pub fn activation(ctx: &Ctx, key: &str) -> Result<Option<Entry>> {
 /// Name, instructions, scope and version of a built-in or saved skill.
 pub fn resolve(ctx: &Ctx, id: &str) -> Result<Value> {
     match catalog::skill(id) {
-        Some(text) => Ok(json!({"name": id, "instructions": text, "scope": "workspace", "version": 1})),
+        Some(s) => Ok(json!({"name": id, "instructions": s.instructions, "when": s.when, "tools": s.tools,
+            "scope": "workspace", "version": 1})),
         None => Ok(ctx.get(id, "skill")?.view()),
     }
 }
@@ -31,7 +34,7 @@ pub fn check_active(ctx: &Ctx, key: &str) -> Result<(Value, Entry)> {
     let spec = resolve(ctx, key)?;
     match activation(ctx, key)? {
         Some(switch) if switch.has("enabled") => Ok((spec, switch)),
-        _ => Err(crate::Error::new(422, "Turn on this skill in Marketplace first.")),
+        _ => Err(Error::new(422, "Turn on this skill in Marketplace first.")),
     }
 }
 
@@ -135,8 +138,62 @@ pub fn validate(ctx: &Ctx, job: &Entry) -> Result<()> {
     valid(same, "This skill changed. Review the instructions before trying again.")
 }
 
+/// Characters of the list of skills a model is given.
+const LISTED: usize = 1500;
+
+/// One read-only tool with which an agent opens one of its own switched-on skills. The text of a
+/// skill adds no tool and lifts no rule: what the agent may do stays what it was.
+fn tools(ctx: &Ctx, agent: &Entry, _: &Entry) -> Result<Vec<Tool>> {
+    let mut list = String::new();
+    for key in agent.strings("skills") {
+        let Ok((spec, _)) = check_active(ctx, &key) else { continue };
+        let when = spec["when"].as_str().unwrap_or("");
+        let line = format!("\n- {}: {}", spec["name"].as_str().unwrap_or(""), clip(when, 160));
+        if list.chars().count() + line.chars().count() > LISTED {
+            break;
+        }
+        list += &line;
+    }
+    if list.is_empty() {
+        return Ok(vec![]);
+    }
+    let about = format!(
+        "Open one of your skills when it fits this request, then follow its steps. A skill never allows \
+         anything your rules or your other tools do not. Your skills, each with when to use it:{list}"
+    );
+    let schema = json!({"type": "object", "required": ["name"],
+        "properties": {"name": {"type": "string", "description": "The skill's name"}}});
+    let mut tool = Tool::new("use_skill", "Use a skill", Risk::Read, &about, schema, open);
+    // The person's own words, or Mercury's.
+    tool.outside = false;
+    Ok(vec![tool])
+}
+
+async fn open(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
+    let wanted = input["name"].as_str().unwrap_or("").trim().to_string();
+    ctx.edit(move |ctx, job, scope| {
+        for key in scope.agent.strings("skills") {
+            let Ok((spec, _)) = check_active(ctx, &key) else { continue };
+            let name = spec["name"].as_str().unwrap_or("");
+            if slug(name) != slug(&wanted) {
+                continue;
+            }
+            if !job.contains("usedSkills", name) {
+                job.push("usedSkills", name);
+                step(job, &format!("Used skill {name}"), "Skill");
+                ctx.save(job)?;
+            }
+            let text = spec["instructions"].as_str().unwrap_or("").to_string();
+            return Ok(ToolOutput { text, ..ToolOutput::default() });
+        }
+        Err(Error::new(422, "You have no switched-on skill with this name."))
+    })
+    .await
+}
+
 pub static MODULE: Module = Module {
     name: "skills",
+    tools: Some(tools),
     actions: &[Action {
         name: "skill.set",
         run: |ctx, data| {

@@ -26,7 +26,7 @@ pub enum Permission {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum Ability {
+pub(crate) enum Ability {
     Brain,
     Attachments,
     Artifacts,
@@ -580,12 +580,16 @@ struct Skill {
     name: Text<1, 80>,
     instructions: Text<1, 50000>,
     #[serde(default)]
+    when: Text<0, 300>,
+    #[serde(default)]
+    tools: Vec<Ability>,
+    #[serde(default)]
     scope: Scope,
 }
 
 fn save_skill(ctx: &Ctx, p: Skill) -> Result<Entry> {
     allow(ctx.admin || p.scope == Scope::Private)?;
-    let fields = json!({"name": p.name, "instructions": p.instructions});
+    let fields = json!({"name": p.name, "instructions": p.instructions, "when": p.when, "tools": p.tools});
     if p.id.is_empty() {
         let skill = ctx.create("skill", fields, p.scope.name())?;
         skills::toggle(ctx, &skill.id, true, false)?;
