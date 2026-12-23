@@ -1,5 +1,5 @@
-import {s,all,get,draw,action,lead} from './state.js'
-import {$,h,on,button,ib,selected,searchField,guard,segment} from './ui.js'
+import {s,all,get,draw,action,lead,mainThread} from './state.js'
+import {$,h,on,button,ib,selected,searchField,guard,segment,toast} from './ui.js'
 import {icon,face} from './icons.js'
 import {frame} from './shell.js'
 import {areas,known,pending,folderCount,readers,sourceCount,summary,relations,knowledgeLine,sourceIcons,mayReview} from './brain-data.js'
@@ -83,7 +83,7 @@ function slot(name,title,help,items){
   const add=button('Add it','brain-new',cmd,'btn')
   const hint=`<div class="vacant-row">
     <div>Nobody has written this yet.<p>${h(help)}</p></div>
-    ${add}${button(face('orbit',14)+'Draft it with Mercury','brain-new',cmd,'btn','disabled')}</div>`
+    ${add}${draftButton('Draft it with Mercury',name,title)}</div>`
   return `<section class="brain-slot"><div class="line"><h3>${h(title)}</h3>${own.length?ib('Plus','Add another','brain-new',cmd):''}</div>
     ${own.length?own.map(k=>button(`<b>${h(k.title)}</b><p>${h(k.text.slice(0,320))}</p>`,'knowledge',k.id,'slot-item')).join(''):hint}</section>`
 }
@@ -95,7 +95,7 @@ function area(name){
       <div class="fill"><h1>${name}</h1>
         <p>${h(spec.intro())}</p>
         <small>${items.length?items.length+' saved':'Nothing here yet'}</small>
-      </div>${button(face('orbit',14)+'Edit with Mercury','brain-new',name,'btn','disabled')}
+      </div>${draftButton('Edit with Mercury',name)}
     </div>
     <div class="area-content">
       <div>
@@ -105,8 +105,8 @@ function area(name){
       <aside>
         <div class="flex"><h4>Saved here</h4><small>${items.length}</small></div>
         ${items.length?items.map(knowledgeLine).join(''):'<small>Nothing saved yet.</small>'}
-        <div class="area-users"><div class="line"><h4>Who uses it</h4><span class="pill">Soon</span></div>
-          ${readers().filter(a=>!a.lead).map(a=>`<div class="flex">${face(a,26)}${h(a.name)}</div>`).join('')}
+        <div class="area-users"><div class="line"><h4>Who uses it</h4></div>
+          ${usedBy(name)}
         </div>
       </aside>
     </div></div>`
@@ -125,6 +125,28 @@ function directory(){
     ${segment(labels,type,'directory-filter','Relationship','directory-filters')}
     ${matches.length?matches.map(knowledgeLine).join(''):`<p class="upkeep-empty">${list.length?'No matching people.':'No one here yet. Add people in Sources › Company profile.'}</p>`}
     </div>`
+}
+// Drafting is real work for a model, so it is offered only with one and with something to read.
+function drafting(name){
+  const mercury=lead(),model=mercury&&(mainThread(mercury.id)?.model||mercury.model)
+  return Boolean(model&&model!=='Local tools'&&known(name).length)
+}
+const draftButton=(label,name,title='')=>
+  drafting(name)?button(face('orbit',14)+label,'brain-draft',name+'|'+title,'btn'):''
+on('brain-draft',async key=>{
+  const [area,slot]=key.split('|')
+  await action('brain.draft',{area,slot})
+  toast('Mercury is drafting it. It will wait in To review.')
+})
+// Counted from what runs really cite.
+function usedBy(name){
+  const here=new Set(all('knowledge').filter(k=>k.area===name).map(k=>k.id)),runs=new Map()
+  for(const job of all('job')){
+    if((job.citations||[]).some(c=>here.has(c.id)))runs.set(job.agent,(runs.get(job.agent)||0)+1)
+  }
+  return readers().filter(a=>runs.has(a.id))
+    .map(a=>`<div class="flex">${face(a,26)}<span class="fill">${h(a.name)}</span><small>${runs.get(a.id)} ${runs.get(a.id)===1?'run':'runs'}</small></div>`)
+    .join('')||'<small>No run has read anything from here yet.</small>'
 }
 on('directory-filter',key=>{s.filters.relation=key;draw()})
 document.addEventListener('input',event=>{

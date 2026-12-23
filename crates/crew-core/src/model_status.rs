@@ -5,8 +5,14 @@ use std::time::Duration;
 
 use agent_engine::registry::{Kind, ProviderView};
 use agent_engine::{ModelInfo, Window};
-use serde::Serialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::error::{Result, valid};
+use crate::fields::{Text, parse};
+use crate::module::{Action, Module};
+use crate::settings::{self, Group};
+use crate::{Ctx, agents};
 
 pub const OLLAMA: &str = "http://127.0.0.1:11434";
 /// Answers from saved sources without a model.
@@ -108,3 +114,76 @@ pub async fn check(models: &[String], base: &str) -> Value {
     });
     json!({"status": status, "enabled": true, "available": available, "missing": missing})
 }
+
+fn one(key: &str, value: &str) -> Map<String, Value> {
+    Map::from_iter([(key.to_string(), Value::from(value))])
+}
+
+fn available(ctx: &Ctx, model: &str) -> bool {
+    model != LOCAL && ctx.config.models().iter().any(|known| known == model)
+}
+
+/// What a new agent thinks with when it names no model.
+pub(crate) fn for_new_agents(ctx: &Ctx) -> Result<String> {
+    let shared = ctx.options.get("model").and_then(Value::as_str).unwrap_or(LOCAL);
+    if shared == LOCAL {
+        // A member who cannot set the workspace's default keeps their own answer.
+        let member = settings::member(ctx)?;
+        if let Some(own) = member["ownModel"].as_str().filter(|own| available(ctx, own)) {
+            return Ok(own.into());
+        }
+    }
+    Ok(shared.into())
+}
+
+/// The person chose `model`: agents hired from now on think with it, and nothing asks again.
+pub(crate) fn settle(ctx: &Ctx, model: &str) -> Result<()> {
+    if !available(ctx, model) {
+        return Ok(());
+    }
+    let mut kept = one("modelOffer", "yes");
+    if !ctx.admin {
+        kept.insert("ownModel".into(), model.into());
+    } else if ctx.options.get("model").and_then(Value::as_str).is_none_or(|held| held == LOCAL) {
+        // Only this key: setup may have changed the website in the same transaction, which a write of
+        // every option as it was read would put back.
+        let set = "UPDATE workspaces SET options=json_set(coalesce(nullif(options,''),'{}'),'$.model',?1) WHERE id=?2";
+        ctx.db.execute(set, [model, &ctx.wid])?;
+        ctx.touch()?;
+    }
+    // One write: a second one would start again from what was held before the first.
+    settings::update(ctx, Group::Member, kept, None)?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Offered {
+    model: Text<1, 240>,
+    yes: bool,
+}
+
+/// The answer to the one offer made when a first model is connected. A yes gives it to the person's
+/// agents that are still on Local tools. An agent with a model of its own is left alone.
+fn answer(ctx: &Ctx, p: Offered) -> Result<Value> {
+    valid(available(ctx, &p.model), "Select a configured model.")?;
+    if !p.yes {
+        settings::update(ctx, Group::Member, one("modelOffer", "no"), None)?;
+        return Ok(json!({"agents": []}));
+    }
+    let mut given = vec![];
+    for agent in ctx.all("agent")? {
+        if agent.owner == ctx.actor && !agent.has("archived") && agent.text("model") == LOCAL {
+            agents::change(ctx, &agent.id, agent.version, one("model", &p.model))?;
+            given.push(agent.id);
+        }
+    }
+    settle(ctx, &p.model)?;
+    Ok(json!({"agents": given}))
+}
+
+pub static MODULE: Module = Module {
+    name: "models",
+    actions: &[Action { name: "models.offer", run: |ctx, data| answer(ctx, parse(data)?) }],
+    ..Module::NONE
+};

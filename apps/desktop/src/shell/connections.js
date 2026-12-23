@@ -1,13 +1,13 @@
 import {s,all,get,action,navigate,refresh,path} from './state.js'
 import {api} from './api.js'
 import {icon} from './icons.js'
-import {$,h,button,on,fire,field,area,footer,disabled,dialog,confirmAction,menu,row,guard,rev} from './ui.js'
+import {$,h,button,on,fire,field,area,footer,dialog,confirmAction,menu,row,guard,rev} from './ui.js'
 import {localTools} from './local-tools.js'
 import {block,setting,open,muted} from './settings-ui.js'
 import {appDirectory} from './directory.js'
 
-const methods=['None','An API key','A bearer token','OAuth client credentials']
-const disconnected='Only agents that need no sign-in can be added. Do not enter a secret.'
+// Only the ways to sign in that are built.
+const methods={'None':'','An API key':'apiKey','A bearer token':'bearer'}
 
 export function billing(){
   return block('Plan',setting('Local workspace','No billing account or subscription is linked.',muted('Disconnected'))+
@@ -18,7 +18,7 @@ export function billing(){
 export function connected(){
   const outside=all('outside')
   return block('Outside agents',(outside.length?outside.map(a=>setting(a.name,a.operator||a.url,open('Open','outside',a.id))).join(''):
-    setting('No outside agents yet','These agents run on other servers. Add one by its public Agent Card address. Only servers enabled for this copy of Mercury can be reached.')),'',button(icon('Cloud',15)+' Connect your agents','outside-form','','quiet'))+
+    setting('No outside agents yet','These agents run on other servers. Add one by its Agent Card address. Mercury asks before it talks to a new address.')),'',button(icon('Cloud',15)+' Connect your agents','outside-form','','quiet'))+
     block('Access code',setting('Agent access code','Approving requests to join needs an online account, which Mercury does not have.',muted('Unavailable')))+
     block('Your AI apps',setting('Connect your AI app','Claude Desktop, ChatGPT and Codex cannot be given access to your rooms yet.',muted('Disconnected'),'','Plus'))
 }
@@ -58,7 +58,7 @@ on('outside-setup',()=>{
   window.addEventListener('hashchange',show,{once:true})
 })
 on('outside-form',()=>{
-  const form=dialog('Add an outside agent',`<p class="dialog-hint">Add an agent that runs on another server. Paste its public Agent Card address. Each connection stays private to this workspace identity.</p>
+  const form=dialog('Add an outside agent',`<p class="dialog-hint">Add an agent that runs on another server. Paste its Agent Card address. Nothing is contacted until you say yes.</p>
     ${field('url','Agent Card address','','placeholder="https://" type="url" required autofocus maxlength="2048" autocomplete="off" aria-describedby="card-address-help"')}
     <small id="card-address-help">Usually ends in /.well-known/agent-card.json</small>
     ${field('operator','Who runs it','','maxlength="100"')}
@@ -67,30 +67,45 @@ on('outside-form',()=>{
     <div class="field"><span id="sign-in-label">How it signs you in</span>
       ${button('<span id="sign-in-value">None</span>'+icon('ChevronDown',13),'outside-methods','','method-choice','aria-labelledby="sign-in-label sign-in-value" aria-haspopup="menu" aria-expanded="false" aria-describedby="sign-in-help"')}</div>
     <div class="auth-method"></div>
-    ${footer('Add agent','Cancel','disabled')}`,{
-      cls:'outside-form',width:450,submit:async data=>{
-        if(data.signIn!=='None')return false
-        await api(path()+'/outside',{url:data.url,operator:data.operator})
-        await refresh()
-      }
+    ${footer('Continue','Cancel','disabled')}`,{
+      cls:'outside-form',width:450,submit:data=>mayTalk(data)
     })
   function update(){
     const auth=form.elements.signIn.value
-    const creds=auth!=='None'
     $('#sign-in-value',form).textContent=auth
-    $('.auth-method',form).innerHTML=creds?`<small id="sign-in-help">${disconnected}</small>`:
-      '<small id="sign-in-help">Only enabled origins with no sign-in are available. No conversation history is shared.</small>'
-    $('[type=submit]',form).disabled=creds||!form.elements.url.value.trim()
+    $('.auth-method',form).innerHTML=methods[auth]?
+      field('key','Key','','type="password" required maxlength="4096" autocomplete="off" aria-describedby="sign-in-help"')+
+      '<small id="sign-in-help">It is kept in your Keychain and sent only to this address, with your messages.</small>':
+      '<small id="sign-in-help">No key is sent. No conversation history is shared.</small>'
+    check()
   }
-  form.oninput=e=>{
-    if(e.target.name==='signIn')update()
-    else $('[type=submit]',form).disabled=form.elements.signIn.value!=='None'||!form.elements.url.value.trim()
-  }
+  const check=()=>{$('[type=submit]',form).disabled=!form.elements.url.value.trim()||Boolean(form.elements.key&&!form.elements.key.value.trim())}
+  form.oninput=e=>e.target.name==='signIn'?update():check()
   update()
 })
+// The first card: nothing is asked of the other server before this yes.
+function mayTalk({url,operator,signIn,key}){
+  const card={url,operator,allow:true}
+  confirmAction('Let Mercury talk to '+new URL(url).host+'?',
+    'Mercury reads the description that '+url+' publishes. Nothing of yours is sent. You see it before the agent is added.',
+    'Yes, ask it',async()=>add(await api(path()+'/outside-look',card),{...card,method:methods[signIn],key:key||''}))
+  return false
+}
+// The second: what the other side says about itself, in its own words.
+function add(about,card){
+  dialog('Add '+about.name+'?',`<p class="dialog-hint">${h(about.description||'It gives no description of itself.')}</p>
+    <small>That is what it says about itself. Messages you write for it go to ${h(about.endpoint)}.</small>
+    ${about.wants.length&&!card.method?'<p>It asks for a key. Cancel, then choose how to sign in.</p>':''}
+    ${footer('Add agent','Cancel',about.wants.length&&!card.method?'disabled':'')}`,{
+    submit:async()=>{
+      await api(path()+'/outside',card)
+      await refresh()
+    }
+  })
+}
 on('outside-methods',(_,el)=>{
   const value=el.form.elements.signIn.value
-  const popup=menu(el,methods.map(name=>button(`<span>${h(name)}</span>${name===value?icon('Check',15):''}`,
+  const popup=menu(el,Object.keys(methods).map(name=>button(`<span>${h(name)}</span>${name===value?icon('Check',15):''}`,
     'outside-method',name,'menu-item',`role="menuitemradio" aria-checked="${name===value}"`)).join(''),
     {width:el.offsetWidth,label:'How it signs you in'})
   $('[aria-checked=true]',popup).focus()

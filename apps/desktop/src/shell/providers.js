@@ -2,6 +2,7 @@ import {s,draw} from './state.js'
 import {api} from './api.js'
 import {findModels} from './models.js'
 import {limitLines} from './model-card.js'
+import {modelOffer} from './model-offer.js'
 import {$,h,button,on,dialog,footer,toast,guard} from './ui.js'
 import {icon} from './icons.js'
 import {block,setting,open,muted} from './settings-ui.js'
@@ -61,7 +62,7 @@ export function plans(){
   const waiting=text=>`<p class="dialog-hint" role="status">${h(text)}</p>`
   const lock=setup?.onDeviceOnly?line('“Only use models on this computer” is on. Programs and keys below are not used while it is.'):''
   const models=(s.session.capabilities.models||[]).filter(m=>m!=='Local tools')
-  return failure+lock+
+  return failure+lock+modelOffer()+
     block('Your plans',programs?programs.map(programRow).join(''):waiting('Looking for programs on this Mac…'),
       'their own programs on this Mac',open('Check again','check-programs'),'provider-list')+
     block('Your API keys',setup?setup.keys.map(k=>keyRow(k.name,k.kind,k.saved,'No key saved')).join('')+

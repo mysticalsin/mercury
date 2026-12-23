@@ -12,7 +12,7 @@ use crate::error::{Error, Result, allow, require, valid};
 use crate::fields::{Edit, Id, Line, List, Target, Text, Version, parse};
 use crate::module::{Action, Module};
 use crate::store::{Ctx, now};
-use crate::{history, jobs, schedules, settings, sites, skills};
+use crate::{history, jobs, model_status, schedules, settings, sites, skills};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Permission {
@@ -254,7 +254,7 @@ fn make(ctx: &Ctx, mut spec: Hire, lead: bool, template: Option<&Specialist>) ->
         spec.effort = Some(parse(option(ctx, "effort", "Auto").into())?);
     }
     if spec.model.is_empty() {
-        spec.model = Line::new(option(ctx, "model", "Local tools"));
+        spec.model = Line::new(&model_status::for_new_agents(ctx)?);
     }
     if let Some(template) = template {
         spec.template = Line::new(&template.name);

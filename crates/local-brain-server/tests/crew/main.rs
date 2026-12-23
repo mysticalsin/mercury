@@ -22,6 +22,7 @@ mod identity;
 mod launch;
 mod local_sessions;
 mod model_setup;
+mod outside_added;
 mod money;
 mod policy;
 mod refusals;

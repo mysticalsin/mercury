@@ -113,7 +113,7 @@ it("the menu groups models by where they run and who pays, and greys a used-up p
   expect(model("Claude Code · sonnet").title).toContain("Weekly limit: 40% left");
   expect(model("Codex · gpt")).toBeDisabled();
   expect(model("Codex · gpt")).toHaveTextContent("Returns");
-  within(dialog()).getByRole("button", { name: "Models and keys" });
+  within(dialog()).getByRole("button", { name: "Add a model" });
   // The thinking depth of this chat sits under the chosen model, when the model has it.
   expect(within(dialog()).queryByRole("group", { name: "Thinking depth for this chat" })).toBeNull();
   fireEvent.click(model("Anthropic · opus"));

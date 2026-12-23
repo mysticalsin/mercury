@@ -48,6 +48,7 @@ pub fn routes() -> Router<CrewState> {
         .route("/api/w/{wid}/storage", get(storage_usage))
         .route("/api/w/{wid}/export", get(export_workspace))
         .route("/api/w/{wid}/outside", post(add_outside))
+        .route("/api/w/{wid}/outside-look", post(look_outside))
         .route("/api/w/{wid}/outside/{key}", post(ask_outside))
 }
 
@@ -398,15 +399,60 @@ async fn export_workspace(State(state): State<CrewState>, Path(wid): Path<String
     state.view(wid, export).await
 }
 
+/// What the server at an address says about itself, read after the person said yes to asking it.
+async fn look_outside(State(state): State<CrewState>, Path(wid): Path<String>, Body(p): Body<Card>) -> Reply {
+    state.view(wid, |_| Ok(())).await?;
+    if p.allow {
+        let url = json!(&*p.url);
+        let act = Act { kind: "web read", destination: &p.url, arguments: Some(&url), ..Act::default() };
+        let act = Act { decision: "allowed by you", outcome: "started", ..act };
+        state.store.write(|db| actions::append(db, &state.actor, &act))?;
+    }
+    let about = outside::look(&state.store.config, &p).await?;
+    Ok(Json(json!({
+        "name": about.name, "description": about.description, "endpoint": about.endpoint, "wants": about.wants,
+    })))
+}
+
 async fn add_outside(State(state): State<CrewState>, Path(wid): Path<String>, Body(p): Body<Card>) -> Reply {
-    state.view(wid.clone(), |_| Ok(())).await?;
-    let card = outside::load_card(&state.store.config, &p).await?;
+    let folder = state.view(wid.clone(), |ctx| Ok(data_folder(ctx))).await?;
+    let mut card = outside::load_card(&state.store.config, &p).await?;
+    let mut sealed = None;
+    if card.get("method").is_some() {
+        let (field, key) = outside::seal(&folder, &p.key, card["endpoint"].as_str().unwrap_or(""))?;
+        card["keyField"] = field.as_str().into();
+        card["key"] = key.as_str().into();
+        sealed = Some((field, key));
+    }
     let connect = move |ctx: &Ctx| {
         let known = ctx.all("outside")?.iter().any(|agent| agent.text("url") == &*p.url);
         valid(!known, "Already connected.")?;
-        Ok(Json(ctx.create("outside", card, "private")?.view()))
+        // The yes is recorded in the same write that makes it count.
+        let endpoint = card["endpoint"].as_str().unwrap_or("").to_string();
+        let name = card["name"].as_str().unwrap_or("").to_string();
+        let act = Act { kind: "setting", agent: &name, destination: &endpoint, ..Act::default() };
+        let act = Act { decision: "allowed by you", outcome: "may be sent messages", ..act };
+        actions::append(ctx.db, ctx.actor, &act)?;
+        let mut view = ctx.create("outside", card, "private")?.view();
+        if let Some(view) = view.as_object_mut() {
+            view.shift_remove("key");
+            view.shift_remove("keyField");
+        }
+        Ok(Json(view))
     };
-    state.edit(wid, connect).await
+    let added = state.edit(wid, connect).await;
+    if added.is_err()
+        && let Some((field, key)) = sealed
+    {
+        outside::forget(&field, &key);
+    }
+    added
+}
+
+/// Where the database is, which is where a sealed key belongs to.
+fn data_folder(ctx: &Ctx) -> std::path::PathBuf {
+    let database = std::path::Path::new(ctx.db.path().unwrap_or_default());
+    database.parent().map(std::path::Path::to_path_buf).unwrap_or_default()
 }
 
 async fn ask_outside(
@@ -415,14 +461,16 @@ async fn ask_outside(
     Body(p): Body<Message>,
 ) -> Reply {
     let id = key.clone();
-    let agent = state.view(wid.clone(), move |ctx| ctx.own(&id, "outside")).await?;
+    let (agent, folder) =
+        state.view(wid.clone(), move |ctx| Ok((ctx.own(&id, "outside")?, data_folder(ctx)))).await?;
+    let access = outside::access(&folder, &agent.view())?;
     let (store, actor) = (state.store.clone(), state.actor.clone());
     let (endpoint, name) = (agent.text("endpoint").to_string(), agent.text("name").to_string());
     let words = json!(&*p.prompt);
     let act = Act { kind: "send", agent: &name, destination: &endpoint, ..Act::default() };
     let note = |act: Act| store.write(|db| actions::append(db, &actor, &act));
     let mut left = false;
-    let result = outside::ask(&state.store.config, &endpoint, &p, || {
+    let result = outside::ask(&state.store.config, &endpoint, &p, &access, || {
         note(Act { arguments: Some(&words), decision: "asked by you", outcome: "started", ..act })?;
         left = true;
         Ok(())
