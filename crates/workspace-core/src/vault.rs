@@ -995,6 +995,12 @@ pub(crate) fn due_date(due: &str) -> Option<chrono::NaiveDate> {
     chrono::NaiveDate::parse_from_str(due.get(..10)?, "%Y-%m-%d").ok()
 }
 
+/// Whether an automation, Ask, an assistant or an agent wrote this task. What a person typed is
+/// theirs to tell.
+fn by_a_program(task: &TaskItem) -> bool {
+    task.orb.is_some() || task.source.as_deref() == Some("Ask") || task.tags.iter().any(|tag| tag == "mcp" || tag == "agent")
+}
+
 /// The titles of locked notes, looked for as whole words. A note locked by an earlier version
 /// still has its title to read. Of the others there are only marks, see [`crate::lock`].
 struct Titles {
@@ -1067,11 +1073,11 @@ impl Titles {
 
     fn are_in(&self, task: &TaskItem) -> bool {
         let texts = [&task.title, &task.body, &task.path].into_iter().chain(&task.source);
-        task.orb.is_some() && texts.into_iter().any(|text| self.hidden(text).is_some())
+        by_a_program(task) && texts.into_iter().any(|text| self.hidden(text).is_some())
     }
 
     fn hide_in(&self, task: &mut TaskItem) {
-        if task.orb.is_some() {
+        if by_a_program(task) {
             let texts = [&mut task.title, &mut task.body, &mut task.path].into_iter().chain(&mut task.source);
             texts.for_each(|text| self.hide(text));
         }
@@ -1808,6 +1814,13 @@ pub(crate) mod tests {
         };
         assert!(named(&vault) > 10);
         assert_eq!(named(&outside), 0);
+        // So are the tasks that Ask, an assistant and an agent make.
+        for (source, tag) in [(Some("Ask"), None), (None, Some("mcp")), (None, Some("agent"))] {
+            let made = TaskEdit { title: Some("Answer the Salary letter".into()), source: source.map(Into::into), tags: tag.map(|t| vec![t.into()]), ..Default::default() };
+            let id = vault.save_task(made).unwrap().id;
+            assert_eq!(outside.task(&id).unwrap().title, "Answer the a locked note", "{source:?} {tag:?}");
+            vault.delete_task(&id).unwrap();
+        }
         assert!(vault.task(&made.id).unwrap().title.contains("Salary letter"), "the file keeps its words");
     }
 }

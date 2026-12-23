@@ -239,6 +239,8 @@ struct Notes {
     vault: String,
     all: HashSet<String>,
     locked: HashSet<String>,
+    /// Whether a note that is locked now had this id before the lock.
+    formerly: Box<dyn Fn(&str) -> bool + Send>,
 }
 
 /// The notes of the open vault, read once and only when a run needs them.
@@ -257,8 +259,9 @@ impl<'a> Locks<'a> {
             let vault = self.config.open_vault()?;
             let notes = vault.load_notes();
             let locked = notes.iter().filter(|note| note.locked).map(|note| note.id.clone()).collect();
+            let formerly = vault.formerly(notes.iter().filter(|note| note.locked));
             let all = notes.into_iter().map(|note| note.id).collect();
-            Some(Notes { vault: vault_id(vault.root()), all, locked })
+            Some(Notes { vault: vault_id(vault.root()), all, locked, formerly })
         };
         self.read.get_or_init(read).as_ref()
     }
@@ -270,7 +273,7 @@ impl<'a> Locks<'a> {
         if job.get("vault").and_then(Value::as_str).is_some_and(|vault| vault != open.vault) {
             return None;
         }
-        Some(notes.iter().filter_map(Value::as_str).any(|id| open.locked.contains(id)))
+        Some(notes.iter().filter_map(Value::as_str).any(|id| open.locked.contains(id) || (open.formerly)(id)))
     }
 
     /// Why the words of `job` are not to be shown. A run from a backup is shown only when every note
@@ -461,6 +464,8 @@ fn notes(vault: &WorkspaceVault, read: bool, write: bool) -> Vec<Tool> {
                 title: Some(text(input, "title")?),
                 body: some("details"),
                 due: some("due"),
+                // Says who wrote it, so that a title of a locked note in it is kept from assistants.
+                tags: Some(vec!["agent".into()]),
                 ..TaskEdit::default()
             };
             Ok((format!("Added the task {}.", vault.save_task(edit).map_err(wrong)?.title), vec![]))

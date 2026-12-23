@@ -577,6 +577,40 @@ fn locking_a_note_takes_its_quotes_out_of_results_exports_and_the_database() {
 }
 
 #[test]
+fn a_run_stays_hidden_when_the_lock_gives_its_note_another_id() {
+    let (c, vault) = with_notes(OWNER);
+    // A file from another program carries no id, so a lock gives it one.
+    std::fs::write(vault.root().join("Notes/Pond.md"), "Plant the lilies in May.\n").unwrap();
+    vault.sync_index().unwrap();
+    let pond = vault.load_notes().into_iter().find(|n| n.title == "Pond").unwrap();
+    let read = vec![uses(&[("read_note", json!({"id": pond.id}))]), Reply::Text("QUOTE lilies in May.")];
+    let done = run_with(&c, "When do I plant them?", json!({}), read);
+    assert!(export(&c).contains("QUOTE lilies in May."));
+    let locked = vault.lock_note(&pond.id, "a long passphrase").unwrap();
+    assert_ne!(locked.id, pond.id);
+    assert!(!shown(&c, &done).contains("QUOTE"), "{}", shown(&c, &done));
+    crew_core::note_locks_changed(&c.store).unwrap();
+    assert!(archive(&c).is_none(), "an export made before the lock is still offered");
+    assert!(!export(&c).contains("QUOTE"));
+    vault.unlock_note(&locked.id, "a long passphrase", true).unwrap();
+    crew_core::note_locks_changed(&c.store).unwrap();
+    assert!(shown(&c, &done).contains("QUOTE lilies in May."));
+}
+
+#[test]
+fn a_task_an_agent_made_does_not_name_a_locked_note_to_assistants() {
+    let (c, vault) = with_notes(OWNER);
+    let garden = vault.load_notes().remove(0);
+    let replies = vec![uses(&[("add_task", json!({"title": "Water the Garden"}))]), Reply::Text("Added.")];
+    let asked = run_with(&c, "Remind me", json!({}), replies);
+    c.respond(&asked, "approve", json!({})).unwrap();
+    c.settle(&asked);
+    vault.lock_note(&garden.id, "a long passphrase").unwrap();
+    assert_eq!(vault.for_assistants().load_tasks()[0].title, "Water the a locked note");
+    assert_eq!(vault.load_tasks()[0].title, "Water the Garden");
+}
+
+#[test]
 fn a_restored_run_stays_hidden_until_its_notes_can_be_checked() {
     let (c, vault, notebook) = with_notebook(OWNER);
     let garden = vault.load_notes().remove(0);
