@@ -90,7 +90,7 @@ impl Model {
         if info["dtype"] != "F32" || width == 0 || Some(data.len()) != count.checked_mul(width).and_then(|n| n.checked_mul(4)) {
             return Err(broken());
         }
-        let rows = data.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let rows = data.as_chunks::<4>().0.iter().map(|&b| f32::from_le_bytes(b)).collect();
 
         let tokenizer: serde_json::Value = serde_json::from_slice(tokenizer).map_err(|_| broken())?;
         let vocab: HashMap<String, u32> = serde_json::from_value(tokenizer["model"]["vocab"].clone()).map_err(|_| broken())?;

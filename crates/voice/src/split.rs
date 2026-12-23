@@ -85,11 +85,11 @@ impl Splitter {
         let mut out = vec![];
         self.rest.extend_from_slice(samples);
         let rest = std::mem::take(&mut self.rest);
-        let mut frames = rest.chunks_exact(FRAME);
-        for frame in &mut frames {
+        let (frames, remainder) = rest.as_chunks::<FRAME>();
+        for frame in frames {
             out.extend(self.frame(frame));
         }
-        self.rest = frames.remainder().to_vec();
+        self.rest = remainder.to_vec();
         out
     }
 

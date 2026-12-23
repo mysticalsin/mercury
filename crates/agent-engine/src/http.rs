@@ -128,6 +128,7 @@ impl Http {
         Ok(self.json(request).await?)
     }
 
+    #[allow(clippy::result_large_err)]
     async fn json(&self, request: RequestBuilder) -> Result<Value, Failure> {
         let mut response = self.send(request).await?;
         let mut bytes = Vec::new();
@@ -145,6 +146,7 @@ impl Http {
         EngineError::Unreachable { provider: self.provider.clone() }
     }
 
+    #[allow(clippy::result_large_err)]
     async fn send(&self, request: RequestBuilder) -> Result<Response, Failure> {
         let response = request.headers(self.headers.clone()).send().await.map_err(|error| {
             // The provider may still be working on a request it received, and would charge for both.
@@ -157,6 +159,7 @@ impl Http {
 
     /// Opens a stream. Only a failed connection, a rate limit or a server failure is tried again,
     /// and only here, before the first byte of an answer.
+    #[allow(clippy::result_large_err)]
     pub async fn stream(
         &self,
         path: &str,
