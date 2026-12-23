@@ -223,6 +223,8 @@ pub fn remove(ctx: &Ctx, p: Removal) -> Result<()> {
     stop_work(&departing)?;
     pass_rooms(&departing, &taker)?;
     workspaces::remove_member(ctx, &address)?;
+    // What they invited others to would outlast their own access.
+    ctx.db.execute("DELETE FROM invitations WHERE workspace=? AND inviter=?", params![ctx.wid, address])?;
     account_removal::pass_schedules(ctx.db, ctx.config, &address, Some((&ctx.wid, &taker)), SCHEDULE_REASON)?;
     pass_entries(ctx, &address, &taker)?;
     ctx.db.execute("INSERT OR REPLACE INTO departures VALUES(?,?,?)", params![ctx.wid, address, now()])?;

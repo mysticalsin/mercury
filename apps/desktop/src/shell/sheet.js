@@ -35,6 +35,14 @@ export function writeCsv(rows,separator=',') {
 export const column=i=>(i>=26?column(Math.floor(i/26)-1):'')+String.fromCharCode(65+i%26)
 const columnIndex=letters=>[...letters.toUpperCase()].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0)-1
 const NUMBER=/^\s*-?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?\s*$/
+// Money, percent and groups of three, as a bank or a spreadsheet writes them. 1200,50 stays text.
+const WRITTEN=/^\s*(-?)[$€£]?([1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)(%?)\s*$/
+function read(text) {
+  if(NUMBER.test(text))return Number(text)
+  const [,minus,digits,percent]=WRITTEN.exec(text)||[]
+  if(!digits)return null
+  return Number(minus+digits.replaceAll(',',''))/(percent?100:1)
+}
 const TOKEN=/(\s+)|"((?:[^"]|"")*)"|(#REF!)|(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\.\d+)|(\$?[A-Za-z]{1,3}\$?\d+)(?![A-Za-z\d_])|([A-Za-z_][A-Za-z\d_]*)|(<>|<=|>=|[-+*/()=<>,;:])|([\s\S])/g
 
 class Problem {
@@ -128,13 +136,13 @@ function parse(source) {
   return {tree,refs}
 }
 
-const literal=source=>source===''?null:source.startsWith("'")?source.slice(1):NUMBER.test(source)?Number(source):source
+const literal=source=>source===''?null:source.startsWith("'")?source.slice(1):read(source)??source
 const numeric=value=>{
   if(value instanceof Problem)throw value
   if(value===null)return 0
   if(typeof value==='boolean')return Number(value)
   if(typeof value==='number')return value
-  return NUMBER.test(value)?Number(value):fail(NOT_NUMBER)
+  return read(value)??fail(NOT_NUMBER)
 }
 function run(node,get,known) {
   const one=child=>run(child,get,known)
@@ -180,6 +188,10 @@ function run(node,get,known) {
     return Math.sign(value)*Math.round(Math.abs(value)*scale*(1+Number.EPSILON))/scale
   }
   let total=0,count=0,low=Infinity,high=-Infinity
+  // Text with digits in it may have been meant as a number, so the person is told it did not count.
+  const skip=(value,r,c)=>{
+    if(name!=='COUNT'&&typeof value==='string'&&/\d/.test(value))known.left.add(r+':'+c)
+  }
   const add=n=>{
     total+=n
     count++
@@ -188,7 +200,7 @@ function run(node,get,known) {
   }
   // A formula that is one range carries on from a shorter one that starts at the same place, so a
   // running total does not add the whole column up again on every row.
-  const spot=args.length===1&&args[0].op==='range'?args[0].top+':'+args[0].left+':'+args[0].right:''
+  const spot=args.length===1&&args[0].op==='range'?(name==='COUNT'?'#':'')+args[0].top+':'+args[0].left+':'+args[0].right:''
   let first=args[0]?.top
   const before=known.totals.get(spot)
   if(before&&before.bottom<=args[0].bottom){
@@ -203,11 +215,13 @@ function run(node,get,known) {
         const value=get(r,c)
         if(value instanceof Problem)throw value
         if(typeof value==='number')add(value)
+        else skip(value,r,c)
       }
       if(spot)known.totals.set(spot,{bottom:last,total,count,low,high})
     }else if(arg.op==='ref'){
       const value=scalar(arg)
       if(typeof value==='number')add(value)
+      else skip(value,arg.row,arg.col)
     }else add(numeric(one(arg)))
   }
   if(name==='SUM')return total
@@ -216,13 +230,17 @@ function run(node,get,known) {
   return count?(name==='MIN'?low:high):0
 }
 
-/** Every formula worked out: a map from `row:col` to its value or its Problem. */
+/**
+ * Every formula worked out: a map from `row:col` to its value or its Problem. Its `left` holds the
+ * cells that a total passed over.
+ */
 export function compute(rows) {
   const done=new Map(),parsed=new Map(),busy=new Set(),formulas=[]
   const height=rows.length,width=Math.max(0,...rows.map(cells=>cells.length))
   // Per column, the rows with a formula and how many of those, from the top, are worked out.
   const lines=Array.from({length:width},()=>[]),ready=Array(width).fill(0)
-  const known={height,totals:new Map()}
+  const known={height,totals:new Map(),left:new Set()}
+  done.left=known.left
   rows.forEach((cells,r)=>cells.forEach((source,c)=>{
     if(source.startsWith('=')){
       formulas.push([r,c])
@@ -287,13 +305,20 @@ export function compute(rows) {
 }
 const show=value=>value instanceof Problem?value.message:typeof value==='number'?String(Number(value.toPrecision(12))):
   typeof value==='boolean'?String(value).toUpperCase():value??''
+/** The quiet line under a table, or nothing. */
+function leftOut({left}) {
+  if(!left.size)return ''
+  const places=[...left].map(key=>key.split(':').map(Number)).sort(([a,b],[c,d])=>a-c||b-d)
+  const names=places.slice(0,5).map(([r,c])=>column(c)+(r+1)).join(', ')+(left.size>5?' and '+(left.size-5)+' more':'')
+  return (left.size===1?'1 cell was left out: ':left.size+' cells were left out: ')+names
+}
 /** What each cell shows: a formula's result, anything else as it was typed. */
 export function shown(rows,results=compute(rows)) {
   return rows.map((cells,r)=>cells.map((source,c)=>source.startsWith('=')?show(results.get(r+':'+c)):
     source.startsWith("'")?source.slice(1):source))
 }
 // Text that starts like a formula is marked as text, so a spreadsheet does not run it.
-const guarded=value=>/^[=+\-@\t\r]/.test(value)&&!NUMBER.test(value)?"'"+value:value
+const guarded=value=>/^[=+\-@\t\r]/.test(value)&&read(value)===null?"'"+value:value
 /** The values, for another program. No formula leaves. */
 export const exportRows=rows=>shown(rows).map(cells=>cells.map(guarded))
 /** A cell from a file or another program is words, never a formula. */
@@ -374,8 +399,8 @@ function tableHtml(rows,values,look,editing) {
 }
 /** A table that is only read. */
 export function readTable(text,look) {
-  const rows=padded(parseCsv(text),1,1)
-  return `<div class="sheet-view">${tableHtml(rows,shown(rows),{widths:look?.widths||[],heading:!!look?.heading},false)}</div>`
+  const rows=padded(parseCsv(text),1,1),results=compute(rows)
+  return `<div class="sheet-view">${tableHtml(rows,shown(rows,results),{widths:look?.widths||[],heading:!!look?.heading},false)}</div><small class="sheet-left">${h(leftOut(results))}</small>`
 }
 
 let current=null
@@ -410,7 +435,8 @@ export function createSheet(text,look,options={}) {
       <label class="check"><input type="checkbox" class="sheet-heading" ${heading?'checked':''}>Heading row</label>
       <div class="fill"></div><small>Start a cell with = to calculate: SUM, AVERAGE, MIN, MAX, COUNT, ROUND, IF.</small></div>
       <div class="sheet-bar flex"><b class="sheet-name"></b><span class="sheet-source clip"></span><span class="sheet-problem" role="status"></span></div>
-      <div class="sheet-view" tabindex="0" role="grid" aria-label="Table">${tableHtml(rows,values,{widths,heading},true)}</div>`
+      <div class="sheet-view" tabindex="0" role="grid" aria-label="Table">${tableHtml(rows,values,{widths,heading},true)}</div>
+      <small class="sheet-left" role="status">${h(leftOut(results))}</small>`
     mark()
   }
   function refresh() {
@@ -422,6 +448,7 @@ export function createSheet(text,look,options={}) {
       }
     }))
     values=next
+    $('.sheet-left',root).textContent=leftOut(results)
     mark()
   }
   const block=()=>({top:Math.min(at.r,anchor.r),bottom:Math.max(at.r,anchor.r),left:Math.min(at.c,anchor.c),right:Math.max(at.c,anchor.c)})

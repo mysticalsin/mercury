@@ -7,6 +7,7 @@ use agent_engine::registry::{Kind, ProviderView};
 use agent_engine::{EngineError, ProviderInput, Registry};
 use axum::Router;
 use axum::extract::State;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Json;
 use crew_core::actions::{self, Act};
@@ -14,7 +15,7 @@ use crew_core::{Error, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Body, CrewState, Refusal, Reply};
+use super::{Body, CrewState, Refusal, Reply, identity};
 
 pub fn routes() -> Router<CrewState> {
     Router::new()
@@ -136,7 +137,11 @@ struct Key {
     unchecked: bool,
 }
 
-async fn save_key(State(state): State<CrewState>, Body(p): Body<Key>) -> Reply {
+async fn save_key(
+    State(state): State<CrewState>,
+    due: crate::Due,
+    Body(p): Body<Key>,
+) -> std::result::Result<Response, Refusal> {
     let registry = registry(&state).await?;
     let custom = p.kind == Kind::Custom;
     if !custom && !Kind::KEYED.contains(&p.kind) {
@@ -159,16 +164,34 @@ async fn save_key(State(state): State<CrewState>, Body(p): Body<Key>) -> Reply {
         if custom { view.id == p.id } else { view.kind == p.kind && ::guard::secrets::same_origin(&view.endpoint, &address) }
     });
     let typed = (!key.is_empty()).then(|| key.to_string());
+    // A first key needs no proof.
+    if due.is_some()
+        && let Some(reason) =
+            known.as_ref().and_then(|view| identity::key_change(view, Some(&address), typed.as_deref()))
+    {
+        return Ok(identity::refusal(reason));
+    }
+    // A blank key keeps the saved one, which is only ever sent to the very address it was saved with.
+    let blank = known.as_ref().filter(|view| view.has_key && typed.is_none());
+    let same = blank.filter(|view| view.endpoint.trim_end_matches('/') == address);
     if !p.unchecked {
         allowed(&registry, &address)?;
         record(&state, "web read", address.clone(), "Asked for the list of models to check a key".into()).await?;
-        match registry.probe(p.kind, &address, typed.clone()).await {
+        let checked = match same {
+            Some(view) => registry.test(&view.id).await,
+            None => registry.probe(p.kind, &address, typed.clone()).await,
+        };
+        match checked {
             Ok(()) => {}
+            Err(EngineError::Auth { .. }) if blank.is_some() && same.is_none() => {
+                let why = "This address asks for a key. The saved one stays with its own address, so paste it again.";
+                return Err(refused(why));
+            }
             Err(EngineError::Auth { .. }) => {
                 return Err(refused("The provider did not accept this key. Check it and paste it again."));
             }
             Err(error @ EngineError::Unreachable { .. }) => {
-                return Ok(Json(json!({ "saved": false, "offline": true, "detail": error.to_string() })));
+                return Ok(Json(json!({ "saved": false, "offline": true, "detail": error.to_string() })).into_response());
             }
             Err(error) => return Err(refused(error.to_string())),
         }
@@ -186,7 +209,7 @@ async fn save_key(State(state): State<CrewState>, Body(p): Body<Key>) -> Reply {
         confirm: None,
     };
     let view = registry.save(input).await.map_err(refused)?;
-    Ok(Json(json!({ "saved": true, "id": view.id, "checked": !p.unchecked })))
+    Ok(Json(json!({ "saved": true, "id": view.id, "checked": !p.unchecked })).into_response())
 }
 
 #[derive(Deserialize)]
@@ -213,11 +236,18 @@ async fn test(State(state): State<CrewState>, Body(p): Body<Saved>) -> Reply {
 }
 
 /// Forgets a key or stops using a program. A program stays signed in.
-async fn remove(State(state): State<CrewState>, Body(p): Body<Saved>) -> Reply {
+async fn remove(
+    State(state): State<CrewState>,
+    due: crate::Due,
+    Body(p): Body<Saved>,
+) -> std::result::Result<Response, Refusal> {
     let registry = registry(&state).await?;
     let view = found(&registry, &p.id)?;
+    if due.is_some() && view.has_key {
+        return Ok(identity::refusal("remove a stored key"));
+    }
     let what = if view.kind.program().is_some() { "no longer used" } else { "and its key removed" };
     record(&state, "setting", view.endpoint.clone(), format!("{} {what}", view.name)).await?;
     registry.remove(&p.id).map_err(refused)?;
-    Ok(Json(json!({})))
+    Ok(Json(json!({})).into_response())
 }

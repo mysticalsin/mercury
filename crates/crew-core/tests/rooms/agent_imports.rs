@@ -88,3 +88,24 @@ fn an_import_keeps_what_it_left_out_and_the_apps_it_used() {
     assert_eq!((saved.text("when"), saved.strings("tools")), ("Before a long walk.", vec!["Drafts".to_string()]));
     run.fails(422, OWNER, "agent.import", json!({"roles": [role(json!({"apps": ["Nowhere"]}))]}));
 }
+
+#[test]
+fn hidden_characters_never_reach_an_imported_agent_or_skill() {
+    let run = Run::new();
+    // Tag characters, a direction mark and a zero width space, then an emoji family and a flag.
+    let hidden = "\u{e0073}\u{e0065}\u{202e}\u{200b}";
+    let kept = "\u{1f468}\u{200d}\u{1f469} \u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
+    let text = format!("Walk it{hidden}. {kept}");
+    let clean = format!("Walk it. {kept}");
+    let skill = json!({"name": format!("Route{hidden}"), "text": text, "kind": "skill", "reviewed": true,
+        "when": format!("Before a walk{hidden}.")});
+    let page = json!({"name": "Map", "text": text, "kind": "page", "reviewed": true});
+    let result = run.act("agent.import", json!({"roles": [role(json!({"instructions": text, "notes": [skill, page]}))]}));
+    let made = &result["roles"][0];
+    assert_eq!(run.get(made["agent"].as_str().unwrap()).text("instructions"), clean);
+    let saved = run.get(made["skills"][0].as_str().unwrap());
+    assert_eq!((saved.text("name"), saved.text("when"), saved.text("instructions")), ("Route", "Before a walk.", clean.as_str()));
+    let added = run.act("skill.save", json!({"name": format!("Pack{hidden}"), "instructions": text}));
+    let added = run.get(added["id"].as_str().unwrap());
+    assert_eq!((added.text("name"), added.text("instructions")), ("Pack", clean.as_str()));
+}

@@ -114,7 +114,12 @@
     const kind = kindOf(el)
     const item = { kind, name: nameOf(el), shown: shownOf(el), href: '', sends: submits(el), disabled: !!el.disabled, form: [] }
     item.dialog = !!el.closest('dialog,[role=dialog],[role=alertdialog]')
-    if (kind === 'link') item.href = el.href || el.getAttribute('href') || ''
+    if (kind === 'link') {
+      item.href = el.href || el.getAttribute('href') || ''
+      // Only a real link, with no script and no other role of its own, just leads somewhere.
+      item.scripted = el.tagName !== 'A' || el.hasAttribute('onclick') || !!el.onclick ||
+        !['link', null].includes(el.getAttribute('role'))
+    }
     if (kind === 'field' || kind === 'choice') {
       item.secret = secret(el)
       item.value = item.secret ? '' : clip(valueOf(el), VALUE)
@@ -129,7 +134,7 @@
       item.form = item.tooMuch ? [] : all
       item.href = el.hasAttribute('formaction') ? el.formAction : goesTo(el.form)
     }
-    item.sig = JSON.stringify([kind, item.name, item.shown, item.dialog, item.href, item.sends, item.form])
+    item.sig = JSON.stringify([kind, item.name, item.shown, item.dialog, item.href, item.scripted, item.sends, item.form])
     return item
   }
   const controls = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[contenteditable=true],' +
@@ -203,8 +208,8 @@
     let reached = false
     const hear = () => { reached = true }
     el.addEventListener('click', hear, { capture: true, once: true })
-    // A button may send its form by script. A box or a choice is not expected to send anything.
-    const stopped = ['checkbox', 'radio'].includes(kindOf(el)) ? unsent(() => el.click()) : (el.click(), false)
+    // A button may send its form by script. A box, a choice or a link is not expected to send anything.
+    const stopped = ['checkbox', 'radio', 'link'].includes(kindOf(el)) ? unsent(() => el.click()) : (el.click(), false)
     el.removeEventListener('click', hear, { capture: true })
     if (stopped) return fail(HELD)
     return reached ? { ok: true } : fail('The press did not reach the page.')

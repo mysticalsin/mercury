@@ -423,3 +423,42 @@ describe("removing a smart folder", () => {
     expect(calls.map((c) => c.at)).not.toContain("DELETE /api/smart-folders/sf");
   });
 });
+
+describe("an unsaved note", () => {
+  const PREFIX = "mercury.noteDraft/";
+  const written = () => Object.keys(localStorage).filter((key) => key.startsWith(PREFIX));
+
+  function open(path: string, notes: NoteItem[]) {
+    const overview = { workspace_path: path, notes, folders: ["Notes"], smart_folders: [] } as unknown as VaultOverview;
+    return render(
+      <NotesStudio overview={overview} selectedNoteId={notes[0]?.id ?? null} onSelectNote={vi.fn()} onRefresh={vi.fn()} say={vi.fn()} />,
+    );
+  }
+
+  it("is written down under its folder and note, and cleared on discard", () => {
+    localStorage.clear();
+    const view = open("/vault-kept", [note("a")]);
+    type(screen.getByDisplayValue("text"), "half a thought");
+    expect(written()).toEqual([PREFIX + JSON.stringify(["/vault-kept", "a"])]);
+    expect(localStorage.getItem(written()[0])).toContain("half a thought");
+    click("Discard");
+    click("Yes, discard it");
+    expect(written()).toEqual([]);
+    view.unmount();
+  });
+
+  it("comes back after a reload", () => {
+    localStorage.clear();
+    const draft = { title: "a", folder: "Notes", category: "note", department: "", tagsText: "", body: "from before", version: 1 };
+    localStorage.setItem(PREFIX + JSON.stringify(["/vault-reloaded", "a"]), JSON.stringify(draft));
+    open("/vault-reloaded", [note("a")]);
+    expect(screen.getByDisplayValue("from before")).toBeTruthy();
+  });
+
+  it("is not left written down once its note is locked", () => {
+    localStorage.clear();
+    localStorage.setItem(PREFIX + JSON.stringify(["/vault-locked", "a"]), JSON.stringify({ body: "secret" }));
+    open("/vault-locked", [note("a", { locked: true, body: "" })]);
+    expect(written()).toEqual([]);
+  });
+});

@@ -351,8 +351,8 @@ fn websites_the_workspace_does_not_allow_stay_closed() {
     let found = results(&c);
     assert!(found[0].1 && found[0].0.contains("isn’t allowed"), "{found:?}");
     assert!(found[1].1);
-    // A press that lands elsewhere closes that page again, unread.
-    assert!(found[3].1 && found[3].0.contains("isn’t allowed"), "{found:?}");
+    // A press that lands elsewhere closes that page again, unread. It was made, so it is not "failed".
+    assert!(!found[3].1 && found[3].0.contains("isn’t allowed") && found[3].0.contains("not certain"), "{found:?}");
     assert_eq!(*fake.opened.lock().unwrap(), [SHOP, "about:blank"]);
 }
 
@@ -540,7 +540,13 @@ fn the_window_is_held_to_the_workspaces_websites_until_you_take_over() {
     let config = Config { user: OWNER.into(), sites: sites.clone(), ..Config::default() };
     let c = crew_with(config, &fake, json!({}));
     run(&c, vec![open()]);
-    assert_eq!(*fake.fences.lock().unwrap(), [Some(sites)]);
+    // The fence ends with the run.
+    assert_eq!(*fake.fences.lock().unwrap(), [Some(sites.clone()), None]);
+    let waiting = run(&c, vec![open(), uses("web_press", json!({"number": 5}))]);
+    card(&waiting);
+    assert_eq!(fake.fences.lock().unwrap().last(), Some(&Some(sites.clone())), "a waiting run keeps it");
+    c.act("job.stop", rev(&waiting, json!({}))).unwrap();
+    assert_eq!(fake.fences.lock().unwrap().last(), Some(&None));
     c.act("browser.hold", json!({"agent": c.lead.id, "held": true})).unwrap();
     assert_eq!(fake.fences.lock().unwrap().last(), Some(&None));
 }
@@ -558,7 +564,73 @@ fn a_name_that_leads_inside_is_neither_pressed_nor_read() {
     // A button whose script moves the window there, as a redirect would.
     fake.site.lock().unwrap().get_mut(SHOP).unwrap()["items"][4]["goes"] = inside.into();
     run(&c, vec![open(), uses("web_press", json!({"number": 5}))]);
-    assert_eq!(last(&c), ("Agent browsers open public websites only.".to_string(), true));
+    let (said, failed) = last(&c);
+    assert!(!failed && said.contains("Agent browsers open public websites only."), "{said}");
     assert_eq!(fake.opened.lock().unwrap().last().unwrap(), "about:blank");
     assert!(!results_so_far(&c).contains("Salaries"));
+}
+
+#[test]
+fn a_link_with_a_script_or_to_the_same_page_is_not_pressed_by_a_reading_agent() {
+    let fake = shop();
+    let follow = json!({"href": PRICES, "scripted": true});
+    let top = json!({"href": format!("{SHOP}#top")});
+    fake.site.lock().unwrap().get_mut(SHOP).unwrap()["items"][4] = item("link", "Vote", follow);
+    fake.site.lock().unwrap().get_mut(SHOP).unwrap()["items"][3] = item("link", "Top", top);
+    let c = crew(&fake, json!({"permission": "Read only"}));
+    run(&c, vec![open(), uses("web_press", json!({"number": 5})), uses("web_press", json!({"number": 4}))]);
+    assert_eq!(done(&fake, "press"), 0, "{:?}", results(&c));
+}
+
+#[test]
+fn private_reference_pages_do_not_leave_in_an_address_without_a_yes() {
+    let fake = shop();
+    let c = crew(&fake, json!({"permission": "Just do it"}));
+    let page = c.file("Plan", "Launch in May.");
+    c.change(&c.lead, json!({"references": [page.id]}));
+    let asked = run(&c, vec![uses("web_open", json!({"url": OTHER}))]);
+    assert_eq!(card(&asked), format!("Open: {OTHER}"));
+    assert!(fake.opened.lock().unwrap().is_empty());
+}
+
+/// The run was declined at its last card. The same words are tried again.
+fn retried(c: &Crew, asked: &Entry, replies: Vec<Reply>) -> Entry {
+    c.respond(asked, "deny", json!({})).unwrap();
+    let job = c.settle(asked);
+    c.script.replies.lock().unwrap().clear();
+    c.script.replies.lock().unwrap().extend(replies);
+    let again = c.act("job.retry", json!({"id": job.id})).unwrap();
+    let attempt = c.store.view(&c.wid, OWNER, |ctx| ctx.find(again["id"].as_str().unwrap())).unwrap();
+    c.settle(&attempt)
+}
+
+#[test]
+fn a_press_that_arrived_is_listed_as_sent_and_a_retry_does_not_repeat_it() {
+    let fake = shop();
+    let c = crew(&fake, json!({"permission": "Just do it"}));
+    let asked = run(&c, vec![open(), uses("web_press", json!({"number": 5})), uses("web_press", json!({"number": 3}))]);
+    let sent = asked.items("sent");
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(
+        (sent[0]["done"].as_str(), sent[0]["to"].as_str(), sent[0]["state"].as_str()),
+        (Some("Pressed Show more"), Some("shop.example.com"), Some("done"))
+    );
+    let again = retried(&c, &asked, vec![open(), uses("web_press", json!({"number": 5})), Reply::Text("Done.")]);
+    assert_eq!(done(&fake, "press"), 1, "{:?}", results(&c));
+    assert!(last(&c).0.contains("already went out"), "{:?}", last(&c));
+    assert_eq!(again.items("undone")[0]["why"], "repeat");
+}
+
+#[test]
+fn a_press_that_may_have_arrived_is_not_called_undone_and_a_retry_says_so_on_its_card() {
+    let fake = shop();
+    let inside = "https://intranet.example.com/";
+    fake.site.lock().unwrap().get_mut(SHOP).unwrap()["items"][4]["goes"] = inside.into();
+    let c = crew(&fake, json!({"permission": "Just do it"}));
+    let replies = vec![open(), uses("web_press", json!({"number": 5})), uses("web_open", json!({"url": OTHER}))];
+    let asked = run(&c, replies);
+    assert!(asked.items("undone").is_empty(), "{:?}", asked.items("undone"));
+    assert_eq!(asked.items("sent")[0]["state"], "started", "an unknown outcome");
+    let again = retried(&c, &asked, vec![open(), uses("web_press", json!({"number": 5})), Reply::Text("Done.")]);
+    assert!(card(&again).contains("may have gone already: Pressed Show more"), "{}", card(&again));
 }

@@ -20,7 +20,7 @@ export function connected(){
   return block('Outside agents',(outside.length?outside.map(a=>setting(a.name,a.operator||a.url,open('Open','outside',a.id))).join(''):
     setting('No outside agents yet','These agents run on other servers. Add one by its public Agent Card address. Only servers enabled for this copy of Mercury can be reached.')),'',button(icon('Cloud',15)+' Connect your agents','outside-form','','quiet'))+
     block('Access code',setting('Agent access code','Approving requests to join needs an online account, which Mercury does not have.',muted('Unavailable')))+
-    block('Your AI apps',setting('Connect your AI app','Claude Desktop, ChatGPT and Codex cannot be given access to your rooms yet.',muted('Disconnected'),'','Plus'))
+    block('Your AI apps',setting('Manage AI tools','Keys that let Claude, ChatGPT, Codex and other programs on this computer use Mercury, and what each one may read.',open('Open','go','mind/connections/mcp',true)))
 }
 export function connections(){
   return appDirectory()+

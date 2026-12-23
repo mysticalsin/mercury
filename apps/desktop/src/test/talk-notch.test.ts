@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { actions, called, open } from "./mac.ts";
+import { actions, called, change, open, signal, workspace } from "./mac.ts";
 
 const state = (more: object = {}) =>
   window.dispatchEvent(
@@ -82,4 +82,29 @@ it("sends the person to the chat to dictate, since this window has no message bo
   fireEvent.click(screen.getByRole("button", { name: "Open the chat" }));
   await waitFor(() => expect(called("show_main")).toEqual([{ route: "agents/mercury" }]));
   vi.stubGlobal("fetch", usual);
+});
+
+it("keeps the state and the buttons but no words while details are hidden or the screen is mirrored", async () => {
+  state({
+    heard: "my secret words",
+    held: [{ id: 3, words: "private mumble", why: "I am not sure I heard this right." }],
+    work: [{ run: "r1", words: "Compare the merger", status: "running" }],
+  });
+  expect(strip()).toHaveTextContent("my secret words");
+  const hidden = () => {
+    expect(strip()).toHaveTextContent("Details are hidden");
+    expect(strip()).toHaveTextContent("Listening");
+    for (const words of ["my secret words", "private mumble", "Compare the merger"]) expect(strip()!.innerHTML).not.toContain(words);
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    for (const name of ["Mute", "End", "Dismiss", "Stop request 1"]) expect(screen.getByRole("button", { name })).toBeVisible();
+  };
+  await change(() => Object.assign(workspace.personal, { discreet: true }));
+  await waitFor(hidden);
+  await change(() => Object.assign(workspace.personal, { discreet: false }));
+  await waitFor(() => expect(strip()).toHaveTextContent("my secret words"));
+  signal({ type: "presenting", mirrored: true, fullScreen: false });
+  await waitFor(hidden);
+  signal({ type: "presenting", mirrored: false, fullScreen: false });
+  await waitFor(() => expect(strip()).toHaveTextContent("Compare the merger"));
+  window.dispatchEvent(new CustomEvent("talk-state", { detail: { live: false } }));
 });

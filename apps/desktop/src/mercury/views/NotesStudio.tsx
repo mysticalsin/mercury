@@ -76,9 +76,45 @@ interface Draft {
 
 const NEW = "";
 const BLANK: Draft = { title: "", folder: "Notes", category: "note", department: "", tagsText: "", body: "" };
-/** Unsaved text by vault folder and note, kept while the person visits other pages of this window. */
-const folders = new Map<string, Map<string, Draft>>();
-const draftsIn = (folder: string) => folders.get(folder) ?? folders.set(folder, new Map()).get(folder)!;
+const PREFIX = "mercury.noteDraft/";
+const storedAs = (folder: string, id: string) => PREFIX + JSON.stringify([folder, id]);
+function unstore(folder: string, id: string) {
+  try {
+    localStorage.removeItem(storedAs(folder, id));
+  } catch {}
+}
+
+/** Unsaved text of one vault folder, by note. It is also written down, so a reload or a quit keeps it. */
+class Drafts extends Map<string, Draft> {
+  readonly folder: string;
+  constructor(folder: string) {
+    super();
+    this.folder = folder;
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (!key.startsWith(PREFIX)) continue;
+        const [from, id] = JSON.parse(key.slice(PREFIX.length));
+        if (from === folder) super.set(id, JSON.parse(localStorage.getItem(key)!));
+      }
+    } catch {}
+  }
+  set(id: string, draft: Draft) {
+    try {
+      localStorage.setItem(storedAs(this.folder, id), JSON.stringify(draft));
+    } catch {
+      // An older copy would be misleading after a restart.
+      unstore(this.folder, id);
+    }
+    return super.set(id, draft);
+  }
+  delete(id: string) {
+    unstore(this.folder, id);
+    return super.delete(id);
+  }
+}
+
+const folders = new Map<string, Drafts>();
+const draftsIn = (folder: string) => folders.get(folder) ?? folders.set(folder, new Drafts(folder)).get(folder)!;
 
 const saved = (note: NoteItem): Draft => ({
   title: note.title,
@@ -99,7 +135,10 @@ function formatShortDate(iso: string): string {
 /** A change the person made here must not make their own unsaved words look outdated. */
 const carry = (drafts: Map<string, Draft>, before: NoteItem, after: NoteItem) => {
   const draft = drafts.get(before.id);
-  if (draft && draft.version === before.version) draft.version = after.version;
+  if (!draft || draft.version !== before.version) return;
+  // Setting it writes it down, which must not happen to the text of a locked note.
+  if (after.locked) draft.version = after.version;
+  else drafts.set(before.id, { ...draft, version: after.version });
 };
 
 const CHECKBOX = /^(\s*- \[)([ xX])(\] )/;
@@ -316,6 +355,10 @@ export function NotesStudio({
   const drafts = draftsIn(overview.workspace_path);
   // Unsaved text of an opened locked note. Like its passphrase, it goes when this page is left.
   const held = useRef(new Map<string, Draft>()).current;
+  // The text of a locked note is never left written down, also when it was locked elsewhere.
+  useEffect(() => {
+    for (const n of overview.notes) if (n.locked) unstore(overview.workspace_path, n.id);
+  }, [overview.notes, overview.workspace_path]);
   const [filter, setFilter] = useState<FilterMode>({ kind: "all" });
   const [listQuery, setListQuery] = useState("");
   const [newFolderName, setNewFolderName] = useState("");
@@ -622,6 +665,7 @@ export function NotesStudio({
     try {
       if (lockModalMode === "lock") {
         const res = await client.lockNote(rawActive.id, passphrase);
+        unstore(overview.workspace_path, rawActive.id);
         forget(rawActive.id);
         say(`Locked "${rawActive.title}"`);
         onRefresh();

@@ -447,11 +447,32 @@ struct Archive {
     archived: bool,
 }
 
+const ARCHIVED: &str = "Agent archived.";
+
 fn archive(ctx: &Ctx, p: Archive) -> Result<Entry> {
     let mut agent = ctx.own_at(&p.id, "agent", p.version.0)?;
     valid(!agent.has("lead"), "Mercury can’t be archived.")?;
     if p.archived {
-        stop_dependent(ctx, &p.id, "Agent archived.", false, "")?;
+        stop_dependent(ctx, &p.id, ARCHIVED, false, "")?;
+    } else {
+        // Its schedules stay off, and no longer read as if the agent were still archived.
+        let sql = "SELECT id,owner FROM entries WHERE workspace=?1 AND kind='schedule' \
+                   AND (json_extract(data,'$.agent')=?2 OR json_extract(data,'$.delegatedBy')=?2) \
+                   AND json_extract(data,'$.reason')=?3";
+        let rows = ctx
+            .db
+            .prepare_cached(sql)?
+            .query_map(params![ctx.wid, &*p.id, ARCHIVED], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (key, owner) in rows {
+            if ctx.member(&owner)?.is_none() {
+                continue;
+            }
+            let origin = ctx.as_member(&owner)?;
+            let Some(mut item) = origin.load(&key)? else { continue };
+            item.set("reason", "Paused when the agent was archived. Turn it on again.");
+            origin.save(&mut item)?;
+        }
     }
     agent.set("archived", p.archived);
     ctx.save_with_history(&mut agent)?;
@@ -746,7 +767,14 @@ pub static MODULE: Module = Module {
         Action { name: "thread.new", run: |c, v| Ok(branch(c, parse(v)?)?.view()) },
         Action { name: "thread.change", run: |c, v| Ok(change_thread(c, parse(v)?)?.view()) },
         Action { name: "thread.dismiss-first-job", run: |c, v| Ok(dismiss_first_job(c, parse(v)?)?.view()) },
-        Action { name: "skill.save", run: |c, v| Ok(save_skill(c, parse(v)?)?.view()) },
+        Action {
+            name: "skill.save",
+            run: |c, mut v| {
+                // A skill often arrives from outside, and a model reads what a person cannot see.
+                crate::agent_imports::unhide_all(&mut v);
+                Ok(save_skill(c, parse(v)?)?.view())
+            },
+        },
         Action { name: "skill.remove", run: |c, v| remove_skill(c, parse(v)?).map(|()| Value::Null) },
     ],
     ..Module::NONE

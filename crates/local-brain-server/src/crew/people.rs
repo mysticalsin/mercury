@@ -253,6 +253,14 @@ fn present(ctx: &Ctx, entries: &[Entry]) -> Result<Vec<Value>> {
     Ok(items.into_iter().map(public).collect())
 }
 
+/// An action's answer can be a run that has finished since it was first sent, so a run is shown as
+/// the snapshot shows it.
+fn answered(ctx: &Ctx, result: Value) -> Result<Value> {
+    let id = result["id"].as_str().filter(|_| result["kind"] == "job");
+    let Some(entry) = id.map(|id| ctx.load(id)).transpose()?.flatten() else { return Ok(result) };
+    Ok(present(ctx, &[entry])?.into_iter().find(|item| item["id"] == result["id"]).unwrap_or(result))
+}
+
 fn account_revision(ctx: &Ctx) -> Result<i64> {
     Ok(ctx.db.query_row("SELECT revision FROM accounts WHERE address=?", [&ctx.actor], |r| r.get(0))?)
 }
@@ -358,7 +366,8 @@ async fn act(
 ) -> Reply {
     let request_id = headers.get("x-request-id").map(|id| String::from_utf8_lossy(id.as_bytes()).to_string());
     let act = move |ctx: &Ctx| {
-        once(ctx, &op, &request_id.unwrap_or_default(), || execute(ctx, &op, payload.into()))
+        let result = once(ctx, &op, &request_id.unwrap_or_default(), || execute(ctx, &op, payload.into()))?;
+        answered(ctx, result)
     };
     state.edit(wid, act).await.map(public).map(Json)
 }
@@ -391,8 +400,14 @@ async fn storage_usage(State(state): State<CrewState>, Path(wid): Path<String>) 
 
 async fn export_workspace(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply {
     let export = |ctx: &Ctx| {
-        let mine = ctx.everything()?.into_iter().filter(|item| item.owner == ctx.actor);
-        let records: Vec<_> = mine.map(|item| public(item.view())).collect();
+        let mine: Vec<_> = ctx.everything()?.into_iter().filter(|item| item.owner == ctx.actor).collect();
+        // Runs as the snapshot shows them, with the words of a locked note hidden. Other records are
+        // kept whole, because the snapshot leaves long text out.
+        let records: Vec<_> = mine
+            .iter()
+            .zip(present(ctx, &mine)?)
+            .map(|(entry, shown)| if entry.kind == "job" { shown } else { public(entry.view()) })
+            .collect();
         Ok(Json(json!({"workspace": ctx.name, "personal": settings::personal(ctx)?, "records": records})))
     };
     state.view(wid, export).await

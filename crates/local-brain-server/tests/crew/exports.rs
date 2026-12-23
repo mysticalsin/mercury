@@ -1,11 +1,14 @@
 use std::io::{Cursor, Read};
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, RwLock};
 
-use crew_core::{exports, now};
+use crew_core::{Config, exports, now};
+use reqwest::Method;
 use serde_json::{Value, json};
+use workspace_core::WorkspaceVault;
 use zip::ZipArchive;
 
-use crate::case::{Case, OTHER, OWNER, refused};
+use crate::case::{Case, OTHER, OWNER, config, refused};
 
 fn build(case: &Case) {
     assert!(exports::step(&case.store, now(), exports::ARCHIVE_LIMIT, &AtomicBool::new(false)).unwrap());
@@ -72,4 +75,30 @@ async fn an_export_follows_the_account_not_one_workspace() {
     let mut zip = ZipArchive::new(Cursor::new(data)).unwrap();
     let account: Value = serde_json::from_reader(zip.by_name("account.json").unwrap()).unwrap();
     assert_eq!(account["workspaces"], json!([wid, second["id"]]));
+}
+
+#[tokio::test]
+async fn the_words_of_a_locked_note_stay_out_of_the_json_download_and_a_repeated_send() {
+    let (case, notes) = (Case::new(), tempfile::tempdir().unwrap());
+    let vault = WorkspaceVault::open_or_init(notes.path().join("vault"), "Notes").unwrap();
+    let edit = serde_json::from_value(json!({"title": "Gate", "body": "zephyr-9988"})).unwrap();
+    let note = vault.save_note(edit).unwrap().id;
+    let notebook = Some(Arc::new(RwLock::new(vault.clone())));
+    let me = case.serve_with(Config { notebook, ..config(OWNER) }, 0, None).await;
+    let wid = me.post("/api/workspaces", json!({"name": "Studio"})).await["id"].as_str().unwrap().to_string();
+    let run = json!({"status": "completed", "notes": [&note], "result": "zephyr-9988"});
+    let job = case.seed(&wid, OWNER, "job", run, "private").id;
+    case.open(&wid, OWNER, |ctx| {
+        let row = (&wid, OWNER, "client-event-123", &job);
+        Ok(ctx.db.execute("INSERT INTO submissions VALUES(?,?,?,?)", row)?)
+    });
+    vault.lock_note(&note, "a long passphrase").unwrap();
+
+    let download = me.get(&format!("/api/w/{wid}/export")).await.to_string();
+    assert!(download.contains("locked now") && !download.contains("zephyr-9988"), "{download}");
+    let again = me.request(Method::POST, &format!("/api/w/{wid}/action/job.send"));
+    let again = again.header("x-request-id", "client-event-123").json(&json!({})).send().await.unwrap();
+    let again: Value = again.json().await.unwrap();
+    assert_eq!(again["id"], json!(job), "{again}");
+    assert!(!again.to_string().contains("zephyr-9988"), "{again}");
 }

@@ -27,8 +27,10 @@ const WHY={no:'you said no',stopped:'it was stopped',failed:'it did not work',re
 
 export function outcomeLines(j) {
   const sent=j.sent||[]
+  // A press on a website is never answered with an error: it is only not known to have arrived.
+  const unsure=x=>x.tool==='web_press'?`may already have reached ${h(x.to)}`:`got an error from ${h(x.to)}`
   const before=(j.priorSent||[]).map(x=>`<div class="outcome">${x.uncertain?
-    `An earlier attempt got an error from ${h(x.to)}, so this asks again. Check there first: ${h(did(x))}`:
+    `An earlier attempt ${unsure(x)}, so this asks again. Check there first: ${h(did(x))}`:
     `Sent by an earlier attempt, so left out here: ${h(did(x))} in ${h(x.to)}`} · ${when(x.at)}</div>`)
   const undone=(j.undone||[]).map(u=>`<div class="outcome">Not done: ${h(u.name)}, because ${h(WHY[u.why]||u.why)}.</div>`)
   const kept=['failed','cancelled','denied'].includes(j.status)&&mine(j)&&sent.some(x=>x.state!=='failed')

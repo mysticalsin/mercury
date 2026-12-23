@@ -296,6 +296,28 @@ it("draws the day by agent with its hours, now, overlaps and links, and lists it
 
 // Brain
 
+it("says on the card, the item and the source that another program wrote them", async () => {
+  await go("brain/review", [
+    source("src", { outside: "Tool B" }),
+    knowledge("Refunds", "Business", "What we sell", { state: "pending", inferred: true, outside: "Tool B" }),
+  ]);
+  const said = "Written by Tool B, outside Mercury. Read all of it before you keep it.";
+  expect(q(".review-card")).toHaveTextContent(said);
+  await click(q('.review-card [data-cmd="knowledge"]'));
+  expect(q("#dialog")).toHaveTextContent(said);
+  await click(q('.review-card [data-cmd="source"]'));
+  await waitFor(() => expect(q("#dialog")).toHaveTextContent("Original text"));
+  expect(q("#dialog")).toHaveTextContent("Written by Tool B, outside Mercury.");
+});
+
+it("tells a new person in the guide about the steps setup really has", () => {
+  const stages = [...style("first-run.js").matchAll(/^  \w+:\['([^']+)',\w+,/gm)].map((found) => found[1]);
+  const guide = repository("docs/user.md");
+  expect(stages).toContain("About you");
+  for (const title of stages.filter((title) => title !== "What that model learned")) expect(guide).toContain("**" + title + ".**");
+  expect(guide).toContain("Settings, Models and keys");
+});
+
 const brain = [
   source("src"),
   knowledge("Widgets", "Business", "What we sell"),

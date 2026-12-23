@@ -87,8 +87,8 @@ export function hoverSettings(){
   const power=status.enabled?button('Turn off','hover-off','','btn'):button('Turn on Hover','hover-start','','primary',status.available&&!status.forbidden?'':'disabled')
   return block('Hover',setting(status.enabled?'Hover is on':'Hover is off',status.forbidden?'Set by your organisation.':about,power))+
     (status.enabled?requests()+setup()+log():'')+
-    block('Not in Mercury yet',setting('Voice, phone and more',
-      'Spoken requests, “Hey Mercury”, the phone companion, Browser Guard, opening web addresses, web research and image making are not switched on. No phone or network connection to Hover is opened.'))
+    block('Not part of Hover',setting('Phone and more',
+      'Hover takes typed requests only and does not answer to “Hey Mercury”. To talk with Mercury by voice, open Settings, Mercury. The phone companion, Browser Guard, opening web addresses, web research and image making are not switched on. No phone or network connection to Hover is opened.'))
 }
 
 on('hover-start',()=>send('start'))

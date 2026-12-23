@@ -46,7 +46,11 @@ impl Effect {
 
 /// The words of a tool's own name, without the connection's prefix.
 fn words(name: &str) -> Vec<String> {
-    let name = name.rsplit("__").next().unwrap_or(name);
+    split(name.rsplit("__").next().unwrap_or(name))
+}
+
+/// The words of a name in camel, snake or any other case, in small letters.
+fn split(name: &str) -> Vec<String> {
     let mut found = vec![String::new()];
     let mut small = false;
     for c in name.chars() {
@@ -125,7 +129,8 @@ pub fn effect(name: &str, input: &Value) -> Effect {
     if ENDING.contains(&first) {
         return Effect { deletes: true, ..named("Cancel", "Cancelled") };
     }
-    let buys = has(&["order"]) && has(&["place", "submit"]) || has(&["invoice"]) && has(&["capture"]);
+    let buys = has(&["order", "orders"]) && has(&["place", "submit", "create", "new"])
+        || has(&["invoice"]) && has(&["capture"]);
     if has(&MONEY) || buys {
         return paying(&said, input);
     }
@@ -134,6 +139,12 @@ pub fn effect(name: &str, input: &Value) -> Effect {
     }
     if has(&SENDING) {
         return sends("Send", "Sent");
+    }
+    // Cancelling is just as final when the name puts it after the thing.
+    if let Some(at) = said.iter().position(|word| ENDING.contains(&word.as_str())) {
+        let of = if at + 1 < said.len() { &said[at + 1..] } else { &said[..at] };
+        let of = of.join(" ");
+        return Effect { deletes: true, ..whole(&format!("Cancel {of}"), &format!("Cancelled {of}")) };
     }
     if has(&["draft"]) && !has(&["publish", "post"]) {
         return whole("Save draft", "Draft saved");
@@ -178,6 +189,14 @@ fn requested(method: &str, path: &str, input: &Value) -> Effect {
             return Effect { pays: true, ..whole("Cancel payment", "Cancelled payment") };
         }
         return paying(&parts, input);
+    }
+    if let Some(ending) = action.iter().find(|word| ENDING.contains(&word.as_str())) {
+        // The thing is the last earlier step of the path that is not an id or a version.
+        let earlier = &segments[..segments.len().saturating_sub(1)];
+        let of = earlier.iter().rev().find(|s| *s != &"api" && !s.chars().any(|c| c.is_ascii_digit()));
+        let of = of.map_or(String::new(), |s| format!(" {}", words(s).join(" ").trim_end_matches('s')));
+        let (verb, done) = if ending == "void" { ("Void", "Voided") } else { ("Cancel", "Cancelled") };
+        return Effect { deletes: true, ..whole(&format!("{verb}{of}"), &format!("{done}{of}")) };
     }
     if method == "POST" {
         let only = |nouns: &[&str]| action.len() == 1 && nouns.contains(&action[0].as_str());
@@ -395,14 +414,35 @@ pub fn kind_key(tool: &Tool) -> String {
     format!("app:{}", hash(&whole))
 }
 
+/// Whether the arguments name people to reach, or change who can see something, at any depth.
+fn reaches(input: &Value) -> bool {
+    const WORDS: [&str; 16] = ["to", "cc", "bcc", "guest", "guests", "member", "members", "share", "shares",
+        "shared", "sharing", "access", "role", "roles", "public", "notify"];
+    // Also found inside a name written as one word.
+    const STEMS: [&str; 13] = ["recipient", "attendee", "participant", "invite", "visibility", "permission",
+        "webhook", "callback", "sendupdate", "notification", "sharedwith", "sharewith", "ispublic"];
+    match input {
+        Value::Array(items) => items.iter().any(reaches),
+        Value::Object(fields) => fields.iter().any(|(name, value)| {
+            let flat = plain_key(name);
+            split(name).iter().any(|word| WORDS.contains(&word.as_str()))
+                || STEMS.iter().any(|stem| flat.contains(stem))
+                || reaches(value)
+        }),
+        _ => false,
+    }
+}
+
 /// Whether the person may stop being asked about this call: a change inside a connected app that
-/// does not send, pay or delete, in their own private chat and on their own word. A request to an
-/// app's API can be anything, so it is always asked.
+/// does not send, pay or delete, names nobody to reach and leaves alone who can see something, in
+/// their own private chat and on their own word. A request to an app's API can be anything, so it is
+/// always asked.
 pub fn may_remember(ctx: &Ctx, job: &Entry, tool: &Tool, input: &Value) -> bool {
     let other = ["room", "schedule", "delegatedBy", "parentJob", "pageTarget", "handoff", "folderEvent"].iter().any(|key| job.has(key));
     app(tool)
         && tool.spec.risk == Risk::Write
         && harmless(&tool.spec.name, input)
+        && !reaches(input)
         && masked(input) == *input
         && !other
         && job.scope == "private"
@@ -521,8 +561,10 @@ pub fn left_undone(job: &mut Entry, status: &str) {
 pub fn carry(job: &Entry, attempt: &mut Entry) {
     let mut before = job.items("priorSent").to_vec();
     for sent in job.items("sent") {
+        // A press on a website that was never seen to arrive may or may not have happened.
+        let uncertain = sent["state"] == "failed" || sent["tool"] == "web_press" && sent["state"] != "done";
         before.push(json!({"tool": sent["tool"], "args": sent["args"], "done": sent["done"],
-            "to": sent["to"], "at": sent["at"], "uncertain": sent["state"] == "failed"}));
+            "to": sent["to"], "at": sent["at"], "uncertain": uncertain}));
     }
     if !before.is_empty() {
         attempt.set("priorSent", before);
@@ -616,6 +658,42 @@ mod tests {
         ] {
             let effect = effect("app_change", &json!({"method": method, "path": path}));
             assert_eq!((effect.verb.as_str(), effect.grave()), (verb, grave), "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn cancelling_and_ordering_are_found_however_the_name_is_worded() {
+        for (name, verb) in [
+            ("subscriptions_cancel", "Cancel subscriptions"),
+            ("stripe_cancel_subscription", "Cancel subscription"),
+            ("invoice_void", "Cancel invoice"),
+        ] {
+            let effect = effect(name, &json!({}));
+            assert_eq!((effect.verb.as_str(), effect.deletes), (verb, true), "{name}");
+        }
+        for name in ["create_order", "createNewOrder", "new_order"] {
+            assert!(effect(name, &json!({})).pays, "{name}");
+        }
+        assert!(!effect("list_cancel_reasons", &json!({})).grave());
+        for (path, verb) in [
+            ("/v1/subscriptions/sub_1/cancel", "Cancel subscription"),
+            ("/v1/invoices/in_1/void", "Void invoice"),
+        ] {
+            let effect = effect("app_change", &json!({"method": "POST", "path": path}));
+            assert_eq!((effect.verb.as_str(), effect.deletes), (verb, true), "{path}");
+        }
+    }
+
+    #[test]
+    fn names_that_reach_people_or_open_things_are_found_in_any_spelling() {
+        for name in ["to", "cc", "BCC", "recipients", "toRecipients", "attendee_emails", "guestList", "participants",
+            "invitees", "members", "share_with", "sharedWith", "visibility", "accessLevel", "permissions", "role",
+            "isPublic", "ispublic", "notify", "sendUpdates", "send_updates", "sendNotifications", "webhookUrl",
+            "callback_url"] {
+            assert!(reaches(&json!({"event": [{name: "x"}]})), "{name}");
+        }
+        for name in ["title", "description", "text", "start", "total", "location", "priority", "accessory", "remember"] {
+            assert!(!reaches(&json!({name: "x"})), "{name}");
         }
     }
 

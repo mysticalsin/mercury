@@ -114,7 +114,9 @@ pub fn ask_approval(ctx: &Ctx, job: &mut Entry, call: &ToolCall, system: &str, t
         && approval::together(&tool, &call.input);
     // The app's own answer to a change is words from elsewhere too, and it does not end this yes.
     let note = if remember && effect.note.is_empty() {
-        "Allow in this chat lasts until something else is read. The app’s answers to this same change do not end it."
+        "A saved yes covers this same change with other details, but never one that names people or changes who \
+         can see something. Allow in this chat lasts until something else is read. The app’s answers to this same \
+         change do not end it."
     } else {
         effect.note
     };
@@ -518,7 +520,8 @@ impl ToolHost for Host {
                 Err(error) => {
                     approval::refused(job, &error.message, &tool.label, "limit");
                     if tool.spec.risk != Risk::Read {
-                        approval::undone(job, &tool.label, &tool.to, "limit");
+                        let why = if error.message == approval::ALREADY { "repeat" } else { "limit" };
+                        approval::undone(job, &tool.label, &tool.to, why);
                     }
                     ctx.save(job)?;
                     Ok(Verdict::Refuse(error.message))

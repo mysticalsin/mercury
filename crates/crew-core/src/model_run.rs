@@ -122,6 +122,8 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
     }
     let pages = briefing::references(ctx, agent, room)?;
     if pages.read > 0 {
+        // The person's own pages, so an address or a field must not carry them away unasked.
+        job.set("readPrivate", true);
         prompt = format!("{prompt}\n\nReference pages to read first:{}", screened(&pages.text, &mut removed));
         let cut = if pages.cut { ", long ones cut short" } else { "" };
         step(job, &format!("Read {} reference page{}{cut}", pages.read, if pages.read == 1 { "" } else { "s" }), "Pages");
@@ -566,6 +568,8 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
         step(job, "The reply stopped at its length limit", &tool);
         job.set("cut", true);
     }
+    // A completed run lets go of the browser window. Any other end does it through its hook.
+    crate::browser_tools::let_go(ctx, job)?;
     match hooks(job).iter().find_map(|h| h.reply) {
         _ if job.has("leadCalls") => crate::lead::card(ctx, job, &reply)?,
         Some(used) => used(ctx, job, &reply)?,

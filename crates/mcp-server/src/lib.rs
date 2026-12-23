@@ -104,7 +104,12 @@ pub fn handle(vault: &WorkspaceVault, client: Option<&Client>, message: &Value) 
 /// [`handle`] with the company Brain at hand.
 pub fn handle_with(vault: &WorkspaceVault, company: Option<&dyn Company>, client: Option<&Client>, message: &Value) -> Reply {
     if let Some(list) = message.as_array().filter(|l| !l.is_empty()) {
-        let answers: Vec<Value> = list.iter().filter_map(|m| handle_with(vault, company, client, m).body).collect();
+        // A list inside a list would hold requests that the pace does not count.
+        let one = |m: &Value| match m {
+            Value::Array(_) => Reply::failed(&Value::Null, failure(REQUEST, 400, "A list cannot hold another list.")),
+            _ => handle_with(vault, company, client, m),
+        };
+        let answers: Vec<Value> = list.iter().filter_map(|m| one(m).body).collect();
         return if answers.is_empty() { Reply { status: 202, body: None } } else { Reply { status: 200, body: Some(answers.into()) } };
     }
     let id = message.get("id").filter(|id| id.is_string() || id.is_i64() || id.is_u64());

@@ -4,7 +4,7 @@ use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use crew_core::backup::{self, Known};
-use crew_core::{Error, Result, valid};
+use crew_core::{Error, Result, require, valid};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -57,13 +57,25 @@ fn listing(s: &Inner) -> Result<Value> {
     Ok(json!({ "databases": databases }))
 }
 
+/// A restore puts back every workspace in the database, so it is for whoever owns all of them.
+async fn owns_everything(state: &CrewState) -> Reply<()> {
+    let others = "SELECT EXISTS(SELECT 1 FROM workspaces w WHERE NOT EXISTS(SELECT 1 FROM members m \
+                  WHERE m.workspace=w.id AND m.address=? AND m.role='owner'))";
+    state
+        .read(move |db, s| {
+            let others: bool = db.query_row(others, [&s.actor], |r| r.get(0))?;
+            require(!others, 403, "Only the owner of every workspace here can restore a backup or cancel a restore.")
+        })
+        .await
+}
+
 async fn show(State(state): State<CrewState>) -> Reply {
     state.read(|_, _| Ok(())).await?;
     state.run(|s| listing(s).map(Json)).await
 }
 
 async fn restore(State(state): State<CrewState>, Body(choice): Body<Choice>) -> Reply {
-    state.read(|_, _| Ok(())).await?;
+    owns_everything(&state).await?;
     state
         .run(move |s| {
             let file = choice.file.as_str();
@@ -86,6 +98,6 @@ async fn restore(State(state): State<CrewState>, Body(choice): Body<Choice>) -> 
 }
 
 async fn cancel(State(state): State<CrewState>, Body(Nothing {}): Body<Nothing>) -> Reply {
-    state.read(|_, _| Ok(())).await?;
+    owns_everything(&state).await?;
     state.run(|s| backup::cancel(s.store.path()).map(|()| Json(json!({})))).await
 }

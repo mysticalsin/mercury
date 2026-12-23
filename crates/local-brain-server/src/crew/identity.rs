@@ -1,6 +1,7 @@
 //! Changes that wait for a proof of identity. The Mac app runs this server in its own process and
 //! tells it directly that its prompt succeeded. No route can claim that.
 
+use agent_engine::registry::ProviderView;
 use axum::extract::{Request, State};
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -23,6 +24,20 @@ pub fn refusal(reason: &str) -> Response {
     (StatusCode::FORBIDDEN, Json(body)).into_response()
 }
 
+/// What saving a provider does to the key that is already stored for it, in the words of the prompt:
+/// a typed key replaces it, an empty one or the address of another server drops it.
+pub fn key_change(view: &ProviderView, address: Option<&str>, key: Option<&str>) -> Option<&'static str> {
+    if !view.has_key {
+        return None;
+    }
+    let moved = |to: &str| !to.is_empty() && !::guard::secrets::same_origin(&view.endpoint, to);
+    match key.map(str::trim) {
+        Some("") => Some("remove a stored key"),
+        Some(_) => Some("replace a stored key"),
+        None => address.map(str::trim).filter(|to| moved(to)).map(|_| "remove a stored key"),
+    }
+}
+
 /// What the prompt says Mercury is about to do, for the changes that always need a proof.
 fn sensitive(method: &Method, parts: &[&str]) -> Option<&'static str> {
     let read = matches!(*method, Method::GET | Method::HEAD);
@@ -41,6 +56,8 @@ fn sensitive(method: &Method, parts: &[&str]) -> Option<&'static str> {
         (&Method::POST, ["", "api", "connectors", _, "disconnect"]) => "remove a stored key",
         (&Method::POST, ["", "api", "enterprise", "disconnect"]) => "remove a stored key",
         (&Method::POST, ["", "api", "oauth", _, "disconnect"]) => "remove a stored key",
+        (&Method::POST, ["", "api", "backups", "restore"]) => "restore a backup",
+        (&Method::POST, ["", "api", "backups", "cancel"]) => "cancel a restore",
         (&Method::POST, ["", "api", "identity"] | ["", "api", "identity", "check"]) => "confirm it is you",
         _ => return None,
     })
@@ -51,6 +68,7 @@ fn may_replace(method: &Method, parts: &[&str]) -> bool {
     matches!(
         (method, parts),
         (&Method::POST, ["", "api", "connect", "llm"] | ["", "api", "enterprise", "connect"] | ["", "api", "oauth", "apps"])
+            | (&Method::POST, ["", "api", "model-setup", "key" | "remove"])
     )
 }
 

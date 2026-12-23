@@ -33,6 +33,23 @@ export async function keepShown(root){
   if(ids.length)await action('company.keep',{ids})
 }
 
+/** Saves an open correction and a typed fact, so that going on does not drop them. */
+export async function saveTyped(){
+  const open=facts().find(f=>f.id===editing)
+  if(open&&draft.trim()&&draft!==open.text)await action('company.fact',{id:editing,text:draft})
+  editing=draft=''
+  if(adding.text.trim()){
+    await action('company.fact',adding)
+    adding.text=''
+  }
+}
+/** What is typed on the card and not saved yet, so that setup can keep it over a reload. */
+export const typed=()=>({editing,draft,adding,told})
+export function restoreTyped(kept){
+  if(kept)({editing,draft,adding,told}=kept)
+}
+const noted=()=>document.dispatchEvent(new Event('company-typed'))
+
 /** Asks for the pages to be noted, by `using`. The work goes on after the window moves on. */
 export async function readCompany(using){
   const wid=s.ws.id
@@ -92,7 +109,7 @@ function body(linked){
   return `<p class="first-status" role="status">${h(status())}</p>${again}${review}${own}
     ${linked&&s.ws.admin&&list.filter(f=>unkept(f)&&!f.asked).length>1?button('Keep the new lines','company-keep-all','','btn'):''}
     ${list.length?`<ul class="first-facts">${list.map(fact=>row(fact,linked)).join('')}</ul>`:''}
-    ${s.ws.admin?`<details data-keep="company-add"><summary>Add a fact</summary>
+    ${s.ws.admin?`<details data-keep="company-add" ${adding.text?'open':''}><summary>Add a fact</summary>
       ${select('companyField','About',Object.entries(labels),adding.field)}
       <label class="field">In your words<input data-company-new data-focus="company-new" maxlength="300" value="${h(adding.text)}"></label>
       ${button('Add','company-add','','btn')}</details>`:''}
@@ -120,7 +137,10 @@ function redraw(box){
   box.innerHTML=body(!!box.dataset.linked)
   for(const item of $$('details',box))item.open=open.has(item.dataset.keep)
 }
-const redrawAll=()=>$$('[data-company]').forEach(redraw)
+const redrawAll=()=>{
+  $$('[data-company]').forEach(redraw)
+  noted()
+}
 afterDraw(()=>{
   if(!s.ws)return
   for(const box of $$('[data-company]')){
@@ -136,6 +156,7 @@ document.addEventListener('input',event=>{
   if(el.matches('[data-company-new]'))adding.text=el.value
   if(el.matches('[data-company-told]'))told=el.value
   if(el.matches('[data-company] select'))adding.field=el.value
+  if(el.closest?.('[data-company]'))noted()
 })
 // Enter saves what is being typed, instead of going on to the next card.
 document.addEventListener('keydown',event=>{

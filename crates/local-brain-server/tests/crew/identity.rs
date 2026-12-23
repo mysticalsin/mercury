@@ -40,6 +40,8 @@ async fn sensitive_changes_need_a_proof_no_older_than_ten_minutes() {
         (format!("/api/w/{wid}/action/workspace.delete"), json!({"name": "Studio", "revision": 1})),
         ("/api/account/removal".to_string(), json!({})),
         ("/api/exports".to_string(), json!({})),
+        ("/api/backups/restore".to_string(), json!({"database": "workspace", "file": "x"})),
+        ("/api/backups/cancel".to_string(), json!({})),
         ("/api/connections/abc/disconnect".to_string(), json!({})),
         ("/api/connectors/abc/disconnect".to_string(), json!({})),
         ("/api/identity".to_string(), json!({"on": false})),

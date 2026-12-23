@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::error::{Error, Result, allow, require, stale, valid};
 use crate::fields::{Edit, Line, List, Text, parse};
 use crate::module::{Action, Module};
-use crate::store::{Config, Ctx, exists, now, uid};
+use crate::store::{Config, Ctx, now, uid};
 use crate::{agents, folders, handover, imports, jobs, room_tasks, sites, updates};
 
 static ADDRESS: LazyLock<Regex> =
@@ -104,14 +104,8 @@ pub fn answer_invite(db: &Connection, config: &Arc<Config>, actor: &str, wid: &s
         })
         .optional()?;
     let Some((role, created)) = found else {
-        // Never whose it is, only that it is not this address's.
-        let other = exists(db, "SELECT 1 FROM invitations WHERE workspace=?", [wid])?;
-        let why = if other {
-            "This invitation is for a different address than the one you are signed in with."
-        } else {
-            "No pending invitation for this account."
-        };
-        return Err(Error::new(404, why));
+        // Never whose other invitations there are.
+        return Err(Error::new(404, "There is no invitation here for your address. It may have been withdrawn."));
     };
     let late = "This invitation has expired. Ask the person who invited you for a new one.";
     require(!accept || !lapsed(created, now()), 410, late)?;

@@ -741,11 +741,21 @@ it("reviews account removal, blocks it until ownership moves and asks for the ex
 
 it("leads from Privacy to the on-device switch and to what AI tools can read", async () => {
   await go("settings/privacy");
+  expect(row("Only models on this computer")).toHaveTextContent("under Mind, Connections, Models.");
   press("Open", row("Only models on this computer"));
   await waitFor(() => expect(location.hash).toBe("#mind/connections/models"));
   await go("settings/privacy");
   press("Open", row("What your AI tools can read"));
-  await waitFor(() => expect(location.hash).toBe("#settings/connections"));
+  await waitFor(() => expect(location.hash).toBe("#mind/connections/mcp"));
+});
+
+it("does not say what a tool reads is only what is shared, and leads to the keys from both places", async () => {
+  await go("settings/privacy");
+  expect(row("What your AI tools can read")).toHaveTextContent("including your notes if you chose them");
+  await go("settings/connected");
+  expect(main()).not.toHaveTextContent("cannot be given access");
+  press("Open", row("Manage AI tools"));
+  await waitFor(() => expect(location.hash).toBe("#mind/connections/mcp"));
 });
 
 it("shows the chosen folders and local tool addresses, and saves new ones", async () => {

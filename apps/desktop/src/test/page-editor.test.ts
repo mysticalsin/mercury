@@ -287,3 +287,25 @@ it("keeps the cursor in plain text through a redraw and its own undo", () => {
   expect(document.activeElement).toBe(source());
   expect(source().selectionStart).toBe(3);
 });
+
+it("counts numbers written with commas, a currency sign or a percent", () => {
+  const rows = [["1,200.00"], ["$2,500"], ["€45"], ["10%"], ["-£1,000.50"]];
+  const worked = (formula: string) => shown([...rows, [formula]])[5][0];
+  expect(worked("=SUM(A1:A3)")).toBe("3745");
+  expect(worked("=COUNT(A1:A5)")).toBe("5");
+  expect(worked("=A4*200")).toBe("20");
+  expect(worked("=A5+0")).toBe("-1000.5");
+  expect(shown(rows)[3][0]).toBe("10%");
+  expect(exportRows([["-1,200.00", "-$5", "-10%", "-1200,50"]])).toEqual([["-1,200.00", "-$5", "-10%", "'-1200,50"]]);
+});
+
+it("says which cells with digits a total left out", () => {
+  const { made } = sheet('5,Rent\n"1200,50",\n"1,20",\n=SUM(A1:A3),=SUM(B1:B1)\n');
+  const line = () => made.element.querySelector(".sheet-left")!.textContent;
+  expect(cell(3, 0)).toHaveTextContent("5");
+  expect(line()).toBe("2 cells were left out: A2, A3");
+  made.element.querySelector<HTMLElement>(".sheet-view")!.focus();
+  fireEvent.click(cell(1, 0));
+  press("Delete");
+  expect(line()).toBe("1 cell was left out: A3");
+});

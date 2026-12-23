@@ -115,6 +115,8 @@ pub enum Spoken {
     Words { utterance: u32, text: String, last: bool, sure: f32 },
     Level(f32),
     Failed { utterance: u32, why: String },
+    /// The microphone changed and nothing more will be heard. Starting again opens the new one.
+    Lost,
 }
 
 /// What a running [`SystemAudio`] capture delivers, on a background thread.

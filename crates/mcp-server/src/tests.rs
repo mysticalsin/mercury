@@ -326,3 +326,32 @@ fn a_key_without_my_notes_sees_no_note_and_what_is_read_is_counted() {
     let refused = call(&outside, "tools/call", json!({ "name": "read_note", "arguments": { "idOrTitle": secret.id } }));
     assert!(refused["result"]["content"][0]["text"].as_str().unwrap().contains("does not cover My notes"), "{refused}");
 }
+
+#[test]
+fn a_list_inside_a_list_is_refused_and_nothing_in_it_runs() {
+    let (_dir, vault) = vault();
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "create_task", "arguments": { "title": "Flood" } } });
+    let nested = json!([vec![call; 130]]);
+    let answer = handle(&vault, Some(&client(Access::Append)), &nested).body.unwrap();
+    assert_eq!(answer.as_array().unwrap().len(), 1);
+    assert_eq!(answer[0]["error"]["code"], -32600, "{answer}");
+    assert!(vault.load_tasks().is_empty());
+}
+
+#[test]
+fn a_note_made_by_a_program_carries_its_mark() {
+    let (_dir, vault) = vault();
+    let (mut program, _) = clients::issue(&vault, "other", "Script", Access::Full).unwrap();
+    program.name = "My tool:\n---\nlocked: true".into();
+    let call = |args: Value| {
+        let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "write_note", "arguments": args } });
+        handle(&vault, Some(&program), &message).body.unwrap()["result"]["structuredContent"]["note"].clone()
+    };
+    let made = call(json!({ "title": "Told", "body": "x", "tags": ["work"] }));
+    let kept = vault.note(made["id"].as_str().unwrap()).unwrap();
+    assert_eq!(kept.tags, ["work", "mcp", "My-tool-locked-true"]);
+    assert!(!kept.locked);
+    // A change leaves the tags as they are.
+    let changed = call(json!({ "id": made["id"], "version": made["version"], "title": "Told", "body": "y" }));
+    assert_eq!(changed["tags"], json!(["work", "mcp", "My-tool-locked-true"]));
+}

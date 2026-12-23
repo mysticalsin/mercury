@@ -9,7 +9,7 @@ use local_brain_server::crew::recovery;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use crate::case::{Case, OWNER, TOKEN, config, refused};
+use crate::case::{Case, OTHER, OWNER, TOKEN, config, refused};
 
 fn database<'a>(list: &'a Value, key: &str) -> &'a Value {
     list["databases"].as_array().unwrap().iter().find(|d| d["key"] == key).unwrap_or_else(|| panic!("{key}: {list}"))
@@ -124,6 +124,25 @@ async fn only_the_person_at_this_computer_restores_and_only_a_listed_backup() {
     // The files themselves are served by nothing.
     refused(me.try_get(&format!("/workspace.sqlite.backups/{file}")).await, 404).await;
     assert_eq!(backup::planned(&case.path()), None);
+}
+
+#[tokio::test]
+async fn only_the_owner_of_every_workspace_restores_or_cancels() {
+    let case = Case::new();
+    let (me, wid) = case.studio().await;
+    let other = case.serve(OTHER).await;
+    me.join(&wid, &other, "admin").await;
+    let file = backup::copy(&case.path(), backup::Kind::Daily).unwrap();
+    let ask = json!({"database": "workspace", "file": file});
+    refused(other.try_post("/api/backups/restore", ask.clone()).await, 403).await;
+    assert_eq!(backup::planned(&case.path()), None);
+    me.post("/api/backups/restore", ask.clone()).await;
+    refused(other.try_post("/api/backups/cancel", json!({})).await, 403).await;
+    assert_eq!(backup::planned(&case.path()).as_deref(), Some(file.as_str()));
+    // Owning one workspace is not enough while another has another owner.
+    other.post("/api/workspaces", json!({"name": "Own"})).await;
+    refused(other.try_post("/api/backups/restore", ask).await, 403).await;
+    refused(me.try_post("/api/backups/cancel", json!({})).await, 403).await;
 }
 
 #[tokio::test]

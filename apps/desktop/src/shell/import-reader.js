@@ -37,9 +37,22 @@ function check(ok,message){
 function plain(data){
   return typeof data==='string'?data.trim():''
 }
+// Characters that are not drawn but that a model reads: tag characters, direction marks and zero
+// width characters. Kept are the flag and joined emoji, and the joiners that scripts are written with.
+const unseen=/(\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{2,7}\u{E007F}|(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F])\u200D(?=\p{Extended_Pictographic})|(?<=[\u0600-\u08FF\u0900-\u0DFF\u1000-\u109F\u1780-\u17FF])[\u200C\u200D])|[\u{E0000}-\u{E007F}\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF]/gu
+/** The text without them. `report.hidden` counts what was taken out, for the review to say. */
+export function unhide(text,report){
+  return text.replace(unseen,(found,kept)=>{
+    if(kept)return kept
+    if(report)report.hidden=(report.hidden||0)+1
+    return ''
+  })
+}
+export const hiddenNote=count=>count===1?'1 hidden character was removed. You cannot see it, but a model would read it.':
+  count+' hidden characters were removed. You cannot see them, but a model would read them.'
 export function clean(data){
   let block=false
-  const text=plain(data).replace(/\r\n?/g,'\n')
+  const text=unhide(plain(data).replace(/\r\n?/g,'\n'))
   check(!/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text),'This file contains binary data. Select plain UTF-8 text.')
   return text.split('\n').flatMap(line=>{
     if(block){
@@ -69,7 +82,7 @@ function parts(text){
   }
   return found
 }
-function inspect(text){
+export function inspect(text){
   return text.split('\n').flatMap((line,i)=>review.test(line)?[i+1]:[])
 }
 export function reviewLines(role){
@@ -80,7 +93,7 @@ export function reviewLines(role){
   })
 }
 export function hasSensitive(text){
-  return clean(text)!==plain(text).replace(/\r\n?/g,'\n')
+  return clean(text)!==unhide(plain(text).replace(/\r\n?/g,'\n'))
 }
 function role(origin,data){
   const whole=clean(data.instructions)
@@ -115,7 +128,9 @@ function notes(kind,name,text,more={}){
   })
 }
 export function pasted(text,name='Imported agent'){
-  return {roles:[role('Instructions',{name,instructions:text})],omitted:0,reasons:{},left:[],warnings:[],team:false}
+  const report={roles:[],omitted:0,reasons:{},left:[],warnings:[],team:false,hidden:0}
+  report.roles=[role('Instructions',{name:unhide(plain(name),report),instructions:unhide(plain(text),report)})]
+  return report
 }
 
 // The supported subset of front matter and crew files is deliberately small.
@@ -166,9 +181,10 @@ function addSkill(into,report,item,path){
 /** One Markdown file as a skill to review. */
 export function readSkill(path,content){
   check(safePath(path),'Use skill instructions without sensitive files.')
-  const item=frontMatter(path,content)
+  const report={hidden:0}
+  const item=frontMatter(path,unhide(content,report))
   const {name,text,when,tools}=skillNote(item,path)
-  return {name,instructions:text,tools,when:when||clean(item.body.split('\n')[0]).slice(0,300)}
+  return {name,instructions:text,tools,when:when||clean(item.body.split('\n')[0]).slice(0,300),hidden:report.hidden}
 }
 function crewRows(text){
   const roles=[]
@@ -199,7 +215,8 @@ function addPlan(entry,item,report){
 }
 function jsonRoles(path,text,report){
   let raw
-  try{raw=JSON.parse(text)}catch{throw new ValidationError('This file is not valid JSON.')}
+  // Written as escapes, they are only there once the file is parsed.
+  try{raw=JSON.parse(text,(_,value)=>typeof value==='string'?unhide(value,report):value)}catch{throw new ValidationError('This file is not valid JSON.')}
   const projects=Array.isArray(raw)?raw:raw?.projects
   const claude=Array.isArray(projects)
   const data=claude?projects:[raw]
@@ -235,13 +252,14 @@ function jsonRoles(path,text,report){
         if(kind==='schedules'){addPlan(next,item,report);continue}
         const name=plain(item?.name)||plain(item?.file_name)
         const body=plain(item?.content)||plain(item?.text)||plain(item?.instructions)
-        if(!body||!safePath(name)||kind!=='skills'&&!/\.(?:md|txt)$/i.test(name)){
+        // A skill's name is a title, not a file: only documents and files are held to file names.
+        if(!body||!name||kind!=='skills'&&(!safePath(name)||!/\.(?:md|txt)$/i.test(name))){
           omit(report,'Missing or unsupported attachment',name)
           continue
         }
         const more=kind==='skills'?{when:clean(item.when).slice(0,300),
           tools:(Array.isArray(item.tools)?item.tools:[]).filter(t=>shareable.includes(t))}:{}
-        next.extras.push(...notes(kind==='skills'?'skill':'page',name.split('/').pop(),body,more))
+        next.extras.push(...notes(kind==='skills'?'skill':'page',kind==='skills'?name:name.split('/').pop(),body,more))
       }
     }
     roles.push(next)
@@ -278,7 +296,7 @@ async function assistant(entries,report,title){
       continue
     }
     bytes+=size
-    try{held.push({path,lower,text:await file.text(fileSize)})}
+    try{held.push({path,lower,text:unhide(await file.text(fileSize),report)})}
     catch{omit(report,'Unreadable file or unsupported structure',path)}
   }
   held.sort((a,b)=>(leading.indexOf(a.lower)+1||99)-(leading.indexOf(b.lower)+1||99))
@@ -324,7 +342,7 @@ export async function readAgents(files,folder=false){
   if(zip)check(safePath(files[0].name),'Do not import a credential or sign-in archive.')
   const entries=zip?await directory(files[0]):filesFrom(files)
   const single=!folder&&!zip&&entries.length===1
-  const report={roles:[],team:false,warnings:[],omitted:0,reasons:{},left:[],history:false}
+  const report={roles:[],team:false,warnings:[],omitted:0,reasons:{},left:[],history:false,hidden:0}
   if(!single&&isAssistant(entries)){
     await assistant(entries,report,folder?'':files[0].name.replace(/\.zip$/i,''))
     return fit(report)
@@ -348,7 +366,7 @@ export async function readAgents(files,folder=false){
     bytes+=size
     read++
     try{
-      const content=await file.text(limit)
+      const content=unhide(await file.text(limit),report)
       if(doc){
         extras.push(...notes('page',name,content))
       }else if(/\.json$/i.test(name)){

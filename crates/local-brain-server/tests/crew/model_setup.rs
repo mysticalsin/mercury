@@ -113,3 +113,75 @@ async fn a_provider_that_refuses_its_key_is_remembered_as_stopped() {
     Providers::new(move || Ok((None, registry.clone()))).refresh(&config).await;
     assert!(config.stopped.read().unwrap().contains("Stand-in"));
 }
+
+#[tokio::test]
+async fn a_stored_key_is_replaced_or_removed_only_with_a_proof() {
+    let (case, vault) = (Case::new(), tempfile::tempdir().unwrap());
+    let (me, registry) = served(&case, vault.path(), false).await;
+    me.state.identity.attach(|| true);
+    let address = provider(200, r#"{"data":[{"id":"m1"}]}"#).await;
+    let first = json!({ "kind": "custom", "address": address, "key": "local-test-key-77aa" });
+    let id = me.post("/api/model-setup/key", first).await["id"].clone();
+    let other = json!({ "kind": "custom", "id": id, "address": address, "key": "other-test-key-88bb" });
+    let moved = json!({ "kind": "custom", "id": id, "address": "http://127.0.0.1:1/v1", "unchecked": true });
+    let gone = json!({ "id": id });
+    for (path, body, reason) in [
+        ("/api/model-setup/key", &other, "replace a stored key"),
+        ("/api/model-setup/key", &moved, "remove a stored key"),
+        ("/api/model-setup/remove", &gone, "remove a stored key"),
+    ] {
+        let reply = me.try_post(path, body.clone()).await;
+        assert_eq!(reply.status(), 403, "{path}");
+        assert_eq!(reply.json::<Value>().await.unwrap()["proof"], reason);
+    }
+    let kept = registry.list().into_iter().find(|view| view.has_key).expect("still there");
+    assert_eq!(kept.tail.as_deref(), Some("77aa"));
+    // With no key to lose, nothing is asked.
+    let open = json!({ "kind": "custom", "address": provider(200, r#"{"data":[]}"#).await, "name": "Open one" });
+    let open = me.post("/api/model-setup/key", open).await["id"].clone();
+    me.post("/api/model-setup/remove", json!({ "id": open })).await;
+
+    me.state.identity.proved();
+    me.post("/api/model-setup/key", other).await;
+    me.post("/api/model-setup/remove", gone).await;
+    assert!(!registry.list().iter().any(|view| view.has_key));
+}
+
+/// A provider that answers only a request carrying `key`.
+async fn locked(key: &'static str) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let app = axum::Router::new().fallback(move |headers: axum::http::HeaderMap| async move {
+        let sent = headers.get("authorization").and_then(|value| value.to_str().ok());
+        if sent == Some(format!("Bearer {key}").as_str()) {
+            (StatusCode::OK, r#"{"data":[{"id":"m1"}]}"#)
+        } else {
+            (StatusCode::UNAUTHORIZED, "{}")
+        }
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
+
+#[tokio::test]
+async fn a_blank_key_keeps_the_saved_one_for_its_own_address_only() {
+    let (case, vault) = (Case::new(), tempfile::tempdir().unwrap());
+    let (me, registry) = served(&case, vault.path(), false).await;
+    let address = locked("local-test-key-77aa").await;
+    let first = json!({ "kind": "custom", "address": address, "key": "local-test-key-77aa" });
+    let id = me.post("/api/model-setup/key", first).await["id"].clone();
+    let renamed = json!({ "kind": "custom", "id": id, "address": address, "name": "Renamed" });
+    let saved = me.post("/api/model-setup/key", renamed).await;
+    assert_eq!((&saved["saved"], &saved["checked"]), (&json!(true), &json!(true)), "{saved}");
+
+    // This one would accept the saved key, so the refusal shows that the key was never sent to it.
+    let moved = json!({ "kind": "custom", "id": id, "address": locked("local-test-key-77aa").await });
+    let reply = me.try_post("/api/model-setup/key", moved).await;
+    assert_eq!(reply.status(), 422);
+    let said: Value = reply.json().await.unwrap();
+    assert!(said["detail"].as_str().unwrap().contains("paste it again"), "{said}");
+
+    let kept = registry.list().into_iter().find(|view| view.has_key).expect("still there");
+    assert_eq!((kept.name.as_str(), kept.tail.as_deref()), ("Renamed", Some("77aa")));
+    assert_eq!(kept.endpoint, address);
+}

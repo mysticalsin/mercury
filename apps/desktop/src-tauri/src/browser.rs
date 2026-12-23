@@ -193,10 +193,15 @@ fn show(window: &WebviewWindow) -> Result<(), String> {
     window.show().and_then(|()| window.set_focus()).map_err(|error| error.to_string())
 }
 
+/// The person has the window now, so nothing an agent's step set holds it. Its next step closes it in
+/// again.
+pub fn release(agent: Uuid) {
+    fences().remove(&label(agent));
+}
+
 /// What the person does with an agent's window: see it, go back or forward, or load the page again.
 pub fn go(app: &AppHandle, agent: Uuid, step: &str) -> Result<(), String> {
-    // The person has the window now. The agent's next step closes it in again.
-    fences().remove(&label(agent));
+    release(agent);
     let window = app.get_webview_window(&label(agent));
     let script = match step {
         "show" => None,
@@ -411,6 +416,14 @@ mod tests {
         for url in ["https://evil.example.org/?q=a", "blob:https://evil.example.org/6f1c"] {
             assert!(!shown(url, &sites), "{url}");
         }
+    }
+
+    #[test]
+    fn what_the_person_types_is_not_held_by_an_agents_fence() {
+        let agent = Uuid::from_u128(7);
+        fences().insert(label(agent), vec!["https://example.com".into()]);
+        release(agent);
+        assert!(!fences().contains_key(&label(agent)));
     }
 
     #[tokio::test]

@@ -2,7 +2,7 @@ import {s,draw} from './state.js'
 import {api} from './api.js'
 import {findModels} from './models.js'
 import {limitLines} from './model-card.js'
-import {$,h,button,on,dialog,footer,toast,guard} from './ui.js'
+import {$,h,button,on,dialog,footer,toast,guard,confirmAction} from './ui.js'
 import {icon} from './icons.js'
 import {block,setting,open,muted} from './settings-ui.js'
 
@@ -25,6 +25,7 @@ window.addEventListener('hashchange',()=>{if(asked&&location.hash==='#settings/p
 document.addEventListener('job-state',event=>{if(asked&&event.detail.blocked?.why==='key')reread()})
 
 const STATES={ready:'Ready',signed_out:'Signed out',not_installed:'Not installed',needs_update:'Needs an update',off:'Off',failed:'Not working'}
+const KEPT='Leave blank to keep the saved key'
 const symbol=glyph=>`<span class="symbol">${icon(glyph,16)}</span>`
 const line=text=>`<p>${h(text)}</p>`
 
@@ -49,7 +50,7 @@ function keyState(saved){
 function keyRow(name,kind,saved,note){
   return `<section class="setting-row key-row" aria-label="${h(name)}"><div class="fill"><h4>${h(name)}</h4>
     <p data-key-state>${h(saved?(saved.id===worked&&!saved.refused?'Working · ':'')+keyState(saved):note)}</p></div>
-    <div class="flex">${saved?button('Test','model-test',saved.id,'quiet')+button('Replace','add-key',kind+'|'+saved.id,'quiet')+button('Remove','model-remove',saved.id,'quiet'):
+    <div class="flex">${saved?button('Test','model-test',saved.id,'quiet')+button('Replace','add-key',kind+'|'+saved.id,'quiet')+button('Remove','key-remove',saved.id,'quiet'):
       button(kind==='custom'?'Add a server':'Add key','add-key',kind+'|','btn')}</div></section>`
 }
 // The key that was just checked or tested and did answer.
@@ -59,7 +60,7 @@ export function plans(){
   if(!asked)load()
   const failure=failed?`<p class="form-error" role="alert">${h(failed)}</p>`:''
   const waiting=text=>`<p class="dialog-hint" role="status">${h(text)}</p>`
-  const lock=setup?.onDeviceOnly?line('“Only use models on this computer” is on. Programs and keys below are not used while it is.'):''
+  const lock=setup?.onDeviceOnly?line('“Only use models on this computer” is on. Programs and keys that send to another computer are not used while it is.'):''
   const models=(s.session.capabilities.models||[]).filter(m=>m!=='Local tools')
   return failure+lock+
     block('Your plans',programs?programs.map(programRow).join(''):waiting('Looking for programs on this Mac…'),
@@ -91,6 +92,17 @@ on('model-remove',async id=>{
   worked=''
   await changed()
 })
+// A key cannot be read back once it is gone, so this one asks first.
+on('key-remove',id=>{
+  const keyed=setup.keys.find(k=>k.saved?.id===id)
+  const {name}=keyed||setup.others.find(o=>o.id===id)
+  confirmAction(keyed?`Remove the ${name} key?`:`Remove ${name}?`,
+    `Chats and agents set to ${name} models stop working until you ${keyed?'add a key':'add this server'} again.`,'Remove',async()=>{
+      await api('model-setup/remove',{id})
+      worked=''
+      await changed()
+    },true)
+})
 on('model-test',async id=>{
   const result=await api('model-setup/test',{id})
   worked=result.working?id:''
@@ -108,7 +120,7 @@ on('add-key',value=>{
       'Mercury checks the key by asking '+h(row.name)+' for its list of models. It is kept in your keychain and sent only to '+h(row.address)+'.'}</p>
     ${custom?`<label class="field">Address<input name="address" value="${h(known?.endpoint||'')}" spellcheck="false" autofocus></label>
       <label class="field">Name<input name="name" value="${h(known?.name||'')}" maxlength="40" placeholder="Another server"></label>`:''}
-    <label class="field">${custom?'API key, if it needs one':'API key'}<input name="key" type="password" autocomplete="off" ${custom?'':'autofocus'}></label>
+    <label class="field">${custom?'API key, if it needs one':'API key'}<input name="key" type="password" autocomplete="off" placeholder="${known?.hasKey?KEPT:''}" ${custom?'':'autofocus'}></label>
     <div data-offline hidden><p class="dialog-hint" role="status"></p>${button('Save without checking','save-unchecked','','btn')}</div>
     ${footer('Save')}`,{submit:(values,box)=>send(box,values,false)})
   const send=async(box,values,unchecked)=>{
@@ -122,6 +134,10 @@ on('add-key',value=>{
     worked=result.checked?result.id:''
     await changed()
   }
+  // A saved key stays with its own address, so the field offers to keep it only there.
+  if(known?.hasKey)form.elements.address.addEventListener('input',event=>{
+    form.elements.key.placeholder=event.target.value.trim().replace(/\/+$/,'')===known.endpoint?KEPT:''
+  })
   form.addEventListener('click',guard(async event=>{
     if(!event.target.closest('[data-cmd=save-unchecked]'))return
     if(await send(form,Object.fromEntries(new FormData(form)),true)!==false)$('[data-cmd=dismiss]',form)?.click()

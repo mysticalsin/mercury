@@ -151,6 +151,47 @@ struct Import {
     omitted: List<Line, 0, 60>,
 }
 
+/// Characters that are not drawn but that a model reads: tag characters, direction marks and zero
+/// width characters. The first choice is a flag emoji, which is written with tag characters.
+static UNSEEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"\x{1F3F4}[\x{E0030}-\x{E0039}\x{E0061}-\x{E007A}]{2,7}\x{E007F}|",
+        r"[\x{E0000}-\x{E007F}\x{061C}\x{180E}\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2060}-\x{2064}\x{2066}-\x{206F}\x{FEFF}]",
+    ))
+    .expect("unseen")
+});
+static PICTURE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Extended_Pictographic}").expect("picture"));
+
+/// The text without them. A joiner stays where it is written with: between joined emoji, and after
+/// a letter of the scripts that use it.
+fn unhide(text: &str) -> String {
+    let joins = |c: char| matches!(c, '\u{600}'..='\u{DFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}');
+    let picture = |c: char| PICTURE.is_match(c.encode_utf8(&mut [0; 4]));
+    let kept = |found: &regex::Captures| {
+        let (all, at) = (&found[0], found.get(0).map_or(0..0, |m| m.range()));
+        let before = text[..at.start].chars().next_back();
+        let after = text[at.end..].chars().next();
+        let joiner = matches!(all, "\u{200C}" | "\u{200D}");
+        let flag = all.starts_with('\u{1F3F4}');
+        let script = joiner && before.is_some_and(joins);
+        let emoji = all == "\u{200D}"
+            && before.is_some_and(|c| picture(c) || matches!(c, '\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}'))
+            && after.is_some_and(picture);
+        if flag || script || emoji { all.to_string() } else { String::new() }
+    };
+    UNSEEN.replace_all(text, kept).into_owned()
+}
+
+/// [`unhide`] for every text of a request.
+pub(crate) fn unhide_all(value: &mut Value) {
+    match value {
+        Value::Object(map) => map.values_mut().for_each(unhide_all),
+        Value::Array(list) => list.iter_mut().for_each(unhide_all),
+        Value::String(text) => *text = unhide(text),
+        _ => {}
+    }
+}
+
 fn check_content(value: &Value) -> Result<()> {
     match value {
         Value::Object(map) => map.values().try_for_each(check_content),
@@ -267,6 +308,13 @@ pub(crate) fn missing_apps(ctx: &Ctx, agent: &Entry) -> String {
 
 pub static MODULE: Module = Module {
     name: "agent_imports",
-    actions: &[Action { name: "agent.import", run: |c, v| Ok(import(c, parse(v)?)?.view()) }],
+    actions: &[Action {
+        name: "agent.import",
+        run: |c, mut v| {
+            // The review already took these out. Taken out again, whatever sent the request.
+            unhide_all(&mut v);
+            Ok(import(c, parse(v)?)?.view())
+        },
+    }],
     ..Module::NONE
 };

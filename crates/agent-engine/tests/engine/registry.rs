@@ -422,3 +422,10 @@ async fn a_cloud_model_of_ollama_is_not_a_local_model() {
     assert!(matches!(&refused, Err(EngineError::Policy { message }) if message.contains("another address")), "{refused:?}");
     assert!(mock.seen("/api/chat").is_empty(), "nothing was sent");
 }
+
+#[tokio::test]
+async fn a_server_of_your_own_that_does_not_answer_is_not_called_custom() {
+    let setup = Setup::new(false);
+    let error = setup.open().probe(Kind::Custom, "http://127.0.0.1:1/v1", None).await.unwrap_err().to_string();
+    assert!(error.starts_with("The server is not reachable."), "{error}");
+}

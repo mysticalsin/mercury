@@ -334,3 +334,20 @@ fn muting_right_after_speaking_keeps_the_words_as_not_sent() {
     assert_eq!(t.view()["held"][1]["words"], "and the landlord");
     assert!(t.fake.sent.is_empty());
 }
+
+#[test]
+fn a_changed_microphone_mutes_with_the_reason_and_unmute_opens_the_new_one() {
+    let mut t = Talking::new();
+    t.words("call the", false, 0.0);
+    t.session.heard(&mut t.fake, Heard::Lost, t.now);
+    assert!(!t.fake.listening);
+    let view = t.view();
+    assert_eq!((view["muted"].clone(), view["phase"].clone()), (json!(true), json!("muted")));
+    assert_eq!(view["error"], "The microphone changed. Press Unmute to use the new one.");
+    assert_eq!(view["held"][0]["words"], "call the");
+    assert_eq!(view["held"][0]["why"], "The microphone changed before it was sent.");
+    t.session.mute(&mut t.fake, false, t.now);
+    assert!(t.fake.listening);
+    assert_eq!(t.view()["muted"], false);
+    assert_eq!(t.view()["error"], "");
+}

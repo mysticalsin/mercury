@@ -2,13 +2,14 @@ import {s,action,agents,lead,all,get,navigate,afterDraw,draw,draft,mainThread,pr
 import * as mac from '../native.ts'
 import {api} from './api.js'
 import {findModels} from './models.js'
+import {offerCodingChats,lookForCodingChats} from './coding-chats.js'
 import {zoneNow} from './briefing.js'
 import {signalDraft} from './companion.js'
 import {permissions,words} from './native-settings.js'
 import {icon,face} from './icons.js'
 import {appMeta} from './apps.js'
 import {enabledSite} from './websites.js'
-import {companyProfile,readCompany,keepShown,facts} from './company.js'
+import {companyProfile,readCompany,keepShown,saveTyped,typed,restoreTyped,facts} from './company.js'
 import {$,$$,button,h,on,dialog,dismiss,field,area,checkbox,checked,guard,announce,searchField} from './ui.js'
 
 const stages={
@@ -30,6 +31,7 @@ function remember(){
   if(visit.repeat)return
   const {model,website,readSite,company,readWith,reread,task,steps,index}=visit
   try{localStorage.setItem(saveKey(),JSON.stringify({step:steps[index],model,website,readSite,company,readWith,reread,task,
+    you:visit.you,typed:typed(),
     apps:[...visit.apps],work:[...visit.work],templates:[...visit.templates]}))}catch{}
 }
 function forget(){
@@ -56,13 +58,28 @@ function begin(repeat=false){
     work:listed(past.work,s.catalog.agents.map(a=>({name:a.group}))),
     // Null until the person edits it, so the suggestion follows their choices.
     task:typeof past.task==='string'?past.task:null,
+    // What is in the name fields, saved or not.
+    you:{...past.you},
     steps,index:Math.max(0,steps.indexOf(past.step))}
+  restoreTyped(past.typed)
   show()
+}
+// Typing on the company card is kept like the rest.
+document.addEventListener('company-typed',()=>{if(visit&&$('#dialog.first-run[open]'))remember()})
+// What is typed is kept at once, so Back and a reload do not lose it. No step here asks for a key.
+function keep(step,box){
+  const f=box.elements
+  if(step==='you')visit.you={name:f.name.value,nickname:f.nickname.value,title:f.title.value}
+  if(step==='website')Object.assign(visit,{company:f.company.value,website:f.website.value,readSite:!!f.readSite?.checked})
+  if(step==='model')visit.model=f.model.value
+  remember()
 }
 on('setup-again',()=>begin(true))
 window.addEventListener('workspace-changing',()=>{visit=null})
 afterDraw(()=>{
   if(!s.ws||s.busy||window.mercuryCompanion)return
+  // The coding chats have the dialog for a moment. Setup comes back when it closes.
+  if(visit?.aside&&$('#dialog[open]'))return
   // Asked for again from Settings: it ends when its dialog closes, and nothing reopens it.
   if(visit?.repeat){
     if(!visit.saving&&(visit.workspace!==s.ws.id||!$('#dialog.first-run[open]')))visit=null
@@ -105,7 +122,7 @@ function modelChoices(){
     <span>${h(name)}<small data-about="${h(name)}">${h(about(name))}</small></span><small class="first-state">Ready</small></label>`
   return `<p>Mercury and your first agents use this. You can change it for each agent later.</p>
     <div class="first-scroll" role="radiogroup" aria-label="How agents think">${models.map(choice).join('')}</div>
-    ${models.length>1?'':'<small>For an AI model on this computer, open Ollama or LM Studio, add a model and press Check again. You can add your own API key later under Mind, Models.</small>'}
+    ${models.length>1?'':'<small>For an AI model on this computer, open Ollama or LM Studio, add a model and press Check again. You can add your own API key later in Settings, Models and keys.</small>'}
     ${visit.readWith===null?'':'<small>If you pick another model, I read your website pages again with it.</small>'}
     <div class="line"><small role="status" class="fill">Checking downloads nothing.</small>${button('Check again','setup-check-models','','quiet')}</div>`
 }
@@ -115,9 +132,10 @@ function givenName(){
 }
 function aboutYou(){
   const {nickname='',title=''}=s.ws.personal
-  return `${field('name','Your name',givenName(),'autofocus maxlength="80" autocomplete="name"')}
-    ${field('nickname','What should your agents call you?',nickname,'maxlength="60" autocomplete="nickname"')}
-    ${field('title','Your role',title,'maxlength="80" autocomplete="organization-title" placeholder="Founder, sales lead, designer"')}
+  const you=visit.you
+  return `${field('name','Your name',you.name??givenName(),'autofocus maxlength="80" autocomplete="name"')}
+    ${field('nickname','What should your agents call you?',you.nickname??nickname,'maxlength="60" autocomplete="nickname"')}
+    ${field('title','Your role',you.title??title,'maxlength="80" autocomplete="organization-title" placeholder="Founder, sales lead, designer"')}
     <details class="first-private"><summary>What stays on this Mac</summary>${thisComputer()}</details>`
 }
 function thisComputer(){
@@ -215,8 +233,37 @@ function recommendations(){
         <input type="checkbox" aria-label="${h(spec.name)}" name="templates" value="${h(spec.name)}" ${checked(visit.templates.has(spec.name))}>
       </label>`).join('')||'<p>All listed agents are already here.</p>'}</div>
     <small role="status" data-count></small>
+    <div data-coding>${codingOffer()}</div>
     ${visit.website?`<small>${visit.readSite?'Read for review':'Save address only'} · ${h(visit.website)}</small>`:''}`
 }
+
+// Said only where there are chats to read. Nothing in them is opened before the yes in their own dialog.
+function codingOffer(){
+  const chats=visit.coding
+  return chats?`<div class="line"><small class="fill">This Mac keeps ${chats===1?'1 recent chat':chats+' recent chats'} of coding assistants. Your messages in them can suggest more agents. Nothing has been opened.</small>
+    ${button('See what they suggest','setup-coding-chats','','quiet')}</div>`:''
+}
+async function findCodingChats(box){
+  const active=visit
+  if(active.coding===undefined){
+    active.coding=0
+    // Where nothing can be looked for, nothing is said.
+    active.coding=(await lookForCodingChats().catch(()=>null))?.chats||0
+  }
+  const out=$('[data-coding]',box)
+  if(visit===active&&out)out.innerHTML=codingOffer()
+}
+on('setup-coding-chats',async()=>{
+  const active=visit
+  active.aside=true
+  // After the closing dialog has been emptied, and only if nothing else was opened meanwhile.
+  $('#dialog').addEventListener('close',()=>setTimeout(()=>{
+    if(visit!==active||$('#dialog[open]'))return
+    active.aside=false
+    show()
+  }),{once:true})
+  await offerCodingChats()
+})
 
 function updateList(box,field,limit){
   const selected=visit[field]
@@ -268,6 +315,8 @@ function bind(box,key){
       $('p',list).hidden=!!$('[data-app]:not([hidden])',list)
     }
   }
+  if(key==='you'||key==='website'||key==='model')box.oninput=box.onchange=()=>keep(key,box)
+  if(key==='agents')findCodingChats(box)
   if(key==='you')describe(box)
   if(key==='device')watchAccess(box)
   if(key==='model'&&!s.session.capabilities.onDevice)findModels().then(()=>{
@@ -414,7 +463,10 @@ function show(){
         const active=visit
         if(step==='you')await saveYou(values)
         if(step==='website')await saveCompany(values)
-        if(step==='learned'||step==='again')await keepShown($('#dialog'))
+        if(step==='learned'||step==='again'){
+          await keepShown($('#dialog'))
+          await saveTyped()
+        }
         if(visit!==active||active.index!==index)return false
         if(step==='model')chooseModel(values.model)
         if(step==='task'){
@@ -429,7 +481,15 @@ function show(){
   const cancel=guard(()=>finish(true))
   body.parentElement.oncancel=e=>{e.preventDefault();cancel()}
   body.onkeydown=e=>{
-    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();cancel()}
+    if(e.key!=='Escape')return
+    e.preventDefault()
+    e.stopPropagation()
+    // In a field with words in it, Escape empties the field and does nothing else.
+    const x=e.target
+    if(x.value&&x.matches('textarea,input:not([type]),input[type=search],input[type=url]')){
+      x.value=''
+      x.dispatchEvent(new Event('input',{bubbles:true}))
+    }else cancel()
   }
   if(!$('[autofocus]',body))($('input:checked',body)||$('input:enabled',body)||$('[type=submit]',body))?.focus({preventScroll:true})
 }
@@ -466,8 +526,8 @@ async function finish(skip){
 function leaveDraft(text){
   const thread=mainThread(lead().id)
   const d=thread&&draft(thread.id)
-  if(!text||!d||d.text)return
-  d.text=text
+  if(!text||!d)return
+  d.text=[d.text.trimEnd(),text].filter(Boolean).join('\n')
   d.nonce=null
   signalDraft(thread.id)
   draw()

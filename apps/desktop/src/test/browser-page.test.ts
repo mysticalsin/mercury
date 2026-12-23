@@ -150,3 +150,17 @@ it("never types a one-time code, however the field is labelled", () => {
     <input aria-label="ZIP code" inputmode="numeric" maxlength="5"><input aria-label="Country code">`;
   expect(look().items.map((item: any) => item.secret)).toEqual([true, true, true, false, false]);
 });
+
+it("says which links have a script or another role, and holds back a form that pressing a link would send", () => {
+  document.body.innerHTML = `<form></form><a href="/prices">Prices</a><a href="/f" onclick="return false">Follow</a>
+    <a href="/g" role="button">Go</a><div role="link">Elsewhere</div><a href="/next">Continue</a>`;
+  expect(look().items.map((item: any) => item.scripted)).toEqual([false, true, true, true, false]);
+  const form = document.querySelector("form")!;
+  let sent = 0;
+  form.addEventListener("submit", () => sent++);
+  // A script can hang itself on a link without the page saying so.
+  document.querySelector('a[href="/next"]')!.addEventListener("click", (event) => (event.preventDefault(), form.requestSubmit()));
+  const next = named("Continue");
+  expect(run({ op: "press", n: next.n, sig: next.sig }).why).toMatch("would have sent the form");
+  expect(sent).toBe(0);
+});

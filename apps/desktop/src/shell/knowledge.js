@@ -8,6 +8,12 @@ import {$,h,button,ib,on,fire,dialog,dismiss,field,area,rev,date,clock,select,fo
 import {known,pending,knowledgeLine,mayManage,mayReview,sourceIcons,areas,summary,line} from './brain-data.js'
 import {audience,readAudience,wireAudience,scopeLabel,readRecord} from './records.js'
 
+// Words another program wrote or changed say so wherever they are judged.
+function origin(item){
+  if(!item.outside) return ''
+  return `<p role="status" class="danger">Written by ${h(item.outside)}, outside Mercury.${
+    item.state==='pending'?' Read all of it before you keep it.':''}</p>`
+}
 const status=k=>get(k.source)?.enabled?k.state:'Source disabled'
 const editButton=k=>button(icon('Pencil',14)+'Edit','knowledge-edit',k.id,'btn')
 function reviewButtons(item){
@@ -39,6 +45,7 @@ export function review(){
   const rejected=all('knowledge').filter(k=>k.state==='rejected')
   const card=k=>`<article class="review-card card stack">
     <div class="line">${button(h(k.title),'knowledge',k.id,'link')}<span class="pill">${h(k.area)}</span></div>
+    ${origin(k)}
     <p>${h(k.text.slice(0,540))}${k.text.length>540?'…':''}</p>
     <div class="flex wrap">${button(icon('BookOpen',14)+h(get(k.source)?.title),'source',k.source,'link')}
       <small>${date(k.updated)} · ${h(scopeLabel(k))}</small></div>
@@ -75,6 +82,7 @@ on('knowledge',key=>{
   dialog(k.title,`${stamp(k)}
     <div class="line">${button(icon(areas[k.area].icon)+h(category),'go','brain/'+k.area.toLowerCase(),'link')}<span class="pill">${h(status(k))}</span></div>
     ${k.description?`<p class="muted">${h(k.description)}</p>`:''}
+    ${origin(k)}
     <p class="knowledge-copy">${h(k.text)}</p>
     ${reason(k)}${reviewTag(k)}${src?byline(src):''}
     ${metadata(k)}
@@ -127,6 +135,7 @@ on('source',key=>readRecord(key,src=>{
   const view=`${stamp(src)}
     <div class="line"><span class="pill">${icon(sourceIcons[src.type],14)}${h(src.type)}</span><small>${src.enabled?'Enabled':'Disabled'}</small></div>
     ${metadata(src)}
+    ${origin(src)}
     ${src.url?`<p class="source-url">${h(src.url)}</p>`:''}
     ${refreshControls(src,children)}${byline(src)}
     ${src.notice?`<p class="dialog-hint">${h(src.notice)}</p>`:''}

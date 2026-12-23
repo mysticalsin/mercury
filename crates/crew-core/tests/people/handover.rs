@@ -106,7 +106,7 @@ fn an_invitation_is_valid_for_seven_days_and_can_be_renewed() {
         case.store.write(|db| workspaces::answer_invite(db, &case.store.config, actor, &case.wid, accept))
     };
     assert!(denied(410, answer(OTHER, true)).contains("expired"));
-    assert!(denied(404, answer(ADMIN, true)).contains("different address"));
+    assert!(denied(404, answer(ADMIN, true)).contains("no invitation here for your address"));
     case.act("people.invite", json!({"address": OTHER}));
     answer(OTHER, true).unwrap();
 }
@@ -186,4 +186,14 @@ fn an_invitation_sent_within_thirty_days_keeps_the_private_work_until_it_is_answ
     case.store.write(|db| Ok(db.execute("UPDATE departures SET at=?", [now() - 31 * day])?)).unwrap();
     case.join(OTHER, "member");
     assert_eq!(case.try_get(OTHER, &note).unwrap_err().status, 404);
+}
+
+#[test]
+fn what_a_removed_person_invited_others_to_closes_with_them() {
+    let case = Case::new();
+    case.join(ADMIN, "admin");
+    case.act_as(ADMIN, "people.invite", json!({"address": OTHER}));
+    case.act("people.remove", json!({"address": ADMIN}));
+    let answer = case.store.write(|db| workspaces::answer_invite(db, &case.store.config, OTHER, &case.wid, true));
+    assert!(denied(404, answer).contains("may have been withdrawn"));
 }

@@ -29,6 +29,8 @@ pub enum Heard {
     Level(f32),
     /// The recogniser gave up on a message.
     Failed { utterance: u32, why: String },
+    /// The microphone changed: nothing more arrives from the one that was opened.
+    Lost,
 }
 
 pub trait World {
@@ -147,6 +149,10 @@ impl Session {
             return;
         }
         match event {
+            Heard::Lost => {
+                self.stop_hearing(world, "The microphone changed before it was sent.", now);
+                self.error = "The microphone changed. Press Unmute to use the new one.".into();
+            }
             Heard::Level(level) => self.level = level.clamp(0.0, 1.0),
             Heard::Failed { utterance, why } => {
                 if let Some(at) = self.ending.iter().position(|(number, ..)| *number == utterance) {
@@ -316,14 +322,9 @@ impl Session {
 
     pub fn mute(&mut self, world: &mut impl World, muted: bool, now: u64) {
         if muted {
-            world.deafen();
-            // What was said and not sent yet waits, so that nothing is lost without a trace.
-            let unsent: Vec<String> = self.ending.drain(..).map(|(_, words, _)| words).chain([std::mem::take(&mut self.heard)]).collect();
-            for words in unsent.iter().filter(|words| !words.is_empty() && command(words).is_none()) {
-                let why = if self.echo(words) { "It sounded like my own voice." } else { "You muted before it was sent." };
-                self.hold(words, why, now);
-            }
-        } else if self.muted {
+            return self.stop_hearing(world, "You muted before it was sent.", now);
+        }
+        if self.muted {
             if let Err(why) = world.listen() {
                 // Still muted, and the button says so, so the person can try again.
                 self.error = why;
@@ -334,6 +335,21 @@ impl Session {
             self.failures = 0;
             self.note = "";
         }
+        self.settle(false, now);
+    }
+
+    fn stop_hearing(&mut self, world: &mut impl World, unsent_why: &'static str, now: u64) {
+        world.deafen();
+        // What was said and not sent yet waits, so that nothing is lost without a trace.
+        let unsent: Vec<String> = self.ending.drain(..).map(|(_, words, _)| words).chain([std::mem::take(&mut self.heard)]).collect();
+        for words in unsent.iter().filter(|words| !words.is_empty() && command(words).is_none()) {
+            let why = if self.echo(words) { "It sounded like my own voice." } else { unsent_why };
+            self.hold(words, why, now);
+        }
+        self.settle(true, now);
+    }
+
+    fn settle(&mut self, muted: bool, now: u64) {
         self.muted = muted;
         self.error.clear();
         self.heard.clear();

@@ -17,9 +17,9 @@ use workspace_core::defense::scrub_secrets;
 
 use crate::actions::{self, Act};
 use crate::entry::clip;
-use crate::module::{self, Action, Exact, Module, Tool, ToolContext, ToolOutput};
+use crate::module::{self, Action, Exact, Hook, Module, Tool, ToolContext, ToolOutput};
 use crate::store::Config;
-use crate::{Ctx, Entry, Error, Result, require, valid};
+use crate::{Ctx, Entry, Error, Result, approval, jobs, now, require, valid};
 
 pub static MODULE: Module = Module {
     name: "browser_tools",
@@ -29,6 +29,7 @@ pub static MODULE: Module = Module {
         Action { name: "browser.hold", run: hold },
         Action { name: "browser.without", run: without },
     ],
+    hooks: &[Hook { on: |job| job.has("agentPage"), failed: Some(let_go), ..Hook::NONE }],
     ..Module::NONE
 };
 
@@ -121,6 +122,8 @@ struct Item {
     /// Part of a dialog, where a plain "Yes" may do anything.
     dialog: bool,
     href: String,
+    /// A link with a script or another role of its own, so pressing it may do anything.
+    scripted: bool,
     value: String,
     input: String,
     options: Vec<String>,
@@ -222,7 +225,13 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
         tool.outward = step == Step::Press;
         let (id, id_too) = (agent.id.clone(), agent.id.clone());
         tool.weigh = Some(Arc::new(move |ctx: &Ctx, job: &Entry, input: &Value| weigh(ctx, job, &id, step, input)));
-        tool.exact = Some(Arc::new(move |ctx: &Ctx, _: &Entry, input: &Value| exact(ctx.config, &id_too, step, input)));
+        tool.exact = Some(Arc::new(move |ctx: &Ctx, job: &Entry, input: &Value| {
+            let mut exact = exact(ctx.config, &id_too, step, input)?;
+            if step == Step::Press {
+                earlier(job, &mut exact)?;
+            }
+            Ok(exact)
+        }));
         tool
     };
     Ok(all.into_iter().map(tool).collect())
@@ -263,16 +272,56 @@ fn website(config: &Config, address: &str) -> Result<Url> {
 fn consequential(name: &str) -> bool {
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)\b(send|submit|post|publish|buy|purchase|pay|order|check ?out|place|delete|remove|erase|confirm|book|reserve|subscribe|unsubscribe|donate|transfer|sign ?up|register|apply|accept|agree|cancel|save|update|share|reply|comment|invite|yes|ok|okay|withdraw|sell|deactivate|terminate|close (?:(?:my|your|the|this) )?account|upgrade|downgrade|bid|redeem|renew|trade|envoyer|soumettre|publier|acheter|payer|commander|supprimer|confirmer|réserver|s.abonner|enregistrer|oui|retirer|vendre|résilier|désactiver)\b",
+            r"(?i)\b(send|submit|post|publish|buy|purchase|pay|order|check ?out|place|delete|remove|erase|trash|destroy|purge|wipe|drop|discard|revoke|disconnect|follow|unfollow|connect|join|leave|confirm|book|reserve|subscribe|unsubscribe|donate|transfer|sign ?up|register|apply|accept|agree|cancel|save|update|share|reply|comment|invite|yes|ok|okay|withdraw|sell|deactivate|terminate|close (?:(?:my|your|the|this) )?account|upgrade|downgrade|bid|redeem|renew|trade|envoyer|soumettre|publier|acheter|payer|commander|supprimer|confirmer|réserver|s.abonner|enregistrer|oui|retirer|vendre|résilier|désactiver)\b",
         )
         .expect("words")
     });
     WORDS.is_match(name)
 }
 
-/// A link that only takes the reader somewhere.
-fn plain_link(item: &Item) -> bool {
+/// A link with a web address and a name, which the card can show.
+fn leads(item: &Item) -> bool {
     item.kind == "link" && (item.href.starts_with("https://") || item.href.starts_with("http://")) && !item.name.is_empty()
+}
+
+/// An address without the part after `#`.
+fn document(url: &str) -> &str {
+    url.split('#').next().unwrap_or("")
+}
+
+/// How risky pressing this control of the page at `from` is. Only a link that just leads to another
+/// page reads.
+fn pressing(item: &Item, from: &str) -> Risk {
+    if item.sends
+        || item.name.is_empty()
+        || consequential(&item.name)
+        || consequential(&item.shown)
+        || item.dialog && item.kind == "button"
+    {
+        Risk::High
+    } else if leads(item) && !item.scripted && document(&item.href) != document(from) {
+        Risk::Read
+    } else {
+        Risk::Write
+    }
+}
+
+/// What an earlier attempt pressed. A press that is known to have arrived is not repeated, and the
+/// card of any other says that something may have gone already.
+fn earlier(job: &Entry, exact: &mut Exact) -> Result<()> {
+    let key = approval::sent_key(&json!(exact.pin));
+    let pressed = || job.items("priorSent").iter().filter(|sent| sent["tool"] == "web_press");
+    let arrived = pressed().any(|sent| sent["args"] == key.as_str() && sent["uncertain"] != true);
+    require(!arrived, 409, approval::ALREADY)?;
+    if let Some(last) = pressed().last() {
+        let said = |key: &str| last[key].as_str().unwrap_or("").to_string();
+        exact.card += &format!(
+            "\nAn earlier attempt already pressed on {}, so this may have gone already: {}",
+            said("to"),
+            said("done")
+        );
+    }
+    Ok(())
 }
 
 fn number(input: &Value) -> Option<usize> {
@@ -318,20 +367,13 @@ fn weigh(ctx: &Ctx, job: &Entry, agent: &str, step: Step, input: &Value) -> Risk
             let site = page.and_then(|page| host(&page.url)).unwrap_or_default();
             if private_material(job) || read_elsewhere(job, &site) { Risk::High } else { Risk::Write }
         }
-        Step::Press => match page.as_deref().and_then(|page| item(page, input).ok()) {
-            Some((_, item))
-                if item.sends
-                    || item.name.is_empty()
-                    || consequential(&item.name)
-                    || consequential(&item.shown)
-                    || item.dialog && item.kind == "button" =>
-            {
-                Risk::High
-            }
-            Some((_, item)) if plain_link(item) => Risk::Read,
-            Some(_) => Risk::Write,
-            None => Risk::High,
-        },
+        Step::Press => {
+            let found = page.as_deref().and_then(|page| Some((item(page, input).ok()?.1, page.url.as_str())));
+            let risk = found.map_or(Risk::High, |(item, from)| pressing(item, from));
+            // After a press in an earlier attempt, another one is never made without a yes.
+            let again = job.items("priorSent").iter().any(|sent| sent["tool"] == "web_press");
+            if risk != Risk::Read && again { Risk::High } else { risk }
+        }
     }
 }
 
@@ -383,7 +425,7 @@ fn exact(config: &Config, agent: &str, step: Step, input: &Value) -> Result<Exac
                 422,
                 "This form holds more than a card can show. Ask the person to send it in the browser.",
             )?;
-            if (item.sends && !item.href.is_empty()) || plain_link(item) {
+            if (item.sends && !item.href.is_empty()) || leads(item) {
                 website(config, &item.href)?;
             }
             let name = if item.name.is_empty() { "(a control without a name)" } else { &item.name };
@@ -404,7 +446,7 @@ fn exact(config: &Config, agent: &str, step: Step, input: &Value) -> Result<Exac
                 if item.form.is_empty() {
                     card += "\n(no values)";
                 }
-            } else if plain_link(item) {
+            } else if leads(item) {
                 card += &format!("\nIt opens: {}", item.href);
             }
             (card, json!([page.url, item.sig]).to_string())
@@ -476,11 +518,10 @@ async fn script(browser: &Browser, agent: &str, request: Value) -> Result<Value>
 
 /// Whether this step loads another document.
 fn moves(step: Step, before: Option<&Snapshot>, input: &Value) -> bool {
-    let document = |url: &str| url.split('#').next().unwrap_or("").to_string();
     match step {
         Step::Open | Step::Back => true,
         Step::Press => before.is_some_and(|page| {
-            item(page, input).is_ok_and(|(_, item)| plain_link(item) && document(&item.href) != document(&page.url))
+            item(page, input).is_ok_and(|(_, item)| leads(item) && document(&item.href) != document(&page.url))
         }),
         _ => false,
     }
@@ -554,6 +595,48 @@ async fn record(ctx: &ToolContext, step: Step, address: String) -> Result<()> {
     .await
 }
 
+/// Written before a press goes, in the shape a connected app's call has, so that the reply and a
+/// retry read it the same way. It stays "started", an unknown outcome, until the page was read.
+async fn leaving(ctx: &ToolContext, press: &Exact, site: String, shown: String) -> Result<()> {
+    let args = approval::sent_key(&json!(press.pin));
+    let card = approval::masked_text(&press.card);
+    let done = approval::masked_text(&format!("Pressed {shown}"));
+    ctx.edit(move |ctx, job, _| {
+        job.push("sent", json!({"tool": "web_press", "args": args, "to": site, "at": now(), "done": done,
+            "state": "started", "view": [["What was pressed", card]], "raw": card}));
+        ctx.save(job)
+    })
+    .await
+}
+
+/// The press that was just written down arrived, or else never reached the page and is taken back.
+async fn ended(ctx: &ToolContext, arrived: bool) {
+    // Once the run has ended there is nothing to change, and the row reads as unknown.
+    let _ = ctx
+        .edit(move |ctx, job, _| {
+            if let Some(Value::Array(sent)) = job.data.get_mut("sent")
+                && let Some(at) = sent.iter().rposition(|row| row["tool"] == "web_press" && row["state"] == "started")
+            {
+                if arrived {
+                    sent[at]["state"] = "done".into();
+                } else {
+                    sent.remove(at);
+                }
+            }
+            ctx.save(job)
+        })
+        .await;
+}
+
+/// A press that went, or may have, is never reported as not done.
+fn unsure(error: &Error) -> ToolOutput {
+    said_text(format!(
+        "The control was pressed, or may have been, but what happened next could not be read: {} Whether it took \
+         effect is not certain. Do not press it again unless the person asks you to.",
+        error.message
+    ))
+}
+
 fn told(page: &Snapshot, before: Option<&Snapshot>) -> String {
     let change = match before {
         None => "",
@@ -611,7 +694,6 @@ async fn act(step: Step, ctx: ToolContext, input: Value) -> Result<ToolOutput> {
         403,
         "On-device only is on, so nothing was sent.",
     )?;
-    browser.pages.fence(&ctx.agent, Some(config.sites.clone()));
     let before = browser.page(&ctx.agent);
     let said = |key: &str| input[key].as_str().unwrap_or("").to_string();
     if step == Step::SignIn {
@@ -636,6 +718,7 @@ async fn act(step: Step, ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     };
     let site = host(&address).unwrap_or_else(|| "a website".into());
     // The yes, or the rule, was for exactly what the last look showed.
+    let mut press = None;
     if matches!(step, Step::Press | Step::Type | Step::Choose) {
         let now = exact(&config, &ctx.agent, step, &input)?;
         require(
@@ -643,8 +726,17 @@ async fn act(step: Step, ctx: ToolContext, input: Value) -> Result<ToolOutput> {
             409,
             "The page changed after this was allowed. Nothing was done. Look at it again.",
         )?;
+        // A press that can change something is written down, like a call to a connected app.
+        let changes = before.as_deref().filter(|_| step == Step::Press).and_then(|page| {
+            let (_, item) = item(page, &input).ok()?;
+            let shown = if item.shown.is_empty() { &item.name } else { &item.shown };
+            (pressing(item, &page.url) != Risk::Read).then(|| shown.clone())
+        });
+        press = changes.map(|shown| (now, shown));
     }
     show(&ctx, doing(step, &site)).await?;
+    // Held for as long as the run lasts, see `let_go`.
+    browser.pages.fence(&ctx.agent, Some(config.sites.clone()));
     if !matches!(step, Step::Look | Step::SignIn) {
         record(&ctx, step, address.clone()).await?;
     }
@@ -678,8 +770,18 @@ async fn act(step: Step, ctx: ToolContext, input: Value) -> Result<ToolOutput> {
         }
     };
     if let Some(request) = request {
-        let done = script(browser, &ctx.agent, request).await?;
+        if let Some((now, shown)) = &press {
+            leaving(&ctx, now, site.clone(), shown.clone()).await?;
+        }
+        let done = match script(browser, &ctx.agent, request).await {
+            Ok(done) => done,
+            Err(error) if press.is_some() => return Ok(unsure(&error)),
+            Err(error) => return Err(error),
+        };
         if done["ok"] != true {
+            if press.is_some() {
+                ended(&ctx, false).await;
+            }
             return Err(Error::new(422, clip(done["why"].as_str().unwrap_or("It did not reach the page."), 200)));
         }
     }
@@ -687,7 +789,14 @@ async fn act(step: Step, ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     if step != Step::Look {
         tokio::time::sleep(SETTLE).await;
     }
-    let page = look(&ctx, moved.then_some(from.as_str())).await?;
+    let page = match look(&ctx, moved.then_some(from.as_str())).await {
+        Ok(page) => page,
+        Err(error) if press.is_some() => return Ok(unsure(&error)),
+        Err(error) => return Err(error),
+    };
+    if press.is_some() {
+        ended(&ctx, true).await;
+    }
     show(&ctx, doing(Step::Look, &host(&page.url).unwrap_or_else(|| site.clone()))).await?;
     let mut out = told(&page, before.as_deref().filter(|_| step != Step::Look));
     if moved && page.url == "about:blank" {
@@ -700,6 +809,22 @@ async fn act(step: Step, ctx: ToolContext, input: Value) -> Result<ToolOutput> {
 
 fn said_text(text: String) -> ToolOutput {
     ToolOutput { text, ..ToolOutput::default() }
+}
+
+/// The fence a step set around the agent's window ends with the run, so that the window is not left
+/// closed to the person. Another run of the same agent that still goes on keeps it.
+pub(crate) fn let_go(ctx: &Ctx, job: &mut Entry) -> Result<()> {
+    let Some(browser) = ctx.config.browser.get() else { return Ok(()) };
+    let page = job.get("agentPage");
+    let Some(agent) = page["agent"].as_str() else { return Ok(()) };
+    let others = ctx.all("job")?;
+    let goes_on = others.iter().any(|other| {
+        other.id != job.id && jobs::is_active(other) && other.get("agentPage")["agent"] == agent
+    });
+    if !goes_on {
+        browser.pages.fence(agent, None);
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -785,7 +910,8 @@ mod tests {
     #[test]
     fn what_looks_like_sending_or_paying_is_told_apart() {
         for name in ["Send", "Buy now", "Pay $20", "Delete account", "Publish", "Confirm order", "Envoyer", "Check out", "Yes", "OK", "Withdraw", "Sell", "Deactivate account",
-            "Close account", "Close my account", "Upgrade plan", "Place bid", "Bid"] {
+            "Close account", "Close my account", "Upgrade plan", "Place bid", "Bid", "Move to Trash", "Empty trash", "Discard",
+            "Destroy", "Purge", "Wipe all data", "Revoke", "Disconnect", "Follow", "Connect", "Join", "Leave group"] {
             assert!(consequential(name), "{name}");
         }
         for name in ["Close", "Close banner", "Yesterday", "Next", "Show more", "Prices", "Search", "Menu", "Sender details"] {

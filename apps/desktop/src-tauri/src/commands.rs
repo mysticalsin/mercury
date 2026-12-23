@@ -201,7 +201,11 @@ pub async fn browse(app: AppHandle, agent: Uuid, url: String) -> Reply {
         return Err(browser::refusal(&app));
     }
     let url = browser::reachable(&url).await?;
-    on_main(&app, move |app| browser::open(app, agent, url, true))?
+    on_main(&app, move |app| {
+        // An address the person types is never held by the fence of an agent's step.
+        browser::release(agent);
+        browser::open(app, agent, url, true)
+    })?
 }
 
 /// Shows the agent's browser window, or moves it back, forward or loads the page again.

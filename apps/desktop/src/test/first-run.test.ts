@@ -27,6 +27,8 @@ const catalog = {
   faces: ["star"],
 };
 let available = ["Local tools"];
+let codingChats = 12;
+const chatCalls: string[] = [];
 const modelMode = "on_device_only";
 let onDevice: string[] = ["Local tools"];
 let privacyMode = modelMode;
@@ -120,6 +122,11 @@ beforeAll(async () => {
     if (path === "health") return Response.json({ workspacePath: "/Users/someone/Mercury" });
     if (path === "privacy") return Response.json({ modelMode: privacyMode, managed: false });
     if (path === "hover") return Response.json({ enabled: false });
+    if (path.startsWith("coding-chats")) chatCalls.push(path);
+    if (path === "coding-chats") return Response.json({ state: "idle" });
+    if (path === "coding-chats/look") {
+      return Response.json({ days: 90, chats: codingChats, bytes: 4000, tools: codingChats ? [{ name: "Codex", folder: "~/.codex/sessions", chats: codingChats }] : [] });
+    }
     if (path === "w/studio/company/read") return Response.json(act("company/read", JSON.parse(String(init?.body))));
     if (path === "w/studio") return Response.json(structuredClone(workspace));
     if (path === "w/studio/revision") {
@@ -167,6 +174,7 @@ it("offers only models that work and never calls a cloud model local", async () 
   await step("How agents think");
   expect(q<HTMLInputElement>('#dialog input[value="Local tools"]').checked).toBe(true);
   expect(dialog()).toHaveTextContent("open Ollama or LM Studio");
+  expect(dialog()).toHaveTextContent("add your own API key later in Settings, Models and keys.");
   expect(dialog()).not.toHaveTextContent("ChatGPT");
 
   available = ["Local tools", "Ollama · small:1b", "Ollama · big:120b-cloud", "Anthropic · claude"];
@@ -190,6 +198,14 @@ it("suggests first agents for the chosen kinds of work, which can be accepted or
   next();
   await step("Your first agents");
   expect(q('#dialog input[value="Research partner"]').closest("label")).toHaveTextContent("A general starting point");
+  // The chats on this Mac are offered like any other suggestion. Only their number was looked at.
+  await waitFor(() => expect(dialog()).toHaveTextContent("This Mac keeps 12 recent chats of coding assistants."));
+  press("See what they suggest");
+  await waitFor(() => expect(dialog()).toHaveTextContent("No file has been opened."));
+  expect(chatCalls).toContain("coding-chats/look");
+  expect(chatCalls).not.toContain("coding-chats/read");
+  press("Not now");
+  await step("Your first agents");
   tick("People and support");
   const names = [...dialog().querySelectorAll<HTMLInputElement>("[name=templates]")].map((input) => input.value);
   expect(names).toEqual(["Recruiter", "Collections", "Research partner"]);
@@ -403,4 +419,135 @@ it("says on the company page what is left out, and why reading again may change 
   workspace.revision += 1;
   await refresh();
   await waitFor(() => expect(q(".brain-directory .first-status")).toHaveTextContent("did not finish"));
+});
+
+it("says nothing about coding chats where this Mac has none", async () => {
+  codingChats = 0;
+  await firstVisit();
+  for (let card = 0; card < 6; card++) {
+    if (q("#dialog.first-run h2").textContent === "Your first agents") break;
+    next();
+    await waitFor(() => expect(q("#dialog.first-run h2").textContent).not.toBe(""));
+    await new Promise((done) => setTimeout(done, 20));
+  }
+  await step("Your first agents");
+  await new Promise((done) => setTimeout(done, 20));
+  expect(dialog()).not.toHaveTextContent("coding assistants");
+});
+
+const input = (selector: string) => q<HTMLInputElement>(selector);
+const type = (selector: string, value: string) => fireEvent.input(input(selector), { target: { value } });
+const skipTo = async (title: string) => {
+  for (let card = 0; card < 8 && q("#dialog.first-run h2").textContent !== title; card++) {
+    press("Skip for now");
+    await new Promise((done) => setTimeout(done, 0));
+  }
+  await step(title);
+};
+/** The window is closed and opened again. */
+async function reload(title: string) {
+  window.dispatchEvent(new Event("workspace-changing"));
+  dialog().close();
+  dialog().replaceChildren();
+  const { draw } = await import("../shell/state.js" as string);
+  draw();
+  await step(title);
+}
+
+it("empties a field with words in it on Escape and stays in setup", async () => {
+  await firstVisit();
+  await skipTo("Apps");
+  const search = '#dialog input[type="search"]';
+  type(search, "slack");
+  expect(q('#dialog [data-app="gmail"]').hidden).toBe(true);
+  fireEvent.keyDown(input(search), { key: "Escape" });
+  expect(dialog().open).toBe(true);
+  expect(input(search).value).toBe("");
+  expect(q('#dialog [data-app="gmail"]').hidden).toBe(false);
+  expect(sent).toEqual([]);
+  // With nothing left to empty, it means Skip setup again.
+  fireEvent.keyDown(input(search), { key: "Escape" });
+  await waitFor(() => expect(dialog().open).toBe(false));
+});
+
+it("keeps what was typed on a step over Back and a reload", async () => {
+  available = ["Local tools", "Ollama · small:1b"];
+  await firstVisit();
+  type("#dialog [name=name]", "Ada Byron");
+  type("#dialog [name=title]", "Founder");
+  await reload("About you");
+  expect(input("#dialog [name=name]").value).toBe("Ada Byron");
+  expect(input("#dialog [name=title]").value).toBe("Founder");
+  press("Skip for now");
+  await step("Your company");
+  type("#dialog [name=company]", "Fern");
+  type("#dialog [name=website]", "https://example.org");
+  press(/Back/);
+  await step("About you");
+  press("Skip for now");
+  await step("Your company");
+  // Skip is what leaves a website out, so it starts empty after that.
+  type("#dialog [name=company]", "Fern");
+  type("#dialog [name=website]", "https://example.org");
+  await reload("Your company");
+  expect(input("#dialog [name=company]").value).toBe("Fern");
+  expect(input("#dialog [name=website]").value).toBe("https://example.org");
+  await skipTo("How agents think");
+  press("Check again");
+  await waitFor(() => expect(q('#dialog input[value="Ollama · small:1b"]')).not.toBeNull());
+  tick("Ollama · small:1b");
+  press(/Back/);
+  await step("Here is what I learned");
+  press("Skip for now");
+  await step("How agents think");
+  // Skip for now above chose nothing, so pick again and leave by Back only.
+  tick("Ollama · small:1b");
+  await reload("How agents think");
+  expect(input('#dialog input[value="Ollama · small:1b"]').checked).toBe(true);
+  available = ["Local tools"];
+  escape();
+  await waitFor(() => expect(dialog().open).toBe(false));
+});
+
+it("saves a typed fact and an open correction on Continue", async () => {
+  forgetCompany();
+  entries.push({ kind: "company", id: "profile1", version: 1, scope: "workspace", status: "done", how: "literal",
+    model: "Local tools", error: "", started: 0, own: false, told: "",
+    facts: [{ id: "f1", field: "name", text: "Fern", page: "https://example.org/", by: "page", kept: true }] });
+  await firstVisit();
+  await skipTo("Here is what I learned");
+  type("#dialog [data-company-new]", "We ship on Fridays");
+  press("Correct: Fern");
+  await waitFor(() => expect(q("#dialog [data-company-edit]")).not.toBeNull());
+  type("#dialog [data-company-edit]", "Fern Ledger");
+  await reload("Here is what I learned");
+  expect(input("#dialog [data-company-new]").value).toBe("We ship on Fridays");
+  expect(input("#dialog [data-company-edit]").value).toBe("Fern Ledger");
+  next();
+  await step("How agents think");
+  expect(sent.filter(([name]) => name === "company.fact").map(([, data]) => data)).toEqual([
+    { id: "f1", text: "Fern Ledger" },
+    { field: "offer", text: "We ship on Fridays" },
+  ]);
+  escape();
+  await waitFor(() => expect(dialog().open).toBe(false));
+  forgetCompany();
+});
+
+it("puts a first task from Run setup again under the words already in the chat", async () => {
+  await firstVisit();
+  escape();
+  await waitFor(() => expect(dialog().open).toBe(false));
+  const { navigate } = await import("../shell/state.js" as string);
+  const { fire } = await import("../shell/ui.js" as string);
+  navigate("agents/" + entries.find((e) => e.kind === "agent" && e.lead)!.id);
+  const box = () => q<HTMLTextAreaElement>(`.composer[data-thread="${main().id}"] textarea`);
+  await waitFor(() => expect(box()).not.toBeNull());
+  fireEvent.input(box(), { target: { value: "half written message" } });
+  await fire("setup-again");
+  await skipTo("Your first task");
+  type("#dialog textarea", "Plan the launch");
+  press("Finish");
+  await waitFor(() => expect(dialog().open).toBe(false));
+  await waitFor(() => expect(box().value).toBe("half written message\nPlan the launch"));
 });

@@ -152,3 +152,24 @@ fn only_the_last_seven_turns_are_replayed() {
     assert_eq!(job.strings("historyIds"), expected);
     assert!(!chat.c.last_request().contains("turn1x"));
 }
+
+#[test]
+fn a_stopped_turn_returns_with_what_was_kept_and_a_failed_one_with_its_question() {
+    let chat = Chat::new();
+    let c = &chat.c;
+    c.script.replies.lock().unwrap().push_back(Reply::Hang);
+    let job = c.asked(&c.send("Tell me about herons"));
+    c.act("job.stop", jobs_base::rev(&job, json!({}))).unwrap();
+    c.script.replies.lock().unwrap().push_back(Reply::Text(""));
+    chat.done("Then about cranes", json!({}));
+    chat.done("Shorten that", json!({}));
+    let requests = c.script.requests.lock().unwrap();
+    let said: Vec<(Role, String)> = requests.last().unwrap().messages.iter()
+        .map(|m| (m.role, format!("{:?}", m.blocks)))
+        .collect();
+    let roles: Vec<Role> = said.iter().map(|(role, _)| *role).collect();
+    assert_eq!(roles, [Role::User, Role::Assistant, Role::User, Role::User], "{said:?}");
+    assert!(said[0].1.contains("herons"), "{said:?}");
+    assert!(said[1].1.contains("Partial") && said[1].1.contains("stopped this reply here"), "{said:?}");
+    assert!(said[2].1.contains("cranes") && said[3].1.contains("Shorten that"), "{said:?}");
+}

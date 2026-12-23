@@ -36,9 +36,16 @@ async function load(){
 const reload=async()=>{connected=null;await load()}
 on('apps-retry',()=>{failure='';draw()})
 
+// An unsaved note is kept by the notes page, which may never have been opened in this window. Signing
+// out or closing the account takes it away from here, which is always loaded.
+window.addEventListener('workspace-changing',()=>{
+  if(!s.closed)return
+  try{for(const key of Object.keys(localStorage))if(key.startsWith('mercury.noteDraft/'))localStorage.removeItem(key)}catch{}
+})
+
 const statusText={connected:'Connected',needs_sign_in:'Needs sign in',unreachable:'Can’t reach'}
 const status=c=>c.forbidden?'Set by your organisation':c.blocked?'Blocked by On-device only':statusText[c.status]||c.status
-const offText='On-device only is on, so online apps, your own servers on other computers and connected programs are off. To use them, turn off “Only use models on this computer” under Mind, Models.'
+const offText='On-device only is on, so online apps, your own servers on other computers and connected programs are off. To use them, turn off “Only use models on this computer” under Mind, Connections, Models.'
 
 function row(c){
   const detail=c.error||(c.kind==='app'?c.account:c.where)||''

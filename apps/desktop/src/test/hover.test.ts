@@ -137,3 +137,11 @@ it("redraws when the server says Hover has something new, and turns off", async 
   fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
   await waitFor(() => expect(screen.getByText("Hover is off")).toBeInTheDocument());
 });
+
+it("does not say Mercury has no voice, only that Hover takes no spoken requests", async () => {
+  location.hash = "#settings/hover";
+  await waitFor(() => expect(document.querySelector("#app")).toHaveTextContent("Hover takes typed requests only"));
+  expect(document.querySelector("#app")).toHaveTextContent("To talk with Mercury by voice, open Settings, Mercury.");
+  expect(document.querySelector("#app")).not.toHaveTextContent("Not in Mercury yet");
+  expect(document.querySelector("#app")).not.toHaveTextContent("Voice, phone and more");
+});

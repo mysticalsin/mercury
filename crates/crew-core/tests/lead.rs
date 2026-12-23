@@ -447,3 +447,29 @@ fn mercury_and_every_agent_know_what_to_call_the_person_and_what_they_do() {
     let sent = c.last_request();
     assert!(sent.contains("Their role: Head of sales.") && sent.contains("Call them Dee."), "{sent}");
 }
+
+#[test]
+fn with_a_file_attached_the_lead_is_told_why_it_cannot_propose_changes() {
+    let c = crew();
+    let file = c.file("Brief", "We need someone for renewals.");
+    c.settle(&c.send_with("Hire someone for this", json!({"attachments": [file.id]})));
+    let told = "Changes cannot be proposed in a message that has files with it";
+    assert!(c.last_request().contains(told), "{}", c.last_request());
+    assert!(!c.script.requests.lock().unwrap().last().unwrap().tools.iter().any(|t| t.name == "propose_agent"));
+    c.settle(&c.send("Hire someone for renewals"));
+    assert!(!c.last_request().contains(told));
+}
+
+#[test]
+fn a_restored_agents_schedule_stays_off_and_says_how_to_turn_it_on() {
+    let c = crew();
+    let (kim, _) = c.hire("Kim", json!({}));
+    let item = c.entry(c.act("schedule.save", json!({"name": "Daily check", "prompt": "/today", "agent": kim.id,
+        "zone": "Europe/Paris", "at": "08:00"})));
+    c.act("agent.archive", json!({"id": kim.id, "version": c.get(&kim).version, "archived": true})).unwrap();
+    assert_eq!(c.get(&item).text("reason"), "Agent archived.");
+    c.act("agent.archive", json!({"id": kim.id, "version": c.get(&kim).version, "archived": false})).unwrap();
+    let item = c.get(&item);
+    assert!(!item.has("enabled"));
+    assert_eq!(item.text("reason"), "Paused when the agent was archived. Turn it on again.");
+}

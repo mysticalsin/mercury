@@ -461,7 +461,8 @@ impl Registry {
     /// One request for the list of models with a key that is not saved yet. Nothing is kept. The
     /// caller has asked the person where On-device only calls for that.
     pub async fn probe(&self, kind: Kind, endpoint: &str, key: Option<String>) -> Result<(), EngineError> {
-        let name = kind.defaults().0;
+        // "Custom" names a choice in a list, not anything the person would know in a message.
+        let name = if kind == Kind::Custom { "The server" } else { kind.defaults().0 };
         permitted(&Policy::current(Some(&self.root)), kind, endpoint).map_err(forbidden)?;
         guard::net::validate_outbound_url_ssrf(endpoint, true)
             .await

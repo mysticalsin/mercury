@@ -2,7 +2,7 @@ import {ValidationError} from './validation.js'
 import {s,action,get} from './state.js'
 import {face,icon} from './icons.js'
 import {openDiscovery} from './discovery.js'
-import {readAgents,pasted,reviewLines,hasSensitive,usedApps,remedies} from './import-reader.js'
+import {readAgents,pasted,reviewLines,inspect,hasSensitive,usedApps,remedies,hiddenNote} from './import-reader.js'
 import {api} from './api.js'
 import {$,$$,h,field,area,button,checkbox,select,dialog,footer,guard,disabled,on} from './ui.js'
 
@@ -61,10 +61,15 @@ function extraRow(item,key) {
     ${plan.frequency==='Weekdays'?h(' · '+plan.days.map(k=>['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][k]).join(', ')):''}
     ${plan.frequency==='Monthly'?' · Day '+h(plan.monthDay||1):''}
     ${plan.frequency==='Hourly'?' · Every '+h(plan.interval||1)+'h through '+h(plan.endHour??20)+':59':''}</p>`:''
+  // A model is given when to use a skill, so it is read and checked like the rest.
+  const when=kind==='skill'?item.when||'':''
+  const uses=kind==='skill'?(item.tools||[]).join(', '):''
+  const flags=[lines.length?'Check lines '+lines.join(', '):'',inspect(when).length?'Check when to use it':''].filter(Boolean)
   return `<div class="extra" data-extra="${key}">
     ${checkbox('include-'+key,`${h(name)} <small>${caption}</small>`,false)}
-    <details><summary>Read contents${lines.length?' · Check lines '+lines.join(', '):''}</summary>
-      ${details}<pre tabindex="0">${h(text)}</pre></details>
+    <details><summary>${['Read contents',...flags].join(' · ')}</summary>
+      ${details}${when?`<p><small>When to use it</small> ${h(when)}</p>`:''}
+      ${uses?`<p><small>Tools it needs</small> ${h(uses)}</p>`:''}<pre tabindex="0">${h(text)}</pre></details>
     <div data-ack hidden>${checkbox('read-'+key,'I’ve read this '+kind,false)}</div></div>`
 }
 const appNames=()=>(s.catalog.apps||[]).map(app=>app.name)
@@ -118,6 +123,7 @@ function review(report,file){
       ${leftLines(report).slice(0,60).map(line=>`<small>${h(line)}</small>`).join('')}
       ${count>60?`<small>And ${count-60} more.</small>`:''}</div>`:''}
     ${masked?'<p role="status" class="danger">Sensitive lines were removed. Check the remaining text.</p>':''}
+    ${report.hidden?`<p role="status" class="danger">${hiddenNote(report.hidden)}</p>`:''}
     ${report.warnings.map(w=>`<small>${h(w)}</small>`).join('')}
     ${report.history?'<small>Conversation history excluded. Use Your AI history to review it separately.</small>':''}
     ${report.roles.map((role,i)=>candidate(role,i,report)).join('')}

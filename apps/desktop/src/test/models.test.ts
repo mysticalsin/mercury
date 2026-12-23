@@ -45,6 +45,8 @@ const sent: [string, any][] = [];
 const saved = (more: object) => ({ id: "anthropic", tail: "9f3c", refused: false, windows: [], ...more });
 // Set when the key is refused after it was saved.
 let refused = false;
+let locked = false;
+let others: object[] = [];
 const row = (kind: string, name: string, key: object | null = null) => ({ kind, name, address: "https://" + kind + ".invalid", saved: key });
 const program = (kind: string, name: string, state: string, more = {}) =>
   ({ kind, name, added: null, path: "/usr/local/bin/" + kind, version: "2.1.0", state, detail: "", signIn: kind + " login", ...more });
@@ -53,7 +55,7 @@ function answer(path: string): unknown {
   if (path === "session") return { ...fixture.session, capabilities: { ...fixture.session.capabilities, models, offers } };
   if (path === "models") return { status: "ready", available: models.slice(1), missing: [], models, offers };
   if (path === "model-setup") {
-    return { keys: [row("anthropic", "Anthropic", saved({ refused })), row("openai", "OpenAI")], others: [], onDeviceOnly: false };
+    return { keys: [row("anthropic", "Anthropic", saved({ refused })), row("openai", "OpenAI")], others, onDeviceOnly: locked };
   }
   if (path === "model-setup/programs") {
     return { programs: [
@@ -180,6 +182,43 @@ it("a key refused since the page was last open is marked on its row", async () =
   await go("#settings/plans");
   await waitFor(() => expect(anthropic()).toHaveTextContent("Key not accepted"));
   expect(anthropic()).not.toHaveTextContent("Working");
+});
+
+it("asks before a stored key is removed, and says what stops working", async () => {
+  const removed = () => sent.filter(([path, body]) => path === "model-setup/remove" && body.id === "anthropic");
+  press("Remove", screen.getByRole("region", { name: "Anthropic" }));
+  await waitFor(() => expect(dialog()).not.toBeNull());
+  expect(dialog()).toHaveTextContent("Remove the Anthropic key?");
+  expect(dialog()).toHaveTextContent("Chats and agents set to Anthropic models stop working until you add a key again.");
+  press("Cancel", dialog());
+  expect(removed()).toHaveLength(0);
+  press("Remove", screen.getByRole("region", { name: "Anthropic" }));
+  press("Remove", dialog());
+  await waitFor(() => expect(removed()).toHaveLength(1));
+});
+
+it("on-device only says what is not used, and a blank key keeps the saved one for its address", async () => {
+  locked = true;
+  others = [{ id: "custom", kind: "custom", name: "My box", endpoint: "http://127.0.0.1:9/v1", hasKey: true, tail: "1234",
+    refused: false, windows: [] }];
+  await go("#agents");
+  await go("#settings/plans");
+  await screen.findByRole("region", { name: "My box" });
+  await new Promise((done) => setTimeout(done, 50));
+  const box = screen.getByRole("region", { name: "My box" });
+  expect(document.body).toHaveTextContent("Programs and keys that send to another computer are not used while it is.");
+  press("Replace", box);
+  await waitFor(() => expect(dialog()).not.toBeNull());
+  const key = () => dialog().querySelector<HTMLInputElement>("input[name=key]")!;
+  const address = () => dialog().querySelector<HTMLInputElement>("input[name=address]")!;
+  expect(key().placeholder).toBe("Leave blank to keep the saved key");
+  fireEvent.input(address(), { target: { value: "http://127.0.0.1:10/v1" } });
+  expect(key().placeholder).toBe("");
+  fireEvent.input(address(), { target: { value: "http://127.0.0.1:9/v1/" } });
+  expect(key().placeholder).toBe("Leave blank to keep the saved key");
+  press(/cancel/i, dialog());
+  locked = false;
+  others = [];
 });
 
 it("a plan limit with no return time is not shown for long", async () => {

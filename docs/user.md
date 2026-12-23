@@ -13,16 +13,21 @@ they change anything.
 1. Get the Mercury `.dmg` for your Mac (Apple silicon or Intel) from your IT team or the release page. Drag Mercury
    into Applications and open it.
 2. Setup opens. Every step can be skipped, and you can run it again from Settings, Mercury.
+   - **About you.** Your name, what agents call you and your role. It also says what stays on your Mac.
+   - **Your company.** Administrators only. Its name and website, if you want. Its public pages are read only if you tick that.
+   - **Here is what I learned.** Correct it. Agents are told only what you keep.
    - **How agents think.** "Local tools" is chosen at first. It is not an AI model: it searches your notes, fills in
      drafts and saves files with commands that start with `/`. For a model on your Mac, install Ollama or LM Studio,
-     add a model there and press "Check again". For a model with your own key, finish setup, then add the key under
-     Mercury mind, Connections, Models and turn off "Only use models on this computer".
-   - **This computer.** Where your notes are.
-   - **Your workspace** (administrators). Your company website, if you want.
+     add a model there and press "Check again".
    - **Apps.** Which apps you use. This only suggests agents. Nothing is connected.
    - **Mac permissions.** All optional. macOS asks only when you press a button.
-   - **Your work** and **your first agents.** Pick up to five.
+   - **Your first agents.** Pick kinds of work, then up to five agents. If this Mac keeps chats of coding
+     assistants, you can let Mercury suggest agents from them. Nothing in them is opened before you agree.
    - **Your first task.** It waits in the chat until you press Send.
+
+   For another model, open Settings, Models and keys after setup. There you can add your own API key, or use the
+   Claude Code or Codex plan you already sign in to on this Mac. Turn off "Only use models on this computer"
+   under Mercury mind, Connections, Models for any model that does not run on your Mac.
 3. Add a file with the + in the chat and ask about it.
 
 ## Everyday use

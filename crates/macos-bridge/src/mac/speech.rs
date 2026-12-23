@@ -18,6 +18,12 @@ use crate::{Access, Error, Permission, Result, Spoken, SystemVoice};
 #[link(name = "Speech", kind = "framework")]
 unsafe extern "C" {}
 
+#[link(name = "AVFAudio", kind = "framework")]
+unsafe extern "C" {
+    #[allow(non_upper_case_globals)]
+    static AVAudioEngineConfigurationChangeNotification: &'static NSString;
+}
+
 type Object = Retained<AnyObject>;
 
 /// `SFSpeechRecognizerAuthorizationStatus`.
@@ -172,11 +178,41 @@ fn task(shared: &Arc<Shared>, request: &Object, utterance: u32) -> Option<Object
     unsafe { msg_send![&*shared.recognizer, recognitionTaskWithRequest: &**request, resultHandler: &*reply] }
 }
 
+/// Another headset or input device stops the engine by itself, with no sound and no error after it.
+/// macOS only posts a notification, which is passed on. The engine must not be released from inside
+/// it, so nothing is done here but telling.
+fn watch(engine: &Object, shared: &Arc<Shared>) -> Object {
+    let heard = shared.clone();
+    let reply = RcBlock::new(move |note: NonNull<AnyObject>| {
+        // SAFETY: the notification is alive for the call, and its object is the engine that was named.
+        let running: bool = unsafe {
+            let engine: *mut AnyObject = msg_send![note.as_ref(), object];
+            engine.as_ref().is_some_and(|engine| msg_send![engine, isRunning])
+        };
+        if !running && !heard.over.load(Ordering::Relaxed) {
+            (heard.sink)(Spoken::Lost);
+        }
+    });
+    // SAFETY: a documented method. The centre keeps the block until the observer it returns is removed.
+    unsafe {
+        let centre: Object = msg_send![class!(NSNotificationCenter), defaultCenter];
+        msg_send![
+            &*centre,
+            addObserverForName: AVAudioEngineConfigurationChangeNotification,
+            object: &**engine,
+            queue: None::<&AnyObject>,
+            usingBlock: &*reply
+        ]
+    }
+}
+
 /// The microphone, being turned into words. Dropping it releases the microphone.
 pub struct Recognizing {
     engine: Object,
     input: Object,
     shared: Arc<Shared>,
+    /// Hears that the microphone changed under the engine.
+    changes: Object,
 }
 
 // SAFETY: AVAudioEngine and its input node may be used from any one thread at a time.
@@ -219,7 +255,8 @@ impl Recognizing {
                 (fed.sink)(Spoken::Level(level(buffer)));
             });
             let _: () = msg_send![&*input, installTapOnBus: 0_usize, bufferSize: 4096_u32, format: &*format, block: &*tap];
-            let made = Self { engine, input, shared };
+            let changes = watch(&engine, &shared);
+            let made = Self { engine, input, shared, changes };
             let ran: std::result::Result<(), Retained<NSError>> = msg_send![&*made.engine, startAndReturnError: _];
             ran.map_err(|error| Error::Failed(error.localizedDescription().to_string()))?;
             Ok(made)
@@ -244,6 +281,8 @@ impl Drop for Recognizing {
         self.shared.over.store(true, Ordering::Relaxed);
         // SAFETY: removing the tap and stopping are safe in any state of the engine.
         unsafe {
+            let centre: Object = msg_send![class!(NSNotificationCenter), defaultCenter];
+            let _: () = msg_send![&*centre, removeObserver: &*self.changes];
             let _: () = msg_send![&*self.input, removeTapOnBus: 0_usize];
             let _: () = msg_send![&*self.engine, stop];
             if let Some(task) = self.shared.current().task.take() {

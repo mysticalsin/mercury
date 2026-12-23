@@ -13,6 +13,8 @@ use crate::jobs::proposed;
 use crate::{Ctx, Entry, Result, agent_tools, brain, valid};
 
 const MAX_TURNS: i64 = 7;
+/// How the result of a run the person stopped says so, see `jobs::stop`.
+const STOPPED: &str = "Stopped by you.";
 const MAX_REFERENCES: usize = 200;
 
 /// The immediate previous turn, even if it failed or is still running.
@@ -38,6 +40,39 @@ pub fn recent(ctx: &Ctx, thread: &str, before: &str, cutoff: Option<i64>) -> Res
     )?;
     found.reverse();
     Ok(found)
+}
+
+/// The turns of this chat before `job` that the model is told about, oldest first: the completed ones,
+/// those the person stopped once they had begun, and those that failed. A retried turn is not repeated.
+fn here(ctx: &Ctx, job: &Entry) -> Result<Vec<Entry>> {
+    let mut found = ctx.select(
+        "workspace=?1 AND kind='job' AND json_extract(data,'$.thread')=?2 \
+         AND json_extract(data,'$.parentJob') IS NULL AND rowid<(SELECT rowid FROM entries WHERE workspace=?1 AND id=?3) \
+         AND (json_extract(data,'$.status') IN ('completed','failed') OR (json_extract(data,'$.status')='cancelled' \
+         AND json_extract(data,'$.started')>0 AND instr(json_extract(data,'$.result'),?4)>0)) \
+         ORDER BY rowid DESC LIMIT ?5",
+        params![ctx.wid, job.text("thread"), job.id, STOPPED, MAX_TURNS * 2],
+    )?;
+    let retried: Vec<String> = found.iter().chain([job]).map(|turn| turn.text("retryOf").to_string()).collect();
+    found.retain(|turn| !retried.contains(&turn.id));
+    found.reverse();
+    Ok(found)
+}
+
+/// What the model reads as its own reply in an earlier turn. A failed turn has none.
+fn reply(turn: &Entry) -> Option<String> {
+    match turn.text("status") {
+        "failed" => None,
+        "cancelled" => {
+            let kept = turn.text("result").rsplit_once(STOPPED).map_or("", |(kept, _)| kept.trim_end());
+            Some(if kept.is_empty() {
+                "[The person stopped this reply before any of it was written.]".into()
+            } else {
+                format!("{}\n\n[The person stopped this reply here.]", clip(kept, 3000))
+            })
+        }
+        _ => Some(clip(turn.text("result"), 3000)),
+    }
 }
 
 /// Versioned dependencies of a finished turn, without exposing excerpts.
@@ -146,7 +181,7 @@ pub fn turns(ctx: &Ctx, thread: &Entry, job: &mut Entry, agent: &Entry, room: Op
             }
         }
     }
-    candidates.extend(recent(ctx, &thread.id, &job.id, None)?);
+    candidates.extend(here(ctx, job)?);
     let start = candidates.len().saturating_sub(MAX_TURNS as usize);
     let mut messages = Vec::new();
     let mut used = Vec::new();
@@ -162,12 +197,14 @@ pub fn turns(ctx: &Ctx, thread: &Entry, job: &mut Entry, agent: &Entry, room: Op
         }
         used.push(Value::from(item.id.as_str()));
         messages.push(Message::text(Role::User, clip(item.text("prompt"), 3000)));
-        if item.has("answer") {
+        if item.has("answer") && item.text("status") != "failed" {
             let asked = if item.data.contains_key("asked") { item.text("asked") } else { item.text("question") };
             messages.push(Message::text(Role::Assistant, clip(asked, 500)));
             messages.push(Message::text(Role::User, clip(item.text("answer"), 3000)));
         }
-        messages.push(Message::text(Role::Assistant, clip(item.text("result"), 3000)));
+        if let Some(said) = reply(item) {
+            messages.push(Message::text(Role::Assistant, said));
+        }
     }
     job.set("historyIds", used);
     Ok(messages)

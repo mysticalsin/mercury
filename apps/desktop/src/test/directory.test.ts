@@ -226,3 +226,15 @@ it("removes a damaged connection after a yes", async () => {
   fireEvent.submit(dialog().getByRole("button", { name: "Remove" }).closest("form")!);
   await waitFor(() => expect(screen.queryByText("Damaged connection")).toBeNull());
 });
+
+it("names the page that holds the On-device only switch, and forgets unsaved notes on sign-out", async () => {
+  directory.onDeviceOnly = true;
+  const { s } = (await import("../shell/state.js")) as unknown as { s: { closed?: boolean } };
+  localStorage.setItem("mercury.noteDraft/x", "{}");
+  window.dispatchEvent(new Event("workspace-changing"));
+  expect(localStorage.getItem("mercury.noteDraft/x")).toBe("{}");
+  s.closed = true;
+  window.dispatchEvent(new Event("workspace-changing"));
+  s.closed = false;
+  expect(localStorage.getItem("mercury.noteDraft/x")).toBeNull();
+});

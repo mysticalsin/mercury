@@ -14,11 +14,15 @@ let now={live:false},drawn=''
 
 const phases={listening:'Listening',speaking:'Speaking',muted:'Microphone off'}
 const statuses={queued:'Waiting its turn',running:'Working',waiting:'Needs your answer'}
-function strip(t) {
-  const work=t.work.map(run=>`<li><span class="clip">${h(run.words)}</span><small>${statuses[run.status]||''}</small>
-    ${button('Stop','talk-cancel',run.run,'quiet',`aria-label="Stop: ${h(run.words)}"`)}</li>`).join('')
-  const held=t.held.map(item=>`<li><span><strong>Not sent</strong> ${h(item.words)}<small>${h(item.why)}</small></span>
-    ${button('Send','talk-held',item.id+'|yes','btn')}${button('Dismiss','talk-held',item.id+'|no','quiet')}</li>`).join('')
+// With details hidden, or on a mirrored screen, the strip is above other apps for anyone to read.
+const concealed=()=>!!(s.ws?.personal.discreet||s.presenting?.mirrored)
+const unseen='Details are hidden'
+function strip(t,hide) {
+  const work=t.work.map((run,i)=>`<li><span class="clip">${hide?'Request '+(i+1):h(run.words)}</span><small>${statuses[run.status]||''}</small>
+    ${button('Stop','talk-cancel',run.run,'quiet',`aria-label="${hide?'Stop request '+(i+1):'Stop: '+h(run.words)}"`)}</li>`).join('')
+  // Words that cannot be read here are not sent from here either.
+  const held=t.held.map(item=>`<li><span><strong>Not sent</strong> ${hide?'':h(item.words)}<small>${h(item.why)}</small></span>
+    ${hide?'':button('Send','talk-held',item.id+'|yes','btn')}${button('Dismiss','talk-held',item.id+'|no','quiet')}</li>`).join('')
   return `<div class="talk-top"><i class="talk-light" aria-hidden="true"></i><strong>${phases[t.phase]||''}</strong><span class="fill"></span>
       ${button(t.muted?'Unmute':'Mute','talk-mute',String(!t.muted),'btn',`aria-pressed="${t.muted}" aria-keyshortcuts="Meta+Shift+M" data-focus="talk-mute"`)}
       ${t.phase==='speaking'?button('Stop talking','talk-quiet','','btn'):''}
@@ -43,14 +47,15 @@ function show() {
     document.body.append(box)
   }
   // Words and loudness change many times a second. The buttons stay where they are meanwhile.
-  const shape=JSON.stringify([now.phase,now.muted,now.error,now.note,now.work,now.held])
+  const hide=concealed()
+  const shape=JSON.stringify([now.phase,now.muted,now.error,now.note,now.work,now.held,hide])
   if(shape!==drawn) {
     const focus=box.contains(document.activeElement)?document.activeElement.dataset.focus:''
-    box.innerHTML=strip(now)
+    box.innerHTML=strip(now,hide)
     drawn=shape
     if(focus)$('[data-focus="'+focus+'"]',box)?.focus()
   }
-  const caption=$('.talk-caption',box),words=now.heard||now.saying||''
+  const caption=$('.talk-caption',box),words=hide?unseen:now.heard||now.saying||''
   if(caption.textContent!==words)caption.textContent=words
   $('.talk-light',box).style.transform=`scale(${1+(now.level||0)})`
 }
@@ -64,6 +69,8 @@ function apply(state) {
   }
 }
 window.addEventListener('talk-state',event=>apply(event.detail))
+// Hiding details, or a screen that starts being shown, takes effect before the next word.
+afterDraw(()=>{if(now.live)show()})
 
 /** Starts listening, or says why it cannot. */
 export async function talk() {

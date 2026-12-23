@@ -1149,8 +1149,25 @@ fn applied(ctx: &Ctx, job: &mut Entry, result: Result<Value>) -> Result<Next> {
     done(ctx, job)
 }
 
-/// What the lead is told about a card that the person wants changed.
+const WITH_FILES: &str = "Changes cannot be proposed in a message that has files with it, so the tools for hiring, \
+    changing and scheduling are not offered now. If the person asks for such a change, say so and ask them to send the \
+    request again in a message without files.";
+
+/// Whether only the attached files keep the lead's tools from this run.
+fn held_back(ctx: &Ctx, job: &Entry) -> bool {
+    let mut bare = job.clone();
+    bare.remove("attachments");
+    job.has("attachments")
+        && job.text("permission") != "Read only"
+        && ctx.load(job.text("agent")).ok().flatten().is_some_and(|agent| private(ctx, &agent, &bare))
+}
+
+/// What the lead is told about this request: why its tools are missing, or about a card that the person
+/// wants changed.
 pub(crate) fn revising(ctx: &Ctx, job: &Entry) -> String {
+    if held_back(ctx, job) {
+        return WITH_FILES.into();
+    }
     let old = ctx.get(job.text("revises"), "job").ok().filter(|old| old.has("leadCard"));
     old.map_or(String::new(), |old| {
         // A forgotten memory was kept by id. The model knows it by its title.

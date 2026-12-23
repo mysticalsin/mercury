@@ -202,6 +202,20 @@ fn checked(tool: &Tool, client: &Client, args: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// The tags of a note that an outside program made: its own, "mcp" and the name of its key. The name
+/// is cut down to a plain tag, so that it cannot break the header of the file.
+fn marked_as_outside(given: Option<Vec<String>>, key: &str) -> Vec<String> {
+    let plain: String = key.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { ' ' }).collect();
+    let name = plain.split_whitespace().collect::<Vec<_>>().join("-");
+    let mut tags = given.unwrap_or_default();
+    for tag in ["mcp".to_string(), name] {
+        if !tag.is_empty() && !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    tags
+}
+
 fn run(vault: &WorkspaceVault, client: &Client, name: &str, args: &Value) -> Result<Value, String> {
     let text = |key: &str| args[key].as_str().map(str::to_string);
     let need = |key: &str| text(key).unwrap_or_default();
@@ -257,6 +271,7 @@ fn run(vault: &WorkspaceVault, client: &Client, name: &str, args: &Value) -> Res
                 ..Default::default()
             };
             let new = edit.id.is_none();
+            let edit = if new { NoteEdit { tags: Some(marked_as_outside(edit.tags, &client.name)), ..edit } } else { edit };
             let note = vault.save_note(edit).map_err(said)?;
             if new {
                 run_event(vault, "note.created", &note.id);

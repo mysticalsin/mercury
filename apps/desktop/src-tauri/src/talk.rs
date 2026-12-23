@@ -66,6 +66,7 @@ impl Device for Mac {
                 Spoken::Words { utterance, text, last, sure } => Heard::Words { utterance, text, last, sure },
                 Spoken::Level(level) => Heard::Level(level),
                 Spoken::Failed { utterance, why } => Heard::Failed { utterance, why },
+                Spoken::Lost => Heard::Lost,
             });
         });
         Ok(Box::new(Listening(ears.map_err(text)?)))

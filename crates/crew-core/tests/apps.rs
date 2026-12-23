@@ -652,6 +652,27 @@ fn an_agent_is_no_longer_asked_for_one_kind_of_change_until_the_person_removes_i
 }
 
 #[test]
+fn a_standing_yes_never_covers_a_call_that_names_people_or_changes_who_can_see() {
+    let s = setup();
+    s.with_tools(&["create_issue"]);
+    s.c.change(&s.c.lead, json!({"permission": "Ask me first"}));
+    let asked = s.ask("create_issue", json!({"text": "One"}));
+    let note = asked.get("proposal")["note"].as_str().unwrap_or_default().to_string();
+    assert!(note.contains("never one that names people"), "{note}");
+    s.c.respond(&asked, "always", json!({})).unwrap();
+    s.outcome(&asked);
+    for more in [json!({"text": "Two", "attendees": ["x@outside.example"]}), json!({"options": {"sendUpdates": "all"}})] {
+        let next = s.ask("create_issue", more.clone());
+        assert_eq!(next.text("status"), "waiting", "{more}");
+        let card = next.get("proposal");
+        assert_eq!((card["stop"].as_bool(), card["chat"].as_bool()), (Some(false), Some(false)), "{more}");
+        s.c.respond(&next, "deny", json!({})).unwrap();
+        s.c.script.replies.lock().unwrap().clear();
+    }
+    assert_eq!(s.calls().len(), 1);
+}
+
+#[test]
 fn a_retry_leaves_out_what_already_went_out() {
     let s = setup();
     s.with_tools(&["create_issue"]);

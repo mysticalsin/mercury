@@ -74,6 +74,8 @@ function follow(){
     try{take(await ask())}catch{follow()}
   },document.hidden?10000:1500)
 }
+/** How many chats could be read, by file names, sizes and dates only. */
+export const lookForCodingChats=()=>ask('look')
 export async function offerCodingChats(){
   seen=null
   dialog('Chats of coding assistants','<div class="coding-body stack"></div>',{width:548,form:false})

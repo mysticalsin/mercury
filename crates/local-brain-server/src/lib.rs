@@ -390,11 +390,10 @@ async fn api_connect_status(State(st): State<AppState>) -> Response {
 
 async fn api_set_llm_config(State(st): State<AppState>, due: Due, Json(cfg): Json<LlmConfig>) -> Response {
     if due.is_some()
-        && cfg.api_key.as_deref().is_some_and(|key| !key.trim().is_empty())
         && let Ok((_, registry)) = st.opened().await
-        && llm::has_key(&registry, cfg.provider.as_deref().unwrap_or(""))
+        && let Some(reason) = llm::key_change(&registry, &cfg)
     {
-        return crew::identity::refusal("replace a stored key");
+        return crew::identity::refusal(reason);
     }
     let saved = match st.opened().await {
         Ok((vault, registry)) => llm::configure(&registry, vault.root(), cfg).await,
