@@ -16,7 +16,8 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-pub use allow::{covers, grant, may_grant, outside};
+pub use allow::{covers, grant, may, may_grant, outside};
+pub use process::guard_port;
 
 use crate::fields::parse;
 use crate::jobs::Target;
@@ -31,6 +32,7 @@ pub static MODULE: Module = Module {
     actions: &[
         Action { name: "command.stop", run: stop },
         Action { name: "command.leave", run: leave },
+        Action { name: "change.undo", run: undo_change },
         Action { name: "allowance.remove", run: allow::remove },
     ],
     ..Module::NONE
@@ -83,6 +85,7 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
         change_file,
     );
     write.exact = Some(Arc::new(look::file));
+    write.outward = true;
     // Only Mercury's own words come back.
     write.outside = false;
     Ok(vec![run, write])
@@ -94,14 +97,48 @@ async fn change_file(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
         // Looked at again here, right before the write.
         let change = look::Change::of(ctx, job, &input)?;
         require(allowed.as_deref() == Some(change.pin.as_str()), 409, CHANGED)?;
+        let copy = keep(&database(ctx)?, change.old.as_deref())?;
         change.write()?;
+        allow::changed(ctx, &change.target)?;
+        let fields = json!({
+            "job": job.id, "thread": job.text("thread"), "target": change.target, "copy": copy,
+            "after": change.after, "status": "done", "at": now(),
+        });
+        ctx.create("change", fields, "private")?;
         Ok(ToolOutput { text: format!("Saved {}.", change.target.display()), ..ToolOutput::default() })
     })
     .await
 }
 
+/// Puts the old words aside, out of any command's reach, so that the change can be undone.
+fn keep(database: &str, old: Option<&[u8]>) -> Result<String> {
+    let Some(old) = old else { return Ok(String::new()) };
+    let folder = Path::new(database).parent().unwrap_or(Path::new(".")).join("replaced");
+    let file = folder.join(uid());
+    std::fs::create_dir_all(&folder)
+        .and_then(|()| std::fs::write(&file, old))
+        .map_err(|_| Error::new(500, "The old file could not be kept, so nothing was changed."))?;
+    Ok(file.display().to_string())
+}
+
+/// Puts back what a change replaced, unless the file was changed again since.
+fn undo_change(ctx: &Ctx, data: Value) -> Result<Value> {
+    let p: Target = parse(data)?;
+    require(ctx.actor == ctx.config.user, 403, "Files are changed for the person at this computer only.")?;
+    let mut change = ctx.own(&p.id, "change")?;
+    valid(change.text("status") == "done", "This change was already undone.")?;
+    let target = Path::new(change.text("target"));
+    look::undo(target, change.text("copy"), change.text("after"))?;
+    allow::changed(ctx, target)?;
+    let _ = std::fs::remove_file(change.text("copy"));
+    change.set("status", "undone");
+    ctx.save(&mut change)?;
+    Ok(change.view())
+}
+
 async fn run_command(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     let allowed = ctx.pin.clone();
+    let asked = input.clone();
     let (entry, spec, slot) = ctx
         .edit(move |ctx, job, _| {
             // Looked at again here, right before the start.
@@ -120,8 +157,7 @@ async fn run_command(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
         })
         .await?;
     let (store, workspace, actor) = (ctx.store.clone(), ctx.workspace.clone(), ctx.actor.clone());
-    let started = process::start(&spec, &slot.key);
-    let (group, log) = match started {
+    let mut started = match process::start(&spec) {
         Ok(started) => started,
         Err(error) => {
             record(&store, &workspace, &actor, &entry, "failed", None, String::new()).await;
@@ -130,12 +166,23 @@ async fn run_command(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     };
     // Stopping the reply before it was told the command goes on stops the command too.
     let guard = slot.stop.clone().drop_guard();
+    // What the person chose beyond "once" counts from now, when the command has really started.
+    ctx.edit(move |ctx, job, _| {
+        let chosen = job.remove("grant");
+        // A command that already changed what it was allowed for leaves nothing behind.
+        if let Ok(command) = look::command(ctx, job, &asked)
+            && chosen["pin"] == command.pin.as_str()
+        {
+            allow::grant(ctx, job, &command, chosen["lasts"].as_str().unwrap_or(""))?;
+        }
+        ctx.save(job)
+    })
+    .await?;
     let (done, ended) = oneshot::channel();
     let id = entry.clone();
     tokio::spawn(async move {
-        let end = process::watch(group, &slot, &log, process::LIMIT).await;
-        let output = process::tail(&log);
-        let _ = std::fs::remove_file(&log);
+        let end = process::watch(&mut started, &slot, process::LIMIT).await;
+        let output = process::tail(&started.output);
         record(&store, &workspace, &actor, &id, end.status(), end.code(), output.clone()).await;
         let _ = done.send((end, output));
     });
@@ -180,8 +227,7 @@ fn database(ctx: &Ctx) -> Result<String> {
 }
 
 /// The folder an agent's commands start in unless it names another.
-fn agent_folder(database: &str, agent: &str) -> std::path::PathBuf {
-    let data = Path::new(database).parent().unwrap_or(Path::new("."));
+fn agent_folder(data: &Path, agent: &str) -> std::path::PathBuf {
     data.join("agent-folders").join(agent)
 }
 
@@ -211,13 +257,21 @@ fn leave(ctx: &Ctx, data: Value) -> Result<Value> {
     Ok(command.view())
 }
 
-/// Ends what still runs for a person whose account is being removed.
+/// Ends what still runs for a person whose account is being removed, and drops the old files kept
+/// for them.
 pub(crate) fn end_all(db: &Connection, owner: &str) -> Result<()> {
-    let sql = "SELECT json_extract(data,'$.process') FROM entries WHERE kind='command' AND owner=?1 \
+    let column = |sql: &str| -> Result<Vec<String>> {
+        let mut statement = db.prepare(sql)?;
+        let found = statement.query_map([owner], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(found)
+    };
+    let running = "SELECT json_extract(data,'$.process') FROM entries WHERE kind='command' AND owner=?1 \
         AND json_extract(data,'$.status')='running'";
-    let keys = db.prepare(sql)?.query_map([owner], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    for key in keys {
+    for key in column(running)? {
         process::stop(&key);
+    }
+    for copy in column("SELECT json_extract(data,'$.copy') FROM entries WHERE kind='change' AND owner=?1")? {
+        let _ = std::fs::remove_file(copy);
     }
     Ok(())
 }
@@ -225,7 +279,7 @@ pub(crate) fn end_all(db: &Connection, owner: &str) -> Result<()> {
 /// A restored backup may hold rules the person has removed since, and commands that are long gone.
 pub(crate) fn forget_restored(db: &Connection) -> Result<()> {
     db.execute_batch(
-        "DELETE FROM entries WHERE kind='allowance';
+        "DELETE FROM entries WHERE kind IN ('allowance','change');
          UPDATE entries SET data=json_set(data,'$.status',CASE WHEN json_extract(data,'$.left') THEN 'lost' ELSE 'stopped' END),
            version=version+1
            WHERE kind='command' AND json_extract(data,'$.status')='running';",

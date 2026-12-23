@@ -1,6 +1,8 @@
 //! What the person allowed ahead of time: an exact command for the rest of one chat, or a project
 //! script every time. Both hold only while the fingerprint of the call stays the same.
 
+use std::path::Path;
+
 use serde_json::{Value, json};
 
 use crate::fields::parse;
@@ -32,18 +34,35 @@ pub fn covers(ctx: &Ctx, job: &Entry, exact: &Exact) -> Result<bool> {
     Ok(found)
 }
 
-/// Keeps what the person chose. `lasts` is `chat` or `always`.
-pub fn grant(ctx: &Ctx, job: &Entry, exact: &Exact, lasts: &str) -> Result<String> {
+/// Refused unless the person may choose `lasts`, `chat` or `always`, for this call.
+pub fn may(ctx: &Ctx, job: &Entry, exact: &Exact, lasts: &str) -> Result<()> {
     let offered = may_grant(ctx, job) && if lasts == "always" { exact.always.is_some() } else { exact.chat };
-    require(offered, 403, "This can only be allowed once. Choose Allow once or No.")?;
+    require(offered, 403, "This can only be allowed once. Choose Allow once or No.")
+}
+
+/// Keeps what the person chose.
+pub fn grant(ctx: &Ctx, job: &Entry, exact: &Exact, lasts: &str) -> Result<()> {
+    may(ctx, job, exact, lasts)?;
     let (folder, script) = exact.always.clone().filter(|_| lasts == "always").unwrap_or_default();
     // The line of the card that says which command it is.
     let label = exact.card.lines().find_map(|line| line.strip_prefix("Command: ")).unwrap_or_default();
     let fields = json!({
         "lasts": lasts, "agent": job.text("agent"), "thread": job.text("thread"), "pin": exact.pin,
-        "label": label, "folder": folder, "script": script,
+        "label": label, "folder": folder, "script": if script.is_empty() { &exact.script } else { &script },
     });
-    Ok(ctx.create("allowance", fields, "private")?.id)
+    ctx.create("allowance", fields, "private")?;
+    Ok(())
+}
+
+/// The agent's own change to a script ends what was allowed for a chat with it.
+pub(super) fn changed(ctx: &Ctx, file: &Path) -> Result<()> {
+    let file = file.to_string_lossy().to_lowercase();
+    for item in ctx.all("allowance")? {
+        if item.owner == ctx.actor && item.text("lasts") == "chat" && item.text("script").to_lowercase() == file {
+            ctx.delete(&item)?;
+        }
+    }
+    Ok(())
 }
 
 /// The chat has now read words from elsewhere, which may ask for anything. What was allowed for the

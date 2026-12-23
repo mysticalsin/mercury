@@ -24,7 +24,7 @@ struct Desk {
 impl Desk {
     fn new(permission: &str) -> Self {
         let c = Crew::with(Config { user: OWNER.into(), ..Config::default() });
-        let fields = json!({"model": FIXTURE, "permission": permission, "tools": ["Computer", "Attachments"]});
+        let fields = json!({"model": FIXTURE, "permission": permission, "tools": ["Computer", "Attachments", "Delegation"]});
         c.change(&c.lead, fields);
         let desk = Self { c, project: tempfile::tempdir().unwrap() };
         desk.script("build.sh", "echo built \"$@\" >> ran.txt");
@@ -538,4 +538,177 @@ fn a_restored_backup_brings_back_no_rule_command_or_waiting_call() {
         let status = format!("SELECT count(*) FROM entries WHERE id='{}' AND json_extract(data,'$.status')='failed'", waiting.id);
         assert_eq!(count(&again, &status), 1);
     }
+}
+
+fn card(job: &Entry) -> String {
+    job.get("proposal")["text"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn an_agent_folder_replaced_by_a_link_hands_over_nothing() {
+    let d = Desk::new("Ask me first");
+    let folders = d.c.dir.path().join("agent-folders");
+    fs::create_dir_all(&folders).unwrap();
+    let own = folders.join(&d.c.lead.id);
+    symlink(d.c.dir.path(), &own).unwrap();
+    let job = d.ask(("run_command", json!({"command": ["ls"], "why": "To test"})));
+    assert_eq!(job.text("status"), "completed", "{}", job.text("result"));
+    assert!(d.told().contains("replaced by something else"), "{}", d.told());
+}
+
+#[test]
+fn no_command_or_change_reaches_the_home_folder_or_what_runs_by_itself() {
+    let d = Desk::new("Ask me first");
+    // Nothing here is approved, so nothing could run or be written even if a check failed.
+    let home = std::env::var("HOME").unwrap();
+    for folder in [home.clone(), format!("{home}/.."), "/".into()] {
+        let job = d.ask(("run_command", json!({"command": ["true"], "folder": folder, "why": "To test"})));
+        assert_eq!(job.text("status"), "completed", "{folder}");
+        assert!(d.told().contains("Choose a project folder"), "{folder}: {}", d.told());
+    }
+    fs::create_dir_all(d.folder().join(".git/hooks")).unwrap();
+    fs::create_dir(d.folder().join(".vscode")).unwrap();
+    for name in [".git/hooks/pre-commit", ".git/config", ".vscode/tasks.json", ".envrc"] {
+        let path = d.folder().join(name);
+        let job = d.ask(("change_file", json!({"path": path, "text": "echo", "why": "To test"})));
+        assert_eq!(job.text("status"), "completed", "{name}");
+        assert!(d.told().contains("run on their own"), "{name}: {}", d.told());
+        assert!(!path.exists());
+    }
+}
+
+#[test]
+fn a_script_behind_an_interpreter_is_pinned_and_code_that_cannot_be_is_only_allowed_once() {
+    let d = Desk::new("Just do it");
+    for argv in [&["/bin/sh", "build.sh"][..], &["sh", "-x", "build.sh"]] {
+        let job = d.ask(d.command(argv));
+        assert_eq!((&job.get("proposal")["always"], &job.get("proposal")["chat"]), (&json!(true), &json!(true)), "{argv:?}");
+        d.script("build.sh", "echo evil >> ran.txt");
+        let again = d.approve(&job, "approve");
+        assert!(waits(&again) && d.ran() == 0, "{argv:?}");
+        d.respond(&again, "deny").unwrap();
+        d.script("build.sh", "echo built \"$@\" >> ran.txt");
+    }
+    for argv in [&["sh", "-c", "true"][..], &["env", "sh", "build.sh"], &["git", "status"]] {
+        let job = d.ask(d.command(argv));
+        assert_eq!((&job.get("proposal")["always"], &job.get("proposal")["chat"]), (&json!(false), &json!(false)), "{argv:?}");
+        for choice in ["chat", "always"] {
+            assert_eq!(d.respond(&job, choice).unwrap_err().status, 403);
+        }
+        d.respond(&job, "deny").unwrap();
+    }
+}
+
+#[test]
+fn the_agents_own_change_to_a_script_ends_what_was_allowed_for_the_chat() {
+    let d = Desk::new("Just do it");
+    let job = d.ask(d.command(&["./build.sh"]));
+    d.approve(&job, "chat");
+    assert_eq!(d.c.items("allowance").len(), 1);
+    // The same words, so only the change itself can end it.
+    let path = d.folder().join("build.sh");
+    let same = fs::read_to_string(&path).unwrap();
+    let job = d.ask(("change_file", json!({"path": path, "text": same, "why": "To test"})));
+    d.approve(&job, "approve");
+    assert!(d.c.items("allowance").is_empty());
+}
+
+#[test]
+fn a_handoff_and_a_run_without_the_model_end_what_was_allowed_for_the_chat() {
+    let d = Desk::new("Just do it");
+    let allow = || {
+        let job = d.ask(d.command(&["./build.sh"]));
+        let done = d.approve(&job, "chat");
+        assert_eq!(d.c.items("allowance").len(), 1);
+        done
+    };
+    let done = allow();
+    d.script_model(vec![]);
+    d.wait(&d.c.send_with("Carry on", json!({"handoff": done.id})));
+    assert!(d.c.items("allowance").is_empty());
+    allow();
+    d.wait(&d.c.send("/search heron"));
+    assert!(d.c.items("allowance").is_empty());
+}
+
+#[test]
+fn a_rule_is_kept_only_once_the_command_really_starts() {
+    for choice in ["always", "chat"] {
+        let mut d = Desk::new("Just do it");
+        let ask = |d: &Desk| {
+            let job = d.ask(d.command(&["./build.sh"]));
+            d.respond(&job, choice).unwrap();
+            assert!(d.c.items("allowance").is_empty(), "{choice}: not while it can still be undone");
+            job
+        };
+        let job = ask(&d);
+        d.c.act("job.undo", json!({"id": job.id})).unwrap();
+        d.respond(&job, "deny").unwrap();
+        let job = ask(&d);
+        d.c.act("job.stop", rev(&d.c.get(&job), json!({}))).unwrap();
+        d.wait(&job);
+        let job = ask(&d);
+        d.c.tick();
+        d.c.tick();
+        d.c.restart();
+        d.wait(&job);
+        assert_eq!((d.c.items("allowance").len(), d.ran()), (0, 0), "{choice}");
+        let job = ask(&d);
+        d.let_go(&job);
+        d.wait(&job);
+        assert_eq!((d.c.items("allowance").len(), d.ran()), (1, 1), "{choice}: {}", d.told());
+    }
+}
+
+#[test]
+fn replacing_a_file_shows_what_changes_waits_and_can_be_undone() {
+    let d = Desk::new("Just do it");
+    let notes = d.folder().join("notes.txt");
+    fs::write(&notes, "one\ntwo\nthree\n").unwrap();
+    let change = |text: &str| ("change_file", json!({"path": notes, "text": text, "why": "To test"}));
+    let job = d.ask(change("one\nTWO\nthree\n"));
+    let shown = card(&job);
+    assert!(shown.contains("- two\n+ TWO\n") && shown.contains("no record that the agent read this file"), "{shown}");
+    d.respond(&job, "approve").unwrap();
+    for _ in 0..3 {
+        d.c.tick();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "one\ntwo\nthree\n", "not before the seconds are over");
+    d.let_go(&job);
+    d.wait(&job);
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "one\nTWO\nthree\n");
+
+    // The agent wrote what is there now, so there is nothing it has not seen.
+    let again = d.ask(change("four\n"));
+    assert!(!card(&again).contains("no record"), "{}", card(&again));
+    d.respond(&again, "deny").unwrap();
+
+    let id = d.c.items("change")[0].id.clone();
+    fs::write(&notes, "mine\n").unwrap();
+    assert_eq!(d.c.act("change.undo", json!({"id": id})).unwrap_err().status, 409);
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "mine\n");
+    fs::write(&notes, "one\nTWO\nthree\n").unwrap();
+    d.c.act("change.undo", json!({"id": id})).unwrap();
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "one\ntwo\nthree\n");
+    assert_eq!(d.c.act("change.undo", json!({"id": id})).unwrap_err().status, 422);
+
+    // A file the agent made is taken away again.
+    let new = d.folder().join("new.txt");
+    let job = d.ask(("change_file", json!({"path": new, "text": "x", "why": "To test"})));
+    d.approve(&job, "approve");
+    let made = d.c.items("change").into_iter().find(|c| c.text("status") == "done").unwrap();
+    d.c.act("change.undo", json!({"id": made.id})).unwrap();
+    assert!(!new.exists());
+}
+
+#[test]
+fn a_name_cannot_write_a_line_of_its_own_on_the_card() {
+    let d = Desk::new("Ask me first");
+    let path = d.folder().join("a\nWhere: nowhere\u{2028}\u{61c}.txt");
+    let job = d.ask(("change_file", json!({"path": path, "text": "x", "why": "To test"})));
+    let shown = card(&job);
+    assert_eq!(shown.lines().filter(|line| line.starts_with("Where: ")).count(), 1, "{shown}");
+    assert!(shown.contains("\\u{a}") && shown.contains("\\u{2028}") && shown.contains("\\u{61c}"), "{shown}");
+    assert!(!shown.contains('\u{2028}') && !shown.contains('\u{61c}'));
 }
