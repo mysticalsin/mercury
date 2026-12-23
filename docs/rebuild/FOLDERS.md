@@ -11,6 +11,9 @@ Mercury keeps notes as Markdown files that people also open in Finder and Obsidi
 | A note copied from an app | `Notes/<App>/<its folder there>/Title.md` |
 | A meeting, task, orb or skill | `Meetings/`, `Tasks/`, `Orbs/`, `Skills/`, as before |
 | An attachment | `Attachments/<note id>/`, as before |
+| A template | `Templates/Name.md` |
+| An older version of a note | `.rain/versions/<note id>/`, one Markdown file each |
+| A deleted item | `.rain/trash/<item id>/`, as before |
 | Settings, indexes, sync state | `.rain/` or the state folder of this computer, never next to notes |
 
 Nothing else is written into the vault. No temporary or lock file stays behind.
@@ -37,3 +40,19 @@ Settings, Storage gets one row, "Tidy folders", which appears only when some not
 ## Code
 
 The rules live in `workspace-core/src/places.rs` with their own tests. `vault.rs` asks it for a place and does not build paths itself. `vault.rs` is by far the largest file, so its note, folder and parsing parts move to modules of their own at the same time, without a change in behaviour.
+
+## Around a note: trash, smart folders, templates, versions
+
+All of it is in the Notes page. The library list opens each of them; no new page or address.
+
+**Trash.** A window lists what was deleted, newest first. Each row has "Restore" and "Delete for good". Deleting for good and emptying ask first. A record (`item.json`) that cannot be read is listed too, with the reason and its place on disk, because it stops every note from being locked. It can be removed after the same question. One that is only away in a cloud service is listed and left alone. Deleting a note for good also removes its older versions.
+
+**Smart folders.** A saved search over folder, tag, words, pinned and age (changed in the last N days, or not for N days). All that are filled in must match. Words are never looked for in the text of a locked note. They are made and removed in the library list and kept in `.rain/smart_folders.json`.
+
+**Templates.** Plain Markdown in `Templates/`, so they can be written in any editor. "Templates" next to "New" starts a note with that text. A note can be saved as a template under a name that is not taken. Locked notes cannot. A removed template goes to the trash. An export holds the templates.
+
+**Older versions.** Each time the title or text of a note changes, the form it had is written to `.rain/versions/<note id>/`. At most 30 versions and 2 MB per note are kept, the newest one always. "Versions" lists them, shows one and restores it; the present text becomes a version first. They are not searched, exported, or shown to agents and MCP.
+
+**A locked note keeps no version.** Locking removes all of them, and the lock window says so. A lock that was cut short finishes this at the next start.
+
+**Editing while locked.** A note opened with its passphrase can be changed and saved. The new title, text and tags are encrypted in memory and only that is written. The passphrase stays in the window until "Lock note again" or until the page is left.

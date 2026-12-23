@@ -24,7 +24,8 @@ pub(crate) type Was = (String, NoteAttachment);
 #[serde(rename_all = "camelCase")]
 pub struct TrashItem {
     pub id: String,
-    /// note, task, meeting, orb, view or attachment
+    /// note, task, meeting, orb, view, template or attachment. A record that cannot be read is
+    /// "damaged", or "away" while it is only in the cloud.
     pub kind: String,
     pub title: String,
     /// Where it was, relative to the vault.
@@ -36,6 +37,12 @@ pub struct TrashItem {
     files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attachment: Option<(String, NoteAttachment)>,
+    /// The id of a deleted note, whose older versions go when it is deleted for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+    /// Why the record of this item cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 /// A new form of a trashed file is written beside the old one and takes its place in one step.
@@ -92,6 +99,8 @@ impl WorkspaceVault {
             deleted_by: by.into(),
             files: vec![path.to_string()],
             attachment: None,
+            note: None,
+            problem: None,
         }
     }
 
@@ -107,6 +116,7 @@ impl WorkspaceVault {
         };
         let mut item = self.entry("note", &note.title, &note.path, by);
         item.files.extend(note.attachments.iter().map(|f| f.path.clone()));
+        item.note = Some(note.id.clone());
         self.discard(item, &self.files_of_others(&note.path)).map(|_| true)
     }
 
@@ -149,6 +159,15 @@ impl WorkspaceVault {
         self.discard(self.entry("view", &view.title, &format!("Views/{}.yaml", view.slug), "you"), &HashSet::new()).map(|_| true)
     }
 
+    pub fn delete_template(&self, name: &str) -> Result<bool> {
+        let _lock = self.lock()?;
+        if !self.templates()?.iter().any(|known| known == name) {
+            return Ok(false);
+        }
+        let path = format!("{}/{name}.md", crate::templates::FOLDER);
+        self.discard(self.entry("template", name, &path, "you"), &HashSet::new()).map(|_| true)
+    }
+
     pub fn delete_attachment(&self, note_id: &str, file_id: &str) -> Result<NoteItem> {
         let _lock = self.lock()?;
         let mut note = self.note(note_id)?;
@@ -183,13 +202,33 @@ impl WorkspaceVault {
         Ok(out)
     }
 
+    /// Every item, newest first. A record that cannot be read is listed too, so that a person
+    /// can see it and remove it: it stops every note from being locked.
     pub fn list_trash(&self) -> Vec<TrashItem> {
         let folders = fs::read_dir(self.root().join(TRASH)).into_iter().flatten().flatten();
-        // The id is used as a path, and a vault can come from somewhere else.
-        let read = |folder: &Path| settings(&folder.join("item.json")).ok()?.filter(|item: &TrashItem| folder.file_name().is_some_and(|name| name == item.id.as_str()));
-        let mut out: Vec<TrashItem> = folders.filter_map(|f| read(&f.path())).collect();
+        let mut out: Vec<TrashItem> = folders.filter(|f| f.path().is_dir()).filter_map(|f| self.record(&f.path())).collect();
         out.sort_by(|a, b| b.deleted_at.cmp(&a.deleted_at));
         out
+    }
+
+    fn record(&self, folder: &Path) -> Option<TrashItem> {
+        let name = folder.file_name()?.to_string_lossy().into_owned();
+        let (kind, why) = match Reader::default().read(&folder.join("item.json")) {
+            Ok(content) => match serde_json::from_slice::<TrashItem>(&content) {
+                // The id is used as a path, and a vault can come from somewhere else.
+                Ok(item) => return Some(item).filter(|item| item.id == name),
+                Err(_) => ("damaged", "The record of this item is damaged. While it is here, no note can be locked.".to_string()),
+            },
+            Err(ReadError::Gone) => return None,
+            Err(ReadError::Skipped(reason)) => ("away", reason),
+        };
+        let mut item = self.entry(kind, "An item that cannot be read", &format!("{TRASH}/{name}"), "");
+        let changed = fs::metadata(folder).and_then(|m| m.modified()).ok();
+        item.deleted_at = changed.map(|at| chrono::DateTime::<chrono::Utc>::from(at).to_rfc3339()).unwrap_or_default();
+        item.id = name;
+        item.files.clear();
+        item.problem = Some(why);
+        Some(item)
     }
 
     fn trashed(&self, id: &str) -> Result<TrashItem> {
@@ -200,6 +239,9 @@ impl WorkspaceVault {
     pub fn restore(&self, id: &str) -> Result<TrashItem> {
         let _lock = self.lock()?;
         let mut item = self.trashed(id)?;
+        if let Some(why) = &item.problem {
+            return Err(FormatError::Unavailable(why.clone()));
+        }
         let owner = match &item.attachment {
             Some((note, _)) => {
                 let note = self.note(note).map_err(|_| FormatError::Conflict("The note this file belonged to is gone. Restore the note first.".into()))?;
@@ -373,11 +415,24 @@ impl WorkspaceVault {
     pub fn purge(&self, id: &str) -> Result<()> {
         let _lock = self.lock()?;
         let item = self.trashed(id)?;
-        Ok(fs::remove_dir_all(self.root().join(TRASH).join(item.id))?)
+        if item.kind == "away" {
+            return Err(FormatError::Unavailable("This item is still in the cloud, not on this computer, so it was not deleted.".into()));
+        }
+        fs::remove_dir_all(self.root().join(TRASH).join(&item.id))?;
+        // Its older versions go too, unless the note is also somewhere else.
+        if let Some(note) = item.note
+            && self.note(&note).is_err()
+            && !self.list_trash().iter().any(|other| other.note.as_ref() == Some(&note))
+        {
+            self.drop_versions(&note)?;
+        }
+        Ok(())
     }
 
+    /// Deletes everything that is on this computer.
     pub fn empty_trash(&self) -> Result<usize> {
-        let items = self.list_trash();
+        let mut items = self.list_trash();
+        items.retain(|item| item.kind != "away");
         items.iter().try_for_each(|item| self.purge(&item.id))?;
         Ok(items.len())
     }

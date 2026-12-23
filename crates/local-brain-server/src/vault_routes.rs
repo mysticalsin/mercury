@@ -216,7 +216,7 @@ async fn lock_note(State(app): App, Path(id): Path<String>, Json(with): Json<Pas
     .await
 }
 
-fn refused(error: FormatError) -> Fault {
+pub(crate) fn refused(error: FormatError) -> Fault {
     match error {
         FormatError::Validation(why) => Fault::new(StatusCode::UNAUTHORIZED, why),
         other => other.into(),

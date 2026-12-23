@@ -10,6 +10,8 @@ import {
   FolderPlus,
   Hash,
   Heading2,
+  History,
+  LayoutTemplate,
   Link2,
   Lock,
   Paperclip,
@@ -21,6 +23,7 @@ import {
   Table,
   Trash2,
   Unlock,
+  X,
 } from "lucide-react";
 import { type ChangeEvent, type DragEvent, type ReactNode, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
@@ -33,6 +36,11 @@ import {
   type VaultOverview,
 } from "../api/client";
 import { Modal } from "../components/Modal";
+import { SmartFolderModal } from "../components/SmartFolderModal";
+import { TemplatesModal } from "../components/TemplatesModal";
+import { TrashModal } from "../components/TrashModal";
+import { VersionsModal } from "../components/VersionsModal";
+import { matches } from "../smart";
 import { preview as previewText } from "../words";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 
@@ -327,7 +335,9 @@ export function NotesStudio({
   const [lockProblem, setLockProblem] = useState("");
   const [repeated, setRepeated] = useState("");
   const [persistUnlock, setPersistUnlock] = useState(false);
-  const [unlockedCache, setUnlockedCache] = useState<Record<string, NoteItem>>({});
+  // Notes opened with their passphrase, which is kept to save them locked. Both go when this page is left.
+  const [unlockedCache, setUnlockedCache] = useState<Record<string, { note: NoteItem; passphrase: string }>>({});
+  const [panel, setPanel] = useState<"trash" | "templates" | "versions" | "smart" | null>(null);
 
   // Enterprise push modal state
   const [enterprise, setEnterprise] = useState<EnterpriseStatus | null>(null);
@@ -359,12 +369,7 @@ export function NotesStudio({
       if (filter.kind === "tag" && !n.tags.includes(filter.tag)) return false;
       if (filter.kind === "smart") {
         const sf = overview.smart_folders.find((s) => s.id === filter.id);
-        if (sf) {
-          if (sf.pinnedOnly && !n.pinned) return false;
-          if (sf.hasChecklist && !n.body.includes("- [ ] ") && !n.body.includes("- [x] ")) return false;
-          if (sf.sourceApp === "mac-synced" && !n.source_app) return false;
-          if (sf.tags.length > 0 && !sf.tags.some((t) => n.tags.includes(t))) return false;
-        }
+        if (sf && !matches(sf, n)) return false;
       }
       if (q) {
         return (
@@ -387,22 +392,22 @@ export function NotesStudio({
     overview.notes[0] ??
     null;
   onScreen.current = rawActive?.id ?? null;
-  const active = rawActive && unlockedCache[rawActive.id] ? unlockedCache[rawActive.id] : rawActive;
+  const opened = rawActive ? unlockedCache[rawActive.id] : undefined;
+  const active = opened?.note ?? rawActive;
   const isLockedView = Boolean(rawActive?.locked && !unlockedCache[rawActive.id]);
 
-  // Opened with its passphrase but still encrypted on disk: the vault takes no changes, and the text must not leave this view.
-  const reading = Boolean(!isNew && active?.locked && !isLockedView);
+  // Opened with its passphrase but still encrypted on disk: it is saved encrypted, and the text must not leave this view.
+  const sealed = Boolean(!isNew && active?.locked && !isLockedView);
 
   const draftKey = isNew ? NEW : (active?.id ?? NEW);
   const shown = useRef(draftKey);
   shown.current = draftKey;
-  const draft = reading ? undefined : drafts.get(draftKey);
+  const draft = isLockedView && !isNew ? undefined : drafts.get(draftKey);
   const unsaved = draft !== undefined;
   const form = draft ?? (isNew || !active ? blank : saved(active));
   const { title, folder, category, department, tagsText, body } = form;
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const edit = (change: Partial<Draft>) => {
-    if (reading) return;
     drafts.set(draftKey, { ...form, ...change });
     redraw();
   };
@@ -426,38 +431,55 @@ export function NotesStudio({
     if (selectedNoteId) setIsNew(false);
   }, [selectedNoteId]);
 
-  const startNew = () => {
+  /** Keeps an opened locked note in step with a change the person made to its file. */
+  const reopen = (id: string, note: Partial<NoteItem>) =>
+    setUnlockedCache((all) => (all[id] ? { ...all, [id]: { ...all[id], note: { ...all[id].note, ...note } } } : all));
+  const forget = (id: string) => setUnlockedCache(({ [id]: _, ...others }) => others);
+
+  const startNew = (from?: string) => {
     onSelectNote(null);
     setIsNew(true);
     setViewMode("edit");
     setBlank({
       ...BLANK,
       folder: filter.kind === "folder" ? filter.name : "Notes",
-      body: "- [ ] First checklist item\n",
+      body: from ?? "- [ ] First checklist item\n",
     });
     setMentions(null);
   };
 
   const save = async (version = form.version) => {
-    if (!title.trim() || saving || reading) return;
+    if (!title.trim() || saving) return;
     setSaving(true);
     try {
       const tags = tagsText
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
-      const res = await client.upsertNote({
-        id: isNew ? undefined : active?.id,
-        title: title.trim(),
-        body,
-        folder: folder.trim() || "Notes",
-        category: category.trim() || "note",
-        department: department.trim() || undefined,
-        tags,
-        version: isNew ? undefined : version,
-      });
+      let res: { note: NoteItem };
+      if (sealed && opened) {
+        res = await client.saveLocked(opened.note.id, {
+          passphrase: opened.passphrase,
+          title: title.trim(),
+          body,
+          tags,
+          version,
+        });
+        reopen(rawActive!.id, res.note);
+      } else {
+        res = await client.upsertNote({
+          id: isNew ? undefined : active?.id,
+          title: title.trim(),
+          body,
+          folder: folder.trim() || "Notes",
+          category: category.trim() || "note",
+          department: department.trim() || undefined,
+          tags,
+          version: isNew ? undefined : version,
+        });
+      }
       setConflict(null);
-      say(`Saved "${res.note.title}" in ${res.note.folder}`);
+      say(sealed ? "Saved. The note stays locked on this computer." : `Saved "${res.note.title}" in ${res.note.folder}`);
       await onRefresh();
       const typed = drafts.get(draftKey);
       drafts.delete(draftKey);
@@ -504,6 +526,7 @@ export function NotesStudio({
     try {
       const res = await client.pinNote(active.id, !active.pinned);
       carry(active, res.note);
+      reopen(active.id, { pinned: res.note.pinned, version: res.note.version });
       say(res.note.pinned ? `Pinned "${res.note.title}"` : `Unpinned "${res.note.title}"`);
       onRefresh();
     } catch (ex) {
@@ -528,24 +551,16 @@ export function NotesStudio({
     try {
       if (lockModalMode === "lock") {
         await client.lockNote(rawActive.id, passphrase);
-        setUnlockedCache((prev) => {
-          const copy = { ...prev };
-          delete copy[rawActive.id];
-          return copy;
-        });
+        forget(rawActive.id);
         say(`Locked "${rawActive.title}"`);
         onRefresh();
       } else if (lockModalMode === "unlock") {
         const res = await client.unlockNote(rawActive.id, passphrase, persistUnlock);
         if (persistUnlock) {
-          setUnlockedCache((prev) => {
-            const copy = { ...prev };
-            delete copy[rawActive.id];
-            return copy;
-          });
+          forget(rawActive.id);
           onRefresh();
         } else {
-          setUnlockedCache((prev) => ({ ...prev, [rawActive.id]: res.note }));
+          setUnlockedCache((prev) => ({ ...prev, [rawActive.id]: { note: res.note, passphrase } }));
         }
         say(`Unlocked "${res.note.title}"`);
       }
@@ -559,16 +574,16 @@ export function NotesStudio({
 
   const lockAgain = () => {
     if (!rawActive) return;
-    setUnlockedCache(({ [rawActive.id]: _, ...others }) => others);
+    if (unsaved) {
+      say("Save or discard your changes first");
+      return;
+    }
+    forget(rawActive.id);
     say(`Locked "${rawActive.title}" again`);
   };
 
   const toggleChecklistLine = async (idx: number) => {
-    if (reading) {
-      say("Remove the lock to change this note");
-      return;
-    }
-    if (unsaved || isNew || !active) {
+    if (sealed || unsaved || isNew || !active) {
       edit({ body: toggleLine(body, idx) });
       return;
     }
@@ -647,6 +662,26 @@ export function NotesStudio({
     }
   };
 
+  const restoreVersion = async (version: string) => {
+    if (!active) return;
+    if (unsaved) throw new Error("Save or discard your changes first.");
+    await client.restoreVersion(active.id, version, active.version);
+    setPanel(null);
+    say("Restored the older version");
+    await onRefresh();
+  };
+
+  const removeSmartFolder = async (id: string, name: string) => {
+    try {
+      await client.deleteSmartFolder(id);
+      if (filter.kind === "smart" && filter.id === id) setFilter({ kind: "all" });
+      say(`Removed the smart folder "${name}". No note was deleted.`);
+      await onRefresh();
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not remove the smart folder");
+    }
+  };
+
   const pinnedNotes = filteredNotes.filter((n) => n.pinned);
   const regularNotes = filteredNotes.filter((n) => !n.pinned);
   const wordCount = body.trim() ? body.trim().split(/\s+/).length : 0;
@@ -712,6 +747,9 @@ export function NotesStudio({
             <span><Lock size={13} /> Locked</span>
             <span className="folder-count">{overview.notes.filter((n) => n.locked).length}</span>
           </button>
+          <button type="button" className="folder-row" onClick={() => setPanel("trash")}>
+            <span><Trash2 size={13} /> Trash</span>
+          </button>
         </div>
 
         <div className="folder-section-title">Folders</div>
@@ -729,17 +767,39 @@ export function NotesStudio({
           ))}
         </div>
 
-        <div className="folder-section-title">Smart folders</div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingRight: 4 }}>
+          <div className="folder-section-title">Smart folders</div>
+          <button
+            type="button"
+            className="btn ghost sm icon-only"
+            onClick={() => setPanel("smart")}
+            title="New smart folder"
+            aria-label="New smart folder"
+          >
+            <Plus size={14} />
+          </button>
+        </div>
         <div className="folder-list">
           {overview.smart_folders.map((sf) => (
-            <button
-              key={sf.id}
-              type="button"
-              className={`folder-row ${filter.kind === "smart" && filter.id === sf.id ? "active" : ""}`}
-              onClick={() => setFilter({ kind: "smart", id: sf.id })}
-            >
-              <span><Sparkles size={13} /> {sf.name}</span>
-            </button>
+            <div key={sf.id} style={{ display: "flex" }}>
+              <button
+                type="button"
+                style={{ flex: 1 }}
+                className={`folder-row ${filter.kind === "smart" && filter.id === sf.id ? "active" : ""}`}
+                onClick={() => setFilter({ kind: "smart", id: sf.id })}
+              >
+                <span><Sparkles size={13} /> {sf.name}</span>
+              </button>
+              <button
+                type="button"
+                className="btn ghost sm icon-only"
+                onClick={() => void removeSmartFolder(sf.id, sf.name)}
+                title="Remove this smart folder"
+                aria-label={`Remove the smart folder ${sf.name}`}
+              >
+                <X size={11} />
+              </button>
+            </div>
           ))}
         </div>
 
@@ -794,8 +854,17 @@ export function NotesStudio({
             value={listQuery}
             onChange={(e) => setListQuery(e.target.value)}
           />
-          <button type="button" className="btn pousse sm" onClick={startNew} data-testid="lb-new-note-btn">
+          <button type="button" className="btn pousse sm" onClick={() => startNew()} data-testid="lb-new-note-btn">
             <Plus size={13} /> New
+          </button>
+          <button
+            type="button"
+            className="btn ghost sm icon-only"
+            onClick={() => setPanel("templates")}
+            title="Templates"
+            aria-label="Templates"
+          >
+            <LayoutTemplate size={13} />
           </button>
         </div>
 
@@ -891,7 +960,6 @@ export function NotesStudio({
                   minWidth: 160,
                 }}
                 placeholder="Note title…"
-                readOnly={reading}
                 value={title}
                 onChange={(e) => edit({ title: e.target.value })}
                 onKeyDown={(e) => {
@@ -901,8 +969,6 @@ export function NotesStudio({
                   }
                 }}
               />
-              {reading ? null : (
-                <>
                   <button
                     type="button"
                     className="btn primary sm"
@@ -911,6 +977,7 @@ export function NotesStudio({
                   >
                     <Save size={13} /> {saving ? "Saving…" : "Save"}
                   </button>
+              {sealed ? null : (
                   <button
                     type="button"
                     className="btn pousse sm"
@@ -926,7 +993,6 @@ export function NotesStudio({
                   >
                     <CloudUpload size={13} /> Send
                   </button>
-                </>
               )}
               {isNew || unsaved ? (
                 <button type="button" className="btn ghost sm" onClick={discard}>
@@ -944,15 +1010,26 @@ export function NotesStudio({
                   >
                     <Pin size={13} />
                   </button>
+                  {rawActive.locked ? null : (
+                    <button
+                      type="button"
+                      className="btn sm ghost icon-only"
+                      onClick={() => setPanel("versions")}
+                      title="Older versions"
+                      aria-label="Older versions"
+                    >
+                      <History size={13} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn sm ghost icon-only"
                     onClick={() => {
-                      if (reading) lockAgain();
+                      if (sealed) lockAgain();
                       else if (unsaved) say("Save or discard your changes first");
                       else setLockModalMode("lock");
                     }}
-                    title={reading ? "Lock note again" : "Lock note"}
+                    title={sealed ? "Lock note again" : "Lock note"}
                     aria-label="Lock note"
                     data-testid="lb-lock-note-btn"
                   >
@@ -974,7 +1051,7 @@ export function NotesStudio({
             {conflict === draftKey && unsaved ? (
               <div className="item-row" role="alert" style={{ gap: 8, flexWrap: "wrap", flexShrink: 0 }}>
                 <span style={{ flex: 1 }}>This note changed after you started writing. Your words are still here.</span>
-                <button type="button" className="btn sm pousse" disabled={saving} onClick={() => void save(active?.version)}>
+                <button type="button" className="btn sm pousse" disabled={saving} onClick={() => void save(sealed ? rawActive?.version : active?.version)}>
                   Save mine over it
                 </button>
                 <button type="button" className="btn sm ghost" onClick={discard}>
@@ -985,7 +1062,7 @@ export function NotesStudio({
 
             {/* Single-Row Formatting & View Mode Toolbar */}
             <div className="apple-toolbar">
-              <div className="apple-toolbar-group" hidden={reading}>
+              <div className="apple-toolbar-group">
                 <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("## Section\n")} title="Insert heading" aria-label="Insert heading">
                   <Heading2 size={14} />
                 </button>
@@ -1007,7 +1084,7 @@ export function NotesStudio({
                 <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("```\ncode\n```\n")} title="Code block" aria-label="Code block">
                   <Code size={14} />
                 </button>
-                {!isNew && active ? (
+                {!isNew && active && !sealed ? (
                   <label className="btn ghost sm icon-only" style={{ cursor: "pointer" }} title="Attach file or drop anywhere" aria-label="Attach file">
                     <Paperclip size={14} />
                     <input type="file" onChange={handleAttachFile} hidden />
@@ -1065,7 +1142,7 @@ export function NotesStudio({
                   style={{ height: 30, fontSize: 12.5 }}
                   aria-label="Folder"
                   value={folder}
-                  disabled={reading}
+                  disabled={sealed}
                   onChange={(e) => edit({ folder: e.target.value })}
                 >
                   {overview.folders.map((f) => (
@@ -1082,7 +1159,7 @@ export function NotesStudio({
                   style={{ height: 30, fontSize: 12.5 }}
                   placeholder="Optional department"
                   value={department}
-                  readOnly={reading}
+                  readOnly={sealed}
                   onChange={(e) => edit({ department: e.target.value })}
                 />
               </label>
@@ -1094,7 +1171,6 @@ export function NotesStudio({
                   style={{ height: 30, fontSize: 12.5 }}
                   placeholder="Comma separated tags"
                   value={tagsText}
-                  readOnly={reading}
                   onChange={(e) => edit({ tagsText: e.target.value })}
                 />
               </label>
@@ -1150,7 +1226,6 @@ export function NotesStudio({
                 <textarea
                   className="note-sheet-textarea"
                   value={body}
-                  readOnly={reading}
                   onChange={(e) => edit({ body: e.target.value })}
                   onKeyDown={(e) => {
                     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
@@ -1215,8 +1290,8 @@ export function NotesStudio({
                 {wordCount} words · {readMins} min read{active && !isNew ? ` · ${active.path}` : ""}
               </span>
               <span>
-                {reading ? (
-                  "Locked note, open to read"
+                {sealed && !unsaved ? (
+                  "Locked note, open. Saving keeps it locked."
                 ) : (
                   <>
                     {isNew ? "Unsaved draft" : unsaved ? "Unsaved changes" : active ? `Updated ${formatShortDate(active.updated)}` : ""} ·{" "}
@@ -1229,6 +1304,35 @@ export function NotesStudio({
         )}
       </section>
 
+      {panel === "trash" ? <TrashModal onClose={() => setPanel(null)} onRefresh={onRefresh} say={say} /> : null}
+      {panel === "smart" ? (
+        <SmartFolderModal
+          folders={overview.folders}
+          onClose={() => setPanel(null)}
+          onMade={(made) => {
+            setPanel(null);
+            setFilter({ kind: "smart", id: made.id });
+            say(`Made the smart folder "${made.name}"`);
+            void onRefresh();
+          }}
+        />
+      ) : null}
+      {panel === "templates" ? (
+        <TemplatesModal
+          note={!isNew && rawActive && !rawActive.locked && !unsaved ? rawActive : null}
+          onClose={() => setPanel(null)}
+          onUse={(text) => {
+            setPanel(null);
+            drafts.delete(NEW);
+            startNew(text);
+          }}
+          say={say}
+        />
+      ) : null}
+      {panel === "versions" && active ? (
+        <VersionsModal note={active.id} onClose={() => setPanel(null)} onRestore={restoreVersion} />
+      ) : null}
+
       {/* Lock or unlock with a passphrase */}
       {lockModalMode ? (
         <Modal
@@ -1240,7 +1344,7 @@ export function NotesStudio({
           </h3>
           <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
             {lockModalMode === "lock"
-              ? "The note is encrypted on this computer. Agents, search and connected apps can no longer read it. Nobody can recover a lost passphrase, so keep it somewhere safe."
+              ? "The note is encrypted on this computer. Agents, search and connected apps can no longer read it. Older versions of it are removed. Nobody can recover a lost passphrase, so keep it somewhere safe."
               : "Enter the passphrase of this note."}
           </p>
           {lockProblem ? (

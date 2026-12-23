@@ -170,7 +170,7 @@ fn changed(what: &str) -> FormatError {
     FormatError::Conflict(format!("This {what} was changed somewhere else after you opened it. Reload it to see the newer text."))
 }
 
-fn same_version(expected: Option<&str>, actual: &str, what: &str) -> Result<()> {
+pub(crate) fn same_version(expected: Option<&str>, actual: &str, what: &str) -> Result<()> {
     match expected {
         Some(v) if !v.is_empty() && v != actual => Err(changed(what)),
         _ => Ok(()),
@@ -223,12 +223,17 @@ impl WorkspaceVault {
         drop(open);
         let vault = Self { root, shared, for_assistants: false };
         vault.finish_locks();
+        vault.drop_versions_of_locked();
         Ok(vault)
     }
 
     /// The same vault as programs outside Mercury see it: locked notes do not exist.
     pub fn for_assistants(&self) -> Self {
         Self { for_assistants: true, ..self.clone() }
+    }
+
+    pub(crate) fn is_for_assistants(&self) -> bool {
+        self.for_assistants
     }
 
     pub fn root(&self) -> &Path {
@@ -713,7 +718,12 @@ impl WorkspaceVault {
         // may have read the vault since, and an older text must never replace a newer one.
         self.unchanged(&note.path)?;
         match self.read_file(&note.path, "note") {
-            Ok(found) if version_of(&found) == note.version => self.put(&note.path, &content)?,
+            Ok(found) if version_of(&found) == note.version => {
+                if !note.locked {
+                    self.keep_version(&found, &stored)?;
+                }
+                self.put(&note.path, &content)?
+            }
             Err(FormatError::NotFound(_)) if note.version.is_empty() => {
                 atomic_create(&safe_join(&self.root, &note.path)?, content.as_bytes())?;
                 self.written(&note.path)?;

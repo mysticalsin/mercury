@@ -16,7 +16,7 @@ use crate::places;
 use crate::vault::{WorkspaceVault, parse_note};
 
 /// Settings, tokens and rules are not in here: an archive must never change them.
-const FOLDERS: &[&str] = &["Notes", "Memory", "Tasks", "Meetings", "Orbs", "Skills", "Views", "Attachments"];
+const FOLDERS: &[&str] = &["Notes", "Memory", "Tasks", "Meetings", "Orbs", "Skills", "Views", "Templates", "Attachments"];
 const TEXT: &[&str] = &[".md", ".yaml", ".yml", ".json"];
 const MOST_BYTES: usize = 200 * 1024 * 1024;
 const MOST_UNPACKED: u64 = 1024 * 1024 * 1024;
