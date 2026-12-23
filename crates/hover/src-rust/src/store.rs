@@ -12,7 +12,7 @@ use std::{
     },
 };
 
-const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 3;
 const EMBED_MAGIC: &[u8; 4] = b"F32\0";
 
 struct LogFile {
@@ -104,6 +104,12 @@ impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         private_dir(path)?;
         let c = Connection::open(path.join("workspace.sqlite"))?;
+        // Before anything is written: a newer file stays as it is.
+        let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        ensure!(
+            version <= SCHEMA_VERSION,
+            "This memory was made by a newer version of Mercury"
+        );
         c.execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;
@@ -112,7 +118,6 @@ impl Store {
              PRAGMA cache_size=-16000;
              PRAGMA secure_delete=ON;",
         )?;
-        let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version < SCHEMA_VERSION {
             c.execute_batch("
                 CREATE TABLE IF NOT EXISTS facts(id INTEGER PRIMARY KEY,body TEXT UNIQUE NOT NULL, created TEXT NOT NULL,embedding BLOB);

@@ -23,9 +23,11 @@ pub mod privacy;
 pub mod search;
 pub mod seed;
 pub mod state;
+mod templates;
 mod tidy;
 mod trash;
 mod vault;
+mod versions;
 
 use serde::{Deserialize, Serialize};
 
@@ -72,7 +74,9 @@ pub use meetings::{
 };
 pub use search::{IndexStats, SearchHit, SearchResults};
 pub use tidy::{TidyMove, TidyPlan, TidyResult};
+pub use lock::LockedEdit;
 pub use trash::TrashItem;
+pub use versions::NoteVersion;
 pub use vault::{BacklinkEntry, NoteEdit, NoteMentionsView, TaskEdit, WorkspaceVault};
 
 /// The name of this computer.

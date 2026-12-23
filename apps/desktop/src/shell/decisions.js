@@ -34,7 +34,7 @@ export function requestCard(j,full=false,queue=false) {
   const more=can&&c&&!j.toolCall&&!change?.stale?ib('Ellipsis','More options for this request','request-menu',key,'',17,'aria-haspopup="menu"'):''
   const extra=mail?`<div class="draft-address"><p>To · ${h(c.to.join(', '))}</p>${c.cc.length?`<p>Cc · ${h(c.cc.join(', '))}</p>`:''}</div>`:j.toolCall?'<p>Only these arguments go to the local tool. The result stays in this chat. Check that the service and inputs are safe.</p>':room?`<p>${h(j.owner)} · ${h(j.agentName)} · ${h(j.model)}. This allows one run. Any proposed write still requires its own decision.</p>`:''
   const text=change?change.text:c?.text || (room?j.prompt:'')
-  const prompt=mail?'<small>Gmail and Outlook are disconnected. This saves a private .eml draft and sends nothing.</small>':c?`<p class="muted">${h(j.agentName)} · ${j.room?'Room':'Private'} · ${h(j.modelCall?c.name:change?.operation||'Local '+c.tool)}</p>`:''
+  const prompt=mail?'<small>This saves a private .eml draft and sends nothing.</small>':c?`<p class="muted">${h(j.agentName)} · ${j.room?'Room':'Private'} · ${h(j.modelCall?c.name:change?.operation||'Local '+c.tool)}</p>`:''
   const until=j.askUntil?`<small>Expires ${date(j.askUntil)} · ${clock(j.askUntil)}</small>`:''
   const decline=button(queue?'Dismiss':'No','deny',key,'quiet','aria-keyshortcuts="Escape"')
   const buttons=change?.stale?decline:decline+
@@ -182,7 +182,7 @@ on('request-permission',key=>{
   const j=current(key)
   if(!j)return
   dialog('What’s allowed in this chat',`<p>${h(j.agentName)} · ${h(j.permission)} · ${h(j.location)}</p>
-    <p>Each action waits for its own decision, unless you chose Allow in this chat or Always for a script. There are no permanent send or delete permissions.</p>
+    <p>Each action waits for its own decision, unless you chose Allow in this chat or Always for a script. Nothing here gives a lasting permission to send or delete.</p>
     <small>Current agent tools</small><p>${h(get(j.agent)?.tools.join(', ')||'None')}</p>
     ${button('Manage automatic saves','go','settings/privacy','btn')}`,{form:false})
 })

@@ -1076,6 +1076,33 @@ char *rd_browser_executable(const char *bundle) {
         return executable ? encoded(@[executable]) : NULL;
     }
 }
+// What `validText` cuts off is not sent anywhere; a digest of the whole stands for it.
+static void addWhole(CC_SHA256_CTX *sha, BOOL *cut, id value) {
+    if (![value isKindOfClass:NSString.class] || [value length] <= 1600) return;
+    NSData *bytes = [value dataUsingEncoding:NSUTF16LittleEndianStringEncoding];
+    uint64_t length = bytes.length;
+    CC_SHA256_Update(sha, &length, sizeof(length));
+    CC_SHA256_Update(sha, bytes.bytes, (CC_LONG)bytes.length);
+    *cut = YES;
+}
+static NSString *wholeDigest(CC_SHA256_CTX *sha, BOOL cut) {
+    if (!cut) return @"";
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest, sha);
+    NSMutableString *hex = [NSMutableString new];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", digest[i]];
+    return hex;
+}
+// Exposed so that the comparison of long values can be checked without a window.
+char *rd_whole(const char *value) {
+    @autoreleasepool {
+        CC_SHA256_CTX sha;
+        CC_SHA256_Init(&sha);
+        BOOL cut = NO;
+        addWhole(&sha, &cut, [NSString stringWithUTF8String:value]);
+        return encoded(@[ wholeDigest(&sha, cut) ]);
+    }
+}
 // One attribute that could not be read comes back as an error in its place. Having no value, or no
 // such attribute, is ordinary.
 static BOOL failedValue(id value) {
@@ -1319,6 +1346,11 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
         BOOL secure = NO;
         BOOL changed = NO;
         BOOL dropped = NO;
+        CC_SHA256_CTX whole;
+        CC_SHA256_Init(&whole);
+        BOOL cut = NO;
+        addWhole(&whole, &cut, attribute((__bridge AXUIElementRef)win, @"AXTitle"));
+        addWhole(&whole, &cut, attribute((__bridge AXUIElementRef)win, @"AXDocument"));
         CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
         while (stack.count > 0 && ++count <= 1800 && CFAbsoluteTimeGetCurrent() - start < .7) {
             id obj = stack.lastObject;
@@ -1339,6 +1371,10 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
                 secure = YES;
                 continue;
             }
+            // Title, description, value, help, placeholder and address.
+            static const NSUInteger texts[] = {2, 3, 4, 9, 10, 11};
+            for (int at = 0; at < 6; at++)
+                if (texts[at] < v.count) addWhole(&whole, &cut, v[texts[at]]);
             BOOL editable = [fields containsObject:role];
             CGRect r = boundsOf(v[5], v[6]);
             BOOL visible = CGRectIntersectsRect(bounds, r);
@@ -1428,6 +1464,7 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
                         @"post_engagement":postEngagement},
             @"spans" : spans,
             @"values" : values,
+            @"whole" : wholeDigest(&whole, cut),
             @"secure" : @(secure),
             @"changed" : @(changed),
             @"partial" : (dropped || stack.count || targets.count >= 240 || spans.count >= 800) ? @YES : @NO
@@ -2541,6 +2578,20 @@ char *rd_app_identity(int pid) {
     }
 }
 // "role|label|place" of the control that has the keyboard.
+// A bar inside a role or a label is written as a broken bar, so only the two added here separate.
+static NSString *unbarred(NSString *text) {
+    return [text stringByReplacingOccurrencesOfString:@"|" withString:@"\u00a6"];
+}
+static NSString *focusLine(NSString *role, NSArray<NSString *> *words, CGRect r) {
+    return [NSString stringWithFormat:@"%@|%@|%.0f,%.0f,%.0f,%.0f", unbarred(role),
+            unbarred([words componentsJoinedByString:@" "]), r.origin.x, r.origin.y, r.size.width, r.size.height];
+}
+// Exposed so that the encoding can be checked without a focused control.
+char *rd_focus_line(const char *role, const char *label) {
+    @autoreleasepool {
+        return encoded(@[ focusLine([NSString stringWithUTF8String:role], @[ [NSString stringWithUTF8String:label] ], CGRectZero) ]);
+    }
+}
 char *rd_focused(int pid) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) return NULL;
@@ -2563,8 +2614,29 @@ char *rd_focused(int pid) {
         CGRect r = axBounds(element);
         NSString *role = validText(attribute(element, @"AXSubrole"));
         if (![role isEqual:@"AXSecureTextField"]) role = validText(attribute(element, @"AXRole"));
-        return encoded(@[ [NSString stringWithFormat:@"%@|%@|%.0f,%.0f,%.0f,%.0f", role,
-                           [words componentsJoinedByString:@" "], r.origin.x, r.origin.y, r.size.width, r.size.height] ]);
+        return encoded(@[ focusLine(role, words, r) ]);
+    }
+}
+// How password managers and others mark what is not to be shown or kept (nspasteboard.org).
+static BOOL concealed(NSArray<NSString *> *types) {
+    for (NSString *type in @[ @"org.nspasteboard.ConcealedType", @"org.nspasteboard.TransientType",
+                              @"org.nspasteboard.AutoGeneratedType" ])
+        if ([types containsObject:type]) return YES;
+    return NO;
+}
+static NSDictionary *clipboardHeld(NSString *text, NSArray<NSString *> *types, NSInteger change) {
+    if (concealed(types))
+        return @{@"text" : @"", @"chars" : @0, @"change" : @(change), @"other" : @YES};
+    NSUInteger chars = 0;
+    for (NSUInteger at = 0; at < text.length; chars++)
+        at = NSMaxRange([text rangeOfComposedCharacterSequenceAtIndex:at]);
+    return @{@"text" : text.length > 20000 ? [text substringToIndex:20000] : text,
+             @"chars" : @(chars), @"change" : @(change), @"other" : carriesMore(types) ? @YES : @NO};
+}
+// Exposed so that the rules can be checked without the real clipboard.
+char *rd_clipboard_of(const char *text, const char *type) {
+    @autoreleasepool {
+        return encoded(clipboardHeld([NSString stringWithUTF8String:text], @[ [NSString stringWithUTF8String:type] ], 1));
     }
 }
 char *rd_clipboard(void) {
@@ -2572,14 +2644,11 @@ char *rd_clipboard(void) {
         NSPasteboard *board = NSPasteboard.generalPasteboard;
         // Taken first: a write while the rest is read then shows at the next look.
         NSInteger change = board.changeCount;
-        NSString *text = [board stringForType:NSPasteboardTypeString] ?: @"";
-        BOOL other = NO;
+        NSMutableArray<NSString *> *types = [NSMutableArray new];
         for (NSPasteboardItem *item in board.pasteboardItems)
-            other = other || carriesMore(item.types);
-        NSUInteger chars = 0;
-        for (NSUInteger at = 0; at < text.length; chars++)
-            at = NSMaxRange([text rangeOfComposedCharacterSequenceAtIndex:at]);
-        return encoded(@{@"text" : text.length > 20000 ? [text substringToIndex:20000] : text,
-                         @"chars" : @(chars), @"change" : @(change), @"other" : other ? @YES : @NO});
+            [types addObjectsFromArray:item.types];
+        // Marked text is not even taken.
+        NSString *text = concealed(types) ? @"" : [board stringForType:NSPasteboardTypeString] ?: @"";
+        return encoded(clipboardHeld(text, types, change));
     }
 }

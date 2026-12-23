@@ -23,12 +23,12 @@ export function notchSettings(){
     `<div class="flex end">${open('Reset','reset-notch')}</div>`,'','','notch-size')+
     block('Behaviour',setting('Live in the notch','Show work in progress. Questions and approval requests still appear when this is off.',toggle('live','Live in the notch'))+
       setting('Show answers as cards','Include recent local results in the activity list. Spoken answers require a voice integration, which is unavailable.',toggle('cards','Show answers as cards'))+
-      setting('At rest','Choose what to show when nothing is running.'+(outside?'':' In this build the notch stays at the top of the app window.'),choicesPref('rest','At rest',['Mercury','Mercury']))+
+      setting('At rest','Choose what to show when nothing is running.'+(outside?'':' Here the notch stays at the top of this window.'),choicesPref('rest','At rest',['Mercury','Mercury']))+
       setting('On displays without a notch',`Keep the capsule visible at rest. Off, it appears only when there is activity${hotkey?' or you press '+hotkey+(outside?'':' in this window'):''}.`,toggle('showIdle','On displays without a notch'))+
-      (outside?'':setting('Haptic feedback','Requires a Mac trackpad and a native host.',muted('Unavailable'))))+
+      (outside?'':setting('Haptic feedback','Needs the Mac app and a trackpad.',muted('Unavailable'))))+
     block('Cards',setting('Cards in the notch','Open an activity card while this window is in the background.',
       `<div class="flex">${open('Send a test','notch-preview')}${toggle('dropCards','Cards in the notch')}</div>`),'while Mercury isn’t in front')+
-    block('Screen sharing',setting('Hide details','Hide the count, names and content in the notch before you share your screen. This build can’t detect system screen sharing.',toggle('discreet','Hide details')))
+    block('Screen sharing',setting('Hide details','Hide the count, names and content in the notch before you share your screen. Mercury can’t detect screen sharing by itself.',toggle('discreet','Hide details')))
   return block('',setting('Show the notch',`${outside?'At the top of your screen, above other apps':'Within this window'}. Hover${hotkey?' or press '+hotkey:''} to see activity. With the notch off, requests still appear in chat and on Canvas.`,toggle('notch','Show the notch')))+
     `<fieldset class="notch-adjust" aria-label="Notch options" ${disabled(!p.notch)}>${settings}</fieldset>`
 }

@@ -72,6 +72,18 @@ pub struct SmartFolder {
     pub pinned_only: bool,
     #[serde(default)]
     pub has_checklist: bool,
+    /// The note is in this folder or below it.
+    #[serde(default)]
+    pub folder: Option<String>,
+    /// Words in the title, or in the text of a note that is not locked.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// Changed in the last so many days.
+    #[serde(default)]
+    pub within_days: Option<u32>,
+    /// Not changed for so many days.
+    #[serde(default)]
+    pub older_days: Option<u32>,
 }
 
 fn default_mode() -> String {
@@ -309,6 +321,10 @@ fn first_smart_folders() -> Vec<SmartFolder> {
         department: None,
         pinned_only: false,
         has_checklist: false,
+        folder: None,
+        text: None,
+        within_days: None,
+        older_days: None,
     };
     vec![
         SmartFolder { has_checklist: true, ..folder("sf_checklists", "Checklists", "check-square") },
@@ -434,7 +450,7 @@ mod tests {
             fs::write(dir.path().join(path), "[{\"id\": \"half").unwrap();
         }
         assert!(add_routing_rule(dir.path(), rule()).is_err() && delete_routing_rule(dir.path(), "x").is_err());
-        let folder = SmartFolder { id: "sf".into(), name: "Mine".into(), icon: "star".into(), tags: vec![], source_app: None, department: None, pinned_only: true, has_checklist: false };
+        let folder = SmartFolder { folder: None, text: None, within_days: None, older_days: None, id: "sf".into(), name: "Mine".into(), icon: "star".into(), tags: vec![], source_app: None, department: None, pinned_only: true, has_checklist: false };
         assert!(save_smart_folder(dir.path(), folder.clone()).is_err() && delete_smart_folder(dir.path(), "sf").is_err());
         for path in [RULES_PATH, SMART_FOLDERS_PATH] {
             assert_eq!(fs::read(dir.path().join(path)).unwrap(), b"[{\"id\": \"half");

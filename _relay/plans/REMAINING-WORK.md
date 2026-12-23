@@ -15,13 +15,13 @@ How to use: take one ticket, write your tool's name in "Owner", work in your own
 | T05 | F08, C02, C03, D02, D06, E01, J03 | Interface: tables and task lists in chat, Enter opens the first match, settings found by plain words, setup resumes and repeats, schedule from a hiring sentence, brain speed independent of refresh rate | merged |
 | T06 | F04 | Stop keeps the partial reply | merged |
 | T07 | F07 | Attached pictures reach models that can see (`Block::Image` exists, `crew-core` never makes one) | merged |
-| T08 | K02, I02, A07 | Trash view, smart folders, templates, older versions of notes, editing a note that is unlocked for a moment | free |
+| T08 | K02, I02, A07 | Trash view, smart folders, templates, older versions of notes, editing a note that is unlocked for a moment | claude, `target/swarm/tidy` |
 | T09 | none | Choosing connected folders, the save folder and local tool addresses in the Mac app. Today only command line flags | merged |
 | T10 | none | Tidy folders, `docs/rebuild/FOLDERS.md` | merged |
-| T11 | S07, S08 | Backup before a database change, and restore | free |
+| T11 | S07, S08 | Backup before a database change, and restore | claude, `target/swarm/models` |
 | T13 | N02 to N17 | Embed Hover as a library, safety gates first | merged, off by default; 8 checks on a real Mac open (`docs/rebuild/HOVER.md`) |
-| T12 | M14 | Hide Mercury's windows from screen sharing | free |
-| T14 | A06 | Third round on locking: no lock or unlock may leave words readable, or a deleted attachment sealed, without saying so | claude, `target/swarm/tidy` |
+| T12 | M14 | Hide Mercury's windows from screen sharing | claude, `target/swarm/hover` |
+| T14 | A06 | Third round on locking: no lock or unlock may leave words readable, or a deleted attachment sealed, without saying so | merged |
 
 ## Wave 2: larger features
 | Ticket | Rows | Work |

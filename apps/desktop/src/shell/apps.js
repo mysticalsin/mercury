@@ -1,5 +1,6 @@
 import {ValidationError} from './validation.js'
 import {s} from './state.js'
+import {api} from './api.js'
 import {icon} from './icons.js'
 import {button,on,h,dialog} from './ui.js'
 
@@ -22,13 +23,19 @@ export function appMeta(app){
   const [glyph,tint,summary]=app.sourcePosition?[app.icon,app.tint,app.description]:(categories[app.category]||['Plug','#999',app.category])
   return {glyph,tint,summary,badge:`<span class="app-badge symbol" style="color:${tint}">${icon(glyph,17,2.2)}</span>`}
 }
-on('app-detail',name=>{
+on('app-detail',async name=>{
   const app=s.catalog.apps.find(item=>item.name===name)
   if(!app) throw new ValidationError('This connector is unavailable.')
   const meta=appMeta(app)
+  // The directory under Settings, Connections decides what can be connected.
+  const [{apps},{connections}]=await Promise.all([api('apps'),api('connections')])
+  const known=apps.some(item=>item.name===name)
+  const connected=connections.some(c=>c.app===name&&c.status==='connected'&&!c.blocked)
+  const note=connected?name+' is connected.':
+    known?'No agent can use it until you allow that agent.':'Mercury cannot connect '+name+' yet.'
   dialog(app.name,`<div class="flex">${meta.badge}<span class="fill">${h(app.category)}</span></div>
     <p>${h(meta.summary)}</p>
-    <p class="dialog-hint">Connect apps under Settings, Connections, and choose there which agents may use them. An app that is not in that directory cannot be connected yet.</p>
-    <div class="flex end">${button('Connections','go','settings/connections','btn')}${button('Close','dismiss','','primary')}</div>`,
+    <p class="dialog-hint">${h(note)}</p>
+    ${known?`<div class="flex end">${button('Connect','connect-app',name,'primary')}</div>`:''}`,
     {form:false})
 })

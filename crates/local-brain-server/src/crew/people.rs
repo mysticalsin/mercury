@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use crew_core::account_removal::{self, Confirmation};
+use crew_core::backup;
 use crew_core::catalog::CATALOG;
 use crew_core::fields::{Line, List, Text};
 use crew_core::outside::{self, Card, Message};
@@ -90,6 +91,13 @@ async fn remove_account(State(state): State<CrewState>, Body(request): Body<Conf
     if let Some(hub) = state.store.config.apps.get() {
         hub.disconnect_all(&state.actor).await;
     }
+    // Copies would still hold what was just deleted. A new one is made of what stays.
+    state
+        .run(|s| {
+            let db = s.store.path();
+            backup::forget(db).and_then(|()| backup::copy(db, backup::Kind::Daily)).map(drop)
+        })
+        .await?;
     Ok(removed)
 }
 

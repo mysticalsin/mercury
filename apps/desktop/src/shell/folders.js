@@ -67,7 +67,7 @@ export function folderView(){
         ${enabled?button(plan.paused?'Resume':'Sync now','folder-control',plan.id+'|'+(plan.paused?'resume':'sync'),'btn',disabled(plan.status==='Syncing')):''}
       </div>
       <small>${time(plan.checked)} · ${files.length} files · ${plan.changes} changed</small>
-      ${!enabled?'<p class="dialog-hint">This folder is unavailable on this server. Start the app with the original folder enabled. Existing copies stay in the Brain.</p>':
+      ${!enabled?'<p class="dialog-hint">Mercury cannot reach this folder. Add it again under Settings, Devices, then reopen Mercury. Existing copies stay in the Brain.</p>':
         plan.issue?`<p class="danger">${h(plan.issue)}</p>`:''}
       ${skipped(plan)}
       <div class="line wrap">

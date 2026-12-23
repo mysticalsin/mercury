@@ -61,7 +61,7 @@ function siteForm(){
     <button type="button" data-extent="page" class="active" aria-pressed="true">Just this page</button><button type="button" data-extent="site" aria-pressed="false">The whole site</button></div></div>
     <label class="line">Keep it up to date<select name="cadence" ${anyWebsite()?'':'disabled'}>${choices(['By hand','Daily','Weekly'])}</select></label>
     <small class="site-limit" hidden>Reads up to 20 linked public pages on this site. Website rules may limit results. Each new or changed page waits for review. Workspace imports require an owner or admin.</small>
-    <small class="source-availability">${anyWebsite()?'Public websites only. No sign-in. Updates wait for review.':'Website access is off. Enable a public site on the local server before importing.'}</small>`
+    <small class="source-availability">${anyWebsite()?'Public websites only. No sign-in. Updates wait for review.':'No website is enabled, so Mercury cannot import one yet.'}</small>`
 }
 function account(){
   dialog('Add account',`${field('title','Company','','required maxlength="180" autofocus')}

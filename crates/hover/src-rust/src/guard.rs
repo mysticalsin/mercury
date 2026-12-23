@@ -537,6 +537,11 @@ impl Interlock {
         let word = self.word.load(Ordering::SeqCst);
         (word & 3 == ACTIVE).then_some(word)
     }
+    /// The ticket of the run there is, also while it is paused or waits for an answer.
+    pub fn holder(&self) -> Option<u64> {
+        let word = self.word.load(Ordering::SeqCst);
+        (word & 3 != 0).then_some((word & !3) | ACTIVE)
+    }
     pub fn belongs(&self, t: u64) -> bool {
         let w = self.word.load(Ordering::SeqCst);
         (w & !3) == (t & !3) && (w & 3) != 0

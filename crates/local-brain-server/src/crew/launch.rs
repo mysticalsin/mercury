@@ -21,7 +21,7 @@ use tokio::sync::oneshot;
 use workspace_core::WorkspaceVault;
 
 use super::models::Providers;
-use super::{CrewState, behind_sign_in, router};
+use super::{CrewState, behind_sign_in, recovery, router};
 use crate::llm::open_registry;
 use crate::{AppState, build_router};
 
@@ -174,7 +174,8 @@ pub type Outcome = std::result::Result<(), Box<dyn std::error::Error + Send + Sy
 /// Everything Mercury serves from one port.
 pub struct Mercury {
     app: Router,
-    state: CrewState,
+    /// `None` while the workspace file is damaged: only the page about it is served.
+    state: Option<CrewState>,
     providers: Arc<Providers>,
     /// Speech comes with the vault.
     voice: Option<Arc<voice::Voice>>,
@@ -185,6 +186,10 @@ impl Mercury {
     /// The workspace, the vault and the interface behind one sign-in. `port` is the one already bound.
     pub fn open(vault: WorkspaceVault, program: String, port: u16, ui: Option<PathBuf>) -> Result<Self> {
         let (db, root) = (workspace_file(vault.root())?, vault.root().to_path_buf());
+        let token = token()?;
+        if let Some(app) = recovery::router(&db, port, &token)? {
+            return Ok(Self::damaged(app, token));
+        }
         let vault = AppState::new(vault, program, format!("http://127.0.0.1:{port}"));
         let config = Config {
             models: RwLock::new(models()),
@@ -194,7 +199,6 @@ impl Mercury {
             notebook: Some(vault.vault.clone()),
             ..Config::default()
         };
-        let token = token()?;
         let state = CrewState::open(db, config, port, &token)?;
         let store = state.store.clone();
         let tell = move || crew_core::note_locks_changed(&store).map_err(|error| error.message);
@@ -209,7 +213,12 @@ impl Mercury {
         });
         let voice = Some(vault.voice.clone());
         let app = behind_sign_in(&state, build_router(vault, None)).merge(router(state.clone(), ui));
-        Ok(Self { app, state, providers, voice, token })
+        Ok(Self { app, state: Some(state), providers, voice, token })
+    }
+
+    fn damaged(app: Router, token: String) -> Self {
+        let providers = Providers::new(|| Err("The workspace is not open.".into()));
+        Self { app, state: None, providers, voice: None, token }
     }
 
     pub fn token(&self) -> &str {
@@ -219,20 +228,27 @@ impl Mercury {
     /// Serves until `stop` resolves, then lets the background work end.
     pub async fn serve(self, listener: TcpListener, stop: impl Future<Output = ()> + Send + 'static) -> Outcome {
         let Self { app, state, providers, voice, .. } = self;
-        let background = state.start(providers.clone());
-        let store = state.store.clone();
-        let _ = state.providers.set(providers.clone());
-        tokio::spawn(async move { providers.refresh(&store.config).await });
+        let background = state.as_ref().map(|state| {
+            let background = state.start(providers.clone());
+            let store = state.store.clone();
+            let _ = state.providers.set(providers.clone());
+            tokio::spawn(async move { providers.refresh(&store.config).await });
+            background
+        });
         let (silent, speech) = oneshot::channel();
         let stop = async move {
             stop.await;
             // First, because an answer still being heard would keep the server open.
             let _ = silent.send(tokio::task::spawn_blocking(move || voice.inspect(|voice| voice.close())));
             // Streams end here, so the server does not wait for them.
-            state.close();
+            if let Some(state) = state {
+                state.close();
+            }
         };
         let served = axum::serve(listener, app).with_graceful_shutdown(stop).await;
-        tokio::task::spawn_blocking(move || background.stop()).await?;
+        if let Some(background) = background {
+            tokio::task::spawn_blocking(move || background.stop()).await?;
+        }
         if let Ok(speech) = speech.await {
             speech.await?;
         }
@@ -260,9 +276,12 @@ pub async fn run(flags: Flags, vault: Option<PathBuf>) -> Outcome {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, flags.port)).await?;
     let port = listener.local_addr()?.port();
     let token = token().map_err(|error| error.message)?;
+    if let Some(app) = recovery::router(&db, port, &token).map_err(|error| error.message)? {
+        return Mercury::damaged(app, token).serve_process(listener).await;
+    }
     let state = CrewState::open(db, config, port, &token).map_err(|error| error.message)?;
     let app = router(state.clone(), flags.ui_dir);
-    Mercury { app, state, providers, voice: None, token }.serve_process(listener).await
+    Mercury { app, state: Some(state), providers, voice: None, token }.serve_process(listener).await
 }
 
 async fn stopped() {
@@ -363,7 +382,7 @@ mod tests {
         let speech = voice::Voice::with(dir.path().join("voice"), models, Arc::new(Ear(closed.clone())));
         let mercury = Mercury {
             app: Router::new(),
-            state: CrewState::open(dir.path().join("workspace.sqlite"), config, port, "token").unwrap(),
+            state: Some(CrewState::open(dir.path().join("workspace.sqlite"), config, port, "token").unwrap()),
             providers: Providers::new(|| Err("No models here.".into())),
             voice: Some(speech),
             token: "token".into(),
@@ -379,7 +398,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let first = WorkspaceVault::open_or_init(dir.path().join("first"), "First").unwrap();
         let mercury = Mercury::open(first, "local-brain".into(), address.port(), None).unwrap();
-        let (state, token) = (mercury.state.clone(), mercury.token().to_owned());
+        let (state, token) = (mercury.state.clone().unwrap(), mercury.token().to_owned());
         let (stop, stopped) = oneshot::channel::<()>();
         let served = tokio::spawn(mercury.serve(listener, async { drop(stopped.await) }));
         let second = dir.path().join("second");
@@ -411,7 +430,7 @@ mod tests {
         let note = vault.save_note(edit).unwrap().id;
         let root = vault.root().to_path_buf();
         let mercury = Mercury::open(vault, "local-brain".into(), address.port(), None).unwrap();
-        let (state, token) = (mercury.state.clone(), mercury.token().to_owned());
+        let (state, token) = (mercury.state.clone().unwrap(), mercury.token().to_owned());
         let (stop, stopped) = oneshot::channel::<()>();
         let served = tokio::spawn(mercury.serve(listener, async { drop(stopped.await) }));
         let store = state.store.clone();
@@ -440,7 +459,7 @@ mod tests {
         let elsewhere = vault.clone();
         let root = vault.root().to_path_buf();
         let mercury = Mercury::open(vault, "local-brain".into(), address.port(), None).unwrap();
-        let (state, token) = (mercury.state.clone(), mercury.token().to_owned());
+        let (state, token) = (mercury.state.clone().unwrap(), mercury.token().to_owned());
         let (stop, stopped) = oneshot::channel::<()>();
         let served = tokio::spawn(mercury.serve(listener, async { drop(stopped.await) }));
         let store = state.store.clone();

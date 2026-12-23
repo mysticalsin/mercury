@@ -87,7 +87,7 @@ export function scheduleEditor({existing,thread,prompt,name,finish,parsed}={}) {
     e.leadJob.disabled=!room||!!existing&&agent.id!==room.lead
     if(e.leadJob.disabled)e.leadJob.checked=false
     $('.schedule-scope',form).textContent=(room?'Everyone in '+room.name+' can see this schedule, instructions and answers.':originalAudience+'.')+
-      ' Runs on this local server under the agent’s permissions.'
+      ' Runs on this computer under the agent’s permissions.'
     $('[type="submit"]',form).textContent=existing?'Save':room?.members.length?'Share and create':'Create schedule'
   }
   function update(event){

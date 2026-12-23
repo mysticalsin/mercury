@@ -15,6 +15,7 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use crew_core::backup::{self, Known};
 use crew_core::model_run::Models;
 use crew_core::{Error, Event, Result, Store, require, valid};
 use reflexdesk::engine::Runtime;
@@ -214,6 +215,7 @@ impl Hover {
             ..Prefs::default()
         };
         let sink = self.sink(Arc::downgrade(&shared));
+        self.ready()?;
         let mut engine = Runtime::new(self.dir.clone(), gate, Keys::default(), prefs, brain.clone(), sink)
             .map_err(|e| {
                 tracing::error!("hover: {e}");
@@ -418,11 +420,40 @@ impl Hover {
         Ok(id)
     }
 
+    /// Where Hover keeps its memory.
+    pub(super) fn database(&self) -> PathBuf {
+        self.dir.join("workspace.sqlite")
+    }
+
+    pub(super) fn known() -> Known {
+        let version = reflexdesk::store::SCHEMA_VERSION;
+        Known { what: "Hover memory", version, names: Vec::new() }
+    }
+
+    /// Before Hover opens its memory: never over a damaged or a newer one, and a copy before an update.
+    fn ready(&self) -> Result<()> {
+        let (db, known) = (self.database(), Self::known());
+        if let Some(why) = backup::trouble(&db, &known)? {
+            let next = "Restore a backup in Settings, under Privacy.";
+            return Err(Error::new(500, format!("{why} {next}")));
+        }
+        backup::before_update(&db, &known)?;
+        if db.is_file()
+            && let Err(error) = backup::daily(&db)
+        {
+            tracing::warn!("Hover: {error}");
+        }
+        Ok(())
+    }
+
     fn journal<T>(&self, f: impl FnOnce(&Journal) -> anyhow::Result<T>) -> Result<T> {
         let failed = |_| Error::new(500, "Hover's history could not be read.");
         match self.live() {
             Some(live) => f(&live.engine.store).map_err(failed),
-            None => f(&Journal::open(&self.dir).map_err(failed)?).map_err(failed),
+            None => {
+                self.ready()?;
+                f(&Journal::open(&self.dir).map_err(failed)?).map_err(failed)
+            }
         }
     }
 }

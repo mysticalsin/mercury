@@ -69,7 +69,7 @@ function pane(target,thread,split=false) {
   </section>`
 }
 export function chatPage() {
-  const list=s.ws.member.collapsed?'':roster()
+  const list=s.ws.member.collapsed&&!s.narrowList?'':roster()
   if (s.page==='rooms') return frame(list,rooms(),'rooms')
   const selectedAgent=current()
   if(!['agent','room'].includes(selectedAgent.kind) || (s.id&&!get(s.id))) return frame(list,empty('Lock','Conversation unavailable','Check the workspace and your access.',button('Back to Mercury','go','agents','btn')),'chat')
@@ -89,7 +89,8 @@ afterDraw(()=>{
   }
 })
 on('panel-agent',id=>id===current().id?fire('panel','Agent'):fire('agent',id))
-on('toggle-list',()=>preference('member',{collapsed:!s.ws.member.collapsed}))
+on('toggle-list',()=>window.matchMedia?.('(max-width:640px)').matches?fire('narrow-list'):
+  preference('member',{collapsed:!s.ws.member.collapsed}))
 on('agent-filter',(_,el)=>menu(el,['All','Mine','Workspace','A–Z'].map(k=>row('',k,'agent-order',k,(s.filters.agents||'All')===k?icon('Check'):'')).join(''),{width:168}))
 on('agent-order',key=>{s.filters.agents=key;draw()})
 on('threads',(id,el)=>{

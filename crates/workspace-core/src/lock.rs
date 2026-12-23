@@ -16,6 +16,9 @@ use crate::links::{extract_inline_tags, extract_wikilinks};
 use crate::vault::{LOCKED_BODY, WorkspaceVault, new_id, now, taken};
 use crate::{connectors, crypto, places};
 
+mod edit;
+pub use edit::LockedEdit;
+
 const TITLE: &str = "Locked note";
 pub(crate) const FILE: &str = "Locked file";
 /// What a lock that is under way still has to do, kept on this computer: `locking-<id>.json`.
@@ -344,6 +347,12 @@ impl WorkspaceVault {
         }
         if let Ok(folder) = safe_join(self.root(), &pending.folder) {
             remove_leftovers(&folder, &temp_prefix(&format!("{}.md", pending.stem)));
+        }
+        for id in [&pending.was, &note.id] {
+            if let Err(e) = self.drop_versions(id) {
+                left.push(format!("older versions of this note in .rain/versions ({e})"));
+                again = true;
+            }
         }
         self.forget_tidy(&[&pending.was, &note.id]);
         if let Some(reference) = &pending.reference {
@@ -681,6 +690,9 @@ impl WorkspaceVault {
             let there = |rel: &str| safe_join(self.root(), rel).is_ok_and(|path| path.symlink_metadata().is_ok());
             let mut left: Vec<String> = pending.remove.iter().filter(|p| there(&p.path)).map(|p| p.path.clone()).collect();
             left.extend(pending.trash.iter().filter(|item| there(&format!(".rain/trash/{}/0.sealed", item.id))).map(|item| format!("a deleted file in .rain/trash/{}", item.id)));
+            if self.has_versions(&pending.was) || self.has_versions(&pending.id) {
+                left.push("older versions in .rain/versions".into());
+            }
             let path = note.map_or_else(|_| pending.folder.clone(), |n| n.path);
             if !left.is_empty() {
                 found.push(crate::Problem { reason: format!("This note is locked, but these are still readable: {}.", left.join(", ")), path });

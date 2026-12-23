@@ -21,7 +21,7 @@ on('model',key=>{
     'Choose a model on this computer. A chat’s own pick still wins. Applies from its next run.'
   const form=dialog(title,`<p class="dialog-hint">${detail}</p>
     ${can?'':'<p class="dialog-hint">Only the owner can change this selection.</p>'}
-    ${currentAvailable?'':`<p role="status" class="form-error">${h(value)} is no longer configured on this server. Select another model.</p>`}
+    ${currentAvailable?'':`<p role="status" class="form-error">${h(value)} is no longer set up on this computer. Select another model.</p>`}
     <label class="search-field">${icon('Search',14)}<input autofocus placeholder="Search models" aria-label="Search models" type="search" aria-controls="model-choices"></label>
     <div class="models" id="model-choices" role="group" aria-label="Configured models"></div>
     <span role="status" class="sr"></span>

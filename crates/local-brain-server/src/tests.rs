@@ -574,3 +574,47 @@ async fn a_lock_that_fails_at_a_late_step_still_clears_the_conversations() {
         assert!(!text.contains("zephyr-9988"), "{text}");
     }
 }
+
+#[tokio::test]
+async fn older_versions_are_listed_shown_and_restored() {
+    let mercury = Mercury::open().await;
+    let note = mercury.note("Keel", "first").await;
+    let path = format!("/api/notes/{}", id(&note));
+    mercury.post("/api/notes", json!({ "id": note["id"], "body": "second" })).await;
+    let kept = mercury.get(&format!("{path}/versions")).await["versions"][0].clone();
+    assert_eq!(kept["title"], "Keel");
+    let version = format!("{path}/versions/{}", id(&kept));
+    assert_eq!(mercury.get(&version).await["version"]["body"], "first");
+    assert_eq!(mercury.ask(Method::POST, &format!("{version}/restore"), json!({ "version": "old" })).await.0, 409);
+    assert_eq!(mercury.post(&format!("{version}/restore"), json!({})).await["note"]["body"].as_str().unwrap().trim(), "first");
+    assert_eq!(mercury.get(&format!("{path}/versions")).await["versions"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_note_becomes_a_template_that_is_read_and_removed() {
+    let mercury = Mercury::open().await;
+    let note = mercury.note("Monday", "## Agenda").await;
+    mercury.post(&format!("/api/notes/{}/template", id(&note)), json!({ "name": "Weekly" })).await;
+    assert_eq!(mercury.get("/api/templates").await["templates"], json!(["Weekly"]));
+    assert_eq!(mercury.get("/api/templates/Weekly").await["body"], "## Agenda\n");
+    assert_eq!(mercury.ask(Method::DELETE, "/api/templates/Weekly", Value::Null).await.0, 200);
+    assert_eq!(mercury.ask(Method::GET, "/api/templates/Weekly", Value::Null).await.0, 404);
+    assert_eq!(mercury.get("/api/trash").await["items"][0]["kind"], "template");
+}
+
+#[tokio::test]
+async fn a_locked_note_is_saved_locked_with_its_passphrase() {
+    let mercury = Mercury::open().await;
+    let note = mercury.note("Keel", "first").await;
+    let path = format!("/api/notes/{}", id(&note));
+    let pass = "a long passphrase";
+    mercury.post(&format!("{path}/lock"), json!({ "passphrase": pass })).await;
+    let open = mercury.post(&format!("{path}/unlock"), json!({ "passphrase": pass })).await["note"].clone();
+    let mut edit = json!({ "passphrase": "not the one", "title": "Keel", "body": "quinceplum", "tags": [], "version": open["version"] });
+    assert_eq!(mercury.ask(Method::POST, &format!("{path}/locked"), edit.clone()).await.0, 401);
+    edit["passphrase"] = pass.into();
+    let saved = mercury.post(&format!("{path}/locked"), edit).await["note"].clone();
+    assert_eq!((saved["body"].as_str(), saved["locked"].as_bool()), (Some("quinceplum"), Some(true)));
+    let stored = mercury.get(&path).await;
+    assert!(!stored.to_string().contains("quinceplum"), "{stored}");
+}

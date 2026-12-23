@@ -39,7 +39,7 @@ export async function finishSession(path,body){
     if(result.here||result.deleted)closeLocalSession(!!result.here)
   }finally{s.ending=false}
 }
-const label=item=>item.port?'Local server · '+item.port:'Local server'
+const label=item=>item.port?'Mercury · port '+item.port:'Mercury'
 const seen=item=>item.active?'Last contact '+date(item.active)+' at '+clock(item.active):'Local session'
 const here=()=>s.session.local
 function pageActive(){
@@ -65,7 +65,7 @@ export function signedIn(){
   const {items=[],loading,error}=s.filters.sessions||{}
   const mine=items.find(i=>i.here)
   const peers=items.filter(i=>!i.here)
-  const intro='Each entry is a local server for this account. All tabs on one server share a session. A server that quit unexpectedly may still appear here.'
+  const intro='Each entry is a copy of Mercury running for this account. Its tabs share one session. A copy that quit unexpectedly may still appear here.'
   return block('Signed in on',
     setting('This computer',label(here())+(mine?' · '+seen(mine):''),open('Sign out','end-here'))+
     peers.map(item=>setting(label(item),seen(item),open('Sign out','end-elsewhere',item.id))).join('')+
@@ -75,8 +75,8 @@ export function signedIn(){
 }
 on('end-here',()=>{
   const current=here().id
-  dialog('Sign out of this local server?',`<p>All tabs on this server will lose access. Unsent chat drafts in those tabs will be cleared. Your account, saved work and settings will stay in the database.</p>
-    <p class="dialog-hint">Other local servers can keep processing jobs. To use this server again, stop and restart it on your computer.</p>
+  dialog('Sign out of this copy?',`<p>All its tabs will lose access. Unsent chat drafts in those tabs will be cleared. Your account, saved work and settings stay on this computer.</p>
+    <p class="dialog-hint">Other copies can keep working. To use this one again, quit it and open it again.</p>
     ${footer('Sign out')}`,{
     submit:()=>finishSession('account/sign-out',{current,mode:'here'})
   })
@@ -86,9 +86,9 @@ on('end-elsewhere',key=>{
   if(!peers.length)return check()
   const current=here().id,mode=key==='all'?'elsewhere':'other'
   const targets=peers.map(p=>p.id),address=s.session.user.address
-  dialog(mode==='elsewhere'?'Sign out everywhere else?':'Sign out another server?',`<p>Your current session will stay open. The following servers will lose access until restarted.</p>
+  dialog(mode==='elsewhere'?'Sign out everywhere else?':'Sign out another copy?',`<p>Your current session will stay open. These copies will lose access until restarted.</p>
     <div class="stack">${peers.map(item=>`<div>${h(label(item))} · ${seen(item)}</div>`).join('')}</div>
-    <p class="dialog-hint">Tabs on these servers will clear unsent chat drafts when they reconnect. Saved work stays in the database.</p>
+    <p class="dialog-hint">Their tabs will clear unsent chat drafts when they reconnect. Saved work stays on this computer.</p>
     ${field('confirm','Type '+address+' to confirm','','required autocomplete="off" spellcheck="false" autofocus')}
     ${footer('Sign out','Cancel','disabled')}`,{
     init:form=>{

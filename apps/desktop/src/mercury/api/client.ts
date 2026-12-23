@@ -52,6 +52,27 @@ export interface SmartFolder {
   department?: string | null;
   pinnedOnly: boolean;
   hasChecklist: boolean;
+  folder?: string | null;
+  text?: string | null;
+  withinDays?: number | null;
+  olderDays?: number | null;
+}
+
+export interface TrashItem {
+  id: string;
+  kind: string;
+  title: string;
+  path: string;
+  deletedAt: string;
+  /** Why the record of this item cannot be read. */
+  problem?: string;
+}
+
+export interface NoteVersion {
+  id: string;
+  saved: string;
+  title: string;
+  body?: string;
 }
 
 export interface MeetingActionItem {
@@ -610,6 +631,38 @@ export const client = {
     apiReq<{ ok: boolean; smartFolders: SmartFolder[] }>("/api/smart-folders", {
       method: "POST",
       body: JSON.stringify(folder),
+    }),
+  deleteSmartFolder: (id: string) =>
+    apiReq<{ ok: boolean }>(`/api/smart-folders/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  trash: () => apiReq<{ items: TrashItem[] }>("/api/trash"),
+  restoreTrash: (id: string) =>
+    apiReq<{ ok: boolean }>(`/api/trash/${encodeURIComponent(id)}/restore`, { method: "POST" }),
+  purgeTrash: (id: string) => apiReq<{ ok: boolean }>(`/api/trash/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  emptyTrash: () => apiReq<{ ok: boolean }>("/api/trash", { method: "DELETE" }),
+  templates: () => apiReq<{ templates: string[] }>("/api/templates"),
+  template: (name: string) => apiReq<{ body: string }>(`/api/templates/${encodeURIComponent(name)}`),
+  deleteTemplate: (name: string) =>
+    apiReq<{ ok: boolean }>(`/api/templates/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  saveTemplate: (id: string, name: string) =>
+    apiReq<{ ok: boolean }>(`/api/notes/${encodeURIComponent(id)}/template`, {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+  versions: (id: string) => apiReq<{ versions: NoteVersion[] }>(`/api/notes/${encodeURIComponent(id)}/versions`),
+  version: (id: string, version: string) =>
+    apiReq<{ version: NoteVersion }>(`/api/notes/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}`),
+  restoreVersion: (id: string, version: string, seen?: number) =>
+    apiReq<{ ok: boolean; note: NoteItem }>(
+      `/api/notes/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/restore`,
+      { method: "POST", body: JSON.stringify({ version: seen }) },
+    ),
+  saveLocked: (
+    id: string,
+    body: { passphrase: string; title: string; body: string; tags: string[]; version?: number },
+  ) =>
+    apiReq<{ ok: boolean; note: NoteItem }>(`/api/notes/${encodeURIComponent(id)}/locked`, {
+      method: "POST",
+      body: JSON.stringify(body),
     }),
   noteMentions: (id: string) =>
     apiReq<NoteMentionsView>(`/api/notes/${encodeURIComponent(id)}/mentions`),
