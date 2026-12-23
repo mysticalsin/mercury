@@ -2,7 +2,7 @@ import {ValidationError} from './validation.js'
 import {s,action,all,get,afterDraw,switchWorkspace} from './state.js'
 import {icon} from './icons.js'
 import {$,$$,h,on,fire,button,ib,row,menu,dialog,dismiss,field,area,select,checkbox,footer,confirmAction,toast,guard,rev,disabled} from './ui.js'
-import {block,setting,open,muted,imageInput} from './settings-ui.js'
+import {block,setting,open,muted,imageInput,ownersOnly} from './settings-ui.js'
 
 function person(m) {
   const manage=s.ws.role==='owner' && m.address!==s.ws.actor || s.ws.role==='admin' && m.role==='member'
@@ -15,8 +15,8 @@ export function workspaceSettings(){
   return block('Workspace',
     setting('Logo','',`<div class="flex">${logo?`<img class="logo" src="${h(logo)}" alt="">`:''}
     ${admin?open('Choose logo','logo')+(logo?ib('X','Remove logo','setting','workspace|logo|'):''):''}</div>`)+
-    setting('Name','',admin?`<input value="${h(w.name)}" aria-label="Workspace name" data-focus="workspace-name" data-rename maxlength="80" required>`:muted(w.name))+
-    setting('Company website',w.workspace.website||'No website yet',admin?open('Edit','site-url'):'')+
+    setting('Name','',admin?`<input value="${h(w.name)}" aria-label="Workspace name" data-focus="workspace-name" data-rename maxlength="80" required>`:ownersOnly(w.name))+
+    setting('Company website',w.workspace.website||'No website yet',admin?open('Edit','site-url'):ownersOnly(''))+
     setting('Plan','No paid plan is connected.',open('Billing','go','settings/billing',true)))+
     block('Teams',groups.length?groups.map(g=>setting(g.name,g.people.length+' people',admin?open('Manage','group',g.id):'')).join(''):
       setting('No teams yet','Organize people into groups without changing access.'),'',admin?open('New team','group'):'')+

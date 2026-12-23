@@ -31,6 +31,7 @@
     "allow-displays",
     "allow-hear-computer",
     "allow-stop-hearing",
-    "allow-quit"
+    "allow-quit",
+    "allow-reopen"
   ]
 }

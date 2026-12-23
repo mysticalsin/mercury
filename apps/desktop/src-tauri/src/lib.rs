@@ -5,6 +5,9 @@ pub mod assistant;
 mod browser;
 mod commands;
 mod instance;
+mod links;
+mod look;
+mod moving;
 mod notices;
 mod server;
 mod shell;
@@ -32,7 +35,7 @@ const CAPABILITIES: [&str; 2] =
 fn abilities(label: &str, apart: bool) -> Vec<&'static str> {
     let mac = cfg!(target_os = "macos");
     if label != MAIN {
-        return if mac { vec!["links", "reveal", "displays"] } else { vec!["links", "reveal"] };
+        return if mac { vec!["links", "reveal", "displays", "haptics"] } else { vec!["links", "reveal"] };
     }
     let mut abilities = vec![
         "dock", "notch", "ask", "menuBar", "shortcuts", "openAtLogin", "links", "reveal", "pickFolder", "browser", "quit",
@@ -41,7 +44,7 @@ fn abilities(label: &str, apart: bool) -> Vec<&'static str> {
         abilities.push("notifications");
     }
     if mac {
-        abilities.extend(["permissions", "keepAwake", "confirm", "frontApp", "displays", "computerSound"]);
+        abilities.extend(["permissions", "keepAwake", "confirm", "frontApp", "displays", "computerSound", "glass", "reopen"]);
     }
     if apart {
         abilities.retain(|ability| *ability != "openAtLogin");
@@ -117,6 +120,9 @@ pub fn run() {
             commands::hear_computer,
             commands::stop_hearing,
             commands::quit,
+            commands::tap,
+            commands::keep_open,
+            commands::reopen,
         ])
         .setup(move |app| {
             if let Some(apart) = apart {
@@ -132,6 +138,8 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         // The dock and notch windows count as visible, so macOS would leave the workspace closed.
         RunEvent::Reopen { .. } => windows::show_main(app),
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => links::opened(app, &urls),
         // Closing the last window leaves Mercury in the menu bar.
         RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
         RunEvent::Exit => put_away(app),
@@ -162,6 +170,8 @@ fn give_up(app: &AppHandle, error: &str) {
 /// Opens the folder beside the main thread, then puts the app together on it.
 fn start(app: AppHandle) {
     std::thread::spawn(move || {
+        // Before anything is opened or written.
+        moving::offer(&app);
         let opened = startup::open(&app);
         let handle = app.clone();
         let finished = app.run_on_main_thread(move || {
@@ -216,6 +226,9 @@ fn watch(app: &AppHandle) {
             continue;
         }
         slow = Instant::now();
+        if shell::on_main(app, look::watch).is_err() {
+            return;
+        }
         let shell = shell(app);
         shell.settle_power();
         shell.save();
@@ -223,7 +236,8 @@ fn watch(app: &AppHandle) {
         if now != displays {
             if !displays.is_empty() {
                 let _ = shell::on_main(app, |app| report("displays", windows::arrange(app)));
-                for label in [MAIN].iter().chain(&OVERLAYS) {
+                let labels = shell::on_main(app, windows::overlays).unwrap_or_default();
+                for label in labels.iter().map(String::as_str).chain([MAIN]) {
                     shell::signal(app, label, shell::Signal::Displays);
                 }
             }

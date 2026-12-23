@@ -11,8 +11,11 @@ import {supported as canDetach} from './companion.js'
 import {pins} from './dock.js'
 import {icon,face,mark} from './icons.js'
 import {$,on,h,ib,button,menu,row,dialog,field,footer,disabled,toast,selected,select} from './ui.js'
-import {block,setting,open,toggle,range,selectPref,choicesPref,change,imageInput,muted} from './settings-ui.js'
+import {block,setting,open,toggle,range,selectPref,choicesPref,change,imageInput,muted,ownersOnly} from './settings-ui.js'
 import {talkSettings} from './talk.js'
+import {displayChoice} from './screens.js'
+import {can} from '../native.ts'
+import './help.js'
 import {workspaceSettings} from './people.js'
 import {plans} from './providers.js'
 import {connected,connections,billing} from './connections.js'
@@ -78,6 +81,7 @@ function appearance(){
       setting('Agent colours','Each agent in its own colour, or tinted to the Look.',choicesPref('tinted','Agent colours',[[false,'Their own'],[true,'Tinted']]))+
       setting('Text size','Text and spacing across the app.',choicesPref('scale','Text size',[[90,'Smaller'],[100,'Default'],[110,'Larger'],[125,'Largest']]))+
       setting('Language','Menus, buttons and what Mercury writes to you.',button('Automatic · English '+icon('ChevronDown',12),'language','','btn'),'last')+
+      (can('glass')?setting('Translucent window','Lets the desktop show faintly behind the top bar, rail, lists and foot bar. Always solid in the Light look and with Reduce Transparency.',toggle('glass','Translucent window')):'')+
       '<div class="type-sample">This is how text looks at this size. 0123456789</div>','','','colours')
 }
 on('language',(_,el)=>menu(el,row('Check','Automatic · English','language-info'),{align:'end'}))
@@ -109,13 +113,14 @@ function dockSettings(){
   const list=pins()
   const sizes=Array.from({length:21},(_,i)=>60+5*i)
   if(!sizes.includes(p.dockSize))sizes.push(p.dockSize)
-  const position=outside?muted(p.dock?'Above other apps':'Dock off'):p.dock&&canDetach?
+  const position=outside?choicesPref('dockPlace','Dock position',[['Screen','Above other apps'],['Window','In the window']]):p.dock&&canDetach?
     button((s.detached?'In the app window':'Above other apps')+icon('SquareArrowOutUpRight',14),s.detached?'attach-dock':'detach','','btn'):
     muted(p.dock?'Picture-in-Picture unavailable':'Dock off')
   return block('',
     setting('Show the agent dock','',toggle('dock','Show the agent dock'))+
     setting('Position','',position)+
-    setting('Display',outside?'The dock follows the Mercury window to another display.':'The dock stays in the app window. A floating chat can move to another display.',muted(s.detached?'Floating chat open':'With the Mercury window'))+
+    setting('Display',outside?'If a chosen display is unplugged, the dock moves to the display with the Mercury window.':'The dock stays in the app window. A floating chat can move to another display.',
+      outside&&p.dockPlace!=='Window'?displayChoice('dockDisplay','Dock display',[['','With the Mercury window']]):muted(s.detached?'Floating chat open':'With the Mercury window'))+
     setting('Screen edge','',choicesPref('edge','Screen edge',['Left','Right']))+
     setting('Dock size','60 to 160%',selectPref('dockSize','Dock size',sizes.sort((a,b)=>a-b).map(v=>[v,v+'%'])))+
     setting('Hide when not in use','Move the pointer to the edge to show it.',toggle('hideDock','Hide when not in use'))+
@@ -132,14 +137,14 @@ function dockSettings(){
 function runDefaults(){
   const w=s.ws.workspace, admin=s.ws.admin
   return block('Every new agent',
-    setting('Thinks with','New agents start with this model. Change it for an individual agent in its own settings, or choose one just for a chat.',admin?selectPref('model','Thinks with',s.session.capabilities.models,'workspace'):muted(w.model))+
+    setting('Thinks with','New agents start with this model. Change it for an individual agent in its own settings, or choose one just for a chat.',admin?selectPref('model','Thinks with',s.session.capabilities.models,'workspace'):ownersOnly(w.model))+
     setting('Works','New agents run on this computer. Cloud computers are not available.',muted('Local'))+
-    setting('Effort','Auto uses the default limit. High considers more passages and allows longer local model replies.',admin?choicesPref('effort','Effort',['Auto','Low','Medium','High'],'workspace'):muted(w.effort)),
+    setting('Effort','Auto uses the default limit. High considers more passages and allows longer local model replies.',admin?choicesPref('effort','Effort',['Auto','Low','Medium','High'],'workspace'):ownersOnly(w.effort)),
     'agents you have keep theirs')+
     block('How many at once',setting('In Mercury’s cloud','Agents cannot run in a cloud yet.',muted('Disconnected'))+
       setting('On this computer','Three local tasks per person across the workspaces on this computer.',muted('3'))+
       (w.parallel<3?setting('Earlier workspace limit','This workspace uses at most '+w.parallel+' of those slots.',
-        admin?button('Restore default','pref','workspace|parallel|3','btn'):muted(w.parallel)):''),
+        admin?button('Restore default','pref','workspace|parallel|3','btn'):ownersOnly(w.parallel)):''),
       '','','','Chats, schedules and work cards share these slots. Each local chat answers one message at a time. The oldest ready task starts when a slot opens.')+
     block('In chats',setting('Send with',s.ws.personal.send==='Enter'?'Shift-Return starts a new line.':'Return starts a new line.',choicesPref('send','Send with',[['Enter','Enter','↵'],['Mod+Enter','⌘ Enter','⌘↵']]))+
       setting('Show steps','Open each answer’s steps by default.',toggle('steps','Show steps'))+

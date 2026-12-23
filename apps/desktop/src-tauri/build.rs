@@ -25,6 +25,9 @@ const COMMANDS: &[&str] = &[
     "hear_computer",
     "stop_hearing",
     "quit",
+    "tap",
+    "keep_open",
+    "reopen",
 ];
 
 fn main() {

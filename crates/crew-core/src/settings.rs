@@ -76,8 +76,6 @@ const PERSONAL: Fields = &[
     ("notch", Flag, B(false)),
     ("notchShortcut", Flag, B(true)),
     ("notchKey", Key, S("Alt+Space")),
-    ("talkShortcut", Flag, B(true)),
-    ("talkKey", Key, S("Meta+Shift+Space")),
     ("talkStart", One(&["Typing", "Listening"]), S("Typing")),
     ("talkLanguage", Text(2, 20), S("en-US")),
     ("talkVoice", Text(0, 200), S("")),
@@ -100,6 +98,14 @@ const PERSONAL: Fields = &[
     ("transient", Flag, B(true)),
     ("setup", Flag, B(false)),
     ("quitWarning", Flag, B(true)),
+    ("glass", Flag, B(true)),
+    ("askShortcut", Flag, B(true)),
+    ("askKey", Key, S("Meta+Shift+Space")),
+    ("notchPlace", One(&["Screen", "Window"]), S("Screen")),
+    ("dockPlace", One(&["Screen", "Window"]), S("Screen")),
+    ("notchDisplay", Text(0, 200), S("")),
+    ("dockDisplay", Text(0, 200), S("")),
+    ("notchEvery", Flag, B(false)),
 ];
 
 const WORKSPACE: Fields = &[
@@ -356,7 +362,7 @@ fn save_personal(ctx: &Ctx, old: &Map<String, Value>, mut data: Map<String, Valu
     let prefs = complete(PERSONAL, data)?;
     let text = |key: &str| prefs[key].as_str().unwrap_or("");
     check_zone(text("zone"))?;
-    for key in [text("notchKey"), text("talkKey")] {
+    for key in [text("notchKey"), text("askKey")] {
         let held = ["Control+", "Alt+", "Meta+"].iter().any(|modifier| key.starts_with(modifier));
         valid(held, "Hold Control, Option or Command.")?;
         let single = key.strip_prefix("Control+").or(key.strip_prefix("Meta+")).unwrap_or("");

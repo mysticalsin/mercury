@@ -6,7 +6,7 @@ import {api} from './api.js'
 import {s,lead,mainThread,afterDraw,draw,navigate} from './state.js'
 import {$,on,fire,guard,h,button,dialog,dismiss,announce} from './ui.js'
 import {block,setting,open,muted,toggle,range,choicesPref,selectPref} from './settings-ui.js'
-import {describeKey,talkKey,defaultTalkKey} from './shortcuts.js'
+import {askKeySetting} from './shortcuts.js'
 
 /** The notch window shows a conversation in the Mac app, the workspace itself anywhere else. */
 const shows=view==='notch'||(!outside&&!floats)
@@ -139,17 +139,12 @@ afterDraw(guard(async()=>{
   if(here())draw()
 }))
 on('talk-sample',()=>post('sample',{workspace:s.ws.id}))
-on('talk-key-default',()=>fire('talk-key-reset'))
 
 export function talkSettings() {
   if(!can('ask'))return block('Talking',setting('Talk to Mercury','Speaking and listening use this Mac’s own speech.',muted('Needs the Mac app')))
-  const p=s.ws.personal,key=p.talkKey||defaultTalkKey
-  const broken=talkKey(p)&&s.refused?.includes(key)
-  const keys=setting('Talk key',broken?'Not working: macOS or another app holds this key. Choose another one.':
-    'Works in every app. During a conversation, press it again to send.',
-    `<div class="flex key-settings"><kbd${broken?' class="danger"':''}>${h(describeKey(key))}</kbd>${button('Change','key-change','talk','quiet','data-focus="change-talk-key"')}
-      ${key!==defaultTalkKey?open('Use default','talk-key-default'):''}${toggle('talkShortcut','Talk key')}</div>`)+
-    setting('When you press it','Open the small window ready to type, or already listening.',choicesPref('talkStart','When you press the talk key',['Typing','Listening']))
+  const p=s.ws.personal
+  const keys=askKeySetting(p)+
+    setting('When you press it','Open the small window ready to type, or already listening.',choicesPref('talkStart','When you press the key',['Typing','Listening']))
   if(!info)return block('Talking',keys+setting('Speech','Checking what this Mac can do.'))
   if(!info.supported)return block('Talking',keys+setting('Speech',info.why,muted('Unavailable')))
   const languages=info.languages.length?info.languages:[p.talkLanguage]

@@ -9,19 +9,19 @@ beforeAll(async () => {
   await waitFor(() => expect(called("sync")).not.toHaveLength(0));
 });
 
-it("sends the chosen talk key to the app, or none when it is switched off", async () => {
+it("sends the chosen key to the app, or none when it is switched off", async () => {
   expect(desk().askKey).toBe("Meta+Shift+Space");
-  await change(() => Object.assign(workspace.personal, { talkKey: "Control+Alt+J" }));
+  await change(() => Object.assign(workspace.personal, { askKey: "Control+Alt+J" }));
   await waitFor(() => expect(desk().askKey).toBe("Control+Alt+J"));
-  await change(() => Object.assign(workspace.personal, { talkShortcut: false }));
+  await change(() => Object.assign(workspace.personal, { askShortcut: false }));
   await waitFor(() => expect(desk().askKey).toBeNull());
 });
 
-it("says which talk key does not work", async () => {
+it("says when the key does not work", async () => {
   answers.sync = ["Control+Alt+K"];
-  await change(() => Object.assign(workspace.personal, { talkShortcut: true, talkKey: "Control+Alt+K" }));
+  await change(() => Object.assign(workspace.personal, { askShortcut: true, askKey: "Control+Alt+K" }));
   location.hash = "#settings/mercury";
-  await waitFor(() => expect(document.querySelector("#app")).toHaveTextContent("Not working: macOS or another app holds this key."));
+  await waitFor(() => expect(document.querySelector("#app")).toHaveTextContent("Not working: macOS or another app uses it."));
   expect(document.querySelector("#app")).not.toHaveTextContent("Hey Mercury");
 });
 
@@ -33,12 +33,12 @@ it("starts talking from the menu, and draws no strip while the notch window does
   expect(screen.queryByRole("region", { name: "Talking with Mercury" })).toBeNull();
 });
 
-it("changes the talk key from its settings", async () => {
-  fireEvent.click(await screen.findByRole("button", { name: "Change" }));
+it("changes the key from the settings for talking", async () => {
+  fireEvent.click(await screen.findByRole("button", { name: "Change the Ask Mercury shortcut" }));
   fireEvent.keyDown(await screen.findByText("Press the new keys"), { code: "KeyL", key: "l", ctrlKey: true, altKey: true });
   actions.length = 0;
   fireEvent.click(screen.getByRole("button", { name: "Save shortcut" }));
   await waitFor(() =>
-    expect(actions[0]?.body).toMatchObject({ group: "personal", values: { talkKey: "Control+Alt+L" }, previous: { talkKey: "Control+Alt+K" } }),
+    expect(actions[0]?.body).toMatchObject({ group: "personal", values: { askKey: "Control+Alt+L" }, previous: { askKey: "Control+Alt+K" } }),
   );
 });
