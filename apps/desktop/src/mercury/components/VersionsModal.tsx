@@ -16,12 +16,12 @@ export function VersionsModal({ note, onClose, onRestore }: Props) {
   const [problem, setProblem] = useState("");
   const failed = (ex: unknown) => setProblem(ex instanceof Error ? ex.message : "Mercury could not do that.");
 
-  useEffect(() => {
+  const load = () =>
     void client
       .versions(note)
       .then((found) => setVersions(found.versions))
       .catch(failed);
-  }, [note]);
+  useEffect(load, [note]);
 
   const show = (id: string) =>
     void client
@@ -36,6 +36,12 @@ export function VersionsModal({ note, onClose, onRestore }: Props) {
     <Modal label="Older versions" width={560} onClose={onClose}>
       <h3 className="panel-title">Older versions</h3>
       {problem ? <p role="alert">{problem}</p> : null}
+      {versions === null && !problem ? <p role="status">Reading older versions…</p> : null}
+      {versions === null && problem ? (
+        <button type="button" className="btn sm" onClick={() => (setProblem(""), load())}>
+          Try again
+        </button>
+      ) : null}
       {versions?.length === 0 ? <p>No older version yet. One is kept each time the text changes.</p> : null}
       <div style={{ maxHeight: 160, overflowY: "auto", display: "flex", flexDirection: "column", gap: 4 }}>
         {versions?.map((v) => (
@@ -43,10 +49,11 @@ export function VersionsModal({ note, onClose, onRestore }: Props) {
             key={v.id}
             type="button"
             className={`folder-row ${shown?.id === v.id ? "active" : ""}`}
+            aria-pressed={shown?.id === v.id}
             onClick={() => show(v.id)}
           >
             <span>{v.title}</span>
-            <span className="folder-count">{when(v.saved)}</span>
+            <span className="folder-count" style={{ flexShrink: 0 }}>{when(v.saved)}</span>
           </button>
         ))}
       </div>

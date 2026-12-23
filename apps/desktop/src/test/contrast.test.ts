@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { expect, it } from "vitest";
 import css from "../shell/style.css?raw";
+import rain from "../mercury/styles/rain.css?raw";
 
 const surfaces = ["chrome", "base", "panel", "card", "input", "box", "raised", "bubble", "pop"];
 const tokens = (block: string) =>
@@ -29,4 +30,18 @@ it("keeps small grey text readable on every surface of every look", () => {
     );
   });
   expect(faint).toEqual([]);
+});
+
+it("keeps the words on a red button readable in every look", () => {
+  // The shell forces every `.danger` to red text, so a red button must force its own words back.
+  expect(css).toContain(".danger {color:var(--danger)!important}");
+  const rule = /\.mind \.btn\.danger \{([^}]*)\}/.exec(rain)![1];
+  const forced = /\bcolor: var\(--([a-z-]+)\) !important;/.exec(rule)?.[1] ?? "danger";
+  const base = tokens(css.slice(0, css.indexOf("[data-look")));
+  const looks = [["Graphite", ""], ...[...css.matchAll(/\[data-look="(\w+)"\] \{([^}]*)\}/g)].map((m) => [m[1], m[2]])];
+  const unreadable = looks.flatMap(([look, block]) => {
+    const t = { ...base, ...tokens(block) };
+    return ratio(t[forced], t.danger) < 4.5 ? [look] : [];
+  });
+  expect(unreadable).toEqual([]);
 });

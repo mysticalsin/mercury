@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { client, type TrashItem } from "../api/client";
 import { Modal } from "./Modal";
 
@@ -22,9 +22,22 @@ export function TrashModal({ onClose, onRefresh, say }: Props) {
       .catch((ex: Error) => setProblem(ex.message));
   useEffect(() => void load(), []);
 
+  // Where the keyboard was when the question was asked, and where it goes if that button is gone.
+  const asker = useRef<HTMLElement | null>(null);
+  const close = useRef<HTMLButtonElement>(null);
+  const ask = (about: TrashItem | "all") => {
+    asker.current = document.activeElement as HTMLElement | null;
+    setAsking(about);
+  };
+  const keepIt = () => {
+    setAsking(null);
+    asker.current?.focus();
+  };
+
   const run = async (work: () => Promise<unknown>, done: string) => {
     setAsking(null);
     setProblem("");
+    close.current?.focus();
     try {
       await work();
       say(done);
@@ -36,12 +49,18 @@ export function TrashModal({ onClose, onRefresh, say }: Props) {
   };
 
   return (
-    <Modal label="Trash" width={560} onClose={onClose}>
+    <Modal label="Trash" width={560} onClose={asking ? keepIt : onClose}>
       <h3 className="panel-title">Trash</h3>
       {problem ? <p role="alert">{problem}</p> : null}
+      {items === null && !problem ? <p role="status">Reading the trash…</p> : null}
+      {items === null && problem ? (
+        <button type="button" className="btn sm" onClick={() => (setProblem(""), void load())}>
+          Try again
+        </button>
+      ) : null}
       {asking ? (
         <div className="item-row" role="alert" style={{ gap: 8, flexWrap: "wrap" }}>
-          <span style={{ flex: 1 }}>
+          <span style={{ flex: "1 1 200px" }}>
             {asking === "all" ? "Delete everything in the trash for good?" : `Delete “${asking.title}” for good?`} This cannot
             be undone.
           </span>
@@ -57,7 +76,7 @@ export function TrashModal({ onClose, onRefresh, say }: Props) {
           >
             Yes, delete for good
           </button>
-          <button type="button" className="btn ghost sm" onClick={() => setAsking(null)}>
+          <button type="button" className="btn ghost sm" autoFocus onClick={keepIt}>
             Keep
           </button>
         </div>
@@ -65,8 +84,8 @@ export function TrashModal({ onClose, onRefresh, say }: Props) {
       <div style={{ maxHeight: 360, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
         {items?.length === 0 ? <p>The trash is empty.</p> : null}
         {items?.map((item) => (
-          <div key={item.id} className="item-row" style={{ gap: 8 }}>
-            <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>
+          <div key={item.id} className="item-row" style={{ gap: 8, flexWrap: "wrap" }}>
+            <span style={{ flex: "1 1 200px", minWidth: 0, overflowWrap: "anywhere" }}>
               <strong>{item.title}</strong>
               <br />
               <small>
@@ -94,7 +113,7 @@ export function TrashModal({ onClose, onRefresh, say }: Props) {
                 type="button"
                 className="btn ghost sm"
                 aria-label={`Delete ${item.title} for good`}
-                onClick={() => setAsking(item)}
+                onClick={() => ask(item)}
               >
                 Delete for good
               </button>
@@ -103,10 +122,10 @@ export function TrashModal({ onClose, onRefresh, say }: Props) {
         ))}
       </div>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-        <button type="button" className="btn ghost sm" disabled={!items?.length} onClick={() => setAsking("all")}>
+        <button type="button" className="btn ghost sm" disabled={!items?.length} onClick={() => ask("all")}>
           Empty the trash
         </button>
-        <button type="button" className="btn sm" onClick={onClose}>
+        <button ref={close} type="button" className="btn sm" onClick={onClose}>
           Close
         </button>
       </div>

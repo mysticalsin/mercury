@@ -602,6 +602,8 @@ export function NeuralBrainCanvas({
   return (
     <div style={{ position: "relative", width: "100%", height: "100%" }}>
       <canvas
+        role="img"
+        aria-label="3D map of your items. The Grid view lists them."
         ref={canvasRef}
         style={{
           width: "100%",

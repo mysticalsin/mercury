@@ -23,6 +23,7 @@ import {
   type PrivacySettings,
   type VaultOverview,
 } from "../api/client";
+import { tabKeys } from "../tabs";
 import { SourceChip } from "../components/SourceChip";
 import { useKept } from "../kept";
 import type { Place } from "../places";
@@ -309,7 +310,7 @@ export function MindHomeView({
         </div>
 
         {threads.length > 0 ? (
-          <div className="mind-threads-bar" aria-label="Recent chats">
+          <div className="mind-threads-bar" role="group" aria-label="Recent chats">
             {threads.slice(0, 7).map((t) => (
               <span
                 key={t.id}
@@ -319,6 +320,7 @@ export function MindHomeView({
                 <button
                   type="button"
                   onClick={() => setActiveThreadId(t.id)}
+                  aria-current={activeThread?.id === t.id || undefined}
                   style={{
                     background: "transparent",
                     border: 0,
@@ -369,11 +371,12 @@ export function MindHomeView({
               {/* Quick Context Store Capture: Note | Link | File */}
               <div className="mind-capture-box" aria-label="Add context to your Mind">
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <div className="seg-tabs" role="tablist" aria-label="Capture type">
+                  <div className="seg-tabs" role="tablist" onKeyDown={tabKeys} aria-label="Capture type">
                     <button
                       type="button"
                       role="tab"
                       aria-selected={captureTab === "note"}
+                      tabIndex={captureTab === "note" ? 0 : -1}
                       className={`seg-tab ${captureTab === "note" ? "active" : ""}`}
                       onClick={() => setCaptureTab("note")}
                     >
@@ -383,6 +386,7 @@ export function MindHomeView({
                       type="button"
                       role="tab"
                       aria-selected={captureTab === "link"}
+                      tabIndex={captureTab === "link" ? 0 : -1}
                       className={`seg-tab ${captureTab === "link" ? "active" : ""}`}
                       onClick={() => setCaptureTab("link")}
                     >
@@ -392,6 +396,7 @@ export function MindHomeView({
                       type="button"
                       role="tab"
                       aria-selected={captureTab === "file"}
+                      tabIndex={captureTab === "file" ? 0 : -1}
                       className={`seg-tab ${captureTab === "file" ? "active" : ""}`}
                       onClick={() => setCaptureTab("file")}
                     >
@@ -409,6 +414,7 @@ export function MindHomeView({
                       type="text"
                       className="input"
                       placeholder="Title (optional)"
+                      aria-label="Note title"
                       value={captureTitle}
                       onChange={(e) => setCaptureTitle(e.target.value)}
                     />
@@ -416,6 +422,7 @@ export function MindHomeView({
                       type="text"
                       className="input"
                       placeholder="Write a thought, a fact or a checklist item…"
+                      aria-label="Note text"
                       value={captureBody}
                       onChange={(e) => setCaptureBody(e.target.value)}
                       onKeyDown={(e) => e.key === "Enter" && void quickCaptureNote()}
@@ -436,6 +443,7 @@ export function MindHomeView({
                       type="url"
                       className="input"
                       placeholder="https://example.com/article"
+                      aria-label="Link address"
                       value={linkUrl}
                       onChange={(e) => setLinkUrl(e.target.value)}
                       onKeyDown={(e) => e.key === "Enter" && void quickCaptureLink()}
@@ -445,6 +453,7 @@ export function MindHomeView({
                       type="text"
                       className="input"
                       placeholder="Note or context (optional)"
+                      aria-label="Note about the link"
                       value={linkNote}
                       onChange={(e) => setLinkNote(e.target.value)}
                       onKeyDown={(e) => e.key === "Enter" && void quickCaptureLink()}
@@ -466,7 +475,7 @@ export function MindHomeView({
                     </span>
                     <label className="btn pousse" style={{ cursor: "pointer" }}>
                       <Paperclip size={13} /> {capturing ? "Saving…" : "Choose file"}
-                      <input type="file" onChange={quickCaptureFile} hidden disabled={capturing} />
+                      <input type="file" className="file-input" onChange={quickCaptureFile} disabled={capturing} />
                     </label>
                   </div>
                 )}
@@ -614,6 +623,7 @@ export function MindHomeView({
               className="input"
               style={{ height: 38 }}
               placeholder='Ask your Mind, or say "Remember that…" / "Remind me tomorrow…"'
+              aria-label="Question for your Mind"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               data-testid="lb-mind-ask-input"

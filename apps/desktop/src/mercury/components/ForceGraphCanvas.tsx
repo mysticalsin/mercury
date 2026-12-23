@@ -166,6 +166,8 @@ export function ForceGraphCanvas({
   return (
     <div className={`graph-stage${tall ? " tall" : ""}`}>
       <canvas
+        role="img"
+        aria-label="Map of notes and their links"
         ref={canvasRef}
         style={{
           width: "100%",

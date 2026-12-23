@@ -25,7 +25,7 @@ import {
   Unlock,
   X,
 } from "lucide-react";
-import { type ChangeEvent, type DragEvent, type ReactNode, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { type ChangeEvent, type DragEvent, Fragment, type ReactNode, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   ApiError,
   client,
@@ -35,6 +35,7 @@ import {
   type NoteMentionsView,
   type VaultOverview,
 } from "../api/client";
+import { tabKeys } from "../tabs";
 import { Modal } from "../components/Modal";
 import { SmartFolderModal } from "../components/SmartFolderModal";
 import { TemplatesModal } from "../components/TemplatesModal";
@@ -324,10 +325,13 @@ export function NotesStudio({
   const [saving, setSaving] = useState(false);
   const [viewing, setViewing] = useState<{ note: string; attachment: NoteAttachment } | null>(null);
   const [conflict, setConflict] = useState<string | null>(null);
+  // null until the question is asked, then false once it is turned down, which takes the keyboard back.
+  const [askOver, setAskOver] = useState<boolean | null>(null);
   const [draggingFile, setDraggingFile] = useState(false);
   const [mentions, setMentions] = useState<NoteMentionsView | null>(null);
   const [showMentions, setShowMentions] = useState(false);
   const [armedDelete, setArmedDelete] = useState(false);
+  const [armedFolder, setArmedFolder] = useState<string | null>(null);
 
   // Locked notes
   const [lockModalMode, setLockModalMode] = useState<"lock" | "unlock" | null>(null);
@@ -491,6 +495,7 @@ export function NotesStudio({
     } catch (ex) {
       if (ex instanceof ApiError && ex.status === 409 && !isNew) {
         await onRefresh();
+        setAskOver(null);
         setConflict(draftKey);
       }
       say(ex instanceof Error ? ex.message : "Could not save the note");
@@ -502,6 +507,7 @@ export function NotesStudio({
   const discard = () => {
     drafts.delete(draftKey);
     setConflict(null);
+    setAskOver(null);
     setIsNew(false);
     redraw();
   };
@@ -712,9 +718,14 @@ export function NotesStudio({
               className="input"
               style={{ height: 30 }}
               placeholder="Folder name…"
+              aria-label="Folder name"
+              autoFocus
               value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && void createFolder()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void createFolder();
+                if (e.key === "Escape") setCreatingFolder(false);
+              }}
             />
             <button type="button" className="btn sm pousse" onClick={() => void createFolder()}>
               Add
@@ -726,6 +737,7 @@ export function NotesStudio({
           <button
             type="button"
             className={`folder-row ${filter.kind === "all" ? "active" : ""}`}
+            aria-current={filter.kind === "all" || undefined}
             onClick={() => setFilter({ kind: "all" })}
           >
             <span><FileText size={13} /> All notes</span>
@@ -734,6 +746,7 @@ export function NotesStudio({
           <button
             type="button"
             className={`folder-row ${filter.kind === "pinned" ? "active" : ""}`}
+            aria-current={filter.kind === "pinned" || undefined}
             onClick={() => setFilter({ kind: "pinned" })}
           >
             <span><Pin size={13} /> Pinned</span>
@@ -742,6 +755,7 @@ export function NotesStudio({
           <button
             type="button"
             className={`folder-row ${filter.kind === "locked" ? "active" : ""}`}
+            aria-current={filter.kind === "locked" || undefined}
             onClick={() => setFilter({ kind: "locked" })}
           >
             <span><Lock size={13} /> Locked</span>
@@ -759,6 +773,7 @@ export function NotesStudio({
               key={f}
               type="button"
               className={`folder-row ${filter.kind === "folder" && filter.name === f ? "active" : ""}`}
+              aria-current={(filter.kind === "folder" && filter.name === f) || undefined}
               onClick={() => setFilter({ kind: "folder", name: f })}
             >
               <span><Folder size={13} /> {f}</span>
@@ -786,18 +801,20 @@ export function NotesStudio({
                 type="button"
                 style={{ flex: 1 }}
                 className={`folder-row ${filter.kind === "smart" && filter.id === sf.id ? "active" : ""}`}
+                aria-current={(filter.kind === "smart" && filter.id === sf.id) || undefined}
                 onClick={() => setFilter({ kind: "smart", id: sf.id })}
               >
                 <span><Sparkles size={13} /> {sf.name}</span>
               </button>
               <button
                 type="button"
-                className="btn ghost sm icon-only"
-                onClick={() => void removeSmartFolder(sf.id, sf.name)}
+                className={`btn sm ${armedFolder === sf.id ? "danger" : "ghost icon-only"}`}
+                onClick={() => (armedFolder === sf.id ? void removeSmartFolder(sf.id, sf.name) : setArmedFolder(sf.id))}
+                onBlur={() => setArmedFolder(null)}
                 title="Remove this smart folder"
-                aria-label={`Remove the smart folder ${sf.name}`}
+                aria-label={`${armedFolder === sf.id ? "Confirm removing" : "Remove"} the smart folder ${sf.name}`}
               >
-                <X size={11} />
+                <X size={11} /> {armedFolder === sf.id ? "Confirm" : ""}
               </button>
             </div>
           ))}
@@ -851,6 +868,7 @@ export function NotesStudio({
             className="input"
             style={{ height: 30 }}
             placeholder="Filter notes…"
+            aria-label="Filter notes"
             value={listQuery}
             onChange={(e) => setListQuery(e.target.value)}
           />
@@ -960,6 +978,7 @@ export function NotesStudio({
                   minWidth: 160,
                 }}
                 placeholder="Note title…"
+                aria-label="Note title"
                 value={title}
                 onChange={(e) => edit({ title: e.target.value })}
                 onKeyDown={(e) => {
@@ -1040,7 +1059,7 @@ export function NotesStudio({
                     className={`btn sm ${armedDelete ? "danger" : "ghost icon-only"}`}
                     onClick={() => void remove()}
                     title="Delete note"
-                    aria-label="Delete note"
+                    aria-label={armedDelete ? "Confirm deleting the note" : "Delete note"}
                   >
                     <Trash2 size={13} /> {armedDelete ? "Confirm" : ""}
                   </button>
@@ -1050,13 +1069,30 @@ export function NotesStudio({
 
             {conflict === draftKey && unsaved ? (
               <div className="item-row" role="alert" style={{ gap: 8, flexWrap: "wrap", flexShrink: 0 }}>
-                <span style={{ flex: 1 }}>This note changed after you started writing. Your words are still here.</span>
-                <button type="button" className="btn sm pousse" disabled={saving} onClick={() => void save(sealed ? rawActive?.version : active?.version)}>
-                  Save mine over it
-                </button>
-                <button type="button" className="btn sm ghost" onClick={discard}>
-                  Discard mine
-                </button>
+                <span style={{ flex: "1 1 200px" }}>
+                  {sealed && askOver
+                    ? "Locked notes keep no older versions, so the newer text will be lost for good."
+                    : "This note changed after you started writing. Your words are still here."}
+                </span>
+                {sealed && askOver ? (
+                  <Fragment key="ask">
+                    <button type="button" className="btn sm danger" disabled={saving} onClick={() => void save(rawActive?.version)}>
+                      Yes, save over it
+                    </button>
+                    <button type="button" className="btn sm ghost" autoFocus onClick={() => setAskOver(false)}>
+                      Cancel
+                    </button>
+                  </Fragment>
+                ) : (
+                  <Fragment key="offer">
+                    <button type="button" className="btn sm pousse" autoFocus={askOver === false} disabled={saving} onClick={() => (sealed ? setAskOver(true) : void save(active?.version))}>
+                      Save mine over it
+                    </button>
+                    <button type="button" className="btn sm ghost" onClick={discard}>
+                      Discard mine
+                    </button>
+                  </Fragment>
+                )}
               </div>
             ) : null}
 
@@ -1085,19 +1121,20 @@ export function NotesStudio({
                   <Code size={14} />
                 </button>
                 {!isNew && active && !sealed ? (
-                  <label className="btn ghost sm icon-only" style={{ cursor: "pointer" }} title="Attach file or drop anywhere" aria-label="Attach file">
+                  <label className="btn ghost sm icon-only" style={{ cursor: "pointer" }} title="Attach file or drop anywhere">
                     <Paperclip size={14} />
-                    <input type="file" onChange={handleAttachFile} hidden />
+                    <input type="file" className="file-input" aria-label="Attach file" onChange={handleAttachFile} />
                   </label>
                 ) : null}
               </div>
 
               <div className="apple-toolbar-group">
-                <div className="seg-tabs" role="tablist" aria-label="Editor view mode">
+                <div className="seg-tabs" role="tablist" onKeyDown={tabKeys} aria-label="Editor view mode">
                   <button
                     type="button"
                     role="tab"
                     aria-selected={viewMode === "edit"}
+                    tabIndex={viewMode === "edit" ? 0 : -1}
                     className={`seg-tab ${viewMode === "edit" ? "active" : ""}`}
                     onClick={() => setViewMode("edit")}
                   >
@@ -1107,6 +1144,7 @@ export function NotesStudio({
                     type="button"
                     role="tab"
                     aria-selected={viewMode === "split"}
+                    tabIndex={viewMode === "split" ? 0 : -1}
                     className={`seg-tab ${viewMode === "split" ? "active" : ""}`}
                     onClick={() => setViewMode("split")}
                   >
@@ -1116,6 +1154,7 @@ export function NotesStudio({
                     type="button"
                     role="tab"
                     aria-selected={viewMode === "preview"}
+                    tabIndex={viewMode === "preview" ? 0 : -1}
                     className={`seg-tab ${viewMode === "preview" ? "active" : ""}`}
                     onClick={() => setViewMode(viewMode === "preview" ? "edit" : "preview")}
                     data-testid="lb-notes-preview-toggle"
@@ -1126,6 +1165,7 @@ export function NotesStudio({
                 <button
                   type="button"
                   className={`btn sm ${showMentions ? "pousse" : "ghost"}`}
+                  aria-pressed={showMentions}
                   onClick={() => setShowMentions((v) => !v)}
                 >
                   <Link2 size={13} /> Links ({(mentions?.backlinks.length ?? 0) + (mentions?.unlinked.length ?? 0)})
@@ -1234,6 +1274,7 @@ export function NotesStudio({
                     }
                   }}
                   placeholder="Write here. [[Note title]] links to a note, - [ ] starts a checklist."
+                  aria-label="Note text"
                 />
               ) : null}
 
@@ -1320,6 +1361,11 @@ export function NotesStudio({
       {panel === "templates" ? (
         <TemplatesModal
           note={!isNew && rawActive && !rawActive.locked && !unsaved ? rawActive : null}
+          typed={drafts.has(NEW)}
+          onKeep={() => {
+            setPanel(null);
+            startNew();
+          }}
           onClose={() => setPanel(null)}
           onUse={(text) => {
             setPanel(null);

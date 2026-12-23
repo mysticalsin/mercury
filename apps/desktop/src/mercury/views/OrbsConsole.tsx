@@ -160,6 +160,7 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
                 key={id}
                 type="button"
                 className={`btn sm ${tools.includes(id) ? "primary" : ""}`}
+                aria-pressed={tools.includes(id)}
                 onClick={() => toggleTool(id)}
               >
                 {plain(id)}
@@ -193,6 +194,7 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
                 type="button"
                 className="btn ghost sm"
                 onClick={() => setInspected(inspected === orb.id ? null : orb.id)}
+                aria-expanded={inspected === orb.id}
               >
                 <FileCode2 size={13} aria-hidden /> Show files
               </button>
@@ -213,6 +215,7 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
                 type="text"
                 className="input"
                 placeholder="Words to search for or a task to add (optional)"
+                aria-label={`Words or task for ${orb.name}`}
                 value={runPrompt[orb.id] ?? ""}
                 onChange={(e) => setRunPrompt((m) => ({ ...m, [orb.id]: e.target.value }))}
               />

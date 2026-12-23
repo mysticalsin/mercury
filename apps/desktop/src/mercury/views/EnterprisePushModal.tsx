@@ -176,7 +176,7 @@ export function EnterprisePushModal({
                 </div>
               ) : null}
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(200px, 100%), 1fr))", gap: 10 }}>
                 <div className="panel-card" style={{ padding: 12, gap: 6 }}>
                   <strong style={{ fontSize: 12, display: "inline-flex", alignItems: "center", gap: 5 }}>
                     <Lock size={12} /> Stays on this computer ({active.firewall.excludedSegments.length})
@@ -238,7 +238,7 @@ export function EnterprisePushModal({
             </div>
           ) : null}
 
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
             <button type="button" className="btn ghost sm" onClick={onClose}>
               Keep it here
             </button>

@@ -107,6 +107,8 @@ export function ConstellationCanvas({
   const screenPosRef = useRef<Map<string, { x: number; y: number; r: number }>>(new Map());
   const hoveredRef = useRef<HindsightGraphNode | null>(null);
   hoveredRef.current = hovered;
+  // Without an animation loop, a drag or a reset has to ask for the picture itself.
+  const redraw = useRef(() => {});
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -343,8 +345,10 @@ export function ConstellationCanvas({
     };
 
     draw(0);
+    redraw.current = () => void (reduced && draw(0));
     return () => cancelAnimationFrame(raf);
   }, [nodes, edges, highlightIds, selectedId, colorMode, showHulls, zoom, motionMode]);
+  useEffect(() => redraw.current(), [hovered]);
 
   const hitTest = (clientX: number, clientY: number): HindsightGraphNode | null => {
     const canvas = canvasRef.current;
@@ -372,6 +376,8 @@ export function ConstellationCanvas({
   return (
     <div className="graph-stage tall" style={{ minHeight: 560 }}>
       <canvas
+        role="img"
+        aria-label="Map of items and their links"
         ref={canvasRef}
         style={{
           width: "100%",
@@ -397,6 +403,7 @@ export function ConstellationCanvas({
             panRef.current.y += dy;
             panRef.current.lastX = e.clientX;
             panRef.current.lastY = e.clientY;
+            redraw.current();
             return;
           }
           setHovered(hitTest(e.clientX, e.clientY));
@@ -444,6 +451,7 @@ export function ConstellationCanvas({
           onClick={() => {
             panRef.current.x = 0;
             panRef.current.y = 0;
+            redraw.current();
             setZoom(1);
           }}
         >

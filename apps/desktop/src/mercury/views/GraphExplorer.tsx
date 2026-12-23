@@ -20,6 +20,7 @@ import {
   type OntologyLabelsConfig,
   type VaultOverview,
 } from "../api/client";
+import { tabKeys } from "../tabs";
 import {
   ConstellationCanvas,
   type ConstellationColorMode,
@@ -236,11 +237,12 @@ export function GraphExplorer({
           </p>
         </div>
         <div className="view-header-actions">
-          <div className="seg-tabs" role="tablist" aria-label="Mind graph views">
+          <div className="seg-tabs" role="tablist" onKeyDown={tabKeys} aria-label="Mind graph views">
             <button
               type="button"
               role="tab"
               aria-selected={subTab === "constellation"}
+              tabIndex={subTab === "constellation" ? 0 : -1}
               className={`seg-tab ${subTab === "constellation" ? "active" : ""}`}
               onClick={() => setSubTab("constellation")}
             >
@@ -250,6 +252,7 @@ export function GraphExplorer({
               type="button"
               role="tab"
               aria-selected={subTab === "entities"}
+              tabIndex={subTab === "entities" ? 0 : -1}
               className={`seg-tab ${subTab === "entities" ? "active" : ""}`}
               onClick={() => setSubTab("entities")}
             >
@@ -259,6 +262,7 @@ export function GraphExplorer({
               type="button"
               role="tab"
               aria-selected={subTab === "reflect"}
+              tabIndex={subTab === "reflect" ? 0 : -1}
               className={`seg-tab ${subTab === "reflect" ? "active" : ""}`}
               onClick={() => setSubTab("reflect")}
             >
@@ -285,7 +289,7 @@ export function GraphExplorer({
             style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: 10 }}
           >
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
-              <div className="hs-pill-bar" aria-label="Item type filter">
+              <div className="hs-pill-bar" role="group" aria-label="Item type filter">
                 <span style={{ fontSize: 11, fontWeight: 600, color: "var(--ink-muted)", textTransform: "uppercase", marginRight: 2 }}>
                   Type
                 </span>
@@ -294,6 +298,7 @@ export function GraphExplorer({
                     key={fl.id}
                     type="button"
                     className={`hs-fact-pill ${activeFacts.includes(fl.id) ? "active" : ""}`}
+                    aria-pressed={activeFacts.includes(fl.id)}
                     onClick={() => toggleFact(fl.id)}
                   >
                     <span className="hs-dot" style={{ background: fl.color }} />
@@ -302,7 +307,7 @@ export function GraphExplorer({
                 ))}
               </div>
 
-              <div className="hs-pill-bar" aria-label="Link type filter">
+              <div className="hs-pill-bar" role="group" aria-label="Link type filter">
                 <span style={{ fontSize: 11, fontWeight: 600, color: "var(--ink-muted)", textTransform: "uppercase", marginRight: 2 }}>
                   Links
                 </span>
@@ -311,6 +316,7 @@ export function GraphExplorer({
                     key={el.id}
                     type="button"
                     className={`hs-fact-pill ${activeEdges.includes(el.id) ? "active" : ""}`}
+                    aria-pressed={activeEdges.includes(el.id)}
                     onClick={() => toggleEdge(el.id)}
                   >
                     <span className="hs-dot" style={{ background: el.color }} />
@@ -326,6 +332,7 @@ export function GraphExplorer({
                 className="input"
                 style={{ width: 240, flex: "0 1 240px", height: 32, padding: "4px 10px", fontSize: 12.5, lineHeight: 1.3 }}
                 placeholder="Highlight a word or name…"
+                aria-label="Highlight a word or name"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
@@ -474,6 +481,7 @@ export function GraphExplorer({
                   key={et}
                   type="button"
                   className={`chip clickable ${entityTypeFilter === et ? "pousse" : ""}`}
+                  aria-pressed={entityTypeFilter === et}
                   onClick={() => setEntityTypeFilter(et)}
                 >
                   {et === "all" ? "All" : et}
@@ -548,7 +556,7 @@ export function GraphExplorer({
                 <ul className="item-list">
                   {selectedEntity.memories.map((m) => (
                     <li key={`${m.sourceKind}:${m.sourceId}`} className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 5 }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", width: "100%", gap: 8 }}>
+                      <div className="wrap-narrow" style={{ display: "flex", justifyContent: "space-between", width: "100%", gap: 8 }}>
                         <strong style={{ fontSize: 13 }}>{m.title}</strong>
                         <div style={{ display: "flex", gap: 5 }}>
                           <span className="chip">{plain(m.factType)}</span>
@@ -579,7 +587,7 @@ export function GraphExplorer({
                 </h2>
                 <span className="chip">{count(payload.labels.attributes.length, "label group")}</span>
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(220px, 100%), 1fr))", gap: 10 }}>
                 {payload.labels.attributes.map((grp) => (
                   <div key={grp.key} className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 6 }}>
                     <strong style={{ fontSize: 12.5, fontFamily: "var(--font-mono)" }}>{plain(grp.key)}</strong>
@@ -647,7 +655,7 @@ export function GraphExplorer({
               </span>
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: 12 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(320px, 100%), 1fr))", gap: 12 }}>
               {payload.mentalModels.map((mm) => (
                 <article
                   key={mm.id}
@@ -661,7 +669,7 @@ export function GraphExplorer({
                     overflow: "hidden",
                   }}
                 >
-                  <div style={{ display: "flex", justifyContent: "space-between", width: "100%", gap: 8 }}>
+                  <div className="wrap-narrow" style={{ display: "flex", justifyContent: "space-between", width: "100%", gap: 8 }}>
                     <span className="chip pousse">{mm.domain}</span>
                     {mm.status === "attention" ? <span className="chip eclaircie">Open risk</span> : null}
                   </div>
@@ -710,10 +718,10 @@ export function GraphExplorer({
               </h2>
               <span className="chip">Names and risks that come up in several places</span>
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 10 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(300px, 100%), 1fr))", gap: 10 }}>
               {payload.observations.map((obs) => (
                 <article key={obs.id} className="item-row" style={{ flexDirection: "column", alignItems: "flex-start", gap: 6, padding: 12 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", width: "100%", gap: 8 }}>
+                  <div className="wrap-narrow" style={{ display: "flex", justifyContent: "space-between", width: "100%", gap: 8 }}>
                     <strong style={{ fontSize: 13.5 }}>{obs.title}</strong>
                     <span className="chip pousse">{count(obs.proofCount, "item")}</span>
                   </div>

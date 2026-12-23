@@ -89,17 +89,17 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
           </p>
         </div>
         <div className="view-header-actions">
-          <div className="seg-tabs" role="tablist" aria-label="Filter tasks">
-            <button type="button" className={`seg-tab ${filter === "all" ? "active" : ""}`} onClick={() => setFilter("all")}>
+          <div className="seg-tabs" role="group" aria-label="Filter tasks">
+            <button type="button" className={`seg-tab ${filter === "all" ? "active" : ""}`} aria-pressed={filter === "all"} onClick={() => setFilter("all")}>
               All ({overview.tasks.length})
             </button>
-            <button type="button" className={`seg-tab ${filter === "urgent" ? "active" : ""}`} onClick={() => setFilter("urgent")}>
+            <button type="button" className={`seg-tab ${filter === "urgent" ? "active" : ""}`} aria-pressed={filter === "urgent"} onClick={() => setFilter("urgent")}>
               High and urgent
             </button>
-            <button type="button" className={`seg-tab ${filter === "orb" ? "active" : ""}`} onClick={() => setFilter("orb")}>
+            <button type="button" className={`seg-tab ${filter === "orb" ? "active" : ""}`} aria-pressed={filter === "orb"} onClick={() => setFilter("orb")}>
               From automations
             </button>
-            <button type="button" className={`seg-tab ${filter === "meeting" ? "active" : ""}`} onClick={() => setFilter("meeting")}>
+            <button type="button" className={`seg-tab ${filter === "meeting" ? "active" : ""}`} aria-pressed={filter === "meeting"} onClick={() => setFilter("meeting")}>
               Meetings
             </button>
           </div>
