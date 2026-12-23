@@ -49,10 +49,16 @@ export function TemplatesModal({ note, onClose, onUse, say }: Props) {
     <Modal label="Templates" onClose={onClose}>
       <h3 className="panel-title">Templates</h3>
       {problem ? <p role="alert">{problem}</p> : null}
+      {names === null && !problem ? <p role="status">Reading your templates…</p> : null}
+      {names === null && problem ? (
+        <button type="button" className="btn sm" onClick={() => (setProblem(""), void load())}>
+          Try again
+        </button>
+      ) : null}
       {names?.length === 0 ? <p>No templates yet. Open a note and save it as one.</p> : null}
       {names?.map((template) => (
-        <div key={template} className="item-row" style={{ gap: 8 }}>
-          <span style={{ flex: 1 }}>{template}</span>
+        <div key={template} className="item-row" style={{ gap: 8, flexWrap: "wrap" }}>
+          <span style={{ flex: "1 1 140px", minWidth: 0, overflowWrap: "anywhere" }}>{template}</span>
           <button type="button" className="btn sm" aria-label={`New note from ${template}`} onClick={() => void use(template)}>
             New note
           </button>
@@ -67,8 +73,8 @@ export function TemplatesModal({ note, onClose, onUse, say }: Props) {
         </div>
       ))}
       {note ? (
-        <div style={{ display: "flex", gap: 8 }}>
-          <input className="input" aria-label="Template name" value={name} onChange={(e) => setName(e.target.value)} />
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <input className="input" style={{ flex: "1 1 160px" }} aria-label="Template name" value={name} onChange={(e) => setName(e.target.value)} />
           <button type="button" className="btn pousse sm" disabled={!name.trim()} onClick={() => void add()}>
             Save as template
           </button>

@@ -23,6 +23,7 @@ import {
   type OAuthProviderView,
   type PrivacySettings,
 } from "../api/client";
+import { tabKeys } from "../tabs";
 import { AppBrandTile } from "../components/BrandIcons";
 import { count, plain } from "../words";
 
@@ -378,11 +379,12 @@ export function ConnectionsView({
             </p>
           </div>
           <div className="view-header-actions">
-            <div className="seg-tabs" role="tablist" aria-label="Kinds of connection">
+            <div className="seg-tabs" role="tablist" onKeyDown={tabKeys} aria-label="Kinds of connection">
               <button
                 type="button"
                 role="tab"
                 aria-selected={section === "oauth"}
+                tabIndex={section === "oauth" ? 0 : -1}
                 className={`seg-tab ${section === "oauth" ? "active" : ""}`}
                 onClick={() => setSection("oauth")}
               >
@@ -392,6 +394,7 @@ export function ConnectionsView({
                 type="button"
                 role="tab"
                 aria-selected={section === "mac"}
+                tabIndex={section === "mac" ? 0 : -1}
                 className={`seg-tab ${section === "mac" ? "active" : ""}`}
                 onClick={() => setSection("mac")}
               >
@@ -401,6 +404,7 @@ export function ConnectionsView({
                 type="button"
                 role="tab"
                 aria-selected={section === "mcp"}
+                tabIndex={section === "mcp" ? 0 : -1}
                 className={`seg-tab ${section === "mcp" ? "active" : ""}`}
                 onClick={() => setSection("mcp")}
               >
@@ -490,7 +494,7 @@ export function ConnectionsView({
             </div>
           ) : null}
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(300px, 100%), 1fr))", gap: 12 }}>
             {oauthProviders.map((p) => {
               const isWaiting = connectingProvider === p.id || p.pendingBrowserAuth;
               return (
@@ -595,7 +599,7 @@ export function ConnectionsView({
             </span>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(300px, 100%), 1fr))", gap: 12 }}>
             {connectors.map((c) => (
               <article
                 key={c.id}
@@ -795,7 +799,7 @@ export function ConnectionsView({
                 <h2 className="panel-title">Let AI apps use Mercury</h2>
                 <span className="chip pousse">The link runs on this computer</span>
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: 12 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(300px, 100%), 1fr))", gap: 12 }}>
                 {status.clients.map((cl) => (
                   <article key={cl.id} className={`panel-card orb-card connector-card${cl.installed ? " connected" : ""}`}>
                     <div className="oauth-card-head">

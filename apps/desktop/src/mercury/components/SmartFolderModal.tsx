@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { client, type SmartFolder } from "../api/client";
 import { Modal } from "./Modal";
 
@@ -24,8 +24,10 @@ export function SmartFolderModal({ folders, onClose, onMade }: Props) {
   const chosen = Boolean(inFolder || tags.length || text.trim() || pinnedOnly || days(within) || days(older));
   const ready = Boolean(name.trim()) && chosen;
 
+  const making = useRef(false);
   const make = async () => {
-    if (!ready) return;
+    if (!ready || making.current) return;
+    making.current = true;
     const folder: SmartFolder = {
       id: `sf_${Date.now().toString(36)}`,
       name: name.trim(),
@@ -42,6 +44,7 @@ export function SmartFolderModal({ folders, onClose, onMade }: Props) {
       await client.saveSmartFolder(folder);
       onMade(folder);
     } catch (ex) {
+      making.current = false;
       setProblem(ex instanceof Error ? ex.message : "Could not make the smart folder.");
     }
   };
@@ -49,7 +52,7 @@ export function SmartFolderModal({ folders, onClose, onMade }: Props) {
   const box = (label: string, value: string, set: (next: string) => void, type = "text") => (
     <label className="field">
       <span className="field-label">{label}</span>
-      <input className="input" type={type} min={1} value={value} onChange={(e) => set(e.target.value)} />
+      <input className="input" type={type} min={1} value={value} onChange={(e) => set(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void make()} />
     </label>
   );
 

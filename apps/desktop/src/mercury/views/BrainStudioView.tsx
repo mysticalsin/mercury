@@ -20,6 +20,7 @@ import {
   type HindsightGraphPayload,
   type VaultOverview,
 } from "../api/client";
+import { tabKeys } from "../tabs";
 import {
   NeuralBrainCanvas,
   type NeuralLink,
@@ -223,11 +224,12 @@ export function BrainStudioView({
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <div className="seg-tabs" role="tablist" aria-label="Brain view" style={{ background: "rgba(233, 238, 234, 0.06)", borderColor: "rgba(233, 238, 234, 0.1)" }}>
+          <div className="seg-tabs" role="tablist" onKeyDown={tabKeys} aria-label="Brain view" style={{ background: "rgba(233, 238, 234, 0.06)", borderColor: "rgba(233, 238, 234, 0.1)" }}>
             <button
               type="button"
               role="tab"
               aria-selected={mode === "neural"}
+              tabIndex={mode === "neural" ? 0 : -1}
               className={`seg-tab ${mode === "neural" ? "active" : ""}`}
               onClick={() => setMode("neural")}
             >
@@ -237,6 +239,7 @@ export function BrainStudioView({
               type="button"
               role="tab"
               aria-selected={mode === "orbit"}
+              tabIndex={mode === "orbit" ? 0 : -1}
               className={`seg-tab ${mode === "orbit" ? "active" : ""}`}
               onClick={() => setMode("orbit")}
             >
@@ -246,6 +249,7 @@ export function BrainStudioView({
               type="button"
               role="tab"
               aria-selected={mode === "matrix"}
+              tabIndex={mode === "matrix" ? 0 : -1}
               className={`seg-tab ${mode === "matrix" ? "active" : ""}`}
               onClick={() => setMode("matrix")}
             >
@@ -269,6 +273,7 @@ export function BrainStudioView({
                   key={k}
                   type="button"
                   className={`chip clickable ${filter === k ? "pousse" : ""}`}
+                  aria-pressed={filter === k}
                   style={{
                     background: filter === k ? "rgba(199, 223, 78, 0.2)" : "rgba(233, 238, 234, 0.06)",
                     color: filter === k ? "#C7DF4E" : "#c5d3d8",
@@ -588,7 +593,7 @@ export function BrainStudioView({
       ) : (
         /* Matrix Overview Mode */
         <div style={{ padding: 20, overflowY: "auto", flex: 1 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(260px, 100%), 1fr))", gap: 12 }}>
             {filtered.nodes.map((n) => (
               <button
                 key={n.id}

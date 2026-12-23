@@ -323,7 +323,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 </button>
                 <label className="btn sm" style={{ cursor: "pointer" }}>
                   <Upload size={13} /> Add transcript file
-                  <input type="file" accept=".txt,.md,.vtt,.srt" onChange={uploadTranscriptFile} hidden />
+                  <input type="file" accept=".txt,.md,.vtt,.srt" onChange={uploadTranscriptFile} className="file-input" />
                 </label>
                 {transcript.trim() ? null : (
                   <button type="button" className="btn sm" onClick={loadSample}>
@@ -466,7 +466,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
               </div>
             ) : null}
 
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(260px, 100%), 1fr))", gap: 12 }}>
               <div className="panel-card" style={{ padding: 12, gap: 8 }}>
                 <span style={{ fontSize: 13, fontWeight: 600 }}>Decisions ({active.decisions.length})</span>
                 {active.decisions.length === 0 ? (

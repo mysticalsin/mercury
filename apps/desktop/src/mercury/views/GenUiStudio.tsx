@@ -219,7 +219,7 @@ export function GenUiStudio({
         const dash = ((pct ?? 0) / 100) * circ;
         return (
           <div style={{ display: "flex", gap: 18, alignItems: "center", flexWrap: "wrap" }}>
-            <svg width="92" height="92" viewBox="0 0 96 96" aria-label={pct === null ? "Brain health unknown" : `Brain health ${shown}`}>
+            <svg width="92" height="92" viewBox="0 0 96 96" role="img" aria-label={pct === null ? "Brain health unknown" : `Brain health ${shown}`}>
               <circle cx="48" cy="48" r="38" fill="none" stroke="var(--border-strong)" strokeWidth="7" />
               <circle
                 cx="48"

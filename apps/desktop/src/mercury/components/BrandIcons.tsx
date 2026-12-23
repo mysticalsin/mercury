@@ -429,6 +429,7 @@ export function AppBrandTile({ id, size = 40, connected = false, style }: AppBra
         <span
           className="brand-tile-dot"
           style={{ background: "#C7DF4E" }}
+          role="img"
           aria-label="Connected"
         />
       ) : null}

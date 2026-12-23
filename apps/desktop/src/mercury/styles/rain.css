@@ -887,9 +887,8 @@
 }
 
 .mind .folder-row > span:first-child {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
+  display: block;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1741,3 +1740,83 @@
   }
 }
 
+/* A long name ends in an ellipsis, which needs plain text rather than a flex box. */
+.mind .folder-row > span:first-child svg {
+  margin-right: 7px;
+  vertical-align: -2px;
+}
+
+/* A phone-wide page. Nothing here applies to a window 1024px wide or more. */
+@container mind (max-width: 560px) {
+  .mind .seg-tabs {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  .mind .seg-tab {
+    flex: 1 0 auto;
+    justify-content: center;
+  }
+  .mind .btn:not(.icon-only) {
+    height: auto;
+    min-height: 28px;
+    max-width: 100%;
+    white-space: normal;
+  }
+  .mind .chip {
+    flex-shrink: 1;
+    max-width: 100%;
+    height: auto;
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+  .mind .item-row,
+  .mind .panel-head,
+  .mind .mind-stage-head,
+  .mind .note-list-meta,
+  .mind .note-status-bar {
+    flex-wrap: wrap;
+  }
+  .mind .item-row {
+    overflow-wrap: break-word;
+  }
+  .mind input,
+  .mind textarea {
+    text-overflow: ellipsis;
+  }
+  .mind .apple-toolbar-group {
+    flex-shrink: 1;
+    max-width: 100%;
+  }
+  .mind .apple-editor-body.split,
+  .mind .orbs-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mind .apple-preview-pane {
+    overflow-wrap: anywhere;
+  }
+  .mind .apple-preview-pane table {
+    display: block;
+    overflow-x: auto;
+  }
+  .mind .apple-preview-pane th,
+  .mind .apple-preview-pane td {
+    white-space: nowrap;
+  }
+  .mind .brain-orbit-stage {
+    min-height: 0;
+    padding: 12px;
+    overflow-y: auto;
+    place-items: start stretch;
+  }
+  .mind .brain-orbit-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    height: auto;
+    gap: 10px;
+  }
+  .mind .brain-orbit-center,
+  .mind .brain-orbit-grid > .brain-orbit-card {
+    grid-column: 1 !important;
+    grid-row: auto !important;
+  }
+}

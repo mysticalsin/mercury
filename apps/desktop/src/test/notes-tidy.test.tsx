@@ -88,6 +88,9 @@ describe("smart folders", () => {
     await waitFor(() => expect(sent("POST /api/smart-folders")).toHaveLength(1));
     expect(sent("POST /api/smart-folders")[0]).toMatchObject({ name: "Bids", text: "bid", withinDays: 30 });
     click("Remove the smart folder Old one");
+    // The saved search is lost for good, so it asks first.
+    expect(calls.map((c) => c.at)).not.toContain("DELETE /api/smart-folders/sf");
+    click("Confirm removing the smart folder Old one");
     await waitFor(() => expect(calls.map((c) => c.at)).toContain("DELETE /api/smart-folders/sf"));
   });
 });
@@ -173,5 +176,99 @@ describe("a locked note", () => {
     expect(sent("POST /api/notes")).toHaveLength(0);
     click("Lock note");
     expect(screen.getByTestId("lb-unlock-note-btn")).toBeInTheDocument();
+  });
+});
+
+/** Answers one address with an error until `mend` is called. */
+function broken(at: string) {
+  const answer = globalThis.fetch;
+  let failing = true;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) =>
+    failing && `${init?.method ?? "GET"} ${String(input)}` === at
+      ? new Response(JSON.stringify({ error: "The vault is busy." }), { status: 500 })
+      : answer(input, init),
+  );
+  return () => void (failing = false);
+}
+
+describe("the new windows", () => {
+  it.each([
+    ["Trash", "Trash", "GET /api/trash", "Reading the trash…", "The trash is empty.", { items: [] }],
+    ["Templates", "Templates", "GET /api/templates", "Reading your templates…", /No templates yet/, { templates: [] }],
+    ["Older versions", "Older versions", "GET /api/notes/a/versions", "Reading older versions…", /No older version yet/, { versions: [] }],
+  ])("%s says that it is loading, and can try again after a failure", async (button, name, at, loading, empty, reply) => {
+    replies[at] = reply;
+    const mend = broken(at);
+    studio([note("a")]);
+    click(button);
+    const window = dialog(name);
+    expect(window.getByRole("status")).toHaveTextContent(loading);
+    expect(await window.findByRole("alert")).toBeInTheDocument();
+    expect(window.queryByRole("status")).not.toBeInTheDocument();
+    mend();
+    fireEvent.click(window.getByRole("button", { name: "Try again" }));
+    expect(await window.findByText(empty)).toBeInTheDocument();
+    expect(window.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("puts the keyboard on Keep, and Escape drops the question before it closes the trash", async () => {
+    replies["GET /api/trash"] = { items: [{ id: "t1", kind: "note", title: "Plan", path: "Notes/Plan.md", deletedAt: "" }] };
+    studio([note("a")]);
+    click("Trash");
+    const ask = await screen.findByRole("button", { name: "Delete Plan for good" });
+    ask.focus();
+    fireEvent.click(ask);
+    expect(screen.getByRole("button", { name: "Keep" })).toHaveFocus();
+    const window = screen.getByRole("dialog", { name: "Trash" });
+    fireEvent(window, new Event("cancel", { cancelable: true }));
+    expect(screen.queryByRole("button", { name: "Keep" })).not.toBeInTheDocument();
+    expect(ask).toHaveFocus();
+    fireEvent(window, new Event("cancel", { cancelable: true }));
+    expect(screen.queryByRole("dialog", { name: "Trash" })).not.toBeInTheDocument();
+  });
+
+  it("deletes for good once, however often the button is pressed", async () => {
+    replies["GET /api/trash"] = { items: [{ id: "t1", kind: "note", title: "Plan", path: "Notes/Plan.md", deletedAt: "" }] };
+    studio([note("a")]);
+    click("Trash");
+    fireEvent.click(await screen.findByRole("button", { name: "Delete Plan for good" }));
+    const yes = screen.getByRole("button", { name: "Yes, delete for good" });
+    fireEvent.click(yes);
+    fireEvent.click(yes);
+    await waitFor(() => expect(sent("DELETE /api/trash/t1")).toHaveLength(1));
+  });
+
+  it("makes a smart folder with Enter", async () => {
+    studio([note("a")]);
+    click("New smart folder");
+    const form = dialog("New smart folder");
+    type(form.getByLabelText("Name"), "Bids");
+    type(form.getByLabelText("Words"), "bid");
+    fireEvent.keyDown(form.getByLabelText("Words"), { key: "Enter" });
+    await waitFor(() => expect(sent("POST /api/smart-folders")).toHaveLength(1));
+  });
+});
+
+describe("keyboard and screen reader", () => {
+  it("moves through the editor views with the arrow keys", () => {
+    studio([note("a")]);
+    const edit = screen.getByRole("tab", { name: "Edit" });
+    const split = screen.getByRole("tab", { name: "Split" });
+    expect(split).toHaveAttribute("tabindex", "-1");
+    edit.focus();
+    fireEvent.keyDown(edit, { key: "ArrowRight" });
+    expect(split).toHaveFocus();
+    expect(split).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(split, { key: "End" });
+    expect(screen.getByRole("tab", { name: "Preview" })).toHaveFocus();
+  });
+
+  it("reaches the file picker, names the fields and says which folder is chosen", () => {
+    studio([note("a")]);
+    expect(document.querySelector('input[type="file"]')).not.toHaveAttribute("hidden");
+    expect(screen.getByRole("textbox", { name: "Note title" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Note text" })).toBeInTheDocument();
+    expect(screen.getByRole("searchbox", { name: "Filter notes" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /All notes/ })).toHaveAttribute("aria-current", "true");
   });
 });

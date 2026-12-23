@@ -301,7 +301,7 @@ export function EnterpriseGatewayView({
               </button>
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 10 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(240px, 100%), 1fr))", gap: 10 }}>
               {enterprise.targets.map((t) => {
                 const ont = ontologies.find((o) => o.brainId === t.brainId);
                 return (
@@ -375,7 +375,7 @@ export function EnterpriseGatewayView({
 
       {/* Privacy check on a sample note. It works before sign-in. */}
       {!enterprise?.connected ? (
-        <div className="split" style={{ gridTemplateColumns: "minmax(0, 1.35fr) minmax(280px, 0.75fr)", alignItems: "stretch" }}>
+        <div className="split" style={{ gridTemplateColumns: "minmax(0, 1.35fr) minmax(min(280px, 100%), 0.75fr)", alignItems: "stretch" }}>
           <section className="panel-card" data-testid="lb-local-firewall-sandbox">
             <div className="panel-head">
               <h2 className="panel-title">
@@ -471,15 +471,16 @@ export function EnterpriseGatewayView({
               notes are left out.
             </p>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(min(130px, 100%), 1fr))", gap: 8 }}>
               <input
                 type="text"
                 className="input"
                 placeholder="Rule name, e.g. Project notes"
+                aria-label="Rule name"
                 value={ruleName}
                 onChange={(e) => setRuleName(e.target.value)}
               />
-              <select className="select" value={matchField} onChange={(e) => setMatchField(e.target.value)}>
+              <select className="select" aria-label="Match on" value={matchField} onChange={(e) => setMatchField(e.target.value)}>
                 <option value="tag">Tag is</option>
                 <option value="folder">Folder name contains</option>
                 <option value="source">Copied from</option>
@@ -490,12 +491,14 @@ export function EnterpriseGatewayView({
                 type="text"
                 className="input"
                 placeholder="What to match, e.g. project"
+                aria-label="What to match"
                 value={matchValue}
                 onChange={(e) => setMatchValue(e.target.value)}
               />
               <select
                 className="select"
                 value={ruleTargetBrain}
+                aria-label="Department for this rule"
                 onChange={(e) => setRuleTargetBrain(e.target.value)}
               >
                 {enterprise.targets.map((t) => (
