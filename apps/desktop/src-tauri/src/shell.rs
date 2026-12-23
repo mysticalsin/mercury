@@ -124,14 +124,16 @@ pub enum Signal {
     /// Room the window buttons need at the left of the top bar.
     Inset { left: u32 },
     Downloaded { path: String, done: bool },
+    /// Talking was chosen in a menu.
+    Talk,
     /// The notch shortcut was pressed.
     Toggle,
     /// Show the sample card.
     Test,
     /// The pointer entered or left the part of a floating window that shows something.
     Pointer { inside: bool, x: f64, y: f64 },
-    /// The quick-ask window opened and has the keyboard.
-    Asked,
+    /// The quick-ask window opened and has the keyboard. `key` when the talk key opened it.
+    Asked { key: bool },
     /// The person looks at Mercury, or no longer does.
     Front { front: bool },
     /// Displays were added, removed or changed.

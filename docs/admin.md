@@ -20,7 +20,7 @@ change applies without a restart.
 | `allowCustomServers` | boolean | `false` stops people's own tool servers and outside agents. |
 | `allowPrograms` | boolean | `false` stops connected programs (MCP programs). |
 | `allowHover` | boolean | `false` switches Hover (screen control) off. |
-| `allowDictation` | boolean | `false` stops dictation, transcription and meeting recording. |
+| `allowDictation` | boolean | `false` stops dictation, talking, transcription and meeting recording. |
 | `allowCommands` | boolean | No effect in this version: agents cannot run commands, whatever this says. Kept so a policy stays valid. |
 | `allowedFolders` | list | Full paths. Agents change files and read connected folders only inside them, and in their own folder. |
 | `enterpriseServer` | text | The one company server people can sign in to, starting with `https://`. |

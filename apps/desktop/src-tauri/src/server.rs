@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use local_brain_server::crew::launch::{Mercury, Pages};
+use local_brain_server::crew::talk::Talk;
 use tauri::Url;
 use tauri::async_runtime::JoinHandle;
 use tokio::net::TcpListener;
@@ -43,25 +44,35 @@ impl Home {
     }
 }
 
-/// The server inside this app, and the notes folder it has open. A development server is another
-/// program, so nothing is known about its folder.
-pub struct Running(Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>>, Option<Arc<RwLock<WorkspaceVault>>>);
+/// The server inside this app, the notes folder it has open and its spoken conversation. A
+/// development server is another program, so nothing is known about these.
+#[derive(Default)]
+pub struct Running {
+    served: Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>>,
+    notes: Option<Arc<RwLock<WorkspaceVault>>>,
+    talk: Option<Arc<Talk>>,
+}
 
 impl Running {
     /// The notes folder that is open now, which may not be the one Mercury started with.
     pub fn open_folder(&self) -> Option<PathBuf> {
-        let notes = self.1.as_ref()?;
+        let notes = self.notes.as_ref()?;
         Some(notes.read().unwrap_or_else(PoisonError::into_inner).root().to_path_buf())
+    }
+
+    /// Nothing when the workspace file is damaged.
+    pub fn talk(&self) -> Option<Arc<Talk>> {
+        self.talk.clone()
     }
 
     #[cfg(test)]
     pub fn over(notes: Arc<RwLock<WorkspaceVault>>) -> Self {
-        Self(Mutex::new(None), Some(notes))
+        Self { notes: Some(notes), ..Self::default() }
     }
 
     /// Lets running work save its state. A speech model needs up to 10 seconds to let go, and the app waits a little longer than that.
     pub fn stop(&self) {
-        let Some((stop, served)) = self.0.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+        let Some((stop, served)) = self.served.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
         let _ = stop.send(());
         let ended = async { tokio::time::timeout(Duration::from_secs(12), served).await };
         if tauri::async_runtime::block_on(ended).is_err() {
@@ -92,14 +103,14 @@ pub fn serve(
         };
         let base = Url::parse(&format!("http://{address}/")).map_err(|error| error.to_string())?;
         let home = Home::new(base, mercury.token().into());
-        let notes = mercury.notes();
+        let (notes, talk) = (mercury.notes(), mercury.talk());
         let (stop, stopped) = oneshot::channel::<()>();
         let served = tauri::async_runtime::spawn(async move {
             if let Err(error) = mercury.serve(listener, async { drop(stopped.await) }).await {
                 tracing::error!("the local server stopped: {error}");
             }
         });
-        Ok((home, Running(Mutex::new(Some((stop, served))), notes)))
+        Ok((home, Running { served: Mutex::new(Some((stop, served))), notes, talk }))
     })
 }
 
@@ -144,7 +155,7 @@ pub fn development() -> Result<Option<(Home, Running)>, String> {
     };
     match Url::parse(&address) {
         Ok(url) if url.scheme() == "http" && url.host_str() == Some("127.0.0.1") => {
-            Ok(Some((Home::new(url, uuid::Uuid::new_v4().simple().to_string()), Running(Mutex::new(None), None))))
+            Ok(Some((Home::new(url, uuid::Uuid::new_v4().simple().to_string()), Running::default())))
         }
         _ => Err("MERCURY_DEV_URL has to start with http://127.0.0.1:".into()),
     }

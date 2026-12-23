@@ -6,6 +6,7 @@ pub mod hover;
 pub mod launch;
 pub mod models;
 pub mod recovery;
+pub mod talk;
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -59,6 +60,8 @@ pub struct Inner {
     providers: OnceLock<Arc<models::Providers>>,
     /// Control of this Mac, for this identity alone.
     pub hover: hover::Hover,
+    /// The spoken conversation, when the app around this server has a microphone and a voice.
+    pub talk: Arc<talk::Talk>,
     closing: CancellationToken,
     /// Why the regular backup of this start could not be made.
     unsaved: Option<Error>,
@@ -118,6 +121,7 @@ impl CrewState {
             contact: Contact::default(),
             providers: OnceLock::new(),
             hover,
+            talk: Arc::default(),
             closing: CancellationToken::new(),
             unsaved,
         })))
@@ -239,7 +243,7 @@ impl Background {
 /// The workspace routes and, for every other path, the interface files. Everything needs the token.
 pub fn router(state: CrewState, ui: Option<PathBuf>) -> Router {
     let missing = || async { Refusal(Error::new(404, "Not Found")) };
-    let router = routes().merge(hover::routes()).merge(events::routes()).route("/api/{*rest}", axum::routing::any(missing));
+    let router = routes().merge(hover::routes()).merge(talk::routes()).merge(events::routes()).route("/api/{*rest}", axum::routing::any(missing));
     let router = router.method_not_allowed_fallback(|| async { Refusal(Error::new(405, "Method Not Allowed")) });
     let router = match ui {
         Some(folder) => {

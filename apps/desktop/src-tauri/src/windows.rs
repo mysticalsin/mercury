@@ -435,7 +435,7 @@ pub fn arrange(app: &AppHandle) -> tauri::Result<()> {
     let (edge, notch, ask) = {
         let shell = shell(app);
         let desk = shell.desk();
-        (desk.dock, desk.notch, desk.ask_key.is_some())
+        (desk.dock, desk.notch || crate::talk::talking(), desk.ask_key.is_some())
     };
     if ask {
         // Built ahead of time, so that the shortcut feels instant.
@@ -463,7 +463,7 @@ pub fn arrange(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-pub fn toggle_ask(app: &AppHandle) -> tauri::Result<()> {
+pub fn toggle_ask(app: &AppHandle, key: bool) -> tauri::Result<()> {
     let window = overlay(app, ASK)?;
     if window.is_visible()? {
         return window.hide();
@@ -475,7 +475,7 @@ pub fn toggle_ask(app: &AppHandle) -> tauri::Result<()> {
     }
     shell(app).asked.fetch_add(1, Ordering::Relaxed);
     reveal(app, &window, true)?;
-    signal(app, ASK, Signal::Asked);
+    signal(app, ASK, Signal::Asked { key });
     Ok(())
 }
 

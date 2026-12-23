@@ -6,8 +6,9 @@ import {block,setting,toggle,open,change} from './settings-ui.js'
 const symbols={Control:'⌃',Alt:'⌥',Meta:'⌘',Shift:'⇧'}
 export const describeKey=key=>key.split('+').map(k=>symbols[k]||k).join(' ')
 const defaultKey='Alt+Space'
-/** Opens the quick-ask window of the Mac app. */
-export const askKey='Meta+Shift+Space'
+export const defaultTalkKey='Meta+Shift+Space'
+/** Opens the quick-ask window of the Mac app, to type or to talk. Null when the person switched it off. */
+export const talkKey=p=>p.talkShortcut===false?null:p.talkKey||defaultTalkKey
 function keyName(event){
   const key=event.code==='Space'?'Space':/^[a-z0-9]$/i.test(event.key)?event.key.toUpperCase():
     event.altKey && /^(Key[A-Z]|Digit[0-9])$/.test(event.code)?event.code.at(-1):''
@@ -28,18 +29,20 @@ export function shortcutSettings(){
         <kbd>${h(key)}</kbd>${button('Change','key-change','','quiet','data-focus="change-key"')}
         ${p.notchKey!==defaultKey?open('Use default','key-default'):''}
         ${toggle('notchShortcut','Notch shortcut')}</div>`)+
-    (outside?setting('Ask Mercury','Opens a small window over the app you are using.',`<kbd>${h(describeKey(askKey))}</kbd>`):
+    (outside?setting('Ask Mercury','Opens a small window over the app you are using.',`<kbd>${h(talkKey(p)?describeKey(talkKey(p)):'Off')}</kbd>${open('Talk settings','go','settings/mercury',true)}`):
       setting('Talk to Mercury','Global shortcuts and voice control require the Mac app.',open('Mercury','go','settings/mercury',true))))
 }
 on('key-default',()=>change('personal',{notchKey:defaultKey}))
-on('key-change',()=>{
-  const previous=s.ws.personal.notchKey
+on('talk-key-reset',()=>change('personal',{talkKey:defaultTalkKey}))
+on('key-change',which=>{
+  const talk=which==='talk',field=talk?'talkKey':'notchKey'
+  const previous=s.ws.personal[field]||defaultTalkKey
   let next=''
-  const form=dialog('Open the notch',`<p class="dialog-hint">Hold Control, Option (Alt) or Command and press a letter, number or Space. Press Esc to cancel.</p>
+  const form=dialog(talk?'Talk key':'Open the notch',`<p class="dialog-hint">Hold Control, Option (Alt) or Command and press a letter, number or Space. Press Esc to cancel.</p>
     <div class="record-key" role="status" tabindex="0" autofocus>Press the new keys</div>
     <small>${outside?'Some keys belong to macOS or another app. Choose another combination if nothing appears.':'Some keys are reserved by your browser or system. Choose another combination if nothing appears. This shortcut only works in this window.'}</small>
     ${footer('Save shortcut')}`,{
-    submit:()=>next?change('personal',{notchKey:next},{notchKey:previous}):false
+    submit:()=>next?change('personal',{[field]:next},{[field]:previous}):false
   })
   const save=$('[type=submit]',form),display=$('.record-key',form)
   save.disabled=true
@@ -62,7 +65,7 @@ on('shortcuts',()=>{
   const keys=[
     ['Search or ask Mercury','⌘ K'],['Hire an agent','⌘ N'],['Mercury','⌘ 1'],['Specialists in sidebar order','⌘ 2 – 9'],
     ['Hide or show sidebar','⌘ \\'],['Settings','⌘ ,'],['Shortcuts','⌘ /'],
-    ...(outside?[['Ask Mercury from any app',describeKey(askKey)]]:[]),
+    ...(outside?[['Ask Mercury from any app',talkKey(p)?describeKey(talkKey(p)):'Off']]:[]),
     ['Notch',p.notchShortcut&&p.notch?describeKey(p.notchKey):'Off'],
     ['Send',p.send==='Enter'?'Enter':'⌘ Enter'],['New line','⇧ Enter'],['Confirm a focused proposal','⌘ Enter'],
     ['Decline a focused request','Esc'],['Conversation menu','⇧ F10'],['Close','Esc']

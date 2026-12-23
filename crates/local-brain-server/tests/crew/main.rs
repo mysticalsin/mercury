@@ -24,6 +24,7 @@ mod policy;
 mod refusals;
 mod replies;
 mod rooms;
+mod talk;
 mod tools;
 #[path = "../../../app-directory/tests/common/mod.rs"]
 mod vendor;

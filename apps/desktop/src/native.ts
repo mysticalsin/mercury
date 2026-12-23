@@ -94,10 +94,12 @@ export type Signal =
   | { type: "inset"; left: number }
   | { type: "downloaded"; path: string; done: boolean }
   | { type: "toggle" }
+  /** Talking was chosen in a menu. */
+  | { type: "talk" }
   /** Show the sample card. */
   | { type: "test" }
   | { type: "pointer"; inside: boolean; x: number; y: number }
-  | { type: "asked" }
+  | { type: "asked"; key: boolean }
   /** The workspace window is in front of other apps, or no longer is. */
   | { type: "front"; front: boolean }
   | { type: "displays" };

@@ -134,15 +134,23 @@ refuses password managers, private browser windows and banking pages it knows. N
 
 | Entitlement | Why |
 |---|---|
-| `com.apple.security.device.audio-input` | Microphone, for dictation and meeting recordings |
+| `com.apple.security.device.audio-input` | Microphone, for dictation, talking and meeting recordings |
 | `com.apple.security.automation.apple-events` | Hover changes a setting such as dark mode through System Events, after a yes |
 
-macOS permissions, all optional and asked by macOS: Microphone, Screen Recording (sound of other apps in a meeting,
+macOS permissions, all optional and asked by macOS: Microphone, Speech Recognition (talking), Screen Recording (sound of other apps in a meeting,
 and Hover), Accessibility (Hover and pointing at elements), Full Disk Access (reading Notes, Messages and Reminders
 once connected). Web views may load plain `http` pages so that agent browser windows can open them.
 
 Another AI app on the Mac can read notes and add to them if the person connects it (MCP). Treat that app as having
 the notes.
+
+## Talking
+
+Speech is turned into text by Apple's Speech framework with on-device recognition required. A language without an
+on-device model is refused; there is no server fallback and nothing is downloaded. Replies are read by the voices
+installed on the Mac. Sound is never written to disk or sent. The words are kept only as the chat message. Words
+that were not sent stay in memory for at most ten minutes. Nothing said can approve a card. An organisation that
+switches off dictation switches off talking as well, also during a conversation.
 
 ## Logs and diagnostics
 
