@@ -242,3 +242,18 @@ fn stopping_during_the_write_cannot_be_retried() {
     assert_eq!(stopped["unconfirmed"], true);
     assert!(stopped["result"].as_str().unwrap().contains("may already have been created"));
 }
+
+#[test]
+fn stale_mercury_part_files_are_swept_without_touching_user_files_or_links() {
+    let f = setup();
+    let id = folder_io::binding(&f.root).unwrap();
+    fs::write(f.root.join(".mercury-crashed-job.part"), "partial").unwrap();
+    fs::write(f.root.join("keep.part"), "user file").unwrap();
+    symlink(f.root.join("keep.part"), f.root.join(".mercury-link.part")).unwrap();
+
+    let removed = folder_io::sweep_parts(&f.root, &id, std::time::Duration::ZERO).unwrap();
+    assert_eq!(removed, 1);
+    assert!(!f.root.join(".mercury-crashed-job.part").exists());
+    assert!(f.root.join("keep.part").exists());
+    assert!(f.root.join(".mercury-link.part").symlink_metadata().is_ok());
+}

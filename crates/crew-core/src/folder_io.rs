@@ -251,11 +251,11 @@ mod os {
         fn entry(&mut self, folder: &OwnedFd, name: &str, relative: String, depth: usize) -> Result<()> {
             valid(relative.chars().count() < 1000, "A name is too long. Choose a smaller folder.")?;
             let meta = look_at(folder, name)?;
-            if meta.device != self.device {
-                self.skip(relative, "Separate volumes are skipped.");
-                return Ok(());
-            }
             if meta.directory {
+                if meta.device != self.device {
+                    self.skip(relative, "Separate volumes are skipped.");
+                    return Ok(());
+                }
                 if name.to_lowercase().ends_with(".pages") {
                     self.skip(relative, "Export this package as a single file.");
                     return Ok(());
@@ -323,6 +323,51 @@ mod os {
         Ok(walk.listing)
     }
 
+    const STALE_PART_SECS: i64 = 300;
+
+    fn is_mercury_part(name: &str) -> bool {
+        name.starts_with(".mercury-") && name.ends_with(".part") && name.len() > ".mercury-.part".len()
+    }
+
+    #[allow(clippy::unnecessary_cast)] // stat field widths differ between macOS and Linux.
+    fn sweep_in(folder: &OwnedFd, min_age_secs: i64) -> usize {
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let Ok(reader) = Dir::read_from(folder) else { return 0 };
+        let mut names = Vec::new();
+        for entry in reader.flatten() {
+            if let Ok(name) = std::str::from_utf8(entry.file_name().to_bytes())
+                && is_mercury_part(name)
+            {
+                names.push(name.to_string());
+            }
+        }
+        let mut removed = 0;
+        for name in names {
+            let Ok(stat) = statat(folder, &name, AtFlags::SYMLINK_NOFOLLOW) else { continue };
+            let kind = FileType::from_raw_mode(stat.st_mode as _);
+            if kind != FileType::RegularFile || stat.st_nlink as u64 != 1 {
+                continue;
+            }
+            let mtime = stat.st_mtime as i64;
+            if (min_age_secs <= 0 || now_secs.saturating_sub(mtime) >= min_age_secs)
+                && unlinkat(folder, &name, AtFlags::empty()).is_ok()
+            {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
+    /// Removes orphaned `.mercury-*.part` staging files left by an earlier crash in `path`.
+    /// Never removes symlinks, hard-linked files, or user files without the `.mercury-*.part` pattern.
+    pub fn sweep_parts(path: &Path, root_id: &str, min_age: std::time::Duration) -> Result<usize> {
+        let folder = root(path)?;
+        require(look(&folder)?.identity == root_id, 409, UNAVAILABLE)?;
+        Ok(sweep_in(&folder, min_age.as_secs().min(i64::MAX as u64) as i64))
+    }
+
     /// A complete new file or no new file, in the folder identified by `root_id`. An existing item
     /// is never replaced, because the final step is a hard link that fails when the name is taken.
     /// Returns the signature of the created file.
@@ -343,6 +388,7 @@ mod os {
         if look(&folder).map_err(Publish::Failed)?.identity != root_id {
             return Err(gone());
         }
+        let _ = sweep_in(&folder, STALE_PART_SECS);
         let staged = format!(".mercury-{attempt}.part");
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let file = openat(&folder, &staged, flags, Mode::RUSR | Mode::WUSR).map_err(|_| broken())?;
@@ -387,9 +433,13 @@ mod os {
         Err(Error::new(409, UNSUPPORTED))
     }
 
+    pub fn sweep_parts(_: &Path, _: &str, _: std::time::Duration) -> Result<usize> {
+        Err(Error::new(409, UNSUPPORTED))
+    }
+
     pub fn publish(_: &Path, _: &str, _: &str, _: &[u8], _: &str) -> std::result::Result<String, Publish> {
         Err(Publish::Failed(Error::new(409, UNSUPPORTED)))
     }
 }
 
-pub use os::{binding, publish, scan};
+pub use os::{binding, publish, scan, sweep_parts};

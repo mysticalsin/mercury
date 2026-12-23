@@ -70,9 +70,10 @@ impl Resolve for GuardedDns {
     }
 }
 
-/// Starting point for every outbound client: no redirects and guarded name resolution.
+/// Starting point for every outbound client: no system proxy, no redirects, and guarded name resolution.
 pub fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(GuardedDns))
 }
@@ -203,5 +204,72 @@ mod tests {
         }
         assert!(!is_blocked_ssrf_ip("::1".parse().unwrap(), true));
         assert!(is_blocked_ssrf_ip("::1".parse().unwrap(), false));
+    }
+
+    #[tokio::test]
+    async fn client_builder_ignores_system_proxy_env_vars() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        if let Ok(port) = std::env::var("GUARD_PROXY_CHILD_PORT") {
+            let client = client_builder().build().unwrap();
+            let resp = client.get(format!("http://localhost:{port}/direct")).send().await.unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(resp.text().await.unwrap(), "direct-ok");
+            return;
+        }
+
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        let trap = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let trap_port = trap.local_addr().unwrap().port();
+        let trap_hits = Arc::new(AtomicUsize::new(0));
+        let trap_hits_bg = Arc::clone(&trap_hits);
+
+        let target_task = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = target.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\ndirect-ok")
+                    .await;
+            }
+        });
+        let trap_task = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = trap.accept().await {
+                trap_hits_bg.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 418 I'm a teapot\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntrap")
+                    .await;
+            }
+        });
+
+        let exe = std::env::current_exe().unwrap();
+        let proxy_url = format!("http://127.0.0.1:{trap_port}");
+        let out = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(exe)
+                .args(["--exact", "net::tests::client_builder_ignores_system_proxy_env_vars", "--nocapture"])
+                .env("GUARD_PROXY_CHILD_PORT", target_port.to_string())
+                .env("HTTP_PROXY", &proxy_url)
+                .env("http_proxy", &proxy_url)
+                .env("ALL_PROXY", &proxy_url)
+                .env("NO_PROXY", "")
+                .output()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+
+        trap_task.abort();
+        let _ = target_task.await;
+        assert!(
+            out.status.success(),
+            "child failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(trap_hits.load(Ordering::SeqCst), 0, "proxy must never receive traffic from client_builder()");
     }
 }
