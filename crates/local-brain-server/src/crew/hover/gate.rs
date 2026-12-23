@@ -168,6 +168,8 @@ pub struct Shared {
     after_yes: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// What this request was already allowed to do as often as it needs, by app.
     allowed: Mutex<HashSet<(&'static str, u32)>>,
+    /// Those of them that are in the record of actions.
+    recorded: Mutex<HashSet<(&'static str, u32)>>,
     pub timing: Timing,
     changed: Box<dyn Fn() + Send + Sync>,
 }
@@ -186,6 +188,7 @@ impl Shared {
             #[cfg(test)]
             after_yes: Mutex::default(),
             allowed: Mutex::default(),
+            recorded: Mutex::default(),
             timing,
             changed: Box::new(changed),
         })
@@ -195,6 +198,7 @@ impl Shared {
     pub fn begin(&self) {
         self.refused.store(false, Ordering::SeqCst);
         self.allowed.lock().expect("allowed").clear();
+        self.recorded.lock().expect("recorded").clear();
         self.seen.lock().expect("seen").take();
     }
 
@@ -493,6 +497,15 @@ impl Gate {
         self.shared.record.get().map_or(Ok(()), |record| record(app, gesture, exactly))
     }
 
+    /// [`Gate::acted`] for what one yes covers many times: tried until it is written down.
+    fn acted_once(&self, what: &'static str, pid: u32, app: &str, gesture: &str, exactly: &str) -> Result<()> {
+        if !self.shared.recorded.lock().expect("recorded").contains(&(what, pid)) {
+            self.acted(app, gesture, exactly)?;
+            self.shared.recorded.lock().expect("recorded").insert((what, pid));
+        }
+        Ok(())
+    }
+
     /// For a change that carries no ticket of its own: waits while the person has paused the run.
     fn rested(&self, mark: (u64, u64)) -> Result<()> {
         let lock = self.shared.lock.get().context(STOPPED)?;
@@ -558,12 +571,9 @@ impl Gate {
         if matches!(action.gesture, Gesture::Scroll { .. }) {
             let shown = self.steady(window, lock, ticket)?;
             let details = format!("Scroll in {}\n{}", app.app, shown.place(None));
-            let asks = !self.shared.allowed.lock().expect("allowed").contains(&("scroll", window.pid));
             self.once("scroll", window.pid, "Scroll this window", &details)?;
+            self.acted_once("scroll", window.pid, &app.app, "scroll", &details)?;
             self.steady(window, lock, ticket)?;
-            if asks {
-                self.acted(&app.app, "scroll", &details)?;
-            }
             return self.inner.dispatch(window, action, lock, ticket);
         }
         let paste = matches!(&action.gesture, Gesture::Shortcut { key } if key == "paste");
@@ -623,13 +633,6 @@ impl Gate {
                 before
             }
         };
-        let now = self.steady(window, lock, ticket)?;
-        ensure!(shown.same(&now, action), OUTDATED);
-        self.may_press(&pressed)?;
-        if let Some(held) = clipboard {
-            let now = self.plain_clipboard()?;
-            ensure!(now.change == held.change && now.text == held.text, OUTDATED);
-        }
         let gesture = match &action.gesture {
             Gesture::Click => "click",
             Gesture::Double => "double click",
@@ -640,6 +643,14 @@ impl Gate {
             _ => "other input",
         };
         self.acted(&app.app, gesture, &description)?;
+        // Writing it down takes time, so the last look comes after it.
+        let now = self.steady(window, lock, ticket)?;
+        ensure!(shown.same(&now, action), OUTDATED);
+        self.may_press(&pressed)?;
+        if let Some(held) = clipboard {
+            let now = self.plain_clipboard()?;
+            ensure!(now.change == held.change && now.text == held.text, OUTDATED);
+        }
         self.inner.dispatch(window, action, lock, ticket)
     }
 }
@@ -754,6 +765,7 @@ impl DesktopDriver for Gate {
             let mark = self.mark();
             self.rested(mark)?;
             self.once("front", window.pid, &format!("Switch to {}", app.app), &details)?;
+            self.acted_once("front", window.pid, &app.app, "switch app", &details)?;
             self.rested(mark)?;
         }
         self.inner.focus(window)
@@ -776,8 +788,10 @@ impl DesktopDriver for Gate {
     fn open_app(&self, app: &str) -> Result<()> {
         self.on()?;
         places::may_open(app)?;
+        let mark = self.mark();
         self.approve(&format!("Open {app}"), &format!("Open the app {app}"))?;
         self.acted(app, "open app", app)?;
+        self.rested(mark)?;
         self.inner.open_app(app)
     }
     fn system_command(&self, command: &str) -> Result<Option<String>> {
@@ -1080,6 +1094,88 @@ mod tests {
         rig.lock.stop();
         assert_eq!(rig.send(&window(), &action), STOPPED);
         assert!(rig.record.done.lock().unwrap().is_empty());
+    }
+
+    /// Stands in for the record of actions: keeps what was written down and then does `during`.
+    fn written(rig: &Rig, during: impl Fn(usize) -> Result<()> + Send + Sync + 'static) -> Arc<Mutex<Vec<String>>> {
+        let rows = Arc::new(Mutex::new(Vec::new()));
+        let kept = rows.clone();
+        let hook = move |app: &str, gesture: &str, _: &str| {
+            let mut rows = kept.lock().unwrap();
+            rows.push(format!("{gesture} {app}"));
+            during(rows.len())
+        };
+        let _ = rig.gate.shared.record.set(Box::new(hook));
+        rows
+    }
+
+    fn scroll() -> Action {
+        Action { gesture: Gesture::Scroll { lines: -3 }, target: button("Body") }
+    }
+
+    #[test]
+    fn what_changes_while_the_row_is_written_stops_the_click() {
+        let rig = rig();
+        let action = Action { gesture: Gesture::Click, target: button("Body") };
+        let record = rig.record.clone();
+        written(&rig, move |_| {
+            *record.value.lock().unwrap() = "1 000 000".into();
+            Ok(())
+        });
+        rig.yes(&action);
+        assert!(rig.send(&window(), &action).contains("out of date"));
+        assert!(rig.record.done.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_stop_while_the_row_is_written_stops_a_scroll_and_a_switch() {
+        let other = WindowInfo { pid: 12, ..window() };
+        for switching in [false, true] {
+            let rig = rig();
+            let (shared, lock) = (rig.gate.shared.clone(), rig.lock.clone());
+            written(&rig, move |_| {
+                // As the Stop button does: the request and the run.
+                shared.stop();
+                lock.stop();
+                Ok(())
+            });
+            let asked = yes_to(&rig, || {});
+            let done = if switching {
+                rig.gate.focus(&other).map_or_else(|e| e.to_string(), |()| "sent".into())
+            } else {
+                rig.send(&window(), &scroll())
+            };
+            asked.join().unwrap();
+            assert_eq!(done, STOPPED, "{switching}");
+            assert!(rig.record.done.lock().unwrap().is_empty(), "{switching}");
+        }
+    }
+
+    #[test]
+    fn a_scroll_that_could_not_be_written_down_is_written_before_the_next_one() {
+        let rig = rig();
+        let rows = written(&rig, |nth| {
+            ensure!(nth > 1, "The disk is full.");
+            Ok(())
+        });
+        let asked = yes_to(&rig, || {});
+        assert_eq!(rig.send(&window(), &scroll()), "The disk is full.");
+        asked.join().unwrap();
+        assert!(rig.record.done.lock().unwrap().is_empty());
+        assert_eq!(rig.send(&window(), &scroll()), "sent");
+        assert_eq!(rig.send(&window(), &scroll()), "sent");
+        assert_eq!(*rows.lock().unwrap(), ["scroll TextEdit", "scroll TextEdit"]);
+    }
+
+    #[test]
+    fn an_approved_switch_to_another_app_is_written_down() {
+        let rig = rig();
+        let rows = written(&rig, |_| Ok(()));
+        let asked = yes_to(&rig, || {});
+        rig.gate.focus(&WindowInfo { pid: 12, ..window() }).unwrap();
+        asked.join().unwrap();
+        assert_eq!(*rows.lock().unwrap(), ["switch app TextEdit"]);
+        assert_eq!(*rig.record.done.lock().unwrap(), ["switch"]);
     }
 
     #[test]
