@@ -302,6 +302,8 @@ impl<'a> Locks<'a> {
         if let Some(proposal) = job.get_mut("proposal") {
             *proposal = Value::Null;
         }
+        // What went to a connected app may quote the note too.
+        job.shift_remove("sent");
     }
 }
 

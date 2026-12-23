@@ -25,7 +25,7 @@ use crate::actions::{self, Act};
 use crate::entry::clip;
 use crate::model_run::screened;
 use crate::module::{Module, Tool, ToolContext, ToolOutput};
-use crate::{Ctx, Entry, Error, Result, require, valid};
+use crate::{Ctx, Entry, Error, Result, approval, now, require, valid};
 
 pub static MODULE: Module = Module { name: "apps", tools: Some(tools), ..Module::NONE };
 
@@ -97,7 +97,7 @@ fn refusal(error: app_directory::Error) -> Error {
 }
 
 /// JSON with its keys in order, so that a server that only reorders them changes nothing.
-fn canonical(value: &Value) -> String {
+pub(crate) fn canonical(value: &Value) -> String {
     match value {
         Value::Object(fields) => {
             let sorted: BTreeMap<_, _> = fields.iter().map(|(k, v)| (k, canonical(v))).collect();
@@ -685,8 +685,8 @@ struct Target {
 }
 
 /// The row written before a call leaves. Without it nothing is sent. Returns the agent and model.
-async fn leaving(ctx: &ToolContext, to: &str, changes: bool, input: &Value) -> Result<(String, String)> {
-    let (to, input, approved) = (to.to_string(), input.clone(), ctx.approved);
+async fn leaving(ctx: &ToolContext, name: &str, to: &str, changes: bool, input: &Value) -> Result<(String, String)> {
+    let (name, to, input, approved) = (name.to_string(), to.to_string(), input.clone(), ctx.approved);
     ctx.edit(move |ctx, job, _| {
         let (agent, model) = (job.text("agentName").to_string(), job.text("model").to_string());
         let act = Act {
@@ -700,6 +700,14 @@ async fn leaving(ctx: &ToolContext, to: &str, changes: bool, input: &Value) -> R
             ..Act::default()
         };
         actions::add(ctx, &act)?;
+        if changes {
+            // What the card and a retry read: what left, where and when. Its end is added later.
+            let shown = approval::masked(&input);
+            job.push("sent", json!({"tool": name, "args": approval::sent_key(&input), "to": to, "at": now(),
+                "done": approval::effect(&name, &input).done, "state": "started",
+                "view": approval::layout(&shown), "raw": format!("{shown:#}")}));
+            ctx.save(job)?;
+        }
         Ok((agent, model))
     })
     .await
@@ -741,7 +749,7 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
         valid(same, CHANGED)?;
         // Reading the list took a while, so everything is checked once more.
         allowed(&ctx, &hub, &id, &name).await?;
-        who = Some(leaving(&ctx, &to, changes, &input).await?);
+        who = Some(leaving(&ctx, &name, &to, changes, &input).await?);
         sent.store(true, Ordering::Release);
         let reply = hub.apps.call(&ctx.actor, &id, &name, &input).await.map_err(|error| {
             // Without an answer nobody knows what happened.
@@ -751,6 +759,9 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
                 other => refusal(other),
             }
         })?;
+        if changes {
+            ended(&ctx, if reply.is_error { "failed" } else { "done" }).await;
+        }
         allowed(&ctx, &hub, &id, &name).await.map_err(lost)?;
         if reply.is_error {
             return Err(Error::new(502, reply.content));
@@ -767,6 +778,21 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
         arrived(&ctx, to.clone(), changes, who, outcome).await;
     }
     done
+}
+
+/// The app answered. Without an answer, or once the run has ended, the line stays "started", which
+/// reads as an unknown outcome.
+async fn ended(ctx: &ToolContext, state: &'static str) {
+    let _ = ctx
+        .edit(move |ctx, job, _| {
+            if let Some(Value::Array(sent)) = job.data.get_mut("sent")
+                && let Some(last) = sent.iter_mut().rev().find(|sent| sent["state"] == "started")
+            {
+                last["state"] = state.into();
+            }
+            ctx.save(job)
+        })
+        .await;
 }
 
 async fn allowed(ctx: &ToolContext, hub: &Arc<Hub>, id: &str, tool: &str) -> Result<()> {

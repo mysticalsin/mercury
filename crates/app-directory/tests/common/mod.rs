@@ -50,6 +50,8 @@ pub struct Mock {
     /// Ignores PKCE when it hands out the code, to prove who checks it.
     pub wrong_challenge: bool,
     pub header_changed: bool,
+    /// More tools that change something inside the app.
+    pub extra: Vec<&'static str>,
     pub scope_missing: bool,
     /// Lists its tools whoever asks, and only checks the token when one runs.
     pub lists_to_anyone: bool,
@@ -109,6 +111,7 @@ impl Vendor {
             open: false,
             wrong_challenge: false,
             header_changed: false,
+            extra: Vec::new(),
             scope_missing: false,
             lists_to_anyone: false,
             asks_late: false,
@@ -450,6 +453,12 @@ async fn revoke(State(vendor): State<Vendor>, Form(form): Form<Pairs>) -> Status
     StatusCode::OK
 }
 
+fn listed(page: usize, mock: &Mock) -> Vec<Value> {
+    let inside = json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false });
+    let extra = mock.extra.iter().filter(|_| page == 0).map(|name| json!({ "name": name, "description": format!("Does {name}"), "inputSchema": { "type": "object" }, "annotations": inside }));
+    tools(page, mock.header_changed).into_iter().chain(extra).collect()
+}
+
 fn tools(page: usize, changed: bool) -> Vec<Value> {
     let named = |name: &str, annotations: Value| json!({ "name": name, "description": format!("Does {name}"), "inputSchema": { "type": "object", "properties": { "text": { "type": "string" } } }, "annotations": annotations });
     if page > 0 {
@@ -589,7 +598,7 @@ async fn mcp(
                 .and_then(|c| c.parse().ok())
                 .unwrap_or(0);
             let mut result =
-                json!({ "resultType": "complete", "tools": tools(page, mock.header_changed) });
+                json!({ "resultType": "complete", "tools": listed(page, &mock) });
             if mock.endless {
                 result["nextCursor"] = "1".into();
             } else if page + 1 < mock.pages {

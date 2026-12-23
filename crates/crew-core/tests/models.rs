@@ -428,3 +428,13 @@ fn a_model_that_cannot_see_is_told_so_before_anything_is_sent() {
     assert_eq!(job.text("status"), "failed");
     assert!(job.text("result").contains("picture"), "{}", job.text("result"));
 }
+
+#[test]
+fn stopping_a_model_that_runs_elsewhere_says_it_may_still_be_working() {
+    let c = connected();
+    next(&c, Reply::Hang);
+    let job = c.asked(&c.send("Think"));
+    let job = c.change(&job, json!({"model": "Codex · fixture"}));
+    c.act("job.stop", rev(&job, json!({}))).unwrap();
+    assert_eq!(c.get(&job).get("maybeRunning"), true);
+}

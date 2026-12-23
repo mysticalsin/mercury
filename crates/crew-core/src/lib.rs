@@ -9,6 +9,7 @@ mod agent_tools;
 pub use agent_tools::note_locks_changed;
 pub mod agents;
 pub mod apps;
+mod approval;
 pub mod attention;
 pub mod backup;
 pub mod brain;
