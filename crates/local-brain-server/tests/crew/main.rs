@@ -3,6 +3,7 @@
 mod case;
 
 mod account_removal;
+mod apps;
 mod brain_client;
 mod events;
 mod exports;
@@ -16,3 +17,5 @@ mod refusals;
 mod replies;
 mod rooms;
 mod tools;
+#[path = "../../../app-directory/tests/common/mod.rs"]
+mod vendor;

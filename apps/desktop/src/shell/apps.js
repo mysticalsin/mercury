@@ -26,9 +26,9 @@ on('app-detail',name=>{
   const app=s.catalog.apps.find(item=>item.name===name)
   if(!app) throw new ValidationError('This connector is unavailable.')
   const meta=appMeta(app)
-  dialog(app.name,`<div class="flex">${meta.badge}<span class="fill">${h(app.category)}</span><span class="pill">Disconnected</span></div>
+  dialog(app.name,`<div class="flex">${meta.badge}<span class="fill">${h(app.category)}</span></div>
     <p>${h(meta.summary)}</p>
-    <p class="dialog-hint">${app.status==='listed'?'This connection needs an authorized provider and a permission review. The local app has no access to this account.':'This integration appears in documentation. Local connection is unavailable.'}</p>
+    <p class="dialog-hint">Connect apps under Settings, Connections, and choose there which agents may use them. An app that is not in that directory cannot be connected yet.</p>
     <div class="flex end">${button('Connections','go','settings/connections','btn')}${button('Close','dismiss','','primary')}</div>`,
     {form:false})
 })

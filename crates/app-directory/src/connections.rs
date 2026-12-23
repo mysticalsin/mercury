@@ -942,6 +942,13 @@ impl Apps {
             .collect())
     }
 
+    /// [`Apps::tools`] as the server lists them now, for the check right before a call.
+    pub async fn fresh_tools(&self, owner: &str, id: &str) -> Result<Vec<ToolSpec>> {
+        self.record(owner, id)?;
+        *self.live(id).tools.lock().expect("tools") = None;
+        self.tools(owner, id).await
+    }
+
     /// Runs one of [`Apps::tools`]. The reply is text from outside and must be treated as data.
     pub async fn call(
         &self,

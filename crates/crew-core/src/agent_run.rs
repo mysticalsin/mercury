@@ -17,7 +17,7 @@ use crate::entry::clip;
 use crate::jobs::{self, Scope, step, validate_job, waiting};
 use crate::model_run::{self, Decision, screened};
 use crate::module::{self, Hook, Module, Next, Phase, Tool, ToolContext, ToolOutput, hooks};
-use crate::{Ctx, Entry, Error, Event, Result, Store, agent_tools, require, valid};
+use crate::{Ctx, Entry, Error, Event, Result, Store, agent_tools, apps, require, valid};
 
 pub static MODULE: Module = Module {
     name: "agent_run",
@@ -77,9 +77,11 @@ fn verdict(permission: &str, risk: Risk) -> Verdict {
 /// Keeps the run on the job and shows the call that waits for a decision.
 pub fn ask_approval(ctx: &Ctx, job: &mut Entry, call: &ToolCall, system: &str, transcript: Transcript) -> Result<Next> {
     let agent = ctx.get(job.text("agent"), "agent")?;
-    let label = offered(ctx, job, &agent)?.into_iter().find(|tool| tool.spec.name == call.name).map(|tool| tool.label);
-    let label = label.ok_or_else(|| Error::new(422, "This tool is no longer available to the agent."))?;
-    job.set("modelCall", json!({"id": call.id, "name": call.name}));
+    let tool = offered(ctx, job, &agent)?.into_iter().find(|tool| tool.spec.name == call.name);
+    let tool = tool.ok_or_else(|| Error::new(422, "This tool is no longer available to the agent."))?;
+    let label = tool.label;
+    // The yes holds for this definition of the tool only.
+    job.set("modelCall", json!({"id": call.id, "name": call.name, "pin": apps::pin(&tool.spec)}));
     job.set("proposal", json!({"tool": call.name, "name": label, "text": written(&call.input)}));
     keep(job, system, transcript);
     waiting(ctx, job, "approval", &format!("Allow {}?", label.to_lowercase()))?;
@@ -120,6 +122,13 @@ fn resume(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     } else {
         let shown = job.get("modelCall")["id"] == call.id.as_str();
         valid(shown && job.text("decision") == "approved", "Approval required.")?;
+        let now = offered(ctx, job, &scope.agent)?.into_iter().find(|tool| tool.spec.name == call.name);
+        if now.is_some_and(|tool| job.get("modelCall")["pin"].as_str().is_some_and(|seen| seen != apps::pin(&tool.spec))) {
+            job.remove("modelCall");
+            job.set("decision", "").set("phase", "plan");
+            let call = call.clone();
+            return ask_approval(ctx, job, &call, &system, transcript);
+        }
         Decision::Approve(call.id.clone())
     };
     // The next call needs a decision of its own.

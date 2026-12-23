@@ -6,6 +6,7 @@ pub mod agent_imports;
 mod agent_run;
 mod agent_tools;
 pub mod agents;
+pub mod apps;
 pub mod attention;
 pub mod brain;
 pub mod brain_mcp;

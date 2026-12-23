@@ -49,6 +49,8 @@ pub struct Config {
     pub notebook: Option<workspace_core::WorkspaceVault>,
     /// The program that reads text from pictures. `None` looks for Tesseract.
     pub text_reader: Option<PathBuf>,
+    /// The person's connected apps. Set once by the host process.
+    pub apps: std::sync::OnceLock<Arc<crate::apps::Hub>>,
 }
 
 impl Config {

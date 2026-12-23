@@ -42,4 +42,5 @@ async-trait.workspace = true
 futures.workspace = true
 image.workspace = true
 tempfile.workspace = true
+url.workspace = true
 zip.workspace = true

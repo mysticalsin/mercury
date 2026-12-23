@@ -43,7 +43,7 @@ const hints={
   privacy:'cookies analytics export browser delete account', notch:'width height cards feedback', mercury:'voice chief',
   plans:'api key claude codex opencode ollama google grok', run:'concurrency thinking effort chat enter steps links schedules calendar models',
   dock:'edge pins strip reply above', connected:'outside access code AI', workspace:'invite roles team people member admin delete logo',
-  billing:'invoice plan payments',connections:'mcp custom server import tools brain apps'
+  billing:'invoice plan payments',connections:'mcp custom server import tools brain apps connect sign in key program directory'
 }
 function sidebar(id) {
   return `<div class="settings-menu" data-scroll="settings-menu">
@@ -177,7 +177,7 @@ export function settingsPage(){
   const anchors=(matches.length>=4 && id!=='notch') || ['connected','connections'].includes(id)?
     `<nav aria-label="Sections" class="flex jump"><strong class="jump-title" aria-hidden="true">${h(title)}</strong>${matches.map(([,heading],i)=>heading?button(heading,'jump',i,'quiet'):'').join('')}</nav>`:''
   const action=id==='connected'?button('Add an outside agent','outside-form','','primary'):
-    id==='connections'?button('Add an app','go','marketplace/apps','primary'):''
+    id==='connections'?button('Add an app','find-app','','primary'):''
   return frame(sidebar(id),`<div class="setting-scroll" data-scroll="settings-${id}"><article class="settings-page" data-section="${id}">
     <header><div class="line"><h1>${title}</h1>${action}</div><p>${h(description[id])}</p></header>${anchors}${content}</article></div>`,'settings')
 }
