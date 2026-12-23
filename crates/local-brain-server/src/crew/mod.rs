@@ -39,7 +39,7 @@ macro_rules! features {
 }
 
 features! {
-    brain_client, files, folders, people, tools,
+    brain_client, files, folders, people, tools, web,
 }
 
 pub struct Inner {
@@ -143,10 +143,11 @@ impl CrewState {
     pub fn start(&self, models: Arc<dyn Models>) -> Background {
         let worker = Worker::new(self.store.clone(), models);
         worker.start();
-        let (leader, folder_leader) = (worker.clone(), worker.clone());
+        let (leader, folder_leader, web_leader) = (worker.clone(), worker.clone(), worker.clone());
         Background {
             exports: Dispatcher::start(self.store.clone(), move || leader.leading()),
             folders: Monitor::start(self.store.clone(), move || folder_leader.leading()),
+            web: web::WebMonitor::start(self.store.clone(), move || web_leader.leading()),
             worker,
         }
     }
@@ -163,6 +164,7 @@ impl CrewState {
 pub struct Background {
     exports: Dispatcher,
     folders: Monitor,
+    web: web::WebMonitor,
     worker: Arc<Worker>,
 }
 
@@ -171,6 +173,7 @@ impl Background {
         self.worker.stop();
         self.exports.stop();
         self.folders.stop();
+        self.web.stop();
     }
 }
 

@@ -8,8 +8,11 @@ const plan=()=>all('auditPlan')[0]
 const reports=()=>all('audit').filter(a=>a.url===s.ws.workspace.website).reverse()
 const when=ms=>date(ms,{month:'short',day:'numeric'})+' · '+clock(ms)
 export function enabledSite(address){
-  try{return s.session.capabilities.sites.includes(new URL(address).origin)}
-  catch{return false}
+  try{
+    const parsed=new URL(address)
+    if(s.session.capabilities.anySite && parsed.protocol==='https:')return true
+    return s.session.capabilities.sites.includes(parsed.origin)
+  }catch{return false}
 }
 function checks(audit){
   return `<div class="flex wrap">${Object.entries(audit.checks).map(([k,v])=>`<span class="pill ${v?'good':''}">${icon(v?'Check':'Minus',12)}${h(k)}</span>`).join('')}</div>`

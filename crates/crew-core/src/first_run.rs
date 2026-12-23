@@ -10,7 +10,7 @@ use crate::fields::{Edit, Line, List, Text, Whole, parse};
 use crate::module::{Action, Module};
 use crate::settings::{self, Group};
 use crate::store::Ctx;
-use crate::{agents, catalog, links};
+use crate::{agents, catalog, sites};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default, rename_all = "camelCase")]
@@ -63,7 +63,7 @@ fn finish(ctx: &Ctx, p: Start) -> Result<Value> {
         settings::update(ctx, Group::Workspace, one("website", &*p.website), Some(seen))?;
     }
     // Queue one pass. The reader still enforces the allowed origins and sends new content to review.
-    let site = if p.read_site { links::add_website(ctx, &p.website)? } else { String::new() };
+    let site = if p.read_site { sites::add_website(ctx, &p.website)? } else { String::new() };
     if !p.model.is_empty() {
         let known = ctx.config.models().iter().any(|m| m == &*p.model);
         valid(known, "Select a configured model.")?;

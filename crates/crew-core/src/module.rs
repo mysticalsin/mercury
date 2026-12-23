@@ -217,9 +217,11 @@ pub static MODULES: &[&Module] = &[
     &crate::rooms::MODULE,
     &crate::workflows::MODULE,
     &crate::brain::MODULE,
+    &crate::browsing::MODULE,
     &crate::first_run::MODULE,
     &crate::folder_output::MODULE,
     &crate::folders::MODULE,
+    &crate::imports::MODULE,
     &crate::library::MODULE,
     &crate::local_tools::MODULE,
     &crate::note_checks::MODULE,
@@ -227,8 +229,10 @@ pub static MODULES: &[&Module] = &[
     &crate::outside::MODULE,
     &crate::read_markers::MODULE,
     &crate::settings::MODULE,
+    &crate::sites::MODULE,
     &crate::skills::MODULE,
     &crate::transcription::MODULE,
+    &crate::updates::MODULE,
     &crate::workspaces::MODULE,
 ];
 

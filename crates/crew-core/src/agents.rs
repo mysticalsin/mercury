@@ -11,7 +11,7 @@ use crate::error::{Error, Result, allow, require, valid};
 use crate::fields::{Edit, Id, Line, List, Target, Text, Version, parse};
 use crate::module::{Action, Module};
 use crate::store::{Ctx, now};
-use crate::{history, jobs, links, skills};
+use crate::{history, jobs, sites, skills};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Permission {
@@ -278,7 +278,7 @@ pub fn stop_dependent(ctx: &Ctx, id: &str, reason: &str, room: bool, except_job:
         match item.kind.as_str() {
             "job" => jobs::interrupt(&origin, &mut item, reason)?,
             "website" => {
-                links::cancel_website(&mut item, reason);
+                sites::cancel_website(&mut item, reason);
                 origin.save(&mut item)?;
             }
             _ if item.has("enabled") => {
