@@ -808,3 +808,32 @@ it("a change to a schedule typed in the chat shows before and after, and saves o
   fireEvent.submit(dialog().querySelector("form")!);
   await waitFor(() => expect(sent("schedule.save")).toMatchObject([{ id: "sc1", version: 3, at: "09:00", frequency: "Weekdays", days: [0] }]));
 });
+
+it("shows a change asked of Mercury with its own button, and lets it be asked differently", async () => {
+  const nadia = agent("nadia", "Nadia", { version: 3 });
+  const card = { pins: { nadia: 3 }, text: "Agent · Nadia\nName · Nadia → Nina", button: "Change Nadia", said: "Here is the change." };
+  const waiting = job("w1", "waiting", { wait: "approval", question: "Change Nadia?", leadCard: card, proposal: { tool: "lead", name: "Change Nadia", text: card.text } });
+  await fresh(nadia, waiting);
+  const request = await waitFor(() => $(".request"));
+  expect(request).toHaveTextContent("Name · Nadia → Nina");
+  expect(request).toHaveTextContent("Here is the change.");
+  expect(within(request).getByRole("button", { name: "Change Nadia" })).toBeInTheDocument();
+  expect(within(request).queryByRole("button", { name: "Edit" })).toBeNull();
+  press("Change something", request);
+  await waitFor(() => expect($(".new-request input")).not.toBeNull());
+  type($(".new-request input"), "Call her Noor");
+  press("Send", request);
+  await waitFor(() => expect(sent("job.redirect")).toEqual([{ id: "w1", version: 1, text: "Call her Noor" }]));
+});
+
+it("says when what a change card was made from has changed, and offers no yes", async () => {
+  const nadia = agent("nadia", "Nadia", { version: 4 });
+  const card = { pins: { nadia: 3 }, text: "Name · Nadia → Nina", button: "Change Nadia", said: "" };
+  const waiting = job("w1", "waiting", { wait: "approval", question: "Change Nadia?", leadCard: card, proposal: { tool: "lead", name: "Change Nadia", text: card.text } });
+  await fresh(nadia, waiting);
+  const request = await waitFor(() => $(".request"));
+  expect(request).toHaveTextContent("Nothing was changed");
+  expect(within(request).queryByRole("button", { name: "Change Nadia" })).toBeNull();
+  expect(within(request).getByRole("button", { name: "No" })).toBeInTheDocument();
+  expect(within(request).getByRole("button", { name: "Change something" })).toBeInTheDocument();
+});
