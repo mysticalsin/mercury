@@ -55,6 +55,10 @@ pub struct Config {
     pub text_reader: Option<PathBuf>,
     /// The person's connected apps. Set once by the host process.
     pub apps: std::sync::OnceLock<Arc<crate::apps::Hub>>,
+    /// Whether agents may run commands. Off in everything that ships: nothing but a test sets it, and
+    /// no setting, request, import, policy or environment variable reaches it. See
+    /// docs/rebuild/CONTRACTS.md for what has to be true before it is switched on.
+    pub commands: bool,
     /// The words each running reply has so far, and when they were last written down.
     pub partial: Mutex<HashMap<String, (String, i64)>>,
 }

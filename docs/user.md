@@ -31,8 +31,8 @@ they change anything.
 - **Canvas:** what is running and what waits for your answer.
 - **Brain:** what agents may know. **Artifacts:** what they made. **Marketplace:** more agents.
 - **Mercury mind:** your notes, meetings, tasks, mind graph, automations and connections.
-- **Approvals:** when an agent wants to change, send or run something, read the card. It shows exactly what will
-  happen. Say no if you are unsure. Commands, file changes and sends wait 5 seconds with Undo.
+- **Approvals:** when an agent wants to change or send something, read the card. It shows exactly what will
+  happen. Say no if you are unsure. File changes and sends wait 5 seconds with Undo. Agents do not run commands.
 - **Something broke:** press the bug button. "Save diagnostics" makes a zip on your Mac to give to IT. Nothing is
   sent by itself.
 
@@ -44,7 +44,7 @@ they change anything.
 | Connected apps, such as mail or a CRM | Settings, Connections, then allow each agent |
 | The department server | Mercury mind, Enterprise |
 | Hover, which clicks and types in other apps | Settings, Hover |
-| Commands and file changes by an agent | Tick "Computer" for that agent |
+| Changing files on this Mac, with your approval each time | Tick "Change files on this Mac" for that agent |
 | Speech models for dictation and meetings | Downloaded only after you agree |
 | Notch and notification banners | Settings, Notch and Notifications |
 | Opening Mercury at login | Settings, Devices |

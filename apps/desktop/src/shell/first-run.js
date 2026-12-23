@@ -109,7 +109,7 @@ function thisComputer(){
     <div class="first-scroll">
     ${off('Hover','Clicks and types in other apps for you. Only you can turn it on, in Settings, Hover.')}
     ${off('Dictation','Listens only after you press the microphone in a chat, and asks before downloading a speech model.')}
-    ${computerOff?off('Computer commands','An agent gets them only if you tick Computer for it. Setup never does.'):''}</div>`
+    ${computerOff?off('Changing files','An agent changes files on this Mac only if you tick that for it, and asks you each time. Setup never ticks it.'):''}</div>`
 }
 function macAccess(){
   return `<p>Each one is optional. macOS asks only when you press its button, and you can go on without any.</p>

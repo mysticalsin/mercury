@@ -2,13 +2,14 @@
 //! anything that changes what happens. Refusals here hold in every mode.
 
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 
 use super::process::{Rules, Spec};
+use super::place::{LARGEST, Place};
 use super::{agent_folder, database};
 use crate::module::Exact;
 use crate::{Ctx, Entry, Error, Result, require, valid};
@@ -18,9 +19,16 @@ const SECRET: &str = "Mercury never lets an agent reach password stores, sign-in
 const DETACHED: &str = "Stop and quitting end the command and what it starts. A program that deliberately \
     detaches itself can keep running.";
 /// The most of a file that is read to tell whether it changed.
-const LARGEST: u64 = 1_000_000;
 const BROAD: &str = "Choose a project folder, not your home folder, one above it, a settings folder or a system folder.";
-const RUNS_ALONE: &str = "Mercury never writes to files that run on their own, such as Git hooks or editor settings.";
+const RUNS_ALONE: &str = "Mercury never writes to hidden files, Git data, shell profiles, editor settings or others \
+    that run on their own.";
+/// The only hidden names that may be changed. All others, `.git`, shell profiles and editor
+/// settings among them, are refused, known or not.
+const ORDINARY: [&str; 4] = [".gitignore", ".dockerignore", ".editorconfig", ".env.example"];
+/// Names without a dot that something runs or follows on its own.
+const ON_THEIR_OWN: [&str; 7] =
+    ["commondir", "launchagents", "launchdaemons", "bunfig.toml", "lefthook.yml", "sitecustomize.py", "usercustomize.py"];
+const ON_THEIR_OWN_KINDS: [&str; 4] = [".code-workspace", ".sublime-project", ".sublime-workspace", ".pth"];
 /// Names that run something the next time the person works in a project.
 const SELF_RUNNING: [&str; 9] =
     [".vscode", ".idea", ".devcontainer", ".zed", ".husky", ".githooks", ".claude", ".cursor", ".envrc"];
@@ -87,6 +95,16 @@ fn self_running(path: &Path) -> bool {
     let parts: Vec<String> = path.components().map(|p| p.as_os_str().to_string_lossy().to_lowercase()).collect();
     let cargo = parts.windows(2).any(|two| two[0] == ".cargo" && matches!(two[1].as_str(), "config" | "config.toml"));
     cargo || parts.iter().any(|part| part == ".git" || SELF_RUNNING.contains(&part.as_str()))
+}
+
+/// Whether changing this file could make something run without the person running it.
+fn runs_by_itself(path: &Path) -> bool {
+    path.components().any(|part| {
+        let name: String = part.as_os_str().to_string_lossy().chars().filter(|c| !hides(*c)).collect();
+        let name = name.to_lowercase();
+        let hidden = matches!(part, Component::Normal(_)) && name.starts_with('.') && !ORDINARY.contains(&name.as_str());
+        hidden || ON_THEIR_OWN.contains(&name.as_str()) || ON_THEIR_OWN_KINDS.iter().any(|kind| name.ends_with(kind))
+    })
 }
 
 /// What no agent may reach, and the one folder inside it that is the agent's own.
@@ -291,6 +309,8 @@ fn given<'a>(rest: &'a [String], flags: &str) -> Option<&'a String> {
     let mut rest = rest.iter();
     while let Some(argument) = rest.next() {
         match argument.strip_prefix('-') {
+            // A shell takes `+x` as a flag too, and runs what comes after it.
+            None if argument.starts_with('+') => return None,
             None => return Some(argument),
             Some("-") => return rest.next(),
             Some(letters) if !letters.is_empty() && letters.chars().all(|c| flags.contains(c)) => {}
@@ -369,7 +389,7 @@ impl Command {
         let script = script(&argv, &folder)?;
         let kept = variables(&env);
         // A script that is the program is known by its words, so saving it unchanged keeps the yes.
-        let file = (!script.as_ref().is_some_and(|s| s.path == program))
+        let file = script.as_ref().is_none_or(|s| s.path != program)
             .then(|| json!([place(&of), of.len(), changed.map(|at| at.as_nanos().to_string())]));
         let print = script.as_ref().map(|s| &s.print);
         let pin = hex(json!(["run", argv, folder, place(&here), program, real, file, print, kept]).to_string().as_bytes());
@@ -419,56 +439,30 @@ pub(super) struct Change {
     why: String,
 }
 
-/// What a file holds now. A link, a folder or a file with a second name is never written to.
-fn held(target: &Path) -> Result<Option<Vec<u8>>> {
-    match std::fs::symlink_metadata(target) {
-        Ok(of) => {
-            let plain = of.is_file() && !linked_twice(&of);
-            require(plain, 403, "This is a link or not a plain file, so Mercury does not write to it.")?;
-            contents(target).map(Some)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(Error::new(422, "The file can’t be read.")),
-    }
-}
-
-/// Writes beside the file and swaps the two, so that it is never half written. Refused when the
-/// file no longer holds `before`.
+/// Puts `bytes` where the file is, if it still holds `before`.
 fn put(target: &Path, bytes: &[u8], before: Option<&[u8]>) -> Result<()> {
-    let failed = |_| Error::new(500, "The file could not be written.");
-    let folder = target.parent().unwrap_or(Path::new("/"));
-    let mut draft = tempfile::NamedTempFile::new_in(folder).map_err(failed)?;
-    draft.write_all(bytes).map_err(failed)?;
-    let mode = match std::fs::metadata(target) {
-        Ok(of) => Some(of.permissions()),
-        #[cfg(unix)]
-        Err(_) => Some(std::os::unix::fs::PermissionsExt::from_mode(0o644)),
-        #[cfg(not(unix))]
-        Err(_) => None,
-    };
-    if let Some(mode) = mode {
-        draft.as_file().set_permissions(mode).map_err(failed)?;
-    }
-    require(held(target)?.as_deref() == before, 409, super::CHANGED)?;
-    let moved = match before {
-        None => draft.persist_noclobber(target),
-        Some(_) => draft.persist(target),
-    };
-    moved.map(drop).map_err(|_| Error::new(500, "The file could not be written."))
+    Place::of(target)?.put(bytes, before)
 }
 
-/// Puts back the words a change replaced, or takes away the file it made.
-pub(super) fn undo(target: &Path, copy: &str, after: &str) -> Result<()> {
+/// Puts back the words a change replaced, or takes away the file it made. Returns what was there.
+pub(super) fn undo(target: &Path, copy: &str, after: &str) -> Result<Vec<u8>> {
     const SINCE: &str = "The file was changed or moved since, so it was left as it is.";
-    let same_place = target.parent().is_some_and(|folder| folder.canonicalize().is_ok_and(|real| real == folder));
-    require(same_place, 409, SINCE)?;
-    let now = held(target)?;
-    require(now.as_deref().map(hex).as_deref() == Some(after), 409, SINCE)?;
+    let place = Place::of(target).map_err(|_| Error::new(409, SINCE))?;
+    let now = place.held()?.filter(|now| hex(now) == after);
+    let now = now.ok_or_else(|| Error::new(409, SINCE))?;
     if copy.is_empty() {
-        return std::fs::remove_file(target).map_err(|_| Error::new(500, "The file could not be removed."));
+        place.remove()?;
+    } else {
+        let old = std::fs::read(copy).map_err(|_| Error::new(409, "The old file is no longer there."))?;
+        place.put(&old, Some(&now))?;
     }
-    let old = std::fs::read(copy).map_err(|_| Error::new(409, "The old file is no longer there."))?;
-    put(target, &old, now.as_deref())
+    Ok(now)
+}
+
+/// Takes an undo back, when it could not be recorded.
+pub(super) fn redo(target: &Path, replaced: &[u8], copy: &str) -> Result<()> {
+    let old = if copy.is_empty() { None } else { std::fs::read(copy).ok() };
+    put(target, replaced, old.as_deref())
 }
 
 /// The lines that leave and the lines that come, with a little around them.
@@ -541,12 +535,13 @@ impl Change {
         require(!guard.refuses(&target), 403, SECRET)?;
         // The same rules as for a command that runs in the file's folder.
         guard.project(&folder)?;
-        require(under(&target, &guard.own) || !self_running(&target), 403, RUNS_ALONE)?;
-        let old = held(&target)?;
-        let here = std::fs::metadata(&folder).map_err(|_| Error::new(422, "The folder can’t be read."))?;
+        require(under(&target, &guard.own) || !runs_by_itself(&target), 403, RUNS_ALONE)?;
+        // Opened once, without following a link, and everything below is read through it.
+        let opened = Place::of(&target)?;
+        let old = opened.held()?;
         let after = hex(text.as_bytes());
         let before = old.as_deref().map(hex);
-        let pin = hex(json!(["file", target, place(&here), before, after]).to_string().as_bytes());
+        let pin = hex(json!(["file", target, opened.folder()?, before, after]).to_string().as_bytes());
         Ok(Self { target, pin, after, old, text, why })
     }
 
@@ -652,5 +647,42 @@ mod tests {
         let old = "1\n2\n3\n4\n5\n6\n7\n8\n";
         assert_eq!(differences(old, "1\n2\n3\n4\nfive\n6\n7\n8\n"), "  …\n  3\n  4\n- 5\n+ five\n  6\n  7\n");
         assert_eq!(differences("a", "a\n"), "- a  (no line break at the end)\n+ a\n");
+    }
+
+    /// The folder is swapped for a link after it was looked at, as a program on this Mac could do
+    /// between the check and the write.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_swapped_for_a_link_never_receives_the_write() {
+        for (before, depth) in [(Some("old"), "a"), (None, "a"), (Some("old"), "a/b")] {
+            let base = tempfile::tempdir().unwrap();
+            let base = base.path().canonicalize().unwrap();
+            let (project, elsewhere) = (base.join("project"), base.join("elsewhere"));
+            for root in [&project, &elsewhere] {
+                std::fs::create_dir_all(root.join(depth)).unwrap();
+                if let Some(text) = before {
+                    std::fs::write(root.join(depth).join("f"), text).unwrap();
+                }
+            }
+            let target = project.join(depth).join("f");
+            std::fs::rename(project.join("a"), project.join("was")).unwrap();
+            std::os::unix::fs::symlink(elsewhere.join("a"), project.join("a")).unwrap();
+            let done = put(&target, b"new", before.map(str::as_bytes));
+            assert!(done.is_err(), "{depth} {before:?}");
+            let there = std::fs::read_to_string(elsewhere.join(depth).join("f")).ok();
+            assert_eq!(there.as_deref(), before, "{depth}");
+            assert_eq!(std::fs::read_dir(elsewhere.join(depth)).unwrap().count(), usize::from(before.is_some()));
+        }
+    }
+
+    #[test]
+    fn a_plus_flag_hides_no_script_behind_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        for name in ["+x", "real.sh"] {
+            std::fs::write(folder.join(name), "echo").unwrap();
+        }
+        let argv = ["bash", "+x", "real.sh"].map(String::from);
+        assert!(script(&argv, &folder).unwrap().is_none());
     }
 }

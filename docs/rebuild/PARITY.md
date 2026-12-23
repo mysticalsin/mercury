@@ -54,14 +54,14 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | Question | #agents | Wait on question, answer from item, reopen, resume, attention count | done | agents.test.ts: "a question is answered on its card and counts as needing you"; tools.rs: a_question_is_answered_in_the_same_run; runs.rs: delegation_question_approval_edit_and_restart_leave_one_receipt |
 | Approval | #agents | Explain operation, show all before approval, No left, optional Edit, action right, explicit press only | done | agents.test.ts: "an approval puts No on the left...", "a long request is read to the end before it can be approved..." |
 | Revise | #agents | Feedback, edit, dismiss, Ctrl-Enter to approve, Escape to decline, fold to result | done | agents.test.ts: "a request can be replaced with other words...", "an approval puts No on the left...", "Command Return approves a focused request and Escape declines it" |
-| Allow | #agents | Scoped approval, persistent exceptions, list and revoke, risky writes always ask | code only |  |
+| Allow | #agents | Scoped approval, persistent exceptions, list and revoke, risky writes always ask | code only | Exceptions for commands are built but switched off: agents cannot run commands in this version |
 | Stop | #agents | Stop queued, active or waiting job, no late effects, failed and denied cases, retry linked to original | done | runs.rs: stop_denial_and_retry_never_leave_a_late_effect; tools.rs: a_stop_while_waiting_ends_the_run_for_good; queueing.rs: one_chat_accepts_a_long_queue_and_each_turn_can_be_stopped |
 | Receipt | #agents | Open steps, provenance and durable result from Handled, chat or file | code only |  |
 | Recovery | #agents | Restart during work, no duplicate effect, retain prompt, failure and retry | done | models.rs: a_restart_during_a_call_asks_for_a_retry_instead_of_repeating_it; folder_output.rs: a_restart_during_the_write_is_never_replayed |
 | Rail | #agents | Header left/right toggles, strip, active marker, close X, resizing, narrow takeover, right strip remains | code only |  |
 | AboutAgent | #agents/agent | Face, right now, how it works, owner, settings | partly | no "right now" section |
 | Browser | #agents/browser | Address, back, forward, reload, empty, location, clear, take over, hand back, sign-in failure | partly | no website sign-in, so no sign-in failure state |
-| Computer | #agents/computer | Screen, Use this Mac off, folder, quota, awake, sleep, take over and hand back, terminal | partly | no screen view, Use this Mac switch, quota, awake, sleep, take over or terminal in this panel |
+| Computer | #agents/computer | Screen, Use this Mac off, folder, quota, awake, sleep, take over and hand back, terminal | partly | no screen view, Use this Mac switch, quota, awake, sleep, take over or terminal in this panel. Agents cannot run commands in this version; they can change files after approval |
 | Files | #agents/files | Show in Finder, empty state, kind chips, newest first, next, previous and Escape | partly | no Show in Finder |
 | Drafts | #agents/drafts | Draft list, one by one, whole draft, edit, dismiss, sending and unconfirmed states | partly | nothing is sent, so no sending or unconfirmed states |
 | Side | #agents/side | Bubble icon, independent side conversations, promote, sync with floating and full chat | code only |  |

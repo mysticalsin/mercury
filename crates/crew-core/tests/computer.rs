@@ -28,10 +28,11 @@ impl Desk {
     }
 
     fn with(permission: &str, config: Config) -> Self {
-        let c = Crew::with(config);
+        // Only tests switch commands on.
+        let c = Crew::with(Config { commands: true, ..config });
         let fields = json!({"model": FIXTURE, "permission": permission, "tools": ["Computer", "Attachments", "Delegation"]});
         c.change(&c.lead, fields);
-        let desk = Self { c, project: tempfile::tempdir().unwrap() };
+        let desk = Self { c, project: tempfile::Builder::new().prefix("mercury-project-").tempdir().unwrap() };
         desk.script("build.sh", "echo built \"$@\" >> ran.txt");
         desk
     }
@@ -783,4 +784,144 @@ fn a_name_cannot_write_a_line_of_its_own_on_the_card() {
     assert_eq!(shown.lines().filter(|line| line.starts_with("Where: ")).count(), 1, "{shown}");
     assert!(shown.contains("\\u{a}") && shown.contains("\\u{2028}") && shown.contains("\\u{61c}"), "{shown}");
     assert!(!shown.contains('\u{2028}') && !shown.contains('\u{61c}'));
+}
+
+/// Mercury as it ships, opened on the same workspace: commands are off.
+fn shipped(d: &mut Desk) {
+    d.c.worker.stop();
+    let config = Config { user: OWNER.into(), ..Config::default() };
+    *config.models.write().unwrap() = vec!["Local tools".into(), FIXTURE.into()];
+    d.c.store = crew_core::Store::open(d.c.dir.path().join("w.sqlite"), Arc::new(config)).unwrap();
+    d.c.restart();
+}
+
+const NONE_HERE: &str = "does not run commands";
+const NOT_THERE: &str = "There is no tool named \"run_command\"";
+
+fn offered(d: &Desk) -> Vec<String> {
+    let requests = d.c.script.requests.lock().unwrap();
+    requests.last().unwrap().tools.iter().map(|tool| tool.name.clone()).collect()
+}
+
+#[test]
+fn with_the_switch_off_no_agent_is_offered_commands_whatever_the_policy_says() {
+    assert!(!Config::default().commands);
+    let mut d = Desk::new("Just do it");
+    shipped(&mut d);
+    let job = d.ask(d.command(&["./build.sh"]));
+    assert_eq!((job.text("status"), d.ran()), ("completed", 0), "{}", d.told());
+    let tools = offered(&d);
+    assert!(tools.contains(&"change_file".to_string()) && !tools.contains(&"run_command".to_string()), "{tools:?}");
+    assert!(d.told().contains(NOT_THERE), "{}", d.told());
+    assert!(d.c.items("command").is_empty());
+}
+
+#[test]
+fn a_yes_kept_from_before_runs_nothing_with_the_switch_off() {
+    // A card still waiting.
+    let mut d = Desk::new("Just do it");
+    let job = d.ask(d.command(&["./build.sh"]));
+    shipped(&mut d);
+    for choice in ["approve", "chat", "always"] {
+        let refused = d.respond(&job, choice).unwrap_err();
+        assert!(refused.message.contains(NONE_HERE), "{choice}: {}", refused.message);
+    }
+    d.respond(&job, "deny").unwrap();
+
+    // Approved and still within its seconds when the switch went off.
+    let mut d = Desk::new("Ask me first");
+    let job = d.ask(d.command(&["./build.sh"]));
+    d.respond(&job, "approve").unwrap();
+    shipped(&mut d);
+    d.let_go(&job);
+    let done = d.wait(&job);
+    assert_eq!((done.text("status"), d.ran()), ("failed", 0), "{}", done.text("result"));
+    assert!(done.text("result").contains(NONE_HERE), "{}", done.text("result"));
+    assert!(d.c.items("command").is_empty());
+}
+
+#[test]
+fn a_saved_rule_or_chat_permission_runs_nothing_with_the_switch_off() {
+    for choice in ["always", "chat"] {
+        let mut d = Desk::new("Just do it");
+        let job = d.ask(d.command(&["./build.sh"]));
+        d.approve(&job, choice);
+        assert_eq!((d.ran(), d.c.items("allowance").len()), (1, 1), "{choice}");
+        shipped(&mut d);
+        let job = d.ask(d.command(&["./build.sh"]));
+        assert_eq!((job.text("status"), d.ran()), ("completed", 1), "{choice}: {}", d.told());
+        assert!(d.told().contains(NOT_THERE), "{}", d.told());
+        assert_eq!(d.c.items("command").len(), 1);
+    }
+}
+
+/// Nothing that ships may turn the switch on. Only test files and test modules do.
+#[test]
+fn nothing_that_ships_turns_commands_on() {
+    fn walk(folder: &Path, found: &mut Vec<String>) {
+        for entry in fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                let text = fs::read_to_string(&path).unwrap();
+                let shipped = text.split("#[cfg(test)]").next().unwrap();
+                let on = ["commands: true", ".commands = true", "commands: self.", "commands: std::env"];
+                if on.iter().any(|on| shipped.contains(on)) {
+                    found.push(path.display().to_string());
+                }
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut found = Vec::new();
+    for source in ["crates/crew-core/src", "crates/local-brain-server/src", "apps/desktop/src-tauri/src"] {
+        walk(&root.join(source), &mut found);
+    }
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn a_change_whose_record_cannot_be_saved_is_put_back() {
+    let d = Desk::new("Ask me first");
+    let notes = d.folder().join("notes.txt");
+    fs::write(&notes, "old").unwrap();
+    d.c.sql("CREATE TRIGGER no_row BEFORE INSERT ON entries WHEN NEW.kind='change' BEGIN SELECT RAISE(ABORT,'no'); END", []);
+    for path in [notes.clone(), d.folder().join("new.txt")] {
+        let job = d.ask(("change_file", json!({"path": path, "text": "new", "why": "To test"})));
+        d.approve(&job, "approve");
+    }
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "old", "{}", d.told());
+    assert!(!d.folder().join("new.txt").exists());
+    assert!(d.c.items("change").is_empty());
+
+    // The same for an undo: with its row unsaved, the change stays.
+    d.c.sql("DROP TRIGGER no_row", []);
+    let job = d.ask(("change_file", json!({"path": notes, "text": "new", "why": "To test"})));
+    d.approve(&job, "approve");
+    d.c.sql("CREATE TRIGGER no_undo BEFORE UPDATE ON entries WHEN OLD.kind='change' BEGIN SELECT RAISE(ABORT,'no'); END", []);
+    let id = d.c.items("change")[0].id.clone();
+    assert!(d.c.act("change.undo", json!({"id": id})).is_err());
+    assert_eq!(fs::read_to_string(&notes).unwrap(), "new");
+}
+
+#[test]
+fn hidden_files_git_data_and_what_runs_by_itself_are_never_changed() {
+    let d = Desk::new("Ask me first");
+    for folder in [".git", "sub/.git", "LaunchAgents", ".config"] {
+        fs::create_dir_all(d.folder().join(folder)).unwrap();
+    }
+    for name in [
+        ".git/commondir", "sub/.git/config", "commondir", ".zshrc", ".zprofile", ".bash_profile", ".profile",
+        "LaunchAgents/a.plist", ".config/x", ".npmrc", ".yarnrc.yml", ".pnpmfile.cjs", ".mcp.json", ".vimrc",
+        ".gitattributes", ".lldbinit", "a.code-workspace", "bunfig.toml", "lefthook.yml", "sitecustomize.py", "x.pth",
+    ] {
+        let path = d.folder().join(name);
+        let job = d.ask(("change_file", json!({"path": path, "text": "x", "why": "To test"})));
+        assert_eq!(job.text("status"), "completed", "{name}: a card was shown");
+        assert!(d.told().contains("never"), "{name}: {}", d.told());
+        assert!(!path.exists(), "{name}");
+    }
+    let job = d.ask(("change_file", json!({"path": d.folder().join(".gitignore"), "text": "x", "why": "To test"})));
+    assert!(waits(&job), "an ignore file is ordinary: {}", d.told());
 }

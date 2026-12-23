@@ -182,8 +182,8 @@ on('request-permission',key=>{
   const j=current(key)
   if(!j)return
   dialog('What’s allowed in this chat',`<p>${h(j.agentName)} · ${h(j.permission)} · ${h(j.location)}</p>
-    <p>Each action waits for its own decision, unless you chose Allow in this chat or Always for a script. Nothing here gives a lasting permission to send or delete.</p>
-    <small>Current agent tools</small><p>${h(get(j.agent)?.tools.join(', ')||'None')}</p>
+    <p>Each action waits for its own decision. Nothing here gives a lasting permission to send or delete.</p>
+    <small>Current agent tools</small><p>${h(get(j.agent)?.tools.map(t=>t==='Computer'?'Change files on this Mac':t).join(', ')||'None')}</p>
     ${button('Manage automatic saves','go','settings/privacy','btn')}`,{form:false})
 })
 on('request-redirect',(key,el)=>{

@@ -21,14 +21,12 @@ change applies without a restart.
 | `allowPrograms` | boolean | `false` stops connected programs (MCP programs). |
 | `allowHover` | boolean | `false` switches Hover (screen control) off. |
 | `allowDictation` | boolean | `false` stops dictation, transcription and meeting recording. |
-| `allowCommands` | boolean | `false` stops agents running commands. File changes follow `allowedFolders`. |
-| `allowedFolders` | list | Full paths. Agents run commands, change files and read connected folders only inside them, and in their own folder. |
+| `allowCommands` | boolean | No effect in this version: agents cannot run commands, whatever this says. Kept so a policy stays valid. |
+| `allowedFolders` | list | Full paths. Agents change files and read connected folders only inside them, and in their own folder. |
 | `enterpriseServer` | text | The one company server people can sign in to, starting with `https://`. |
 
 ## What "on-device only" does not cover
 
-- A command on the Mac can still reach services on the same Mac. A local proxy or a local model
-  server that itself sends data on is outside Mercury's control.
+- A local proxy or a local model server on the same Mac that itself sends data on is outside Mercury's control.
 - Links a person opens go to their own browser.
 - A folder that another program syncs (iCloud, OneDrive) is synced by that program.
-- A command already running when the setting is switched on keeps its network access until it ends.
