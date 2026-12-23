@@ -49,8 +49,9 @@ describe("AI tools with a key", () => {
     const connect = await screen.findByRole("dialog", { name: "Connect Claude Code" });
     expect(sent[0]).toEqual({ method: "POST", path: "/api/connect/clients", body: { name: "Claude Code", program: "claude-code", access: "read", notes: true, brain: workspace } });
     expect(within(connect).getByLabelText("Steps").textContent).toBe(
-      'claude mcp add --transport http mercury http://127.0.0.1:47200/mcp --header "Authorization: Bearer mrc_secret"',
+      'claude mcp add --scope user --transport http mercury http://127.0.0.1:47200/mcp --header "Authorization: Bearer mrc_secret"',
     );
+    expect(connect.textContent).toContain("claude mcp remove --scope user mercury");
     fireEvent.click(within(connect).getByRole("button", { name: /Copy the key/ }));
     expect(copied).toHaveBeenCalledWith("mrc_secret");
     fireEvent.click(within(connect).getByRole("button", { name: "Done" }));
@@ -72,6 +73,16 @@ describe("AI tools with a key", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove Cursor" }));
     await waitFor(() => expect(screen.queryByRole("list")).toBeNull());
     expect(sent).toEqual([{ method: "DELETE", path: "/api/connect/clients/k1", body: null }]);
+  });
+
+  it("says that Claude Desktop only reads the Company Brain, whatever access it has", async () => {
+    keys = [{ id: "k1", kind: "claude-desktop", name: "Desk", access: "append", notes: true, brain: { workspace } }];
+    show();
+    expect((await screen.findByRole("list")).textContent).toContain("Company Brain (Studio), read only");
+    fireEvent.click(screen.getByRole("button", { name: "Change Desk" }));
+    expect(screen.getByRole("dialog").textContent).toContain("Claude Desktop can only read the Company Brain");
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("region", { name: "AI tools with a key" }).textContent).toContain("Claude Desktop cannot do this");
   });
 
   it("copies the request for a summary and says that web services cannot connect", async () => {

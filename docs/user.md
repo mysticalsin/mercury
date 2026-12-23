@@ -57,7 +57,9 @@ knows. Under Mercury mind, Connections, AI apps, press "Add a tool".
 - A summary, agent or skill from a tool waits in Needs you. Nothing is kept, hired or switched on until you do it.
 - A forgotten Brain note is switched off, not erased. Enable its source in the Brain to bring it back. Uploads and
   synced copies are never changed.
-- Claude Desktop is connected by starting Mercury's own program. That way it reads the company Brain only.
+- Claude Desktop, and any tool set up with one click, is connected by starting Mercury's own program. That way it
+  only reads the company Brain: it cannot write to it, save a page or a summary, or send an agent or a skill,
+  whatever its access. Can add and Can change still count for your notes.
 - Web services such as ChatGPT or Claude in a browser cannot reach this Mac, so they cannot be connected.
 - At most 10 keys, and 120 requests a minute for each.
 

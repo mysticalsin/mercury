@@ -37,8 +37,8 @@ function steps(made: Made, url: string): { how: string; text: string } {
   switch (made.program) {
     case "claude-code":
       return {
-        how: "Run this in Terminal, then start Claude Code again.",
-        text: `claude mcp add --transport http mercury ${url} --header "Authorization: Bearer ${made.token}"`,
+        how: "Run this in Terminal, then start Claude Code again. If it says mercury already exists, run claude mcp remove --scope user mercury first.",
+        text: `claude mcp add --scope user --transport http mercury ${url} --header "Authorization: Bearer ${made.token}"`,
       };
     case "claude-desktop":
       return {
@@ -200,7 +200,8 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
                 <strong style={{ fontSize: 13 }}>{key.name}</strong> <span className="chip">{ACCESS[key.access]}</span>
                 <div style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
                   {covers(key)}
-                  {key.brain && workspaceName(key.brain.workspace) ? ` (${workspaceName(key.brain.workspace)})` : ""} ·{" "}
+                  {key.brain && workspaceName(key.brain.workspace) ? ` (${workspaceName(key.brain.workspace)})` : ""}
+                  {key.brain && key.kind === "claude-desktop" ? ", read only" : ""} ·{" "}
                   {lastUsed(key)}
                 </div>
                 <div style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
@@ -213,7 +214,7 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
                   className="btn ghost sm"
                   aria-label={`Change ${key.name}`}
                   onClick={() =>
-                    setDraft({ id: key.id, program: "other", name: key.name, access: key.access, notes: key.notes, brain: key.brain?.workspace ?? "" })
+                    setDraft({ id: key.id, program: key.kind as Program, name: key.name, access: key.access, notes: key.notes, brain: key.brain?.workspace ?? "" })
                   }
                 >
                   Change
@@ -231,8 +232,8 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
           {copied === "request" ? <Check size={12} /> : <Copy size={12} />} Copy a request for the other assistant
         </button>
         <p style={{ margin: "6px 0 0", fontSize: 11.5, color: "var(--ink-muted)" }}>
-          It asks a tool that covers the Company Brain and has Can add to summarise your conversation. The summary waits in
-          Needs you until you have read it.
+          It asks a tool that covers the Company Brain and has Can add to summarise your conversation. Claude Desktop cannot
+          do this, and nor can a tool set up with one click. The summary waits in Needs you until you have read it.
         </p>
       </div>
 
@@ -296,8 +297,10 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
             ) : null}
             {draft.brain ? (
               <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
-                The tool reads what the whole workspace shares, never anyone's private items. Only an owner or admin's tool
-                with Can change writes to it.
+                The tool reads what the whole workspace shares, never anyone's private items.{" "}
+                {draft.program === "claude-desktop"
+                  ? "Claude Desktop can only read the Company Brain. Can add and Can change count for your notes."
+                  : `Only an owner or admin's tool with Can change writes to it.${draft.id ? " A tool set up with one click only reads it." : ""}`}
               </p>
             ) : null}
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
