@@ -13,10 +13,14 @@ shares them.
 The setting is under Mercury's mind, Connections, Models. It is **on** for a new installation. An organisation can
 hold it on with `onDeviceOnly` ([admin.md](admin.md)), and then nothing below is asked: it is refused.
 
+It counts as off only when the notes folder and this Mac both remember that the person allowed cloud models. After
+this version is first opened, or when a folder is opened that says so without a yes on this Mac, Mercury asks once.
+Until there is an answer the setting is on.
+
 | While it is on | |
 |---|---|
 | Stopped | Models that are not on this Mac, including Ollama's cloud models and the command line programs Claude Code, Codex, Gemini CLI and OpenCode; connected apps, tool servers and programs under Settings, Connections; account sign-ins and syncs; websites read by agents, `/browse` and schedules; agent browser windows, which are also closed when it is switched on; on a Mac, the network of commands that start afterwards |
-| Asked first, once for each address | What a person does by hand: reading, refreshing or checking a page, downloading a speech or search model, contacting the company server |
+| Asked first, once for each address | What a person does by hand: reading, refreshing or checking a page, downloading a speech or search model (the file may come from the publisher's delivery servers, which the same yes covers), contacting the company server (before notes or meetings are sent, the question says how many and to which server) |
 | Not stopped | Links you open in your own browser; what a command or a local server on this Mac passes on by itself |
 
 ## How to block at the network

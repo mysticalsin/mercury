@@ -25,6 +25,9 @@ change applies without a restart.
 | `allowedFolders` | list | Full paths. Agents change files and read connected folders only inside them, and in their own folder. |
 | `enterpriseServer` | text | The one company server people can sign in to, starting with `https://`. |
 
+When the organisation does not hold it, the person's own setting counts as off only with their yes on that Mac. A
+notes folder handed out or synced with "cloud allowed" in it does not switch it off.
+
 ## What "on-device only" does not cover
 
 - A local proxy or a local model server on the same Mac that itself sends data on is outside Mercury's control.

@@ -109,6 +109,27 @@ pub fn on_device_only(vault: Option<&Path>) -> bool {
 /// [`on_device_only`]. `by_hand` is for what a person starts by hand: with their own setting on,
 /// they are asked once for exactly this address. The organisation's setting has no exception.
 pub fn outbound(vault: Option<&Path>, address: &str, by_hand: bool) -> Result<(), Refused> {
+    let question = format!("On-device only is on. This would contact {address}. Allow it this once?");
+    rule(vault, address, by_hand.then_some(question.as_str()))
+}
+
+/// [`outbound`] by hand, for a request whose question has to say more than the address.
+pub fn outbound_by_hand(vault: Option<&Path>, address: &str, question: &str) -> Result<(), Refused> {
+    rule(vault, address, Some(question))
+}
+
+/// [`outbound`] by hand for a download. Publishers hand their files out from other servers, and one
+/// yes covers the way there.
+pub fn download(vault: Option<&Path>, address: &str) -> Result<(), Refused> {
+    let question = format!(
+        "On-device only is on. This would download from {address}. The file may come from the publisher's \
+         delivery servers. Allow it this once?"
+    );
+    outbound_by_hand(vault, address, &question)
+}
+
+/// `question` is what a person who is there is asked. `None` when nobody started this by hand.
+fn rule(vault: Option<&Path>, address: &str, question: Option<&str>) -> Result<(), Refused> {
     if crate::approved::on_this_computer(address) || !on_device_only(vault) {
         return Ok(());
     }
@@ -125,11 +146,8 @@ pub fn outbound(vault: Option<&Path>, address: &str, by_hand: bool) -> Result<()
         );
         return Err(refused(why, None));
     }
-    if by_hand && HAND.try_with(|_| ()).is_ok() {
-        return confirmed(
-            address,
-            &format!("On-device only is on. This would contact {address}. Allow it this once?"),
-        );
+    if let Some(question) = question.filter(|_| HAND.try_with(|_| ()).is_ok()) {
+        return confirmed(address, question);
     }
     Err(refused(
         format!("On-device only is on, so nothing was sent to {host}. To allow it, {SWITCH}."),

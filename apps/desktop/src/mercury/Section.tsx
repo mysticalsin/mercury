@@ -94,6 +94,12 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
   useEffect(() => {
     void refresh();
   }, [refresh, page]);
+  // The question about cloud models is answered outside this section.
+  useEffect(() => {
+    const again = () => void refresh();
+    window.addEventListener("mercury-privacy-chosen", again);
+    return () => window.removeEventListener("mercury-privacy-chosen", again);
+  }, [refresh]);
 
   const go = (place: Place) => host.go(places[place]);
   const openNote = (id: string) => host.go(`notes/${ITEM}${encodeURIComponent(id)}`);

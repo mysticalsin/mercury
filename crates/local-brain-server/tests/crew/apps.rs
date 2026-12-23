@@ -7,7 +7,7 @@ use crew_core::apps::Hub;
 use reqwest::Method;
 use serde_json::{Value, json};
 use workspace_core::WorkspaceVault;
-use workspace_core::privacy::{PrivacySettings, load_privacy_settings, save_privacy_settings};
+use workspace_core::privacy::{PrivacySettings, load_privacy_settings, remember_cloud_yes, save_privacy_settings};
 
 use crate::case::{Case, OTHER, OWNER, Server, config, refused};
 use crate::vendor::{Era, KEY, Vendor, browse};
@@ -190,6 +190,7 @@ async fn a_switch_to_an_on_device_only_vault_stops_programs_and_refuses_calls() 
     let open = WorkspaceVault::open_or_init(case.folder().join("open"), "Open").unwrap();
     let cloud = PrivacySettings { model_mode: "cloud_enabled".into(), ..load_privacy_settings(open.root()) };
     save_privacy_settings(open.root(), cloud).unwrap();
+    remember_cloud_yes(open.root(), true).unwrap();
     let strict = WorkspaceVault::open_or_init(case.folder().join("strict"), "Strict").unwrap();
     let notebook = Arc::new(RwLock::new(open.clone()));
     let wanted = Config { vault: Some(open.root().into()), notebook: Some(notebook.clone()), ..config(OWNER) };

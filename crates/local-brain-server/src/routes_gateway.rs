@@ -30,7 +30,7 @@ use crate::oauth::{
     OAuthProvider, SaveOAuthAppRequest, complete_oauth_callback, disconnect_oauth_provider, get_oauth_apps_summary, launch_system_browser,
     list_oauth_providers, render_callback_html, save_oauth_app_config, start_oauth_flow, update_oauth_connection_settings,
 };
-use crate::privacy::{PrivacySettings, load_privacy_settings, save_privacy_settings};
+use crate::privacy::{PrivacySettings, asks_again, load_privacy_settings, remember_cloud_yes, save_privacy_settings};
 use crate::reply::{Answer, Fault, Reply};
 
 pub fn gateway_router() -> Router<AppState> {
@@ -174,6 +174,7 @@ fn privacy_in_force(root: &std::path::Path) -> Value {
     }
     let mut shown = json!(settings);
     shown["managed"] = managed.into();
+    shown["askAgain"] = (!managed && asks_again(root)).into();
     shown
 }
 
@@ -193,11 +194,18 @@ async fn privacy(State(app): App) -> Answer {
 async fn set_privacy(State(app): App, Json(settings): Json<PrivacySettings>) -> Answer {
     app.work(move |v| {
         may_choose(v.root(), &settings.model_mode)?;
-        save_privacy_settings(v.root(), settings)?;
-        privacy_recorded(v.root());
+        choose(v.root(), settings)?;
         Ok(Json(json!({ "ok": true, "privacy": privacy_in_force(v.root()) })))
     })
     .await
+}
+
+/// Saves what the person chose here, in the folder and as their yes on this Mac.
+fn choose(root: &std::path::Path, settings: PrivacySettings) -> Result<(), Fault> {
+    let saved = save_privacy_settings(root, settings)?;
+    remember_cloud_yes(root, saved.model_mode == "cloud_enabled")?;
+    privacy_recorded(root);
+    Ok(())
 }
 
 /// Where models may run is a protection, so a change of it goes into the record of actions.
@@ -573,8 +581,7 @@ async fn complete_onboarding(State(app): App, body: Option<Json<Finished>>) -> A
         if let Some(mode) = mode.filter(|m| matches!(*m, "on_device_only" | "cloud_enabled")) {
             may_choose(v.root(), mode)?;
             let settings = PrivacySettings { model_mode: mode.into(), ..load_privacy_settings(v.root()) };
-            save_privacy_settings(v.root(), settings)?;
-            privacy_recorded(v.root());
+            choose(v.root(), settings)?;
         }
         Ok(Json(json!({ "ok": true, "onboarding": save_onboarding_state(v.root(), true, done.skipped, mode)? })))
     })

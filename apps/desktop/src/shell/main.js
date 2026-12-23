@@ -15,6 +15,7 @@ import {ask} from './native-windows.js'
 import {s,start} from './state.js'
 import {host,openWith,showCompanion} from './companion.js'
 import {guard} from './ui.js'
+import {askCloudAgain} from './cloud-again.js'
 import {shell,welcome,applyTheme} from './shell.js'
 import {chatPage} from './agents.js'
 
@@ -29,4 +30,4 @@ function render() {
   return shell((Object.hasOwn(pages,s.page)?pages[s.page]:chatPage)(),dock())
 }
 openWith(import.meta.url)
-start(render).then(guard(showCompanion))
+start(render).then(guard(showCompanion)).then(()=>{if(!host)return askCloudAgain()})

@@ -30,6 +30,8 @@ export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
     run(async () => {
       const { overview: next } = await client.switchVault(folder.trim());
       setFolder(next.workspace_path);
+      // This folder may need the person's yes for cloud models.
+      window.dispatchEvent(new Event("mercury-folder-opened"));
       return `Using the vault in ${next.workspace_path}`;
     }, "Couldn’t switch the folder.");
   const readAgain = () =>
