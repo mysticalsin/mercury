@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::privacy::load_privacy_settings;
+
 const CUSTOM_MCP_PATH: &str = ".rain/custom_mcp.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,9 +28,9 @@ pub struct RemoteMcpTool {
 struct StoredMcpServer {
     pub id: String,
     pub name: String,
-    /// Without its query, which may hold a token.
+    /// Without its query and long path steps, which may hold a token.
     pub url: String,
-    /// The whole address, sealed, when it has a query.
+    /// The whole address, sealed, when part of it is not written down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url_sealed: Option<String>,
     #[serde(default)]
@@ -79,17 +81,23 @@ async fn validate_mcp_url(raw: &str) -> Result<String, String> {
 /// Stands for a query that is not shown.
 const HIDDEN: &str = "?***";
 
-/// The address as it may be listed and written down.
-fn shown(url: &str) -> String {
-    match url.split_once(['?', '#']) {
-        Some((base, _)) if url.contains('?') => format!("{base}{HIDDEN}"),
-        Some((base, _)) => base.to_string(),
-        None => url.to_string(),
-    }
+/// The steps of the path that are long enough to be a key.
+fn path_keys(url: &str) -> impl Iterator<Item = &str> {
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    let after_host = path.split_once("://").map_or(path, |(_, rest)| rest);
+    after_host.split('/').skip(1).filter(|step| step.len() >= 20)
 }
 
-/// An error may quote the address or a part of its query, which may be a token.
+/// The address as it may be listed and written down.
+fn shown(url: &str) -> String {
+    let base = url.split(['?', '#']).next().unwrap_or_default();
+    let base = path_keys(url).fold(base.to_string(), |text, key| text.replace(key, "***"));
+    if url.contains('?') { format!("{base}{HIDDEN}") } else { base }
+}
+
+/// An error may quote the address or a part of it, which may be a token.
 fn without_query(message: String, url: &str) -> String {
+    let message = path_keys(url).fold(message, |text, key| text.replace(key, "***"));
     let Some((_, query)) = url.split_once('?').filter(|(_, query)| !query.is_empty()) else { return message };
     // Short values are words such as `true`, not tokens.
     let values = query.split('&').filter_map(|pair| pair.split_once('=')).map(|(_, value)| value);
@@ -103,7 +111,7 @@ fn alone() -> MutexGuard<'static, ()> {
 
 fn seal_url(vault_root: &Path, id: &str, url: &str) -> Result<Option<String>, String> {
     let account = format!("custom_mcp_{id}_url");
-    url.contains('?').then(|| crate::keychain::seal_bound(vault_root, &account, url, url)).transpose()
+    (shown(url) != url).then(|| crate::keychain::seal_bound(vault_root, &account, url, url)).transpose()
 }
 
 fn load_stored(vault_root: &Path) -> Result<Vec<StoredMcpServer>, String> {
@@ -121,7 +129,7 @@ fn hide_queries(vault_root: &Path) -> Result<Vec<StoredMcpServer>, String> {
     let mut list = load_stored(vault_root)?;
     let mut changed = false;
     for server in &mut list {
-        if server.url_sealed.is_none() && server.url.contains('?') && !server.url.ends_with(HIDDEN) {
+        if server.url_sealed.is_none() && shown(&server.url) != server.url {
             let Ok(sealed) = seal_url(vault_root, &server.id, &server.url) else { continue };
             server.url_sealed = sealed;
             // Cleaned while the address still has its query.
@@ -136,13 +144,34 @@ fn hide_queries(vault_root: &Path) -> Result<Vec<StoredMcpServer>, String> {
     Ok(list)
 }
 
-pub fn list_custom_mcp_servers(vault_root: &Path) -> Result<Vec<PublicMcpServer>, String> {
-    Ok(hide_queries(vault_root)?.iter().map(to_public).collect())
+/// A token or a sealed address proves its server was entered here. Without them the plain list
+/// would choose where tool arguments go.
+fn unapproved(vault_root: &Path, server: &StoredMcpServer) -> Option<String> {
+    let sealed = server.url_sealed.is_some() || server.bearer_token.as_deref().is_some_and(|t| !t.is_empty());
+    (!sealed && !guard::approved::is_approved(vault_root, &server.url)).then(|| {
+        format!(
+            "The address of {} was not entered on this computer. Remove it and add it again if you trust it.",
+            server.name
+        )
+    })
 }
 
-async fn connect(url: &str, token: Option<&str>) -> Result<Client, String> {
+pub fn list_custom_mcp_servers(vault_root: &Path) -> Result<Vec<PublicMcpServer>, String> {
+    let public = |server: &StoredMcpServer| {
+        let mut public = to_public(server);
+        if let Some(why) = unapproved(vault_root, server) {
+            public.status = format!("error: {why}");
+        }
+        public
+    };
+    Ok(hide_queries(vault_root)?.iter().map(public).collect())
+}
+
+async fn connect(vault_root: &Path, url: &str, token: Option<&str>) -> Result<Client, String> {
     let url = validate_mcp_url(url).await?;
-    let http = Http::new("Mercury", Limits::new(20, 4 * 1024 * 1024)).map_err(|e| e.to_string())?;
+    let mut http = Http::new("Mercury", Limits::new(20, 4 * 1024 * 1024)).map_err(|e| e.to_string())?;
+    let root = vault_root.to_path_buf();
+    http.on_device_only = Arc::new(move || load_privacy_settings(&root).model_mode != "cloud_enabled");
     let client = Client::remote(Arc::new(http), reqwest::Url::parse(&url).map_err(|e| e.to_string())?);
     if let Some(token) = token.map(str::trim).filter(|t| !t.is_empty()) {
         client.authorize(bearer(token).map_err(|e| e.to_string())?);
@@ -150,8 +179,12 @@ async fn connect(url: &str, token: Option<&str>) -> Result<Client, String> {
     Ok(client)
 }
 
-pub async fn probe_remote_tools(url: &str, bearer_token: Option<&str>) -> Result<Vec<RemoteMcpTool>, String> {
-    let client = connect(url, bearer_token).await?;
+pub async fn probe_remote_tools(
+    vault_root: &Path,
+    url: &str,
+    bearer_token: Option<&str>,
+) -> Result<Vec<RemoteMcpTool>, String> {
+    let client = connect(vault_root, url, bearer_token).await?;
     let tools = client.tools().await.map_err(|e| e.to_string());
     client.close().await;
     Ok(tools?.into_iter().map(|t| RemoteMcpTool { name: t.name, description: t.description }).collect())
@@ -168,12 +201,13 @@ pub async fn add_custom_mcp_server(
     let url = validate_mcp_url(&req.url).await?;
     // A damaged list is reported before anything is sealed or sent.
     load_stored(vault_root)?;
+    guard::approved::approve_address(vault_root, &url)?;
     let raw_token = req
         .bearer_token
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let (tools, status) = match probe_remote_tools(&url, raw_token.as_deref()).await {
+    let (tools, status) = match probe_remote_tools(vault_root, &url, raw_token.as_deref()).await {
         Ok(t) => (t, "connected".to_string()),
         Err(e) => (Vec::new(), without_query(format!("error: {e}"), &url)),
     };
@@ -226,19 +260,24 @@ pub async fn invoke_custom_mcp_tool(
         .into_iter()
         .find(|s| s.id == server_id)
         .ok_or_else(|| format!("Custom MCP server '{server_id}' not found."))?;
+    if let Some(why) = unapproved(vault_root, &server) {
+        return Err(why);
+    }
     // The list sits in the vault, so whoever can edit it must not choose where a token goes.
-    let open = |sealed: &str| {
-        crate::keychain::open_bound(vault_root, sealed, &server.url, &[])
+    let open = |field: String, sealed: &str| {
+        crate::keychain::open_bound(vault_root, &field, sealed, &server.url, &[])
             .map_err(|why| format!("{why} Remove {} and add it again.", server.name))
     };
-    let token = server.bearer_token.as_deref().filter(|s| !s.is_empty()).map(open).transpose()?;
+    let field = format!("custom_mcp_{}", server.id);
+    let token = server.bearer_token.as_deref().filter(|s| !s.is_empty());
+    let token = token.map(|sealed| open(field.clone(), sealed)).transpose()?;
     let url = match server.url_sealed.as_deref() {
-        Some(sealed) => Some(open(sealed)?).filter(|url| crate::keychain::same_origin(url, &server.url)).ok_or_else(
+        Some(sealed) => Some(open(format!("{field}_url"), sealed)?).filter(|url| crate::keychain::same_origin(url, &server.url)).ok_or_else(
             || format!("The address of {} was changed outside Mercury. Remove it and add it again.", server.name),
         )?,
         None => server.url.clone(),
     };
-    let client = connect(&url, token.as_deref()).await.map_err(|e| without_query(e, &url))?;
+    let client = connect(vault_root, &url, token.as_deref()).await.map_err(|e| without_query(e, &url))?;
     let reply = async {
         let tools = client.tools().await.map_err(|e| e.to_string())?;
         let tool = tools.iter().find(|t| t.name == tool_name).ok_or_else(|| format!("{} has no tool named {tool_name}.", server.name))?;

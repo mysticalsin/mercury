@@ -94,10 +94,20 @@ pub fn original(ctx: &Ctx, p: Pins) -> Result<(Entry, Vec<u8>)> {
 /// Strips metadata, applies orientation and puts transparent text on white. Only this re-encoded
 /// PNG of a bounded size reaches the reading program.
 fn readable_image(raw: &[u8]) -> Result<(Vec<u8>, bool)> {
+    let gif = "Text can’t be read from GIF pictures. Add a description, or a PNG or JPEG copy.";
+    let (white, animated) = flat(raw, 2400, gif)?;
+    let mut png = Cursor::new(Vec::new());
+    white.write_to(&mut png, ImageFormat::Png).map_err(|_| Error::new(422, UNREADABLE))?;
+    Ok((png.into_inner(), animated))
+}
+
+/// A picture without its metadata, turned upright, on white and no longer than `longest` pixels a
+/// side. Also tells whether it was animated, of which only the first frame remains.
+pub(crate) fn flat(raw: &[u8], longest: u32, gif: &str) -> Result<(RgbImage, bool)> {
     let unreadable = |_| Error::new(422, UNREADABLE);
     let open = || ImageReader::new(Cursor::new(raw)).with_guessed_format().map_err(|_| Error::new(422, UNREADABLE));
     let format = open()?.format();
-    valid(format != Some(ImageFormat::Gif), "Text can’t be read from GIF pictures. Add a description, or a PNG or JPEG copy.")?;
+    valid(format != Some(ImageFormat::Gif), gif)?;
     let supported = matches!(format, Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP));
     valid(supported, UNREADABLE)?;
     let animated = match format {
@@ -110,8 +120,8 @@ fn readable_image(raw: &[u8]) -> Result<(Vec<u8>, bool)> {
     valid(u64::from(width) * u64::from(height) <= 32_000_000, "Use a smaller image.")?;
     let turn = decoder.orientation().map_err(unreadable)?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(unreadable)?;
-    if width > 2400 || height > 2400 {
-        image = image.thumbnail(2400, 2400);
+    if width > longest || height > longest {
+        image = image.thumbnail(longest, longest);
     }
     image.apply_orientation(turn);
     let pixels = image.to_rgba8();
@@ -120,9 +130,7 @@ fn readable_image(raw: &[u8]) -> Result<(Vec<u8>, bool)> {
         let over = |c: u8| ((u16::from(c) * u16::from(a) + 255 * (255 - u16::from(a)) + 127) / 255) as u8;
         Rgb([over(r), over(g), over(b)])
     });
-    let mut png = Cursor::new(Vec::new());
-    white.write_to(&mut png, ImageFormat::Png).map_err(unreadable)?;
-    Ok((png.into_inner(), animated))
+    Ok((white, animated))
 }
 
 /// A Mac app starts with a short PATH that misses where package managers install.

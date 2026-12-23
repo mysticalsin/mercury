@@ -39,6 +39,7 @@ pub struct Script {
     pub replies: Mutex<VecDeque<Reply>>,
     pub requests: Mutex<Vec<ChatRequest>>,
     pub without_tools: AtomicBool,
+    pub blind: AtomicBool,
 }
 
 pub fn turn(text: &str) -> Turn {
@@ -56,6 +57,9 @@ impl Provider for Script {
     }
     fn on_device(&self) -> bool {
         true
+    }
+    async fn can_see(&self, _: &str) -> std::result::Result<bool, EngineError> {
+        Ok(!self.blind.load(Ordering::Relaxed))
     }
     async fn can_use_tools(&self, _: &str) -> std::result::Result<bool, EngineError> {
         Ok(!self.without_tools.load(Ordering::Relaxed))

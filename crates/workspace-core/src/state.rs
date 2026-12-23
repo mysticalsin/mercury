@@ -12,6 +12,11 @@ pub fn base_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("MERCURY_STATE_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);
     }
+    everyday_dir()
+}
+
+/// The folder of the copy of Mercury a person uses, whatever `MERCURY_STATE_DIR` says.
+pub fn everyday_dir() -> PathBuf {
     directories::BaseDirs::new()
         .map(|d| d.data_dir().join("dev.rain.mercury"))
         .unwrap_or_else(|| PathBuf::from(".mercury"))
@@ -53,8 +58,26 @@ fn real(path: &Path) -> PathBuf {
 
 /// The folder for one vault's machine-local state.
 pub fn dir_for(vault: &Path) -> PathBuf {
-    let real = real(vault);
-    base_dir().join("Vaults").join(version_of(real.to_string_lossy().as_bytes()))
+    base_dir().join("Vaults").join(mark(vault))
+}
+
+fn mark(vault: &Path) -> String {
+    version_of(real(vault).to_string_lossy().as_bytes())
+}
+
+/// Whether this computer has kept state for no vault but `vault`.
+pub fn only_vault(vault: &Path) -> bool {
+    only_in(&base_dir(), vault)
+}
+
+fn only_in(base: &Path, vault: &Path) -> bool {
+    match fs::read_dir(base.join("Vaults")) {
+        Ok(entries) => {
+            let own = mark(vault);
+            entries.flatten().all(|entry| entry.file_name() == own.as_str())
+        }
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Creates the folder and moves state that earlier versions kept inside the vault.
@@ -98,6 +121,18 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_computer_that_opened_one_vault_knows_whose_the_old_items_are() {
+        let (base, a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        assert!(only_in(base.path(), a.path()));
+        let opened = |vault: &Path| fs::create_dir_all(base.path().join("Vaults").join(mark(vault))).unwrap();
+        opened(a.path());
+        assert!(only_in(base.path(), a.path()));
+        assert!(!only_in(base.path(), b.path()));
+        opened(b.path());
+        assert!(!only_in(base.path(), a.path()));
+    }
 
     #[test]
     fn old_state_moves_out_of_the_vault_once() {

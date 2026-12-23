@@ -129,7 +129,7 @@ fn stop_cancels_the_call_and_discards_a_late_reply() {
     std::thread::sleep(Duration::from_millis(50));
     c.tick();
     let stopped = c.get(&job);
-    assert_eq!((stopped.text("status"), stopped.text("result")), ("cancelled", "Stopped by you."));
+    assert_eq!((stopped.text("status"), stopped.text("result")), ("cancelled", "Partial\n\nStopped by you."));
     assert_eq!(deltas(&mut events, &job.id).0, "Partial");
     let flag = Arc::new(tokio::sync::Notify::new());
     next(&c, Reply::Late(flag.clone()));
@@ -149,7 +149,7 @@ fn a_restart_during_a_call_asks_for_a_retry_instead_of_repeating_it() {
     c.restart();
     let job = c.settle(&job);
     assert_eq!(job.text("status"), "failed");
-    assert_eq!(job.text("result"), "The model connection was interrupted by restart. Review and retry.");
+    assert_eq!(job.text("result"), "Partial\n\nThe model connection was interrupted by restart. Review and retry.");
     assert_eq!(c.script.requests.lock().unwrap().len(), 1);
     next(&c, Reply::Text("Hello again"));
     let retry = c.settle(&c.entry(c.act("job.retry", json!({"id": job.id}))));
@@ -165,10 +165,15 @@ fn closing_the_app_during_a_call_leaves_the_job_for_the_next_start() {
     std::thread::sleep(Duration::from_millis(50));
     // The dispatcher may be in the middle of a tick when it is told to stop.
     c.tick();
-    assert_eq!(c.get(&job), job);
+    // The words so far may have been written down meanwhile; nothing else moves.
+    let mut left = c.get(&job);
+    left.remove("partial");
+    let mut job = job;
+    job.remove("partial");
+    assert_eq!(left, job);
     c.restart();
     let failed = c.settle(&job);
-    assert_eq!(failed.text("result"), "The model connection was interrupted by restart. Review and retry.");
+    assert_eq!(failed.text("result"), "Partial\n\nThe model connection was interrupted by restart. Review and retry.");
 }
 
 #[test]
@@ -330,4 +335,96 @@ fn only_one_process_dispatches_a_database() {
     lock.try_lock().unwrap();
     c.worker.tick(now()).unwrap();
     assert_eq!(c.get(&left).text("status"), "running");
+}
+
+#[test]
+fn stop_keeps_what_the_model_had_written_and_retry_works() {
+    let c = connected();
+    next(&c, Reply::Hang);
+    let job = c.asked(&c.send("Tell me a story"));
+    let stopped = c.entry(c.act("job.stop", rev(&job, json!({}))));
+    assert_eq!((stopped.text("status"), stopped.text("result")), ("cancelled", "Partial\n\nStopped by you."));
+    assert!(stopped.has("stopped"));
+    assert_eq!(c.advance(&stopped).text("result"), "Partial\n\nStopped by you.");
+    let again = c.settle(&c.entry(c.act("job.retry", json!({"id": job.id}))));
+    assert_eq!(again.text("result"), "Test fixture answer");
+    assert!(!again.has("stopped") && !again.has("partial"));
+}
+
+#[test]
+fn a_crash_keeps_the_words_that_had_arrived() {
+    let mut c = connected();
+    next(&c, Reply::Hang);
+    let job = c.asked(&c.send("Tell me a story"));
+    let limit = Instant::now() + Duration::from_secs(5);
+    while c.get(&job).text("partial") != "Partial" {
+        assert!(Instant::now() < limit, "the words were not kept");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    c.restart();
+    c.store.config.partial.lock().unwrap().clear();
+    let failed = c.settle(&job);
+    assert_eq!(failed.text("status"), "failed");
+    assert!(failed.text("result").starts_with("Partial\n\n"), "{}", failed.text("result"));
+}
+
+#[test]
+fn no_tool_runs_after_stop() {
+    let c = connected();
+    let flag = Arc::new(tokio::sync::Notify::new());
+    next(&c, Reply::Late(flag.clone()));
+    let job = c.asked(&c.send("Save a memory"));
+    c.act("job.stop", rev(&job, json!({}))).unwrap();
+    flag.notify_one();
+    let job = c.advance(&job);
+    assert_eq!((job.text("status"), job.text("result")), ("cancelled", "Stopped by you."));
+    assert_eq!(c.script.requests.lock().unwrap().len(), 1);
+}
+
+fn picture(c: &Crew, name: &str) -> Entry {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(3000, 20, image::Rgb([200, 30, 30])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png = png.into_inner();
+    let edit = |ctx: &crew_core::Ctx| {
+        let details = crew_core::extract::inspect(name, &png, crew_core::extract::Purpose::Chat)?;
+        crew_core::library::store_upload(ctx, &crew_core::library::Audience { scope: "private".into(), ..Default::default() }, name, &png, &details, serde_json::Value::Null)
+    };
+    c.store.edit(&c.wid, OWNER, edit).unwrap()
+}
+
+fn pictures(c: &Crew) -> Vec<(String, usize)> {
+    let requests = c.script.requests.lock().unwrap();
+    let blocks = requests.last().unwrap().messages.iter().flat_map(|m| &m.blocks);
+    let images = blocks.filter_map(|b| match b {
+        Block::Image { media_type, data } => Some((media_type.clone(), data.len())),
+        _ => None,
+    });
+    images.collect()
+}
+
+#[test]
+fn an_attached_picture_reaches_a_model_that_can_see() {
+    let c = connected();
+    let file = picture(&c, "chart.png");
+    let job = c.settle(&c.send_with("What is in this picture?", json!({"attachments": [file.id]})));
+    assert_eq!(job.text("status"), "completed", "{}", job.text("result"));
+    let sent = pictures(&c);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].0 == "image/jpeg" && sent[0].1 > 100, "{sent:?}");
+}
+
+#[test]
+fn a_model_that_cannot_see_is_told_so_before_anything_is_sent() {
+    let c = connected();
+    c.script.blind.store(true, std::sync::atomic::Ordering::Relaxed);
+    let file = picture(&c, "chart.png");
+    let job = c.settle(&c.send_with("What is in this picture?", json!({"attachments": [file.id]})));
+    assert_eq!(job.text("status"), "failed");
+    assert!(job.text("result").contains("cannot see pictures"), "{}", job.text("result"));
+    assert!(c.script.requests.lock().unwrap().is_empty());
+
+    // The other commands read text only, and say so.
+    let job = c.settle(&c.send_with("/summary", json!({"attachments": [file.id]})));
+    assert_eq!(job.text("status"), "failed");
+    assert!(job.text("result").contains("picture"), "{}", job.text("result"));
 }

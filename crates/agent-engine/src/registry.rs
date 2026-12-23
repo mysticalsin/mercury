@@ -118,6 +118,8 @@ pub struct ProviderView {
     pub has_key: bool,
     pub needs_key: bool,
     pub on_device: bool,
+    /// False for an address that came with the vault and was not entered on this computer.
+    pub approved: bool,
 }
 
 /// A new provider, or changes to the one with this `id`. It holds a key as typed, so it cannot be
@@ -132,6 +134,8 @@ pub struct ProviderInput {
     pub enabled: Option<bool>,
     /// An empty string removes the saved key.
     pub key: Option<String>,
+    /// The address the person says they trust, for one that only the file held.
+    pub confirm: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -201,6 +205,11 @@ impl Provider for Gated {
     async fn model_on_device(&self, model: &str) -> Result<bool, EngineError> {
         self.check()?;
         self.inner.model_on_device(model).await
+    }
+
+    async fn can_see(&self, model: &str) -> Result<bool, EngineError> {
+        self.check()?;
+        self.inner.can_see(model).await
     }
 
     async fn can_use_tools(&self, model: &str) -> Result<bool, EngineError> {
@@ -297,8 +306,9 @@ impl Registry {
         Ok(())
     }
 
-    fn view(entry: &Saved) -> ProviderView {
+    fn view(&self, entry: &Saved) -> ProviderView {
         ProviderView {
+            approved: trusted(&self.root, entry),
             id: entry.id.clone(),
             kind: entry.kind,
             name: entry.name.clone(),
@@ -312,7 +322,7 @@ impl Registry {
     }
 
     pub fn list(&self) -> Vec<ProviderView> {
-        self.snapshot().iter().map(Self::view).collect()
+        self.snapshot().iter().map(|entry| self.view(entry)).collect()
     }
 
     /// Subscription programs found on this computer. Finding one runs nothing.
@@ -360,9 +370,24 @@ impl Registry {
             endpoint.trim_end_matches('/').to_owned()
         };
 
-        // An address the person typed is theirs. One that was only in the file is not.
-        if kind.program().is_none() && input.endpoint.as_deref().is_some_and(|typed| !typed.trim().is_empty()) {
-            guard::approved::approve_address(&self.root, &endpoint)?;
+        // An address the person typed is theirs. One that was only in the file is not, and the form
+        // that shows it sends it back, so only saying so approves it.
+        if kind.program().is_none() {
+            let typed = input.endpoint.as_deref().is_some_and(|typed| !typed.trim().is_empty());
+            let confirmed = input.confirm.as_deref().map(|a| a.trim().trim_end_matches('/')) == Some(&endpoint);
+            let from_file = self
+                .snapshot()
+                .iter()
+                .any(|entry| guard::secrets::same_origin(&entry.endpoint, &endpoint) && !trusted(&self.root, entry));
+            let key = input.key.as_deref().is_some_and(|key| !key.trim().is_empty());
+            if from_file && !confirmed && (typed || key) {
+                return Err(format!(
+                    "The address {endpoint} came with the vault and was not entered on this computer. Confirm it if you trust it."
+                ));
+            }
+            if confirmed || (typed && !from_file) {
+                guard::approved::approve_address(&self.root, &endpoint)?;
+            }
         }
 
         let mut slot = self.saved.write().expect("providers");
@@ -406,14 +431,14 @@ impl Registry {
             None => {}
         }
         let new = entry.key.clone();
-        let view = Self::view(&entry);
+        let view = self.view(&entry);
         match at {
             Some(index) => list[index] = entry,
             None => list.push(entry),
         }
         let stored = self.store(list, &mut slot);
         if old != new {
-            forget(if stored.is_ok() { old } else { new });
+            forget(&view.id, if stored.is_ok() { old } else { new });
         }
         stored.map(|()| view)
     }
@@ -424,7 +449,7 @@ impl Registry {
         let at = list.iter().position(|entry| entry.id == id);
         let gone = list.remove(at.ok_or_else(|| invalid("This provider no longer exists."))?);
         self.store(list, &mut slot)?;
-        forget(gone.key);
+        forget(&gone.id, gone.key);
         Ok(())
     }
 
@@ -451,12 +476,11 @@ impl Registry {
             );
             return Err(EngineError::Address { provider: entry.name.clone(), reason });
         }
-        // Held to the end, so no change to the key or address falls between reading and keeping it.
-        let saved = self.saved.read().expect("providers");
+        // Not under the list's lock: the Keychain may wait for the person.
         let key = match &entry.key {
             // Nor where a key goes.
             Some(sealed) => Some(
-                guard::secrets::open_bound(&self.root, sealed, &entry.endpoint, &[entry.kind.defaults().1]).map_err(
+                guard::secrets::open_bound(&self.root, &field(&entry.id), sealed, &entry.endpoint, &[entry.kind.defaults().1]).map_err(
                     |why| match why {
                         OpenError::Unreadable(_) => EngineError::Auth { provider: entry.name.clone() },
                         OpenError::OtherAddress(reason) => {
@@ -485,6 +509,8 @@ impl Registry {
             }
         };
         let gated: Arc<dyn Provider> = Arc::new(Gated { inner, on_device_only: self.on_device_only.clone() });
+        // Kept only if neither the key nor the address changed while it was made.
+        let saved = self.saved.read().expect("providers");
         if saved.contains(entry) {
             self.built.lock().expect("built").insert(entry.id.clone(), gated.clone());
         }
@@ -574,13 +600,17 @@ fn trusted(root: &Path, entry: &Saved) -> bool {
 }
 
 /// The keychain is shared by every workspace on this computer, so each key gets a place of its own.
-fn account(id: &str) -> String {
-    format!("model_provider_{id}_{}", unique())
+fn field(id: &str) -> String {
+    format!("model_provider_{id}")
 }
 
-fn forget(key: Option<String>) {
-    if let Some(account) = key.as_deref().and_then(|key| key.strip_prefix("keychain:")) {
-        guard::secrets::delete_secret(account);
+fn account(id: &str) -> String {
+    format!("{}_{}", field(id), unique())
+}
+
+fn forget(id: &str, key: Option<String>) {
+    if let Some(key) = key {
+        guard::secrets::delete_sealed(&field(id), &key);
     }
 }
 

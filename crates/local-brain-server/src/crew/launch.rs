@@ -115,6 +115,7 @@ impl Flags {
             // This workspace is served without notes.
             notebook: None,
             text_reader: None,
+            partial: Default::default(),
         })
     }
 }

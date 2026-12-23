@@ -210,6 +210,10 @@ impl Provider for Ollama {
         Ok(self.on_device() && !self.look_up(model).await?.remote)
     }
 
+    async fn can_see(&self, model: &str) -> Result<bool, EngineError> {
+        Ok(self.abilities(model).await?.images)
+    }
+
     async fn can_use_tools(&self, model: &str) -> Result<bool, EngineError> {
         Ok(self.abilities(model).await?.tools)
     }

@@ -17,7 +17,7 @@ use crate::entry::clip;
 use crate::jobs::{self, Scope, step, validate_job, waiting};
 use crate::model_run::{self, Decision, screened};
 use crate::module::{self, Hook, Module, Next, Phase, Tool, ToolContext, ToolOutput, hooks};
-use crate::{Ctx, Entry, Error, Event, Result, Store, agent_tools, require, valid};
+use crate::{Ctx, Entry, Error, Event, Result, Store, agent_tools, now, require, valid};
 
 pub static MODULE: Module = Module {
     name: "agent_run",
@@ -235,6 +235,28 @@ impl ToolContext {
     }
 }
 
+impl Host {
+    /// Collects the words of the reply, and writes them down a few times a second.
+    fn keep(&self, words: &str) {
+        let due = {
+            let mut replies = self.store.config.partial.lock().expect("partial");
+            let (said, saved) = replies.entry(self.job.clone()).or_default();
+            said.push_str(words);
+            let due = now() - *saved >= 250;
+            due.then(|| {
+                *saved = now();
+                said.clone()
+            })
+        };
+        if let Some(said) = due
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            let (store, job) = (self.store.clone(), self.job.clone());
+            runtime.spawn_blocking(move || store.keep_partial(&job, &said));
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl ToolHost for Host {
     fn tools(&self) -> Vec<ToolSpec> {
@@ -280,6 +302,9 @@ impl ToolHost for Host {
             agent_engine::Delta::Text(text) => (false, text),
             agent_engine::Delta::Thinking(text) => (true, text),
         };
+        if !thinking {
+            self.keep(&text);
+        }
         let (workspace, owner, job) = (self.workspace.clone(), self.owner.clone(), self.job.clone());
         // Nobody has to be watching.
         let _ = self.store.events.send(Event::Delta { workspace, owner, job, thinking, text });

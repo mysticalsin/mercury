@@ -26,7 +26,8 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::keychain::{OpenError, delete_secret, open_bound, open_secret, seal_bound, seal_secret};
+use crate::keychain::{OpenError, delete_of_vault, open_bound, seal_bound, vault_account, vault_field};
+use crate::privacy::load_privacy_settings;
 use crate::security::validate_outbound_url_ssrf;
 
 const CONNECTIONS_FILE: &str = ".rain/oauth_connections.json";
@@ -220,6 +221,8 @@ impl OAuthProvider {
 pub struct PendingOAuthFlow {
     pub state: String,
     pub provider: OAuthProvider,
+    /// The vault that asked. The sign-in is saved nowhere else.
+    pub vault: PathBuf,
     pub code_verifier: String,
     pub redirect_uri: String,
     pub token_url_override: Option<String>,
@@ -451,7 +454,11 @@ fn resolve_provider_client(
         let sec = rec
             .client_secret_sealed
             .as_deref()
-            .and_then(|s| open_secret(vault_root, s).ok())
+            .and_then(|s| {
+                let field = vault_field(vault_root, &secret_field(provider.app_family()), s);
+                let address = family_address(provider.app_family());
+                open_bound(vault_root, &field, s, address, &[address]).ok()
+            })
             .filter(|s| !s.trim().is_empty());
         return (Some(rec.client_id.trim().to_string()), sec, "settings");
     }
@@ -533,11 +540,12 @@ pub async fn save_oauth_app_config(
         let cid = req.client_id.unwrap_or_default().trim().to_string();
         if cid.is_empty() {
             disk.families.remove(&fam);
-            delete_secret(&format!("oauth_app_{fam}_secret"));
+            delete_of_vault(vault_root, &secret_field(&fam));
         } else {
             let sealed_sec = match req.client_secret.map(|s| s.trim().to_string()) {
                 Some(s) if !s.is_empty() => {
-                    Some(seal_secret(vault_root, &format!("oauth_app_{fam}_secret"), &s)?)
+                    let account = vault_account(vault_root, &secret_field(&fam));
+                    Some(seal_bound(vault_root, &account, &s, family_address(&fam))?)
                 }
                 _ => disk
                     .families
@@ -613,6 +621,40 @@ pub fn list_oauth_providers(
         .collect()
 }
 
+/// "On-device only" covers sign-ins and what they read, not just models.
+pub(crate) fn may_leave(vault_root: &Path, address: &str) -> Result<(), String> {
+    let allowed = guard::approved::on_this_computer(address)
+        || load_privacy_settings(vault_root).model_mode == "cloud_enabled";
+    if allowed {
+        return Ok(());
+    }
+    let host = reqwest::Url::parse(address).ok().and_then(|url| url.host_str().map(str::to_owned));
+    let host = host.unwrap_or_else(|| "another computer".into());
+    Err(format!("On-device only is on, so nothing was sent to {host}. Turn it off to connect and sync accounts."))
+}
+
+/// What the client secret of an app family is sealed for.
+fn family_address(family: &str) -> &'static str {
+    let provider = OAuthProvider::ALL.iter().find(|provider| provider.app_family() == family);
+    provider.map_or("", |provider| provider.token_url())
+}
+
+fn secret_field(family: &str) -> String {
+    format!("oauth_app_{family}_secret")
+}
+
+/// The access token of a connection, also one an earlier version saved without an address.
+fn open_access(vault_root: &Path, provider: OAuthProvider, sealed: &str) -> Option<String> {
+    let field = vault_field(vault_root, &format!("oauth_{}_access", provider.id()), sealed);
+    let address = provider.token_url();
+    open_bound(vault_root, &field, sealed, address, &[address]).ok().filter(|token| !token.trim().is_empty())
+}
+
+fn seal_access(vault_root: &Path, provider: OAuthProvider, token: &str) -> Result<String, String> {
+    let account = vault_account(vault_root, &format!("oauth_{}_access", provider.id()));
+    seal_bound(vault_root, &account, token, provider.token_url())
+}
+
 /// Launches the user's real OS browser to complete OAuth consent (never blocks).
 pub fn launch_system_browser(url: &str) -> bool {
     if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1") && !url.starts_with("http://localhost") {
@@ -665,6 +707,9 @@ pub fn start_oauth_flow(
             provider.env_client_id_var()
         )
     })?;
+
+    let exchange = token_url_override.clone().or_else(|| broker_url.as_ref().map(|broker| format!("{broker}/exchange")));
+    may_leave(vault_root, exchange.as_deref().unwrap_or(provider.token_url()))?;
 
     let (code_verifier, code_challenge) = generate_pkce_pair()?;
     let state = generate_oauth_state()?;
@@ -720,6 +765,7 @@ pub fn start_oauth_flow(
             PendingOAuthFlow {
                 state: state.clone(),
                 provider,
+                vault: vault_root.to_path_buf(),
                 code_verifier,
                 redirect_uri: redirect_uri.clone(),
                 token_url_override,
@@ -775,6 +821,9 @@ pub async fn complete_oauth_callback(
     }
     .ok_or_else(|| "OAuth state expired, invalid, or already consumed. Start the connection again.".to_string())?;
 
+    if flow.vault != vault_root {
+        return Err("You switched vaults while signing in. Start the connection again.".into());
+    }
     if flow.provider != provider {
         return Err("OAuth callback provider mismatch (rejected for CSRF safety).".into());
     }
@@ -795,6 +844,7 @@ pub async fn complete_oauth_callback(
     let allow_loopback = flow.token_url_override.is_some() || flow.use_broker_url.is_some();
     let validated_token_url = validate_outbound_url_ssrf(&token_endpoint, allow_loopback).await?;
 
+    may_leave(vault_root, &validated_token_url)?;
     let client = hardened_http_client()?;
     let mut form: Vec<(&str, String)> = vec![
         ("grant_type", "authorization_code".to_string()),
@@ -898,12 +948,12 @@ pub async fn complete_oauth_callback(
     }
 
     change_connections(vault_root, |conns| {
-    let access_sealed = seal_secret(vault_root, &format!("oauth_{}_access", provider.id()), &access_token)?;
+    let access_sealed = seal_access(vault_root, provider, &access_token)?;
     let refresh_sealed = match refresh_token {
         // The refresh token goes only where the sign-in was completed.
         Some(rt) => Some(seal_bound(
             vault_root,
-            &format!("oauth_{}_refresh", provider.id()),
+            &vault_account(vault_root, &format!("oauth_{}_refresh", provider.id())),
             &rt,
             &validated_token_url,
         )?),
@@ -1033,8 +1083,7 @@ pub async fn ensure_fresh_access_token(
 
     if !needs_refresh
         && let Some(ref sealed) = rec.access_token_sealed
-        && let Ok(tok) = open_secret(vault_root, sealed)
-        && !tok.trim().is_empty()
+        && let Some(tok) = open_access(vault_root, provider, sealed)
     {
         return Ok(tok);
     }
@@ -1047,7 +1096,8 @@ pub async fn ensure_fresh_access_token(
         // A broker from the environment was chosen on this computer.
         let env = env_broker().map(|broker| through(&broker));
         let known: Vec<&str> = [Some(provider.token_url()), env.as_deref()].into_iter().flatten().collect();
-        let rt = match open_bound(vault_root, rt_sealed, &refresh_url, &known) {
+        let field = vault_field(vault_root, &format!("oauth_{}_refresh", provider.id()), rt_sealed);
+        let rt = match open_bound(vault_root, &field, rt_sealed, &refresh_url, &known) {
             Ok(rt) => Some(rt),
             Err(OpenError::Unreadable(_)) => None,
             Err(OpenError::OtherAddress(why)) => return Err(format!("Connect {name} again. {why}")),
@@ -1055,6 +1105,7 @@ pub async fn ensure_fresh_access_token(
         if let Some(rt) = rt {
             let (cid_opt, sec_opt, _) = resolve_provider_client(vault_root, provider);
             let validated = validate_outbound_url_ssrf(&refresh_url, broker_url.is_some()).await?;
+            may_leave(vault_root, &validated)?;
             let client = hardened_http_client()?;
             let mut form: Vec<(&str, String)> = vec![
                 ("grant_type", "refresh_token".to_string()),
@@ -1095,7 +1146,7 @@ pub async fn ensure_fresh_access_token(
 
     // Fall back to existing access token if refresh wasn't supported
     if let Some(ref sealed) = rec.access_token_sealed
-        && let Ok(tok) = open_secret(vault_root, sealed)
+        && let Some(tok) = open_access(vault_root, provider, sealed)
     {
         return Ok(tok);
     }
@@ -1119,10 +1170,9 @@ fn keep_refreshed(
             .get_mut(provider.id())
             .filter(|c| c.connected && c.connected_at == before.connected_at)
             .ok_or_else(|| format!("{} was disconnected meanwhile.", provider.display_name()))?;
-        now.access_token_sealed =
-            Some(seal_secret(vault_root, &format!("oauth_{}_access", provider.id()), access)?);
+        now.access_token_sealed = Some(seal_access(vault_root, provider, access)?);
         if let Some(rotated) = rotated {
-            let account = format!("oauth_{}_refresh", provider.id());
+            let account = vault_account(vault_root, &format!("oauth_{}_refresh", provider.id()));
             now.refresh_token_sealed = Some(seal_bound(vault_root, &account, rotated, asked)?);
         }
         if let Some(secs) = expires_in {
@@ -1160,8 +1210,8 @@ pub fn disconnect_oauth_provider(
     let _alone = alone();
     // Read first: with a damaged file the sign-in stays whole.
     let mut conns = load_all_connections(vault_root)?;
-    delete_secret(&format!("oauth_{}_access", provider.id()));
-    delete_secret(&format!("oauth_{}_refresh", provider.id()));
+    delete_of_vault(vault_root, &format!("oauth_{}_access", provider.id()));
+    delete_of_vault(vault_root, &format!("oauth_{}_refresh", provider.id()));
     conns.remove(provider.id());
     save_all_connections(vault_root, &conns)
 }

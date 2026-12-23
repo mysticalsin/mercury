@@ -342,6 +342,31 @@ async fn an_address_from_elsewhere_gets_no_prompts_until_it_is_entered_here() {
     // A change that does not name the address does not approve it.
     registry.save(ProviderInput { enabled: Some(true), ..change("custom") }).await.unwrap();
     assert!(registry.provider("Custom · m").is_err());
-    registry.save(ProviderInput { endpoint: Some("https://example.com/v1".into()), ..change("custom") }).await.unwrap();
+    let address = Some("https://example.com/v1".to_string());
+    let entered = ProviderInput { endpoint: address.clone(), confirm: address, ..change("custom") };
+    registry.save(entered).await.unwrap();
     assert!(setup.open().provider("Custom · m").is_ok());
+}
+
+/// The form is filled in from the file, so saving it must not approve what only the file said.
+#[tokio::test]
+async fn saving_the_form_does_not_approve_an_address_from_the_file() {
+    let (setup, own) = (Setup::new(false), Mock::start().await);
+    setup.open().save(add(Kind::Custom, &own.url, None)).await.unwrap();
+    let file = setup.dir.path().join(".rain/providers.json");
+    let other = "https://192.0.2.1/v1";
+    let text = std::fs::read_to_string(&file).unwrap().replace(&own.url, other);
+    std::fs::write(&file, text).unwrap();
+    let registry = setup.open();
+    for input in [
+        ProviderInput { endpoint: Some(other.into()), ..change("custom") },
+        ProviderInput { key: Some(KEY.into()), ..change("custom") },
+    ] {
+        let why = registry.save(input).await.unwrap_err();
+        assert!(why.contains("was not entered on this computer"), "{why}");
+    }
+    assert!(registry.provider("Custom · m").is_err());
+    let confirmed = ProviderInput { confirm: Some(other.into()), key: Some(KEY.into()), ..change("custom") };
+    assert!(registry.save(confirmed).await.unwrap().approved);
+    assert!(registry.provider("Custom · m").is_ok());
 }

@@ -13,6 +13,9 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
   const [status, setStatus] = useState<ConnectStatus | null>(null);
   const [provider, setProvider] = useState("rust-local");
   const [endpoint, setEndpoint] = useState("http://127.0.0.1:11434");
+  // Sent only when the person typed it. What the form was filled with may come from the vault.
+  const [edited, setEdited] = useState(false);
+  const [trusted, setTrusted] = useState(false);
   const [model, setModel] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [busy, setBusy] = useState(false);
@@ -23,6 +26,8 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
       setStatus(next);
       setProvider(next.activeLlm.provider || "rust-local");
       if (next.activeLlm.endpoint) setEndpoint(next.activeLlm.endpoint);
+      setEdited(false);
+      setTrusted(false);
       setModel(next.activeLlm.model ?? "");
     } catch (ex) {
       say(ex instanceof Error ? ex.message : "Couldn’t read the model setup.");
@@ -38,14 +43,21 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
     setProvider(next);
     setModel(active?.model ?? "");
     setEndpoint(active?.endpoint ?? status?.localLlms.find((server) => server.id === next)?.endpoint ?? "");
+    setEdited(false);
+    setTrusted(false);
   };
+
+  const active = status?.activeLlm;
+  const unapproved =
+    active?.provider === provider && active.endpointApproved === false && endpoint === active.endpoint;
 
   const save = async () => {
     setBusy(true);
     try {
       await client.setLlmConfig({
         provider,
-        endpoint: endpoint.trim() || undefined,
+        endpoint: edited ? endpoint.trim() || undefined : undefined,
+        confirm_address: unapproved && trusted ? endpoint : undefined,
         model: model.trim() || undefined,
         api_key: apiKey.trim() || undefined,
       });
@@ -131,7 +143,10 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
                     className="input"
                     spellCheck={false}
                     value={endpoint}
-                    onChange={(event) => setEndpoint(event.target.value)}
+                    onChange={(event) => {
+                      setEndpoint(event.target.value);
+                      setEdited(true);
+                    }}
                   />
                 </label>
               ) : null}
@@ -149,6 +164,17 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
             </>
           ) : null}
         </div>
+        {unapproved && provider !== "anthropic" ? (
+          <label className="item-row">
+            <span>
+              <strong>This address was not entered on this computer</strong>
+              <span style={{ display: "block", color: "var(--ink-muted)" }}>
+                It came with the vault, so nothing is sent to {endpoint}. Tick only if you trust it.
+              </span>
+            </span>
+            <input type="checkbox" checked={trusted} onChange={(event) => setTrusted(event.target.checked)} />
+          </label>
+        ) : null}
         <div>
           <button type="submit" className="btn primary sm" disabled={busy}>
             {busy ? "Saving…" : "Save"}

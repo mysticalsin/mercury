@@ -56,6 +56,8 @@ pub fn waiting(ctx: &Ctx, job: &mut Entry, kind: &str, title: &str) -> Result<()
     if kind == "approval" && job.has("schedule") {
         schedule_review::requested(ctx, job)?;
     }
+    ctx.config.partial.lock().expect("partial").remove(&job.id);
+    job.remove("partial");
     job.set("status", "waiting").set("wait", kind).set("question", title);
     step(job, if kind == "question" { "Waiting for an answer" } else { "Waiting for approval" }, "");
     ctx.save(job)
@@ -73,6 +75,16 @@ pub fn finish(ctx: &Ctx, job: &mut Entry, status: &str, text: &str) -> Result<()
     // A run can fail after it already changed something, and a retry starts from the beginning.
     let changed = status != "completed" && job.has("acted");
     let text = if changed { format!("{text} {CHANGED}") } else { text.into() };
+    // What the model had written stays, followed by why it stops there. A reply that a feature
+    // reads itself is not for a person.
+    let written = ctx.config.partial.lock().expect("partial").remove(&job.id);
+    let written = written.map_or_else(|| job.text("partial").to_string(), |(said, _)| said);
+    job.remove("partial");
+    let shown = status != "completed" && !written.trim().is_empty() && hooks(job).iter().all(|h| h.reply.is_none());
+    let text = if shown { format!("{}\n\n{text}", clip(written.trim_end(), 100_000)) } else { text };
+    if status == "cancelled" && shown {
+        job.set("stopped", true);
+    }
     job.set("status", status).set("result", text).set("ended", now()).set("wait", "").set("phase", "done");
     job.remove("claim");
     job.remove("run");

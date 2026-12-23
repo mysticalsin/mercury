@@ -4,6 +4,7 @@ mod case;
 
 mod account_removal;
 mod brain_client;
+mod computer;
 mod events;
 mod exports;
 mod files;

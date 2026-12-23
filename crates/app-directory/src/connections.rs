@@ -1334,9 +1334,8 @@ impl Apps {
         };
         let sealed = record.secret.clone();
         let sealed = sealed.filter(|s| guard::secrets::is_sealed(s)).ok_or_else(changed)?;
-        let root = self.settings.root.clone();
-        let text =
-            tokio::task::spawn_blocking(move || guard::secrets::open_secret(&root, &sealed)).await;
+        let (root, field) = (self.settings.root.clone(), account(&record.connection.id));
+        let text = tokio::task::spawn_blocking(move || guard::secrets::open_secret(&root, &field, &sealed)).await;
         let text = text
             .map_err(|e| Error::Storage(e.to_string()))?
             .map_err(Error::Storage)?;
