@@ -176,7 +176,7 @@ pub fn analyze_transcript(title: &str, raw_transcript: &str, explicit_attendees:
     let mut candidates = Vec::new();
     let mut prose_lines = Vec::new();
 
-    for raw_line in clean.lines() {
+    for raw_line in clean.lines().flat_map(labelled) {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -635,6 +635,27 @@ pub(crate) fn new_meeting(input: CreateMeetingInput, now: &str) -> Result<Meetin
     })
 }
 
+/// Words that start a decision, an action or a risk when a colon follows.
+const LABELS: [&str; 8] = ["Decision:", "Agreed:", "Approved:", "Action:", "Todo:", "Next step:", "Risk:", "Blocker:"];
+
+/// A line in parts, each from the label that starts it. A label counts only where a sentence begins.
+fn labelled(line: &str) -> Vec<&str> {
+    let starts = |at: &usize| {
+        let before = line[..*at].trim_end();
+        before.len() < *at
+            && before.ends_with(['.', '!', '?', ';'])
+            && LABELS.iter().any(|label| line[*at..].starts_with(label))
+    };
+    let mut parts = Vec::new();
+    let mut from = 0;
+    for at in line.char_indices().map(|(at, _)| at).filter(starts) {
+        parts.push(&line[from..at]);
+        from = at;
+    }
+    parts.push(&line[from..]);
+    parts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -670,6 +691,17 @@ Risk: The legal review could slip.
         let owners: Vec<_> = m.action_items.iter().map(|a| a.owner.as_deref()).collect();
         assert_eq!(owners, [None, Some("Marc"), Some("Lea")]);
         assert_eq!(m.action_items[0].text, "I will send the deck by 2026-12-28.");
+    }
+
+    #[test]
+    fn several_labels_on_one_line_are_several_facts() {
+        let said = "Decision: ship the beta on 2027-01-15. Action: @mira will write the notes by 2027-01-10. Risk: late icons.\n\
+            We talked about the Action: label, and it stays in this sentence.";
+        let m = new_meeting(input(said), "2026-12-20T10:00:00Z").unwrap();
+        assert_eq!(m.decisions, ["ship the beta on 2027-01-15."]);
+        let actions: Vec<_> = m.action_items.iter().map(|a| (a.owner.as_deref(), a.due.as_deref())).collect();
+        assert_eq!(actions, [(Some("mira"), Some("2027-01-10"))]);
+        assert_eq!(m.risks, ["late icons."]);
     }
 
     #[test]
