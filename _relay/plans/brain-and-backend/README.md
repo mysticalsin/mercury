@@ -16,11 +16,11 @@ Plan of 23 December 2026, for Tony and for every agent that builds. It answers t
 
 ## The backend in five sentences
 
-Mercury already has a backend: a program on your Mac that the window talks to. The hosted version is the same program on a small rented computer, with a front door that asks people to sign in. You first try it on this Mac, with two people in two browser windows, for free. Then you rent one server for about 7 to 10 dollars a month, press a few buttons in the browser, and send your colleagues a link. Your Mac keeps working alone if you never do this.
+Mercury already has a backend: a program on your Mac that the window talks to. The hosted version is the same program on a small rented computer, with a front door that asks people to sign in. You first try it on this Mac, with one button in Settings and two people in two browser windows, for free. Then you rent one server for about 7 to 10 dollars a month, press a few buttons in the browser, and send your colleagues a link. Your Mac keeps working alone if you never do this.
 
 ## Order and time
 
-Times are Toronto time. They rest on what the lanes of today really took: two to five hours each, eight at a time. If the usage limit, the disk or a hard fault stops the work, everything after it moves.
+Times are Toronto time. They rest on what the lanes of today really took: two to five hours each, eight at a time. If the usage limit, the disk or a hard fault stops the work, everything after it moves. On the evening of 23 December the disk was full (4 GB free) and new builds wait until there is room.
 
 | Step | What | Expected |
 | --- | --- | --- |
@@ -28,13 +28,16 @@ Times are Toronto time. They rest on what the lanes of today really took: two to
 | 2 | First wave, running now: `apps`, `schedules`, `brain`, `rooms`, `mail`, `office`, `control`, `host` (S1), `accounts` (S2) | built by about 23:30 |
 | 3 | Second wave: `folder` (B1), `meetings` (M1 to M3), `truth` (N1 to N3, N5), `keep` (B4) | built by about 24 Dec, 01:00 |
 | 4 | Join both waves one by one, run everything | 24 Dec, about 04:00 |
-| 5 | Third wave: `door` (S3, S4), `find` (B2), `capture` (B3, B5), `minutes` (M4, M5), `inbox`, `board` (L7, L8), `keys` (N4, N6, N8) | joined 24 Dec, about 11:00. **Two people on one Mercury, on this Mac** |
-| 6 | Fourth wave: `server-brain` (S5 to S7), `server-apps` (S8, S11, S12, L6), `records` (B6, B7, B10), `ask-meetings` (M6, M7), `screens` (L2), `today` (B8, B9), `connect` (C1, C2, C5), `decide` (L3 to L5) | joined 24 Dec, about 21:00. **Your Mac connects to it** |
-| 7 | Fifth wave: `server-ship` (S9, S10, S13), `connect` (C3), `phone` (C4), `before-calls` (M9, M10), `in-step` (C6), L1 | joined 25 Dec, about 08:00 |
-| 8 | Proof: every row of the acceptance list tried, outside security review, load run, restore by the guide | 25 Dec, about 16:00 |
+| 5 | Third wave: `door` (S3, S4), `find` (B2), `capture` (B3, B5, B11), `minutes` (M4, M5), `inbox`, `board` (L7), `keys` (N4, N6, N8) | joined 24 Dec, about 11:00. **Two people on one Mercury, on this Mac** |
+| 6a | Fourth wave, first half: `server-brain` (S5 to S7), `records` (B6, B7, B10), `ask-meetings` (M6, M7), `call-help` (M13), `screens` (L2), `decide` (L3 to L5, L8) | joined 24 Dec, about 18:00 |
+| 6b | Second half, once 6a is joined: `server-apps` (S8, S11, S12, L6), `connect` (C1, C2, C5, N7), `today` (B8, B9) | joined 25 Dec, about 00:00. **Your Mac connects to it** |
+| 7 | Fifth wave: `server-ship` (S9, S10, then S13), `phone` (C4), `before-calls` (M9, M10), `in-step` (C6), L1; C3 as soon as S10 is joined | joined 25 Dec, about 10:00 |
+| 8 | Proof: every row of the acceptance list tried, outside security review, load run, restore by the guide | 25 Dec, about 18:00 |
 | 9 | Your first real server | when you have chosen the place and made the account: about one hour together |
 
-Not in this order because something of Tony's is needed first: M8 (names by voice, D5), M11 (D6), M12, S14, R1, R2.
+Inside a step a lane starts only when what it needs is joined.
+
+Not in this order because something of Tony's is needed first: M8 (names by voice, D5), M11 (D6), M12, S14, S15 (D6), R1, R2.
 
 ## Decisions
 
@@ -65,10 +68,13 @@ Not in this order because something of Tony's is needed first: M8 (names by voic
 | D8 | Languages of the interface: English only today |
 | D10 | May the host read this one GitHub repository, or shall the image be built on GitHub and only fetched? |
 | D11 | Licence: the packages say MIT, there is no licence file, the repository is private. Ask a lawyer before Mercury goes to others |
+| D14 | May agents in rooms use the apps you connected? My recommendation: yes, with every send on a card that names the room and the person whose connection it is |
+| D15 | May Mercury choose a model for each request by itself? My recommendation: only when you switch it on, and it always shows which one it took |
+| D16 | May the agents' browser fill in website sign-ins that you stored? My recommendation: not yet. You sign in once in the agent's window, and it stays signed in |
 
 ## All tickets
 
-State on 23 December 2026, 18:45 Toronto: "runs" means a builder works on it.
+State on 23 December 2026, 19:00 Toronto: "runs" means a builder works on it, "next" means it starts as soon as there is room on the disk.
 
 | Ticket | What | Size | Needs | Lane | State |
 | --- | --- | --- | --- | --- | --- |
@@ -90,6 +96,7 @@ State on 23 December 2026, 18:45 Toronto: "runs" means a builder works on it.
 | B8 | From knowing to doing | L | B6, `schedules` | `today` | |
 | B9 | Who may read what | M | B2 | `today` | |
 | B10 | The Brain as files | M | B1, B2 | `records` | |
+| B11 | Mac sources still missing (Mail, Calendar, Contacts, Safari, feeds, Health) | M | B1 | `capture` | |
 | M1 | The note makes itself | M | | `meetings` | next |
 | M2 | Transcripts, languages, own words | M | | `meetings` | next |
 | M3 | A recording that survives | S | | `meetings` | next |
@@ -102,6 +109,7 @@ State on 23 December 2026, 18:45 Toronto: "runs" means a builder works on it.
 | M10 | After the call | M | M4, `mail`, `office`, B6 | `before-calls` | |
 | M11 | Meetings Mercury did not hear | M | D6, `apps` | later | |
 | M12 | A visible helper that joins calls | L | Tony | last | |
+| M13 | Help during the call | L | M1, B2 | `call-help` | |
 | L1 | "Are we ready?" | M | B6, B8, L7 | fifth wave | |
 | L2 | Screens on request | L | B2 | `screens` | |
 | L3 | Who decides what | M | `rooms`, `schedules` | `decide` | |
@@ -109,7 +117,7 @@ State on 23 December 2026, 18:45 Toronto: "runs" means a builder works on it.
 | L5 | Threads side by side | S | `rooms` | `decide` | |
 | L6 | Seats | M | S5 | `server-apps` | |
 | L7 | Board, proof and checking | L | `rooms` | `board` | |
-| L8 | One decision, well put | S | L3, L7 | `board` | |
+| L8 | One decision, well put | S | L3, L7 | `decide` | |
 | S1 | "At this computer" apart from "this person" | M | | `host` | runs |
 | S2 | Accounts, passwords, sessions, links | M | | `accounts` | runs |
 | S3 | The door, two people in two browsers | L | S1, S2 | `door` | |
@@ -117,13 +125,14 @@ State on 23 December 2026, 18:45 Toronto: "runs" means a builder works on it.
 | S5 | A second brain for each person on the server | L | S3, S4, B2 | `server-brain` | |
 | S6 | Company models, limits, work with every Mac off | M | S4 | `server-brain` | |
 | S7 | Quiet events, devices, leaving | M | S3 | `server-brain` | |
-| S8 | Connected apps on the server | M | S4, `apps` | `server-apps` | |
+| S8 | Connected apps on the server, always on | M | S5, `apps`, `inbox` | `server-apps` | |
 | S9 | Container and start checks | M | S5 | `server-ship` | |
 | S10 | Backup, restore, update | M | S5 | `server-ship` | |
 | S11 | Claude, Cursor and other agents on the server | M | S5 | `server-apps` | |
 | S12 | Webhooks and public pages | M | S4, S6 | `server-apps` | |
 | S13 | Proof before real company data | M | S1 to S12 | `server-ship` | |
 | S14 | Company sign-in | M | S3, Tony's IT | later | |
+| S15 | Ask Mercury from Slack | M | S5, S12, D6 | later | |
 | C1 | The Mac opens the company workspace | M | S3, S4, S7 | `connect` | |
 | C2 | Send to the company | M | C1, S5 | `connect` | |
 | C3 | Your Mac keeps the server's backup | S | S10, C1 | `connect` | |
@@ -134,6 +143,18 @@ State on 23 December 2026, 18:45 Toronto: "runs" means a builder works on it.
 | R2 | Updates from GitHub releases | M | R1 | later | |
 | R3 | Licence and notices | S | D11 | later | |
 | R4 | Proof pass: agents use the finished app as a person would, area by area | L | all | proof | |
+
+### R1 Signed app (S)
+Once Tony has the Apple Developer Program (D7): signing and notarising in the present release script, the certificate from the Keychain by its name, never in the repository. Test: a freshly downloaded app opens on another Mac without a warning, and permissions stay after an update.
+
+### R2 Updates (M)
+Mercury looks at the releases on GitHub `mysticalsin/mercury`, only when the person switched that on, checks the signature, shows what changes and installs after a yes. Test: a wrong signature and an older version are refused; a failed update leaves the old app usable.
+
+### R3 Licence and notices (S)
+The licence Tony chose (D11) as a file, and a list of the libraries used with their licences, made by a script and shown in Settings, About.
+
+### R4 Proof pass (L)
+Agents use the finished app as a person would, one area each: setup, chat and approvals, rooms, Brain, meetings, connected apps, schedules, Mac control, server with two people. Every row of `docs/rebuild/ACCEPTANCE.md` gets one of three words in `_relay/evidence/RESULTS.md`: seen working, not working, or not tried with the reason. What does not work is fixed and tried again.
 
 ## For whoever builds (Claude, Neon, Codex or another)
 

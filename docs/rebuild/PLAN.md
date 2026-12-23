@@ -24,9 +24,13 @@ Mercury opens as the workspace designed in `agently-copy`: the same frame, geome
 | The Rain mark is a source file. No setting changes it | Owner's requirement |
 | In-app update stays hidden until builds are signed | Updating an unsigned Mac app cannot complete |
 
-## Not offered, because each needs a hosted service Mercury does not have
+## The backend that can be hosted
 
-Cloud computer, live multi-person sync, iPhone companion, Slack bot, credits and billing. No button for any of these is shown.
+Decided by the owner on 23 December 2026: Mercury also gets a backend that a company can host, and the Mac app connects to it. It is the same `local-brain` program with a second door: accounts, one notes folder per person, and nothing that touches the machine it runs on. The Mac app keeps working alone. Design, order and tickets: [`_relay/plans/brain-and-backend/README.md`](../../_relay/plans/brain-and-backend/README.md).
+
+## Not offered
+
+Billing and credits, several companies on one server, sound on the server, a wake phrase. No button for any of these is shown.
 
 ## Waves and their gates
 

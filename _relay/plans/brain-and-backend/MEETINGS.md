@@ -40,19 +40,20 @@ It follows the note through rename, trash, restore, lock, export and import. The
 ## Tickets
 
 ### M1 The note makes itself (M)
-- **Do:** when a recording ends, the program makes the note, with no window open; at start it finishes recordings that have none; the recording is removed only after the note is stored; the file beside the note as above; an edit screen for title, day, people, summary, decisions, actions, risks, questions and lines, with the existing check of versions. Also fix the wrong length after a dictation (`MeetingsView.tsx`, `elapsedSec`).
+- **Do:** when a recording ends, the program makes the note, with no window open; at start it finishes recordings that have none; the recording is removed only after the note is stored; the file beside the note as above; an edit screen for title, day, people, summary, decisions, actions, risks, questions and lines, with the existing check of versions. The program is the only writer of the note: today the window makes it (`finish()` in `recorder.ts`) and deletes the recording, and `create_meeting` returns the note that is already there, so two writers would lose what was typed. The start call therefore takes attendees and department, and the recording stores them with the id of the folder that was open (new optional fields, old recordings still load). Is another folder open at the end, no note is made in it; the recording waits under "Unfinished recordings". `archive.rs` takes along exactly `.rain/meetings/<id>.jsonl` of a meeting that is in the archive; every other hidden path stays refused, and the two present archive tests are extended, not loosened. Also fix the wrong length after a dictation (`MeetingsView.tsx`, `elapsedSec`).
 - **Files:** `voice/src/meeting.rs`, `local-brain-server/src/{voice_routes,lib}.rs` and new `crew/meetings.rs`, `workspace-core/src/{meetings,vault,trash,archive}.rs`, `apps/desktop/src/mercury/{recorder.ts,views/MeetingsView.tsx,api/client.ts}`.
-- **Tests:** stop a recording with nobody connected: exactly one note; stop twice, or restart in between: still one; the file follows rename, trash, restore, export and import; an edit of a line changes both; old meetings open as before.
+- **Tests:** stop a recording with nobody connected: exactly one note; stop twice, or restart in between: still one; the file follows rename, trash, restore, export and import; an edit of a line changes both; typed attendees and department are on the note; changing the folder during a recording writes nothing into the other folder; old meetings open as before.
 - **Acceptance rows:** K08, M08. **Lane:** `meetings`.
 
 ### M2 Transcripts from other tools, languages, own words (M)
-- **Do:** real readers for WebVTT with speaker tags, SRT, Zoom text, Teams `.docx`, Google Meet text; speakers become people of the meeting, times are kept; French rules beside the English ones, more languages by a table; "by Friday", "next week", "avant le 15" become a day, counted from the meeting's date and shown for confirmation; a choice of language and speech model; with "automatic" and only an English model Mercury says so and asks; a list of own words and "heard, write" pairs, used by meetings and dictation; "write it again" with a better model.
+- **Do:** real readers for WebVTT with speaker tags, SRT, Zoom text, Teams `.docx`, Google Meet text; speakers become people of the meeting, times are kept; French rules beside the English ones, more languages by a table; "by Friday", "next week", "avant le 15" become a day, counted from the meeting's date and shown for confirmation; a choice of language and speech model; with "automatic" and only an English model Mercury says so and asks; a list of own words and "heard, write" pairs, used by meetings and dictation; "write it again" with a better model; a first version of the running sentence every two to three seconds, replaced by the final one; an audio or video file goes through the same steps in Rust, keeps its times, shows progress and can be cancelled; a script that measures wrong words and delay for English, French, Italian, Portuguese and Spanish and writes the numbers down.
+- **Where:** `transcript.rs` takes text only. The words of a `.docx` are read by the present reader in `crew-core/src/office.rs` and handed down: a lower crate never depends on a higher one, and `workspace-core` gets no library for XML.
 - **Files:** new `workspace-core/src/transcript.rs`, `workspace-core/src/{meetings.rs,vault/actions.rs}`, `voice/src/{models,engine}.rs`, `mercury/views/Recorder.tsx`, `shell/speech.js`.
 - **Tests:** one invented file per format; English and French with owners and dates; no number or tag of a cue in the summary; no model chosen for a language it does not know.
-- **Acceptance rows:** K07, L01, L10. **Lane:** `meetings`.
+- **Acceptance rows:** K07, L01, L10, L17. **Lane:** `meetings`.
 
 ### M3 A recording that survives (S)
-- **Do:** quitting asks; the Mac stays awake while recording; sleep pauses, marks the gap and goes on; a lost microphone is replaced by the next one, the recording ends only after two minutes without any; warning under 2 GB of free disk; the same sentence heard through the loudspeaker and the microphone appears once; a crash of speech recognition ends with a message, not with the app.
+- **Do:** quitting asks; the Mac stays awake while recording; sleep pauses, marks the gap and goes on; a lost microphone is replaced by the next one, the recording ends only after two minutes without any; warning under 2 GB of free disk; the same sentence heard through the loudspeaker and the microphone appears once; an error of speech recognition ends with a message, and after a crash of the whole app the next start says so and finishes the recording. (Recognition runs inside the app's own process, so a crash there takes the app with it. A process of its own would prevent that; it becomes a ticket if such crashes are seen.)
 - **Files:** `src-tauri/src/{shell,tray}.rs`, `macos-bridge/src/mac/{power,audio}.rs`, `mercury/audio.ts`, `voice/src/{meeting,engine}.rs`.
 - **Tests:** each case with invented sound and devices; no words lost, the gap is in the note. To try once on a real Mac: headset off, lid closed.
 - **Acceptance rows:** M02, M09. **Lane:** `meetings`.
@@ -89,7 +90,7 @@ It follows the note through rename, trash, restore, lock, export and import. The
 - **Do:** upcoming meetings from the calendars already on the Mac (one macOS question, read only); a brief: earlier meetings with these people or in this series, open promises both ways, decisions, related notes, each with a link, first by rules, with a paragraph from the model when one is chosen; an agenda whose open points become open questions; a short notice for the others to copy, and the time of consent is stored; Mercury can notice a call (off at first) and then only asks "Record this?".
 - **Files:** `macos-bridge/src/mac/{calendar,activity}.rs`, `workspace-core/src/brief.rs`, `crew/meetings.rs`, `Info.plist`.
 - **Tests:** a pretend calendar; no calendar and no invitation still work; the brief names no private item to an agent that may not read it; an invited person is never made a speaker.
-- **Acceptance rows:** I10. **Needs:** M1, B6. **Lane:** `before-calls`.
+- **Needs:** M1, B6. **Lane:** `before-calls`.
 
 ### M10 After the call (M)
 - **Do:** "Draft the follow-up" makes a mail card in the lane `mail`, never sent without a press; copy as Markdown, save as Word or PDF, with or without the transcript; people of the meeting are linked to their page after a confirmation; "Share to the company Brain" gives chosen parts, reviewed, transcript off by default, and can be taken back.
@@ -98,6 +99,12 @@ It follows the note through rename, trash, restore, lock, export and import. The
 ### M11 Meetings Mercury did not hear (M)
 - **Do:** after a meeting, fetch the transcript from Zoom, Teams, Meet, Fireflies, Granola or Gong when the person has connected it, through the readers of M2.
 - **Needs:** registration of Mercury with those services by Tony (D6), lane `apps`. **Lane:** later.
+
+### M13 Help during the call (L)
+- **Do:** a key asks, spoken or typed, and the answer streams in from your notes and names them; "what was just said" reads the running transcript; "check this" says whether a statement fits what you know, with the source, or that it cannot tell; when somebody asks a question or objects, a short suggestion can appear, off at first; a note or a brief can be read aloud with the Mac's own voice, with pause and stop. All of it stays on the Mac when On-device only is on, and nothing is shown while the screen is shared and "Hide from screen sharing" is on.
+- **Files:** `local-brain-server/src/crew/{meetings,talk}`, `shell/{talk,notch,quick}.js`, `macos-bridge/src/mac/speech.rs`.
+- **Tests:** a pretend model and an invented call: the answer names the right note; no source, no verdict; a suggestion later than ten seconds is not shown; Stop is silent at once.
+- **Acceptance rows:** M05, M06, M07, M10, M13. **Needs:** M1, B2. **Lane:** `call-help`.
 
 ### M12 A visible helper that joins calls (L, last)
 - **Do:** a hosted service that joins a call by invitation, visibly, and delivers the transcript to the server. Needs a vendor or own machines per call, money, and a legal look at consent. Not started before Tony decides.

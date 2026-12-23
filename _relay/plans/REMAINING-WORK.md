@@ -1,6 +1,8 @@
 # Remaining work
 
-**Newest plan, 23 December 2026: [lanes/README.md](lanes/README.md).** It replaces the tickets below for everything that is still open. The tickets stay as history: T08, T11, T12, T20 to T22 and most of T23 are merged or part of a lane now.
+**Newest plan, 23 December 2026: [brain-and-backend/README.md](brain-and-backend/README.md).** It holds everything that is still open: the full second brain, meetings, the last abilities, features that did nothing, and the backend that can be hosted and connected, with order, times and decisions. The lanes it names are in [lanes/README.md](lanes/README.md). The tickets below stay as history: T08, T11, T12, T20 to T22 and most of T23 are merged or part of a lane now.
+
+Code goes only to GitHub `mysticalsin/mercury`, never to Azure.
 
 ## Older tickets
 

@@ -19,15 +19,15 @@ Fixed by: "joined, in the new app" means built, tested and part of the next app 
 
 ### N3 Outside agents you can really add (M)
 - **Do:** adding an address asks on a card whether Mercury may talk to it, shows what the other side says about itself, and stores the yes like a website. Today every address is refused, because only a start option can allow one. A key is kept in the Keychain and sent only to that address; ways to sign in that are not built are not offered. Each message to it is recorded and respects On-device only.
-- **Tests:** a small agent server of our own; another address after a redirect is refused; removal ends it. **Files:** `local-brain-server/src/crew/{outside,launch}.rs`, `crew-core/src/outside.rs`, `shell/connections.js` (near lines 22 and 68).
+- **Tests:** a small agent server of our own; another address after a redirect is refused; removal ends it. **Files:** `local-brain-server/src/crew/{people,launch}.rs` (the routes `add_outside` and `ask_outside`), `crew-core/src/outside.rs` (its check also reads the stored yes; the option `--agent-origin` keeps working), `shell/connections.js` (near lines 22 and 68).
 
 ### N4 Your own AI apps in a room (M)
 - **Do:** a key for an AI tool can be given one room or several: the tool can list, read what came after it joined, and write there under its own name. Its words count as outside words. "Access code" goes from Settings until the server gives it a real function (S11).
 - **Tests:** a room key sees nothing else; removal works at once. **Files:** `mcp-server/src/{clients,tools}.rs`, `local-brain-server/src/{brain_mcp,connect_routes}.rs`.
 
 ### N5 Rows without any effect (S)
-- **Do:** these go: the Billing page and plan rows, the Language menu with one choice, "Old copies" and "Logs and caches", the cloud computer row. Phone, Invite and Join become one honest line: "For this Mercury has to run on a server", with a link to how (`docs/hosting`), and become the real thing when a company is connected.
-- **Tests:** a test presses every control of Settings in the finished interface and fails when nothing changes, nothing opens and nothing is said. **Files:** `shell/{settings,billing,devices,people}.js`.
+- **Do:** these go: the Billing page and plan rows, the Language menu with one choice, "Old copies", the cloud computer row. "Logs and caches" stays: its button "Clear logs" works. Phone, Invite and Join become one honest line: "For this Mercury has to run on a server", with a link to how, and become the real thing when a company is connected. The link opens a short page inside the app, `docs/hosting/README.md`, written with this ticket: what a server is for, and that it is being built. S13 replaces the text.
+- **Tests:** a test presses every control of every screen and of the command menu in the finished interface, once without and once with a model, and fails when nothing changes, nothing opens and nothing is said. **Files:** `shell/{settings,settings-search,connections,devices,people,teams}.js`, `docs/hosting/README.md`.
 
 ### N6 Automations that think (M)
 - **Do:** an automation may ask the chosen model, with the tools it is allowed, or it becomes a schedule of an agent. One list with one word for each state. Existing automations keep running as they are.
@@ -116,7 +116,7 @@ Fixed by: "joined, in the new app" means built, tested and part of the next app 
 | Graph, Brain view, Canvas, Alerts | Mind > Graph, Brain, Canvas, Alerts | half | Crew knowledge as nodes; extracted people and companies | B6 |
 | Shared team Brain, sync between people and devices | Brain (workspace sharing) | needs a server | Hosted server with accounts, permissions, sync and file storage | S5, C6 |
 | Department gateway: send, pull skills, recall | Mind > Enterprise; 'Send to department' | needs a server | A deployed control plane | N7, C2 |
-| Always-on syncing, webhooks, joining meetings while the Mac sleeps, phone access | Sources, Meetings | needs a server | Hosted worker, webhook endpoints, meeting bot | S6, S12, M12 |
+| Always-on syncing, webhooks, joining meetings while the Mac sleeps, phone access | Sources, Meetings | needs a server | Hosted worker, webhook endpoints, meeting bot | S8, S12, M12 |
 | Image descriptions | Brain > Add knowledge > Image; To review | needs a setup step | Automatic description and OCR | lane `brain`, B3 |
 | Web page and whole-site sources | Add a source > Website; Sources | needs a setup step | More pages per site; website preference in ranking | lane `brain` |
 | Connected folders (live sync) | Brain > Folders; Settings > Computer | needs a setup step | Restart requirement; caps of 256 files and 100 MB | lane `brain` |
@@ -124,7 +124,7 @@ Fixed by: "joined, in the new app" means built, tested and part of the next app 
 | App directory: key and token apps | Settings > Connections | needs a setup step | Self-hosted Grafana token, Recharge token | lane `apps` |
 | Gmail, Calendar, Drive, Outlook, Dropbox, Salesforce and other own-client apps | Settings > Connections | needs a setup step | A registered Mercury OAuth client (and Google verification), so one click works | D6 |
 | Copying mail, calendar, Drive, Slack, Notion, GitHub, Linear into the Brain | Mind > Connections; Mind > Sign in | needs a setup step | Preconfigured OAuth; webhooks; link to the crew Brain | D6, B2, S12 |
-| Mac sources: Apple Notes, Messages, Reminders, Podcasts, Things, WhatsApp, Obsidian, local folders | Mind > Connections > Mac | needs a setup step | Apple Calendar, Contacts and Apple Mail | M9 |
+| Mac sources: Apple Notes, Messages, Reminders, Podcasts, Things, WhatsApp, Obsidian, local folders | Mind > Connections > Mac | needs a setup step | Apple Calendar, Contacts and Apple Mail | B11, M9 |
 | Mind tools for other AI apps over MCP | Mind > Connections > MCP | needs a setup step | Crew knowledge in these tools | B2 |
 
 ### People, sharing, settings
@@ -142,7 +142,7 @@ Fixed by: "joined, in the new app" means built, tested and part of the next app 
 | Mail that comes in (an address for Mercury or an agent; mail that needs you) | None; Needs you | missing | Polling into Needs you (works on one Mac); a receiving address would need a server | lane `inbox` |
 | Saved secrets, site logins and contact details for agents | Would be Settings | missing | Encrypted named secrets, per-agent grants, fill on websites | N8 |
 | Roles: owner, admin, member; transfer and remove people | Settings > Workspace > People, the row menu | half | Real members | S3 |
-| Groups / departments (called Teams) | Settings > Workspace > Teams | half | Group-based access and department scope for agents, rooms and Brain items | S3, S4 |
+| Groups / departments (called Teams) | Settings > Workspace > Teams | half | Group-based access and department scope for agents, rooms and Brain items | S3, S5 |
 | Org chart, reporting lines, history slider | Brain > Org chart | half | Other people | S3, L6 |
 | Share an agent with the workspace | Agent editor > Who can use it; rail > Share | half | Other users | S3 |
 | Rooms with people | Room editor > People in the workspace you add | half | Other people, live updates between computers | S3 |
@@ -156,7 +156,7 @@ Fixed by: "joined, in the new app" means built, tested and part of the next app 
 | Company server screen (Enterprise Brain): sign in, departments | Mind > Enterprise | needs a server | The server: /bridge/v1, token page, departments, review queue | N7, C2 |
 | Send notes and meetings to departments, pull department skills | Mind > Enterprise; Push dialog on notes and meetings | needs a server | Receiving server | N7, C2 |
 | Cloud computers: agents run while the Mac sleeps | Settings > Running agents; agent editor 'Runs on' | needs a server | Always-on worker | S6 |
-| Slack bot: ask Mercury from Slack | None | needs a server | Slack app, event receiver, user mapping | S12, later |
+| Slack bot: ask Mercury from Slack | None | needs a server | Slack app, event receiver, user mapping | S15, later |
 | Webhooks that start a job | None | needs a server | Signed inbound URLs and a trigger type | S12 |
 | Public links to pages, files or agents | None (Share a copy says there are none) | needs a server | Publishing and a web viewer | S12 |
 | Email sent by Mercury (invites, reports, password links) | Invite dialog, Report a bug | needs a server | Transactional mail | later, needs a mail service |

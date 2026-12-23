@@ -11,13 +11,15 @@ The remaining work, cut so that several agents can work at the same time. Each f
 
 ## Groups
 
-| Group | Lanes | Start |
+| Group | Lanes | State on 23 December 2026, evening |
 | --- | --- | --- |
-| Faults | locks, sync, files, record, policy | started 23 December 2026 |
-| First wave | plans, setup, browser, voice, lead, hire, notch, cards | started 23 December 2026 |
-| Second wave | outside, company, pages, import | started 23 December 2026 |
-| Second wave, when folders are free | brain, apps, schedules | after the faults are joined |
-| Third wave | rooms (needs lead and cards), mail (needs cards), control (needs notch and cards), office (needs pages), inbox (needs mail and schedules) | after the first wave is joined |
+| Faults | locks, sync, files, record, policy | joined |
+| First wave | plans, setup, browser, voice, lead, hire, notch, cards | joined |
+| Second wave | outside, company, pages, import | joined |
+| Third wave | brain, apps, schedules, rooms, mail, control, office | being built on the joined code |
+| After `mail` and `schedules` | inbox | waits |
+
+What comes after these lanes is in [../brain-and-backend/README.md](../brain-and-backend/README.md): the full second brain, meetings, and the backend that can be hosted. `../../tools/build-lanes.js` starts builder, reviewer and fixer for it.
 
 Left out until Tony decides: interface languages, saved website sign-ins that an agent's browser may fill in, a model chosen by itself for each request, agents in rooms that use connected apps, a wake phrase, an updater (needs an Apple certificate).
 

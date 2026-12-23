@@ -18,6 +18,8 @@ These seven started on 23 December 2026 on the joined code. Their full lists wit
 
 Starts when `mail` and `schedules` are joined: `inbox`, one honest list of things in mail, chat, issues and calendar that need you.
 
+Not built until Tony decides (D14 to D16 in [README.md](README.md)): agents in rooms that use connected apps, a model chosen by itself for each request, website sign-ins filled in by the agents' browser. A wake phrase is left out.
+
 ## Ideas from the videos, in our own way
 
 Watched or read on 23 December 2026. The links are for whoever builds this: look, then make our own.
