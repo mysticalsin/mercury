@@ -15,7 +15,7 @@ use crate::error::{Error, Result, require, stale, valid};
 use crate::fields::{choice, expected, length, parse, refuse, size, within};
 use crate::module::{Action, Module};
 use crate::store::Ctx;
-use crate::{links, web};
+use crate::{updates, web};
 
 pub const PERMISSIONS: &[&str] = &["Read only", "Ask me first", "Just do it"];
 pub const EFFORTS: &[&str] = &["Auto", "Low", "Medium", "High"];
@@ -375,7 +375,7 @@ fn save_workspace(ctx: &Ctx, old: &Map<String, Value>, data: Map<String, Value>)
         validate_image(text("logo"))?;
     }
     if options["website"] != old["website"] {
-        links::cancel_audits(ctx, None)?;
+        updates::cancel_audits(ctx, None)?;
     }
     if !text("website").is_empty() {
         web::validate_address(text("website"))?;

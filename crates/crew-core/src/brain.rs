@@ -14,7 +14,7 @@ use crate::entry::clip;
 use crate::extract::{Details, TEXT_LIMIT};
 use crate::fields::{Edit, Id, Line, List, Text, Version, parse};
 use crate::library::{Audience, Share, check_audience};
-use crate::{Action, Ctx, Entry, Error, Module, Result, allow, folders, links, now, require, stale, valid};
+use crate::{Action, Ctx, Entry, Error, Module, Result, allow, folders, now, require, sites, stale, valid};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 pub enum SourceType {
@@ -320,7 +320,7 @@ fn enable(ctx: &Ctx, p: Switch) -> Result<Entry> {
 /// A deleted copy must not come back with the next check of its folder or website.
 fn delete_source(ctx: &Ctx, source: &Entry) -> Result<()> {
     folders::forget(ctx, source)?;
-    links::forget_page(ctx, source)?;
+    sites::forget_page(ctx, source)?;
     ctx.delete(source)
 }
 

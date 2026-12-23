@@ -7,9 +7,17 @@ const choices=['By hand','Daily','Weekly']
 const plan=()=>all('auditPlan')[0]
 const reports=()=>all('audit').filter(a=>a.url===s.ws.workspace.website).reverse()
 const when=ms=>date(ms,{month:'short',day:'numeric'})+' · '+clock(ms)
+// With no list of sites on the server, any public HTTPS site may be read.
+export function anyWebsite(){
+  const {anySite,sites}=s.session.capabilities
+  return Boolean(anySite||sites.length)
+}
 export function enabledSite(address){
-  try{return s.session.capabilities.sites.includes(new URL(address).origin)}
-  catch{return false}
+  const {anySite,sites}=s.session.capabilities
+  try{
+    const url=new URL(address)
+    return anySite?url.protocol==='https:':sites.includes(url.origin)
+  }catch{return false}
 }
 function checks(audit){
   return `<div class="flex wrap">${Object.entries(audit.checks).map(([k,v])=>`<span class="pill ${v?'good':''}">${icon(v?'Check':'Minus',12)}${h(k)}</span>`).join('')}</div>`

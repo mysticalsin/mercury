@@ -39,7 +39,7 @@ macro_rules! features {
 }
 
 features! {
-    brain_client, files, folders, people, tools,
+    brain_client, files, folders, people, tools, web,
 }
 
 pub struct Inner {

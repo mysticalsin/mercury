@@ -3,6 +3,7 @@ import {icon} from './icons.js'
 import {$,on,fire,h,row,button,field,area,dialog,footer,confirmAction,toast} from './ui.js'
 import {ValidationError} from './validation.js'
 import {focusComposer} from './conversation.js'
+import {anyWebsite,enabledSite} from './websites.js'
 
 // Manual history stays window-local. A run stores only the prompt, control
 // state and short excerpts needed for the chat and its receipt.
@@ -32,9 +33,10 @@ on('request-pages',id=>{
   if(!eligible(id))return toast('Start in your own chat without a delegate or attachments.')
   const agent=get(thread.room?get(thread.room).lead:thread.target)
   const sites=s.session.capabilities.sites
-  if(!sites.length || !agent.tools.includes('Browser')){
-    const edit=sites.length&&mine(agent)?button('Edit agent','agent-edit',agent.id,'primary'):''
-    return dialog('Read public pages',`<p class="dialog-hint">${sites.length?
+  const enabled=anyWebsite()
+  if(!enabled || !agent.tools.includes('Browser')){
+    const edit=enabled&&mine(agent)?button('Edit agent','agent-edit',agent.id,'primary'):''
+    return dialog('Read public pages',`<p class="dialog-hint">${enabled?
       'Browser is off for this agent. Its owner can choose Browser under What it can use.':
       'No websites are enabled. The local server must have a public site enabled at startup with --site-origin.'}</p>
       <small>The public reader uses text only. Signing in, sending forms and uploading files are unavailable.</small>
@@ -44,7 +46,7 @@ on('request-pages',id=>{
   const initial=original.startsWith('/browse ')?original.slice(8):original
   const [addresses,...words]=initial.split('|')
   dialog('Read public pages',`<p class="dialog-hint">List up to six pages on the same public site. The server sends each address to that site. Your search phrase stays here.${thread.room?' Everyone in this room will see your request and the results.':''}</p>
-    <small class="source-url">Enabled · ${sites.map(h).join(', ')}</small>
+    <small class="source-url">Enabled · ${sites.length?sites.map(h).join(', '):'any public HTTPS site'}</small>
     ${area('addresses','Website addresses',addresses.trim().split(/\s+/).join('\n'),'required rows="5" autofocus placeholder="One public URL per line" maxlength="12293"')}
     ${field('phrase','Find a phrase (optional)',words.join('|').trim(),'maxlength="160"')}
     <small>Public text only. Keep private information out of addresses.</small>
@@ -58,7 +60,7 @@ on('request-pages',id=>{
         let parsed
         try{parsed=new URL(url)}catch{throw new ValidationError('Use full website addresses.')}
         if(url.length>2048||/[|\\?#]/.test(url)||parsed.username||parsed.password||
-          !sites.includes(parsed.origin)||origin&&parsed.origin!==origin)
+          !enabledSite(url)||origin&&parsed.origin!==origin)
           throw new ValidationError('Use public pages on one enabled site without sign-in details or parameters.')
         origin=parsed.origin
       }
