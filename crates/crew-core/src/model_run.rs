@@ -22,7 +22,7 @@ use crate::entry::clip;
 use crate::jobs::{self, Scope, step};
 use crate::module::hooks;
 use crate::store::vault_id;
-use crate::{Ctx, Entry, Error, Next, Result, Store, agent_tools, brain, history, library, now, transcription, valid};
+use crate::{Ctx, Entry, Error, Next, Result, Store, agent_tools, brain, briefing, history, library, now, transcription, valid};
 
 pub const INTERRUPTED: &str = "The model connection was interrupted by restart. Review and retry.";
 
@@ -84,6 +84,7 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
         agent.text("purpose").into(),
         agent.text("instructions").into(),
         agent.text("rules").into(),
+        briefing::stops(agent),
         room.map_or("", |r| r.text("rules")).into(),
         skill.into(),
     ]
@@ -110,8 +111,19 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
     if !material.is_empty() {
         prompt = format!("{prompt}\n\nSource material:\n{}", screened(&clip(material, 25_000), &mut removed));
     }
+    let pages = briefing::references(ctx, agent, room)?;
+    if pages.read > 0 {
+        prompt = format!("{prompt}\n\nReference pages to read first:{}", screened(&pages.text, &mut removed));
+        let cut = if pages.cut { ", long ones cut short" } else { "" };
+        step(job, &format!("Read {} reference page{}{cut}", pages.read, if pages.read == 1 { "" } else { "s" }), "Pages");
+    }
+    if pages.skipped > 0 {
+        let what = if pages.skipped == 1 { "1 reference page that was" } else { "reference pages that were" };
+        let count = if pages.skipped == 1 { String::new() } else { format!("{} ", pages.skipped) };
+        step(job, &format!("Skipped {count}{what} removed or made private"), "Pages");
+    }
     // Attached files, web pages and other material may ask for anything.
-    if !material.is_empty() || !scope.files.is_empty() {
+    if !material.is_empty() || !scope.files.is_empty() || pages.read > 0 {
         computer::outside(ctx, job, None)?;
     }
     let mut messages = history::turns(ctx, &scope.thread, job, agent, room)?;

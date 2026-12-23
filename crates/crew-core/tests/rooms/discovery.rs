@@ -116,7 +116,9 @@ fn bulk_hiring_is_atomic_with_unique_names_accepted_rules_and_a_paused_schedule(
     let target = |i: usize| run.get(hired.items("rows")[i]["target"].as_str().unwrap());
     let (scout, writer) = (target(0), target(1));
     assert_eq!(scout.text("name"), format!("{SEARCH} 2"));
-    assert_eq!(writer.text("rules"), "Keep the answer concise.");
+    // The accepted rule joins the listed job's own rules.
+    let rules = writer.text("rules");
+    assert!(rules.ends_with("\nKeep the answer concise.") && rules.lines().count() > 1, "{rules}");
     assert_eq!(hired.items("rows")[1]["rules"], json!(["short"]));
     assert_eq!(writer.text("permission"), "Ask me first");
     let schedules = run.items("schedule");

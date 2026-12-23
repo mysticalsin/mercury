@@ -508,3 +508,25 @@ fn a_switch_off_while_a_change_runs_says_that_its_outcome_is_unknown() {
     let (content, error) = s.result();
     assert!(error && content.contains("outcome is unknown"), "{content}");
 }
+
+#[test]
+fn what_the_person_chose_for_an_app_narrows_what_the_agent_gets() {
+    let s = setup();
+    let offered = || -> Vec<String> {
+        s.c.script.replies.lock().unwrap().push_back(Reply::Text("Done."));
+        s.c.settle(&s.c.send("Look around"));
+        let requests = s.c.script.requests.lock().unwrap();
+        let tools = requests.last().unwrap().tools.iter();
+        tools.map(|tool| tool.name.clone()).filter(|name| name.starts_with("acme_desk__")).collect()
+    };
+    let everything = offered();
+    let choose = |access: &str| {
+        let lead = s.c.get(&s.c.lead);
+        s.c.change(&lead, json!({"apps": [{"name": "Acme Desk", "access": access}]}));
+    };
+    choose("read");
+    let reading = offered();
+    assert!(!reading.is_empty() && reading.len() < everything.len(), "{reading:?} of {everything:?}");
+    choose("none");
+    assert!(offered().is_empty());
+}

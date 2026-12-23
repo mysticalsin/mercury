@@ -362,7 +362,7 @@ impl Hub {
             "id": connection.id, "name": connection.name, "kind": kind, "where": place,
             "app": app.map(|a| a.0), "account": connection.account, "status": connection.status,
             "error": connection.error, "checked": connection.checked, "connected": connection.connected,
-            "blocked": !self.allowed_here(connection), "forbidden": self.permitted(connection).is_err(), "agents": self.kept(&connection.id).agents.len(),
+            "blocked": !self.allowed_here(connection), "forbidden": self.permitted(connection).is_err(), "agents": self.kept(&connection.id).agents.len(), "who": self.kept(&connection.id).agents,
             "fields": method.map(|m| &m.fields),
         })
     }
@@ -640,11 +640,14 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
     let mut found = Vec::new();
     let all = hub.apps.list(&ctx.actor);
     for (connection, kept) in hub.usable(&ctx.actor, &agent.id) {
+        let access = access(agent, &connection);
         for spec in kept.tools.iter().filter(|spec| !kept.off.contains(&spec.name)) {
             let changed = if state(&kept, spec) == Some("changed") { " (changed)" } else { "" };
             let label = format!("{} · {}{changed}", titled(&connection, &all), short(&connection, &spec.name));
             let (id, name, seen) = (connection.id.clone(), spec.name.clone(), pin(spec));
-            let (held, level) = (bound(&connection), risk(&connection.place, &kept, spec));
+            let level = limited(risk(&connection.place, &kept, spec), access, short(&connection, &spec.name));
+            let Some(level) = level else { continue };
+            let held = bound(&connection);
             let whose = held.clone();
             let to = reached(&connection);
             let reach = to.clone();
@@ -673,6 +676,48 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
         }
     }
     Ok(found)
+}
+
+/// What the person chose for this app when the agent was hired or edited. Empty when nothing.
+fn access<'a>(agent: &'a Entry, connection: &Connection) -> &'a str {
+    let app = match &connection.place {
+        Place::App { app, .. } => app,
+        _ => &connection.name,
+    };
+    let chosen = agent.items("apps").iter().find(|chosen| chosen["name"] == app.as_str());
+    chosen.and_then(|chosen| chosen["access"].as_str()).unwrap_or("")
+}
+
+/// Paying and deleting, by the tool's own name.
+fn grave(name: &str) -> bool {
+    const WORDS: [&str; 28] = [
+        "delete", "deletes", "remove", "destroy", "purge", "trash", "erase", "wipe", "drop", "pay", "payment",
+        "payments", "money", "purchase", "buy", "refund", "refunds", "charge", "charges", "capture", "transfer",
+        "transfers", "payout", "payouts", "void", "cancel", "checkout", "withdraw",
+    ];
+    let mut spaced = String::new();
+    let mut lower = false;
+    for c in name.chars() {
+        if c.is_uppercase() && lower {
+            spaced.push(' ');
+        }
+        lower = c.is_lowercase();
+        spaced.extend(c.to_lowercase());
+    }
+    spaced.split(|c: char| !c.is_alphabetic()).any(|word| WORDS.contains(&word))
+}
+
+/// The risk a call runs under for one agent, or nothing when the agent may not make it. Access only
+/// ever narrows: a change with "ask" asks even on "Just do it", and paying or deleting always does.
+fn limited(risk: Risk, access: &str, name: &str) -> Option<Risk> {
+    match (access, risk) {
+        ("none", _) => None,
+        (_, Risk::Read) => Some(Risk::Read),
+        ("read", _) => None,
+        ("ask", _) => Some(Risk::High),
+        _ if grave(name) => Some(Risk::High),
+        _ => Some(risk),
+    }
 }
 
 /// The one tool a call was made for.
@@ -810,6 +855,26 @@ mod tests {
         let silent = spec("x", " ", json!({}));
         kept.accepted.insert("x".into(), pin(&silent));
         assert_eq!(risk(&app, &kept, &silent), Risk::High);
+    }
+
+    #[test]
+    fn access_only_narrows_and_paying_or_deleting_always_asks() {
+        assert_eq!(limited(Risk::Read, "none", "list"), None);
+        assert_eq!(limited(Risk::Write, "read", "create_note"), None);
+        assert_eq!(limited(Risk::Read, "read", "list_charges"), Some(Risk::Read));
+        assert_eq!(limited(Risk::Write, "ask", "create_note"), Some(Risk::High));
+        assert_eq!(limited(Risk::Write, "", "create_note"), Some(Risk::Write));
+        for name in ["delete_page", "createRefund", "payInvoice", "messages.trash", "CANCEL_SUBSCRIPTION"] {
+            assert_eq!(limited(Risk::Write, "", name), Some(Risk::High), "{name}");
+        }
+        for name in ["update_payee_note", "list_drops", "display"] {
+            assert_eq!(limited(Risk::Write, "", name), Some(Risk::Write), "{name}");
+        }
+        for name in ["create_payment_intent", "createPayment", "capture_payment_intent", "send_money", "create_refunds",
+            "add_charges", "create_transfers", "schedule_payouts", "pay_invoice", "capture_invoice", "delete_files"]
+        {
+            assert_eq!(limited(Risk::Write, "", name), Some(Risk::High), "{name}");
+        }
     }
 
     #[test]
