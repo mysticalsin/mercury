@@ -20,6 +20,11 @@ impl Feed {
 
     /// The next event, or `None` when the stream ended.
     pub async fn next(&mut self) -> Option<(String, Value)> {
+        // One limit for the whole wait, because heartbeats would restart a limit per part.
+        timeout(Duration::from_secs(30), self.wait()).await.expect("an event")
+    }
+
+    async fn wait(&mut self) -> Option<(String, Value)> {
         loop {
             if let Some((frame, rest)) = self.1.split_once("\n\n") {
                 let field = |name: &str| frame.lines().find_map(|line| line.strip_prefix(name)).map(str::trim);
@@ -32,8 +37,8 @@ impl Feed {
                 }
                 continue;
             }
-            let part = timeout(Duration::from_secs(5), self.0.chunk()).await.expect("an event");
-            self.1 += std::str::from_utf8(&part.ok()??).unwrap();
+            let part = self.0.chunk().await.ok()??;
+            self.1 += std::str::from_utf8(&part).unwrap();
         }
     }
 }
