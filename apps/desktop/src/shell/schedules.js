@@ -3,7 +3,7 @@ import {s,action,get,lead,mine,all,agents,draft,draw,afterDraw} from './state.js
 import {focusComposer,targetAgent} from './conversation.js'
 import {showThread} from './panes.js'
 import {$,$$,on,h,dialog,field,area,footer,rev,toast,checkbox,select,choices,fields} from './ui.js'
-import {changeRequest,parseSchedule,days} from './schedule-language.js'
+import {changeRequest,findSchedule,parseSchedule,days} from './schedule-language.js'
 import {cadence} from './schedule-details.js'
 export {scheduleState,when} from './schedule-details.js'
 
@@ -129,9 +129,10 @@ function ask(thread){
     return scheduleEditor({thread,existing,parsed:settings})
   }
   const prompt=text.replace(/^Set up a schedule to /i,'')
-  const parsed=parseSchedule(prompt)
-  const task=parsed?parsed.prompt:prompt
-  return scheduleEditor({thread,prompt:task,parsed:parsed?.settings,name:parsed?task.slice(0,80):''})
+  // The time often comes after the task: "brief me every weekday at 9".
+  const start=parseSchedule(prompt), found=start?{settings:start.settings,task:start.prompt}:findSchedule(prompt)
+  const task=found?found.task:prompt
+  return scheduleEditor({thread,prompt:task,parsed:found?.settings,name:found?task.slice(0,80):''})
 }
 let changing=''
 on('schedule-change',id=>{
