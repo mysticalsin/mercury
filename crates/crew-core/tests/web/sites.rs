@@ -239,3 +239,40 @@ fn disabled_pages_stay_disabled_and_a_withdrawn_origin_stops_the_read() {
     assert_eq!(stopped.text("error"), "The site or its audience is no longer available.");
     assert_eq!(case.site.count(), 0);
 }
+
+#[test]
+fn a_page_that_cannot_be_saved_is_reported_and_the_reading_goes_on() {
+    let mut case = Case::new();
+    case.site.guide();
+    case.sql(
+        "CREATE TRIGGER no_fern BEFORE INSERT ON entries WHEN NEW.kind='knowledge' AND \
+         json_extract(NEW.data,'$.title')='Fern path' BEGIN SELECT RAISE(ABORT,'no room'); END",
+    );
+    let plan = add(&case, "/", json!({}));
+    let done = finish(&mut case, &plan);
+    assert_eq!(done.text("status"), "partial");
+    assert_eq!(case.site.paths().iter().filter(|p| *p == "/fern").count(), 1);
+    assert!(case.site.paths().contains(&"/redirect".to_string()), "the pages after it were still read");
+}
+
+#[test]
+fn pause_and_resume_do_not_skip_the_delay_the_site_asked_for() {
+    let mut case = Case::new();
+    case.site.route("/robots.txt", 200, "text/plain", "User-agent: *\nCrawl-delay: 60");
+    case.site.html("/slow", "<title>Slow</title><p>Takes its time.</p>");
+    let plan = add(&case, "/slow", json!({}));
+    step_until(&mut case, |case| case.site.paths().contains(&"/robots.txt".to_string()));
+    case.step();
+    case.clock += 60_000;
+    step_until(&mut case, |case| case.site.paths().contains(&"/slow".to_string()));
+    let held = decide(&case, &plan, "pause", json!({}));
+    case.site.release();
+    case.step();
+    case.step();
+    decide(&case, &held, "resume", json!({}));
+    let asked = case.site.count();
+    for _ in 0..4 {
+        case.step();
+    }
+    assert_eq!(case.site.count(), asked, "{:?}", case.site.paths());
+}

@@ -16,10 +16,11 @@ use tokio::runtime::Runtime;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use tokio_util::sync::CancellationToken;
 
+use crate::brain::Known;
 use crate::model_run::{self, Ask, Models, Reply, Run};
 use crate::module::{Done, Memory};
 use crate::store::exists;
-use crate::{Ctx, Entry, Error, Next, Result, Store, jobs, module, now, queueing, uid};
+use crate::{Ctx, Entry, Error, Next, Result, Store, imports, jobs, module, now, queueing, uid};
 
 /// What [`crate::Phase::done`] receives when Mercury stopped before the work reported back.
 pub const INTERRUPTED: &str = "The work was interrupted by restart. Review and retry.";
@@ -85,6 +86,8 @@ struct State {
     due: i64,
     errands: HashMap<&'static str, Running>,
     memory: HashMap<&'static str, Memory>,
+    /// What the running import has already compared against.
+    known: Known,
 }
 
 pub struct Worker {
@@ -179,6 +182,7 @@ impl Worker {
         self.errands(&mut state, now)?;
         if now >= state.due {
             self.modules(&mut state, now)?;
+            self.imports(&mut state.known);
             state.due = now + 1000;
         }
         let rows = self.store.read(|db| {
@@ -251,6 +255,21 @@ impl Worker {
             state.errands.insert(name, Running { receiver, done: errand.done });
         }
         Ok(())
+    }
+
+    /// A few chunks of the oldest import, each in a transaction of its own, so that a long one
+    /// never holds up the other writers or loses what it already saved.
+    fn imports(&self, known: &mut Known) {
+        for _ in 0..imports::PER_TICK {
+            match self.store.write(|db| imports::advance(db, &self.store.config, known)) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => {
+                    tracing::error!("imports: {error}");
+                    break;
+                }
+            }
+        }
     }
 
     /// Records every errand that has come back.

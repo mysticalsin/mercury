@@ -73,6 +73,11 @@ impl Config {
         self.open_vault().filter(|vault| !job.has("vault") || job.text("vault") == vault_id(vault.root()))
     }
 
+    /// Whether a vault is open that is not the one `job` was sent in.
+    pub(crate) fn moved(&self, job: &crate::Entry) -> bool {
+        self.open_vault().is_some() && self.vault_of(job).is_none()
+    }
+
     pub fn models(&self) -> Vec<String> {
         self.models.read().expect("models").clone()
     }

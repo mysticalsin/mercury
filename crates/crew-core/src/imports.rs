@@ -10,13 +10,14 @@ use crate::catalog::AREAS;
 use crate::error::{Result, valid};
 use crate::extract::TEXT_LIMIT;
 use crate::fields::{Id, Line, List, parse};
+use crate::brain::Known;
 use crate::library::{Audience, Share, check_audience};
 use crate::{Action, Config, Ctx, Entry, Module, brain};
 
 /// Memories handled in one transaction.
 const CHUNK: usize = 100;
-/// Chunks handled on one tick.
-const PER_TICK: usize = 5;
+/// Chunks handled on one tick, each in a transaction of its own.
+pub(crate) const PER_TICK: usize = 5;
 
 fn learnings() -> Line {
     Line::new("Learnings")
@@ -111,17 +112,22 @@ fn control(ctx: &Ctx, p: Control) -> Result<Value> {
 }
 
 /// Adds one chunk and drops it. Returns how many lines were added and skipped.
-fn batch(ctx: &Ctx, item: &Entry, seq: i64, lines: &str) -> Result<(usize, usize, usize)> {
+fn batch(ctx: &Ctx, known: &mut Known, item: &Entry, seq: i64, lines: &str) -> Result<(usize, usize, usize)> {
     let lines: Vec<String> = serde_json::from_str(lines)?;
     let (audience, area) = destination(item);
     let memories: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let (created, skipped) = brain::import(ctx, &audience, &area, &memories)?;
+    let (created, skipped) = brain::import(ctx, known, &audience, &area, &memories)?;
     ctx.db.execute("DELETE FROM import_chunks WHERE entry=? AND seq=?", params![item.id, seq])?;
     Ok((created.len(), skipped, lines.len()))
 }
 
 /// Moves the oldest queued import one chunk on. Returns whether there was one.
 pub fn step(db: &Connection, config: &Arc<Config>) -> Result<bool> {
+    advance(db, config, &mut Known::default())
+}
+
+/// [`step`] for a caller that keeps what it read for the next chunk.
+pub fn advance(db: &Connection, config: &Arc<Config>, known: &mut Known) -> Result<bool> {
     let row = db
         .prepare_cached(
             "SELECT e.id,e.workspace,e.owner FROM entries e INNER JOIN members m ON m.workspace=e.workspace AND \
@@ -143,7 +149,8 @@ pub fn step(db: &Connection, config: &Arc<Config>) -> Result<bool> {
         return Ok(true);
     };
     db.execute_batch("SAVEPOINT import_batch")?;
-    match batch(&ctx, &item, seq, &lines) {
+    known.of_run(&id);
+    match batch(&ctx, known, &item, seq, &lines) {
         Ok((added, skipped, lines)) => {
             let processed = item.int("processed") + lines as i64;
             let (added, skipped) = (item.int("added") + added as i64, item.int("skipped") + skipped as i64);
@@ -166,21 +173,11 @@ pub fn step(db: &Connection, config: &Arc<Config>) -> Result<bool> {
     Ok(true)
 }
 
-fn tick(db: &Connection, config: &Arc<Config>, _: i64) -> Result<()> {
-    for _ in 0..PER_TICK {
-        if !step(db, config)? {
-            break;
-        }
-    }
-    Ok(())
-}
-
 pub static MODULE: Module = Module {
     name: "imports",
     actions: &[
         Action { name: "import.begin", run: |c, v| Ok(enqueue(c, parse(v)?)?.view()) },
         Action { name: "import.control", run: |c, v| control(c, parse(v)?) },
     ],
-    tick: Some(tick),
     ..Module::NONE
 };

@@ -16,7 +16,7 @@ use zip::{CompressionMethod, result::ZipError};
 use crate::entry::Entry;
 use crate::error::{Error, Result, require, stale};
 use crate::module::Module;
-use crate::{library, schedule_log};
+use crate::{agent_tools, library, schedule_log};
 use crate::store::{Ctx, Store, exists, now, uid};
 
 pub static MODULE: Module = Module {
@@ -209,9 +209,13 @@ impl Archive<'_> {
         // Ownership is filtered in SQL. `select` also enforces room membership, including for this
         // person's own messages in a room they have left.
         let owned = "workspace=? AND owner=? ORDER BY rowid";
+        let locks = agent_tools::Locks::new(ctx.config);
         for mut item in ctx.select(owned, params![ctx.wid, ctx.actor])? {
             item.remove("claim");
             item.remove("run");
+            if item.kind == "job" {
+                locks.withhold(&mut item.data);
+            }
             if item.kind == "schedule" {
                 item.set("gaps", schedule_log::exported(ctx, &item.id)?);
             }

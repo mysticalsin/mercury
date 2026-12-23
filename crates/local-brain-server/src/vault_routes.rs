@@ -180,10 +180,13 @@ struct Passphrase {
 }
 
 async fn lock_note(State(app): App, Path(id): Path<String>, Json(with): Json<Passphrase>) -> Answer {
+    let runs = app.clone();
     app.work(move |v| {
         let before = v.note(&id)?;
         let note = v.lock_note(&id, &with.passphrase)?;
-        hide_locked(v.root(), &before).map_err(|why| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, format!("The note is locked, but {why}")))?;
+        let locked_but = |why: String| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, format!("The note is locked, but {why}"));
+        hide_locked(v.root(), &before).map_err(locked_but)?;
+        runs.note_locks_changed().map_err(locked_but)?;
         Ok(Json(json!({ "ok": true, "note": note })))
     })
     .await
@@ -197,7 +200,16 @@ fn refused(error: FormatError) -> Fault {
 }
 
 async fn unlock_note(State(app): App, Path(id): Path<String>, Json(with): Json<Passphrase>) -> Answer {
-    app.work(move |v| Ok(Json(json!({ "ok": true, "note": v.unlock_note(&id, &with.passphrase, with.persist_unlocked).map_err(refused)? })))).await
+    let runs = app.clone();
+    app.work(move |v| {
+        let note = v.unlock_note(&id, &with.passphrase, with.persist_unlocked).map_err(refused)?;
+        // A run shows its text again from the note itself, so a failure here hides nothing.
+        if let Err(why) = runs.note_locks_changed() {
+            tracing::warn!("After an unlock: {why}");
+        }
+        Ok(Json(json!({ "ok": true, "note": note })))
+    })
+    .await
 }
 
 #[derive(Deserialize)]

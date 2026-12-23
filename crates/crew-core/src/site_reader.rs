@@ -137,36 +137,52 @@ fn save(
     stamp: i64,
     memory: &mut Memory,
 ) -> Result<()> {
-    let (ctx, mut record) = current(db, config, task)?;
     let key = format!("rules/{}", task.site);
+    // The request was made, so the site's delay counts even when the reply is no longer wanted.
+    let wait = match &task.pin {
+        None => result.as_ref().ok().and_then(|read| read["delay"].as_i64()),
+        Some(_) => memory.get(&key).and_then(|kept| kept["rules"]["delay"].as_i64()),
+    };
+    let wait = wait.unwrap_or(1000);
+    memory.insert(format!("next/{}", task.origin), (stamp + wait).into());
+    let (ctx, mut record) = current(db, config, task)?;
     let pass = record.text("passId").to_string();
     let Some(pin) = &task.pin else {
         match result.and_then(|value| Ok(serde_json::from_value::<Rules>(value)?)) {
             Ok(read) => {
                 record.set("nextRead", stamp + read.delay);
-                memory.insert(format!("next/{}", task.origin), (stamp + read.delay).into());
                 memory.insert(key, json!({"pass": pass, "rules": read}));
             }
             Err(error) => {
-                memory.insert(format!("next/{}", task.origin), (stamp + 1000).into());
                 sites::end(&mut record, stamp, &error.message);
             }
         }
         return ctx.save(&mut record);
     };
     let delay = rules(memory, &task.site, &pass).ok_or_else(|| Error::new(409, "The rules changed."))?.delay;
-    memory.insert(format!("next/{}", task.origin), (stamp + delay).into());
     if sites::inspect_page(&ctx, &record, &task.address)? != Ok(pin.clone()) {
         return sites::record_result(&ctx, &mut record, stamp, "Changed during read", "", 0);
     }
     let (mut outcome, mut error) = ("Failed", String::new());
     match result.and_then(|value| Ok(serde_json::from_value::<Page>(value)?)) {
         Ok(page) => {
-            valid(task.address == page.url, "The page address changed.")?;
-            outcome = sites::save_page(&ctx, &record, pin, &page, stamp)?;
-            if page.indexable {
-                sites::discover(&mut record, &task.origin, &page);
+            db.execute_batch("SAVEPOINT page")?;
+            let saved = valid(task.address == page.url, "The page address changed.")
+                .and_then(|()| sites::save_page(&ctx, &record, pin, &page, stamp));
+            match saved {
+                Ok(saved) => {
+                    outcome = saved;
+                    if page.indexable {
+                        sites::discover(&mut record, &task.origin, &page);
+                    }
+                }
+                // Reported and passed over. A page that can never be saved is not asked for for ever.
+                Err(failure) => {
+                    db.execute_batch("ROLLBACK TO page")?;
+                    error = failure.message;
+                }
             }
+            db.execute_batch("RELEASE page")?;
         }
         Err(failure) => error = failure.message,
     }

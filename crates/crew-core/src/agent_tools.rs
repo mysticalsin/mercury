@@ -1,13 +1,17 @@
 //! What every agent can do in its own workspace: look things up, and propose a page, draft, memory,
 //! note or task. Each tool follows the ability a person can switch off for the agent.
 
+use std::cell::OnceCell;
+use std::collections::HashSet;
+
 use agent_engine::Risk;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use workspace_core::{NoteEdit, TaskEdit, WorkspaceVault};
 
 use crate::entry::clip;
 use crate::module::{Module, Tool, ToolContext, ToolOutput};
-use crate::{Ctx, Entry, Error, Result, brain, history, library, valid};
+use crate::store::{Config, Store, vault_id};
+use crate::{Ctx, Entry, Error, Result, brain, history, jobs, library, valid};
 
 pub static MODULE: Module = Module { name: "agent_tools", tools: Some(tools), ..Module::NONE };
 
@@ -218,6 +222,97 @@ async fn remember(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
 
 /// The text of a result, and the ids of the notes it shows.
 type NoteWork = fn(&WorkspaceVault, &Value) -> Result<(String, Vec<String>)>;
+
+pub(crate) const GONE: &str = "A note this run has read was locked or removed. Start again without it.";
+const WITHHELD: &str = "This used a note that is locked now. Unlock the note to see it again.";
+
+/// The ids of the open vault's locked notes, read once and only when a run needs them.
+pub(crate) struct Locks<'a> {
+    config: &'a Config,
+    read: OnceCell<Option<(String, HashSet<String>)>>,
+}
+
+impl<'a> Locks<'a> {
+    pub(crate) fn new(config: &'a Config) -> Self {
+        Self { config, read: OnceCell::new() }
+    }
+
+    fn open(&self) -> Option<&(String, HashSet<String>)> {
+        let read = || {
+            let vault = self.config.open_vault()?;
+            let locked = vault.load_notes().into_iter().filter(|note| note.locked).map(|note| note.id).collect();
+            Some((vault_id(vault.root()), locked))
+        };
+        self.read.get_or_init(read).as_ref()
+    }
+
+    /// Whether `job` read a note that is locked. `None` when its vault is not the open one.
+    fn locked(&self, job: &Map<String, Value>) -> Option<bool> {
+        let notes = job.get("notes").and_then(Value::as_array).filter(|notes| !notes.is_empty())?;
+        let (open, locked) = self.open()?;
+        if job.get("vault").and_then(Value::as_str).is_some_and(|vault| vault != open) {
+            return None;
+        }
+        Some(notes.iter().filter_map(Value::as_str).any(|id| locked.contains(id)))
+    }
+
+    /// Takes the text that may quote a locked note out of a run that is about to be shown or
+    /// exported. The stored run keeps it, so unlocking the note brings it back.
+    pub(crate) fn withhold(&self, job: &mut Map<String, Value>) {
+        // For another vault, what was recorded when the note was locked still counts.
+        let recorded = || job.get("locked") == Some(&Value::Bool(true));
+        if !self.locked(job).unwrap_or_else(recorded) {
+            return;
+        }
+        for key in ["result", "asked", "question"] {
+            if let Some(text) = job.get_mut(key).filter(|text| text.as_str().is_some_and(|t| !t.is_empty())) {
+                *text = WITHHELD.into();
+            }
+        }
+        if let Some(proposal) = job.get_mut("proposal") {
+            *proposal = Value::Null;
+        }
+    }
+}
+
+/// Call after a note was locked or unlocked. Records which runs read a locked note, ends those still
+/// active so that their saved conversation is dropped, and removes exports that may quote the note.
+pub fn note_locks_changed(store: &Store) -> Result<()> {
+    let locks = Locks::new(&store.config);
+    // Read before the write starts.
+    if locks.open().is_none() {
+        return Ok(());
+    }
+    store.write(|db| {
+        let sql = "SELECT e.id,e.owner,e.workspace FROM entries e \
+                   JOIN members m ON m.workspace=e.workspace AND m.address=e.owner \
+                   WHERE e.kind='job' AND json_extract(e.data,'$.notes') IS NOT NULL";
+        let rows = db
+            .prepare(sql)?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, owner, workspace) in rows {
+            let ctx = Ctx::new(db, &workspace, &owner, &store.config)?;
+            let Some(mut job) = ctx.load(&id)? else { continue };
+            let Some(locked) = locks.locked(&job.data) else { continue };
+            if locked == (job.get("locked") == true) {
+                continue;
+            }
+            if locked {
+                job.set("locked", true);
+                db.execute("DELETE FROM personal_exports WHERE owner=?", [&owner])?;
+            } else {
+                job.remove("locked");
+            }
+            if locked && jobs::is_active(&job) {
+                jobs::finish(&ctx, &mut job, "failed", GONE)?;
+            } else {
+                ctx.save(&mut job)?;
+            }
+        }
+        Ok(())
+    })
+}
 
 /// Remembers which of the person's notes a run has seen.
 pub(crate) fn note_read(job: &mut Entry, ids: Vec<String>) {
