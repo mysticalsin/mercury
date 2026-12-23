@@ -32,6 +32,8 @@ const BUTTONS: u32 = 78;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Screen {
+    /// What macOS calls the display.
+    pub name: String,
     pub frame: Rect,
     /// Without the menu bar and the system dock.
     pub work: Rect,
@@ -45,14 +47,39 @@ fn screen(monitor: &Monitor, notches: &[macos_bridge::Display]) -> Screen {
     let work = monitor.work_area();
     let (at, area) = (work.position.to_logical::<f64>(scale), work.size.to_logical::<f64>(scale));
     let frame = Rect { x: position.x, y: position.y, width: size.width, height: size.height };
+    let same = notches
+        .iter()
+        .find(|display| (display.frame.x - frame.x).abs() < 1.0 && (display.frame.y - frame.y).abs() < 1.0);
     Screen {
+        name: same.map(|display| display.name.clone()).or_else(|| monitor.name().cloned()).unwrap_or_default(),
         frame,
         work: Rect { x: at.x, y: at.y, width: area.width, height: area.height },
-        notch: notches
-            .iter()
-            .find(|display| (display.frame.x - frame.x).abs() < 1.0 && (display.frame.y - frame.y).abs() < 1.0)
-            .and_then(|display| display.notch),
+        notch: same.and_then(|display| display.notch),
     }
+}
+
+/// The screen a setting names. `automatic` stands for an empty choice. A display that is no longer
+/// connected leaves the screen the workspace is on.
+fn pick(choice: &str, screens: &[Screen], home: Option<&Screen>, automatic: Option<&Screen>) -> Option<Screen> {
+    let named = match choice {
+        "" => automatic,
+        "window" => home,
+        name => screens.iter().find(|screen| screen.name == name),
+    };
+    named.or(home).or(screens.first()).cloned()
+}
+
+/// The notch windows: the main one, and one for each further display.
+pub fn notches(app: &AppHandle) -> Vec<String> {
+    app.webview_windows().into_keys().filter(|label| label.starts_with(NOTCH)).collect()
+}
+
+/// Every floating window there is.
+pub fn overlays(app: &AppHandle) -> Vec<String> {
+    app.webview_windows()
+        .into_keys()
+        .filter(|label| OVERLAYS.contains(&label.as_str()) || label.starts_with(NOTCH))
+        .collect()
 }
 
 /// Call on the main thread. The main display comes first.
@@ -111,7 +138,7 @@ fn floating(label: &str, edge: Edge, screen: &Screen) -> Rect {
             width: DOCK_WIDTH,
             height: work.height,
         },
-        NOTCH => {
+        label if label.starts_with(NOTCH) => {
             let centre = screen.notch.map_or(frame.x + frame.width / 2.0, |notch| notch.x + notch.width / 2.0);
             Rect { x: centre - NOTCH_SIZE.0 / 2.0, y: frame.y, width: NOTCH_SIZE.0, height: NOTCH_SIZE.1 }
         }
@@ -182,11 +209,12 @@ fn page<'a>(app: &'a AppHandle, label: &str) -> WebviewWindowBuilder<'a, Wry, Ap
     let home = shell(app).home.clone();
     let apart = app.try_state::<Apart>().map(|apart| *apart);
     let about = serde_json::json!({
-        "view": label,
+        "view": if label.starts_with(NOTCH) { NOTCH } else { label },
+        "label": label,
         "platform": std::env::consts::OS,
         "version": app.package_info().version.to_string(),
         "inset": if cfg!(target_os = "macos") { BUTTONS } else { 0 },
-        "abilities": crate::abilities(label, apart.is_some()),
+        "abilities": crate::abilities(if label.starts_with(NOTCH) { NOTCH } else { label }, apart.is_some()),
     });
     let entry = home.entry();
     let owner = home.clone();
@@ -262,6 +290,8 @@ pub fn open_main(app: &AppHandle) -> tauri::Result<()> {
         .background_color(Color(0x1b, 0x1a, 0x19, 0xff));
     #[cfg(target_os = "macos")]
     let builder = builder
+        // Lets the system material show where the page paints nothing. See `look::glass`.
+        .transparent(true)
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
         // Centred in the 40 point top bar.
@@ -289,7 +319,9 @@ pub fn open_main(app: &AppHandle) -> tauri::Result<()> {
 /// The notch drops no cards while the person is already looking at Mercury.
 fn attend(app: &AppHandle, front: bool) {
     shell(app).front.store(front, Ordering::Relaxed);
-    signal(app, NOTCH, Signal::Front { front });
+    for notch in notches(app) {
+        signal(app, &notch, Signal::Front { front });
+    }
 }
 
 fn remember(app: &AppHandle, main: &WebviewWindow) {
@@ -347,7 +379,7 @@ fn overlay(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
     let window = page(app, label)
         .title(match label {
             DOCK => "Agent dock",
-            NOTCH => "Agent activity",
+            label if label.starts_with(NOTCH) => "Agent activity",
             _ => "Ask Mercury",
         })
         .visible(false)
@@ -362,7 +394,7 @@ fn overlay(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
         .skip_taskbar(true)
         .accept_first_mouse(true)
         .build()?;
-    match macos_bridge::float(&window, if label == NOTCH { Layer::MenuBar } else { Layer::Floating }) {
+    match macos_bridge::float(&window, if label.starts_with(NOTCH) { Layer::MenuBar } else { Layer::Floating }) {
         Ok(()) | Err(Error::Unsupported) => {}
         Err(error) => tracing::warn!("{label} may not stay above other apps: {error}"),
     }
@@ -376,7 +408,7 @@ fn overlay(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
             }
         }
     });
-    if label != NOTCH {
+    if !label.starts_with(NOTCH) {
         let app = app.clone();
         window.on_window_event(move |event| {
             if let WindowEvent::Focused(focused) = event {
@@ -393,7 +425,8 @@ fn overlay(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
                 std::thread::spawn(move || {
                     // X11 takes the keyboard away for a moment while a shortcut is pressed.
                     std::thread::sleep(Duration::from_millis(120));
-                    if !ask.is_focused().unwrap_or(false) && shell(&app).asked.load(Ordering::Relaxed) == time {
+                    let held = shell(&app).keep_ask.load(Ordering::Relaxed);
+                    if !held && !ask.is_focused().unwrap_or(false) && shell(&app).asked.load(Ordering::Relaxed) == time {
                         let _ = ask.hide();
                     }
                 });
@@ -432,32 +465,47 @@ fn beside_main(app: &AppHandle) -> Option<Screen> {
 /// A window that is not wanted is hidden and kept. `macos_bridge::float` changes its class while WebKit watches
 /// it, and on a Mac taking it apart afterwards ends the app.
 pub fn arrange(app: &AppHandle) -> tauri::Result<()> {
-    let (edge, notch, ask) = {
+    let (edge, notch, ask, dock_display, notch_display, every) = {
         let shell = shell(app);
         let desk = shell.desk();
-        (desk.dock, desk.notch, desk.ask_key.is_some())
+        let ask = desk.ask_key.is_some();
+        (desk.dock, desk.notch, ask, desk.dock_display.clone(), desk.notch_display.clone(), desk.notch_every)
     };
     if ask {
         // Built ahead of time, so that the shortcut feels instant.
         overlay(app, ASK)?;
     }
+    let displays = screens(app);
     let home = beside_main(app);
-    let top = screens(app).into_iter().find(|screen| screen.notch.is_some()).or_else(|| screens(app).into_iter().next());
-    for (label, wanted, screen) in [(DOCK, edge.is_some(), home), (NOTCH, notch, top)] {
-        let (true, Some(screen)) = (wanted, screen) else {
-            if let Some(window) = app.get_webview_window(label) {
+    let camera = displays.iter().find(|screen| screen.notch.is_some()).or(displays.first());
+    let docked = pick(&dock_display, &displays, home.as_ref(), home.as_ref());
+    let top = pick(&notch_display, &displays, home.as_ref(), camera);
+    let mut wanted = vec![(DOCK.to_string(), docked.filter(|_| edge.is_some()))];
+    wanted.push((NOTCH.to_string(), top.clone().filter(|_| notch)));
+    let others = displays.iter().filter(|screen| notch && every && Some(*screen) != top.as_ref());
+    wanted.extend(others.enumerate().map(|(n, screen)| (format!("{NOTCH}-{}", n + 1), Some(screen.clone()))));
+    // A display that went away leaves its capsule behind.
+    let spare = notches(app).into_iter().filter(|label| !wanted.iter().any(|(kept, _)| kept == label));
+    wanted.extend(spare.collect::<Vec<_>>().into_iter().map(|label| (label, None)));
+    for (label, screen) in wanted {
+        let Some(screen) = screen else {
+            if let Some(window) = app.get_webview_window(&label) {
                 window.hide()?;
             }
             continue;
         };
-        let shown = match app.get_webview_window(label) {
+        let shown = match app.get_webview_window(&label) {
             Some(window) => window.is_visible()?,
             None => false,
         };
-        let window = overlay(app, label)?;
-        place(app, &window, floating(label, edge.unwrap_or(Edge::Right), &screen))?;
+        let window = overlay(app, &label)?;
+        place(app, &window, floating(&label, edge.unwrap_or(Edge::Right), &screen))?;
         if !shown {
             reveal(app, &window, false)?;
+        }
+        if label.starts_with(NOTCH) {
+            // It may have moved to another kind of display.
+            signal(app, &label, Signal::Displays);
         }
     }
     Ok(())
@@ -474,6 +522,7 @@ pub fn toggle_ask(app: &AppHandle) -> tauri::Result<()> {
         place(app, &window, floating(ASK, Edge::Right, &screen))?;
     }
     shell(app).asked.fetch_add(1, Ordering::Relaxed);
+    shell(app).keep_ask.store(false, Ordering::Relaxed);
     reveal(app, &window, true)?;
     signal(app, ASK, Signal::Asked);
     Ok(())
@@ -502,7 +551,8 @@ pub fn let_go(app: &AppHandle, label: &str) -> tauri::Result<()> {
 pub fn follow_pointer(app: &AppHandle) {
     let Ok(pointer) = app.cursor_position() else { return };
     let pointer = pointer.to_logical::<f64>(main_scale(app));
-    for label in OVERLAYS {
+    for label in overlays(app) {
+        let label = label.as_str();
         let Some(window) = app.get_webview_window(label) else { continue };
         let (Ok(true), Ok(at), Ok(scale)) = (window.is_visible(), window.inner_position(), window.scale_factor()) else {
             continue;
@@ -539,6 +589,7 @@ mod tests {
 
     fn laptop() -> Screen {
         Screen {
+            name: "Built-in".into(),
             frame: rect(0.0, 0.0, 1512.0, 982.0),
             work: rect(0.0, 33.0, 1512.0, 949.0),
             notch: Some(rect(663.0, 0.0, 186.0, 33.0)),
@@ -546,7 +597,8 @@ mod tests {
     }
 
     fn desk() -> Screen {
-        Screen { frame: rect(1512.0, -200.0, 2560.0, 1440.0), work: rect(1512.0, -176.0, 2560.0, 1416.0), notch: None }
+        let (frame, work) = (rect(1512.0, -200.0, 2560.0, 1440.0), rect(1512.0, -176.0, 2560.0, 1416.0));
+        Screen { name: "Studio".into(), frame, work, notch: None }
     }
 
     #[test]
@@ -585,6 +637,17 @@ mod tests {
         let ask = floating(ASK, Edge::Right, &laptop());
         assert_eq!((ask.x, ask.width), (376.0, 760.0));
         assert!(ask.y > 33.0 && ask.y + ask.height < 982.0);
+    }
+
+    #[test]
+    fn a_chosen_display_falls_back_to_the_one_with_the_workspace() {
+        let screens = [laptop(), desk()];
+        let (home, camera) = (desk(), laptop());
+        let on = |choice: &str, screens: &[Screen]| pick(choice, screens, Some(&home), Some(&camera));
+        assert_eq!(on("", &screens), Some(laptop()));
+        assert_eq!(on("window", &screens), Some(desk()));
+        assert_eq!(on("Built-in", &screens), Some(laptop()));
+        assert_eq!(on("Projector", &screens), Some(desk()), "unplugged");
     }
 
     #[test]

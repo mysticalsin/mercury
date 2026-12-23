@@ -48,6 +48,18 @@ pub struct Desk {
     pub working: Vec<Item>,
     /// Notifications are paused.
     pub paused: bool,
+    /// The notch is turned on, wherever it is drawn. `notch` says that it floats above other apps.
+    pub notch_shown: bool,
+    /// The system material behind the workspace.
+    pub glass: bool,
+    /// Which of the six icons the Dock and the menu bar show.
+    pub icon: String,
+    /// The display of the dock: empty for the one with the workspace, or a display's name.
+    pub dock_display: String,
+    /// The display of the notch: empty for the one with the camera, `window`, or a display's name.
+    pub notch_display: String,
+    /// A capsule on every other display too.
+    pub notch_every: bool,
 }
 
 impl Default for Desk {
@@ -62,6 +74,12 @@ impl Default for Desk {
             waiting: vec![],
             working: vec![],
             paused: false,
+            notch_shown: false,
+            glass: false,
+            icon: String::new(),
+            dock_display: String::new(),
+            notch_display: String::new(),
+            notch_every: false,
         }
     }
 }
@@ -136,6 +154,19 @@ pub enum Signal {
     Front { front: bool },
     /// Displays were added, removed or changed.
     Displays,
+    /// A `mercury://` address: `chat`, `page` or `card`.
+    Link { kind: &'static str, id: String },
+    /// The person answered the quit question with "do not ask again".
+    StopAsking,
+    /// Show Notch was chosen in the menu.
+    Notch { on: bool },
+    /// The Help menu: `new` or `guide`.
+    Help { page: &'static str },
+    /// The system material is behind the window, or is not.
+    Glass { on: bool },
+    /// The screen is mirrored, or the app in front fills it.
+    #[serde(rename_all = "camelCase")]
+    Presenting { mirrored: bool, full_screen: bool },
 }
 
 pub struct Shell {
@@ -150,6 +181,9 @@ pub struct Shell {
     pub front: AtomicBool,
     /// How often quick ask was opened.
     pub asked: AtomicU32,
+    /// Quick ask shows a file picker, so losing the keyboard must not close it.
+    pub keep_ask: AtomicBool,
+    presenting: Mutex<macos_bridge::Presenting>,
 }
 
 /// The parts of a floating window that take clicks. Everything else lets them through.
@@ -189,6 +223,8 @@ impl Shell {
             surfaces: Mutex::default(),
             front: AtomicBool::new(false),
             asked: AtomicU32::new(0),
+            keep_ask: AtomicBool::new(false),
+            presenting: Mutex::default(),
         }
     }
 
@@ -198,6 +234,10 @@ impl Shell {
 
     pub fn desk(&self) -> MutexGuard<'_, Desk> {
         lock(&self.desk)
+    }
+
+    pub fn presenting(&self) -> MutexGuard<'_, macos_bridge::Presenting> {
+        lock(&self.presenting)
     }
 
     pub fn surfaces(&self) -> MutexGuard<'_, HashMap<String, Surface>> {
