@@ -29,6 +29,9 @@ label.first-choice:has(input:checked),.first-choice:has(input:enabled):hover {ba
 .first-choice small {margin-top:3px}
 .first-scroll.first-apps {max-height:clamp(148px,36dvh,342px)}
 .first-apps .first-choice {padding:7px 14px}
+.first-choice .first-state {flex:none;color:var(--soft)}
+.first-run code {overflow-wrap:anywhere}
+.first-run ul {margin:6px 0 0;padding-left:18px;color:var(--soft);line-height:1.5}
 .first-site {padding:12px 14px}
 .first-site .check {align-items:flex-start}
 .first-site small {margin:6px 0 0 25px}

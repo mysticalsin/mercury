@@ -10,9 +10,9 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | Shortcuts | #settings/profile | ⌘/ help, ⌘N hire, ⌘1 Mercury, ⌘2–9 agents, ⌘, settings, Ctrl elsewhere | open |  |
 | Status | #agents | 0 to 1 working counter, attention and plan usage, filter list on count | open |  |
 | Offline | all | Loading, empty, reconnect, stale edit conflict, error, retry and focus return | open |  |
-| FirstRun | #setup | Once per person, website, apps, thinking provider, Skip step, Esc, first-agent recommendations | open |  |
-| Permissions | #setup | Accessibility, microphone, screen recording, disk access and re-prompt | open |  |
-| SignIn | #setup | Sign in and confirm identity before sensitive changes | open |  |
+| FirstRun | #setup | Once per person, website, apps, thinking provider, Skip step, Esc, first-agent recommendations | partly | `apps/desktop/src/test/first-run.test.ts` "says what each way of thinking needs", "suggests first agents", "skips one step, and Escape"; once per person is in `crates/crew-core/tests/people/first_run.rs` (not run in this change) |
+| Permissions | #setup | Accessibility, microphone, screen recording, disk access and re-prompt | partly | `first-run-mac.test.ts` "asks for a Mac permission only on a press and ticks it without a reopen", "goes on without any permission" (native side recorded). Not tried on a real Mac |
+| SignIn | #setup | Sign in and confirm identity before sensitive changes | open | Not part of setup, not assessed with the setup work |
 | Switcher | #workspaces | Switch from upper left, selected workspace, new, switch back | open |  |
 | Workspace | #settings/workspace | Rename on blur with Undo, plan limits, logo, owner-only delete | open |  |
 | People | #settings/workspace | People list, invited state, make admin or member, make owner, remove | open |  |
@@ -25,7 +25,7 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | OutsidePrompt | #settings/connected | Outside + menu, Agent Card HTTPS address, optional operator, None, API key, bearer or OAuth client credentials, conditional input | open |  |
 | Lead | #agents | Mercury lead card, chief of staff, orbit face, click for chat | open |  |
 | Lists | #agents | Rooms +, Agents show/filter and +, outside agents +, name, age, title changes to Replying, sidebar button, ⌘backslash | open |  |
-| Hire | #agents | Describe role or choose example, change name and look, choose where, Hire with ⌘Enter, setup cards | open |  |
+| Hire | #agents | Describe role or choose example, change name and look, choose where, Hire with ⌘Enter, setup cards | partly | `first-hour.test.ts` "drafts a schedule from a hiring sentence". No test for name and look, where, ⌘Enter or setup cards |
 | Import | #marketplace | File or folder, paste instructions, preview omissions, confirm or cancel, ignore sensitive files | open |  |
 | Discover | #marketplace | History scan, progress, offline pause, background, stop, skip, retry, hire selected | open |  |
 | Edit | #agents/agent | Change look, job, title, instructions, rules, tools, history, sharing, publish | open |  |
@@ -37,7 +37,7 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | RoomShare | #rooms | Private by default, member list, shared-only sources, refuse private agents, restore privacy, cancel removed work | open |  |
 | RoomRules | #rooms/memory | Rules and feedback from refusals, private preferences excluded, score approvals | open |  |
 | Workflow | #rooms/workflows | Workflow roles, cards, version, review, pause, lead assignment | open |  |
-| Intro | #agents | Thread heading, main chat selector, centered identity, job, maker/date, day separator, welcome bubble | open |  |
+| Intro | #agents | Thread heading, main chat selector, centered identity, job, maker/date, day separator, welcome bubble | partly | `apps/desktop/src/test/first-run.test.ts` "returns to each chosen app" checks name, maker and day. No test for thread heading, chat selector or welcome bubble |
 | Messages | #agents | Durable history, user on right, assistant on left, scrolling, day groups | open |  |
 | Threads | #agents | Main chat drop-down, per-job and side conversations, context on resume | open |  |
 | Composer | #agents | Message field, +, shield, permission, model, mic, disabled arrow, active square stop, queue while running | open |  |
@@ -409,11 +409,11 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | SitePlan | #brain/website | Keep website content up to date and send new knowledge to review | open |  |
 | SiteControls | #brain/website | Read progress, warnings, pause, resume, cancel, check now, frequency, disconnect and excluded pages | open |  |
 | SiteRecovery | #brain/website | Restart mid-read, reject changed or removed input, suspend when user leaves or access changes | open |  |
-| SetupModel | #agents | First card at the top of the window for the thinking provider, including Claude and ChatGPT plans | open |  |
-| SetupWebsite | #agents | Owner or admin company website, with a follow-up only if supplied | open |  |
-| SetupApps | #agents | Pick app names during setup, then return to them in Mercury’s chat one at a time | open |  |
-| SetupAgents | #agents | First agents based on the kinds of work selected, accept or skip before hiring | open |  |
-| SetupExit | #agents | Skip step, Skip setup, Escape exits, do not repeat across workspaces, first joined member | open |  |
+| SetupModel | #agents | First card at the top of the window for the thinking provider, including Claude and ChatGPT plans | partly | `apps/desktop/src/test/first-run.test.ts` "says what each way of thinking needs and looks again when asked". Claude and ChatGPT plans cannot be set up yet and are shown as not available |
+| SetupWebsite | #agents | Owner or admin company website, with a follow-up only if supplied | partly | `apps/desktop/src/test/first-run.test.ts` "shows a teammate who joins only what applies to them" (no website step). Follow-up card for a read site is only in `crates/crew-core/tests/people/first_run.rs` (not run in this change) |
+| SetupApps | #agents | Pick app names during setup, then return to them in Mercury’s chat one at a time | done | `apps/desktop/src/test/first-run.test.ts` "keeps an edited first task across a quit", "returns to each chosen app in Mercury's chat, one at a time" |
+| SetupAgents | #agents | First agents based on the kinds of work selected, accept or skip before hiring | done | `apps/desktop/src/test/first-run.test.ts` "suggests first agents for the chosen kinds of work, which can be accepted or skipped" |
+| SetupExit | #agents | Skip step, Skip setup, Escape exits, do not repeat across workspaces, first joined member | partly | `apps/desktop/src/test/first-run.test.ts` "skips one step, and Escape leaves setup", "shows a teammate who joins"; `first-hour.test.ts` covers Skip setup. No repeat across workspaces is in `crates/crew-core/tests/people/first_run.rs` (not run in this change) |
 | FindConsent | #marketplace | Offer newest or all, no read until requested. Progress in background, stop, working list and ready indicator | open |  |
 | FindReview | #marketplace | Details, task, app reach, repeated rules, possible schedule and room suggestion | open |  |
 | FindHire | #marketplace | Hire or skip, Hire all omits inaccessible apps, Open chat, revisit or read again, no duplicate hires | open |  |
@@ -485,7 +485,7 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | RoomRestrictions | #agents | No schedule changes, non-lead in-room requests, adding to full-access room, removing owner or removing lead without successor | open |  |
 | SourceScroll | #brain/sources | 83 listed sources, scroll positions, hover, Connect and app-specific scope claims | open |  |
 | HireSteps | #marketplace → #agents | Add agent, location confirmation, Apps and Later, schedule and Not now, checks, editable first question or missing-app explanation | open |  |
-| StartDraft | #agents | An offered first task can be edited before sending. Missing services and absent inputs must be identified. No job created by setup alone. | open |  |
+| StartDraft | #agents | An offered first task can be edited before sending. Missing services and absent inputs must be identified. No job created by setup alone. | done | `apps/desktop/src/test/first-run.test.ts` "keeps an edited first task across a quit and only leaves it in the chat", "names the app a first task cannot reach and starts nothing" |
 | CollectInvoices | #agents → Drafts | Collections, aging and escalation, disputed invoices excluded, no changes, discounts or automatic sending | open |  |
 | MonthClose | #agents | Bookkeeper, month end payments, payouts, refunds, exceptions and open questions | open |  |
 | WeekReport | #agents | Weekly numbers, comparison to the prior week, revenue and paying customers, Monday at 8 | open |  |
@@ -536,4 +536,4 @@ Their source code is not on `main`, so these are built from the guide.
 | H-All | #settings and system | Every other hover feature works from Mercury: research, image making, workflows, shopping help, connections, phone companion pairing, action trace |
 | D-Palette | everywhere | Dark background and grays from the current Mercury palette on the reference layout | open | |
 | D-Motion | everywhere | Transitions and animations match the owner’s recordings, and respect Reduce Motion | open | |
-| D-Logo | everywhere | Rain logo in window, menu bar, onboarding and app icon, replaceable only in the source | open | |
+| D-Logo | everywhere | Rain logo in window, menu bar, onboarding and app icon, replaceable only in the source | partly | `apps/desktop/src/test/first-run.test.ts` checks setup shows `/mark.svg`. The workspace button draws another glyph (`icons.js` mark) or the workspace logo; menu bar and app icon not checked |
