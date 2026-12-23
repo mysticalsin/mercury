@@ -71,7 +71,7 @@ function attributes(item,agent){
     ${item.leadJob?detail('Each time','Starts a job in the room for its lead, on your behalf') : ''}
     ${detail('While away',item.away==='Skip'?'Skip missed runs':'Wait until the next time is due')}
     ${item.summary?'':detail('Before saving',rule+' · room and tool restrictions apply')}
-    ${detail('Daily credit limit','No credits on this server')}
+    ${detail('Daily credit limit','Mercury uses no credits')}
     ${options?`<div class="line">Notify me ${toggle('Notify me',item.id,'schedule-notify',item.notify!==false)}</div>
       <div class="line">Share with workspace members ${toggle('Share with workspace members',item.id,'share-schedule',item.scope==='workspace')}</div>`:''}
   </div>`

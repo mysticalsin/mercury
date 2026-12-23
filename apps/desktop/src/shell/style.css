@@ -145,5 +145,5 @@ dialog::backdrop {background:#0007}
 @keyframes pop {from{opacity:0;transform:translateY(2px) scale(.985)}}
 @keyframes slide-in {from{opacity:0;transform:translateX(16px)}}
 @keyframes reduce-fade {from{opacity:.05}}
-@media(prefers-reduced-motion:reduce){*,*::after,*::before {animation-duration:.001ms!important;transition-duration:.001ms!important;scroll-behavior:auto!important}}
+@media(prefers-reduced-motion:reduce){*,*::after,*::before {animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important;scroll-behavior:auto!important}}
 @media(max-width:540px){.field-row{grid-template-columns:1fr}.dialog-body{padding:15px}.menu-item{min-height:36px}}

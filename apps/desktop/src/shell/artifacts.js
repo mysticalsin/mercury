@@ -64,7 +64,7 @@ function content(){
   if(f.error) return empty('CircleAlert','Search unavailable',f.error,button('Retry','find-file','retry','btn'))
   if(f.q.trim()&&!f.found) return '<div role="status" class="load">Searching…</div>'
   if(files.length) return `<div class="file-results ${s.ws.member.fileView.toLowerCase()}">${files.map(tile).join('')}</div>`
-  if(f.maker==='support') return empty('Headphones','Mercury Support is disconnected','No support files are available in this local workspace.',button('Clear filters','file-reset','','btn'))
+  if(f.maker==='support') return empty('Headphones','No support files','There are no support files here.',button('Clear filters','file-reset','','btn'))
   const filtered=f.q.trim()||f.kind!=='All'||f.maker!=='Anyone'||f.target
   return filtered ? empty('FileSearch','No matching files','Try a different search or clear your filters.',button('Clear filters','file-reset','','btn')) :
     empty('Shapes','Nothing here yet','Files you upload, documents you write and everything your agents make land here.')

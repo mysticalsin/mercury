@@ -121,6 +121,8 @@
 .loading-schedules {--top:13px;--bottom:11px;margin-bottom:12px}
 @media(max-width:1100px){.panel{position:absolute;top:0;right:63px;bottom:0;width:min(var(--width),calc(100% - 63px));z-index:4;box-shadow:-16px 0 24px #0002}.tool-rail{background:var(--base)}}
 @media(max-width:850px){.tool-rail,.panel+.tool-rail{width:46px}.panel{right:45px;width:min(var(--width),calc(100% - 45px))}.tool.active:before{left:-7px}}
+/* Narrower still, the strip comes with its panel. The chat keeps a button that opens it. */
+@media(max-width:480px){.tool-rail:not(.panel+.tool-rail){display:none}}
 @media(max-height:655px){.tool-rail{gap:1px}.tool {height:30px;min-height:30px}.tool-rail hr{margin:5px 0!important}}
 
 .back-chat {display:none}
