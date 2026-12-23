@@ -1,0 +1,54 @@
+#!/bin/sh
+# lane.sh <worktree> <command...>: runs one build command for one worktree, in a build folder of its own.
+# The build folder lies outside the sources, so Cargo checks the dates of the right files.
+# Four lanes may compile at a time. "cargo test" compiles inside a slot and runs its tests outside it, three lanes at a time.
+# Slots 1 and 2 go first to the lanes named in first.txt while one of them waits.
+S=/private/tmp/claude-501/s/562919185423/scratchpad; R=/Users/tony/dev/mercury-wt/target
+case "$1" in --held|--build|--run) mode=$1; shift ;; *) mode= ;; esac
+if [ -z "$mode" ]; then
+  while [ ! -f "$R/build/base.ready" ]; do sleep 5; done
+  mkdir -p "$S/queue"; mark="$S/queue/$1.$$"; trap 'rm -f "$mark"' EXIT; trap 'exit 130' INT TERM
+  grep -qw -- "$1" "$S/first.txt" 2>/dev/null && first=1 || first=
+  phase=--held; [ "$2" = cargo ] && [ "$3" = test ] && phase=--build
+  waiting() { for w in $(cat "$S/first.txt" 2>/dev/null); do [ -n "$(find "$S/queue" -name "$w.*" -mtime -20s 2>/dev/null)" ] && return 0; done; return 1; }
+  while :; do
+    : > "$mark"
+    for n in 3 4 1 2; do
+      [ $n -le 2 ] && [ -z "$first" ] && waiting && continue
+      /usr/bin/lockf -k -s -t 0 "$S/slot$n.lock" "$0" $phase "$@"; code=$?
+      [ $code -ne 75 ] && break 2
+    done
+    sleep 3
+  done
+  rm -f "$mark"
+  [ $phase = --held ] && exit $code
+  [ $code -ne 0 ] && exit $code
+  while :; do
+    for n in 1 2 3; do
+      /usr/bin/lockf -k -s -t 0 "$S/run$n.lock" "$0" --run "$@"; code=$?
+      [ $code -ne 75 ] && exit $code
+    done
+    sleep 2
+  done
+fi
+w=$1; shift
+W=$R/swarm/$w; B=$R/build/$w
+[ -d "$W" ] || { echo "no worktree $W"; exit 2; }
+free=$(df -g /System/Volumes/Data | tail -1 | awk '{print $4}')
+if [ "$free" -lt 10 ]; then echo "STOP: only $free GB free. Do not build; report to the lead."; exit 76; fi
+if [ ! -d "$B" ]; then
+  [ -f $R/build/base.ready ] || { echo "The base build is not ready yet. Try again in a few minutes."; exit 77; }
+  /bin/cp -Rcp $R/build/base "$B.part" && mv "$B.part" "$B" || exit 2
+fi
+cd "$W" || exit 2
+export CARGO_TARGET_DIR="$B" CARGO_HOME=$S/hover-cargo-home CARGO_INCREMENTAL=0 CARGO_NET_OFFLINE=true
+if [ "$mode" = --build ]; then
+  # Everything before a lone "--" belongs to Cargo; what follows is for the test programs.
+  n=$#; i=0; stop=
+  while [ $i -lt $n ]; do a=$1; shift; i=$((i+1)); [ "$a" = "--" ] && stop=1; [ -z "$stop" ] && set -- "$@" "$a"; done
+  "$@" --no-run; code=$?
+else
+  "$@"; code=$?
+fi
+[ $code -eq 75 ] && code=1
+exit $code

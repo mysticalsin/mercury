@@ -1,4 +1,8 @@
-# Remaining work, in tickets
+# Remaining work
+
+**Newest plan, 23 December 2026: [lanes/README.md](lanes/README.md).** It replaces the tickets below for everything that is still open. The tickets stay as history: T08, T11, T12, T20 to T22 and most of T23 are merged or part of a lane now.
+
+## Older tickets
 
 Source: `_relay/evidence/ACCEPTANCE-MAP.md` (209 checks: 27 proven, 21 code only, 61 partly, 69 missing, 27 need the running app, 4 in progress). Row numbers refer to `docs/rebuild/ACCEPTANCE.md`.
 
