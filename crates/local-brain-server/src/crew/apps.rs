@@ -1,0 +1,170 @@
+//! Connected apps. A connection belongs to the person, not to a workspace, so these routes have no
+//! workspace in their address. All waiting on vendors happens outside any transaction.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::extract::{Path, Query, State};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use crew_core::apps::Hub;
+use crew_core::{Error, require};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{Body, CrewState, Part, Refusal, Reply};
+
+pub fn routes() -> Router<CrewState> {
+    Router::new()
+        .route("/api/apps", get(catalog))
+        .route("/api/connections", get(overview).post(connect))
+        .route("/api/connections/server", post(add_server))
+        .route("/api/connections/program", post(add_program))
+        .route("/api/sign-ins/{id}/finish", post(finish))
+        .route("/api/sign-ins/{id}/cancel", post(cancel))
+        .route("/api/connections/{id}", get(detail))
+        .route("/api/connections/{id}/reconnect", post(reconnect))
+        .route("/api/connections/{id}/check", post(check))
+        .route("/api/connections/{id}/tools", post(set_tool))
+        .route("/api/connections/{id}/agents", post(set_agent))
+        .route("/api/connections/{id}/disconnect", post(disconnect))
+}
+
+/// The connections, once this window's session still stands.
+async fn hub(state: &CrewState) -> Result<Arc<Hub>, Refusal> {
+    state.read(|_, _| Ok(())).await?;
+    let hub = state.store.config.apps.get().cloned();
+    Ok(hub.ok_or_else(|| Error::new(500, "Connections are not available."))?)
+}
+
+fn done(result: crew_core::Result<Value>) -> Reply {
+    Ok(Json(result?))
+}
+
+#[derive(Deserialize)]
+struct Search {
+    #[serde(default)]
+    q: String,
+}
+
+async fn catalog(State(state): State<CrewState>, Part(Query(p)): Part<Query<Search>>) -> Reply {
+    Ok(Json(hub(&state).await?.catalog(&p.q)))
+}
+
+async fn overview(State(state): State<CrewState>) -> Reply {
+    let hub = hub(&state).await?;
+    state.run(move |s| Ok(Json(hub.overview(&s.actor)))).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Connect {
+    app: String,
+    method: String,
+    #[serde(default)]
+    values: BTreeMap<String, String>,
+}
+
+async fn connect(State(state): State<CrewState>, Body(p): Body<Connect>) -> Reply {
+    done(hub(&state).await?.connect(&state.actor, &p.app, &p.method, &p.values).await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Server {
+    name: String,
+    url: String,
+    #[serde(default)]
+    token: String,
+}
+
+async fn add_server(State(state): State<CrewState>, Body(p): Body<Server>) -> Reply {
+    done(hub(&state).await?.add_server(&state.actor, &p.name, &p.url, &p.token).await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Program {
+    name: String,
+    program: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+}
+
+async fn add_program(State(state): State<CrewState>, Body(p): Body<Program>) -> Reply {
+    done(hub(&state).await?.add_program(&state.actor, &p.name, &p.program, &p.args, &p.env).await)
+}
+
+async fn finish(State(state): State<CrewState>, Path(id): Path<String>) -> Reply {
+    let hub = hub(&state).await?;
+    tokio::select! {
+        // A server that stops does not wait for a browser.
+        () = state.closing.cancelled() => Err(Error::new(503, "Mercury is closing.").into()),
+        result = hub.finish(&state.actor, &id) => done(result),
+    }
+}
+
+async fn cancel(State(state): State<CrewState>, Path(id): Path<String>) -> Reply {
+    hub(&state).await?.cancel(&state.actor, &id).await?;
+    Ok(Json(json!({})))
+}
+
+async fn detail(State(state): State<CrewState>, Path(id): Path<String>) -> Reply {
+    done(hub(&state).await?.detail(&state.actor, &id).await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Again {
+    #[serde(default)]
+    values: BTreeMap<String, String>,
+}
+
+async fn reconnect(State(state): State<CrewState>, Path(id): Path<String>, Body(p): Body<Again>) -> Reply {
+    done(hub(&state).await?.reconnect(&state.actor, &id, &p.values).await)
+}
+
+async fn check(State(state): State<CrewState>, Path(id): Path<String>) -> Reply {
+    done(hub(&state).await?.check(&state.actor, &id).await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Switch {
+    name: String,
+    on: bool,
+}
+
+async fn set_tool(State(state): State<CrewState>, Path(id): Path<String>, Body(p): Body<Switch>) -> Reply {
+    let hub = hub(&state).await?;
+    state.run(move |s| hub.set_tool(&s.actor, &id, &p.name, p.on).map(Json)).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Allow {
+    workspace: String,
+    agent: String,
+    allowed: bool,
+}
+
+async fn set_agent(State(state): State<CrewState>, Path(id): Path<String>, Body(p): Body<Allow>) -> Reply {
+    let hub = hub(&state).await?;
+    let (agent, allowed) = (p.agent.clone(), p.allowed);
+    // Switching an agent off works even after the agent is gone.
+    if allowed {
+        state
+            .view(p.workspace, move |ctx| {
+                let agent = ctx.get(&agent, "agent")?;
+                require(agent.owner == ctx.actor, 403, "You can connect apps only to your own agents.")
+            })
+            .await?;
+    }
+    state.run(move |s| hub.set_agent(&s.actor, &id, &p.agent, allowed).map(Json)).await
+}
+
+async fn disconnect(State(state): State<CrewState>, Path(id): Path<String>) -> Reply {
+    done(hub(&state).await?.disconnect(&state.actor, &id).await)
+}

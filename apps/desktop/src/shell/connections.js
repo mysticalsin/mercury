@@ -4,6 +4,7 @@ import {icon} from './icons.js'
 import {$,h,button,on,fire,field,area,footer,disabled,dialog,confirmAction,menu,row,guard,rev} from './ui.js'
 import {localTools} from './local-tools.js'
 import {block,setting,open,muted} from './settings-ui.js'
+import {appDirectory} from './directory.js'
 
 const methods=['None','An API key','A bearer token','OAuth client credentials']
 const disconnected='This host cannot store credentials. Only cards with no sign-in are supported. Do not enter a secret.'
@@ -22,8 +23,8 @@ export function connected(){
     block('Your AI apps',setting('Connect your AI app','To connect Claude Desktop, ChatGPT or Codex you need a trusted account and a way to grant access to individual rooms. This server has no such grants.',muted('Disconnected'),'','Plus'))
 }
 export function connections(){
-  return block('Apps',setting('No app yet','Check which tools are available in Marketplace.')+
-    setting('Import from ChatGPT or Claude','Review memories you paste into the Brain.',open('Import','import-memories'),'','Download'),'each asks before it changes anything')+
+  return appDirectory()+
+    block('Import',setting('Import from ChatGPT or Claude','Review memories you paste into the Brain.',open('Import','import-memories'),'','Download'))+
     localTools()+
     block('Tools that read your Brain',setting('Connect a tool','Trusted local clients can read shared items without a hosted key.',s.ws.admin?open('Local setup','brain-client'):muted('Admin only'),'','Plus'),'no hosted grants')
 }

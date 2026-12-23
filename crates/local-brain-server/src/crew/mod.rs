@@ -16,6 +16,7 @@ use axum::http::request::Parts;
 use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use crew_core::apps::Hub;
 use crew_core::exports::Dispatcher;
 use crew_core::folder_sync::Monitor;
 use crew_core::local_sessions::{self, Client, Contact};
@@ -39,7 +40,7 @@ macro_rules! features {
 }
 
 features! {
-    brain_client, files, folders, people, tools, web,
+    apps, brain_client, files, folders, people, tools, web,
 }
 
 pub struct Inner {
@@ -68,6 +69,7 @@ impl CrewState {
     pub fn open(db: PathBuf, config: Config, port: u16, token: &str) -> Result<Self> {
         let actor = workspaces::address(&config.user)?;
         let config = Config { user: actor.clone(), ..config };
+        connect_apps(&db, &config)?;
         let store = Store::open(db, Arc::new(config))?;
         let (instance, client) = store.write(|db| {
             workspaces::introduce(db, &actor)?;
@@ -158,6 +160,20 @@ impl CrewState {
             tracing::error!("closing the session: {error}");
         }
     }
+}
+
+/// Connections live beside the workspace database, in this computer's state folder.
+fn connect_apps(db: &std::path::Path, config: &Config) -> Result<()> {
+    if config.apps.get().is_some() {
+        return Ok(());
+    }
+    let root = db.parent().map(PathBuf::from).unwrap_or_default();
+    let privacy = config.vault.clone().unwrap_or_else(|| root.clone());
+    // The same reading of the privacy setting as for models: anything but "cloud enabled" is strict.
+    let strict = move || workspace_core::privacy::load_privacy_settings(&privacy).model_mode != "cloud_enabled";
+    let hub = Hub::open(app_directory::Settings::new(root, strict))?;
+    let _ = config.apps.set(hub);
+    Ok(())
 }
 
 pub struct Background {
