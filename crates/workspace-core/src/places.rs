@@ -1,0 +1,225 @@
+//! Where a note's file goes. The folders on disk are the folders in Mercury, and nothing here
+//! overwrites a file, leaves the vault through `..` or a link, or moves a file that is away.
+
+use std::collections::HashSet;
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use unicode_normalization::UnicodeNormalization;
+
+use crate::files::away;
+use crate::format::safe_filename;
+
+/// The folder of a note that has none.
+pub(crate) const ROOT: &str = "Notes";
+
+/// What two names that a Mac takes for one have in common.
+pub(crate) fn key(name: &str) -> String {
+    name.nfc().flat_map(char::to_lowercase).nfc().collect()
+}
+
+/// A folder as Mercury names it: `Work/Plans`, or `Notes` for none. The name may come from a
+/// file written elsewhere, so `..` and hidden parts are dropped.
+pub(crate) fn folder(name: &str) -> String {
+    let mut parts: Vec<&str> = name.split(['/', '\\']).map(|p| p.trim().trim_start_matches('.').trim()).filter(|p| !p.is_empty()).collect();
+    if parts.first().is_some_and(|p| p.eq_ignore_ascii_case(ROOT)) {
+        parts.remove(0);
+    }
+    if parts.is_empty() { ROOT.into() } else { parts.join("/") }
+}
+
+/// The names on disk of a folder, below `Notes`.
+fn names(folder_name: &str) -> Vec<String> {
+    let name = folder(folder_name);
+    if name == ROOT {
+        return Vec::new();
+    }
+    name.split('/').map(|part| safe_filename(part, "Folder")).collect()
+}
+
+fn same(a: &[impl AsRef<str>], b: &[impl AsRef<str>]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| key(a.as_ref()) == key(b.as_ref()))
+}
+
+/// The folder of a note read from `rel`, whose file says `written`. The disk wins: a file in a
+/// subfolder of `Notes` is in that folder. Only a file directly in `Notes` goes by its own line.
+pub(crate) fn folder_of(rel: &str, written: Option<String>) -> String {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let dirs = &parts[1..parts.len().saturating_sub(1).max(1)];
+    if parts[0] != ROOT {
+        return written.unwrap_or_else(|| parts[..parts.len() - 1].join("/"));
+    }
+    let written = written.map(|w| folder(&w));
+    match written {
+        Some(written) if dirs.is_empty() || same(&names(&written), dirs) => written,
+        _ if dirs.is_empty() => ROOT.into(),
+        _ => dirs.join("/"),
+    }
+}
+
+fn parent(rel: &str) -> &str {
+    rel.rsplit_once('/').map_or("", |p| p.0)
+}
+
+/// True when the file at `rel` is in the directory of `folder_name`. Only notes under `Notes` move.
+pub(crate) fn in_place(rel: &str, folder_name: &str) -> bool {
+    let dirs: Vec<&str> = parent(rel).split('/').collect();
+    dirs[0] != ROOT || same(&names(folder_name), &dirs[1..])
+}
+
+/// The directory of a folder, relative to the vault, spelled as the directories that are there.
+/// `None` when a link or a file is in the way.
+pub(crate) fn directory(root: &Path, folder_name: &str) -> Option<String> {
+    spelled(root, ROOT.into(), &names(folder_name))
+}
+
+/// `dir` with `parts` below it, each spelled as what is there. `None` for a link or a file.
+pub(crate) fn spelled(root: &Path, mut dir: String, parts: &[impl AsRef<str>]) -> Option<String> {
+    for part in parts {
+        let part = part.as_ref();
+        let wanted = key(part);
+        let mut there: Vec<String> = fs::read_dir(root.join(&dir))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| key(n) == wanted)
+            .collect();
+        there.sort_by_key(|n| n != part);
+        let name = there.into_iter().next().unwrap_or_else(|| part.to_string());
+        dir = format!("{dir}/{name}");
+        match fs::symlink_metadata(root.join(&dir)) {
+            Ok(found) if !found.is_dir() => return None,
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return None,
+            _ => {}
+        }
+    }
+    Some(dir)
+}
+
+/// The names taken in a directory, also by files that a cloud service keeps away.
+fn used(root: &Path, dir: &str) -> HashSet<String> {
+    let entries = fs::read_dir(root.join(dir)).into_iter().flatten().flatten();
+    entries
+        .map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let real = name.strip_prefix('.').and_then(|n| n.strip_suffix(".icloud"));
+            key(real.unwrap_or(&name))
+        })
+        .collect()
+}
+
+/// The first of `Title.md`, `Title 2.md`, ... in `dir` that nothing has, on disk or in `claimed`.
+pub(crate) fn free(root: &Path, dir: &str, stem: &str, claimed: &HashSet<String>) -> String {
+    let used = used(root, dir);
+    let open = |name: &String| !used.contains(&key(name)) && !claimed.contains(&key(&format!("{dir}/{name}")));
+    let name = std::iter::once(format!("{stem}.md")).chain((2..).map(|n| format!("{stem} {n}.md"))).find(open);
+    format!("{dir}/{}", name.expect("an endless range"))
+}
+
+/// Where a new note goes. When its folder cannot hold it, it goes into `Notes`, where the line
+/// in the file keeps the folder.
+pub(crate) fn new_note(root: &Path, folder_name: &str, title: &str) -> String {
+    let dir = directory(root, folder_name).unwrap_or_else(|| ROOT.into());
+    free(root, &dir, &safe_filename(title, "Untitled"), &HashSet::new())
+}
+
+/// True when the content is in a cloud service and not on this computer.
+pub(crate) fn is_away(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        const DATALESS: u32 = 0x4000_0000;
+        if fs::symlink_metadata(path).is_ok_and(|m| m.st_flags() & DATALESS != 0) {
+            return true;
+        }
+    }
+    away(path)
+}
+
+/// Renames a file and fails when the new name is taken.
+pub(crate) fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        use rustix::io::Errno;
+        match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+            // Some network drives cannot do this in one step.
+            Err(Errno::NOTSUP | Errno::INVAL | Errno::NOSYS) => {}
+            done => return Ok(done?),
+        }
+    }
+    if to.symlink_metadata().is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(from, to)
+}
+
+/// Removes directories under `Notes` that a move or a delete has left with nothing but Finder's
+/// own file in them. `dir` is relative to the vault.
+pub(crate) fn prune(root: &Path, dir: &str) {
+    let mut dir = dir;
+    while dir.strip_prefix(ROOT).is_some_and(|rest| rest.starts_with('/')) {
+        let path = root.join(dir);
+        let Ok(entries) = fs::read_dir(&path) else { return };
+        let names: Vec<_> = entries.flatten().map(|e| e.file_name()).collect();
+        if names.iter().any(|n| n != ".DS_Store") {
+            return;
+        }
+        if !names.is_empty() && fs::remove_file(path.join(".DS_Store")).is_err() {
+            return;
+        }
+        // Fails when something arrived meanwhile.
+        if fs::remove_dir(&path).is_err() {
+            return;
+        }
+        dir = parent(dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_disk_wins_except_for_a_file_directly_in_notes() {
+        let of = |rel, written: &str| folder_of(rel, Some(written.to_string()).filter(|w| !w.is_empty()));
+        assert_eq!(of("Notes/Plan.md", ""), "Notes");
+        assert_eq!(of("Notes/Plan.md", "Work/Plans"), "Work/Plans");
+        assert_eq!(of("Notes/Home/Plan.md", "Work"), "Home");
+        assert_eq!(of("Notes/Work/Plan.md", "Notes"), "Work");
+        assert_eq!(of("Notes/Work/Plan.md", ""), "Work");
+        assert_eq!(of("Notes/q3 plans/Plan.md", "Q3: Plans"), "Q3: Plans");
+        assert_eq!(of("Notes/Cafe\u{301}/Plan.md", "Caf\u{e9}"), "Caf\u{e9}");
+        assert_eq!(of("Memory/a/Plan.md", ""), "Memory/a");
+    }
+
+    #[test]
+    fn a_folder_name_cannot_leave_the_vault() {
+        assert_eq!(folder("../../etc"), "etc");
+        assert_eq!(folder(" .rain/..\\x "), "rain/x");
+        assert_eq!(folder("Notes/Work"), "Work");
+        assert_eq!(folder(".."), "Notes");
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(new_note(dir.path(), "../up", "../../out"), "Notes/up/out.md");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_never_a_folder_and_nothing_is_replaced() {
+        let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        fs::create_dir_all(dir.path().join("Notes/Work")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("Notes/Away")).unwrap();
+        fs::write(dir.path().join("Notes/Work/Plan.md"), "kept").unwrap();
+        assert_eq!(directory(dir.path(), "Away"), None);
+        assert_eq!(directory(dir.path(), "away/deeper"), None);
+        assert_eq!(new_note(dir.path(), "Away", "Plan"), "Notes/Plan.md");
+        assert_eq!(new_note(dir.path(), "work", "plan"), "Notes/Work/plan 2.md");
+        fs::write(dir.path().join("Notes/Work/.Big.md.icloud"), "").unwrap();
+        assert_eq!(new_note(dir.path(), "Work", "Big"), "Notes/Work/Big 2.md");
+        fs::write(dir.path().join("Notes/other.md"), "other").unwrap();
+        assert!(rename_new(&dir.path().join("Notes/other.md"), &dir.path().join("Notes/Work/Plan.md")).is_err());
+        assert_eq!(fs::read_to_string(dir.path().join("Notes/Work/Plan.md")).unwrap(), "kept");
+    }
+}

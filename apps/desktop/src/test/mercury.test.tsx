@@ -1108,6 +1108,26 @@ describe("Mercury section", () => {
     expect(styles).not.toMatch(/\.apple-pane-folders \{[^}]*display: none/);
   });
 
+  it("saves a draft of Ask only when a person says so", async () => {
+    const draft = { kind: "note", title: "Gate code", body: "Gate code", state: "open" };
+    const reply = { id: "m2", role: "assistant", text: "Draft note: **Gate code**. Not saved yet.", createdAt: "2026-12-20T00:00:00Z", citations: [], toolCalls: [], drafts: [draft] };
+    const thread = { id: "chat_d", title: "Gate", updatedAt: "2026-12-20T00:00:00Z", messages: [reply] };
+    const path = "/api/agent/threads/chat_d/messages/m2/drafts/0";
+    answer({
+      "POST /api/agent/ask": () => ({ ok: true, thread, reply }),
+      [`POST ${path}`]: () => ({ ok: true, thread: { ...thread, messages: [{ ...reply, drafts: [{ ...draft, state: "saved" }] }] } }),
+    });
+    open("graph/ask");
+    fireEvent.change(await screen.findByTestId("lb-mind-ask-input"), { target: { value: "Remember that the gate code is 4" } });
+    fireEvent.click(screen.getByTestId("lb-mind-ask-submit"));
+    const card = await screen.findByRole("group", { name: "Draft note: Gate code" });
+    expect(within(card).getByRole("button", { name: "Discard" })).toBeInTheDocument();
+    expect(sent(path)).toHaveLength(0);
+    fireEvent.click(within(card).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Draft note: Gate code" })).toBeNull());
+    expect(sent(path)).toHaveLength(1);
+  });
+
   it("keeps the next question typed while the last one is answered", async () => {
     let finish = () => {};
     const usual = await (await fetch("/api/agent/ask", { method: "POST" })).json();

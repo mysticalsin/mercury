@@ -158,17 +158,25 @@ export function MindHomeView({
       setThreads((prev) => [res.thread, ...prev.filter((t) => t.id !== res.thread.id)]);
       setActiveThreadId(res.thread.id);
       setPrompt((now) => (now.trim() === q ? "" : now));
-      if (
-        res.reply.toolCalls.some(
-          (tc) => (tc.tool === "create_reminder_task" || tc.tool === "save_memory_note") && tc.ok,
-        )
-      ) {
-        onRefresh();
-      }
     } catch (ex) {
       say(ex instanceof Error ? ex.message : "Could not reach local Mind agent");
     } finally {
       setAsking(false);
+    }
+  };
+
+  const [resolving, setResolving] = useState(false);
+  const resolveDraft = async (message: string, index: number, save: boolean) => {
+    if (!activeThread || resolving) return;
+    setResolving(true);
+    try {
+      const { thread } = await client.resolveDraft(activeThread.id, message, index, save);
+      setThreads((prev) => prev.map((t) => (t.id === thread.id ? thread : t)));
+      if (save) onRefresh();
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Couldn’t finish that action.");
+    } finally {
+      setResolving(false);
     }
   };
 
@@ -520,6 +528,41 @@ export function MindHomeView({
                       return <div key={i}>{renderFormattedLine(line, i)}</div>;
                     })}
                   </div>
+
+                  {m.drafts?.map((draft, index) =>
+                    draft.state === "open" ? (
+                      <div
+                        key={index}
+                        role="group"
+                        aria-label={`Draft ${draft.kind}: ${draft.title}`}
+                        style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 10 }}
+                      >
+                        <span style={{ overflowWrap: "anywhere" }}>
+                          <strong>{draft.title}</strong>
+                          <span style={{ color: "var(--ink-muted)" }}>
+                            {" "}
+                            {draft.kind === "note" ? "Note for Quick Notes" : draft.due ? `Task, due ${draft.due}` : "Task"}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          className="btn primary sm"
+                          disabled={resolving}
+                          onClick={() => void resolveDraft(m.id, index, true)}
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          className="btn sm"
+                          disabled={resolving}
+                          onClick={() => void resolveDraft(m.id, index, false)}
+                        >
+                          Discard
+                        </button>
+                      </div>
+                    ) : null,
+                  )}
 
                   {m.toolCalls && m.toolCalls.length > 0 ? (
                     <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginTop: 10 }}>

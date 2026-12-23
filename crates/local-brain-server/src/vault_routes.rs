@@ -9,7 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use workspace_core::{CreateMeetingInput, FormatError, MeetingEdit, NoteEdit, SmartFolder, TaskEdit, delete_smart_folder, load_smart_folders, save_smart_folder};
+use workspace_core::{CreateMeetingInput, FormatError, MeetingEdit, NoteEdit, SmartFolder, TaskEdit, TidyMove, delete_smart_folder, load_smart_folders, save_smart_folder};
 
 use crate::agent::hide_locked;
 use crate::reply::{Answer, Fault, Reply, file};
@@ -37,6 +37,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/notes/{id}/checklist/toggle", post(toggle_checkbox))
         .route("/api/notes/{id}/attachments", post(add_attachment).layer(DefaultBodyLimit::max(ATTACHMENT_BODY)))
         .route("/api/notes/{id}/attachments/{file}", get(open_attachment).post(open_locked_attachment).delete(delete_attachment))
+        .route("/api/tidy", get(tidy_plan).post(tidy_move))
+        .route("/api/tidy/undo", post(tidy_undo))
         .route("/api/folders", get(folders).post(create_folder).patch(rename_folder).delete(delete_folder))
         .route("/api/smart-folders", get(smart_folders).post(put_smart_folder))
         .route("/api/smart-folders/{id}", delete(remove_smart_folder))
@@ -104,6 +106,25 @@ async fn model_remove(State(app): App) -> Answer {
         Ok(Json(search_model::status(v)))
     })
     .await
+}
+
+// ---- Tidy folders ----
+
+async fn tidy_plan(State(app): App) -> Answer {
+    app.work(|v| Ok(Json(json!(v.tidy_plan())))).await
+}
+
+#[derive(Deserialize)]
+struct Seen {
+    moves: Vec<TidyMove>,
+}
+
+async fn tidy_move(State(app): App, Json(seen): Json<Seen>) -> Answer {
+    app.work(move |v| Ok(Json(json!(v.tidy_move(&seen.moves)?)))).await
+}
+
+async fn tidy_undo(State(app): App) -> Answer {
+    app.work(|v| Ok(Json(json!(v.tidy_undo()?)))).await
 }
 
 // ---- Notes ----

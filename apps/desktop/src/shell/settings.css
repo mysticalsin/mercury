@@ -257,3 +257,6 @@ button.setting-row {width:100%;border-radius:0}
 @container preferences (max-width:460px) {
   .setting-row:has(.key-settings) {flex-wrap:wrap}
 }
+.tidy-list {list-style:none;margin:0;padding:0;max-height:260px;overflow:auto;font-size:.9rem}
+.tidy-list li {padding:6px 0;border-bottom:1px solid var(--line);display:flex;flex-direction:column;overflow-wrap:anywhere}
+.tidy-list small {color:var(--soft)}

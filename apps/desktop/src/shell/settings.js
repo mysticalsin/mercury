@@ -39,7 +39,7 @@ const description={
 }
 const hints={
   profile:'name timezone account photo title sign out tokens streak active days keyboard shortcuts', appearance:'look graphite harbor umber dusk light colour accent text icon language size',
-  notifications:'sounds quiet pause banner count', devices:'permissions storage accessibility microphone screen recording startup update',
+  notifications:'sounds quiet pause banner count', devices:'permissions storage tidy folders accessibility microphone screen recording startup update',
   privacy:'cookies analytics export browser delete account', notch:'width height cards feedback', mercury:'voice chief',
   plans:'api key claude codex opencode ollama google grok', run:'concurrency thinking effort chat enter steps links schedules calendar models',
   dock:'edge pins strip reply above', connected:'outside access code AI', workspace:'invite roles team people member admin delete logo',

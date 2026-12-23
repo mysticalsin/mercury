@@ -543,7 +543,8 @@ fn a_person_can_edit_delete_lock_and_move_copies() {
     let id = |title: &str| s.copy("obsidian", title).id;
     s.vault.save_note(NoteEdit { id: Some(id("Edited")), body: Some("my own words".into()), ..Default::default() }).unwrap();
     s.vault.delete_note(&id("Deleted")).unwrap();
-    s.vault.lock_note(&id("Locked"), "passphrase").unwrap();
+    let locked = id("Locked");
+    s.vault.lock_note(&locked, "passphrase").unwrap();
     s.vault.move_note_folder(&id("Moved"), "Mine").unwrap();
     assert_eq!(counts(&s.sync("obsidian", &root)), [0, 0, 4, 0], "a deleted copy stays deleted");
 
@@ -556,7 +557,8 @@ fn a_person_can_edit_delete_lock_and_move_copies() {
     assert_eq!((kept.body.trim(), kept.source_app), ("my own words", None));
     let moved = s.copy("obsidian", "Moved");
     assert_eq!((moved.folder.as_str(), moved.body.trim()), ("Mine", "second text"));
-    assert!(s.vault.unlock_note(&id("Locked"), "passphrase", false).unwrap().body.contains("first"));
+    assert!(s.vault.unlock_note(&locked, "passphrase", false).unwrap().body.contains("first"));
+    assert_eq!(s.copies("obsidian").len(), 3, "no second copy of the locked one");
 }
 
 #[test]

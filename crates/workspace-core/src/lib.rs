@@ -16,11 +16,14 @@ pub mod graph;
 pub mod hindsight;
 pub mod insights;
 pub mod links;
+mod lock;
 pub mod meetings;
+mod places;
 pub mod privacy;
 pub mod search;
 pub mod seed;
 pub mod state;
+mod tidy;
 mod trash;
 mod vault;
 
@@ -68,6 +71,7 @@ pub use meetings::{
     analyze_transcript,
 };
 pub use search::{IndexStats, SearchHit, SearchResults};
+pub use tidy::{TidyMove, TidyPlan, TidyResult};
 pub use trash::TrashItem;
 pub use vault::{BacklinkEntry, NoteEdit, NoteMentionsView, TaskEdit, WorkspaceVault};
 

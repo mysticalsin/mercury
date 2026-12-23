@@ -333,6 +333,16 @@ export interface ChatMessage {
   planner?: string | null;
   citations: AgentCitation[];
   toolCalls: AgentToolTrace[];
+  /** Notes and tasks that Ask proposes. Nothing is saved until a person says so. */
+  drafts?: AskDraft[];
+}
+
+export interface AskDraft {
+  kind: "note" | "task";
+  title: string;
+  body: string;
+  due?: string | null;
+  state: "open" | "saved" | "discarded";
 }
 
 export interface ChatThread {
@@ -668,6 +678,11 @@ export const client = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  resolveDraft: (thread: string, message: string, index: number, save: boolean) =>
+    apiReq<{ ok: boolean; thread: ChatThread }>(
+      `/api/agent/threads/${encodeURIComponent(thread)}/messages/${encodeURIComponent(message)}/drafts/${index}`,
+      { method: "POST", body: JSON.stringify({ save }) },
+    ),
   deleteThread: (id: string) =>
     apiReq<{ ok: boolean }>(`/api/agent/threads/${encodeURIComponent(id)}`, { method: "DELETE" }),
   // Privacy & Custom Remote MCP

@@ -18,7 +18,11 @@ use crate::graph::MOST_MENTIONS;
 use crate::links::{extract_inline_tags, extract_wikilinks, link_first_mention};
 use crate::meetings::{self, CreateMeetingInput, MeetingEdit, MeetingRecord};
 use crate::search::{Doc, Index, IndexStats, SearchHit, SearchResults};
-use crate::{SavedView, crypto, scrub_secrets, seed, state};
+use crate::{SavedView, places, scrub_secrets, seed, state};
+
+use folders::folder_name;
+use parsing::{parse_orb, parse_run, parse_skill, parse_task};
+pub(crate) use parsing::parse_note;
 
 const FOLDERS: &[&str] = &["Notes", "Memory", "Tasks", "Meetings", "Skills", "Orbs"];
 /// Changes made outside Mercury appear in search after at most this long.
@@ -53,6 +57,11 @@ macro_rules! all {
         })
     };
 }
+
+// After the macro, which they use.
+mod folders;
+mod notes;
+mod parsing;
 
 struct Shared {
     dir: PathBuf,
@@ -217,30 +226,6 @@ impl WorkspaceVault {
         Ok(vault)
     }
 
-    /// A crash while a note was being locked can leave a readable file beside its sealed copy.
-    /// The readable one is removed, and only when the sealed copy is here and whole. A readable
-    /// file newer than the note is an unlock arriving from another computer, and stays.
-    fn finish_locks(&self) {
-        let sealed = list(&self.root, &["Attachments"], &[".locked"], &mut Reader::default()).files;
-        if !sealed.iter().any(|(rel, _)| self.root.join(rel.trim_end_matches(".locked")).is_file()) {
-            return;
-        }
-        let Ok(_lock) = self.lock() else { return };
-        for note in self.load_notes().into_iter().filter(|n| n.locked) {
-            let Ok(locked_at) = chrono::DateTime::parse_from_rfc3339(&note.updated) else { continue };
-            for file in &note.attachments {
-                let Some(plain) = file.path.strip_suffix(".locked") else { continue };
-                let (Ok(plain), Ok(sealed)) = (safe_join(&self.root, plain), self.read_file(&file.path, "attachment")) else { continue };
-                let Ok(found) = fs::symlink_metadata(&plain) else { continue };
-                let older = found.modified().is_ok_and(|at| chrono::DateTime::<Utc>::from(at) <= locked_at);
-                // The sealed form is always longer than what it holds.
-                if found.is_file() && older && sealed.len() as u64 > found.len() {
-                    let _ = fs::remove_file(plain);
-                }
-            }
-        }
-    }
-
     /// The same vault as programs outside Mercury see it: locked notes do not exist.
     pub fn for_assistants(&self) -> Self {
         Self { for_assistants: true, ..self.clone() }
@@ -316,7 +301,7 @@ impl WorkspaceVault {
         self.files().problems.clone()
     }
 
-    fn read_file(&self, rel: &str, what: &str) -> Result<Vec<u8>> {
+    pub(crate) fn read_file(&self, rel: &str, what: &str) -> Result<Vec<u8>> {
         Reader::default().read(&safe_join(&self.root, rel)?).map_err(|e| match e {
             ReadError::Gone if !self.root.is_dir() => FormatError::Unavailable("The vault folder is not available right now.".into()),
             ReadError::Gone => missing(what),
@@ -324,7 +309,7 @@ impl WorkspaceVault {
         })
     }
 
-    fn read_text(&self, rel: &str) -> Result<String> {
+    pub(crate) fn read_text(&self, rel: &str) -> Result<String> {
         String::from_utf8(self.read_file(rel, "file")?).map_err(|_| FormatError::Unavailable("This file is not UTF-8 text.".into()))
     }
 
@@ -450,7 +435,7 @@ impl WorkspaceVault {
     /// What an automation wrote down before a note was locked still names the note.
     fn hidden_titles(&self, files: &Files) -> Option<Titles> {
         let locked = |n: &&Arc<NoteItem>| self.for_assistants && n.locked;
-        Titles::of(all!(files, Note).filter(locked).flat_map(|n| std::iter::once(&n.title).chain(&n.aliases)))
+        Titles::of(all!(files, Note).filter(locked))
     }
 
     pub fn load_skills(&self) -> Vec<SkillItem> {
@@ -719,421 +704,6 @@ impl WorkspaceVault {
         self.note(&note.id)
     }
 
-    pub fn save_note(&self, edit: NoteEdit) -> Result<NoteItem> {
-        let _lock = self.lock()?;
-        self.save_note_held(edit)
-    }
-
-    pub(crate) fn save_note_held(&self, edit: NoteEdit) -> Result<NoteItem> {
-        let clean = |s: String| Some(s.trim().to_string()).filter(|s| !s.is_empty());
-        let stamp = now();
-        let mut note = match &edit.id {
-            Some(id) => {
-                let note = self.note(id)?;
-                if note.locked {
-                    return invalid("This note is locked. Unlock it before you edit it.");
-                }
-                same_version(edit.version.as_deref(), &note.version, "note")?;
-                note
-            }
-            None => NoteItem {
-                id: new_id("note"),
-                path: String::new(),
-                title: String::new(),
-                folder: "Notes".into(),
-                category: "note".into(),
-                tags: Vec::new(),
-                aliases: Vec::new(),
-                department: None,
-                author: None,
-                pinned: false,
-                locked: false,
-                encrypted_blob: None,
-                source_app: None,
-                source_ref: None,
-                source_copy: None,
-                attachments: Vec::new(),
-                pushed_to: None,
-                created: edit.created.clone().unwrap_or_else(|| stamp.clone()),
-                updated: String::new(),
-                body: String::new(),
-                raw_markdown: String::new(),
-                word_count: 0,
-                outgoing_links: Vec::new(),
-                findings: Default::default(),
-                version: String::new(),
-                extra: Extra::new(),
-            },
-        };
-        let old_title = note.title.clone();
-        if let Some(title) = edit.title {
-            note.title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-        }
-        if note.title.is_empty() {
-            return invalid("Give the note a title.");
-        }
-        if let Some(body) = edit.body {
-            note.body = scrub_secrets(&body).redacted_text;
-        }
-        if let Some(folder) = edit.folder.and_then(clean) {
-            note.folder = folder_name(&folder)?;
-        }
-        note.category = edit.category.and_then(clean).unwrap_or(note.category);
-        note.department = edit.department.map_or(note.department, clean);
-        note.tags = edit.tags.unwrap_or(note.tags);
-        note.pinned = edit.pinned.unwrap_or(note.pinned);
-        note.source_app = edit.source_app.and_then(clean).or(note.source_app);
-        note.source_ref = edit.source_ref.and_then(clean).or(note.source_ref);
-        note.source_copy = edit.source_title.map(|title| copy_mark(&note.body, &title)).or(note.source_copy);
-        note.updated = edit.updated.unwrap_or(stamp);
-        if note.path.is_empty() {
-            note.path = self.free_path("Notes", &note.title, "Untitled");
-        } else if !old_title.is_empty() && old_title != note.title {
-            // Links to the old title keep working.
-            let linked = |n: &&Arc<NoteItem>| n.outgoing_links.iter().any(|l| link_name(l).eq_ignore_ascii_case(&old_title));
-            let used = all!(self.shared.files.lock().expect("vault files"), Note).find(linked).is_some();
-            let title = note.title.clone();
-            note.aliases.retain(|a| !a.eq_ignore_ascii_case(&title));
-            if used && !note.aliases.iter().any(|a| a.eq_ignore_ascii_case(&old_title)) {
-                note.aliases.push(old_title);
-            }
-        }
-        self.put_note(&note)
-    }
-
-    /// Creates or replaces a note's title, text and tags.
-    pub fn upsert_note(&self, id: Option<&str>, title: &str, body: &str, category: Option<&str>, department: Option<&str>, tags: Vec<String>) -> Result<NoteItem> {
-        self.upsert_note_full(id, title, body, category, department, tags, None, None, None, None)
-    }
-
-    /// Like [`Self::save_note`]. An `id` that no longer exists makes a new note.
-    #[allow(clippy::too_many_arguments)]
-    pub fn upsert_note_full(
-        &self,
-        id: Option<&str>,
-        title: &str,
-        body: &str,
-        category: Option<&str>,
-        department: Option<&str>,
-        tags: Vec<String>,
-        folder: Option<&str>,
-        pinned: Option<bool>,
-        source_app: Option<&str>,
-        source_ref: Option<&str>,
-    ) -> Result<NoteItem> {
-        self.save_note(NoteEdit {
-            id: id.filter(|id| self.note(id).is_ok()).map(String::from),
-            title: Some(title.into()),
-            body: Some(body.into()),
-            category: category.map(String::from),
-            department: department.map(String::from).filter(|d| !d.trim().is_empty()),
-            tags: Some(tags),
-            folder: folder.map(String::from),
-            pinned,
-            source_app: source_app.map(String::from),
-            source_ref: source_ref.map(String::from),
-            ..Default::default()
-        })
-    }
-
-    /// Changes something other than a locked note's text.
-    fn change_note(&self, id: &str, version: Option<&str>, change: impl FnOnce(&mut NoteItem) -> Result<()>) -> Result<NoteItem> {
-        let _lock = self.lock()?;
-        let mut note = self.note(id)?;
-        same_version(version, &note.version, "note")?;
-        self.unchanged(&note.path)?;
-        change(&mut note)?;
-        note.updated = now();
-        self.put_note(&note)
-    }
-
-    pub fn pin_note(&self, id: &str, pinned: bool) -> Result<NoteItem> {
-        self.change_note(id, None, |note| {
-            note.pinned = pinned;
-            Ok(())
-        })
-    }
-
-    pub fn move_note_folder(&self, id: &str, folder: &str) -> Result<NoteItem> {
-        let folder = folder_name(folder)?;
-        self.change_note(id, None, |note| {
-            note.folder = folder;
-            Ok(())
-        })
-    }
-
-    /// Ticks or unticks the checkbox at `place`, counted from the top of the note.
-    pub fn toggle_note_checkbox(&self, id: &str, place: usize) -> Result<NoteItem> {
-        self.toggle_checkbox_at(id, place, None)
-    }
-
-    pub fn toggle_checkbox_at(&self, id: &str, place: usize, version: Option<&str>) -> Result<NoteItem> {
-        self.change_note(id, version, |note| {
-            if note.locked {
-                return invalid("This note is locked. Unlock it before you edit it.");
-            }
-            let mut seen = 0;
-            let mut body = String::with_capacity(note.body.len());
-            for line in note.body.split_inclusive('\n') {
-                let at = line.len() - line.trim_start().len();
-                let mark = ["- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "* [x] "].iter().find(|m| line[at..].starts_with(*m));
-                match mark {
-                    Some(mark) => {
-                        let ticked = if &mark[3..4] == " " { "x" } else { " " };
-                        if seen == place {
-                            body.extend([&line[..at + 3], ticked, &line[at + 4..]]);
-                        } else {
-                            body.push_str(line);
-                        }
-                        seen += 1;
-                    }
-                    None => body.push_str(line),
-                }
-            }
-            if place >= seen {
-                return Err(FormatError::Conflict("This checkbox is no longer in the note. Reload the note.".into()));
-            }
-            note.body = body;
-            Ok(())
-        })
-    }
-
-    /// Encrypts a note and its attachments with a passphrase.
-    pub fn lock_note(&self, id: &str, passphrase: &str) -> Result<NoteItem> {
-        let _lock = self.lock()?;
-        let mut note = self.note(id)?;
-        if note.locked {
-            return invalid("This note is already locked.");
-        }
-        self.unchanged(&note.path)?;
-        let blob = crypto::encrypt_note_body(&note.body, passphrase).map_err(FormatError::Validation)?;
-        let plain = note.attachments.clone();
-        for file in &mut note.attachments {
-            let content = match self.read_file(&file.path, "attachment") {
-                // There is nothing left to encrypt.
-                Err(FormatError::NotFound(_)) => continue,
-                content => content?,
-            };
-            let sealed = crypto::encrypt_bytes(&content, passphrase).map_err(FormatError::Validation)?;
-            file.path = format!("{}.locked", file.path);
-            atomic_write(&safe_join(&self.root, &file.path)?, sealed.as_bytes())?;
-        }
-        let inline = extract_inline_tags(&note.body);
-        note.tags.retain(|t| !inline.iter().any(|i| i.eq_ignore_ascii_case(t)));
-        self.seal_trashed(id, passphrase)?;
-        note.locked = true;
-        // It would tell whether a guess at the text is right.
-        note.source_copy = None;
-        note.encrypted_blob = Some(blob);
-        note.body = LOCKED_BODY.into();
-        note.updated = now();
-        let saved = self.put_note(&note)?;
-        for file in plain.iter().filter(|f| note.attachments.iter().all(|sealed| sealed.path != f.path)) {
-            fs::remove_file(safe_join(&self.root, &file.path)?)?;
-        }
-        Ok(saved)
-    }
-
-    /// Decrypts a locked note. With `keep` it is stored unlocked again, otherwise the text
-    /// is only returned.
-    pub fn unlock_note(&self, id: &str, passphrase: &str, keep: bool) -> Result<NoteItem> {
-        let _lock = self.lock()?;
-        let mut note = self.note(id)?;
-        if !note.locked {
-            return Ok(note);
-        }
-        let Some(blob) = note.encrypted_blob.clone() else {
-            return invalid("The encrypted text of this note is missing from its file.");
-        };
-        note.body = crypto::decrypt_note_body(&blob, passphrase).map_err(FormatError::Validation)?;
-        note.word_count = note.body.split_whitespace().count();
-        note.outgoing_links = extract_wikilinks(&note.body);
-        if !keep {
-            return Ok(note);
-        }
-        self.unchanged(&note.path)?;
-        let sealed: Vec<NoteAttachment> = note.attachments.iter().filter(|f| f.path.ends_with(".locked")).cloned().collect();
-        for file in note.attachments.iter_mut().filter(|f| f.path.ends_with(".locked")) {
-            let content = self.unseal(file, passphrase)?;
-            file.path = file.path.trim_end_matches(".locked").to_string();
-            atomic_write(&safe_join(&self.root, &file.path)?, &content)?;
-        }
-        note.locked = false;
-        // What the app sent is not known any more, so a sync must keep this text.
-        note.source_copy = note.source_ref.as_ref().map(|_| "unlocked".into());
-        note.encrypted_blob = None;
-        note.updated = now();
-        let saved = self.put_note(&note)?;
-        for file in sealed {
-            fs::remove_file(safe_join(&self.root, &file.path)?)?;
-        }
-        Ok(saved)
-    }
-
-    fn unseal(&self, file: &NoteAttachment, passphrase: &str) -> Result<Vec<u8>> {
-        let sealed = self.read_text(&file.path)?;
-        crypto::decrypt_bytes(&sealed, passphrase).map_err(FormatError::Validation)
-    }
-
-    /// A copy with its own attachments. It is not tied to the app the original came from.
-    pub fn duplicate_note(&self, id: &str) -> Result<NoteItem> {
-        let _lock = self.lock()?;
-        let mut note = self.note(id)?;
-        let titles: HashSet<String> = all!(self.shared.files.lock().expect("vault files"), Note).map(|n| n.title.to_lowercase()).collect();
-        let base = format!("{} copy", note.title);
-        let title = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base} {n}"))).find(|t| !titles.contains(&t.to_lowercase()));
-        note.id = new_id("note");
-        note.title = title.expect("an endless range");
-        note.aliases.clear();
-        note.pinned = false;
-        note.source_app = None;
-        note.source_ref = None;
-        note.source_copy = None;
-        note.pushed_to = None;
-        note.created = now();
-        note.updated = note.created.clone();
-        note.path = self.free_path("Notes", &note.title, "Untitled");
-        for file in &mut note.attachments {
-            let from = safe_join(&self.root, &file.path)?;
-            let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            file.path = format!("Attachments/{}/{name}", safe_filename(&note.id, "note"));
-            let to = safe_join(&self.root, &file.path)?;
-            fs::create_dir_all(to.parent().expect("a file in a folder"))?;
-            fs::copy(from, to)?;
-        }
-        self.put_note(&note)
-    }
-
-    // ---- Attachments ----
-
-    /// Stores a file next to a note.
-    pub fn add_note_attachment(&self, id: &str, filename: &str, mime: &str, content: &[u8]) -> Result<(NoteItem, NoteAttachment)> {
-        if content.is_empty() || content.len() > 10 * 1024 * 1024 {
-            return invalid("An attachment must be between 1 byte and 10 MB.");
-        }
-        let given = Path::new(filename);
-        let ending = given.extension().and_then(|e| e.to_str()).filter(|e| e.len() <= 10 && e.chars().all(|c| c.is_ascii_alphanumeric()));
-        let stem = given.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let name = match ending {
-            Some(ending) => format!("{}.{ending}", safe_filename(&stem, "attachment")),
-            None => safe_filename(filename, "attachment"),
-        };
-        let file_id = new_id("att");
-        let file = NoteAttachment {
-            path: format!("Attachments/{}/{file_id}-{name}", safe_filename(id, "note")),
-            id: file_id,
-            name,
-            mime: mime.to_string(),
-            size_bytes: content.len() as u64,
-        };
-        let added = file.clone();
-        let note = self.change_note(id, None, move |note| {
-            if note.locked {
-                return invalid("This note is locked. Unlock it before you attach files.");
-            }
-            atomic_write(&safe_join(&self.root, &file.path)?, content)?;
-            note.attachments.push(file);
-            Ok(())
-        })?;
-        Ok((note, added))
-    }
-
-    /// The content of an attachment. A locked note needs its passphrase.
-    pub fn read_attachment(&self, id: &str, file_id: &str, passphrase: Option<&str>) -> Result<(NoteAttachment, Vec<u8>)> {
-        let note = self.note(id)?;
-        let file = note.attachments.iter().find(|f| f.id == file_id).ok_or_else(|| missing("attachment"))?;
-        if note.locked {
-            let Some(passphrase) = passphrase else {
-                return invalid("This note is locked. Unlock it to open its files.");
-            };
-            // An older version left attachments of locked notes unencrypted. The passphrase
-            // still has to be right.
-            let blob = note.encrypted_blob.as_deref().unwrap_or_default();
-            crypto::decrypt_note_body(blob, passphrase).map_err(FormatError::Validation)?;
-            if file.path.ends_with(".locked") {
-                return Ok((file.clone(), self.unseal(file, passphrase)?));
-            }
-        }
-        Ok((file.clone(), self.read_file(&file.path, "attachment")?))
-    }
-
-    // ---- Folders ----
-
-    pub fn list_folders(&self) -> Vec<String> {
-        self.folders_with(&self.load_notes())
-    }
-
-    fn folders_with(&self, notes: &[NoteItem]) -> Vec<String> {
-        let mut out = self.extra_folders().unwrap_or_default();
-        out.insert("Notes".into());
-        out.extend(notes.iter().map(|n| n.folder.clone()));
-        out.into_iter().collect()
-    }
-
-    /// Folders that a person made. They stay when they are empty.
-    fn extra_folders(&self) -> Result<BTreeSet<String>> {
-        let saved: Option<Vec<String>> = settings(&self.root.join(".rain/folders.json")).map_err(FormatError::Unavailable)?;
-        Ok(saved.unwrap_or_default().into_iter().filter(|f| !f.trim().is_empty()).collect())
-    }
-
-    fn save_folders(&self, folders: &BTreeSet<String>) -> Result<()> {
-        let text = serde_json::to_vec_pretty(folders).map_err(|e| FormatError::Validation(e.to_string()))?;
-        atomic_write(&self.root.join(".rain/folders.json"), &text)
-    }
-
-    pub fn create_folder(&self, name: &str) -> Result<Vec<String>> {
-        let name = folder_name(name)?;
-        let _lock = self.lock()?;
-        if !self.list_folders().iter().any(|f| f.eq_ignore_ascii_case(&name)) {
-            let mut folders = self.extra_folders()?;
-            folders.insert(name);
-            self.save_folders(&folders)?;
-        }
-        Ok(self.list_folders())
-    }
-
-    /// Renames a folder and the folders inside it. Every note in them moves along.
-    pub fn rename_folder(&self, from: &str, to: &str) -> Result<Vec<String>> {
-        let to = folder_name(to)?;
-        let _lock = self.lock()?;
-        let same = from.eq_ignore_ascii_case(&to);
-        if !same && self.list_folders().iter().any(|f| f.eq_ignore_ascii_case(&to)) {
-            return Err(FormatError::Conflict(format!("There is already a folder called {to}.")));
-        }
-        self.move_folder(from, |rest| format!("{to}{rest}"), true)
-    }
-
-    /// Deletes a folder. Its notes, and those of the folders inside it, move to Notes.
-    pub fn delete_folder(&self, name: &str) -> Result<Vec<String>> {
-        let _lock = self.lock()?;
-        self.move_folder(name, |_| "Notes".into(), false)
-    }
-
-    fn move_folder(&self, from: &str, target: impl Fn(&str) -> String, keep: bool) -> Result<Vec<String>> {
-        let from = from.trim();
-        if from.eq_ignore_ascii_case("Notes") {
-            return invalid("The Notes folder cannot be renamed or deleted.");
-        }
-        let inside = |folder: &str| folder.strip_prefix(from).filter(|rest| rest.is_empty() || rest.starts_with('/')).map(&target);
-        let folders = self.extra_folders()?;
-        if !self.list_folders().iter().any(|f| inside(f).is_some()) {
-            return Err(missing("folder"));
-        }
-        for mut note in self.load_notes() {
-            if let Some(folder) = inside(&note.folder) {
-                note.folder = folder;
-                self.put_note(&note)?;
-            }
-        }
-        let mut left: BTreeSet<String> = folders.iter().filter(|f| inside(f).is_none()).cloned().collect();
-        if keep {
-            left.insert(target(""));
-            left.extend(folders.iter().filter_map(|f| inside(f)));
-        }
-        self.save_folders(&left)?;
-        Ok(self.list_folders())
-    }
-
     // ---- Links ----
 
     pub fn note_mentions(&self, id: &str) -> Option<NoteMentionsView> {
@@ -1373,37 +943,63 @@ pub(crate) fn due_date(due: &str) -> Option<chrono::NaiveDate> {
     chrono::NaiveDate::parse_from_str(due.get(..10)?, "%Y-%m-%d").ok()
 }
 
-fn folder_name(name: &str) -> Result<String> {
-    let parts: Vec<&str> = name.split('/').map(str::trim).filter(|p| !p.is_empty()).collect();
-    let clean = parts.join("/");
-    if clean.is_empty() || clean.len() > 120 || parts.iter().any(|p| p.starts_with('.')) || clean.contains(['\\', '\n', '\r', '\t']) {
-        return invalid("Choose a folder name without a leading dot or a backslash.");
-    }
-    Ok(clean)
+/// The titles of locked notes, looked for as whole words. A note locked by an earlier version
+/// still has its title to read. Of the others there are only marks, see [`crate::lock`].
+struct Titles {
+    readable: Option<aho_corasick::AhoCorasick>,
+    /// `(salt, length in characters, digest)`.
+    marks: Vec<(String, usize, String)>,
 }
 
-/// The titles of locked notes, looked for as whole words.
-struct Titles(aho_corasick::AhoCorasick);
-
 impl Titles {
-    fn of<'a>(titles: impl Iterator<Item = &'a String>) -> Option<Self> {
-        let titles: Vec<&str> = titles.map(|t| t.trim()).filter(|t| !t.is_empty()).collect();
-        if titles.is_empty() {
-            return None;
+    fn of<'a>(notes: impl Iterator<Item = &'a Arc<NoteItem>>) -> Option<Self> {
+        let (mut titles, mut marks) = (Vec::new(), Vec::new());
+        for note in notes {
+            if note.sealed_meta.is_none() {
+                titles.extend(std::iter::once(&note.title).chain(&note.aliases).map(|t| t.trim()).filter(|t| !t.is_empty()));
+            }
+            marks.extend(note.title_marks.iter().filter_map(|mark| {
+                let mut parts = mark.splitn(3, ':');
+                Some((parts.next()?.to_string(), parts.next()?.parse().ok().filter(|n| *n > 0)?, parts.next()?.to_string()))
+            }));
         }
-        aho_corasick::AhoCorasick::builder().ascii_case_insensitive(true).match_kind(aho_corasick::MatchKind::LeftmostLongest).build(titles).ok().map(Self)
+        let readable = (!titles.is_empty())
+            .then(|| aho_corasick::AhoCorasick::builder().ascii_case_insensitive(true).match_kind(aho_corasick::MatchKind::LeftmostLongest).build(titles).ok())
+            .flatten();
+        (readable.is_some() || !marks.is_empty()).then_some(Self { readable, marks })
+    }
+
+    /// Where the titles are in a text.
+    fn found(&self, text: &str) -> Vec<(usize, usize)> {
+        let whole = |start: usize, end: usize| !text[..start].ends_with(char::is_alphanumeric) && !text[end..].starts_with(char::is_alphanumeric);
+        let mut found: Vec<(usize, usize)> = self.readable.iter().flat_map(|a| a.find_iter(text)).map(|m| (m.start(), m.end())).filter(|&(s, e)| whole(s, e)).collect();
+        if !self.marks.is_empty() {
+            let lower = text.to_ascii_lowercase();
+            for (start, _) in text.char_indices().filter(|&(at, _)| !text[..at].ends_with(char::is_alphanumeric)) {
+                for (salt, length, digest) in &self.marks {
+                    let mut ends = lower[start..].char_indices().map(|(at, c)| start + at + c.len_utf8());
+                    if let Some(end) = ends.nth(length - 1)
+                        && whole(start, end)
+                        && crate::lock::digest(salt, &lower[start..end]) == *digest
+                    {
+                        found.push((start, end));
+                    }
+                }
+            }
+        }
+        found.sort_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
+        found
     }
 
     fn hidden(&self, text: &str) -> Option<String> {
         let (mut out, mut from) = (String::new(), 0);
-        for found in self.0.find_iter(text) {
-            let (before, after) = (&text[..found.start()], &text[found.end()..]);
-            if before.ends_with(char::is_alphanumeric) || after.starts_with(char::is_alphanumeric) {
+        for (start, end) in self.found(text) {
+            if start < from {
                 continue;
             }
-            out += &text[from..found.start()];
+            out += &text[from..start];
             out += "a locked note";
-            from = found.end();
+            from = end;
         }
         (from > 0).then(|| out + &text[from..])
     }
@@ -1442,7 +1038,8 @@ impl Files {
             let kept = first.entry(key).or_insert(rel);
             if *kept != rel {
                 // The paths come in order, so of two that are as long the first stays.
-                let copy = if rel.len() < kept.len() { std::mem::replace(kept, rel) } else { rel };
+                let name = |rel: &str| rel.len() - rel.rfind('/').map_or(0, |at| at + 1);
+                let copy = if name(rel) < name(kept) { std::mem::replace(kept, rel) } else { rel };
                 copies.push(copy.into());
             }
         }
@@ -1571,177 +1168,6 @@ fn doc_of(item: &Item) -> Option<Doc> {
         },
         Item::Run(_) | Item::Text(_) => return None,
     })
-}
-
-type Times<'a> = &'a dyn Fn() -> (String, String);
-
-fn dates(fm: &Extra, times: Times) -> (String, String) {
-    match (fm_str(fm, "created"), fm_str(fm, "updated")) {
-        (Some(created), Some(updated)) => (created, updated),
-        (created, updated) => {
-            let (first, last) = times();
-            (created.unwrap_or(first), updated.unwrap_or(last))
-        }
-    }
-}
-
-/// Locking and deleting a note acts on its attachments, so no other file may pose as one.
-fn own_files(mut files: Vec<NoteAttachment>) -> Vec<NoteAttachment> {
-    files.retain(|f| f.path.starts_with("Attachments/") && safe_join(Path::new(""), &f.path).is_ok());
-    files
-}
-
-const NOTE_KEYS: &[&str] = &[
-    "id", "title", "folder", "category", "tags", "aliases", "department", "author", "pinned", "locked", "encrypted_blob",
-    "source_app", "source_ref", "source_copy", "attachments_json", "pushed_to", "created", "updated",
-];
-
-fn parse_note(rel: &str, stem: &str, raw: &str, times: impl Fn() -> (String, String)) -> NoteItem {
-    let (fm, body) = split_frontmatter(raw);
-    let (created, updated) = dates(&fm, &times);
-    let locked = fm_bool(&fm, "locked").unwrap_or(false);
-    let mut tags = fm_str_list(&fm, "tags");
-    if !locked {
-        for tag in extract_inline_tags(&body) {
-            if !tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
-                tags.push(tag);
-            }
-        }
-    }
-    let mut extra = fm_extra(&fm, NOTE_KEYS);
-    if fm_str(&fm, "type").as_deref() == Some("note") {
-        extra.remove("type");
-    }
-    let place = rel.rsplit_once('/').map_or("Notes", |p| p.0);
-    let memory = place == "Memory" || place.starts_with("Memory/");
-    NoteItem {
-        id: fm_str(&fm, "id").unwrap_or_else(|| Some(crate::slugify(stem)).filter(|s| !s.is_empty()).unwrap_or_else(|| version_of(rel.as_bytes()))),
-        path: rel.into(),
-        title: fm_str(&fm, "title").unwrap_or_else(|| stem.into()),
-        folder: fm_str(&fm, "folder").unwrap_or_else(|| place.into()),
-        category: fm_str(&fm, "category").or_else(|| fm_str(&fm, "type")).unwrap_or_else(|| if memory { "memory" } else { "note" }.into()),
-        tags,
-        aliases: fm_str_list(&fm, "aliases"),
-        department: fm_str(&fm, "department"),
-        author: fm_str(&fm, "author"),
-        pinned: fm_bool(&fm, "pinned").unwrap_or(false),
-        locked,
-        encrypted_blob: fm_str(&fm, "encrypted_blob"),
-        source_app: fm_str(&fm, "source_app"),
-        source_ref: fm_str(&fm, "source_ref"),
-        source_copy: fm_str(&fm, "source_copy"),
-        attachments: fm_str(&fm, "attachments_json").and_then(|s| serde_json::from_str(&s).ok()).map(own_files).unwrap_or_default(),
-        pushed_to: fm_str(&fm, "pushed_to"),
-        created,
-        updated,
-        findings: if locked { Default::default() } else { crate::defense::findings(&body) },
-        word_count: if locked { 0 } else { body.split_whitespace().count() },
-        outgoing_links: if locked { Vec::new() } else { extract_wikilinks(&body) },
-        raw_markdown: if locked { String::new() } else { raw.into() },
-        body: if locked { LOCKED_BODY.into() } else { body },
-        version: version_of(raw.as_bytes()),
-        extra,
-    }
-}
-
-const TASK_KEYS: &[&str] = &["id", "type", "title", "status", "priority", "assignee", "due", "source", "orb", "tags", "created", "updated"];
-
-fn parse_task(rel: &str, stem: &str, raw: &str, times: impl Fn() -> (String, String)) -> TaskItem {
-    let (fm, body) = split_frontmatter(raw);
-    let (created, updated) = dates(&fm, &times);
-    let heading = || body.lines().find_map(|l| l.trim().strip_prefix("# ").map(String::from));
-    TaskItem {
-        id: fm_str(&fm, "id").unwrap_or_else(|| format!("tsk_{}", crate::slugify(stem))),
-        path: rel.into(),
-        title: fm_str(&fm, "title").or_else(heading).unwrap_or_else(|| stem.into()),
-        status: fm_str(&fm, "status").unwrap_or_else(|| "todo".into()),
-        priority: fm_str(&fm, "priority").unwrap_or_else(|| "medium".into()),
-        assignee: fm_str(&fm, "assignee"),
-        due: fm_str(&fm, "due"),
-        source: fm_str(&fm, "source"),
-        orb: fm_str(&fm, "orb"),
-        tags: fm_str_list(&fm, "tags"),
-        created,
-        updated,
-        body: body.trim().to_string(),
-        version: version_of(raw.as_bytes()),
-        extra: fm_extra(&fm, TASK_KEYS),
-    }
-}
-
-fn parse_skill(rel: &str, slug: &str, raw: &str) -> SkillItem {
-    let (fm, body) = split_frontmatter(raw);
-    let slug = fm_str(&fm, "slug").unwrap_or_else(|| slug.into());
-    let first = || body.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')).unwrap_or("").to_string();
-    SkillItem {
-        id: fm_str(&fm, "id").unwrap_or_else(|| format!("skill_{}", crate::slugify(&slug))),
-        path: rel.into(),
-        name: fm_str(&fm, "name").unwrap_or_else(|| slug.clone()),
-        description: fm_str(&fm, "description").unwrap_or_else(first),
-        department: fm_str(&fm, "department"),
-        rainmaker: fm_str(&fm, "rainmaker"),
-        version: fm_str(&fm, "version").unwrap_or_default(),
-        status: fm_str(&fm, "status").unwrap_or_default(),
-        body: body.trim().to_string(),
-        slug,
-        version_of: version_of(raw.as_bytes()),
-    }
-}
-
-const ORB_KEYS: &[&str] = &["id", "type", "name", "avatar", "color", "effort", "tools", "reads", "memory", "triggers", "paused", "created", "updated"];
-
-fn parse_orb(rel: &str, folder: &str, raw: &str, times: impl Fn() -> (String, String)) -> OrbItem {
-    let (fm, body) = split_frontmatter(raw);
-    let (created, updated) = dates(&fm, &times);
-    OrbItem {
-        id: fm_str(&fm, "id").unwrap_or_else(|| format!("orb_{}", crate::slugify(folder))),
-        folder: folder.into(),
-        path: rel.into(),
-        name: fm_str(&fm, "name").unwrap_or_else(|| folder.into()),
-        avatar: fm_str(&fm, "avatar").unwrap_or_else(|| "compass".into()),
-        color: fm_str(&fm, "color").unwrap_or_else(|| "#16232A".into()),
-        effort: fm_str(&fm, "effort").unwrap_or_else(|| "medium".into()),
-        // Older vaults use another name for this tool.
-        tools: fm_str_list(&fm, "tools").into_iter().map(|t| if t.ends_with("__remember") { "mercury__remember".into() } else { t }).collect(),
-        reads: fm_str_list(&fm, "reads"),
-        triggers: fm_str_list(&fm, "triggers"),
-        paused: fm_bool(&fm, "paused").unwrap_or(false),
-        instructions: body.trim().to_string(),
-        memory_md: String::new(),
-        heartbeat_md: String::new(),
-        created,
-        updated,
-        version: version_of(raw.as_bytes()),
-        extra: fm_extra(&fm, ORB_KEYS),
-    }
-}
-
-fn parse_run(rel: &str, stem: &str, raw: &str, times: impl Fn() -> (String, String)) -> OrbRunItem {
-    let (fm, body) = split_frontmatter(raw);
-    let status = fm_str(&fm, "status").unwrap_or_else(|| "completed".into());
-    let number = |key: &str| fm_str(&fm, key).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-    let text = |l: &&str| !l.is_empty() && !l.starts_with('#') && !l.starts_with("- `");
-    let tool_calls = body.lines().filter_map(|line| {
-        let (tool, after) = line.trim().strip_prefix("- `")?.split_once('`')?;
-        let summary = after.split_once(':').map(|(_, s)| s.trim().to_string()).unwrap_or_default();
-        Some(OrbToolCall { tool: tool.into(), summary, ok: !after.trim_start().starts_with("(error)") })
-    });
-    OrbRunItem {
-        id: fm_str(&fm, "id").unwrap_or_else(|| stem.into()),
-        path: rel.into(),
-        orb_id: fm_str(&fm, "orb_id").unwrap_or_default(),
-        orb_name: String::new(),
-        started_by: fm_str(&fm, "started_by").unwrap_or_default(),
-        trigger: fm_str(&fm, "trigger").unwrap_or_default(),
-        trigger_key: fm_str(&fm, "trigger_key"),
-        quiet: fm_bool(&fm, "quiet").unwrap_or(status == "quiet"),
-        status,
-        tool_calls: tool_calls.collect(),
-        summary: body.lines().map(str::trim).find(text).unwrap_or("").to_string(),
-        tasks_created: number("tasks_created") as usize,
-        latency_ms: number("latency_ms"),
-        created: dates(&fm, &times).0,
-    }
 }
 
 #[cfg(test)]
@@ -2194,7 +1620,7 @@ pub(crate) mod tests {
         let (_, kept) = vault.add_note_attachment(&note.id, "kept.txt", "text/plain", b"plumquince").unwrap();
         fs::remove_file(vault.root().join(&gone.path)).unwrap();
         let locked = vault.lock_note(&note.id, "long passphrase").unwrap();
-        assert!(locked.locked && !text(&vault, &note.path).contains("quinceplum") && !vault.root().join(&kept.path).exists());
+        assert!(locked.locked && !text(&vault, &locked.path).contains("quinceplum") && !vault.root().join(&kept.path).exists());
         assert_eq!(vault.read_attachment(&note.id, &kept.id, Some("long passphrase")).unwrap().1, b"plumquince");
         assert_eq!(vault.unlock_note(&note.id, "long passphrase", true).unwrap().body.trim(), "quinceplum");
     }

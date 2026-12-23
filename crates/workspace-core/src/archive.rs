@@ -1,6 +1,7 @@
 //! Export to a zip file and import from one. The archive holds the vault's own folders, so it
 //! also opens in Rain Enterprise and in any text editor.
 
+use std::collections::HashMap;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
@@ -10,8 +11,9 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::defense::scrub_secrets;
 use crate::files::{Problem, ReadError, Reader, list};
-use crate::format::{FormatError, NoteItem, atomic_write, safe_join};
-use crate::vault::WorkspaceVault;
+use crate::format::{FormatError, NoteItem, atomic_write, fm_str, safe_join, split_frontmatter};
+use crate::places;
+use crate::vault::{WorkspaceVault, parse_note};
 
 /// Settings, tokens and rules are not in here: an archive must never change them.
 const FOLDERS: &[&str] = &["Notes", "Memory", "Tasks", "Meetings", "Orbs", "Skills", "Views", "Attachments"];
@@ -71,6 +73,8 @@ impl WorkspaceVault {
         let mut left = MOST_UNPACKED;
         let mut reader = Reader::default();
         let lock = self.lock()?;
+        // What is here already, wherever it has been moved since.
+        let here: HashMap<String, (String, serde_json::Value)> = self.load_notes().into_iter().map(|n| (n.id.clone(), (n.path.clone(), content_of(&n)))).collect();
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i).map_err(broken)?;
             let name = entry.name().replace('\\', "/");
@@ -86,10 +90,10 @@ impl WorkspaceVault {
                 skip("Not a vault file.");
                 continue;
             }
-            let Ok(target) = safe_join(self.root(), &name) else {
+            if safe_join(self.root(), &name).is_err() {
                 skip("This path is not allowed.");
                 continue;
-            };
+            }
             let most = if is_text(&name) { MOST_TEXT } else { left };
             let mut content = Vec::new();
             (&mut entry).take(most.min(left) + 1).read_to_end(&mut content).map_err(broken)?;
@@ -113,20 +117,35 @@ impl WorkspaceVault {
                     }
                 }
             }
+            let is_note = name.starts_with("Notes/") && name.to_lowercase().ends_with(".md");
+            let fields = if is_note { split_frontmatter(&String::from_utf8_lossy(&content)).0 } else { Default::default() };
+            let id = fm_str(&fields, "id");
+            let Some(name) = place(self.root(), &name, fm_str(&fields, "folder")) else {
+                skip("A link or a file is where its folder would be.");
+                continue;
+            };
+            // The same note, moved since it came from here.
+            if let Some((path, known)) = id.and_then(|id| here.get(&id))
+                && *path != name
+                && *known == content_of(&parse_note(&name, "", &String::from_utf8_lossy(&content), Default::default))
+            {
+                report.unchanged_files += 1;
+                continue;
+            }
             // The first of `Plan.md`, `Plan 2.md`, ... that is free, unless one of them is this file.
-            let place = numbered(&name).map(|path| (reader.read(&self.root().join(&path)), path)).find(|(here, _)| match here {
-                Ok(here) => *here == content,
+            let found = numbered(&name).map(|path| (reader.read(&self.root().join(&path)), path)).find(|(found, _)| match found {
+                Ok(found) => *found == content,
                 Err(why) => *why == ReadError::Gone,
             });
-            let (here, free) = place.expect("an endless range");
-            if here.is_ok() {
+            let (found, free) = found.expect("an endless range");
+            if found.is_ok() {
                 report.unchanged_files += 1;
                 continue;
             }
             if free != name {
                 skip(&format!("A different file with this name is here. The one from the archive is saved as {free}."));
             }
-            atomic_write(&target.with_file_name(Path::new(&free).file_name().unwrap_or_default()), &content)?;
+            atomic_write(&safe_join(self.root(), &free)?, &content)?;
             report.paths.push(free);
             report.imported_files += 1;
         }
@@ -202,6 +221,32 @@ impl WorkspaceVault {
         zip.finish().map_err(failed)?;
         Ok(Export { filename: format!("{}.zip", name.trim_end_matches(".md")), mime: "application/zip", content: out.into_inner(), problems: vec![] })
     }
+}
+
+/// What a person wrote into a note. Its place and its times say nothing about that, and moving
+/// a note rewrites them.
+fn content_of(note: &NoteItem) -> serde_json::Value {
+    serde_json::json!([
+        note.title, note.body.trim(), note.tags, note.aliases, note.category, note.department, note.author,
+        note.pinned, note.locked, note.encrypted_blob, note.attachments, note.extra,
+    ])
+}
+
+/// Where a file of an archive goes: the directories that are here, spelled as they are, and
+/// for a note directly in `Notes` the directory of its folder. `None` when a link is in the way.
+fn place(root: &Path, name: &str, folder: Option<String>) -> Option<String> {
+    let mut parts: Vec<&str> = name.split('/').collect();
+    let file = parts.pop()?;
+    let top = parts.first().copied()?;
+    let dir = match folder {
+        Some(folder) if top == "Notes" && parts.len() == 1 => places::directory(root, &folder).unwrap_or_else(|| top.into()),
+        _ => places::spelled(root, top.into(), &parts[1..])?,
+    };
+    // A file that is here under another spelling of its name is that file.
+    let wanted = places::key(file);
+    let there = std::fs::read_dir(root.join(&dir)).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+    let file = there.into_iter().find(|n| places::key(n) == wanted).unwrap_or_else(|| file.to_string());
+    Some(format!("{dir}/{file}"))
 }
 
 /// `Notes/Plan.md`, `Notes/Plan 2.md` and so on.

@@ -48,6 +48,15 @@ impl Mercury {
         self.post("/api/notes", json!({ "title": title, "body": body })).await["note"].clone()
     }
 
+    /// Presses Save on the first draft of an answer and returns the id of what was made.
+    async fn save_draft(&self, asked: &Value) -> String {
+        let path = format!("/api/agent/threads/{}/messages/{}/drafts/0", id(&asked["thread"]), id(&asked["reply"]));
+        let saved = self.post(&path, json!({ "save": true })).await;
+        let messages = saved["thread"]["messages"].as_array().unwrap();
+        let reply = messages.iter().find(|m| m["id"] == asked["reply"]["id"]).unwrap();
+        id(reply["citations"].as_array().unwrap().last().unwrap()).to_string()
+    }
+
     pub fn get_note(&self, id: &str) -> Value {
         json!(self.vault().note(id).unwrap())
     }
@@ -243,8 +252,9 @@ async fn notes_lists_locks_meetings_and_questions_work_together() {
     assert_eq!(mercury.post(&tasks, Value::Null).await["createdCount"], 0, "the button may be pressed twice");
 
     let asked = mercury.post("/api/agent/ask", json!({ "prompt": "Remind me to send the proposal tomorrow at 10" })).await;
-    assert!(asked["reply"]["toolCalls"].as_array().unwrap().iter().any(|t| t["tool"] == "create_reminder_task" && t["ok"] == true));
     let thread = format!("/api/agent/threads/{}", id(&asked["thread"]));
+    let saved = mercury.post(&format!("{thread}/messages/{}/drafts/0", id(&asked["reply"])), json!({ "save": true })).await;
+    assert!(saved["thread"]["messages"][1]["toolCalls"].as_array().unwrap().iter().any(|t| t["tool"] == "create_reminder_task" && t["ok"] == true));
     assert_eq!(mercury.ask(Method::DELETE, &thread, Value::Null).await.0, 200);
     assert_eq!(mercury.ask(Method::DELETE, &thread, Value::Null).await.0, 404);
 }
@@ -274,12 +284,12 @@ async fn a_vault_that_is_away_is_not_started_again() {
 async fn a_conversation_does_not_keep_the_text_of_a_locked_note() {
     let mercury = Mercury::open().await;
     let asked = mercury.post("/api/agent/ask", json!({ "prompt": "Remember that the harbour gate opens with zephyr-9988" })).await;
+    let note = mercury.save_draft(&asked).await;
     let thread = id(&asked["thread"]);
     let again = mercury.post("/api/agent/ask", json!({ "prompt": "What opens the harbour gate?", "threadId": thread })).await;
     assert!(again["reply"].to_string().contains("zephyr-9988"), "{again}");
     mercury.post("/api/agent/ask", json!({ "prompt": "What is due today?", "threadId": thread })).await;
 
-    let note = asked["reply"]["citations"][0]["id"].as_str().unwrap().to_string();
     mercury.post(&format!("/api/notes/{note}/lock"), json!({ "passphrase": "rain-mac-pass" })).await;
     let kept = mercury.get("/api/agent/threads").await;
     assert!(!kept.to_string().contains("zephyr-9988") && kept.to_string().contains("What is due today?"), "{kept}");
@@ -290,7 +300,7 @@ async fn a_conversation_does_not_keep_the_text_of_a_locked_note() {
 async fn a_lock_that_arrives_from_another_computer_leaves_the_conversations_too() {
     let mercury = Mercury::open().await;
     let asked = mercury.post("/api/agent/ask", json!({ "prompt": "Remember that the harbour gate opens with zephyr-9988" })).await;
-    let note = asked["reply"]["citations"][0]["id"].as_str().unwrap().to_string();
+    let note = mercury.save_draft(&asked).await;
     // Locked without this server's lock route, as a synced file is.
     mercury.vault().lock_note(&note, "rain-mac-pass").unwrap();
     let kept = mercury.get("/api/agent/threads").await;
@@ -501,4 +511,41 @@ async fn security_middleware_blocks_dns_rebinding_csrf_and_ssrf_and_seals_pat() 
         .await
         .unwrap();
     assert_eq!(ssrf.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn ask_saves_nothing_until_a_person_says_so() {
+    let mercury = Mercury::open().await;
+    let mut drafted = Vec::new();
+    for prompt in ["Remember that the gate opens at noon", "Remind me to oil the winch tomorrow"] {
+        let asked = mercury.post("/api/agent/ask", json!({ "prompt": prompt })).await;
+        drafted.push(format!("/api/agent/threads/{}/messages/{}/drafts/0", id(&asked["thread"]), id(&asked["reply"])));
+    }
+    let count = || (mercury.vault().load_notes().len(), mercury.vault().load_tasks().len());
+    assert_eq!(count(), (1, 0), "a draft is not a note or a task");
+    let thread = mercury.post(&drafted[0], json!({ "save": true })).await["thread"].clone();
+    assert_eq!(thread["messages"][1]["drafts"][0]["state"], "saved", "{thread}");
+    assert_eq!(count(), (2, 0));
+    assert_eq!(mercury.ask(Method::POST, &drafted[0], json!({ "save": true })).await.0, 409, "saved once");
+    let thread = mercury.post(&drafted[1], json!({ "save": false })).await["thread"].clone();
+    assert_eq!(thread["messages"][1]["drafts"][0]["state"], "discarded");
+    assert_eq!(mercury.ask(Method::POST, &drafted[1], json!({ "save": true })).await.0, 409);
+    assert_eq!(count(), (2, 0));
+}
+
+#[tokio::test]
+async fn tidy_folders_lists_moves_and_undoes() {
+    let mercury = Mercury::open().await;
+    let root = mercury.vault().root().to_path_buf();
+    // As an earlier version saved it: a folder by name, the file directly in Notes.
+    fs::write(root.join("Notes/Old.md"), "---\nid: \"note_old\"\nfolder: \"Work\"\n---\n\nStays.\n").unwrap();
+    let plan = mercury.get("/api/tidy").await;
+    assert_eq!((plan["moves"][0]["from"].as_str(), plan["moves"][0]["to"].as_str()), (Some("Notes/Old.md"), Some("Notes/Work/Old.md")), "{plan}");
+    let done = mercury.post("/api/tidy", json!({ "moves": plan["moves"] })).await;
+    assert_eq!(done["moved"].as_array().unwrap().len(), 1, "{done}");
+    assert!(root.join("Notes/Work/Old.md").exists() && !root.join("Notes/Old.md").exists());
+    assert_eq!(mercury.get("/api/tidy").await["canUndo"], true);
+    let back = mercury.post("/api/tidy/undo", json!({})).await;
+    assert_eq!(back["moved"].as_array().unwrap().len(), 1, "{back}");
+    assert!(root.join("Notes/Old.md").exists() && !root.join("Notes/Work").exists());
 }

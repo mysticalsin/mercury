@@ -7,6 +7,7 @@ import {bannerStatus} from './notifications.js'
 import {outside} from './native-host.js'
 import {macPermissions,thisComputer} from './native-settings.js'
 import {computerFolders} from './computer-folders.js'
+import {tidySetting} from './tidy.js'
 
 const groups={
   uploads:'Original uploads',library:'Pages, drafts and file details',chats:'Conversations and runs',
@@ -33,6 +34,7 @@ function storage(){
       <h4>Here in ${h(s.ws.name)} · ${summary}</h4><p class="${error?'danger':''}">${h(hint)}</p></div>${control}</div>`+
     (data?`<div class="storage-list">${lines}<div class="line"><b>Free on this device</b>${bytes(data.free)}</div>
     <p>Sizes include your visible records in this workspace. Database overhead, account exports and the original files outside this app are excluded.</p></div>`:'')+
+    tidySetting()+
     setting('Old copies of Claude Code and Codex','The local server manages no runtime installations.',
       muted('Nothing to clear'))+
     setting('Logs and caches','No persistent app logs or page preview caches to clear.',
