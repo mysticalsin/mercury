@@ -7,22 +7,22 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | Frame | #agents | Window, top bar, workspace mark and name, chevron, search and keycap, status bar | code only |  |
 | Nav | #agents | Bot, grid, brain, geometric library and storefront icons, selected background, adjacent tooltip, bug, settings, profile | code only |  |
 | Search | #search | ⌘K opens Ask first, matches agents, rooms, chats, pages, schedules, settings and actions, Enter selects | partly | Ask Mercury is the last row (Command Return), not first. Enter opens the first match |
-| Shortcuts | #settings/profile | ⌘/ help, ⌘N hire, ⌘1 Mercury, ⌘2–9 agents, ⌘, settings, Ctrl elsewhere | open |  |
+| Shortcuts | #settings/profile | ⌘/ help, ⌘N hire, ⌘1 Mercury, ⌘2–9 agents, ⌘, settings, Ctrl elsewhere | done | settings.test.ts: "opens help, hiring, settings and agents from the keyboard" |
 | Status | #agents | 0 to 1 working counter, attention and plan usage, filter list on count | partly | no plan usage in the status bar |
 | Offline | all | Loading, empty, reconnect, stale edit conflict, error, retry and focus return | code only |  |
 | FirstRun | #setup | Once per person, website, apps, thinking provider, Skip step, Esc, first-agent recommendations | partly | `apps/desktop/src/test/first-run.test.ts` "says what each way of thinking needs", "suggests first agents", "skips one step, and Escape"; once per person is in `crates/crew-core/tests/people/first_run.rs` (not run in this change) |
 | Permissions | #setup | Accessibility, microphone, screen recording, disk access and re-prompt | partly | `first-run-mac.test.ts` "asks for a Mac permission only on a press and ticks it without a reopen", "goes on without any permission" (native side recorded). Not tried on a real Mac |
 | SignIn | #setup | Sign in and confirm identity before sensitive changes | open | Not part of setup, not assessed with the setup work |
-| Switcher | #workspaces | Switch from upper left, selected workspace, new, switch back | open |  |
-| Workspace | #settings/workspace | Rename on blur with Undo, plan limits, logo, owner-only delete | open |  |
-| People | #settings/workspace | People list, invited state, make admin or member, make owner, remove | open |  |
-| Invite | #settings/workspace | Email, role, invite, resend, cancel, admin may only invite members | open |  |
-| Join | #workspaces | Matching identity accepts invitation, access starts on join | open |  |
-| Groups | #settings/workspace | Create, manage, rename, remove groups of people without changing agent access | open |  |
+| Switcher | #workspaces | Switch from upper left, selected workspace, new, switch back | done | settings.test.ts: "switches workspaces from the upper left and accepts an invitation" |
+| Workspace | #settings/workspace | Rename on blur with Undo, plan limits, logo, owner-only delete | partly | settings.test.ts: "renames the workspace on blur with Undo"; "chooses and removes a profile photo and a workspace logo". Missing: plan limits (no paid plan exists). |
+| People | #settings/workspace | People list, invited state, make admin or member, make owner, remove | done | settings.test.ts: "lists people and invitations, changes roles and removes"; people/roster.rs: entitlement_and_invitations |
+| Invite | #settings/workspace | Email, role, invite, resend, cancel, admin may only invite members | partly | settings.test.ts: "lists people and invitations, changes roles and removes". Missing: resend (no email is ever sent; Change saves the invitation again). |
+| Join | #workspaces | Matching identity accepts invitation, access starts on join | done | settings.test.ts: "switches workspaces from the upper left and accepts an invitation"; people/roster.rs: entitlement_and_invitations |
+| Groups | #settings/workspace | Create, manage, rename, remove groups of people without changing agent access | partly | settings.test.ts: "creates, renames and removes teams". Missing: a test that teams leave agent access unchanged. |
 | Isolation | all | Shared Brain, personal conversations, no cross-workspace listing, links or downloads | code only |  |
 | RoomPrompt | #rooms | Focus purpose, Mercury prechecked, choose agent, Cancel, X, disabled Create until name, empty rooms CTA | done | agents.test.ts: "a new room focuses its purpose, ticks Mercury and waits for a name" |
 | HirePrompt | #agents | Autofocus job, six examples, choosing hides presets and enables Draft, Not now | done | agents.test.ts: "the hire prompt asks for the job, shows six examples and can be left" |
-| OutsidePrompt | #settings/connected | Outside + menu, Agent Card HTTPS address, optional operator, None, API key, bearer or OAuth client credentials, conditional input | open |  |
+| OutsidePrompt | #settings/connected | Outside + menu, Agent Card HTTPS address, optional operator, None, API key, bearer or OAuth client credentials, conditional input | partly | Form with address, operator and sign-in choices. Missing: the + menu entry, and API key, bearer and OAuth client sign-in (only None can be added). |
 | Lead | #agents | Mercury lead card, chief of staff, orbit face, click for chat | done | agents.test.ts: "Mercury leads the list as chief of staff and a click opens the chat" |
 | Lists | #agents | Rooms +, Agents show/filter and +, outside agents +, name, age, title changes to Replying, sidebar button, ⌘backslash | code only |  |
 | Hire | #agents | Describe role or choose example, change name and look, choose where, Hire with ⌘Enter, setup cards | partly | `first-hour.test.ts` "drafts a schedule from a hiring sentence". No test for name and look, where, ⌘Enter or setup cards |
@@ -32,7 +32,7 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | Reporting | #brain/org | Reports to changes presence in org chart without transferring ownership | done | places.test.ts "moves an agent in the org chart without changing its owner"; roster::org_history_cycle_and_revocation |
 | Archive | #marketplace | Archive stops hand-offs, schedules and chat, restore, protect Mercury | code only | roster::archiving_stops_dependent_work_and_mercury_stays covers stopping; its new restore lines are not compiled yet |
 | AgentShare | #agents/agent | Workspace sharing, separate configuration export, preview privacy omissions, revocable links | partly | no revocable links |
-| Outside | #settings/connected | Outside agents, linked tools, scopes, revoke, no past room messages | open |  |
+| Outside | #settings/connected | Outside agents, linked tools, scopes, revoke, no past room messages | partly | List, message, disconnect. Missing: linked tools, scopes, revoke of access to rooms. |
 | Rooms | #rooms | Create, members, lead or @mention, editable goal, status and tasks, rename, leave, delete | code only |  |
 | RoomShare | #rooms | Private by default, member list, shared-only sources, refuse private agents, restore privacy, cancel removed work | code only |  |
 | RoomRules | #rooms/memory | Rules and feedback from refusals, private preferences excluded, score approvals | code only |  |
@@ -67,16 +67,16 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | Side | #agents/side | Bubble icon, independent side conversations, promote, sync with floating and full chat | code only |  |
 | Schedules | #agents/schedules | Recurring icon, create, owner, time zone, once, hourly, weekday, monthly, room scope | code only |  |
 | ScheduleRun | #agents/schedules | Pause, change, run now, last and next run, skip while waiting, recent receipts, retry | code only |  |
-| CalendarFeed | #settings/run | 60 day read-only calendar subscription, copy and reset private feed | open |  |
+| CalendarFeed | #settings/run | 60 day read-only calendar subscription, copy and reset private feed | partly | settings.test.ts: "sets the defaults for new agents and chats"; server: schedules_offer_a_calendar_and_their_skipped_times. Missing: subscription address, copy and reset (download only). |
 | Memory | #agents/memory | Brain icon, scoped memory, review, history | code only |  |
 | SkillsRail | #agents/skills | Wand icon, agent switches, + or slash to run | done | agents.test.ts: "the skill panel has a switch for each agent", "slash and the plus menu offer assigned skills..." |
 | AppsRail | #agents/apps | Grid icon, connect, agent access, disconnect | code only |  |
 | LowerRail | #agents | Gauge target unknown, sliders open agent settings | code only |  |
-| Dock | #settings/dock | Mercury fixed first, +, face, context menu, pins, reorder, drag vertically, left/right, size, hide and strip, unread dots | open |  |
+| Dock | #settings/dock | Mercury fixed first, +, face, context menu, pins, reorder, drag vertically, left/right, size, hide and strip, unread dots | done | settings.test.ts: "sets up the dock with Mercury first"; "moves through the dock by keyboard"; "marks a new reply on the dock"; "opens a chat from the dock" |
 | Floating | #agents | Small chat, close outside, open full, remove, keep, clear dot, real message box | code only | "a floating chat ..." covers all but keeping a temporary face on the dock |
-| DockOS | #settings/dock | Above all apps and desktops, display choice, fall back when detached | open |  |
-| Notch | #settings/notch | Hover or Option-Space, working, count, Review, Dismiss, temporary success or longer failure, pause | open |  |
-| NotchOS | #settings/notch | 80–130 width, 100–125 height, reset, idle, live, cards, haptics, hide details while sharing | open |  |
+| DockOS | #settings/dock | Above all apps and desktops, display choice, fall back when detached | partly | Own floating window that follows the Mercury window's display (src-tauri windows.rs). Missing: a display choice; not checked above other apps and desktops. |
+| Notch | #settings/notch | Hover or Option-Space, working, count, Review, Dismiss, temporary success or longer failure, pause | done | settings.test.ts: "counts waiting work on the notch"; "keeps the notch options off until the notch is shown"; native-notch.test.ts: "opens while the pointer rests on it and closes after it leaves", "opens with the shortcut", "shows live work" |
+| NotchOS | #settings/notch | 80–130 width, 100–125 height, reset, idle, live, cards, haptics, hide details while sharing | partly | settings.test.ts: "keeps the notch options off until the notch is shown"; "chooses between the logo and Mercury's face for the notch at rest"; native-notch.test.ts. Missing: haptics. |
 | SideStart | #agents/side | New or Start a side chat, snapshot at stated time, list back, independent composer | done | agents.test.ts: "a side chat starts from the panel and has its own message field"; history.rs: branches_copy_only_past_completed_turns_and_answers |
 | SideOpen | #agents/side | Ellipsis, Open as a page, Close, full width chat without Main chat selector, return to main | done | agents.test.ts: "a side chat opens as a page or closes from its menu, and leads back to the main chat" |
 | SchedulePrefill | #agents/schedules | New schedule inserts Set up a schedule to and focuses, no submission | done | agents.test.ts: "new schedule puts the opening words in the message and sends nothing" |
@@ -131,30 +131,30 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | SkillList | #marketplace | Built-in skills, switches, max 25 active, write or import, edit, remove and assign | code only | switches, limit and assignment are tested; writing, importing, editing and removing are not end to end |
 | AppList | #marketplace | Names and categories in connector-index, search, details, connect, configure, remove, failed and offline | done | places.test.ts "lists the directory, searches it and says when nothing outside may be contacted", places.test.ts "connects with a key, then shows the tools and which agents may use them", places.test.ts "disconnects only after a yes", places.test.ts "shows a broken connection with its error and a retry", places.test.ts "shows every app of the ledger in the marketplace with an honest state"; apps::the_directory_can_be_searched_and_says_what_an_app_needs |
 | Updates | #marketplace | Version/update behavior unverified | missing | no version or update state for agents, teams or skills |
-| SettingList | #settings | Search settings, slash focuses, match control names, Enter opens, section anchors, scope labels, undo | open |  |
-| Profile | #settings/profile | Name, photo, time zone, call name, role, activity, shortcuts, sign out | open |  |
-| Look | #settings/appearance | Graphite, Harbor, Umber, Dusk, Light with preview, immediate selection and Undo | open |  |
-| Accent | #settings/appearance | Default, Iris, Sky, Lagoon, Orchid, Rose, Steel, focus and active tint | open |  |
-| Icon | #settings/appearance | Six choices, Graphite, Paper, Harbor, Umber, Dusk, Sage | open |  |
-| Sizing | #settings/appearance | Their own or Tinted, Smaller, Default, Larger, Largest scales 90/100/110/125, sample | open |  |
-| Language | #settings/appearance | Automatic English, menu and assistant language | open |  |
-| Notify | #settings/notifications | Pause, notch link, Mac banners, content, quiet hours, count, open OS settings | open |  |
-| Levels | #settings/notifications | Every agent and overrides, Everything, Needs you, Nothing, sound preview, finish and send sounds | open |  |
-| Devices | #settings/devices | Startup, stay awake, quit warning, permissions status and recheck, updates, storage, phone, signed-in devices | open |  |
-| Privacy | #settings/privacy | Always allowed list, browser data, export, analytics cookie and usage switches, delete account | open |  |
-| Account | #settings/privacy | ZIP, 7 days, delete requires identity and sole ownership checks | open |  |
-| Mercury | #settings/mercury | Voice, wake word, mic, talk, mute, interruption | open |  |
-| NotchSettings | #settings/notch | Show, preview on two displays, sliders, reset, behavior, feedback, test card | open |  |
-| Plans | #settings/plans | Claude, ChatGPT, OpenCode, Google AI and Grok, add account, limits, check again, keys, upgrade, fallback | open |  |
-| RunDefaults | #settings/run | Thinks with, Works, Auto through High, cloud 5, Mac 3, queued up to 20 | open |  |
-| ChatSettings | #settings/run | Send with, Show steps, Open links in, calendar link | open |  |
-| Connected | #settings/connected | Outside agents empty, Agent Card, request code, connect AI app | open |  |
-| DockSettings | #settings/dock | Show, position, display, edge, 60–160%, hide, strip, new replies and temporary agents, pins | open |  |
-| Connections | #settings/connections | Add app, import, custom MCP local or remote, tools reading Brain and new key | open |  |
+| SettingList | #settings | Search settings, slash focuses, match control names, Enter opens, section anchors, scope labels, undo | done | settings.test.ts: "searches settings by control name with slash and Enter" |
+| Profile | #settings/profile | Name, photo, time zone, call name, role, activity, shortcuts, sign out | done | settings.test.ts: "saves the profile with its time zone"; "chooses and removes a profile photo and a workspace logo"; "changes, captures, switches off and restores the notch shortcut" |
+| Look | #settings/appearance | Graphite, Harbor, Umber, Dusk, Light with preview, immediate selection and Undo | done | settings.test.ts: "applies each Look, accent, app icon, agent colour and text size at once" |
+| Accent | #settings/appearance | Default, Iris, Sky, Lagoon, Orchid, Rose, Steel, focus and active tint | done | settings.test.ts: "applies each Look, accent, app icon, agent colour and text size at once" |
+| Icon | #settings/appearance | Six choices, Graphite, Paper, Harbor, Umber, Dusk, Sage | done | settings.test.ts: "applies each Look, accent, app icon, agent colour and text size at once" |
+| Sizing | #settings/appearance | Their own or Tinted, Smaller, Default, Larger, Largest scales 90/100/110/125, sample | done | settings.test.ts: "applies each Look, accent, app icon, agent colour and text size at once" |
+| Language | #settings/appearance | Automatic English, menu and assistant language | done | settings.test.ts: "applies each Look, accent, app icon, agent colour and text size at once" |
+| Notify | #settings/notifications | Pause, notch link, Mac banners, content, quiet hours, count, open OS settings | done | settings.test.ts: "pauses notifications for an hour"; "sets what every agent and one agent may interrupt for"; native-main.test.ts: "opens macOS notification settings from Check access" |
+| Levels | #settings/notifications | Every agent and overrides, Everything, Needs you, Nothing, sound preview, finish and send sounds | done | settings.test.ts: "sets what every agent and one agent may interrupt for" |
+| Devices | #settings/devices | Startup, stay awake, quit warning, permissions status and recheck, updates, storage, phone, signed-in devices | partly | settings.test.ts: "measures storage again"; "lists signed-in copies"; native-main.test.ts: "sets up this computer and asks macOS for access". Missing: updates and phone (no updater, no hosted service). |
+| Privacy | #settings/privacy | Always allowed list, browser data, export, analytics cookie and usage switches, delete account | partly | settings.test.ts: "shows what is always allowed, offers the export"; "reviews account removal". Missing: analytics cookie and usage switches (there are no analytics to switch). |
+| Account | #settings/privacy | ZIP, 7 days, delete requires identity and sole ownership checks | done | settings.test.ts: "reviews account removal"; people/exports.rs: zip_is_personal_across_workspaces_and_keeps_original_file_bytes; crew-core/tests/people/account_removal.rs: wrong_address_stale_preview_and_ownership_block_without_side_effects |
+| Mercury | #settings/mercury | Voice, wake word, mic, talk, mute, interruption | partly | Chief of staff page and microphone dictation in chats. Missing: spoken voice, wake word, talk, mute, interruption. |
+| NotchSettings | #settings/notch | Show, preview on two displays, sliders, reset, behavior, feedback, test card | partly | settings.test.ts: "keeps the notch options off until the notch is shown". Missing: haptic feedback. |
+| Plans | #settings/plans | Claude, ChatGPT, OpenCode, Google AI and Grok, add account, limits, check again, keys, upgrade, fallback | partly | Plan list, check again, keys under Mind, Models. Missing: signing in to plans, add account, limits, upgrade, fallback. |
+| RunDefaults | #settings/run | Thinks with, Works, Auto through High, cloud 5, Mac 3, queued up to 20 | partly | settings.test.ts: "sets the defaults for new agents and chats"; crew-core/tests/queueing.rs. Missing: cloud limit of 5 and cloud queue of 20 (no cloud). |
+| ChatSettings | #settings/run | Send with, Show steps, Open links in, calendar link | done | settings.test.ts: "sets the defaults for new agents and chats"; "sends with the chosen keys, opens steps by default" |
+| Connected | #settings/connected | Outside agents empty, Agent Card, request code, connect AI app | partly | Empty state and Agent Card form. Missing: request code and connecting an AI app. |
+| DockSettings | #settings/dock | Show, position, display, edge, 60–160%, hide, strip, new replies and temporary agents, pins | done | settings.test.ts: "sets up the dock with Mercury first" |
+| Connections | #settings/connections | Add app, import, custom MCP local or remote, tools reading Brain and new key | partly | settings.test.ts: "adds a server of the person's own by name and address"; directory.test.ts. Missing: a new key for tools that read the Brain. |
 | Billing | #settings/billing | Plan, usage, credits, upgrade, invoices and limits | not offered | Needs a hosted service |
-| Vault | #settings/vault | Conditional Vault, secrets, restricted use, replace and delete | open |  |
+| Vault | #settings/vault | Conditional Vault, secrets, restricted use, replace and delete | missing | No secrets vault. |
 | Support | #support | Report bug, categories, optional screenshot, support chat, tickets, human follow-up | open |  |
-| Background | system | Close to menu bar, show, quit warning, continue in cloud | open |  |
+| Background | system | Close to menu bar, show, quit warning, continue in cloud | partly | native-main.test.ts: "says that Mercury goes on after the first close"; src-tauri tray.rs: quitting_asks_only_while_agents_work. Missing: continue in cloud. |
 | Phone | system | Phone pairing, notifications, response gestures, takeover | not offered | Needs a hosted service |
 | Slack | system | Workspace chat sync, mentions, approval actions | not offered | Needs a hosted service |
 | Focus | all | Tab order, focus ring, Escape, keyboard alternatives, accessible names, reduced motion, screen readers | code only |  |
@@ -305,35 +305,35 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | App108 | #marketplace | WordPress.com · Marketing & email · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
 | App109 | #marketplace | Wrike · Projects & code · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
 | App110 | #marketplace | Zendesk · Customer support · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
-| PlanCheck | #settings/plans | OpenCode checking → free warning, Ollama, Copilot sign in, Zen, Go, model list, browser and disconnect | open |  |
-| PlanKey | #settings/plans | Add key → empty field, Get a key, Cancel and disabled Save for OpenAI. Anthropic, Gemini, OpenRouter, xAI, Groq, DeepSeek and Mistral rows | open |  |
-| PlanAccounts | #settings/plans | Signed-out ChatGPT plan, Default, ellipsis, Add account, Disconnect, Codex host and Remove | open |  |
-| PlanInstall | #settings/plans | Claude Code, Antigravity CLI and Grok Build, setup and install or use another installation | open |  |
+| PlanCheck | #settings/plans | OpenCode checking → free warning, Ollama, Copilot sign in, Zen, Go, model list, browser and disconnect | partly | Free models note, Ollama check and model list. Missing: Copilot sign in, Zen, Go, browser sign in and disconnect. |
+| PlanKey | #settings/plans | Add key → empty field, Get a key, Cancel and disabled Save for OpenAI. Anthropic, Gemini, OpenRouter, xAI, Groq, DeepSeek and Mistral rows | partly | Plans lists the providers; keys are entered under Mind, Models. Missing: per provider row with Get a key. |
+| PlanAccounts | #settings/plans | Signed-out ChatGPT plan, Default, ellipsis, Add account, Disconnect, Codex host and Remove | missing | The sheet says no account is connected. No accounts can be added. |
+| PlanInstall | #settings/plans | Claude Code, Antigravity CLI and Grok Build, setup and install or use another installation | missing | The sheet says it cannot install or update these programs. |
 | Usage | #agents/usage | UTC seven-day chart, zero credits with two runs, Chats, payer and hover highlight | partly | no credits or payer |
 | ModelFilter | #agents/settings | Typing narrows model rows, clear search icon, Save disabled with no selection, Cancel | done | agents.test.ts: "the model sheet searches, shows three then all, and saves only a change" |
 | AgentNext | #agents/settings | Local plan change applies on next run. Chat override wins. Permission explains exceptions | code only |  |
 | PlainConfirmation | #agents | Plain agent reply asks for confirmation in text. Conditional follow-up → Thinking and queued composer. No visible approval card or final result | code only |  |
 | DockChat | #agents | Edge dock floating Mercury, three-dot menu, close, steps disclosure, numbered reply, pill composer with caret and disabled send | code only | "a floating chat ..." covers menu, close, steps, numbered reply and disabled send; the pill and caret are looks only |
-| DockOverlay | system | Dock face then plus visible on top of a second app and plan sheet. Notch face and three dots | open |  |
-| WorkspaceReport | #settings/workspace | Workspace name and logo, teams, people, invite Member or Admin, delete confirmation | open |  |
+| DockOverlay | system | Dock face then plus visible on top of a second app and plan sheet. Notch face and three dots | code only | src-tauri windows.rs floating windows. Needs a look on a real Mac. |
+| WorkspaceReport | #settings/workspace | Workspace name and logo, teams, people, invite Member or Admin, delete confirmation | done | settings.test.ts: "chooses and removes a profile photo and a workspace logo"; "creates, renames and removes teams"; "lists people and invitations, changes roles and removes"; "renames the workspace on blur with Undo" |
 | RoomGate | #agents/<room> | Local override requires the owner to allow one member run. Saving needs a separate decision | done | rooms/rooms.rs: a_local_member_request_waits_for_the_owner_and_feedback_stays_in_the_room, a_declined_room_run_needs_a_fresh_decision_and_a_stricter_room_cancels_it |
 | RoomStatus | #agents/<room> | Status, goal, active tasks, earlier work, approval share and feedback this week | code only |  |
 | WorkflowRoles | #agents/<room> · Workflows | Roles, limits and which agent checks work | code only |  |
 | WorkflowPause | #agents/<room> · Workflows | Pause all work or propose Start again | done | rooms/workflows.rs: proposals_versions_pause_restore_and_stale_decisions |
 | WorkflowVersions | #agents/<room> · Workflows | Change proposal, explain differences, Bring back as new version | code only |  |
 | WorkflowCards | #agents/<room> · Workflows | Check assigned tasks, return results and save on approval | done | rooms/workflows.rs: two_parallel_cards_are_reviewed_and_saved_only_after_a_person_approves |
-| LiveRoster | #settings/workspace | Team editor while membership changes | open |  |
+| LiveRoster | #settings/workspace | Team editor while membership changes | done | settings.test.ts: "creates, renames and removes teams, and follows the roster while the editor is open" |
 | LateRead | #agents | Out-of-order poll after a new side chat | done | agents.test.ts: "an older copy of the workspace arriving late changes nothing" |
 | Context | #agents | Branch cutoffs, delegation scope, earlier answers and revocation of sources | done | history.rs: branches_copy_only_past_completed_turns_and_answers, a_handoff_and_a_delayed_save_keep_the_original_restrictions, evidence_is_checked_again_after_the_model_answers, only_the_last_seven_turns_are_replayed |
-| DockWindow | #settings/dock | Detach chat, switch pinned agent, return dock to main window | open |  |
+| DockWindow | #settings/dock | Detach chat, switch pinned agent, return dock to main window | code only | companion.js (browser picture in picture); the Mac app uses its own dock window. |
 | HealthSchedule | #canvas | Daily health, history, pause, failure, start after restart | done | updates::a_daily_check_catches_up_once_after_a_restart_through_failure_and_recovery, updates::losing_the_role_or_membership_clears_checks_and_cadence |
 | SourceUpdate | #brain/sources | Check frequency, disable, changed content and review, provenance | done | updates::a_changed_page_keeps_history_waits_for_review_and_stops_when_disabled, updates::frequency_is_only_changed_by_the_owner_of_an_enabled_webpage |
 | NarrowBrowser | #agents/browser | Reader replaces chat, Back to chat restores it | code only |  |
-| PrefUndo | #settings | Save notice with Undo, overlapping edits, permissions | open |  |
-| ProfileZone | #settings/profile | Time zone, personal clock, day rollover | open |  |
-| NoticePause | #settings/notifications | Not paused, hour, tomorrow 9, indefinite, resume, quiet hours and overnight custom times | open |  |
-| MacNotice | #settings/notifications | Behind window, locked, unanswered question after 2 minutes, macOS settings, phone handoff | open |  |
-| PrivateNotice | #settings/notch | Hide content and decisions while sharing | open |  |
+| PrefUndo | #settings | Save notice with Undo, overlapping edits, permissions | done | settings.test.ts: "searches settings by control name"; "does not undo over a newer change made elsewhere"; people/settings.rs: undo_rechecks_saved_fields_and_membership |
+| ProfileZone | #settings/profile | Time zone, personal clock, day rollover | done | settings.test.ts: "reads the clock and the start of a new day in the chosen time zone"; modules.test.ts: "counts a year of messages and reported usage across a 23-hour day" |
+| NoticePause | #settings/notifications | Not paused, hour, tomorrow 9, indefinite, resume, quiet hours and overnight custom times | done | settings.test.ts: "pauses notifications for an hour, until 9 tomorrow or until resumed" |
+| MacNotice | #settings/notifications | Behind window, locked, unanswered question after 2 minutes, macOS settings, phone handoff | partly | settings.test.ts: "shows one more banner for a question left unanswered for two minutes"; native-main.test.ts: "shows a banner only when notifications.js would". Missing: phone handoff; locked screen not checked. |
+| PrivateNotice | #settings/notch | Hide content and decisions while sharing | done | settings.test.ts: "hides what a waiting decision is about on the notch while sharing"; native-main.test.ts: "hides what agents work on while details are hidden" |
 | DecisionCount | #canvas | Who needs to decide before the room run and before a resulting action | done | attention::a_room_gate_moves_from_the_owner_to_the_requester |
 | RoomBrowser | #agents/browser | Separate room and agent browser data, active sign-ins, clear only one, private reader-to-Brain scope | partly | no website sign-ins to keep apart or clear |
 | LoadComputer | #agents/computer | Three 36 pt placeholders, two lines at 56 pt intervals before the empty state | code only |  |
@@ -358,12 +358,12 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | MCPSkills | local stdio | list_skills and get_skill, built-in naming precedence and SKILL.md or JSON | done | brain_mcp::skills_follow_the_current_workspace_switches |
 | MCPPrompts | local stdio | catch_me_up, company_context, recall, capture_for_team and skill prompts | partly | no capture_for_team prompt |
 | MCPWrite | local stdio | remember, forget, prepare_brain_capture, save_page, version checks, restore, private pages | missing | the local client is read only: no remember, forget, prepare_brain_capture or save_page |
-| MCPAuth | #settings/connections | Issue or revoke API key with read or write permission, connect AI app, OAuth consent, credit tracking | open |  |
-| CustomName | #settings/connections | Connect a custom MCP, name, server URL, this-computer notice | open |  |
-| CustomAuth | #settings/connections | Sign in or API key header, advanced client ID, reconnect and pending states | open |  |
-| CustomTools | #settings/connections | Connected tool list and refresh, individual switches, Read-only and Asks first | open |  |
-| CustomReview | #settings/connections | Call a tool from an agent, show exact request, wait for approval, allow or decline | open |  |
-| CustomFailure | #settings/connections | Disconnect, error and retry, new or undescribed tools and schedule restrictions | open |  |
+| MCPAuth | #settings/connections | Issue or revoke API key with read or write permission, connect AI app, OAuth consent, credit tracking | partly | Read-only local access for your own AI tools (brain-client, brain-mcp). Missing: API keys, read or write permission, OAuth consent, credit tracking. |
+| CustomName | #settings/connections | Connect a custom MCP, name, server URL, this-computer notice | done | settings.test.ts: "adds a server of the person's own by name and address" |
+| CustomAuth | #settings/connections | Sign in or API key header, advanced client ID, reconnect and pending states | partly | Token or browser sign-in for your own server; directory.test.ts waits, retry. Missing: advanced client ID; test of the own-server sign-in. |
+| CustomTools | #settings/connections | Connected tool list and refresh, individual switches, Read-only and Asks first | done | settings.test.ts: "adds a server of the person's own by name and address, and lists a connection's tools" |
+| CustomReview | #settings/connections | Call a tool from an agent, show exact request, wait for approval, allow or decline | done | crew-core/tests/apps.rs: an_approval_shows_the_app_tool_and_arguments_and_runs_exactly_those; shell.test.ts: "asks to allow a model's own tool call once, with no way to edit it" |
+| CustomFailure | #settings/connections | Disconnect, error and retry, new or undescribed tools and schedule restrictions | partly | directory.test.ts: broken connection and retry, disconnect; crew-core/tests/apps.rs: a_new_tool_asks_first_until_the_owner_accepts_it. Missing: a test of the limits in schedules. |
 | MailCompose | #agents/drafts | Compose recipient, CC, subject and whole body from an agent chat | done | agents.test.ts: "an email draft is written with recipient, copy, subject and the whole text, and nothing is sent" |
 | MailReview | #agents/drafts | One by one, Show whole draft, Edit, Dismiss, Next, review long drafts before saving | done | agents.test.ts: "drafts are reviewed one by one, edited, dismissed, and a long one is read first" |
 | MailReplace | #agents/drafts | Start from the edited version, close the prior draft with Replaced by a newer draft | done | agents.test.ts: "drafts are reviewed one by one, edited, dismissed, and a long one is read first"; money/mail.rs: edit_replace_dismiss_and_retry_keep_the_edited_body |
@@ -371,8 +371,8 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | MailExport | #agents/drafts | Keep a local draft, download a message with headers and body, open from receipt | code only |  |
 | MailDelivery | #agents/drafts | Send, Send all, sending animation, sent or accepted, unconfirmed delivery and Check again | missing | no sending at all (drafts stay local, money/mail.rs: nothing_is_ever_sent) |
 | MailThread | #agents/drafts | Gmail or Outlook draft links, reply and reply-all quoting, thread history and recipients | missing | no Gmail or Outlook draft links, quoting or history |
-| ExportScope | #settings/privacy | ZIP of all owned messages, notes, pages, uploads and records as JSON and Markdown, exclude private content of others | open |  |
-| ExportRequest | #settings/privacy | Request export, notification, download from the same place within seven days, confirm identity by email | open |  |
+| ExportScope | #settings/privacy | ZIP of all owned messages, notes, pages, uploads and records as JSON and Markdown, exclude private content of others | done | people/exports.rs: zip_is_personal_across_workspaces_and_keeps_original_file_bytes |
+| ExportRequest | #settings/privacy | Request export, notification, download from the same place within seven days, confirm identity by email | partly | settings.test.ts: "shows what is always allowed, offers the export"; people/exports.rs. Missing: confirming identity by email (no email is sent). |
 | DayRows | #canvas | Team and calendar, agent rows, 8 am through 7 pm, current time and shaded future | done | places.test.ts "draws the day by agent with its hours, now, overlaps and links, and lists it as an agenda" |
 | DayBlocks | #canvas | Overlapping work, hourly runs, content before 8 am and after 8 pm, time order and deep links | code only | drawing is tested; no test of the hourly times the server lists for a day |
 | DayAgenda | #canvas | Day menu, chronological alternate display and empty view. Only the closed Day control is observed | done | places.test.ts "draws the day by agent with its hours, now, overlaps and links, and lists it as an agenda" |
@@ -442,34 +442,34 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | FolderTarget | #agents/agent | Choose a named local folder, new file name, output type and content in a private chat. Chat replies confer no file authority | code only |  |
 | FolderProof | #agents/agent | Exclusive save, review edited contents, deny, stop, preserve existing destination, confirm a receipt and re-ingest to review | done | folder_output.rs: denying_leaves_nothing_and_just_do_it_still_asks, a_new_file_is_only_created_after_an_answer_an_edit_and_an_approval, the_receipt_links_the_synced_copy_to_its_job_and_it_waits_for_review, names_that_leave_the_folder_or_hide_are_refused_and_nothing_is_overwritten, stopping_during_the_write_cannot_be_retried |
 | FolderUncertain | #agents/agent | If a write is interrupted before a committed receipt, do not replay or assume successful completion | done | folder_output.rs: a_restart_during_the_write_is_never_replayed |
-| Storage | #settings/devices | Space by kind, free space and Measure again, disable Clear when no inactive runtimes or logs | open |  |
-| DeviceFiles | #settings/devices | File permission explanation, allowed folders and system status refresh | open |  |
-| BrowserData | #settings/privacy | Agent browsers list, sites, empty state, clear sign-ins for one agent, keep other agents and rooms separate | open |  |
+| Storage | #settings/devices | Space by kind, free space and Measure again, disable Clear when no inactive runtimes or logs | done | settings.test.ts: "measures storage again and says there is nothing to clear" (says Nothing to clear, with no dead button) |
+| DeviceFiles | #settings/devices | File permission explanation, allowed folders and system status refresh | done | settings.test.ts: "shows the chosen folders and local tool addresses, and saves new ones"; "measures storage again" |
+| BrowserData | #settings/privacy | Agent browsers list, sites, empty state, clear sign-ins for one agent, keep other agents and rooms separate | partly | Per agent page history with Clear history. Missing: sign-ins (agent browsers keep none here), a test of clearing. |
 | BrowserRun | #agents/browser | Watch an agent use Browser, close the panel, progress with source links, Stop and receipts | code only |  |
 | BrowserTake | #agents/browser | Take over an agent’s Browser during a run, work with it, then Hand back. Hide handoff controls at rest. | code only |  |
 | BrowserBlock | #agents/browser | Sign-in needed, Take over, Go on without, I’ve signed in, explain exclusions and expire the card | partly | no sign-in, I have signed in, or card expiry |
 | BrowserScope | #agents/browser | May read pages with panel closed. File access, uploads, images and input fields depend on permission and site session | partly | text reading only: no file access, uploads, images or input fields |
 | BrowserRecovery | #agents/browser | Switch windows or restart during handoff, do not repeat a read interrupted mid-request, ignore late results | done | web/browsing.rs: a_request_interrupted_by_restart_fails_and_a_retry_reads_again, a_reply_arriving_after_take_over_is_ignored_and_the_address_can_be_replaced |
-| DockUnread | #settings/dock | Mark new replies, temporary agents, keep, clear dots and synchronize across open chats | open |  |
-| DockKeys | #settings/dock | Keyboard traversal, open, return focus, context menu, reorder, scroll and move on edge | open |  |
-| DockDrag | #settings/dock | Drag vertically from the edge, align to the active agent, bound height and persist across restart | open |  |
-| DeletePlan | #settings/privacy | Review account removal, exact address, transfer ownership first and handle plan conflicts | open |  |
-| DeletePrivate | #settings/privacy | Delete sign-in, private data, singleton workspaces and local identity | open |  |
-| DeleteShared | #settings/privacy | Deleted user attribution, shared work stays, paused schedule succession | open |  |
-| QueueCapacity | #settings/run | Fixed three per member on Mac, cloud maximum five, up to 20 cloud jobs waiting. Chats, schedules, work cards and oldest-first starts | open |  |
+| DockUnread | #settings/dock | Mark new replies, temporary agents, keep, clear dots and synchronize across open chats | done | settings.test.ts: "marks a new reply on the dock and clears the dot for every window"; "sets up the dock with Mercury first" |
+| DockKeys | #settings/dock | Keyboard traversal, open, return focus, context menu, reorder, scroll and move on edge | partly | settings.test.ts: "moves through the dock by keyboard"; "opens a chat from the dock". Missing: a test of scrolling the dock. |
+| DockDrag | #settings/dock | Drag vertically from the edge, align to the active agent, bound height and persist across restart | partly | settings.test.ts: "moves through the dock by keyboard, reorders, moves it along the edge and by dragging". Missing: a test of alignment to the agent and of the height bounds. |
+| DeletePlan | #settings/privacy | Review account removal, exact address, transfer ownership first and handle plan conflicts | done | settings.test.ts: "reviews account removal"; crew-core/tests/people/account_removal.rs: wrong_address_stale_preview_and_ownership_block_without_side_effects (a changed plan is reviewed again) |
+| DeletePrivate | #settings/privacy | Delete sign-in, private data, singleton workspaces and local identity | done | crew-core/tests/people/account_removal.rs: solo_cascades_and_an_old_process_stays_closed_after_address_reuse, departed_private_history_and_profile_are_removed_but_shared_work_stays |
+| DeleteShared | #settings/privacy | Deleted user attribution, shared work stays, paused schedule succession | done | crew-core/tests/people/account_removal.rs: departed_private_history_and_profile_are_removed_but_shared_work_stays, room_keeps_only_existing_audience_and_pauses_shared_work, workspace_schedule_inherits_summary_only_and_a_failure_changes_nothing |
+| QueueCapacity | #settings/run | Fixed three per member on Mac, cloud maximum five, up to 20 cloud jobs waiting. Chats, schedules, work cards and oldest-first starts | partly | crew-core/tests/queueing.rs: three per person, oldest first. Missing: cloud maximum and cloud queue. |
 | QueueWait | #agents | What uses a slot during input waits, concurrent room cards, stop and restart | done | queueing.rs: the_oldest_eligible_job_starts_and_a_waiting_decision_frees_its_slot, a_coordinator_holds_its_chat_for_its_own_cards_without_using_a_slot |
 | NeedsOrder | #canvas | Drag items, positions for a day and longer-term agent preferences. Keyboard alternatives and reset are local. | done | places.test.ts "orders decisions by keyboard, resets the order and explains the ranking"; attention::positions_last_a_day_and_the_preference_survives_until_reset |
-| NotchShortcut | #settings/profile | Change, key capture, enable, Use default, system key conflicts | open |  |
-| ProfileActivity | #settings/profile | Workspace tokens, active days, current streak, peak day and messages sent | open |  |
-| SignOut | #settings/profile | Current session, confirmation, clear browser data, return after restart | open |  |
-| LocalSessions | #settings/devices | This device, last active, sign out another or all others, stale and denied confirmations | open |  |
+| NotchShortcut | #settings/profile | Change, key capture, enable, Use default, system key conflicts | done | settings.test.ts: "changes, captures, switches off and restores the notch shortcut"; native-main.test.ts: "says when another app already uses a shortcut" |
+| ProfileActivity | #settings/profile | Workspace tokens, active days, current streak, peak day and messages sent | done | settings.test.ts: "saves the profile with its time zone"; modules.test.ts: "counts a year of messages and reported usage across a 23-hour day" |
+| SignOut | #settings/profile | Current session, confirmation, clear browser data, return after restart | partly | settings.test.ts: "saves the profile with its time zone"; people/local_sessions.rs. Missing: a test that the window clears its drafts. |
+| LocalSessions | #settings/devices | This device, last active, sign out another or all others, stale and denied confirmations | done | settings.test.ts: "lists signed-in copies and ends another only after the address is typed"; people/local_sessions.rs: a_session_can_end_itself_or_reviewed_others |
 | TaskAssignment | #canvas → #agents | Delegate with instructions, Mercury chat, job review, stop, denial or retry | done | todos::delegation_stop_retry_denial_and_an_approved_page |
 | NeedsClear | #canvas | Clear all target list, preservation of promises and approval controls | done | places.test.ts "offers every to-do choice, Clear all, Check now and the handled and deferred lists"; todos::a_bulk_clear_is_bound_to_the_reviewed_set_and_leaves_everything_else |
 | Commitment | #brain → #agents → #canvas | A promise is past due, promise to you, Done, Not a promise and Dismiss | code only | todos::a_promise_tracks_one_approved_source_and_follows_up_privately; Mark done on a promise is untested |
 | FollowUp | #agents | Follow up on a promise made to you, then review and decide | done | money/todos.rs: a_promise_tracks_one_approved_source_and_follows_up_privately, a_changed_replacement_or_source_revokes_an_old_follow_up |
 | NeedsBrief | #agents | Ask Mercury “What needs me?” | done | money/todos.rs: the_brief_is_personal_and_dates_are_strict |
 | NotchDismiss | Activity → #canvas | Review and Dismiss leave the approval waiting until a decision in the app | open |  |
-| NotchNudge | #settings/notifications | One additional banner for an unanswered question after two minutes | open |  |
+| NotchNudge | #settings/notifications | One additional banner for an unanswered question after two minutes | done | settings.test.ts: "shows one more banner for a question left unanswered for two minutes"; crew-core/tests/notch.rs: a_reminder_is_claimed_once_and_only_when_banners_are_allowed |
 | PaletteActions | ⌘K | Enter for Ask, New agent, New room, Invite people, Billing and Talk to Mercury, action by keyboard | open |  |
 | ComposerSkills | #agents | Slash and skill name, plus then Use a skill, assignment and revocation, plain instruction routing | done | agents.test.ts: "slash and the plus menu offer assigned skills, until the skill is taken away"; people/roster.rs: skill_switches_limits_and_routing |
 | RoomMentions | #agents/<room> | Type @ and pick a member, direct request and task owner | done | agents.test.ts: "@ picks a member for a direct request or gives a person a task" |
@@ -498,10 +498,10 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | M-Automations | #mind/automations | Trigger, instructions and tools run by the real agent engine on a real scheduler, with receipts | open | |
 | M-Connectors | #mind/connections | Apple Notes, Reminders, iMessage, Obsidian, Things, WhatsApp, Podcasts, folders: read-only, incremental | open | |
 | M-Enterprise | #mind/enterprise | Pair, preview redactions, push, routing rules, receipts | open | |
-| M-MCP | #settings/connections | Serve Mercury to Claude, Cursor and others with per-client access | open | |
-| M-Privacy | #settings/privacy | On-device only enforced in Rust, keep data local, what assistants can see | open | |
+| M-MCP | #settings/connections | Serve Mercury to Claude, Cursor and others with per-client access | partly | local-brain mcp and brain-mcp serve AI tools on this computer. Missing: access per client. |
+| M-Privacy | #settings/privacy | On-device only enforced in Rust, keep data local, what assistants can see | partly | settings.test.ts: "leads from Privacy to the on-device switch and to what AI tools can read"; apps.rs and hover.rs on-device tests. Missing: the switch itself on Privacy; no single test of every model path. |
 | M-Insights | #canvas | Proactive insight cards computed from real data only | missing | Canvas has no insight cards |
-| M-Quick | system | Global quick ask and quick capture | open | |
+| M-Quick | system | Global quick ask and quick capture | partly | native-ask.test.ts: quick ask. Missing: global quick capture. |
 | M-Import | #mind/notes | Import and export the vault as a zip | open | |
 
 ## Mercury 0.2.0 features from the owner’s Field Guide
@@ -511,16 +511,16 @@ Their source code is not on `main`, so these are built from the guide.
 | ID | Where | What must work | Status | Evidence |
 | --- | --- | --- | --- | --- |
 | G-Today | #mind/today | Today view with My day, Urgent tasks and Meetings first; suggested actions open their source and become a reviewed task | open | |
-| G-Orb | everywhere | Drop orb: type, photo, camera, voice note, link or file up to 10 MB, with a destination review before saving | open | |
+| G-Orb | everywhere | Drop orb: type, photo, camera, voice note, link or file up to 10 MB, with a destination review before saving | missing | No drop orb. |
 | G-Cortex | #mind/graph | 3D map with orbit, pan and focus, plus Network and List; each link says whether it comes from Markdown, a mention, similar text or timing; confirm a suggested link | open | |
 | G-Ask | #mind/ask | Answers with numbered sources, and Draft task or Draft note that needs a confirm | open | |
 | G-Recall | #mind/recall | Recall search with filters and adjustable weights; live briefs save the question and filters, never the answer; exclude a note from recall | open | |
-| G-Hold | system | Hold to talk: quick note, insert into a field, or to-do draft; Escape cancels; failed saves keep the text for retry; shortcuts can be changed | open | |
+| G-Hold | system | Hold to talk: quick note, insert into a field, or to-do draft; Escape cancels; failed saves keep the text for retry; shortcuts can be changed | missing | No hold to talk. |
 | G-Listen | #mind/listen | Live dictation with a consent box, transcript import (VTT, SRT, TXT, Markdown), playback of notes, review before saving | open | |
 | G-Style | #mind/voice | Writing style profile from up to 12 of the person’s own notes; Adapt draft | open | |
-| G-Assistant | system | Mac assistant, off by default: wake name, listen once, preview, confirm or discard, undo, 30-second expiry, action history | open | |
+| G-Assistant | system | Mac assistant, off by default: wake name, listen once, preview, confirm or discard, undo, 30-second expiry, action history | missing | No wake name or spoken assistant. |
 | G-Sync | #mind/connections | Background sync for Mail, Calendar, Notes, Reminders, Safari, Things, Messages, watched folders and exports, with an interval, pause and disconnect | open | |
-| G-Share | #settings/connections | Temporary read access to up to eight chosen notes for one named client, expiring within 15 minutes | open | |
+| G-Share | #settings/connections | Temporary read access to up to eight chosen notes for one named client, expiring within 15 minutes | missing | No temporary, per client access to chosen notes. |
 | G-CLI | #mind/tools | Run a local program or stdio MCP tool with an approval for every launch and exact inputs shown | open | |
 | G-Enterprise | #mind/enterprise | Inspect locally, cloud privacy preview, submit or discard each department copy, submission history | open | |
 | G-Canvas | #mind/canvas | GenUI Canvas and View together for selected people or projects | open | |
@@ -529,11 +529,11 @@ Their source code is not on `main`, so these are built from the guide.
 
 | ID | Where | What must work | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| H-Control | system | Control the desktop by voice or text through hover: find the control, check the action, ask before anything risky, show what changed | open | |
-| H-Private | system | Hover never reads password managers, private browser windows or locked notes, and stops at once when told | open | |
-| H-Speak | everywhere | Spoken answers: Mercury reads a reply aloud, with stop and voice choice | open | |
-| H-Dictate | system | Dictation into any app through the same speech engine as Hold to talk | open | |
-| H-All | #settings and system | Every other hover feature works from Mercury: research, image making, workflows, shopping help, connections, phone companion pairing, action trace |
-| D-Palette | everywhere | Dark background and grays from the current Mercury palette on the reference layout | open | |
-| D-Motion | everywhere | Transitions and animations match the owner’s recordings, and respect Reduce Motion | open | |
+| H-Control | system | Control the desktop by voice or text through hover: find the control, check the action, ask before anything risky, show what changed | partly | Typed Hover requests, checked before they act (local-brain-server/tests/crew/hover.rs). Missing: voice. |
+| H-Private | system | Hover never reads password managers, private browser windows or locked notes, and stops at once when told | done | local-brain-server/tests/crew/hover.rs: private_places_and_protected_fields_are_never_read_or_touched, editors_password_settings_and_more_web_vaults_are_not_read, stop_and_off_end_a_waiting_request_at_once |
+| H-Speak | everywhere | Spoken answers: Mercury reads a reply aloud, with stop and voice choice | missing | Replies are not read aloud. |
+| H-Dictate | system | Dictation into any app through the same speech engine as Hold to talk | missing | Dictation works inside Mercury only. |
+| H-All | #settings and system | Every other hover feature works from Mercury: research, image making, workflows, shopping help, connections, phone companion pairing, action trace | partly | Hover page says which features are not there: research, image making, workflows, shopping, phone pairing. |
+| D-Palette | everywhere | Dark background and grays from the current Mercury palette on the reference layout | code only | contrast.test.ts checks readable words; the match to the reference layout needs eyes. |
+| D-Motion | everywhere | Transitions and animations match the owner’s recordings, and respect Reduce Motion | partly | shell.test.ts: "stops repeating animations when motion is reduced". Missing: a check against the owner's recordings. |
 | D-Logo | everywhere | Rain logo in window, menu bar, onboarding and app icon, replaceable only in the source | partly | `apps/desktop/src/test/first-run.test.ts` checks setup shows `/mark.svg`. The workspace button draws another glyph (`icons.js` mark) or the workspace logo; menu bar and app icon not checked |

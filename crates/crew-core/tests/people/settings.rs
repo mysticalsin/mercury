@@ -41,6 +41,15 @@ fn notch_key_requires_canonical_nonconflicting_modifier() {
 }
 
 #[test]
+fn the_notch_rests_on_the_logo_or_on_mercury() {
+    let case = Case::new();
+    assert_eq!(case.profile()["rest"], "Mercury");
+    case.set("personal", json!({"rest": "Logo"})).unwrap();
+    assert_eq!(case.profile()["rest"], "Logo");
+    denied(422, case.set("personal", json!({"rest": "Clock"})));
+}
+
+#[test]
 fn zone_and_name_are_checked() {
     let case = Case::new();
     for zone in ["Invalid", "", &"X".repeat(140), "../relative"] {

@@ -161,6 +161,9 @@ function privacy(){
     block('Your data',exportSetting()+backupSetting()+
       setting('Analytics cookies','Mercury sets no tracking cookies.',muted('None'))+
       setting('Usage analytics','Mercury has no analytics service. Your records and activity stay on this computer.',muted('Off')))+
+    block('AI and your data',
+      setting('Only models on this computer','The switch that keeps your words away from cloud models is under Mind, Models.',open('Open','go','mind/connections/models',true))+
+      setting('What your AI tools can read','Tools you set up on this computer read approved, shared items only.',open('Open','go','settings/connections',true)))+
     block('Danger zone',setting('Delete your account','Delete this local account, its private work and workspaces where you’re the only member.',button('Delete account…','delete-account','','quiet danger')))
 }
 window.addEventListener('beforeunload',e=>{

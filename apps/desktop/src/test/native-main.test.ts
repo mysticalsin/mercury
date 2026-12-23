@@ -122,6 +122,12 @@ it("sets up this computer and asks macOS for access", async () => {
   await waitFor(() => expect(called("ask_permission")).toEqual([{ kind: "microphone" }]));
 });
 
+it("opens macOS notification settings from Check access", async () => {
+  location.hash = "#settings/notifications";
+  fireEvent.click(await screen.findByRole("button", { name: "Check access" }));
+  await waitFor(() => expect(called("permission_settings")).toEqual([{ kind: "notifications" }]));
+});
+
 it("offers to show a finished download in Finder", async () => {
   signal({ type: "downloaded", path: "/Users/me/Downloads/report.pdf", done: true });
   fireEvent.click(await screen.findByRole("button", { name: "Show in Finder" }));

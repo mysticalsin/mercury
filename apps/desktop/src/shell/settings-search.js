@@ -16,7 +16,9 @@ const words={
   'Accent':'color colour highlight',
   'Text size':'font bigger smaller zoom',
   'Language':'english french translation locale',
-  'Time zone':'timezone clock'
+  'Time zone':'timezone clock',
+  'Only models on this computer':'on-device private offline cloud',
+  'What your AI tools can read':'assistants claude cursor mcp'
 }
 const labelsOf=(template,key)=>{
   template.innerHTML=renderers[key]()
@@ -140,7 +142,8 @@ afterDraw(()=>{
   search(s.filters.settingQuery||'')
   pane.onscroll=activate
   activate()
-  if(needleRoute && location.hash==='#'+needleRoute){
+  // What is drawn, not the address: the address changes a moment before the page does.
+  if(needleRoute && [s.page,s.id,s.sub].filter(Boolean).join('/')===needleRoute){
     const [,,index]=needleRoute.split('/')
     needleRoute=null
     if(index!=null)requestAnimationFrame(()=>highlight(findTarget(pane,+index)))
