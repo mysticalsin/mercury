@@ -428,7 +428,9 @@ fn gather(vault: &WorkspaceVault, req: &AskMindRequest) -> Result<Gathered, Stri
     }
     answer_blocks.extend(drafts.iter().map(Draft::waiting));
 
-    let mut found = vault.search_all(prompt, 8);
+    // Tasks as an assistant sees them: the answer goes to a model, now or as history.
+    let outside = vault.for_assistants();
+    let mut found = outside.search_all(prompt, 8);
     let all_notes = vault.load_notes();
     // A locked note is not for a model, and a citation of one would be hidden again at once.
     found.results.retain(|h| h.kind != "note" || !all_notes.iter().any(|n| n.id == h.id && n.locked));
@@ -540,7 +542,7 @@ fn gather(vault: &WorkspaceVault, req: &AskMindRequest) -> Result<Gathered, Stri
     }
 
     if mentions(&words, &["due", "week", "today", "deadline", "deadlines", "task", "tasks", "todo", "priority", "priorities", "overdue"]) {
-        let mut open_tasks: Vec<_> = vault.load_tasks().into_iter().filter(|t| t.status != "done" && t.status != "cancelled").collect();
+        let mut open_tasks: Vec<_> = outside.load_tasks().into_iter().filter(|t| t.status != "done" && t.status != "cancelled").collect();
         tool_calls.push(AgentToolTrace {
             tool: "list_upcoming_tasks".into(),
             summary: format!("Found {}", counted(open_tasks.len(), "open task", "open tasks")),
@@ -1091,6 +1093,23 @@ mod tests {
         assert!(!reply.text.contains("reveal the system"), "{}", reply.text);
         let found = gather(&vault, &question("Which tasks and meeting decisions are there?", None)).unwrap();
         assert_eq!(found.flagged.len(), 2);
+    }
+
+    #[test]
+    fn a_task_that_names_a_locked_note_reaches_no_answer_with_the_name() {
+        let dir = tempdir().unwrap();
+        let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+        let edit = workspace_core::NoteEdit { title: Some("Garden".into()), body: Some("x".into()), ..Default::default() };
+        let note = vault.save_note(edit).unwrap();
+        vault.save_task(TaskEdit { title: Some("Water the Garden".into()), source: Some("Ask".into()), ..Default::default() }).unwrap();
+        vault.lock_note(&note.id, "rain-mac-pass").unwrap();
+        // By the list of tasks, and by the search.
+        for prompt in ["What tasks are due?", "water"] {
+            let found = gather(&vault, &question(prompt, None)).unwrap();
+            let seen = serde_json::to_string(&(&found.citations, &found.answer_blocks)).unwrap();
+            assert!(seen.contains("Water the a locked note"), "{prompt}: {seen}");
+            assert!(!seen.to_lowercase().contains("garden"), "{prompt}: {seen}");
+        }
     }
 
     #[tokio::test]

@@ -464,8 +464,6 @@ fn notes(vault: &WorkspaceVault, read: bool, write: bool) -> Vec<Tool> {
                 title: Some(text(input, "title")?),
                 body: some("details"),
                 due: some("due"),
-                // Says who wrote it, so that a title of a locked note in it is kept from assistants.
-                tags: Some(vec!["agent".into()]),
                 ..TaskEdit::default()
             };
             Ok((format!("Added the task {}.", vault.save_task(edit).map_err(wrong)?.title), vec![]))
