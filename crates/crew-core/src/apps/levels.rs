@@ -4,27 +4,35 @@ use agent_engine::Risk;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Each step includes the ones before it. Not allowed at all is no entry in the list of agents.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// How far one agent may go on one connection. Each step includes the ones before it. Not allowed at
+/// all is no entry in the list of agents. This is the one value both the agent's page and the
+/// connection's page show and change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     Read,
     /// Create and change.
     Change,
     Send,
-    /// Also what deletes or pays, and whatever nobody can tell. An agent that was switched on
-    /// before there were levels has this one, so it keeps what it could do.
-    #[default]
+    /// Everything, with a yes for every change, also on "Just do it".
+    Ask,
+    /// Also what deletes or pays, and whatever nobody can tell.
     All,
 }
 
 impl Level {
+    /// How far it reaches. Asking first changes when a person is asked, not what can be reached.
+    pub(super) fn reach(self) -> Self {
+        if self == Self::Ask { Self::All } else { self }
+    }
+
     /// As the record of actions says it.
     pub(super) fn said(self) -> &'static str {
         match self {
             Self::Read => "An agent may read with it",
             Self::Change => "An agent may create and change with it",
             Self::Send => "An agent may send with it",
+            Self::Ask => "An agent may use it, asking before each change",
             Self::All => "An agent may use it for everything",
         }
     }

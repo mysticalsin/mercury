@@ -69,6 +69,7 @@ function answer(path: string, body?: any): unknown {
     return path === "w/studio/action/team.hire" ? { room: { id: "r1" } } : {};
   }
   if (path === "catalog") return catalog;
+  if (path === "actions?limit=8") return { entries: [{ kind: "send", destination: "ledger.example", agent: "Mercury", outcome: "done", at: now() - 90_000 }] };
   if (path === "models") return { status: "ready", enabled: true, available: [], missing: [], models: ["Local tools"] };
   if (path === "session") return fixture.session;
   if (path === "apps") return { apps: directory.apps.map((a) => ({ ...a, methods: [] })), onDeviceOnly: false };
@@ -212,6 +213,22 @@ it("adds, removes, moves, resizes and restores widgets and saves the layout for 
   await settle(() => expect(saved().values.layout[1].height).toBe(2));
   await press("Reset layout");
   await settle(() => expect(names()).toEqual(start));
+  await press(/Done/);
+});
+
+it("adds widgets for sources, newest files and the record of actions", async () => {
+  await go("canvas", [source("src"), file("report", "Documents"), file("older", "Documents", { updated: now() - 9000 })]);
+  expect(widget("Sources")).toBeNull();
+  await press(/Customize/);
+  for (const name of ["Sources", "New files", "Record"]) {
+    await press(name, within(q(".customize")));
+    await waitFor(() => expect(widget(name)).not.toBeNull());
+  }
+  expect(widget("Sources")).toHaveTextContent("src source");
+  expect([...widget("New files")!.querySelectorAll(".ticket strong")].map(text)).toEqual(["report", "older"]);
+  await waitFor(() => expect(widget("Record")).toHaveTextContent("ledger.example · Mercury · done"));
+  await press("Reset layout");
+  await waitFor(() => expect(widget("Record")).toBeNull());
   await press(/Done/);
 });
 

@@ -77,6 +77,11 @@ Shared rooms and shared agents never exceed "Ask me first". An approval runs exa
 file changes and app sends wait 5 seconds with Undo. Text from websites, messages, files and tools is
 checked for instructions before a model sees it. That check can miss things, so read what you approve.
 
+In a connected app or an own server, each agent also has a level for that connection: Read, Create and change,
+Send, or Everything, with or without a yes for every change. It is checked when tools are offered and again when
+one is called. It only narrows the table above. Deleting and paying always ask. A key or OAuth client ID for an
+own server is kept in the Keychain. A change of level or of default account is written to the record of actions.
+
 ## Proof of identity
 
 The Mac app asks for Touch ID or the Mac's password, if the last proof is older than ten minutes, before: deleting

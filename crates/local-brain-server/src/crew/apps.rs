@@ -156,14 +156,17 @@ async fn set_tool(State(state): State<CrewState>, Path(id): Path<String>, Body(p
 struct Allow {
     workspace: String,
     agent: String,
-    /// Missing or null means not allowed.
+    /// How far it may go. Missing or null leaves that to `allowed`.
     #[serde(default)]
     level: Option<Level>,
+    /// On or off, as far as was chosen for the agent.
+    #[serde(default)]
+    allowed: bool,
 }
 
 async fn set_agent(State(state): State<CrewState>, Path(id): Path<String>, Body(p): Body<Allow>) -> Reply {
     let hub = hub(&state).await?;
-    let (agent, allowed) = (p.agent.clone(), p.level.is_some());
+    let (agent, allowed) = (p.agent.clone(), p.allowed || p.level.is_some());
     // Switching an agent off works even after the agent is gone.
     if allowed {
         state
@@ -173,7 +176,15 @@ async fn set_agent(State(state): State<CrewState>, Path(id): Path<String>, Body(
             })
             .await?;
     }
-    state.run(move |s| hub.set_level(&s.actor, &id, &p.agent, p.level).map(Json)).await
+    state
+        .run(move |s| {
+            let set = match p.level {
+                Some(level) => hub.set_level(&s.actor, &id, &p.agent, Some(level)),
+                None => hub.set_agent(&s.actor, &id, &p.agent, p.allowed),
+            };
+            set.map(Json)
+        })
+        .await
 }
 
 async fn make_default(State(state): State<CrewState>, Path(id): Path<String>) -> Reply {

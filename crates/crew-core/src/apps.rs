@@ -46,7 +46,8 @@ const WATCH: Duration = Duration::from_millis(500);
 struct Kept {
     #[serde(default)]
     agents: BTreeSet<String>,
-    /// How far each of them may go. One without an entry may do everything.
+    /// How far the person said each of them may go. One without an entry starts from what was
+    /// chosen when the agent was hired or edited.
     #[serde(default)]
     levels: BTreeMap<String, Level>,
     /// The account of its app the person chose for their agents.
@@ -213,6 +214,25 @@ fn state(kept: &Kept, spec: &ToolSpec) -> Option<&'static str> {
         Some(seen) if *seen == pin(spec) => None,
         Some(_) => Some("changed"),
         None => Some("new"),
+    }
+}
+
+/// How far `agent` may go on this connection, or nothing. The level the person set on the
+/// connection is what counts. Until they set one, the choice made when the agent was hired or edited
+/// is where it starts.
+fn standing(connection: &Connection, kept: &Kept, agent: &Entry) -> Option<Level> {
+    if !kept.agents.contains(&agent.id) {
+        return None;
+    }
+    if let Some(level) = kept.levels.get(&agent.id) {
+        return Some(*level);
+    }
+    match access(agent, connection) {
+        "none" => None,
+        // Only the directory's apps are believed when they call a tool read-only.
+        "read" => matches!(connection.place, Place::App { .. }).then_some(Level::Read),
+        "ask" => Some(Level::Ask),
+        _ => Some(Level::All),
     }
 }
 
@@ -419,6 +439,7 @@ impl Hub {
             "app": app.map(|a| a.0), "account": connection.account, "status": connection.status,
             "error": connection.error, "checked": connection.checked, "connected": connection.connected,
             "blocked": !self.allowed_here(connection), "forbidden": self.permitted(connection).is_err(), "agents": self.kept(&connection.id).agents.len(), "who": self.kept(&connection.id).agents,
+            "levels": self.kept(&connection.id).levels,
             "fields": method.map(|m| &m.fields),
         })
     }
@@ -570,9 +591,7 @@ impl Hub {
                     "undescribed": spec.description.trim().is_empty(), "pin": pin(spec)})
             })
             .collect();
-        let levels: BTreeMap<&String, Level> =
-            kept.agents.iter().map(|a| (a, kept.levels.get(a).copied().unwrap_or_default())).collect();
-        Ok(json!({"connection": self.view(&connection), "tools": tools, "agents": kept.agents, "levels": levels,
+        Ok(json!({"connection": self.view(&connection), "tools": tools, "agents": kept.agents, "levels": kept.levels,
             "problem": problem}))
     }
 
@@ -597,10 +616,18 @@ impl Hub {
         self.page(owner, id, None)
     }
 
-    /// Switches an agent on for everything, or off. The caller has checked that `agent` belongs to
-    /// `owner`.
+    /// Allows an agent, as far as was chosen when it was hired or edited, or takes it off. The
+    /// caller has checked that `agent` belongs to `owner`.
     pub fn set_agent(&self, owner: &str, id: &str, agent: &str, allowed: bool) -> Result<Value> {
-        self.set_level(owner, id, agent, allowed.then_some(Level::All))
+        if !allowed {
+            return self.set_level(owner, id, agent, None);
+        }
+        let app = reached(&self.get(owner, id)?);
+        self.note(owner, "setting", &app, "An agent may use it");
+        self.change(id, |kept| {
+            kept.agents.insert(agent.into());
+        })?;
+        self.page(owner, id, None)
     }
 
     /// How far `agent` may go, or `None` for not allowed.
@@ -673,45 +700,56 @@ impl Hub {
     }
 
     /// The names of the listed apps `agent` can use now.
-    pub(crate) fn used_by(&self, owner: &str, agent: &str) -> Vec<String> {
-        let app = |(connection, _): (Connection, Kept)| match connection.place {
+    pub(crate) fn used_by(&self, owner: &str, agent: &Entry) -> Vec<String> {
+        let app = |(connection, ..): (Connection, Kept, Level)| match connection.place {
             Place::App { app, .. } => Some(app),
             _ => None,
         };
         self.usable(owner, agent).into_iter().filter_map(app).collect()
     }
 
-    /// The connections `agent` may use, with what was decided about each.
-    fn usable(&self, owner: &str, agent: &str) -> Vec<(Connection, Kept)> {
+    /// The connections `agent` may use, with what was decided about each and how far it may go.
+    fn usable(&self, owner: &str, agent: &Entry) -> Vec<(Connection, Kept, Level)> {
         let allowed: Vec<(String, Kept)> = lock(&self.kept)
             .iter()
-            .filter(|(_, kept)| kept.agents.contains(agent))
+            .filter(|(_, kept)| kept.agents.contains(&agent.id))
             .map(|(id, kept)| (id.clone(), kept.clone()))
             .collect();
-        let mut usable: Vec<(Connection, Kept)> = allowed
+        let mut usable: Vec<(Connection, Kept, Level)> = allowed
             .into_iter()
-            .filter_map(|(id, kept)| Some((self.apps.get(owner, &id).ok()?, kept)))
-            .filter(|(c, _)| c.status != Status::NeedsSignIn && self.allowed_here(c))
+            .filter_map(|(id, kept)| {
+                let connection = self.apps.get(owner, &id).ok()?;
+                let level = standing(&connection, &kept, agent)?;
+                Some((connection, kept, level))
+            })
+            .filter(|(c, ..)| c.status != Status::NeedsSignIn && self.allowed_here(c))
             .collect();
         // The chosen account of an app comes first, then the oldest.
-        usable.sort_by_key(|(c, kept)| (!kept.preferred, c.connected));
+        usable.sort_by_key(|(c, kept, _)| (!kept.preferred, c.connected));
         usable
     }
 
     /// `(id, name, allowed)` of every connection of `owner`, as `agent` stands with it.
-    pub(crate) fn connected(&self, owner: &str, agent: &str) -> Vec<(String, String, bool)> {
+    pub(crate) fn connected(&self, owner: &str, agent: &Entry) -> Vec<(String, String, bool)> {
         let all = self.apps.list(owner);
-        all.iter().map(|c| (c.id.clone(), titled(c, &all), self.kept(&c.id).agents.contains(agent))).collect()
+        let allowed = |c: &Connection| standing(c, &self.kept(&c.id), agent).is_some();
+        all.iter().map(|c| (c.id.clone(), titled(c, &all), allowed(c))).collect()
+    }
+
+    /// Whether switching `agent` on for this connection would let it do anything there.
+    pub(crate) fn would_reach(&self, owner: &str, id: &str, agent: &Entry) -> bool {
+        let mut kept = self.kept(id);
+        kept.agents.insert(agent.id.clone());
+        self.get(owner, id).is_ok_and(|connection| standing(&connection, &kept, agent).is_some())
     }
 
     /// The check right before a call: connection, owner, agent, tool switch and level.
-    fn may(&self, owner: &str, agent: &str, id: &str, tool: &str, input: &Value) -> Result<()> {
-        let found = self.usable(owner, agent).into_iter().find(|(c, _)| c.id == id);
-        let (connection, kept) = found.ok_or_else(|| Error::new(403, GONE))?;
+    fn may(&self, owner: &str, agent: &Entry, id: &str, tool: &str, input: &Value) -> Result<()> {
+        let found = self.usable(owner, agent).into_iter().find(|(c, ..)| c.id == id);
+        let (connection, kept, level) = found.ok_or_else(|| Error::new(403, GONE))?;
         require(!kept.off.contains(tool), 403, GONE)?;
         let spec = kept.tools.iter().find(|spec| spec.name == tool).ok_or_else(|| Error::new(403, GONE))?;
-        let level = kept.levels.get(agent).copied().unwrap_or_default();
-        require(needed_for(&connection, &kept, spec, input) <= level, 403, BEYOND)
+        require(needed_for(&connection, &kept, spec, input) <= level.reach(), 403, BEYOND)
     }
 }
 
@@ -759,20 +797,19 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
     let mut found = Vec::new();
     let all = hub.apps.list(&ctx.actor);
     let unattended = scheduled(ctx, job)?;
-    let usable = hub.usable(&ctx.actor, &agent.id);
+    let usable = hub.usable(&ctx.actor, agent);
     let mut seen_apps = BTreeSet::new();
-    for (connection, kept) in &usable {
-        let access = access(agent, connection);
-        let twins = usable.iter().filter(|(other, _)| other.name == connection.name).count() > 1;
+    for (connection, kept, level) in &usable {
+        let level = *level;
+        let twins = usable.iter().filter(|(other, ..)| other.name == connection.name).count() > 1;
         let account = match (twins, seen_apps.insert(connection.name.clone())) {
             (false, _) => String::new(),
             (true, true) => format!("Use this {} account unless the person names another. ", connection.name),
             (true, false) => format!("Another {} account. Use it only when the person names it. ", connection.name),
         };
-        let level = kept.levels.get(&agent.id).copied().unwrap_or_default();
         let offered = |spec: &&ToolSpec| {
             !kept.off.contains(&spec.name)
-                && needed(connection, kept, spec) <= level
+                && needed(connection, kept, spec) <= level.reach()
                 // Nobody is there to read what an unexplained tool is about to do.
                 && !(unattended && spec.description.trim().is_empty())
         };
@@ -780,8 +817,7 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
             let changed = if state(kept, spec) == Some("changed") { " (changed)" } else { "" };
             let label = format!("{} · {}{changed}", titled(connection, &all), short(connection, &spec.name));
             let (id, name, seen) = (connection.id.clone(), spec.name.clone(), pin(spec));
-            let danger = limited(risk(&connection.place, kept, spec), access, short(connection, &spec.name));
-            let Some(danger) = danger else { continue };
+            let danger = limited(risk(&connection.place, kept, spec), level, short(connection, &spec.name));
             let held = bound(connection);
             let whose = held.clone();
             let to = reached(connection);
@@ -807,7 +843,7 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
             tool.bound = held;
             tool.to = to;
             tool.outward = danger != Risk::Read;
-            if level < Level::All && any_request(connection, &spec.name) {
+            if level.reach() < Level::All && any_request(connection, &spec.name) {
                 // Refused before the person is asked about something that would not be done.
                 tool.barred = Some(Arc::new(move |input| {
                     (levels::request(input) > level).then(|| BEYOND.to_string())
@@ -829,16 +865,15 @@ fn access<'a>(agent: &'a Entry, connection: &Connection) -> &'a str {
     chosen.and_then(|chosen| chosen["access"].as_str()).unwrap_or("")
 }
 
-/// The risk a call runs under for one agent, or nothing when the agent may not make it. Access only
-/// ever narrows: a change with "ask" asks even on "Just do it", and paying or deleting always does.
-fn limited(risk: Risk, access: &str, name: &str) -> Option<Risk> {
-    match (access, risk) {
-        ("none", _) => None,
-        (_, Risk::Read) => Some(Risk::Read),
-        ("read", _) => None,
-        ("ask", _) => Some(Risk::High),
-        _ if approval::effect(name, &Value::Null).always_asks() => Some(Risk::High),
-        _ => Some(risk),
+/// The risk a call runs under for one agent. A level only ever narrows: with "ask" every change asks
+/// even on "Just do it", and paying or deleting always does.
+fn limited(risk: Risk, level: Level, name: &str) -> Risk {
+    match risk {
+        Risk::Read => Risk::Read,
+        // A tool an own server calls read-only counts as a change there, so it asks.
+        _ if matches!(level, Level::Read | Level::Ask) => Risk::High,
+        _ if approval::effect(name, &Value::Null).always_asks() => Risk::High,
+        said => said,
     }
 }
 
@@ -995,7 +1030,7 @@ async fn allowed(ctx: &ToolContext, hub: &Arc<Hub>, id: &str, tool: &str, input:
     let (hub, id, tool, agent, input) = (hub.clone(), id.to_string(), tool.to_string(), ctx.agent.clone(), input.clone());
     ctx.edit(move |ctx, job, scope| {
         require(own(ctx, &scope.agent, job) && scope.agent.id == agent, 403, GONE)?;
-        hub.may(&ctx.actor, &agent, &id, &tool, &input)
+        hub.may(&ctx.actor, &scope.agent, &id, &tool, &input)
     })
     .await
 }
@@ -1035,23 +1070,47 @@ mod tests {
     }
 
     #[test]
-    fn access_only_narrows_and_paying_or_deleting_always_asks() {
-        assert_eq!(limited(Risk::Read, "none", "list"), None);
-        assert_eq!(limited(Risk::Write, "read", "create_note"), None);
-        assert_eq!(limited(Risk::Read, "read", "list_charges"), Some(Risk::Read));
-        assert_eq!(limited(Risk::Write, "ask", "create_note"), Some(Risk::High));
-        assert_eq!(limited(Risk::Write, "", "create_note"), Some(Risk::Write));
+    fn a_level_only_narrows_and_paying_or_deleting_always_asks() {
+        assert_eq!(limited(Risk::Read, Level::Read, "list_charges"), Risk::Read);
+        assert_eq!(limited(Risk::Write, Level::Read, "look"), Risk::High);
+        assert_eq!(limited(Risk::Write, Level::Ask, "create_note"), Risk::High);
+        assert_eq!(limited(Risk::Write, Level::All, "create_note"), Risk::Write);
         for name in ["delete_page", "createRefund", "payInvoice", "messages.trash", "CANCEL_SUBSCRIPTION"] {
-            assert_eq!(limited(Risk::Write, "", name), Some(Risk::High), "{name}");
+            assert_eq!(limited(Risk::Write, Level::All, name), Risk::High, "{name}");
         }
         for name in ["update_payee_note", "list_drops", "display"] {
-            assert_eq!(limited(Risk::Write, "", name), Some(Risk::Write), "{name}");
+            assert_eq!(limited(Risk::Write, Level::All, name), Risk::Write, "{name}");
         }
         for name in ["create_payment_intent", "createPayment", "capture_payment_intent", "send_money", "create_refunds",
             "add_charges", "create_transfers", "schedule_payouts", "pay_invoice", "capture_invoice", "delete_files"]
         {
-            assert_eq!(limited(Risk::Write, "", name), Some(Risk::High), "{name}");
+            assert_eq!(limited(Risk::Write, Level::All, name), Risk::High, "{name}");
         }
+    }
+
+    #[test]
+    fn the_level_on_the_connection_wins_over_what_was_chosen_at_hiring() {
+        let app = Connection {
+            id: "c1".into(), owner: "me".into(), name: "Acme".into(), handle: "acme".into(),
+            place: Place::App { app: "Acme".into(), method: "mcp".into() }, account: None, status: Status::Connected,
+            scopes: vec![], connected: 0, checked: None, error: None, generation: 0,
+        };
+        let agent = |access: &str| {
+            let apps = if access.is_empty() { json!([]) } else { json!([{"name": "Acme", "access": access}]) };
+            let Value::Object(data) = json!({ "apps": apps }) else { unreachable!() };
+            Entry {
+                id: "a1".into(), workspace: "w".into(), kind: "agent".into(), owner: "me".into(),
+                scope: "private".into(), created: 0, updated: 0, version: 1, data,
+            }
+        };
+        let mut kept = Kept::default();
+        assert_eq!(standing(&app, &kept, &agent("")), None);
+        kept.agents.insert("a1".into());
+        for (access, level) in [("", Some(Level::All)), ("none", None), ("read", Some(Level::Read)), ("ask", Some(Level::Ask))] {
+            assert_eq!(standing(&app, &kept, &agent(access)), level, "{access}");
+        }
+        kept.levels.insert("a1".into(), Level::Send);
+        assert_eq!(standing(&app, &kept, &agent("none")), Some(Level::Send));
     }
 
     #[test]

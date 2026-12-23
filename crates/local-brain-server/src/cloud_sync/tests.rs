@@ -316,3 +316,43 @@ async fn an_account_disconnected_meanwhile_leaves_nothing_behind() {
     assert!(account.sync().await.unwrap_err().contains("disconnected"));
     assert!(account.vault.load_notes().is_empty());
 }
+
+#[tokio::test]
+async fn a_document_that_fails_is_listed_with_the_reason_and_can_be_tried_again() {
+    let account = Account::open(OAuthProvider::GoogleDrive).await;
+    let drive = |path: &str| format!("/www.googleapis.com/drive/v3{path}");
+    let file = |id: &str, name: &str| json!({ "id": id, "name": name, "mimeType": DOCUMENT, "trashed": false, "modifiedTime": "2026-01-02T00:00:00Z", "createdTime": "2026-01-02T00:00:00Z" });
+    let s = &account.servers;
+    s.set(&drive("/changes/startPageToken"), "", json!({ "startPageToken": "10" }));
+    s.set(&drive("/files"), "", json!({ "files": [file("d1", "Plan"), file("d2", "Charts")] }));
+    s.set(&drive("/files/d1/export"), "", json!("Sail north."));
+    s.fail(&drive("/files/d2/export"), 500);
+    let report = account.sync().await.unwrap();
+    assert_eq!(report.synced_new, 1, "one failure does not hold up the others");
+    assert!(report.message.contains("1 could not be read"), "{}", report.message);
+    let failed = account.connection().failed;
+    assert_eq!((failed.len(), failed[0].reference.as_str(), failed[0].name.as_str()), (1, "gdrive:d2", "Charts"));
+    assert!(failed[0].why.contains("500"), "{}", failed[0].why);
+
+    let retry = || retry_with(&account.vault, account.provider, &account.api, "gdrive:d2");
+    s.set(&drive("/files/d2"), "", file("d2", "Charts"));
+    assert!(retry().await.unwrap_err().contains("500"));
+    assert_eq!(account.connection().failed.len(), 1);
+    s.set(&drive("/files/d2/export"), "", json!("Reefs."));
+    assert_eq!(retry().await.unwrap().synced_new, 1);
+    assert!(account.connection().failed.is_empty() && account.note("Charts").body.contains("Reefs."));
+    assert!(retry().await.is_err(), "nothing that is not on the list is asked for");
+}
+
+#[tokio::test]
+async fn a_first_copy_that_is_not_complete_after_a_day_starts_again() {
+    let account = Account::open(OAuthProvider::GoogleDrive).await;
+    let at = |time: &str| DateTime::parse_from_rfc3339(time).unwrap().to_utc();
+    let again = |time: &str| start_again_if_stalled(&account.vault, account.provider, at(time));
+    assert!(!again("2026-01-01T23:00:00Z"));
+    assert!(again("2026-01-02T01:00:00Z"));
+    let connection = account.connection();
+    assert!(connection.last_error.unwrap().contains("started again") && connection.restarted_at.is_some());
+    assert!(!again("2026-01-02T02:00:00Z"), "once a day");
+    assert!(again("2026-01-03T02:00:00Z"));
+}

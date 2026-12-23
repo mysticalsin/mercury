@@ -9,9 +9,11 @@ use crew_core::actions::{self, Act};
 use reqwest::{Client, Response, StatusCode, Url};
 use serde::Serialize;
 use serde_json::{Value, json};
-use workspace_core::{SourceText, WorkspaceVault, account_items, remove_account_items, save_account_items, scan_prompt_threats};
+use workspace_core::{
+    SourceText, WorkspaceVault, account_copy, account_items, remove_account_items, save_account_items, scan_prompt_threats,
+};
 
-use crate::oauth::{OAuthProvider, StoredOAuthConnection, change_connections, ensure_fresh_access_token, load_all_connections, may_leave, may_use};
+use crate::oauth::{FailedCopy, OAuthProvider, StoredOAuthConnection, change_connections, ensure_fresh_access_token, load_all_connections, may_leave, may_use};
 use crate::security::validate_outbound_url_ssrf;
 
 /// Items of a first sync, and the most that one later sync reads.
@@ -40,6 +42,8 @@ struct Fetched {
     /// Reference, a stamp that changes with the item, and the text.
     items: Vec<(String, String, SourceText)>,
     gone: Vec<String>,
+    /// Reference, name and reason of each document that could not be read.
+    failed: Vec<FailedCopy>,
     watermark: Option<String>,
     more: bool,
 }
@@ -59,6 +63,13 @@ struct Refusal {
     why: String,
 }
 
+impl Refusal {
+    /// The reason is the account's and not one document's: no answer, no sign-in, or too often.
+    fn stops_all(&self) -> bool {
+        matches!(self.status, None | Some(StatusCode::UNAUTHORIZED | StatusCode::TOO_MANY_REQUESTS))
+    }
+}
+
 impl From<String> for Refusal {
     fn from(why: String) -> Self {
         Self { status: None, why }
@@ -76,21 +87,136 @@ type Result<T> = std::result::Result<T, String>;
 
 /// Reads one account and saves what is new, changed or gone.
 pub async fn sync_oauth_provider(vault: &WorkspaceVault, provider: OAuthProvider) -> Result<CloudSyncReport> {
-    // One account at a time, so two syncs cannot copy the same item twice.
+    let _turn = turn().await;
+    let api = signed_in(vault, provider).await?;
+    sync_with(vault, provider, &api).await
+}
+
+/// One account at a time, so two syncs cannot copy the same item twice.
+async fn turn() -> tokio::sync::MutexGuard<'static, ()> {
     static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _turn = TURN.lock().await;
-    if let Err(why) = may_use(vault.root(), provider).and_then(|()| may_leave(vault.root(), provider.token_url())) {
-        note_result(vault, provider, |c| c.last_error = Some(why.clone()));
-        return Err(why);
-    }
-    let api = match ensure_fresh_access_token(vault.root(), provider).await {
-        Ok(token) => Api::new(token, provider)?,
+    TURN.lock().await
+}
+
+/// The account, when it may be asked now. A reason why not is kept with it.
+async fn signed_in(vault: &WorkspaceVault, provider: OAuthProvider) -> Result<Api> {
+    let found = match may_use(vault.root(), provider).and_then(|()| may_leave(vault.root(), provider.token_url())) {
+        Ok(()) => ensure_fresh_access_token(vault.root(), provider).await,
+        Err(why) => Err(why),
+    };
+    match found {
+        Ok(token) => Api::new(token, provider),
         Err(why) => {
             note_result(vault, provider, |c| c.last_error = Some(why.clone()));
-            return Err(why);
+            Err(why)
+        }
+    }
+}
+
+/// Reads one document that failed, on its own.
+pub async fn retry_copy(vault: &WorkspaceVault, provider: OAuthProvider, reference: &str) -> Result<CloudSyncReport> {
+    let _turn = turn().await;
+    let api = signed_in(vault, provider).await?;
+    retry_with(vault, provider, &api, reference).await
+}
+
+async fn retry_with(vault: &WorkspaceVault, provider: OAuthProvider, api: &Api, reference: &str) -> Result<CloudSyncReport> {
+    let failed = load_all_connections(vault.root())?.remove(provider.id()).map(|c| c.failed).unwrap_or_default();
+    if !failed.iter().any(|found| found.reference == reference) {
+        return Err("That document is no longer on the list of failed ones.".into());
+    }
+    let act = Act { kind: "sync", destination: provider.display_name(), outcome: "started", ..Act::default() };
+    actions::outside(vault.root(), &act).map_err(|error| error.message)?;
+    let read = match reference.split_once(':') {
+        Some(("gdrive", id)) if plain_id(id) => one_document(api, id).await,
+        Some(("notion", id)) if plain_id(id) => one_page(api, id).await,
+        _ => return Err("Mercury cannot read this one on its own.".into()),
+    };
+    let item = match read {
+        Ok(item) => item,
+        Err(refusal) => {
+            let why = refusal.why.clone();
+            note_result(vault, provider, |c| {
+                c.failed.iter_mut().filter(|f| f.reference == reference).for_each(|f| f.why = why.clone());
+            });
+            return Err(refusal.why);
         }
     };
-    sync_with(vault, provider, &api).await
+    let copies = vault.clone();
+    let gone = item.is_none().then(|| reference.to_string());
+    let items: Vec<_> = item.into_iter().collect();
+    let save = move || {
+        let gone: Vec<String> = gone.into_iter().collect();
+        save_account_items(&copies, provider.id(), provider.display_name(), items, &gone)
+    };
+    let report = tokio::task::spawn_blocking(save).await.map_err(|e| e.to_string())?.map_err(|e| e.message)?;
+    let count = copies_in(vault, provider);
+    note_result(vault, provider, |c| {
+        c.failed.retain(|found| found.reference != reference);
+        c.synced_count = count;
+    });
+    Ok(CloudSyncReport {
+        provider: provider.id().into(),
+        synced_new: report.added,
+        updated_existing: report.updated,
+        removed: report.removed_stale,
+        quarantined: 0,
+        watermark: None,
+        message: format!("{}: {}", provider.display_name(), report.message),
+    })
+}
+
+/// An id that cannot turn one address into another.
+fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
+/// One Drive document, or nothing when it is no longer there to copy.
+async fn one_document(api: &Api, id: &str) -> std::result::Result<Option<(String, String, SourceText)>, Refusal> {
+    let fields = [("fields", "id,name,mimeType,trashed,modifiedTime,createdTime,webViewLink")];
+    let file = match api.json(&format!("{DRIVE}/files/{id}"), &fields, None).await {
+        Err(refusal) if refusal.status == Some(StatusCode::NOT_FOUND) => return Ok(None),
+        answer => answer?,
+    };
+    if file["trashed"] == true {
+        return Ok(None);
+    }
+    document(api, &file).await.map(Some)
+}
+
+async fn one_page(api: &Api, id: &str) -> std::result::Result<Option<(String, String, SourceText)>, Refusal> {
+    let page = match api.json(&format!("https://api.notion.com/v1/pages/{id}"), &[], None).await {
+        Err(refusal) if refusal.status == Some(StatusCode::NOT_FOUND) => return Ok(None),
+        answer => answer?,
+    };
+    if page["archived"] == true || page["in_trash"] == true {
+        return Ok(None);
+    }
+    notion_page(api, &page).await.map(Some)
+}
+
+fn copies_in(vault: &WorkspaceVault, provider: OAuthProvider) -> usize {
+    vault.load_notes().iter().filter(|n| n.source_app.as_deref() == Some(provider.id())).count()
+}
+
+/// A first copy that is not complete after a day starts again from the beginning. True when it did.
+pub(crate) fn start_again_if_stalled(vault: &WorkspaceVault, provider: OAuthProvider, now: DateTime<Utc>) -> bool {
+    let day_ago = now - chrono::Duration::days(1);
+    let mut started = false;
+    note_result(vault, provider, |c| {
+        let since = c.restarted_at.as_deref().unwrap_or(&c.connected_at);
+        let stalled = c.connected
+            && !c.paused
+            && c.last_sync_at.is_none()
+            && DateTime::parse_from_rfc3339(since).is_ok_and(|since| since.to_utc() <= day_ago);
+        if stalled {
+            c.watermark = None;
+            c.restarted_at = Some(now.to_rfc3339());
+            c.last_error = Some("The first copy was not complete after a day, so it was started again.".into());
+            started = true;
+        }
+    });
+    started
 }
 
 async fn sync_with(vault: &WorkspaceVault, provider: OAuthProvider, api: &Api) -> Result<CloudSyncReport> {
@@ -114,7 +240,9 @@ async fn sync_with(vault: &WorkspaceVault, provider: OAuthProvider, api: &Api) -
         return Err(format!("{} was disconnected while it was read. Nothing was saved.", provider.display_name()));
     }
     // What was read before a failure is kept. The watermark says how far that is.
-    let Fetched { items, gone, watermark, more } = fetched;
+    let Fetched { items, gone, failed, watermark, more } = fetched;
+    let read_again: Vec<String> = items.iter().map(|(reference, ..)| reference.clone()).chain(gone.iter().cloned()).collect();
+    let unread = failed.len();
     let quarantined = items.iter().filter(|(.., text)| !scan_prompt_threats(&text.body).is_empty()).count();
     let copies = vault.clone();
     let save = move || save_account_items(&copies, provider.id(), provider.display_name(), items, &gone);
@@ -125,19 +253,41 @@ async fn sync_with(vault: &WorkspaceVault, provider: OAuthProvider, api: &Api) -
         (Ok(_), Err(why)) | (Err(why), _) => Err(why),
         (Ok(report), Ok(())) => Ok(report),
     };
-    let count = vault.load_notes().iter().filter(|n| n.source_app.as_deref() == Some(provider.id())).count();
+    let count = copies_in(vault, provider);
+    // A locked copy is not listed at all, and a copy that is there names itself.
+    let failed: Vec<FailedCopy> = failed
+        .into_iter()
+        .filter_map(|mut found| match account_copy(vault, provider.id(), &found.reference) {
+            Some((true, _)) => None,
+            Some(_) => Some(FailedCopy { name: String::new(), ..found }),
+            None => {
+                found.name = found.name.chars().take(200).collect();
+                Some(found)
+            }
+        })
+        .collect();
     note_result(vault, provider, |connection| {
+        connection.failed.retain(|old| {
+            !read_again.contains(&old.reference) && !failed.iter().any(|new| new.reference == old.reference)
+        });
+        connection.failed.extend(failed);
+        let extra = connection.failed.len().saturating_sub(MOST);
+        connection.failed.drain(..extra);
         connection.synced_count = count;
         connection.last_error = outcome.as_ref().err().cloned();
         connection.watermark = watermark.clone();
         if outcome.is_ok() {
             connection.last_sync_at = Some(Utc::now().to_rfc3339());
+            connection.restarted_at = None;
         }
     });
     let report = outcome?;
     let mut message = format!("{}: {}", provider.display_name(), report.message);
     if quarantined > 0 {
         message += &format!(" {quarantined} with text that reads like orders to an assistant. Ask leaves it out, and connected assistants get a warning with it.");
+    }
+    if unread > 0 {
+        message += &format!(" {unread} could not be read. They are listed with the reason.");
     }
     if more {
         message += " There is more. The next sync goes on from here.";
@@ -371,7 +521,7 @@ async fn google_drive(api: &Api, last: Option<&str>, out: &mut Fetched) -> Resul
         let query = [("q", only.as_str()), ("pageSize", "50"), ("orderBy", "modifiedTime desc"), ("fields", "files(id,name,modifiedTime,createdTime,webViewLink)")];
         let answer = api.json(&format!("{DRIVE}/files"), &query, None).await?;
         for file in list(&answer["files"]) {
-            out.items.push(document(api, file).await?);
+            read_document(api, file, out).await?;
         }
         out.watermark = Some(text(&start, "/startPageToken").into());
         return Ok(());
@@ -384,7 +534,7 @@ async fn google_drive(api: &Api, last: Option<&str>, out: &mut Fetched) -> Resul
             if change["removed"] == true || file["trashed"] == true {
                 out.gone.push(format!("gdrive:{}", text(change, "/fileId")));
             } else if text(file, "/mimeType") == DOCUMENT {
-                out.items.push(document(api, file).await?);
+                read_document(api, file, out).await?;
             }
         }
         let next = text(&answer, "/nextPageToken");
@@ -400,18 +550,35 @@ async fn google_drive(api: &Api, last: Option<&str>, out: &mut Fetched) -> Resul
     }
 }
 
-async fn document(api: &Api, file: &Value) -> Result<(String, String, SourceText)> {
+/// Adds one document, or notes why it could not be read, so that it does not hold up the others.
+async fn read_document(api: &Api, file: &Value, out: &mut Fetched) -> Result<()> {
+    match document(api, file).await {
+        Ok(item) => out.items.push(item),
+        Err(refusal) if refusal.stops_all() => return Err(refusal.why),
+        Err(refusal) => out.failed.push(FailedCopy {
+            reference: format!("gdrive:{}", text(file, "/id")),
+            name: titled(text(file, "/name"), "Document without a title"),
+            why: refusal.why,
+        }),
+    }
+    Ok(())
+}
+
+async fn document(api: &Api, file: &Value) -> std::result::Result<(String, String, SourceText), Refusal> {
     let (id, changed) = (text(file, "/id"), text(file, "/modifiedTime"));
     let content = match api.request(&format!("{DRIVE}/files/{id}/export"), &[("mimeType", "text/plain")], None).await {
         Ok(content) => match crate::body::bytes(content, crate::body::LARGEST).await {
             Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
             // It must not hold up the others.
             Err(crate::body::Unread::TooLarge) => "This document is too large to copy. Open it in Google Drive.".into(),
-            Err(crate::body::Unread::Broken) => return Err(format!("{} stopped in the middle of a document.", api.name)),
+            Err(crate::body::Unread::Broken) => {
+                let why = format!("{} stopped in the middle of a document.", api.name);
+                return Err(Refusal { status: Some(StatusCode::OK), why });
+            }
         },
         // Too large, or its owner does not allow downloads. It must not hold up the others.
         Err(refusal) if matches!(refusal.status, Some(StatusCode::FORBIDDEN | StatusCode::NOT_FOUND)) => "Google Drive does not give out the text of this document. Open it there.".into(),
-        Err(refusal) => return Err(refusal.why),
+        Err(refusal) => return Err(refusal),
     };
     let copy = SourceText {
         title: titled(text(file, "/name"), "Document without a title"),
@@ -668,21 +835,38 @@ async fn notion(api: &Api, last: Option<&str>, out: &mut Fetched) -> Result<()> 
     }
     out.more = pages.len() > MOST;
     for page in pages.iter().rev().take(MOST) {
-        let (id, changed) = (text(page, "/id"), text(page, "/last_edited_time"));
-        let title: String = page["properties"].as_object().into_iter().flatten().filter(|(_, p)| p["type"] == "title").map(|(_, p)| rich(&p["title"])).collect();
-        let copy = SourceText {
-            title: titled(title.trim(), "Page without a title"),
-            folder: "Notion".into(),
-            body: facts(&[("Link", text(page, "/url"))], &blocks(api, id).await?),
-            tags: tags(&["notion"]),
-            category: "note",
-            created: Some(text(page, "/created_time").into()),
-            updated: Some(changed.into()),
-        };
-        out.items.push((format!("notion:{id}"), changed.into(), copy));
-        out.watermark = Some(changed.into());
+        match notion_page(api, page).await {
+            Ok(item) => out.items.push(item),
+            Err(refusal) if refusal.stops_all() => return Err(refusal.why),
+            Err(refusal) => out.failed.push(FailedCopy {
+                reference: format!("notion:{}", text(page, "/id")),
+                name: page_title(page),
+                why: refusal.why,
+            }),
+        }
+        out.watermark = Some(text(page, "/last_edited_time").into());
     }
     Ok(())
+}
+
+fn page_title(page: &Value) -> String {
+    let parts = page["properties"].as_object().into_iter().flatten().filter(|(_, p)| p["type"] == "title");
+    let title: String = parts.map(|(_, p)| rich(&p["title"])).collect();
+    titled(title.trim(), "Page without a title")
+}
+
+async fn notion_page(api: &Api, page: &Value) -> std::result::Result<(String, String, SourceText), Refusal> {
+    let (id, changed) = (text(page, "/id"), text(page, "/last_edited_time"));
+    let copy = SourceText {
+        title: page_title(page),
+        folder: "Notion".into(),
+        body: facts(&[("Link", text(page, "/url"))], &blocks(api, id).await?),
+        tags: tags(&["notion"]),
+        category: "note",
+        created: Some(text(page, "/created_time").into()),
+        updated: Some(changed.into()),
+    };
+    Ok((format!("notion:{id}"), changed.into(), copy))
 }
 
 fn rich(parts: &Value) -> String {
@@ -690,7 +874,7 @@ fn rich(parts: &Value) -> String {
 }
 
 /// The text of a page, with the blocks inside other blocks.
-async fn blocks(api: &Api, page: &str) -> Result<String> {
+async fn blocks(api: &Api, page: &str) -> std::result::Result<String, Refusal> {
     let mut out = String::new();
     // What is still to be written, the next one last.
     let mut left: Vec<(usize, Value)> = vec![(0, json!({ "id": page, "has_children": true }))];

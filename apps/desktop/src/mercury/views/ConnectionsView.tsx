@@ -28,6 +28,7 @@ import { tabKeys } from "../tabs";
 import { AppBrandTile } from "../components/BrandIcons";
 import { count, plain } from "../words";
 import { OutsideTools } from "./OutsideTools";
+import { FailedCopies, KeptCopies } from "./SourceCopies";
 
 interface ConnectionsViewProps {
   onRefresh: () => void;
@@ -78,10 +79,7 @@ export function ConnectionsView({
   const [syncingId, setSyncingId] = useState<string | null>(null);
 
   const [customServers, setCustomServers] = useState<CustomMcpServer[]>([]);
-  const [mcpName, setMcpName] = useState("");
-  const [mcpUrl, setMcpUrl] = useState("");
-  const [mcpToken, setMcpToken] = useState("");
-  const [addingMcp, setAddingMcp] = useState(false);
+  const [copyCounts, setCopyCounts] = useState<Record<string, number>>({});
 
   // Undefined until the server has said, null if it could not be read. The switch works only once it is read.
   const [privacy, setPrivacy] = useState<PrivacySettings | null>();
@@ -103,6 +101,7 @@ export function ConnectionsView({
         client.connectStatus(),
       ]);
       setLoadError(null);
+      void client.copyCounts().then((r) => setCopyCounts(r.counts ?? {}), () => setCopyCounts({}));
       setOauthProviders(oauthRes.providers);
       setConnectors(connRes.connectors);
       setPlatform(connRes.platform);
@@ -227,7 +226,7 @@ export function ConnectionsView({
       say(
         purgeCopies
           ? `Disconnected ${p.name}. Removed its sign-in and ${count(res.removedCopies, "copied item")}.`
-          : `Disconnected ${p.name} and removed its sign-in.`,
+          : `Disconnected ${p.name} and removed its sign-in. Its copies are kept.`,
       );
       onRefresh();
     } catch (ex) {
@@ -277,7 +276,7 @@ export function ConnectionsView({
       say(
         purge
           ? `Disconnected ${c.name} and removed ${count(res.removedCopies, "copy", "copies")}. The originals were not changed.`
-          : `Disconnected ${c.name}`,
+          : `Disconnected ${c.name}. Its copies are kept.`,
       );
       await load();
       forgetDrafts(c.id);
@@ -287,24 +286,17 @@ export function ConnectionsView({
     }
   };
 
-  const addCustomMcp = async () => {
-    if (!mcpName.trim() || !mcpUrl.trim() || addingMcp) return;
-    setAddingMcp(true);
+  const moveCustomMcp = async (server: CustomMcpServer) => {
     try {
-      const res = await client.addCustomMcp({
-        name: mcpName.trim(),
-        url: mcpUrl.trim(),
-        bearerToken: mcpToken.trim() || undefined,
-      });
-      setMcpName("");
-      setMcpUrl("");
-      setMcpToken("");
-      say(`Added "${res.server.name}" with ${count(res.server.tools.length, "tool")}`);
+      const res = await client.moveCustomMcp(server.id);
+      say(
+        res.signIn
+          ? `${server.name} is in Settings, Connections, waiting for you to sign in there.`
+          : `${server.name} is now in Settings, Connections. Choose there which agents may use it.`,
+      );
       await load();
     } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not add the server");
-    } finally {
-      setAddingMcp(false);
+      say(ex instanceof Error ? ex.message : "Could not move the server");
     }
   };
 
@@ -531,6 +523,14 @@ export function ConnectionsView({
                     {p.description}
                   </p>
 
+                  {p.connected && p.restarted ? (
+                    <p style={{ margin: 0, fontSize: 12 }}>The first copy was not complete after a day, so Mercury started it again.</p>
+                  ) : null}
+                  {p.connected ? <FailedCopies account={p} say={say} onChange={() => void load()} /> : null}
+                  {!p.connected && copyCounts[p.id] ? (
+                    <KeptCopies source={p.id} name={p.name} kept={copyCounts[p.id]} say={say} onChange={() => void load()} />
+                  ) : null}
+
                   {p.lastSyncAt ? (
                     <div style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}>
                       Last sync: {new Date(p.lastSyncAt).toLocaleString()} ·{" "}
@@ -561,8 +561,8 @@ export function ConnectionsView({
                             type="button"
                             className="btn ghost sm"
                             style={{ marginLeft: "auto" }}
-                            onClick={() => void disconnectOAuthOne(p, true)}
-                            title="Removes the sign-in and the copies Mercury made. Your account is not changed."
+                            onClick={() => void disconnectOAuthOne(p, false)}
+                            title="Removes the sign-in. The copies stay until you delete them. Your account is not changed."
                           >
                             <Trash2 size={12} /> Disconnect
                           </button>
@@ -663,6 +663,10 @@ export function ConnectionsView({
                   <div style={{ fontSize: 11.5, color: "var(--danger)" }}>{c.lastError}</div>
                 ) : null}
 
+                {!c.enabled && c.syncedCount > 0 ? (
+                  <KeptCopies source={c.id} name={c.name} kept={c.syncedCount} say={say} onChange={() => void load()} />
+                ) : null}
+
                 <div className="orb-card-footer">
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                     <button
@@ -676,13 +680,13 @@ export function ConnectionsView({
                     <button type="button" className="btn sm" onClick={() => void togglePause(c)}>
                       {c.paused ? <Play size={12} /> : <Pause size={12} />} {c.paused ? "Resume" : "Pause"}
                     </button>
-                    {c.syncedCount > 0 || c.enabled ? (
+                    {c.enabled ? (
                       <button
                         type="button"
                         className="btn ghost sm"
                         style={{ marginLeft: "auto" }}
-                        onClick={() => void disconnectOne(c, true)}
-                        title="Removes the copies from Mercury. The original app is not changed."
+                        onClick={() => void disconnectOne(c, false)}
+                        title="Stops reading this app. The copies stay until you delete them."
                       >
                         <Trash2 size={12} /> Disconnect
                       </button>
@@ -736,67 +740,42 @@ export function ConnectionsView({
             <h2 className="panel-title">
               <Server size={15} /> Other tool servers (MCP)
             </h2>
-
-            <div className="fields">
-              <label className="field">
-                <span className="field-label">Server name</span>
-                <input
-                  type="text"
-                  className="input"
-                  placeholder="e.g. Team wiki"
-                  value={mcpName}
-                  onChange={(e) => setMcpName(e.target.value)}
-                />
-              </label>
-              <label className="field">
-                <span className="field-label">Server address</span>
-                <input
-                  type="url"
-                  className="input"
-                  spellCheck={false}
-                  placeholder="https://mcp.example.com/mcp"
-                  value={mcpUrl}
-                  onChange={(e) => setMcpUrl(e.target.value)}
-                />
-              </label>
-              <label className="field">
-                <span className="field-label">Access token (optional)</span>
-                <input
-                  type="password"
-                  className="input"
-                  spellCheck={false}
-                  placeholder="Kept in the Keychain"
-                  value={mcpToken}
-                  onChange={(e) => setMcpToken(e.target.value)}
-                />
-              </label>
-              <button
-                type="button"
-                className="btn primary"
-                disabled={addingMcp || !mcpName.trim() || !mcpUrl.trim()}
-                onClick={() => void addCustomMcp()}
-              >
-                <Plus size={13} /> {addingMcp ? "Checking…" : "Add server"}
+            <p style={{ margin: 0, fontSize: 12.5 }}>
+              Add a server in the one list of connections, where you choose which agents may use it.
+            </p>
+            <div>
+              <button type="button" className="btn sm" onClick={() => { window.location.hash = "#settings/connections"; }}>
+                <Plus size={13} /> Open Settings, Connections
               </button>
             </div>
 
             {customServers.length > 0 ? (
-              <ul className="item-list">
-                {customServers.map((s) => (
-                  <li key={s.id} className="item-row">
-                    <div>
-                      <strong style={{ fontSize: 13 }}>{s.name}</strong>{" "}
-                      <span className={`chip ${s.status === "connected" ? "pousse" : ""}`}>{plain(s.status)}</span>
-                      <div style={{ fontSize: 11.5, color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>
-                        {s.url} · {count(s.tools.length, "tool")}
+              <>
+                <p style={{ margin: 0, fontSize: 12.5 }}>
+                  These were added here earlier. No agent can use one until you move it to that list.
+                </p>
+                <ul className="item-list">
+                  {customServers.map((s) => (
+                    <li key={s.id} className="item-row">
+                      <div>
+                        <strong style={{ fontSize: 13 }}>{s.name}</strong>{" "}
+                        <span className={`chip ${s.status === "connected" ? "pousse" : ""}`}>{plain(s.status)}</span>
+                        <div style={{ fontSize: 11.5, color: "var(--ink-muted)", fontFamily: "var(--font-mono)" }}>
+                          {s.url} · {count(s.tools.length, "tool")}
+                        </div>
                       </div>
-                    </div>
-                    <button type="button" className="btn ghost sm icon-only" aria-label={`Remove ${s.name}`} onClick={() => void removeCustomMcp(s.id)}>
-                      <Trash2 size={13} />
-                    </button>
-                  </li>
-                ))}
-              </ul>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button type="button" className="btn sm" aria-label={`Move ${s.name}`} onClick={() => void moveCustomMcp(s)}>
+                          Move to the list
+                        </button>
+                        <button type="button" className="btn ghost sm icon-only" aria-label={`Remove ${s.name}`} onClick={() => void removeCustomMcp(s.id)}>
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </>
             ) : null}
           </section>
 

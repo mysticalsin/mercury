@@ -837,3 +837,32 @@ fn sync_progress_that_cannot_be_read_is_reported_and_not_taken_for_none() {
     fs::remove_file(&file).unwrap();
     assert!(load_progress(&s.vault, "obsidian").is_ok());
 }
+
+#[test]
+fn kept_copies_are_counted_listed_without_locked_ones_and_trashed_only_as_chosen() {
+    let s = setup();
+    let save = |title: &str, source: Option<&str>| {
+        let edit = NoteEdit {
+            title: Some(title.into()),
+            body: Some("x".into()),
+            source_app: source.map(Into::into),
+            source_ref: Some(title.into()),
+            ..Default::default()
+        };
+        s.vault.save_note(edit).unwrap().id
+    };
+    let (plan, secret) = (save("Plan", Some("gdrive")), save("Secret", Some("gdrive")));
+    let (other, mine) = (save("Other", Some("notion")), save("Mine", None));
+    s.vault.lock_note(&secret, "correct horse battery staple").unwrap();
+
+    assert_eq!(source_copy_counts(&s.vault).get("gdrive"), Some(&2));
+    let listed: Vec<String> = source_copies(&s.vault, "gdrive").into_iter().map(|copy| copy.title).collect();
+    assert_eq!(listed, ["Plan"]);
+    let chosen = [plan, secret.clone(), other.clone(), mine.clone()];
+    assert_eq!(trash_source_copies(&s.vault, "gdrive", &chosen, "test").unwrap(), 1);
+    let left: Vec<String> = s.vault.load_notes().into_iter().map(|note| note.id).collect();
+    for kept in [&secret, &other, &mine] {
+        assert!(left.contains(kept), "{left:?}");
+    }
+    assert!(source_copies(&s.vault, "gdrive").is_empty());
+}

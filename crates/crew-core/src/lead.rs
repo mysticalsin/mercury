@@ -577,7 +577,7 @@ impl Card<'_> {
 
     fn allow_apps(&mut self, agent: &Entry, wanted: &[String]) -> Result<bool> {
         let hub = self.ctx.config.apps.get();
-        let found = hub.map(|hub| hub.connected(&self.ctx.actor, &agent.id)).unwrap_or_default();
+        let found = hub.map(|hub| hub.connected(&self.ctx.actor, agent)).unwrap_or_default();
         for name in wanted {
             let known = found.iter().any(|(_, app, _)| app.eq_ignore_ascii_case(name));
             valid(known, &format!("{name} is not connected. {APPS}"))?;
@@ -594,6 +594,9 @@ impl Card<'_> {
             if asked(app) && !*on {
                 let own = agent.owner == self.ctx.actor;
                 require(own, 403, "You can connect apps only to your own agents.")?;
+                let reaches = hub.map(|hub| hub.would_reach(&self.ctx.actor, id, agent));
+                let none = format!("{name} may not use {app}, as chosen for it. Change that on its page.", name = agent.text("name"));
+                valid(reaches != Some(false), &none)?;
             }
             if asked(app) != *on {
                 self.apps.push((id.clone(), agent.id.clone(), asked(app)));
@@ -1216,7 +1219,8 @@ async fn look(ctx: ToolContext) -> Result<ToolOutput> {
         block("Schedules", plans.collect());
         block("Models set up (not tested here)", ctx.config.models());
         let hub = ctx.config.apps.get();
-        let apps = hub.map(|hub| hub.connected(&ctx.actor, job.text("agent"))).unwrap_or_default();
+        let asking = ctx.find(job.text("agent"))?;
+        let apps = hub.map(|hub| hub.connected(&ctx.actor, &asking)).unwrap_or_default();
         block("Connected apps", apps.into_iter().map(|(_, app, _)| app).collect());
         Ok(said(out.join("\n\n")))
     })

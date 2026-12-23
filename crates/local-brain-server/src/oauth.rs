@@ -306,6 +306,20 @@ pub struct StoredOAuthConnection {
     #[serde(default = "default_interval")]
     pub sync_interval_mins: u32,
     pub connected_at: String,
+    /// Documents that could not be read, each to be tried again on its own.
+    #[serde(default)]
+    pub failed: Vec<FailedCopy>,
+    /// Set when a first copy took over a day and was started again. Cleared by a copy that ends.
+    #[serde(default)]
+    pub restarted_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FailedCopy {
+    pub reference: String,
+    /// Empty when a copy is already in the vault, which then names it.
+    pub name: String,
+    pub why: String,
 }
 
 fn default_interval() -> u32 {
@@ -334,6 +348,8 @@ pub struct OAuthProviderView {
     pub watermark: Option<String>,
     pub paused: bool,
     pub sync_interval_mins: u32,
+    pub failed: Vec<FailedCopy>,
+    pub restarted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -620,6 +636,8 @@ pub fn list_oauth_providers(
                 account_email: stored.and_then(|s| s.account_email.clone()),
                 account_name: stored.and_then(|s| s.account_name.clone()),
                 synced_count: stored.map(|s| s.synced_count).unwrap_or(0),
+                failed: stored.map(|s| s.failed.clone()).unwrap_or_default(),
+                restarted: stored.is_some_and(|s| s.restarted_at.is_some()),
                 last_sync_at: stored.and_then(|s| s.last_sync_at.clone()),
                 last_error: damaged.clone().or_else(|| stored.and_then(|s| s.last_error.clone())),
                 watermark: stored.and_then(|s| s.watermark.clone()),
@@ -991,6 +1009,8 @@ pub async fn complete_oauth_callback(
         paused: false,
         sync_interval_mins: existing.map(|e| e.sync_interval_mins).unwrap_or(30),
         connected_at: Utc::now().to_rfc3339(),
+        failed: Vec::new(),
+        restarted_at: None,
     };
     conns.insert(provider.id().to_string(), rec.clone());
     Ok(rec)

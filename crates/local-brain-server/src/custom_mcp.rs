@@ -258,12 +258,14 @@ pub fn delete_custom_mcp_server(vault_root: &Path, id: &str) -> Result<bool, Str
     Ok(true)
 }
 
-pub async fn invoke_custom_mcp_tool(
-    vault_root: &Path,
-    server_id: &str,
-    tool_name: &str,
-    arguments: Value,
-) -> Result<Value, String> {
+/// A stored server with its address and token readable again.
+pub struct OpenServer {
+    pub name: String,
+    pub url: String,
+    pub token: Option<String>,
+}
+
+pub fn open_server(vault_root: &Path, server_id: &str) -> Result<OpenServer, String> {
     let list = hide_queries(vault_root)?;
     let server = list
         .into_iter()
@@ -286,10 +288,20 @@ pub async fn invoke_custom_mcp_tool(
         )?,
         None => server.url.clone(),
     };
+    Ok(OpenServer { name: server.name, url, token })
+}
+
+pub async fn invoke_custom_mcp_tool(
+    vault_root: &Path,
+    server_id: &str,
+    tool_name: &str,
+    arguments: Value,
+) -> Result<Value, String> {
+    let OpenServer { name, url, token } = open_server(vault_root, server_id)?;
     let client = connect(vault_root, &url, token.as_deref()).await.map_err(|e| without_query(e, &url))?;
     let reply = async {
         let tools = client.tools().await.map_err(|e| e.to_string())?;
-        let tool = tools.iter().find(|t| t.name == tool_name).ok_or_else(|| format!("{} has no tool named {tool_name}.", server.name))?;
+        let tool = tools.iter().find(|t| t.name == tool_name).ok_or_else(|| format!("{name} has no tool named {tool_name}."))?;
         let arguments = if arguments.is_null() { json!({}) } else { arguments };
         // Written before the call leaves. Without it nothing is sent.
         let act = Act { kind: "send", destination: &url, arguments: Some(&arguments), outcome: "started", ..Act::default() };

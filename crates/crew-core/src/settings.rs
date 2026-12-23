@@ -22,7 +22,8 @@ use crate::{updates, web};
 pub const PERMISSIONS: &[&str] = &["Read only", "Ask me first", "Just do it"];
 pub const EFFORTS: &[&str] = &["Auto", "Low", "Medium", "High"];
 const LEVELS: &[&str] = &["Everything", "Needs you", "Nothing"];
-const WIDGETS: &[&str] = &["Needs you", "Working now", "Handled", "Site health", "Today", "Schedules", "Brain"];
+const WIDGETS: &[&str] =
+    &["Needs you", "Working now", "Handled", "Site health", "Today", "Schedules", "Brain", "Sources", "New files", "Record"];
 
 type Checked = std::result::Result<Value, String>;
 
@@ -187,7 +188,7 @@ fn marks(value: &Value) -> Checked {
 
 fn layout(value: &Value) -> Checked {
     let widgets = list(value)?;
-    size("List", widgets.len(), 0, 7)?;
+    size("List", widgets.len(), 0, WIDGETS.len())?;
     let widget = |item: &Value| -> Checked {
         let item = map(item)?;
         if item.len() != 3 {

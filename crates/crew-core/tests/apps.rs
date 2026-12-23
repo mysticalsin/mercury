@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use agent_engine::{Block, ChatRequest, Stop, Turn, Usage};
 use app_directory::Settings;
 use app_directory::http::Limits;
-use crew_core::apps::Hub;
+use crew_core::apps::{Hub, Level};
 use crew_core::{Config, Entry};
 use jobs_base::{Crew, FIXTURE, OTHER, OWNER, Reply};
 use serde_json::{Value, json};
@@ -752,4 +752,86 @@ fn a_retry_asks_again_about_a_send_that_answered_with_an_error() {
     let attempt = s.c.settle(&attempt);
     assert_eq!((attempt.text("status"), attempt.text("wait")), ("waiting", "approval"));
     assert_eq!(s.calls().len(), 1);
+}
+
+#[test]
+fn each_level_offers_only_what_it_covers() {
+    let s = setup();
+    s.with_tools(&["send_note"]);
+    for (level, look, draft, send, delete) in [
+        (Level::Read, true, false, false, false),
+        (Level::Change, true, true, false, false),
+        (Level::Send, true, true, true, false),
+        (Level::Ask, true, true, true, true),
+        (Level::All, true, true, true, true),
+    ] {
+        s.hub.set_level(OWNER, &s.id, &s.c.lead.id, Some(level)).unwrap();
+        s.c.settle(&s.c.send("Hello"));
+        let offered = s.offered();
+        for (tool, there) in [("look", look), ("draft", draft), ("send_note", send), ("delete_all", delete)] {
+            assert_eq!(offered.contains(&format!("acme_desk__{tool}")), there, "{level:?} {tool}");
+        }
+    }
+    s.hub.set_level(OWNER, &s.id, &s.c.lead.id, None).unwrap();
+    s.c.settle(&s.c.send("Hello"));
+    assert!(s.offered().is_empty());
+}
+
+#[test]
+fn a_call_above_the_level_is_refused_and_nothing_is_sent() {
+    let s = setup();
+    s.c.change(&s.c.lead, json!({"permission": "Just do it"}));
+    s.hub.set_level(OWNER, &s.id, &s.c.lead.id, Some(Level::Read)).unwrap();
+    s.ask("draft", json!({}));
+    assert!(s.result().1);
+    assert!(s.calls().is_empty(), "{:?}", s.calls());
+}
+
+#[test]
+fn what_was_chosen_at_hiring_is_where_the_level_starts_and_the_page_can_change_it() {
+    let s = setup();
+    let lead = s.c.get(&s.c.lead);
+    s.c.change(&lead, json!({"permission": "Just do it", "apps": [{"name": "Acme Desk", "access": "ask"}]}));
+    let asked = s.ask("draft", json!({}));
+    assert_eq!(asked.text("status"), "waiting", "chosen to ask, so it asks on Just do it");
+    s.c.respond(&asked, "deny", json!({})).unwrap();
+    s.c.settle(&asked);
+    s.c.script.replies.lock().unwrap().clear();
+    // The person sets another level on either page, and that is the one that counts.
+    s.hub.set_level(OWNER, &s.id, &s.c.lead.id, Some(Level::All)).unwrap();
+    assert_eq!(s.ask("draft", json!({})).text("status"), "completed");
+    assert_eq!(s.look()["levels"][&s.c.lead.id], "all");
+}
+
+#[test]
+fn agents_use_the_default_account_and_the_next_oldest_takes_over() {
+    let s = setup();
+    std::thread::sleep(Duration::from_millis(1100));
+    let second = s.with_key();
+    let page = |id: &str| s.runtime.block_on(s.hub.detail(OWNER, id)).unwrap()["connection"]["isDefault"] == true;
+    // The account whose tools carry the plain name of the app.
+    let plain = |tool: &str| {
+        s.c.settle(&s.c.send("Hello"));
+        s.offered().contains(&format!("acme_desk__{tool}"))
+    };
+    assert!(page(&s.id) && !page(&second) && plain("look"), "the oldest until the person chooses");
+    s.hub.make_default(OWNER, &second).unwrap();
+    assert!(page(&second) && !page(&s.id) && plain("read") && !plain("look"));
+    s.runtime.block_on(s.hub.disconnect(OWNER, &second)).unwrap();
+    assert!(page(&s.id) && plain("look"));
+}
+
+#[test]
+fn a_scheduled_run_leaves_out_a_tool_its_server_does_not_describe() {
+    let s = setup();
+    s.c.settle(&s.c.send("Hello"));
+    assert!(s.offered().contains(&"acme_desk__in_region".to_string()), "{:?}", s.offered());
+    let schedule = s.c.entry(s.c.act(
+        "schedule.save",
+        json!({"name": "Look", "prompt": "Look around", "agent": s.c.lead.id, "zone": "Europe/Paris", "at": "08:00"}),
+    ));
+    s.c.script.replies.lock().unwrap().push_back(Reply::Text("Done."));
+    s.c.settle(&s.c.occurrence(&schedule, None));
+    assert!(s.offered().contains(&"acme_desk__look".to_string()), "{:?}", s.offered());
+    assert!(!s.offered().contains(&"acme_desk__in_region".to_string()), "{:?}", s.offered());
 }
