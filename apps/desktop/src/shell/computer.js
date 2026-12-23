@@ -1,6 +1,7 @@
 // An agent's commands on this computer, an approved action that still waits, and the scripts that
 // were allowed every time.
-import {s,all,action,mine} from './state.js'
+import {s,all,action,get,mine} from './state.js'
+import {date} from './time.js'
 import {on,h,button} from './ui.js'
 import {setting} from './settings-ui.js'
 
@@ -35,8 +36,13 @@ function changeCard(c) {
 export const commandCards=j=>all('command').filter(c=>c.job===j.id && mine(c)).map(commandCard).join('')+
   all('change').filter(c=>c.job===j.id && mine(c)).map(changeCard).join('')
 
+// A standing yes for a connected app, with who it is for, where it holds and when it was given.
+const allowedChanges=()=>all('allowance').filter(a=>a.app && a.owner===s.ws.actor).map(a=>
+  setting(a.label,`${get(a.agent)?.name||'A former agent'} · ${a.lasts==='chat'?'one chat':'all your chats'} · since ${date(a.created,{month:'short',day:'numeric',year:'numeric'})}`,
+    button('Remove','forget-allowance',a.id,'quiet'))).join('')
+
 export function allowedScripts() {
-  return all('allowance').filter(a=>a.lasts==='always' && a.owner===s.ws.actor).map(a=>
+  return allowedChanges()+all('allowance').filter(a=>a.lasts==='always' && a.owner===s.ws.actor).map(a=>
     setting(a.label,`Saved for a script in ${a.folder}. This version of Mercury does not run commands, so it does nothing.`,
       button('Remove','forget-allowance',a.id,'quiet'))).join('')
 }

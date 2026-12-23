@@ -175,6 +175,17 @@ li.task {list-style:none}
 }
 
 .request {overflow-wrap:anywhere}
+.laid {padding:12px;background:var(--base);border-radius:10px;overflow:auto}
+.laid dl {display:grid;grid-template-columns:max-content 1fr;gap:6px 12px;margin:0}
+.laid dt {color:var(--muted)}
+.laid dd {margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.request .laid {max-height:min(32vh,320px)}
+.request.shortened .laid {overflow:hidden;mask-image:linear-gradient(black 86%,transparent)}
+.request.full-request .laid {max-height:min(48vh,520px);overscroll-behavior:contain}
+.tray {display:flex;flex-direction:column;gap:10px;max-height:40vh;overflow:auto;padding:12px;margin-bottom:8px;background:var(--card);border:1px solid var(--edge);border-radius:15px;overflow-wrap:anywhere}
+.tray-row {display:flex;flex-direction:column;gap:8px;padding-top:10px;border-top:1px solid var(--line)}
+.tray pre {padding:10px;background:var(--base);border-radius:10px;white-space:pre-wrap;margin:0}
+.outcome,.held {gap:8px;color:var(--muted);font-size:.92rem}
 .request .line>div>svg,.request .ib {flex:none}
 .request .line>div {align-items:flex-start}
 .request .line>div>svg {margin-top:1px}

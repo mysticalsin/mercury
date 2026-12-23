@@ -6,6 +6,7 @@ import {describeKey,matchesNotch} from './shortcuts.js'
 import {paused,quietNow,shouldNotify,dropInWindow} from './notifications.js'
 import {hasNotch,outside} from './native-host.js'
 import {testCard} from '../native.ts'
+import {paced} from './pace.js'
 
 function illustration(p){
   const screens=['A Mac with a notch','A Mac without one'].map((text,i)=>`<div>
@@ -134,7 +135,7 @@ function restingLabel(pending,work,recent){
     const j=work[0],steps=j.steps.filter(step=>step.tool)
     if(steps.length){
       const n=steps.length
-      return `<span class="clip notch-line">${h(steps.at(-1).tool)} · ${n} ${n===1?'step':'steps'}</span>`
+      return `<span class="clip notch-line">${h(paced(j.id,`${steps.at(-1).tool} · ${n} ${n===1?'step':'steps'}`,draw))}</span>`
     }
   }else if(recent){
     const message=recent.status==='failed'?recent.result:recent.status

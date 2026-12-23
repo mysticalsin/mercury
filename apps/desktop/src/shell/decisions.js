@@ -4,13 +4,15 @@ import {s,action,get,afterDraw,needsAction} from './state.js'
 import {confirmRoomDeletion} from './room-review.js'
 import {browserQuestion} from './browser-run.js'
 import {review,editReplacement,confirmRemoval} from './change-review.js'
+import {proposed,standingList} from './appcall.js'
 import {icon} from './icons.js'
 import {$,$$,on,fire,h,ib,button,menu,row,dialog,dismiss,field,area,footer,date,clock,rev,toast,announce} from './ui.js'
 
 function verdict(j) {
   if(j.wait==='room')return 'Run once'
   // A model's own tool call is allowed or declined as it stands. The server refuses an edit.
-  if(j.modelCall)return 'Allow once'
+  // The button is named by the server, from the tool and what will be sent.
+  if(j.modelCall)return j.proposal?.verb||'Allow once'
   const tool=j.proposal?.tool
   if(tool==='email')return 'Save locally'
   if(j.toolCall)return 'Allow once'
@@ -34,20 +36,24 @@ export function requestCard(j,full=false,queue=false) {
   const more=can&&c&&!j.toolCall&&!change?.stale?ib('Ellipsis','More options for this request','request-menu',key,'',17,'aria-haspopup="menu"'):''
   const extra=mail?`<div class="draft-address"><p>To · ${h(c.to.join(', '))}</p>${c.cc.length?`<p>Cc · ${h(c.cc.join(', '))}</p>`:''}</div>`:j.toolCall?'<p>Only these arguments go to the local tool. The result stays in this chat. Check that the service and inputs are safe.</p>':room?`<p>${h(j.owner)} · ${h(j.agentName)} · ${h(j.model)}. This allows one run. Any proposed write still requires its own decision.</p>`:''
   const text=change?change.text:c?.text || (room?j.prompt:'')
+  const laid=!change&&c?.view
   const prompt=mail?'<small>This saves a private .eml draft and sends nothing.</small>':c?`<p class="muted">${h(j.agentName)} · ${j.room?'Room':'Private'} · ${h(j.modelCall?c.name:change?.operation||'Local '+c.tool)}</p>`:''
   const until=j.askUntil?`<small>Expires ${date(j.askUntil)} · ${clock(j.askUntil)}</small>`:''
   const decline=button(queue?'Dismiss':'No','deny',key,'quiet','aria-keyshortcuts="Escape"')
-  const buttons=change?.stale?decline:decline+
+  const buttons=change?.stale||c?.secret?decline:decline+
     (c&&!j.toolCall&&!j.modelCall&&!change?.locked?button('Edit','edit-request',key,'btn'):'')+
     (text?button(mail?'Show whole draft':'Show all','show-request',key,'primary','hidden')+
           (c?.chat?button('Allow in this chat','approve-chat',key,'btn','data-also disabled'):'')+
           (c?.always?button('Always for this script','approve-always',key,'btn','data-also disabled'):'')+
+          (c?.stop?button('Don’t ask again for this','approve-always',key,'btn','data-also disabled'):'')+
           button(h(submit),'approve',key,'primary','disabled aria-keyshortcuts="Meta+Enter Control+Enter"')
       :button('Answer','answer',key,'primary'))
   return `<section class="request${full?' full-request':''}" tabindex="-1" aria-label="${label}" data-decision="${key}">
     <div class="line"><div class="flex">${icon(mail?'Mail':c||room?'Shield':'MessageCircle',18)}<strong>${h(j.question)}</strong></div>${more}</div>
     ${extra}${prompt}${change?.extra||''}
-    ${text?`<pre tabindex="0" aria-label="${room?'Requested prompt':'Proposed contents'}" dir="auto">${h(text)}</pre>`:''}
+    ${laid?proposed(c.view,text):text?`<pre data-proposed tabindex="0" aria-label="${room?'Requested prompt':'Proposed contents'}" dir="auto">${h(text)}</pre>`:''}
+    ${c?.note?`<small>${h(c.note)}</small>`:''}
+    ${c?.secret?'<p role="status">Something here looks like a secret. It is hidden, and this request can only be declined.</p>':''}
     ${until}
     ${can?`<small data-scroll-hint hidden>Read to the end to enable ${h(submit)}.</small>
       <div class="flex end wrap" data-answers>${buttons}</div>`:
@@ -56,7 +62,7 @@ export function requestCard(j,full=false,queue=false) {
 }
 
 function checkSize(card) {
-  const content=$('pre',card), allow=$('[data-cmd="approve"]',card)
+  const content=$('[data-proposed]',card), allow=$('[data-cmd="approve"]',card)
   if(!allow || !content || !card.isConnected)return
   const full=card.classList.contains('full-request')
   const overflow=content.scrollHeight>content.clientHeight+1
@@ -77,7 +83,7 @@ const sizes=new ResizeObserver(entries=>{
 export function observeRequests(root=document){
   if(root===document)sizes.disconnect()
   for(const card of $$('.request[data-decision]',root)){
-    const box=$('pre',card)
+    const box=$('[data-proposed]',card)
     if(!box)continue
     sizes.observe(box)
     box.onscroll=()=>checkSize(card)
@@ -123,7 +129,7 @@ on('show-request',key=>{
   if(!j)return
   const panel=dialog('Review the full request',requestCard(j,true),{form:false,width:650})
   observeRequests(panel)
-  $('pre',panel).focus()
+  $('[data-proposed]',panel).focus()
 })
 async function decide(choice,key,el){
   const j=current(key),card=el.closest('.request')
@@ -182,7 +188,7 @@ on('request-permission',key=>{
   const j=current(key)
   if(!j)return
   dialog('What’s allowed in this chat',`<p>${h(j.agentName)} · ${h(j.permission)} · ${h(j.location)}</p>
-    <p>Each action waits for its own decision. Nothing here gives a lasting permission to send or delete.</p>
+    ${standingList(j.agent,j.thread)}
     <small>Current agent tools</small><p>${h(get(j.agent)?.tools.map(t=>t==='Computer'?'Change files on this Mac':t).join(', ')||'None')}</p>
     ${button('Manage automatic saves','go','settings/privacy','btn')}`,{form:false})
 })
