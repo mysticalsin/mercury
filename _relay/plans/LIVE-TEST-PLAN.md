@@ -3,9 +3,12 @@
 Prove each feature in `/Applications/Mercury.app`, not only in unit tests. Record PASS, FAIL or BLOCKED with evidence (picture, response, file on disk) in `_relay/evidence/RESULTS.md`. Fix a FAIL with a failing test first, rebuild, and repeat that row.
 
 ## Safety
-- Use a separate test vault and state folder, never Tony's notes: `open -n --env MERCURY_VAULT="$HOME/Mercury-Test" --env MERCURY_STATE_DIR="$HOME/Mercury-Test-State" /Applications/Mercury.app`. Both are needed: with only the vault, Mercury refuses to open, because the agents and chats would be shared.
-- The test copy has its own single instance, device settings, web storage and ports (47210 to 47219), and may run beside the normal app. It does not offer Open when you log in. Confirm in Settings, Storage that the test folder is shown before writing anything. Then leave the normal app open for Tony.
-- **The Keychain is still shared** (service `dev.rain.mercury`). In the test copy, do not connect, save or disconnect any key or account that the normal app uses until `crates/guard/src/secrets.rs` gives a test copy a service name of its own.
+- Run the tests in a test copy, never in Tony's Mercury: `./scripts/mac-try.sh "$HOME/Mercury-Test"`. It asks the app which folders it would use (`mercury-desktop paths`), refuses the everyday ones, starts the copy and stops only that process (Ctrl-C). Give the same folder again for the restart rows (A1, A6, B9).
+- What makes a copy a test copy is `MERCURY_STATE_DIR` naming its own folder, and nothing else. `MERCURY_VAULT` alone changes the notes folder of the everyday app. A test copy needs both: it refuses `~/Mercury`, `~/RainLocalBrain`, the folder the everyday app last switched to and anything holding or inside them, also when switching in Settings.
+- A test copy has its own single instance, device settings, web storage and ports (47210 to 47219), may run beside the normal app, and does not offer Open when you log in. Check in Settings, Storage that the test folder is shown before writing anything.
+- **Keychain:** shared (service `dev.rain.mercury`) until `crates/guard/src/secrets.rs` names the service by `workspace_core::state::own_dir()`. Check that it does before connecting, saving or disconnecting any key or account in the test copy.
+- The test copy cannot tell that a folder is the everyday one if the everyday app gets it only from `MERCURY_VAULT`. Do not connect or save to Tony's folders from the test copy.
+- Permission windows, Touch ID, login items and the Dock badge (B12) need the app started by macOS itself: a test copy started from Terminal borrows Terminal's permissions. Run those rows in the installed app with Tony.
 - All content is invented and labelled "Test".
 - No message, mail, post or push to a real service. No password or key typed by an agent.
 - Real accounts (Google, Microsoft, Slack, Notion, GitHub, Linear) need Tony to sign in. Until then their rows are BLOCKED, and only the local stand-in is proven.
@@ -22,6 +25,15 @@ Prove each feature in `/Applications/Mercury.app`, not only in unit tests. Recor
 | A5 | Pages, tasks, todos, a promise, a meeting note, an orb, a skill | Each opens, edits, undoes, deletes to trash and restores |
 | A6 | Schedule every few minutes | Runs once per time, also after a restart |
 | A7 | Workflow with an approval in the middle | Nothing happens before approval |
+
+## S. Start
+| # | Check |
+|---|---|
+| S1 | Switch the notes folder in Settings, quit, start again: the normal app opens on the chosen folder |
+| S2 | Quit, rename that folder, start: the dialog names it. Try again after renaming back; Choose another folder (and cancel: Back or Quit); Use the standard folder. No folder appears at the old place |
+| S3 | Damage `device.json` in the test settings folder: the app starts and keeps `device.damaged` |
+| S4 | Make the test state folder read only: a message names it |
+| S5 | Start the same test folder twice: the second process ends and the first comes forward |
 
 ## B. Features
 | # | Check |
@@ -56,7 +68,7 @@ Prove each feature in `/Applications/Mercury.app`, not only in unit tests. Recor
 A table of all rows with result and evidence. Say what was not proven. Ask Tony before removing the test vault.
 
 ## Mac suspicions
-Not settled by reading the code. Run `/Applications/Mercury.app/Contents/MacOS/mercury-desktop` from Terminal to see its log and any crash text.
+Not settled by reading the code. The log of a test copy is `mercury.log` in its folder.
 
 | Suspicion | How to check | Fix if it is true |
 |---|---|---|

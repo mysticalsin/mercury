@@ -9,16 +9,14 @@ mod notices;
 mod server;
 mod shell;
 mod shortcuts;
+mod startup;
 mod tray;
 mod windows;
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use tauri::path::BaseDirectory;
 use tauri::plugin::TauriPlugin;
-use local_brain_server::crew::launch::default_vault;
-use tauri::{App, AppHandle, Manager, RunEvent, Runtime, Wry};
+use tauri::{AppHandle, Manager, RunEvent, Runtime, Wry};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
@@ -64,6 +62,16 @@ fn script(name: &'static str, script: &str) -> TauriPlugin<Wry> {
     tauri::plugin::Builder::new(name).js_init_script(script).build()
 }
 
+/// The app's configuration. Expanded in one place: it embeds symbols that may exist only once.
+fn context() -> tauri::Context<Wry> {
+    tauri::generate_context!()
+}
+
+/// What a start from this environment would use. See `instance::storage`.
+pub fn storage() -> String {
+    instance::storage(&context().config().identifier, server::ports)
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -71,9 +79,10 @@ pub fn run() {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
-    let mut context = tauri::generate_context!();
+    tracing::info!("storage:\n{}", storage());
+    let mut context = context();
     // Before any plugin starts: single instance goes by the identifier.
-    let apart = Apart::of(&default_vault(), &home());
+    let apart = Apart::here();
     if let Some(apart) = apart {
         let config = context.config_mut();
         config.identifier = apart.identifier(&config.identifier);
@@ -115,9 +124,7 @@ pub fn run() {
             if let Some(apart) = apart {
                 app.manage(apart);
             }
-            if let Err(error) = start(app) {
-                give_up(app.handle(), &error);
-            }
+            start(app.handle().clone());
             Ok(())
         })
         .build(context)
@@ -131,10 +138,6 @@ pub fn run() {
         RunEvent::Exit => put_away(app),
         _ => {}
     });
-}
-
-fn home() -> PathBuf {
-    std::env::home_dir().unwrap_or_default()
 }
 
 /// Saves and stops. Mercury may be quit while it still says why it can’t start, and then there is nothing here.
@@ -157,33 +160,40 @@ fn give_up(app: &AppHandle, error: &str) {
         .show(|_| std::process::exit(1));
 }
 
-fn start(app: &mut App) -> Result<(), String> {
+/// Opens the folder beside the main thread, then puts the app together on it.
+fn start(app: AppHandle) {
+    std::thread::spawn(move || {
+        let opened = startup::open(&app);
+        let handle = app.clone();
+        let finished = app.run_on_main_thread(move || {
+            if let Err(error) = opened.and_then(|(home, running)| finish(&handle, home, running)) {
+                give_up(&handle, &error);
+            }
+        });
+        if let Err(error) = finished {
+            give_up(&app, &error.to_string());
+        }
+    });
+}
+
+fn finish(app: &AppHandle, home: server::Home, running: server::Running) -> Result<(), String> {
     let text = |error: tauri::Error| error.to_string();
-    let handle = app.handle().clone();
-    let ui = app.path().resolve("ui", BaseDirectory::Resource).map_err(text)?;
-    let ports = if app.try_state::<Apart>().is_some() {
-        let state = std::env::var_os("MERCURY_STATE_DIR").map(PathBuf::from);
-        instance::own_state(state.as_deref(), &self::home())?;
-        server::TEST_PORTS
-    } else {
-        server::PORTS
-    };
-    let (home, running) = server::start(ui, ports)?;
     app.manage(running);
     for capability in CAPABILITIES {
         app.add_capability(home.limit(capability)).map_err(text)?;
     }
     let settings = app.path().app_config_dir().map_err(text)?.join("device.json");
     app.manage(Shell::new(home, settings));
-    tray::install(&handle).map_err(text)?;
-    report("notifications", notices::install(&handle));
-    windows::open_main(&handle).map_err(text)?;
-    let quitting = handle.clone();
+    tray::install(app).map_err(text)?;
+    report("notifications", notices::install(app));
+    windows::open_main(app).map_err(text)?;
+    let quitting = app.clone();
     if let Err(error) = macos_bridge::on_quit(move || tray::may_quit(&quitting))
         && error != macos_bridge::Error::Unsupported
     {
         tracing::warn!("quitting from the Dock will not ask first: {error}");
     }
+    let handle = app.clone();
     std::thread::spawn(move || watch(&handle));
     Ok(())
 }

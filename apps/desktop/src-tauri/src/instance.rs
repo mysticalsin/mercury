@@ -1,18 +1,24 @@
-//! A copy of Mercury started on another notes folder, as for a test, shares nothing with the everyday one:
-//! not the single instance, the device settings, the pages' own storage or the ports.
+//! A test copy of Mercury shares nothing with the everyday one: not the single instance, the device settings,
+//! the pages' own storage or the ports. `MERCURY_STATE_DIR` naming a folder of its own makes a copy a test
+//! copy, see `workspace_core::state::own_dir`. The notes folder, however it was chosen, never does.
 
 use std::path::{Path, PathBuf};
 
-/// Marks such a copy. The bytes come from the path of its notes folder, so it finds its own things again.
+use local_brain_server::crew::launch::default_vault;
+use workspace_core::state;
+
+/// Marks such a copy. The bytes come from the path of its state folder, so it finds its own things again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Apart(pub [u8; 16]);
 
 impl Apart {
-    /// `None` for the everyday notes folder, however it was named.
-    pub fn of(vault: &Path, home: &Path) -> Option<Self> {
-        let vault = settled(vault);
-        let everyday = ["Mercury", "RainLocalBrain"].iter().any(|name| settled(&home.join(name)) == vault);
-        (!everyday).then(|| Self(fingerprint(vault.as_os_str().as_encoded_bytes())))
+    pub fn here() -> Option<Self> {
+        state::own_dir().map(|folder| Self::at(&folder))
+    }
+
+    fn at(folder: &Path) -> Self {
+        let folder: PathBuf = folder.components().collect();
+        Self(fingerprint(folder.as_os_str().as_encoded_bytes()))
     }
 
     /// The app identifier of this copy. Single instance and the settings folder go by it.
@@ -22,22 +28,40 @@ impl Apart {
     }
 }
 
-/// The agents and chats live in the state folder, not with the notes, so the copy needs one of its own.
-pub fn own_state(named: Option<&Path>, home: &Path) -> Result<(), String> {
-    let everyday = settled(&home.join("Library/Application Support/dev.rain.mercury"));
-    match named {
-        Some(folder) if !folder.as_os_str().is_empty() && settled(folder) != everyday => Ok(()),
-        _ => Err("Mercury was started on another notes folder, but would share its agents and chats with your usual \
-                  one. Set MERCURY_STATE_DIR to a folder of its own too."
-            .into()),
-    }
+/// Where the settings folder of the app with this identifier is, as Tauri places it.
+fn settings_folder(identifier: &str) -> PathBuf {
+    let parent = if cfg!(target_os = "macos") {
+        state::everyday_dir().parent().map(Path::to_path_buf)
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| Some(std::env::home_dir()?.join(".config")))
+    };
+    parent.unwrap_or_default().join(identifier)
 }
 
-/// The path without links, also before its last parts exist.
-fn settled(path: &Path) -> PathBuf {
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
-    let real = path.ancestors().find_map(|known| Some(known.canonicalize().ok()?.join(path.strip_prefix(known).ok()?)));
-    real.unwrap_or(path).components().collect()
+/// What a start from this environment would use, one `name=value` a line. Reads only.
+/// `scripts/mac-try.sh` refuses to start a copy by these.
+pub fn storage(everyday: &str, ports: impl Fn(bool) -> std::ops::Range<u16>) -> String {
+    let apart = Apart::here();
+    let identifier = apart.map_or_else(|| everyday.into(), |apart| apart.identifier(everyday));
+    let vault = default_vault();
+    let ports = ports(apart.is_some());
+    let mut lines = vec![
+        "mercury-paths-v1".to_string(),
+        format!("copy={}", if apart.is_some() { "test" } else { "everyday" }),
+        format!("vault={}", vault.display()),
+        format!("state={}", state::base_dir().display()),
+        format!("settings={}", settings_folder(&identifier).display()),
+        format!("identifier={identifier}"),
+        format!("web_store={}", apart.map_or_else(|| "default".into(), |Apart(id)| uuid::Uuid::from_bytes(id).to_string())),
+        format!("ports={}-{}", ports.start, ports.end - 1),
+        format!("open_at_login={}", if apart.is_some() { "left alone" } else { "can be turned on" }),
+    ];
+    if let Err(why) = state::keep_apart(&vault) {
+        lines.push(format!("refused={why}"));
+    }
+    lines.join("\n")
 }
 
 /// 128-bit FNV-1a. It names storage on disk, so it has to stay the same from one build to the next.
@@ -52,36 +76,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_usual_folder_is_the_everyday_copy_however_it_is_named() {
-        let home = tempfile::tempdir().unwrap();
-        let home = home.path();
-        for usual in [home.join("Mercury"), home.join("Mercury/"), home.join("other/../Mercury"), home.join("RainLocalBrain")] {
-            std::fs::create_dir_all(home.join("other")).unwrap();
-            assert_eq!(Apart::of(&usual, home), None, "{}", usual.display());
-        }
-    }
-
-    #[test]
-    fn another_folder_gets_a_copy_of_its_own_that_stays_the_same() {
-        let home = tempfile::tempdir().unwrap();
-        let test = home.path().join("Mercury-Test");
-        let first = Apart::of(&test, home.path()).unwrap();
-        std::fs::create_dir(&test).unwrap();
-        assert_eq!(Apart::of(&test, home.path()), Some(first), "the folder now exists");
-        assert_ne!(Apart::of(&home.path().join("Mercury-Other"), home.path()), Some(first));
+    fn each_state_folder_is_a_copy_of_its_own_that_stays_the_same() {
+        let first = Apart::at(Path::new("/tmp/one/state"));
+        assert_eq!(Apart::at(Path::new("/tmp/one/state/")), first);
+        assert_ne!(Apart::at(Path::new("/tmp/two/state")), first);
         let identifier = first.identifier("dev.rain.mercury");
         assert!(identifier.starts_with("dev.rain.mercury.test-"), "{identifier}");
         // The single instance socket lives in /tmp under this name, and its path has to stay short.
         assert!(identifier.len() < 80);
-    }
-
-    #[test]
-    fn a_copy_of_its_own_needs_its_own_state_folder() {
-        let home = tempfile::tempdir().unwrap();
-        let everyday = home.path().join("Library/Application Support/dev.rain.mercury");
-        assert!(own_state(None, home.path()).is_err());
-        assert!(own_state(Some(Path::new("")), home.path()).is_err());
-        assert!(own_state(Some(&everyday), home.path()).is_err());
-        assert!(own_state(Some(&home.path().join("Mercury-Test-State")), home.path()).is_ok());
     }
 }

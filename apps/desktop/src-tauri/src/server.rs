@@ -2,11 +2,11 @@
 
 use std::net::Ipv4Addr;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use local_brain_server::crew::launch::{Mercury, default_vault};
+use local_brain_server::crew::launch::Mercury;
 use tauri::Url;
 use tauri::async_runtime::JoinHandle;
 use tokio::net::TcpListener;
@@ -58,21 +58,17 @@ impl Running {
     }
 }
 
-pub fn start(ui: PathBuf, ports: Range<u16>) -> Result<(Home, Running), String> {
-    match development()? {
-        Some(base) => Ok((Home::new(base, uuid::Uuid::new_v4().simple().to_string()), Running(Mutex::new(None)))),
-        None => serve(ui, default_vault(), ports),
-    }
-}
-
-fn serve(ui: PathBuf, vault_path: PathBuf, ports: Range<u16>) -> Result<(Home, Running), String> {
-    let vault = WorkspaceVault::open_or_init(&vault_path, "Mercury")
-        .map_err(|error| format!("Mercury can’t open its folder {}: {error}", vault_path.display()))?;
+pub fn serve(ui: PathBuf, vault_path: PathBuf, ports: Range<u16>) -> Result<(Home, Running), String> {
+    let vault = WorkspaceVault::open_or_init(&vault_path, "Mercury").map_err(|error| {
+        format!("Mercury can’t open its folder {}: {error}\n\nThen open Mercury again.", vault_path.display())
+    })?;
     tauri::async_runtime::block_on(async {
         let listener = listen(ports).await.map_err(|error| error.to_string())?;
         let address = listener.local_addr().map_err(|error| error.to_string())?;
         let program = std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_default();
-        let mercury = Mercury::open(vault, program, address.port(), Some(ui)).map_err(|error| error.message)?;
+        let mercury = Mercury::open(vault, program, address.port(), Some(ui)).map_err(|error| {
+            workspace_help(&workspace_core::state::base_dir().join("workspace.sqlite"), &error.message)
+        })?;
         let base = Url::parse(&format!("http://{address}/")).map_err(|error| error.to_string())?;
         let home = Home::new(base, mercury.token().into());
         let (stop, stopped) = oneshot::channel::<()>();
@@ -85,10 +81,25 @@ fn serve(ui: PathBuf, vault_path: PathBuf, ports: Range<u16>) -> Result<(Home, R
     })
 }
 
+/// What to do about a workspace that does not open.
+fn workspace_help(file: &Path, why: &str) -> String {
+    let next = if why.contains("newer version") {
+        "Install the newer version of Mercury, then open it again."
+    } else {
+        "Open Mercury again. If it keeps failing, move that file somewhere safe: Mercury then starts with no agents \
+         and chats, and your notes stay as they are."
+    };
+    format!("Mercury can’t open its workspace file {}\n\n{why}\n\n{next}", file.display())
+}
+
 /// The interface keeps drafts and choices per address, so Mercury stays on the same few ports.
-pub const PORTS: Range<u16> = 47200..47210;
+const PORTS: Range<u16> = 47200..47210;
 /// A test copy stays off them, or the everyday one would move and lose its drafts and choices.
-pub const TEST_PORTS: Range<u16> = 47210..47220;
+const TEST_PORTS: Range<u16> = 47210..47220;
+
+pub fn ports(test_copy: bool) -> Range<u16> {
+    if test_copy { TEST_PORTS } else { PORTS }
+}
 
 /// The first free port of these. Any other port is the last resort.
 async fn listen(ports: Range<u16>) -> std::io::Result<TcpListener> {
@@ -105,12 +116,14 @@ async fn listen(ports: Range<u16>) -> std::io::Result<TcpListener> {
 }
 
 /// Development builds can show an interface that another local server hosts.
-fn development() -> Result<Option<Url>, String> {
+pub fn development() -> Result<Option<(Home, Running)>, String> {
     let Some(address) = std::env::var("MERCURY_DEV_URL").ok().filter(|_| cfg!(debug_assertions)) else {
         return Ok(None);
     };
     match Url::parse(&address) {
-        Ok(url) if url.scheme() == "http" && url.host_str() == Some("127.0.0.1") => Ok(Some(url)),
+        Ok(url) if url.scheme() == "http" && url.host_str() == Some("127.0.0.1") => {
+            Ok(Some((Home::new(url, uuid::Uuid::new_v4().simple().to_string()), Running(Mutex::new(None)))))
+        }
         _ => Err("MERCURY_DEV_URL has to start with http://127.0.0.1:".into()),
     }
 }
@@ -144,6 +157,14 @@ mod tests {
         running.stop();
         assert!(TcpStream::connect(&host).is_err(), "nothing is left running");
         running.stop();
+    }
+
+    #[test]
+    fn a_workspace_that_does_not_open_says_what_to_do_next() {
+        let file = Path::new("/state/workspace.sqlite");
+        let newer = workspace_help(file, "This workspace was opened by a newer version of Mercury.");
+        assert!(newer.contains("/state/workspace.sqlite") && newer.contains("Install the newer version"), "{newer}");
+        assert!(workspace_help(file, "The local database could not complete this request.").contains("move that file"));
     }
 
     #[test]
