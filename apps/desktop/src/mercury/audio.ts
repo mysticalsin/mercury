@@ -72,6 +72,8 @@ export interface MeetingOptions {
 
 /** An answer from the server that says no. Repeating the request would not help. */
 export class Refused extends Error {}
+/** The person called it off before it began. */
+export class Cancelled extends Error {}
 
 async function call<T>(method: string, path: string, body?: ArrayBuffer | object, signal?: AbortSignal): Promise<T> {
   const raw = body === undefined || body instanceof ArrayBuffer;
@@ -108,22 +110,56 @@ export const speech = {
   deleteMeeting: (meeting: string) => call<{ ok: true }>("DELETE", `meetings/${id(meeting)}`),
 };
 
-/** Words in a sound file of any type this window can play. */
-export async function transcribeFile(file: Blob, options: { model?: string; language?: string } = {}): Promise<string> {
+/** The server takes one stretch of sound per request, and the engine reads half a minute at a time. */
+const PIECE_SECONDS = 30;
+
+/** Where to end a piece: at the quietest tenth of a second of its last third, so no word is cut in two. */
+function cut(sound: Float32Array, from: number, rate: number): number {
+  const most = from + PIECE_SECONDS * rate;
+  if (most >= sound.length) return sound.length;
+  const step = Math.round(rate / 10);
+  let best = most;
+  let quietest = Infinity;
+  for (let at = most - (PIECE_SECONDS / 3) * rate; at + step <= most; at += step) {
+    let energy = 0;
+    for (let i = at; i < at + step; i++) energy += sound[i] * sound[i];
+    if (energy < quietest) [quietest, best] = [energy, at + (step >> 1)];
+  }
+  return best;
+}
+
+/** Decoded sound can go beyond full volume, where 16-bit numbers would wrap around. */
+const to16 = (sound: Float32Array): ArrayBuffer => Int16Array.from(sound, (x) => Math.max(-1, Math.min(1, x)) * 32767).buffer;
+
+/** Words in a sound or video file of any type this window can play. `progress` runs from 0 to 1. */
+export async function transcribeFile(
+  file: Blob,
+  options: { model?: string; language?: string; signal?: AbortSignal; progress?: (done: number) => void } = {},
+): Promise<string> {
+  const { signal, progress } = options;
   let sound: AudioBuffer;
   try {
     sound = await new OfflineAudioContext(1, 1, 16_000).decodeAudioData(await file.arrayBuffer());
   } catch {
     throw new Refused("This file has no sound Mercury can read.");
   }
+  signal?.throwIfAborted();
   const channels = Array.from({ length: sound.numberOfChannels }, (_, i) => sound.getChannelData(i));
-  // Decoded sound can go beyond full volume, where 16-bit numbers would wrap around.
-  const mono = (i: number) => channels.reduce((sum, c) => sum + c[i], 0) / channels.length;
-  const pcm = Int16Array.from(channels[0], (_, i) => Math.max(-1, Math.min(1, mono(i))) * 32767);
-  const query = new URLSearchParams({ rate: String(sound.sampleRate) });
+  const mono =
+    channels.length === 1 ? channels[0] : channels[0].map((_, i) => channels.reduce((sum, c) => sum + c[i], 0) / channels.length);
+  const rate = sound.sampleRate;
+  const query = new URLSearchParams({ rate: String(rate) });
   if (options.model) query.set("model", options.model);
   if (options.language) query.set("language", options.language);
-  return (await call<{ text: string }>("POST", `transcribe?${query}`, pcm.buffer)).text;
+  const words: string[] = [];
+  for (let from = 0, to = 0; from < mono.length; from = to) {
+    to = cut(mono, from, rate);
+    const answer = await call<{ text: string }>("POST", `transcribe?${query}`, to16(mono.subarray(from, to)), signal);
+    signal?.throwIfAborted();
+    if (answer.text) words.push(answer.text);
+    progress?.(to / mono.length);
+  }
+  return words.join(" ");
 }
 
 interface Microphone {
@@ -210,7 +246,8 @@ class Outbox {
     let answered = Date.now();
     while (this.waiting.length) {
       let count = 1;
-      while (count < this.waiting.length && count * this.waiting[0].byteLength < REQUEST_BYTES) count++;
+      for (let size = this.waiting[0].byteLength; count < this.waiting.length && size < REQUEST_BYTES; count++)
+        size += this.waiting[count].byteLength;
       const pcm = await new Blob(this.waiting.slice(0, count)).arrayBuffer();
       try {
         await post(pcm, this.at);
@@ -243,6 +280,11 @@ interface Connection<T> {
   path: string;
   /** False once the microphone is off. */
   live(): boolean;
+  muted(): boolean;
+  /** Milliseconds the microphone has delivered, which leaves out pauses. */
+  heard(): number;
+  /** Runs when the microphone goes off, or at once if it already is. */
+  onEnd(then: () => void): void;
   mute(muted: boolean): Promise<void>;
   /** Delivers everything heard so far and turns the microphone off. */
   finish(): Promise<void>;
@@ -255,9 +297,13 @@ async function connect<T extends { id: string }>(
   options: object,
   onAnswer: (state: T) => void,
   onLost: (error: Error, path: string) => void,
+  signal?: AbortSignal,
 ): Promise<Connection<T>> {
   let path = "";
   let live = true;
+  let muted = false;
+  let samples = 0;
+  const closers: (() => void)[] = [];
   let early: Error | null = null;
   const lose = (error: Error) => {
     if (!live) return;
@@ -267,14 +313,25 @@ async function connect<T extends { id: string }>(
   };
   const outbox = new Outbox(lose);
   const microphone = await openMicrophone(
-    (pcm) => outbox.add(pcm),
+    (pcm) => {
+      samples += pcm.byteLength / 2;
+      outbox.add(pcm);
+    },
     () => lose(new Error("The microphone was disconnected.")),
   );
   const end = () => {
     live = false;
     microphone.close();
     outbox.close();
+    closers.splice(0).forEach((close) => close());
   };
+  const calledOff = () => {
+    if (!signal?.aborted) return;
+    end();
+    if (path) void call("DELETE", path).catch(() => {});
+    throw new Cancelled("Cancelled.");
+  };
+  calledOff();
   let first: T;
   try {
     first = await call<T>("POST", kind, options);
@@ -283,6 +340,9 @@ async function connect<T extends { id: string }>(
     throw error;
   }
   path = `${kind}/${id(first.id)}`;
+  // A meeting has to stop before it can be deleted, so one called off this late is stopped first.
+  if (signal?.aborted && kind === "meetings") await call("POST", `${path}/stop`).catch(() => {});
+  calledOff();
   // The microphone went away before the server had answered. Now there is something to end.
   if (early) onLost(early, path);
   const { rate } = microphone;
@@ -294,9 +354,10 @@ async function connect<T extends { id: string }>(
   const check = () => {
     if (!live) throw new Error("Listening has already ended.");
   };
-  const mute = async (muted: boolean) => {
+  const mute = async (on: boolean) => {
     check();
-    await microphone.mute(muted);
+    muted = on;
+    await microphone.mute(on);
     await outbox.empty();
     check();
   };
@@ -304,7 +365,17 @@ async function connect<T extends { id: string }>(
     await mute(true);
     end();
   };
-  return { first, path, live: () => live, mute, finish, end };
+  return {
+    first,
+    path,
+    live: () => live,
+    muted: () => muted,
+    heard: () => (samples * 1000) / rate,
+    onEnd: (then) => (live ? void closers.push(then) : then()),
+    mute,
+    finish,
+    end,
+  };
 }
 
 export interface Dictation {
@@ -345,11 +416,68 @@ export interface Recording {
   stop(): Promise<Meeting>;
 }
 
-/** Records the microphone as "You". `onState` also reports a recording that ended because of silence. */
+/** What the computer plays, as 16 kHz mono samples. Only the Mac app has it. */
+export interface ComputerSound {
+  /** Resolves with the function that stops it. `ended` means the system stopped it. */
+  start(heard: (samples: Float32Array) => void, ended: () => void): Promise<() => unknown>;
+  /** Says why the other side is not, or is no longer, recorded. The microphone carries on. */
+  missing(reason: string): void;
+}
+
+const COMPUTER_RATE = 16_000;
+
+/** Records the computer's sound as "Others" beside the microphone. Returns what stops it. */
+function hearOthers<T>(connection: Connection<T>, computer: ComputerSound, onAnswer: (state: T) => void) {
+  let on = true;
+  let sent = 0;
+  let halt: (() => unknown) | null = null;
+  const stop = () => {
+    on = false;
+    void halt?.();
+    halt = null;
+  };
+  const lose = (reason: string) => {
+    if (!on || !connection.live()) return;
+    stop();
+    computer.missing(reason);
+  };
+  const outbox = new Outbox((error) => lose(error.message));
+  outbox.start(async (pcm, sample) => {
+    const at = Math.round((sample * 1000) / COMPUTER_RATE);
+    const path = `${connection.path}/audio?speaker=others&rate=${COMPUTER_RATE}&at=${at}`;
+    const answer = await call<T>("POST", path, pcm, AbortSignal.timeout(GONE_MS));
+    if (connection.live()) onAnswer(answer);
+  });
+  const add = (samples: Float32Array) => {
+    if (!on || !connection.live() || connection.muted()) return;
+    // The microphone is the clock of the recording. A side that starts late or skips is filled with silence.
+    let gap = Math.round((connection.heard() * COMPUTER_RATE) / 1000) - samples.length - sent;
+    if (gap > COMPUTER_RATE / 2) {
+      sent += gap;
+      for (; gap > 0; gap -= REQUEST_BYTES / 2) outbox.add(new ArrayBuffer(2 * Math.min(gap, REQUEST_BYTES / 2)));
+    }
+    sent += samples.length;
+    outbox.add(to16(samples));
+  };
+  connection.onEnd(() => {
+    stop();
+    outbox.close();
+  });
+  if (on) {
+    computer.start(add, () => lose("The computer stopped sharing its sound.")).then(
+      (stopIt) => (on ? (halt = stopIt) : void stopIt()),
+      (error) => lose(error instanceof Error ? error.message : String(error)),
+    );
+  }
+  return { stop, empty: () => outbox.empty() };
+}
+
+/** Records the microphone as "You" and, if given, the computer as "Others". `onState` also reports a recording that ended because of silence. */
 export async function recordMeeting(
   options: MeetingOptions,
   onState: (meeting: Meeting) => void,
   onLost: (error: Error) => void,
+  { computer, signal }: { computer?: ComputerSound; signal?: AbortSignal } = {},
 ): Promise<Recording> {
   const connection: Connection<Meeting> = await connect<Meeting>(
     "meetings",
@@ -363,7 +491,12 @@ export async function recordMeeting(
       void call<Meeting>("POST", `${path}/stop`).then(onState, () => {});
       onLost(error);
     },
+    signal,
   );
+  const state = (meeting: Meeting) => {
+    if (connection.live()) onState(meeting);
+  };
+  const others = computer && hearOthers(connection, computer, state);
   const change = async (action: "pause" | "resume" | "stop") => {
     const state = await call<Meeting>("POST", `${connection.path}/${action}`);
     onState(state);
@@ -374,6 +507,7 @@ export async function recordMeeting(
     id: connection.first.id,
     async pause() {
       await connection.mute(true);
+      await others?.empty();
       try {
         return await change("pause");
       } catch (error) {
@@ -388,6 +522,8 @@ export async function recordMeeting(
       return state;
     },
     async stop() {
+      others?.stop();
+      await others?.empty();
       await connection.finish();
       return change("stop");
     },

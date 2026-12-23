@@ -1,0 +1,73 @@
+/* The card on the Meetings page, and the badge that follows the person to other pages. */
+.mind .recorder {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.mind .recorder-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.mind .recorder fieldset {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.mind .recorder-lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 180px;
+  overflow-y: auto;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.mind .recorder-problem {
+  color: var(--danger);
+}
+
+.mind .recorder progress {
+  flex: 1;
+  min-width: 80px;
+}
+
+.meeting-badge {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--pop);
+  color: var(--text);
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+
+.meeting-badge time {
+  font-variant-numeric: tabular-nums;
+}
+
+.meeting-badge button {
+  background: var(--raised);
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  padding: 4px 10px;
+}
