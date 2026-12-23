@@ -29,6 +29,8 @@ pub enum Event {
     Revision { workspace: String },
     /// Hover, which works outside every workspace, has something new for its owner.
     Hover { owner: String },
+    /// Where the spoken conversation of its owner stands, as the windows show it. Never stored.
+    Talk { owner: String, state: String },
     /// Live text or reasoning of a running job. Never stored as is.
     Delta { workspace: String, owner: String, job: String, thinking: bool, text: String },
 }

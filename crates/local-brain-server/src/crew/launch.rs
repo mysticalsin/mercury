@@ -222,6 +222,11 @@ impl Mercury {
         Self { app, state: None, providers, voice: None, token }
     }
 
+    /// The spoken conversation, so that the app can connect its microphone and voice.
+    pub fn talk(&self) -> Option<Arc<super::talk::Talk>> {
+        self.state.as_ref().map(|state| state.talk.clone())
+    }
+
     pub fn token(&self) -> &str {
         &self.token
     }

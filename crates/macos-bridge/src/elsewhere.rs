@@ -1,6 +1,6 @@
 use raw_window_handle::HasWindowHandle;
 
-use crate::{Access, App, Display, Error, Layer, Permission, Result, Sound};
+use crate::{Access, App, Display, Error, Layer, Permission, Result, Sound, Spoken, SystemVoice};
 
 pub fn access(_: Permission) -> Result<Access> {
     Err(Error::Unsupported)
@@ -58,4 +58,41 @@ impl SystemAudio {
     pub fn start(_: u32, _: impl Fn(Sound) + Send + Sync + 'static) -> Result<Self> {
         Err(Error::Unsupported)
     }
+}
+
+pub fn speech_allow() -> Result<()> {
+    Err(Error::Unsupported)
+}
+pub fn speech_ready(_: &str) -> Result<()> {
+    Err(Error::Unsupported)
+}
+pub fn speech_languages() -> Result<Vec<String>> {
+    Err(Error::Unsupported)
+}
+pub fn voices() -> Result<Vec<SystemVoice>> {
+    Err(Error::Unsupported)
+}
+
+#[derive(Debug)]
+pub struct Recognizing(());
+
+impl Recognizing {
+    pub fn start(_: &str, _: impl Fn(Spoken) + Send + Sync + 'static) -> Result<Self> {
+        Err(Error::Unsupported)
+    }
+    pub fn finish(&self) {}
+}
+
+#[derive(Debug)]
+pub struct Synthesizer(());
+
+impl Synthesizer {
+    pub fn new() -> Result<Self> {
+        Err(Error::Unsupported)
+    }
+    pub fn say(&self, _: &str, _: &str, _: u32) {}
+    pub fn speaking(&self) -> bool {
+        false
+    }
+    pub fn stop(&self) {}
 }
