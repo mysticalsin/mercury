@@ -2,7 +2,7 @@
 //! spreadsheet will run.
 
 /// The cells of comma separated text. Quoted cells may hold commas, quotes and line breaks.
-fn cells(text: &str) -> Vec<Vec<String>> {
+pub(crate) fn cells(text: &str) -> Vec<Vec<String>> {
     let (mut rows, mut row, mut cell, mut quoted) = (vec![], vec![], String::new(), false);
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {

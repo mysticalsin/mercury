@@ -154,6 +154,16 @@ it("opens a table page as cells and offers values as CSV", async () => {
   await waitFor(() => expect(q('td[data-r="0"][data-c="1"]')).toHaveTextContent("6"));
   await press(/Export/);
   expect([...document.querySelectorAll("#popover button")].map(text)).toEqual(["CSV, values only"]);
+  const excel = within(q("#popover")).getByRole("link", { name: "Excel, with formulas" });
+  expect(excel.getAttribute("href")).toContain("fmt=xlsx");
+});
+
+it("keeps what a speaker says folded away on a slide", async () => {
+  await go("pages/deck", [file("deck", "Pages", { text: "#!slides\n# One\n\n```notes\nSay <hello>.\n```\n", version: 1 })]);
+  await waitFor(() => expect(q(".slides details.deck-notes")).toBeInTheDocument());
+  expect(q(".deck-notes summary").textContent).toBe("Speaker notes");
+  expect(q(".deck-notes p").textContent).toBe("Say <hello>.");
+  expect(q<HTMLDetailsElement>(".deck-notes").open).toBe(false);
 });
 
 it("turns a Word or CSV file into a page that can be edited", async () => {

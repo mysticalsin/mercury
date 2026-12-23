@@ -48,6 +48,7 @@ function dashboard(){
 }
 afterDraw(()=>{ for(const grid of $$('.preview-frame .page-dashboard')) grid.innerHTML=dashboard() })
 function fenced(lang,body) {
+  if(lang==='notes')return `<details class="deck-notes"><summary>Speaker notes</summary><p class="prewrap">${h(body)}</p></details>`
   if(lang==='chart')return chart(body)
   if(lang==='diagram')return diagram(body)
   if(lang==='dashboard')return `<div class="page-dashboard">${dashboard()}</div>`

@@ -99,12 +99,19 @@ knows. Under Mercury mind, Connections, AI apps, press "Add a tool".
   save or discard them, also after you switch workspace or quit. Signing out removes them.
 - **Tables.** A cell that starts with "=" calculates: + - * / ( ), comparisons, SUM, AVERAGE, MIN, MAX, COUNT,
   ROUND and IF. Cells can be pasted from Excel or Numbers. A table holds up to 20,000 cells. Export gives a CSV
-  file with values, not formulas.
+  file with values only, or an Excel file that keeps your formulas.
 - **From a file.** Open a CSV or Excel file and choose "Make an editable table". An Excel formula comes over as
   the value it last had. Open a text, Markdown, Word or HTML file and choose "Make an editable page". The original
   stays as it was.
 - **Any file** up to 100 MB can be kept and downloaded. A kind Mercury does not know is never opened, run or read
   by an agent.
+- **Real files on request.** Ask an agent that may create Artifacts for a Word file, a spreadsheet, slides
+  (PowerPoint) or a PDF. The file goes into Files, only you can see it, and the reply shows it. Slides use one
+  plain layout with a title, points, tables, pictures from Files and speaker notes. A spreadsheet keeps numbers
+  and dates as such. Only the formulas listed above are formulas, anything else stays text. Links in a file are
+  written out as text.
+- **Slides that play.** An agent can also save a page that starts with "#!slides" or "#!play", with "---"
+  between slides. A block fenced as "notes" holds what to say.
 - **Folders** put your pages in your own order. They change nobody's access. Deleting one moves what was inside up.
 - **What an agent writes.** When it changes a document on your Mac, press "Keep in Files" on that reply to keep a
   copy.
