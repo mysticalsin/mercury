@@ -190,11 +190,28 @@ fn apis_where_get_can_act_name_their_reads() {
         assert!(
             !reads.iter().any(|r| r.contains("send")
                 || r.contains("post")
-                || r.contains("delete")
-                || r.contains("Updates")),
+                || r.contains("delete")),
             "{name}"
         );
+        // Asking for updates with an `offset` confirms them, and Telegram then forgets them.
+        for read in reads.iter().filter(|r| r.contains("Updates")) {
+            assert_eq!(read, "GET /getUpdates?limit,timeout", "{name}");
+        }
     }
+}
+
+#[test]
+fn own_and_token_ways_of_a_few_apps_say_what_reads_and_what_can_be_undone() {
+    let catalog = Catalog::built_in();
+    let way = |app: &str, id: &str| catalog.method(app, id).unwrap();
+    let expensify = way("Expensify", "key").reads.clone().unwrap();
+    assert_eq!(expensify, ["get policyList", "get policy", "get domainCardList"]);
+    assert!(way("Telegram", "token").reads.as_ref().unwrap().contains(&"GET /getUpdates?limit,timeout".to_string()));
+    let grafana = way("Grafana", "token");
+    assert_eq!((grafana.url.as_str(), grafana.writes.as_slice()), ("{site}", &["POST /api/annotations".to_string()][..]));
+    let recharge = way("Recharge", "token");
+    assert_eq!(recharge.url, "https://api.rechargeapps.com");
+    assert_eq!(recharge.writes, ["POST /customers", "PUT /customers/*"]);
 }
 
 /// These vendors let only clients they know register themselves, or none at all.

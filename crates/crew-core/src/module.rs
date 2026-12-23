@@ -155,7 +155,11 @@ pub struct Tool {
     /// Looks at what one call would really do. A tool that has this never runs without a yes,
     /// or a rule, for exactly that.
     pub exact: Option<Look>,
+    /// Why one call with these arguments is refused in every mode, when it is.
+    pub barred: Option<Barred>,
 }
+
+pub type Barred = Arc<dyn Fn(&Value) -> Option<String> + Send + Sync>;
 
 pub type Look = Arc<dyn Fn(&Ctx, &Entry, &Value) -> Result<Exact> + Send + Sync>;
 
@@ -189,6 +193,7 @@ impl Tool {
             outward: false,
             outside: true,
             exact: None,
+            barred: None,
         }
     }
 }

@@ -2,7 +2,7 @@
 
 use agent_engine::{Risk, ToolSpec};
 use reqwest::Method as Verb;
-use serde_json::json;
+use serde_json::{Value, json};
 use url::Url;
 
 use crate::connections::Connection;
@@ -18,7 +18,35 @@ pub(crate) fn verb_of(verb: &str) -> Result<Verb> {
     }
 }
 
-pub(crate) fn risk(method: &Method, verb: &str, path: &str) -> Risk {
+/// A read entry may name the only query values that keep it a read, as in `GET /getUpdates?limit`.
+fn reading(patterns: &[String], verb: &str, path: &str, query: &Values) -> bool {
+    patterns.iter().any(|pattern| {
+        let (shape, only) = match pattern.split_once('?') {
+            Some((shape, only)) => (shape, Some(only)),
+            None => (pattern.as_str(), None),
+        };
+        matches(shape, verb, path)
+            && only.is_none_or(|only| query.keys().all(|key| only.split(',').any(|name| name == key)))
+    })
+}
+
+/// The reading jobs of an app that takes everything as one form, listed as `get policyList`. Any
+/// other key in the document could make the job do more than read.
+fn form_read(method: &Method, verb: &str, path: &str, query: &Values, body: Option<&Value>) -> bool {
+    let Some(job) = body.and_then(Value::as_object) else { return false };
+    let word = |value: Option<&Value>| value.and_then(Value::as_str).unwrap_or_default().to_string();
+    let asked = format!("{} {}", word(job.get("type")), word(job.get("inputSettings").and_then(|s| s.get("type"))));
+    verb == "POST"
+        && path.is_empty()
+        && query.is_empty()
+        && job.keys().all(|key| key == "type" || key == "inputSettings")
+        && method.reads.iter().flatten().any(|read| *read == asked)
+}
+
+pub(crate) fn risk(method: &Method, verb: &str, path: &str, query: &Values, body: Option<&Value>) -> Risk {
+    if matches!(method.auth, Auth::Form { .. }) && form_read(method, verb, path, query, body) {
+        return Risk::Read;
+    }
     // Entries name paths below their base address, or whole paths on their other hosts.
     let path = match path.strip_prefix("https://") {
         Some(rest) => {
@@ -39,7 +67,7 @@ pub(crate) fn risk(method: &Method, verb: &str, path: &str) -> Risk {
     };
     match verb {
         "GET" | "HEAD" => match &method.reads {
-            Some(reads) if !listed(reads) => Risk::High,
+            Some(reads) if !path.is_some_and(|path| reading(reads, verb, path, query)) => Risk::High,
             _ => Risk::Read,
         },
         _ if listed(&method.writes) => Risk::Write,
@@ -167,7 +195,22 @@ pub(crate) fn request_tools(connection: &Connection, method: &Method, base: &Url
         }
     };
     let mut specs = Vec::new();
-    if !matches!(method.auth, Auth::Form { .. }) {
+    if matches!(method.auth, Auth::Form { .. }) {
+        if let Some(reads) = &method.reads {
+            let mut read = spec(
+                "read",
+                Risk::Read,
+                format!(
+                    "Read from {name}. The body is the job with only `type` and `inputSettings`. Only these \
+                     jobs, written as type and inputSettings.type, are available: {}. {reference}",
+                    reads.join(", ")
+                ),
+                Vec::new(),
+            );
+            read.input_schema = json!({ "type": "object", "properties": { "body": { "type": "object", "description": "The job." } }, "required": ["body"], "additionalProperties": false });
+            specs.push(read);
+        }
+    } else {
         let only = method
             .reads
             .as_ref()
@@ -192,6 +235,7 @@ pub(crate) fn request_tools(connection: &Connection, method: &Method, base: &Url
         ));
     }
     let verbs = match method.reads {
+        _ if matches!(method.auth, Auth::Form { .. }) => vec!["POST"],
         Some(_) => vec!["GET", "POST"],
         None => vec!["POST", "PUT", "PATCH", "DELETE"],
     };
@@ -297,20 +341,36 @@ mod tests {
         );
     }
 
+    fn of(method: &Method, verb: &str, path: &str) -> Risk {
+        risk(method, verb, path, &Values::new(), None)
+    }
+
+    #[test]
+    fn a_form_job_reads_only_when_it_is_a_listed_job_and_nothing_else() {
+        let mut method = custom("https://api.example.com", Auth::Form { field: "job".into(), credentials: Default::default() }, false);
+        method.reads = Some(vec!["get policyList".into()]);
+        let job = |body: Value| risk(&method, "POST", "", &Values::new(), Some(&body));
+        assert_eq!(job(json!({ "type": "get", "inputSettings": { "type": "policyList" } })), Risk::Read);
+        assert_eq!(job(json!({ "type": "update", "inputSettings": { "type": "policyList" } })), Risk::High);
+        assert_eq!(job(json!({ "type": "get", "inputSettings": { "type": "policy" } })), Risk::High);
+        let more = json!({ "type": "get", "inputSettings": { "type": "policyList" }, "onFinish": [] });
+        assert_eq!(job(more), Risk::High);
+    }
+
     #[test]
     fn only_reading_is_low_risk() {
         let mut method = custom("https://api.example.com", Auth::None, false);
-        assert_eq!(risk(&method, "GET", "/a"), Risk::Read);
-        assert_eq!(risk(&method, "HEAD", "/a"), Risk::Read);
-        assert_eq!(risk(&method, "get", "/a"), Risk::High);
-        assert_eq!(risk(&method, "POST", "/drafts"), Risk::High);
+        assert_eq!(of(&method, "GET", "/a"), Risk::Read);
+        assert_eq!(of(&method, "HEAD", "/a"), Risk::Read);
+        assert_eq!(of(&method, "get", "/a"), Risk::High);
+        assert_eq!(of(&method, "POST", "/drafts"), Risk::High);
         method.writes = vec!["POST /drafts".into()];
-        assert_eq!(risk(&method, "POST", "/drafts"), Risk::Write);
+        assert_eq!(of(&method, "POST", "/drafts"), Risk::Write);
         assert_eq!(
-            risk(&method, "POST", "https://api.example.com/drafts"),
+            of(&method, "POST", "https://api.example.com/drafts"),
             Risk::Write
         );
-        assert_eq!(risk(&method, "DELETE", "/drafts"), Risk::High);
+        assert_eq!(of(&method, "DELETE", "/drafts"), Risk::High);
         // A full address is judged by where it goes, not by how its path ends up looking.
         method.url = "https://api.example.com/v1".into();
         method.hosts = vec!["data.example.com".into()];
@@ -320,16 +380,16 @@ mod tests {
             ("https://api.example.com/drafts", Risk::High),
             ("https://data.example.com/v1/drafts", Risk::High),
         ] {
-            assert_eq!(risk(&method, "POST", full), class, "{full}");
+            assert_eq!(of(&method, "POST", full), class, "{full}");
         }
         method.url = "{site}/v1".into();
         assert_eq!(
-            risk(&method, "POST", "https://own.example.com/drafts"),
+            of(&method, "POST", "https://own.example.com/drafts"),
             Risk::High
         );
         // GET sends messages in some APIs.
         method.reads = Some(vec!["GET /getMe".into()]);
-        assert_eq!(risk(&method, "GET", "/getMe"), Risk::Read);
-        assert_eq!(risk(&method, "GET", "/sendMessage"), Risk::High);
+        assert_eq!(of(&method, "GET", "/getMe"), Risk::Read);
+        assert_eq!(of(&method, "GET", "/sendMessage"), Risk::High);
     }
 }

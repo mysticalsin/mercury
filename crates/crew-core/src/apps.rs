@@ -1,6 +1,8 @@
 //! The person's connected apps: who may use them, which tools are on, and the check right before a
 //! call. Vendors, sign-in and requests are in `app_directory`.
 
+mod levels;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::path::PathBuf;
@@ -21,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 use workspace_core::defense::scan_prompt_threats;
 
+pub use self::levels::Level;
 use crate::actions::{self, Act};
 use crate::entry::clip;
 use crate::model_run::screened;
@@ -32,6 +35,7 @@ pub static MODULE: Module = Module { name: "apps", tools: Some(tools), ..Module:
 const DISCONNECTED: &str = "This app was disconnected. Nothing more is taken from it.";
 pub(crate) const CHANGED: &str = "This tool changed since it was offered, so it was not run. Ask for it again to review it.";
 const GONE: &str = "This app is no longer available to this agent.";
+const BEYOND: &str = "The person has not let this agent do that in this app.";
 const UNKNOWN: &str = "The call was already sent, so its outcome is unknown. It may have taken effect. Check in \
     the app before doing it again.";
 /// How often a running program is checked against On-device only.
@@ -42,6 +46,12 @@ const WATCH: Duration = Duration::from_millis(500);
 struct Kept {
     #[serde(default)]
     agents: BTreeSet<String>,
+    /// How far each of them may go. One without an entry may do everything.
+    #[serde(default)]
+    levels: BTreeMap<String, Level>,
+    /// The account of its app the person chose for their agents.
+    #[serde(default)]
+    preferred: bool,
     #[serde(default)]
     off: BTreeSet<String>,
     /// As the server listed them last.
@@ -123,6 +133,47 @@ pub(crate) fn approval(tool: &Tool) -> String {
 fn bound(connection: &Connection) -> String {
     let whole = json!([connection.id, connection.place, connection.generation]).to_string();
     digest(&SHA256, whole.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether this is one of the tools that send a request to an app's API and may do anything with it.
+fn any_request(connection: &Connection, name: &str) -> bool {
+    matches!(connection.place, Place::App { .. }) && name.strip_prefix(&connection.handle) == Some("_change")
+}
+
+/// The level an agent needs before this tool is offered to it.
+fn needed(connection: &Connection, kept: &Kept, spec: &ToolSpec) -> Level {
+    let unsure = !kept.reviewed || state(kept, spec).is_some() || spec.description.trim().is_empty();
+    if unsure {
+        Level::All
+    } else if any_request(connection, &spec.name) {
+        // Some of what goes through it only sends. Each request is judged when it is made.
+        Level::Send
+    } else if let Some(kind) = spec.name.strip_prefix(&connection.handle).filter(|k| ["_read", "_write"].contains(k))
+    {
+        if kind == "_read" { Level::Read } else { Level::Change }
+    } else {
+        levels::tool(spec.risk, short(connection, &spec.name))
+    }
+}
+
+/// The level one call needs.
+fn needed_for(connection: &Connection, kept: &Kept, spec: &ToolSpec, input: &Value) -> Level {
+    let offered = needed(connection, kept, spec);
+    if offered == Level::Send && any_request(connection, &spec.name) { levels::request(input) } else { offered }
+}
+
+/// Whether the run came from a schedule, also when another agent handed the work on.
+fn scheduled(ctx: &Ctx, job: &Entry) -> Result<bool> {
+    if job.has("schedule") {
+        return Ok(true);
+    }
+    match job.text("parentJob") {
+        "" => Ok(false),
+        parent => match ctx.find(parent) {
+            Ok(parent) => scheduled(ctx, &parent),
+            Err(_) => Ok(false),
+        },
+    }
 }
 
 /// The name, with what tells it apart when the person has two of them.
@@ -358,8 +409,13 @@ impl Hub {
             _ => None,
         };
         let method = app.and_then(|(app, method)| self.apps.catalog().method(app, method).ok());
+        let twins: Vec<Connection> =
+            self.apps.list(&connection.owner).into_iter().filter(|c| c.name == connection.name).collect();
+        let first = twins.iter().find(|c| self.kept(&c.id).preferred).or(twins.first());
         json!({
             "id": connection.id, "name": connection.name, "kind": kind, "where": place,
+            "accounts": twins.len(), "isDefault": first.is_some_and(|c| c.id == connection.id),
+            "sendOnly": self.apps.send_only(connection),
             "app": app.map(|a| a.0), "account": connection.account, "status": connection.status,
             "error": connection.error, "checked": connection.checked, "connected": connection.connected,
             "blocked": !self.allowed_here(connection), "forbidden": self.permitted(connection).is_err(), "agents": self.kept(&connection.id).agents.len(),
@@ -419,9 +475,23 @@ impl Hub {
     }
 
     pub async fn add_server(&self, owner: &str, name: &str, url: &str, token: &str) -> Result<Value> {
+        self.add_server_with(owner, name, url, token, "", "").await
+    }
+
+    /// Also with a header of its own for the key, or with a client ID. Empty means neither.
+    pub async fn add_server_with(
+        &self,
+        owner: &str,
+        name: &str,
+        url: &str,
+        token: &str,
+        header: &str,
+        client_id: &str,
+    ) -> Result<Value> {
         Policy::current(Some(&self.root)).custom_server().map_err(forbidden)?;
-        let token = Some(token).filter(|t| !t.is_empty());
-        let started = self.apps.add_server(owner, name, url, token).await.map_err(refusal)?;
+        let [token, header, client_id] = [token, header, client_id].map(|v| Some(v).filter(|v| !v.is_empty()));
+        let added = self.apps.add_server_with(owner, name, url, token, header, client_id).await;
+        let started = added.map_err(refusal)?;
         self.started(owner, name.trim(), started).await
     }
 
@@ -500,7 +570,10 @@ impl Hub {
                     "undescribed": spec.description.trim().is_empty(), "pin": pin(spec)})
             })
             .collect();
-        Ok(json!({"connection": self.view(&connection), "tools": tools, "agents": kept.agents, "problem": problem}))
+        let levels: BTreeMap<&String, Level> =
+            kept.agents.iter().map(|a| (a, kept.levels.get(a).copied().unwrap_or_default())).collect();
+        Ok(json!({"connection": self.view(&connection), "tools": tools, "agents": kept.agents, "levels": levels,
+            "problem": problem}))
     }
 
     /// Switching a tool on also accepts its definition, the one with the pin the person was shown.
@@ -524,18 +597,43 @@ impl Hub {
         self.page(owner, id, None)
     }
 
-    /// The caller has checked that `agent` belongs to `owner`.
+    /// Switches an agent on for everything, or off. The caller has checked that `agent` belongs to
+    /// `owner`.
     pub fn set_agent(&self, owner: &str, id: &str, agent: &str, allowed: bool) -> Result<Value> {
+        self.set_level(owner, id, agent, allowed.then_some(Level::All))
+    }
+
+    /// How far `agent` may go, or `None` for not allowed.
+    pub fn set_level(&self, owner: &str, id: &str, agent: &str, level: Option<Level>) -> Result<Value> {
         let app = reached(&self.get(owner, id)?);
-        let outcome = if allowed { "An agent may use it" } else { "An agent may no longer use it" };
+        let outcome = level.map_or("An agent may no longer use it", Level::said);
         self.note(owner, "setting", &app, outcome);
-        self.change(id, |kept| {
-            if allowed {
+        self.change(id, |kept| match level {
+            Some(level) => {
                 kept.agents.insert(agent.into());
-            } else {
+                kept.levels.insert(agent.into(), level);
+            }
+            None => {
                 kept.agents.remove(agent);
+                kept.levels.remove(agent);
             }
         })?;
+        self.page(owner, id, None)
+    }
+
+    /// The account of its app that agents use unless the person names another.
+    pub fn make_default(&self, owner: &str, id: &str) -> Result<Value> {
+        let chosen = self.get(owner, id)?;
+        self.note(owner, "setting", &reached(&chosen), "Another account became the default");
+        let twins: Vec<String> =
+            self.apps.list(owner).into_iter().filter(|c| c.name == chosen.name).map(|c| c.id).collect();
+        let mut all = lock(&self.kept);
+        for twin in twins {
+            let preferred = twin == id;
+            all.entry(twin).or_default().preferred = preferred;
+        }
+        self.save(&all)?;
+        drop(all);
         self.page(owner, id, None)
     }
 
@@ -581,18 +679,24 @@ impl Hub {
             .filter(|(_, kept)| kept.agents.contains(agent))
             .map(|(id, kept)| (id.clone(), kept.clone()))
             .collect();
-        allowed
+        let mut usable: Vec<(Connection, Kept)> = allowed
             .into_iter()
             .filter_map(|(id, kept)| Some((self.apps.get(owner, &id).ok()?, kept)))
             .filter(|(c, _)| c.status != Status::NeedsSignIn && self.allowed_here(c))
-            .collect()
+            .collect();
+        // The chosen account of an app comes first, then the oldest.
+        usable.sort_by_key(|(c, kept)| (!kept.preferred, c.connected));
+        usable
     }
 
-    /// The check right before a call: connection, owner, agent and tool switch.
-    fn may(&self, owner: &str, agent: &str, id: &str, tool: &str) -> Result<()> {
+    /// The check right before a call: connection, owner, agent, tool switch and level.
+    fn may(&self, owner: &str, agent: &str, id: &str, tool: &str, input: &Value) -> Result<()> {
         let found = self.usable(owner, agent).into_iter().find(|(c, _)| c.id == id);
-        let on = found.is_some_and(|(_, kept)| !kept.off.contains(tool));
-        require(on, 403, GONE)
+        let (connection, kept) = found.ok_or_else(|| Error::new(403, GONE))?;
+        require(!kept.off.contains(tool), 403, GONE)?;
+        let spec = kept.tools.iter().find(|spec| spec.name == tool).ok_or_else(|| Error::new(403, GONE))?;
+        let level = kept.levels.get(agent).copied().unwrap_or_default();
+        require(needed_for(&connection, &kept, spec, input) <= level, 403, BEYOND)
     }
 }
 
@@ -639,20 +743,36 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
     }
     let mut found = Vec::new();
     let all = hub.apps.list(&ctx.actor);
-    for (connection, kept) in hub.usable(&ctx.actor, &agent.id) {
-        for spec in kept.tools.iter().filter(|spec| !kept.off.contains(&spec.name)) {
-            let changed = if state(&kept, spec) == Some("changed") { " (changed)" } else { "" };
-            let label = format!("{} · {}{changed}", titled(&connection, &all), short(&connection, &spec.name));
+    let unattended = scheduled(ctx, job)?;
+    let usable = hub.usable(&ctx.actor, &agent.id);
+    let mut seen_apps = BTreeSet::new();
+    for (connection, kept) in &usable {
+        let twins = usable.iter().filter(|(other, _)| other.name == connection.name).count() > 1;
+        let account = match (twins, seen_apps.insert(connection.name.clone())) {
+            (false, _) => String::new(),
+            (true, true) => format!("Use this {} account unless the person names another. ", connection.name),
+            (true, false) => format!("Another {} account. Use it only when the person names it. ", connection.name),
+        };
+        let level = kept.levels.get(&agent.id).copied().unwrap_or_default();
+        let offered = |spec: &&ToolSpec| {
+            !kept.off.contains(&spec.name)
+                && needed(connection, kept, spec) <= level
+                // Nobody is there to read what an unexplained tool is about to do.
+                && !(unattended && spec.description.trim().is_empty())
+        };
+        for spec in kept.tools.iter().filter(offered) {
+            let changed = if state(kept, spec) == Some("changed") { " (changed)" } else { "" };
+            let label = format!("{} · {}{changed}", titled(connection, &all), short(connection, &spec.name));
             let (id, name, seen) = (connection.id.clone(), spec.name.clone(), pin(spec));
-            let (held, level) = (bound(&connection), risk(&connection.place, &kept, spec));
+            let (held, danger) = (bound(connection), risk(&connection.place, kept, spec));
             let whose = held.clone();
-            let to = reached(&connection);
+            let to = reached(connection);
             let reach = to.clone();
-            let description = screened(&clip(&spec.description, 1000), &mut 0);
+            let description = format!("{account}{}", screened(&clip(&spec.description, 1000), &mut 0));
             let mut tool = Tool::new(
                 &spec.name,
                 &label,
-                level,
+                danger,
                 &description,
                 clean(&spec.input_schema),
                 move |ctx: ToolContext, input: Value| {
@@ -663,12 +783,18 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
                         bound: whose.clone(),
                         to: reach.clone(),
                     };
-                    run(ctx, target, level != Risk::Read, input)
+                    run(ctx, target, danger != Risk::Read, input)
                 },
             );
             tool.bound = held;
             tool.to = to;
-            tool.outward = level != Risk::Read;
+            tool.outward = danger != Risk::Read;
+            if level < Level::All && any_request(connection, &spec.name) {
+                // Refused before the person is asked about something that would not be done.
+                tool.barred = Some(Arc::new(move |input| {
+                    (levels::request(input) > level).then(|| BEYOND.to_string())
+                }));
+            }
             found.push(tool);
         }
     }
@@ -734,13 +860,13 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
     };
     let mut who = None;
     let call = async {
-        allowed(&ctx, &hub, &id, &name).await?;
+        allowed(&ctx, &hub, &id, &name, &input).await?;
         let now = hub.look(&ctx.actor, &id).await?;
         let same = now.iter().any(|spec| spec.name == name && pin(spec) == seen)
             && bound(&hub.get(&ctx.actor, &id)?) == whose;
         valid(same, CHANGED)?;
         // Reading the list took a while, so everything is checked once more.
-        allowed(&ctx, &hub, &id, &name).await?;
+        allowed(&ctx, &hub, &id, &name, &input).await?;
         who = Some(leaving(&ctx, &to, changes, &input).await?);
         sent.store(true, Ordering::Release);
         let reply = hub.apps.call(&ctx.actor, &id, &name, &input).await.map_err(|error| {
@@ -751,7 +877,7 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
                 other => refusal(other),
             }
         })?;
-        allowed(&ctx, &hub, &id, &name).await.map_err(lost)?;
+        allowed(&ctx, &hub, &id, &name, &input).await.map_err(lost)?;
         if reply.is_error {
             return Err(Error::new(502, reply.content));
         }
@@ -769,11 +895,11 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
     done
 }
 
-async fn allowed(ctx: &ToolContext, hub: &Arc<Hub>, id: &str, tool: &str) -> Result<()> {
-    let (hub, id, tool, agent) = (hub.clone(), id.to_string(), tool.to_string(), ctx.agent.clone());
+async fn allowed(ctx: &ToolContext, hub: &Arc<Hub>, id: &str, tool: &str, input: &Value) -> Result<()> {
+    let (hub, id, tool, agent, input) = (hub.clone(), id.to_string(), tool.to_string(), ctx.agent.clone(), input.clone());
     ctx.edit(move |ctx, job, scope| {
         require(own(ctx, &scope.agent, job) && scope.agent.id == agent, 403, GONE)?;
-        hub.may(&ctx.actor, &agent, &id, &tool)
+        hub.may(&ctx.actor, &agent, &id, &tool, &input)
     })
     .await
 }

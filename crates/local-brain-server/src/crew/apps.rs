@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use crew_core::apps::Hub;
+use crew_core::apps::{Hub, Level};
 use crew_core::{Error, require};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -27,6 +27,7 @@ pub fn routes() -> Router<CrewState> {
         .route("/api/connections/{id}/check", post(check))
         .route("/api/connections/{id}/tools", post(set_tool))
         .route("/api/connections/{id}/agents", post(set_agent))
+        .route("/api/connections/{id}/default", post(make_default))
         .route("/api/connections/{id}/disconnect", post(disconnect))
 }
 
@@ -76,10 +77,16 @@ struct Server {
     url: String,
     #[serde(default)]
     token: String,
+    /// The header the key travels in, when it is not the usual one.
+    #[serde(default)]
+    header: String,
+    #[serde(default, rename = "clientId")]
+    client_id: String,
 }
 
 async fn add_server(State(state): State<CrewState>, Body(p): Body<Server>) -> Reply {
-    done(hub(&state).await?.add_server(&state.actor, &p.name, &p.url, &p.token).await)
+    let hub = hub(&state).await?;
+    done(hub.add_server_with(&state.actor, &p.name, &p.url, &p.token, &p.header, &p.client_id).await)
 }
 
 #[derive(Deserialize)]
@@ -149,12 +156,14 @@ async fn set_tool(State(state): State<CrewState>, Path(id): Path<String>, Body(p
 struct Allow {
     workspace: String,
     agent: String,
-    allowed: bool,
+    /// Missing or null means not allowed.
+    #[serde(default)]
+    level: Option<Level>,
 }
 
 async fn set_agent(State(state): State<CrewState>, Path(id): Path<String>, Body(p): Body<Allow>) -> Reply {
     let hub = hub(&state).await?;
-    let (agent, allowed) = (p.agent.clone(), p.allowed);
+    let (agent, allowed) = (p.agent.clone(), p.level.is_some());
     // Switching an agent off works even after the agent is gone.
     if allowed {
         state
@@ -164,7 +173,12 @@ async fn set_agent(State(state): State<CrewState>, Path(id): Path<String>, Body(
             })
             .await?;
     }
-    state.run(move |s| hub.set_agent(&s.actor, &id, &p.agent, allowed).map(Json)).await
+    state.run(move |s| hub.set_level(&s.actor, &id, &p.agent, p.level).map(Json)).await
+}
+
+async fn make_default(State(state): State<CrewState>, Path(id): Path<String>) -> Reply {
+    let hub = hub(&state).await?;
+    state.run(move |s| hub.make_default(&s.actor, &id).map(Json)).await
 }
 
 async fn disconnect(State(state): State<CrewState>, Path(id): Path<String>) -> Reply {
