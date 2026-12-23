@@ -12,5 +12,5 @@ pub fn serve(mut arguments: impl Iterator<Item = OsString>) -> Result<(), String
         _ => return Err("mcp needs --vault and the folder with your notes.".into()),
     };
     let vault = WorkspaceVault::open_or_init(&folder, "Mercury").map_err(|error| error.to_string())?;
-    mcp_server::run_stdio_server(&vault).map_err(|error| error.to_string())
+    local_brain_server::shared_tools::run_stdio(&vault).map_err(|error| error.to_string())
 }

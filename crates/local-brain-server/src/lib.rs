@@ -20,6 +20,7 @@ mod policy_tests;
 pub mod reply;
 pub mod routes_gateway;
 mod search_model;
+pub mod shared_tools;
 #[cfg(test)]
 mod secret_tests;
 pub mod security;
@@ -66,6 +67,8 @@ pub struct AppState {
     pub voice: Arc<voice::Voice>,
     /// What else has to happen after a note was locked or unlocked.
     pub(crate) note_locks: Arc<OnceLock<NoteLocks>>,
+    /// The workspace whose Brain outside tools reach, once one is open.
+    pub(crate) company: Arc<OnceLock<shared_tools::Shared>>,
 }
 
 pub(crate) type NoteLocks = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
@@ -81,7 +84,13 @@ impl AppState {
             clock: Arc::new(Once::new()),
             voice: voice::Voice::open(voice_routes::folder()),
             note_locks: Arc::default(),
+            company: Arc::default(),
         }
+    }
+
+    /// Lets keys that cover the company Brain reach this workspace, as `actor`.
+    pub fn share_workspace(&self, store: Arc<crew_core::Store>, actor: &str) {
+        let _ = self.company.set(shared_tools::Shared::App(store, actor.into()));
     }
 
     pub(crate) fn note_locks_changed(&self) -> Result<(), String> {

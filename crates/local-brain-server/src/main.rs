@@ -13,7 +13,6 @@ use clap::{Parser, Subcommand};
 use crew_core::brain_mcp::BrainServer;
 use local_brain_server::crew::launch::{self, Mercury};
 use mcp_server::connect::{detect_clients, install_client_config};
-use mcp_server::run_stdio_server;
 use workspace_core::WorkspaceVault;
 
 #[derive(Parser)]
@@ -111,7 +110,7 @@ async fn main() -> launch::Outcome {
         Commands::Mcp => {
             // Never log to stdout in stdio MCP mode!
             let vault = open("Mercury")?;
-            run_stdio_server(&vault)?;
+            local_brain_server::shared_tools::run_stdio(&vault)?;
         }
         Commands::BrainMcp { db, user, workspace, shared_read_only: _ } => {
             let mut server = BrainServer::new(db, &workspace, &user).map_err(|error| error.message)?;

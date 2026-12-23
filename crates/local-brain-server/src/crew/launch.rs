@@ -208,6 +208,7 @@ impl Mercury {
             tracing::warn!("Runs that read locked notes could not be checked: {why}");
         }
         let _ = vault.note_locks.set(Box::new(tell));
+        vault.share_workspace(state.store.clone(), &state.actor);
         let providers = Providers::new({
             let vault = vault.clone();
             move || vault.opened_registry().map(|(open, registry)| (Some(vault_id(open.root())), registry))
