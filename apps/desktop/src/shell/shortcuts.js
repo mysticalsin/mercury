@@ -6,8 +6,14 @@ import {block,setting,toggle,open,change} from './settings-ui.js'
 const symbols={Control:'⌃',Alt:'⌥',Meta:'⌘',Shift:'⇧'}
 export const describeKey=key=>key.split('+').map(k=>symbols[k]||k).join(' ')
 const defaultKey='Alt+Space'
-/** Opens the quick-ask window of the Mac app. */
-export const askKey='Meta+Shift+Space'
+const defaultAsk='Meta+Shift+Space'
+/** Opens the quick-ask window of the Mac app, or nothing when it is switched off. */
+export const askKey=p=>p.askShortcut===false?null:p.askKey||defaultAsk
+const defaults={notchKey:defaultKey,askKey:defaultAsk}
+const names={notchKey:'Open the notch',askKey:'Ask Mercury'}
+// The first keeps the plain name it has in a browser, where it is the only one.
+const changeKey=key=>button('Change','key-change',key,'quiet',`data-focus="change-${key}"`+(key==='askKey'?' aria-label="Change the Ask Mercury shortcut"':''))
+const notWorking=key=>s.taken?.includes(key)?' <small class="danger">Not working: macOS or another app uses it.</small>':''
 function keyName(event){
   const key=event.code==='Space'?'Space':/^[a-z0-9]$/i.test(event.key)?event.key.toUpperCase():
     event.altKey && /^(Key[A-Z]|Digit[0-9])$/.test(event.code)?event.code.at(-1):''
@@ -23,23 +29,26 @@ export function shortcutSettings(){
   const key=describeKey(p.notchKey)
   return block('Shortcuts',
     setting('Keyboard shortcuts','Get around without a mouse.',open('View','shortcuts'))+
-    setting('Open the notch',p.notch?outside?'Works in every app.':'Works while this window has focus.':'Turn on the notch in Settings to use this shortcut.',
+    setting('Open the notch',p.notch?outside&&p.notchPlace!=='Window'?'Works in every app.':'Works while this window has focus.':'Turn on the notch in Settings to use this shortcut.',
       `<div class="flex key-settings">
-        <kbd>${h(key)}</kbd>${button('Change','key-change','','quiet','data-focus="change-key"')}
-        ${p.notchKey!==defaultKey?open('Use default','key-default'):''}
+        <kbd>${h(key)}</kbd>${notWorking(p.notchKey)}${changeKey('notchKey')}
+        ${p.notchKey!==defaultKey?open('Use default','key-default','notchKey'):''}
         ${toggle('notchShortcut','Notch shortcut')}</div>`)+
-    (outside?setting('Ask Mercury','Opens a small window over the app you are using.',`<kbd>${h(describeKey(askKey))}</kbd>`):
+    (outside?setting('Ask Mercury','Opens a small window over the app you are using.',`<div class="flex key-settings">
+        <kbd>${h(describeKey(p.askKey||defaultAsk))}</kbd>${notWorking(askKey(p))}${changeKey('askKey')}
+        ${p.askKey&&p.askKey!==defaultAsk?open('Use default','key-default','askKey'):''}
+        ${button('<i></i>','setting','personal|askShortcut|'+(p.askShortcut===false),'switch',`role="switch" data-focus="switch-askShortcut" aria-label="Ask Mercury shortcut" aria-checked="${p.askShortcut!==false}"`)}</div>`):
       setting('Talk to Mercury','Global shortcuts and voice control require the Mac app.',open('Mercury','go','settings/mercury',true))))
 }
-on('key-default',()=>change('personal',{notchKey:defaultKey}))
-on('key-change',()=>{
-  const previous=s.ws.personal.notchKey
+on('key-default',name=>change('personal',{[name]:defaults[name]}))
+on('key-change',name=>{
+  const previous=s.ws.personal[name]
   let next=''
-  const form=dialog('Open the notch',`<p class="dialog-hint">Hold Control, Option (Alt) or Command and press a letter, number or Space. Press Esc to cancel.</p>
+  const form=dialog(names[name],`<p class="dialog-hint">Hold Control, Option (Alt) or Command and press a letter, number or Space. Press Esc to cancel.</p>
     <div class="record-key" role="status" tabindex="0" autofocus>Press the new keys</div>
     <small>${outside?'Some keys belong to macOS or another app. Choose another combination if nothing appears.':'Some keys are reserved by your browser or system. Choose another combination if nothing appears. This shortcut only works in this window.'}</small>
     ${footer('Save shortcut')}`,{
-    submit:()=>next?change('personal',{notchKey:next},{notchKey:previous}):false
+    submit:()=>next?change('personal',{[name]:next},{[name]:previous}):false
   })
   const save=$('[type=submit]',form),display=$('.record-key',form)
   save.disabled=true
@@ -62,11 +71,11 @@ on('shortcuts',()=>{
   const keys=[
     ['Search or ask Mercury','⌘ K'],['Hire an agent','⌘ N'],['Mercury','⌘ 1'],['Specialists in sidebar order','⌘ 2 – 9'],
     ['Hide or show sidebar','⌘ \\'],['Settings','⌘ ,'],['Shortcuts','⌘ /'],
-    ...(outside?[['Ask Mercury from any app',describeKey(askKey)]]:[]),
-    ['Notch',p.notchShortcut&&p.notch?describeKey(p.notchKey):'Off'],
+    ...(outside?[['Ask Mercury from any app',askKey(p)?describeKey(askKey(p)):'Off',askKey(p)]]:[]),
+    ['Notch',p.notchShortcut&&p.notch?describeKey(p.notchKey):'Off',p.notchShortcut&&p.notch?p.notchKey:''],
     ['Send',p.send==='Enter'?'Enter':'⌘ Enter'],['New line','⇧ Enter'],['Confirm a focused proposal','⌘ Enter'],
     ['Decline a focused request','Esc'],['Conversation menu','⇧ F10'],['Close','Esc']
   ]
-  dialog('Keyboard shortcuts',`<div class="stack">${keys.map(([label,key])=>`<div class="line">${h(label)}<kbd>${h(key)}</kbd></div>`).join('')}</div>
+  dialog('Keyboard shortcuts',`<div class="stack">${keys.map(([label,key,system])=>`<div class="line">${h(label)}<span><kbd>${h(key)}</kbd>${notWorking(system)}</span></div>`).join('')}</div>
     <small>Use Ctrl for ⌘ outside macOS. Some shortcuts are reserved by browsers.</small>`,{form:false})
 })

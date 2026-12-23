@@ -14,7 +14,7 @@ interface Call {
 }
 
 const everything = ["dock", "notch", "ask", "menuBar", "shortcuts", "notifications", "permissions", "openAtLogin", "keepAwake",
-  "links", "reveal", "pickFolder", "browser", "confirm", "frontApp", "displays", "computerSound", "quit"];
+  "links", "reveal", "pickFolder", "browser", "confirm", "frontApp", "displays", "computerSound", "glass", "reopen", "quit"];
 
 export const { workspace, session } = structuredClone(fixture);
 export const entries = workspace.entries as Record<string, unknown>[];
@@ -51,6 +51,7 @@ function answer(path: string): unknown {
   if (path === "catalog")
     return { discoveryRules: [], agents: [], teams: [], skills: [], apps: [], areas: {}, kinds: [], faces: [] };
   if (path === "session") return session;
+  if (path === "diagnostics") return answers.diagnostics;
   if (path === "w/studio") return structuredClone(workspace);
   if (path === "w/studio/revision")
     return { workspace: workspace.revision, user: workspace.userRevision, archive: { state: "none" }, listener: 1 };
@@ -79,7 +80,7 @@ export async function change(update: () => void) {
 
 export async function open(view: "main" | "dock" | "notch" | "ask") {
   Object.defineProperty(window, "__MERCURY__", {
-    value: { view, platform: "macos", version: "0.1.0", inset: 78, abilities: view === "main" ? everything : ["links", "reveal", "displays"] },
+    value: { view, platform: "macos", version: "0.1.0", inset: 78, abilities: view === "main" ? everything : ["links", "reveal", "displays", "haptics"] },
   });
   Object.defineProperty(window, "__TAURI_INTERNALS__", {
     value: {
@@ -116,7 +117,8 @@ export async function open(view: "main" | "dock" | "notch" | "ask") {
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const path = url.replace("/api/", "");
     if (init?.method === "POST") {
-      actions.push({ path, body: JSON.parse(String(init.body)) });
+      // An upload is a form, not text.
+      actions.push({ path, body: init.body instanceof FormData ? {} : JSON.parse(String(init.body)) });
       return Response.json({ previous: {}, saved: {} });
     }
     const body = answer(path);

@@ -1,10 +1,13 @@
-import {s,lead,get,runs,waiting,draw,preference,needsAction,action} from './state.js'
+import {s,lead,get,runs,waiting,draw,preference,needsAction,action,mine} from './state.js'
 import {icon,face,mark} from './icons.js'
 import {$,on,fire,guard,h,ib,button,disabled,announce} from './ui.js'
 import {block,setting,open,toggle,range,choicesPref,change,muted} from './settings-ui.js'
 import {describeKey,matchesNotch} from './shortcuts.js'
 import {paused,quietNow,shouldNotify,dropInWindow} from './notifications.js'
-import {hasNotch,outside} from './native-host.js'
+import {hasNotch,outside,floats} from './native-host.js'
+import {requestCard} from './decisions.js'
+import {waitingToGo} from './computer.js'
+import {displayChoice} from './screens.js'
 import {testCard} from '../native.ts'
 
 function illustration(p){
@@ -26,10 +29,15 @@ export function notchSettings(){
       setting('At rest','Choose what to show when nothing is running.'+(outside?'':' Here the notch stays at the top of this window.'),choicesPref('rest','At rest',['Logo','Mercury']))+
       setting('On displays without a notch',`Keep the capsule visible at rest. Off, it appears only when there is activity${hotkey?' or you press '+hotkey+(outside?'':' in this window'):''}.`,toggle('showIdle','On displays without a notch'))+
       (outside?'':setting('Haptic feedback','Needs the Mac app and a trackpad.',muted('Unavailable'))))+
+    (outside?block('Where',setting('Position','Above other apps, or inside the Mercury window.',choicesPref('notchPlace','Notch position',[['Screen','Top of the screen'],['Window','In the window']]))+
+      (p.notchPlace==='Window'?'':setting('Display','If a chosen display is unplugged, the notch moves to the display with the Mercury window.',
+        displayChoice('notchDisplay','Notch display',[['','The one with the camera'],['window','With the Mercury window']]))+
+        setting('A capsule on every display','One on each other display too.',toggle('notchEvery','A capsule on every display')))):'')+
     block('Cards',setting('Cards in the notch','Open an activity card while this window is in the background.',
       `<div class="flex">${open('Send a test','notch-preview')}${toggle('dropCards','Cards in the notch')}</div>`),'while Mercury isn’t in front')+
-    block('Screen sharing',setting('Hide details','Hide the count, names and content in the notch before you share your screen. Mercury can’t detect screen sharing by itself.',toggle('discreet','Hide details')))
-  return block('',setting('Show the notch',`${outside?'At the top of your screen, above other apps':'Within this window'}. Hover${hotkey?' or press '+hotkey:''} to see activity. With the notch off, requests still appear in chat and on Canvas.`,toggle('notch','Show the notch')))+
+    block('Screen sharing',setting('Hide details',outside?'Mercury hides details by itself while your display is mirrored. macOS does not tell apps when a meeting app or a recorder captures the screen, so turn this on before you share that way.':
+      'Hide the count, names and content in the notch before you share your screen. Mercury can’t detect screen sharing by itself.',toggle('discreet','Hide details')))
+  return block('',setting('Show the notch',`${outside&&p.notchPlace!=='Window'?'At the top of your screen, above other apps':'Within this window'}. Hover${hotkey?' or press '+hotkey:''} to see activity. With the notch off, requests still appear in chat and on Canvas.`,toggle('notch','Show the notch')))+
     `<fieldset class="notch-adjust" aria-label="Notch options" ${disabled(!p.notch)}>${settings}</fieldset>`
 }
 on('reset-notch',()=>change('personal',{notchWidth:100,notchHeight:100}))
@@ -39,6 +47,8 @@ document.addEventListener('input',event=>{
     $('.notch-previews')?.style.setProperty(key.endsWith('Width')?'--width':'--height',event.target.value/100)
 })
 
+/** This window draws the notch: it is the notch window, or the notch is kept inside the workspace. */
+const here=()=>hasNotch||(outside&&!floats&&s.ws?.personal.notchPlace==='Window')
 let hover, temporary=null, hideAt, returnFocus, showDismissed=false, expiry
 function clearCard(){
   clearTimeout(hideAt)
@@ -58,7 +68,7 @@ function showCard(job){
 }
 on('notch-preview',()=>{
   // Another window draws the notch.
-  if(!hasNotch)return testCard()
+  if(!here())return testCard()
   showCard('preview')
   s.notch=false
   draw()
@@ -102,6 +112,24 @@ function card(job,automatic=false,restore=false){
     ${button(label,'notch-review',preview?'preview':job.id,'btn')}
     ${option}</div>`
 }
+/** The cards that can be answered right here. The others open their chat. */
+const answerable=j=>j.kind==='job'&&j.status==='waiting'&&['approval','room'].includes(j.wait)&&needsAction(j)&&
+  j.roomRequest?.operation!=='delete'&&j.proposal?.tool!=='forget'
+function entry(job){
+  if(!answerable(job))return card(job)+(job.kind==='job'?waitingToGo(job):'')
+  return `<div class="notch-row">${face(get(job.agent),24)}<strong class="fill">${h(job.agentName)}</strong>
+    ${button('Open chat','notch-review',job.id,'quiet')}
+    ${dismissible(job)?button('Dismiss','notch-dismiss',job.id+'|'+job.version,'quiet','title="Hide from the notch and leave in Needs you"'):''}</div>
+    ${requestCard(job).replace(' aria-keyshortcuts="Escape"','')}`
+}
+// Only a yes or a no is given here. Everything else that a card offers needs the room of the chat.
+document.addEventListener('click',event=>{
+  const el=event.target.closest?.('.notch .request [data-cmd]')
+  if(!el||['approve','approve-chat','approve-always','deny'].includes(el.dataset.cmd))return
+  event.preventDefault()
+  event.stopPropagation()
+  guard(fire)('notch-review',el.closest('[data-decision]').dataset.decision.split('|')[0])
+},true)
 on('notch-dismissed',()=>{
   showDismissed=!showDismissed
   draw()
@@ -128,14 +156,17 @@ function dismissedList(removed){
 // The short, collapsed completion and the longer, expanded review list have
 // separate lifetimes. Compute both on load so restarting never replays a result.
 const duration=(job,line=false)=>job.status==='failed'?(line?10000:60000):(line?3000:12000)
+const counted=(n,word)=>n+' '+word+(n===1?'':'s')
+/** One face for each agent at work, three at most. */
+const atWork=work=>[...new Set(work.map(j=>j.agent))]
+// An agent's own tool call is recorded as a step of the kind "Tool", with its name as the words.
+const used=step=>step.tool==='Tool'?step.text:step.tool
 function restingLabel(pending,work,recent){
-  if(pending.length)return String(pending.length)
+  if(pending.length)return `<span class="notch-line">${pending.length} waiting</span>`
   if(work.length){
-    const j=work[0],steps=j.steps.filter(step=>step.tool)
-    if(steps.length){
-      const n=steps.length
-      return `<span class="clip notch-line">${h(steps.at(-1).tool)} · ${n} ${n===1?'step':'steps'}</span>`
-    }
+    const agents=atWork(work),steps=work.flatMap(j=>j.steps.filter(step=>step.tool))
+    if(agents.length>1)return `<span class="clip notch-line">${agents.length} agents · ${counted(steps.length,'step')}</span>`
+    if(steps.length)return `<span class="clip notch-line">${h(used(steps.at(-1)))} · ${counted(steps.length,'step')}</span>`
   }else if(recent){
     const message=recent.status==='failed'?recent.result:recent.status
     return `<span class="clip notch-line">${h(recent.agentName)} · ${h(message.slice(0,100))}</span>`
@@ -145,7 +176,7 @@ function restingLabel(pending,work,recent){
 export function notch(){
   clearTimeout(expiry)
   const p=s.ws.personal
-  if(!p.notch||!hasNotch){clearCard();return ''}
+  if(!p.notch||!here()){clearCard();return ''}
   const removed=[], pending=[]
   const hiddenIDs=new Set(s.ws.notch.dismissed)
   for(const item of waiting())(hiddenIDs.has(item.id)?removed:pending).push(item)
@@ -169,16 +200,23 @@ export function notch(){
     else temporary=latest
   }
   if(!s.notch&&!temporary&&!p.showIdle&&(!visible.length||paused()))return ''
-  const compact=p.discreet||paused()
+  const mirrored=!!s.presenting?.mirrored
+  const compact=p.discreet||paused()||mirrored
   const resting=p.rest==='Mercury'?face(lead(),17):mark(16)
   const first=pending[0]||live[0]||summary
-  const hidden=p.discreet?'Details are hidden':paused()?'Notifications paused':''
+  const hidden=mirrored?'Your screen is being shared, so this only says that '+(work.length?'work is going on.':'nothing is running.'):
+    p.discreet?'Details are hidden':paused()?'Notifications paused':''
+  const left=removed.length?`<div class="line notch-left"><p>${removed.length===1?'1 thing still needs you.':removed.length+' things still need you.'}</p>
+    ${button('Open','go','canvas','btn')}</div>`:'<p>No current activity</p>'
+  // Work that was approved and has not happened yet keeps its Undo, even when live work is not shown.
+  const held=jobs.filter(j=>j.sendAt&&mine(j)&&!visible.includes(j)).map(waitingToGo).join('')
   const content=hidden?`<p>${hidden}</p>`:
-    (visible.length?visible.map(j=>card(j)).join(''):removed.length?'':'<p>No current activity</p>')+dismissedList(removed)
+    (visible.length?visible.map(entry).join(''):left)+held+dismissedList(removed)
   const drop=!s.notch && temporary && (temporary==='preview'||!compact)
   const label=compact?(work.length?'Working':icon('Ellipsis',18)):restingLabel(pending,live,summary)
   return `<div class="notch ${s.notch||drop?'open':''}" style="--nw:${284*p.notchWidth/100}px;--nh:${33*p.notchHeight/100}px">
-    ${button(`${first&&!compact?face(get(first.agent||first.lead),18):resting}<span class="fill"></span>${label}`,'notch','','notch-trigger',`aria-label="Agent activity" aria-expanded="${s.notch}" ${p.notchShortcut?'aria-keyshortcuts="'+h(p.notchKey)+'"':''} ${!compact&&pending.length?'aria-description="'+pending.length+' waiting"':''}`)}
+    ${button(`${!compact&&!pending.length&&atWork(live).length>1?atWork(live).slice(0,3).map(id=>face(get(id),18)).join(''):
+      first&&!compact?face(get(first.agent||first.lead),18):resting}<span class="fill"></span>${label}`,'notch','','notch-trigger',`aria-label="Agent activity" aria-expanded="${s.notch}" ${p.notchShortcut?'aria-keyshortcuts="'+h(p.notchKey)+'"':''} ${!compact&&pending.length?'aria-description="'+pending.length+' waiting"':''}`)}
     ${s.notch?`<div class="notch-content" data-scroll="notch">${content}<div class="line">${button('Canvas','go','canvas','quiet')}${button('Notch settings','go','settings/notch','quiet')}</div></div>`:
       drop?`<div class="notch-content" role="status">${card(temporary,true)}</div>`:''}</div>`
 }
@@ -193,7 +231,7 @@ on('notch',()=>{
   ;(back||$('.notch-trigger'))?.focus({preventScroll:true})
 })
 document.addEventListener('keydown',e=>{
-  if(e.defaultPrevented||$('#dialog[open]')||!hasNotch||!s.ws?.personal.notch)return
+  if(e.defaultPrevented||$('#dialog[open]')||!here()||!s.ws?.personal.notch)return
   if(matchesNotch(e,s.ws.personal)||(e.key==='Escape'&&s.notch)){
     e.preventDefault()
     guard(fire)('notch')
@@ -219,7 +257,10 @@ document.addEventListener('pointerdown',e=>{
 })
 document.addEventListener('job-state',e=>{
   const j=e.detail,p=s.ws.personal
-  if(!hasNotch||!p.notch)return
+  if(!here()||!p.notch)return
+  // While the screen is on show, only what needs a yes comes down.
+  const needsYes=j.status==='waiting'&&['approval','room','draft'].includes(j.wait)
+  if((s.presenting?.mirrored||s.presenting?.fullScreen)&&!needsYes)return
   // Above other apps a card is as loud as a banner, so it keeps the same quiet hours.
-  if(!(outside?s.front||quietNow(p):document.hasFocus())&&dropInWindow(j)&&shouldNotify(j))showCard(j)
+  if(!(floats?s.front||quietNow(p):document.hasFocus())&&dropInWindow(j)&&shouldNotify(j))showCard(j)
 })

@@ -46,7 +46,7 @@
         "dots": true,
         "transient": true,
         "setup": true,
-        "quitWarning": true
+        "glass": true, "askShortcut": true, "askKey": "Meta+Shift+Space", "notchPlace": "Screen", "dockPlace": "Screen", "notchDisplay": "", "dockDisplay": "", "notchEvery": false, "quitWarning": true
       },
       "revision": 2,
       "instance": "instance"

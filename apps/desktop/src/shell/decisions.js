@@ -236,7 +236,8 @@ document.addEventListener('keydown',e=>{
   if(!card)return
   const redirect=$('.new-request',card)
   let target
-  if(e.key==='Escape')target=redirect?'cancel-redirect':'deny'
+  // In the notch, Escape closes the notch and leaves the request waiting.
+  if(e.key==='Escape')target=redirect?'cancel-redirect':card.closest('.notch')?'':'deny'
   if(e.key==='Enter'&&redirect&&e.target.matches('input'))target='send-redirect'
   if(e.key==='Enter'&&!redirect&&(e.ctrlKey||e.metaKey)){
     target=$('[data-cmd="show-request"]:not([hidden])',card)?'show-request':'approve'
