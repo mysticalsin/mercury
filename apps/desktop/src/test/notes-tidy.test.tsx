@@ -326,3 +326,77 @@ describe("saving over a newer text of a locked note", () => {
     await waitFor(() => expect(sent("POST /api/notes/a/locked")).toHaveLength(2));
   });
 });
+
+/** Opens the locked note "a", whose text on disk the caller can change afterwards. */
+async function openLocked(disk: { body: string; version: number }) {
+  const locked = note("a", { locked: true, body: "[Locked Note]" });
+  const answer = globalThis.fetch;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const reply = await answer(input, init);
+    if (String(input) === "/api/notes/a/unlock") return new Response(JSON.stringify({ note: { ...locked, title: "Secret", ...disk } }));
+    if (String(input) === "/api/notes/a/locked") return new Response(JSON.stringify({ error: "This note changed." }), { status: 409 });
+    return reply;
+  });
+  studio([locked]);
+  fireEvent.click(screen.getByTestId("lb-unlock-note-btn"));
+  type(screen.getByPlaceholderText(/Passphrase/), "open sesame");
+  click("Unlock");
+  return screen.findByPlaceholderText(/Write here/);
+}
+
+describe("discarding", () => {
+  it("shows the newer text of a locked note after a clash", async () => {
+    const disk = { body: "first", version: 1 };
+    const page = await openLocked(disk);
+    type(page, "mine");
+    Object.assign(disk, { body: "theirs", version: 2 });
+    click("Save");
+    fireEvent.click(await screen.findByRole("button", { name: "Discard mine" }));
+    click("Yes, discard it");
+    await waitFor(() => expect(screen.getByPlaceholderText(/Write here/)).toHaveValue("theirs"));
+    expect(screen.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument();
+  });
+
+  it("asks before typed text is dropped, and Escape or Keep leaves it", () => {
+    studio([note("a")]);
+    const page = () => screen.getByPlaceholderText(/Write here/);
+    type(page(), "words I typed");
+    click("Discard");
+    expect(page()).toHaveValue("words I typed");
+    expect(screen.getByRole("button", { name: "Keep my note" })).toHaveFocus();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Keep my note" }), { key: "Escape" });
+    expect(screen.queryByRole("button", { name: "Keep my note" })).not.toBeInTheDocument();
+    click("Discard");
+    click("Keep my note");
+    expect(screen.getByRole("button", { name: "Discard" })).toHaveFocus();
+    expect(page()).toHaveValue("words I typed");
+    click("Discard");
+    click("Yes, discard it");
+    expect(page()).toHaveValue("text");
+  });
+
+  it("does not ask when no text was typed", () => {
+    studio([note("a")]);
+    click(/^New$/);
+    click("Discard");
+    expect(screen.queryByRole("button", { name: "Keep my note" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument();
+  });
+});
+
+describe("removing a smart folder", () => {
+  // WebKit does not focus a clicked button, so nothing here may wait for it to lose focus.
+  it("is called off by a press anywhere else or by Escape", () => {
+    studio([note("a")], [folder({ name: "Old one" })]);
+    const armed = () => screen.queryByRole("button", { name: "Confirm removing the smart folder Old one" });
+    click("Remove the smart folder Old one");
+    fireEvent.pointerDown(armed()!);
+    expect(armed()).toBeInTheDocument();
+    fireEvent.pointerDown(document.body);
+    expect(armed()).not.toBeInTheDocument();
+    click("Remove the smart folder Old one");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(armed()).not.toBeInTheDocument();
+    expect(calls.map((c) => c.at)).not.toContain("DELETE /api/smart-folders/sf");
+  });
+});

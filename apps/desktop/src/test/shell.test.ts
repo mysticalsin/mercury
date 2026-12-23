@@ -547,3 +547,19 @@ it("stops repeating animations when motion is reduced", async () => {
   const css = (await import("../shell/style.css?raw")).default;
   expect(css).toMatch(/prefers-reduced-motion:reduce\)[^}]*animation-iteration-count:1!important/);
 });
+
+// WebKit, which the Mac app runs on, does not focus a button that is clicked with the mouse.
+it("gives a clicked button the focus, so dialogs and questions can return to it", async () => {
+  // @ts-ignore The shell is plain JavaScript.
+  const ui = await import("../shell/ui.js");
+  const button = document.body.appendChild(document.createElement("button"));
+  button.textContent = "Open probe";
+  fireEvent.click(button);
+  expect(button).not.toHaveFocus();
+  fireEvent.click(button, { detail: 1 });
+  expect(button).toHaveFocus();
+  ui.dialog("Probe", "<p>Body</p>", { form: false });
+  ui.dismiss();
+  expect(button).toHaveFocus();
+  button.remove();
+});

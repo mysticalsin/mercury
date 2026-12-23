@@ -332,6 +332,24 @@ export function NotesStudio({
   const [showMentions, setShowMentions] = useState(false);
   const [armedDelete, setArmedDelete] = useState(false);
   const [armedFolder, setArmedFolder] = useState<string | null>(null);
+  const armedButton = useRef<HTMLButtonElement | null>(null);
+  // A press anywhere else or Escape calls the removal off. A blur would not: WebKit never focused the button.
+  useEffect(() => {
+    if (!armedFolder) return;
+    const off = (event: Event) => {
+      if (event instanceof KeyboardEvent ? event.key === "Escape" : !armedButton.current?.contains(event.target as Node))
+        setArmedFolder(null);
+    };
+    document.addEventListener("pointerdown", off);
+    document.addEventListener("keydown", off);
+    return () => {
+      document.removeEventListener("pointerdown", off);
+      document.removeEventListener("keydown", off);
+    };
+  }, [armedFolder]);
+  // The note whose typed text the person is about to discard, and the button that asked.
+  const [askDiscard, setAskDiscard] = useState<string | null>(null);
+  const discarder = useRef<HTMLElement | null>(null);
 
   // Locked notes
   const [lockModalMode, setLockModalMode] = useState<"lock" | "unlock" | null>(null);
@@ -504,12 +522,36 @@ export function NotesStudio({
     }
   };
 
-  const discard = () => {
+  const discard = async () => {
+    setAskDiscard(null);
+    // The opened text of a locked note is a copy. When the file has moved on, it is read again.
+    if (sealed && opened && (conflict === draftKey || rawActive!.version !== opened.note.version)) {
+      try {
+        const res = await client.unlockNote(opened.note.id, opened.passphrase);
+        reopen(opened.note.id, res.note);
+      } catch (ex) {
+        // The old copy must not pass for the newer text, so the note is shown locked.
+        forget(opened.note.id);
+        say(ex instanceof Error ? ex.message : "Could not read the newer text. Unlock the note again.");
+      }
+    }
     drafts.delete(draftKey);
     setConflict(null);
     setAskOver(null);
     setIsNew(false);
     redraw();
+  };
+
+  const askToDiscard = (from: HTMLElement) => {
+    const before = isNew || !active ? blank : saved(active);
+    const typed = (["title", "body", "tagsText", "department"] as const).some((part) => form[part] !== before[part]);
+    if (!typed) return void discard();
+    discarder.current = from;
+    setAskDiscard(draftKey);
+  };
+  const keepTyped = () => {
+    setAskDiscard(null);
+    discarder.current?.focus();
   };
 
   const createFolder = async () => {
@@ -809,6 +851,7 @@ export function NotesStudio({
               <button
                 type="button"
                 className={`btn sm ${armedFolder === sf.id ? "danger" : "ghost icon-only"}`}
+                ref={armedFolder === sf.id ? armedButton : undefined}
                 onClick={() => (armedFolder === sf.id ? void removeSmartFolder(sf.id, sf.name) : setArmedFolder(sf.id))}
                 onBlur={() => setArmedFolder(null)}
                 title="Remove this smart folder"
@@ -1014,7 +1057,7 @@ export function NotesStudio({
                   </button>
               )}
               {isNew || unsaved ? (
-                <button type="button" className="btn ghost sm" onClick={discard}>
+                <button type="button" className="btn ghost sm" onClick={(e) => askToDiscard(e.currentTarget)}>
                   Discard
                 </button>
               ) : null}
@@ -1067,7 +1110,22 @@ export function NotesStudio({
               ) : null}
             </div>
 
-            {conflict === draftKey && unsaved ? (
+            {askDiscard === draftKey && unsaved ? (
+              <div
+                className="item-row"
+                role="alert"
+                style={{ gap: 8, flexWrap: "wrap", flexShrink: 0 }}
+                onKeyDown={(e) => e.key === "Escape" && keepTyped()}
+              >
+                <span style={{ flex: "1 1 200px" }}>Discard what you typed? It will be lost for good.</span>
+                <button type="button" className="btn sm danger" onClick={() => void discard()}>
+                  Yes, discard it
+                </button>
+                <button type="button" className="btn sm ghost" autoFocus onClick={keepTyped}>
+                  Keep my note
+                </button>
+              </div>
+            ) : conflict === draftKey && unsaved ? (
               <div className="item-row" role="alert" style={{ gap: 8, flexWrap: "wrap", flexShrink: 0 }}>
                 <span style={{ flex: "1 1 200px" }}>
                   {sealed && askOver
@@ -1088,7 +1146,7 @@ export function NotesStudio({
                     <button type="button" className="btn sm pousse" autoFocus={askOver === false} disabled={saving} onClick={() => (sealed ? setAskOver(true) : void save(active?.version))}>
                       Save mine over it
                     </button>
-                    <button type="button" className="btn sm ghost" onClick={discard}>
+                    <button type="button" className="btn sm ghost" onClick={(e) => askToDiscard(e.currentTarget)}>
                       Discard mine
                     </button>
                   </Fragment>
