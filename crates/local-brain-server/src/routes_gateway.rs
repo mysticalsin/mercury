@@ -156,7 +156,7 @@ async fn set_privacy(State(app): App, Json(settings): Json<PrivacySettings>) -> 
 // ---- Other servers with tools ----
 
 async fn custom_mcp(State(app): App) -> Answer {
-    app.work(|v| Ok(Json(json!({ "servers": list_custom_mcp_servers(v.root()) })))).await
+    app.work(|v| Ok(Json(json!({ "servers": list_custom_mcp_servers(v.root())? })))).await
 }
 
 async fn add_custom_mcp(State(app): App, Json(req): Json<AddCustomMcpRequest>) -> Reply {
