@@ -67,7 +67,7 @@ fn to_public(s: &StoredMcpServer) -> PublicMcpServer {
         url: shown(&s.url),
         has_token: s.bearer_token.as_deref().is_some_and(|t| !t.is_empty()),
         tools: s.tools.clone(),
-        status: s.status.clone(),
+        status: without_query(s.status.clone(), &s.url),
         last_probed_at: s.last_probed_at.clone(),
     }
 }
@@ -88,12 +88,12 @@ fn shown(url: &str) -> String {
     }
 }
 
-/// An error may quote the address, and its query may be a token.
+/// An error may quote the address or a part of its query, which may be a token.
 fn without_query(message: String, url: &str) -> String {
-    match url.split_once('?') {
-        Some((_, query)) if !query.is_empty() => message.replace(query, "***"),
-        _ => message,
-    }
+    let Some((_, query)) = url.split_once('?').filter(|(_, query)| !query.is_empty()) else { return message };
+    // Short values are words such as `true`, not tokens.
+    let values = query.split('&').filter_map(|pair| pair.split_once('=')).map(|(_, value)| value);
+    values.filter(|value| value.len() >= 8).fold(message.replace(query, "***"), |text, value| text.replace(value, "***"))
 }
 
 fn alone() -> MutexGuard<'static, ()> {
@@ -124,8 +124,9 @@ fn hide_queries(vault_root: &Path) -> Result<Vec<StoredMcpServer>, String> {
         if server.url_sealed.is_none() && server.url.contains('?') && !server.url.ends_with(HIDDEN) {
             let Ok(sealed) = seal_url(vault_root, &server.id, &server.url) else { continue };
             server.url_sealed = sealed;
-            server.url = shown(&server.url);
+            // Cleaned while the address still has its query.
             server.status = without_query(std::mem::take(&mut server.status), &server.url);
+            server.url = shown(&server.url);
             changed = true;
         }
     }
@@ -232,7 +233,9 @@ pub async fn invoke_custom_mcp_tool(
     };
     let token = server.bearer_token.as_deref().filter(|s| !s.is_empty()).map(open).transpose()?;
     let url = match server.url_sealed.as_deref() {
-        Some(sealed) => open(sealed)?,
+        Some(sealed) => Some(open(sealed)?).filter(|url| crate::keychain::same_origin(url, &server.url)).ok_or_else(
+            || format!("The address of {} was changed outside Mercury. Remove it and add it again.", server.name),
+        )?,
         None => server.url.clone(),
     };
     let client = connect(&url, token.as_deref()).await.map_err(|e| without_query(e, &url))?;

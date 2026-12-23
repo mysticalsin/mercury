@@ -174,7 +174,7 @@ async fn signing_in_keeps_the_token_sealed() {
     assert!(!fs::read_to_string(config_path(&root)).unwrap().contains("0123456789abcdef"));
 
     // A vault copied to another computer has the file but not the key.
-    let mut config = load(&root).unwrap();
+    let mut config = load(&root).unwrap().unwrap();
     config.token = "keychain:enterprise_pat_gone".into();
     save(&root, &config).unwrap();
     let status = load_enterprise_status(&root);

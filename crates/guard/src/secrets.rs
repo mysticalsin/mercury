@@ -89,16 +89,23 @@ fn machine_key(home: &Path) -> Result<String, String> {
     read_key(&path)?.ok_or_else(|| "The key file disappeared while it was made".into())
 }
 
-/// Takes the key of an earlier version out of the vault. The original goes only after the copy
-/// was read back.
-fn move_vault_key(home: &Path, vault_root: &Path) {
-    let old = vault_root.join(VAULT_KEY_REL);
-    let Ok(Some(key)) = read_key(&old) else { return };
+/// Copies the key of an earlier version out of the vault. The original stays: a computer that
+/// shares the vault and runs that version would be locked out without it, and only the person
+/// knows when there is none left. `vault_key_left` lets the app say so.
+fn copy_vault_key(home: &Path, vault_root: &Path) {
+    let Ok(Some(key)) = read_key(&vault_root.join(VAULT_KEY_REL)) else { return };
     let name: String = digest(&SHA256, key.as_bytes()).as_ref()[..8].iter().map(|b| format!("{b:02x}")).collect();
-    let new = home.join(MOVED_KEYS).join(format!("{name}.key"));
-    if create_key(&new, &key).is_ok() && matches!(read_key(&new), Ok(Some(copy)) if copy == key) {
-        let _ = fs::remove_file(old);
+    let copy = home.join(MOVED_KEYS).join(format!("{name}.key"));
+    if !copy.exists()
+        && let Err(why) = create_key(&copy, &key)
+    {
+        tracing::warn!("The key file in the vault could not be copied to this computer: {why}");
     }
+}
+
+/// Whether the vault still holds the key file of an earlier version.
+pub fn vault_key_left(vault_root: &Path) -> bool {
+    vault_root.join(VAULT_KEY_REL).exists()
 }
 
 fn seal_in_file(home: &Path, vault_root: &Path, secret: &str) -> Result<String, String> {
@@ -106,12 +113,12 @@ fn seal_in_file(home: &Path, vault_root: &Path, secret: &str) -> Result<String, 
     SAID.call_once(|| {
         tracing::warn!("The system Keychain is not used. Secrets are encrypted with a key file on this computer.");
     });
-    move_vault_key(home, vault_root);
+    copy_vault_key(home, vault_root);
     encrypt_note_body(secret, &machine_key(home)?)
 }
 
 fn open_from_file(home: &Path, vault_root: &Path, stored: &str) -> Result<String, String> {
-    move_vault_key(home, vault_root);
+    copy_vault_key(home, vault_root);
     let moved = fs::read_dir(home.join(MOVED_KEYS)).into_iter().flatten().flatten().map(|entry| entry.path());
     let places = [home.join(MACHINE_KEY)]
         .into_iter()
@@ -145,8 +152,22 @@ pub fn seal_secret(vault_root: &Path, account: &str, secret: &str) -> Result<Str
     seal_in_file(&workspace_core::state::base_dir(), vault_root, secret)
 }
 
-/// Opens a sealed secret token from macOS Keychain, AES-256-GCM blob, or legacy plaintext.
+/// Whether `stored` is a Keychain reference or ciphertext, and not text typed into a file.
+pub fn is_sealed(stored: &str) -> bool {
+    stored.starts_with("rain-lock-v1:") || (cfg!(target_os = "macos") && stored.starts_with("keychain:"))
+}
+
+/// Opens a sealed secret token from macOS Keychain, AES-256-GCM blob, or legacy plaintext. One
+/// that was sealed for a server is refused: only `open_bound` checks where it goes.
 pub fn open_secret(vault_root: &Path, stored: &str) -> Result<String, String> {
+    let secret = open_stored(vault_root, stored)?;
+    if secret.starts_with(BOUND) {
+        return Err("This saved secret belongs to one server and cannot be used here. Enter it again.".into());
+    }
+    Ok(secret)
+}
+
+fn open_stored(vault_root: &Path, stored: &str) -> Result<String, String> {
     #[cfg(target_os = "macos")]
     if let Some(account) = stored.strip_prefix("keychain:") {
         if !keychain_on() {
@@ -165,6 +186,11 @@ pub fn open_secret(vault_root: &Path, stored: &str) -> Result<String, String> {
 fn origin(address: &str) -> Option<String> {
     let origin = url::Url::parse(address).ok()?.origin();
     origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
+/// Whether both are web addresses of the same server.
+pub fn same_origin(a: &str, b: &str) -> bool {
+    origin(a).is_some_and(|a| origin(b) == Some(a))
 }
 
 /// Seals a secret for the server at `address`. `open_bound` gives it out for no other.
@@ -192,7 +218,10 @@ impl std::fmt::Display for OpenError {
 /// Opens a secret to send it to `address`. A secret saved before addresses were recorded is
 /// given out only for the built-in addresses in `known`.
 pub fn open_bound(vault_root: &Path, stored: &str, address: &str, known: &[&str]) -> Result<String, OpenError> {
-    let secret = open_secret(vault_root, stored).map_err(OpenError::Unreadable)?;
+    let secret = open_stored(vault_root, stored).map_err(OpenError::Unreadable)?;
+    if secret.starts_with(BOUND) && !is_sealed(stored) {
+        return Err(OpenError::OtherAddress("This entry was written into the file by hand. Enter the key again.".into()));
+    }
     let asked = origin(address);
     let shown = asked.clone().unwrap_or_else(|| "this address".into());
     match secret.strip_prefix(BOUND).and_then(|rest| rest.split_once('\n')) {
@@ -291,9 +320,10 @@ mod tests {
         assert_eq!(open_from_file(home.path(), vault.path(), &sealed).unwrap(), "secret");
     }
 
-    /// Secrets sealed by an earlier version still open, also after the vault is moved.
+    /// Secrets sealed by an earlier version still open, also after the vault is moved. The key
+    /// stays for computers that share the vault and still run that version.
     #[test]
-    fn an_old_key_moves_out_of_the_vault() {
+    fn an_old_key_is_copied_out_of_the_vault() {
         let (home, vault, elsewhere) = (tempdir().unwrap(), tempdir().unwrap(), tempdir().unwrap());
         let old_key = B64.encode([7u8; 32]);
         fs::create_dir_all(vault.path().join(".rain")).unwrap();
@@ -302,7 +332,7 @@ mod tests {
         seal_in_file(home.path(), elsewhere.path(), "a newer key exists already").unwrap();
 
         assert_eq!(open_from_file(home.path(), vault.path(), &old).unwrap(), "old secret");
-        assert!(!vault.path().join(VAULT_KEY_REL).exists());
+        assert_eq!(fs::read_to_string(vault.path().join(VAULT_KEY_REL)).unwrap(), old_key);
         assert_eq!(open_from_file(home.path(), elsewhere.path(), &old).unwrap(), "old secret");
     }
 
@@ -320,6 +350,17 @@ mod tests {
         assert_eq!(open_bound(dir.path(), &old, "https://api.example.com/x", &known).unwrap(), "secret");
         assert!(matches!(open_bound(dir.path(), &old, "https://evil.example", &known), Err(OpenError::OtherAddress(_))));
         assert!(open_bound(dir.path(), &old, "", &[""]).is_err());
+    }
+
+    /// Text in a settings file is whatever its editor typed.
+    #[test]
+    fn only_a_sealed_value_carries_an_address() {
+        let dir = tempdir().unwrap();
+        let typed = format!("{BOUND}https://api.example.com\nsecret");
+        assert!(matches!(open_bound(dir.path(), &typed, "https://api.example.com", &[]), Err(OpenError::OtherAddress(_))));
+        // Nor is a secret for one server handed out where no address is checked.
+        let sealed = seal_bound(dir.path(), "a", "secret", "https://api.example.com").unwrap();
+        assert!(open_secret(dir.path(), &sealed).is_err());
     }
 
     /// A saved sign-in of the person running the tests has the same account name.

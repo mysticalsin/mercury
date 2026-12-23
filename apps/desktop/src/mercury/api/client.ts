@@ -1044,6 +1044,8 @@ export interface OAuthAppFamilyStatus {
 
 export interface OAuthAppsSummary {
   brokerUrl?: string | null;
+  /** A broker the vault names that was not entered on this computer. It is not used. */
+  unapprovedBrokerUrl?: string | null;
   families: OAuthAppFamilyStatus[];
 }
 

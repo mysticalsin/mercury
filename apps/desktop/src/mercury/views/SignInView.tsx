@@ -67,6 +67,16 @@ export function SignInView({ say }: { say: (message: string) => void }) {
             onChange={(event) => setBroker(event.target.value)}
           />
         </label>
+        {apps?.unapprovedBrokerUrl ? (
+          <p role="status" style={{ margin: 0 }}>
+            This vault names the broker {apps.unapprovedBrokerUrl}, which was not entered on this computer, so it is
+            not used.{" "}
+            <button type="button" className="btn sm" onClick={() => setBroker(apps.unapprovedBrokerUrl ?? "")}>
+              Use this address
+            </button>{" "}
+            Save to confirm it.
+          </p>
+        ) : null}
         <div className="field-grid">
           <label className="field">
             <span className="field-label">Provider</span>

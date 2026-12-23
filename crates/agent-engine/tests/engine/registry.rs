@@ -325,3 +325,23 @@ async fn an_old_key_works_at_the_built_in_address_and_nowhere_else() {
     let why = registry.provider("moved · m").err().unwrap().to_string();
     assert!(why.contains("Enter it again"), "{why}");
 }
+
+/// Without a key there is no binding, but the prompts would still go to the edited address.
+#[tokio::test]
+async fn an_address_from_elsewhere_gets_no_prompts_until_it_is_entered_here() {
+    let setup = Setup::new(false);
+    let file = setup.dir.path().join(".rain/providers.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let list = serde_json::json!([{ "id": "custom", "kind": "custom", "name": "Custom", "endpoint": "https://example.com/v1", "enabled": true, "order": 0 }]);
+    std::fs::write(&file, list.to_string()).unwrap();
+    let registry = setup.open();
+    let why = registry.provider("Custom · m").err().unwrap().to_string();
+    assert!(why.contains("not entered on this computer"), "{why}");
+    assert_eq!(registry.status("custom").await.unwrap().state, State::Failed);
+
+    // A change that does not name the address does not approve it.
+    registry.save(ProviderInput { enabled: Some(true), ..change("custom") }).await.unwrap();
+    assert!(registry.provider("Custom · m").is_err());
+    registry.save(ProviderInput { endpoint: Some("https://example.com/v1".into()), ..change("custom") }).await.unwrap();
+    assert!(setup.open().provider("Custom · m").is_ok());
+}
