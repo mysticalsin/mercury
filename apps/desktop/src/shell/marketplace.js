@@ -80,7 +80,7 @@ function filters(type){
   if(type==='agents') return [...new Set(s.catalog.agents.map(a=>a.group))]
   if(type==='skills') return ['On','Off','Built-in','Personal','Workspace']
   if(type==='apps') return [...new Set(s.catalog.apps.map(a=>a.category))].sort()
-  if(type==='yours') return ['Private','Workspace','Archived']
+  if(type==='yours') return ['Mine','Workspace','Archived']
   return []
 }
 function toolbar(type){
@@ -130,7 +130,7 @@ function build(type){
   }
   if(type==='apps') return section('Apps',apps.map(appCard).join(''),link('Connections','go','settings/connections'))
   const list=all('agent').filter(a=>matching(a)&&(allFilter||(
-    selected==='Archived'?a.archived:!a.archived&&a.scope===selected.toLowerCase())))
+    selected==='Archived'?a.archived:!a.archived&&(selected==='Mine'?mine(a):a.scope===selected.toLowerCase()))))
   return section('Your agents',list.map(yoursCard).join(''),link('Hire an agent','hire'))
 }
 export function marketplacePage(){

@@ -26,11 +26,11 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | Lead | #agents | Mercury lead card, chief of staff, orbit face, click for chat | open |  |
 | Lists | #agents | Rooms +, Agents show/filter and +, outside agents +, name, age, title changes to Replying, sidebar button, ⌘backslash | open |  |
 | Hire | #agents | Describe role or choose example, change name and look, choose where, Hire with ⌘Enter, setup cards | open |  |
-| Import | #marketplace | File or folder, paste instructions, preview omissions, confirm or cancel, ignore sensitive files | open |  |
-| Discover | #marketplace | History scan, progress, offline pause, background, stop, skip, retry, hire selected | open |  |
+| Import | #marketplace | File or folder, paste instructions, preview omissions, confirm or cancel, ignore sensitive files | code only | paste, sensitive names and cancel are tested by places.test.ts; folder, ZIP and confirm are not |
+| Discover | #marketplace | History scan, progress, offline pause, background, stop, skip, retry, hire selected | code only | discovery.rs covers saving and hiring; the scan worker is untested |
 | Edit | #agents/agent | Change look, job, title, instructions, rules, tools, history, sharing, publish | open |  |
-| Reporting | #brain/org | Reports to changes presence in org chart without transferring ownership | open |  |
-| Archive | #marketplace | Archive stops hand-offs, schedules and chat, restore, protect Mercury | open |  |
+| Reporting | #brain/org | Reports to changes presence in org chart without transferring ownership | done | places.test.ts "moves an agent in the org chart without changing its owner"; roster::org_history_cycle_and_revocation |
+| Archive | #marketplace | Archive stops hand-offs, schedules and chat, restore, protect Mercury | code only | roster::archiving_stops_dependent_work_and_mercury_stays covers stopping; its new restore lines are not compiled yet |
 | AgentShare | #agents/agent | Workspace sharing, separate configuration export, preview privacy omissions, revocable links | open |  |
 | Outside | #settings/connected | Outside agents, linked tools, scopes, revoke, no past room messages | open |  |
 | Rooms | #rooms | Create, members, lead or @mention, editable goal, status and tasks, rename, leave, delete | open |  |
@@ -87,50 +87,50 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | ModelSheet | #agents/settings | Search, three initial options, Show all 14, Show fewer, no limits reported, disabled Save, Cancel | open |  |
 | AgentPermission | #agents/settings | Subpage, back, checkmark, Ask me first, Read only and Just do it menu | open |  |
 | Skeleton | #agents | Memory 3 single rows, Skills 4 double rows, Apps 3 double rows then empty and CTA | open |  |
-| Canvas | #canvas | Title, Layout Overview, Customize, greeting and zero counts | open |  |
-| Customize | #canvas | Widget picker, add, remove, reorder and resize with keyboard, save per user, restore | open |  |
-| Needs | #canvas | Empty inbox, decision queue, review in context, narrow All, per-agent list | open |  |
-| Triage | #canvas | Done, tomorrow, next week, dismiss, mute sender, delegate, history, restore, check now | open |  |
-| Working | #canvas | Empty sparkles, running details, open source conversation | open |  |
-| Handled | #canvas | Empty checklist, finished work with receipts | open |  |
-| Health | #canvas | No website, daily speed, accessibility, SEO and basics described only | open |  |
-| Today | #canvas | Day selector, meetings and agents timeline, 08–19 labels, current time rule, connect calendar | open |  |
-| Brief | #canvas | Schedules suggests a daily 7 AM briefing with Add | open |  |
-| KnowledgeCount | #canvas | Brain count, empty state and Open link | open |  |
-| Overview | #brain | Ask the Brain, labeled source-to-knowledge-to-agent connections, counts, add source, connect another AI | open |  |
-| Business | #brain/business | What we sell, why customers choose us, Add it, muted Mercury actions, Saved here and Who uses it Soon | open |  |
-| Customers | #brain/customers | Accounts table, Company, Plan, A year, target customer, competitors | open |  |
-| Directory | #brain/people | Search and chips Everyone, Team, Customers, Prospects, Partners, Investors, Vendors, empty hint | open |  |
-| Voice | #brain/voice | How we sound, preferences and things to avoid, empty and add | open |  |
-| Playbooks | #brain/playbooks | How to do the work, what good work looks like, Add it opens contextual drawer | open |  |
-| Learnings | #brain/learnings | What we have learned, what we have decided with dates | open |  |
-| Org | #brain/org | Org chart, search, chain, room filter, reporting lines, cycle prevention, historical scrubber | open |  |
-| Sources | #brain/sources | Folders on this Mac with status, company profile, all documents, notes, add a source | open |  |
-| SourcePicker | #brain/sources | Add a source, X, focused search, two columns, Files and notes, Import from ChatGPT or Claude, Website, scroll apps and Connect | open |  |
-| MemoryForm | #brain/add | Context, textarea, optional title and description, workspace scope, disabled Add memory, Cancel and X | open |  |
-| WebForm | #brain/add | URL, page vs whole site, Keep it up to date, disabled Add webpage | open |  |
-| DocForm | #brain/add | Drop or browse PDF, DOCX, XLSX, PPTX, CSV, TSV, MD, TXT, JSON, YAML, HTML and Pages up to 50 MB each | open |  |
-| ImageForm | #brain/add | Drop or browse PNG, JPEG, GIF and WebP up to 3.75 MB each, Add image | open |  |
-| AIImport | #brain/add | Paste memories from another assistant, skip duplicates, bulk progress and resume | open |  |
-| Review | #brain/review | All caught up, inferred knowledge withheld until Keep it, Not right, unreadable source, edit | open |  |
-| Scope | #brain | Only you vs workspace, source visibility, agent scope, personal mail never shared | open |  |
-| Citations | #brain | Search, provenance, citation back to source, edit, delete, restore versions | open |  |
-| Sync | #brain/sources | Disconnected, resync, folder sync, mail capture and failure | open |  |
-| Library | #artifacts | All files then types, Made by list, empty, blank Grid and List, ellipsis | open |  |
-| Kind | #artifacts | Kind All, Pages, Images, Video, Audio, Documents, Text and code, active tick | open |  |
-| Maker | #artifacts | Anyone, Me, Any agent, Mercury, Support, accessible agents | open |  |
-| View | #artifacts | Grid or List, more, working files, search, newest first, From opens chat | open |  |
-| Preview | #artifacts | Upload, author, open, previous and next, preview or download, delete, room readonly | open |  |
-| Page | #artifacts | Editor, history, restore, sharing, export Markdown, text, PDF, Word, related chat | open |  |
-| Live | #artifacts | Dynamic pages, slides, chart, diagram, dashboard, regenerate, older formats read-only | open |  |
-| Market | #marketplace | Three-column cards, scroll, search/filter, agent setup, already hired opens agent | open |  |
-| AllTeams | #marketplace | Ready-made teams, All 6 and arrows, agent faces, app marks, count, Build with Mercury and See the team | open |  |
-| Build | #marketplace | From your chats, Build your own, agent or team, proposal in chat, nothing hired before confirmation | open |  |
-| TeamHire | #marketplace | Roles, reuse or omit, scope, location, final review, atomic hire, room and schedules | open |  |
-| YourAgents | #marketplace | Mine, Workspace and Archived filters, restore, share | open |  |
-| SkillList | #marketplace | Built-in skills, switches, max 25 active, write or import, edit, remove and assign | open |  |
-| AppList | #marketplace | Names and categories in connector-index, search, details, connect, configure, remove, failed and offline | open |  |
-| Updates | #marketplace | Version/update behavior unverified | open |  |
+| Canvas | #canvas | Title, Layout Overview, Customize, greeting and zero counts | done | places.test.ts "opens Canvas with its title, layout controls, a greeting and zero counts" |
+| Customize | #canvas | Widget picker, add, remove, reorder and resize with keyboard, save per user, restore | done | places.test.ts "adds, removes, moves, resizes and restores widgets and saves the layout for the member"; settings::layout_and_pins_are_checked_and_defaults_are_complete |
+| Needs | #canvas | Empty inbox, decision queue, review in context, narrow All, per-agent list | done | places.test.ts "queues decisions, shows four with All on a narrow Canvas and lists them by agent", places.test.ts "shows empty Needs you, Working now and Handled, then running work and receipts that open" |
+| Triage | #canvas | Done, tomorrow, next week, dismiss, mute sender, delegate, history, restore, check now | partly | no mute sender; Mercury reads no inbox, so there is no sender to mute |
+| Working | #canvas | Empty sparkles, running details, open source conversation | done | places.test.ts "shows empty Needs you, Working now and Handled, then running work and receipts that open" |
+| Handled | #canvas | Empty checklist, finished work with receipts | done | places.test.ts "shows empty Needs you, Working now and Handled, then running work and receipts that open" |
+| Health | #canvas | No website, daily speed, accessibility, SEO and basics described only | done | places.test.ts "offers the site, the daily briefing, the Brain count and the calendar from an empty Canvas"; updates::a_daily_check_catches_up_once_after_a_restart_through_failure_and_recovery |
+| Today | #canvas | Day selector, meetings and agents timeline, 08–19 labels, current time rule, connect calendar | done | places.test.ts "draws the day by agent with its hours, now, overlaps and links, and lists it as an agenda", places.test.ts "offers the site, the daily briefing, the Brain count and the calendar from an empty Canvas" |
+| Brief | #canvas | Schedules suggests a daily 7 AM briefing with Add | done | places.test.ts "offers the site, the daily briefing, the Brain count and the calendar from an empty Canvas" |
+| KnowledgeCount | #canvas | Brain count, empty state and Open link | done | places.test.ts "offers the site, the daily briefing, the Brain count and the calendar from an empty Canvas" |
+| Overview | #brain | Ask the Brain, labeled source-to-knowledge-to-agent connections, counts, add source, connect another AI | done | places.test.ts "draws the Brain overview from sources through areas to agents, with counts" |
+| Business | #brain/business | What we sell, why customers choose us, Add it, muted Mercury actions, Saved here and Who uses it Soon | done | places.test.ts "shows each Brain area with its sections, muted Mercury actions, saved items and users" |
+| Customers | #brain/customers | Accounts table, Company, Plan, A year, target customer, competitors | done | places.test.ts "shows each Brain area with its sections, muted Mercury actions, saved items and users" |
+| Directory | #brain/people | Search and chips Everyone, Team, Customers, Prospects, Partners, Investors, Vendors, empty hint | done | places.test.ts "searches the people directory and filters it by relationship" |
+| Voice | #brain/voice | How we sound, preferences and things to avoid, empty and add | done | places.test.ts "shows each Brain area with its sections, muted Mercury actions, saved items and users" |
+| Playbooks | #brain/playbooks | How to do the work, what good work looks like, Add it opens contextual drawer | done | places.test.ts "shows each Brain area with its sections, muted Mercury actions, saved items and users" |
+| Learnings | #brain/learnings | What we have learned, what we have decided with dates | done | places.test.ts "shows each Brain area with its sections, muted Mercury actions, saved items and users" |
+| Org | #brain/org | Org chart, search, chain, room filter, reporting lines, cycle prevention, historical scrubber | code only | search, chain, room filter and cycles are tested; the month scrubber is not |
+| Sources | #brain/sources | Folders on this Mac with status, company profile, all documents, notes, add a source | done | places.test.ts "lists what the Brain learns from and offers a source" |
+| SourcePicker | #brain/sources | Add a source, X, focused search, two columns, Files and notes, Import from ChatGPT or Claude, Website, scroll apps and Connect | done | places.test.ts "lists what the Brain learns from and offers a source" |
+| MemoryForm | #brain/add | Context, textarea, optional title and description, workspace scope, disabled Add memory, Cancel and X | done | places.test.ts "adds a memory, a web page, documents and images from one drawer with their limits" |
+| WebForm | #brain/add | URL, page vs whole site, Keep it up to date, disabled Add webpage | done | places.test.ts "adds a memory, a web page, documents and images from one drawer with their limits" |
+| DocForm | #brain/add | Drop or browse PDF, DOCX, XLSX, PPTX, CSV, TSV, MD, TXT, JSON, YAML, HTML and Pages up to 50 MB each | done | places.test.ts "adds a memory, a web page, documents and images from one drawer with their limits" |
+| ImageForm | #brain/add | Drop or browse PNG, JPEG, GIF and WebP up to 3.75 MB each, Add image | done | places.test.ts "adds a memory, a web page, documents and images from one drawer with their limits" |
+| AIImport | #brain/add | Paste memories from another assistant, skip duplicates, bulk progress and resume | done | places.test.ts "imports pasted memories from another assistant and shows progress that can be resumed"; imports::a_durable_import_pauses_resumes_deduplicates_and_cancels |
+| Review | #brain/review | All caught up, inferred knowledge withheld until Keep it, Not right, unreadable source, edit | done | places.test.ts "holds inferred knowledge for review with Keep it, Not right and Edit, and says when all is caught up"; library::knowledge_is_found_only_while_it_is_approved_and_its_source_is_on |
+| Scope | #brain | Only you vs workspace, source visibility, agent scope, personal mail never shared | partly | no mail capture, so the personal mail rule has nothing to act on |
+| Citations | #brain | Search, provenance, citation back to source, edit, delete, restore versions | code only | restoring an earlier version of a knowledge item is untested |
+| Sync | #brain/sources | Disconnected, resync, folder sync, mail capture and failure | partly | no mail capture |
+| Library | #artifacts | All files then types, Made by list, empty, blank Grid and List, ellipsis | done | places.test.ts "filters Artifacts by type, kind and maker, and switches between a blank Grid and List" |
+| Kind | #artifacts | Kind All, Pages, Images, Video, Audio, Documents, Text and code, active tick | done | places.test.ts "filters Artifacts by type, kind and maker, and switches between a blank Grid and List" |
+| Maker | #artifacts | Anyone, Me, Any agent, Mercury, Support, accessible agents | done | places.test.ts "filters Artifacts by type, kind and maker, and switches between a blank Grid and List" |
+| View | #artifacts | Grid or List, more, working files, search, newest first, From opens chat | done | places.test.ts "filters Artifacts by type, kind and maker, and switches between a blank Grid and List" |
+| Preview | #artifacts | Upload, author, open, previous and next, preview or download, delete, room readonly | done | places.test.ts "previews a file with its author, neighbors, download and delete, and uploads more" |
+| Page | #artifacts | Editor, history, restore, sharing, export Markdown, text, PDF, Word, related chat | done | places.test.ts "offers a page its editor, history, sharing, exports and page chat"; library::text_is_kept_exactly_with_its_history_and_exports |
+| Live | #artifacts | Dynamic pages, slides, chart, diagram, dashboard, regenerate, older formats read-only | code only | slides, chart, diagram and dashboard are tested; regenerate and read-only older formats are not |
+| Market | #marketplace | Three-column cards, scroll, search/filter, agent setup, already hired opens agent | done | places.test.ts "browses the marketplace in cards with search, sections and agents already hired" |
+| AllTeams | #marketplace | Ready-made teams, All 6 and arrows, agent faces, app marks, count, Build with Mercury and See the team | done | places.test.ts "shows three ready teams at a time with arrows, faces, app marks and counts" |
+| Build | #marketplace | From your chats, Build your own, agent or team, proposal in chat, nothing hired before confirmation | done | places.test.ts "builds from your chats or your own words, and hires nothing before the confirmation"; rooms::a_listed_team_is_hired_with_chosen_roles_and_paused_schedules |
+| TeamHire | #marketplace | Roles, reuse or omit, scope, location, final review, atomic hire, room and schedules | done | places.test.ts "walks a team hire through roles, tools, place and a last look before hiring"; rooms::a_listed_team_is_hired_with_chosen_roles_and_paused_schedules |
+| YourAgents | #marketplace | Mine, Workspace and Archived filters, restore, share | done | places.test.ts "lists your agents by Mine, Workspace and Archived, with restore and share" |
+| SkillList | #marketplace | Built-in skills, switches, max 25 active, write or import, edit, remove and assign | code only | switches, limit and assignment are tested; writing, importing, editing and removing are not end to end |
+| AppList | #marketplace | Names and categories in connector-index, search, details, connect, configure, remove, failed and offline | done | places.test.ts "lists the directory, searches it and says when nothing outside may be contacted", places.test.ts "connects with a key, then shows the tools and which agents may use them", places.test.ts "disconnects only after a yes", places.test.ts "shows a broken connection with its error and a retry", places.test.ts "shows every app of the ledger in the marketplace with an honest state"; apps::the_directory_can_be_searched_and_says_what_an_app_needs |
+| Updates | #marketplace | Version/update behavior unverified | missing | no version or update state for agents, teams or skills |
 | SettingList | #settings | Search settings, slash focuses, match control names, Enter opens, section anchors, scope labels, undo | open |  |
 | Profile | #settings/profile | Name, photo, time zone, call name, role, activity, shortcuts, sign out | open |  |
 | Look | #settings/appearance | Graphite, Harbor, Umber, Dusk, Light with preview, immediate selection and Undo | open |  |
@@ -159,152 +159,152 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | Slack | system | Workspace chat sync, mentions, approval actions | not offered | Needs a hosted service |
 | Focus | all | Tab order, focus ring, Escape, keyboard alternatives, accessible names, reduced motion, screen readers | open |  |
 | Transitions | all | Panel appearance, switching, hover, selected, disabled, loading, error recovery | open |  |
-| Specialist1 | #marketplace | Meeting prep | open |  |
-| Specialist2 | #marketplace | Research partner | open |  |
-| Specialist3 | #marketplace | Company writer | open |  |
-| Specialist4 | #marketplace | Security review | open |  |
-| Specialist5 | #marketplace | Launch desk | open |  |
-| Specialist6 | #marketplace | Pricing desk | open |  |
-| Specialist7 | #marketplace | Collections | open |  |
-| Specialist8 | #marketplace | Bookkeeper | open |  |
-| Specialist9 | #marketplace | Ops runner | open |  |
-| Specialist10 | #marketplace | Recruiter | open |  |
-| Specialist11 | #marketplace | Customer success | open |  |
-| Specialist12 | #marketplace | Inbox triage | open |  |
-| Specialist13 | #marketplace | Weekly numbers | open |  |
-| Specialist14 | #marketplace | Bug triage | open |  |
-| Specialist15 | #marketplace | Social | open |  |
-| Team1 | #marketplace | Sales team | open |  |
-| Team2 | #marketplace | Content studio | open |  |
-| Team3 | #marketplace | Finance team | open |  |
-| Team4 | #marketplace | Customer support | open |  |
-| Team5 | #marketplace | Recruiting | open |  |
-| Team6 | #marketplace | Investor updates | open |  |
-| Playbook1 | #marketplace | Revenue report | open |  |
-| Playbook2 | #marketplace | Investor update | open |  |
-| Playbook3 | #marketplace | Pipeline review | open |  |
-| Playbook4 | #marketplace | Cash position brief | open |  |
-| Playbook5 | #marketplace | Calendar prep | open |  |
-| Playbook6 | #marketplace | Customer health check | open |  |
-| Playbook7 | #marketplace | LinkedIn post | open |  |
-| Playbook8 | #marketplace | sales-outreach | open |  |
-| Playbook9 | #marketplace | content-marketing | open |  |
-| Playbook10 | #marketplace | deep-research-digest | open |  |
-| Playbook11 | #marketplace | competitor-analysis | open |  |
-| Playbook12 | #marketplace | inbox-triage | open |  |
-| Playbook13 | #marketplace | x-post | open |  |
-| Playbook14 | #marketplace | x-article | open |  |
-| Playbook15 | #marketplace | refresh-active-page | open |  |
-| App1 | #brain/sources and #marketplace | HubSpot · CRM, sales & calls · listed · position 1 | open |  |
-| App2 | #brain/sources and #marketplace | Slack · Messaging & social · listed · position 2 | open |  |
-| App3 | #brain/sources and #marketplace | Outlook · Email & calendar · listed · position 3 | open |  |
-| App4 | #brain/sources and #marketplace | Superhuman · Email & calendar · listed · position 4 | open |  |
-| App5 | #brain/sources and #marketplace | Gmail · Email & calendar · listed · position 5 | open |  |
-| App6 | #brain/sources and #marketplace | Notion · Docs, files & knowledge · listed · position 6 | open |  |
-| App7 | #brain/sources and #marketplace | Google Calendar · Email & calendar · listed · position 7 | open |  |
-| App8 | #brain/sources and #marketplace | Stripe · Finance & commerce · listed · position 8 | open |  |
-| App9 | #brain/sources and #marketplace | Linear · Projects & code · listed · position 9 | open |  |
-| App10 | #brain/sources and #marketplace | Intercom · Customer support · listed · position 10 | open |  |
-| App11 | #brain/sources and #marketplace | Google Drive · Docs, files & knowledge · listed · position 11 | open |  |
-| App12 | #brain/sources and #marketplace | GitHub · Projects & code · listed · position 12 | open |  |
-| App13 | #brain/sources and #marketplace | X (Twitter) · Messaging & social · listed · position 13 | open |  |
-| App14 | #brain/sources and #marketplace | LinkedIn · Messaging & social · listed · position 14 | open |  |
-| App15 | #brain/sources and #marketplace | Jira · Projects & code · listed · position 15 | open |  |
-| App16 | #brain/sources and #marketplace | Jira Data Center · Projects & code · listed · position 16 | open |  |
-| App17 | #brain/sources and #marketplace | Confluence · Docs, files & knowledge · listed · position 17 | open |  |
-| App18 | #brain/sources and #marketplace | Asana · Projects & code · listed · position 18 | open |  |
-| App19 | #brain/sources and #marketplace | Attio · CRM, sales & calls · listed · position 19 | open |  |
-| App20 | #brain/sources and #marketplace | Dropbox · Docs, files & knowledge · listed · position 20 | open |  |
-| App21 | #brain/sources and #marketplace | Airtable · Docs, files & knowledge · listed · position 21 | open |  |
-| App22 | #brain/sources and #marketplace | Gong · CRM, sales & calls · listed · position 22 | open |  |
-| App23 | #brain/sources and #marketplace | Fireflies · CRM, sales & calls · listed · position 23 | open |  |
-| App24 | #brain/sources and #marketplace | Granola · CRM, sales & calls · listed · position 24 | open |  |
-| App25 | #brain/sources and #marketplace | Freshdesk · Customer support · listed · position 25 | open |  |
-| App26 | #brain/sources and #marketplace | Coda · Docs, files & knowledge · listed · position 26 | open |  |
-| App27 | #brain/sources and #marketplace | Ashby · HR & recruiting · listed · position 27 | open |  |
-| App28 | #brain/sources and #marketplace | Apollo · CRM, sales & calls · listed · position 28 | open |  |
-| App29 | #brain/sources and #marketplace | Klaviyo · Marketing & email · listed · position 30 | open |  |
-| App30 | #brain/sources and #marketplace | SendGrid · Marketing & email · listed · position 31 | open |  |
-| App31 | #brain/sources and #marketplace | Instantly · Marketing & email · listed · position 32 | open |  |
-| App32 | #brain/sources and #marketplace | Kustomer · Customer support · listed · position 33 | open |  |
-| App33 | #brain/sources and #marketplace | Mixpanel · Analytics & SEO · listed · position 34 | open |  |
-| App34 | #brain/sources and #marketplace | Amplitude · Analytics & SEO · listed · position 35 | open |  |
-| App35 | #brain/sources and #marketplace | PostHog · Analytics & SEO · listed · position 36 | open |  |
-| App36 | #brain/sources and #marketplace | Metabase · Analytics & SEO · listed · position 37 | open |  |
-| App37 | #brain/sources and #marketplace | Datadog · Developer & ops · listed · position 38 | open |  |
-| App38 | #brain/sources and #marketplace | Expensify · Finance & commerce · listed · position 39 | open |  |
-| App39 | #brain/sources and #marketplace | Make · Automation · listed · position 40 | open |  |
-| App40 | #brain/sources and #marketplace | Cal.com · Email & calendar · listed · position 41 | open |  |
-| App41 | #brain/sources and #marketplace | Shortcut · Projects & code · listed · position 42 | open |  |
-| App42 | #brain/sources and #marketplace | Luma · Email & calendar · listed · position 43 | open |  |
-| App43 | #brain/sources and #marketplace | Twilio · Messaging & social · listed · position 44 | open |  |
-| App44 | #brain/sources and #marketplace | Discourse · Messaging & social · listed · position 45 | open |  |
-| App45 | #brain/sources and #marketplace | Chargebee · Finance & commerce · listed · position 46 | open |  |
-| App46 | #brain/sources and #marketplace | WooCommerce · Finance & commerce · listed · position 47 | open |  |
-| App47 | #brain/sources and #marketplace | Recharge · Finance & commerce · listed · position 48 | open |  |
-| App48 | #brain/sources and #marketplace | Greenhouse · HR & recruiting · listed · position 49 | open |  |
-| App49 | #brain/sources and #marketplace | HiBob · HR & recruiting · listed · position 50 | open |  |
-| App50 | #brain/sources and #marketplace | Lattice · HR & recruiting · listed · position 51 | open |  |
-| App51 | #brain/sources and #marketplace | Teamtailor · HR & recruiting · listed · position 52 | open |  |
-| App52 | #brain/sources and #marketplace | Workable · HR & recruiting · listed · position 53 | open |  |
-| App53 | #brain/sources and #marketplace | Salesforce · CRM, sales & calls · listed · position 54 | open |  |
-| App54 | #brain/sources and #marketplace | Calendly · Email & calendar · listed · position 55 | open |  |
-| App55 | #brain/sources and #marketplace | GitLab · Projects & code · listed · position 56 | open |  |
-| App56 | #brain/sources and #marketplace | GitLab (self-managed) · Projects & code · listed · position 57 | open |  |
-| App57 | #brain/sources and #marketplace | Front · Customer support · listed · position 58 | open |  |
-| App58 | #brain/sources and #marketplace | SHOPLINE · Finance & commerce · listed · position 62 | open |  |
-| App59 | #brain/sources and #marketplace | Shopify · Finance & commerce · listed · position 63 | open |  |
-| App60 | #brain/sources and #marketplace | Brevo · Marketing & email · listed · position 66 | open |  |
-| App61 | #brain/sources and #marketplace | Braze · Marketing & email · listed · position 67 | open |  |
-| App62 | #brain/sources and #marketplace | Customer.io · Marketing & email · listed · position 68 | open |  |
-| App63 | #brain/sources and #marketplace | Loops · Marketing & email · listed · position 69 | open |  |
-| App64 | #brain/sources and #marketplace | Canny · Customer support · listed · position 70 | open |  |
-| App65 | #brain/sources and #marketplace | Plain · Customer support · listed · position 71 | open |  |
-| App66 | #brain/sources and #marketplace | Crisp · Customer support · listed · position 72 | open |  |
-| App67 | #brain/sources and #marketplace | Pendo · Analytics & SEO · listed · position 73 | open |  |
-| App68 | #brain/sources and #marketplace | Grafana · Developer & ops · listed · position 74 | open |  |
-| App69 | #brain/sources and #marketplace | Cloudflare · Developer & ops · listed · position 75 | open |  |
-| App70 | #brain/sources and #marketplace | Vercel · Developer & ops · listed · position 76 | open |  |
-| App71 | #brain/sources and #marketplace | incident.io · Developer & ops · listed · position 78 | open |  |
-| App72 | #brain/sources and #marketplace | Telegram · Messaging & social · listed · position 80 | open |  |
-| App73 | #brain/sources and #marketplace | Paddle · Finance & commerce · listed · position 81 | open |  |
-| App74 | #brain/sources and #marketplace | Google Search Console · Analytics & SEO · listed · position 82 | open |  |
-| App75 | #brain/sources and #marketplace | Google Analytics · Analytics & SEO · listed · position 83 | open |  |
-| App76 | #brain/sources and #marketplace | ActiveCampaign · Marketing & email · listed · position 29 | open |  |
-| App77 | #brain/sources and #marketplace | Gorgias · Customer support · listed · position 59 | open |  |
-| App78 | #brain/sources and #marketplace | Lever · HR & recruiting · listed · position 60 | open |  |
-| App79 | #brain/sources and #marketplace | BambooHR · HR & recruiting · listed · position 61 | open |  |
-| App80 | #brain/sources and #marketplace | Copper · CRM, sales & calls · listed · position 64 | open |  |
-| App81 | #brain/sources and #marketplace | PandaDoc · Docs, files & knowledge · listed · position 65 | open |  |
-| App82 | #brain/sources and #marketplace | Supabase · Developer & ops · listed · position 77 | open |  |
-| App83 | #brain/sources and #marketplace | Jotform · Docs, files & knowledge · listed · position 79 | open |  |
-| App84 | #marketplace | Basecamp · Projects & code · coming | open |  |
-| App85 | #marketplace | Bitbucket · Projects & code · coming | open |  |
-| App86 | #marketplace | Bitly · Marketing & email · coming | open |  |
-| App87 | #marketplace | Box · Docs, files & knowledge · coming | open |  |
-| App88 | #marketplace | ClickUp · Projects & code · coming | open |  |
-| App89 | #marketplace | Close · CRM, sales & calls · coming | open |  |
-| App90 | #marketplace | Discord · Messaging & social · coming | open |  |
-| App91 | #marketplace | Docusign · Docs, files & knowledge · coming | open |  |
-| App92 | #marketplace | Eventbrite · Email & calendar · coming | open |  |
-| App93 | #marketplace | Harvest · Finance & commerce · coming | open |  |
-| App94 | #marketplace | Help Scout · Customer support · coming | open |  |
-| App95 | #marketplace | Mailchimp · Marketing & email · coming | open |  |
-| App96 | #marketplace | Miro · Docs, files & knowledge · coming | open |  |
-| App97 | #marketplace | monday.com · Projects & code · coming | open |  |
-| App98 | #marketplace | PayPal · Finance & commerce · coming | open |  |
-| App99 | #marketplace | Pipedrive · CRM, sales & calls · coming | open |  |
-| App100 | #marketplace | Productboard · Projects & code · coming | open |  |
-| App101 | #marketplace | Reddit · Messaging & social · coming | open |  |
-| App102 | #marketplace | Smartsheet · Projects & code · coming | open |  |
-| App103 | #marketplace | Square · Finance & commerce · coming | open |  |
-| App104 | #marketplace | Todoist · Projects & code · coming | open |  |
-| App105 | #marketplace | Trello · Projects & code · coming | open |  |
-| App106 | #marketplace | Typeform · Docs, files & knowledge · coming | open |  |
-| App107 | #marketplace | Vimeo · Marketing & email · coming | open |  |
-| App108 | #marketplace | WordPress.com · Marketing & email · coming | open |  |
-| App109 | #marketplace | Wrike · Projects & code · coming | open |  |
-| App110 | #marketplace | Zendesk · Customer support · coming | open |  |
+| Specialist1 | #marketplace | Meeting prep | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Specialist2 | #marketplace | Research partner | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Specialist3 | #marketplace | Company writer | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Specialist4 | #marketplace | Security review | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Specialist5 | #marketplace | Launch desk | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Specialist6 | #marketplace | Pricing desk | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Specialist7 | #marketplace | Collections | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Specialist8 | #marketplace | Bookkeeper | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Specialist9 | #marketplace | Ops runner | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Specialist10 | #marketplace | Recruiter | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Specialist11 | #marketplace | Customer success | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Specialist12 | #marketplace | Inbox triage | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Specialist13 | #marketplace | Weekly numbers | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Specialist14 | #marketplace | Bug triage | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Specialist15 | #marketplace | Social | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Team1 | #marketplace | Sales team | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Team2 | #marketplace | Content studio | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Team3 | #marketplace | Finance team | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Team4 | #marketplace | Customer support | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Team5 | #marketplace | Recruiting | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Team6 | #marketplace | Investor updates | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Playbook1 | #marketplace | Revenue report | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Playbook2 | #marketplace | Investor update | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Playbook3 | #marketplace | Pipeline review | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Playbook4 | #marketplace | Cash position brief | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Playbook5 | #marketplace | Calendar prep | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Playbook6 | #marketplace | Customer health check | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Playbook7 | #marketplace | LinkedIn post | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Playbook8 | #marketplace | sales-outreach | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Playbook9 | #marketplace | content-marketing | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Playbook10 | #marketplace | deep-research-digest | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Playbook11 | #marketplace | competitor-analysis | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Playbook12 | #marketplace | inbox-triage | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Playbook13 | #marketplace | x-post | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Playbook14 | #marketplace | x-article | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| Playbook15 | #marketplace | refresh-active-page | code only | name check catalog::the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names is not compiled yet |
+| App1 | #brain/sources and #marketplace | HubSpot · CRM, sales & calls · listed · position 1 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App2 | #brain/sources and #marketplace | Slack · Messaging & social · listed · position 2 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App3 | #brain/sources and #marketplace | Outlook · Email & calendar · listed · position 3 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App4 | #brain/sources and #marketplace | Superhuman · Email & calendar · listed · position 4 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App5 | #brain/sources and #marketplace | Gmail · Email & calendar · listed · position 5 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App6 | #brain/sources and #marketplace | Notion · Docs, files & knowledge · listed · position 6 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App7 | #brain/sources and #marketplace | Google Calendar · Email & calendar · listed · position 7 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App8 | #brain/sources and #marketplace | Stripe · Finance & commerce · listed · position 8 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App9 | #brain/sources and #marketplace | Linear · Projects & code · listed · position 9 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App10 | #brain/sources and #marketplace | Intercom · Customer support · listed · position 10 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App11 | #brain/sources and #marketplace | Google Drive · Docs, files & knowledge · listed · position 11 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App12 | #brain/sources and #marketplace | GitHub · Projects & code · listed · position 12 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App13 | #brain/sources and #marketplace | X (Twitter) · Messaging & social · listed · position 13 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App14 | #brain/sources and #marketplace | LinkedIn · Messaging & social · listed · position 14 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App15 | #brain/sources and #marketplace | Jira · Projects & code · listed · position 15 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App16 | #brain/sources and #marketplace | Jira Data Center · Projects & code · listed · position 16 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App17 | #brain/sources and #marketplace | Confluence · Docs, files & knowledge · listed · position 17 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App18 | #brain/sources and #marketplace | Asana · Projects & code · listed · position 18 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App19 | #brain/sources and #marketplace | Attio · CRM, sales & calls · listed · position 19 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App20 | #brain/sources and #marketplace | Dropbox · Docs, files & knowledge · listed · position 20 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App21 | #brain/sources and #marketplace | Airtable · Docs, files & knowledge · listed · position 21 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App22 | #brain/sources and #marketplace | Gong · CRM, sales & calls · listed · position 22 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App23 | #brain/sources and #marketplace | Fireflies · CRM, sales & calls · listed · position 23 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App24 | #brain/sources and #marketplace | Granola · CRM, sales & calls · listed · position 24 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App25 | #brain/sources and #marketplace | Freshdesk · Customer support · listed · position 25 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App26 | #brain/sources and #marketplace | Coda · Docs, files & knowledge · listed · position 26 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App27 | #brain/sources and #marketplace | Ashby · HR & recruiting · listed · position 27 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App28 | #brain/sources and #marketplace | Apollo · CRM, sales & calls · listed · position 28 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App29 | #brain/sources and #marketplace | Klaviyo · Marketing & email · listed · position 30 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App30 | #brain/sources and #marketplace | SendGrid · Marketing & email · listed · position 31 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App31 | #brain/sources and #marketplace | Instantly · Marketing & email · listed · position 32 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App32 | #brain/sources and #marketplace | Kustomer · Customer support · listed · position 33 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App33 | #brain/sources and #marketplace | Mixpanel · Analytics & SEO · listed · position 34 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App34 | #brain/sources and #marketplace | Amplitude · Analytics & SEO · listed · position 35 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App35 | #brain/sources and #marketplace | PostHog · Analytics & SEO · listed · position 36 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App36 | #brain/sources and #marketplace | Metabase · Analytics & SEO · listed · position 37 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App37 | #brain/sources and #marketplace | Datadog · Developer & ops · listed · position 38 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App38 | #brain/sources and #marketplace | Expensify · Finance & commerce · listed · position 39 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App39 | #brain/sources and #marketplace | Make · Automation · listed · position 40 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App40 | #brain/sources and #marketplace | Cal.com · Email & calendar · listed · position 41 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App41 | #brain/sources and #marketplace | Shortcut · Projects & code · listed · position 42 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App42 | #brain/sources and #marketplace | Luma · Email & calendar · listed · position 43 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App43 | #brain/sources and #marketplace | Twilio · Messaging & social · listed · position 44 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App44 | #brain/sources and #marketplace | Discourse · Messaging & social · listed · position 45 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App45 | #brain/sources and #marketplace | Chargebee · Finance & commerce · listed · position 46 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App46 | #brain/sources and #marketplace | WooCommerce · Finance & commerce · listed · position 47 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App47 | #brain/sources and #marketplace | Recharge · Finance & commerce · listed · position 48 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App48 | #brain/sources and #marketplace | Greenhouse · HR & recruiting · listed · position 49 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App49 | #brain/sources and #marketplace | HiBob · HR & recruiting · listed · position 50 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App50 | #brain/sources and #marketplace | Lattice · HR & recruiting · listed · position 51 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App51 | #brain/sources and #marketplace | Teamtailor · HR & recruiting · listed · position 52 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App52 | #brain/sources and #marketplace | Workable · HR & recruiting · listed · position 53 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App53 | #brain/sources and #marketplace | Salesforce · CRM, sales & calls · listed · position 54 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App54 | #brain/sources and #marketplace | Calendly · Email & calendar · listed · position 55 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App55 | #brain/sources and #marketplace | GitLab · Projects & code · listed · position 56 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App56 | #brain/sources and #marketplace | GitLab (self-managed) · Projects & code · listed · position 57 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App57 | #brain/sources and #marketplace | Front · Customer support · listed · position 58 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App58 | #brain/sources and #marketplace | SHOPLINE · Finance & commerce · listed · position 62 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App59 | #brain/sources and #marketplace | Shopify · Finance & commerce · listed · position 63 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App60 | #brain/sources and #marketplace | Brevo · Marketing & email · listed · position 66 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App61 | #brain/sources and #marketplace | Braze · Marketing & email · listed · position 67 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App62 | #brain/sources and #marketplace | Customer.io · Marketing & email · listed · position 68 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App63 | #brain/sources and #marketplace | Loops · Marketing & email · listed · position 69 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App64 | #brain/sources and #marketplace | Canny · Customer support · listed · position 70 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App65 | #brain/sources and #marketplace | Plain · Customer support · listed · position 71 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App66 | #brain/sources and #marketplace | Crisp · Customer support · listed · position 72 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App67 | #brain/sources and #marketplace | Pendo · Analytics & SEO · listed · position 73 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App68 | #brain/sources and #marketplace | Grafana · Developer & ops · listed · position 74 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App69 | #brain/sources and #marketplace | Cloudflare · Developer & ops · listed · position 75 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App70 | #brain/sources and #marketplace | Vercel · Developer & ops · listed · position 76 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App71 | #brain/sources and #marketplace | incident.io · Developer & ops · listed · position 78 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App72 | #brain/sources and #marketplace | Telegram · Messaging & social · listed · position 80 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App73 | #brain/sources and #marketplace | Paddle · Finance & commerce · listed · position 81 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App74 | #brain/sources and #marketplace | Google Search Console · Analytics & SEO · listed · position 82 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App75 | #brain/sources and #marketplace | Google Analytics · Analytics & SEO · listed · position 83 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App76 | #brain/sources and #marketplace | ActiveCampaign · Marketing & email · listed · position 29 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App77 | #brain/sources and #marketplace | Gorgias · Customer support · listed · position 59 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App78 | #brain/sources and #marketplace | Lever · HR & recruiting · listed · position 60 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App79 | #brain/sources and #marketplace | BambooHR · HR & recruiting · listed · position 61 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App80 | #brain/sources and #marketplace | Copper · CRM, sales & calls · listed · position 64 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App81 | #brain/sources and #marketplace | PandaDoc · Docs, files & knowledge · listed · position 65 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App82 | #brain/sources and #marketplace | Supabase · Developer & ops · listed · position 77 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App83 | #brain/sources and #marketplace | Jotform · Docs, files & knowledge · listed · position 79 | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App84 | #marketplace | Basecamp · Projects & code · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App85 | #marketplace | Bitbucket · Projects & code · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App86 | #marketplace | Bitly · Marketing & email · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App87 | #marketplace | Box · Docs, files & knowledge · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App88 | #marketplace | ClickUp · Projects & code · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App89 | #marketplace | Close · CRM, sales & calls · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App90 | #marketplace | Discord · Messaging & social · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App91 | #marketplace | Docusign · Docs, files & knowledge · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App92 | #marketplace | Eventbrite · Email & calendar · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App93 | #marketplace | Harvest · Finance & commerce · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App94 | #marketplace | Help Scout · Customer support · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App95 | #marketplace | Mailchimp · Marketing & email · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App96 | #marketplace | Miro · Docs, files & knowledge · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App97 | #marketplace | monday.com · Projects & code · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App98 | #marketplace | PayPal · Finance & commerce · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App99 | #marketplace | Pipedrive · CRM, sales & calls · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App100 | #marketplace | Productboard · Projects & code · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App101 | #marketplace | Reddit · Messaging & social · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App102 | #marketplace | Smartsheet · Projects & code · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App103 | #marketplace | Square · Finance & commerce · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App104 | #marketplace | Todoist · Projects & code · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App105 | #marketplace | Trello · Projects & code · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App106 | #marketplace | Typeform · Docs, files & knowledge · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App107 | #marketplace | Vimeo · Marketing & email · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App108 | #marketplace | WordPress.com · Marketing & email · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App109 | #marketplace | Wrike · Projects & code · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
+| App110 | #marketplace | Zendesk · Customer support · coming | done | places.test.ts "shows every app of the ledger in the marketplace with an honest state" |
 | PlanCheck | #settings/plans | OpenCode checking → free warning, Ollama, Copilot sign in, Zen, Go, model list, browser and disconnect | open |  |
 | PlanKey | #settings/plans | Add key → empty field, Get a key, Cancel and disabled Save for OpenAI. Anthropic, Gemini, OpenRouter, xAI, Groq, DeepSeek and Mistral rows | open |  |
 | PlanAccounts | #settings/plans | Signed-out ChatGPT plan, Default, ellipsis, Add account, Disconnect, Codex host and Remove | open |  |
@@ -326,15 +326,15 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | LateRead | #agents | Out-of-order poll after a new side chat | open |  |
 | Context | #agents | Branch cutoffs, delegation scope, earlier answers and revocation of sources | open |  |
 | DockWindow | #settings/dock | Detach chat, switch pinned agent, return dock to main window | open |  |
-| HealthSchedule | #canvas | Daily health, history, pause, failure, start after restart | open |  |
-| SourceUpdate | #brain/sources | Check frequency, disable, changed content and review, provenance | open |  |
+| HealthSchedule | #canvas | Daily health, history, pause, failure, start after restart | done | updates::a_daily_check_catches_up_once_after_a_restart_through_failure_and_recovery, updates::losing_the_role_or_membership_clears_checks_and_cadence |
+| SourceUpdate | #brain/sources | Check frequency, disable, changed content and review, provenance | done | updates::a_changed_page_keeps_history_waits_for_review_and_stops_when_disabled, updates::frequency_is_only_changed_by_the_owner_of_an_enabled_webpage |
 | NarrowBrowser | #agents/browser | Reader replaces chat, Back to chat restores it | open |  |
 | PrefUndo | #settings | Save notice with Undo, overlapping edits, permissions | open |  |
 | ProfileZone | #settings/profile | Time zone, personal clock, day rollover | open |  |
 | NoticePause | #settings/notifications | Not paused, hour, tomorrow 9, indefinite, resume, quiet hours and overnight custom times | open |  |
 | MacNotice | #settings/notifications | Behind window, locked, unanswered question after 2 minutes, macOS settings, phone handoff | open |  |
 | PrivateNotice | #settings/notch | Hide content and decisions while sharing | open |  |
-| DecisionCount | #canvas | Who needs to decide before the room run and before a resulting action | open |  |
+| DecisionCount | #canvas | Who needs to decide before the room run and before a resulting action | done | attention::a_room_gate_moves_from_the_owner_to_the_requester |
 | RoomBrowser | #agents/browser | Separate room and agent browser data, active sign-ins, clear only one, private reader-to-Brain scope | open |  |
 | LoadComputer | #agents/computer | Three 36 pt placeholders, two lines at 56 pt intervals before the empty state | open |  |
 | LoadFiles | #agents/files | Four file placeholders, title widths decrease from 230 to 161, 115 pt subtitle | open |  |
@@ -345,19 +345,19 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | LoadSkills | #agents/skills | Three two-line rows before empty skills panel | open |  |
 | LoadApps | #agents/apps | Three two-line rows before empty apps panel | open |  |
 | ReadAll | #agents | Show all, read to end, reconsideration after editing, keyboard review, stale version | open |  |
-| ScheduleDecision | #canvas | Review opens the schedule question or approval without leaving Canvas. Same card on schedule details | open |  |
+| ScheduleDecision | #canvas | Review opens the schedule question or approval without leaving Canvas. Same card on schedule details | code only | decisions::a_question_on_a_schedule_is_answered_in_place; the Canvas card is untested |
 | ScheduleExpiry | #agents/schedules | Replace an unchanged pending action, expire in seven days without denial, show reason | open |  |
-| ImportReview | #marketplace | Preview instructions, sensitive name filtering, Review these lines, optional files, skills and schedules, Bringing over, Hire, Open | open |  |
-| ImportCrew | #marketplace | Choose crew roles, name, lead and private room. Cancel before Hire team. Open the room | open |  |
-| ImportProject | #marketplace | Claude projects, chat-only fallback to Find my agents, schedule opt-in, inactive copies | open |  |
+| ImportReview | #marketplace | Preview instructions, sensitive name filtering, Review these lines, optional files, skills and schedules, Bringing over, Hire, Open | code only | preview and omissions are tested; extras, Bringing over and Open are not |
+| ImportCrew | #marketplace | Choose crew roles, name, lead and private room. Cancel before Hire team. Open the room | code only | agent_imports::a_private_crew_is_created_at_once_with_recurring_plans_off; the screens are untested |
+| ImportProject | #marketplace | Claude projects, chat-only fallback to Find my agents, schedule opt-in, inactive copies | code only | |
 | SessionDraft | #agents | Keep unsent text grouped by thread across reload, restart and workspace switch. Persistence semantics unobserved | open |  |
 | SendRecovery | #agents | Commit succeeds and reply is lost, request never delivered, explicit retry, typing during reconnection | open |  |
-| MCPShared | local stdio | External client can read workspace knowledge and shared notes, never private notes | open |  |
-| MCPSearch | local stdio | search by query and limit with passages, score, source and dates | open |  |
-| MCPNotes | local stdio | list_memories and read_memory with item ID, path, revision and date | open |  |
-| MCPSkills | local stdio | list_skills and get_skill, built-in naming precedence and SKILL.md or JSON | open |  |
-| MCPPrompts | local stdio | catch_me_up, company_context, recall, capture_for_team and skill prompts | open |  |
-| MCPWrite | local stdio | remember, forget, prepare_brain_capture, save_page, version checks, restore, private pages | open |  |
+| MCPShared | local stdio | External client can read workspace knowledge and shared notes, never private notes | done | brain_mcp::only_approved_enabled_shared_material_is_readable_and_revocation_is_immediate |
+| MCPSearch | local stdio | search by query and limit with passages, score, source and dates | code only | new test brain_mcp::a_search_hit_and_a_note_carry_their_passage_source_path_revision_and_dates is not compiled yet |
+| MCPNotes | local stdio | list_memories and read_memory with item ID, path, revision and date | code only | new test brain_mcp::a_search_hit_and_a_note_carry_their_passage_source_path_revision_and_dates is not compiled yet |
+| MCPSkills | local stdio | list_skills and get_skill, built-in naming precedence and SKILL.md or JSON | done | brain_mcp::skills_follow_the_current_workspace_switches |
+| MCPPrompts | local stdio | catch_me_up, company_context, recall, capture_for_team and skill prompts | partly | no capture_for_team prompt |
+| MCPWrite | local stdio | remember, forget, prepare_brain_capture, save_page, version checks, restore, private pages | missing | the local client is read only: no remember, forget, prepare_brain_capture or save_page |
 | MCPAuth | #settings/connections | Issue or revoke API key with read or write permission, connect AI app, OAuth consent, credit tracking | open |  |
 | CustomName | #settings/connections | Connect a custom MCP, name, server URL, this-computer notice | open |  |
 | CustomAuth | #settings/connections | Sign in or API key header, advanced client ID, reconnect and pending states | open |  |
@@ -367,17 +367,17 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | MailCompose | #agents/drafts | Compose recipient, CC, subject and whole body from an agent chat | open |  |
 | MailReview | #agents/drafts | One by one, Show whole draft, Edit, Dismiss, Next, review long drafts before saving | open |  |
 | MailReplace | #agents/drafts | Start from the edited version, close the prior draft with Replaced by a newer draft | open |  |
-| MailCanvas | #canvas | One item per draft under Needs you, Review, Not now, synchronized rail and chat | open |  |
+| MailCanvas | #canvas | One item per draft under Needs you, Review, Not now, synchronized rail and chat | code only | mail::not_now_is_never_an_approval_and_restore_obeys_current_access covers Not now; rail and chat sync untested |
 | MailExport | #agents/drafts | Keep a local draft, download a message with headers and body, open from receipt | open |  |
 | MailDelivery | #agents/drafts | Send, Send all, sending animation, sent or accepted, unconfirmed delivery and Check again | open |  |
 | MailThread | #agents/drafts | Gmail or Outlook draft links, reply and reply-all quoting, thread history and recipients | open |  |
 | ExportScope | #settings/privacy | ZIP of all owned messages, notes, pages, uploads and records as JSON and Markdown, exclude private content of others | open |  |
 | ExportRequest | #settings/privacy | Request export, notification, download from the same place within seven days, confirm identity by email | open |  |
-| DayRows | #canvas | Team and calendar, agent rows, 8 am through 7 pm, current time and shaded future | open |  |
-| DayBlocks | #canvas | Overlapping work, hourly runs, content before 8 am and after 8 pm, time order and deep links | open |  |
-| DayAgenda | #canvas | Day menu, chronological alternate display and empty view. Only the closed Day control is observed | open |  |
-| NeedsMenu | #canvas | Header hover, Check now, Clear all, How it ranks and filtered, snoozed or handled entries | open |  |
-| NeedsCompact | #canvas | Show four rows and open All on a narrower Canvas | open |  |
+| DayRows | #canvas | Team and calendar, agent rows, 8 am through 7 pm, current time and shaded future | done | places.test.ts "draws the day by agent with its hours, now, overlaps and links, and lists it as an agenda" |
+| DayBlocks | #canvas | Overlapping work, hourly runs, content before 8 am and after 8 pm, time order and deep links | code only | drawing is tested; no test of the hourly times the server lists for a day |
+| DayAgenda | #canvas | Day menu, chronological alternate display and empty view. Only the closed Day control is observed | done | places.test.ts "draws the day by agent with its hours, now, overlaps and links, and lists it as an agenda" |
+| NeedsMenu | #canvas | Header hover, Check now, Clear all, How it ranks and filtered, snoozed or handled entries | done | places.test.ts "offers every to-do choice, Clear all, Check now and the handled and deferred lists", places.test.ts "orders decisions by keyboard, resets the order and explains the ranking" |
+| NeedsCompact | #canvas | Show four rows and open All on a narrower Canvas | done | places.test.ts "queues decisions, shows four with All on a narrow Canvas and lists them by agent" |
 | NeedsAgent | #agents | Per-agent waiting list, same items as the Canvas | open |  |
 | ScheduleAway | #agents/schedules | Wait until next due time or skip a late run, never move automatically to cloud | open |  |
 | ScheduleGaps | #agents/schedules | Consecutive skipped times, reasons, expand each group to every individual time | open |  |
@@ -389,55 +389,55 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | ScheduleLanguage | #agents/schedules | Every Monday at 8, weekday, hourly and monthly prompts, preview frequency and time | open |  |
 | ScheduleChange | #agents/schedules | Change asks in chat, before and after, recheck on confirmation | open |  |
 | ScheduleLimits | #agents/schedules | Daily credit limit, plan exhausted, eligible for cloud run or retry, quiet when no changes | open |  |
-| ReviewLine | #brain | Overview shows pending count and Review leads to Upkeep | open |  |
-| ReviewFile | #brain/review | Unreadable files, retry text extraction, show original and recovery | open |  |
-| ContactForget | #brain/people | Forget company contact limited to owner or admin. Private contacts remain private | open |  |
-| SharedReview | #brain/review | Shared note editing, review of profile changes, privileges on Delete and Restore | open |  |
-| OldNote | #canvas | Out-of-date note, field, old and new value, source, date and a correction for one’s own note | open |  |
-| OldKinds | #canvas | Renewal date, discount, budget, deal stage and deal value. Skip ambiguous wording, three per week | open |  |
-| OldChoice | #canvas | Update the note or Discard, only people with permission to edit | open |  |
+| ReviewLine | #brain | Overview shows pending count and Review leads to Upkeep | done | places.test.ts "draws the Brain overview from sources through areas to agents, with counts" |
+| ReviewFile | #brain/review | Unreadable files, retry text extraction, show original and recovery | done | places.test.ts "offers to read an unreadable file again and to open its original"; library::reading_a_file_again_brings_its_text_back_for_review |
+| ContactForget | #brain/people | Forget company contact limited to owner or admin. Private contacts remain private | done | library::shared_knowledge_changes_only_through_an_admin_or_its_owner, library::an_admin_cannot_read_personal_notes_or_approve_a_source_that_is_off |
+| SharedReview | #brain/review | Shared note editing, review of profile changes, privileges on Delete and Restore | done | library::shared_knowledge_changes_only_through_an_admin_or_its_owner |
+| OldNote | #canvas | Out-of-date note, field, old and new value, source, date and a correction for one’s own note | done | places.test.ts "shows an out-of-date note with old and new values, source, dates and the choice"; note_checks::a_private_note_is_offered_only_to_its_writer_and_updating_keeps_its_history, note_checks::a_shared_note_goes_to_managers_without_a_correction_and_stops_with_the_role |
+| OldKinds | #canvas | Renewal date, discount, budget, deal stage and deal value. Skip ambiguous wording, three per week | code only | only the discount kind and the weekly limit are tested |
+| OldChoice | #canvas | Update the note or Discard, only people with permission to edit | done | places.test.ts "shows an out-of-date note with old and new values, source, dates and the choice"; note_checks::a_private_note_is_offered_only_to_its_writer_and_updating_keeps_its_history, note_checks::a_shared_note_goes_to_managers_without_a_correction_and_stops_with_the_role |
 | NoteRequest | #agents | Mercury corrects or forgets the item, asks first when needed | open |  |
 | NoteSingle | #agents | Tell Mercury that a single cited fact is wrong. Pin one personal note and compare the proposed replacement | open |  |
 | NoteForget | #agents | Forget a specific record through Mercury with a separate destructive decision | open |  |
 | NoteStale | #agents | Retry, answer, cancel, stale or inaccessible note and inferred correction awaiting review | open |  |
-| PagePrivate | #pages | A page has a conversation with its creator or Mercury, preserve the existing chat across reopen | open |  |
-| PageEdit | #pages | Ask the agent to edit an existing document in place from its originating chat or beside the page | open |  |
-| PageUndo | #pages | Edited by the agent, Undo, Earlier versions and restore | open |  |
-| PageScope | #pages | Change audience between personal and workspace. Conversation and prompt access remain separate | open |  |
-| PageUnavailable | #pages | Waiting Mac offers Ask Mercury now when cloud can take over | open |  |
-| SiteScope | #brain/website | Just this page or The whole site and Add website | open |  |
-| SitePlan | #brain/website | Keep website content up to date and send new knowledge to review | open |  |
-| SiteControls | #brain/website | Read progress, warnings, pause, resume, cancel, check now, frequency, disconnect and excluded pages | open |  |
-| SiteRecovery | #brain/website | Restart mid-read, reject changed or removed input, suspend when user leaves or access changes | open |  |
+| PagePrivate | #pages | A page has a conversation with its creator or Mercury, preserve the existing chat across reopen | done | page_edits::a_page_chat_keeps_its_agent_and_a_shared_page_keeps_the_chat_private, page_edits::an_unavailable_creator_falls_back_to_the_lead_only_for_the_maker |
+| PageEdit | #pages | Ask the agent to edit an existing document in place from its originating chat or beside the page | done | page_edits::a_follow_up_revision_can_be_edited_undone_and_survives_a_restart, page_edits::a_page_chat_keeps_its_agent_and_a_shared_page_keeps_the_chat_private |
+| PageUndo | #pages | Edited by the agent, Undo, Earlier versions and restore | done | places.test.ts "names the agent that edited a page and undoes the edit after a yes"; page_edits::a_follow_up_revision_can_be_edited_undone_and_survives_a_restart |
+| PageScope | #pages | Change audience between personal and workspace. Conversation and prompt access remain separate | done | page_edits::a_page_chat_keeps_its_agent_and_a_shared_page_keeps_the_chat_private |
+| PageUnavailable | #pages | Waiting Mac offers Ask Mercury now when cloud can take over | missing | Mercury has no cloud to take over |
+| SiteScope | #brain/website | Just this page or The whole site and Add website | done | places.test.ts "adds a memory, a web page, documents and images from one drawer with their limits" |
+| SitePlan | #brain/website | Keep website content up to date and send new knowledge to review | done | sites::a_linked_import_keeps_provenance_exclusions_review_refresh_and_removal |
+| SiteControls | #brain/website | Read progress, warnings, pause, resume, cancel, check now, frequency, disconnect and excluded pages | done | places.test.ts "shows a website read with its progress, excluded pages and controls"; sites::a_late_reply_after_pause_or_cancel_is_discarded_and_check_now_reads_again, sites::a_pause_targets_the_same_pass_even_while_the_cursor_moves |
+| SiteRecovery | #brain/website | Restart mid-read, reject changed or removed input, suspend when user leaves or access changes | done | sites::a_linked_import_keeps_provenance_exclusions_review_refresh_and_removal, sites::a_late_reply_after_pause_or_cancel_is_discarded_and_check_now_reads_again, sites::roles_membership_and_audience_are_rechecked_while_the_worker_reads |
 | SetupModel | #agents | First card at the top of the window for the thinking provider, including Claude and ChatGPT plans | open |  |
 | SetupWebsite | #agents | Owner or admin company website, with a follow-up only if supplied | open |  |
 | SetupApps | #agents | Pick app names during setup, then return to them in Mercury’s chat one at a time | open |  |
 | SetupAgents | #agents | First agents based on the kinds of work selected, accept or skip before hiring | open |  |
 | SetupExit | #agents | Skip step, Skip setup, Escape exits, do not repeat across workspaces, first joined member | open |  |
-| FindConsent | #marketplace | Offer newest or all, no read until requested. Progress in background, stop, working list and ready indicator | open |  |
-| FindReview | #marketplace | Details, task, app reach, repeated rules, possible schedule and room suggestion | open |  |
-| FindHire | #marketplace | Hire or skip, Hire all omits inaccessible apps, Open chat, revisit or read again, no duplicate hires | open |  |
+| FindConsent | #marketplace | Offer newest or all, no read until requested. Progress in background, stop, working list and ready indicator | code only | the scan worker is untested |
+| FindReview | #marketplace | Details, task, app reach, repeated rules, possible schedule and room suggestion | code only | |
+| FindHire | #marketplace | Hire or skip, Hire all omits inaccessible apps, Open chat, revisit or read again, no duplicate hires | code only | discovery::bulk_hiring_is_atomic_with_unique_names_accepted_rules_and_a_paused_schedule; Hire all leaving out apps is untested |
 | FindAgain | #agents | Best two checked, re-offer at most once a week, under Mercury suggests and his chat, expire 30 days from read | open |  |
-| FindMinimum | #marketplace | Fewer than three chats, empty state, retry and malformed export | open |  |
-| FindPrivacy | #marketplace | User messages only, remove addresses, links, numbers, keep kinds of jobs and accepted rules, omit input text | open |  |
-| FindVolume | #marketplace | Newest 1,000, all from an export, newest 300 in setup | open |  |
-| FindExpiry | #marketplace | Stop, clear, interrupted read recovery, competing read, switch and expiry without losing hired agents | open |  |
-| PreviewFile | #artifacts | Step through read-only uploaded documents and older formats, download the original, previous and next file shortcuts | open |  |
-| PreviewPDF | #artifacts | Page navigation, fit, zoom, text and failed render in a PDF preview | open |  |
-| PreviewGrid | #artifacts | Spreadsheet from CSV or Excel. Newer Help describes legacy sheets as read-only. Native formulas and edit support uncertain | open |  |
-| PreviewDeck | #artifacts | Older presentation read-only with download. No reference capture of the deck layout | open |  |
-| PreviewWord | #artifacts | Document layout and semantics, tables, headings, original download and extracted text | open |  |
-| PreviewChange | #artifacts | Restrict preview to accessible artifacts. Stop displaying revoked content and reject late requests after switching or replacement | open |  |
-| DeckNotes | #artifacts | Read deck text, speaker notes and tables by slide. Exact renderer, hidden slides and citation format unknown | open |  |
-| ReadImage | #brain/review | Provide a searchable description for an uploaded image, allow corrections and review. The guide does not identify the recognition method | open |  |
-| ReadScan | #brain/review | Recover text from a scanned PDF. No guide establishes optical recognition or the UI | open |  |
-| ReviewImage | #brain/review | Check scope before reading and before saving. Preserve the uploaded bytes and withhold new text until review | open |  |
-| FolderList | #brain/sources | Folders on this Mac, Connect folder, per-folder state and last scan, unavailable or replaced | open |  |
-| FolderChoose | #brain/sources | Find a file, Select all, Deselect all, checked folders follow new files, exact file and Choose files… | open |  |
-| FolderSync | #brain/sources | Personal copy follows additions, edits, moves and removal once a minute while running. Brain edits stay local | open |  |
-| FolderSkip | #brain/sources | Synced with skips, View reasons, old Office versions, file size, hidden entries, links, unreadable, missing or replaced folder retains copies | open |  |
-| FolderMenu | #brain/sources | Sync now, pause, resume and disconnect with copies retained. Delete from Brain keeps the original unchanged | open |  |
-| FolderEvent | #brain/sources | On file changes, choose an active schedule and enable automatic runs. At most once a minute per folder. No initial run or file names delivered | open |  |
+| FindMinimum | #marketplace | Fewer than three chats, empty state, retry and malformed export | code only | the interface states are untested |
+| FindPrivacy | #marketplace | User messages only, remove addresses, links, numbers, keep kinds of jobs and accepted rules, omit input text | code only | discovery::input_carries_no_free_text_and_needs_distinct_supported_values; the scan worker is untested |
+| FindVolume | #marketplace | Newest 1,000, all from an export, newest 300 in setup | code only | |
+| FindExpiry | #marketplace | Stop, clear, interrupted read recovery, competing read, switch and expiry without losing hired agents | code only | expiry and clear are tested in discovery.rs; stop and interrupted reads are not |
+| PreviewFile | #artifacts | Step through read-only uploaded documents and older formats, download the original, previous and next file shortcuts | code only | arrow keys and download are tested; older formats and Page keys are not |
+| PreviewPDF | #artifacts | Page navigation, fit, zoom, text and failed render in a PDF preview | partly | no rendered pages, page navigation or zoom: PDF is offered as text and download only |
+| PreviewGrid | #artifacts | Spreadsheet from CSV or Excel. Newer Help describes legacy sheets as read-only. Native formulas and edit support uncertain | code only | library::the_viewer_shows_one_sheet_or_slide_at_a_time; row filter and sheet steps untested |
+| PreviewDeck | #artifacts | Older presentation read-only with download. No reference capture of the deck layout | code only | slide text is tested in the viewer; older format read-only is not |
+| PreviewWord | #artifacts | Document layout and semantics, tables, headings, original download and extracted text | code only | no test of a readable DOCX layout in the viewer |
+| PreviewChange | #artifacts | Restrict preview to accessible artifacts. Stop displaying revoked content and reject late requests after switching or replacement | code only | removal closing the preview and late replies are untested |
+| DeckNotes | #artifacts | Read deck text, speaker notes and tables by slide. Exact renderer, hidden slides and citation format unknown | code only | slide text is tested; speaker notes and tables are not |
+| ReadImage | #brain/review | Provide a searchable description for an uploaded image, allow corrections and review. The guide does not identify the recognition method | done | transcription::a_reading_changes_nothing_and_saved_text_waits_for_review_with_its_author, transcription::a_gif_says_what_to_do_instead |
+| ReadScan | #brain/review | Recover text from a scanned PDF. No guide establishes optical recognition or the UI | missing | a scanned PDF is refused: this build cannot draw PDF pages |
+| ReviewImage | #brain/review | Check scope before reading and before saving. Preserve the uploaded bytes and withhold new text until review | done | transcription::a_reading_changes_nothing_and_saved_text_waits_for_review_with_its_author, transcription::members_cannot_read_or_add_text_and_a_withdrawn_source_stops_both |
+| FolderList | #brain/sources | Folders on this Mac, Connect folder, per-folder state and last scan, unavailable or replaced | done | places.test.ts "lists folders with their state and offers the folder menu and file-change runs"; folders::renames_edits_pauses_and_removals_on_disk_follow_into_the_copies, folders::forgetting_a_copy_keeps_the_file_and_leaves_it_out_until_chosen_again |
+| FolderChoose | #brain/sources | Find a file, Select all, Deselect all, checked folders follow new files, exact file and Choose files… | code only | server rules tested in folders.rs; the file picker is not |
+| FolderSync | #brain/sources | Personal copy follows additions, edits, moves and removal once a minute while running. Brain edits stay local | done | folders::only_the_selected_files_become_private_copies_that_wait_for_review, folders::renames_edits_pauses_and_removals_on_disk_follow_into_the_copies |
+| FolderSkip | #brain/sources | Synced with skips, View reasons, old Office versions, file size, hidden entries, links, unreadable, missing or replaced folder retains copies | code only | old Office, links, hidden and unreadable are tested; size limit and View reasons wording only partly |
+| FolderMenu | #brain/sources | Sync now, pause, resume and disconnect with copies retained. Delete from Brain keeps the original unchanged | done | places.test.ts "lists folders with their state and offers the folder menu and file-change runs"; folders::renames_edits_pauses_and_removals_on_disk_follow_into_the_copies, folders::forgetting_a_copy_keeps_the_file_and_leaves_it_out_until_chosen_again |
+| FolderEvent | #brain/sources | On file changes, choose an active schedule and enable automatic runs. At most once a minute per folder. No initial run or file names delivered | done | places.test.ts "lists folders with their state and offers the folder menu and file-change runs"; folders::a_change_starts_its_private_schedule_without_names_or_knowledge |
 | FolderWrite | #agents/agent | Save a new file to a connected folder from a private conversation. Replace only when explicitly requested. Saved from chat list | open |  |
 | FolderTarget | #agents/agent | Choose a named local folder, new file name, output type and content in a private chat. Chat replies confer no file authority | open |  |
 | FolderProof | #agents/agent | Exclusive save, review edited contents, deny, stop, preserve existing destination, confirm a receipt and re-ingest to review | open |  |
@@ -458,14 +458,14 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | DeleteShared | #settings/privacy | Deleted user attribution, shared work stays, paused schedule succession | open |  |
 | QueueCapacity | #settings/run | Fixed three per member on Mac, cloud maximum five, up to 20 cloud jobs waiting. Chats, schedules, work cards and oldest-first starts | open |  |
 | QueueWait | #agents | What uses a slot during input waits, concurrent room cards, stop and restart | open |  |
-| NeedsOrder | #canvas | Drag items, positions for a day and longer-term agent preferences. Keyboard alternatives and reset are local. | open |  |
+| NeedsOrder | #canvas | Drag items, positions for a day and longer-term agent preferences. Keyboard alternatives and reset are local. | done | places.test.ts "orders decisions by keyboard, resets the order and explains the ranking"; attention::positions_last_a_day_and_the_preference_survives_until_reset |
 | NotchShortcut | #settings/profile | Change, key capture, enable, Use default, system key conflicts | open |  |
 | ProfileActivity | #settings/profile | Workspace tokens, active days, current streak, peak day and messages sent | open |  |
 | SignOut | #settings/profile | Current session, confirmation, clear browser data, return after restart | open |  |
 | LocalSessions | #settings/devices | This device, last active, sign out another or all others, stale and denied confirmations | open |  |
-| TaskAssignment | #canvas → #agents | Delegate with instructions, Mercury chat, job review, stop, denial or retry | open |  |
-| NeedsClear | #canvas | Clear all target list, preservation of promises and approval controls | open |  |
-| Commitment | #brain → #agents → #canvas | A promise is past due, promise to you, Done, Not a promise and Dismiss | open |  |
+| TaskAssignment | #canvas → #agents | Delegate with instructions, Mercury chat, job review, stop, denial or retry | done | todos::delegation_stop_retry_denial_and_an_approved_page |
+| NeedsClear | #canvas | Clear all target list, preservation of promises and approval controls | done | places.test.ts "offers every to-do choice, Clear all, Check now and the handled and deferred lists"; todos::a_bulk_clear_is_bound_to_the_reviewed_set_and_leaves_everything_else |
+| Commitment | #brain → #agents → #canvas | A promise is past due, promise to you, Done, Not a promise and Dismiss | code only | todos::a_promise_tracks_one_approved_source_and_follows_up_privately; Mark done on a promise is untested |
 | FollowUp | #agents | Follow up on a promise made to you, then review and decide | open |  |
 | NeedsBrief | #agents | Ask Mercury “What needs me?” | open |  |
 | NotchDismiss | Activity → #canvas | Review and Dismiss leave the approval waiting until a decision in the app | open |  |
@@ -483,8 +483,8 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | RoomDeleteCard | #agents | Separate irreversible delete from Mercury requires owner approval and lists effects | open |  |
 | RoomOpen | #agents | Offer Open on private room cards and allow current room only in shared conversation | open |  |
 | RoomRestrictions | #agents | No schedule changes, non-lead in-room requests, adding to full-access room, removing owner or removing lead without successor | open |  |
-| SourceScroll | #brain/sources | 83 listed sources, scroll positions, hover, Connect and app-specific scope claims | open |  |
-| HireSteps | #marketplace → #agents | Add agent, location confirmation, Apps and Later, schedule and Not now, checks, editable first question or missing-app explanation | open |  |
+| SourceScroll | #brain/sources | 83 listed sources, scroll positions, hover, Connect and app-specific scope claims | code only | the 83 listed apps are tested; scroll and hover are visual |
+| HireSteps | #marketplace → #agents | Add agent, location confirmation, Apps and Later, schedule and Not now, checks, editable first question or missing-app explanation | code only | first_job.rs covers the first question; the setup cards are untested |
 | StartDraft | #agents | An offered first task can be edited before sending. Missing services and absent inputs must be identified. No job created by setup alone. | open |  |
 | CollectInvoices | #agents → Drafts | Collections, aging and escalation, disputed invoices excluded, no changes, discounts or automatic sending | open |  |
 | MonthClose | #agents | Bookkeeper, month end payments, payouts, refunds, exceptions and open questions | open |  |
@@ -500,7 +500,7 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | M-Enterprise | #mind/enterprise | Pair, preview redactions, push, routing rules, receipts | open | |
 | M-MCP | #settings/connections | Serve Mercury to Claude, Cursor and others with per-client access | open | |
 | M-Privacy | #settings/privacy | On-device only enforced in Rust, keep data local, what assistants can see | open | |
-| M-Insights | #canvas | Proactive insight cards computed from real data only | open | |
+| M-Insights | #canvas | Proactive insight cards computed from real data only | missing | Canvas has no insight cards |
 | M-Quick | system | Global quick ask and quick capture | open | |
 | M-Import | #mind/notes | Import and export the vault as a zip | open | |
 

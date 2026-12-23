@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crew_core::catalog::{CATALOG, SPECIALISTS, is_app, specialist_named};
+use crew_core::catalog::{CATALOG, SKILLS, SPECIALISTS, is_app, specialist_named};
 
 #[test]
 fn every_listed_agent_can_be_added_by_name() {
@@ -13,4 +13,31 @@ fn every_listed_agent_can_be_added_by_name() {
         assert!(CATALOG["faces"].as_array().unwrap().iter().any(|face| *face == *spec.face), "{}", spec.name);
     }
     assert!(!is_app("Unlisted") && specialist_named("Unlisted").is_none());
+}
+
+#[test]
+fn the_ready_made_agents_teams_and_playbooks_are_the_ones_the_ledger_names() {
+    let agents: Vec<&str> = SPECIALISTS.iter().map(|spec| spec.name.as_str()).collect();
+    assert_eq!(
+        agents,
+        [
+            "Meeting prep", "Research partner", "Company writer", "Security review", "Launch desk", "Pricing desk",
+            "Collections", "Bookkeeper", "Ops runner", "Recruiter", "Customer success", "Inbox triage",
+            "Weekly numbers", "Bug triage", "Social",
+        ]
+    );
+    let teams: Vec<&str> = CATALOG["teams"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        teams,
+        ["Sales team", "Content studio", "Finance team", "Customer support", "Recruiting", "Investor updates"]
+    );
+    let playbooks: Vec<&str> = SKILLS.iter().map(|(name, _)| *name).collect();
+    assert_eq!(
+        playbooks,
+        [
+            "Revenue report", "Investor update", "Pipeline review", "Cash position brief", "Calendar prep",
+            "Customer health check", "LinkedIn post", "sales-outreach", "content-marketing", "deep-research-digest",
+            "competitor-analysis", "inbox-triage", "x-post", "x-article", "refresh-active-page",
+        ]
+    );
 }

@@ -212,6 +212,10 @@ fn archiving_stops_dependent_work_and_mercury_stays() {
     assert!(!case.get(&schedule.id).has("enabled"));
     assert_eq!(case.get(&site.id).text("status"), "cancelled");
     denied(422, case.try_act("thread.main", OWNER, json!({"id": agent.id})));
+    case.act("agent.archive", edit(&case.get(&agent.id), json!({"archived": false})));
+    assert!(!case.get(&agent.id).has("archived"));
+    assert!(!case.get(&schedule.id).has("enabled"), "a restored agent's schedules stay paused");
+    case.act("thread.main", json!({"id": agent.id}));
 }
 
 #[test]

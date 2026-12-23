@@ -30,9 +30,12 @@ on('app-detail',async name=>{
   // The directory under Settings, Connections decides what can be connected.
   const [{apps},{connections}]=await Promise.all([api('apps'),api('connections')])
   const known=apps.some(item=>item.name===name)
-  const connected=connections.some(c=>c.app===name&&c.status==='connected'&&!c.blocked)
+  const own=connections.filter(c=>c.app===name)
+  const connected=own.some(c=>c.status==='connected'&&!c.blocked)
+  const expired=own.some(c=>c.status==='needs_sign_in')
   const note=connected?name+' is connected.':
-    known?'No agent can use it until you allow that agent.':'Mercury cannot connect '+name+' yet.'
+    expired?name+' needs you to sign in again.':
+    known?'Needs your sign-in or key. No agent can use it until you allow that agent.':'Mercury cannot connect '+name+' yet.'
   dialog(app.name,`<div class="flex">${meta.badge}<span class="fill">${h(app.category)}</span></div>
     <p>${h(meta.summary)}</p>
     <p class="dialog-hint">${h(note)}</p>

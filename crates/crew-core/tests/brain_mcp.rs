@@ -102,6 +102,29 @@ fn only_approved_enabled_shared_material_is_readable_and_revocation_is_immediate
 }
 
 #[test]
+fn a_search_hit_and_a_note_carry_their_passage_source_path_revision_and_dates() {
+    let c = Crew::new();
+    let first = add(&c, json!({"text": "Ref opening hours", "scope": "workspace", "title": "Opening hours"}));
+    add(&c, json!({"text": "Ref closing hours", "scope": "workspace"}));
+    let hits = tool(&c, "search", json!({"query": "opening", "limit": 1}))["matches"].clone();
+    let [hit] = hits.as_array().unwrap().as_slice() else { panic!("{hits}") };
+    assert_eq!(hit["itemId"], first.id.as_str());
+    assert!(hit["passage"].as_str().unwrap().contains("opening"), "{hit}");
+    assert!(hit["score"].as_f64().unwrap() > 0.0, "{hit}");
+    assert_eq!(hit["source"]["type"], "Memory");
+    for date in [&hit["createdAt"], &hit["updatedAt"], &hit["source"]["savedAt"]] {
+        assert!(chrono::DateTime::parse_from_rfc3339(date.as_str().unwrap()).is_ok(), "{hit}");
+    }
+    let note = tool(&c, "read_memory", json!({"itemId": first.id}));
+    assert_eq!(note["path"], format!("/opening-hours-{}.md", &first.id[..8]));
+    assert_eq!(note["revision"], first.version);
+    assert_eq!(note["content"], "Ref opening hours");
+    assert!(chrono::DateTime::parse_from_rfc3339(note["updatedAt"].as_str().unwrap()).is_ok(), "{note}");
+    let listed = tool(&c, "list_memories", json!({}))["memories"].clone();
+    assert!(listed.as_array().unwrap().iter().any(|m| m["path"] == note["path"]), "{listed}");
+}
+
+#[test]
 fn skills_follow_the_current_workspace_switches() {
     let c = Crew::new();
     let (key, instructions) = SKILLS[0];
