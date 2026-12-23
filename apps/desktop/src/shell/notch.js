@@ -9,6 +9,7 @@ import {requestCard} from './decisions.js'
 import {waitingToGo} from './computer.js'
 import {displayChoice} from './screens.js'
 import {testCard} from '../native.ts'
+import {paced} from './pace.js'
 
 function illustration(p){
   const screens=['A Mac with a notch','A Mac without one'].map((text,i)=>`<div>
@@ -166,7 +167,7 @@ function restingLabel(pending,work,recent){
   if(work.length){
     const agents=atWork(work),steps=work.flatMap(j=>j.steps.filter(step=>step.tool))
     if(agents.length>1)return `<span class="clip notch-line">${agents.length} agents · ${counted(steps.length,'step')}</span>`
-    if(steps.length)return `<span class="clip notch-line">${h(used(steps.at(-1)))} · ${counted(steps.length,'step')}</span>`
+    if(steps.length)return `<span class="clip notch-line">${h(paced(work[0].id,`${used(steps.at(-1))} · ${counted(steps.length,'step')}`,draw))}</span>`
   }else if(recent){
     const message=recent.status==='failed'?recent.result:recent.status
     return `<span class="clip notch-line">${h(recent.agentName)} · ${h(message.slice(0,100))}</span>`

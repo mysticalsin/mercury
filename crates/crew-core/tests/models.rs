@@ -543,3 +543,13 @@ fn only_an_empty_new_chat_starts_with_the_last_model_picked() {
     assert_eq!(branch("side", "").text("model"), "");
     assert_eq!(branch("job", &job.id).text("model"), "");
 }
+
+#[test]
+fn stopping_a_model_that_runs_elsewhere_says_it_may_still_be_working() {
+    let c = connected();
+    next(&c, Reply::Hang);
+    let job = c.asked(&c.send("Think"));
+    let job = c.change(&job, json!({"model": "Codex · fixture"}));
+    c.act("job.stop", rev(&job, json!({}))).unwrap();
+    assert_eq!(c.get(&job).get("maybeRunning"), true);
+}

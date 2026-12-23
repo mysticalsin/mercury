@@ -10,7 +10,7 @@ use crate::entry::clip;
 use crate::extract::filename;
 use crate::module::{self, Action, Module, hooks};
 use crate::store::vault_id;
-use crate::{Ctx, Entry, Error, Result, Store, agent_tools, agents, brain, history, input, now, require, schedule_review};
+use crate::{Ctx, Entry, Error, Result, Store, agent_tools, agents, approval, brain, history, input, now, require, schedule_review};
 use crate::model_run;
 use crate::{schedules, skills, valid};
 
@@ -134,6 +134,7 @@ pub fn finish(ctx: &Ctx, job: &mut Entry, status: &str, text: &str) -> Result<()
     if !job.has("modelled") || elsewhere.iter().any(|key| job.has(key)) {
         computer::outside(ctx, job, None)?;
     }
+    approval::left_undone(job, status);
     job.set("status", status).set("result", text).set("ended", now()).set("wait", "").set("phase", "done");
     job.remove("claim");
     job.remove("run");
@@ -190,6 +191,11 @@ fn stop(ctx: &Ctx, data: Value) -> Result<Value> {
         for hook in hooks(&job).iter().filter(|h| !h.stopped.is_empty()) {
             text = format!("{text} {}", hook.stopped);
         }
+    }
+    // A model that runs elsewhere may not have heard yet.
+    let elsewhere = !["", LOCAL].contains(&job.text("model")) && !job.text("model").starts_with("Ollama");
+    if job.has("claim") && elsewhere && is_active(&job) {
+        job.set("maybeRunning", true);
     }
     interrupt(ctx, &mut job, &text)?;
     Ok(job.view())
@@ -437,6 +443,8 @@ fn retry(ctx: &Ctx, data: Value) -> Result<Value> {
     };
     let from = Submit { retry: p.id, schedule: job.text("schedule").into(), ..Submit::default() };
     let mut attempt = submit(ctx, send, from)?;
+    approval::carry(&job, &mut attempt);
+    ctx.save(&mut attempt)?;
     if let Some(item) = &mut schedule {
         if job.has("folderEvent") {
             attempt.set("folderEvent", true);
@@ -496,6 +504,9 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
     if p.choice == "deny" {
         record(ctx, &job, "refusal", &p.choice)?;
         job.set("decision", "denied").set("feedback", p.text);
+        if job.text("wait") == "approval" {
+            approval::refused(&mut job, "You said no", "", "no");
+        }
         let result = match job.text("wait") {
             "draft" => "Not sent.",
             _ if job.has("acted") => "Declined.",

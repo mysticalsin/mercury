@@ -98,7 +98,8 @@ pub fn outside(ctx: &Ctx, job: &Entry, running: Option<&str>) -> Result<()> {
 pub(super) fn remove(ctx: &Ctx, data: Value) -> Result<Value> {
     let p: Target = parse(data)?;
     let item = ctx.own(&p.id, "allowance")?;
-    valid(item.text("lasts") == "always", "Choose an entry from Always allowed.")?;
+    // A script's rule, or a standing yes for a connected app.
+    valid(item.text("lasts") == "always" || item.has("app"), "Choose an entry from Always allowed.")?;
     ctx.delete(&item)?;
     let pin = json!(item.text("pin"));
     let act = Act {

@@ -25,7 +25,7 @@ use crate::actions::{self, Act};
 use crate::entry::clip;
 use crate::model_run::screened;
 use crate::module::{Module, Tool, ToolContext, ToolOutput};
-use crate::{Ctx, Entry, Error, Result, require, valid};
+use crate::{Ctx, Entry, Error, Result, approval, now, require, valid};
 
 pub static MODULE: Module = Module { name: "apps", tools: Some(tools), ..Module::NONE };
 
@@ -90,14 +90,14 @@ fn refusal(error: app_directory::Error) -> Error {
         E::OnDeviceOnly(_) => 403,
         E::SignIn(_) | E::Unauthorized(_) => 409,
         E::Invalid(_) | E::Refused(_) => 422,
-        E::Unreachable(_) | E::Timeout(_) | E::TooLarge(_) | E::Redirected(_) | E::Answer { .. } => 502,
+        E::Unreachable(_) | E::Timeout(_) | E::TooLarge(_) | E::Redirected(_) | E::Answer { .. } | E::Unread(_) => 502,
         E::Storage(_) => 500,
     };
     Error::new(status, error.to_string())
 }
 
 /// JSON with its keys in order, so that a server that only reorders them changes nothing.
-fn canonical(value: &Value) -> String {
+pub(crate) fn canonical(value: &Value) -> String {
     match value {
         Value::Object(fields) => {
             let sorted: BTreeMap<_, _> = fields.iter().map(|(k, v)| (k, canonical(v))).collect();
@@ -694,25 +694,6 @@ fn access<'a>(agent: &'a Entry, connection: &Connection) -> &'a str {
     chosen.and_then(|chosen| chosen["access"].as_str()).unwrap_or("")
 }
 
-/// Paying and deleting, by the tool's own name.
-fn grave(name: &str) -> bool {
-    const WORDS: [&str; 28] = [
-        "delete", "deletes", "remove", "destroy", "purge", "trash", "erase", "wipe", "drop", "pay", "payment",
-        "payments", "money", "purchase", "buy", "refund", "refunds", "charge", "charges", "capture", "transfer",
-        "transfers", "payout", "payouts", "void", "cancel", "checkout", "withdraw",
-    ];
-    let mut spaced = String::new();
-    let mut lower = false;
-    for c in name.chars() {
-        if c.is_uppercase() && lower {
-            spaced.push(' ');
-        }
-        lower = c.is_lowercase();
-        spaced.extend(c.to_lowercase());
-    }
-    spaced.split(|c: char| !c.is_alphabetic()).any(|word| WORDS.contains(&word))
-}
-
 /// The risk a call runs under for one agent, or nothing when the agent may not make it. Access only
 /// ever narrows: a change with "ask" asks even on "Just do it", and paying or deleting always does.
 fn limited(risk: Risk, access: &str, name: &str) -> Option<Risk> {
@@ -721,7 +702,7 @@ fn limited(risk: Risk, access: &str, name: &str) -> Option<Risk> {
         (_, Risk::Read) => Some(Risk::Read),
         ("read", _) => None,
         ("ask", _) => Some(Risk::High),
-        _ if grave(name) => Some(Risk::High),
+        _ if approval::effect(name, &Value::Null).always_asks() => Some(Risk::High),
         _ => Some(risk),
     }
 }
@@ -736,8 +717,8 @@ struct Target {
 }
 
 /// The row written before a call leaves. Without it nothing is sent. Returns the agent and model.
-async fn leaving(ctx: &ToolContext, to: &str, changes: bool, input: &Value) -> Result<(String, String)> {
-    let (to, input, approved) = (to.to_string(), input.clone(), ctx.approved);
+async fn leaving(ctx: &ToolContext, name: &str, to: &str, changes: bool, input: &Value) -> Result<(String, String)> {
+    let (name, to, input, approved) = (name.to_string(), to.to_string(), input.clone(), ctx.approved);
     ctx.edit(move |ctx, job, _| {
         let (agent, model) = (job.text("agentName").to_string(), job.text("model").to_string());
         let act = Act {
@@ -751,6 +732,14 @@ async fn leaving(ctx: &ToolContext, to: &str, changes: bool, input: &Value) -> R
             ..Act::default()
         };
         actions::add(ctx, &act)?;
+        if changes {
+            // What the card and a retry read: what left, where and when. Its end is added later.
+            let shown = approval::masked(&input);
+            job.push("sent", json!({"tool": name, "args": approval::sent_key(&input), "to": to, "at": now(),
+                "done": approval::effect(&name, &input).done, "state": "started",
+                "view": approval::layout(&shown), "raw": format!("{shown:#}")}));
+            ctx.save(job)?;
+        }
         Ok((agent, model))
     })
     .await
@@ -784,6 +773,7 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
         }
     };
     let mut who = None;
+    let mut never_left = false;
     let call = async {
         allowed(&ctx, &hub, &id, &name).await?;
         let now = hub.look(&ctx.actor, &id).await?;
@@ -792,16 +782,26 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
         valid(same, CHANGED)?;
         // Reading the list took a while, so everything is checked once more.
         allowed(&ctx, &hub, &id, &name).await?;
-        who = Some(leaving(&ctx, &to, changes, &input).await?);
+        who = Some(leaving(&ctx, &name, &to, changes, &input).await?);
         sent.store(true, Ordering::Release);
         let reply = hub.apps.call(&ctx.actor, &id, &name, &input).await.map_err(|error| {
             // Without an answer nobody knows what happened.
             use app_directory::Error as E;
+            // Stopped before it was sent, or turned away at the sign-in.
+            never_left = matches!(
+                error,
+                E::Refused(_) | E::Invalid(_) | E::OnDeviceOnly(_) | E::SignIn(_) | E::Unauthorized(_)
+            );
             match error {
-                E::Timeout(_) | E::Unreachable(_) | E::Redirected(_) | E::TooLarge(_) => lost(refusal(error)),
+                E::Timeout(_) | E::Unreachable(_) | E::Redirected(_) | E::TooLarge(_) | E::Unread(_) => {
+                    lost(refusal(error))
+                }
                 other => refusal(other),
             }
         })?;
+        if changes {
+            ended(&ctx, if reply.is_error { "failed" } else { "done" }).await;
+        }
         allowed(&ctx, &hub, &id, &name).await.map_err(lost)?;
         if reply.is_error {
             return Err(Error::new(502, reply.content));
@@ -813,11 +813,47 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
         () = stop.cancelled() => Err(lost(Error::new(409, DISCONNECTED))),
         done = call => done,
     };
+    if changes && never_left {
+        unsent(&ctx).await;
+    }
     if let Some(who) = who {
-        let outcome = if done.is_ok() { "done" } else { "failed or unknown" };
+        let outcome = match () {
+            () if done.is_ok() => "done",
+            () if never_left => "not sent",
+            () => "failed or unknown",
+        };
         arrived(&ctx, to.clone(), changes, who, outcome).await;
     }
     done
+}
+
+/// The call was stopped before it left, so the job does not list it as sent. The record keeps it.
+async fn unsent(ctx: &ToolContext) {
+    let _ = ctx
+        .edit(move |ctx, job, _| {
+            if let Some(Value::Array(sent)) = job.data.get_mut("sent")
+                && let Some(last) = sent.iter().rposition(|sent| sent["state"] == "started")
+            {
+                sent.remove(last);
+            }
+            ctx.save(job)
+        })
+        .await;
+}
+
+/// The app answered. Without an answer, or once the run has ended, the line stays "started", which
+/// reads as an unknown outcome.
+async fn ended(ctx: &ToolContext, state: &'static str) {
+    let _ = ctx
+        .edit(move |ctx, job, _| {
+            if let Some(Value::Array(sent)) = job.data.get_mut("sent")
+                && let Some(last) = sent.iter_mut().rev().find(|sent| sent["state"] == "started")
+            {
+                last["state"] = state.into();
+            }
+            ctx.save(job)
+        })
+        .await;
 }
 
 async fn allowed(ctx: &ToolContext, hub: &Arc<Hub>, id: &str, tool: &str) -> Result<()> {
