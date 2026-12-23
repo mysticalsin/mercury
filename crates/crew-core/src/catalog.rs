@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 pub const AREAS: &[&str] = &["Business", "Customers", "People", "Voice", "Playbooks", "Learnings"];
-pub const KINDS: &[&str] = &["Pages", "Images", "Video", "Audio", "Documents", "Text and code"];
+pub const KINDS: &[&str] = &["Pages", "Images", "Video", "Audio", "Documents", "Text and code", "Other"];
 pub const FACES: &[&str] = &[
     "orbit", "calendar", "search", "pen", "shield", "megaphone", "tag", "receipt", "calculator", "clipboard", "badge",
     "heart", "inbox", "chart", "bug", "camera", "bank", "bubble", "cup", "page", "plane", "star",

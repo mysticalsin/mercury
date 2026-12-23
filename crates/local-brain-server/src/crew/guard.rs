@@ -14,7 +14,7 @@ use ring::digest::{Digest, SHA256, digest};
 use super::{CrewState, Refusal};
 
 const REQUEST_LIMIT: u64 = 2_000_000;
-const UPLOAD_LIMIT: u64 = 52_000_000;
+const UPLOAD_LIMIT: u64 = 102_000_000;
 
 const HEADERS: &[(&str, &str)] = &[
     ("cache-control", "no-store"),

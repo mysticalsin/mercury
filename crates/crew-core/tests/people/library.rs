@@ -413,3 +413,80 @@ fn a_message_draft_is_a_file_that_mail_apps_open_as_unsent() {
     assert!(text.ends_with("\r\n\r\nHi\r\nthere\r\n") && !text.contains("\nBcc:") && !text.contains("\nCc:"), "{text}");
     assert!(text.contains("Subject: =?utf-8?B?") && text.is_ascii());
 }
+
+#[test]
+fn a_file_of_an_unknown_kind_up_to_100_mb_is_kept_and_never_read() {
+    let c = Case::new();
+    let big = vec![0u8; 100_000_000];
+    let found = read("model.step", &big, Purpose::Library).unwrap();
+    assert_eq!((found.kind.as_str(), found.mime.as_str(), found.text.as_str()), ("Other", "application/octet-stream", ""));
+    assert!(found.notice.contains("no agent reads it"));
+    let file = c.upload("tool.exe", b"MZ\0\x01", &read("tool.exe", b"MZ\0\x01", Purpose::Library).unwrap());
+    let out = c.open(OWNER, |ctx| export(ctx, &file, "original")).unwrap();
+    assert_eq!((out.data.as_slice(), out.mime.as_str()), (&b"MZ\0\x01"[..], "application/octet-stream"));
+    // A file without an ending that is not text is kept too.
+    assert_eq!(read("blob", b"\xff\x00", Purpose::Library).unwrap().kind, "Other");
+    let over = vec![0u8; 100_000_001];
+    denied(422, read("model.step", &over, Purpose::Library));
+    // A chat and the Brain still read what they take.
+    denied(422, read("model.step", b"x", Purpose::Chat));
+    denied(422, read("model.step", b"x", Purpose::Brain));
+    let refused = c.try_act("brain.add", OWNER, json!({"artifact": file.id, "sourceType": "File"}));
+    denied(422, refused);
+}
+
+#[test]
+fn a_table_page_leaves_as_csv_that_no_spreadsheet_runs() {
+    let c = Case::new();
+    let text = "Name,Sum\n\"=HYPERLINK(\"\"http://x\"\")\",-5\n@cmd,+1\n'=text,ok\n";
+    let table = json!({"widths": [120, 90], "heading": true});
+    let page = c.made("artifact.create", json!({"name": "Costs", "text": text, "table": table}));
+    assert_eq!(page.get("table")["widths"][0], 120);
+    let out = c.open(OWNER, |ctx| export(ctx, &page, "original")).unwrap();
+    assert_eq!((out.name.as_str(), out.mime.as_str()), ("Costs.csv", "text/csv"));
+    let csv = String::from_utf8(out.data).unwrap();
+    assert_eq!(csv, "Name,Sum\n\"'=HYPERLINK(\"\"http://x\"\")\",-5\n'@cmd,'+1\n'=text,ok\n");
+    denied(422, c.open(OWNER, |ctx| export(ctx, &page, "docx")));
+    // The look of the table comes along with a copy and with an earlier version.
+    let copy = c.made("artifact.copy", edit(&page, json!({"name": "Copy"})));
+    assert_eq!(copy.get("table")["heading"], true);
+    let wider = json!({"name": "Costs", "text": "a\n", "table": {"widths": [200], "heading": false}});
+    let changed = c.made("artifact.edit", edit(&page, wider));
+    let back = c.made("restore", edit(&changed, json!({"revision": page.version})));
+    assert_eq!((back.text("text"), &back.get("table")["widths"][0]), (text, &json!(120)));
+    denied(422, c.try_act("artifact.create", OWNER, json!({"name": "n", "text": "", "type": "Drafts", "table": table})));
+}
+
+#[test]
+fn any_page_can_be_saved_as_a_template() {
+    let c = Case::new();
+    let page = c.made("artifact.create", json!({"name": "Weekly", "text": "# Week"}));
+    let marked = c.made("artifact.template", edit(&page, json!({"on": true})));
+    assert!(marked.has("template"));
+    denied(409, c.try_act("artifact.template", OWNER, edit(&page, json!({"on": false}))));
+    assert!(!c.made("artifact.copy", edit(&marked, json!({"name": "Week 2"}))).has("template"));
+    assert!(!c.made("artifact.template", edit(&marked, json!({"on": false}))).has("template"));
+}
+
+#[test]
+fn page_folders_move_and_delete_without_touching_access() {
+    let c = Case::new();
+    c.join(OTHER, "member");
+    let page = c.made("artifact.create", json!({"name": "Plan", "text": "x", "scope": "workspace"}));
+    let top = c.made("pagefolder.create", json!({"name": "Clients"}));
+    let mid = c.made("pagefolder.create", json!({"name": "Acme", "parent": top.id}));
+    let low = c.made("pagefolder.create", json!({"name": "2026", "parent": mid.id}));
+    c.act("pagefolder.put", json!({"page": page.id, "folder": mid.id}));
+    assert_eq!(c.get(&mid.id).strings("pages"), std::slice::from_ref(&page.id));
+    denied(422, c.try_act("pagefolder.move", OWNER, edit(&c.get(&top.id), json!({"parent": low.id}))));
+    c.act("pagefolder.delete", rev(&c.get(&mid.id)));
+    assert_eq!(c.get(&low.id).text("parent"), top.id);
+    assert_eq!(c.get(&top.id).strings("pages"), std::slice::from_ref(&page.id));
+    assert_eq!(c.get(&page.id).scope, "workspace");
+    // Someone else's folders are their own, and they cannot reach mine.
+    assert!(c.items_as(OTHER, "pageFolder").is_empty());
+    let theirs = c.entry(&c.act_as(OTHER, "pagefolder.create", json!({"name": "Mine"})));
+    c.act_as(OTHER, "pagefolder.put", json!({"page": page.id, "folder": theirs.id}));
+    assert_eq!(c.get(&top.id).strings("pages"), std::slice::from_ref(&page.id));
+    denied(404, c.try_act("pagefolder.rename", OTHER, edit(&c.get(&top.id), json!({"name": "Theirs"}))));
+}

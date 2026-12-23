@@ -116,7 +116,7 @@ async fn writes_need_the_app_header_and_a_known_size() {
         ("/api/workspaces", ""),
         ("/api/workspaces", "content-length: 2000001"),
         ("/api/w/x/action/upload.other", "content-length: 2000001"),
-        ("/api/w/x/upload", "content-length: 52000001"),
+        ("/api/w/x/upload", "content-length: 102000001"),
         ("/api/workspaces", chunked),
     ] {
         let status = post(path, rest).await;
