@@ -1,0 +1,10 @@
+#!/bin/sh
+# Mercury is pushed to one place: github.com/mysticalsin/mercury. Never to Azure, never anywhere else.
+# The owner's rule of 23 December 2026. Install it once in each clone; it then covers every worktree of that clone:
+#   cp scripts/pre-push "$(git rev-parse --git-common-dir)/hooks/pre-push"
+url=$(printf %s "$2" | sed -E 's#^(https://)[^/@]*@#\1#; s#/$##; s#\.git$##')
+case "$url" in
+  https://github.com/mysticalsin/mercury | git@github.com:mysticalsin/mercury | ssh://git@github.com/mysticalsin/mercury) exit 0 ;;
+esac
+echo "Push refused. Mercury goes only to github.com/mysticalsin/mercury." >&2
+exit 1
