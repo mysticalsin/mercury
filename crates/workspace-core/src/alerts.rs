@@ -286,9 +286,12 @@ fn evaluate_on(today: NaiveDate, vault_root: &Path, ctx: &AlertEvalContext<'_>) 
 
     // Said whatever the settings: something a person asked to have locked is readable, or the
     // other way round.
-    for (at, problem) in ctx.unfinished.iter().enumerate() {
+    for problem in ctx.unfinished {
+        let note = ctx.notes.iter().find(|n| n.path == problem.path);
+        // The id says what is wrong, so that dismissing this one never hides another.
+        let said = format!("{}\n{}\n{}", problem.path, problem.reason, note.map_or("", |n| &n.updated));
         alerts.push(ProactiveAlert {
-            id: format!("security:unfinished:{at}:{}", problem.path),
+            id: format!("security:unfinished:{}", &crate::lock::digest("", &said)[..32]),
             severity: "critical".into(),
             category: "security".into(),
             source_app: "mercury".into(),
@@ -296,7 +299,7 @@ fn evaluate_on(today: NaiveDate, vault_root: &Path, ctx: &AlertEvalContext<'_>) 
             detail: problem.reason.clone(),
             action_label: "Open note".into(),
             action_kind: "open_note".into(),
-            target_id: ctx.notes.iter().find(|n| n.path == problem.path).map(|n| n.id.clone()),
+            target_id: note.map(|n| n.id.clone()),
             secondary_id: None,
             created_at: now_rfc.clone(),
         });

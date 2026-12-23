@@ -231,7 +231,8 @@ async fn unlock_note(State(app): App, Path(id): Path<String>, Json(with): Json<P
         if let Err(why) = runs.note_locks_changed() {
             tracing::warn!("After an unlock: {why}");
         }
-        Ok(Json(json!({ "ok": true, "note": note })))
+        // What is left sealed, or readable where an earlier version's note could not be sealed.
+        Ok(Json(json!({ "ok": true, "note": note, "warning": v.lock_warning(&id) })))
     })
     .await
 }

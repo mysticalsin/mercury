@@ -562,7 +562,7 @@ export function NotesStudio({
         } else {
           setUnlockedCache((prev) => ({ ...prev, [rawActive.id]: { note: res.note, passphrase } }));
         }
-        say(`Unlocked "${res.note.title}"`);
+        say(res.warning ?? `Unlocked "${res.note.title}"`);
       }
       closeLock();
     } catch (ex) {

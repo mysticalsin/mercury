@@ -263,29 +263,79 @@ pub(crate) fn temp_prefix(name: &str) -> String {
 
 /// Atomic disk write: writes to sibling temp file, flushes, and renames over target.
 pub fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), FormatError> {
-    write_beside(path, contents, |temp| fs::rename(temp, path))
+    write_beside(path, None, contents, |temp| fs::rename(temp, path))
 }
 
 /// `atomic_write` for a file that must not be there yet. One that arrived meanwhile stays.
 pub(crate) fn atomic_create(path: &Path, contents: &[u8]) -> Result<(), FormatError> {
-    write_beside(path, contents, |temp| crate::places::rename_new(temp, path))
+    write_beside(path, None, contents, |temp| crate::places::rename_new(temp, path))
 }
 
-fn write_beside(path: &Path, contents: &[u8], place: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<(), FormatError> {
+/// The same through a temporary file whose name the caller chose beforehand with [`temp_beside`],
+/// so that it can be written down and found again. `new` refuses to replace a file.
+pub(crate) fn atomic_through(temp: &Path, path: &Path, contents: &[u8], new: bool) -> Result<(), FormatError> {
+    write_beside(path, Some(temp), contents, |temp| if new { crate::places::rename_new(temp, path) } else { fs::rename(temp, path) })
+}
+
+/// A name for the temporary file of a write to `rel` that nobody else will use.
+pub(crate) fn temp_beside(rel: &str) -> String {
+    let (folder, name) = rel.rsplit_once('/').map_or((String::new(), rel), |(folder, name)| (format!("{folder}/"), name));
+    format!("{folder}{}{}.tmp", temp_prefix(name), Uuid::new_v4().simple())
+}
+
+/// A place between two changes of the disk, where a test can cut the power.
+pub(crate) fn step() {
+    #[cfg(test)]
+    power::step();
+}
+
+#[cfg(test)]
+pub(crate) mod power {
+    use std::cell::Cell;
+
+    thread_local! {
+        static LEFT: Cell<usize> = const { Cell::new(usize::MAX) };
+    }
+
+    /// The power goes out after `steps` more places.
+    pub(crate) fn cut_after(steps: usize) {
+        LEFT.set(steps);
+    }
+
+    pub(super) fn step() {
+        match LEFT.get() {
+            usize::MAX => {}
+            0 => {
+                LEFT.set(usize::MAX);
+                panic!("the power went out");
+            }
+            left => LEFT.set(left - 1),
+        }
+    }
+}
+
+fn write_beside(path: &Path, temp: Option<&Path>, contents: &[u8], place: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<(), FormatError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
-    let tmp_path = path.with_file_name(format!("{}{}.tmp", temp_prefix(name), Uuid::new_v4().simple()));
+    let tmp_path = temp.map_or_else(|| path.with_file_name(temp_beside(name)), Path::to_path_buf);
     let write = || {
         let mut f = fs::File::create_new(&tmp_path)?;
         // A file only its owner may read must stay that way.
         if let Ok(old) = fs::metadata(path) {
             f.set_permissions(old.permissions())?;
         }
-        f.write_all(contents)?;
+        let (first, rest) = contents.split_at(contents.len() / 2);
+        step();
+        f.write_all(first)?;
+        step();
+        f.write_all(rest)?;
         f.sync_all()?;
-        place(&tmp_path)
+        step();
+        place(&tmp_path)?;
+        step();
+        Ok::<_, std::io::Error>(())
     };
     write().inspect_err(|_| drop(fs::remove_file(&tmp_path)))?;
     Ok(())

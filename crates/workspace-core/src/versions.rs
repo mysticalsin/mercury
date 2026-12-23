@@ -152,10 +152,6 @@ impl WorkspaceVault {
         }
     }
 
-    pub(crate) fn has_versions(&self, note: &str) -> bool {
-        self.versions_dir(note).symlink_metadata().is_ok()
-    }
-
     /// Removes every version of a note, for a lock or a deletion for good.
     pub(crate) fn drop_versions(&self, note: &str) -> std::io::Result<()> {
         match fs::remove_dir_all(self.versions_dir(note)) {
