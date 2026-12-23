@@ -60,7 +60,7 @@ where
 }
 
 /// A page elsewhere cannot send this header without asking first, so it can never start a download or a recording.
-async fn only_from_the_app(request: Request, next: Next) -> Response {
+pub(crate) async fn only_from_the_app(request: Request, next: Next) -> Response {
     let known = request.headers().get("x-mercury").is_some_and(|value| value == "local");
     if known || request.method().is_safe() {
         return next.run(request).await;

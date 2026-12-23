@@ -181,8 +181,9 @@ pub struct Registry {
 struct Gated {
     inner: Arc<dyn Provider>,
     on_device_only: OnDeviceOnly,
-    /// What the organisation's lists know this provider by, and where they are looked up.
-    kind: String,
+    /// What the organisation's lists know this provider by, where it is, and where they are looked up.
+    kind: Kind,
+    endpoint: String,
     root: PathBuf,
 }
 
@@ -194,8 +195,14 @@ impl Gated {
     /// Read again at every use: the organisation may have changed its lists.
     fn permit(&self, model: Option<&str>) -> Result<(), EngineError> {
         let policy = Policy::current(Some(&self.root));
-        let allowed = policy.provider(&self.kind).and_then(|()| model.map_or(Ok(()), |model| policy.model(model)));
+        let allowed = permitted(&policy, self.kind, &self.endpoint)
+            .and_then(|()| model.map_or(Ok(()), |model| policy.model(model)));
         allowed.map_err(forbidden)
+    }
+
+    /// A local server can pass a model on to a cloud. That is another place than the listed one.
+    fn cloud_refused(&self) -> bool {
+        matches!(self.kind, Kind::Ollama | Kind::LmStudio) && !Policy::current(Some(&self.root)).any_address()
     }
 
     fn check(&self) -> Result<(), EngineError> {
@@ -232,7 +239,11 @@ impl Provider for Gated {
 
     async fn models(&self) -> Result<Vec<ModelInfo>, EngineError> {
         self.check()?;
-        self.inner.models().await
+        let mut models = self.inner.models().await?;
+        if self.cloud_refused() {
+            models.retain(|model| model.on_device);
+        }
+        Ok(models)
     }
 
     async fn stream(
@@ -243,18 +254,36 @@ impl Provider for Gated {
     ) -> Result<Turn, EngineError> {
         self.check()?;
         self.permit(Some(&request.model))?;
-        if (self.on_device_only)() {
+        let only = (self.on_device_only)();
+        if only || self.cloud_refused() {
             let on_device = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err(EngineError::Cancelled),
                 on_device = self.inner.model_on_device(&request.model) => on_device?,
             };
             if !on_device {
-                return Err(self.refusal());
+                if only {
+                    return Err(self.refusal());
+                }
+                let policy = Policy::current(Some(&self.root));
+                policy.destination(&kind_name(self.kind), false).map_err(forbidden)?;
             }
         }
         self.inner.stream(request, sink, cancel).await
     }
+}
+
+/// Whether a provider of this kind may be used at this address.
+fn permitted(policy: &Policy, kind: Kind, endpoint: &str) -> Result<(), guard::policy::Refused> {
+    let name = kind_name(kind);
+    policy.provider(&name)?;
+    let usual = match kind {
+        Kind::Ollama | Kind::LmStudio => is_loopback(endpoint),
+        // Listed by itself, it may be anywhere.
+        Kind::Custom => true,
+        _ => kind.program().is_some() || guard::secrets::same_origin(endpoint, kind.defaults().1),
+    };
+    policy.destination(&name, usual)
 }
 
 fn forbidden(why: guard::policy::Refused) -> EngineError {
@@ -381,7 +410,8 @@ impl Registry {
             return Err(invalid("That name is taken by the built-in tools."));
         }
         // Switching a provider on needs the organisation's yes. Switching one off never does.
-        if input.enabled.or(before.as_ref().map(|entry| entry.enabled)).unwrap_or(true) {
+        let on = input.enabled.or(before.as_ref().map(|entry| entry.enabled)).unwrap_or(true);
+        if on {
             Policy::current(Some(&self.root)).provider(&kind_name(kind)).map_err(|why| why.message)?;
         }
 
@@ -391,6 +421,10 @@ impl Registry {
             let endpoint = text(&input.endpoint, before.as_ref().map(|entry| &entry.endpoint), default_endpoint);
             if endpoint.is_empty() {
                 return Err(invalid("Enter the address of the server."));
+            }
+            // Before the name is looked up.
+            if on {
+                permitted(&Policy::current(Some(&self.root)), kind, &endpoint).map_err(|why| why.message)?;
             }
             guard::net::validate_outbound_url_ssrf(&endpoint, true).await?;
             if endpoint.contains(['?', '#']) {
@@ -539,7 +573,8 @@ impl Registry {
         let gated: Arc<dyn Provider> = Arc::new(Gated {
             inner,
             on_device_only: self.on_device_only.clone(),
-            kind: kind_name(entry.kind),
+            kind: entry.kind,
+            endpoint: entry.endpoint.clone(),
             root: self.root.clone(),
         });
         // Kept only if neither the key nor the address changed while it was made.
@@ -557,7 +592,7 @@ impl Registry {
         let entry = self.snapshot().into_iter().find(|entry| entry.enabled && entry.name == name);
         let entry = entry.ok_or_else(unknown)?;
         let policy = Policy::current(Some(&self.root));
-        policy.provider(&kind_name(entry.kind)).and_then(|()| policy.model(model)).map_err(forbidden)?;
+        permitted(&policy, entry.kind, &entry.endpoint).and_then(|()| policy.model(model)).map_err(forbidden)?;
         let provider = self.build(&entry)?;
         if (self.on_device_only)() && !provider.on_device() {
             return Err(EngineError::OnDeviceOnly { provider: name.into() });
@@ -730,7 +765,8 @@ mod tests {
             let gated = Gated {
                 inner: remote.clone(),
                 on_device_only: Arc::new(move || only),
-                kind: "openai".into(),
+                kind: Kind::OpenAi,
+                endpoint: Kind::OpenAi.defaults().1.into(),
                 root: PathBuf::new(),
             };
             let _ = gated.models().await;

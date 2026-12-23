@@ -190,10 +190,8 @@ pub async fn pick_folder(app: AppHandle, title: Option<String>) -> Reply<Option<
 /// Shows a website in the agent's own browser window.
 #[tauri::command]
 pub async fn browse(app: AppHandle, agent: Uuid, url: String) -> Reply {
-    // A window follows links, so it cannot be allowed for one address only.
-    let vault = local_brain_server::crew::launch::default_vault();
-    if guard::policy::on_device_only(Some(&vault)) {
-        return Err("On-device only is on, so agent browser windows are off. Open the page in your own browser.".into());
+    if browser::switched_off() {
+        return Err(browser::refusal());
     }
     let url = browser::reachable(&url).await?;
     on_main(&app, move |app| browser::open(app, agent, url))?

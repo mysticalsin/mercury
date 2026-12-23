@@ -332,7 +332,16 @@ pub async fn connect_enterprise(root: &Path, req: EnterpriseConnectRequest) -> R
     // A server the organisation did not name gets a token only after the person says yes to it.
     let named = guard::policy::Policy::current(Some(root)).enterprise_server.is_some();
     if !named && !guard::approved::on_this_computer(&server_url) {
-        let question = format!("Send your token to {server_url}? Continue only if this is your company's server.");
+        // The organisation's on-device only has no exception, so nothing is asked then.
+        if guard::policy::Policy::current(Some(root)).on_device_only {
+            guard::policy::outbound(Some(root), &server_url, true).map_err(|why| Fault::new(StatusCode::FORBIDDEN, why.message))?;
+        }
+        // The same yes also lets this request out, so the question has to say both.
+        let question = if guard::policy::on_device_only(Some(root)) {
+            format!("On-device only is on. Contact {server_url} anyway and send your token to it, this once? Continue only if this is your company's server.")
+        } else {
+            format!("Send your token to {server_url}? Continue only if this is your company's server.")
+        };
         guard::policy::confirmed(&server_url, &question).map_err(|why| Fault::new(StatusCode::FORBIDDEN, why.message))?;
         guard::approved::approve_address(root, &server_url)?;
     }

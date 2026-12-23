@@ -4,7 +4,7 @@ import {api,upload} from './api.js'
 import {areas} from './brain-data.js'
 import {button,h,on,fire,field,area,select,dialog,dismiss,footer,toast,$,$$,choices,fields} from './ui.js'
 import {icon} from './icons.js'
-import {anyWebsite} from './websites.js'
+import {anyWebsite,sayOffline} from './websites.js'
 
 const tabs={
   Memory:['Brain','Save context, preferences, and things worth remembering.'],
@@ -161,6 +161,7 @@ on('brain-new',key=>{
         if(form.isConnected) navigate('brain/review')
       }
     }})
+  sayOffline($('[data-tab-panel="Webpage"]',form))
   const submit=$('[type=submit]',form)
   function validate(){
     const ready=current==='Memory'?form.elements.text.value.trim():

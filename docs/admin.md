@@ -14,7 +14,7 @@ change applies without a restart.
 | Key | Type | Effect |
 | --- | --- | --- |
 | `onDeviceOnly` | boolean | `true` holds "Only use models on this computer" on. Nothing is sent to another computer, also not by hand: no web reads, downloads, online apps or company server. |
-| `allowedProviders` | list | Model providers: `ollama`, `lm-studio`, `anthropic`, `openai`, `gemini`, `openrouter`, `xai`, `groq`, `deepseek`, `mistral`, `custom`, `claude-code`, `codex`, `gemini-cli`, `opencode`. |
+| `allowedProviders` | list | Model providers: `ollama`, `lm-studio`, `anthropic`, `openai`, `gemini`, `openrouter`, `xai`, `groq`, `deepseek`, `mistral`, `custom`, `claude-code`, `codex`, `gemini-cli`, `opencode`. A listed provider works only at its usual address, `ollama` and `lm-studio` only on this Mac and without cloud models, unless `custom` is listed too. |
 | `allowedModels` | list | Exact model names, such as `qwen3:0.6b`. |
 | `allowedApps` | list | Apps by the name shown in the app directory or under accounts. |
 | `allowCustomServers` | boolean | `false` stops people's own tool servers and outside agents. |

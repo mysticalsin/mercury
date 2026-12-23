@@ -19,6 +19,17 @@ export function enabledSite(address){
     return anySite?url.protocol==='https:':sites.includes(url.origin)
   }catch{return false}
 }
+// Reading is refused while this is on. Say so, and how to change it, where pages are about to be read.
+export async function sayOffline(box){
+  const privacy=await api('privacy').catch(()=>null)
+  if(privacy?.modelMode!=='on_device_only'||!box?.isConnected)return
+  const textContent=privacy.managed?
+    'Your organisation set on-device only, so Mercury reads no websites on this Mac. Only your administrator can change it.':
+    '“Only use models on this computer” is on, so agents and schedules cannot read websites. A page you read or refresh yourself asks you first. To change this, switch it off under Mind, Connections, Models.'
+  const note=Object.assign(document.createElement('p'),{className:'dialog-hint',textContent})
+  const title=box.querySelector('.form-error')
+  title?title.after(note):box.prepend(note)
+}
 function checks(audit){
   return `<div class="flex wrap">${Object.entries(audit.checks).map(([k,v])=>`<span class="pill ${v?'good':''}">${icon(v?'Check':'Minus',12)}${h(k)}</span>`).join('')}</div>`
 }
@@ -99,6 +110,7 @@ on('site-daily',previous=>{
     await action('site.daily',{url,previous,enabled:!previous})
     toast(previous?'Daily checks turned off':'Daily checks scheduled')
   })
+  if(!previous)sayOffline($('#dialog form'))
 })
 
 export function refreshControls(src,items){
@@ -121,12 +133,12 @@ export function refreshControls(src,items){
 }
 on('page-frequency',id=>{
   const src=get(id)
-  dialog('Keep it up to date',select('cadence','Check for changes',enabledSite(src.url)?choices:['By hand'],src.cadence)+
+  sayOffline(dialog('Keep it up to date',select('cadence','Check for changes',enabledSite(src.url)?choices:['By hand'],src.cadence)+
     `<p class="dialog-hint">Mercury reads ${h(src.url)} without a sign-in. Updates replace the current text and go to review. Earlier versions are kept.</p>`+
     footer(),{submit:async data=>{
       await action('source.cadence',{...rev(src),...data})
       await fire('source',id)
-    }})
+    }}))
 })
 on('refresh-page',id=>{
   const src=get(id)

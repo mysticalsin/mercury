@@ -119,6 +119,7 @@ pub fn run() {
             if let Some(apart) = apart {
                 app.manage(apart);
             }
+            browser::close_when_switched_off(app.handle().clone());
             start(app.handle().clone());
             Ok(())
         })

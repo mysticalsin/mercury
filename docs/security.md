@@ -9,6 +9,13 @@ For IT and security teams. Outside addresses are in [outbound.md](outbound.md).
 2. **One person per Mac**, or at least one macOS account per person. Mercury has no password of its own. Whoever uses
    the macOS account, and any program running under it, can read its files.
 
+## What may leave the Mac
+
+"Only use models on this computer" is on for a new installation. While it is on, agents and schedules send nothing to
+another computer, and Mercury asks before each web page, download or company server that a person asks for. An
+organisation can hold it on and limit providers, models, apps, folders and features ([admin.md](admin.md)). What it
+covers exactly is in [outbound.md](outbound.md).
+
 ## What is stored where
 
 Everything is on the Mac, unless a person connects something ([outbound.md](outbound.md)).
@@ -63,7 +70,8 @@ An agent has no commands until a person ticks "Computer" for it. Each command is
 folder it can read only those and common developer tool folders. It gets no Keychain, no Apple events, cannot open
 apps and cannot reach Mercury's own port.
 
-Limits: **the network stays open to a command.** System files and other places outside the home folder stay readable.
+While on-device only is on, a command reaches nothing outside this Mac. Otherwise **the network is open to a
+command.** Limits: System files and other places outside the home folder stay readable.
 A program that detaches itself is not ended by Stop. A project can run its own code later (`Makefile`,
 `package.json`, hooks). The full list is in [CONTRACTS.md](rebuild/CONTRACTS.md).
 
