@@ -1,4 +1,4 @@
-import {s,all,get,draw,action} from './state.js'
+import {s,all,get,draw,action,lead} from './state.js'
 import {$,h,on,button,ib,selected,searchField,guard,segment} from './ui.js'
 import {icon,face} from './icons.js'
 import {frame} from './shell.js'
@@ -8,6 +8,7 @@ import {folderList,folderView} from './folders.js'
 import {sources} from './sources.js'
 import {review} from './knowledge.js'
 import {organization} from './organization.js'
+import {companyProfile} from './company.js'
 
 function nav(){
   const touch=(glyph,label,key,count=0)=>{
@@ -18,6 +19,7 @@ function nav(){
     ${button(icon('Search',15)+'Ask the Brain<kbd>⌘K</kbd>','search','','ask-brain')}
     ${touch('House','Overview','overview')}
     <h4>Areas</h4>
+    ${touch('Building2','Company profile','company')}
     ${touch('Network','Org chart','org',s.ws.members.length)}
     ${Object.entries(areas).map(([name,a])=>touch(a.icon,name,name.toLowerCase(),known(name).length)).join('')}
     <h4>Upkeep</h4>
@@ -128,6 +130,11 @@ on('directory-filter',key=>{s.filters.relation=key;draw()})
 document.addEventListener('input',event=>{
   if(event.target.dataset.focus==='directory'){s.filters.contacts=event.target.value;draw()}
 })
+function company(){
+  return `<div class="brain-directory">
+    ${summary('Company profile','What Mercury knows about your company, and the short brief every agent starts with.')}
+    ${companyProfile(lead().model,true)}</div>`
+}
 function imports(){
   return all('import').map(item=>{
     const label=`${item.processed} of ${item.total} · ${item.added} new · ${item.skipped} skipped`
@@ -145,7 +152,7 @@ on('import-control',key=>{
 })
 export function brainPage(){
   const name=Object.keys(areas).find(k=>k.toLowerCase()===s.id)
-  const views={people:directory,review,sources,website,org:organization,folders:folderList,folder:folderView}
+  const views={company,people:directory,review,sources,website,org:organization,folders:folderList,folder:folderView}
   const view=Object.hasOwn(views,s.id)?views[s.id]:null
   const body=typeof view==='function'?view():name?area(name):overview()
   return frame(nav(),`<div class="brain-scroll" data-scroll="brain-${h(s.id)}-${h(s.sub)}">${imports()}${body}</div>`,'brain')

@@ -6,6 +6,7 @@ export async function findModels(){
   const found=await api('models')
   if(Array.isArray(found.models))s.session.capabilities.models=found.models
   if(found.offers)s.session.capabilities.offers=found.offers
+  s.session.capabilities.onDevice=found.onDevice||[]
   return found
 }
 // What plans last said about their limits. Cheap: no program is started and nothing is asked.

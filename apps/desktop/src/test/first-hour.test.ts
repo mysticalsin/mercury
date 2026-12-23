@@ -83,14 +83,16 @@ beforeAll(async () => {
   workspace.personal.setup = false;
   location.hash = "#agents";
   await import("../shell/main.js" as string);
-  await step("How agents think");
+  await step("About you");
 }, 60_000);
 
 it("continues setup at the step it stopped on, with the earlier choices", async () => {
   next();
-  await step("This computer");
+  await step("Your company");
   next();
-  await step("Your workspace");
+  await step("Here is what I learned");
+  next();
+  await step("How agents think");
   next();
   await step("Apps");
   fireEvent.click(q('#dialog input[value="Gmail"]'));
@@ -104,8 +106,6 @@ it("continues setup at the step it stopped on, with the earlier choices", async 
   await step("Apps");
   expect(q<HTMLInputElement>('#dialog input[value="Gmail"]').checked).toBe(true);
 
-  next();
-  await step("Your work");
   next();
   await step("Your first agents");
   press("Skip setup");
@@ -123,23 +123,23 @@ it("runs setup again from Settings and only adds what was chosen", async () => {
   sent.length = 0;
   location.hash = "#settings/mercury";
   fireEvent.click(await screen.findByRole("button", { name: "Run setup again" }));
-  await step("How agents think");
+  await step("About you");
   // Closing changes nothing, and setup stays closed.
   press("Close");
   await waitFor(() => expect(dialog().open).toBe(false));
   expect(sent).toEqual([]);
 
   fireEvent.click(screen.getByRole("button", { name: "Run setup again" }));
-  await step("How agents think");
+  await step("About you");
   next();
-  await step("This computer");
-  next();
-  await step("Your workspace");
+  await step("Your company");
   expect(within(dialog()).queryByRole("checkbox")).toBeNull();
   next();
-  await step("Apps");
+  await step("Here is what I learned");
   next();
-  await step("Your work");
+  await step("How agents think");
+  next();
+  await step("Apps");
   next();
   await step("Your first agents");
   fireEvent.click(q('#dialog input[value="Recruiter"]'));

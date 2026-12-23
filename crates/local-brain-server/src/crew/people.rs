@@ -14,6 +14,7 @@ use crew_core::account_removal::{self, Confirmation};
 use crew_core::backup;
 use crew_core::catalog::CATALOG;
 use crew_core::fields::{Line, List, Text};
+use crew_core::model_run::Models;
 use crew_core::outside::{self, Card, Message};
 use crew_core::{Config, Ctx, Entry, Error, Result, attention, execute, exports, local_sessions, model_status, module};
 use crew_core::{notch, now, org, settings, storage, valid, workspaces};
@@ -135,6 +136,20 @@ async fn models(State(state): State<CrewState>) -> Reply {
     };
     found["models"] = json!(models);
     add_offers(config, &mut found);
+    // Setup says "on this computer" only about a model its provider vouches for.
+    let mut here = Vec::new();
+    if let Some(providers) = state.providers.get() {
+        for label in &models {
+            let model = label.split_once(" · ").map_or(label.as_str(), |(_, model)| model);
+            let Ok(provider) = Models::provider(&**providers, label) else { continue };
+            if matches!(provider.model_on_device(model).await, Ok(true)) {
+                here.push(label);
+            }
+        }
+    }
+    if !here.is_empty() {
+        found["onDevice"] = json!(here);
+    }
     Ok(Json(found))
 }
 

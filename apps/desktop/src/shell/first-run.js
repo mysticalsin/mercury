@@ -1,4 +1,4 @@
-import {s,action,agents,lead,all,get,navigate,afterDraw,draw,draft,mainThread} from './state.js'
+import {s,action,agents,lead,all,get,navigate,afterDraw,draw,draft,mainThread,preference,path} from './state.js'
 import * as mac from '../native.ts'
 import {api} from './api.js'
 import {findModels} from './models.js'
@@ -7,25 +7,28 @@ import {permissions,words} from './native-settings.js'
 import {icon,face} from './icons.js'
 import {appMeta} from './apps.js'
 import {enabledSite} from './websites.js'
+import {companyProfile,readCompany,keepShown,facts} from './company.js'
 import {$,$$,button,h,on,dialog,dismiss,field,area,checkbox,checked,guard,announce,searchField} from './ui.js'
 
 const stages={
-  model:['How agents think',modelChoices],
-  computer:['This computer',thisComputer],
-  website:['Your workspace',website],
-  apps:['Apps',apps],
-  device:['Mac permissions',macAccess],
-  work:['Your work',kindsOfWork],
-  agents:['Your first agents',recommendations],
-  task:['Your first task',firstTask]
+  you:['About you',aboutYou,'I am Mercury. First, who am I working for?'],
+  website:['Your company',website,'Show me your company once, so you never have to explain it twice.'],
+  learned:['Here is what I learned',learned,'Correct me where I am wrong. Your agents are told only what you keep.'],
+  model:['How agents think',modelChoices,'Pick what I think with.'],
+  // Only after another model was picked and set to read the pages, so nothing it writes goes unseen.
+  again:['What that model learned',learned,'Another look, before any of it reaches your agents.'],
+  apps:['Apps',apps,'Which apps do you work in?'],
+  device:['Mac permissions',macAccess,'Each one is your choice, and macOS asks only when you press.'],
+  agents:['Your first agents',recommendations,'These could take work off you from the first day.'],
+  task:['Your first task',firstTask,'Here is something I can start with. Make it yours.']
 }
 let visit
 // Where setup stopped is kept on this computer, for this person and workspace, until it ends.
 const saveKey=()=>'setup-'+s.ws.actor+'/'+s.ws.id
 function remember(){
   if(visit.repeat)return
-  const {model,website,readSite,task,steps,index}=visit
-  try{localStorage.setItem(saveKey(),JSON.stringify({step:steps[index],model,website,readSite,task,
+  const {model,website,readSite,company,readWith,reread,task,steps,index}=visit
+  try{localStorage.setItem(saveKey(),JSON.stringify({step:steps[index],model,website,readSite,company,readWith,reread,task,
     apps:[...visit.apps],work:[...visit.work],templates:[...visit.templates]}))}catch{}
 }
 function forget(){
@@ -36,11 +39,18 @@ function saved(){
 }
 function begin(repeat=false){
   const initial=lead(), past=repeat?{}:saved()
-  const steps=Object.keys(stages).filter(k=>(k!=='website'||s.ws.admin)&&(k!=='device'||mac.can('permissions')))
+  // Someone who joins a workspace is not asked about its website, and sees what was learned if anything was.
+  const shown={website:s.ws.admin,learned:s.ws.admin||facts().length>0,again:past.reread===true,device:mac.can('permissions')}
+  const steps=Object.keys(stages).filter(k=>shown[k]??true)
   const listed=(list,all)=>new Set((Array.isArray(list)?list:[]).filter(name=>all.some(x=>x.name===name)))
   visit={workspace:s.ws.id,repeat,leadVersion:initial.version,
     model:typeof past.model==='string'?past.model:initial.model,
     previousSite:s.ws.workspace.website,website:typeof past.website==='string'?past.website:'',readSite:past.readSite===true,
+    company:typeof past.company==='string'?past.company:null,
+    // The model the website pages were last noted with, once they were asked to be read.
+    readWith:typeof past.readWith==='string'?past.readWith:null,
+    reread:past.reread===true,
+    missing:[],
     apps:listed(past.apps,s.catalog.apps),templates:listed(past.templates,s.catalog.agents),
     work:listed(past.work,s.catalog.agents.map(a=>({name:a.group}))),
     // Null until the person edits it, so the suggestion follows their choices.
@@ -74,9 +84,12 @@ afterDraw(()=>{
 })
 const onComputer=name=>/^(Ollama|LM Studio) · /.test(name)
 const builtIn='Local tools'
+// A name never says where a model runs, so only the provider's own answer does.
 function about(name){
   if(name===builtIn)return 'No AI model. Searches your notes, fills in drafts and saves files with commands that start with /.'
-  if(onComputer(name))return 'A model offered by '+name.split(' · ')[0]+' on this computer.'
+  const from=onComputer(name)?name.split(' · ')[0]:''
+  if(s.session.capabilities.onDevice?.includes(name))return 'A model on this computer'+(from?', offered by '+from:'')+'.'
+  if(from)return 'A model from '+from+'. It is not confirmed to run on this computer, so your words may leave it.'
   return 'A model you set up with your own key or server. Your words may leave this computer, and the provider may bill you.'
 }
 function chosenModel(){
@@ -88,16 +101,23 @@ function modelChoices(){
   const pick=chosenModel()
   const choice=name=>`<label class="first-choice">
     <input type="radio" name="model" value="${h(name)}" aria-label="${h(name)}" ${checked(name===pick)}>
-    <span>${h(name)}<small>${h(about(name))}</small></span><small class="first-state">Ready</small></label>`
-  const waiting=(name,state,way)=>`<div class="first-choice muted"><span>${h(name)}<small>${h(way)}</small></span>
-    <small class="first-state">${h(state)}</small></div>`
-  return `<p>Choose what Mercury and your first agents use. You can change this for each agent later.</p>
-    <div class="first-scroll" role="radiogroup" aria-label="How agents think">
-    ${models.map(choice).join('')}
-    ${models.some(onComputer)?'':waiting('Ollama or LM Studio','Not found','Install one, add a model to it and open it. Then press Check again.')}
-    ${models.some(name=>name!==builtIn&&!onComputer(name))?'':waiting('Your own API key','Not set up','Finish setup, then add the key under Mind, Models and allow cloud models there.')}
-    ${waiting('Claude or ChatGPT plan','Not available','Mercury cannot use these plans yet. Choose one of the others.')}</div>
-    <div class="line"><small role="status" class="fill">Nothing is downloaded or sent.</small>${button('Check again','setup-check-models','','quiet')}</div>`
+    <span>${h(name)}<small data-about="${h(name)}">${h(about(name))}</small></span><small class="first-state">Ready</small></label>`
+  return `<p>Mercury and your first agents use this. You can change it for each agent later.</p>
+    <div class="first-scroll" role="radiogroup" aria-label="How agents think">${models.map(choice).join('')}</div>
+    ${models.length>1?'':'<small>For an AI model on this computer, open Ollama or LM Studio, add a model and press Check again. You can add your own API key later under Mind, Models.</small>'}
+    ${visit.readWith===null?'':'<small>If you pick another model, I read your website pages again with it.</small>'}
+    <div class="line"><small role="status" class="fill">Checking downloads nothing.</small>${button('Check again','setup-check-models','','quiet')}</div>`
+}
+function givenName(){
+  const name=s.ws.personal.name||''
+  return name==='You'||name===s.ws.actor.split('@')[0]?'':name
+}
+function aboutYou(){
+  const {nickname='',title=''}=s.ws.personal
+  return `${field('name','Your name',givenName(),'autofocus maxlength="80" autocomplete="name"')}
+    ${field('nickname','What should your agents call you?',nickname,'maxlength="60" autocomplete="nickname"')}
+    ${field('title','Your role',title,'maxlength="80" autocomplete="organization-title" placeholder="Founder, sales lead, designer"')}
+    <details class="first-private"><summary>What stays on this Mac</summary>${thisComputer()}</details>`
 }
 function thisComputer(){
   const off=(name,why)=>`<div class="first-choice" data-off="${h(name)}"><span>${h(name)}<small>${h(why)}</small></span>
@@ -118,13 +138,13 @@ function macAccess(){
       <span class="symbol">${icon(glyph,17)}</span><span><span data-name>${h(name)}</span><small>${h(why)}</small></span>
       <small class="first-state" role="status">Checking…</small>
       ${button('Allow','setup-allow',key,'btn',`aria-label="Allow for ${h(name)}" hidden`)}</div>`).join('')}</div>
+    <small role="status" data-missing></small>
     <small>You can change these later in Settings, Devices.</small>`
 }
 function kindsOfWork(){
   const groups=[...new Set(s.catalog.agents.map(a=>a.group))]
-  return `<p>What kinds of work do you want help with? This only orders the agents suggested next.</p>
-    <div class="first-scroll" role="group" aria-label="Kinds of work">${groups.map(group=>`<label class="first-choice">
-      <span>${h(group)}</span><input type="checkbox" name="work" value="${h(group)}" ${checked(visit.work.has(group))}></label>`).join('')}</div>`
+  return `<div class="first-kinds" role="group" aria-label="Kinds of work">${groups.map(group=>`<label>
+    <input type="checkbox" name="work" value="${h(group)}" ${checked(visit.work.has(group))}>${h(group)}</label>`).join('')}</div>`
 }
 // The first suggestion for each kind of work: a sentence for a model, a fill-in draft without one.
 const starters={
@@ -144,6 +164,7 @@ function firstTask(){
   const missing=[
     chosenModel()===builtIn?'No AI model is chosen, so this is a draft you fill in yourself.':'',
     visit.apps.size?'Choosing '+[...visit.apps].join(', ')+' here connects nothing. Nothing there can be read yet.':'',
+    visit.missing.length?'Not allowed yet: '+visit.missing.join(', ')+'. Settings, Devices turns them on.':'',
     'No files or notes are attached. Add them with + in the chat.'
   ].filter(Boolean)
   return `<p>Edit this to fit. Nothing is sent: it waits in your chat with Mercury until you press Send.</p>
@@ -151,14 +172,20 @@ function firstTask(){
     <div><strong id="first-missing">Still missing</strong>
       <ul aria-labelledby="first-missing">${missing.map(line=>`<li>${h(line)}</li>`).join('')}</ul></div>`
 }
+const companyName=()=>visit.company??facts().find(f=>f.field==='name')?.text??''
 function website(){
-  return `<p>Give your team a link to your public website. Everyone in ${h(s.ws.name)} can see the address.</p>
+  return `<p>Everyone in ${h(s.ws.name)} can see the address.</p>
+    ${field('company','Company name',companyName(),'maxlength="300" autocomplete="organization"')}
     ${field('website','Company website',visit.website||visit.previousSite,'type="url" autofocus maxlength="1024" autocomplete="off" placeholder="https://example.org"')}
     ${visit.repeat?'<small>Saving changes only the address. To read its pages, use Add knowledge in Brain.</small>':`<div class="first-site">
       ${checkbox('readSite','Read up to 20 public pages once and add them to this workspace for review',visit.readSite)}
       <small role="status"></small>
     </div>
-    <small>You can also set your website later in Workspace settings.</small>`}`
+    <small>Reading starts when you press Continue. You can also set your website later in Workspace settings.</small>`}`
+}
+function learned(){
+  return (s.ws.admin?'<p>Continue keeps the new lines, so agents are told them. Skip for now leaves them out.</p>':'')+
+    companyProfile(visit.readWith??chosenModel())
 }
 function apps(){
   return `<p>Which apps do you use? I’ll use your choices to suggest agents. No account will be connected.</p>
@@ -177,11 +204,13 @@ function recommendations(){
     .sort((a,b)=>b.fits-a.fits||b.uses.length-a.uses.length)
   return `<p>${choices.some(x=>x.fits)?'Agents for your kinds of work appear first.':choices.some(x=>x.uses.length)?'Agents that work with your apps appear first.':'These are starting points from Marketplace.'}
     Choose up to five private agents to join you. They can use your local files and Brain. They cannot use your apps until you allow it.</p>
+    ${kindsOfWork()}
     <div class="first-scroll" role="group" aria-label="Suggested agents">${choices.map(({spec,uses,fits})=>`
       <label class="first-choice">
         ${face(spec,28)}<span>${h(spec.name)}<small>${h(spec.purpose)}</small>
           ${fits?'<small class="app-match">Suggested for your work</small>':''}
-          ${uses.length?`<small class="app-match">Uses ${h(uses.join(', '))}</small>`:''}</span>
+          ${uses.length?`<small class="app-match">Uses ${h(uses.join(', '))}</small>`:''}
+          ${fits||uses.length?'':'<small class="app-match">A general starting point</small>'}</span>
         <input type="checkbox" aria-label="${h(spec.name)}" name="templates" value="${h(spec.name)}" ${checked(visit.templates.has(spec.name))}>
       </label>`).join('')||'<p>All listed agents are already here.</p>'}</div>
     <small role="status" data-count></small>
@@ -238,19 +267,23 @@ function bind(box,key){
       $('p',list).hidden=!!$('[data-app]:not([hidden])',list)
     }
   }
-  if(key==='computer')describe(box)
+  if(key==='you')describe(box)
   if(key==='device')watchAccess(box)
-  if(key==='work')box.onchange=e=>{
-    if(e.target.name!=='work')return
-    if(e.target.checked)visit.work.add(e.target.value)
-    else visit.work.delete(e.target.value)
-    remember()
-  }
+  if(key==='model'&&!s.session.capabilities.onDevice)findModels().then(()=>{
+    for(const note of $$('[data-about]',box))note.textContent=about(note.dataset.about)
+  }).catch(()=>{})
   if(key==='task')box.elements.task.oninput=e=>{visit.task=e.target.value;remember()}
   if(key==='apps'||key==='agents'){
     const [field,max]=key==='apps'?['apps',12]:['templates',5]
     box.onchange=e=>{
       const x=e.target
+      if(x.name==='work'){
+        if(x.checked)visit.work.add(x.value)
+        else visit.work.delete(x.value)
+        show()
+        $$('#dialog [name=work]').find(other=>other.value===x.value)?.focus({preventScroll:true})
+        return
+      }
       if(x.name===field){
         if(x.checked)visit[field].add(x.value)
         else visit[field].delete(x.value)
@@ -294,6 +327,7 @@ function watchAccess(box){
       const text=words[state]||'Not known'
       if(out.textContent!==text)out.textContent=text
       const granted=state==='granted'
+      row.dataset.granted=granted?'1':''
       if(granted&&document.activeElement===allow)$('[type=submit]',box).focus()
       allow.hidden=granted||!words[state]
       const label=state==='denied'?'Open System Settings':'Allow'
@@ -302,6 +336,11 @@ function watchAccess(box){
         allow.setAttribute('aria-label',label+' for '+$('[data-name]',row).textContent)
       }
     }))
+    if(!box.isConnected||!visit)return
+    visit.missing=$$('[data-permission]',box).filter(row=>!row.dataset.granted).map(row=>$('[data-name]',row).textContent)
+    const summary=visit.missing.length?'Still missing: '+visit.missing.join(', ')+'.':'Everything here is allowed.'
+    const out=$('[data-missing]',box)
+    if(out.textContent!==summary)out.textContent=summary
   })
   const timer=setInterval(read,1500)
   window.addEventListener('focus',read)
@@ -322,14 +361,46 @@ on('setup-check-models',async(_,el)=>{
     $('[data-cmd=setup-check-models]')?.focus({preventScroll:true})
   }
 })
+async function saveYou(values){
+  const past=s.ws.personal
+  const next={name:values.name.trim()||past.name,nickname:values.nickname.trim(),title:values.title.trim()}
+  if(Object.entries(next).some(([key,value])=>value!==(past[key]||'')))await preference('personal',next)
+}
+// The name and the reading start now, so there is something to show on the next card.
+async function saveCompany(values){
+  const active=visit
+  active.website=values.website.trim()
+  active.readSite=!!values.readSite
+  active.company=values.company.trim()
+  const known=facts().find(f=>f.field==='name')?.text||''
+  if(active.company&&active.company!==known)await action('company.fact',{field:'name',text:active.company})
+  if(!active.readSite||!active.website)return
+  await action('company.site',{url:active.website,previous:active.previousSite})
+  active.previousSite=active.website
+  active.readWith=chosenModel()
+  // A site that cannot be noted never holds up setup. The next card says what there is.
+  await guard(readCompany)(active.readWith)
+}
+function chooseModel(model){
+  visit.model=model
+  if(visit.readWith===null||model===builtIn||model===visit.readWith)return
+  visit.readWith=model
+  visit.reread=true
+  if(!visit.steps.includes('again'))visit.steps.splice(visit.index+1,0,'again')
+  // It goes on beside setup. What went wrong is shown with the profile in Brain.
+  guard(readCompany)(model)
+}
 function show(){
   const {index,steps}=visit
   const step=steps[index]
-  const [title,view]=stages[step]
+  const [title,view,say]=stages[step]
   remember()
+  const count=`${index+1} of ${steps.length}`
   const body=dialog(title,`<header class="line">
-    <img src="/mark.svg" alt="" width="22" height="22"><strong>Mercury</strong><span class="fill"></span>
-    <small>${index+1} of ${steps.length}</small>${button(visit.repeat?'Close':'Skip setup','setup-skip','','quiet')}</header>
+    ${face(lead(),28)}<strong>${h(lead().name)}</strong><span class="fill"></span>
+    <span class="first-dots" aria-hidden="true">${steps.map((_,i)=>`<i class="${i<=index?'on':''}"></i>`).join('')}</span>
+    <small class="sr">${count}</small>${button(visit.repeat?'Close':'Skip setup','setup-skip','','quiet')}</header>
+    <p class="first-say">${h(say)}</p>
     ${view()}
     <footer class="line wrap">
       ${index?button(icon('ChevronLeft',15)+' Back','setup-back','','quiet'):''}
@@ -337,13 +408,14 @@ function show(){
       ${step!=='task'?button('Skip for now','setup-skip-step','','quiet'):''}
       <button class="primary" type="submit">${step!=='task'?'Continue':
         visit.templates.size?'Hire '+visit.templates.size+' and finish':'Finish'}</button>
-    </footer>`,{cls:'first-run',width:480,close:false,
+    </footer>`,{cls:'first-run',width:460,close:false,
       submit:async values=>{
-        if(step==='model')visit.model=values.model
-        if(step==='website'){
-          visit.website=values.website.trim()
-          visit.readSite=!!values.readSite
-        }
+        const active=visit
+        if(step==='you')await saveYou(values)
+        if(step==='website')await saveCompany(values)
+        if(step==='learned'||step==='again')await keepShown($('#dialog'))
+        if(visit!==active||active.index!==index)return false
+        if(step==='model')chooseModel(values.model)
         if(step==='task'){
           visit.task=values.task
           await finish(false)
@@ -352,7 +424,7 @@ function show(){
         return false
       }})
   bind(body,step)
-  announce(`Step ${index+1} of ${steps.length}: ${title}`)
+  announce(`Step ${count}: ${title}`)
   const cancel=guard(()=>finish(true))
   body.parentElement.oncancel=e=>{e.preventDefault();cancel()}
   body.onkeydown=e=>{
@@ -432,11 +504,10 @@ on('setup-back',()=>{
 })
 on('setup-skip-step',()=>{
   const step=visit.steps[visit.index]
-  if(step==='website'){visit.website='';visit.readSite=false}
+  if(step==='website'){visit.website='';visit.readSite=false;visit.company=null}
   if(step==='model')visit.model=''
   if(step==='apps')visit.apps.clear()
-  if(step==='work')visit.work.clear()
-  if(step==='agents')visit.templates.clear()
+  if(step==='agents'){visit.templates.clear();visit.work.clear()}
   visit.index++
   show()
 })

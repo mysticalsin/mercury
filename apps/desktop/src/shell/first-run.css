@@ -36,4 +36,21 @@ label.first-choice:has(input:checked),.first-choice:has(input:enabled):hover {ba
 .first-site .check {align-items:flex-start}
 .first-site small {margin:6px 0 0 25px}
 .welcome-card h3 {overflow-wrap:anywhere}
+.first-run .dialog-body>.first-say {color:var(--text);margin-top:-8px}
+.first-dots {display:flex;gap:5px}
+.first-dots i {width:6px;height:6px;border-radius:50%;background:var(--line)}
+.first-dots i.on {background:var(--accent)}
+.first-private summary,.first-company summary {cursor:pointer;color:var(--soft)}
+.first-private>*:not(summary) {margin-top:10px;font-size:.92em;color:var(--soft)}
+.first-kinds {display:flex;flex-wrap:wrap;gap:6px}
+.first-kinds label {display:flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--line);border-radius:99px;cursor:pointer}
+.first-company {display:flex;flex-direction:column;align-items:stretch;gap:10px}
+.first-run .first-company {max-height:clamp(200px,48dvh,420px);overflow:auto}
+.first-company .first-facts {list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:14px}
+.first-facts li {display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:9px 12px}
+.first-facts li+li {border-top:1px solid var(--line)}
+.first-facts .first-fact,.first-facts input {flex:1;min-width:200px;overflow-wrap:anywhere;color:var(--text)}
+.first-fact small {display:block;color:var(--muted)}
+.first-company textarea {width:100%;margin-block:8px}
+.first-company pre {white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
 @media(max-width:520px){.first-run .dialog-body {padding:10px 15px 14px}.first-run .dialog-body>footer .fill{display:none}}
