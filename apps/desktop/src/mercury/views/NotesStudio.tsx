@@ -1344,7 +1344,7 @@ export function NotesStudio({
           </h3>
           <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
             {lockModalMode === "lock"
-              ? "The note is encrypted on this computer. Agents, search and connected apps can no longer read it. Older versions of it are removed. Nobody can recover a lost passphrase, so keep it somewhere safe."
+              ? "The note is encrypted on this computer. Agents, search and connected apps can no longer read it. Older versions of it are removed. Nobody can recover a lost passphrase, so keep it somewhere safe. Older backups and copies made elsewhere can still hold what was readable before."
               : "Enter the passphrase of this note."}
           </p>
           {lockProblem ? (

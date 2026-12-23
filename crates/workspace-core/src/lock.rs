@@ -263,6 +263,19 @@ impl WorkspaceVault {
     /// Decrypts a locked note. With `keep` it is stored unlocked again, otherwise it stays locked
     /// and is only returned.
     pub fn unlock_note(&self, id: &str, passphrase: &str, keep: bool) -> Result<NoteItem> {
+        self.unlock_saying(id, passphrase, keep).map(|opened| opened.0)
+    }
+
+    /// [`Self::unlock_note`], with what a person has to be told: what stays readable or sealed,
+    /// and why a note of an earlier version could not be sealed.
+    pub fn unlock_saying(&self, id: &str, passphrase: &str, keep: bool) -> Result<(NoteItem, Option<String>)> {
+        let mut why = None;
+        let note = self.opened(id, passphrase, keep, &mut why)?;
+        let warning = [self.lock_warning(&note.id), why].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        Ok((note, Some(warning).filter(|w| !w.is_empty())))
+    }
+
+    fn opened(&self, id: &str, passphrase: &str, keep: bool, why: &mut Option<String>) -> Result<NoteItem> {
         let _lock = self.lock()?;
         let mut note = self.note(id)?;
         if !note.locked {
@@ -298,13 +311,15 @@ impl WorkspaceVault {
                 self.unchanged(&note.path)?;
                 let mut plain = open.clone();
                 (plain.locked, plain.encrypted_blob) = (false, None);
-                // When it cannot be sealed, the text is still shown, and `lock_warning` says
-                // what stays readable.
-                if let Ok((sealed, _)) = self.seal(plain, passphrase) {
-                    (open.id, open.path, open.version) = (sealed.id, sealed.path, sealed.version);
-                    for (file, sealed) in open.attachments.iter_mut().zip(sealed.attachments) {
-                        (file.id, file.path) = (sealed.id, sealed.path);
+                // When it cannot be sealed, the text is still shown.
+                match self.seal(plain, passphrase) {
+                    Ok((sealed, _)) => {
+                        (open.id, open.path, open.version) = (sealed.id, sealed.path, sealed.version);
+                        for (file, sealed) in open.attachments.iter_mut().zip(sealed.attachments) {
+                            (file.id, file.path) = (sealed.id, sealed.path);
+                        }
                     }
+                    Err(error) => *why = Some(format!("It could not be sealed now. {error}")),
                 }
             }
             return Ok(open);

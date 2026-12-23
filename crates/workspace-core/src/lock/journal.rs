@@ -49,6 +49,10 @@ pub(super) struct Record {
     pub gone: Vec<Plain>,
     /// Trashed files that change once the note is written.
     pub swaps: Vec<Swap>,
+    /// Deleted files in the record of an earlier version, which kept no hash of them. They are
+    /// reported while their encrypted form waits beside them, and never changed.
+    #[serde(rename = "trash", skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<TrashItem>,
     /// The temporary file of the note.
     pub note_temp: String,
     /// The name an unlocked note's file gets back.
@@ -197,9 +201,10 @@ impl WorkspaceVault {
     fn forward(&self, mut note: NoteItem, record: &Record) -> bool {
         // First, so that a write which stopped half way can be made again.
         let mut done = self.drop_temps(record);
-        let to = match &record.stem {
-            None if !record.unlock && !is_neutral(&note.path, &note.id) => Some(neutral(&note.id)),
-            Some(stem) if is_neutral(&note.path, &record.before) => Some(safe_filename(stem, "Untitled")),
+        // The record of an earlier version also has a `stem` for a lock: it is not read for one.
+        let to = match (record.unlock, &record.stem) {
+            (false, _) if !is_neutral(&note.path, &note.id) => Some(neutral(&note.id)),
+            (true, Some(stem)) if is_neutral(&note.path, &record.before) => Some(safe_filename(stem, "Untitled")),
             _ => None,
         };
         if let Some(to) = to {
@@ -210,6 +215,7 @@ impl WorkspaceVault {
         for swap in &record.swaps {
             done &= self.swap(record.unlock, swap).is_ok();
         }
+        done &= !record.earlier.iter().any(|item| self.there(&new_form(item, false)));
         let others = self.files_of_others(&note.path);
         for plain in record.gone.iter().filter(|p| !others.contains(&p.path)) {
             // A readable file that stays is found again by the list below. Anything else only here.
@@ -410,6 +416,8 @@ impl WorkspaceVault {
         if !undo {
             let waiting = |s: &&Swap| self.there(&new_form(&s.item, record.unlock));
             left.extend(record.swaps.iter().filter(waiting).map(|s| format!("a deleted file in .rain/trash/{}", s.item.id)));
+            let earlier = record.earlier.iter().filter(|item| self.there(&new_form(item, false)));
+            left.extend(earlier.map(|item| format!("a deleted file in .rain/trash/{}", item.id)));
             if let Some(note) = note.filter(|n| !record.unlock && !is_neutral(&n.path, &n.id)) {
                 left.push(format!("the name of its file, {}", note.path));
             }
