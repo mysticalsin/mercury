@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use crate::case::{Case, OWNER, config};
 use crate::events::Feed;
 
-struct Script;
+pub struct Script;
 
 #[async_trait]
 impl Provider for Script {

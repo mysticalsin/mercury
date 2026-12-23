@@ -9,6 +9,7 @@ mod files;
 mod http;
 mod launch;
 mod local_sessions;
+mod money;
 mod refusals;
 mod replies;
 mod rooms;
