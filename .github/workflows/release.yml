@@ -24,6 +24,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check that the tag names the version of the app
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::The app has version $version, so the tag has to be v$version, not $TAG."
+            exit 1
+          fi
+
       - uses: pnpm/action-setup@v4
         with:
           version: 12

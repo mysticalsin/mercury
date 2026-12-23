@@ -104,6 +104,17 @@ fn an_out_of_date_review_is_refused_before_and_after_consent() {
 }
 
 #[test]
+fn a_room_name_with_invisible_characters_never_reaches_a_card() {
+    let run = Run::new();
+    run.hire("Analyst", json!({}));
+    for name in ["Board\u{200b} prep", "\u{202e}perp draoB"] {
+        let answer = run.advance(&send(&run, &format!("/room {name} | Analyst | /today")));
+        assert_eq!((answer.text("status"), answer.has("proposal")), ("failed", false), "{name:?}");
+        assert!(answer.text("result").contains("room name up to 100 characters"));
+    }
+}
+
+#[test]
 fn a_failed_brief_leaves_no_room_behind() {
     let run = Run::new();
     run.hire("Analyst", json!({}));

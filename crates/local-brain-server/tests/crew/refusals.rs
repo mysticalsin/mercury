@@ -141,7 +141,8 @@ async fn every_answer_carries_the_browser_rules() {
         assert_eq!(headers["referrer-policy"], "no-referrer");
         assert_eq!(headers["cross-origin-resource-policy"], "same-origin");
         let policy = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; \
-                      style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'none'; \
+                      style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost; \
+                      object-src 'none'; base-uri 'none'; \
                       frame-ancestors 'none'; form-action 'self'";
         assert_eq!(headers["content-security-policy"], policy);
         assert!(!headers.contains_key("access-control-allow-origin"));

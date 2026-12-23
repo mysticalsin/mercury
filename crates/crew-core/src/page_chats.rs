@@ -236,6 +236,8 @@ fn propose(ctx: &Ctx, job: &mut Entry, text: &str) -> Result<()> {
 
 fn reply(ctx: &Ctx, job: &mut Entry, reply: &str) -> Result<()> {
     if job.has("modelRevision") {
+        // Saving part of a page would lose the rest of it.
+        valid(!job.has("cut"), "The rewrite stopped at the model’s length limit, so nothing changed. Use /replace or the editor, or raise the agent’s effort.")?;
         return propose(ctx, job, reply);
     }
     finish(ctx, job, "completed", reply)

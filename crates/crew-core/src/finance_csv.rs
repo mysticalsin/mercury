@@ -9,6 +9,7 @@ use chrono::{Datelike, Local, NaiveDate, Utc};
 use chrono_tz::Tz;
 use regex::Regex;
 
+use crate::fields::printable;
 use crate::{Ctx, Entry, Result, settings, valid};
 
 const FIELD_LIMIT: usize = 131_072;
@@ -107,20 +108,6 @@ pub fn iso_date(text: &str) -> Option<NaiveDate> {
 pub fn calendar_day(text: &str, message: &str) -> Result<NaiveDate> {
     let date = iso_date(text).filter(|date| (1900..=9998).contains(&date.year()));
     date.ok_or_else(|| crate::Error::new(422, message))
-}
-
-/// Visible on one line: no control, separator, bidirectional or other invisible characters.
-pub(crate) fn printable(text: &str) -> bool {
-    text.chars().all(|c| {
-        c == ' '
-            || !(c.is_control()
-                || c.is_whitespace()
-                || matches!(c, '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
-                    | '\u{890}' | '\u{891}' | '\u{8e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-                    | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}'
-                    | '\u{e000}'..='\u{f8ff}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
-                    | '\u{e0000}'..='\u{e007f}' | '\u{f0000}'..='\u{10ffff}'))
-    })
 }
 
 /// A CSV the person cannot be shown as complete text.

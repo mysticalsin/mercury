@@ -344,6 +344,7 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
     step(job, "Received a reply", &tool);
     if cut {
         step(job, "The reply stopped at its length limit", &tool);
+        job.set("cut", true);
     }
     match hooks(job).iter().find_map(|h| h.reply) {
         Some(used) => used(ctx, job, &reply)?,

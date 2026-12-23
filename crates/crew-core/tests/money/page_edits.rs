@@ -1,5 +1,6 @@
 //! Deterministic page changes, page chats and their reviewed revisions.
 
+use agent_engine::{Block, Stop, Turn, Usage};
 use crew_core::library;
 use crew_core::page_edits::{literal, revise};
 use crew_core::Entry;
@@ -210,4 +211,19 @@ fn a_model_rewrite_waits_for_review_and_rechecks_the_version() {
     act(&c, "artifact.edit", at(&board, json!({"name": "Home", "text": "Later"})));
     assert_eq!(c.settle(&next).text("status"), "failed");
     assert_eq!(c.load(&board.id).text("text"), "Later");
+}
+
+#[test]
+fn a_rewrite_cut_at_the_length_limit_is_never_offered_for_saving() {
+    let c = Crew::new();
+    let (_, board) = make(&c, json!({}));
+    let thread = chat(&c, &board);
+    let thread = act(&c, "thread.change", at(&thread, json!({"changes": {"model": FIXTURE}})));
+    let blocks = vec![Block::Text { text: "# Half of".into() }];
+    let turn = Turn { blocks, stop: Stop::MaxTokens, usage: Usage::default() };
+    c.script.replies.lock().unwrap().push_back(Reply::Turn(turn));
+    let done = c.settle(&c.send_with("/rewrite Fix typos", json!({"thread": thread.id})));
+    assert_eq!(done.text("status"), "failed");
+    assert!(!done.has("proposal") && done.text("result").contains("length limit"), "{:?}", done.data);
+    assert_eq!(c.load(&board.id).text("text"), BOARD);
 }

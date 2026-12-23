@@ -205,6 +205,20 @@ pub fn parse<T: DeserializeOwned>(value: Value) -> Result<T> {
     })
 }
 
+/// Visible on one line: no control, separator, bidirectional or other invisible characters.
+pub(crate) fn printable(text: &str) -> bool {
+    text.chars().all(|c| {
+        c == ' '
+            || !(c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
+                    | '\u{890}' | '\u{891}' | '\u{8e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                    | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}'
+                    | '\u{e000}'..='\u{f8ff}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+                    | '\u{e0000}'..='\u{e007f}' | '\u{f0000}'..='\u{10ffff}'))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

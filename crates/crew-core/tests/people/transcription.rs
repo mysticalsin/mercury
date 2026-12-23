@@ -91,6 +91,14 @@ fn found(scan: &Scan, word: &str) -> Vec<Value> {
 }
 
 #[test]
+fn a_gif_says_what_to_do_instead() {
+    let scan = Scan::new(reader);
+    let (_, pins) = scan.add("private", "scan.gif", b"GIF89a\x01\0\x01\0\0\0\0;");
+    let refusal = scan.read(OWNER, &pins, 0).unwrap_err();
+    assert!(refusal.message.contains("PNG or JPEG copy"), "{}", refusal.message);
+}
+
+#[test]
 fn a_reading_changes_nothing_and_saved_text_waits_for_review_with_its_author() {
     let scan = Scan::new(reader);
     let (entry, pins) = scan.add("private", "Meet.png", &picture());

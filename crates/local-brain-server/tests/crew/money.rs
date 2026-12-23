@@ -102,7 +102,10 @@ async fn todos_are_created_edited_delegated_and_cleared() {
     let items: Vec<Value> = [&card, &next].iter().filter(|i| i["state"] == "open").map(|i| rev(i, json!({}))).collect();
     let cleared = me.act(&wid, "todo.clear", json!({"items": items})).await;
     assert_eq!(cleared["count"], items.len());
-    refused(me.try_post(&action(&wid, "todo.followup"), rev(&next, json!({}))).await, 422).await;
+    let letter = json!({"to": ["a@example.invalid"], "subject": "Hello", "text": "A question"});
+    let refusal = me.try_post(&action(&wid, "todo.followup"), rev(&next, letter)).await;
+    assert_eq!(refusal.status(), 422);
+    assert!(refusal.text().await.unwrap().contains("Choose an overdue promise to you."));
     tokio::task::spawn_blocking(move || background.stop()).await.unwrap();
 }
 

@@ -48,9 +48,9 @@ fn a_monthly_breakdown_separates_payouts_and_asks_about_gaps() {
         "Net collected 257.52",
         "Cash movement after payouts 157.52",
         "Paying customers 2",
-        "Payment · Service · 267.72",
-        "Refund · Service · 10.20",
-        "Payout · Transfer · 100.00",
+        "Payment · `Service` · 267.72",
+        "Refund · `Service` · 10.20",
+        "Payout · `Transfer` · 100.00",
         "f1 (failed)",
         "f2 (pending)",
         "Which categories apply to p5?",
@@ -71,8 +71,8 @@ fn weekly_numbers_compare_full_monday_weeks_by_customer_and_currency() {
     for part in [
         "2026-10-12 to 2026-10-18",
         "Prior net 122.51 · Change +12.50",
-        "Juniper · +35.00",
-        "Cedar · -22.50",
+        "`Juniper` · +35.00",
+        "`Cedar` · -22.50",
         "Change in paying customers -1",
         "1 pending · 1 failed",
         "EUR · 0 entries",
@@ -83,7 +83,7 @@ fn weekly_numbers_compare_full_monday_weeks_by_customer_and_currency() {
     assert!(!weekly.contains("Finch"));
     let missing = statement("weekly-numbers", "", &TRADES.replace("usd,Juniper", "USD,"));
     assert!(missing.contains("Customer movements unavailable"));
-    assert!(!missing.contains("Cedar · -"));
+    assert!(!missing.contains("`Cedar` · -"));
     assert!(missing.contains("Customer count incomplete"));
 }
 

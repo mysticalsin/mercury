@@ -5,6 +5,7 @@ use std::sync::{Arc, LazyLock};
 use regex::Regex;
 use serde_json::{Value, json};
 
+use crate::fields::printable;
 use crate::jobs::{LOCAL, Respond, Send, Submit, finish, step, submit, waiting};
 use crate::module::{Hook, Phase};
 use crate::room_changes::{change, removal};
@@ -96,9 +97,8 @@ pub(crate) fn named_agent(agents: &[Entry], label: &str) -> Result<Entry> {
 }
 
 pub(crate) fn unique_name(ctx: &Ctx, label: &str, except: &str) -> Result<()> {
-    let printable = label.chars().all(|c| c == ' ' || !(c.is_control() || c.is_whitespace()));
     let length = label.chars().count();
-    valid(length > 0 && length <= 100 && printable, "Use a room name up to 100 characters on one line.")?;
+    valid(length > 0 && length <= 100 && printable(label), "Use a room name up to 100 characters on one line.")?;
     let taken = ctx.all("room")?.iter().any(|r| r.id != except && r.text("name").to_lowercase() == label.to_lowercase());
     valid(!taken, "Choose a different room name. A room with this name already exists.")
 }

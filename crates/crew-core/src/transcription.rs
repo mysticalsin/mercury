@@ -97,6 +97,7 @@ fn readable_image(raw: &[u8]) -> Result<(Vec<u8>, bool)> {
     let unreadable = |_| Error::new(422, UNREADABLE);
     let open = || ImageReader::new(Cursor::new(raw)).with_guessed_format().map_err(|_| Error::new(422, UNREADABLE));
     let format = open()?.format();
+    valid(format != Some(ImageFormat::Gif), "Text can’t be read from GIF pictures. Add a description, or a PNG or JPEG copy.")?;
     let supported = matches!(format, Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP));
     valid(supported, UNREADABLE)?;
     let animated = match format {

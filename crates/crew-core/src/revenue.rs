@@ -6,7 +6,8 @@ use std::sync::LazyLock;
 use chrono::{Months, NaiveDate};
 use regex::Regex;
 
-use crate::finance_csv::{Amount, Csv, iso_date, printable};
+use crate::fields::printable;
+use crate::finance_csv::{Amount, Csv, iso_date};
 use crate::jobs::{LOCAL, Scope, finish, step};
 use crate::module::{Hook, Module, Next};
 use crate::{Ctx, Entry, Error, Result, valid};

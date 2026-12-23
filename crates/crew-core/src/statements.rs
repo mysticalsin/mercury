@@ -183,7 +183,7 @@ fn close_details(rows: &[&Line]) -> Result<Vec<String>> {
         .iter()
         .map(|((kind, category), value)| {
             let label = kind[..1].to_uppercase() + &kind[1..];
-            let category = if category.is_empty() { "No category" } else { category };
+            let category = if category.is_empty() { "No category".into() } else { quoted(category) };
             format!("• {label} · {category} · {}", value.money())
         })
         .collect();
@@ -201,6 +201,11 @@ fn close_details(rows: &[&Line]) -> Result<Vec<String>> {
         output.push("No missing categories, missing payment accounts or unsettled rows in this period.".into());
     }
     Ok(output)
+}
+
+/// Words from the file, shown as they are and never as a link or emphasis. Values have no backticks.
+fn quoted(value: &str) -> String {
+    format!("`{value}`")
 }
 
 fn signed(value: Amount) -> String {
@@ -234,7 +239,7 @@ fn comparison(rows: &[&Line], prior: &[&Line]) -> Vec<String> {
     }
     result.push("Largest changes in net collected".into());
     movements.sort_by_key(|(account, change)| (-change.abs().units(), *account));
-    result.extend(movements.iter().take(5).map(|(account, change)| format!("• {account} · {}", signed(*change))));
+    result.extend(movements.iter().take(5).map(|(account, change)| format!("• {} · {}", quoted(account), signed(*change))));
     result
 }
 
