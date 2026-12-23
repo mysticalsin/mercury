@@ -64,7 +64,7 @@ async fn an_email_is_drafted_once_saved_as_a_file_and_downloaded_unsent() {
     assert_eq!(send().await["id"], draft["id"]);
     assert_eq!((draft["status"].as_str(), draft["wait"].as_str()), (Some("waiting"), Some("draft")));
     let mut unknown = spec.clone();
-    unknown["bcc"] = json!(["x@example.invalid"]);
+    unknown["from"] = json!("x@example.invalid");
     refused(me.try_post(&action(&wid, "mail.prepare"), unknown).await, 422).await;
     refused(other.try_post(&action(&wid, "mail.edit"), rev(&draft, note.clone())).await, 404).await;
     let edited = me.act(&wid, "mail.edit", rev(&draft, note.clone())).await;

@@ -84,6 +84,11 @@ fn inherit(ctx: &Ctx, job: &mut Entry, prior: &Entry, agent: &Entry, room: Optio
     if PRIVATE.contains(&proposed(prior)) || REPORTS.iter().any(|key| prior.has(key)) {
         return Ok(false);
     }
+    carry(ctx, job, prior, agent, room)
+}
+
+/// Takes over what `prior` had read, when `agent` may still read all of it.
+pub(crate) fn carry(ctx: &Ctx, job: &mut Entry, prior: &Entry, agent: &Entry, room: Option<&Entry>) -> Result<bool> {
     if ctx.config.moved(prior) || !agent_tools::notes_open(ctx, prior, agent, room) {
         return Ok(false);
     }

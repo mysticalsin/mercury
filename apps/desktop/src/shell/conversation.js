@@ -9,6 +9,7 @@ import {saveChoice} from './save-file.js'
 import {isScheduledAsk} from './schedule-language.js'
 import {showThread} from './panes.js'
 import {requestCard} from './decisions.js'
+import {mailDone,mailHeld} from './mail-card.js'
 import {outcomeLines,heldLine,hasStanding} from './appcall.js'
 import {tray} from './tray.js'
 import {waitingToGo,commandCards} from './computer.js'
@@ -197,9 +198,10 @@ function responseText(j){
     return '<p>'+h(j.result).replace(h(name),()=>'<strong>'+h(j.filePlan.name)+'</strong>')+'</p>'
   }
   if(j.toolCall)return `<span class="prewrap">${h(j.result)}</span>`
+  if(c?.tool==='email'&&j.delivery)return mailDone(j)
   if(c?.tool==='email'&&['replaced','denied','deferred'].includes(j.decision)){
     return `<details class="closed-draft"><summary>${h(c.name)} · ${h(j.result)}</summary>
-      <p>To · ${h(c.to.join(', '))}</p>${c.cc.length?`<p>Cc · ${h(c.cc.join(', '))}</p>`:''}
+      <p>To · ${h(c.to.join(', '))}</p>${c.cc.length?`<p>Cc · ${h(c.cc.join(', '))}</p>`:''}${c.bcc?`<p>Blind copy · ${h(c.bcc.join(', '))}</p>`:''}
       <p class="prewrap">${h(c.text)}</p></details>`
   }
   return prose(j.result)
@@ -227,7 +229,7 @@ function runCard(j,kind) {
     ${j.inboxReport?button('Open Needs you','attention-list','all','link'):''}
     ${j.schedule?`<small>${icon('Repeat',13)} ${h(get(j.schedule)?.name||'Scheduled run')}</small>`:''}
     ${j.room?`<small class="sender">${h(mine(j)?'You':j.owner)}</small>`:''}
-    <div class="bubble sent" title="${h(clock(j.created))}">${h(j.prompt)}</div>
+    ${j.written?'':`<div class="bubble sent" title="${h(clock(j.created))}">${h(j.prompt)}</div>`}
     ${j.attachments.length?`<div class="flex wrap end">${j.attachments.map(key=>get(key)?button(icon('Paperclip')+h(get(key).name),'preview',key,'btn document-chip'):'<small>File unavailable</small>').join('')}</div>`:''}
     ${j.delegatedBy || j.room?`<div class="handoff flex">${face(get(j.agent),18)}${j.delegatedBy?'Delegated to ':''}${h(j.agentName)}</div>`:''}
     ${j.answer?`<div class="bubble">${h(j.asked||j.question)}</div><div class="bubble sent">${h(j.answer)}</div>`:''}
@@ -251,7 +253,7 @@ function runCard(j,kind) {
       ${button(icon('ReceiptText',13)+' Receipt','receipt',j.id,'quiet')}
       ${canReply?button('Thread','job-thread',j.id,'quiet'):''}
       ${j.status==='completed' && canReply && !j.todo && !j.inboxReport && !j.roomRequest && !j.roomLink && !j.toolCall && !j.pageTarget && !j.folderTarget && !['remember','email','correct','forget'].includes(j.proposal?.tool)?button('Hand off','handoff',j.id,'quiet'):''}
-      ${j.status==='waiting' && mine(j)?button('Stop','stop',j.id,'quiet'):''}
+      ${j.status==='waiting' && mine(j) && !mailHeld(j)?button('Stop','stop',j.id,'quiet'):''}
       ${!j.blocked && !deferred(j) && !j.unconfirmed && !j.replacedBy && invoiceCanRetry(j) && ['failed','denied','cancelled'].includes(j.status) && mine(j)?
         (j.toolCall&&get(j.toolCall.id)?.version!==j.toolCall.version?button('Review connections','go','settings/connections','quiet'):
           button(icon('RefreshCw',13)+' Retry','retry-job',j.id,'btn')):''}

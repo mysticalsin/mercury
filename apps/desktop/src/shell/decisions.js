@@ -6,6 +6,7 @@ import {browserQuestion} from './browser-run.js'
 import {signInCard} from './agent-browser.js'
 import {review,editReplacement,confirmRemoval} from './change-review.js'
 import {proposed,standingList} from './appcall.js'
+import {mailCard,mailSend} from './mail-card.js'
 import {icon} from './icons.js'
 import {$,$$,on,fire,h,ib,button,menu,row,dialog,dismiss,field,area,footer,date,clock,rev,toast,announce} from './ui.js'
 
@@ -15,7 +16,6 @@ function verdict(j) {
   // The button is named by the server, from the tool and what will be sent.
   if(j.modelCall)return j.proposal?.verb||'Allow once'
   const tool=j.proposal?.tool
-  if(tool==='email')return 'Save locally'
   if(j.toolCall)return 'Allow once'
   if(tool==='remember')return 'Submit for review'
   return tool==='brief'?'Save brief':'Save '+tool
@@ -30,29 +30,30 @@ function current(key){
 export function requestCard(j,full=false,queue=false) {
   if(j.wait==='browser')return browserQuestion(j)
   if(j.wait==='approval'&&j.proposal?.tool==='web_sign_in')return signInCard(j)
+  if(j.proposal?.tool==='email')return mailCard(j,full,queue)
   const room=j.wait==='room', c=j.proposal, can=needsAction(j)
-  const key=identity(j), mail=c?.tool==='email'
-  const label=mail?'Email draft':room?'Room approval required':c?'Approval required':'Question'
+  const key=identity(j)
+  const label=room?'Room approval required':c?'Approval required':'Question'
   const change=review(j)
   const submit=change?.verdict || verdict(j)
   const more=can&&c&&!j.toolCall&&!change?.stale?ib('Ellipsis','More options for this request','request-menu',key,'',17,'aria-haspopup="menu"'):''
-  const extra=mail?`<div class="draft-address"><p>To · ${h(c.to.join(', '))}</p>${c.cc.length?`<p>Cc · ${h(c.cc.join(', '))}</p>`:''}</div>`:j.toolCall?'<p>Only these arguments go to the local tool. The result stays in this chat. Check that the service and inputs are safe.</p>':room?`<p>${h(j.owner)} · ${h(j.agentName)} · ${h(j.model)}. This allows one run. Any proposed write still requires its own decision.</p>`:''
+  const extra=j.toolCall?'<p>Only these arguments go to the local tool. The result stays in this chat. Check that the service and inputs are safe.</p>':room?`<p>${h(j.owner)} · ${h(j.agentName)} · ${h(j.model)}. This allows one run. Any proposed write still requires its own decision.</p>`:''
   const text=change?change.text:c?.text || (room?j.prompt:'')
   const laid=!change&&c?.view
-  const prompt=mail?'<small>This saves a private .eml draft and sends nothing.</small>':c?`<p class="muted">${h(j.agentName)} · ${j.room?'Room':'Private'} · ${h(j.modelCall?c.name:change?.operation||'Local '+c.tool)}</p>`:''
+  const prompt=c?`<p class="muted">${h(j.agentName)} · ${j.room?'Room':'Private'} · ${h(j.modelCall?c.name:change?.operation||'Local '+c.tool)}</p>`:''
   const until=j.askUntil?`<small>Expires ${date(j.askUntil)} · ${clock(j.askUntil)}</small>`:''
   const decline=button(queue?'Dismiss':'No','deny',key,'quiet','aria-keyshortcuts="Escape"')
   const other=change?.redirect?button('Change something','request-redirect',key,'btn'):''
   const buttons=change?.stale||c?.secret?decline+other:decline+other+
     (c&&!j.toolCall&&!j.modelCall&&!change?.locked?button('Edit','edit-request',key,'btn'):'')+
-    (text?button(mail?'Show whole draft':'Show all','show-request',key,'primary','hidden')+
+    (text?button('Show all','show-request',key,'primary','hidden')+
           (c?.chat?button('Allow in this chat','approve-chat',key,'btn','data-also disabled'):'')+
           (c?.always?button('Always for this script','approve-always',key,'btn','data-also disabled'):'')+
           (c?.stop?button('Don’t ask again for this','approve-always',key,'btn','data-also disabled'):'')+
           button(h(submit),'approve',key,'primary','disabled aria-keyshortcuts="Meta+Enter Control+Enter"')
       :button('Answer','answer',key,'primary'))
   return `<section class="request${full?' full-request':''}" tabindex="-1" aria-label="${label}" data-decision="${key}">
-    <div class="line"><div class="flex">${icon(mail?'Mail':c||room?'Shield':'MessageCircle',18)}<strong>${h(j.question)}</strong></div>${more}</div>
+    <div class="line"><div class="flex">${icon(c||room?'Shield':'MessageCircle',18)}<strong>${h(j.question)}</strong></div>${more}</div>
     ${extra}${prompt}${change?.extra||''}
     ${laid?proposed(c.view,text):text?`<pre data-proposed tabindex="0" aria-label="${room?'Requested prompt':'Proposed contents'}" dir="auto">${h(text)}</pre>`:''}
     ${c?.note?`<small>${h(c.note)}</small>`:''}
@@ -147,7 +148,8 @@ async function decide(choice,key,el){
   card.dataset.sending='true'
   el.disabled=true
   try{
-    await action('job.respond',{...rev(j),choice})
+    const mail=choice==='approve'&&mailSend(j)
+    await (mail?action('mail.send',mail):action('job.respond',{...rev(j),choice}))
     if(container && card.isConnected)dismiss()
     if(choice!=='deny')document.dispatchEvent(new CustomEvent('sent'))
     else announce('Declined')

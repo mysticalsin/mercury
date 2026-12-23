@@ -48,6 +48,7 @@ pub mod library;
 pub mod local_sessions;
 pub mod local_tools;
 pub mod mail;
+mod mail_send;
 mod markup;
 pub mod model_run;
 pub mod model_status;

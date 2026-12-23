@@ -1,6 +1,6 @@
 import {s,runs,mine,get,action,afterDraw,deferred} from './state.js'
 import {icon} from './icons.js'
-import {h,$,button,on,fire,dialog,field,area,footer,rev,toast,row,disabled,dismiss} from './ui.js'
+import {h,$,button,on,fire,dialog,field,select,area,footer,rev,toast,row,disabled,dismiss} from './ui.js'
 import {requestCard,observeRequests} from './decisions.js'
 
 const awaiting=j=>j?.status==='waiting'&&mine(j)&&['draft','email'].includes(j.proposal?.tool)
@@ -19,11 +19,15 @@ function editor(thread,current,replace=false,promise=null){
   const box=dialog(title,`<p class="dialog-hint">${message}</p>
     ${field('to','To',spec?.to.join(', '),'type="email" multiple required autocomplete="off" autofocus')}
     ${field('cc','Cc',spec?.cc.join(', '),'type="email" multiple autocomplete="off"')}
+    ${field('bcc','Bcc',spec?.bcc?.join(', '),'type="email" multiple autocomplete="off"')}
+    ${current?.senders?.length?select('account','From',current.senders.map(a=>[a.id,a.address||a.app]),spec.account):''}
     ${field('subject','Subject',spec?.name||follow?.name,'required maxlength="180" autocomplete="off"')}
     ${area('text','Message',spec?.text||follow?.text,'required rows="9" maxlength="50000"')}
     ${footer(replace?'Replace draft':spec?'Save edits':'Review in chat')}`,{
     width:550,submit:async values=>{
-      const fields={...values,to:addresses(values.to),cc:addresses(values.cc)}
+      const fields={...values,to:addresses(values.to),cc:addresses(values.cc),bcc:addresses(values.bcc)}
+      // A new draft without a blind copy has none to say.
+      if(!spec&&!fields.bcc.length)delete fields.bcc
       const job=promise?await action('todo.followup',{...rev(promise),...fields},{nonce}):
         spec?await action(replace?'mail.replace':'mail.edit',{...rev(current),...fields}):
         await action('mail.prepare',{thread,...fields},{nonce})

@@ -221,7 +221,9 @@ li.task {list-style:none}
 .closed-draft summary {cursor:pointer;font-weight:500}
 .closed-draft p:first-of-type {margin-top:12px}
 .closed-draft p:last-child {margin-top:10px;padding-top:10px;border-top:1px solid var(--edge)}
-.draft-address p {color:var(--muted);font-size:.94rem}
+.mail-head {display:grid;grid-template-columns:max-content 1fr;gap:4px 12px;margin:0;font-size:.94rem}
+.mail-head dt {color:var(--muted)}
+.mail-head dd {margin:0;overflow-wrap:anywhere}
 .draft-queue .request pre,.request[aria-label="Email draft"] pre {font:inherit}
 
 .room-checks {padding:14px;background:var(--base);border:1px solid var(--line);border-radius:14px}

@@ -574,6 +574,27 @@ impl Hub {
         }
     }
 
+    /// The person's mail accounts that may be used now.
+    pub(crate) fn mail_accounts(&self, owner: &str) -> Vec<Connection> {
+        let mail = |c: &Connection| matches!(&c.place, Place::App { app, .. } if app == "Gmail" || app == "Outlook");
+        self.apps.list(owner).into_iter().filter(|c| mail(c) && self.allowed_here(c)).collect()
+    }
+
+    /// One request to a mail account, under the same rules as every call. See `mail_send`.
+    pub(crate) async fn mail_request(
+        &self,
+        owner: &str,
+        id: &str,
+        verb: &str,
+        path: &str,
+        query: &Values,
+        body: Option<Value>,
+    ) -> app_directory::Result<app_directory::Answer> {
+        let connection = self.apps.get(owner, id)?;
+        self.open_to(&connection).map_err(|error| app_directory::Error::Refused(error.message))?;
+        self.apps.request(owner, id, verb, path, query, body).await
+    }
+
     /// The names of the listed apps `agent` can use now.
     pub(crate) fn used_by(&self, owner: &str, agent: &str) -> Vec<String> {
         let app = |(connection, _): (Connection, Kept)| match connection.place {

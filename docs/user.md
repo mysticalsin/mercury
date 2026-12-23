@@ -42,6 +42,23 @@ they change anything.
   paste, drop or file. Technical details are listed first and each can be left out. You get one file to save and
   send yourself: Mercury sends nothing. "Save diagnostics" makes a zip of the log files for IT.
 
+## Mail an agent writes
+
+Ask an agent to write an email and it waits on a card: the account it goes from, To, Copy, Blind copy, Subject and
+the text, as they will arrive. "Edit" changes any of them, and the agent sees your words the next time you ask it for
+a change. A newer version from the agent closes the older card as replaced.
+
+- **Send** goes from your own connected Gmail or Outlook account, only when you press it. No schedule and no agent
+  sends a card, and there is no "send all".
+- **Save as draft there** puts it into that account's drafts, with a link.
+- **Without an account** you can copy it or save it as a file.
+- **A connection that can only send** says so. Reconnect it to save drafts there and to look in Sent.
+
+The card then says what happened. "Sent" comes with a link where the service gives one. "Not sent" says why and
+offers "Try again". "Not certain whether it was sent" means the answer was lost: press "Check again", or look in Sent
+yourself, then choose "It was sent" or "Send again". A card is never sent a second time by pressing twice or by
+restarting Mercury.
+
 ## Talking to Mercury
 
 Press Command-Shift-Space in any app. The small window opens ready to type. Under Settings, Mercury you can make

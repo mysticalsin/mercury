@@ -89,7 +89,7 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
         found.push(save("save_page", "Save a page", "Save a new page in Markdown for the person.", "Pages"));
     }
     if can("Drafts") {
-        let about = "Save a draft of a message for the person to review. Nothing is sent.";
+        let about = "Save a draft of a text for the person to review. Nothing is sent. An email goes on a card with write_email.";
         found.push(save("save_draft", "Save a draft", about, "Drafts"));
     }
     if can("Memory") {
