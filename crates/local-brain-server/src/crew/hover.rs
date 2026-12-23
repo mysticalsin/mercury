@@ -4,11 +4,13 @@
 
 mod brain;
 mod gate;
+mod places;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
 
 use axum::extract::State;
 use axum::routing::{get, post};
@@ -71,6 +73,8 @@ pub struct Hover {
     host: OnceLock<Host>,
     /// One for the life of the process: macOS input listening attaches to it once.
     lock: Arc<Interlock>,
+    /// Counts stops, so that one pressed before a run has begun still ends it.
+    stops: Arc<AtomicU64>,
     live: Mutex<Option<Live>>,
     view: Arc<Mutex<View>>,
     /// Serializes changes of the settings file.
@@ -124,6 +128,7 @@ impl Hover {
             store,
             host: OnceLock::new(),
             lock: Arc::default(),
+            stops: Arc::default(),
             live: Mutex::default(),
             view: Arc::default(),
             settings: Mutex::default(),
@@ -164,6 +169,13 @@ impl Hover {
         self.host.get().ok_or_else(|| Error::new(503, "Hover is not available in this server."))
     }
 
+    /// Screen control needs the app's own loop: a server on its own would wait on macOS for ever.
+    fn usable(&self) -> Result<&Host> {
+        let host = self.host()?;
+        require(host.device.has_app_loop(), 409, "Hover works only inside the Mac app.")?;
+        Ok(host)
+    }
+
     fn live(&self) -> Option<Live> {
         self.live.lock().expect("live").clone()
     }
@@ -171,20 +183,13 @@ impl Hover {
     fn build(&self) -> Result<Live> {
         let saved = self.saved();
         require(saved.enabled, 409, OFF)?;
-        let host = self.host()?;
+        let host = self.usable()?;
         let mut live = self.live.lock().expect("live");
         if let Some(live) = &*live {
             return Ok(live.clone());
         }
         let (store, actor) = (self.store.clone(), self.actor.clone());
-        let shared = Shared::new(
-            host.timing,
-            {
-                let store = store.clone();
-                move || on_device(&store)
-            },
-            move || Self::announce(&store, &actor),
-        );
+        let shared = Shared::new(host.timing, move || Self::announce(&store, &actor));
         let brain = {
             let store = self.store.clone();
             Arc::new(MercuryBrain::new(host.models.clone(), saved.model, move || on_device(&store)))
@@ -250,18 +255,24 @@ impl Hover {
 
     /// Ends the current request at once: waits for approval, model calls and input.
     pub fn stop(&self) {
+        self.stops.fetch_add(1, Ordering::SeqCst);
         if let Some(live) = self.live() {
             live.shared.stop();
             live.brain.cancel.lock().expect("cancel").cancel();
             live.engine.stop();
+            live.engine.device.restore_apps();
         }
     }
 
     pub(super) fn shutdown(&self) {
-        if let Some(live) = self.live() {
+        let live = self.live();
+        if let Some(live) = &live {
             live.shared.enabled.store(false, Ordering::SeqCst);
         }
         self.stop();
+        if let Some(live) = &live {
+            live.engine.device.unmonitor();
+        }
         self.live.lock().expect("live").take();
     }
 
@@ -290,7 +301,10 @@ impl Hover {
         let pending = live.as_ref().and_then(|l| {
             l.shared.card().or_else(|| {
                 l.engine.card().map(|card| {
-                    json!({"nonce": card.nonce, "label": card.label, "details": card.details,
+                    let seen = l.shared.seen.lock().expect("seen");
+                    let place = seen.as_ref().map(|s| s.place(Some(card.rect))).unwrap_or_default();
+                    let details = format!("{}\n{place}", card.details);
+                    json!({"nonce": card.nonce, "label": card.label, "details": details,
                         "reason": card.reason, "expires": card.expires})
                 })
             })
@@ -300,7 +314,7 @@ impl Hover {
         let view = self.view.lock().expect("view");
         json!({
             "enabled": saved.enabled,
-            "available": self.host.get().is_some(),
+            "available": self.usable().is_ok(),
             "supported": supported,
             "permissions": permissions,
             "model": saved.model,
@@ -323,13 +337,27 @@ impl Hover {
         }
         let card = live.engine.card().filter(|card| card.nonce == nonce).ok_or_else(stale)?;
         if allow {
-            let grant = Grant { label: card.label, details: card.details, at: std::time::Instant::now() };
-            *live.shared.grant.lock().expect("grant") = Some(grant);
+            let shown = live.shared.seen.lock().expect("seen").clone();
+            if let Some(shown) = shown {
+                let grant = Grant { label: card.label, details: card.details, at: std::time::Instant::now(), shown };
+                *live.shared.grant.lock().expect("grant") = Some(grant);
+            }
+            // Taken while the run still waits, when mouse movement does not pause it.
+            live.shared.settle();
         }
         live.engine.respond(nonce, allow).map_err(|_| {
             live.shared.grant.lock().expect("grant").take();
             stale()
         })
+    }
+
+    /// Carries on after the mouse or keyboard paused a run.
+    fn resume(&self) -> Result<()> {
+        let paused = || Error::new(409, "Nothing is paused.");
+        let live = self.live().ok_or_else(paused)?;
+        require(live.engine.lock.state() == "paused", 409, "Nothing is paused.")?;
+        live.shared.settle();
+        require(live.engine.resume(), 409, "Nothing is paused.")
     }
 
     /// Starts one request. Progress and questions are read from the status.
@@ -342,7 +370,10 @@ impl Hover {
             *view = View { running: Some(id.clone()), ..View::default() };
         }
         *live.brain.cancel.lock().expect("cancel") = Default::default();
-        live.shared.refused.store(false, Ordering::SeqCst);
+        live.shared.begin();
+        // Stop and Escape twice count from here, though the run begins a moment later.
+        let (stops, asked) = (self.stops.clone(), self.stops.load(Ordering::SeqCst));
+        let emergencies = live.engine.lock.emergencies();
         let run = Run { view: self.view.clone(), store: self.store.clone(), actor: self.actor.clone(), id: id.clone() };
         tokio::spawn(async move {
             let engine = live.engine.clone();
@@ -359,7 +390,23 @@ impl Hover {
                 }
             })
             .await;
-            let result = engine.run(run.id.clone(), text, Origin::Local).await;
+            let stopped = || {
+                stops.load(Ordering::SeqCst) != asked || engine.lock.emergencies() != emergencies
+            };
+            let result = if stopped() {
+                Err(anyhow::anyhow!("Stopped. Nothing was done."))
+            } else {
+                let mut work = std::pin::pin!(engine.run(run.id.clone(), text, Origin::Local));
+                loop {
+                    tokio::select! {
+                        done = &mut work => break done,
+                        () = tokio::time::sleep(Duration::from_millis(20)) => if stopped() {
+                            live.shared.stop();
+                            engine.stop();
+                        }
+                    }
+                }
+            };
             live.shared.grant.lock().expect("grant").take();
             let mut view = run.view.lock().expect("view");
             match result {
@@ -443,7 +490,7 @@ async fn status(State(state): State<CrewState>) -> Reply {
 
 async fn start(State(state): State<CrewState>, Body(_): Body<Nothing>) -> Reply {
     done(state, |s| {
-        s.hover.host()?;
+        s.hover.usable()?;
         s.hover.change(|saved| saved.enabled = true).map(drop)
     })
     .await
@@ -464,6 +511,10 @@ async fn stop(State(state): State<CrewState>, Body(_): Body<Nothing>) -> Reply {
         Ok(())
     })
     .await
+}
+
+async fn resume(State(state): State<CrewState>, Body(_): Body<Nothing>) -> Reply {
+    done(state, |s| s.hover.resume()).await
 }
 
 async fn ask(State(state): State<CrewState>, Body(p): Body<Ask>) -> Reply {
@@ -536,6 +587,7 @@ pub(super) fn routes() -> Router<CrewState> {
         .route("/api/hover/start", post(start))
         .route("/api/hover/off", post(off))
         .route("/api/hover/stop", post(stop))
+        .route("/api/hover/resume", post(resume))
         .route("/api/hover/ask", post(ask))
         .route("/api/hover/approve", post(approve))
         .route("/api/hover/deny", post(deny))

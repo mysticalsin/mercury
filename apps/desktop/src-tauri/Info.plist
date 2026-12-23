@@ -5,7 +5,7 @@
   <key>NSMicrophoneUsageDescription</key>
   <string>Mercury turns your speech into text on this Mac when you dictate or record a meeting.</string>
   <key>NSScreenCaptureUsageDescription</key>
-  <string>Mercury records the sound of other apps when you record a meeting, and Hover reads words on screen when you ask. It does not keep pictures of your screen.</string>
+  <string>Mercury records the sound of other apps when you record a meeting. Hover takes a picture of a window in memory to read its words, and never keeps or sends it.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>Mercury reads your reminders when you connect Apple Reminders, and changes Mac settings you approve in Hover.</string>
   <key>NSAppDataUsageDescription</key>

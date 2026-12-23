@@ -247,6 +247,19 @@ pub fn capabilities() -> Capabilities {
 }
 
 /// A local check of the foreground application and its current document.
+/// Who a process is, by what the system knows of it rather than by the name it shows.
+#[derive(Clone, Default, Debug, serde::Deserialize)]
+#[serde(default)]
+pub struct AppIdentity {
+    pub pid: u32,
+    pub app: String,
+    pub bundle: String,
+    /// Registered to open web pages.
+    pub web: bool,
+    /// The language the app shows itself in, such as `fr-CA`.
+    pub language: String,
+}
+
 /// Never serialize a document address into a prompt, journal, or client reply.
 #[derive(Clone, Default, serde::Deserialize)]
 #[serde(default)]
@@ -401,6 +414,29 @@ pub trait DesktopDriver: Send + Sync + 'static {
         anyhow::bail!("Opening a browser window on a specific display is unavailable")
     }
     fn monitor(&self, lock: Arc<Interlock>) -> Result<()>;
+    /// Ends what `monitor` started.
+    fn unmonitor(&self) {}
+    /// Puts back what reading changed in other apps.
+    fn restore_apps(&self) {}
+    /// The app that is really in front, this one included. Nothing in its windows is read.
+    fn front_app(&self) -> Result<AppIdentity> {
+        anyhow::bail!("This driver cannot tell which app is in front")
+    }
+    /// What kind of app a process is.
+    fn identity(&self, _pid: u32) -> Result<AppIdentity> {
+        anyhow::bail!("This driver cannot tell what app that is")
+    }
+    /// Role and place of the control that has the keyboard, empty when unknown.
+    fn focused_control(&self, _pid: u32) -> Result<String> {
+        Ok(String::new())
+    }
+    fn clipboard(&self) -> Result<String> {
+        Ok(String::new())
+    }
+    /// Whether the process runs the app loop that screen control needs.
+    fn has_app_loop(&self) -> bool {
+        true
+    }
     fn dispatch(
         &self,
         window: &WindowInfo,

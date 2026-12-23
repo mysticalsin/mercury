@@ -98,10 +98,30 @@ it("shows the exact action before anything happens, then the result", async () =
   expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
   expect(sent).toContainEqual(["hover/ask", { text: "volume down" }]);
   expect(sent.some(([path]) => path === "hover/approve")).toBe(false);
+  // The second half of a double click must not answer a card that just appeared.
+  fireEvent.click(screen.getByRole("button", { name: "Do it once" }));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(sent.some(([path]) => path === "hover/approve")).toBe(false);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Do it once" })).toBeEnabled(), { timeout: 3000 });
   fireEvent.click(screen.getByRole("button", { name: "Do it once" }));
   await waitFor(() => expect(screen.getByText("Volume turned down")).toBeInTheDocument());
   expect(sent).toContainEqual(["hover/approve", { nonce: "n1" }]);
   expect(screen.queryByRole("alertdialog")).toBeNull();
+});
+
+it("says why it is paused and can carry on", async () => {
+  hover = { ...hover, running: true, state: "paused" };
+  Stream.all.at(-1)?.dispatchEvent(new MessageEvent("hover", { data: "{}" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
+  await waitFor(() => expect(sent).toContainEqual(["hover/resume", {}]));
+  hover = { ...hover, running: false, state: "idle" };
+  // Ends the polling, so no timer outlives the page.
+  Stream.all.at(-1)?.dispatchEvent(new MessageEvent("hover", { data: "{}" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Stop" })).toBeNull());
+});
+
+it("says that a picture of the window is read and never kept or sent", async () => {
+  expect(screen.getByText(/takes a picture of the window in memory/)).toHaveTextContent(/never keeps or sends it/);
 });
 
 it("redraws when the server says Hover has something new, and turns off", async () => {

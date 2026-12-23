@@ -6,13 +6,20 @@ Hover controls this Mac from a typed request. Mercury runs its engine as a libra
 
 **Stored.** `<data folder>/hover/<hash of the person>/`: `mercury.json` (on or off, model name), `workspace.sqlite` and `actions.jsonl` (Hover's history, conversation and memories). No keys, no pictures. "Delete what Hover keeps" and closing the account remove it. It is not in the account export yet, and it is a second database next to Mercury's (PLAN.md asks for one).
 
+**Pictures of the screen.** To read words that are drawn rather than listed, Hover takes a picture of the window in memory. It never writes it to disk, keeps it or sends it.
+
 **Outside addresses.** Only the model chosen for Hover, reached through Mercury's model registry with keys from `guard::secrets`. It receives the request and the text Hover read in a window, never a picture. With On-device only on, a model that is not on this Mac is refused before anything is sent. Hover's own HTTP client points at a closed local port, it opens no web address itself, and it sends no telemetry. A click you approve in a browser makes the browser load what it would for your own click.
 
 **Approvals and limits.**
 - Off until turned on. macOS is asked for a permission only when "Allow…" is clicked.
-- Every click, keystroke, drag, shortcut, app launch, window change and Mac setting shows the exact action and target first, covers that one action, expires after 45 seconds, and the window and control are checked again before it runs. There is no "always allow". Scrolling does not ask.
-- A no, Stop, turning Hover off, quitting, or Escape twice ends the request. Mouse or keyboard use pauses it.
-- Never read or touched: password managers, private and incognito browser windows, Notes, windows with a password or protected field, Mercury's own window. Typing into password, code, card and similar fields is refused.
+- Every click, keystroke, drag, shortcut, app launch, window change and Mac setting shows the exact action, the app, the window title, what stands beside the control and the display. It covers that one action and expires after 45 seconds. Title, page address, control, row, focused field and clipboard must be the same after the yes. There is no "always allow". Scrolling and switching to another app ask once per request and app. A card cannot be answered for 0.7 seconds after it appears.
+- The first change to dark or light mode makes macOS ask to let Mercury control System Events. The card says so.
+- Nothing is read without Accessibility, or when a window could not be read to the end, because a protected field could not be ruled out.
+- A no, Stop, turning Hover off, quitting, or Escape twice ends the request, also when pressed before the run has begun. Mouse or keyboard use pauses it; Resume carries on. Turning Hover off removes the input monitor. Stop and off put back the accessibility settings Hover switched on in other apps.
+- Never read or touched: password managers and Keychain Access, Notes, terminals and script editors, Mercury's own window, private browser windows, web password vaults (by page address), windows with a password or protected field. Apps are recognized by bundle id.
+- Browsers: only Safari, Chrome, Chromium, Edge, Brave and Firefox, and only when the browser runs in English, French, Portuguese or Spanish and shows a page address. Any other browser is refused.
+- Typing into password, code, card and similar fields (named in those four languages) is refused, and so is writing into a web field with no name. No web address is opened, also not one on this computer.
+- Hover works only inside the Mac app. A server started on its own refuses to switch it on.
 - Screen text that reads as an instruction stops the request before a model sees it.
 
 | Row | Fulfilled by | State |
