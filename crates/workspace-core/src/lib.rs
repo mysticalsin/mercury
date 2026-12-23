@@ -17,6 +17,7 @@ pub mod hindsight;
 pub mod insights;
 pub mod links;
 pub mod meetings;
+pub mod places;
 pub mod privacy;
 pub mod search;
 pub mod seed;
