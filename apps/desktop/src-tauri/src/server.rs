@@ -86,8 +86,8 @@ fn workspace_help(file: &Path, why: &str) -> String {
     let next = if why.contains("newer version") {
         "Install the newer version of Mercury, then open it again."
     } else {
-        "Open Mercury again. If it keeps failing, move that file somewhere safe: Mercury then starts with no agents \
-         and chats, and your notes stay as they are."
+        "Your notes are not affected. Check that the disk has free space and that you may write to this folder, then open \
+         Mercury again. Leave the file where it is: it holds your agents and chats."
     };
     format!("Mercury can’t open its workspace file {}\n\n{why}\n\n{next}", file.display())
 }
@@ -164,7 +164,7 @@ mod tests {
         let file = Path::new("/state/workspace.sqlite");
         let newer = workspace_help(file, "This workspace was opened by a newer version of Mercury.");
         assert!(newer.contains("/state/workspace.sqlite") && newer.contains("Install the newer version"), "{newer}");
-        assert!(workspace_help(file, "The local database could not complete this request.").contains("move that file"));
+        assert!(workspace_help(file, "The local database could not complete this request.").contains("Leave the file where it is"));
     }
 
     #[test]

@@ -62,7 +62,7 @@ function auditContent(){
   const list=reports()
   return `<h3>${h(url||'No website yet')}</h3>
     <p class="dialog-hint">Checks measure download time and six HTML signals. These do not assess visual accessibility, rendered speed or search ranking.</p>
-    ${!available?'<p class="dialog-hint">This site isn’t enabled on the local server.</p>':''}
+    ${!available?'<p class="dialog-hint">This site isn’t enabled for Mercury.</p>':''}
     ${watch?`<p>Daily checks ${available?'':'paused'} · ${when(watch.webDue)}</p>${watch.webError?`<small class="danger">Last check · ${h(watch.webError)}</small>`:''}`:''}
     ${s.ws.admin&&url?button(watch?'Turn off daily checks':'Check every day','site-daily',watch?.id||'','btn',disabled(!watch&&!available)):''}
     <h3>History</h3>
@@ -94,7 +94,7 @@ on('audit-history',()=>{
 on('site-daily',previous=>{
   const url=s.ws.workspace.website
   const explain=previous?'Existing reports stay in Site health.':
-    'This computer will read '+url+' now and once every 24 hours while the local server is available. Reports are visible to the workspace. No sign-in details are used.'
+    'This computer will read '+url+' now and once every 24 hours while Mercury is running. Reports are visible to the workspace. No sign-in details are used.'
   confirmAction(previous?'Turn off daily checks?':'Check this page daily?',explain,previous?'Turn off':'Start checks',async()=>{
     await action('site.daily',{url,previous,enabled:!previous})
     toast(previous?'Daily checks turned off':'Daily checks scheduled')
@@ -111,7 +111,7 @@ export function refreshControls(src,items){
   const enabled=enabledSite(src.url)
   return `<div class="card stack"><h3>Keep it up to date</h3>
     <small>${h(src.cadence||'By hand')}${src.checked?' · Last checked '+when(src.checked):''}</small>
-    ${!src.enabled?'<small>Source disabled</small>':!enabled?'<small>Website unavailable on this server.</small>':
+    ${!src.enabled?'<small>Source disabled</small>':!enabled?'<small>Website unavailable in Mercury.</small>':
       pending?'<small>Review the current text before refreshing.</small>':src.webDue?`<small>Next check · ${when(src.webDue)}</small>`:''}
     ${src.webError?`<small class="danger">${h(src.webError)}</small>`:''}
     ${mine(src)&&src.enabled?`<div class="flex wrap">
@@ -122,7 +122,7 @@ export function refreshControls(src,items){
 on('page-frequency',id=>{
   const src=get(id)
   dialog('Keep it up to date',select('cadence','Check for changes',enabledSite(src.url)?choices:['By hand'],src.cadence)+
-    `<p class="dialog-hint">The local server reads ${h(src.url)} without a sign-in. Updates replace the current text and go to review. Earlier versions are kept.</p>`+
+    `<p class="dialog-hint">Mercury reads ${h(src.url)} without a sign-in. Updates replace the current text and go to review. Earlier versions are kept.</p>`+
     footer(),{submit:async data=>{
       await action('source.cadence',{...rev(src),...data})
       await fire('source',id)

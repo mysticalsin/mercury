@@ -40,7 +40,7 @@ export function notificationSettings(){
       setting('Banners not showing?',outside?'Check that macOS allows them.':'Check notification permissions in your browser and system settings.',open('Check access','banner-status')))+
     block('From your agents',setting('Every agent','Unless you pick otherwise for one below.',choicesPref('notify','Every agent',levels))+
       Object.keys(overrides).filter(k=>get(k)).map(id=>setting(get(id).name,'',`<div class="flex"><select aria-label="Notifications for ${h(get(id).name)}" data-notify="${id}" data-focus="override-${id}">${choices([['','Same as all'],...levels],overrides[id])}</select>${ib('X','Remove override','drop-notify',id)}</div>`)).join('')+
-      setting('Pick for another agent','',open('Pick','pick-notify'),'','Plus'),'on this server')+
+      setting('Pick for another agent','',open('Pick','pick-notify'),'','Plus'),'on this computer')+
     block('Sounds',setting('When an agent finishes','Only while this window is behind others.',`<div class="flex">${button('Play','play','','quiet')}${selectPref('finishSound','Finish sound',['Off','Soft','Bright'])}</div>`)+
       setting('When you send or approve','A short sound when a request goes through.',toggle('sentSound','When you send or approve')))
 }

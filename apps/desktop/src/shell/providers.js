@@ -8,12 +8,12 @@ const localPlan='OpenCode free models, Ollama'
 const providers={
   'Your Claude plan':['Claude Code','Sun','Claude plans use Claude Code, Anthropic’s command-line app. No Claude account is connected here.'],
   'Your ChatGPT plan':['Codex','Sparkles','ChatGPT plans use Codex, OpenAI’s coding agent. This workspace has no access to a ChatGPT account.'],
-  [localPlan]:['OpenCode','SquareTerminal','OpenCode is disconnected. This build can use an existing local Ollama server without OpenCode. No models are downloaded and no hosted plan is connected.'],
-  'Your Google AI plan':['Antigravity CLI','Star','Gemini uses the Antigravity CLI with a Google AI account. That integration is unavailable here.'],
-  'Your Grok plan':['Grok Build','X','Grok uses Grok Build with a Grok plan or xAI key. Neither is connected to this local server.']
+  [localPlan]:['OpenCode','SquareTerminal','OpenCode is not connected. Mercury can use Ollama or LM Studio on this computer without it. It downloads no models.'],
+  'Your Google AI plan':['Antigravity CLI','Star','Gemini uses the Antigravity CLI with a Google AI account. Mercury cannot use it yet.'],
+  'Your Grok plan':['Grok Build','X','Grok uses Grok Build with a Grok plan or xAI key. Neither is connected here.']
 }
 const keys=['OpenCode Zen','OpenCode Go','OpenAI','Anthropic','Google Gemini','OpenRouter','xAI','Groq','DeepSeek','Mistral']
-const accountLimit='This app does not sign into external accounts. Sign-in requires an authorized desktop integration and secure account storage. Existing sign-ins in other apps are unaffected.'
+const accountLimit='This app does not sign into external accounts. Your sign-ins in other apps are not affected.'
 const symbol=glyph=>`<span class="symbol">${icon(glyph,16)}</span>`
 const modelNames=()=>s.session.capabilities.models.slice(1)
 const ollamaDescription=()=>modelNames().length?
@@ -28,17 +28,17 @@ export function plans(){
   }).join('')
   return block('Your plans',rows,
     'for agents on this computer',open('Check again','check-models'),'provider-list')+
-    block('Your API keys',setting('No API keys connected','Key storage is unavailable on this server.',open('Providers','provider',localPlan)),'your provider bills you')+
+    block('Your API keys',setting('Keys and model servers','Add an API key or a model server under Mind, Models.',open('Open','go','mind/connections/models',true)),'your provider bills you')+
     block('On Mercury',setting('Cloud models','Hosted runs and plan credits require a connected account.',open('Billing','go','settings/billing')),'remote services')+
     block('When your plan runs out',setting('Fallback','Failed runs stay visible with a retry option. There is no automatic provider switch.',muted('Off')))
 }
 function report(data){
   const captions={
     ready:'Your agents can use these models now.',
-    partial:'Some configured models were absent from the local server.',
+    partial:'Some of the models you set up were not found.',
     disabled:'No Ollama models are enabled.',
     none:'No model answered. Start Ollama or LM Studio on this computer, then check again.',
-    missing:'None of the configured models were listed on the local server.',
+    missing:'None of the models you set up were found.',
     disconnected:'Could not reach the local Ollama service.',
     invalid:'The local service returned an unreadable model list.'
   }
@@ -74,25 +74,25 @@ function providerChoices(){
   return `<div class="setting-box">
     ${setting('OpenCode free models','Hosted models may use your prompts to improve their services. For private work, use Local tools or a model already running on your computer.',muted('Disconnected'))}
     ${checkRow()}
-    ${setting('GitHub Copilot','Browser sign-in is unavailable on this server.',muted('Unavailable'))}
+    ${setting('GitHub Copilot','Mercury cannot sign in to GitHub yet.',muted('Unavailable'))}
     ${keys.map(key=>`<section class="key-row"><div class="setting-row">
       <div class="fill"><h4>${h(key)}</h4><p>Requires a key from your provider.</p></div>
-      ${muted('Unavailable')}</div></section>`).join('')}
-    <p class="dialog-hint">No secure key storage is connected, so keys cannot be added. Do not paste one here.</p>
+      ${muted('Not set up here')}</div></section>`).join('')}
+    <p class="dialog-hint">Add keys under Mind, Models.</p>
     ${setting('Models',modelNames().join(', ')||'Local tools only. Start Ollama or LM Studio, then check again. Mercury does not install models.')}
     ${setting('Agent browser','A read-only local reader is available on approved sites. It has no sign-in session.',muted('Local'))}</div>`
 }
 function hostSetup(cli,glyph){
   const signedOut=cli==='Codex'
   const hostInfo=signedOut?'This workspace has no Codex installation to manage or remove.':
-    'This computer needs a native host to install '+cli+', verify its source and manage updates. This server cannot manage software.'
+    'Mercury cannot install or update '+cli+'.'
   return `<div class="setting-box host-setup" data-cli="${h(cli)}">
     ${setting(cli,'On this computer','','',glyph)}
     <p class="dialog-hint flex"><i class="dot"></i> Not set up</p>
     <div class="card">
       ${setting(cli,hostInfo)}
-      ${setting('Use another installation','Opening an existing executable would require a trusted desktop host.')}
-      ${signedOut?setting('Not signed in','Sign-in requires an authorized desktop host that can store a session securely.','','plan-signin'):''}
+      ${setting('Use another installation','Mercury cannot open another installation yet.')}
+      ${signedOut?setting('Not signed in','Mercury cannot sign in to ChatGPT yet.','','plan-signin'):''}
     </div>
   </div>`
 }
@@ -100,7 +100,7 @@ function accountControls(cli){
   if(cli==='Grok Build')return ''
   return `<div class="setting-box">
     ${cli==='Codex'?`<div class="plan-account"><h4>ChatGPT</h4>
-      <p class="dialog-hint">Signed out. This host has no connection to a ChatGPT account.</p>
+      <p class="dialog-hint">Signed out. No ChatGPT account is connected.</p>
     </div>`:''}
     <p class="dialog-hint">${h(accountLimit)}</p></div>`
 }

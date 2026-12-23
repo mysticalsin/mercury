@@ -43,6 +43,15 @@
 .notch-content p {color:#aaaaaa;padding:12px}
 .notch-row small {display:block;overflow-wrap:anywhere;color:#aaa}
 
+/* A narrow window gets a slimmer dock, so it stays inside the edge and leaves room for the page. */
+@media(max-width:640px){
+  .work-area~.dock-assembly {--dock-width:44px}
+  .work-area~.dock-assembly .agent-dock button {height:34px;width:34px}
+  .work-area~.dock-assembly :is(.face,.ico) {transform:none}
+  #app:has(>.dock-assembly.right) {padding-right:min(var(--dock-space),44px)}
+  #app:has(>.dock-assembly.left) {padding-left:min(var(--dock-space),44px)}
+}
+
 /* The operating system owns the outer border, placement and close control. */
 .companion #app {padding:0;background:var(--chrome)}
 .companion .dock-assembly {--dock-width:min(24vw,calc(56px * var(--mag)))}

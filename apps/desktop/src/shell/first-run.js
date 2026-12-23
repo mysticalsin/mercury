@@ -69,8 +69,8 @@ function modelChoices(){
     <span>${h(name)}<small>${h(desc)}</small></span></label>`
   return `<p>Choose what Mercury and your first agents use. You can change this for each agent later.</p>
     <div class="first-scroll" role="radiogroup" aria-label="Thinking provider">
-    ${models.map(name=>choice(name,name==='Local tools'?'Search your knowledge, prepare drafts and save files with local commands.':'Configured on this host. Availability depends on your running Ollama service.')).join('')}
-    ${['OpenCode free models','Your Claude plan','Your ChatGPT plan'].map(n=>choice(n,'Disconnected on this host',true)).join('')}</div>
+    ${models.map(name=>choice(name,name==='Local tools'?'Search your knowledge, prepare drafts and save files with local commands.':'Set up on this computer. Availability depends on your running Ollama service.')).join('')}
+    ${['OpenCode free models','Your Claude plan','Your ChatGPT plan'].map(n=>choice(n,'Not available here yet',true)).join('')}</div>
     <small>See Settings → Plans and keys for connection status. Nothing will be downloaded.</small>`
 }
 function website(){
@@ -108,7 +108,7 @@ function recommendations(){
   const choices=available.map(spec=>({spec,uses:spec.apps.filter(app=>visit.apps.has(app))}))
     .sort((a,b)=>b.uses.length-a.uses.length)
   return `<p>${choices.some(x=>x.uses.length)?'Agents that work with your apps appear first.':'These are starting points from Marketplace.'}
-    Choose up to five private agents to join you. They can use your local files and Brain. Apps stay disconnected.</p>
+    Choose up to five private agents to join you. They can use your local files and Brain. They cannot use your apps until you allow it.</p>
     <div class="first-scroll" role="group" aria-label="Suggested agents">${choices.map(({spec,uses})=>`
       <label class="first-choice">
         ${face(spec,28)}<span>${h(spec.name)}<small>${h(spec.purpose)}</small>
@@ -293,7 +293,7 @@ export function firstCard(){
   }else{
     const name=plan.apps[0]
     title=name
-    caption='You chose this app during setup. It is disconnected. Your agents have no access to the account.'
+    caption='You chose this app during setup. Your agents cannot use it until you connect it and allow them.'
     control=button('View app','app-detail',name,'btn')
   }
   return `<section aria-label="From setup" class="request setup-card welcome-card">

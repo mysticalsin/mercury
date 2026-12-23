@@ -47,7 +47,7 @@ async function open(box) {
     show()
   } catch(error) {
     console.warn(error)
-    box.innerHTML=`<div class="load">${empty('WifiOff','Couldn’t open Mercury','Check that the local server is running.',button('Retry','mind-retry','','btn'))}</div>`
+    box.innerHTML=`<div class="load">${empty('WifiOff','Couldn’t open Mercury','Check that Mercury is running, then try again.',button('Retry','mind-retry','','btn'))}</div>`
   } finally {opening=null}
 }
 // Files that failed once are not asked for again by an open page.

@@ -38,7 +38,7 @@ on('request-pages',id=>{
     const edit=enabled&&mine(agent)?button('Edit agent','agent-edit',agent.id,'primary'):''
     return dialog('Read public pages',`<p class="dialog-hint">${enabled?
       'Browser is off for this agent. Its owner can choose Browser under What it can use.':
-      'No websites are enabled. The local server must have a public site enabled at startup with --site-origin.'}</p>
+      'No website is enabled, so there is nothing to read yet.'}</p>
       <small>The public reader uses text only. Signing in, sending forms and uploading files are unavailable.</small>
       <footer class="form-end">${button('Done','dismiss','','quiet')}${edit}</footer>`,{form:false})
   }

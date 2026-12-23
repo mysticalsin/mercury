@@ -17,7 +17,7 @@ export const teamFaces=(team,size=40)=>`<span class="team-faces">${team.agents.m
 const getTeam=name=>s.catalog.teams.find(t=>t.name===name)
 const planText=team=>team.schedules.map(plan=>h(plan.name)+' · '+plan.at+' · '+(plan.days.length===1?'Monday':'Weekdays')).join('<br>')
 function appsList(apps){
-  return apps.map(name=>button(appIcons([name])+h(name)+'<small>Disconnected</small>','app-detail',name,'btn')).join('')
+  return apps.map(name=>button(appIcons([name])+h(name),'app-detail',name,'btn')).join('')
 }
 export function proposalCard(job){
   const team=getTeam(job.teamProposal)
@@ -29,7 +29,7 @@ export function proposalCard(job){
     ${teamFaces(team,30)}
     ${team.agents.map(role=>`<div class="line"><span>${h(role.name)}</span><small>${existing(role.name)?'Yours':'New'}</small></div>`).join('')}
     ${team.schedules.length?`<small>${planText(team)}</small>`:''}
-    <p class="dialog-hint">${hired?'Hired':'Local tools · Ask me first · Apps disconnected'}</p>
+    <p class="dialog-hint">${hired?'Hired':'Local tools · Ask me first · No app access yet'}</p>
     <div class="flex end">
     ${button('See the team','team-detail',team.name,'btn')}
     ${hired?room?button('Open '+h(room.name),'agent',room.id,'primary'):'<small>Room unavailable</small>':button('Hire team','team-start',job.id,'primary')}
@@ -69,10 +69,10 @@ function roleStep(team,state){
     }).join('')}`
 }
 function permissionStep(team,state){
-  return `<p class="dialog-hint">Choose the local tools for each new agent. Existing agents keep their permissions. External apps are disconnected.</p>
+  return `<p class="dialog-hint">Choose the local tools for each new agent. Existing agents keep their permissions. New agents cannot use an app until you allow it.</p>
     ${team.agents.map((a,i)=>state.choices[i]!=='new'?'':`<fieldset class="team-role card stack">
       <legend>${face(a,22)} ${h(state.names[i])}</legend>
-      ${a.apps.length?`<small>${h(a.apps.join(', '))} · Disconnected</small>`:''}
+      ${a.apps.length?`<small>Works with ${h(a.apps.join(', '))}</small>`:''}
       <div class="field-row">${tools.map(t=>checkbox('tool'+i,h(t),state.tools[i].includes(t),t)).join('')}</div>
     </fieldset>`).join('')}`
 }
@@ -193,7 +193,7 @@ export function setupCard(a){
   const checks=s.filters.tools?.[a.id]
   const selected=checks?.version===a.version?checks.tools:a.tools
   const inner={
-    apps:()=>`<h3>Apps</h3><p class="dialog-hint">These providers are disconnected. You can continue with local files and knowledge.</p>
+    apps:()=>`<h3>Apps</h3><p class="dialog-hint">Connect these under Settings, Connections, or continue with local files and knowledge.</p>
       <div class="flex wrap">${appsList(agent.apps)}</div>
       <div class="flex end">${next('Later')}</div>`,
     schedule:()=>`<h3>When should I work?</h3>

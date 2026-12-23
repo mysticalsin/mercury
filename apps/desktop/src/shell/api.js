@@ -14,10 +14,10 @@ export async function api(path, data, nonce) {
   }
   let response
   try { response=await fetch('/api/'+path, init) }
-  catch { throw new ApiError('Offline. Check the local server and try again.') }
+  catch { throw new ApiError('Offline. Check that Mercury is running and try again.') }
   let result
   try { result=await response.json() }
-  catch { throw new ApiError('The local app returned an unreadable response.',response.status) }
+  catch { throw new ApiError('Mercury sent an answer this window could not read.',response.status) }
   if(response.status===410)window.dispatchEvent(new CustomEvent('account-closed',{
     detail:response.headers.get('X-Session-Ended')==='signed-out'
   }))

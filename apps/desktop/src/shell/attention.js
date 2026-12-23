@@ -63,14 +63,14 @@ on('attention-menu',(_,el)=>menu(el,
   {label:'Needs you options',align:'end',width:255}))
 on('check-attention',async()=>{
   await refresh(true)
-  toast('Updated from this workspace. Connected apps are unavailable.')
+  toast('Updated from this workspace.')
   $('[data-cmd="attention-menu"]')?.focus()
 })
 on('attention-rank',()=>dialog('How it ranks',`
   <p>Recent direct requests come first. Scheduled and older items follow. Drag a row or use Alt and the arrow keys to rearrange the list for a day. Moving a request up or down also adjusts its agent’s priority within each group. Newer items break ties.</p>
   ${button('Change order','attention-list','reorder','btn')}
   <p>Approvals stay until you decide or the request closes. Choosing Not now on a draft closes it unsent in all windows. Restore it to return it to review.</p>
-  <small>To-dos and past-due promises appear here too. Snoozed items return at 9 am. Clear all dismisses active to-dos only. No external inbox is connected.</small>
+  <small>To-dos and past-due promises appear here too. Snoozed items return at 9 am. Clear all dismisses active to-dos only. Messages in your other apps do not show here.</small>
   ${button('Filtered, snoozed and handled'+icon('ChevronRight',15),'attention-list','later','btn')}`,{form:false}))
 
 const views=[['all','All'],['by-agent','By agent'],['later','Deferred'],['handled','Handled'],['reorder','Order']]

@@ -15,7 +15,7 @@ function line(row){
   const team=!!spec?.agents
   const missing=spec?.apps?.length>0
   const short=`<p>${h(spec?.purpose)}</p>`
-  const counted=`<small>${team?'Team · ':''}${row.count} conversations${missing?' · Apps disconnected':''}</small>`
+  const counted=`<small>${team?'Team · ':''}${row.count} conversations${missing?' · Works with apps':''}</small>`
   const text=match?`<p>${h(match.name)} · ${match.archived?'Archived':'In your workspace'}</p>`:row.target?'':short
   const open=match?.archived?button('Manage','go','marketplace/yours','btn'):match?
     button(team?'Open room':'Open chat','agent',match.id,'btn'):'<small>Removed</small>'
@@ -33,7 +33,7 @@ export function results(record){
   const rows=record.rows.filter(r=>specFor(r.template))
   return `<div class="line"><span><b>From your chats</b><small class="block-copy">${record.total} conversations · available until ${date(record.expires)}</small></span>
     ${button('Read again','discovery-new','','btn')}</div>
-    ${rows.length?`<p class="dialog-hint">Topics that appeared in at least three chats. Review each match. Hire all leaves out skipped jobs and those that need disconnected apps.</p>
+    ${rows.length?`<p class="dialog-hint">Topics that appeared in at least three chats. Review each match. Hire all leaves out skipped jobs and those that need apps.</p>
       <div class="found-list">${rows.map(line).join('')}</div>`:`<div class="card">
         <h3>Nothing kept coming up</h3><p class="dialog-hint">No listed job appeared in at least three of your chats. Try reading all of them or use another export.</p></div>`}
     <footer class="line wrap">
@@ -52,7 +52,7 @@ export function details(rows,multiple){
       <small>The local reader matched ${team?'a sequence of related topics':'this topic'} in ${row.count} different conversations. Check the match before hiring.</small>
       ${team?`<div class="card"><strong>Private room · ${h(spec.agents[0].name)} leads</strong>
         ${spec.agents.map(r=>`<div class="flex">${face(r,21)}${h(r.name)}</div>`).join('')}</div>`:''}
-      ${spec.apps.length?`<div class="card"><strong>Apps disconnected</strong><p>${h(spec.apps.join(', '))}</p>
+      ${spec.apps.length?`<div class="card"><strong>Works with apps</strong><p>${h(spec.apps.join(', '))}</p>
         <small>You can hire for work with local files and approved knowledge only.</small></div>`:''}
       ${row.rules.length?`<fieldset><legend>What it already knows</legend>
         <p class="dialog-hint">Common instructions, phrased from a fixed list. Uncheck any you want to leave out.</p>

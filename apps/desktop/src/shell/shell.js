@@ -3,7 +3,7 @@ import {atPosition} from './roster.js'
 import {settingEntries} from './settings-search.js'
 import {searchVault,vaultHits} from './mind.js'
 import {api,download} from './api.js'
-import {s,action,all,runs,waiting,afterDraw,agents,lead,get,mainThread,navigate,switchWorkspace} from './state.js'
+import {s,action,all,runs,waiting,afterDraw,agents,lead,get,mainThread,navigate,switchWorkspace,draw} from './state.js'
 import {$,$$,dialog,dismiss,footer,h,button,ib,field,area,row,menu,guard,on,fire,searchField,selected,empty} from './ui.js'
 import {icon,mark,face} from './icons.js'
 
@@ -49,8 +49,10 @@ function workspaceButton() {
   const logo=s.ws.workspace.logo
   return button(`${logo?`<img src="${h(logo)}" class="logo" alt="">`:mark()}<span class="clip">${h(s.ws.name)}</span>${icon('ChevronDown',13)}`,'switcher','','workspace','aria-haspopup="menu"')
 }
-function top() {
-  return `<header class="top" data-tauri-drag-region="deep">${workspaceButton()}${button(`${icon('Search',14)}<span>Search or ask Mercury</span><kbd>⌘K</kbd>`,'search','','omni','aria-keyshortcuts="Meta+k Control+k"')}${s.offline?button(icon('WifiOff')+' Offline · Retry','retry','','btn danger'):''}</header>`
+// Only a narrow window shows this button. There the list beside the page stays away until asked for.
+const listButton=()=>ib('PanelLeft','Show the list','narrow-list','','narrow-list',16,`aria-expanded="${!!s.narrowList}"`)
+function top(listed) {
+  return `<header class="top" data-tauri-drag-region="deep">${listed?listButton():''}${workspaceButton()}${button(`${icon('Search',14)}<span>Search or ask Mercury</span><kbd>⌘K</kbd>`,'search','','omni','aria-keyshortcuts="Meta+k Control+k"')}${s.offline?button(icon('WifiOff')+' Offline · Retry','retry','','btn danger'):''}</header>`
 }
 function navigation() {
   return `<nav class="nav-rail" aria-label="Main">
@@ -77,9 +79,20 @@ export const frame=(list,main,cls='')=>`${list?`<aside class="side-list ${cls}-l
 export function shell(page,dock='') {
   const p=s.ws.personal
   applyTheme(p)
-  return `<button class="skip" data-cmd="skip">Skip to content</button>${top()}<div class="work-area">${navigation()}${page}</div>${statusBar()}${dock}`
+  $('#app').classList.toggle('show-list',!!s.narrowList)
+  // Chats can be collapsed to no list at all, and still have one to show.
+  const listed=page.includes('class="side-list')||['agents','rooms'].includes(s.page)
+  return `<button class="skip" data-cmd="skip">Skip to content</button>${top(listed)}<div class="work-area">${navigation()}${page}</div>${statusBar()}${dock}`
 }
 on('skip',()=>$('#page')?.focus())
+on('narrow-list',()=>{s.narrowList=!s.narrowList;draw()})
+document.addEventListener('keydown',e=>{
+  if(e.key!=='Escape'||!s.narrowList||e.defaultPrevented||$('#dialog[open]')||$('#popover'))return
+  e.preventDefault()
+  s.narrowList=false
+  draw()
+  $('[data-cmd=narrow-list]')?.focus()
+})
 
 export function welcome() {
   if (s.error) return `<div class="load">${empty('WifiOff','Couldn’t open the workspace',s.error,button('Retry','retry','','btn'))}</div>`
@@ -123,7 +136,7 @@ on('status',(_,el)=>{
 })
 on('profile',(_,el)=>menu(el,`<small>${h(s.ws.actor)}</small>${row('UserRound','Profile','go','settings/profile')}${row('Palette','Appearance','go','settings/appearance')}${row('Laptop','Agent dock','go','settings/dock')}${row('CircleHelp','Keyboard shortcuts','shortcuts')}`,{above:true}))
 on('support',()=>{
-  dialog('Report a bug',`<p class="dialog-hint">Support is disconnected. Download a local report for review. No files or diagnostics will be sent.</p>${field('subject','What went wrong?','','required')}${area('summary','Steps to reproduce','','required rows="5"')}${footer('Download report')}`,{submit:({subject,summary})=>download('local-report.txt',subject+'\n\n'+summary)})
+  dialog('Report a bug',`<p class="dialog-hint">Mercury cannot send reports yet. Save yours as a text file and share it yourself. Nothing is sent.</p>${field('subject','What went wrong?','','required')}${area('summary','Steps to reproduce','','required rows="5"')}${footer('Download report')}`,{submit:({subject,summary})=>download('local-report.txt',subject+'\n\n'+summary)})
 })
 function searchable(q) {
   const targets=[
@@ -132,7 +145,7 @@ function searchable(q) {
     ...Object.values(settingsMap).flatMap(group=>Object.entries(group).map(([k,v])=>[v,'go','settings/'+k,'Settings'])),
     ['New room','room-form','','Plus'],['New agent','hire','','Plus','Hire an agent'],
     ...(s.ws.admin?[['Invite people','invite','','UserPlus','Invite a teammate']]:[]),
-    ['Talk to Mercury','go','settings/mercury','Mic','Voice input','Voice unavailable'],
+    ['Talk to Mercury','go','settings/mercury','Mic','Voice input'],
     ['Add knowledge','brain-new','','Brain'],['New workspace','new-workspace','','Plus'],
     ['Keyboard shortcuts','shortcuts','','Command'],['Needs you','attention-list','all','Inbox'],
     // Settings are only listed for a typed word.

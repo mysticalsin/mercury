@@ -7,7 +7,7 @@ import {block,setting,open,muted} from './settings-ui.js'
 import {appDirectory} from './directory.js'
 
 const methods=['None','An API key','A bearer token','OAuth client credentials']
-const disconnected='This host cannot store credentials. Only cards with no sign-in are supported. Do not enter a secret.'
+const disconnected='Only agents that need no sign-in can be added. Do not enter a secret.'
 
 export function billing(){
   return block('Plan',setting('Local workspace','No billing account or subscription is linked.',muted('Disconnected'))+
@@ -18,15 +18,15 @@ export function billing(){
 export function connected(){
   const outside=all('outside')
   return block('Outside agents',(outside.length?outside.map(a=>setting(a.name,a.operator||a.url,open('Open','outside',a.id))).join(''):
-    setting('No outside agents yet','These agents run on their operator’s servers. Add a public Agent Card by address. Only servers enabled by your local operator are reachable.')),'',button(icon('Cloud',15)+' Connect your agents','outside-form','','quiet'))+
-    block('Access code',setting('Agent access code','Approving requests to join requires a trusted identity service.',muted('Unavailable')))+
-    block('Your AI apps',setting('Connect your AI app','To connect Claude Desktop, ChatGPT or Codex you need a trusted account and a way to grant access to individual rooms. This server has no such grants.',muted('Disconnected'),'','Plus'))
+    setting('No outside agents yet','These agents run on other servers. Add one by its public Agent Card address. Only servers enabled for this copy of Mercury can be reached.')),'',button(icon('Cloud',15)+' Connect your agents','outside-form','','quiet'))+
+    block('Access code',setting('Agent access code','Approving requests to join needs an online account, which Mercury does not have.',muted('Unavailable')))+
+    block('Your AI apps',setting('Connect your AI app','Claude Desktop, ChatGPT and Codex cannot be given access to your rooms yet.',muted('Disconnected'),'','Plus'))
 }
 export function connections(){
   return appDirectory()+
     block('Import',setting('Import from ChatGPT or Claude','Review memories you paste into the Brain.',open('Import','import-memories'),'','Download'))+
     localTools()+
-    block('Tools that read your Brain',setting('Connect a tool','Trusted local clients can read shared items without a hosted key.',s.ws.admin?open('Local setup','brain-client'):muted('Admin only'),'','Plus'),'no hosted grants')
+    block('Tools that read your Brain',setting('Connect a tool','Tools you trust on this computer can read shared items.',s.ws.admin?open('Local setup','brain-client'):muted('Admin only'),'','Plus'),'on this computer')
 }
 on('brain-client',async(_,el)=>{
   const wid=s.ws.id
@@ -44,7 +44,7 @@ on('brain-client',async(_,el)=>{
     <p>Personal notes, room content, agent-specific material and items waiting for review stay out. Future changes apply to the next request.</p>
     <div class="line"><small>Snapshot ${revision}</small>${button(icon('RefreshCw',14)+' Refresh','brain-client','','quiet')}</div>
     <details><summary>Local process details</summary>
-      <div class="stack"><p>From the project folder, the operator can run <code>cargo run --release -p local-brain-server -- brain-mcp</code> with these arguments.</p>
+      <div class="stack"><p>A developer can start <code>local-brain brain-mcp</code> with these values.</p>
       ${field('workspace','Workspace ID',wid,'readonly')}
       <small>Set --workspace to the ID above, --db to the existing local database, --user to the owner or admin address and include --shared-read-only. The app cannot monitor external processes. Stop the client to end its session.</small>
       </div>

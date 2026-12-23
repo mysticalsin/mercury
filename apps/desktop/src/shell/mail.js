@@ -13,8 +13,8 @@ function editor(thread,current,replace=false,promise=null){
     text:`Hello,\n\nI’m following up on “${promise.title}”, due ${promise.due}. Could you share an update and let me know when to expect it?\n\nThank you`
   }:null
   const title=promise?'Follow up':replace?'Replace draft':spec?'Edit email draft':'Prepare email draft'
-  const message=promise?'A local draft based on your reminder. Review the address and message. Delivery is disconnected.':replace?'This starts with your latest edits. The previous version will close unsent when you replace it.':
-    'Enter addresses separated by commas. Delivery is disconnected. Save a local draft after review.'
+  const message=promise?'A local draft based on your reminder. Review the address and message. This does not send it.':replace?'This starts with your latest edits. The previous version will close unsent when you replace it.':
+    'Enter addresses separated by commas. Nothing is sent from here. Save a draft after review.'
   const nonce=crypto.randomUUID(), workspace=s.ws.id
   const box=dialog(title,`<p class="dialog-hint">${message}</p>
     ${field('to','To',spec?.to.join(', '),'type="email" multiple required autocomplete="off" autofocus')}
@@ -78,7 +78,7 @@ export function draftRail(agent,room,files){
       ${button('Restore','restore-decision',j.id+'|'+j.version,'btn')}</div>`).join('')}</div>`:''
   return review+aside+`<div class="stack"><h4>Saved locally · ${files.length}</h4>
     ${files.map(f=>row('Mail',f.name,'preview',f.id,f.mail?'<small>Not sent</small>':'')).join('')}
-    <p class="muted small-copy">Mail providers are disconnected. Nothing is sent from this workspace.</p></div>`
+    <p class="muted small-copy">Saving a draft sends nothing.</p></div>`
 }
 function review(id){
   const item=get(id)

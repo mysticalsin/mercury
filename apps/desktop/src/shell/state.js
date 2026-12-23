@@ -6,7 +6,7 @@ import {$,$$,announce,dismiss,fail,on,toast} from './ui.js'
 
 export const s={
   session:null, archive:null, catalog:null, ws:null, objects:new Map(), page:'agents', id:'', sub:'',
-  pane:null, rail:'', previousPanel:'Agent', extra:[], paneThreads:{}, branch:null, float:'', notch:false,
+  pane:null, rail:'', previousPanel:'Agent', extra:[], paneThreads:{}, branch:null, float:'', notch:false, narrowList:false,
   drafts:new Map(), filters:{}, offline:false, busy:false, error:'', callbacks:[], renders:0
 }
 const localKey=()=> 'workspace-'+s.session.user.address
@@ -92,6 +92,11 @@ export function draw(reset=false) {
   }
   s.callbacks.forEach(fn=>fn())
 }
+// A notice on screen is read out by its own live region, so it is not announced a second time.
+function tell(item,message) {
+  document.dispatchEvent(new CustomEvent('job-state',{detail:item}))
+  if(!$(`#alerts [data-notice="${item.id}"]`))announce(message)
+}
 function offline(state) {
   if (s.offline===state) return
   s.offline=state
@@ -123,30 +128,25 @@ async function install(wid, reset=false, background=false) {
     const old=new Map(previous.entries.map(o=>[o.id,o]))
     const changed=all('job').filter(j=>j.status!==old.get(j.id)?.status || j.wait!==old.get(j.id)?.wait)
     for (const j of changed) {
-      announce(j.agentName+' '+(j.wait||j.status))
-      document.dispatchEvent(new CustomEvent('job-state',{detail:j}))
+      tell(j,j.agentName+' '+(j.wait||j.status))
     }
     for(const item of all('roomTask')){
       const prior=old.get(item.id)
       if(needsAction(item)&&(!prior||!needsAction(prior)||prior.nudges<item.nudges||prior.state!==item.state)){
-        announce('Room task · '+item.state)
-        document.dispatchEvent(new CustomEvent('job-state',{detail:item}))
+        tell(item,'Room task · '+item.state)
       }
     }
     for(const item of all('todo')){
       const prior=old.get(item.id)
       if(prior&&needsAction(item)&&!needsAction(prior)){
-        announce('A reminder is due')
-        document.dispatchEvent(new CustomEvent('job-state',{detail:item}))
+        tell(item,'A reminder is due')
       }
     }
     for(const check of all('noteCheck'))if(!old.has(check.id)){
-      announce('Out-of-date note')
-      document.dispatchEvent(new CustomEvent('job-state',{detail:check}))
+      tell(check,'Out-of-date note')
     }
     for(const p of all('workflowProposal'))if(!old.has(p.id)&&needsAction(p)){
-      announce('Workflow proposal needs you')
-      document.dispatchEvent(new CustomEvent('job-state',{detail:p}))
+      tell(p,'Workflow proposal needs you')
     }
   }
   if(!s.ws.personal.notch)s.notch=false
@@ -225,6 +225,7 @@ export function applyRoute() {
   }
   s.float=''
   s.notch=false
+  s.narrowList=false
   draw(true)
   $('#page')?.focus({preventScroll:true})
 }
