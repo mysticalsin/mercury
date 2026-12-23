@@ -36,6 +36,31 @@ they change anything.
 - **Something broke:** press the bug button. "Save diagnostics" makes a zip on your Mac to give to IT. Nothing is
   sent by itself.
 
+## Other AI tools
+
+Claude Code, Claude Desktop, Cursor, Codex, Windsurf, VS Code and other programs on this Mac can use what Mercury
+knows. Under Mercury mind, Connections, AI apps, press "Add a tool".
+
+1. Choose the program, what the key covers (My notes, Company Brain, or both) and the access. A new key only reads.
+2. Copy the key and the steps. The key is shown once. Mercury keeps only a fingerprint of it.
+3. The list shows each tool, when it was last used and how much it read in the last 7 days (kinds and counts, never
+   text). "Change" and "Remove" count from the next request.
+
+| Access | What the tool can do |
+|---|---|
+| Read only | Search and read notes, and the shared Brain: search, one item, newest items, people, related items |
+| Can add | Also add notes and tasks. With the Company Brain covered: save a private page (up to 2 MB), offer a summary of your conversation, send an agent or a skill for you to review |
+| Can change | Also change notes. For an owner or admin: write a Brain note (up to 8 KB) or forget one |
+
+- Pages, summaries, agents and skills live in a workspace, so those tools need a key that covers the Company Brain.
+- The switch "Assistants can add notes and tasks but cannot change existing ones" is the upper limit for every key.
+- A summary, agent or skill from a tool waits in Needs you. Nothing is kept, hired or switched on until you do it.
+- A forgotten Brain note is switched off, not erased. Enable its source in the Brain to bring it back. Uploads and
+  synced copies are never changed.
+- Claude Desktop is connected by starting Mercury's own program. That way it reads the company Brain only.
+- Web services such as ChatGPT or Claude in a browser cannot reach this Mac, so they cannot be connected.
+- At most 10 keys, and 120 requests a minute for each.
+
 ## Off until you turn it on
 
 | What | Where to turn it on |
