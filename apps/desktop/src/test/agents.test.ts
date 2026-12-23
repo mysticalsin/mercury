@@ -808,3 +808,42 @@ it("a change to a schedule typed in the chat shows before and after, and saves o
   fireEvent.submit(dialog().querySelector("form")!);
   await waitFor(() => expect(sent("schedule.save")).toMatchObject([{ id: "sc1", version: 3, at: "09:00", frequency: "Weekdays", days: [0] }]));
 });
+
+const card = (id: string, type: string, title: string, more = {}) => ({ ...made, kind: "received", id, type, title, agentName: "Claude Code", prompt: title, status: "waiting", wait: "to review", warning: "", ...more });
+/** Opens a card the way Needs you does. */
+const openCard = async (...entries: { id: string }[]) => {
+  await fresh(...entries);
+  const ui = await import("../shell/ui.js");
+  ui.fire("received", entries[0].id);
+  return opened();
+};
+
+it("a summary from another program is kept only as the person left it", async () => {
+  const sum = card("c1", "conversation", "Lease talk", { summary: "We looked at the lease.", decisions: ["Sign in May"], sources: ["lease.pdf"] });
+  const box = await openCard(sum);
+  expect(box).toHaveTextContent("Claude Code, a program outside Mercury, sent this.");
+  expect(sent("received.save")).toEqual([]);
+  type(within(box).getByLabelText("Summary"), "We agreed the lease.");
+  fireEvent.submit(box.querySelector("form")!);
+  await waitFor(() => expect(sent("received.save")).toMatchObject([{ id: "c1", version: 1, title: "Lease talk", summary: "We agreed the lease.", decisions: "Sign in May", sources: "lease.pdf", scope: "private" }]));
+});
+
+it("an agent from another program opens the import preview and hires nothing by itself", async () => {
+  const box = await openCard(card("c2", "agent", "Clerk", { text: "You are Clerk. <b>Keep</b> the books." }));
+  expect(box.querySelector("pre")!.textContent).toBe("You are Clerk. <b>Keep</b> the books.");
+  press("Open", box);
+  await waitFor(() => expect(dialog()).toHaveTextContent("Clerk"));
+  await waitFor(() => expect(dialog().querySelector("form")).not.toBeNull());
+  expect(posts.filter(([path]) => path.includes("/action/"))).toEqual([]);
+});
+
+it("a skill from another program is shown in full before it is saved, and can be dismissed", async () => {
+  const sent_ = card("c3", "skill", "Minutes", { text: "Write short minutes." });
+  let box = await openCard(sent_);
+  press("Open", box);
+  await waitFor(() => expect(within(dialog()).getByDisplayValue("Write short minutes.")).toBeInTheDocument());
+  expect(posts.filter(([path]) => path.includes("/action/"))).toEqual([]);
+  box = await openCard(sent_);
+  press("Dismiss", box);
+  await waitFor(() => expect(sent("received.dismiss")).toMatchObject([{ id: "c3", version: 1 }]));
+});

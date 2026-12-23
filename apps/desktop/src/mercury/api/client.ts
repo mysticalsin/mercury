@@ -421,6 +421,25 @@ export interface RoutingSuggestion {
   pushMode: string;
 }
 
+/** A key an outside AI tool uses. `reads` counts what it read, by day and kind. */
+export interface OutsideKey {
+  id: string;
+  kind: string;
+  name: string;
+  access: "read" | "append" | "full";
+  notes: boolean;
+  brain?: { workspace: string } | null;
+  reads?: Record<string, Record<string, number>>;
+  lastUsed?: string | null;
+}
+
+export interface OutsideKeys {
+  clients: OutsideKey[];
+  workspaces: { id: string; name: string; role: string }[];
+  url: string;
+  max: number;
+}
+
 export interface ConnectStatus {
   vaultPath: string;
   binaryPath: string;
@@ -835,6 +854,19 @@ export const client = {
       body: JSON.stringify(cfg),
     }),
   // `/mcp` itself only answers assistants that have their own key.
+  outsideKeys: () => apiReq<OutsideKeys>("/api/connect/clients"),
+  addOutsideKey: (body: { name: string; program: string; access: string; notes: boolean; brain: string }) =>
+    apiReq<{ client: OutsideKey; token: string; stdio: string }>("/api/connect/clients", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  changeOutsideKey: (id: string, body: { access: string; notes: boolean; brain: string }) =>
+    apiReq<{ ok: boolean }>(`/api/connect/clients/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  removeOutsideKey: (id: string) =>
+    apiReq<{ ok: boolean }>(`/api/connect/clients/${encodeURIComponent(id)}`, { method: "DELETE" }),
   mcpTools: () => apiReq<{ tools: { name: string; description: string }[] }>("/api/connect/tools"),
   importNouraZip: (bytes: Uint8Array) =>
     apiReq<{ ok: boolean; report: { imported_files: number; scrubbed_secrets: number } }>(

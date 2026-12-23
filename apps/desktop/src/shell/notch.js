@@ -74,6 +74,7 @@ on('notch-review',async id=>{
   if(item?.kind==='roomTask')return fire('room-task',id)
   if(item?.kind==='todo')return fire('task-chat',id)
   if(item?.kind==='noteCheck')return fire('note-check',id)
+  if(item?.kind==='received')return fire('received',id)
   if(item)return fire(item.kind==='workflowProposal'?'flow-plan':'job',id)
 })
 function dismissible(job){
