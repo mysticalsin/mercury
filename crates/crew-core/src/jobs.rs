@@ -4,6 +4,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::computer;
 use crate::entry::clip;
 use crate::extract::filename;
 use crate::module::{self, Action, Module, hooks};
@@ -356,6 +357,10 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
         thread.remove("firstJob");
         ctx.save(&mut thread)?;
     }
+    // Attached files are words from elsewhere, so what was allowed for this chat ends.
+    if !send.attachments.is_empty() {
+        computer::outside(ctx, &job, None)?;
+    }
     ctx.create("job", Value::Object(job.data), &thread.scope)
 }
 
@@ -411,7 +416,7 @@ fn retry(ctx: &Ctx, data: Value) -> Result<Value> {
 pub struct Respond {
     pub id: String,
     pub version: i64,
-    /// `answer`, `approve`, `deny`, `edit`, `forget` or `delete-room`.
+    /// `answer`, `approve`, `chat`, `always`, `deny`, `edit`, `forget` or `delete-room`.
     pub choice: String,
     #[serde(default)]
     pub text: String,
@@ -423,7 +428,7 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
     let mut p: Respond = input(data)?;
     p.text = p.text.trim().into();
     p.name = p.name.trim().into();
-    let known = ["answer", "approve", "deny", "edit", "forget", "delete-room"].contains(&p.choice.as_str());
+    let known = ["answer", "approve", "chat", "always", "deny", "edit", "forget", "delete-room"].contains(&p.choice.as_str());
     valid(known && p.text.chars().count() <= 50_000 && p.name.chars().count() <= 180, "Check your answer.")?;
     let mut job = ctx.at(&p.id, "job", p.version)?;
     if job.text("wait") == "room" {
@@ -507,6 +512,9 @@ fn decide(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
     valid(p.text.is_empty() && (p.name.is_empty() || job.has("confirmedDeletion")), "Save edits before approving.")?;
     job.set("decision", "approved").set("phase", "apply");
     step(job, "Approved by the requester", "");
+    for after in hooks.iter().filter_map(|h| h.approved) {
+        after(ctx, job, p)?;
+    }
     Ok(())
 }
 

@@ -13,6 +13,7 @@ pub mod brain;
 pub mod brain_mcp;
 pub mod browsing;
 pub mod catalog;
+pub mod computer;
 pub mod discovery;
 pub mod documents;
 pub mod entry;

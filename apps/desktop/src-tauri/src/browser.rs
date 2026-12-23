@@ -77,6 +77,7 @@ pub fn open(app: &AppHandle, agent: Uuid, url: Url) -> Result<(), String> {
     let opener = label.clone();
     let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
         .title("Agent browser")
+        .content_protected(crate::windows::hidden_from_sharing(app))
         .inner_size(1120.0, 780.0)
         .min_inner_size(480.0, 360.0)
         .on_navigation(allowed)

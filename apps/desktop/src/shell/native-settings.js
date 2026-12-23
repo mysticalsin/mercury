@@ -33,10 +33,13 @@ afterDraw(guard(()=>{
 window.addEventListener('focus',guard(()=>{if(here())return load()}))
 
 export function thisComputer() {
-  const {openAtLogin=false,keepAwake='off',awake:held=false}=computer||{}
+  const {openAtLogin=false,keepAwake='off',awake:held=false,hideFromSharing=false}=computer||{}
   const login=button('<i></i>','open-at-login',String(!openAtLogin),'switch',
     `role="switch" data-focus="open-at-login" aria-label="Open when you log in" aria-checked="${openAtLogin}" ${computer?'':'disabled'}`)
+  const hide=button('<i></i>','hide-from-sharing',String(!hideFromSharing),'switch',
+    `role="switch" data-focus="hide-from-sharing" aria-label="Hide Mercury from screen sharing" aria-checked="${hideFromSharing}" ${computer?'':'disabled'}`)
   return setting('Open when you log in','Closing the window leaves Mercury running in the menu bar.',login)+
+    setting('Hide Mercury from screen sharing','Asks screen sharing and recording to leave Mercury’s windows out. Some apps on newer versions of macOS may still show them, so check before you share.',hide)+
     (mac.can('keepAwake')?setting('Keep this Mac awake',held?'It stays awake now, because agents are working. The display can still turn off.':
       'While agents work. The display can still turn off, and closing the lid still puts this Mac to sleep.',
       `<select aria-label="Keep this Mac awake" data-focus="keep-awake" data-keep-awake>${choices(awake,keepAwake)}</select>`):'')
@@ -51,6 +54,7 @@ export function macPermissions() {
   }).join('')
 }
 on('open-at-login',value=>load({openAtLogin:value==='true'}))
+on('hide-from-sharing',value=>load({hideFromSharing:value==='true'}))
 on('allow-access',async key=>{
   await mac.askPermission(key)
   await load()

@@ -60,7 +60,8 @@ function agentForm(spec,edit,schedule) {
     ${area('rules','Rules',spec.rules,'rows="3" maxlength="10000"')}
     <p class="dialog-hint">Instructions and rules are passed to a configured local chat model. Built-in local tools use their own fixed operations.</p>
     <div class="stack"><strong>What it can use</strong><div class="field-row">${tools.map(t=>checkbox('tools',h(t),!spec.tools||spec.tools.includes(t),t)).join('')}
-      ${checkbox('tools','Browser',!!spec.tools?.includes('Browser'),'Browser')}</div>
+      ${checkbox('tools','Browser',!!spec.tools?.includes('Browser'),'Browser')}
+      ${checkbox('tools','Computer: run commands and change files',!!spec.tools?.includes('Computer'),'Computer')}</div>
       <small>Browser reads public text from websites enabled on this server, only when you request it with /browse.</small></div>
     ${schedule?proposal(schedule):''}
     ${footer(edit?'Save':'Hire')}`

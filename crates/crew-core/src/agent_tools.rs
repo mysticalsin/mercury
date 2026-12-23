@@ -93,14 +93,17 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
         found.push(save("save_draft", "Save a draft", about, "Drafts"));
     }
     if can("Memory") {
-        found.push(Tool::new(
+        let mut suggest = Tool::new(
             "remember",
             "Suggest a memory",
             Risk::Write,
             "Suggest one fact for the Brain. The person reviews it before anyone uses it.",
             schema(&[("title", "Short title", true), ("text", "The fact", true)]),
             remember,
-        ));
+        );
+        // Only Mercury's own words come back.
+        suggest.outside = false;
+        found.push(suggest);
     }
     // Notes belong to the person at this computer. Rooms and other people's requests never see them.
     let own = agent.owner == ctx.actor && job.owner == ctx.actor && !job.has("room") && job.scope == "private";
@@ -180,7 +183,7 @@ async fn read_file(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
 
 fn save(name: &str, label: &str, about: &str, kind: &'static str) -> Tool {
     let fields = schema(&[("name", "File name without folders", true), ("text", "The whole text", true)]);
-    Tool::new(name, label, Risk::Write, about, fields, move |ctx: ToolContext, input: Value| async move {
+    let mut tool = Tool::new(name, label, Risk::Write, about, fields, move |ctx: ToolContext, input: Value| async move {
         let (name, body) = (text(&input, "name")?, text(&input, "text")?);
         valid(body.chars().count() <= 50_000, "Use a shorter document for this action.")?;
         ctx.edit(move |ctx, job, scope| {
@@ -198,7 +201,9 @@ fn save(name: &str, label: &str, about: &str, kind: &'static str) -> Tool {
             Ok(ToolOutput { text, artifacts: vec![item.id], ..ToolOutput::default() })
         })
         .await
-    })
+    });
+    tool.outside = false;
+    tool
 }
 
 async fn remember(ctx: ToolContext, input: Value) -> Result<ToolOutput> {

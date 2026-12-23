@@ -76,6 +76,9 @@ pub struct Hook {
     pub choices: &'static [&'static str],
     /// Refuses a decision that no longer fits what was shown.
     pub decide: Option<fn(&Ctx, &mut Entry, &Respond) -> Result<()>>,
+    /// Runs once an approval is accepted. Unlike [`Hook::decide`] it rechecks nothing first, so a
+    /// run whose inputs changed still ends where it always did.
+    pub approved: Option<fn(&Ctx, &mut Entry, &Respond) -> Result<()>>,
     /// Replaces the planning phase.
     pub plan: Option<fn(&Ctx, &mut Entry) -> Result<Next>>,
     /// Text the job was started with, added to its attachments.
@@ -99,6 +102,7 @@ impl Hook {
         carry: None,
         choices: &[],
         decide: None,
+        approved: None,
         plan: None,
         material: None,
         skill: None,
@@ -115,6 +119,9 @@ pub struct ToolContext {
     pub job: String,
     pub agent: String,
     pub writes: bool,
+    /// For a tool with [`Tool::exact`]: the fingerprint of the call that was allowed. The tool
+    /// checks it again right before it acts.
+    pub pin: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -137,6 +144,28 @@ pub struct Tool {
     /// What an approval holds for beyond the definition, such as a connection and its sign-in.
     pub bound: String,
     pub run: ToolRun,
+    /// An approved call can leave this computer, so it waits a few seconds and can be undone.
+    pub outward: bool,
+    /// Its result can carry words from elsewhere. Reading it ends what was allowed for the chat.
+    pub outside: bool,
+    /// Looks at what one call would really do. A tool that has this never runs without a yes,
+    /// or a rule, for exactly that.
+    pub exact: Option<Look>,
+}
+
+pub type Look = Arc<dyn Fn(&Ctx, &Entry, &Value) -> Result<Exact> + Send + Sync>;
+
+/// One call, as the person is asked about it.
+#[derive(Debug)]
+pub struct Exact {
+    /// What, where and why, in the person's words.
+    pub card: String,
+    /// Changes with anything that changes what the call does.
+    pub pin: String,
+    /// May be allowed for the rest of a chat.
+    pub chat: bool,
+    /// May be allowed every time: a project script, with the folder and file it covers.
+    pub always: Option<(String, String)>,
 }
 
 impl Tool {
@@ -150,6 +179,9 @@ impl Tool {
             label: label.into(),
             bound: String::new(),
             run: Arc::new(move |ctx, input| Box::pin(run(ctx, input))),
+            outward: false,
+            outside: true,
+            exact: None,
         }
     }
 }
@@ -225,6 +257,7 @@ pub static MODULES: &[&Module] = &[
     &crate::room_requests::MODULE,
     &crate::invoices::MODULE,
     &crate::mail::MODULE,
+    &crate::computer::MODULE,
     &crate::todos::MODULE,
     &crate::revenue::MODULE,
     &crate::plans::MODULE,

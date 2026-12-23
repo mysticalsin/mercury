@@ -392,6 +392,33 @@ it("asks to allow a model's own tool call once, with no way to edit it", async (
   await refresh();
 });
 
+it("offers to allow a script for a chat or every time, to undo, and to stop a command", async () => {
+  const { refresh } = await import("../shell/state.js");
+  const call = {
+    id: "run1",
+    wait: "approval",
+    modelCall: { id: "toolu_2", name: "run_command" },
+    proposal: { tool: "run_command", name: "Run a command", text: "Command: ./build.sh", chat: true, always: true },
+    question: "Allow run a command?",
+  };
+  change(() => entries.push(job("waiting", call)));
+  await refresh();
+  const card = await screen.findByRole("region", { name: "Approval required" });
+  for (const name of ["Allow once", "Allow in this chat", "Always for this script"]) {
+    expect(within(card).getByRole("button", { name, hidden: true })).toBeInTheDocument();
+  }
+  const command = { kind: "command", id: "cmd1", job: "run1", owner: workspace.actor, command: "./build.sh", folder: "/project", status: "running", left: false, output: "" };
+  change(() => entries.splice(-1, 1, job("running", { id: "run1", version: 2, sendAt: Date.now() + 5000 }), command));
+  await refresh();
+  expect(await screen.findByRole("button", { name: "Undo" })).toBeInTheDocument();
+  const running = screen.getByRole("region", { name: "Command ./build.sh" });
+  expect(running).toHaveTextContent("stops after 60 minutes");
+  expect(within(running).getByRole("button", { name: "Stop" })).toBeInTheDocument();
+  expect(within(running).getByRole("button", { name: "Leave running" })).toBeInTheDocument();
+  change(() => entries.splice(-2, 2));
+  await refresh();
+});
+
 it("offers to tidy folders only when notes are out of place, then moves them and can undo", async () => {
   const visit = async () => {
     location.hash = "#settings/devices";
