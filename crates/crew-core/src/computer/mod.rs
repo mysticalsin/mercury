@@ -4,11 +4,12 @@
 
 mod allow;
 mod look;
+mod place;
 mod process;
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_engine::Risk;
@@ -43,6 +44,12 @@ pub static MODULE: Module = Module {
 /// How long a call waits for a command before the agent goes on and the command stays.
 const SOON: Duration = Duration::from_secs(10);
 const CHANGED: &str = "Something this call depends on changed after it was allowed. Nothing was done. Ask again.";
+pub(crate) const NO_COMMANDS: &str = "This version of Mercury does not run commands. Nothing was run.";
+
+/// Refused for `run_command` while [`Config::commands`] is off, whatever was said yes to before.
+pub(crate) fn usable(ctx: &Ctx, tool: &str) -> Result<()> {
+    require(tool != "run_command" || ctx.config.commands, 403, NO_COMMANDS)
+}
 
 /// Only the person's own private agent, working for the person at this computer.
 fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
@@ -92,7 +99,7 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
     write.outward = true;
     // Only Mercury's own words come back.
     write.outside = false;
-    let commands = Policy::current(ctx.config.root().as_deref()).command().is_ok();
+    let commands = ctx.config.commands && Policy::current(ctx.config.root().as_deref()).command().is_ok();
     Ok(if commands { vec![run, write] } else { vec![write] })
 }
 
@@ -132,23 +139,40 @@ fn note(ctx: &Ctx, job: &Entry, kind: &str, approved: bool, input: &Value) -> Re
 async fn change_file(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     let allowed = ctx.pin.clone();
     let approved = ctx.approved;
-    ctx.edit(move |ctx, job, _| {
-        // Looked at again here, right before the write.
-        let change = look::Change::of(ctx, job, &input)?;
-        require(allowed.as_deref() == Some(change.pin.as_str()), 409, CHANGED)?;
-        permitted(ctx, false, &change.target)?;
-        note(ctx, job, "file change", approved, &input)?;
-        let copy = keep(&database(ctx)?, change.old.as_deref())?;
-        change.write()?;
-        allow::changed(ctx, &change.target)?;
-        let fields = json!({
-            "job": job.id, "thread": job.text("thread"), "target": change.target, "copy": copy,
-            "after": change.after, "status": "done", "at": now(),
-        });
-        ctx.create("change", fields, "private")?;
-        Ok(ToolOutput { text: format!("Saved {}.", change.target.display()), ..ToolOutput::default() })
-    })
-    .await
+    // What was written, until its row is saved.
+    let written = Arc::new(Mutex::new(None));
+    let kept = written.clone();
+    let done = ctx
+        .edit(move |ctx, job, _| {
+            // Looked at again here, right before the write.
+            let change = look::Change::of(ctx, job, &input)?;
+            require(allowed.as_deref() == Some(change.pin.as_str()), 409, CHANGED)?;
+            permitted(ctx, false, &change.target)?;
+            note(ctx, job, "file change", approved, &input)?;
+            let copy = keep(&database(ctx)?, change.old.as_deref())?;
+            change.write()?;
+            *kept.lock().unwrap_or_else(|held| held.into_inner()) =
+                Some((change.target.clone(), copy.clone(), change.after.clone()));
+            allow::changed(ctx, &change.target)?;
+            let fields = json!({
+                "job": job.id, "thread": job.text("thread"), "target": change.target, "copy": copy,
+                "after": change.after, "status": "done", "at": now(),
+            });
+            ctx.create("change", fields, "private")?;
+            Ok(ToolOutput { text: format!("Saved {}.", change.target.display()), ..ToolOutput::default() })
+        })
+        .await;
+    let unsaved = written.lock().unwrap_or_else(|held| held.into_inner()).take();
+    if done.is_err()
+        && let Some((target, copy, after)) = unsaved
+    {
+        look::undo(&target, &copy, &after).map_err(|why| {
+            let kept = if copy.is_empty() { String::new() } else { format!(" The old words are in {copy}.") };
+            Error::new(500, format!("{} was changed but could not be recorded or put back. {why}{kept}", target.display()))
+        })?;
+        let _ = std::fs::remove_file(copy);
+    }
+    done
 }
 
 /// Puts the old words aside, out of any command's reach, so that the change can be undone.
@@ -172,11 +196,15 @@ fn undo_change(ctx: &Ctx, data: Value) -> Result<Value> {
     let which = json!(change.text("target"));
     let act = Act { kind: "file change", destination: HERE, arguments: Some(&which), decision: "undone", ..Act::default() };
     actions::add(ctx, &act)?;
-    look::undo(target, change.text("copy"), change.text("after"))?;
-    allow::changed(ctx, target)?;
-    let _ = std::fs::remove_file(change.text("copy"));
+    let replaced = look::undo(target, change.text("copy"), change.text("after"))?;
+    let (path, copy) = (target.to_path_buf(), change.text("copy").to_string());
     change.set("status", "undone");
-    ctx.save(&mut change)?;
+    if let Err(error) = allow::changed(ctx, &path).and_then(|()| ctx.save(&mut change)) {
+        // Not recorded, so the change stays as the record has it.
+        look::redo(&path, &replaced, &copy)?;
+        return Err(error);
+    }
+    let _ = std::fs::remove_file(copy);
     Ok(change.view())
 }
 
@@ -186,6 +214,8 @@ async fn run_command(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     let approved = ctx.approved;
     let (entry, spec, slot) = ctx
         .edit(move |ctx, job, _| {
+            // The last word before a process exists.
+            usable(ctx, "run_command")?;
             // Looked at again here, right before the start.
             let command = look::Command::of(ctx, job, &input)?;
             require(allowed.as_deref() == Some(command.pin.as_str()), 409, CHANGED)?;

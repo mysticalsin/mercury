@@ -18,7 +18,8 @@ pub fn may_grant(ctx: &Ctx, job: &Entry) -> bool {
 }
 
 pub fn covers(ctx: &Ctx, job: &Entry, exact: &Exact) -> Result<bool> {
-    if !may_grant(ctx, job) {
+    // Only commands can be allowed ahead of time, so nothing is while they are off.
+    if !ctx.config.commands || !may_grant(ctx, job) {
         return Ok(false);
     }
     let found = ctx.all("allowance")?.into_iter().any(|item| {
@@ -36,6 +37,7 @@ pub fn covers(ctx: &Ctx, job: &Entry, exact: &Exact) -> Result<bool> {
 
 /// Refused unless the person may choose `lasts`, `chat` or `always`, for this call.
 pub fn may(ctx: &Ctx, job: &Entry, exact: &Exact, lasts: &str) -> Result<()> {
+    require(ctx.config.commands, 403, super::NO_COMMANDS)?;
     let offered = may_grant(ctx, job) && if lasts == "always" { exact.always.is_some() } else { exact.chat };
     require(offered, 403, "This can only be allowed once. Choose Allow once or No.")
 }

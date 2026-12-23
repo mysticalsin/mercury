@@ -131,7 +131,7 @@ it("says where notes live and what is off before anything is read", async () => 
   await waitFor(() => expect(dialog()).toHaveTextContent("/Users/someone/Mercury"));
   expect(dialog()).toHaveTextContent("Nothing has been read");
   await waitFor(() => expect(q('#dialog [data-off="Hover"]')).toHaveTextContent("Off"));
-  for (const name of ["Dictation", "Computer commands"]) {
+  for (const name of ["Dictation", "Changing files"]) {
     expect(q(`#dialog [data-off="${name}"] .first-state`)).toHaveTextContent("Off");
   }
   expect(sent).toEqual([]);

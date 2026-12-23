@@ -37,7 +37,7 @@ export const commandCards=j=>all('command').filter(c=>c.job===j.id && mine(c)).m
 
 export function allowedScripts() {
   return all('allowance').filter(a=>a.lasts==='always' && a.owner===s.ws.actor).map(a=>
-    setting(a.label,`In ${a.folder}. Runs without asking while the script ${a.script} stays exactly as it is. Other files it loads are not checked.`,
+    setting(a.label,`Saved for a script in ${a.folder}. This version of Mercury does not run commands, so it does nothing.`,
       button('Remove','forget-allowance',a.id,'quiet'))).join('')
 }
 

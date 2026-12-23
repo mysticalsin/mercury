@@ -46,26 +46,25 @@ Details: [FOLDERS.md](rebuild/FOLDERS.md).
 
 What an agent may do depends on its setting. New agents ask first.
 
-| Agent setting | Reading | Writing | High risk (sending, commands, changing files) |
+| Agent setting | Reading | Writing | High risk (sending, changing files) |
 |---|---|---|---|
 | Read only | runs | refused | refused |
 | Ask me first | runs | asks | asks |
-| Just do it | runs | runs | asks, unless the person saved an exact always-allow rule |
+| Just do it | runs | runs | asks |
 
 Shared rooms and shared agents never exceed "Ask me first". An approval runs exactly what was shown. Approved
-commands, file changes and app sends wait 5 seconds with Undo. Text from websites, messages, files and tools is
+file changes and app sends wait 5 seconds with Undo. Text from websites, messages, files and tools is
 checked for instructions before a model sees it. That check can miss things, so read what you approve.
 
-## Agent commands and the sandbox
+## Files an agent may change
 
-An agent has no commands until a person ticks "Computer" for it. Each command is shown first and runs under macOS
-`sandbox-exec`. It can write only the folder on the card, the agent's own folder and a temporary folder. In the home
-folder it can read only those and common developer tool folders. It gets no Keychain, no Apple events, cannot open
-apps and cannot reach Mercury's own port.
+**Agents cannot run commands, scripts or `git` in this version.** No setting turns it on.
 
-Limits: **the network stays open to a command.** System files and other places outside the home folder stay readable.
-A program that detaches itself is not ended by Stop. A project can run its own code later (`Makefile`,
-`package.json`, hooks). The full list is in [CONTRACTS.md](rebuild/CONTRACTS.md).
+An agent changes files only after a person ticks "Change files on this Mac" for it, and asks before every change.
+The card shows the file, the reason and the lines that go and come. Mercury refuses hidden files, Git data, shell
+profiles, editor settings, login items and other files that run by themselves, password stores, its own data, and
+files directly in the home folder, in its settings folders or in system folders. It does not write through links.
+The old version is kept for "Undo change". The full rules are in [CONTRACTS.md](rebuild/CONTRACTS.md).
 
 ## Hover
 

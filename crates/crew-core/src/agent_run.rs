@@ -122,6 +122,7 @@ fn approved(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
     }
     let agent = ctx.get(job.text("agent"), "agent")?;
     let name = job.get("modelCall")["name"].as_str().unwrap_or("").to_string();
+    computer::usable(ctx, &name)?;
     let Some(tool) = offered(ctx, job, &agent)?.into_iter().find(|tool| tool.spec.name == name) else {
         return Ok(());
     };
@@ -220,6 +221,8 @@ fn resume(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     let saved = serde_json::from_value(job.remove("run"));
     let Saved { system, transcript } = saved.map_err(|_| Error::new(422, jobs::UNSUPPORTED))?;
     let call = transcript.pending.first().ok_or_else(|| Error::new(422, jobs::UNSUPPORTED))?;
+    // A yes given before commands were switched off ends the run here.
+    computer::usable(ctx, &call.name)?;
     let mut approved = None;
     let decision = if call.name == ASK_USER {
         Decision::Answer(call.id.clone(), job.text("answer").into())

@@ -65,35 +65,30 @@ pub struct Worker;  impl Worker { pub fn new(store: Arc<Store>, models: Arc<dyn 
 
 Shared rooms and shared agents never exceed "Ask me first". An approval runs exactly the arguments that were shown. Text that comes from a website, message, file or tool is data. It goes through `workspace_core::defense` before it reaches a model.
 
-## Commands and file changes
+## File changes
 
-An agent with the "Computer" ability has `run_command` and `change_file`, both `Risk::High`. A yes covers one exact call. "Allow in this chat" and "Always for this script" are offered on "Just do it" in private chats only, and only when the call runs a script inside the folder whose contents can be pinned (also behind `sh`, `bash`, `zsh`, `python`, `node`, `ruby`, `perl`, under any path, with harmless flags). `git status`, `npm test`, `cargo build`, `sh -c` and `env ...` are allowed once. A rule is stored when the command starts, not when it is chosen. Words from elsewhere (tool results, pages, attachments, handed-over results, runs the model did not write) end the chat permission, and so does the agent's own change to the script.
+An agent with the "Computer" ability (shown as "Change files on this Mac") has `change_file`, `Risk::High`, off by default. It asks before every change, waits 5 seconds with Undo, shows the lines that go and come, says when there is no record that the agent read the file, and keeps the old words for "Undo change". If the change cannot be recorded, the file is put back.
 
-Approved commands, file changes and app sends wait 5 seconds, with Undo. A replaced file shows the lines that go and come, says when there is no record that the agent read it, and keeps the old words for "Undo change". At most three commands run at once, for 60 minutes unless left running.
+- The parent folder is opened once, one part at a time, without following a link. The file is created, written and renamed relative to that open folder. A replaced file is swapped by name, never written into, so a hard link keeps the old words.
+- Refused: links and files with a second name; hidden files and folders (except `.gitignore`, `.dockerignore`, `.editorconfig`, `.env.example`), so all of `.git`; `commondir`; `LaunchAgents` and `LaunchDaemons`; editor project files; `bunfig.toml`, `lefthook.yml`, `sitecustomize.py`, `usercustomize.py`, `*.pth`; password stores, Mercury's data and the notes folder; files directly in the home folder, in its hidden or Library folders, or in system folders.
+- Not refused: files that run when the person runs them (`Makefile`, `package.json`, a script). Read the card.
 
-The folder of a command, and the folder of a changed file, may not be the home folder or one above it, a hidden or Library folder in it, or a system folder.
+## Commands (built, switched off)
 
-On a Mac `sandbox-exec` holds these rules while a command runs:
+`run_command` is not in this version. `Config::commands` is false in everything that ships, and only tests set it: no setting, request, import, policy or environment variable reaches it. With it off, no agent is offered the tool, a stored approval, chat permission, "always" rule or waiting run for it is refused in plain words, and no process starts.
 
-- Writing: only the folder on the card, the agent's own folder and a temporary folder made for that command. Inside the folder never `.git/hooks`, `.git/config`, the `.git` folder itself, `.vscode`, `.idea`, `.zed`, `.devcontainer`, `.husky`, `.githooks`, `.claude`, `.cursor`, `.envrc` or `.cargo/config`.
-- Reading in the home folder: only those three folders, toolchains (`.cargo/bin`, `.cargo/registry`, `.cargo/git`, `.rustup`, `.nvm`, `.fnm`, `.volta`, `.pyenv`, `.rbenv`, `.bun/bin`, `.deno/bin`, `.local/bin`, `.local/share/uv`, `go/bin`, `go/pkg/mod`, `Library/pnpm`) and git's `.gitconfig`, `.config/git/config`, `.config/git/ignore`. System paths stay readable.
-- No Keychain, no Apple events, no opening apps, no Unix sockets outside those folders, no connection to Mercury's own port. Other network access is open.
+With the switch on (tests only): a yes covers one exact call; "Allow in this chat" and "Always for this script" need a pinned script inside the folder, on "Just do it" in private chats; approvals wait 5 seconds; at most three commands run, for 60 minutes unless left running; `sandbox-exec` limits writes to the card's folder, the agent's folder and a temporary folder, limits reads in the home folder to those and the toolchains, and closes the Keychain, Apple events, outside Unix sockets and Mercury's own port.
 
-What this stops in everyday work:
+Before it may be switched on, all of this must be true:
 
-- `git init`, `clone`, `config`, `remote add` and anything else that writes `.git/config`. Git run in a sub-folder of a repository cannot read it: run it at the top. Pushing over `ssh` or with a stored password fails.
-- `cargo`, `npm`, `pip` cannot write their caches or settings in the home folder. New downloads by cargo fail; npm gets an empty cache and no `.npmrc`.
-- Bare `mktemp` (it ignores `TMPDIR`); `mktemp "$TMPDIR/x.XXXXXX"` works.
-- Docker, tmux, ssh-agent and other programs reached through a socket.
-
-Limits:
-
-- A program that detaches into a session of its own leaves the command's process group, so Stop and quitting do not end it. macOS has no clean way to follow it. The approval card says so.
-- A project can still run code of its own the next time the person works in it: `Makefile`, `package.json`, `build.rs`, a hooks folder named by an existing git setting.
-- Linux has only the path checks before the start.
-- "Always" checks the script file, not the files it loads.
-- A command left running can no longer be stopped from Mercury after a restart or a restore.
-- Only the port of this Mercury is closed, not that of a second copy.
+1. Commands run in a separate helper that has none of Mercury's Mac permissions (Accessibility, Screen Recording, Full Disk Access, automation), so a command cannot click Mercury's own cards.
+2. The helper's sandbox denies by default, `mach-lookup` included, so system services (cfprefsd, pasteboard, launchd, Shortcuts) are unreachable unless named.
+3. No writing preferences, no reading or writing the pasteboard, no creating jobs, no HID events.
+4. No way to leave code that runs later: `.git/commondir`, a folder built elsewhere and moved into the project, and hooks folders named by an existing setting are covered.
+5. No writing through a hard link into a file outside the allowed folders.
+6. An interpreter flag written with `+` never hides which file runs (`given` in `look.rs`: refused now, keep the test).
+7. A program that detaches is ended by Stop and by quitting, or cannot detach.
+8. An independent review of the helper, on a Mac, passes.
 
 ## Interface
 
