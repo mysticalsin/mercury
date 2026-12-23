@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, Params, Row, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Params, Row, params};
 use serde_json::{Map, Value};
 use tokio::sync::broadcast;
 
@@ -116,6 +116,22 @@ pub struct Store {
     pool: Mutex<Vec<Connection>>,
 }
 
+/// How long a call waits for another one to finish with the database.
+const WAIT: Duration = Duration::from_secs(8);
+
+/// Lets reads go on during a write. SQLite does not wait for others when it makes this change, so this does.
+fn write_ahead(db: &Connection) -> rusqlite::Result<()> {
+    let until = Instant::now() + WAIT;
+    loop {
+        match db.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(())) {
+            Err(error) if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done => return done,
+        }
+    }
+}
+
 impl Store {
     pub fn open(path: impl AsRef<Path>, config: Arc<Config>) -> Result<Arc<Self>> {
         let path = path.as_ref().to_path_buf();
@@ -146,14 +162,14 @@ impl Store {
             return Ok(db);
         }
         let db = Connection::open(&self.path)?;
-        db.busy_timeout(Duration::from_secs(8))?;
+        db.busy_timeout(WAIT)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;")?;
         Ok(db)
     }
 
     fn migrate(&self) -> Result<()> {
         let db = self.connect()?;
-        db.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
+        write_ahead(&db)?;
         // An exclusive transaction serializes upgrades between local processes.
         db.execute_batch("BEGIN EXCLUSIVE")?;
         let run = || -> Result<()> {
