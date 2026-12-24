@@ -37,11 +37,52 @@ struct Kept {
     view: String,
     folder: String,
     export: String,
+    /// The private uploads, pages and schedules of the two workspaces, as (workspace, id), and the
+    /// group of skipped times of each schedule.
+    files: Vec<(String, String)>,
+    pages: Vec<(String, String)>,
+    schedules: Vec<(String, String, i64)>,
     /// Private items of the two workspaces: the workspace, the id and the version.
     items: Vec<(String, String, i64)>,
 }
 
-async fn kept(owner: &Browser, vic: &Browser, studio: &str, board: &str) -> Kept {
+/// The version of an item, as the person who has it reads it.
+async fn version_of(vic: &Browser, workspace: &str, id: &str) -> i64 {
+    let item = vic.get(&format!("/api/w/{workspace}/item/{id}")).await;
+    item["version"].as_i64().or(item["item"]["version"].as_i64()).unwrap_or_else(|| panic!("no version in {item}"))
+}
+
+/// Says the private words in a chat and waits until the answer is over, so that nothing of it
+/// changes while the others try.
+async fn said_in(vic: &Browser, workspace: &str, target: &str) -> (String, String) {
+    let state = vic.get(&format!("/api/w/{workspace}")).await;
+    let entries = state["entries"].as_array().expect("entries");
+    let thread = entries.iter().find(|entry| entry["kind"] == "thread" && entry["target"] == target);
+    let thread = text(&thread.unwrap_or_else(|| panic!("no chat for {target}: {state}"))["id"]);
+    let job = vic.act(workspace, "job.send", json!({"thread": thread, "prompt": SECRET})).await;
+    let job = text(&job["id"]);
+    for _ in 0..200 {
+        let now = vic.get(&format!("/api/w/{workspace}/item/{job}")).await;
+        let state = now["state"].as_str().or(now["item"]["state"].as_str()).unwrap_or_default();
+        if !["queued", "running"].contains(&state) {
+            return (thread, job);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the answer in {target} never ended");
+}
+
+async fn uploaded(vic: &Browser, workspace: &str) -> String {
+    let file = reqwest::multipart::Part::bytes(SECRET.as_bytes().to_vec()).file_name(format!("{SECRET}.csv"));
+    let form = reqwest::multipart::Form::new().part("file", file);
+    // Browsers send the exact size, and the server needs it.
+    let request = vic.request(Method::POST, &format!("/api/w/{workspace}/upload")).multipart(form);
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    text(&response.json::<Value>().await.unwrap()["id"])
+}
+
+async fn kept(case: &Case, owner: &Browser, vic: &Browser, studio: &str, board: &str) -> Kept {
     let save = json!({"title": SECRET, "body": format!("{SECRET} one\n- [ ] {SECRET}")});
     let note = text(&vic.post("/api/notes", save).await["note"]["id"]);
     vic.post("/api/notes", json!({"id": note, "title": SECRET, "body": format!("{SECRET} two")})).await;
@@ -63,16 +104,38 @@ async fn kept(owner: &Browser, vic: &Browser, studio: &str, board: &str) -> Kept
     let folder = json!({"id": "vic-folder", "name": SECRET, "icon": "Star"});
     vic.post("/api/smart-folders", folder).await;
 
-    let mut items = Vec::new();
+    let (mut items, mut files, mut pages, mut schedules) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for workspace in [studio, board] {
-        let todo = vic.act(workspace, "todo.create", json!({"title": SECRET})).await;
+        let todo = text(&vic.act(workspace, "todo.create", json!({"title": SECRET})).await["id"]);
         let agent = vic.act(workspace, "agent.hire", json!({"name": SECRET, "purpose": SECRET})).await;
-        for made in [todo, agent] {
-            let id = text(&made["id"]);
-            let item = vic.get(&format!("/api/w/{workspace}/item/{id}")).await;
-            let version = item["version"].as_i64().or(item["item"]["version"].as_i64()).unwrap_or(1);
+        let agent = text(&agent["id"]);
+        let page = vic.act(workspace, "artifact.create", json!({"name": SECRET, "text": SECRET})).await;
+        let page = text(&page["id"]);
+        let file = uploaded(vic, workspace).await;
+        // A room of their own: the others of the workspace are not in it.
+        let room = json!({"name": SECRET, "agents": [agent]});
+        let room = text(&vic.act(workspace, "room.save", room).await["id"]);
+        let plan = json!({"agent": agent, "name": SECRET, "prompt": SECRET, "frequency": "Daily", "at": "09:00"});
+        let schedule = text(&vic.act(workspace, "schedule.save", plan).await["id"]);
+        // Skipped times, put there from the side: a server only makes them after being off.
+        let gap = case.store().edit(workspace, VIC, |ctx| {
+            let mut item = ctx.get(&schedule, "schedule")?;
+            crew_core::schedule_log::skipped(ctx, &mut item, "away", &[1, 2])?;
+            Ok(crew_core::schedule_log::recent(ctx, &schedule)?[0]["id"].clone())
+        });
+        let gap = gap.unwrap().as_i64().expect("a group of skipped times");
+        let mut made = vec![todo, agent.clone(), page.clone(), file.clone(), room.clone(), schedule.clone()];
+        for target in [&agent, &room] {
+            let (thread, job) = said_in(vic, workspace, target).await;
+            made.extend([thread, job]);
+        }
+        for id in made {
+            let version = version_of(vic, workspace, &id).await;
             items.push((workspace.to_string(), id, version));
         }
+        files.push((workspace.to_string(), file));
+        pages.push((workspace.to_string(), page));
+        schedules.push((workspace.to_string(), schedule, gap));
     }
 
     let export = text(&vic.post("/api/exports", json!({"previous": ""})).await["id"]);
@@ -97,8 +160,23 @@ async fn kept(owner: &Browser, vic: &Browser, studio: &str, board: &str) -> Kept
         view,
         folder: "vic-folder".into(),
         export,
+        files,
+        pages,
+        schedules,
         items,
     }
+}
+
+/// Every address that hands out a private upload, page or schedule by its id.
+fn downloads(kept: &Kept) -> Vec<String> {
+    let files = kept.files.iter().flat_map(|(workspace, id)| {
+        [format!("/api/w/{workspace}/files/{id}"), format!("/api/w/{workspace}/preview/{id}?version=1")]
+    });
+    let pages = kept.pages.iter().flat_map(|(workspace, id)| {
+        [format!("/api/w/{workspace}/files/{id}"), format!("/api/w/{workspace}/history/{id}")]
+    });
+    let gaps = kept.schedules.iter().map(|(workspace, id, gap)| format!("/api/w/{workspace}/schedules/{id}/gaps/{gap}"));
+    files.chain(pages).chain(gaps).collect()
 }
 
 /// Everything of theirs, to be compared once everybody else has tried.
@@ -114,6 +192,7 @@ async fn held(vic: &Browser, kept: &Kept) -> String {
         "/api/smart-folders".into(),
         "/api/exports".into(),
     ];
+    paths.extend(downloads(kept));
     paths.extend(kept.items.iter().map(|(workspace, id, _)| format!("/api/w/{workspace}/item/{id}")));
     let mut held = String::new();
     for path in paths {
@@ -150,8 +229,10 @@ fn addresses(path: &str, kept: &Kept) -> Vec<String> {
         .replace("{index}", "0")
         .replace("{provider}", "google")
         .replace("{source}", "mail")
-        .replace("{gap}", "1")
+        .replace("{gap}", &kept.schedules[0].2.to_string())
         .replace("{*rest}", "anything");
+    // Without it the viewer stops at the question and never asks whose file it is.
+    let filled = if path.ends_with("/preview/{key}") { filled + "?version=1" } else { filled };
     let mut all = vec![filled];
     for (mark, values) in [("{wid}", vec![kept.studio.as_str(), kept.board.as_str()]), ("{key}", keys)] {
         if path.contains(mark) {
@@ -219,7 +300,7 @@ async fn nobody_reaches_what_is_somebody_elses() {
     let vic = case.invited(&owner, &studio, VIC).await;
     owner.act(&board, "people.invite", json!({"address": VIC})).await;
     vic.post(&format!("/api/invitations/{board}"), json!({"accept": true})).await;
-    let kept = kept(&owner, &vic, &studio, &board).await;
+    let kept = kept(&case, &owner, &vic, &studio, &board).await;
     let before = held(&vic, &kept).await;
 
     let stranger = case.browser();
@@ -286,6 +367,24 @@ async fn nobody_reaches_what_is_somebody_elses() {
             }
         }
     }
+    // Their uploads, pages and skipped times are there for them, and not there for anybody else.
+    for path in downloads(&kept) {
+        assert_eq!(vic.try_get(&path).await.status(), 200, "{path}");
+        for (name, browser) in &people {
+            let status = browser.try_get(&path).await.status().as_u16();
+            let expected = if *name == "stranger" { 401 } else { 404 };
+            assert_eq!(status, expected, "{name} {path}");
+        }
+    }
+    for workspace in [&studio, &board] {
+        let path = format!("/api/w/{workspace}/library-search");
+        let query = json!({"query": SECRET});
+        assert!(!vic.post(&path, query.clone()).await.as_array().expect("ids").is_empty(), "{workspace}");
+        for (name, browser) in &people[1..] {
+            let (status, said) = asked(browser, Method::POST, &path, &query).await;
+            assert!(said == "[]" || status == 404, "{name} {path}: {status} {said}");
+        }
+    }
     // A question that names the words, and ids put into a body.
     for (name, browser) in &people[1..] {
         let (_, said) = asked(browser, Method::GET, &format!("/api/search?q={SECRET}"), &json!({})).await;
@@ -335,7 +434,7 @@ async fn a_download_asks_for_the_password_once_the_sign_in_is_old() {
         assert_eq!(body["proof"], "export your data", "{path}");
     }
     let check = refused(member.try_post("/api/identity/check", json!({})).await, 403).await;
-    assert!(check["proof"].is_string(), "{check}");
+    assert_eq!(check["proof"], "export your data", "{check}");
     member.post("/api/door/confirm", json!({"password": PASSWORD})).await;
     assert_eq!(member.post("/api/identity/check", json!({})).await, json!({}));
     for path in &downloads {
