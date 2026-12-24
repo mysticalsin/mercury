@@ -115,8 +115,16 @@ function panelBody(target,t,a){
       ${row('Brain','Memory','panel','Memory',icon('ChevronRight'))}
       ${room?row('UsersRound','Room members','room-details',room):row('Pin','Agent dock','dock-menu',a.id)}</div>`
     case 'Browser': return browser(target)
-    case 'Computer': return empty('Monitor',a.name+' isn’t using this computer','Apps and clicks would appear here.')+
-      `<div class="control-row"><span class="symbol">${icon('MousePointerClick')}</span><span class="fill">Computer control is unavailable<small>Agents cannot read your screen or use other apps from a chat. Hover, under Settings, can help on a Mac and asks first.</small></span></div>`
+    case 'Computer': {
+      const done=all('job').filter(j=>j.thread===t.id).flatMap(j=>j.steps.filter(step=>step.tool==='Mac'))
+      const own=a.scope==='private',allowed=own&&a.tools.includes('Mac')
+      return (done.length?`<ol aria-label="Steps on this Mac">${done.map(step=>`<li class="prewrap">${h(step.text)}</li>`).join('')}</ol>`:
+        empty('Monitor',a.name+' hasn’t used an app from this chat','Each step on this Mac would be listed here.'))+
+      `<div class="control-row"><span class="symbol">${icon('MousePointerClick')}</span><span class="fill">${allowed?'May use other apps':'May not use other apps'}<small>${allowed?
+        'On a Mac where Hover is on, it can work in other apps from your private chat with it. It shows its plan and asks before each step.':
+        own?'To let it, turn on Hover under Settings, then tick “Use other apps on this Mac” for this agent.':
+        'Only a private agent can use other apps. This one is shared with the workspace.'}</small></span></div>`
+    }
     case 'Files': {
       // A room's agents have no folder of their own at work there.
       const own=!room&&mine(a)

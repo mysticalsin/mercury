@@ -2418,6 +2418,20 @@ bool rd_open_url(const char *urlStr, const char *appName, bool background) {
         return ok;
     }
 }
+// The bundle id of what rd_open_app would open under this name.
+char *rd_app_id(const char *appName) {
+    @autoreleasepool {
+        NSString *name = [NSString stringWithUTF8String:appName];
+        for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+            if (app.localizedName && [app.localizedName caseInsensitiveCompare:name] == NSOrderedSame &&
+                app.activationPolicy == NSApplicationActivationPolicyRegular && app.bundleIdentifier)
+                return encoded(@[ app.bundleIdentifier ]);
+        }
+        NSURL *appURL = findAppURL(name);
+        NSString *bundle = appURL ? [NSBundle bundleWithURL:appURL].bundleIdentifier : nil;
+        return bundle ? encoded(@[ bundle ]) : NULL;
+    }
+}
 bool rd_open_app(const char *appName) {
     @autoreleasepool {
         NSString *name = [NSString stringWithUTF8String:appName];
@@ -2677,4 +2691,193 @@ char *rd_clipboard(void) {
         NSString *text = concealed(types) ? @"" : [board stringForType:NSPasteboardTypeString] ?: @"";
         return encoded(clipboardHeld(text, types, change));
     }
+}
+
+// Pressing a control through Accessibility leaves the person's pointer where it is.
+static id controlAt(int pid, double x, double y, double w, double h) {
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(app, .2);
+    AXUIElementRef hit = NULL;
+    AXError status = AXUIElementCopyElementAtPosition(app, x + w / 2, y + h / 2, &hit);
+    CFRelease(app);
+    if (status != kAXErrorSuccess || !hit)
+        return nil;
+    id element = CFBridgingRelease(hit);
+    // The element under the middle of a control is often a label inside it.
+    for (int up = 0; element && up < 4; up++) {
+        CGRect r = axBounds((__bridge AXUIElementRef)element);
+        if (fabs(r.origin.x - x) <= 4 && fabs(r.origin.y - y) <= 4 && fabs(r.size.width - w) <= 4 &&
+            fabs(r.size.height - h) <= 4)
+            return element;
+        element = attribute((__bridge AXUIElementRef)element, @"AXParent");
+    }
+    return nil;
+}
+static bool offersPress(id element) {
+    CFArrayRef names = NULL;
+    if (!element || AXUIElementCopyActionNames((__bridge AXUIElementRef)element, &names) != kAXErrorSuccess || !names)
+        return false;
+    return [(NSArray *)CFBridgingRelease(names) containsObject:(__bridge NSString *)kAXPressAction];
+}
+static bool pressed(id element) {
+    return element && AXUIElementPerformAction((__bridge AXUIElementRef)element, kAXPressAction) == kAXErrorSuccess;
+}
+bool rd_pressable(int pid, double x, double y, double w, double h) {
+    @autoreleasepool {
+        return offersPress(controlAt(pid, x, y, w, h));
+    }
+}
+bool rd_press(int pid, double x, double y, double w, double h) {
+    @autoreleasepool {
+        return pressed(controlAt(pid, x, y, w, h));
+    }
+}
+static id titled(id parent, NSString *title) {
+    for (id child in attribute((__bridge AXUIElementRef)parent, @"AXChildren")) {
+        NSString *name = attribute((__bridge AXUIElementRef)child, @"AXTitle");
+        if ([name isKindOfClass:NSString.class] && [name caseInsensitiveCompare:title] == NSOrderedSame)
+            return child;
+    }
+    return nil;
+}
+static id menuOf(id element) {
+    for (id child in attribute((__bridge AXUIElementRef)element, @"AXChildren"))
+        if ([attribute((__bridge AXUIElementRef)child, @"AXRole") isEqual:@"AXMenu"])
+            return child;
+    return nil;
+}
+bool rd_choose(int pid, double x, double y, double w, double h, const char *option) {
+    @autoreleasepool {
+        id list = controlAt(pid, x, y, w, h);
+        NSString *wanted = [NSString stringWithUTF8String:option];
+        // Anything else would be pressed for what it is, a button among them.
+        id role = list ? attribute((__bridge AXUIElementRef)list, @"AXRole") : nil;
+        BOOL listed = [role isEqual:@"AXPopUpButton"] || [role isEqual:@"AXMenuButton"];
+        if (!wanted || !listed || !pressed(list))
+            return false;
+        id menu = nil;
+        for (int wait = 0; wait < 10 && !menu; wait++) {
+            usleep(30000);
+            menu = menuOf(list);
+        }
+        id item = menu ? titled(menu, wanted) : nil;
+        if (item)
+            return pressed(item);
+        if (menu)
+            AXUIElementPerformAction((__bridge AXUIElementRef)menu, kAXCancelAction);
+        return false;
+    }
+}
+bool rd_menu(int pid, const char *path) {
+    @autoreleasepool {
+        AXUIElementRef app = AXUIElementCreateApplication(pid);
+        AXUIElementSetMessagingTimeout(app, .3);
+        id at = attribute(app, @"AXMenuBar");
+        CFRelease(app);
+        // The first menu of every bar is the Apple menu, which is never used, however it is asked for.
+        id apple = at ? [attribute((__bridge AXUIElementRef)at, @"AXChildren") firstObject] : nil;
+        NSArray *parts = [[NSString stringWithUTF8String:path] componentsSeparatedByString:@"\n"];
+        for (NSUInteger i = 0; at && i < parts.count; i++) {
+            id holder = i == 0 ? at : menuOf(at);
+            at = holder ? titled(holder, parts[i]) : nil;
+            if (i == 0 && at && [at isEqual:apple])
+                return false;
+        }
+        return pressed(at);
+    }
+}
+bool rd_pointer(double *x, double *y) {
+    CGEventRef now = CGEventCreate(NULL);
+    if (!now)
+        return false;
+    CGPoint p = CGEventGetLocation(now);
+    CFRelease(now);
+    *x = p.x;
+    *y = p.y;
+    return true;
+}
+
+// Mercury's own pointer: an arrow and a short caption in a panel that lets every click through and
+// is left out of captures. It goes away by itself when nothing renews it.
+@interface RDPointer : NSView
+@property(nonatomic, copy) NSString *caption;
+@end
+@implementation RDPointer
+- (BOOL)isFlipped {
+    return YES;
+}
+- (void)drawRect:(NSRect)dirty {
+    NSBezierPath *arrow = [NSBezierPath bezierPath];
+    [arrow moveToPoint:NSMakePoint(2, 2)];
+    [arrow lineToPoint:NSMakePoint(2, 22)];
+    [arrow lineToPoint:NSMakePoint(8, 17)];
+    [arrow lineToPoint:NSMakePoint(16, 17)];
+    [arrow closePath];
+    [[NSColor colorWithSRGBRed:.85 green:.47 blue:.34 alpha:1] setFill];
+    [arrow fill];
+    [[NSColor whiteColor] setStroke];
+    arrow.lineWidth = 1.5;
+    [arrow stroke];
+    NSDictionary *style = @{
+        NSFontAttributeName : [NSFont systemFontOfSize:12 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName : NSColor.whiteColor
+    };
+    NSSize size = [self.caption sizeWithAttributes:style];
+    NSRect pill = NSMakeRect(16, 22, MIN(size.width + 16, self.bounds.size.width - 18), 22);
+    [[NSColor colorWithWhite:.1 alpha:.92] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:11 yRadius:11] fill];
+    [self.caption drawInRect:NSInsetRect(pill, 8, 3) withAttributes:style];
+}
+@end
+static NSPanel *pointerPanel;
+static uint64_t pointerTurn;
+static void hidePointer(void) {
+    [pointerPanel orderOut:nil];
+}
+void rd_point(double x, double y, const char *caption) {
+    NSString *words = [NSString stringWithUTF8String:caption] ?: @"";
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSRect frame = NSMakeRect(x - 2, CGRectGetMaxY(CGDisplayBounds(CGMainDisplayID())) - y - 46, 320, 48);
+        if (!pointerPanel) {
+            pointerPanel = [[NSPanel alloc] initWithContentRect:frame
+                                                      styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                        backing:NSBackingStoreBuffered
+                                                          defer:NO];
+            pointerPanel.opaque = NO;
+            pointerPanel.backgroundColor = NSColor.clearColor;
+            pointerPanel.hasShadow = NO;
+            pointerPanel.ignoresMouseEvents = YES;
+            // It is another app that is in front while this is shown.
+            pointerPanel.hidesOnDeactivate = NO;
+            pointerPanel.level = NSStatusWindowLevel;
+            pointerPanel.sharingType = NSWindowSharingNone;
+            pointerPanel.collectionBehavior =
+                NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+            pointerPanel.releasedWhenClosed = NO;
+            pointerPanel.contentView = [[RDPointer alloc] initWithFrame:NSMakeRect(0, 0, 320, 48)];
+        }
+        RDPointer *view = (RDPointer *)pointerPanel.contentView;
+        view.caption = words;
+        view.needsDisplay = YES;
+        BOOL still = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+        if (pointerPanel.visible && !still)
+            [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+                context.duration = .2;
+                [pointerPanel.animator setFrame:frame display:YES];
+            }];
+        else
+            [pointerPanel setFrame:frame display:YES];
+        [pointerPanel orderFrontRegardless];
+        uint64_t turn = ++pointerTurn;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if (turn == pointerTurn)
+                hidePointer();
+        });
+    });
+}
+void rd_unpoint(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        pointerTurn++;
+        hidePointer();
+    });
 }

@@ -197,7 +197,7 @@ on('request-permission',key=>{
   if(!j)return
   dialog('What’s allowed in this chat',`<p>${h(j.agentName)} · ${h(j.permission)} · ${h(j.location)}</p>
     ${standingList(j.agent,j.thread)}
-    <small>Current agent tools</small><p>${h(get(j.agent)?.tools.map(t=>t==='Computer'?'Change files on this Mac':t).join(', ')||'None')}</p>
+    <small>Current agent tools</small><p>${h(get(j.agent)?.tools.map(t=>t==='Computer'?'Change files on this Mac':t==='Mac'?'Use other apps on this Mac':t).join(', ')||'None')}</p>
     ${button('Manage automatic saves','go','settings/privacy','btn')}`,{form:false})
 })
 on('request-redirect',(key,el)=>{

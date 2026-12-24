@@ -731,6 +731,17 @@ fn a_rule_is_kept_only_once_the_command_really_starts() {
 }
 
 #[test]
+fn a_command_that_fails_leaves_no_standing_yes() {
+    for choice in ["always", "chat"] {
+        let d = Desk::new("Just do it");
+        d.script("build.sh", "echo run >> ran.txt\nexit 1");
+        let job = d.ask(d.command(&["./build.sh"]));
+        d.approve(&job, choice);
+        assert_eq!((d.c.items("allowance").len(), d.ran()), (0, 1), "{choice}: {}", d.told());
+    }
+}
+
+#[test]
 fn replacing_a_file_shows_what_changes_waits_and_can_be_undone() {
     let d = Desk::new("Just do it");
     let notes = d.folder().join("notes.txt");

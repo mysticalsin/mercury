@@ -105,3 +105,26 @@ it("taps the trackpad on a press", async () => {
   fireEvent.pointerDown(trigger());
   await waitFor(() => expect(called("tap")).toHaveLength(1));
 });
+
+it("says what was just finished on this Mac, ticked only where the window showed it", async () => {
+  const said = "✓ Step 2: Press Send Message";
+  await change(() => {
+    entries.splice(0, entries.length, job({ id: one, version: 9, status: "completed", ended: Date.now(),
+      steps: [{ tool: "Mac", text: said }, { tool: "Tool", text: "Answered" }] }));
+    Object.assign(workspace.inbox, { ids: [one] });
+  });
+  if (!content()) signal({ type: "toggle" });
+  await waitFor(() => expect(content()).toHaveTextContent(said));
+});
+
+it("asks for one step on this Mac with a yes for that time only, or a no", async () => {
+  const proposal = { tool: "mac_press", name: "Press in an app", verb: "One time", text: "Step 2 of 2: Press Send Message" };
+  await change(() => {
+    entries.splice(0, entries.length, job({ id: one, version: 11, ...approval, question: "Allow Press in an app?", proposal }));
+    Object.assign(workspace.inbox, { ids: [one] });
+  });
+  if (!content()) signal({ type: "toggle" });
+  await waitFor(() => expect(content()).toHaveTextContent("Press Send Message"));
+  expect(content().querySelector('[data-cmd="approve"]')).toHaveTextContent("One time");
+  expect(content().querySelector('[data-cmd="deny"]')).toHaveTextContent("No");
+});

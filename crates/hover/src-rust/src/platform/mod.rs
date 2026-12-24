@@ -472,6 +472,35 @@ pub trait DesktopDriver: Send + Sync + 'static {
     fn focus(&self, _: &WindowInfo) -> Result<()> {
         Ok(())
     }
+    /// Whether the control offers a press of its own, which leaves the person's pointer alone.
+    fn pressable(&self, _window: &WindowInfo, _target: &Target) -> bool {
+        false
+    }
+    /// That press. Only for a control [`Self::pressable`] said yes to.
+    fn press(&self, _window: &WindowInfo, _target: &Target) -> Result<()> {
+        anyhow::bail!("Pressing a control this way is unavailable")
+    }
+    /// Picks an option of a pop-up list without the pointer.
+    fn choose(&self, _window: &WindowInfo, _target: &Target, _option: &str) -> Result<()> {
+        anyhow::bail!("Choosing from a list is unavailable")
+    }
+    /// Picks an item of the menu bar of the window's app, without the pointer.
+    fn menu(&self, _window: &WindowInfo, _path: &[String]) -> Result<()> {
+        anyhow::bail!("Using menus is unavailable")
+    }
+    /// The bundle id of the app that [`Self::open_app`] would open under this name, where it can be told.
+    fn app_id(&self, _name: &str) -> Option<String> {
+        None
+    }
+    /// Shows a pointer of our own at this place, with a short caption, letting clicks through.
+    fn point(&self, _at: Rect, _caption: &str) -> Result<()> {
+        anyhow::bail!("Pointing at a control is unavailable")
+    }
+    fn unpoint(&self) {}
+    /// Where the person's pointer is, when it can be read.
+    fn pointer(&self) -> Option<(f64, f64)> {
+        None
+    }
     fn open_url(&self, _url: &str) -> Result<()> {
         anyhow::bail!("Opening URLs is unavailable on this driver")
     }

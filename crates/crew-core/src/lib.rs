@@ -51,6 +51,7 @@ mod lead;
 pub mod library;
 pub mod local_sessions;
 pub mod local_tools;
+pub mod mac_tools;
 pub mod mail;
 mod mail_send;
 mod markup;

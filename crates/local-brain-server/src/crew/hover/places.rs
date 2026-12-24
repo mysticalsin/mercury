@@ -12,6 +12,7 @@ use regex::Regex;
 pub const PRIVATE: &str = "Hover never reads or controls password managers, private browser windows, Notes or Mercury itself.";
 pub const SECRET: &str = "Hover never types into password, code or card fields.";
 const TERMINAL: &str = "Hover never reads or types into a terminal, a script editor or a code editor with a terminal in it.";
+const SECURITY: &str = "Hover never reads or controls login windows or the security settings of the Mac.";
 const UNKNOWN: &str = "Hover cannot tell what this app is, so nothing was read.";
 pub const BANKING: &str = "Hover never reads or controls banking, payment or brokerage apps and pages.";
 
@@ -21,14 +22,33 @@ static PRIVATE_BUNDLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^com\.apple\.(?:passwords|keychainaccess|notes)$|1password|onepassword|bitwarden|lastpass|dashlane|nordpass|nordsec|enpass|keeper|keepass|strongbox|proton\.?pass|roboform|macpass|authy|authenticator|com\.outercorner\.secrets")
         .expect("pattern")
 });
-static TERMINAL_BUNDLE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^com\.apple\.(?:terminal|scripteditor2)$|iterm|^dev\.warp\.|kitty|alacritty|wezterm|ghostty|^co\.zeit\.hyper$|^org\.tabby$|termius|^com\.raphaelamorim\.rio$|^com\.microsoft\.vscode|^com\.visualstudio\.code|^com\.todesktop\.230313mzl4w4u92$|^com\.exafunction\.windsurf|^dev\.zed\.|^com\.apple\.dt\.xcode$|^com\.jetbrains\.|^com\.google\.(?:android\.studio|antigravity)|^com\.trae\.|^com\.sublimetext\.|^com\.panic\.nova$|^org\.vim\.macvim$|^org\.gnu\.emacs|^com\.qvacua\.vimr$|^com\.neovide\.")
+static SHELL_BUNDLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^com\.apple\.(?:terminal|scripteditor2)$|iterm|^dev\.warp\.|kitty|alacritty|wezterm|ghostty|^co\.zeit\.hyper$|^org\.tabby$|termius|^com\.raphaelamorim\.rio$")
+        .expect("pattern")
+});
+/// Code editors, which have a terminal in them.
+static EDITOR_BUNDLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^com\.microsoft\.vscode|^com\.visualstudio\.code|^com\.todesktop\.230313mzl4w4u92$|^com\.exafunction\.windsurf|^dev\.zed\.|^com\.apple\.dt\.xcode$|^com\.jetbrains\.|^com\.google\.(?:android\.studio|antigravity)|^com\.trae\.|^com\.sublimetext\.|^com\.panic\.nova$|^org\.vim\.macvim$|^org\.gnu\.emacs|^com\.qvacua\.vimr$|^com\.neovide\.")
         .expect("pattern")
 });
 const SETTINGS: &str = "com.apple.systempreferences";
 /// The passwords pane of System Settings, in English, French, Portuguese and Spanish.
 static PASSWORD_PANE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\s*(?:passwords?|mots? de passe|senhas?|palavras?.passe|contrase[nñ]as?)\b").expect("pattern")
+});
+/// Windows of macOS itself that ask for a password or guard the Mac.
+static SECURITY_BUNDLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^com\.apple\.(?:securityagent|loginwindow|localauthentication\.|coreautha|screensaver)")
+        .expect("pattern")
+});
+/// The panes of System Settings that guard the Mac, in English, French, Portuguese and Spanish.
+static SECURITY_PANE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)privacy|security|touch ?id|lock screen|login|users (?:&|and) groups|passcode|firewall|filevault|",
+        r"confidentialit[eé]|s[eé]curit[eé]|verrouillage|utilisateurs|ouverture de session|",
+        r"privacidade|seguran[cç]a|tela de bloqueio|usu[aá]rios|privacidad|seguridad|pantalla bloqueada|usuarios",
+    ))
+    .expect("pattern")
 });
 /// Names of the same places, for apps that are asked for by name.
 static PRIVATE_NAME: LazyLock<Regex> = LazyLock::new(|| {
@@ -205,7 +225,7 @@ fn under(host: &str, sites: &[&str]) -> bool {
 pub fn admit(app: &AppIdentity, title: &str) -> Result<()> {
     ensure!(!is_mercury(app), PRIVATE);
     ensure!(!app.bundle.is_empty(), UNKNOWN);
-    ensure!(!TERMINAL_BUNDLE.is_match(&app.bundle), TERMINAL);
+    ensure!(!SHELL_BUNDLE.is_match(&app.bundle) && !EDITOR_BUNDLE.is_match(&app.bundle), TERMINAL);
     let window = WindowInfo { pid: app.pid, app: app.app.clone(), title: title.into(), ..Default::default() };
     ensure!(
         !PRIVATE_BUNDLE.is_match(&app.bundle)
@@ -215,7 +235,10 @@ pub fn admit(app: &AppIdentity, title: &str) -> Result<()> {
         PRIVATE
     );
     ensure!(!BANK_BUNDLE.is_match(&app.bundle), BANKING);
-    ensure!(!(app.bundle.eq_ignore_ascii_case(SETTINGS) && PASSWORD_PANE.is_match(title)), PRIVATE);
+    ensure!(!SECURITY_BUNDLE.is_match(&app.bundle), SECURITY);
+    let settings = app.bundle.eq_ignore_ascii_case(SETTINGS);
+    ensure!(!(settings && PASSWORD_PANE.is_match(title)), PRIVATE);
+    ensure!(!(settings && SECURITY_PANE.is_match(title)), SECURITY);
     if is_browser(app) {
         ensure!(
             KNOWN_BROWSER.is_match(&app.bundle) || WEB_APP.is_match(&app.bundle),
@@ -278,9 +301,20 @@ pub fn admit_page(address: &str) -> Result<()> {
 
 /// Apps Hover does not start, whatever was approved.
 pub fn may_open(app: &str) -> Result<()> {
-    let name = app.trim().trim_end_matches(".app");
+    let lower = app.trim().to_lowercase();
+    // A path would start any program there is, a shell among them.
+    ensure!(!lower.contains('/') && !lower.starts_with('.'), "Hover opens apps by their name only.");
+    let name = lower.trim_end_matches(".app");
     ensure!(!TERMINAL_NAME.is_match(name), TERMINAL);
     ensure!(!PRIVATE_NAME.is_match(name), "Hover does not open password managers.");
+    Ok(())
+}
+
+/// The same for the app a name leads to, whatever language that name is in.
+pub fn may_open_bundle(bundle: &str) -> Result<()> {
+    ensure!(!SHELL_BUNDLE.is_match(bundle), TERMINAL);
+    ensure!(!SECURITY_BUNDLE.is_match(bundle), SECURITY);
+    ensure!(!PRIVATE_BUNDLE.is_match(bundle) && !bundle.eq_ignore_ascii_case(MERCURY), "Hover does not open password managers.");
     Ok(())
 }
 
@@ -333,6 +367,17 @@ mod tests {
         for bundle in ["com.apple.TextEdit", "com.axosoft.gitkraken", "com.example.databank"] {
             assert!(admit(&app(bundle), "Home").is_ok(), "{bundle}");
         }
+    }
+
+    #[test]
+    fn login_windows_and_security_panes_are_not_read() {
+        for bundle in ["com.apple.SecurityAgent", "com.apple.loginwindow", "com.apple.LocalAuthentication.UIAgent"] {
+            assert!(admit(&app(bundle), "").is_err(), "{bundle}");
+        }
+        for title in ["Privacy & Security", "Touch ID & Password", "Users & Groups", "Confidentialité et sécurité"] {
+            assert!(admit(&app(SETTINGS), title).is_err(), "{title}");
+        }
+        assert!(admit(&app(SETTINGS), "Appearance").is_ok());
     }
 
     #[test]

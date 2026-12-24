@@ -145,3 +145,8 @@ it("does not say Mercury has no voice, only that Hover takes no spoken requests"
   expect(document.querySelector("#app")).not.toHaveTextContent("Not in Mercury yet");
   expect(document.querySelector("#app")).not.toHaveTextContent("Voice, phone and more");
 });
+
+it("does not claim that an agent can change the Mac's settings", async () => {
+  const about = await screen.findByText(/never reads password managers/);
+  expect(about.textContent?.split("private agent you tick")[1]).toMatch(/press, type, choose, use menus, scroll and open apps/);
+});

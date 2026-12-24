@@ -286,6 +286,7 @@ pub static MODULES: &[&Module] = &[
     &crate::mail_send::MODULE,
     &crate::computer::MODULE,
     &crate::browser_tools::MODULE,
+    &crate::mac_tools::MODULE,
     &crate::todos::MODULE,
     &crate::revenue::MODULE,
     &crate::plans::MODULE,

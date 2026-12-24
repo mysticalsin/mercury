@@ -95,16 +95,25 @@ function agentForm(spec,edit,schedule) {
     <p class="dialog-hint">Instructions and rules are passed to a configured local chat model. Built-in local tools use their own fixed operations.</p>
     <div class="stack"><strong>What it can use</strong><div class="field-row">${tools.map(t=>checkbox('tools',h(t),!spec.tools||spec.tools.includes(t),t)).join('')}
       ${checkbox('tools','Browser',!!spec.tools?.includes('Browser'),'Browser')}
-      ${offered('computer')?checkbox('tools','Change files on this Mac, with your approval',!!spec.tools?.includes('Computer'),'Computer'):''}</div>
+      ${offered('computer')?checkbox('tools','Change files on this Mac, with your approval',!!spec.tools?.includes('Computer'),'Computer')+
+        checkbox('tools','Use other apps on this Mac, asking before each step',!!spec.tools?.includes('Mac'),'Mac'):''}</div>
       <small>${can('browser')?'With Browser, this agent opens and uses allowed websites in a browser of its own when you ask it in your private chat, and asks you before it sends, buys or deletes. It stays off while only models on this computer are used.':'Browser reads public text from websites enabled on this server, only when you request it with /browse.'}</small></div>
     ${lead?'':briefingFields(spec)}
     ${schedule?proposal(schedule):''}
     ${footer(edit?'Save':'Hire')}`
 }
+/** Only a private agent can use other apps, so the box goes while the form says shared. */
+function privateOnly(form) {
+  const scope=form.elements.scope,box=form.querySelector('input[name="tools"][value="Mac"]')
+  if(!scope)return
+  const follow=()=>{box.disabled=box.closest('label').hidden=scope.value==='workspace'}
+  scope.addEventListener('change',follow)
+  follow()
+}
 export function editor(spec={},template='',schedule) {
   const edit=!!spec.id
   dialog(edit?'Edit '+spec.name:'Hire an agent',agentForm(spec,edit,schedule),{
-    width:576,cls:'side-sheet',
+    width:576,cls:'side-sheet',init:privateOnly,
     submit:async(values,form)=>{
       values.tools=new FormData(form).getAll('tools')
       const review=values.schedule&&schedule
@@ -137,7 +146,7 @@ on('agent-details',id=>{
     ${[['Instructions',a.instructions],['Rules',a.rules],
       ['Stops and asks before',(a.stops||[]).filter(stop=>stop.on).map(stop=>stop.text).join('\n')],
       ['Apps',(a.apps||[]).map(use=>use.name+' · '+(levels.find(([key])=>key===use.access)?.[1]||use.access)).join('\n')],
-      ['Reads first',(a.references||[]).map(id=>get(id)?.name||'A removed or private page').join('\n')],['Tools',a.tools.map(t=>t==='Computer'?'Change files on this Mac':t).join(', ')],['Model',a.model],['Reports to',a.reports],['Owner',a.owner],['Sharing',a.scope==='workspace'?'Workspace':'Just me']].filter(([,v])=>v).map(([label,v])=>`<div><small>${label}</small><p class="prewrap">${h(v)}</p></div>`).join('')}
+      ['Reads first',(a.references||[]).map(id=>get(id)?.name||'A removed or private page').join('\n')],['Tools',a.tools.map(t=>t==='Computer'?'Change files on this Mac':t==='Mac'?'Use other apps on this Mac':t).join(', ')],['Model',a.model],['Reports to',a.reports],['Owner',a.owner],['Sharing',a.scope==='workspace'?'Workspace':'Just me']].filter(([,v])=>v).map(([label,v])=>`<div><small>${label}</small><p class="prewrap">${h(v)}</p></div>`).join('')}
     ${mine(a)&&!a.lead?button('Share a copy','agent-share',a.id,'btn'):''}
     ${imported?button('Import summary','import-summary',imported.id,'btn'):''}
     ${mine(a)?button('History','history',a.id,'btn'):''}

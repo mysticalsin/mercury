@@ -126,6 +126,7 @@ impl Flags {
             text_reader: None,
             apps: Default::default(),
             browser: Default::default(),
+            mac: Default::default(),
             commands: false,
             partial: Default::default(),
         })

@@ -1,8 +1,14 @@
 # Hover inside Mercury
 
-Hover controls this Mac from a typed request. Mercury runs its engine as a library (`crates/hover`, Tauri shell off) inside the local server. No Hover window, shortcut, listener or bridge is started.
+Hover controls this Mac from a typed request, and from an agent's private chat (see "From a chat"). Mercury runs its engine as a library (`crates/hover`, Tauri shell off) inside the local server. No Hover window, shortcut, listener or bridge is started.
 
 **Screens.** Settings, Hover: on and off, the request box, live steps, the approval card, Stop, the model, the three macOS permissions, history and delete. Server: `crates/local-brain-server/src/crew/hover.rs` with `hover/gate.rs` (the rules) and `hover/brain.rs` (the models). Routes: `/api/hover/*` behind the same launch token and origin checks as the rest of Mercury; changes arrive as the `hover` event.
+
+**From a chat.** `crates/crew-core/src/mac_tools.rs` holds the tools (`mac_look`, `mac_show`, `mac_plan`, `mac_open`, `mac_press`, `mac_type`, `mac_choose`, `mac_menu`, `mac_scroll`), the plan, the cards and what is never done. `hover/chat.rs` is the host side: it reads the window, hands each approved step to the same `Gate`, writes the same "screen action" row, and reads the window again. Only a person's own private agent with the `Mac` ability, in their private chat, is offered the tools, and only while Hover is on and Accessibility is allowed. A read-only agent gets `mac_look` and `mac_show`.
+- A plan comes first. There is no standing yes: each step has its own card ("One time" or "No"), also in the notch.
+- A press, a list choice and a menu item go through Accessibility and leave the pointer where it is. A control without a press of its own is pressed with the pointer only after a second card says so. Typing clicks the field, and its card says so. The window worked in is brought to the front, so this is not background work.
+- "Confirmed" means the window read again differs, the typed words stand in a field, or the app asked for is in front. A change the step did not cause, such as a clock, also counts as different.
+- Mercury's pointer is a click-through panel, left out of captures, shown while a card waits (for 10 seconds) and while the step runs. It does not animate under Reduce Motion. It has a caption, not the step list, which is in the chat.
 
 **Stored.** `<data folder>/hover/<hash of the person>/`: `mercury.json` (on or off, model name), `workspace.sqlite` and `actions.jsonl` (Hover's history, conversation and memories). No keys, no pictures. "Delete what Hover keeps" and closing the account remove it. It is not in the account export yet, and it is a second database next to Mercury's (PLAN.md asks for one).
 
@@ -24,6 +30,8 @@ Hover controls this Mac from a typed request. Mercury runs its engine as a libra
 - A page is judged by where it really comes from: `blob:`, `view-source:`, `filesystem:` and Firefox reader addresses by the address inside them. A page whose origin cannot be known (`data:`, `about:blank`, an unknown kind of address) is not read.
 - Window titles of a browser are passed on only for the window in front whose page was let through. Other browser windows appear under the app's name alone.
 - Browsers: only Safari, Chrome, Chromium, Edge, Brave and Firefox, and only when the browser runs in English, French, Portuguese or Spanish and shows a page address. Any other browser is refused.
+- Emptying the trash, erasing, deleting for good, quitting or force quitting and closing windows are refused whatever was said yes to, also as Enter or Space on the focused control. From a chat the Apple menu, a menu item that closes a window or tab, and anything named Paste are refused too (no card can show the clipboard). A button named only "Close" is asked about, as it often closes a notice. Apps are opened by name only, never by a path, and judged by their bundle id; from a chat an app that cannot be told is not opened. The list of words is English, French, Portuguese, Spanish, German and Italian and is not complete: a control named otherwise is only asked about.
+- Login windows, password prompts of macOS and the security panes of System Settings are never read.
 - Typing into password, code, card and similar fields (named in those four languages) is refused, and so is writing into a web field with no name. No web address is opened, also not one on this computer.
 - Hover works only inside the Mac app. A server started on its own refuses to switch it on.
 - Screen text that reads as an instruction stops the request before a model sees it.
@@ -46,5 +54,7 @@ Hover controls this Mac from a typed request. Mercury runs its engine as a libra
 | N15 | No outside client reaches Hover: its MCP bridge is not started and `/mcp` has no Hover tool | Route sign-in tested |
 | N16 | Phone companion left out; nothing listens for a phone | Left out |
 | N17 | Hover opens no window | Nothing to close |
+
+Hover's own typed requests still ask on the settings page only, not in the notch.
 
 **Left out** and said so on the screen: voice, "Hey Mercury", phone companion, Browser Guard, web addresses, research, images, pictures of the screen to a model, outside MCP desktop control, hand-off to Codex.

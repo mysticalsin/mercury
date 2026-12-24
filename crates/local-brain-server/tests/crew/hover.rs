@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use agent_engine::{Block, ChatRequest, Delta, EngineError, ModelInfo, Provider, Stop, Turn};
 use async_trait::async_trait;
+use crew_core::mac_tools::{Done, Mac, Move, Who};
 use crew_core::model_run::Models;
 use local_brain_server::crew::hover::Timing;
 use reflexdesk::guard::Interlock;
@@ -56,6 +57,12 @@ struct Desk {
     leaves: AtomicBool,
     /// The page moves to this address while it is being read.
     moves_to: Mutex<String>,
+    /// Whether controls offer a press of their own.
+    presses: AtomicBool,
+    /// What Mercury's own pointer showed, and `gone` when it left.
+    pointed: Mutex<Vec<String>>,
+    /// Which app a name would open.
+    opens: Mutex<String>,
 }
 
 impl Desk {
@@ -87,6 +94,9 @@ impl Desk {
             covered: AtomicBool::new(false),
             leaves: AtomicBool::new(false),
             moves_to: Mutex::default(),
+            presses: AtomicBool::new(false),
+            pointed: Mutex::default(),
+            opens: Mutex::new("com.apple.TextEdit".into()),
         })
     }
     fn done(&self) -> Vec<String> {
@@ -135,6 +145,20 @@ impl DesktopDriver for Device {
     }
     fn restore_apps(&self) {
         self.0.restored.fetch_add(1, SeqCst);
+    }
+    fn pressable(&self, _: &WindowInfo, _: &Target) -> bool {
+        self.0.presses.load(SeqCst)
+    }
+    fn press(&self, _: &WindowInfo, target: &Target) -> anyhow::Result<()> {
+        self.0.record(format!("Press {}", target.label));
+        Ok(())
+    }
+    fn point(&self, _: Rect, caption: &str) -> anyhow::Result<()> {
+        self.0.pointed.lock().unwrap().push(caption.into());
+        Ok(())
+    }
+    fn unpoint(&self) {
+        self.0.pointed.lock().unwrap().push("gone".into());
     }
     // As on a Mac: what is in front is told truly, while the top window that
     // can be read is never this app's own.
@@ -225,6 +249,17 @@ impl DesktopDriver for Device {
     fn dispatch(&self, _: &WindowInfo, action: &Action, lock: &Interlock, ticket: u64) -> anyhow::Result<()> {
         anyhow::ensure!(lock.live(ticket), "stopped");
         self.0.record(action.description());
+        Ok(())
+    }
+    fn app_id(&self, _: &str) -> Option<String> {
+        Some(self.0.opens.lock().unwrap().clone()).filter(|bundle| !bundle.is_empty())
+    }
+    fn menu(&self, _: &WindowInfo, path: &[String]) -> anyhow::Result<()> {
+        self.0.record(format!("Menu {}", path.join(" > ")));
+        Ok(())
+    }
+    fn choose(&self, _: &WindowInfo, target: &Target, option: &str) -> anyhow::Result<()> {
+        self.0.record(format!("Choose {option} in {}", target.label));
         Ok(())
     }
     fn open_app(&self, app: &str) -> anyhow::Result<()> {
@@ -1128,4 +1163,165 @@ async fn enter_is_refused_when_nothing_says_which_control_has_the_keyboard() {
     let status = until(&me, finished).await;
     assert!(desk.done().is_empty(), "{status}");
     assert!(status["error"].as_str().unwrap().contains("which control"), "{status}");
+}
+
+/// The Mac as a chat reaches it, after Hover was turned on.
+async fn hands(me: &Server, job: &str) -> Arc<dyn Mac> {
+    me.post("/api/hover/start", json!({})).await;
+    let mac = me.state.store.config.mac.get().expect("hands").0.clone();
+    mac.look(job).await.expect("a look");
+    mac
+}
+
+fn who(running: bool) -> Who {
+    Who { agent: "Mercury".into(), model: "Script · tiny".into(), still: Box::new(move || running) }
+}
+
+const REFRESH: Move = Move::Press { number: 1, pointer: false };
+
+#[tokio::test]
+async fn a_step_from_a_chat_presses_the_control_itself_shows_where_and_is_confirmed_and_recorded() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    desk.presses.store(true, SeqCst);
+    let mac = hands(&me, "job").await;
+    assert_eq!(mac.seen("job").unwrap().controls[0].name, "Refresh Metrics");
+    // The control leaves the window once it was used, which the second look shows.
+    assert_eq!(mac.act("job", REFRESH, who(true)).await, Ok(Done::Confirmed));
+    assert_eq!(desk.done(), ["Press Refresh Metrics"], "no pointer and no key was sent");
+    assert_eq!(*desk.pointed.lock().unwrap(), ["Pressing Refresh Metrics", "gone"]);
+    let rows = me.state.store.read(|db| crew_core::actions::list(db, OWNER, &Default::default())).unwrap();
+    assert!(rows["entries"].as_array().unwrap().iter().any(|row| row["kind"] == "screen action" && row["outcome"] == "click"), "{rows}");
+}
+
+#[tokio::test]
+async fn the_persons_pointer_is_moved_only_after_that_was_allowed() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    let mac = hands(&me, "job").await;
+    assert_eq!(mac.act("job", REFRESH, who(true)).await, Ok(Done::NoPress));
+    assert!(desk.done().is_empty());
+    let allowed = Move::Press { number: 1, pointer: true };
+    assert_eq!(mac.act("job", allowed, who(true)).await, Ok(Done::Confirmed));
+    assert_eq!(desk.done(), ["Click Refresh Metrics"]);
+}
+
+#[tokio::test]
+async fn what_the_window_does_not_show_is_not_called_done() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    let mac = hands(&me, "job").await;
+    // The stand-in window does not change for a scroll.
+    assert_eq!(mac.act("job", Move::Scroll { down: true }, who(true)).await, Ok(Done::Unconfirmed));
+    assert_eq!(desk.done().len(), 1);
+}
+
+#[tokio::test]
+async fn a_step_does_nothing_once_the_run_ended_hover_is_off_or_the_window_changed() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    desk.presses.store(true, SeqCst);
+    let mac = hands(&me, "job").await;
+    assert!(mac.act("job", REFRESH, who(false)).await.unwrap_err().contains("run has ended"));
+    *desk.title.lock().unwrap() = "Another".into();
+    assert!(mac.act("job", REFRESH, who(true)).await.unwrap_err().contains("changed"));
+    me.post("/api/hover/off", json!({})).await;
+    assert!(!mac.ready());
+    assert!(mac.act("job", REFRESH, who(true)).await.unwrap_err().contains("Hover is off"));
+    assert!(mac.look("job").await.is_err());
+    assert!(desk.done().is_empty());
+}
+
+#[tokio::test]
+async fn showing_where_from_a_chat_touches_nothing() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    let mac = hands(&me, "job").await;
+    mac.show("job", 2, "Send is here").unwrap();
+    assert_eq!(*desk.pointed.lock().unwrap(), ["Send is here"]);
+    assert!(desk.done().is_empty());
+}
+
+#[tokio::test]
+async fn typing_is_confirmed_only_when_the_words_stand_in_a_field() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    let mac = hands(&me, "job").await;
+    // The window changes, but no field holds the words.
+    let typed = Move::Type { number: 1, text: "Friday".into() };
+    assert_eq!(mac.act("job", typed, who(true)).await, Ok(Done::Unconfirmed));
+    assert_eq!(desk.done().len(), 1);
+}
+
+#[tokio::test]
+async fn turning_hover_off_removes_the_input_listener_a_step_from_a_chat_added() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    let mac = hands(&me, "job").await;
+    mac.act("job", Move::Scroll { down: true }, who(true)).await.unwrap();
+    assert!(!desk.listening.lock().unwrap().is_empty(), "it pauses on the person's mouse");
+    me.post("/api/hover/off", json!({})).await;
+    assert!(desk.listening.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_host_refuses_the_apple_menu_paste_and_closing_in_any_spelling() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    *desk.paste.lock().unwrap() = "hidden words".into();
+    let mac = hands(&me, "job").await;
+    for (path, why) in [
+        (["apple", "Shut Down…"], "Mercury never"),
+        (["APPLE", "Restart…"], "Mercury never"),
+        (["File", "Close"], "Mercury never"),
+        (["File", "Close Tab"], "Mercury never"),
+        (["Edit", "Paste"], "does not paste"),
+    ] {
+        let step = Move::Menu(path.map(String::from).to_vec());
+        let refused = mac.act("job", step, who(true)).await.unwrap_err();
+        assert!(refused.contains(why), "{path:?}: {refused}");
+        mac.look("job").await.unwrap();
+    }
+    assert!(desk.done().is_empty(), "{:?}", desk.done());
+}
+
+#[tokio::test]
+async fn a_button_is_not_chosen_from() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    let mac = hands(&me, "job").await;
+    let step = Move::Choose { number: 2, option: "x".into() };
+    let refused = mac.act("job", step, who(true)).await.unwrap_err();
+    assert!(refused.contains("not a pop-up list"), "{refused}");
+    assert!(desk.done().is_empty(), "{:?}", desk.done());
+}
+
+#[tokio::test]
+async fn a_shell_or_password_app_is_not_opened_by_a_path_or_another_name() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    let mac = hands(&me, "job").await;
+    let open = |app: &str| mac.act("job", Move::Open(app.into()), who(true));
+    for app in [
+        "Utilities/Terminal",
+        "/System/Applications/Utilities/Terminal.app",
+        "/System/Applications/Passwords.app",
+        "/Users/someone/Downloads/Thing.app",
+        ".hidden",
+        "Terminal.APP",
+    ] {
+        assert!(open(app).await.is_err(), "{app}");
+    }
+    // A name in another language still leads to the same app.
+    for (name, bundle) in [("Terminale", "com.apple.Terminal"), ("Passwörter", "com.apple.Passwords")] {
+        *desk.opens.lock().unwrap() = bundle.into();
+        assert!(open(name).await.is_err(), "{name}");
+    }
+    // Nothing is opened that cannot be told.
+    desk.opens.lock().unwrap().clear();
+    assert!(open("Unheard Of").await.is_err());
+    assert!(desk.done().is_empty(), "{:?}", desk.done());
+    *desk.opens.lock().unwrap() = "com.apple.Preview".into();
+    open("Preview").await.unwrap();
+    assert_eq!(desk.done(), ["open Preview"]);
 }

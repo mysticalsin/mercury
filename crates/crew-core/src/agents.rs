@@ -36,6 +36,8 @@ pub(crate) enum Ability {
     Browser,
     /// Run commands and change files. Never on unless the person ticks it.
     Computer,
+    /// Use other apps on this Mac, one approved step at a time. Never on unless the person ticks it.
+    Mac,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

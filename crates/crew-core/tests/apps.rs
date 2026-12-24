@@ -678,6 +678,21 @@ fn a_standing_yes_never_covers_a_call_that_names_people_or_changes_who_can_see()
 }
 
 #[test]
+fn a_standing_yes_is_kept_only_once_the_change_went_through() {
+    for choice in ["chat", "always"] {
+        let s = setup();
+        s.with_tools(&["create_broken"]);
+        s.c.change(&s.c.lead, json!({"permission": "Ask me first"}));
+        let asked = s.ask("create_broken", json!({"text": "One"}));
+        s.c.respond(&asked, choice, json!({})).unwrap();
+        s.outcome(&asked);
+        assert_eq!(s.calls().len(), 1, "{choice}: it was tried");
+        let kept = s.c.store.view(&s.c.wid, OWNER, |ctx| ctx.all("allowance")).unwrap();
+        assert!(kept.is_empty(), "{choice}");
+    }
+}
+
+#[test]
 fn a_retry_leaves_out_what_already_went_out() {
     let s = setup();
     s.with_tools(&["create_issue"]);
