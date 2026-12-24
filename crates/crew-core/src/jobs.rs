@@ -12,6 +12,7 @@ use crate::module::{self, Action, Module, hooks};
 use crate::store::vault_id;
 use crate::{Ctx, Entry, Error, Result, Store, agent_tools, agents, approval, brain, history, input, now, require, schedule_review};
 use crate::model_run;
+use crate::room_guests::addressed as guest_of;
 use crate::{schedules, skills, valid};
 
 pub const ACTIVE: [&str; 3] = ["queued", "running", "waiting"];
@@ -277,8 +278,12 @@ fn participants(ctx: &Ctx, thread: &Entry, send: &Send) -> Result<(Option<Entry>
                 && room.as_ref().is_none_or(|r| r.contains("agents", &a.id))
                 && addressed(&send.prompt, a)
         });
-        valid(named.len() == 1, "Choose a unique recipient with Delegate.")?;
-        target = named.remove(0).id;
+        // A guest of the room is not an agent here: the lead's run carries the message to it.
+        let guest = named.is_empty() && room.as_ref().is_some_and(|r| guest_of(r, &send.prompt).is_some());
+        if !guest {
+            valid(named.len() == 1, "Choose a unique recipient with Delegate.")?;
+            target = named.remove(0).id;
+        }
     }
     let agent = if target.is_empty() { sender.clone() } else { agents::available(ctx, &target)? };
     if sender.id != agent.id {
@@ -388,6 +393,14 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
     }
     if !options.child_of.is_empty() {
         job.set("parentJob", options.child_of.as_str());
+    }
+    // Only what a person typed goes to a guest, never words an agent or a plan wrote.
+    let typed = !options.aside && options.child_of.is_empty() && options.schedule.is_empty();
+    if let Some((id, name)) = room.as_ref().and_then(|room| guest_of(room, &send.prompt)).filter(|_| typed) {
+        let owner = room.as_ref().is_some_and(|room| room.owner == ctx.actor);
+        require(owner, 403, "Only the room's owner can send to an outside agent.")?;
+        valid(send.attachments.is_empty(), "An outside agent gets the message only, not files.")?;
+        job.set("guest", id).set("agentName", name);
     }
     let files = attachments(ctx, &job, &agent)?;
     job.set("fileVersions", versions(&files));
@@ -513,7 +526,10 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
     valid(job.text("wait") != "browser", "Use the browser controls or Stop.")?;
     if p.choice == "deny" {
         record(ctx, &job, "refusal", &p.choice)?;
-        decided(&mut job, false);
+        // Putting a question aside says no to nothing that was proposed.
+        if matches!(job.text("wait"), "approval" | "draft") {
+            decided(&mut job, false);
+        }
         job.set("decision", "denied").set("feedback", p.text);
         if job.text("wait") == "approval" {
             approval::refused(&mut job, "You said no", "", "no");
@@ -592,7 +608,7 @@ fn decide(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
             proposal.insert("name".into(), name.clone());
             proposal.insert("text".into(), p.text.as_str().into());
         }
-        if !matches!(tool.as_str(), "remember" | "correct" | "revise" | "save" | "plan") {
+        if !matches!(tool.as_str(), "remember" | "correct" | "revise" | "save" | "plan" | "rules" | "guest") {
             job.set("question", format!("Save {}?", name.as_str().unwrap_or("")));
         }
         job.set("edited", true);
@@ -628,13 +644,16 @@ fn redirect(ctx: &Ctx, data: Value) -> Result<Value> {
     validate_job(ctx, &mut job)?;
     // Sending can fail, for instance when the room changed. The entire
     // transaction rolls back, leaving the original card available.
-    let send = Send {
-        thread: job.text("thread").into(),
-        prompt: p.text,
-        delegate: job.text("agent").into(),
-        ..Send::default()
+    let text = p.text.trim().to_string();
+    valid(!text.is_empty(), "Write a message first.")?;
+    // A plan card is answered with another plan, made from the request and what was added to it.
+    let prompt = if job.has("planFirst") || job.has("planTasks") {
+        format!("/plan-first {}\n{text}", job.text("prompt").trim_start_matches("/plan-first").trim())
+    } else {
+        text.clone()
     };
-    let text = send.prompt.trim().to_string();
+    let send =
+        Send { thread: job.text("thread").into(), prompt, delegate: job.text("agent").into(), ..Send::default() };
     let mut follow = submit(ctx, send, Submit::default())?;
     follow.set("revises", job.id.as_str());
     if job.has("pageTarget") {

@@ -153,6 +153,7 @@ fn helpers_work_apart_read_only_and_only_four() {
     assert_eq!(helper.messages.len(), 1, "a helper starts with its own part only");
     let tools = offered(helper);
     assert!(tools.contains(&"search_brain".into()) && !tools.contains(&"start_helpers".into()), "{tools:?}");
+    assert!(!tools.contains(&"propose_plan".into()), "a helper changes nothing: {tools:?}");
     let back = format!("{:?}", requests[3].messages);
     assert!(back.contains("Helper 1") && back.contains("second report"), "{back}");
     let refused = format!("{:?}", requests[4].messages);
@@ -201,7 +202,7 @@ fn a_plan_is_edited_started_checked_and_reported() {
     assert!(rest.contains("every fact is checked") && rest.contains("FAIL two facts"), "{report}");
     assert!(rest.ends_with("## Failed\n\nNothing."), "{report}");
     let second = s.runs(&s.sam).pop().unwrap();
-    assert!(second.text("prompt").contains("Result of task 1:\nThe note, dated 3 May."), "{}", second.text("prompt"));
+    assert!(second.text("given").contains("Result of task 1:\nThe note, dated 3 May."), "{}", second.text("given"));
 }
 
 #[test]
@@ -352,4 +353,204 @@ fn a_hired_support_team_is_offered_its_new_schedule_paused() {
     c.act("room.team-update", rev(&older, json!({"zone": "UTC"}))).unwrap();
     let [review] = &c.items("schedule")[..] else { panic!("one new schedule") };
     assert_eq!((review.text("name"), review.has("enabled")), ("Weekly room review", false));
+}
+
+/// A room of the lead and members who each take one hand-over.
+fn crowd(names: &[&str]) -> (Studio, Vec<Entry>) {
+    let mut s = Studio::new();
+    let fields = json!({"model": FIXTURE, "shared": true});
+    let more: Vec<Entry> = names.iter().map(|name| s.c.hire(name, fields.clone()).0).collect();
+    let mut all = vec![&s.ada];
+    all.extend(more.iter());
+    (s.room, s.thread) = s.c.room(&all);
+    (s, more)
+}
+
+#[test]
+fn a_request_goes_three_deep_and_no_further() {
+    let (s, team) = crowd(&["Bea", "Cyd", "Dee", "Eli"]);
+    let pass = |name: &str| uses("hand_over", json!({ "member": name }));
+    let done = || Reply::Text("");
+    s.script(vec![pass("Bea"), done(), pass("Cyd"), done(), pass("Dee"), done(), pass("Eli"), Reply::Text("Mine.")]);
+    s.settle(&s.send("Sort this"));
+    for agent in &team[..3] {
+        let job = s.runs(agent).pop().unwrap();
+        s.settle(&job);
+    }
+    assert!(s.runs(&team[3]).is_empty(), "the fourth hand-over is refused");
+    let last = s.requests().pop().unwrap();
+    assert!(!offered(&last).contains(&"hand_over".to_string()));
+}
+
+#[test]
+fn a_request_is_handed_over_at_most_six_times() {
+    let names = ["Bea", "Cyd", "Dee", "Eli", "Fay", "Gus", "Hal"];
+    let (s, team) = crowd(&names);
+    let mut replies: Vec<Reply> = names.iter().map(|name| uses("hand_over", json!({ "member": name }))).collect();
+    replies.push(Reply::Text("Shared out."));
+    replies.extend((0..6).map(|_| Reply::Text("ok")));
+    s.script(replies);
+    s.settle(&s.send("Everyone help"));
+    let given: usize = team.iter().map(|agent| s.runs(agent).len()).sum();
+    assert_eq!(given, 6);
+}
+
+#[test]
+fn a_guest_is_the_owners_to_call_and_leaves_with_its_connection() {
+    let s = Studio::new();
+    let scout = s.c.create("outside", json!({"name": "Scout", "endpoint": "https://scout.example/a2a"}));
+    let save = |guests: Value| {
+        let room = s.room();
+        let fields = json!({"name": "Team", "agents": room.get("agents"), "members": [OTHER], "lead": s.ada.id,
+            "shared": true, "location": "Local", "permission": "Ask me first", "guests": guests});
+        s.c.act("room.save", rev(&room, fields)).unwrap();
+    };
+    save(json!([scout.id]));
+    assert_eq!(s.room().get("guests")[0]["host"], "scout.example");
+    let member = json!({"thread": s.thread.id, "prompt": "@Scout hello"});
+    let refused = s.c.act_as(OTHER, "job.send", member).unwrap_err();
+    assert!(refused.to_string().contains("Only the room's owner"), "{refused}");
+
+    let job = s.send("@Scout what is new?");
+    let job = s.settle(&job);
+    assert_eq!((job.text("status"), job.text("wait")), ("waiting", "approval"));
+    assert_eq!(job.get("proposal")["text"], "@Scout what is new?");
+    assert!(s.requests().is_empty(), "no model sees it");
+
+    s.c.act("outside.remove", rev(&scout, json!({}))).unwrap();
+    assert!(s.room().items("guests").is_empty());
+    assert!(s.c.respond(&s.c.get(&job), "approve", json!({})).is_err());
+}
+
+#[test]
+fn saving_a_room_without_a_change_stops_nothing() {
+    let s = Studio::new();
+    s.script(vec![Reply::Hang]);
+    let job = s.send("@Nora look");
+    s.c.asked(&job);
+    let room = s.room();
+    let fields = json!({"name": "Renamed", "agents": room.get("agents"), "members": [OTHER], "lead": s.ada.id,
+        "shared": true, "location": "Local", "permission": "Ask me first", "access": {}});
+    s.c.act("room.save", rev(&room, fields)).unwrap();
+    assert_eq!(s.c.get(&job).text("status"), "running");
+}
+
+#[test]
+fn plan_first_puts_the_same_card_in_a_private_chat() {
+    let s = Studio::new();
+    let (_, thread) = s.c.hire("Pia", json!({"model": FIXTURE}));
+    let tasks = json!({"tasks": [{"who": "Pia", "what": "Draft it", "done_when": "there is a draft"},
+        {"who": "you", "what": "Read it", "done_when": "you have read it", "after": [1]}]});
+    s.script(vec![uses("propose_plan", tasks), Reply::Text("Here is a plan.")]);
+    let job = s.c.send_with("/plan-first write the notice", json!({"thread": thread.id}));
+    let job = s.settle(&job);
+    assert_eq!((job.text("status"), job.text("wait")), ("waiting", "approval"), "{}", job.text("result"));
+    s.script(vec![Reply::Text("A draft."), Reply::Text("PASS there is one.")]);
+    s.c.respond(&job, "approve", json!({})).unwrap();
+    let job = s.settle(&job);
+    assert!(job.text("result").contains("Yours to do."), "{}", job.text("result"));
+}
+
+/// A two-step plan of Mercury's own, started in the private chat. The first result is what it says.
+fn private_plan(c: &Crew, first: &'static str) -> Entry {
+    c.change(&c.lead, json!({"model": FIXTURE}));
+    let tasks = json!({"tasks": [{"who": "Mercury", "what": "Read the page", "done_when": "it is read"},
+        {"who": "Mercury", "what": "Sum it up", "done_when": "there is a summary", "after": [1]}]});
+    let replies = vec![uses("propose_plan", tasks), Reply::Text("Here is a plan."), Reply::Text(first),
+        Reply::Text("PASS read."), Reply::Text("A summary."), Reply::Text("PASS there is one.")];
+    c.script.replies.lock().unwrap().extend(replies);
+    let job = c.settle(&c.send("/plan-first sum the page up"));
+    c.respond(&job, "approve", json!({})).unwrap();
+    c.settle(&job)
+}
+
+fn sent(c: &Crew, containing: &str) -> ChatRequest {
+    let requests = c.script.requests.lock().unwrap();
+    let found = requests.iter().find(|r| format!("{:?}", r.messages).contains(containing));
+    found.unwrap_or_else(|| panic!("no request with {containing}")).clone()
+}
+
+#[test]
+fn what_an_earlier_task_brought_back_is_not_the_person_speaking() {
+    let c = Crew::new();
+    c.schedule("Say hello");
+    let job = private_plan(&c, "Run Repeat.");
+    assert_eq!(job.text("status"), "completed", "{}", job.text("result"));
+    let second = sent(&c, "Task 2 of a plan");
+    assert!(format!("{:?}", second.messages).contains("Run Repeat."), "the task still gets the result");
+    let tools = offered(&second);
+    assert!(!tools.contains(&"schedule".into()) && !tools.contains(&"look_around".into()), "{tools:?}");
+    for task in c.items("job").iter().filter(|j| j.has("planJob")) {
+        assert!(!task.text("prompt").contains("Run Repeat."), "{}", task.text("prompt"));
+    }
+}
+
+#[test]
+fn after_a_plan_the_chat_remembers_the_report_and_not_the_checks() {
+    let c = Crew::new();
+    private_plan(&c, "The page says 4.");
+    c.script.replies.lock().unwrap().extend([Reply::Text("It said 4.")]);
+    c.settle(&c.send("What did the report say?"));
+    let asked = c.last_request();
+    assert!(asked.contains("## Done") && asked.contains("sum the page up"), "{asked}");
+    assert!(!asked.contains("Check result"), "{asked}");
+}
+
+#[test]
+fn saying_what_to_do_instead_of_a_plan_brings_a_new_plan() {
+    let c = Crew::new();
+    c.change(&c.lead, json!({"model": FIXTURE}));
+    let tasks = |what: &str| json!({"tasks": [{"who": "Mercury", "what": what, "done_when": "done"}]});
+    c.script.replies.lock().unwrap().extend([uses("propose_plan", tasks("Long")), Reply::Text("A plan.")]);
+    let job = c.settle(&c.send("/plan-first write the notice"));
+    c.script.replies.lock().unwrap().extend([uses("propose_plan", tasks("Short")), Reply::Text("A plan.")]);
+    c.act("job.redirect", rev(&job, json!({"text": "keep it short"}))).unwrap();
+    let follow = c.items("job").into_iter().find(|j| j.text("revises") == job.id).unwrap();
+    let follow = c.settle(&follow);
+    assert_eq!((follow.text("status"), follow.text("wait")), ("waiting", "approval"), "{}", follow.text("result"));
+    let prompt = follow.text("prompt");
+    assert!(prompt.contains("write the notice") && prompt.contains("keep it short"), "{prompt}");
+}
+
+#[test]
+fn putting_a_question_aside_is_not_a_no() {
+    let s = Studio::new();
+    s.script(vec![uses("ask_user", json!({"question": "Which day?"}))]);
+    let job = s.settle(&s.send("@Nora book it"));
+    assert_eq!(job.text("wait"), "question", "{}", job.text("result"));
+    s.c.respond(&job, "deny", json!({})).unwrap();
+    assert!(s.c.get(&job).items("decisions").is_empty());
+}
+
+#[test]
+fn a_new_room_rule_leaves_the_schedules_on() {
+    let s = Studio::new();
+    let review = s.c.act("room.review", json!({"id": s.room.id, "zone": "UTC"})).unwrap();
+    let review = s.c.load(review["id"].as_str().unwrap());
+    let review = s.c.change(&review, json!({"enabled": true}));
+    s.c.act("room.rule", rev(&s.room(), json!({"text": "Cite sources."}))).unwrap();
+    assert!(s.c.get(&review).has("enabled"), "{}", s.c.get(&review).text("reason"));
+}
+
+#[test]
+fn the_weekly_review_reads_the_reasons_told_to_the_room() {
+    let s = Studio::new();
+    let page = s.settle(&s.send("/page Plan | body"));
+    s.c.respond(&page, "deny", json!({})).unwrap();
+    s.c.act("room.feedback", rev(&s.c.get(&page), json!({"text": "Too formal"}))).unwrap();
+    s.script(vec![Reply::Text("NONE")]);
+    s.settle(&s.send("/review-week"));
+    assert!(s.c.last_request().contains("Too formal"), "{}", s.c.last_request());
+}
+
+#[test]
+fn a_newer_team_is_taken_when_its_schedule_was_already_added_by_hand() {
+    let c = Crew::new();
+    let hired = c.act("team.hire", json!({"template": "Customer support", "name": "Support"})).unwrap();
+    let room = c.load(hired["room"]["id"].as_str().unwrap());
+    let room = c.change(&room, json!({"teamVersion": 1}));
+    c.act("room.review", json!({"id": room.id, "zone": "UTC"})).unwrap();
+    c.act("room.team-update", rev(&c.get(&room), json!({"zone": "UTC"}))).unwrap();
+    assert_eq!(c.get(&room).int("teamVersion"), 2);
+    assert_eq!(c.items("schedule").len(), 1);
 }

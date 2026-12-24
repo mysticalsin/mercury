@@ -173,7 +173,8 @@ impl Step {
 /// leave this computer.
 fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
     let Some(browser) = ctx.config.browser.get() else { return Ok(vec![]) };
-    let elsewhere = ["room", "pageTarget", "schedule", "delegatedBy", "parentJob", "folderEvent", "handoff", "browser"];
+    let elsewhere = ["room", "pageTarget", "schedule", "delegatedBy", "parentJob", "planJob", "folderEvent", "handoff",
+        "browser"];
     if !owned(ctx, agent)
         || job.owner != ctx.actor
         || job.scope != "private"

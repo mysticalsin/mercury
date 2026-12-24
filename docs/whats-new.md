@@ -6,6 +6,7 @@
 - Larger jobs start as a plan you edit, with one report at the end.
 - Agents can start temporary helpers for parts that stand alone.
 - Rules from "From now on ...", with history, restore and a weekly review you switch on.
+- The owner can invite a connected outside agent. It gets only the messages sent to it, each after a yes.
 
 ## On your Mac
 

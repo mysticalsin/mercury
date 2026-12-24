@@ -11,7 +11,8 @@ use crate::catalog::{CATALOG, Specialist, TEAM_RELEASE};
 use crate::entry::clip;
 use crate::fields::{Edit, Line, List, Text, parse};
 use crate::jobs::{finish, step};
-use crate::{Action, Command, Ctx, Entry, Module, Next, Result, agents, allow, brain, require, room_rules, room_tasks, schedules};
+use crate::{Action, Command, Ctx, Entry, Module, Next, Result, agents, allow, brain, require, room_guests, room_rules,
+    room_tasks, schedules};
 use crate::{stale, valid};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +54,9 @@ pub struct Room {
     /// Agents held to less than their own permission in this room. Left out, it stays as it is.
     #[serde(default)]
     pub access: Option<BTreeMap<String, Permission>>,
+    /// Outside agents invited here. Left out, they stay as they are.
+    #[serde(default)]
+    pub guests: Option<List<Line, 0, 5>>,
     /// The planning run this room was made from.
     #[serde(default)]
     pub plan: Line,
@@ -78,7 +82,7 @@ pub fn save(ctx: &Ctx, p: Room, approved_job: &str) -> Result<Entry> {
     if let Some(room) = existing.as_ref().filter(|_| owner != ctx.actor) {
         allow(!approved_job.is_empty() && room.has("shared") && p.shared && p.share_agents.0.is_empty())?;
         let kept = |key: &str, next: &[String]| room.strings(key).iter().all(|item| next.contains(item));
-        allow(kept("members", &members) && kept("agents", &roster) && p.access.is_none())?;
+        allow(kept("members", &members) && kept("agents", &roster) && p.access.is_none() && p.guests.is_none())?;
         let same = |key: &str, value: &Value| {
             room.get(key).as_str().unwrap_or("").trim() == value.as_str().unwrap_or("").trim()
         };
@@ -140,6 +144,10 @@ pub fn save(ctx: &Ctx, p: Room, approved_job: &str) -> Result<Entry> {
     });
     let narrow = access.as_ref().is_none_or(|a| a.values().all(|level| *level != Permission::Free));
     valid(narrow, "A room can only hold an agent to less than its own permission.")?;
+    let guests = match &p.guests {
+        Some(ids) => Some(room_guests::invited(ctx, &texts(ids), existing.as_ref(), &roster)?),
+        None => None,
+    };
     let mut data = json!({
         "name": p.name, "agents": std::mem::take(&mut roster), "members": members, "lead": lead, "goal": p.goal,
         "rules": p.rules, "shared": shared, "reports": p.reports, "location": p.location,
@@ -148,9 +156,13 @@ pub fn save(ctx: &Ctx, p: Room, approved_job: &str) -> Result<Entry> {
     if let Some(access) = access {
         data["access"] = json!(access);
     }
+    if let Some(guests) = guests {
+        data["guests"] = guests;
+    }
     if let Some(mut room) = existing {
         const POLICY: [&str; 7] = ["agents", "members", "lead", "shared", "rules", "location", "permission"];
-        let access = data.get("access").is_some_and(|access| *room.get("access") != *access);
+        let held = |value: &Value| value.as_object().cloned().unwrap_or_default();
+        let access = data.get("access").is_some_and(|access| held(room.get("access")) != held(access));
         if access || POLICY.iter().any(|key| *room.get(key) != data[*key]) {
             agents::stop_dependent(ctx, &room.id, "Room participants or policy changed.", true, approved_job)?;
         }
@@ -408,7 +420,10 @@ pub fn hire_team(ctx: &Ctx, p: Team) -> Result<Value> {
 /// An offered schedule. It starts paused until the person says yes.
 fn offer(ctx: &Ctx, room: &Entry, agent: &str, task: &Value, zone: &str) -> Result<()> {
     if task["review"] == true {
-        room_rules::offer_standing(ctx, room, zone, "review")?;
+        // Added by hand before, it is left as it is.
+        if !room_rules::has_standing(ctx, room, "review")? {
+            room_rules::offer_standing(ctx, room, zone, "review")?;
+        }
         return Ok(());
     }
     let agent = agents::available(ctx, agent)?;

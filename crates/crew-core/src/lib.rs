@@ -94,6 +94,7 @@ pub mod updates;
 pub mod web;
 pub mod worker;
 pub mod delegation;
+pub mod room_guests;
 pub mod room_rules;
 pub mod ways;
 pub mod work_plan;

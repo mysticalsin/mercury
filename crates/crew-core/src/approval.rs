@@ -399,7 +399,9 @@ pub fn kind_key(tool: &Tool) -> String {
 /// does not send, pay or delete, in their own private chat and on their own word. A request to an
 /// app's API can be anything, so it is always asked.
 pub fn may_remember(ctx: &Ctx, job: &Entry, tool: &Tool, input: &Value) -> bool {
-    let other = ["room", "schedule", "delegatedBy", "parentJob", "pageTarget", "handoff", "folderEvent"].iter().any(|key| job.has(key));
+    let other = ["room", "schedule", "delegatedBy", "parentJob", "planJob", "pageTarget", "handoff", "folderEvent"]
+        .iter()
+        .any(|key| job.has(key));
     app(tool)
         && tool.spec.risk == Risk::Write
         && harmless(&tool.spec.name, input)

@@ -165,8 +165,12 @@ The agent dock at the edge of the screen is on from the start. Turn it off under
   history" shows who changed what and when, and the owner can restore an older text. The owner can add a weekly
   review: it reads the week's refusals and feedback and proposes rules on one card. With nothing to read it does
   nothing.
+  A new rule stops replies that are being written. Schedules stay on, and a plan goes on with the new rules.
 - **Holding an agent lower.** In Members and settings the owner can give an agent a stricter setting for this room.
   A room never gives an agent more than its own setting.
+- **Outside agents.** In Members and settings the owner can invite an outside agent that is already connected under
+  Connections. A message that starts with @ and its name is shown on a card; it is sent only after your yes. It sees
+  nothing else from the room.
 
 ## Working with others
 

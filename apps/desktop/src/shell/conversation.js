@@ -214,6 +214,14 @@ function progress(j){
     capacity:'Waiting for a local task to finish.'
   })[j.queuedFor]||'Queued…'
 }
+// What a plan or another agent asked for was not typed by the person, and is not drawn as if it were.
+function asked(j){
+  const by=j.handedBy||(j.planJob?get(get(j.planJob)?.agent)?.name||'A plan':'')
+  if(!by)return `${j.room?`<small class="sender">${h(mine(j)?'You':j.owner)}</small>`:''}
+    <div class="bubble sent" title="${h(clock(j.created))}">${h(j.prompt)}</div>`
+  return `<small class="sender">${h(by===j.agentName?'From '+by+'’s plan':by+' asked '+j.agentName)}</small>
+    <div class="bubble" title="${h(clock(j.created))}">${h(j.prompt)}</div>`
+}
 function runCard(j,kind) {
   const compact=kind!=='main'&&kind!=='page'
   const running=['queued','running'].includes(j.status)
@@ -227,8 +235,7 @@ function runCard(j,kind) {
     ${j.todo&&get(j.todo)?button(icon('ListChecks',14)+h(get(j.todo).title),'task-chat',j.todo,'link'):''}
     ${j.inboxReport?button('Open Needs you','attention-list','all','link'):''}
     ${j.schedule?`<small>${icon('Repeat',13)} ${h(get(j.schedule)?.name||'Scheduled run')}</small>`:''}
-    ${j.room?`<small class="sender">${h(mine(j)?'You':j.owner)}</small>`:''}
-    <div class="bubble sent" title="${h(clock(j.created))}">${h(j.prompt)}</div>
+    ${asked(j)}
     ${j.attachments.length?`<div class="flex wrap end">${j.attachments.map(key=>get(key)?button(icon('Paperclip')+h(get(key).name),'preview',key,'btn document-chip'):'<small>File unavailable</small>').join('')}</div>`:''}
     ${j.delegatedBy || j.room?`<div class="handoff flex">${face(get(j.agent),18)}${j.delegatedBy?'Delegated to ':''}${h(j.agentName)}</div>`:''}
     ${j.answer?`<div class="bubble">${h(j.asked||j.question)}</div><div class="bubble sent">${h(j.answer)}</div>`:''}

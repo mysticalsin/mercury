@@ -7,7 +7,7 @@ use crew_core::Config;
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use crate::case::{Case, OTHER, OWNER, config, refused};
+use crate::case::{Case, OTHER, OWNER, Server, config, refused};
 
 #[tokio::test]
 async fn scope_and_membership_checks() {
@@ -213,6 +213,50 @@ async fn an_outside_agent_gets_one_message_and_no_credentials() {
     assert_eq!(sent["params"]["message"]["parts"], json!([{"kind": "text", "text": "Review"}]));
     me.act(&wid, "outside.remove", json!({"id": agent["id"], "version": agent["version"]})).await;
     assert!(case.open(&wid, OWNER, |ctx| ctx.all("outsideTurn")).is_empty());
+}
+
+async fn reached(me: &Server, wid: &str, id: &Value, status: &str) -> Value {
+    for _ in 0..1000 {
+        let state = me.get(&format!("/api/w/{wid}")).await;
+        let job = state["entries"].as_array().unwrap().iter().find(|e| e["id"] == *id).unwrap().clone();
+        if job["status"] == status {
+            return job;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the run never got to {status}");
+}
+
+#[tokio::test]
+async fn a_room_guest_gets_only_the_message_sent_to_it_and_only_after_a_yes() {
+    let case = Case::new();
+    let (_, wid) = case.studio().await;
+    let (origin, seen) = outside_agent();
+    let me = case.serve_with(Config { agent_origins: vec![origin.clone()], ..config(OWNER) }, 0, None).await;
+    let url = format!("/api/w/{wid}/outside");
+    let scout = me.post(&url, json!({"url": format!("{origin}/card.json")})).await;
+    let ada = me.act(&wid, "agent.hire", json!({"name": "Ada", "purpose": "Leads"})).await;
+    let fields = json!({"name": "Team", "agents": [ada["id"]], "lead": ada["id"], "guests": [scout["id"]]});
+    let room = me.act(&wid, "room.save", fields).await;
+    assert_eq!(room["guests"][0]["host"], "127.0.0.1");
+    let background = me.state.start(Arc::new(crate::replies::Script));
+    let state = me.get(&format!("/api/w/{wid}")).await;
+    let chats = state["entries"].as_array().unwrap().iter();
+    let thread = chats.filter(|e| e["kind"] == "thread").find(|e| e["room"] == room["id"]).unwrap().clone();
+    let send = json!({"thread": thread["id"], "prompt": "@Test agent what do you think?"});
+    let asked = me.act(&wid, "job.send", send).await;
+    let waiting = reached(&me, &wid, &asked["id"], "waiting").await;
+    assert_eq!(waiting["proposal"]["text"], "@Test agent what do you think?");
+    assert_eq!(seen.lock().unwrap().len(), 1, "only the card was read before the yes");
+    me.act(&wid, "job.respond", json!({"id": waiting["id"], "version": waiting["version"], "choice": "approve"})).await;
+    let done = reached(&me, &wid, &asked["id"], "completed").await;
+    assert!(done["result"].as_str().unwrap().contains("Fixture reply"), "{done}");
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    let sent: Value = serde_json::from_str(seen[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+    let parts = json!([{"kind": "text", "text": "@Test agent what do you think?"}]);
+    assert_eq!(sent["params"]["message"]["parts"], parts);
+    tokio::task::spawn_blocking(move || background.stop()).await.unwrap();
 }
 
 #[tokio::test]

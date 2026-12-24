@@ -22,7 +22,7 @@ use crate::entry::clip;
 use crate::jobs::{self, Send, Submit, step, submit};
 use crate::model_run::screened;
 use crate::module::{Hook, Module, Tool, ToolContext, ToolOutput};
-use crate::{Ctx, Entry, Error, Result, require, valid};
+use crate::{Ctx, Entry, Error, Result, require, valid, work_plan};
 
 pub const HAND_OVER: &str = "hand_over";
 pub const HELPERS: &str = "start_helpers";
@@ -250,7 +250,7 @@ fn reading(tool: &crate::Tool) -> bool {
         && !tool.drafts
         && tool.exact.is_none()
         && tool.weigh.is_none()
-        && ![HELPERS, HAND_OVER].contains(&tool.spec.name.as_str())
+        && ![HELPERS, HAND_OVER, work_plan::PROPOSE].contains(&tool.spec.name.as_str())
 }
 
 pub async fn helpers(host: &Host, input: &Value, cancel: &CancellationToken) -> Result<ToolOutput> {

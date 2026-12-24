@@ -70,7 +70,7 @@ pub(crate) fn find_room(ctx: &Ctx, job: &Entry, name: &str) -> Result<Entry> {
 }
 
 fn context(ctx: &Ctx, job: &Entry, agent: &Entry, tool: &str) -> Result<()> {
-    let extras = ["schedule", "attachments", "handoff", "skill", "delegatedBy", "todo"];
+    let extras = ["schedule", "attachments", "handoff", "skill", "delegatedBy", "planJob", "todo"];
     let direct = !extras.iter().any(|key| job.has(key));
     valid(direct, "Use a direct, unscheduled request without attachments or delegation.")?;
     if job.has("room") {

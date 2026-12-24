@@ -15,10 +15,38 @@ use crate::{Ctx, Entry, Result, agent_tools, brain, valid};
 const MAX_TURNS: i64 = 7;
 const MAX_REFERENCES: usize = 200;
 
+/// What `from` had read goes with any of its words that `job` is given, so that they are withheld,
+/// weighed and refused the same way.
+pub fn carry(job: &mut Entry, from: &Entry) {
+    agent_tools::note_read(job, from.strings("notes"));
+    let mut used = job.get("evidence").as_object().cloned().unwrap_or_default();
+    used.extend(from.get("evidence").as_object().cloned().unwrap_or_default());
+    if !used.is_empty() {
+        job.set("evidence", used);
+    }
+    for flag in ["readPrivate", "readOutside"] {
+        if from.has(flag) {
+            job.set(flag, true);
+        }
+    }
+    for site in from.strings("sitesRead") {
+        if !job.contains("sitesRead", &site) {
+            job.push("sitesRead", site);
+        }
+    }
+}
+
+/// Whether `agent` may be given words of `from`: it must be able to read everything they came from.
+pub fn may_receive(ctx: &Ctx, from: &Entry, agent: &Entry, room: Option<&Entry>) -> Result<bool> {
+    let used = from.get("evidence").as_object().cloned().unwrap_or_default();
+    Ok(agent_tools::notes_open(ctx, from, agent, room) && allowed(ctx, &used, agent, room)?)
+}
+
 /// The immediate previous turn, even if it failed or is still running.
 pub fn previous(ctx: &Ctx, job: &Entry) -> Result<Option<Entry>> {
     let found = ctx.select(
         "workspace=?1 AND kind='job' AND json_extract(data,'$.thread')=?2 \
+         AND json_extract(data,'$.planJob') IS NULL \
          AND rowid<(SELECT rowid FROM entries WHERE id=?3 AND workspace=?1) ORDER BY rowid DESC LIMIT 1",
         params![ctx.wid, job.text("thread"), job.id],
     )?;
@@ -32,6 +60,7 @@ pub fn recent(ctx: &Ctx, thread: &str, before: &str, cutoff: Option<i64>) -> Res
     let mut found = ctx.select(
         "workspace=?1 AND kind='job' AND json_extract(data,'$.thread')=?2 \
          AND json_extract(data,'$.status')='completed' AND json_extract(data,'$.parentJob') IS NULL \
+         AND json_extract(data,'$.planJob') IS NULL \
          AND (?3='' OR rowid<(SELECT rowid FROM entries WHERE workspace=?1 AND id=?3)) \
          AND (?4 IS NULL OR json_extract(data,'$.ended')<=?4) ORDER BY rowid DESC LIMIT ?5",
         params![ctx.wid, thread, before, cutoff, MAX_TURNS],

@@ -13,7 +13,7 @@ use crate::entry::clip;
 use crate::jobs::{self, Respond, Send, Submit, finish, step, submit, validate_job, waiting};
 use crate::module::{Command, Hook, Module, Next, Phase, Tool, ToolContext, ToolOutput};
 use crate::store::Store;
-use crate::{Ctx, Entry, Error, Result, model_run, now, room_tasks, valid};
+use crate::{Ctx, Entry, Error, Result, history, model_run, now, room_tasks, valid};
 
 pub const PROPOSE: &str = "propose_plan";
 const MOST: usize = 8;
@@ -286,11 +286,37 @@ fn result_of(ctx: &Ctx, task: &Value) -> Result<String> {
     Ok(ctx.get(text_of(task, "job"), "job")?.text("result").to_string())
 }
 
-fn child(ctx: &Ctx, parent: &Entry, agent: &str, prompt: String) -> Result<Entry> {
+/// Words an earlier run wrote, under their heading, for a later run to read.
+type Earlier = (String, Entry);
+
+/// A run of one agent for the plan. What it is given to read is kept apart from its prompt, and
+/// takes along everything that was read to write it.
+fn child(ctx: &Ctx, parent: &Entry, agent: &str, prompt: String, earlier: &[Earlier]) -> Result<Entry> {
     let send = Send { thread: parent.text("thread").into(), delegate: agent.into(), prompt, ..Send::default() };
     let mut job = submit(ctx, send, Submit { aside: true, ..Submit::default() })?;
     let ceiling = jobs::narrower(parent.text("permission"), job.text("permission"));
     job.set("permission", ceiling).set("planJob", parent.id.as_str());
+    let receiver = ctx.get(agent, "agent")?;
+    let room = if job.has("room") { Some(ctx.get(job.text("room"), "room")?) } else { None };
+    let mut given = Vec::new();
+    for (head, source) in earlier {
+        let text = if history::may_receive(ctx, source, &receiver, room.as_ref())? {
+            history::carry(&mut job, source);
+            clip(source.text("result"), 8000)
+        } else {
+            "Not shown: you may not read what it used.".into()
+        };
+        given.push(format!("{head}\n{text}"));
+    }
+    if !given.is_empty() {
+        job.set("given", given.join("\n\n"));
+    }
+    // The lines of the plan were written by a run that may have read more than this agent may.
+    history::carry(&mut job, parent);
+    if !history::may_receive(ctx, parent, &receiver, room.as_ref())? {
+        let why = format!("{} may not read what this plan was made from.", receiver.text("name"));
+        finish(ctx, &mut job, "failed", &why)?;
+    }
     Ok(job)
 }
 
@@ -317,12 +343,11 @@ fn advance(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
         }
         let prompt = format!(
             "Check result {} of the plan. It is done when: {}\nAnswer PASS or FAIL as the first word, then one \
-             sentence why.\n\nResult:\n{}",
+             sentence why.",
             i + 1,
             text_of(task, "done"),
-            clip(done.text("result"), 8000),
         );
-        let mut check = child(ctx, job, &lead.id, prompt)?;
+        let mut check = child(ctx, job, &lead.id, prompt, &[("Result:".into(), done)])?;
         check.set("planCheck", true);
         ctx.save(&mut check)?;
         task["check"] = check.id.as_str().into();
@@ -345,10 +370,18 @@ fn advance(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
         let task = tasks[i].clone();
         let (agent, person) = (text_of(&task, "agent"), text_of(&task, "person"));
         let what = text_of(&task, "what");
-        let mut earlier = String::new();
+        let mut earlier: Vec<Earlier> = Vec::new();
         for n in task["after"].as_array().into_iter().flatten().filter_map(Value::as_u64) {
-            let result = result_of(ctx, &tasks[n as usize - 1])?;
-            earlier.push_str(&format!("\n\nResult of task {n}:\n{}", clip(&result, 4000)));
+            let before = &tasks[n as usize - 1];
+            // A person's step left a room task with their note.
+            let source = if text_of(before, "job").is_empty() {
+                let mut note = ctx.get(text_of(before, "task"), "roomTask")?;
+                note.set("result", result_of(ctx, before)?);
+                note
+            } else {
+                ctx.get(text_of(before, "job"), "job")?
+            };
+            earlier.push((format!("Result of task {n}:"), source));
         }
         if !person.is_empty() {
             // In a private chat there is nobody to hand it to: it stays the person's own.
@@ -363,8 +396,8 @@ fn advance(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
                 continue;
             }
             free -= 1;
-            let prompt = format!("Task {} of a plan: {what}\nIt is done when: {}{earlier}", i + 1, text_of(&task, "done"));
-            let mut next = child(ctx, job, agent, prompt)?;
+            let prompt = format!("Task {} of a plan: {what}\nIt is done when: {}", i + 1, text_of(&task, "done"));
+            let mut next = child(ctx, job, agent, prompt, &earlier)?;
             ctx.save(&mut next)?;
             tasks[i]["job"] = next.id.into();
         }
@@ -395,6 +428,14 @@ fn advance(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
         return Ok(Next::Rest);
     }
     let report = report(ctx, &tasks, &states)?;
+    // The report quotes the results, so it takes along what they were written from.
+    for task in &tasks {
+        for key in ["job", "check"] {
+            if let Some(source) = ctx.load(text_of(task, key))? {
+                history::carry(job, &source);
+            }
+        }
+    }
     step(job, &format!("{} wrote the report", lead.text("name")), "Plan");
     finish(ctx, job, "completed", &report)?;
     Ok(Next::Rest)

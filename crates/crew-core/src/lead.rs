@@ -49,7 +49,8 @@ pub static MODULE: Module = Module {
 /// The lead agent, talking with its owner alone, about nothing that came from elsewhere.
 fn private(ctx: &Ctx, agent: &Entry, job: &Entry) -> bool {
     let elsewhere =
-        ["room", "schedule", "delegatedBy", "parentJob", "folderEvent", "handoff", "attachments", "skill", "pageTarget"];
+        ["room", "schedule", "delegatedBy", "parentJob", "planJob", "folderEvent", "handoff", "attachments", "skill",
+            "pageTarget"];
     agent.has("lead")
         && agent.owner == ctx.actor
         && job.owner == ctx.actor

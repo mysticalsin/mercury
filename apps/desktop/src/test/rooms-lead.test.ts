@@ -127,3 +127,45 @@ it("offers the other ways of working by what starts them", async () => {
   await command("way-ask", "r1|client");
   await waitFor(() => expect(q<HTMLTextAreaElement>(".conversation textarea").value).toBe("/way client "));
 });
+
+it("shows that an outside agent is in the room, and lets only its owner invite it", async () => {
+  const scout = record("outside", "scout", { name: "Scout", endpoint: "https://scout.example/a2a" });
+  await go([room({ guests: [{ id: "scout", name: "Scout", host: "scout.example", since: now() }] }), scout]);
+  expect(q('.roster-row[data-key="r1"]').textContent).toContain("outside: Scout");
+  const { fire } = await import("../shell/ui.js") as any;
+  await fire("room-details", "r1");
+  expect(q("#dialog").textContent).toContain("Scout is here from outside Mercury (scout.example)");
+  q<HTMLDialogElement>("#dialog").open = false;
+  await fire("room-form", "r1");
+  expect(q<HTMLInputElement>('input[name="guests"][value="scout"]').checked).toBe(true);
+});
+
+it("keeps the decisions made before every yes and no was counted", async () => {
+  await go([room(), run("old", "completed", { decision: "approved", proposal: { tool: "page", name: "x", text: "y" } })]);
+  const { fire } = await import("../shell/ui.js") as any;
+  await fire("room-status", "r1");
+  expect(q("#dialog").textContent).toContain("1 of 1 decisions approved as asked");
+});
+
+it("does not draw words the lead or a plan wrote as the person's message", async () => {
+  await go([room(), run("lead", "completed", { agent: "mercury", agentName: "Mercury", plan: [] }),
+    run("task", "completed", { planJob: "lead", prompt: "Task 1 of a plan: look" }),
+    run("passed", "completed", { handedBy: "Mercury", delegatedBy: "mercury", prompt: "Check the date" })]);
+  for (const id of ["task", "passed"]) {
+    expect(q(`.turn[data-job="${id}"]`).textContent).toContain("Mercury asked Nora");
+    expect(q(`.turn[data-job="${id}"] .bubble.sent`)).toBeNull();
+  }
+});
+
+it("holds an agent lower in a room made from a plan", async () => {
+  await go([room(), run("plan", "completed", { room: "", roomPlan: "Autumn launch" })]);
+  const { fire } = await import("../shell/ui.js") as any;
+  await fire("room-form", "plan|plan");
+  const nora = q<HTMLInputElement>('input[name="agents"][value="nora"]');
+  fireEvent.click(nora);
+  fireEvent.input(nora);
+  q<HTMLSelectElement>('select[name="access-nora"]').value = "Read only";
+  q<HTMLFormElement>("#dialog form").requestSubmit();
+  await waitFor(() => expect(posted.map(([op]) => op)).toContain("room.save"));
+  expect(posted.find(([op]) => op === "room.save")![1].access).toEqual({ nora: "Read only" });
+});

@@ -35,11 +35,13 @@ pub static MODULE: Module = Module {
     ..Module::NONE
 };
 
-/// Saves new rules with their history. Work already under way has the old ones, so it stops.
+/// Saves new rules with their history. A run under way has the old ones, so it stops. Schedules
+/// stay on, and a plan goes on: the tasks it starts from now have the new rules.
 fn set_rules(ctx: &Ctx, room: &mut Entry, rules: String, approved_job: &str) -> Result<()> {
     valid(rules.chars().count() <= MOST, "The room's rules are full. Shorten them first.")?;
     if room.text("rules") != rules {
-        agents::stop_dependent(ctx, &room.id, "Room participants or policy changed.", true, approved_job)?;
+        let run = |item: &Entry| item.kind == "job" && !item.has("plan") && !item.has("planJob");
+        agents::stop_where(ctx, &room.id, "The room's rules changed.", true, approved_job, run)?;
         room.set("rules", rules);
         ctx.save_with_history(room)?;
     }
@@ -157,14 +159,22 @@ fn restore(ctx: &Ctx, p: Restore) -> Result<Entry> {
 
 // ---- The weekly review ----
 
-/// Adds a weekly schedule of the room, switched off. It does nothing until the person switches it on.
-pub fn offer_standing(ctx: &Ctx, room: &Entry, zone: &str, kind: &str) -> Result<Entry> {
-    let (name, prompt, day) = match kind {
+fn standing(kind: &str) -> (&'static str, &'static str, u8) {
+    match kind {
         "money" => ("Weekly money check", "/way money", 4),
         _ => ("Weekly room review", "/review-week", 0),
-    };
-    let exists = ctx.all("schedule")?.into_iter().any(|s| s.text("room") == room.id && s.text("prompt") == prompt);
-    valid(!exists, "This room already has that schedule. Find it under Schedules.")?;
+    }
+}
+
+pub fn has_standing(ctx: &Ctx, room: &Entry, kind: &str) -> Result<bool> {
+    let prompt = standing(kind).1;
+    Ok(ctx.all("schedule")?.into_iter().any(|s| s.text("room") == room.id && s.text("prompt") == prompt))
+}
+
+/// Adds a weekly schedule of the room, switched off. It does nothing until the person switches it on.
+pub fn offer_standing(ctx: &Ctx, room: &Entry, zone: &str, kind: &str) -> Result<Entry> {
+    let (name, prompt, day) = standing(kind);
+    valid(!has_standing(ctx, room, kind)?, "This room already has that schedule. Find it under Schedules.")?;
     let data = json!({"agent": room.text("lead"), "room": room.id, "zone": zone, "name": name,
         "prompt": prompt, "frequency": "Weekdays", "days": [day], "at": "09:00", "enabled": false,
         "leadJob": true});
@@ -204,7 +214,8 @@ fn refusals(ctx: &Ctx, room: &Entry) -> Result<Vec<String>> {
         }
     }
     for note in ctx.all("knowledge")? {
-        if note.text("room") == room.id && note.text("title") == "Room feedback" && note.created >= since {
+        let feedback = note.text("slot") == "Room feedback" && note.text("state") == "approved";
+        if note.text("room") == room.id && feedback && note.created >= since {
             found.push(format!("Feedback: {}", clip(note.text("text"), 500)));
         }
     }

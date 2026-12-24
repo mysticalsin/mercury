@@ -10,12 +10,17 @@ function score(decisions,days){
   return `<div class="card stack"><small>Last ${days} days</small><h1>${percent}</h1>
     <small>${accepted.length} of ${recent.length} decisions approved as asked</small></div>`
 }
+// A run from before every yes and no was kept still has its one decision.
+function earlier(j){
+  if(active(j)||!j.proposal||!['approved','denied'].includes(j.decision))return []
+  return [{at:j.ended,yes:j.decision==='approved'&&j.status==='completed',edited:j.edited}]
+}
 function status(r){
   const id=r.id
   const assigned=assignedTasks(id)
   const tasks=all('job').filter(j=>j.room===id&&!j.parentJob&&!j.planCheck).reverse()
   // The server keeps every yes and no. A run loses its card once the yes has been used.
-  const decisions=all('job').filter(j=>j.room===id).flatMap(j=>j.decisions||[])
+  const decisions=all('job').filter(j=>j.room===id).flatMap(j=>j.decisions||earlier(j))
   const lessons=all('knowledge').filter(k=>k.room===id && k.slot==='Room feedback' &&
     k.state==='approved' && get(k.source)?.enabled && k.created>Date.now()-7*86400000)
   const task=j=>row(active(j)?'Activity':'ReceiptText',j.prompt.slice(0,86),active(j)?'job':'receipt',j.id,

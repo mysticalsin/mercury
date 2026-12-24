@@ -27,7 +27,7 @@ fn target(ctx: &Ctx, job: &mut Entry) -> Result<String> {
     let scope = validate_job(ctx, job)?;
     let operator = ctx.config.user == ctx.actor;
     require(operator, 403, "Only the operator of this local reader can start a browser run.")?;
-    let direct = ["skill", "schedule", "handoff", "attachments", "parentJob", "delegatedBy"];
+    let direct = ["skill", "schedule", "handoff", "attachments", "parentJob", "planJob", "delegatedBy"];
     valid(!direct.iter().any(|key| job.has(key)), "Ask directly in chat without a schedule, delegate, skill or attachment.")?;
     let agent = &scope.agent;
     match &scope.room {

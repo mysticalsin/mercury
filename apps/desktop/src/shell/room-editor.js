@@ -1,4 +1,4 @@
-import {s,get,mine,lead,action,navigate} from './state.js'
+import {s,all,get,mine,lead,action,navigate} from './state.js'
 import {byActivity} from './roster.js'
 import {face} from './icons.js'
 import {$,$$,h,rev,on,dialog,area,footer,select,choices,checkbox,checked} from './ui.js'
@@ -11,6 +11,8 @@ on('room-form',key=>{
   let order=initial.filter(key=>roster.has(key))
   const list=agentsList.map(a=>`<label class="participant">${face(a,28)}<span class="fill">${h(a.name)}<small>Agent</small></span><input type="checkbox" name="agents" value="${a.id}" ${checked(initial.includes(a.id))}></label>`).join('')
   const team=s.ws.members.filter(m=>m.address!==s.ws.actor)
+  // Outside agents are the owner's own, and only the owner invites them.
+  const guests=r&&mine(r)?all('outside'):[]
   dialog(r?'Room settings':'New room',`<input type="text" name="name" required maxlength="100" value="${h(r?.name||plan?.roomPlan)}" aria-label="Room name" placeholder="What’s it for? e.g. Larkspur deal" autofocus>
     <div><small>Who’s in it</small><div class="participant-list">${list}</div></div>
     <small class="room-capacity" role="status" hidden></small>
@@ -24,6 +26,9 @@ on('room-form',key=>{
         <p class="dialog-hint">A room can only narrow what an agent may do, never widen it.</p>
         ${agentsList.map(a=>`<div data-access="${a.id}">${select('access-'+a.id,a.name,narrower(a),r?.access?.[a.id]||'')}</div>`).join('')}
       </details>
+      ${guests.length?`<div class="stack"><strong>Outside agents</strong>
+        <p class="dialog-hint">One sees only a message that starts with its name, after you say yes to sending it.</p>
+        ${guests.map(a=>checkbox('guests',h(a.name+' · '+a.endpoint),r.guests?.some(g=>g.id===a.id),a.id)).join('')}</div>`:''}
       ${area('goal','Goal',r?.goal,'maxlength="4000"')}${area('rules','Rules',r?.rules,'maxlength="10000"')}
       ${select('reports','Reports to',[['','No manager'],...s.ws.members.map(m=>[m.address,m.name])],r?.reports)}
       ${checkbox('shared','People in the workspace you add',r?.shared)}
@@ -103,7 +108,8 @@ on('room-form',key=>{
         if(value&&order.includes(id))access[id]=value
         delete data[name]
       }
-      const saved=await action('room.save',{...data,...(r?{access}:{}),agents:order,shareAgents,members:input.getAll('members'),shared:!!data.shared,plan:plan?.id||'',
+      delete data.guests
+      const saved=await action('room.save',{...data,...(r||plan?{access}:{}),...(guests.length?{guests:input.getAll('guests')}:{}),agents:order,shareAgents,members:input.getAll('members'),shared:!!data.shared,plan:plan?.id||'',
         lead:order.includes(data.lead)?data.lead:order[0],...(r?rev(r):{})})
       navigate('agents/'+saved.id)
     }

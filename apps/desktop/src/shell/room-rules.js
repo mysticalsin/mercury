@@ -29,7 +29,8 @@ const scheduled=(room,prompt)=>all('schedule').some(k=>k.room===room&&k.prompt==
 export function roomExtras(room){
   const added=mine(room)?newer(room):[]
   const offer=(kind,prompt,label)=>mine(room)&&!scheduled(room.id,prompt)?button(label,'room-standing',room.id+'|'+kind,'btn'):''
-  return `${button(ruleWaits(room)?'Rules · '+pending(room.id).length+' proposed':'Rules and history','rules',room.id,'btn')}
+  const here=(room.guests||[]).map(g=>`<p>${h(g.name)} is here from outside Mercury (${h(g.host)}). A message that starts with @${h(g.name)} is sent there after your yes.</p>`).join('')
+  return `${here}${button(ruleWaits(room)?'Rules · '+pending(room.id).length+' proposed':'Rules and history','rules',room.id,'btn')}
     ${offer('review','/review-week','Add a weekly review, off')}
     ${offer('money','/way money','Add a weekly money check, off')}
     ${added.length?`<div class="card stack"><strong>A newer ${h(room.template)} is available</strong>

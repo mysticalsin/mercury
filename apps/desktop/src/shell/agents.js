@@ -25,7 +25,7 @@ function listRow(a){
   // In a room the line says which agent does what.
   const working=a.kind==='room'?history.filter(j=>j.status==='running'&&!j.planCheck&&!['team','coordinate'].includes(j.phase))
     .map(j=>j.agentName+': '+(j.steps?.at(-1)?.text||j.prompt)).join(' · '):''
-  const caption=(question?'Needs you: '+question:'')||(ruleWaits(a)?'A rule waits for you':'')||working||taskLabel||{waiting:'Waiting',running:doing||'Replying',queued:'Queued',completed:'Done',failed:'Failed',cancelled:(latest?.decision==='deferred'?'Not sent':'Cancelled')}[status] || (a.kind==='room'?a.agents.length+' agents':a.title)
+  const caption=(question?'Needs you: '+question:'')||(ruleWaits(a)?'A rule waits for you':'')||working||taskLabel||{waiting:'Waiting',running:doing||'Replying',queued:'Queued',completed:'Done',failed:'Failed',cancelled:(latest?.decision==='deferred'?'Not sent':'Cancelled')}[status] || (a.kind==='room'?a.agents.length+' agents'+(a.guests?.length?' · outside: '+a.guests.map(g=>g.name).join(', '):''):a.title)
   return button(`${a.kind==='room'?icon('UsersRound',22):face(a,28)}<span class="roster-names"><span class="clip">${h(a.name)}</span><small class="clip">${h(caption)}</small></span><small>${asks?'since '+relative(asks.updated):relative(Math.max(latest?.updated||a.created,personTasks[0]?.updated||0))}</small>`,'agent',a.id,'roster-row'+selected(current().id===a.id),`draggable="true" aria-current="${current().id===a.id}"`)
 }
 function roster(){
