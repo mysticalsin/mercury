@@ -14,6 +14,7 @@ use crate::transcript::{self, is_name, unstamp};
 
 pub mod minutes;
 mod rules;
+pub mod words;
 use rules::Kind;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,6 +130,9 @@ pub struct MeetingEdit {
     pub action_items: Option<Vec<ActionEdit>>,
     pub risks: Option<Vec<String>>,
     pub questions: Option<Vec<String>>,
+    /// Points of the agenda that were not covered. They become open questions that stay when a
+    /// model's minutes are accepted.
+    pub still_open: Option<Vec<String>>,
     pub transcript: Option<String>,
     /// The version this edit was made from.
     pub version: Option<String>,
@@ -148,6 +152,12 @@ impl From<ActionEdit> for MeetingActionItem {
 }
 
 impl MeetingRecord {
+    /// The questions that are on the note because the agenda's point was not covered.
+    pub(crate) fn agenda_questions(&self) -> Vec<String> {
+        let kept = fm_str_list(&self.extra, STILL_OPEN);
+        self.questions.iter().filter(|q| kept.iter().any(|point| same_words(point, q))).cloned().collect()
+    }
+
     pub(crate) fn apply(&mut self, edit: MeetingEdit) -> Result<(), FormatError> {
         let lines = |items: Vec<String>| -> Vec<String> {
             items.iter().map(|i| scrub_secrets(&i.split_whitespace().collect::<Vec<_>>().join(" ")).redacted_text).filter(|i| !i.is_empty()).collect()
@@ -191,6 +201,15 @@ impl MeetingRecord {
         }
         if let Some(questions) = edit.questions {
             self.questions = lines(questions);
+        }
+        if let Some(points) = edit.still_open {
+            let points = lines(points);
+            for point in &points {
+                if !self.questions.iter().any(|q| same_words(q, point)) {
+                    self.questions.push(point.clone());
+                }
+            }
+            self.extra.insert(STILL_OPEN.into(), points.into());
         }
         if let Some(actions) = edit.action_items {
             let done: Vec<bool> = actions.iter().filter(|a| !a.text.trim().is_empty()).map(|a| a.done).collect();
@@ -510,6 +529,13 @@ pub(crate) fn render_meeting_markdown(m: &MeetingRecord) -> String {
     out.push_str(m.transcript.trim());
     out.push('\n');
     out
+}
+
+/// Where the note keeps which of its questions came from the agenda.
+const STILL_OPEN: &str = "still_open";
+
+pub(crate) fn same_words(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 const KNOWN: &[&str] = &[

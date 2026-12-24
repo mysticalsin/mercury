@@ -79,6 +79,8 @@ export interface Desk {
   notchDisplay: string;
   /** A capsule on every other display too. */
   notchEvery: boolean;
+  /** Ask "Record this?" when a microphone comes into use. */
+  noticeCalls: boolean;
 }
 
 export interface Computer {

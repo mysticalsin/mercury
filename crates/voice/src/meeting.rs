@@ -72,6 +72,8 @@ pub struct Options {
     pub department: Option<String>,
     /// The person said that everyone knows about the recording.
     pub consent: bool,
+    /// Points the person wants to cover. Those still open at the end are the note's open questions.
+    pub agenda: Vec<String>,
     /// Started with no window (menu bar, notch, shortcut), so with the choices of the last recording.
     /// A window says its own choices, and "automatic" there means automatic.
     #[serde(skip)]
@@ -89,6 +91,7 @@ impl Default for Options {
             attendees: vec![],
             department: None,
             consent: false,
+            agenda: vec![],
             as_before: false,
         }
     }
@@ -124,6 +127,8 @@ pub struct Details {
     pub title: Option<String>,
     pub attendees: Option<Vec<String>>,
     pub department: Option<String>,
+    /// The points still open.
+    pub agenda: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +187,9 @@ pub struct State {
     /// The meeting note that was made of it.
     #[serde(default)]
     pub note: Option<String>,
+    /// Agenda points still open.
+    #[serde(default)]
+    pub agenda: Vec<String>,
     /// Mercury ended in the middle of it once.
     #[serde(default)]
     pub crashed: bool,
@@ -945,6 +953,7 @@ impl Meetings {
 
     pub fn describe(&self, id: &str, details: Details) -> Result<State> {
         check_details(details.title.as_deref(), details.attendees.as_deref(), details.department.as_deref())?;
+        check_agenda(details.agenda.as_deref().unwrap_or_default())?;
         self.change(id, |state| {
             if let Some(title) = details.title {
                 state.title = title;
@@ -954,6 +963,9 @@ impl Meetings {
             }
             if let Some(department) = details.department {
                 state.department = Some(department).filter(|d| !d.trim().is_empty());
+            }
+            if let Some(agenda) = details.agenda {
+                state.agenda = agenda;
             }
         })
     }
@@ -1003,6 +1015,7 @@ impl Meetings {
     pub fn start(&self, options: Options) -> Result<State> {
         check_language(&options.language)?;
         check_details(Some(&options.title), Some(&options.attendees), options.department.as_deref())?;
+        check_agenda(&options.agenda)?;
         let model = self.engine.choose(options.model.as_deref(), &options.language)?;
         check_spoken(&*self.engine, &model, &options.language)?;
         let mut live = self.live.lock().expect("meetings");
@@ -1041,6 +1054,7 @@ impl Meetings {
             folder: self.folder.get().map(|folder| folder()),
             consent_at: options.consent.then(unix_millis),
             note: None,
+            agenda: options.agenda,
             crashed: false,
             gaps: vec![],
             drafts: Default::default(),
@@ -1216,6 +1230,14 @@ fn check_details(title: Option<&str>, attendees: Option<&[String]>, department: 
     }
     if attendees.is_some_and(|names| names.len() > 200 || names.iter().any(|n| long(n))) || department.is_some_and(long) {
         return Err(Error::Invalid("Use at most 200 names of at most 200 characters.".into()));
+    }
+    Ok(())
+}
+
+/// A point of an agenda is a sentence or two, longer than a name may be.
+fn check_agenda(points: &[String]) -> Result<()> {
+    if points.len() > 200 || points.iter().any(|point| point.chars().count() > 500) {
+        return Err(Error::Invalid("Use at most 200 agenda points of at most 500 characters.".into()));
     }
     Ok(())
 }

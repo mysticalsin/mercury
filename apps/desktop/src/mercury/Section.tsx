@@ -43,6 +43,11 @@ export interface Host {
   setTask?: (change: { key: string; version: string; status?: string; due?: string }) => Promise<unknown>;
   openTodo?: (id: string) => void;
   /** Opens a new schedule of an agent with these words. `done` runs once it is saved and says whether it is on. */
+  /** One thing asked about a meeting: `brief`, `followup`, `preview`, `share` and the like. */
+  meeting?: (op: string, data: unknown) => Promise<unknown>;
+  openThread?: (agent: string, thread: string) => void;
+  openRecord?: (id: string) => void;
+  openKnowledge?: (source: string) => void;
   handOver?: (plan: { name: string; prompt: string; timing: string }, done: (enabled: boolean) => Promise<void> | void) => void;
 }
 
@@ -226,6 +231,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
             onSetupSpeech={host.speechSetup}
             openId={item}
             onOpen={host.open}
+            host={host}
           />
         );
       case "tasks":

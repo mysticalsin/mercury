@@ -4,6 +4,7 @@
 
 pub mod alerts;
 pub mod archive;
+pub mod brief;
 pub mod connectors;
 pub mod crypto;
 pub mod defense;

@@ -42,6 +42,9 @@ pub fn stay_at_work(_: &str) -> Result<()> {
 pub fn on_battery() -> Result<bool> {
     Err(Error::Unsupported)
 }
+pub fn microphone_in_use() -> Result<bool> {
+    Err(Error::Unsupported)
+}
 pub fn float(_: &impl HasWindowHandle, _: Layer) -> Result<()> {
     Err(Error::Unsupported)
 }

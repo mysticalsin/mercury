@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
-use super::{ConnectorUpdateInput, disconnect_connector, list_connectors, sync_connector, update_connector};
+use super::{ConnectorUpdateInput, calendar_events, disconnect_connector, list_connectors, sync_connector, update_connector};
 use crate::format::NoteItem;
 use crate::vault::WorkspaceVault;
 
@@ -105,6 +105,58 @@ fn a_calendar_gives_a_note_for_each_month_with_people_and_places() {
     }
     disconnect_connector(&s.vault, "apple_calendar", true).unwrap();
     s.as_the_other_sources("apple_calendar", &path, std::slice::from_ref(&path), 2);
+}
+
+#[test]
+fn the_calendar_says_what_comes_up_only_while_it_is_connected_and_is_left_as_it_was() {
+    let s = setup();
+    let path = s.dir.path().join("Calendar.sqlitedb");
+    // 2026-01-05 12:00 UTC, as this database and as the rest of Mercury count it.
+    let (then, now) = (789_307_200, 1_767_614_400_000_i64);
+    // A whole day begins at midnight, here as on the Mac. Apple counts from 2001.
+    let day = chrono::DateTime::from_timestamp_millis(now).unwrap().with_timezone(&chrono::Local).date_naive();
+    let midnight = day.and_hms_opt(0, 0, 0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp();
+    let (today, yesterday) = (midnight - 978_307_200, midnight - 978_307_200 - 86_400);
+    database(
+        &path,
+        &format!(
+            "CREATE TABLE Calendar(ROWID INTEGER PRIMARY KEY, title TEXT);
+             CREATE TABLE CalendarItem(ROWID INTEGER PRIMARY KEY, summary TEXT, start_date REAL, calendar_id INTEGER, hidden INTEGER, all_day INTEGER);
+             CREATE TABLE Participant(ROWID INTEGER PRIMARY KEY, owner_id INTEGER, email TEXT);
+             CREATE TABLE OccurrenceCache(event_id INTEGER, occurrence_date REAL);
+             INSERT INTO Calendar VALUES (1, 'Boat');
+             INSERT INTO CalendarItem VALUES (1, 'Tide talk', {then} + 3600, 1, 0, 0);
+             INSERT INTO CalendarItem VALUES (2, 'Weekly', {then} - 1209600, 1, 0, 0);
+             INSERT INTO CalendarItem VALUES (3, 'Gone', {then} + 3600, 1, 1, 0);
+             INSERT INTO CalendarItem VALUES (4, 'Long past', {then} - 86400, 1, 0, 0);
+             INSERT INTO CalendarItem VALUES (5, 'Regatta', {today}, 1, 0, 1);
+             INSERT INTO CalendarItem VALUES (6, 'Fair', {yesterday}, 1, 0, 1);
+             INSERT INTO OccurrenceCache VALUES (2, {then} - 1209600);
+             INSERT INTO OccurrenceCache VALUES (2, {then} + 7200);
+             INSERT INTO Participant VALUES (1, 1, 'mailto:omar@example.invalid');"
+        ),
+    );
+    let before = fs::read(&path).unwrap();
+    // Not connected: nothing on this computer is opened.
+    assert!(calendar_events(&s.vault, now - 3_600_000, now + 86_400_000).is_none());
+
+    let set = |enabled, paused| {
+        let input = ConnectorUpdateInput { enabled: Some(enabled), paused: Some(paused), custom_path: Some(path.to_str().unwrap().into()), ..Default::default() };
+        update_connector(&s.vault, "apple_calendar", input).unwrap();
+    };
+    set(true, false);
+    let coming = crate::brief::upcoming(&s.vault, true, now);
+    assert!(coming.mac && coming.problem.is_empty(), "{coming:?}");
+    let found: Vec<_> = coming.events.iter().map(|e| (e.title.as_str(), e.start - now)).collect();
+    assert_eq!(found, [("Regatta", midnight * 1000 - now), ("Tide talk", 3_600_000), ("Weekly", 7_200_000)]);
+    assert_eq!(coming.events[1].invited, ["omar@example.invalid"]);
+    // A server's copy of the vault does not look at any Mac.
+    assert!(crate::brief::upcoming(&s.vault, false, now).events.is_empty());
+
+    set(true, true);
+    assert!(calendar_events(&s.vault, now - 3_600_000, now + 86_400_000).is_none());
+    assert_eq!(fs::read(&path).unwrap(), before, "the calendar changed");
+    assert!(s.copies("apple_calendar").is_empty(), "looking ahead copies nothing");
 }
 
 #[test]

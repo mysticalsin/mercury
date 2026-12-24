@@ -46,7 +46,7 @@
         "dots": true,
         "transient": true,
         "setup": true,
-        "glass": true, "askShortcut": true, "askKey": "Meta+Shift+Space", "captureShortcut": true, "captureKey": "Control+Alt+C", "notchPlace": "Screen", "dockPlace": "Screen", "notchDisplay": "", "dockDisplay": "", "notchEvery": false, "quitWarning": true
+        "glass": true, "askShortcut": true, "askKey": "Meta+Shift+Space", "captureShortcut": true, "captureKey": "Control+Alt+C", "notchPlace": "Screen", "dockPlace": "Screen", "notchDisplay": "", "dockDisplay": "", "notchEvery": false, "noticeCalls": false, "quitWarning": true
       },
       "revision": 2,
       "instance": "instance"

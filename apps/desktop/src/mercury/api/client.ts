@@ -128,6 +128,50 @@ export interface MinutesLook {
   busy: boolean;
 }
 
+export interface Upcoming {
+  title: string;
+  start: number;
+  allDay: boolean;
+  invited: string[];
+  from: string;
+}
+
+export interface Coming {
+  events: Upcoming[];
+  mac: boolean;
+  problem: string;
+  /** The model that may word a brief. Empty when none is chosen. */
+  model: string;
+}
+
+export interface BriefLine {
+  store: "meeting" | "note" | "knowledge";
+  source: string;
+  title: string;
+  text: string;
+  who: string;
+}
+
+export interface Brief {
+  earlier: { id: string; title: string; date: string; why: "series" | "people" }[];
+  mine: BriefLine[];
+  theirs: BriefLine[];
+  decisions: BriefLine[];
+  notes: { id: string; title: string }[];
+}
+
+export interface MeetingPerson {
+  name: string;
+  page: { id: string; name: string } | null;
+  offered: { id: string; name: string }[];
+}
+
+export interface SharedPart {
+  source: string;
+  title: string;
+  state: string;
+}
+
 export interface MeetingOntologyCandidate {
   typeId: string;
   title: string;
@@ -816,6 +860,11 @@ export const client = {
       },
     ),
   // Meetings
+  upcoming: () => apiReq<Coming>("/api/meetings/upcoming"),
+  briefWords: (title: string, lines: string[]) =>
+    apiReq<{ text: string; model: string }>("/api/meetings/brief-words", { method: "POST", body: JSON.stringify({ title, lines }) }),
+  exportMeeting: (id: string, format: "md" | "docx" | "pdf", transcript: boolean) =>
+    apiReq<{ name: string; data: string }>(`/api/meetings/${encodeURIComponent(id)}/export?format=${format}&transcript=${transcript}`),
   meetings: () => apiReq<{ meetings: MeetingRecord[] }>("/api/meetings"),
   createMeeting: (body: {
     title: string;
@@ -842,6 +891,7 @@ export const client = {
       actionItems?: { text: string; done: boolean }[];
       risks?: string[];
       questions?: string[];
+      stillOpen?: string[];
       transcript?: string;
       version?: string;
     },

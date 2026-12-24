@@ -415,3 +415,17 @@ fn audio_can_be_deleted_and_the_transcript_stays() {
         assert!(matches!(meetings.delete(id), Err(Error::Missing(_))), "{id}");
     }
 }
+
+#[test]
+fn a_long_agenda_point_does_not_stop_a_recording_or_the_details_typed_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let meetings = open(dir.path());
+    let long = "word ".repeat(60);
+    let options = Options { agenda: vec![long.clone()], consent: true, ..Options::default() };
+    let id = meetings.start(options).unwrap().id;
+    let details = voice::Details { title: Some("Harbour".into()), agenda: Some(vec![long.clone()]), ..Default::default() };
+    assert_eq!(meetings.describe(&id, details).unwrap().title, "Harbour");
+    let endless = voice::Details { agenda: Some(vec!["x".repeat(501)]), ..Default::default() };
+    let why = meetings.describe(&id, endless).unwrap_err().to_string();
+    assert!(why.contains("agenda"), "{why}");
+}

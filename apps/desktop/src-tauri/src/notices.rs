@@ -8,6 +8,7 @@ use crate::tray::tell;
 fn opened(app: &AppHandle, id: String) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || match crate::company::window_of(&id) {
+        _ if id == crate::calls::NOTICE => crate::calls::chosen(&handle),
         Some(window) => crate::company::show(&handle, window),
         None => tell(&handle, Signal::Show { id }),
     });

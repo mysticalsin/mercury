@@ -268,7 +268,7 @@ static THEY_PROMISE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Who says they will do something in `line`: `me`, `us`, or a name.
-fn promised(line: &str) -> Option<String> {
+pub(crate) fn promised(line: &str) -> Option<String> {
     if let Some(found) = I_PROMISE.find(line) {
         let first = fold(found.as_str());
         return Some(if first.starts_with("we") || first.starts_with("nous") { "us" } else { "me" }.into());

@@ -22,7 +22,7 @@ const title=item=>item.kind==='roomTask'||item.kind==='todo'?item.title:item.kin
 export function desk() {
   const p=s.ws?.personal
   if(!p)return {dock:null,notch:false,notchKey:null,askKey:null,recordKey:null,captureKey:null,askBeforeQuitting:true,badge:0,waiting:[],working:[],paused:false,
-    notchShown:false,glass:false,icon:'',dockDisplay:'',notchDisplay:'',notchEvery:false}
+    notchShown:false,glass:false,icon:'',dockDisplay:'',notchDisplay:'',notchEvery:false,noticeCalls:false}
   const hidden=p.discreet||s.presenting?.mirrored
   const list=items=>items.map(item=>({id:item.id,title:hidden?'Details are hidden':title(item).replace(/\s+/g,' ').slice(0,120)}))
   const needs=waiting()
@@ -36,7 +36,7 @@ export function desk() {
       ...reading()?[{id:'findagents',title:discoveryStatus()}]:[],
       ...codingReading()?[{id:'codingchats',title:codingStatus()}]:[]],
     paused:paused(),notchShown:!!p.notch,glass:p.glass!==false&&p.look!=='Light',icon:p.icon||'',
-    dockDisplay:p.dockDisplay||'',notchDisplay:p.notchDisplay||'',notchEvery:!!p.notchEvery
+    dockDisplay:p.dockDisplay||'',notchDisplay:p.notchDisplay||'',notchEvery:!!p.notchEvery,noticeCalls:!!p.noticeCalls
   }
 }
 let told='',sending

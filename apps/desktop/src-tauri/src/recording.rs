@@ -89,6 +89,15 @@ pub fn tape(app: &AppHandle) -> Tape {
     }
 }
 
+/// Asks whether to record, and never stops a recording.
+pub fn offer(app: &AppHandle) {
+    if let Some(recorder) = recorder(app)
+        && recorder.status().meeting.is_none()
+    {
+        ask(app, recorder);
+    }
+}
+
 /// One press: `toggle`, `stop`, `pause` or `resume`. A start asks about consent first.
 pub fn act(app: &AppHandle, what: &str) {
     let Some(recorder) = recorder(app) else { return };

@@ -36,6 +36,10 @@ const host={
   openSchedule:id=>fire('schedule',id),
   handOver:({name,prompt,timing},done)=>scheduleEditor({name,prompt,timing,finish:done}),
   go:route=>navigate('mind/'+route),
+  meeting:(op,data)=>action('meeting.'+op,data,{reload:['followup','share','unshare','link'].includes(op)}),
+  openThread:(agent,thread)=>navigate('agents/'+agent+'/'+thread),
+  openRecord:id=>navigate('brain/records/'+id),
+  openKnowledge:source=>fire('knowledge',source),
   open(id) {
     s.sub=id?'open:'+encodeURIComponent(id):''
     history.replaceState(null,'','#mind/'+view()+(s.sub&&'/'+s.sub))

@@ -102,6 +102,7 @@ const PERSONAL: Fields = &[
     ("transient", Flag, B(true)),
     ("setup", Flag, B(false)),
     ("quitWarning", Flag, B(true)),
+    ("noticeCalls", Flag, B(false)),
     ("glass", Flag, B(true)),
     ("askShortcut", Flag, B(true)),
     ("askKey", Key, S("Meta+Shift+Space")),

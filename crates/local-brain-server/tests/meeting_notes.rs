@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use common::{SPEECH, eventually, tone};
 use guard::policy::{Policy, set_for_test};
 use local_brain_server::{AppState, build_router};
@@ -252,4 +254,49 @@ async fn a_window_starts_and_stops_the_recording_mercury_makes_itself() {
     assert_eq!(server.call("POST", "voice/recorder/shout", "").await.0, 404);
     let plain = server.http.post(format!("{}/api/voice/recorder/start", server.base)).body("{}").send().await.unwrap();
     assert_eq!(plain.status().as_u16(), 403, "a page elsewhere cannot start one");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn points_left_open_are_questions_and_an_invited_person_is_neither_attendee_nor_speaker() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = serve(dir.path().into()).await;
+    let invite = workspace_core::SourceText {
+        title: "Weekly".into(),
+        folder: "In".into(),
+        body: format!("**Starts:** {}  \n**With:** Claire Dubois  \n", chrono::Utc::now().format("%Y-%m-%d")),
+        tags: vec![],
+        category: "calendar",
+        created: None,
+        updated: None,
+    };
+    workspace_core::save_account_items(&server.vault.read().unwrap(), "google_calendar", "Calendar", vec![("1".into(), "1".into(), invite)], &[]).unwrap();
+    let (status, coming) = server.call("GET", "meetings/upcoming", "").await;
+    assert_eq!((status, &coming["events"][0]["invited"]), (200, &json!(["Claire Dubois"])), "{coming}");
+
+    let options = Options { title: "Weekly".into(), agenda: vec!["Budget".into(), " ".into()], consent: true, ..Options::default() };
+    let id = server.record(options);
+    server.voice.meetings.stop(&id).unwrap();
+    eventually("the note", || !server.notes().is_empty() && server.recordings() == 0);
+    let note = server.notes().remove(0);
+    assert_eq!(note.questions, ["Budget"]);
+    assert!(!note.attendees.iter().any(|a| a.contains("Claire")), "{:?}", note.attendees);
+    let spoken = server.vault.read().unwrap().spoken(&note.id).unwrap();
+    assert!(!spoken.meta.speakers.values().any(|who| who.contains("Claire")), "{:?}", spoken.meta.speakers);
+
+    let file = |format: &str, transcript: bool| format!("meetings/{}/export?format={format}&transcript={transcript}", note.id);
+    let decoded = |answer: &Value| STANDARD.decode(answer["data"].as_str().unwrap()).unwrap();
+    let (status, plain) = server.call("GET", &file("md", false), "").await;
+    let words = String::from_utf8(decoded(&plain)).unwrap();
+    assert!(status == 200 && words.starts_with("# Weekly") && words.contains("- Budget") && !words.contains("## Transcript"), "{words}");
+    assert!(plain["name"].as_str().unwrap().ends_with("Weekly.md"));
+    let (_, full) = server.call("GET", &file("md", true), "").await;
+    assert!(String::from_utf8(decoded(&full)).unwrap().contains("## Transcript"));
+    for (format, start) in [("docx", &b"PK"[..]), ("pdf", &b"%PDF"[..])] {
+        let (status, made) = server.call("GET", &file(format, false), "").await;
+        assert!(status == 200 && decoded(&made).starts_with(start), "{format}: {status}");
+    }
+    assert_ne!(server.call("GET", &file("exe", false), "").await.0, 200);
+    // No model is chosen, so there is nobody to word a brief with.
+    let (status, answer) = server.call("POST", "meetings/brief-words", json!({"title": "Weekly", "lines": ["x"]}).to_string()).await;
+    assert!(status != 200 && answer.to_string().contains("Choose a model"), "{status} {answer}");
 }

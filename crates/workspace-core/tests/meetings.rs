@@ -1,6 +1,7 @@
 //! Transcripts of other tools, what the fixed rules find in them, and the file beside a meeting note.
 
-use workspace_core::{CreateMeetingInput, MeetingEdit, MeetingRecord, WorkspaceVault};
+use workspace_core::meetings::words;
+use workspace_core::{CreateMeetingInput, MeetingEdit, MeetingRecord, SourceText, WorkspaceVault, brief, save_account_items};
 
 fn vault() -> (tempfile::TempDir, WorkspaceVault) {
     let dir = tempfile::tempdir().unwrap();
@@ -162,4 +163,115 @@ fn words_taken_out_of_a_transcript_with_its_times_leave_the_file_beside_it() {
         assert!(!beside.contains(gone), "{gone}: {beside}");
     }
     assert!(beside.contains("Nothing more to say."), "{beside}");
+}
+
+fn with(vault: &WorkspaceVault, title: &str, date: &str, people: &[&str]) -> MeetingRecord {
+    let input = serde_json::json!({ "title": title, "date": date, "attendees": people, "transcript": "Decision: Go." });
+    vault.create_meeting(serde_json::from_value::<CreateMeetingInput>(input).unwrap()).unwrap()
+}
+
+fn source(title: &str, category: &'static str, body: &str) -> SourceText {
+    SourceText { title: title.into(), folder: "In".into(), body: body.into(), tags: vec![], category, created: None, updated: None }
+}
+
+fn copy(vault: &WorkspaceVault, app: &str, items: Vec<SourceText>) {
+    let items = items.into_iter().enumerate().map(|(i, text)| (format!("{app}/{i}"), "1".into(), text)).collect();
+    save_account_items(vault, app, app, items, &[]).unwrap();
+}
+
+/// 2026-12-24 12:00 UTC.
+const NOW: i64 = 1_798_113_600_000;
+const HOUR: i64 = 3_600_000;
+
+#[test]
+fn events_of_connected_calendars_come_up_in_order_and_without_one_nothing_does() {
+    let (_dir, vault) = vault();
+    let none = brief::upcoming(&vault, false, NOW);
+    assert!(none.events.is_empty() && !none.mac && none.problem.is_empty());
+
+    let event = |title: &str, starts: &str| source(title, "calendar", &format!("**Starts:** {starts}  \n**With:** Claire Dubois <claire@acme.example>, bo@acme.example  \n\nAgenda."));
+    copy(&vault, "google_calendar", vec![
+        event("Later", "2026-12-26 09:00 (UTC+01:00)"),
+        event("Soon", "2026-12-24 14:00 (UTC+01:00)"),
+        event("Over", "2026-12-24 09:00 (UTC+00:00)"),
+        event("Next month", "2027-02-01 09:00 (UTC+00:00)"),
+        event("Today, all day", "2026-12-24"),
+    ]);
+    copy(&vault, "calendar_file", vec![source("From a file", "event", "Starts: 2026-12-24 15:00 UTC\nPeople: Omar Reef")]);
+    // A note of the person's own that begins with the same words is not an event.
+    copy(&vault, "files", vec![source("Mine", "note", "Starts: 2026-12-24 16:00 UTC")]);
+
+    let events = brief::upcoming(&vault, false, NOW).events;
+    let titles: Vec<&str> = events.iter().map(|e| e.title.as_str()).collect();
+    assert_eq!(titles, ["Today, all day", "Soon", "From a file", "Later"]);
+    let soon = &events[1];
+    assert_eq!((soon.start, soon.from.as_str()), (NOW + HOUR, "Google Calendar"));
+    assert_eq!(soon.invited, ["Claire Dubois", "bo@acme.example"]);
+}
+
+#[test]
+fn earlier_meetings_and_notes_are_found_by_series_and_people() {
+    let (_dir, vault) = vault();
+    with(&vault, "Harbour works review 3", "2026-12-01", &[]);
+    with(&vault, "Catch up", "2026-12-08", &["Claire Dubois"]);
+    with(&vault, "Budget", "2026-12-15", &["Claire Marsh"]);
+    copy(&vault, "files", vec![
+        source("Claire", "note", "Claire Dubois likes short agendas."),
+        source("Another Claire", "note", "Claire said hello."),
+        source("Invite", "calendar", "**Starts:** 2026-12-24  \n**With:** Claire Dubois"),
+    ]);
+
+    // No invitation: the title alone finds the series.
+    let found = brief::earlier(&vault, "Harbour works review", &[]);
+    assert_eq!(found.iter().map(|m| (m.title.as_str(), m.why)).collect::<Vec<_>>(), [("Harbour works review 3", "series")]);
+    let found = brief::earlier(&vault, "", &["Claire Dubois <claire@acme.example>".into()]);
+    assert_eq!(found.iter().map(|m| (m.title.as_str(), m.why)).collect::<Vec<_>>(), [("Catch up", "people")]);
+    // A first name may be either of them.
+    assert_eq!(brief::earlier(&vault, "", &["Claire".into()]).len(), 2);
+
+    let notes = brief::related_notes(&vault, "", &["Claire Dubois".into()]);
+    assert_eq!(notes.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["Claire"]);
+    assert!(brief::related_notes(&vault, "Sync", &["Claire".into()]).is_empty());
+}
+
+#[test]
+fn a_locked_note_is_in_no_brief() {
+    let (_dir, vault) = vault();
+    copy(&vault, "files", vec![source("Pay of Claire", "note", "Claire Dubois asks for more.")]);
+    let note = vault.load_notes().remove(0);
+    let people = ["Claire Dubois".to_string()];
+    assert_eq!(brief::related_notes(&vault, "", &people).len(), 1);
+    vault.lock_note(&note.id, "a long passphrase").unwrap();
+    assert!(brief::related_notes(&vault, "", &people).is_empty());
+}
+
+#[test]
+fn a_meeting_goes_out_in_the_chosen_parts_and_without_the_transcript() {
+    let (_dir, vault) = vault();
+    let meeting = add(&vault, "2026-12-24", "Sam: Quietly, the harbour.\nDecision: Dredge in May.\nAction: @sam will send the plan by Friday.");
+    let usual = words::document(&meeting, &words::USUAL, true);
+    assert!(usual.starts_with("# Sync\n\n2026-12-24\n\n## Summary"), "{usual}");
+    assert!(usual.contains("## Decisions\n\n- Dredge in May.") && usual.contains("## Actions\n\n- "), "{usual}");
+    assert!(!usual.contains("Transcript") && !usual.contains("Open questions"), "{usual}");
+    let only = words::text_of(&meeting, &[words::Part::Transcript], false);
+    assert!(only.starts_with("Transcript\n\n") && only.contains("Quietly"), "{only}");
+}
+
+#[test]
+fn a_point_left_open_stays_when_a_models_minutes_are_accepted_unless_the_person_took_it_off() {
+    let (_dir, vault) = vault();
+    let meeting = add(&vault, "2026-12-24", "Sam: Quietly, the harbour.");
+    let edit: MeetingEdit = serde_json::from_value(serde_json::json!({ "stillOpen": ["Budget", "budget"] })).unwrap();
+    let meeting = vault.update_meeting(&meeting.id, edit).unwrap();
+    assert_eq!(meeting.questions, ["Budget"]);
+    let accept = |meeting: &MeetingRecord| {
+        vault.set_minutes_draft(&meeting.id, Some(Default::default())).unwrap();
+        let sheet = serde_json::json!({ "questions": [{ "text": "Who pays?" }], "version": meeting.version });
+        vault.accept_minutes(&meeting.id, &serde_json::from_value(sheet).unwrap()).unwrap().0
+    };
+    let accepted = accept(&meeting);
+    assert_eq!(accepted.questions, ["Who pays?", "Budget"]);
+    let edit = MeetingEdit { questions: Some(vec!["Who pays?".into()]), ..Default::default() };
+    let without = vault.update_meeting(&meeting.id, edit).unwrap();
+    assert_eq!(accept(&without).questions, ["Who pays?"]);
 }

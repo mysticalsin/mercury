@@ -254,6 +254,10 @@ pub const RULES: &[Rule] = &[
     done("/api/meetings/{id}"),
     done("/api/meetings/{id}/actions-to-tasks"),
     done("/api/meetings/words"),
+    shown("/api/meetings/upcoming"),
+    done("/api/meetings/brief-words"),
+    // A download that carries a meeting away.
+    shown("/api/meetings/{id}/export").fresh_read(),
     // A recording is on the computer that made it.
     never("/api/meetings/from-recording/{id}"),
     member("/api/meetings/{id}/minutes"),
