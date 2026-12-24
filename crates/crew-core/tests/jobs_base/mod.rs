@@ -282,6 +282,19 @@ impl Crew {
         self.store.view(&self.wid, OWNER, |ctx| ctx.all(kind)).unwrap()
     }
 
+    /// Every record of a kind in the workspace, whoever it belongs to.
+    pub fn items_of_everyone(&self, kind: &str) -> Vec<Entry> {
+        let sql = "SELECT id,owner FROM entries WHERE workspace=? AND kind=? ORDER BY rowid";
+        let found = self.store.write(|db| {
+            let rows = db.prepare(sql)?
+                .query_map([&self.wid, kind], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        });
+        let load = |(id, owner): (String, String)| self.store.view(&self.wid, &owner, |ctx| ctx.find(&id)).unwrap();
+        found.unwrap().into_iter().map(load).collect()
+    }
+
     /// Change stored fields as their owner and bump the version, like any edit would.
     pub fn change(&self, item: &Entry, fields: Value) -> Entry {
         let edit = |ctx: &Ctx| {

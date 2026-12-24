@@ -492,15 +492,20 @@ const ABOUT: &str = "Put an email on a card for the person. They read it, may ch
     the app gave it in reply_to, and in account the mail app you read it in. To reply to all, list everybody in to and cc. To write a new version of a card that \
     waits, start from the words on it and give its id in replaces.";
 
-/// Only in the person's own chat with this agent.
-fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
+/// Whether this run is the person's own chat with their own agent: no room, page or hand over.
+pub(crate) fn own_chat(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<bool> {
     let elsewhere = ["room", "delegatedBy", "parentJob", "pageTarget"].iter().any(|key| job.has(key));
     let own = agent.owner == ctx.actor && job.owner == ctx.actor && job.scope == "private" && !elsewhere;
-    if !own || !agent.contains("tools", "Drafts") {
-        return Ok(vec![]);
+    if !own {
+        return Ok(false);
     }
     let chat = ctx.own(job.text("thread"), "thread")?;
-    if chat.text("type") == "page" || chat.text("target") != agent.id {
+    Ok(chat.text("type") != "page" && chat.text("target") == agent.id)
+}
+
+/// Only in the person's own chat with this agent.
+fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
+    if !agent.contains("tools", "Drafts") || !own_chat(ctx, agent, job)? {
         return Ok(vec![]);
     }
     let list = json!({"type": "array", "items": {"type": "string"}});
@@ -553,39 +558,45 @@ fn written(input: &Value, old: Option<&Entry>, accounts: &[mail_send::Mailbox]) 
 
 async fn write(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     ctx.edit(move |ctx, job, scope| {
-        let waits = |card: &Entry| {
-            card.kind == "job" && card.text("status") == "waiting" && card.text("wait") == "draft"
-        };
-        let named = input["replaces"].as_str().map(str::trim).unwrap_or("");
-        let mut old = if named.is_empty() {
-            // The same subject to the same people is a new version of that mail.
-            let to = addresses(&input["to"]);
-            let subject = input["subject"].as_str().unwrap_or("").trim();
-            cards(ctx, job, &scope.agent.id)?.into_iter().rev().find(|card| {
-                let spec = card.get("proposal");
-                waits(card) && spec["name"] == subject && spec["to"] == Value::Array(to.clone())
-            })
-        } else {
-            let card = ctx.load(named)?.filter(|card| {
-                waits(card) && card.text("thread") == job.text("thread") && card.text("agent") == scope.agent.id
-            });
-            Some(card.ok_or_else(|| Error::new(422, "No card with this id waits in this chat."))?)
-        };
-        if let Some(old) = &old {
-            mail_send::held(old)?;
-        }
-        let m = written(&input, old.as_ref(), &mail_send::accounts(ctx))?;
-        let mut new = begin(ctx, job.text("thread"), &m, "")?;
-        inherit(job, &mut new);
-        by_agent(&mut new);
-        match &mut old {
-            Some(old) => supersede(ctx, old, &mut new)?,
-            None => ctx.save(&mut new)?,
-        }
+        let new = card(ctx, job, &scope.agent.id, &input)?;
         let text = format!("The mail waits on a card (id {}) for the person. It is not sent.", new.id);
         Ok(ToolOutput { text, ..ToolOutput::default() })
     })
     .await
+}
+
+/// Puts what a model wrote on a mail card, or on a new version of one that waits.
+pub(crate) fn card(ctx: &Ctx, job: &mut Entry, agent: &str, input: &Value) -> Result<Entry> {
+    let waits = |card: &Entry| {
+        card.kind == "job" && card.text("status") == "waiting" && card.text("wait") == "draft"
+    };
+    let named = input["replaces"].as_str().map(str::trim).unwrap_or("");
+    let mut old = if named.is_empty() {
+        // The same subject to the same people is a new version of that mail.
+        let to = addresses(&input["to"]);
+        let subject = input["subject"].as_str().unwrap_or("").trim();
+        cards(ctx, job, agent)?.into_iter().rev().find(|card| {
+            let spec = card.get("proposal");
+            waits(card) && spec["name"] == subject && spec["to"] == Value::Array(to.clone())
+        })
+    } else {
+        let card = ctx.load(named)?.filter(|card| {
+            waits(card) && card.text("thread") == job.text("thread") && card.text("agent") == agent
+        });
+        Some(card.ok_or_else(|| Error::new(422, "No card with this id waits in this chat."))?)
+    };
+    if let Some(old) = &old {
+        mail_send::held(old)?;
+    }
+    let m = written(input, old.as_ref(), &mail_send::accounts(ctx))?;
+    let mut new = begin(ctx, job.text("thread"), &m, "")?;
+    inherit(job, &mut new);
+    by_agent(&mut new);
+    match &mut old {
+        Some(old) => supersede(ctx, old, &mut new)?,
+        None => ctx.save(&mut new)?,
+    }
+    Ok(new)
 }
 
 /// The newest mail cards of this chat, oldest first.

@@ -442,6 +442,7 @@ fn retry(ctx: &Ctx, data: Value) -> Result<Value> {
     valid(!job.has("parentJob"), "Retry the whole workflow from the lead’s receipt.")?;
     valid(!job.has("planJob"), "This was one task of a plan. Ask the lead again.")?;
     valid(!job.has("boardRun"), "This was the work on a card. Send the card back on the board.")?;
+    valid(!job.has("opinionOn"), "This was a view on a decision. Ask again from its card.")?;
     valid(!job.has("unconfirmed"), "Check the destination. This attempt cannot be retried.")?;
     valid(matches!(job.text("status"), "denied" | "cancelled" | "failed"), "Only unsuccessful runs can be retried.")?;
     // A retry sends the same words and files again, and another vault has its own privacy setting.

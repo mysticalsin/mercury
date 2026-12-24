@@ -30,7 +30,7 @@ const KINDS: [(&str, &str); 5] = [
     ("publishing", "publishing"),
 ];
 /// An agent never goes ahead with these: paying asks at every level, and what is published is seen at once.
-const PEOPLE_ONLY: [&str; 3] = ["refund", "payment", "publishing"];
+pub(crate) const PEOPLE_ONLY: [&str; 3] = ["refund", "payment", "publishing"];
 
 fn plural(kind: &str) -> &str {
     KINDS.iter().find(|known| known.0 == kind).map_or(kind, |known| known.1)
@@ -157,7 +157,10 @@ pub(crate) fn note(job: &mut Entry, tool: &Tool, input: &Value) {
         job.remove("ruled");
         return;
     }
-    let found: Vec<Value> = found.iter().map(|r| json!({"of": r.kind, "figure": r.figure, "unit": r.unit})).collect();
+    // Whether a rule alone could ever let the agent make this call: not where every level asks anyway.
+    let alone = tool.spec.risk == Risk::Write && !approval::effect(&tool.spec.name, input).always_asks();
+    let found: Vec<Value> =
+        found.iter().map(|r| json!({"of": r.kind, "figure": r.figure, "unit": r.unit, "alone": alone})).collect();
     job.set("ruled", found);
 }
 
@@ -331,6 +334,15 @@ pub(crate) fn given_away(ctx: &Ctx, job: &Entry) -> Result<bool> {
     Ok(matches!(waiting(ctx, job)?, Some(Goes::To { person, .. }) if person != job.owner))
 }
 
+/// Whether the waiting call of this run is this person's to weigh: their own run, or one a rule
+/// gives them.
+pub(crate) fn concerns(ctx: &Ctx, job: &Entry) -> Result<bool> {
+    let waits = job.text("status") == "waiting" && job.text("wait") == "approval" && job.has("ruled");
+    Ok(waits
+        && (job.owner == ctx.actor
+            || matches!(waiting(ctx, job)?, Some(Goes::To { ref person, .. }) if *person == ctx.actor)))
+}
+
 // ---- The card of the person who decides ----
 
 /// Runs of other people that wait for this person, as cards of their own. Computed, so a card is
@@ -386,7 +398,8 @@ fn notices(ctx: &Ctx, _: &[Entry]) -> Result<Vec<Entry>> {
             scope: "private".into(),
             created: job.created,
             updated: job.updated,
-            version: 1,
+            // What was put off until tomorrow comes back at once when the run asks something new.
+            version: job.version,
             data: data.as_object().cloned().unwrap_or_default(),
         });
     }

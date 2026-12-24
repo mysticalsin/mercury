@@ -12,6 +12,7 @@ import {showThread} from './panes.js'
 import {requestCard} from './decisions.js'
 import {repeatable,everyProgress,threadLines} from './for-every.js'
 import {mailDone,mailHeld} from './mail-card.js'
+import {screenCard} from './screen-card.js'
 import {outcomeLines,heldLine,hasStanding} from './appcall.js'
 import {tray} from './tray.js'
 import {waitingToGo,commandCards} from './computer.js'
@@ -260,6 +261,7 @@ function runCard(j,kind) {
     ${browseProgress(j)}
     ${waitingToGo(j)}${commandCards(j)}
     ${j.status==='waiting'?(asleep(j)?sleepCard(j):requestCard(j)):''}
+    ${screenCard(j)}
     ${j.blocked?stopCard(j):response}
     ${failed&&!j.blocked&&mine(j)?connectButton():''}
     ${outcomeLines(j)}
@@ -275,7 +277,7 @@ function runCard(j,kind) {
       ${canReply&&repeatable(j)?button('Do this for every…','every-begin',j.id,'quiet'):''}
       ${j.status==='completed' && canReply && !j.todo && !j.inboxReport && !j.roomRequest && !j.roomLink && !j.toolCall && !j.pageTarget && !j.folderTarget && !['remember','email','correct','forget'].includes(j.proposal?.tool)?button('Hand off','handoff',j.id,'quiet'):''}
       ${j.status==='waiting' && !asleep(j) && mine(j) && !mailHeld(j)?button('Stop','stop',j.id,'quiet'):''}
-      ${!j.blocked && !deferred(j) && !j.unconfirmed && !j.replacedBy && j.delivery?.state!=='unsure' && invoiceCanRetry(j) && !j.batch?.some(i=>i.job) && ['failed','denied','cancelled'].includes(j.status) && mine(j)?
+      ${!j.blocked && !deferred(j) && !j.unconfirmed && !j.replacedBy && !j.opinionOn && j.delivery?.state!=='unsure' && invoiceCanRetry(j) && !j.batch?.some(i=>i.job) && ['failed','denied','cancelled'].includes(j.status) && mine(j)?
         (j.toolCall&&get(j.toolCall.id)?.version!==j.toolCall.version?button('Review connections','go','settings/connections','quiet'):
           button(icon('RefreshCw',13)+' Retry','retry-job',j.id,'btn')):''}
       ${j.replacedBy && get(j.replacedBy)?button(j.invoiceRequest&&get(j.replacedBy).invoiceReport?'Latest invoice review':'Replacement request','job',j.replacedBy,'btn'):''}

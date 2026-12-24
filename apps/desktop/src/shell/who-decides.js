@@ -1,7 +1,8 @@
 // Settings, Who decides: the short rules, when somebody is away, and the card of a colleague's run
 // that a rule gives to this person.
-import {s,action,get,all,agents,who} from './state.js'
-import {on,h,button,dialog,field,footer,select,date,clock,toast,confirmAction,dismiss} from './ui.js'
+import {s,action,get,all,agents,who,afterDraw} from './state.js'
+import {weighed} from './weigh-card.js'
+import {$,on,h,button,dialog,field,footer,select,date,clock,toast,confirmAction,dismiss} from './ui.js'
 import {block,setting,open} from './settings-ui.js'
 import {proposed} from './appcall.js'
 
@@ -77,6 +78,7 @@ export function decisionCard(d){
     ${d.hidden?'<p role="status">What would be sent comes from notes that are hidden from you, so you can only say no.</p>':laid}
     ${d.note?`<small>${h(d.note)}</small>`:''}
     ${d.secret?'<p role="status">Something here looks like a secret. It is hidden, and this request can only be declined.</p>':''}
+    ${weighed(d,true)}
     ${(d.pieces||[]).map(p=>`<details><summary>${h(p.name)}</summary><pre dir="auto">${h(p.text)}</pre></details>`).join('')}
     <div class="flex end wrap">${button('No','decide-no',d.id,'quiet')}
       ${yes?button(h(d.verb||'Allow once'),'decide-yes',d.id,'primary'):''}</div>
@@ -84,6 +86,14 @@ export function decisionCard(d){
 }
 // The card that was read, so that a newer one is never answered in its place.
 let shown
+// What others say arrives while the card is open. The request itself is never swapped under the reader.
+afterDraw(()=>{
+  const card=$('#dialog[open] [data-decided]'),latest=card&&get(card.dataset.decided)
+  if(!latest||latest.id!==shown?.id||latest.jobVersion!==shown.jobVersion)return
+  if(JSON.stringify(latest.weigh)===JSON.stringify(shown.weigh))return
+  shown=latest
+  card.outerHTML=decisionCard(latest)
+})
 on('decision',id=>{
   shown=get(id)
   if(!shown)return toast('This no longer waits for you.')
