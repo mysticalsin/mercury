@@ -869,8 +869,13 @@ enum Change {
 /// read now.
 fn save(vault: &WorkspaceVault, app: &str, reference: &str, text: Text, copy: Option<&NoteItem>, away: bool) -> std::result::Result<Change, FormatError> {
     let title = text.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    // What the person asked to forget does not come back with a copy.
+    let forgotten = vault.forgotten();
+    if forgotten.found_in(&title) {
+        return Ok(Change::None);
+    }
     // As it is stored, without credentials.
-    let body = scrub_secrets(&text.body).redacted_text;
+    let body = scrub_secrets(&forgotten.strip(&text.body)).redacted_text;
     let mark = copy_mark(&body, &title);
     let mut edit = NoteEdit { title: Some(title.clone()), body: Some(body), source_title: Some(title), created: text.created, updated: text.updated, ..Default::default() };
     let Some(note) = copy else {

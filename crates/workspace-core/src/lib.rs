@@ -9,6 +9,7 @@ pub mod crypto;
 pub mod defense;
 pub mod embed;
 pub mod files;
+pub mod forget;
 pub mod format;
 pub mod gateway;
 pub mod genui;
@@ -54,6 +55,7 @@ pub use defense::{
     scan_prompt_threats, scrub_secrets,
 };
 pub use files::Problem;
+pub use forget::{Mark, Marks, Place, Term};
 pub use format::{
     FormatError, NoteAttachment, NoteItem, OrbItem, OrbRunItem, OrbToolCall, SkillItem, TaskItem, WorkspaceManifest,
     atomic_write, write_private, fm_bool, fm_str, fm_str_list, render_note_markdown, render_orb_markdown, render_orb_run_markdown,
