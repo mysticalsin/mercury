@@ -163,7 +163,9 @@ fn styles() -> String {
 /// A name a sheet may have, and no other sheet in this file has.
 fn sheet_name(wanted: &str, taken: &[String]) -> String {
     let clean: String = wanted.chars().map(|c| if "[]:*?/\\".contains(c) || c.is_control() { ' ' } else { c }).collect();
-    let clean: String = clean.trim().trim_matches('\'').chars().take(27).collect();
+    let clean: String = clean.trim().chars().take(27).collect();
+    // A name may not start or end with an apostrophe, also after it was cut.
+    let clean = clean.trim().trim_matches('\'');
     let base = if clean.trim().is_empty() || clean.eq_ignore_ascii_case("history") { "Sheet".to_string() } else { clean.trim().into() };
     let free = |name: &String| !taken.iter().any(|known| known.to_lowercase() == name.to_lowercase());
     let numbered = (2..).map(|n| format!("{base} {n}"));

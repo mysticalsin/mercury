@@ -41,6 +41,16 @@ pub(crate) fn tool() -> Tool {
     tool
 }
 
+/// The title without the file ending, where one was typed with it.
+fn heading(mut title: String, ending: &str) -> String {
+    let at = title.len().saturating_sub(ending.len() + 1);
+    let typed = title.get(at..).is_some_and(|end| end.eq_ignore_ascii_case(&format!(".{ending}")));
+    if at > 0 && typed {
+        title.truncate(at);
+    }
+    title
+}
+
 /// The title as a file name with this ending.
 fn file_name(title: &str, ending: &str) -> String {
     let clean: String = title.chars().map(|c| if matches!(c, '/' | '\\' | ':') || c.is_control() { ' ' } else { c }).collect();
@@ -49,7 +59,6 @@ fn file_name(title: &str, ending: &str) -> String {
     let suffix = format!(".{ending}");
     match clean {
         "" => format!("Document{suffix}"),
-        name if name.to_lowercase().ends_with(&suffix) => name.into(),
         name => format!("{name}{suffix}"),
     }
 }
@@ -114,11 +123,19 @@ async fn run(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     valid(!title.is_empty() && title.chars().count() <= 200, "Give a title of up to 200 characters.")?;
     valid(!content.is_empty(), "content must be a text and not empty.")?;
     valid(content.chars().count() <= MOST, "Use a shorter document for this action.")?;
+    let ending = match kind.as_str() {
+        "word" => "docx",
+        "spreadsheet" => "xlsx",
+        "slides" => "pptx",
+        "pdf" => "pdf",
+        _ => return Err(Error::new(422, "kind must be word, spreadsheet, slides or pdf.")),
+    };
+    let title = heading(title, ending);
     ctx.edit(move |ctx, job, scope| {
         let mut left_out = vec![];
-        let (ending, data, made) = match kind.as_str() {
-            "word" => ("docx", word::rich(&title, &markdown::blocks(&content))?, String::new()),
-            "pdf" => ("pdf", super::pdf(&title, &markdown::plain(&markdown::blocks(&content)))?, String::new()),
+        let (data, made) = match kind.as_str() {
+            "word" => (word::rich(&title, &markdown::blocks(&content))?, String::new()),
+            "pdf" => (super::pdf(&title, &markdown::plain(&markdown::blocks(&content)))?, String::new()),
             "spreadsheet" => {
                 let (data, words) = workbook(&sheets(&title, &content))?;
                 if words > 0 {
@@ -127,7 +144,7 @@ async fn run(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
                          They are in the file as text."
                     ));
                 }
-                ("xlsx", data, String::new())
+                (data, String::new())
             }
             "slides" => {
                 let mut used = job.get("evidence").as_object().cloned().unwrap_or_default();
@@ -149,8 +166,9 @@ async fn run(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
                 }
                 job.set("evidence", used);
                 ctx.save(job)?;
-                ("pptx", data, format!(" It has {count} slide(s)."))
+                (data, format!(" It has {count} slide(s)."))
             }
+            // Every other kind was refused above.
             _ => return Err(Error::new(422, "kind must be word, spreadsheet, slides or pdf.")),
         };
         let name = file_name(&title, ending);

@@ -233,6 +233,15 @@ fn a_word_file_is_private_readable_and_shown_in_the_reply() {
 }
 
 #[test]
+fn an_ending_typed_in_the_title_is_not_the_heading() {
+    let c = crew();
+    let (file, data) = made(&c, "word", "Bird report.DOCX", "Grey.");
+    assert_eq!(file.text("name"), "Bird report.docx");
+    let view = office::preview(&data, "docx", 0, false).unwrap();
+    assert_eq!(view["blocks"][0], json!(["h2", "Bird report"]));
+}
+
+#[test]
 fn a_spreadsheet_keeps_numbers_dates_and_only_safe_formulas() {
     let c = crew();
     let content = "## Sales\n\n| Day | Amount | Note |\n|---|---|---|\n| 2026-03-01 | 1200.5 | 007 |\n\
@@ -268,6 +277,17 @@ fn a_spreadsheet_is_also_made_from_csv() {
     let view = office::preview(&data, "xlsx", 0, false).unwrap();
     assert_eq!(view["rows"], json!([[1, ["name", "count"]], [2, ["Grey, heron", "4"]]]));
     sound(&data);
+}
+
+#[test]
+fn sheet_names_are_ones_a_spreadsheet_accepts() {
+    let c = crew();
+    // Cut to 27 characters, this heading would end in an apostrophe.
+    let content = "## abcdefghijklmnopqrstuvwxyz'yz\n\n| a |\n|---|\n| 1 |\n\n## history\n\n| a |\n|---|\n| 2 |\n";
+    let (_, data) = made(&c, "spreadsheet", "Names", content);
+    let workbook = text(&sound(&data), "xl/workbook.xml");
+    let names: Vec<&str> = workbook.split("<sheet name=\"").skip(1).map(|rest| rest.split('"').next().unwrap()).collect();
+    assert_eq!(names, ["abcdefghijklmnopqrstuvwxyz", "Sheet"]);
 }
 
 fn png() -> Vec<u8> {
