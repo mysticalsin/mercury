@@ -273,7 +273,7 @@ fn a_locked_note_travels_closed_and_leaves_nothing_open_behind() {
         assert!(report.skipped.is_empty(), "{report:?}");
     }
     for vault in [&s.1, &b.1] {
-        for (path, content) in files(vault, "Work").into_iter().chain(files(vault, "Attachments")).chain(files(vault, ".rain/versions")) {
+        for (path, content) in files(vault, "Work").into_iter().chain(files(vault, "Attachments")).chain(files(vault, ".rain/versions")).chain(files(vault, ".rain/trash")) {
             let content = String::from_utf8_lossy(&content);
             assert!(!content.contains("mulberry") && !content.contains("kumquat") && !content.contains("Harbour"), "{}", path.display());
         }
@@ -281,6 +281,66 @@ fn a_locked_note_travels_closed_and_leaves_nothing_open_behind() {
     let locked = b.1.load_notes().into_iter().find(|n| n.locked).unwrap();
     let opened = b.1.unlock_note(&locked.id, PASS, false).unwrap();
     assert_eq!(opened.body.trim(), "mulberry");
+}
+
+/// A note that has no id of its own, as an Obsidian user writes them, is locked under a new one.
+#[test]
+fn a_lock_that_gives_a_note_a_new_id_leaves_nothing_open_in_a_trash_either() {
+    let [a, b, s] = &mut three(&[("Work/Harbour.md", "mulberry\n"), ("Work/Old/Harbour.md", "another\n")]);
+    let note = a.1.load_notes().into_iter().find(|n| n.path == "Work/Harbour.md").unwrap();
+    let locked = a.1.lock_note(&note.id, PASS).unwrap();
+    for mac in [&mut *a, &mut *b] {
+        assert!(round(&mut mac.2, &mac.1, &s.1, "Work").skipped.is_empty());
+    }
+    assert_ne!(locked.id, note.id);
+    for vault in [&s.1, &b.1] {
+        assert!(!vault.root().join("Work/Harbour.md").exists());
+        for (path, content) in files(vault, "Work").into_iter().chain(files(vault, ".rain/trash")) {
+            assert!(!String::from_utf8_lossy(&content).contains("mulberry"), "{}", path.display());
+        }
+        assert!(vault.list_trash().is_empty(), "no title in a list: {:?}", vault.list_trash());
+    }
+    // A note of the same name in another folder was not locked, so it is deleted as any other.
+    fs::remove_file(a.1.root().join("Work/Old/Harbour.md")).unwrap();
+    for mac in [&mut *a, &mut *b] {
+        round(&mut mac.2, &mac.1, &s.1, "Work");
+    }
+    assert_eq!(s.1.list_trash().len(), 1);
+    assert_eq!(b.1.list_trash().len(), 1);
+}
+
+#[test]
+fn a_locked_note_that_has_nothing_to_do_with_an_edit_does_not_hold_it_back() {
+    let [a, b, s] = &mut three(&[]);
+    let save = |title: &str| a.1.save_note(NoteEdit { title: Some(title.into()), body: Some("one".into()), folder: Some("Work".into()), ..Default::default() }).unwrap();
+    let (plan, other) = (save("Plan"), save("Other"));
+    for mac in [&mut *a, &mut *b] {
+        round(&mut mac.2, &mac.1, &s.1, "Work");
+    }
+    put(&b.1, &plan.path, &format!("{}\nquinceplum\n", text(&b.1, &plan.path)));
+    fs::remove_file(a.1.root().join(&plan.path)).unwrap();
+    a.1.lock_note(&other.id, PASS).unwrap();
+    round(&mut a.2, &a.1, &s.1, "Work");
+    round(&mut b.2, &b.1, &s.1, "Work");
+    assert!(text(&s.1, &plan.path).contains("quinceplum"), "{:?}", b.2.kept);
+    assert!(b.2.kept.is_empty());
+}
+
+#[test]
+fn what_is_replaced_and_is_no_earlier_text_of_a_note_is_kept_in_the_trash() {
+    let before = [("Work/Map.canvas", "{\"old\":1}"), ("Work/Tagged.md", "---\ntags: [old]\n---\nsame\n")];
+    let [a, b, s] = &mut three(&before);
+    put(&a.1, "Work/Map.canvas", "{}");
+    put(&a.1, "Work/Tagged.md", "---\ntags: [new]\n---\nsame\n");
+    round(&mut a.2, &a.1, &s.1, "Work");
+    round(&mut b.2, &b.1, &s.1, "Work");
+    for vault in [&b.1, &s.1] {
+        let kept: Vec<String> = files(vault, ".rain/trash").into_values().map(|c| String::from_utf8_lossy(&c).into_owned()).collect();
+        for (path, old) in before {
+            assert!(kept.iter().any(|content| content == old), "{path}: {kept:?}");
+        }
+        assert_eq!(text(vault, "Work/Map.canvas"), "{}");
+    }
 }
 
 #[test]

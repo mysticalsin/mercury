@@ -107,14 +107,15 @@ impl WorkspaceVault {
         })
     }
 
-    /// Keeps the form `found` of a note's file, when `next` changes its title or text. The caller
-    /// holds the lock and has not written yet, so a failure here changes nothing.
-    pub(crate) fn keep_version(&self, found: &[u8], next: &NoteItem) -> Result<()> {
-        let Ok(raw) = std::str::from_utf8(found) else { return Ok(()) };
+    /// Keeps the form `found` of a note's file, when `next` changes its title or text, and says
+    /// whether it did. The caller holds the lock and has not written yet, so a failure here changes
+    /// nothing.
+    pub(crate) fn keep_version(&self, found: &[u8], next: &NoteItem) -> Result<bool> {
+        let Ok(raw) = std::str::from_utf8(found) else { return Ok(false) };
         let before = parse_note(&next.path, "", raw, Default::default);
         let same_title = before.title.is_empty() || before.title == next.title;
         if before.locked || (same_title && before.body.trim_end() == next.body.trim_end()) {
-            return Ok(());
+            return Ok(false);
         }
         let title = if before.title.is_empty() { &next.title } else { &before.title };
         let now = chrono::Utc::now();
@@ -131,7 +132,7 @@ impl WorkspaceVault {
         );
         atomic_create(&dir.join(format!("{stamp}.md")), text.as_bytes())?;
         self.prune_versions(&next.id);
-        Ok(())
+        Ok(true)
     }
 
     /// Removes the oldest past the bounds. The newest one stays however large it is.

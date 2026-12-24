@@ -1,6 +1,7 @@
 //! A folder of a vault as one side of a round: this Mac's, and on the server the person's own.
 //! Files travel byte for byte, so a locked note travels locked and nothing gets a header. What is
-//! replaced is kept as an earlier version, and what is deleted goes to the trash.
+//! replaced is kept, as an earlier version of a note's text or else in the trash, and what is
+//! deleted goes to the trash. What a lock took away is neither: it would stay readable.
 
 use std::collections::HashMap;
 use std::fs;
@@ -10,7 +11,9 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use super::{Cut, Done, Entry, Listing, Side, key};
 use crate::files::Stamp;
 use crate::format::{atomic_write, safe_join, version_of};
+use crate::lock::lock_id;
 use crate::places;
+use crate::format::NoteItem;
 use crate::vault::{WorkspaceVault, parse_note};
 
 /// A larger file is not carried, and is said so.
@@ -72,6 +75,10 @@ struct Seen {
 
 static SEEN: LazyLock<Mutex<HashMap<PathBuf, Seen>>> = LazyLock::new(Mutex::default);
 
+fn stem(path: &str) -> String {
+    Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 fn is_note(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".md")
 }
@@ -87,9 +94,10 @@ fn look(path: &Path, rel: &str) -> std::io::Result<Seen> {
     if is_note(rel)
         && let Ok(text) = std::str::from_utf8(&content)
     {
-        let note = parse_note(rel, "", text, Default::default);
+        // The name gives a note without an id the one the vault knows it by.
+        let note = parse_note(rel, &stem(rel), text, Default::default);
         found.locked = note.locked;
-        found.note = Some(crate::lock::lock_id(&note).to_string());
+        found.note = Some(lock_id(&note).to_string());
         found.attached = note.attachments.into_iter().map(|file| file.path).collect();
     }
     // A file written within the last moments could change again without its time changing.
@@ -205,14 +213,20 @@ impl Folder {
         }
     }
 
-    /// Keeps what a note said before it is replaced. A note that arrives locked leaves nothing
+    /// Keeps what a file said before it is replaced. A note that arrives locked leaves nothing
     /// readable behind: no version, and not the open files that were attached to it.
     fn before_replacing(&self, path: &str, old: &[u8], new: &[u8]) -> Result<(), String> {
-        let (Ok(old_text), Ok(new_text)) = (std::str::from_utf8(old), std::str::from_utf8(new)) else { return Ok(()) };
-        let stem = Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let to_trash = || self.vault.trash_copy(path).map_err(|error| error.to_string());
+        let (Ok(old_text), Ok(new_text), true) = (std::str::from_utf8(old), std::str::from_utf8(new), is_note(path)) else { return to_trash() };
+        let stem = stem(path);
         let after = parse_note(path, &stem, new_text, Default::default);
         if !after.locked {
-            return self.vault.keep_version(old, &after).map_err(|error| error.to_string());
+            // No version when only the properties changed.
+            return match self.vault.keep_version(old, &after) {
+                Ok(true) => Ok(()),
+                Ok(false) => to_trash(),
+                Err(error) => Err(error.to_string()),
+            };
         }
         let before = parse_note(path, &stem, old_text, Default::default);
         if !before.locked {
@@ -290,7 +304,7 @@ impl Side for Folder {
             return Ok(Done::Changed);
         }
         if let Some(found) = &found
-            && is_note(&path)
+            && !found.is_empty()
             && let Err(why) = self.before_replacing(&path, found, content)
         {
             return Ok(refused(why));
@@ -319,6 +333,45 @@ impl Side for Folder {
         {
             fs::create_dir_all(self.vault.root().join(dir)).map_err(|error| Cut(error.to_string()))?;
         }
+        Ok(Done::Done(String::new()))
+    }
+
+    fn locked_as(&mut self, path: &str, note: &str) -> Result<Option<String>, Cut> {
+        let notes = self.vault.load_notes();
+        // A note without an id is known by its name, which another note may have elsewhere: a lock
+        // under a new id counts only in the folder the note was in.
+        let folder = |path: &str| key(path.rsplit_once('/').map_or("", |parts| parts.0));
+        let was = |n: &NoteItem| folder(&n.path) == folder(path) && self.vault.was_locked_as(n, note);
+        let found = notes.iter().filter(|n| n.locked).find(|n| lock_id(n) == note || was(n));
+        Ok(found.map(|n| lock_id(n).to_string()))
+    }
+
+    fn close(&mut self, path: &str, expected: &str, note: &str, locked: &str) -> Result<Done, Cut> {
+        let Some(path) = self.spelled(path) else { return Ok(refused(IN_THE_WAY)) };
+        let _lock = self.vault.lock().map_err(|error| Cut(error.to_string()))?;
+        let sealed = self.vault.load_notes().iter().any(|n| n.locked && lock_id(n) == locked);
+        if !sealed || self.current(&path)?.as_deref().map(version_of).as_deref() != Some(expected) {
+            return Ok(Done::Changed);
+        }
+        // Remembered first, so that another Mac that asks later is told.
+        if note != locked
+            && let Err(why) = self.vault.remember_was(locked, note)
+        {
+            return Ok(refused(why));
+        }
+        if let Err(why) = self.vault.drop_versions(note) {
+            return Ok(refused(why));
+        }
+        let target = self.vault.root().join(&path);
+        if let Err(why) = fs::remove_file(&target) {
+            return Ok(refused(why));
+        }
+        if path.starts_with("Attachments/") {
+            // Refused while it holds something.
+            let _ = target.parent().map(fs::remove_dir);
+        }
+        SEEN.lock().unwrap_or_else(PoisonError::into_inner).remove(&target);
+        self.vault.forget(&path);
         Ok(Done::Done(String::new()))
     }
 

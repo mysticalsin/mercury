@@ -153,6 +153,15 @@ pub trait Side {
     /// Moves the file to the trash when it still is as `expected` says.
     fn trash(&mut self, path: &str, expected: &str) -> Result<Done, Cut>;
     fn make(&mut self, folder: &str) -> Result<(), Cut>;
+    /// The lock id of a locked note on this side that was the open note `note` at `path`.
+    fn locked_as(&mut self, _path: &str, _note: &str) -> Result<Option<String>, Cut> {
+        Ok(None)
+    }
+    /// Removes for good a file whose words are now in the locked note `locked`, which has to be
+    /// here: a trash would keep them in the open. `note` is the id the open note had.
+    fn close(&mut self, path: &str, expected: &str, _note: &str, _locked: &str) -> Result<Done, Cut> {
+        self.trash(path, expected)
+    }
 }
 
 /// What a Mac remembers about one folder between rounds.
@@ -250,7 +259,7 @@ pub fn plan(base: &Base, here: &Listing, there: &Listing, kept: &BTreeSet<String
         }
         plan.changes.push(Change { key: key.clone(), step, here: mine.cloned(), there: theirs.cloned(), had: had.cloned() });
     }
-    stay(&mut plan, base, there);
+    stay(&mut plan, base, here, there);
     plan.anew = both_ways(&mut plan);
     hold(&mut plan, base.len(), yes);
     plan
@@ -258,10 +267,13 @@ pub fn plan(base: &Base, here: &Listing, there: &Listing, kept: &BTreeSet<String
 
 /// An edit of a note that was deleted on the server would send it back. When the deletion was a
 /// lock, which renames the file, the open words stay on this Mac instead. It is taken for a lock
-/// when a locked note there has the same id, or when a locked note has just arrived.
-fn stay(plan: &mut Plan, base: &Base, there: &Listing) {
+/// when a locked note there has the same id, or when a locked note has just arrived that is not
+/// the lock of another note open here. A person can send what was held back by mistake.
+fn stay(plan: &mut Plan, base: &Base, here: &Listing, there: &Listing) {
     let locked: BTreeSet<&str> = there.files.values().filter(|e| e.locked).filter_map(|e| e.note.as_deref()).collect();
-    let arriving = there.files.iter().any(|(key, e)| e.locked && !base.contains_key(key));
+    let open: BTreeSet<&str> = here.files.values().filter(|e| !e.locked).filter_map(|e| e.note.as_deref()).collect();
+    let unexplained = |e: &Entry| e.note.as_deref().is_none_or(|id| !open.contains(id));
+    let arriving = there.files.iter().any(|(key, e)| e.locked && !base.contains_key(key) && unexplained(e));
     let mut stays = Vec::new();
     plan.changes.retain(|change| {
         let edited_and_gone = change.step == Step::Send && change.had.is_some() && change.there.is_none();
@@ -395,6 +407,7 @@ pub fn run(
         }
     }
     let mut plan = plan(&base, &mine, &theirs, asked.kept, asked.yes);
+    let closing = closings(here, there, &mut plan)?;
     before(&plan)?;
     // What a locked note needs arrives before the note; nothing is deleted before the rest arrived.
     plan.changes.sort_by_key(|c| (matches!(c.step, Step::TrashHere | Step::TrashThere), !c.key.starts_with("attachments/")));
@@ -420,9 +433,47 @@ pub fn run(
         trashes.map(|c| c.key.clone()).chain(plan.waiting.here.iter().chain(&plan.waiting.there).map(|path| key(path))).collect();
     let listed = Listed { theirs: &theirs, doomed };
     for change in &plan.changes {
-        apply(here, there, memory, asked, &listed, change, &mut report)?;
+        apply(here, there, memory, asked, &listed, &closing, change, &mut report)?;
     }
     Ok(report)
+}
+
+/// By the key of an open note that a lock took away: the id it had and the id it is locked under.
+type Closing = BTreeMap<String, (String, String)>;
+
+/// A lock renames a note and seals its files, which looks like deletions. The side that no longer
+/// has the open form is asked whether it locked it. What it did is closed and not trashed, and an
+/// edit of it stays on this Mac.
+fn closings(here: &mut dyn Side, there: &mut dyn Side, plan: &mut Plan) -> Result<Closing, Cut> {
+    let mut closing = Closing::new();
+    let mut stays: BTreeSet<String> = plan.stays.iter().cloned().collect();
+    for change in &plan.changes {
+        let (lost, open, deleted): (&mut dyn Side, _, _) = match change.step {
+            Step::TrashHere => (&mut *there, &change.here, true),
+            Step::TrashThere => (&mut *here, &change.there, true),
+            Step::Send if change.had.is_some() && change.there.is_none() => (&mut *there, &change.here, false),
+            _ => continue,
+        };
+        let Some(open) = open.as_ref().filter(|e| !e.locked && e.of.is_none()) else { continue };
+        let Some(note) = open.note.as_deref() else { continue };
+        let Some(locked) = lost.locked_as(&open.path, note)? else { continue };
+        if deleted {
+            closing.insert(change.key.clone(), (note.to_string(), locked));
+        } else {
+            stays.insert(change.key.clone());
+        }
+    }
+    // An edited attachment of such a note holds its words too.
+    plan.changes.retain(|change| {
+        let of = change.here.as_ref().and_then(|e| e.of.as_ref());
+        let held = stays.contains(&change.key)
+            || change.step == Step::Send && change.there.is_none() && of.is_some_and(|of| stays.contains(of) || closing.contains_key(of));
+        if held && !plan.stays.contains(&change.key) {
+            plan.stays.push(change.key.clone());
+        }
+        !held
+    });
+    Ok(closing)
 }
 
 /// What a change needs to know about the rest of the round.
@@ -448,16 +499,24 @@ fn done(done: Done, path: &str, report: &mut Report) -> Option<String> {
     None
 }
 
+#[expect(clippy::too_many_arguments)]
 fn apply(
     here: &mut dyn Side,
     there: &mut dyn Side,
     memory: &mut dyn Memory,
     asked: &Asked,
     listed: &Listed,
+    closing: &Closing,
     change: &Change,
     report: &mut Report,
 ) -> Result<(), Cut> {
     let key = change.key.as_str();
+    let of = change.here.as_ref().or(change.there.as_ref()).and_then(|e| e.of.as_ref());
+    let closed = closing.get(key).or_else(|| of.and_then(|of| closing.get(of)));
+    let remove = |side: &mut dyn Side, file: &Entry| match closed {
+        Some((note, locked)) => side.close(&file.path, &file.version, note, locked),
+        None => side.trash(&file.path, &file.version),
+    };
     match (change.step, &change.here, &change.there) {
         (Step::Same, Some(mine), Some(theirs)) => memory.record(key, Some(Had::agreed(&mine.path, mine, &mine.stamp, &theirs.stamp)))?,
         (Step::Send, Some(mine), theirs) => {
@@ -483,13 +542,13 @@ fn apply(
             }
         }
         (Step::TrashHere, Some(mine), _) => {
-            if done(here.trash(&mine.path, &mine.version)?, &mine.path, report).is_some() {
+            if done(remove(here, mine)?, &mine.path, report).is_some() {
                 report.trashed_here += 1;
                 memory.record(key, None)?;
             }
         }
         (Step::TrashThere, _, Some(theirs)) => {
-            if done(there.trash(&theirs.path, &theirs.version)?, &theirs.path, report).is_some() {
+            if done(remove(there, theirs)?, &theirs.path, report).is_some() {
                 report.trashed_there += 1;
                 memory.record(key, None)?;
             }

@@ -167,6 +167,7 @@ pub const RULES: &[Rule] = &[
     never("/api/company/{id}/step/keep"),
     never("/api/company/{id}/step/answer"),
     never("/api/company/{id}/step/now"),
+    never("/api/company/{id}/step/send"),
     never("/api/keep"),
     never("/api/keep/list"),
     never("/api/keep/on"),
@@ -179,6 +180,7 @@ pub const RULES: &[Rule] = &[
     shown("/api/step/list"),
     member("/api/step/file"),
     done("/api/step/trash"),
+    done("/api/step/locked"),
     done("/api/step/folder"),
     done("/api/step/settle"),
     // Read by calendar apps on the same computer.

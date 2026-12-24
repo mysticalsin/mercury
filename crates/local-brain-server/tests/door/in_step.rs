@@ -106,6 +106,70 @@ async fn two_macs_and_the_server_hold_the_same_folder() {
     assert!(!server.join("Projects/New.md").exists());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_names_the_servers_folders_and_a_yes_covers_only_what_was_shown() {
+    let case = Case::with(Start { real_rules: true, ..Start::default() }).await;
+    guard::policy::allow_inside(&case.base).unwrap();
+    let owner = case.owner().await;
+    let mac = Mac::connect(&case, &owner).await;
+    owner.post("/api/step/folder", json!({"folder": "Shared"})).await;
+    for n in 0..60 {
+        mac.put(&format!("Work/Note {n}.md"), &format!("text {n}\n"));
+    }
+    mac.choose("Work");
+    mac.step().await;
+    let settings = mac.vault.root();
+    let page = mac.companies.page(settings, &mac.vault, &mac.id).await.unwrap();
+    assert!(page["there"].as_array().unwrap().iter().any(|folder| folder == "Shared"), "{page}");
+    // What the interface's tests answer with has these, and no others.
+    let mut keys: Vec<&String> = page.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["folders", "here", "keep", "keepable", "name", "there", "there_problem"]);
+
+    for n in 0..25 {
+        fs::remove_file(mac.vault.root().join(format!("Work/Note {n}.md"))).unwrap();
+    }
+    mac.step().await;
+    let shown = mac.companies.in_step(&mac.vault, &mac.id).unwrap().folders["Work"].waiting.clone();
+    assert_eq!(shown.there.len(), 25);
+    // More go while the page stays open: the yes does not cover them.
+    for n in 25..50 {
+        fs::remove_file(mac.vault.root().join(format!("Work/Note {n}.md"))).unwrap();
+    }
+    mac.put("Work/Another.md", "stays\n");
+    mac.step().await;
+    mac.companies.answer(&mac.vault, &mac.id, "Work", true, &shown).await.unwrap();
+    mac.step().await;
+    let account = owner.get("/api/session").await["user"]["instance"].as_str().unwrap().to_string();
+    let server = case.data().join("people").join(account).join("notes");
+    let left = |n: usize| server.join(format!("Work/Note {n}.md")).exists();
+    assert!((0..25).all(|n| !left(n)), "what was shown is deleted");
+    assert!((25..50).all(left), "what was not shown is still there");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lock_leaves_the_open_note_in_no_trash_of_the_server_or_another_mac() {
+    let case = Case::with(Start { real_rules: true, ..Start::default() }).await;
+    guard::policy::allow_inside(&case.base).unwrap();
+    let owner = case.owner().await;
+    let (first, second) = (Mac::connect(&case, &owner).await, Mac::connect(&case, &owner).await);
+    first.put("Work/Harbour.md", "mulberry\n");
+    for mac in [&first, &second] {
+        mac.choose("Work");
+        mac.step().await;
+    }
+    let note = first.vault.load_notes().into_iter().find(|n| n.path == "Work/Harbour.md").unwrap();
+    first.vault.lock_note(&note.id, "a long passphrase").unwrap();
+    first.step().await;
+    second.step().await;
+    let account = owner.get("/api/session").await["user"]["instance"].as_str().unwrap().to_string();
+    let server = WorkspaceVault::open_or_init(case.data().join("people").join(account).join("notes"), "Mine").unwrap();
+    for vault in [&server, &second.vault] {
+        assert!(!vault.root().join("Work/Harbour.md").exists());
+        assert!(vault.list_trash().is_empty(), "{:?}", vault.list_trash());
+    }
+}
+
 #[tokio::test]
 async fn the_routes_take_only_what_is_kept_in_step_and_only_from_somebody_signed_in() {
     let case = Case::with(Start { real_rules: true, ..Start::default() }).await;

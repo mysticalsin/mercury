@@ -9,6 +9,7 @@ let company='',page=null
 const address=(more='')=>'company/'+encodeURIComponent(company)+'/step'+more
 const when=stamp=>date(Date.parse(stamp))+' at '+clock(Date.parse(stamp))
 const names=list=>list.slice(0,10).map(h).join(', ')+(list.length>10?` and ${list.length-10} more`:'')
+const every=list=>names(list)+(list.length>10?`<details><summary>Show all ${list.length}</summary>${list.map(h).join(', ')}</details>`:'')
 
 function status(folder) {
   if(folder.problem)return folder.problem
@@ -20,7 +21,7 @@ function status(folder) {
 
 /** The deletions that wait, for one side. */
 const waits=(folder,list,where)=>list.length?
-  `<p role="alert">${list.length} files would be deleted ${h(where)}: ${names(list)}</p>`:''
+  `<p role="alert">${list.length} files would be deleted ${h(where)}: ${every(list)}</p>`:''
 
 function chosen(folder) {
   const {here,there}=folder.waiting
@@ -29,7 +30,8 @@ function chosen(folder) {
     (here.length||there.length?`<div class="setting-row"><div class="fill">${waits(folder,here,'on this Mac')}${waits(folder,there,'on '+page.name)}</div>
       <div class="flex">${button('Delete them','step-delete',folder.folder,'btn')}${button('Keep them','step-bring',folder.folder,'quiet')}</div></div>`:'')+
     (folder.copies.length?`<p class="dialog-hint">Both sides had changed, so your copy is saved beside the other: ${names(folder.copies)}</p>`:'')+
-    (folder.stays?.length?`<p class="dialog-hint">${folder.stays.length} files stay on this Mac, because a note was locked elsewhere and they hold its words in the open.</p>`:'')+
+    (folder.stays.length?`<p class="dialog-hint">Held on this Mac, because a note was locked elsewhere and these may hold its words in the open:</p>`:'')+
+    folder.stays.map(path=>setting(path,'',button('Send again','step-send',JSON.stringify([folder.folder,path]),'quiet',`aria-label="Send ${h(path)} again"`))).join('')+
     skipped.slice(0,10).map(([path,why])=>`<p class="dialog-hint">Left as it is: ${h(path)}. ${h(why)}</p>`).join('')
 }
 
@@ -42,6 +44,7 @@ function draw() {
     button('Remove','step-unkeep',path,'quiet',`aria-label="Send ${h(path)} again"`))).join('')
   dialog('Notes in step with '+page.name,`<p class="dialog-hint">A folder you choose here is kept the same on this Mac, on ${h(page.name)} and on your other Macs that choose it. Nothing is sent for a folder until you choose it. Locked notes travel locked.</p>
     ${folders?block('Kept in step',folders):''}
+    ${page.there_problem?`<p class="dialog-hint">The folders on ${h(page.name)} are not listed: ${h(page.there_problem)}</p>`:''}
     <div class="flex"><label class="field fill">Folder to keep in step<input name="folder" list="step-folders" autocomplete="off" spellcheck="false"></label>
       <datalist id="step-folders">${options(free)}</datalist>${button('Keep in step…','step-choose','','btn')}</div>
     ${page.folders.length?`${kept?block('Kept on this Mac',kept):''}
@@ -71,10 +74,22 @@ on('step-choose',()=>{
 })
 on('step-stop',folder=>confirmAction('Stop keeping “'+folder+'” in step?',
   'Nothing is deleted. This Mac and '+page.name+' keep the files they have now.','Stop',()=>send('',{folder,on:false})))
-on('step-delete',folder=>confirmAction('Delete these files?',
-  'They are moved to the trash on the side that still has them, and can be brought back from there.',
-  'Delete them',()=>send('/answer',{folder,delete:true}),true))
-on('step-bring',folder=>send('/answer',{folder,delete:false}))
+/** What the page shows as waiting: an answer covers that and nothing that came after. */
+const shownFor=folder=>page.folders.find(f=>f.folder===folder).waiting
+on('step-delete',folder=>{
+  const waiting=shownFor(folder)
+  const sides=[[waiting.here,'on this Mac'],[waiting.there,'on '+page.name]].filter(([list])=>list.length)
+  confirmAction('Delete these files?',
+    `This deletes ${sides.map(([list,where])=>`${list.length} files ${where}`).join(' and ')}. They are moved to the trash and can be brought back from there.`,
+    'Delete them',()=>send('/answer',{folder,delete:true,waiting}),true)
+})
+on('step-bring',folder=>send('/answer',{folder,delete:false,waiting:shownFor(folder)}))
+on('step-send',key=>{
+  const [folder,path]=JSON.parse(key)
+  confirmAction('Send “'+path+'” again?',
+    'A note was locked on another computer. If these are its words, sending them puts them on '+page.name+' in the open.',
+    'Send it',()=>send('/send',{folder,path}))
+})
 on('step-keep',()=>{
   const path=$('#dialog [name=keep]').value.trim()
   if(!path)return toast('Choose a note or a folder first.',true)

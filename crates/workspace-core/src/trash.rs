@@ -186,6 +186,13 @@ impl WorkspaceVault {
         self.discard(self.entry("file", &title, rel, "another of your computers"), &HashSet::new()).map(drop)
     }
 
+    /// Keeps a copy of a file that is about to be replaced by another computer's. The caller holds
+    /// the lock.
+    pub(crate) fn trash_copy(&self, rel: &str) -> Result<()> {
+        let title = Path::new(rel).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        self.discard(self.entry("file", &title, rel, "another of your computers"), &HashSet::from([rel.to_string()])).map(drop)
+    }
+
     /// The ids of the notes that are deleted: in the trash, or removed from it for good.
     pub fn deleted_notes(&self) -> Vec<String> {
         let purged = fs::read_to_string(self.root().join(PURGED)).unwrap_or_default();

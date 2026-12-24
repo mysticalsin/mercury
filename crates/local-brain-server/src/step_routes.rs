@@ -24,6 +24,7 @@ pub(crate) fn router(app: AppState) -> Router {
         .route("/api/step/list", get(list))
         .route("/api/step/file", get(read).put(write).layer(DefaultBodyLimit::max(MOST_BYTES as usize)))
         .route("/api/step/trash", post(trash))
+        .route("/api/step/locked", post(locked))
         .route("/api/step/folder", post(make))
         .route("/api/step/settle", post(settle))
         .with_state(app)
@@ -49,6 +50,9 @@ struct Of {
     #[serde(default)]
     path: String,
     expected: Option<String>,
+    /// The id an open note had, and the id of the locked note that took its place.
+    note: Option<String>,
+    locked: Option<String>,
 }
 
 async fn list_folders(State(app): App) -> Answer {
@@ -88,10 +92,21 @@ async fn trash(State(app): App, Json(of): Json<Of>) -> Answer {
     let done = work(&app, move |side| {
         // So that a folder that this empties stays.
         side.keeping(&of.folder);
-        side.trash(&of.path, of.expected.as_deref().unwrap_or_default())
+        let expected = of.expected.as_deref().unwrap_or_default();
+        match (&of.note, &of.locked) {
+            (Some(note), Some(locked)) => side.close(&of.path, expected, note, locked),
+            _ => side.trash(&of.path, expected),
+        }
     })
     .await?;
     Ok(Json(json!(done)))
+}
+
+/// Whether an open note was locked here. A POST, so that an id made from a title is in no address.
+async fn locked(State(app): App, Json(of): Json<Of>) -> Answer {
+    let note = of.note.unwrap_or_default();
+    let locked = work(&app, move |side| side.locked_as(&of.path, &note)).await?;
+    Ok(Json(json!({"locked": locked})))
 }
 
 async fn make(State(app): App, Json(of): Json<Of>) -> Answer {

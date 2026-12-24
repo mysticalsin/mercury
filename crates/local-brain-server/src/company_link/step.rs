@@ -214,6 +214,18 @@ impl Side for Far {
         self.done(response)
     }
 
+    fn locked_as(&mut self, path: &str, note: &str) -> std::result::Result<Option<String>, Cut> {
+        let body = json!({"path": path, "note": note});
+        let response = self.ask(Method::POST, "/api/step/locked", &[], |r| r.json(&body))?;
+        Ok(self.json::<Value>(response)?["locked"].as_str().map(String::from))
+    }
+
+    fn close(&mut self, path: &str, expected: &str, note: &str, locked: &str) -> std::result::Result<Done, Cut> {
+        let body = json!({"path": path, "expected": expected, "folder": self.folder, "note": note, "locked": locked});
+        let response = self.ask(Method::POST, "/api/step/trash", &[], |r| r.json(&body))?;
+        self.done(response)
+    }
+
     fn make(&mut self, folder: &str) -> std::result::Result<(), Cut> {
         let body = json!({"folder": folder});
         let response = self.ask(Method::POST, "/api/step/folder", &[], |r| r.json(&body))?;
@@ -335,16 +347,94 @@ impl Companies {
     }
 
     /// The person's answer to deletions that wait: yes deletes them, no brings the files back to
-    /// the side that no longer has them.
-    pub fn answer(&self, vault: &WorkspaceVault, id: &str, folder: &str, delete: bool) -> Result<()> {
+    /// the side that no longer has them. It covers the files of `shown`, which the person saw, and
+    /// not what has come to wait since.
+    pub async fn answer(&self, vault: &WorkspaceVault, id: &str, folder: &str, delete: bool, shown: &Deletions) -> Result<()> {
+        // Not while a round runs, which would write over the answer.
+        let _one = ROUND.lock().await;
         in_folder(vault, id, folder, |kept| {
-            let waiting = std::mem::take(&mut kept.waiting);
+            let waiting = &mut kept.waiting;
+            let answered = Deletions {
+                here: waiting.here.intersection(&shown.here).cloned().collect(),
+                there: waiting.there.intersection(&shown.there).cloned().collect(),
+            };
+            waiting.here.retain(|path| !answered.here.contains(path));
+            waiting.there.retain(|path| !answered.there.contains(path));
             if delete {
-                kept.yes = waiting;
+                kept.yes = answered;
             } else {
-                kept.base.retain(|_, had| !waiting.here.contains(&had.path) && !waiting.there.contains(&had.path));
+                kept.base.retain(|_, had| !answered.here.contains(&had.path) && !answered.there.contains(&had.path));
             }
         })
+    }
+
+    /// Sends a file that was held back because of a lock, at the person's word: what was known of
+    /// it is forgotten, so that it goes as a new file.
+    pub async fn send_again(&self, vault: &WorkspaceVault, id: &str, folder: &str, path: &str) -> Result<()> {
+        self.find(id)?;
+        let _one = ROUND.lock().await;
+        let at = key(path);
+        in_folder(vault, id, folder, |kept| {
+            let base = &kept.base;
+            // With the files that are attached to it.
+            kept.stays.retain(|known| *known != at && base.get(known).and_then(|had| had.of.as_deref()) != Some(&at));
+            kept.base.retain(|known, had| *known != at && had.of.as_deref() != Some(&at));
+        })
+    }
+
+    /// The page about what is in step: for each chosen folder since when, and what waits.
+    pub async fn page(&self, settings: &Path, vault: &WorkspaceVault, id: &str) -> Result<Value> {
+        let company = self.find(id)?;
+        let linked = self.in_step(vault, id)?;
+        let (there, there_problem) = match self.folders_there(settings, &company).await {
+            Ok(there) => (there, None),
+            Err(why) => (Vec::new(), Some(why.message)),
+        };
+        let shown: Vec<Value> = linked
+            .folders
+            .iter()
+            .map(|(folder, kept)| {
+                // As the file is spelled, where that is known.
+                let spelled = |at: &String| -> String {
+                    let had = kept.base.get(at).map(|had| &had.path);
+                    had.or_else(|| kept.copies.iter().find(|copy| key(copy) == *at)).unwrap_or(at).clone()
+                };
+                json!({
+                    "folder": folder, "since": kept.since, "last": kept.last, "problem": kept.problem,
+                    "waiting": kept.waiting, "copies": kept.copies, "skipped": kept.skipped, "files": kept.base.len(),
+                    "stays": kept.stays.iter().map(spelled).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let here = folders(vault);
+        // What can be kept on this Mac: the folders and files under the chosen folders.
+        let under = |path: &str| linked.folders.keys().any(|folder| path.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/')));
+        let mut keepable: BTreeSet<String> = here.iter().filter(|path| under(path)).cloned().collect();
+        keepable.extend(linked.folders.values().flat_map(|kept| kept.base.values()).filter(|had| had.of.is_none()).map(|had| had.path.clone()));
+        Ok(json!({
+            "name": name(&company.address), "folders": shown, "here": here, "there": there, "there_problem": there_problem,
+            "keep": linked.keep, "keepable": keepable,
+        }))
+    }
+
+    /// The folders of the person's notes on the server. Opening the page never asks for a yes.
+    async fn folders_there(&self, settings: &Path, company: &Stored) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct There {
+            folders: Vec<String>,
+        }
+        permitted(settings, &company.address)?;
+        guard::policy::outbound(Some(settings), &company.address, false).map_err(|refused| refuse(refused.message))?;
+        let asked = request(&company.address, Method::GET, "/api/step/folders")?.bearer_auth(self.key(company)?);
+        let response = send(&company.address, asked).await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(refuse("Your company’s server cannot keep folders in step yet. Ask whoever runs it to update the server."));
+        }
+        if !response.status().is_success() {
+            return Err(said(response).await);
+        }
+        let there: There = response.json().await.map_err(|_| refuse("The server sent an answer Mercury can’t read."))?;
+        Ok(there.folders)
     }
 
     /// One round for every chosen folder. `by_hand` is a person's own press, which may ask for a
@@ -430,28 +520,6 @@ pub(crate) async fn tick(app: &AppState) {
     }
 }
 
-/// The page about what is in step: for each chosen folder since when, and what waits.
-fn page(vault: &WorkspaceVault, id: &str) -> Result<Value> {
-    let company = Companies::here().find(id)?;
-    let linked = Companies::here().in_step(vault, id)?;
-    let shown: Vec<Value> = linked
-        .folders
-        .iter()
-        .map(|(folder, kept)| {
-            json!({
-                "folder": folder, "since": kept.since, "last": kept.last, "problem": kept.problem,
-                "waiting": kept.waiting, "copies": kept.copies, "skipped": kept.skipped, "files": kept.base.len(), "stays": kept.stays,
-            })
-        })
-        .collect();
-    let here = folders(vault);
-    // What can be kept on this Mac: the folders and files under the chosen folders.
-    let under = |path: &str| linked.folders.keys().any(|folder| path.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/')));
-    let mut keepable: BTreeSet<String> = here.iter().filter(|path| under(path)).cloned().collect();
-    keepable.extend(linked.folders.values().flat_map(|kept| kept.base.values()).filter(|had| had.of.is_none()).map(|had| had.path.clone()));
-    Ok(json!({"name": name(&company.address), "folders": shown, "here": here, "keep": linked.keep, "keepable": keepable}))
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Choice {
@@ -471,12 +539,23 @@ struct Keeping {
 struct Answered {
     folder: String,
     delete: bool,
+    /// The deletions the page showed.
+    waiting: Deletions,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Again {
+    folder: String,
+    path: String,
 }
 
 type App = State<AppState>;
 
 async fn shown(app: AppState, id: String) -> Answer {
-    app.work(move |vault| Ok(Json(page(vault, &id)?))).await
+    let vault = app.current_vault();
+    let settings = app.settings_root(&vault);
+    Ok(Json(Companies::here().page(&settings, &vault, &id).await?))
 }
 
 async fn open_page(State(app): App, Part(id): Part<String>) -> Answer {
@@ -500,7 +579,14 @@ async fn keep(State(app): App, Part(id): Part<String>, Json(asked): Json<Keeping
 
 async fn answer(State(app): App, Part(id): Part<String>, Json(asked): Json<Answered>) -> Answer {
     let (vault, settings) = (app.current_vault(), app.settings_root(&app.current_vault()));
-    Companies::here().answer(&vault, &id, &asked.folder, asked.delete)?;
+    Companies::here().answer(&vault, &id, &asked.folder, asked.delete, &asked.waiting).await?;
+    let _ = Companies::here().step_now(&settings, &vault, &id, true).await;
+    shown(app, id).await
+}
+
+async fn send_held(State(app): App, Part(id): Part<String>, Json(asked): Json<Again>) -> Answer {
+    let (vault, settings) = (app.current_vault(), app.settings_root(&app.current_vault()));
+    Companies::here().send_again(&vault, &id, &asked.folder, &asked.path).await?;
     let _ = Companies::here().step_now(&settings, &vault, &id, true).await;
     shown(app, id).await
 }
@@ -520,4 +606,5 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/company/{id}/step/keep", post(keep))
         .route("/api/company/{id}/step/answer", post(answer))
         .route("/api/company/{id}/step/now", post(now))
+        .route("/api/company/{id}/step/send", post(send_held))
 }
