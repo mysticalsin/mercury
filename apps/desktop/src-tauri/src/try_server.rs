@@ -13,16 +13,22 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use local_brain_server::door;
 use serde::{Deserialize, Serialize};
 
-/// What `mercury-desktop server` runs.
-///
-/// Not connected yet: the server's door is built beside this. The body becomes the parsing of
-/// `door::Flags` from `arguments` and a call of `local_brain_server::door::run`.
-pub fn serve_command(_arguments: impl Iterator<Item = OsString>) -> Result<(), String> {
-    let why = "This copy of Mercury cannot run a server yet.";
-    println!("{}", serde_json::json!({ "refused": why }));
-    Err(why.into())
+/// What `mercury-desktop server` runs: the same server as `local-brain server`, until it is told to
+/// stop. `arguments` are those after `server`. Shows no window.
+pub fn serve_command(arguments: impl Iterator<Item = OsString>) -> Result<(), String> {
+    let ready = door::flags(arguments).and_then(|flags| {
+        let runtime = tokio::runtime::Runtime::new().map_err(|error| format!("The server could not be started: {error}"))?;
+        Ok((flags, runtime))
+    });
+    // The one line that whoever started this waits for.
+    let (flags, runtime) = ready.inspect_err(|why| println!("{}", serde_json::json!({ "refused": why })))?;
+    runtime.block_on(door::run(flags)).map_err(|error| {
+        eprintln!("{error}");
+        error.to_string()
+    })
 }
 
 /// The ports a tried server takes, so that its address stays the same from one start to the next.
