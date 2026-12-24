@@ -8,6 +8,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
+use crate::server::Running;
 use crate::shell::{Desk, Item, MAIN, Signal, shell, signal};
 use crate::{look, windows};
 
@@ -205,7 +206,13 @@ pub fn tell(app: &AppHandle, message: Signal) {
     signal(app, MAIN, message);
 }
 
-fn warning(desk: &Desk) -> Option<String> {
+const RECORDING: &str = "A meeting is being recorded. If Mercury quits now, the recording stops. \
+    What was recorded becomes a note the next time Mercury starts.";
+
+fn warning(desk: &Desk, recording: bool) -> Option<String> {
+    if recording {
+        return Some(RECORDING.into());
+    }
     let names: Vec<_> = desk.working.iter().take(3).map(|item| item.title.as_str()).collect();
     let more = desk.working.len() - names.len();
     (desk.ask_before_quitting && !names.is_empty()).then(|| {
@@ -214,7 +221,7 @@ fn warning(desk: &Desk) -> Option<String> {
     })
 }
 
-/// Quits, after a question while agents work.
+/// Quits, after a question while a meeting is recorded or agents work.
 pub fn quit(app: &AppHandle) {
     if may_quit(app) {
         app.exit(0);
@@ -224,7 +231,8 @@ pub fn quit(app: &AppHandle) {
 /// `false` while the question is on screen. The answer then quits by itself.
 pub fn may_quit(app: &AppHandle) -> bool {
     static ASKING: AtomicBool = AtomicBool::new(false);
-    let warning = warning(&shell(app).desk());
+    let recording = app.try_state::<Running>().is_some_and(|server| server.recording());
+    let warning = warning(&shell(app).desk(), recording);
     let Some(warning) = warning else { return true };
     if !ASKING.swap(true, Ordering::SeqCst) {
         let handle = app.clone();
@@ -232,7 +240,12 @@ pub fn may_quit(app: &AppHandle) -> bool {
             .message(warning)
             .title("Quit Mercury?")
             .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::YesNoCancelCustom("Quit".into(), NEVER_ASK.into(), "Cancel".into()))
+            // No "do not ask again" for a recording.
+            .buttons(if recording {
+                MessageDialogButtons::OkCancelCustom("Quit".into(), "Cancel".into())
+            } else {
+                MessageDialogButtons::YesNoCancelCustom("Quit".into(), NEVER_ASK.into(), "Cancel".into())
+            })
             .show_with_result(move |pressed| {
                 ASKING.store(false, Ordering::SeqCst);
                 match pressed {
@@ -300,12 +313,15 @@ mod tests {
     #[test]
     fn quitting_asks_only_while_agents_work() {
         let mut desk = Desk::default();
-        assert_eq!(warning(&desk), None);
+        assert_eq!(warning(&desk, false), None);
         desk.waiting = items("w", 2);
-        assert_eq!(warning(&desk), None);
+        assert_eq!(warning(&desk, false), None);
         desk.working = items("r", 5);
-        assert_eq!(warning(&desk).unwrap(), "This work stops when Mercury quits:\n\nr 1\nr 2\nr 3\nand 2 more");
+        assert_eq!(warning(&desk, false).unwrap(), "This work stops when Mercury quits:\n\nr 1\nr 2\nr 3\nand 2 more");
         desk.ask_before_quitting = false;
-        assert_eq!(warning(&desk), None);
+        assert_eq!(warning(&desk, false), None);
+        // A recording is asked about even so, and with nothing else going on.
+        assert!(warning(&desk, true).unwrap().contains("being recorded"));
+        assert!(warning(&Desk::default(), true).is_some());
     }
 }

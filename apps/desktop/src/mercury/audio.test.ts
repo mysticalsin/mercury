@@ -198,7 +198,7 @@ describe("meetings", () => {
     await vi.waitFor(() => expect(sent("audio")).toHaveLength(1));
   });
 
-  it("ends a recording whose microphone was unplugged while it started", async () => {
+  it("takes the next microphone when one is unplugged while it starts", async () => {
     const lost = vi.fn();
     const works = answer;
     answer = (method, path) => {
@@ -206,9 +206,11 @@ describe("meetings", () => {
       return works(method, path);
     };
     const recording = await recordMeeting({}, () => {}, lost);
-    await vi.waitFor(() => expect(requests.at(-1)!.path).toBe("meetings/abc/stop"));
-    expect(lost).toHaveBeenCalledTimes(1);
-    await expect(recording.stop()).rejects.toThrow("already ended");
+    await vi.waitFor(() => expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(2));
+    sound();
+    await vi.waitFor(() => expect(sent("meetings/abc/audio")).toHaveLength(1));
+    expect(lost).not.toHaveBeenCalled();
+    await recording.stop();
   });
 
   it("goes on after the computer stopped the sound, or says that it could not", async () => {
@@ -223,8 +225,9 @@ describe("meetings", () => {
     expect(lost).not.toHaveBeenCalled();
     context.resume = async () => Promise.reject(new Error());
     context.onstatechange?.();
-    await vi.waitFor(() => expect(lost).toHaveBeenCalledTimes(1));
-    await vi.waitFor(() => expect(requests.at(-1)!.path).toBe("meetings/abc/stop"));
+    // The sound cannot be started again, so the microphone is opened anew.
+    await vi.waitFor(() => expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(2));
+    expect(lost).not.toHaveBeenCalled();
   });
 
   it("turns the microphone off when the server ends the recording because of silence", async () => {
@@ -236,12 +239,77 @@ describe("meetings", () => {
     expect(track.stop).toHaveBeenCalled();
   });
 
-  it("saves the recording when the microphone is unplugged", async () => {
+  it("goes on with the next microphone, keeps the time lost as silence and says how long it was", async () => {
+    vi.useFakeTimers();
+    const lost = vi.fn();
+    const watch = { away: vi.fn(), back: vi.fn() };
+    await recordMeeting({}, () => {}, lost, { microphone: watch });
+    sound();
+    await vi.advanceTimersByTimeAsync(10);
+    const open = vi.mocked(navigator.mediaDevices.getUserMedia);
+    const works = open.getMockImplementation()!;
+    open.mockRejectedValue(new Error("none"));
+    track.onended?.();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(watch.away).toHaveBeenCalledTimes(1);
+    expect(watch.back).not.toHaveBeenCalled();
+    open.mockImplementation(works);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(watch.back).toHaveBeenCalledWith(10 + 2);
+    sound();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(lost).not.toHaveBeenCalled();
+    const bytes = sent("meetings/abc/audio").reduce((sum, r) => sum + (r.body as ArrayBuffer).byteLength, 0);
+    // Two quarter seconds of sound and twelve seconds of silence.
+    expect(bytes).toBe(2 * (RATE / 2 + 12 * RATE));
+    expect(JSON.parse(sent("meetings/abc/gap")[0].body as string)).toEqual({ seconds: 12 });
+  });
+
+  it("ends and saves the recording only after two minutes without any microphone", async () => {
+    vi.useFakeTimers();
     const lost = vi.fn();
     await recordMeeting({}, () => {}, lost);
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValue(new Error("none"));
+    track.onended?.();
+    await vi.advanceTimersByTimeAsync(118_000);
+    expect(lost).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(lost).toHaveBeenCalledTimes(1);
+    expect(sent("meetings/abc/stop")).toHaveLength(1);
+  });
+
+  it("writes down the time without a microphone when the recording ends before one is back", async () => {
+    vi.useFakeTimers();
+    const recording = await recordMeeting({}, () => {}, () => {});
+    sound();
+    await vi.advanceTimersByTimeAsync(10);
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValue(new Error("none"));
+    track.onended?.();
+    await vi.advanceTimersByTimeAsync(90_000);
+    const stopped = recording.stop();
+    await vi.advanceTimersByTimeAsync(10);
+    await stopped;
+    expect(JSON.parse(sent("meetings/abc/gap")[0].body as string)).toEqual({ seconds: 90 });
+    const paths = requests.map((r) => r.path);
+    expect(paths.indexOf("meetings/abc/gap")).toBeLessThan(paths.indexOf("meetings/abc/stop"));
+  });
+
+  it("writes down the two minutes without a microphone before it ends the recording for them", async () => {
+    vi.useFakeTimers();
+    await recordMeeting({}, () => {}, () => {});
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValue(new Error("none"));
+    track.onended?.();
+    await vi.advanceTimersByTimeAsync(125_000);
+    expect(sent("meetings/abc/gap").map((r) => JSON.parse(r.body as string))).toEqual([{ seconds: 120 }]);
+    const paths = requests.map((r) => r.path);
+    expect(paths.indexOf("meetings/abc/gap")).toBeLessThan(paths.indexOf("meetings/abc/stop"));
+  });
+
+  it("ends a dictation when its microphone is unplugged", async () => {
+    const lost = vi.fn();
+    await dictate({}, () => {}, lost);
     track.onended?.();
     expect(lost).toHaveBeenCalledTimes(1);
-    await vi.waitFor(() => expect(requests.at(-1)!.path).toBe("meetings/abc/stop"));
   });
 });
 

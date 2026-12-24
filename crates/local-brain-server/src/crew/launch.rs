@@ -259,6 +259,11 @@ impl Mercury {
         self
     }
 
+    /// Speech, so that the app can tell whether a meeting is being recorded.
+    pub fn voice(&self) -> Option<Arc<voice::Voice>> {
+        self.voice.clone()
+    }
+
     /// The spoken conversation, so that the app can connect its microphone and voice.
     pub fn talk(&self) -> Option<Arc<super::talk::Talk>> {
         self.state.as_ref().map(|state| state.talk.clone())

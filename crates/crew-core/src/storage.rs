@@ -23,13 +23,13 @@ fn group(kind: &str) -> &'static str {
 
 /// Bytes available to this account on the volume holding `folder`.
 #[cfg(unix)]
-pub(crate) fn free_space(folder: &Path) -> Option<u64> {
+pub fn free_space(folder: &Path) -> Option<u64> {
     let disk = rustix::fs::statvfs(folder).ok()?;
     Some(disk.f_bavail * disk.f_frsize)
 }
 
 #[cfg(not(unix))]
-pub(crate) fn free_space(_: &Path) -> Option<u64> {
+pub fn free_space(_: &Path) -> Option<u64> {
     None
 }
 

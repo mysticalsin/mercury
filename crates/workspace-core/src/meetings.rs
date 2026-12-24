@@ -10,6 +10,10 @@ use uuid::Uuid;
 use crate::defense::scrub_secrets;
 use crate::format::{Extra, FormatError, fm_extra, fm_str, fm_str_list, render_extra, split_frontmatter, version_of};
 use crate::slugify;
+use crate::transcript::{self, is_name, unstamp};
+
+mod rules;
+use rules::Kind;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,12 +21,25 @@ pub struct MeetingActionItem {
     pub text: String,
     pub owner: Option<String>,
     pub due: Option<String>,
+    /// The day `due` means, counted from the day of the meeting, while nobody has written it down.
+    /// It is shown for the person to confirm.
+    #[serde(default)]
+    pub due_day: Option<String>,
     pub done: bool,
 }
 
 impl MeetingActionItem {
     fn new(text: &str, done: bool) -> Self {
-        Self { owner: extract_owner(text), due: extract_due_hint(text), text: text.to_string(), done }
+        Self { owner: extract_owner(text), due: extract_due_hint(text), due_day: None, text: text.to_string(), done }
+    }
+}
+
+/// Counts every phrase such as "by Friday" from the day of the meeting.
+fn dated(actions: &mut [MeetingActionItem], date: &str) {
+    let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok();
+    for action in actions {
+        let found = day.zip(action.due.as_deref()).and_then(|(day, said)| rules::day_of(said, day));
+        action.due_day = found.map(|found| found.to_string());
     }
 }
 
@@ -49,6 +66,9 @@ pub struct MeetingRecord {
     pub decisions: Vec<String>,
     pub action_items: Vec<MeetingActionItem>,
     pub risks: Vec<String>,
+    /// Open questions.
+    #[serde(default)]
+    pub questions: Vec<String>,
     pub ontology_candidates: Vec<MeetingOntologyCandidate>,
     pub transcript: String,
     pub pushed_to: Option<String>,
@@ -79,6 +99,7 @@ pub struct MeetingEdit {
     pub decisions: Option<Vec<String>>,
     pub action_items: Option<Vec<ActionEdit>>,
     pub risks: Option<Vec<String>>,
+    pub questions: Option<Vec<String>>,
     pub transcript: Option<String>,
     /// The version this edit was made from.
     pub version: Option<String>,
@@ -128,11 +149,15 @@ impl MeetingRecord {
         if let Some(risks) = edit.risks {
             self.risks = lines(risks);
         }
+        if let Some(questions) = edit.questions {
+            self.questions = lines(questions);
+        }
         if let Some(actions) = edit.action_items {
             let done: Vec<bool> = actions.iter().filter(|a| !a.text.trim().is_empty()).map(|a| a.done).collect();
             let texts = lines(actions.into_iter().map(|a| a.text).collect());
             self.action_items = texts.iter().zip(done).map(|(text, done)| MeetingActionItem::new(text, done)).collect();
         }
+        dated(&mut self.action_items, &self.date);
         Ok(())
     }
 }
@@ -145,6 +170,7 @@ pub struct TranscriptFacts {
     pub decisions: Vec<String>,
     pub actions: Vec<MeetingActionItem>,
     pub risks: Vec<String>,
+    pub questions: Vec<String>,
     pub candidates: Vec<MeetingOntologyCandidate>,
 }
 
@@ -176,12 +202,16 @@ pub fn analyze_transcript(title: &str, raw_transcript: &str, explicit_attendees:
     let mut decisions = Vec::new();
     let mut actions = Vec::new();
     let mut risks = Vec::new();
+    let mut questions = Vec::new();
     let mut candidates = Vec::new();
     let mut prose_lines = Vec::new();
 
     for raw_line in clean.lines().flat_map(labelled) {
         let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
+        // When it was said is no part of what was said.
+        let line = unstamp(line).map_or(line, |(_, said)| said);
+        // A line in brackets is Mercury's own word about the recording.
+        if line.is_empty() || line.starts_with('#') || (line.starts_with('(') && line.ends_with(')')) {
             continue;
         }
         let stripped = line
@@ -194,7 +224,6 @@ pub fn analyze_transcript(title: &str, raw_transcript: &str, explicit_attendees:
         // is what was said.
         let said = ["You: ", "Others: "].iter().find_map(|who| stripped.strip_prefix(who)).map(str::trim);
         let stripped = said.unwrap_or(stripped);
-        let lower = stripped.to_ascii_lowercase();
 
         // Detect speaker prefixes like "Sarah:" or "Marc Dupont:"
         if said.is_none()
@@ -202,27 +231,7 @@ pub fn analyze_transcript(title: &str, raw_transcript: &str, explicit_attendees:
         {
             let sp = speaker.trim();
             let sp_lower = sp.to_ascii_lowercase();
-            let is_keyword = matches!(
-                sp_lower.as_str(),
-                "attendees"
-                    | "participants"
-                    | "decision"
-                    | "agreed"
-                    | "approved"
-                    | "action"
-                    | "todo"
-                    | "next step"
-                    | "risk"
-                    | "blocker"
-                    | "account"
-                    | "client"
-                    | "customer"
-                    | "deal"
-                    | "playbook"
-                    | "policy"
-                    | "skill"
-            );
-            if sp_lower == "attendees" || sp_lower == "participants" {
+            if rules::label(stripped).is_some_and(|(kind, _)| kind == Kind::Attendees) {
                 for person in rest.split([',', ';']) {
                     let p = person.trim();
                     if !p.is_empty() && !attendees.iter().any(|a| a.eq_ignore_ascii_case(p)) {
@@ -231,12 +240,9 @@ pub fn analyze_transcript(title: &str, raw_transcript: &str, explicit_attendees:
                 }
                 continue;
             }
-            if !is_keyword
-                && sp.len() >= 2
-                && sp.len() <= 28
-                && sp.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-                && sp.split_whitespace().count() <= 3
-                && !sp.contains("http")
+            if rules::label(stripped).is_none()
+                && is_name(sp)
+                && !sp.strip_prefix("Speaker ").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
                 && !attendees.iter().any(|a| a.eq_ignore_ascii_case(sp))
             {
                 attendees.push(sp.to_string());
@@ -263,82 +269,48 @@ pub fn analyze_transcript(title: &str, raw_transcript: &str, explicit_attendees:
             }
         }
 
+        // What another person said keeps their name. A label after it still counts.
+        let after = stripped.split_once(": ").filter(|(name, _)| is_name(name)).map(|(_, rest)| rest.trim());
+        let stripped = after.filter(|rest| rules::labelled_at(rest)).unwrap_or(stripped);
+        let (kind, text) = match rules::label(stripped) {
+            Some((kind, rest)) => (Some(kind), rest.to_string()),
+            None => (None, stripped.to_string()),
+        };
+        let candidate = |type_id: &str| MeetingOntologyCandidate {
+            type_id: type_id.into(),
+            title: clip_words(&text, 64),
+            snippet: clip_words(stripped, 140),
+        };
+
         // Decisions
-        if lower.starts_with("decision:")
-            || lower.starts_with("agreed:")
-            || lower.starts_with("approved:")
-            || lower.contains("we decided to ")
-            || lower.contains("agreed to ")
-        {
-            let text = stripped
-                .split_once(':')
-                .filter(|(k, _)| {
-                    matches!(
-                        k.trim().to_ascii_lowercase().as_str(),
-                        "decision" | "agreed" | "approved"
-                    )
-                })
-                .map(|(_, v)| v.trim().to_string())
-                .unwrap_or_else(|| stripped.to_string());
+        if kind == Some(Kind::Decision) || rules::decided(stripped) {
             if !text.is_empty() {
-                decisions.push(text.clone());
-                candidates.push(MeetingOntologyCandidate {
-                    type_id: "decision".into(),
-                    title: clip_words(&text, 64),
-                    snippet: clip_words(stripped, 140),
-                });
+                candidates.push(candidate("decision"));
+                decisions.push(text);
             }
             continue;
         }
 
         // Action items
-        if line.starts_with("- [ ] ")
-            || line.starts_with("- [x] ")
-            || lower.starts_with("action:")
-            || lower.starts_with("todo:")
-            || lower.starts_with("next step:")
-            || lower.contains(" will send ")
-            || lower.contains(" will prepare ")
-            || lower.contains(" will review ")
-            || lower.contains(" to follow up ")
-        {
-            let done = line.starts_with("- [x] ");
-            let body = stripped
-                .split_once(':')
-                .filter(|(k, _)| {
-                    matches!(
-                        k.trim().to_ascii_lowercase().as_str(),
-                        "action" | "todo" | "next step"
-                    )
-                })
-                .map(|(_, v)| v.trim().to_string())
-                .unwrap_or_else(|| stripped.to_string());
-            if !body.is_empty() {
-                actions.push(MeetingActionItem::new(&body, done));
+        if line.starts_with("- [ ] ") || line.starts_with("- [x] ") || kind == Some(Kind::Action) || rules::acting(stripped) {
+            if !text.is_empty() {
+                actions.push(MeetingActionItem::new(&text, line.starts_with("- [x] ")));
             }
             continue;
         }
 
         // Risks & blockers
-        if lower.starts_with("risk:")
-            || lower.starts_with("blocker:")
-            || lower.contains("risk of ")
-            || lower.contains("blocked by ")
-        {
-            let text = stripped
-                .split_once(':')
-                .filter(|(k, _)| {
-                    matches!(k.trim().to_ascii_lowercase().as_str(), "risk" | "blocker")
-                })
-                .map(|(_, v)| v.trim().to_string())
-                .unwrap_or_else(|| stripped.to_string());
+        if kind == Some(Kind::Risk) || rules::risky(stripped) {
             if !text.is_empty() {
-                risks.push(text.clone());
-                candidates.push(MeetingOntologyCandidate {
-                    type_id: "risk".into(),
-                    title: clip_words(&text, 64),
-                    snippet: clip_words(stripped, 140),
-                });
+                candidates.push(candidate("risk"));
+                risks.push(text);
+            }
+            continue;
+        }
+
+        if kind == Some(Kind::Question) {
+            if !text.is_empty() {
+                questions.push(text);
             }
             continue;
         }
@@ -356,7 +328,7 @@ pub fn analyze_transcript(title: &str, raw_transcript: &str, explicit_attendees:
         lead.push(format!("{title}: {}, {}, {}.", count(decisions.len(), "decision"), count(actions.len(), "action"), count(risks.len(), "risk")));
     }
     let summary = clip_words(&lead.join(" "), 320);
-    TranscriptFacts { summary, attendees, decisions, actions, risks, candidates }
+    TranscriptFacts { summary, attendees, decisions, actions, risks, questions, candidates }
 }
 
 fn clip_words(text: &str, max_chars: usize) -> String {
@@ -394,18 +366,7 @@ fn extract_owner(text: &str) -> Option<String> {
             return Some(token);
         }
     }
-    if let Some((head, _)) = text.split_once(" will ") {
-        // "The plan is: Marc will" names Marc. A pronoun names nobody.
-        let candidate = head.rsplit([':', '.', ',']).next().unwrap_or(head).trim();
-        if !candidate.is_empty()
-            && !["I", "We", "You", "They", "He", "She", "It"].contains(&candidate)
-            && candidate.split_whitespace().count() <= 2
-            && candidate.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-        {
-            return Some(candidate.to_string());
-        }
-    }
-    None
+    rules::owner(text)
 }
 
 fn extract_due_hint(text: &str) -> Option<String> {
@@ -419,13 +380,7 @@ fn extract_due_hint(text: &str) -> Option<String> {
             return Some(cleaned.to_string());
         }
     }
-    let lower = text.to_ascii_lowercase();
-    for marker in ["by friday", "by monday", "by tomorrow", "this week", "next week"] {
-        if lower.contains(marker) {
-            return Some(marker.to_string());
-        }
-    }
-    None
+    rules::due_phrase(text)
 }
 
 pub(crate) fn render_meeting_markdown(m: &MeetingRecord) -> String {
@@ -486,6 +441,13 @@ pub(crate) fn render_meeting_markdown(m: &MeetingRecord) -> String {
         }
         out.push('\n');
     }
+    if !m.questions.is_empty() {
+        out.push_str("## Questions\n");
+        for q in &m.questions {
+            out.push_str(&format!("- Question: {q}\n"));
+        }
+        out.push('\n');
+    }
     if !m.other.is_empty() {
         out.push_str(&format!("{}\n\n", m.other));
     }
@@ -499,7 +461,7 @@ const KNOWN: &[&str] = &[
     "id", "type", "title", "date", "duration_minutes", "department", "pushed_to", "attendees", "summary", "created", "updated",
 ];
 
-const SECTIONS: &[&str] = &["summary", "decisions", "action items", "risks", "transcript"];
+const SECTIONS: &[&str] = &["summary", "decisions", "action items", "risks", "questions", "transcript"];
 
 /// The text of a line in a list, with or without its mark.
 fn item(line: &str) -> &str {
@@ -529,7 +491,8 @@ pub(crate) fn parse_meeting(rel: &str, raw: &str, created_at: &str, changed_at: 
     };
     let decisions = list("Decisions", "Decision:", found.decisions);
     let risks = list("Risks", "Risk:", found.risks);
-    let action_items = if written {
+    let questions = list("Questions", "Question:", found.questions);
+    let mut action_items: Vec<MeetingActionItem> = if written {
         let lines = part("Action Items").unwrap_or("").lines().map(item).filter(|l| !l.is_empty());
         lines
             .map(|l| match l.strip_prefix("[x] ").or_else(|| l.strip_prefix("[X] ")) {
@@ -556,11 +519,13 @@ pub(crate) fn parse_meeting(rel: &str, raw: &str, created_at: &str, changed_at: 
         }
     }
     let created = fm_str(&fm, "created").unwrap_or_else(|| created_at.to_string());
+    let date = fm_str(&fm, "date").unwrap_or_else(|| created.chars().take(10).collect());
+    dated(&mut action_items, &date);
     MeetingRecord {
         id: fm_str(&fm, "id").unwrap_or_else(|| format!("mtg_{}", slugify(stem))),
         path: rel.to_string(),
         title,
-        date: fm_str(&fm, "date").unwrap_or_else(|| created.chars().take(10).collect()),
+        date,
         duration_minutes: fm_str(&fm, "duration_minutes").and_then(|s| s.parse().ok()),
         department: fm_str(&fm, "department"),
         attendees: if fm.contains_key("attendees") { fm_str_list(&fm, "attendees") } else { found.attendees },
@@ -568,6 +533,7 @@ pub(crate) fn parse_meeting(rel: &str, raw: &str, created_at: &str, changed_at: 
         decisions,
         action_items,
         risks,
+        questions,
         ontology_candidates: found.candidates,
         transcript,
         pushed_to: fm_str(&fm, "pushed_to"),
@@ -611,21 +577,39 @@ pub(crate) fn new_meeting(input: CreateMeetingInput, now: &str) -> Result<Meetin
     if input.transcript.trim().is_empty() {
         return Err(FormatError::Validation("The meeting has no transcript or notes yet.".into()));
     }
-    let transcript = scrub_secrets(&input.transcript).redacted_text;
-    let found = analyze_transcript(title, &transcript, &input.attendees);
+    let mut attendees = input.attendees.clone();
+    let mut minutes = input.duration_minutes;
+    let mut said = input.transcript.clone();
+    // A file of another tool is written as this note's own lines. Its speakers are people of the meeting.
+    if let Some(read) = transcript::read(&said) {
+        let speakers = read.lines.iter().filter_map(|line| line.speaker.clone());
+        for name in read.attendees.iter().cloned().chain(speakers) {
+            let nobody = matches!(name.as_str(), "You" | "Others") || name.starts_with("Speaker ");
+            if !nobody && !attendees.iter().any(|a| a.eq_ignore_ascii_case(&name)) {
+                attendees.push(name);
+            }
+        }
+        let last = read.lines.iter().filter_map(|line| line.end.or(line.start)).fold(0.0, f64::max);
+        minutes = minutes.or_else(|| (last >= 30.0).then(|| (last / 60.0).round().max(1.0) as u32));
+        said = transcript::write(&read.lines);
+    }
+    let transcript = scrub_secrets(&said).redacted_text;
+    let mut found = analyze_transcript(title, &transcript, &attendees);
     let date = input.date.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string());
+    dated(&mut found.actions, &date);
     Ok(MeetingRecord {
         id: format!("mtg_{}", &Uuid::new_v4().simple().to_string()[..8]),
         path: String::new(),
         title: title.to_string(),
         date,
-        duration_minutes: input.duration_minutes,
+        duration_minutes: minutes,
         department: input.department.filter(|s| !s.trim().is_empty()),
         attendees: found.attendees,
         summary: found.summary,
         decisions: found.decisions,
         action_items: found.actions,
         risks: found.risks,
+        questions: found.questions,
         ontology_candidates: found.candidates,
         transcript,
         pushed_to: None,
@@ -639,7 +623,10 @@ pub(crate) fn new_meeting(input: CreateMeetingInput, now: &str) -> Result<Meetin
 }
 
 /// Words that start a decision, an action or a risk when a colon follows.
-const LABELS: [&str; 8] = ["Decision:", "Agreed:", "Approved:", "Action:", "Todo:", "Next step:", "Risk:", "Blocker:"];
+const LABELS: [&str; 15] = [
+    "Decision:", "Agreed:", "Approved:", "Action:", "Todo:", "Next step:", "Risk:", "Blocker:", "Question:", "Décision:",
+    "Décision :", "Action :", "Risque:", "Risque :", "Blocage :",
+];
 
 /// A line in parts, each from the label that starts it. A label counts only where a sentence begins.
 fn labelled(line: &str) -> Vec<&str> {

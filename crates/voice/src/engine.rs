@@ -36,6 +36,8 @@ pub fn check_language(code: &str) -> Result<()> {
 pub trait Recognizer {
     /// Up to 30 seconds of 16 kHz audio. `draft` trades accuracy for speed.
     fn hear(&mut self, audio: &[f32], draft: bool) -> Result<Vec<Span>>;
+    /// Names and words that are likely to be said, so that they are spelled that way.
+    fn expect(&mut self, _words: &str) {}
 }
 
 pub trait Engine: Send + Sync {
@@ -45,6 +47,10 @@ pub trait Engine: Send + Sync {
     fn open(&self, model: &str, language: &str, stop: CancellationToken) -> Result<Box<dyn Recognizer>>;
     /// Stops everything and frees the model. Nothing can be opened afterwards.
     fn close(&self) {}
+    /// Whether the model writes English whatever is spoken.
+    fn english_only(&self, _model: &str) -> bool {
+        false
+    }
 }
 
 /// An unused model leaves memory after this long.
@@ -131,6 +137,10 @@ impl Engine for Whisper {
         self.models.choose(model, language)
     }
 
+    fn english_only(&self, model: &str) -> bool {
+        self.models.english_only(model)
+    }
+
     fn open(&self, model: &str, language: &str, stop: CancellationToken) -> Result<Box<dyn Recognizer>> {
         let context = self.context(self.models.path(model)?)?;
         if stop.is_cancelled() {
@@ -185,6 +195,10 @@ impl Listener {
 }
 
 impl Recognizer for Listener {
+    fn expect(&mut self, words: &str) {
+        self.params.set_initial_prompt(&words.replace('\0', " "));
+    }
+
     fn hear(&mut self, audio: &[f32], draft: bool) -> Result<Vec<Span>> {
         let mut params = self.params.clone();
         if draft {

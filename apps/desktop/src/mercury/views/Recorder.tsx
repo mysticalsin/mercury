@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { can } from "../../native";
 import { openedFolder } from "../kept";
 import { type Meeting, speech } from "../audio";
+import { OwnWords } from "./OwnWords";
+import { SpeechChoice } from "./SpeechChoice";
 import { clock, elapsed, files, inOrder, onPage, recorder, speaker, useRecorder, type Phase } from "../recorder";
 
 const HEADING: Record<Phase, string> = {
@@ -130,6 +132,13 @@ export function Recorder({ dictating, onSetupSpeech, say }: Props) {
         </div>
       ) : null}
 
+      {phase === "idle" ? (
+        <>
+          <SpeechChoice />
+          <OwnWords say={say} />
+        </>
+      ) : null}
+
       {phase === "idle" && asking ? (
         <fieldset onKeyDown={(e) => e.key === "Escape" && ask(false)}>
           <legend>Before recording</legend>
@@ -200,7 +209,17 @@ export function Recorder({ dictating, onSetupSpeech, say }: Props) {
               <strong>{speaker(line)}:</strong> {line.text}
             </li>
           ))}
-          {!state.lines.length ? <li>Words appear here as they are recognized.</li> : null}
+          {/* The sentence still being said. Its final words take this place. */}
+          {state.drafts.map((draft, side) =>
+            draft ? (
+              <li key={`draft-${side}`}>
+                <em>
+                  <strong>{side ? "Others" : "You"}:</strong> {draft}…
+                </em>
+              </li>
+            ) : null,
+          )}
+          {!state.lines.length && !state.drafts.some(Boolean) ? <li>Words appear here as they are recognized.</li> : null}
         </ol>
       ) : null}
 

@@ -199,6 +199,8 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         let app = state.clone();
         state.clock.call_once(|| {
             drop(runtime.spawn(folder_routes::watch(app.clone())));
+            crew::meetings::connect(&app);
+            drop(runtime.spawn(crew::meetings::watch(app.clone(), app.voice.events.subscribe())));
             drop(runtime.spawn(background::run(app)));
         });
     }
@@ -229,7 +231,7 @@ pub(crate) fn api_router(state: AppState) -> Router {
         .route("/api/enterprise/push", post(api_enterprise_push))
         .route("/api/connect/status", get(api_connect_status))
         .route("/api/connect/llm", post(api_set_llm_config))
-        .merge(vault_routes::router()) .merge(note_routes::router()) .merge(folder_routes::router())
+        .merge(vault_routes::router()) .merge(note_routes::router()) .merge(folder_routes::router()) .merge(crew::meetings::router())
         .merge(connect_routes::router())
         .merge(routes_gateway::gateway_router())
         .layer(middleware::from_fn_with_state(state.clone(), only_with_the_vault))

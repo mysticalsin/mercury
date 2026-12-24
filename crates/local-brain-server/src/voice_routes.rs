@@ -14,7 +14,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use voice::{Error, Format, Options, Shape, Speaker, Voice, audio};
+use voice::{Details, Error, Format, Options, Shape, Silenced, Speaker, Voice, audio, words::Words};
 
 use crate::AppState;
 
@@ -56,6 +56,9 @@ where
         .route("/api/voice/meetings/{id}/resume", post(resume))
         .route("/api/voice/meetings/{id}/stop", post(stop))
         .route("/api/voice/meetings/{id}/recover", post(recover))
+        .route("/api/voice/meetings/{id}/details", post(describe))
+        .route("/api/voice/meetings/{id}/gap", post(gap))
+        .route("/api/voice/words", get(words).put(set_words))
         .route_layer(from_fn(only_from_the_app))
 }
 
@@ -275,4 +278,29 @@ async fn stop(State(voice): Speech, Path(id): Path<String>) -> Answer {
 
 async fn recover(State(voice): Speech, Path(id): Path<String>) -> Answer {
     blocking(move || voice.meetings.recover(&id)).await
+}
+
+async fn describe(State(voice): Speech, Path(id): Path<String>, bytes: Body) -> Answer {
+    let details: Details = body(bytes)?;
+    blocking(move || voice.meetings.describe(&id, details)).await
+}
+
+#[derive(Deserialize, Default)]
+struct Without {
+    seconds: u64,
+}
+
+/// The window had no microphone for this long.
+async fn gap(State(voice): Speech, Path(id): Path<String>, bytes: Body) -> Answer {
+    let without: Without = body(bytes)?;
+    blocking(move || voice.meetings.gap(&id, without.seconds, Silenced::Microphone)).await
+}
+
+async fn words(State(voice): Speech) -> Answer {
+    blocking(move || Ok(voice.words.get())).await
+}
+
+async fn set_words(State(voice): Speech, bytes: Body) -> Answer {
+    let words: Words = body(bytes)?;
+    blocking(move || voice.words.set(words)).await
 }

@@ -55,6 +55,19 @@ impl WorkspaceVault {
         Ok(made)
     }
 
+    /// A day that was confirmed is written behind its action. The task made of it stays the task of
+    /// that action, and gets the day.
+    pub(super) fn follow_confirmed(&self, before: &MeetingRecord, after: &MeetingRecord) {
+        for (old, new) in before.action_items.iter().zip(&after.action_items) {
+            let Some(day) = new.text.strip_prefix(&format!("{} (due ", old.text)).and_then(|rest| rest.strip_suffix(')')) else { continue };
+            for task in self.load_tasks().into_iter().filter(|t| made_of(t, before, &old.text)) {
+                let due = task.due.is_none().then(|| day.to_string());
+                let action_of = Some((after.id.clone(), new.text.clone()));
+                let _ = self.save_task_held(TaskEdit { id: Some(task.id), due, action_of, ..Default::default() });
+            }
+        }
+    }
+
     /// Writes into an older task which action it was made of, while its title still says so.
     pub(super) fn remember_origin(&self, task: &mut TaskItem) {
         if task.extra.contains_key("meeting") || !task.tags.iter().any(|t| t == "meeting-action") {

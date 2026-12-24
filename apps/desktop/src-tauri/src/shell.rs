@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use macos_bridge::{Awake, Permission, Rect};
@@ -96,6 +96,11 @@ pub enum KeepAwake {
 }
 
 impl KeepAwake {
+    /// A meeting being recorded keeps the computer awake whatever the setting says.
+    pub fn holds(self, recording: bool, working: bool, battery: bool) -> bool {
+        recording || self.applies(working, battery)
+    }
+
     pub fn applies(self, working: bool, battery: bool) -> bool {
         working
             && match self {
@@ -178,6 +183,8 @@ pub struct Shell {
     saved: Mutex<Device>,
     desk: Mutex<Desk>,
     awake: Mutex<Option<Awake>>,
+    /// A meeting is being recorded, as of the last look.
+    pub recording: AtomicBool,
     surfaces: Mutex<HashMap<String, Surface>>,
     /// The workspace, a dock chat or quick ask has the keyboard.
     pub front: AtomicBool,
@@ -222,6 +229,7 @@ impl Shell {
             device: Mutex::new(device),
             desk: Mutex::default(),
             awake: Mutex::default(),
+            recording: AtomicBool::new(false),
             surfaces: Mutex::default(),
             front: AtomicBool::new(false),
             asked: AtomicU32::new(0),
@@ -264,16 +272,18 @@ impl Shell {
         }
     }
 
-    /// Holds the computer awake exactly while the setting asks for it. Returns whether it is held.
+    /// Holds the computer awake while a meeting is recorded, and while the setting asks for it.
+    /// Returns whether it is held.
     pub fn settle_power(&self) -> bool {
         let working = !self.desk().working.is_empty();
         let battery = macos_bridge::on_battery().unwrap_or(false);
-        let wanted = self.device().keep_awake.applies(working, battery);
+        let recording = self.recording.load(Ordering::Relaxed);
+        let wanted = self.device().keep_awake.holds(recording, working, battery);
         let mut awake = lock(&self.awake);
         if !wanted {
             *awake = None;
         } else if awake.is_none() {
-            *awake = Awake::hold("Mercury agents are working")
+            *awake = Awake::hold(if recording { "Mercury is recording a meeting" } else { "Mercury agents are working" })
                 .inspect_err(|error| tracing::warn!("the computer may sleep: {error}"))
                 .ok();
         }
@@ -308,6 +318,13 @@ pub fn on_main<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recording_keeps_the_computer_awake_whatever_the_setting_says() {
+        assert!(KeepAwake::Off.holds(true, false, true));
+        assert!(!KeepAwake::Off.holds(false, true, false));
+        assert!(KeepAwake::Always.holds(false, true, false));
+    }
 
     #[test]
     fn hiding_from_screen_sharing_is_off_until_chosen_and_survives_a_restart() {
