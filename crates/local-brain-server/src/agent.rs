@@ -289,7 +289,11 @@ fn clean_excerpt(raw: &str, max_chars: usize) -> String {
     let cleaned = raw
         .lines()
         .map(|l| {
-            let t = l.trim();
+            let mut t = l.trim_start_matches(['>', ' ', '\t']).trim_end();
+            // The first line of a callout names its kind: "[!warning] Power".
+            if let Some((_, title)) = t.strip_prefix("[!").and_then(|kind| kind.split_once(']')) {
+                t = title.trim_start_matches(['+', '-', ' ']);
+            }
             let t = t
                 .trim_start_matches("### ")
                 .trim_start_matches("## ")
@@ -870,6 +874,12 @@ pub async fn ask_mind_with(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn a_passage_is_read_without_the_marks_of_the_file() {
+        let note = "## Power\n> [!warning]- Mind the fuse\n> The new kiln needs **32 A**.\n- [ ] See [[Glaze list]]\n5 > 3 stays";
+        assert_eq!(clean_excerpt(note, 200), "Power Mind the fuse The new kiln needs 32 A. See Glaze list 5 > 3 stays");
+    }
 
     #[test]
     fn parses_natural_due_dates() {

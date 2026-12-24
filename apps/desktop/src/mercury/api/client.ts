@@ -936,7 +936,6 @@ export const client = {
     name: string;
     instructions: string;
     heartbeat?: string;
-    effort: string;
     tools: string[];
     triggers: string[];
     avatar?: string;

@@ -1247,6 +1247,28 @@ describe("Mercury section", () => {
     await waitFor(() => expect(files).not.toBeInTheDocument());
   });
 
+  it("asks in plain words when an automation runs, and says so on its card", async () => {
+    let orbs = MOCK_OVERVIEW.orbs;
+    answer({
+      "GET /api/overview": () => ({ ...MOCK_OVERVIEW, orbs }),
+      "POST /api/orbs": (init) => {
+        orbs = [{ ...orbs[0], id: "orb-week", name: "Weekly check", triggers: JSON.parse(String(init?.body)).triggers }];
+        return { ok: true, orb: orbs[0] };
+      },
+    });
+    open("automations");
+    expect(await screen.findByText("On · every 30 minutes")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "New automation" }));
+    expect(screen.queryByText(/not used yet|\* \* \*/)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Automation name"), { target: { value: "Weekly check" } });
+    fireEvent.change(screen.getByLabelText("When it runs"), { target: { value: "4" } });
+    fireEvent.change(screen.getByLabelText("Day"), { target: { value: "1" } });
+    fireEvent.change(screen.getByLabelText("Time"), { target: { value: "09:30" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create automation" }));
+    expect(await screen.findByText("On · every Monday at 09:30")).toBeInTheDocument();
+    expect(sent("/api/orbs")).toMatchObject([{ name: "Weekly check", triggers: ["schedule 30 9 * * 1"] }]);
+  });
+
   it("lists schedules beside automations and hands one to an agent, which pauses it", async () => {
     let orbs = MOCK_OVERVIEW.orbs;
     answer({
@@ -1269,7 +1291,7 @@ describe("Mercury section", () => {
     fireEvent.click(screen.getByRole("button", { name: /Give to an agent/ }));
     expect(handOver.mock.calls[0][0]).toMatchObject({ name: "Graph Weaver", prompt: "Surface unlinked note mentions across the vault.", timing: "schedule */30 * * * *" });
     await waitFor(() => expect(sent("/api/orbs/orb-weaver")).toEqual([{ paused: true }]));
-    expect(await screen.findByText("Paused")).toBeInTheDocument();
+    expect(await screen.findByText("Paused · every 30 minutes")).toBeInTheDocument();
   });
 
   it("keeps an automation running when the schedule is switched off, and keeps event ones", async () => {

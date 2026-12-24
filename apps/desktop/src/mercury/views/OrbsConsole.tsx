@@ -2,7 +2,7 @@ import { Bot, Compass, FileCode2, Pause, Play, Plus, Repeat, Trash2 } from "luci
 import { type FormEvent, useState } from "react";
 import { client, type OrbItem, type VaultOverview } from "../api/client";
 import type { Host } from "../Section";
-import { count, plain, preview } from "../words";
+import { count, plain, preview, starts, WEEKDAYS } from "../words";
 
 const TOOL_IDS = [
   "notes__search",
@@ -12,6 +12,22 @@ const TOOL_IDS = [
   "skills__list",
   "mercury__remember",
 ];
+
+/** What a person picks, and what is written in the file. `at` is "09:30", `day` counts from Sunday. */
+const TIMES: [string, (at: string, day: string) => string][] = [
+  ["Every 15 minutes", () => "schedule */15 * * * *"],
+  ["Every hour", () => "schedule 0 * * * *"],
+  ["Every day", (at) => `schedule ${clock(at)} * * *`],
+  ["Monday to Friday", (at) => `schedule ${clock(at)} * * 1-5`],
+  ["Once a week", (at, day) => `schedule ${clock(at)} * * ${day}`],
+  ["When a note is added", () => "event note.created"],
+  ["When a task is added", () => "event task.created"],
+  ["When a meeting is added", () => "event meeting.created"],
+  ["Only when I press Run now", () => ""],
+];
+const DAILY = 2;
+const WEEKLY = 4;
+const clock = (at: string) => at.split(":").map(Number).reverse().join(" ");
 
 interface OrbsConsoleProps {
   overview: VaultOverview;
@@ -36,8 +52,10 @@ export function OrbsConsole({ overview, onRefresh, say, host }: OrbsConsoleProps
   const [instructions, setInstructions] = useState(
     "Watch notes, missing links and open tasks. Add follow-up tasks.",
   );
-  const [trigger, setTrigger] = useState("schedule */15 * * * *");
-  const [effort, setEffort] = useState("medium");
+  const [time, setTime] = useState(DAILY);
+  const [at, setAt] = useState("09:00");
+  const [day, setDay] = useState("1");
+  const clocked = time >= DAILY && time <= WEEKLY;
   const [tools, setTools] = useState<string[]>([
     "notes__search",
     "links__scan_unlinked",
@@ -69,9 +87,8 @@ export function OrbsConsole({ overview, onRefresh, say, host }: OrbsConsoleProps
       await client.createOrb({
         name: name.trim(),
         instructions: instructions.trim(),
-        effort,
         tools,
-        triggers: trigger.trim() ? [trigger.trim()] : [],
+        triggers: [TIMES[time][1](at, day)].filter(Boolean),
       });
       setName("");
       setShowCreate(false);
@@ -111,9 +128,8 @@ export function OrbsConsole({ overview, onRefresh, say, host }: OrbsConsoleProps
         <div>
           <h1>Automations</h1>
           <p className="view-header-sub">
-            An automation searches notes, finds missing links or adds tasks, using only the tools you pick.
-            Each one is a folder of text files in Orbs, and every run is recorded there. It asks no model:
-            give it to an agent when it needs one. The agents' schedules are listed here too.
+            An automation searches your notes, finds missing links or adds tasks by itself. It asks no model:
+            give it to an agent when it needs one. The schedules of your agents are listed here too.
           </p>
         </div>
         <div className="view-header-actions">
@@ -137,29 +153,28 @@ export function OrbsConsole({ overview, onRefresh, say, host }: OrbsConsoleProps
               />
             </label>
             <label className="field">
-              <span className="field-label">Effort (saved, not used yet)</span>
-              <select className="select" value={effort} onChange={(e) => setEffort(e.target.value)}>
-                <option value="low">Low</option>
-                <option value="medium">Medium</option>
-                <option value="high">High</option>
+              <span className="field-label">When it runs</span>
+              <select className="select" value={time} onChange={(e) => setTime(Number(e.target.value))}>
+                {TIMES.map(([label], i) => <option key={label} value={i}>{label}</option>)}
               </select>
             </label>
-            <label className="field">
-              <span className="field-label">When to run</span>
-              <input
-                type="text"
-                className="input"
-                placeholder="schedule */15 * * * *"
-                value={trigger}
-                onChange={(e) => setTrigger(e.target.value)}
-              />
-            </label>
+            {time === WEEKLY ? (
+              <label className="field">
+                <span className="field-label">Day</span>
+                <select className="select" value={day} onChange={(e) => setDay(e.target.value)}>
+                  {WEEKDAYS.map((name, i) => <option key={name} value={i}>{name}</option>)}
+                </select>
+              </label>
+            ) : null}
+            {clocked ? (
+              <label className="field">
+                <span className="field-label">Time</span>
+                <input type="time" className="input" required value={at} onChange={(e) => setAt(e.target.value)} />
+              </label>
+            ) : null}
           </div>
-          <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
-            "schedule */15 * * * *" runs every 15 minutes. "event note.created" runs when a note is added.
-          </p>
           <label className="field">
-            <span className="field-label">Description (for you, a run does not read it)</span>
+            <span className="field-label">What it is for (only for you)</span>
             <textarea
               className="textarea"
               rows={3}
@@ -199,7 +214,7 @@ export function OrbsConsole({ overview, onRefresh, say, host }: OrbsConsoleProps
                     {orb.name}
                   </div>
                   <div style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}>
-                    {state(orb)}
+                    {[state(orb), ...orb.triggers.map(starts)].join(" · ")}
                   </div>
                 </div>
               </div>
