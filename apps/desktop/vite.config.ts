@@ -27,6 +27,6 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: "./src/test/setup.ts",
-    css: { include: /(rain|style|native)\.css\?raw$/ },
+    css: { include: /\.css\?raw$/ },
   },
 });

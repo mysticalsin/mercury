@@ -132,6 +132,27 @@ async fn another_host_or_page_gets_nothing_but_the_pages() {
     assert_eq!(send(landed).await.status(), 200);
 }
 
+/// A phone asks for these before anybody is signed in, to put Mercury on its home screen.
+#[tokio::test]
+async fn what_a_home_screen_needs_is_given_without_a_sign_in() {
+    let case = Case::new().await;
+    let ui = case.data().parent().unwrap().join("ui");
+    let files: [(&str, &[u8], &str); 4] = [
+        ("mercury.webmanifest", include_bytes!("../../../../apps/desktop/public/mercury.webmanifest"), "application/manifest+json"),
+        ("icon-180.png", include_bytes!("../../../../apps/desktop/public/icon-180.png"), "image/png"),
+        ("icon-192.png", include_bytes!("../../../../apps/desktop/public/icon-192.png"), "image/png"),
+        ("icon-512.png", include_bytes!("../../../../apps/desktop/public/icon-512.png"), "image/png"),
+    ];
+    let stranger = case.browser();
+    for (name, bytes, kind) in files {
+        std::fs::write(ui.join(name), bytes).unwrap();
+        let response = stranger.bare(Method::GET, &format!("/{name}")).send().await.unwrap();
+        assert_eq!(response.status(), 200, "{name}");
+        assert_eq!(response.headers()["content-type"], kind, "{name}");
+        assert_eq!(response.bytes().await.unwrap(), bytes, "{name}");
+    }
+}
+
 /// A request whose `Host` was set twice keeps the first, so this one is built from nothing.
 async fn owner_without_host(request: reqwest::RequestBuilder) -> (u16, String) {
     let response = request.send().await.unwrap();
