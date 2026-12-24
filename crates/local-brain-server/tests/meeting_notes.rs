@@ -220,3 +220,36 @@ async fn the_words_of_a_word_transcript_are_read_and_saved_with_names_and_times(
         "[00:01] Marc Dupont: We decided to ship in May.\n[03:12] Sarah Cole: Sarah will send the plan."
     );
 }
+
+struct Silent;
+
+impl voice::recorder::Device for Silent {
+    fn microphone(&self, _: voice::recorder::Sink) -> std::result::Result<voice::recorder::Capture, String> {
+        Ok(Box::new(()))
+    }
+    fn computer(&self, _: voice::recorder::Sink) -> std::result::Result<voice::recorder::Capture, String> {
+        Ok(Box::new(()))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_starts_and_stops_the_recording_mercury_makes_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = serve(dir.path().into()).await;
+    let (status, before) = server.call("GET", "voice/recorder", "").await;
+    assert_eq!((status, &before["available"], &before["meeting"]), (200, &json!(false), &Value::Null));
+    server.voice.recorder.device_is(Arc::new(Silent));
+    let (status, refused) = server.call("POST", "voice/recorder/start", "{}").await;
+    assert!(status >= 400 && refused["detail"].as_str().unwrap().contains("Say that everyone"), "{status} {refused}");
+    let (status, started) = server.call("POST", "voice/recorder/start", json!({ "consent": true }).to_string()).await;
+    assert_eq!((status, &started["status"]), (200, &json!("recording")), "{started}");
+    let (_, now) = server.call("GET", "voice/recorder", "").await;
+    assert_eq!((&now["meeting"]["id"], &now["computer"]), (&started["id"], &json!(true)));
+    assert_eq!(server.call("POST", "voice/recorder/pause", "").await.1["status"], "paused");
+    assert_eq!(server.call("POST", "voice/recorder/resume", "").await.1["status"], "recording");
+    assert_eq!(server.call("POST", "voice/recorder/stop", "").await.0, 200);
+    assert_eq!(server.call("GET", "voice/recorder", "").await.1["meeting"], Value::Null);
+    assert_eq!(server.call("POST", "voice/recorder/shout", "").await.0, 404);
+    let plain = server.http.post(format!("{}/api/voice/recorder/start", server.base)).body("{}").send().await.unwrap();
+    assert_eq!(plain.status().as_u16(), 403, "a page elsewhere cannot start one");
+}

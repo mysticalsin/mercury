@@ -80,3 +80,5 @@
 .notch-removed p {font-size:.93rem;padding:6px}
 .notch-trigger:focus-visible {outline:2px solid white;outline-offset:-3px}
 .notch-content button:focus-visible {outline-color:white}
+/* A recording is under way. */
+.rec-dot {display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:50%;background:#e53935}

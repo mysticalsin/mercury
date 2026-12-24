@@ -86,7 +86,7 @@ pub(crate) fn is_name(text: &str) -> bool {
 }
 
 /// `Name: text` in two, when the line begins with a name.
-fn speaker_of(line: &str) -> (Option<&str>, &str) {
+pub(crate) fn speaker_of(line: &str) -> (Option<&str>, &str) {
     match line.split_once(": ") {
         Some((name, text)) if is_name(name) => (Some(name.trim()), text.trim()),
         _ => (None, line),
@@ -276,6 +276,9 @@ pub struct Meta {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consent_at: Option<String>,
+    /// Minutes a model wrote that the person has not looked at yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<crate::meetings::minutes::Draft>,
     /// From the id in a line to the name shown.
     #[serde(default)]
     pub speakers: BTreeMap<String, String>,

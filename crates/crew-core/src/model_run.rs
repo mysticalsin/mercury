@@ -54,7 +54,7 @@ fn source<'a>(config: &Config, label: &'a str) -> &'a str {
 
 /// Text from files, notes and earlier results is data. Lines that try to instruct the model and
 /// anything that looks like a credential stay on this computer.
-pub(crate) fn screened(text: &str, removed: &mut usize) -> String {
+pub fn screened(text: &str, removed: &mut usize) -> String {
     let clean = scrub_secrets(text);
     *removed += clean.redacted_count;
     let mut lines: Vec<&str> = clean.redacted_text.split('\n').collect();

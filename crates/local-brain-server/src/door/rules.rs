@@ -236,6 +236,8 @@ pub const RULES: &[Rule] = &[
     done("/api/meetings/words"),
     // A recording is on the computer that made it.
     never("/api/meetings/from-recording/{id}"),
+    member("/api/meetings/{id}/minutes"),
+    done("/api/meetings/{id}/minutes/accept"),
     done("/api/views"),
     done("/api/views/{id}"),
     member("/api/trash"),
@@ -332,6 +334,8 @@ pub const RULES: &[Rule] = &[
     never("/api/voice/models/{id}"),
     never("/api/voice/models/{id}/download"),
     never("/api/voice/transcribe"),
+    never("/api/voice/recorder"),
+    never("/api/voice/recorder/{action}"),
     never("/api/voice/dictation"),
     never("/api/voice/dictation/{id}"),
     never("/api/voice/dictation/{id}/audio"),

@@ -172,7 +172,10 @@ const counted=(n,word)=>n+' '+word+(n===1?'':'s')
 const atWork=work=>[...new Set(work.map(j=>j.agent))]
 // An agent's own tool call is recorded as a step of the kind "Tool", with its name as the words.
 const used=step=>step.tool==='Tool'?step.text:step.tool
+const running=seconds=>String(Math.floor(seconds/60)).padStart(2,'0')+':'+String(seconds%60).padStart(2,'0')
 function restingLabel(pending,work,recent){
+  const tape=s.recording
+  if(tape)return `<span class="notch-line"><i class="rec-dot" aria-hidden="true"></i>${tape.paused?'Paused ':''}${running(tape.seconds)}</span>`
   if(pending.length)return `<span class="notch-line">${pending.length} waiting</span>`
   if(work.length){
     const agents=atWork(work),steps=work.flatMap(j=>j.steps.filter(step=>step.tool))
@@ -211,7 +214,8 @@ export function notch(){
     if(!p.dropCards||!latest||temporary.version!==latest.version||hiddenIDs.has(latest.id)||!shouldNotify(latest))clearCard()
     else temporary=latest
   }
-  if(!s.notch&&!temporary&&!p.showIdle&&(!visible.length||paused()))return ''
+  // A recording always shows.
+  if(!s.notch&&!temporary&&!p.showIdle&&!s.recording&&(!visible.length||paused()))return ''
   const mirrored=!!s.presenting?.mirrored
   const compact=p.discreet||paused()||mirrored
   const resting=p.rest==='Mercury'?face(lead(),17):mark(16)
@@ -225,11 +229,11 @@ export function notch(){
   const content=hidden?`<p>${hidden}</p>`:
     (visible.length?visible.map(entry).join(''):left)+held+dismissedList(removed)
   const drop=!s.notch && temporary && (temporary==='preview'||!compact)
-  const label=compact?(work.length?'Working':icon('Ellipsis',18)):restingLabel(pending,live,summary)
+  const label=compact&&!s.recording?(work.length?'Working':icon('Ellipsis',18)):restingLabel(pending,live,summary)
   return `<div class="notch ${s.notch||drop?'open':''}" style="--nw:${284*p.notchWidth/100}px;--nh:${33*p.notchHeight/100}px">
     ${button(`${!compact&&!pending.length&&atWork(live).length>1?atWork(live).slice(0,3).map(id=>face(get(id),18)).join(''):
       first&&!compact?face(get(first.agent||first.lead),18):resting}<span class="fill"></span>${label}`,'notch','','notch-trigger',`aria-label="Agent activity" aria-expanded="${s.notch}" ${p.notchShortcut?'aria-keyshortcuts="'+h(p.notchKey)+'"':''} ${!compact&&pending.length?'aria-description="'+pending.length+' waiting"':''}`)}
-    ${s.notch?`<div class="notch-content" data-scroll="notch">${content}<div class="line">${outside?button('Talk','talk-start','','quiet'):''}${button('Canvas','go','canvas','quiet')}${button('Notch settings','go','settings/notch','quiet')}</div></div>`:
+    ${s.notch?`<div class="notch-content" data-scroll="notch">${content}<div class="line">${outside?button('Talk','talk-start','','quiet'):''}${outside&&offered('dictation')?button(s.recording?'Stop recording':'Record','record','toggle','quiet'):''}${button('Canvas','go','canvas','quiet')}${button('Notch settings','go','settings/notch','quiet')}</div></div>`:
       drop?`<div class="notch-content" role="status">${card(temporary,true)}</div>`:''}</div>`
 }
 on('dismiss-update',id=>preference('member',{dismissed:[...s.ws.member.dismissed,id].slice(-200)}))

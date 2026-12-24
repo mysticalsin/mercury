@@ -41,6 +41,7 @@ pub struct Desk {
     /// Shortcuts that work in every app, written like `Alt+Space`.
     pub notch_key: Option<String>,
     pub ask_key: Option<String>,
+    pub record_key: Option<String>,
     pub ask_before_quitting: bool,
     /// The number on the app icon and in the menu bar. Zero shows none.
     pub badge: u32,
@@ -69,6 +70,7 @@ impl Default for Desk {
             notch: false,
             notch_key: None,
             ask_key: None,
+            record_key: None,
             ask_before_quitting: true,
             badge: 0,
             waiting: vec![],
@@ -149,6 +151,8 @@ pub enum Signal {
     Downloaded { path: String, done: bool },
     /// Talking was chosen in a menu.
     Talk,
+    /// A recording started, paused, went on by a second or ended.
+    Recording { on: bool, paused: bool, seconds: u64 },
     /// The notch shortcut was pressed.
     Toggle,
     /// Show the sample card.

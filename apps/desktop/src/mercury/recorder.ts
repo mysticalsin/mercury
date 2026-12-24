@@ -1,7 +1,7 @@
 // The meeting recording and the file transcriptions of this window. They carry on while the person is on other pages.
 
 import { useSyncExternalStore } from "react";
-import { can, hearComputer, stopHearing } from "../native";
+import { can, hearComputer, onSignal, stopHearing } from "../native";
 import { ApiError, client } from "./api/client";
 import {
   Cancelled,
@@ -9,6 +9,7 @@ import {
   type ComputerSound,
   type Meeting,
   type MeetingLine,
+  nativeRecorder,
   type Recording,
   recordMeeting,
   speech,
@@ -40,6 +41,10 @@ export interface State {
   since: number | null;
   /** True while the computer's sound is recorded too. */
   computer: boolean;
+  /** Loudness of the microphone and of the computer. */
+  levels: [number, number];
+  /** A side that has been silent for 30 seconds. */
+  quiet: [boolean, boolean];
   /** Things the person should know while the recording goes on. */
   warnings: string[];
   /** Why it did not end the usual way. */
@@ -56,6 +61,8 @@ const IDLE: State = {
   ran: 0,
   since: null,
   computer: false,
+  levels: [0, 0],
+  quiet: [false, false],
   warnings: [],
   problem: "",
   saved: null,
@@ -100,7 +107,7 @@ const warn = (text: string) => set({ warnings: [...state.warnings.filter((w) => 
 interface Session {
   /** Empty until the server has answered. */
   id: string;
-  /** Started on this page, so what is filled in there belongs to it. */
+  /** Made in the folder of this page, so what is filled in there belongs to it. */
   here: boolean;
   /** The vault folder that was open when it began, as the server had it. */
   folder: string;
@@ -117,6 +124,8 @@ interface Session {
   telling: Promise<void>;
   poll?: ReturnType<typeof setTimeout>;
   over: boolean;
+  /** Mercury records by itself, and these are the warnings it gave last. */
+  native?: string[];
 }
 let session: Session | null = null;
 
@@ -184,7 +193,7 @@ const tell = (mine: Session) => (mine.telling = mine.telling.then(() => send(min
 function follow(mine: Session, meeting: Meeting) {
   if (mine.over) return;
   mine.last = meeting;
-  set({ drafts: meeting.drafts ?? ["", ""] });
+  set({ drafts: meeting.drafts ?? ["", ""], levels: meeting.levels ?? [0, 0], quiet: meeting.quiet ?? [false, false] });
   if (meeting.lowDisk) warn("Less than 2 GB is free on this computer. Make room, or the recording may stop.");
   if (meeting.crashed) warn("Mercury closed during this recording. It is being finished now.");
   if (!mine.id) {
@@ -215,6 +224,7 @@ function poll(mine: Session) {
       if (mine.over || state.phase === "saving") return;
       mine.silent = 0;
       if (answer.lines.length && state.lines.length === had) set({ lines: [...state.lines, ...answer.lines] });
+      if (mine.native && !mine.ended) await heed(mine);
       follow(mine, answer.meeting);
     } catch (error) {
       if (mine.over) return;
@@ -229,6 +239,28 @@ function poll(mine: Session) {
     if (!mine.over && state.phase !== "saving") poll(mine);
   }, POLL_MS);
 }
+
+/** Takes over what Mercury says about the recording it makes. */
+async function heed(mine: Session) {
+  const now = await nativeRecorder.status().catch(() => null);
+  if (!now?.meeting || now.meeting.id !== mine.id || mine.over) return;
+  const others = state.warnings.filter((warning) => !mine.native?.includes(warning));
+  mine.native = now.warnings;
+  set({ computer: now.computer, warnings: [...others, ...now.warnings] });
+}
+
+/** The handle the window has on a recording Mercury makes. */
+function own(mine: Session, id: string): Recording {
+  const told = async (action: "pause" | "resume") => {
+    const meeting = await nativeRecorder.act(action);
+    follow(mine, meeting);
+    return meeting;
+  };
+  return { id, pause: () => told("pause"), resume: () => told("resume"), stop: () => nativeRecorder.act("stop") };
+}
+
+/** Mercury records by itself where it can reach the microphone, which is in the Mac app. */
+const byItself = async () => (can("computerSound") ? (await nativeRecorder.status().catch(() => null))?.available === true : false);
 
 const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
@@ -336,19 +368,31 @@ export const recorder = {
         close(mine);
         return "no-model";
       }
-      const computer = computerSound();
-      set({ computer: !!computer });
+      const native = await byItself();
+      if (mine.over) return;
       const given = filled(mine.folder);
       mine.told = JSON.stringify(given);
+      const options = {
+        title: "",
+        ...given,
+        keepAudio: false,
+        consent: true,
+        ...(language && language !== "auto" ? { language } : {}),
+        ...(installed.some((one) => one.id === model) ? { model } : {}),
+      };
+      if (native) {
+        const meeting = await nativeRecorder.start(options);
+        // Stop was pressed while it was starting.
+        if (mine.over) return void (await nativeRecorder.act("stop").catch(() => {}));
+        mine.native = [];
+        mine.recording = own(mine, meeting.id);
+        follow(mine, meeting);
+        return void (await heed(mine));
+      }
+      const computer = computerSound();
+      set({ computer: !!computer });
       const recording = await recordMeeting(
-        {
-          title: "",
-          ...given,
-          keepAudio: false,
-          consent: true,
-          ...(language && language !== "auto" ? { language } : {}),
-          ...(installed.some((one) => one.id === model) ? { model } : {}),
-        },
+        options,
         (meeting) => follow(mine, meeting),
         (error) => {
           mine.ended = true;
@@ -397,6 +441,26 @@ export const recorder = {
       if (!mine.over) close(mine, { problem: `${reason(error)} What was heard is shown here.`, warnings: [] });
     }
   },
+  /** Shows a recording Mercury is making already: started from the menu bar, or before a reload. */
+  async adopt() {
+    if (session || !can("computerSound")) return;
+    const now = await nativeRecorder.status().catch(() => null);
+    if (session || !now?.meeting) return;
+    const meeting = now.meeting;
+    const vault = await client.overview().catch(() => null);
+    if (session) return;
+    // What is typed on this page belongs to it, unless it began in another vault folder.
+    const mine = open(!!vault && (!meeting.folder || meeting.folder === vault.manifest?.id));
+    if (vault) mine.folder = vault.workspace_path;
+    mine.native = [];
+    mine.recording = own(mine, meeting.id);
+    set({ ran: meeting.recorded });
+    follow(mine, meeting);
+    await heed(mine);
+    // The words said so far.
+    const all = await speech.meeting(meeting.id, 0).catch(() => null);
+    if (all && !mine.over && all.lines.length > state.lines.length) set({ lines: all.lines });
+  },
   /** Finishes a recording left over from earlier, or one that could not be saved. */
   async takeUp(meeting: Meeting) {
     if (session) return;
@@ -416,6 +480,11 @@ export const recorder = {
   dismiss: () => set({ problem: "", warnings: [], lines: [] }),
   seen: () => set({ saved: null }),
 };
+
+// A recording started from the menu bar or the notch shows here too.
+onSignal((signal) => {
+  if (signal.type === "recording" && signal.on) void recorder.adopt();
+});
 
 // ---- Sound and video files ----
 

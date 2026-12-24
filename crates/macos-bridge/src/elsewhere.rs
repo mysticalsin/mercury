@@ -71,6 +71,15 @@ impl Awake {
 }
 
 #[derive(Debug)]
+pub struct Microphone(());
+
+impl Microphone {
+    pub fn start(_: impl Fn(u32, Sound) + Send + Sync + 'static) -> Result<Self> {
+        Err(Error::Unsupported)
+    }
+}
+
+#[derive(Debug)]
 pub struct SystemAudio(());
 
 impl SystemAudio {

@@ -46,12 +46,16 @@ export interface Meeting {
   keepAudio: boolean;
   /** Loudness from 0 to 1 of the microphone and of the computer. */
   levels: [number, number];
+  /** A side that sends sound in which nobody has been heard for 30 seconds. */
+  quiet?: [boolean, boolean];
   lines: number;
   audioBytes: number;
   endedBy: "person" | "silence" | "disk" | null;
   error: string | null;
   /** The meeting note that was made of it. */
   note?: string | null;
+  /** The id of the vault folder that was open when it began. */
+  folder?: string | null;
   /** Mercury ended in the middle of it once. */
   crashed?: boolean;
   /** A first version of the sentence each side is saying. */
@@ -650,3 +654,17 @@ export async function listen(add: (words: string) => void, onLost: (error: Error
   const dictation = await dictate({}, (heard) => take(heard.text), onLost);
   return { stop: async () => take(await dictation.stop()), cancel: () => dictation.cancel() };
 }
+
+/** The recording Mercury makes itself. It needs no window: a reload or a closed window changes nothing. */
+export interface NativeRecording {
+  available: boolean;
+  meeting: Meeting | null;
+  computer: boolean;
+  warnings: string[];
+}
+
+export const nativeRecorder = {
+  status: () => call<NativeRecording>("GET", "recorder"),
+  start: (options: MeetingOptions) => call<Meeting>("POST", "recorder/start", options),
+  act: (action: "pause" | "resume" | "stop") => call<Meeting>("POST", `recorder/${action}`),
+};

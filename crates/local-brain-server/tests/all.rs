@@ -6,6 +6,7 @@ mod speech;
 
 mod admin;
 mod brain_mcp;
+mod meeting_minutes;
 mod meeting_notes;
 mod models;
 mod outside_tools;

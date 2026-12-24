@@ -8,7 +8,7 @@ import {api,upload} from './api.js'
 import {composer,focusComposer,messages} from './conversation.js'
 import {forever,noticeTarget,paused} from './notifications.js'
 import {tomorrowAtNine} from './time.js'
-import {askKey,describeKey} from './shortcuts.js'
+import {askKey,recordKey,describeKey} from './shortcuts.js'
 import {talk} from './talk.js'
 import {access,clicked} from './native-notices.js'
 import {reading,discoveryStatus} from './discovery.js'
@@ -20,7 +20,7 @@ const title=item=>item.kind==='roomTask'||item.kind==='todo'?item.title:item.kin
   item.kind==='workflowProposal'?item.spec.name:item.agentName+' · '+(item.question||item.prompt)
 export function desk() {
   const p=s.ws?.personal
-  if(!p)return {dock:null,notch:false,notchKey:null,askKey:null,askBeforeQuitting:true,badge:0,waiting:[],working:[],paused:false,
+  if(!p)return {dock:null,notch:false,notchKey:null,askKey:null,recordKey:null,askBeforeQuitting:true,badge:0,waiting:[],working:[],paused:false,
     notchShown:false,glass:false,icon:'',dockDisplay:'',notchDisplay:'',notchEvery:false}
   const hidden=p.discreet||s.presenting?.mirrored
   const list=items=>items.map(item=>({id:item.id,title:hidden?'Details are hidden':title(item).replace(/\s+/g,' ').slice(0,120)}))
@@ -29,7 +29,7 @@ export function desk() {
   const floating=p.notch&&p.notchPlace!=='Window'
   return {
     dock:p.dock&&p.dockPlace!=='Window'?p.edge:null,notch:floating,
-    notchKey:floating&&p.notchShortcut?p.notchKey:null,askKey:askKey(p),
+    notchKey:floating&&p.notchShortcut?p.notchKey:null,askKey:askKey(p),recordKey:recordKey(p),
     askBeforeQuitting:p.quitWarning,badge:p.count&&!p.discreet?needs.length:0,
     waiting:list(needs),working:[...list(runs().filter(j=>mine(j)&&['queued','running'].includes(j.status))),
       ...reading()?[{id:'findagents',title:discoveryStatus()}]:[],
@@ -113,6 +113,7 @@ const workspace={
     await mac.quit()
   },
   notch:({on})=>preference('personal',{notch:on}),
+  recording:taped,
   toggle:()=>fire('notch'),
   help:({page})=>fire(page==='new'?'whats-new':'guide'),
   glass:({on})=>document.documentElement.toggleAttribute('data-glass',on),
@@ -156,6 +157,12 @@ let near=0,typed=false
 function openNotch(truth) {
   if(!!s.notch!==truth)return fire('notch')
 }
+/** The notch shows that a recording runs, and its time. */
+function taped(signal) {
+  s.recording=signal.on?signal:null
+  if(s.ws)draw()
+}
+on('record',action=>mac.record(action))
 const windows={
   dock:{pointer:point},
   notch:{
@@ -173,6 +180,7 @@ const windows={
       return fire('notch')
     },
     test:()=>fire('notch-preview'),
+    recording:taped,
     front({front}) {s.front=front},
     presenting,
     displays:measure

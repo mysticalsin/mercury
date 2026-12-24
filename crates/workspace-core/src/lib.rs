@@ -72,6 +72,7 @@ pub use hindsight::{
 pub use names::NoteNames;
 pub use insights::{DailyBrief, ProactiveInsight, generate_proactive_insights};
 pub use links::{UnlinkedMention, extract_inline_tags, extract_wikilinks, find_unlinked_mentions, link_first_mention};
+pub use meetings::minutes::{Draft, Minutes, Point, Reviewed};
 pub use meetings::{
     ActionEdit, CreateMeetingInput, MeetingActionItem, MeetingEdit, MeetingOntologyCandidate, MeetingRecord, TranscriptFacts,
     analyze_transcript,

@@ -9,6 +9,7 @@ use std::time::Duration;
 use local_brain_server::Identity;
 use local_brain_server::crew::launch::{Mercury, Pages};
 use local_brain_server::crew::talk::Talk;
+use local_brain_server::recorder::Recorder;
 use tauri::Url;
 use tauri::async_runtime::JoinHandle;
 use tokio::net::TcpListener;
@@ -55,6 +56,8 @@ pub struct Running {
     identity: Option<Arc<Identity>>,
     /// Answers whether a meeting is being recorded.
     recording: Option<Box<dyn Fn() -> bool + Send + Sync>>,
+    /// Records without a window. None when the server is another program.
+    recorder: Option<Arc<Recorder>>,
 }
 
 impl Running {
@@ -69,6 +72,10 @@ impl Running {
     pub fn open_folder(&self) -> Option<PathBuf> {
         let notes = self.notes.as_ref()?;
         Some(notes.read().unwrap_or_else(PoisonError::into_inner).root().to_path_buf())
+    }
+
+    pub fn recorder(&self) -> Option<Arc<Recorder>> {
+        self.recorder.clone()
     }
 
     pub fn recording(&self) -> bool {
@@ -123,6 +130,10 @@ pub fn serve(
         let base = Url::parse(&format!("http://{address}/")).map_err(|error| error.to_string())?;
         let home = Home::new(base, mercury.token().into());
         let (notes, talk) = (mercury.notes(), mercury.talk());
+        let recorder = mercury.voice().map(|voice| voice.recorder.clone());
+        if let Some(recorder) = &recorder {
+            recorder.device_is(Arc::new(crate::recording::Mac));
+        }
         let recording = mercury.voice().map(|voice| Box::new(move || voice.meetings.recording()) as Box<dyn Fn() -> bool + Send + Sync>);
         let (stop, stopped) = oneshot::channel::<()>();
         let served = tauri::async_runtime::spawn(async move {
@@ -130,7 +141,7 @@ pub fn serve(
                 tracing::error!("the local server stopped: {error}");
             }
         });
-        Ok((home, Running { served: Mutex::new(Some((stop, served))), notes, talk, identity, recording }))
+        Ok((home, Running { served: Mutex::new(Some((stop, served))), notes, talk, identity, recording, recorder }))
     })
 }
 

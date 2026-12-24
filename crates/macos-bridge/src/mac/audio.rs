@@ -4,19 +4,19 @@ use std::sync::mpsc;
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchQueueAttr};
 use objc2::rc::Retained;
-use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{AnyThread, DefinedClass, define_class, msg_send};
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{AnyThread, DefinedClass, class, define_class, msg_send};
 use objc2_core_audio_types::{AudioBuffer, AudioBufferList};
 use objc2_core_foundation::CFRetained;
 use objc2_core_media::{CMBlockBuffer, CMSampleBuffer, CMTime};
-use objc2_foundation::{NSArray, NSError};
+use objc2_foundation::{NSArray, NSError, NSString};
 use objc2_screen_capture_kit::{
     SCContentFilter, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamOutput,
     SCStreamOutputType,
 };
 
-use super::{PROMPT, message, wait};
-use crate::{Error, Result, Sound};
+use super::{PROMPT, access, message, request, wait};
+use crate::{Access, Error, Permission, Result, Sound};
 
 type Sink = Box<dyn Fn(Sound) + Send + Sync>;
 
@@ -169,4 +169,96 @@ fn shareable() -> Result<Retained<SCShareableContent>> {
     // SAFETY: the block owns what it captures and may be called from any thread.
     unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&reply) };
     wait(answer, PROMPT)?.0.map_err(Error::Failed)
+}
+
+#[link(name = "AVFAudio", kind = "framework")]
+unsafe extern "C" {
+    #[allow(non_upper_case_globals)]
+    static AVAudioEngineConfigurationChangeNotification: &'static NSString;
+}
+
+type Object = Retained<AnyObject>;
+
+/// The microphone, as samples. Dropping it releases the microphone.
+pub struct Microphone {
+    engine: Object,
+    input: Object,
+    /// Hears that the microphone changed under the engine.
+    changes: Object,
+}
+
+impl std::fmt::Debug for Microphone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Microphone")
+    }
+}
+
+impl Microphone {
+    /// Calls `sink` with the sample rate and the first channel. `Stopped` means the microphone went away.
+    /// Asks for the permission when macOS has not asked yet.
+    pub fn start(sink: impl Fn(u32, Sound) + Send + Sync + 'static) -> Result<Self> {
+        let mut allowed = access(Permission::Microphone)?;
+        if allowed == Access::Missing {
+            allowed = request(Permission::Microphone)?;
+        }
+        if allowed != Access::Granted {
+            return Err(Error::Failed(
+                "Allow Mercury to use the microphone in System Settings, Privacy & Security, Microphone.".into(),
+            ));
+        }
+        let sink = std::sync::Arc::new(sink);
+        // SAFETY: documented AVFAudio calls. A microphone without a usable format is refused before the
+        // tap, which would otherwise raise an exception. The tap reads a buffer only while it is alive.
+        unsafe {
+            let engine: Object = msg_send![class!(AVAudioEngine), new];
+            let input: Object = msg_send![&*engine, inputNode];
+            let format: Object = msg_send![&*input, outputFormatForBus: 0_usize];
+            let rate: f64 = msg_send![&*format, sampleRate];
+            let channels: u32 = msg_send![&*format, channelCount];
+            if rate <= 0.0 || channels == 0 {
+                return Err(Error::Failed("No microphone is connected.".into()));
+            }
+            let heard = sink.clone();
+            let tap = RcBlock::new(move |buffer: NonNull<AnyObject>, _: NonNull<AnyObject>| {
+                let buffer = buffer.as_ref();
+                let data: *const *const f32 = msg_send![buffer, floatChannelData];
+                let frames: u32 = msg_send![buffer, frameLength];
+                if !data.is_null() && !(*data).is_null() {
+                    heard(rate as u32, Sound::Samples(std::slice::from_raw_parts(*data, frames as usize)));
+                }
+            });
+            let _: () = msg_send![&*input, installTapOnBus: 0_usize, bufferSize: 4096_u32, format: &*format, block: &*tap];
+            let reply = RcBlock::new(move |note: NonNull<AnyObject>| {
+                let engine: *mut AnyObject = msg_send![note.as_ref(), object];
+                let running: bool = engine.as_ref().is_some_and(|engine| msg_send![engine, isRunning]);
+                if !running {
+                    sink(rate as u32, Sound::Stopped("The microphone changed.".into()));
+                }
+            });
+            let centre: Object = msg_send![class!(NSNotificationCenter), defaultCenter];
+            let changes: Object = msg_send![
+                &*centre,
+                addObserverForName: AVAudioEngineConfigurationChangeNotification,
+                object: &*engine,
+                queue: None::<&AnyObject>,
+                usingBlock: &*reply
+            ];
+            let made = Self { engine, input, changes };
+            let ran: std::result::Result<(), Retained<NSError>> = msg_send![&*made.engine, startAndReturnError: _];
+            ran.map_err(|error| Error::Failed(error.localizedDescription().to_string()))?;
+            Ok(made)
+        }
+    }
+}
+
+impl Drop for Microphone {
+    fn drop(&mut self) {
+        // SAFETY: removing the observer and the tap and stopping are safe in any state of the engine.
+        unsafe {
+            let centre: Object = msg_send![class!(NSNotificationCenter), defaultCenter];
+            let _: () = msg_send![&*centre, removeObserver: &*self.changes];
+            let _: () = msg_send![&*self.input, removeTapOnBus: 0_usize];
+            let _: () = msg_send![&*self.engine, stop];
+        }
+    }
 }

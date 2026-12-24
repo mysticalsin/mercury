@@ -54,6 +54,7 @@ export interface Desk {
   /** Shortcuts that work in every app, written like `Alt+Space`. */
   notchKey: string | null;
   askKey: string | null;
+  recordKey: string | null;
   askBeforeQuitting: boolean;
   /** The number on the app icon and in the menu bar. Zero shows none. */
   badge: number;
@@ -108,6 +109,8 @@ export type Signal =
   | { type: "pause"; until: "hour" | "tomorrow" | "always" | "off" }
   /** The window was closed for the first time and Mercury keeps running. */
   | { type: "closed" }
+  /** A recording started, paused, went on by a second or ended. */
+  | { type: "recording"; on: boolean; paused: boolean; seconds: number }
   /** Room the window buttons need at the left of the top bar. */
   | { type: "inset"; left: number }
   | { type: "downloaded"; path: string; done: boolean }
@@ -173,6 +176,10 @@ export function onSignal(handle: (signal: Signal) => void): () => void {
 
 /** Returns the shortcuts that another app already uses. */
 export const sync = (desk: Desk) => call<string[]>(can("menuBar"), "sync", { desk });
+
+/** Starts a recording after the question about consent, or stops, pauses or resumes the one under way. */
+export const record = (action: "toggle" | "stop" | "pause" | "resume") =>
+  call<null>(floating || can("menuBar"), "record", { action });
 
 /** Says which parts of a floating window show something. Clicks elsewhere reach the app behind it. */
 export const surface = (parts: Rect[]) => call<null>(floating, "surface", { parts });

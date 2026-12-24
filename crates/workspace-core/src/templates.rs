@@ -64,3 +64,43 @@ impl WorkspaceVault {
         Ok(name)
     }
 }
+
+/// What a meeting can be written up as. A file of the same name in `Templates/Meetings/` takes its
+/// place, and any other file there is one more to choose.
+const MEETINGS: [(&str, &str); 6] = [
+    ("General", include_str!("meeting_templates/general.md")),
+    ("One to one", include_str!("meeting_templates/one-to-one.md")),
+    ("Client call", include_str!("meeting_templates/client-call.md")),
+    ("Interview", include_str!("meeting_templates/interview.md")),
+    ("Short daily", include_str!("meeting_templates/short-daily.md")),
+    ("Steering", include_str!("meeting_templates/steering.md")),
+];
+
+const OWN_MEETINGS: &str = "Templates/Meetings";
+
+impl WorkspaceVault {
+    /// The names a meeting can be written up as, those Mercury brings first.
+    pub fn meeting_templates(&self) -> Vec<String> {
+        let mut names: Vec<String> = MEETINGS.iter().map(|(name, _)| name.to_string()).collect();
+        let listing = list(self.root(), &[OWN_MEETINGS], &[".md"], &mut Reader::default());
+        let mut own: Vec<String> = listing
+            .files
+            .into_iter()
+            .filter_map(|file| Some(file.0.strip_prefix(OWN_MEETINGS)?.strip_prefix('/')?.strip_suffix(".md")?.to_string()))
+            .filter(|name| file_of(name).is_ok() && !names.contains(name))
+            .collect();
+        own.sort_by_key(|name| name.to_lowercase());
+        names.extend(own);
+        names
+    }
+
+    /// The text of one of them. The person's own file wins.
+    pub fn meeting_template(&self, name: &str) -> Result<String> {
+        file_of(name)?;
+        match self.read_text(&format!("{OWN_MEETINGS}/{name}.md")) {
+            Ok(raw) => Ok(split_frontmatter(&raw).1),
+            Err(FormatError::NotFound(_)) => MEETINGS.iter().find(|(known, _)| *known == name).map(|(_, text)| text.to_string()).ok_or_else(gone),
+            Err(other) => Err(other),
+        }
+    }
+}

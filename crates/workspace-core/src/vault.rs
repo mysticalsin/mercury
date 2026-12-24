@@ -19,6 +19,7 @@ use crate::lock::{Known, lock_id};
 use crate::graph::MOST_MENTIONS;
 use crate::links::{extract_inline_tags, extract_wikilinks, link_first_mention};
 use crate::meetings::{self, CreateMeetingInput, MeetingEdit, MeetingRecord};
+use crate::meetings::minutes::{Draft, Reviewed};
 use crate::transcript::{self, Spoken};
 use crate::search::{Doc, Index, IndexStats, SearchHit, SearchResults};
 use crate::{SavedView, places, scrub_secrets, seed, state};
@@ -1063,10 +1064,63 @@ impl WorkspaceVault {
             self.put_spoken(&saved, spoken)?;
         }
         self.follow_confirmed(&before, &saved);
+        self.follow_edited(&before, &saved);
         if saved.title != before.title {
             self.follow_rename(&before, &saved.title);
         }
         Ok(saved)
+    }
+
+    /// The minutes that wait for the person, if a model wrote some.
+    pub fn minutes_draft(&self, id: &str) -> Option<Draft> {
+        self.spoken(id)?.meta.draft
+    }
+
+    /// Keeps them beside the note, or takes them away.
+    pub fn set_minutes_draft(&self, id: &str, draft: Option<Draft>) -> Result<()> {
+        let _lock = self.lock()?;
+        let meeting = self.meeting(id)?;
+        let mut spoken = match self.spoken(id) {
+            Some(spoken) => spoken,
+            // A note that was typed has no file beside it yet.
+            None if draft.is_some() => Spoken::of(&meeting.transcript),
+            None => return Ok(()),
+        };
+        spoken.meta.draft = draft;
+        let Some(rel) = transcript::file_of(&meeting.id) else { return Ok(()) };
+        atomic_write(&self.inside(&rel)?, spoken.render().as_bytes())?;
+        Ok(())
+    }
+
+    /// Puts what the person accepted on the note, and makes tasks of its actions when asked.
+    pub fn accept_minutes(&self, id: &str, reviewed: &Reviewed) -> Result<(MeetingRecord, usize)> {
+        let draft = self.minutes_draft(id).ok_or_else(|| missing("draft"))?;
+        let saved = {
+            let _lock = self.lock()?;
+            let mut meeting = self.meeting(id)?;
+            same_version(reviewed.version.as_deref(), &meeting.version, "meeting")?;
+            let before = meeting.clone();
+            let reworded = meeting.accept(reviewed, &draft.model, &draft.template);
+            meeting.updated = now();
+            let saved = self.put_meeting(&meeting)?;
+            // Before new tasks are made, so that an action that has one is not given a second.
+            self.follow_accepted(&before, &reworded);
+            saved
+        };
+        self.set_minutes_draft(id, None)?;
+        let made = if reviewed.to_tasks && !reviewed.actions.is_empty() { self.tasks_from_actions(id)?.len() } else { 0 };
+        Ok((saved, made))
+    }
+
+    /// The template the last meeting of this series was written up as.
+    pub fn series_template(&self, meeting: &MeetingRecord) -> Option<String> {
+        let series = crate::meetings::minutes::series(&meeting.title);
+        if series.is_empty() {
+            return None;
+        }
+        let mut before: Vec<MeetingRecord> = self.load_meetings();
+        before.retain(|m| m.id != meeting.id && m.template.is_some() && crate::meetings::minutes::series(&m.title) == series);
+        before.into_iter().max_by(|a, b| (&a.date, &a.created).cmp(&(&b.date, &b.created)))?.template
     }
 
     /// Records which department a note was sent to. The note itself did not change.

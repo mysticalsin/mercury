@@ -8,6 +8,7 @@ pub mod error;
 pub mod meeting;
 pub mod measure;
 pub mod models;
+pub mod recorder;
 pub mod split;
 pub mod words;
 
@@ -22,6 +23,7 @@ pub use engine::{Engine, Recognizer, Span, Whisper};
 pub use error::{Error, Result};
 pub use meeting::{Details, Event, Line, Meetings, Options, Silenced, Speaker, State, merge, transcript};
 pub use models::Models;
+pub use recorder::Recorder;
 pub use tokio_util::sync::CancellationToken;
 
 /// Everything the application needs, in one folder. Opening it reads and writes nothing.
@@ -31,6 +33,8 @@ pub struct Voice {
     pub events: broadcast::Sender<Event>,
     /// The person's own words, used by meetings and dictation.
     pub words: Arc<words::Own>,
+    /// Recording with the computer's own microphone and sound, without a window.
+    pub recorder: Arc<Recorder>,
     engine: Arc<dyn Engine>,
     dictation: Mutex<Option<Arc<Dictation>>>,
 }
@@ -52,7 +56,8 @@ impl Voice {
         let words = Arc::new(words::Own::new(dir.join("words.json")));
         let engine: Arc<dyn Engine> = Arc::new(words::Worded::new(engine, words.clone()));
         let meetings = Meetings::new(dir.join("recordings"), engine.clone(), notify);
-        Arc::new(Self { models, meetings, events, words, engine, dictation: Mutex::default() })
+        let recorder = Recorder::new(meetings.clone(), dir.join("recorder.json"));
+        Arc::new(Self { models, meetings, events, words, recorder, engine, dictation: Mutex::default() })
     }
 
     /// Words in a finished clip. Dropping the future stops the work.
@@ -78,6 +83,7 @@ impl Voice {
         if let Some(dictation) = self.dictation.lock().expect("dictation").take() {
             dictation.cancel();
         }
+        self.recorder.close();
         self.meetings.close();
         self.engine.close();
     }

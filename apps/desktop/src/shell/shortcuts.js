@@ -10,10 +10,14 @@ const defaultKey='Alt+Space'
 const defaultAsk='Meta+Shift+Space'
 /** Opens the quick-ask window of the Mac app, or nothing when it is switched off. */
 export const askKey=p=>p.askShortcut===false?null:p.askKey||defaultAsk
-const defaults={notchKey:defaultKey,askKey:defaultAsk}
-const names={notchKey:'Open the notch',askKey:'Ask Mercury'}
+const defaultRecord='Control+Alt+R'
+/** Starts and stops a recording from any app, or nothing where Mercury cannot record by itself. */
+export const recordKey=p=>!outside||!offered('dictation')||p.recordShortcut===false?null:p.recordKey||defaultRecord
+const defaults={notchKey:defaultKey,askKey:defaultAsk,recordKey:defaultRecord}
+const names={notchKey:'Open the notch',askKey:'Ask Mercury',recordKey:'Record a meeting'}
+const others={askKey:' aria-label="Change the Ask Mercury shortcut"',recordKey:' aria-label="Change the recording shortcut"'}
 // The first keeps the plain name it has in a browser, where it is the only one.
-const changeKey=key=>button('Change','key-change',key,'quiet',`data-focus="change-${key}"`+(key==='askKey'?' aria-label="Change the Ask Mercury shortcut"':''))
+const changeKey=key=>button('Change','key-change',key,'quiet',`data-focus="change-${key}"`+(others[key]||''))
 const notWorking=key=>s.taken?.includes(key)?' <small class="danger">Not working: macOS or another app uses it.</small>':''
 function keyName(event){
   const key=event.code==='Space'?'Space':/^[a-z0-9]$/i.test(event.key)?event.key.toUpperCase():
@@ -35,9 +39,15 @@ export function shortcutSettings(){
         <kbd>${h(key)}</kbd>${notWorking(p.notchKey)}${changeKey('notchKey')}
         ${p.notchKey!==defaultKey?open('Use default','key-default','notchKey'):''}
         ${toggle('notchShortcut','Notch shortcut')}</div>`):'')+
+    (outside&&offered('dictation')?recordKeySetting(p):'')+
     (outside?askKeySetting(p):offered('talk')?
       setting('Talk to Mercury','Global shortcuts and voice control require the Mac app.',open('Mercury','go','settings/mercury',true)):''))
 }
+const recordKeySetting=p=>setting('Record a meeting','Starts a recording after asking whether everyone knows, or stops the one under way. Works in every app.',
+  `<div class="flex key-settings">
+    <kbd>${h(describeKey(p.recordKey||defaultRecord))}</kbd>${notWorking(recordKey(p))}${changeKey('recordKey')}
+    ${p.recordKey&&p.recordKey!==defaultRecord?open('Use default','key-default','recordKey'):''}
+    ${button('<i></i>','setting','personal|recordShortcut|'+(p.recordShortcut===false),'switch',`role="switch" data-focus="switch-recordShortcut" aria-label="Recording shortcut" aria-checked="${p.recordShortcut!==false}"`)}</div>`)
 /** One key, shown with the shortcuts and with the settings for talking. */
 export const askKeySetting=p=>setting('Ask Mercury','Opens a small window over the app you are using, to type or to talk. During a conversation, press it again to send.',
   `<div class="flex key-settings">
@@ -76,6 +86,7 @@ on('shortcuts',()=>{
     ['Search or ask Mercury','⌘ K'],['Hire an agent','⌘ N'],['Mercury','⌘ 1'],['Specialists in sidebar order','⌘ 2 – 9'],
     ['Hide or show sidebar','⌘ \\'],['Settings','⌘ ,'],['Shortcuts','⌘ /'],
     ...(outside?[['Ask Mercury from any app',askKey(p)?describeKey(askKey(p)):'Off',askKey(p)]]:[]),
+    ...(outside&&offered('dictation')?[['Record a meeting from any app',recordKey(p)?describeKey(recordKey(p)):'Off',recordKey(p)]]:[]),
     ...(offered('notch')?[['Notch',p.notchShortcut&&p.notch?describeKey(p.notchKey):'Off',p.notchShortcut&&p.notch?p.notchKey:'']]:[]),
     ['Send',p.send==='Enter'?'Enter':'⌘ Enter'],['New line','⇧ Enter'],['Confirm a focused proposal','⌘ Enter'],
     ['Decline a focused request','Esc'],['Conversation menu','⇧ F10'],['Close','Esc']

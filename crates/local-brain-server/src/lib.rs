@@ -34,7 +34,8 @@ pub mod voice_routes;
 pub use crew_core::proof::Identity;
 pub use guard::secrets as keychain;
 pub use crew_core::retrieval::{self, Source, Weights};
-use workspace_core::privacy;
+pub use voice::recorder;
+pub use workspace_core::privacy;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once, OnceLock, RwLock};

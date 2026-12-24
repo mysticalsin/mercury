@@ -24,6 +24,7 @@ const COMMANDS: &[&str] = &[
     "displays",
     "hear_computer",
     "stop_hearing",
+    "record",
     "quit",
     "tap",
     "keep_open",

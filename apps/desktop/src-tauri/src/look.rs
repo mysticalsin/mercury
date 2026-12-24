@@ -35,9 +35,21 @@ fn icon(name: &str) -> Option<(&'static [u8], &'static [u8])> {
     })
 }
 
+/// Puts the chosen icons back after the menu bar showed something else. Main thread only.
+pub fn restore(app: &AppHandle, name: &str) -> tauri::Result<()> {
+    SHOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
+    if icon(name).is_none()
+        && let Some(tray) = app.tray_by_id(crate::tray::TRAY)
+    {
+        return tray.set_icon_templated(Some(Image::from_bytes(include_bytes!("../icons/menubar.png"))?));
+    }
+    icons(app, name)
+}
+
+static SHOWN: Mutex<String> = Mutex::new(String::new());
+
 /// Changes the Dock and menu bar icons when the choice changes. Main thread only.
 pub fn icons(app: &AppHandle, name: &str) -> tauri::Result<()> {
-    static SHOWN: Mutex<String> = Mutex::new(String::new());
     let mut shown = SHOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Some((dock, menu)) = icon(name) else { return Ok(()) };
     if *shown == name {
