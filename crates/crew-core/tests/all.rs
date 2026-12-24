@@ -47,6 +47,7 @@ mod queueing;
 mod races;
 mod records;
 mod retrieval;
+mod staying;
 mod room_keys;
 mod runs;
 mod screens;

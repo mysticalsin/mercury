@@ -369,7 +369,7 @@ fn enable(ctx: &Ctx, p: Switch) -> Result<Entry> {
 }
 
 /// A deleted copy must not come back with the next check of its folder or website.
-fn delete_source(ctx: &Ctx, source: &Entry) -> Result<()> {
+pub(crate) fn delete_source(ctx: &Ctx, source: &Entry) -> Result<()> {
     folders::forget(ctx, source)?;
     sites::forget_page(ctx, source)?;
     ctx.delete(source)?;

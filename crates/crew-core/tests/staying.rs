@@ -1,0 +1,304 @@
+//! Staying true: lines that disagree or say the same, old lines, "Still true?", a page as it was
+//! known on a day, and "Forget about ...".
+
+use crate::jobs_base;
+
+use std::sync::{Arc, RwLock};
+
+use crew_core::brain::{Add, SourceType};
+use crew_core::{Config, Store, note_locks_changed};
+use jobs_base::{Crew, FIXTURE, OWNER};
+use serde_json::{Value, json};
+use workspace_core::{NoteEdit, WorkspaceVault};
+
+const YEAR: i64 = 365 * 86_400_000;
+
+fn with_notes() -> (Crew, WorkspaceVault) {
+    let mut c = Crew::new();
+    let vault = WorkspaceVault::open_or_init(c.dir.path().join("vault"), "Notes").unwrap();
+    let notebook = Arc::new(RwLock::new(vault.clone()));
+    let config = Config { user: OWNER.into(), notebook: Some(notebook), ..Config::default() };
+    *config.models.write().unwrap() = vec!["Local tools".into(), FIXTURE.into()];
+    c.store = Store::open(c.store.path(), Arc::new(config)).unwrap();
+    c.restart();
+    (c, vault)
+}
+
+fn write(vault: &WorkspaceVault, title: &str, body: &str) -> String {
+    let edit = NoteEdit { title: Some(title.into()), body: Some(body.into()), ..NoteEdit::default() };
+    vault.save_note(edit).unwrap().id
+}
+
+fn rewrite(vault: &WorkspaceVault, id: &str, body: &str) {
+    let edit = NoteEdit { id: Some(id.into()), body: Some(body.into()), ..NoteEdit::default() };
+    vault.save_note(edit).unwrap();
+}
+
+fn list(c: &Crew) -> Value {
+    c.act("records.list", json!({})).unwrap()
+}
+
+fn page(c: &Crew, name: &str, on: &str) -> Value {
+    let found = list(c);
+    let id = found["records"].as_array().unwrap().iter().find(|r| r["name"] == name);
+    let id = id.unwrap_or_else(|| panic!("{name} in {found}"))["id"].clone();
+    c.act("records.page", json!({"id": id, "on": on})).unwrap()
+}
+
+fn texts(list: &Value) -> Vec<&str> {
+    let mut texts: Vec<&str> = list.as_array().unwrap().iter().map(|c| c["text"].as_str().unwrap()).collect();
+    texts.sort_unstable();
+    texts
+}
+
+fn len(list: &Value) -> usize {
+    list.as_array().unwrap().len()
+}
+
+fn count(c: &Crew, sql: &str) -> i64 {
+    c.store.read(|db| Ok(db.query_row(sql, [], |r| r.get(0))?)).unwrap()
+}
+
+/// The questions that need the owner.
+fn cards(c: &Crew) -> Vec<Value> {
+    let entries = c.snapshot(&c.wid, OWNER)["entries"].take();
+    entries.as_array().unwrap().iter().filter(|e| e["kind"] == "stillTrue").cloned().collect()
+}
+
+#[test]
+fn money_dates_and_roles_that_differ_between_two_sources_are_shown_without_a_model() {
+    let (c, vault) = with_notes();
+    write(&vault, "First", "Project Falcon costs 40 euros.\nProject Aurore launches on 3 April 2026.\n\
+        Claire Dubois is the CFO of Acme.");
+    write(&vault, "Second", "Project Falcon costs 55 euros.\nProject Aurore launches on 5 May 2026.\n\
+        Claire Dubois is the CEO of Acme.\nProject Falcon costs 9 dollars a day in Boston.");
+    // The same value said another way is no disagreement.
+    write(&vault, "Third", "Project Falcon costs 40 euros.");
+    let found = list(&c);
+    let pairs = found["disagreements"].as_array().unwrap();
+    let both: Vec<String> =
+        pairs.iter().map(|p| format!("{} / {}", p["a"]["text"].as_str().unwrap(), p["b"]["text"].as_str().unwrap())).collect();
+    for word in ["55 euros", "5 May", "CEO"] {
+        assert!(both.iter().any(|pair| pair.contains(word)), "{word} in {both:?}");
+    }
+    assert!(!both.iter().any(|pair| pair.contains("Boston")), "{both:?}");
+    let money = pairs.iter().find(|p| p["a"]["text"].as_str().unwrap().contains("euros")).unwrap();
+    assert_ne!(money["a"]["source"], money["b"]["source"]);
+    assert!(money["a"]["statedOn"].as_i64().unwrap() > 0 && money["b"]["statedOn"].as_i64().unwrap() > 0);
+}
+
+#[test]
+fn the_line_that_was_not_chosen_is_kept_as_replaced() {
+    let (c, vault) = with_notes();
+    write(&vault, "First", "Project Falcon costs 40 euros.");
+    let second = write(&vault, "Second", "Project Falcon costs 55 euros.");
+    let found = list(&c);
+    let pair = &found["disagreements"][0];
+    let (a, b) = (&pair["a"], &pair["b"]);
+    let newer = if a["source"] == second.as_str() { "a" } else { "b" };
+    c.act("claims.choose", json!({"a": a["id"], "b": b["id"], "choice": newer})).unwrap();
+    assert_eq!(len(&list(&c)["disagreements"]), 0);
+    let shown = page(&c, "Falcon", "");
+    assert_eq!(texts(&shown["claims"]), ["Project Falcon costs 55 euros."]);
+    assert_eq!(texts(&shown["replaced"]), ["Project Falcon costs 40 euros."]);
+    assert_eq!(shown["replaced"][0]["replacedBy"], "Project Falcon costs 55 euros.");
+    // The note is read again after a change elsewhere in it. The choice holds.
+    rewrite(&vault, &second, "A new first line.\nProject Falcon costs 55 euros.");
+    assert_eq!(len(&list(&c)["disagreements"]), 0);
+    assert_eq!(texts(&page(&c, "Falcon", "")["claims"]), ["Project Falcon costs 55 euros."]);
+}
+
+#[test]
+fn joining_the_same_line_keeps_both_sources() {
+    let (c, vault) = with_notes();
+    write(&vault, "First", "Project Falcon costs 40 euros.");
+    write(&vault, "Second", "Project Falcon costs 40 euros.");
+    let found = list(&c);
+    assert_eq!(len(&found["twice"]), 1, "{found}");
+    assert_eq!(len(&page(&c, "Falcon", "")["claims"]), 2);
+    let pair = &found["twice"][0];
+    c.act("claims.join", json!({"a": pair["a"]["id"], "b": pair["b"]["id"], "same": true})).unwrap();
+    assert_eq!(len(&list(&c)["twice"]), 0);
+    let claims = page(&c, "Falcon", "")["claims"].clone();
+    assert_eq!(len(&claims), 1, "{claims}");
+    let other = claims[0]["also"][0]["title"].as_str().unwrap();
+    let mut titles = [claims[0]["title"].as_str().unwrap(), other];
+    titles.sort_unstable();
+    assert_eq!(titles, ["First", "Second"]);
+}
+
+#[test]
+fn old_prices_show_their_age_come_last_and_are_asked_about_three_a_day() {
+    let (mut c, vault) = with_notes();
+    for (project, price) in [("Falcon", 40), ("Aurore", 50), ("Boreal", 60), ("Cobalt", 70), ("Dorado", 80)] {
+        write(&vault, project, &format!("Project {project} costs {price} euros."));
+    }
+    list(&c);
+    assert_eq!(page(&c, "Falcon", "")["claims"][0]["old"], false);
+    c.sql("UPDATE claims SET stated_on=stated_on-?1, confirmed_on=confirmed_on-?1", [YEAR]);
+    assert_eq!(page(&c, "Falcon", "")["claims"][0]["old"], true);
+    c.tick();
+    c.tick();
+    let asked = cards(&c);
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert_eq!(c.inbox(OWNER)["ids"].as_array().unwrap().len(), 3);
+    let first = asked[0]["id"].clone();
+    c.act("still.answer", json!({"id": first, "choice": "yes"})).unwrap();
+    let kept = asked[0]["title"].as_str().unwrap();
+    let project = ["Falcon", "Aurore", "Boreal", "Cobalt", "Dorado"].into_iter().find(|p| kept.contains(p)).unwrap();
+    assert_eq!(page(&c, project, "")["claims"][0]["old"], false);
+    // No is kept as replaced. The same day brings no fourth question.
+    c.act("still.answer", json!({"id": asked[1]["id"], "choice": "no"})).unwrap();
+    c.restart();
+    c.tick();
+    assert_eq!(cards(&c).len(), 1);
+    assert_eq!(count(&c, "SELECT count(*) FROM still_cards"), 3);
+    assert_eq!(count(&c, "SELECT count(*) FROM claim_verdicts WHERE verdict='replaced'"), 1);
+}
+
+#[test]
+fn a_question_goes_when_its_source_changes_or_is_removed() {
+    let (c, vault) = with_notes();
+    let note = write(&vault, "Price", "Project Falcon costs 40 euros.");
+    list(&c);
+    c.sql("UPDATE claims SET stated_on=stated_on-?1, confirmed_on=confirmed_on-?1", [YEAR]);
+    c.tick();
+    c.tick();
+    assert_eq!(cards(&c).len(), 1);
+    vault.delete_note(&note).unwrap();
+    assert!(cards(&c).is_empty());
+}
+
+#[test]
+fn a_page_can_be_set_to_a_day_and_says_what_was_known_then() {
+    let (c, vault) = with_notes();
+    let note = write(&vault, "Price", "Project Falcon costs 40 euros.");
+    list(&c);
+    // It was said a year ago.
+    c.sql("UPDATE claims SET stated_on=stated_on-?1, confirmed_on=confirmed_on-?1", [YEAR]);
+    rewrite(&vault, &note, "Project Falcon costs 55 euros.");
+    assert_eq!(texts(&page(&c, "Falcon", "")["claims"]), ["Project Falcon costs 55 euros."]);
+    let then = chrono::Utc::now() - chrono::Duration::days(100);
+    let known = page(&c, "Falcon", &then.format("%Y-%m-%d").to_string());
+    assert_eq!(texts(&known["claims"]), ["Project Falcon costs 40 euros."]);
+    assert_eq!(known["on"], then.format("%Y-%m-%d").to_string());
+    // The words stay also when the old versions of the note are cleared.
+    let edit = NoteEdit { id: Some(note.clone()), body: Some("Project Falcon costs 60 euros.".into()), ..NoteEdit::default() };
+    vault.save_note(edit).unwrap();
+    let known = page(&c, "Falcon", &then.format("%Y-%m-%d").to_string());
+    assert_eq!(texts(&known["claims"]), ["Project Falcon costs 40 euros."]);
+    vault.delete_note(&note).unwrap();
+    list(&c);
+    assert_eq!(count(&c, "SELECT count(*) FROM claim_past"), 0);
+}
+
+/// Knowledge a source brought in, as an import or a connected app does.
+fn imported(c: &Crew, title: &str, text: &str) -> String {
+    let add = Add { scope: "private".into(), area: crew_core::catalog::AREAS[0].into(), title: title.into(), text: text.into(),
+        kind: SourceType::Imported, ..Add::default() };
+    c.store.edit(&c.wid, OWNER, |ctx| crew_core::brain::add(ctx, add, None)).unwrap().id
+}
+
+#[test]
+fn locking_a_note_removes_the_older_words_it_held() {
+    let (c, vault) = with_notes();
+    let note = write(&vault, "Price", "Project Falcon costs 40 euros.");
+    list(&c);
+    rewrite(&vault, &note, "Nothing to say.");
+    list(&c);
+    assert_eq!(count(&c, "SELECT count(*) FROM claim_past"), 1);
+    assert_eq!(count(&c, "SELECT count(*) FROM claims"), 0);
+    vault.lock_note(&note, "a long passphrase").unwrap();
+    note_locks_changed(&c.store).unwrap();
+    assert_eq!(count(&c, "SELECT count(*) FROM claim_past"), 0);
+}
+
+fn places(found: &Value) -> Vec<String> {
+    found["places"].as_array().unwrap().iter().map(|p| p["key"].as_str().unwrap().to_string()).collect()
+}
+
+fn everything_stored(c: &Crew) -> String {
+    c.store
+        .read(|db| {
+            let mut out = String::new();
+            for sql in ["SELECT data FROM entries", "SELECT data FROM revisions", "SELECT text FROM claims",
+                "SELECT text FROM claim_past", "SELECT name FROM records", "SELECT data FROM deleted_knowledge"]
+            {
+                let mut statement = db.prepare(sql)?;
+                for row in statement.query_map([], |r| r.get::<_, String>(0))? {
+                    out.push_str(&row?);
+                    out.push('\n');
+                }
+            }
+            Ok(out)
+        })
+        .unwrap()
+}
+
+#[test]
+fn forgetting_lists_every_place_removes_what_is_ticked_and_keeps_it_from_coming_back() {
+    let (c, vault) = with_notes();
+    let note = write(&vault, "Team", "Claire Dubois is the CFO of Acme.\nThe office opens on 3 April 2026.");
+    let secret = write(&vault, "Claire Dubois salary", "Claire Dubois earns 90000 euros.");
+    vault.lock_note(&secret, "a long passphrase").unwrap();
+    let item = imported(&c, "Weekly", "Claire Dubois signs.\nRent is due.");
+    let found = c.act("forget.find", json!({"about": "Claire Dubois"})).unwrap();
+    let keys = places(&found);
+    assert!(keys.contains(&format!("vault:note:{note}")), "{found}");
+    assert!(keys.contains(&format!("entry:{item}")), "{found}");
+    assert!(keys.contains(&"records:".to_string()), "{found}");
+    // A locked note is only counted, never named or opened.
+    assert!(!found.to_string().contains("salary"), "{found}");
+    assert!(found["cannot"].to_string().contains("A locked note"), "{found}");
+    // Nothing is gone before it is ticked.
+    assert!(vault.note(&note).unwrap().body.contains("Claire"));
+    let done = c.act("forget.remove", json!({"about": "Claire Dubois", "keys": keys})).unwrap();
+    assert_eq!(done["failed"], json!([]));
+    assert_eq!(vault.note(&note).unwrap().body.trim(), "The office opens on 3 April 2026.");
+    let stored = everything_stored(&c);
+    assert!(!stored.contains("Claire"), "{stored}");
+    assert!(stored.contains("Rent is due."), "{stored}");
+    let marks: String = c.store.read(|db| Ok(db.query_row("SELECT mark FROM forgotten_marks", [], |r| r.get(0))?)).unwrap();
+    assert!(!marks.to_lowercase().contains("claire") && !marks.to_lowercase().contains("dubois"), "{marks}");
+    // The next copy of the same source says it again, and it does not come back.
+    imported(&c, "Again", "Claire Dubois signs.\nRent is paid.");
+    let stored = everything_stored(&c);
+    assert!(!stored.contains("Claire"), "{stored}");
+    assert!(stored.contains("Rent is paid."), "{stored}");
+    write(&vault, "Later", "Claire Dubois is the CEO of Globex SAS.");
+    assert!(!list(&c).to_string().contains("Claire"));
+}
+
+#[test]
+fn what_is_not_ticked_stays() {
+    let (c, vault) = with_notes();
+    let first = write(&vault, "First", "Claire Dubois is the CFO of Acme.");
+    let second = write(&vault, "Second", "Claire Dubois signs.");
+    let key = format!("vault:note:{first}");
+    c.act("forget.remove", json!({"about": "Claire Dubois", "keys": [key]})).unwrap();
+    assert!(vault.note(&second).unwrap().body.contains("Claire"));
+    assert!(vault.note(&first).map_or(true, |n| !n.body.contains("Claire")));
+    let refused = c.act("forget.remove", json!({"about": "Claire Dubois", "keys": ["entry:nothing"]}));
+    assert_eq!(refused.unwrap_err().status, 409);
+}
+
+#[test]
+fn a_large_folder_is_read_outside_the_write_lock_a_step_at_a_time() {
+    let (c, vault) = with_notes();
+    for n in 0..90 {
+        write(&vault, &format!("Note {n}"), &format!("Project Number{n} costs {n} euros."));
+    }
+    // What the tick itself does reads nothing of the folder.
+    c.tick();
+    let mut seen = Vec::new();
+    for _ in 0..80 {
+        seen.push(count(&c, "SELECT count(DISTINCT source) FROM claims"));
+        if seen.last() == Some(&90) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        c.tick();
+    }
+    assert_eq!(seen.last(), Some(&90), "{seen:?}");
+    assert_eq!(seen[0], 0, "{seen:?}");
+}

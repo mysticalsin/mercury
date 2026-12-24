@@ -12,12 +12,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use workspace_core::search::fold;
-use workspace_core::{MeetingRecord, WorkspaceVault};
+use workspace_core::{Marks, MeetingRecord, WorkspaceVault};
 
 use crate::extract_claims::{self, COMPANY, Found, Name, PERSON, PROJECT, Read};
 use crate::fields::{Id, Line, parse};
 use crate::retrieval::{close, millis};
-use crate::{Action, Config, Ctx, Entry, Module, Result, Store, brain, company, require, uid, valid, workspaces};
+use crate::{Action, Config, Ctx, Entry, Errand, Memory, Module, Result, Store, brain, company, forgetting, require, staying, uid,
+    valid, workspaces};
 
 /// Sources read in one tick, so that reading never holds other work up.
 const STEP: usize = 40;
@@ -62,11 +63,13 @@ pub static MODULE: Module = Module {
         Action { name: "records.review", run: |c, v| review(c, parse(v)?) },
     ],
     tick: Some(tick),
+    errand: Some(errand),
     present: Some(present),
     ..Module::NONE
 };
 
 /// One text claims are read from.
+#[derive(Clone)]
 pub(crate) struct Doc {
     /// `knowledge`, `note` or `meeting`.
     pub store: &'static str,
@@ -84,6 +87,8 @@ pub(crate) struct Doc {
     slot: Option<&'static str>,
     /// What a meeting's record says was decided and is to be done.
     meeting: Option<Box<MeetingRecord>>,
+    /// What the reader asked to forget, which no source says again.
+    forgotten: Arc<Marks>,
 }
 
 pub(crate) fn key(name: &str) -> String {
@@ -117,11 +122,13 @@ pub(crate) fn knowledge(entry: &Entry) -> Doc {
         own: !["inferred", "outside", "drawnFrom", "agent"].iter().any(|key| entry.has(key)),
         slot,
         meeting: None,
+        forgotten: Arc::default(),
     }
 }
 
 /// The person's own notes and meetings. A locked note is not among them.
 pub(crate) fn files(vault: &WorkspaceVault, person: &str) -> Vec<Doc> {
+    let forgotten = Arc::new(vault.forgotten());
     let vault = vault.for_assistants();
     let doc = |store, id, version, title, text, date| Doc {
         store,
@@ -136,6 +143,7 @@ pub(crate) fn files(vault: &WorkspaceVault, person: &str) -> Vec<Doc> {
         about: None,
         slot: None,
         meeting: None,
+        forgotten: forgotten.clone(),
     };
     let notes = vault.load_notes().into_iter();
     let mut out: Vec<Doc> = notes
@@ -226,10 +234,14 @@ fn outcome(doc: &Doc, names: &[Name]) -> Vec<Found> {
 /// Reads these sources again. A claim a model found stays while its source stays as it was.
 fn read<'a>(db: &Connection, docs: &'a [Doc]) -> Result<Vec<(&'a str, String)>> {
     let mut new = Vec::new();
+    // What is read together knows each other's names, whichever source comes first.
+    let mut together: HashMap<&str, Vec<Name>> = HashMap::new();
     for doc in docs {
         let mut names = extract_claims::names(&doc.text);
         names.extend(given(doc));
+        names.retain(|name| !doc.forgotten.found_in(&name.name));
         for name in names {
+            together.entry(&doc.owner).or_default().push(name.clone());
             if record(db, &doc.workspace, &doc.owner, &name)?.1 {
                 new.push((doc.owner.as_str(), name.name));
             }
@@ -238,7 +250,10 @@ fn read<'a>(db: &Connection, docs: &'a [Doc]) -> Result<Vec<(&'a str, String)>> 
     let mut names: HashMap<&str, Vec<Name>> = HashMap::new();
     for doc in docs {
         if !names.contains_key(doc.owner.as_str()) {
-            names.insert(&doc.owner, known(db, &doc.owner)?);
+            let mut all = known(db, &doc.owner)?;
+            let mut had: HashSet<String> = all.iter().map(|name| key(&name.name)).collect();
+            all.extend(together.get(doc.owner.as_str()).into_iter().flatten().filter(|n| had.insert(key(&n.name))).cloned());
+            names.insert(&doc.owner, all);
         }
         let mut theirs = names[doc.owner.as_str()].clone();
         for name in extract_claims::names(&doc.text).into_iter().chain(given(doc)) {
@@ -251,12 +266,14 @@ fn read<'a>(db: &Connection, docs: &'a [Doc]) -> Result<Vec<(&'a str, String)>> 
         let how = Read { outcomes: doc.meeting.is_none(), own: doc.own, about: doc.about.as_ref().or(titled), slot: doc.slot };
         let mut found = extract_claims::claims(&doc.text, &theirs, how);
         found.extend(outcome(doc, &theirs));
+        found.retain(|claim| !doc.forgotten.found_in(&claim.text));
         // What a model found, for whoever asked, stays while the source stays as it was.
-        db.prepare_cached(
-            "DELETE FROM claims WHERE store=?1 AND source=?2 AND (owner=?3 AND (by='rules' OR source_version!=?4) \
-             OR ?1='knowledge' AND source_version!=?4)",
-        )?
-        .execute(params![doc.store, doc.id, doc.owner, doc.version])?;
+        const STALE: &str = "c.store=?1 AND c.source=?2 AND (c.owner=?3 AND (c.by='rules' OR c.source_version!=?4) \
+            OR ?1='knowledge' AND c.source_version!=?4)";
+        let mine = params![doc.store, doc.id, doc.owner, doc.version];
+        db.prepare_cached(&format!("{RETIRE} WHERE c.state='kept' AND {STALE}"))?
+            .execute(params![doc.store, doc.id, doc.owner, doc.version, doc.date])?;
+        db.prepare_cached(&format!("DELETE FROM claims AS c WHERE {STALE}"))?.execute(mine)?;
         let mut seen = HashSet::new();
         for claim in found {
             let about = claim.about.as_ref().map(|name| key(&name.name));
@@ -264,11 +281,31 @@ fn read<'a>(db: &Connection, docs: &'a [Doc]) -> Result<Vec<(&'a str, String)>> 
                 insert(db, doc, &doc.owner, &claim, "", "kept", "rules")?;
             }
         }
+        // A line that is still there was first said when it was first read.
+        db.prepare_cached(
+            "UPDATE claims SET stated_on=min(stated_on,ifnull((SELECT min(p.stated_on) FROM claim_past p \
+             WHERE p.store=claims.store AND p.source=claims.source AND p.owner=claims.owner AND p.text=claims.text),stated_on)) \
+             WHERE store=?1 AND source=?2 AND owner=?3",
+        )?
+        .execute(params![doc.store, doc.id, doc.owner])?;
+        db.prepare_cached("UPDATE claims SET confirmed_on=stated_on WHERE store=?1 AND source=?2 AND owner=?3 AND by='rules'")?
+            .execute(params![doc.store, doc.id, doc.owner])?;
+        db.prepare_cached(
+            "DELETE FROM claim_past WHERE store=?1 AND source=?2 AND owner=?3 AND text IN \
+             (SELECT text FROM claims WHERE store=?1 AND source=?2 AND owner=?3)",
+        )?
+        .execute(params![doc.store, doc.id, doc.owner])?;
         db.prepare_cached("INSERT OR REPLACE INTO claim_reads VALUES(?,?,?,?)")?
             .execute(params![doc.store, doc.id, doc.owner, doc.version])?;
     }
     Ok(new)
 }
+
+/// Keeps the words of lines that are about to go, with the day they stopped being said. The last
+/// value is that day.
+const RETIRE: &str = "INSERT INTO claim_past SELECT c.record,c.workspace,c.owner,c.type,c.text,c.value,c.date,c.speaker,\
+    c.says,c.store,c.source,c.start,c.\"end\",c.stated_on,?5,c.by,r.kind,r.name,r.key FROM claims c \
+    LEFT JOIN records r ON r.id=c.record";
 
 /// `reader` is whose claim it is: the owner of the source, or whoever asked a model to read it.
 pub(crate) fn insert(db: &Connection, doc: &Doc, reader: &str, claim: &Found, says: &str, state: &str, by: &str) -> Result<()> {
@@ -291,7 +328,10 @@ fn orphans(db: &Connection) -> Result<()> {
 
 /// Drops the claims and marks of one source of `owner`.
 fn drop_source(db: &Connection, store: &str, source: &str, owner: &str) -> Result<()> {
-    db.execute("DELETE FROM claims WHERE store=? AND source=? AND owner=?", params![store, source, owner])?;
+    for table in ["claims", "claim_past"] {
+        db.execute(&format!("DELETE FROM {table} WHERE store=? AND source=? AND owner=?"), params![store, source, owner])?;
+    }
+    db.execute("DELETE FROM claim_verdicts WHERE store=? AND source=? AND person=?", params![store, source, owner])?;
     db.execute("DELETE FROM claim_reads WHERE store IN (?1,'model '||?1) AND source=?2 AND owner=?3", params![store, source, owner])?;
     Ok(())
 }
@@ -300,7 +340,8 @@ fn drop_source(db: &Connection, store: &str, source: &str, owner: &str) -> Resul
 fn from_files(db: &Connection, owner: &str) -> Result<Vec<(String, String)>> {
     let mut statement = db.prepare_cached(
         "SELECT store,source FROM claims WHERE owner=?1 AND store IN ('note','meeting') UNION \
-         SELECT store,source FROM claim_reads WHERE owner=?1 AND store IN ('note','meeting')",
+         SELECT store,source FROM claim_reads WHERE owner=?1 AND store IN ('note','meeting') UNION \
+         SELECT store,source FROM claim_past WHERE owner=?1 AND store IN ('note','meeting')",
     )?;
     let rows = statement.query_map([owner], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -326,8 +367,11 @@ fn forget_gone(db: &Connection, owner: &str, there: &[Doc]) -> Result<bool> {
 
 /// Call after a note was locked: what it said is removed at once.
 pub(crate) fn forget_closed(store: &Store) -> Result<()> {
+    // Nothing that was read before the lock is used after it.
+    LOADED.lock().expect("loaded").clear();
     let owners = store.read(|db| {
-        let mut statement = db.prepare("SELECT DISTINCT owner FROM claims WHERE store='note'")?;
+        let mut statement =
+            db.prepare("SELECT owner FROM claims WHERE store='note' UNION SELECT owner FROM claim_past WHERE store='note'")?;
         let rows = statement.query_map([], |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     })?;
@@ -357,7 +401,10 @@ fn due_knowledge(db: &Connection, limit: usize) -> Result<Vec<Doc>> {
         )?;
         let (owner, scope, data, updated, version) = row;
         let data = serde_json::from_str(&data)?;
-        out.push(knowledge(&Entry { id, workspace, kind: "knowledge".into(), owner, scope, data, created: 0, updated, version }));
+        let holder = if scope == "private" { owner.clone() } else { String::new() };
+        let forgotten = Arc::new(forgetting::marks(db, &workspace, &holder)?);
+        let entry = Entry { id, workspace, kind: "knowledge".into(), owner, scope, data, created: 0, updated, version };
+        out.push(Doc { forgotten, ..knowledge(&entry) });
     }
     Ok(out)
 }
@@ -400,6 +447,13 @@ fn again(db: &Connection, new: &[(&str, String)], read: &[Doc], before: &[Doc]) 
 fn sync(db: &Connection, config: &Arc<Config>, person: Option<&str>, limit: usize) -> Result<bool> {
     let gone = "store='knowledge' AND source NOT IN (SELECT id FROM entries WHERE kind='knowledge' \
         AND json_extract(data,'$.state')='approved')";
+    db.execute(
+        "DELETE FROM claim_past WHERE store='knowledge' AND source NOT IN (SELECT id FROM entries WHERE kind='knowledge')",
+        [],
+    )?;
+    let waiting = "c.state='kept' AND c.store='knowledge' AND c.source IN (SELECT id FROM entries WHERE kind='knowledge' \
+        AND json_extract(data,'$.state')!='approved')";
+    db.execute(&format!("{RETIRE} WHERE {waiting}"), params![0, 0, 0, 0, crate::now()])?;
     let removed = db.execute(&format!("DELETE FROM claims WHERE {gone}"), [])?;
     db.execute(&format!("DELETE FROM claim_reads WHERE {gone}"), [])?;
     if removed > 0 {
@@ -413,7 +467,7 @@ fn sync(db: &Connection, config: &Arc<Config>, person: Option<&str>, limit: usiz
         && crate::store::exists(db, account, [person])?
         && let Some(vault) = config.notes_of(person).filter(|vault| vault.present().is_ok())
     {
-        there = files(&vault, person);
+        there = loaded(db, &vault).unwrap_or_else(|| files(&vault, person));
         forget_gone(db, person, &there)?;
         let mut mark = db.prepare_cached("SELECT version FROM claim_reads WHERE store=? AND source=? AND owner=?")?;
         let mut due = 0;
@@ -466,8 +520,15 @@ fn propose(db: &Connection, config: &Arc<Config>, workspace: &str) -> Result<()>
         Ok((part(0)?, part(1)?, part(2)?, part(3)?, part(4)?))
     })?;
     let mut found: Vec<(&str, String, String)> = Vec::new();
+    let replaced: HashSet<String> = db
+        .prepare_cached("SELECT line FROM claim_verdicts WHERE workspace=? AND person=? AND verdict='replaced'")?
+        .query_map(params![workspace, owner], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     for row in rows {
         let (kind, text, source, area, slot) = row?;
+        if replaced.contains(&staying::line_key("knowledge", &source, &text)) {
+            continue;
+        }
         let field = match (kind.as_str(), area.as_str()) {
             ("amount", "Business") => "prices",
             ("offer", _) => "offer",
@@ -486,31 +547,65 @@ fn propose(db: &Connection, config: &Arc<Config>, workspace: &str) -> Result<()>
 
 /// What the files of each desk looked like when they were last read, by database and folder.
 static SEEN: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
+/// The files of a desk as they were read outside any lock, with the state of the folder then. Kept
+/// only while their claims are still being written, a step at a time.
+type Read_ = HashMap<String, (u64, Arc<Vec<Doc>>)>;
+static LOADED: LazyLock<Mutex<Read_>> = LazyLock::new(Mutex::default);
+
+fn desk(db: &Connection, vault: &WorkspaceVault) -> String {
+    format!("{}\n{}", db.path().unwrap_or(""), vault.root().display())
+}
+
+/// The files that were read already, when the folder still stands as it did then.
+fn loaded(db: &Connection, vault: &WorkspaceVault) -> Option<Vec<Doc>> {
+    let held = LOADED.lock().expect("loaded");
+    let (revision, docs) = held.get(&desk(db, vault))?;
+    (*revision == vault.revision()).then(|| docs.to_vec())
+}
 
 fn tick(db: &Connection, config: &Arc<Config>, _: i64) -> Result<()> {
-    // The files of the person at this computer, once something in their folder changed. A server
-    // reads each person's when they open their records.
-    let vault = config.desk_person().and_then(|person| Some((person, config.notes_of(person)?)));
-    let changed = vault.and_then(|(person, vault)| {
-        let at = format!("{}\n{}", db.path().unwrap_or(""), vault.root().display());
-        let revision = vault.revision();
-        let seen = SEEN.lock().expect("seen").get(&at).copied();
-        (seen != Some(revision)).then_some((person, at, revision))
-    });
     let (mark, read): (i64, i64) =
         db.prepare_cached("SELECT changed,read FROM record_marks")?.query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    if mark == read && changed.is_none() {
-        return Ok(());
-    }
-    let person = changed.as_ref().map(|(person, ..)| *person);
-    let more = sync(db, config, person, STEP)?;
-    if !more {
+    if mark != read && !sync(db, config, None, STEP)? {
         db.prepare_cached("UPDATE record_marks SET read=?")?.execute([mark])?;
     }
-    if let Some((_, at, revision)) = changed.filter(|_| !more) {
-        SEEN.lock().expect("seen").insert(at, revision);
-    }
     Ok(())
+}
+
+/// The files of the person at this computer, once something in their folder changed. They are read
+/// outside of any transaction and written down a step at a time, so that a large folder holds nothing
+/// else up. A server reads each person's when they open their records.
+fn errand(store: &Arc<Store>, db: &Connection, _: i64, _: &mut Memory) -> Result<Option<Errand>> {
+    let config = &store.config;
+    let Some((person, vault)) = config.desk_person().and_then(|person| Some((person.to_string(), config.notes_of(person)?))) else {
+        return Ok(None);
+    };
+    let at = desk(db, &vault);
+    let revision = vault.revision();
+    if SEEN.lock().expect("seen").get(&at) == Some(&revision) {
+        return Ok(None);
+    }
+    let held = LOADED.lock().expect("loaded").get(&at).is_some_and(|held| held.0 == revision);
+    let (key, owner, folder) = (at.clone(), person.clone(), vault.clone());
+    let work = Box::pin(async move {
+        if !held {
+            let docs = tokio::task::spawn_blocking(move || files(&folder, &owner)).await;
+            let docs = docs.map_err(|_| crate::Error::new(500, "The notes could not be read."))?;
+            LOADED.lock().expect("loaded").insert(key, (revision, Arc::new(docs)));
+        }
+        Ok(Value::Null)
+    });
+    Ok(Some(Errand {
+        work,
+        done: Box::new(move |db, config, _, _, read| {
+            read?;
+            if !sync(db, config, Some(&person), STEP)? {
+                LOADED.lock().expect("loaded").remove(&at);
+                SEEN.lock().expect("seen").insert(at, revision);
+            }
+            Ok(())
+        }),
+    }))
 }
 
 // Reading.
@@ -542,11 +637,25 @@ pub(crate) struct Claim {
     pub state: String,
     pub by: String,
     pub owner: String,
+    /// The fingerprint decisions about this line are kept under, see [`staying::line_key`].
+    pub line: String,
+    /// When the person last said it is still true, or else when it was first said.
+    pub confirmed_on: i64,
+    /// What the person chose in its place, for a line that was replaced.
+    pub replaced_by: Option<String>,
+    /// Other sources that say the same, once joined: store, id and title.
+    pub also: Vec<(String, String, String)>,
 }
 
 /// What the reader may see: claims of the records of this workspace they can read, and of their own
 /// files, each only while its source still stands as it did.
 pub(crate) fn visible(ctx: &Ctx) -> Result<Vec<Claim>> {
+    visible_at(ctx, None)
+}
+
+/// [`visible`] as it was known at `until`: what had been said by then, the words a source held then,
+/// and only what the person had decided by then.
+fn visible_at(ctx: &Ctx, until: Option<i64>) -> Result<Vec<Claim>> {
     let joins = joined(ctx)?;
     let mut records: HashMap<String, Option<(String, String)>> = HashMap::new();
     for item in ctx.all("knowledge")? {
@@ -556,13 +665,21 @@ pub(crate) fn visible(ctx: &Ctx) -> Result<Vec<Claim>> {
     }
     let vault = ctx.config.notes_of(&ctx.actor);
     let mut own: Option<Files> = None;
-    let mut statement = ctx.db.prepare_cached(
-        "SELECT c.id,c.type,c.text,c.value,c.date,c.speaker,c.says,c.store,c.source,c.source_version,c.start,c.\"end\",\
-         c.stated_on,c.state,c.by,c.owner,r.id,r.kind,r.name,r.key FROM claims c LEFT JOIN records r ON r.id=c.record \
-         WHERE c.state!='rejected' AND (c.workspace=?1 OR c.workspace='' AND c.owner=?2) AND (c.by!='model' OR c.owner=?2) \
-         ORDER BY c.stated_on DESC,c.start",
-    )?;
-    let mut rows = statement.query(params![ctx.wid, ctx.actor])?;
+    let now = "SELECT c.id,c.type,c.text,c.value,c.date,c.speaker,c.says,c.store,c.source,c.source_version,c.start,c.\"end\",\
+         c.stated_on,c.state,c.by,c.owner,r.id,r.kind,r.name,r.key,c.confirmed_on FROM claims c LEFT JOIN records r \
+         ON r.id=c.record WHERE c.state!='rejected' AND (c.workspace=?1 OR c.workspace='' AND c.owner=?2) \
+         AND (c.by!='model' OR c.owner=?2) AND c.stated_on<=?3";
+    // Lines a source no longer holds, for a day when it still did.
+    let past = "SELECT 'past'||rowid,type,text,value,date,speaker,says,store,source,'',start,\"end\",stated_on,'kept',by,owner,\
+         record,kind,name,key,stated_on FROM claim_past WHERE (workspace=?1 OR workspace='' AND owner=?2) \
+         AND (by!='model' OR owner=?2) AND stated_on<=?3 AND until>?3";
+    let sql = match until {
+        Some(_) => format!("{now} UNION ALL {past} ORDER BY 13 DESC,11"),
+        None => format!("{now} ORDER BY c.stated_on DESC,c.start"),
+    };
+    let until = until.unwrap_or(i64::MAX);
+    let mut statement = ctx.db.prepare_cached(&sql)?;
+    let mut rows = statement.query(params![ctx.wid, ctx.actor, until])?;
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
         let (store, source, version): (String, String, String) = (r.get(7)?, r.get(8)?, r.get(9)?);
@@ -577,7 +694,8 @@ pub(crate) fn visible(ctx: &Ctx) -> Result<Vec<Claim>> {
                 own.get(&(store, source.clone())).cloned()
             }
         };
-        let Some((_, title)) = standing.filter(|(now, _)| *now == version) else { continue };
+        // A past line has no version of its own: it is shown while its source may still be read.
+        let Some((_, title)) = standing.filter(|(now, _)| *now == version || version.is_empty()) else { continue };
         let record = match r.get::<_, Option<String>>(16)? {
             Some(id) => {
                 let key: String = r.get(19)?;
@@ -585,11 +703,16 @@ pub(crate) fn visible(ctx: &Ctx) -> Result<Vec<Claim>> {
             }
             None => None,
         };
+        let text: String = r.get(2)?;
         out.push(Claim {
+            line: staying::line_key(&store, &source, &text),
+            confirmed_on: r.get(20)?,
+            replaced_by: None,
+            also: Vec::new(),
             id: r.get(0)?,
             record,
             kind: r.get(1)?,
-            text: r.get(2)?,
+            text,
             value: r.get(3)?,
             date: r.get(4)?,
             speaker: r.get(5)?,
@@ -605,6 +728,7 @@ pub(crate) fn visible(ctx: &Ctx) -> Result<Vec<Claim>> {
             owner: r.get(15)?,
         });
     }
+    staying::apply(ctx, &mut out, until)?;
     Ok(out)
 }
 
@@ -639,7 +763,10 @@ fn view(ctx: &Ctx, claim: &Claim) -> Value {
     json!({"id": claim.id, "type": claim.kind, "text": claim.text, "value": claim.value, "date": claim.date,
         "speaker": who(ctx, claim), "says": claim.says, "store": claim.store, "source": claim.source,
         "title": claim.title, "start": claim.start, "end": claim.end, "statedOn": claim.stated_on, "by": claim.by,
-        "record": claim.record.as_ref().map(|r| r.2.as_str())})
+        "record": claim.record.as_ref().map(|r| r.2.as_str()), "confirmedOn": claim.confirmed_on,
+        "old": claim.state == "kept" && staying::old(claim, crate::now()), "replacedBy": claim.replaced_by,
+        "also": claim.also.iter().map(|(store, source, title)| json!({"store": store, "source": source, "title": title}))
+            .collect::<Vec<_>>()})
 }
 
 /// One page's worth of a record: every claim under one name, after joining.
@@ -691,12 +818,26 @@ fn alike(kind: &str, a: &str, b: &str) -> bool {
 
 /// Also reads what a server has not read yet, and what was written a moment ago.
 pub(crate) fn fresh(ctx: &Ctx) -> Result<()> {
-    for _ in 0..50 {
-        if !sync(ctx.db, ctx.config, Some(&ctx.actor), 500)? {
-            break;
+    // The files are read once, however many steps it takes to write them down.
+    let vault = ctx.config.notes_of(&ctx.actor).filter(|vault| vault.present().is_ok());
+    let held = vault.filter(|vault| loaded(ctx.db, vault).is_none()).map(|vault| {
+        let docs = Arc::new(files(&vault, &ctx.actor));
+        let at = desk(ctx.db, &vault);
+        LOADED.lock().expect("loaded").insert(at.clone(), (vault.revision(), docs));
+        at
+    });
+    let done = (|| {
+        for _ in 0..50 {
+            if !sync(ctx.db, ctx.config, Some(&ctx.actor), 500)? {
+                break;
+            }
         }
+        Ok(())
+    })();
+    if let Some(at) = held {
+        LOADED.lock().expect("loaded").remove(&at);
     }
-    Ok(())
+    done
 }
 
 fn list(ctx: &Ctx) -> Result<Value> {
@@ -719,12 +860,22 @@ fn list(ctx: &Ctx) -> Result<Value> {
             }
         }
     }
+    let now = crate::now();
     let of = |kinds: &[&str]| -> Vec<Value> {
         let mut seen = HashSet::new();
-        let found = claims.iter().filter(|c| c.state == "kept" && kinds.contains(&c.kind.as_str()));
+        let mut found: Vec<&Claim> =
+            claims.iter().filter(|c| c.state == "kept" && kinds.contains(&c.kind.as_str())).collect();
+        // What has become old comes after what is current.
+        found.sort_by_key(|c| staying::old(c, now));
         // One line can name two records. A list shows it once.
-        found.filter(|c| seen.insert((&c.source, c.start, &c.kind, &c.value, &c.says))).take(LISTED).map(|c| view(ctx, c)).collect()
+        found.into_iter().filter(|c| seen.insert((&c.source, c.start, &c.kind, &c.value, &c.says))).take(LISTED)
+            .map(|c| view(ctx, c)).collect()
     };
+    let pairs = |found: Vec<(&Claim, &Claim)>| -> Vec<Value> {
+        found.into_iter().map(|(a, b)| json!({"a": view(ctx, a), "b": view(ctx, b)})).collect()
+    };
+    let disagreements = pairs(staying::disagreements(ctx, &claims)?);
+    let twice = pairs(staying::twice(ctx, &claims)?);
     let mut dates = of(&["date"]);
     dates.sort_by(|a, b| a["value"].as_str().cmp(&b["value"].as_str()));
     let waiting: Vec<Value> = claims.iter().filter(|c| c.state == "waiting").map(|c| view(ctx, c)).collect();
@@ -735,13 +886,16 @@ fn list(ctx: &Ctx) -> Result<Value> {
         .map(|r| json!({"id": r.id, "kind": r.kind, "name": r.name, "claims": r.claims.len()}))
         .collect();
     Ok(json!({"records": listed, "decisions": of(&["decision"]), "promises": of(&["promise"]), "dates": dates,
-        "waiting": waiting, "concluded": concluded, "offers": offers}))
+        "waiting": waiting, "concluded": concluded, "offers": offers, "disagreements": disagreements, "twice": twice}))
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Open {
     id: Id,
+    /// A day as `2026-03-14`: the page as it was known then.
+    #[serde(default)]
+    on: Line,
 }
 
 /// The key a record of the reader stands under, when they can see anything about it.
@@ -752,7 +906,16 @@ fn under(records: &[Listed], claims: &[Claim], id: &str) -> Result<String> {
 }
 
 fn page(ctx: &Ctx, p: Open) -> Result<Value> {
-    let claims = visible(ctx)?;
+    let until = match p.on.is_empty() {
+        true => None,
+        false => {
+            let day = chrono::NaiveDate::parse_from_str(&p.on, "%Y-%m-%d").ok();
+            let day = day.and_then(|day| day.and_hms_milli_opt(23, 59, 59, 999));
+            let day = day.ok_or_else(|| crate::Error::new(422, "Choose a day."))?;
+            Some(day.and_utc().timestamp_millis())
+        }
+    };
+    let claims = visible_at(ctx, until)?;
     let records = grouped(&claims);
     let key_of = under(&records, &claims, &p.id)?;
     let Some(found) = records.iter().find(|r| r.key == key_of) else { unreachable!("found above") };
@@ -761,14 +924,24 @@ fn page(ctx: &Ctx, p: Open) -> Result<Value> {
     for from in joins.keys().filter(|from| resolve(&joins, from) == key_of) {
         also.push(json!({"key": from}));
     }
+    let at = until.unwrap_or_else(crate::now);
+    let mut current: Vec<&Claim> = found.claims.clone();
+    current.sort_by_key(|c| staying::old(c, at));
     let mut seen = HashSet::new();
-    let lines: Vec<Value> = found
-        .claims
+    let lines: Vec<Value> = current
         .iter()
         .filter(|c| seen.insert((&c.source, c.start, &c.kind, &c.value, &c.says)))
         .map(|c| view(ctx, c))
         .collect();
-    Ok(json!({"id": found.id, "kind": found.kind, "name": found.name, "claims": lines, "joined": also}))
+    let mut seen = HashSet::new();
+    let replaced: Vec<Value> = claims
+        .iter()
+        .filter(|c| c.state == "replaced" && c.record.as_ref().is_some_and(|r| r.3 == key_of))
+        .filter(|c| seen.insert((&c.source, c.start)))
+        .map(|c| view(ctx, c))
+        .collect();
+    Ok(json!({"id": found.id, "kind": found.kind, "name": found.name, "claims": lines, "joined": also,
+        "replaced": replaced, "on": p.on.to_string()}))
 }
 
 #[derive(Deserialize)]
