@@ -84,7 +84,7 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | N4 | Own AI apps in rooms | M | | `keys` | joined |
 | N5 | Rows without effect go | S | | `truth` | joined |
 | N6 | Automations that think | M | `schedules` | `keys` | joined |
-| N7 | Old department screens lead to the new connection | S | C1 | `connect` | runs |
+| N7 | Old department screens lead to the new connection | S | C1 | `connect` | joined |
 | N8 | Secrets an agent may use | M | | `keys` | joined |
 | B1 | Your folder, as it is | M | | `folder` | joined |
 | B2 | One search and an honest Ask | L | `brain` | `find` | joined |
@@ -133,7 +133,7 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | S13 | Proof before real company data | M | S1 to S12 | `server-ship` | |
 | S14 | Company sign-in | M | S3, Tony's IT | later | |
 | S15 | Ask Mercury from Slack | M | S5, S12, D6 | later | |
-| C1 | The Mac opens the company workspace | M | S3, S4, S7 | `connect` | runs |
+| C1 | The Mac opens the company workspace | M | S3, S4, S7 | `connect` | joined |
 | C2 | Send to the company | M | C1, S5 | `connect` | |
 | C3 | Your Mac keeps the server's backup | S | S10, C1 | `connect` | |
 | C4 | On the phone, in the browser | M | S3, S5 | `phone` | |
