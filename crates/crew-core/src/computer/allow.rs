@@ -16,7 +16,7 @@ use crate::{Ctx, Entry, Result, require, valid};
 pub fn may_grant(ctx: &Ctx, job: &Entry) -> bool {
     let other = ["room", "schedule", "delegatedBy", "handoff", "parentJob", "pageTarget"];
     let other = other.iter().any(|key| job.has(key));
-    !other && job.scope == "private" && job.text("permission") == "Just do it" && ctx.actor == ctx.config.user
+    !other && job.scope == "private" && job.text("permission") == "Just do it" && ctx.config.at_desk(&ctx.actor)
 }
 
 pub fn covers(ctx: &Ctx, job: &Entry, exact: &Exact) -> Result<bool> {

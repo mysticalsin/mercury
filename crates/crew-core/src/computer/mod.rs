@@ -58,7 +58,7 @@ pub(crate) fn usable(ctx: &Ctx, tool: &str) -> Result<()> {
 fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
     let own = agent.owner == ctx.actor
         && job.owner == ctx.actor
-        && ctx.actor == ctx.config.user
+        && ctx.config.at_desk(&ctx.actor)
         && !job.has("room")
         && !job.has("pageTarget")
         && job.scope == "private";
@@ -279,7 +279,7 @@ fn replaced(database: &str) -> std::path::PathBuf {
 /// a file that is already as it was is only recorded as put back.
 fn undo_change(ctx: &Ctx, data: Value) -> Result<Value> {
     let p: Target = parse(data)?;
-    require(ctx.actor == ctx.config.user, 403, "Files are changed for the person at this computer only.")?;
+    require(ctx.config.at_desk(&ctx.actor), 403, "Files are changed for the person at this computer only.")?;
     let mut change = ctx.own(&p.id, "change")?;
     valid(change.text("status") == "done", "This change was already undone.")?;
     let target = Path::new(change.text("target"));
@@ -459,7 +459,7 @@ fn agent_folder(data: &Path, agent: &str) -> std::path::PathBuf {
 
 fn mine(ctx: &Ctx, data: Value) -> Result<Entry> {
     let p: Target = parse(data)?;
-    require(ctx.actor == ctx.config.user, 403, "Commands run for the person at this computer only.")?;
+    require(ctx.config.at_desk(&ctx.actor), 403, "Commands run for the person at this computer only.")?;
     let command = ctx.own(&p.id, "command")?;
     valid(command.text("status") == "running", "This command has already ended.")?;
     Ok(command)

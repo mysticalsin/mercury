@@ -101,5 +101,5 @@ pub use entry::Entry;
 pub use error::{Error, Result, allow, require, stale, valid};
 pub use model_run::Models;
 pub use module::{Action, Command, Errand, Hook, Memory, Module, Next, Phase, Tool, ToolContext, ToolOutput, execute, input};
-pub use store::{Config, Ctx, Event, Notebook, Store, now, uid, vault_id};
+pub use store::{Config, Ctx, Event, Homes, Host, Notebook, Store, now, uid, vault_id};
 pub use worker::Worker;

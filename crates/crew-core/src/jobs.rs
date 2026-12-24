@@ -39,7 +39,8 @@ pub static MODULE: Module = Module {
                 if job.get("owner").and_then(Value::as_str) != Some(ctx.actor.as_str()) {
                     job.shift_remove("partial");
                 }
-                locks.withhold(job);
+                let owner = job.get("owner").and_then(Value::as_str).unwrap_or("").to_string();
+                locks.withhold(&owner, job);
             }
         }
         Ok(())
@@ -120,7 +121,7 @@ pub fn finish(ctx: &Ctx, job: &mut Entry, status: &str, text: &str) -> Result<()
     let mut shown = status != "completed" && !written.trim().is_empty() && hooks(job).iter().all(|h| h.reply.is_none());
     // They may quote a note that is locked or gone, so then they are dropped.
     if shown {
-        let locked = job.get("locked") == true || agent_tools::Locks::new(ctx.config).hidden(&job.data).is_some();
+        let locked = job.get("locked") == true || agent_tools::Locks::new(ctx.config).hidden(&job.owner, &job.data).is_some();
         shown = !locked && !why.contains(agent_tools::GONE);
     }
     let text = if shown { format!("{}\n\n{text}", clip(written.trim_end(), 100_000)) } else { text };
@@ -364,7 +365,7 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
     };
     job.update(fields);
     // The run stays with the vault that was open when it was sent, and with its privacy setting.
-    if let Some(vault) = ctx.config.open_vault() {
+    if let Some(vault) = ctx.config.run_vault(&ctx.actor) {
         job.set("vault", vault_id(vault.root()));
     }
     if thread.text("type") == "page" {

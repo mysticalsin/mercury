@@ -177,11 +177,13 @@ pub(crate) fn ask(
     };
     let model = label.split_once(" · ").map_or(label, |(_, model)| model).into();
     // One run stays with one vault: its notes, its providers and its privacy setting.
-    if let Some(vault) = ctx.config.open_vault() {
+    if let Some(vault) = ctx.config.run_vault(&job.owner) {
         valid(ctx.config.vault_of(job).is_some(), MOVED)?;
         job.set("vault", vault_id(vault.root()));
     }
-    let vault = job.has("vault").then(|| job.text("vault").to_string());
+    // On a server the providers are the company's and do not move with anybody's notes.
+    let moves = job.has("vault") && ctx.config.desk_person().is_some();
+    let vault = moves.then(|| job.text("vault").to_string());
     // A run that never gets here finishes with words the model did not write, see `jobs::finish`.
     job.set("modelled", true);
     let tools = agent_run::specs(ctx, job, &scope.agent)?;

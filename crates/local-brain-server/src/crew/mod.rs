@@ -87,7 +87,7 @@ impl std::ops::Deref for CrewState {
 impl CrewState {
     /// `port` is the one already bound, so a failed launch never touches the running one's session.
     pub fn open(db: PathBuf, config: Config, port: u16, token: &str) -> Result<Self> {
-        let actor = workspaces::address(&config.user)?;
+        let actor = workspaces::address(config.desk_person().unwrap_or_default())?;
         // Agents' commands are kept from reaching Mercury's own server.
         crew_core::computer::guard_port(port);
         let mut config = Config { user: actor.clone(), ..config };
@@ -223,7 +223,7 @@ fn connect_apps(db: &std::path::Path, config: &Config) -> Result<()> {
         return Ok(());
     }
     let root = db.parent().map(PathBuf::from).unwrap_or_default();
-    let (notebook, vault) = (config.notebook.clone(), config.vault.clone().unwrap_or_else(|| root.clone()));
+    let (notebook, vault) = (config.notebook.clone(), config.settings_root().unwrap_or_else(|| root.clone()));
     // The same reading of the privacy setting as for models: anything but "cloud enabled" is strict.
     let strict = move || {
         // The vault that is open now, which a switch changes.

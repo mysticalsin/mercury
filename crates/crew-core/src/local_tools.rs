@@ -23,7 +23,8 @@ pub static MODULE: Module = Module {
     present: Some(|ctx, items| {
         for item in items.iter_mut().filter(|item| item["kind"] == "toolServer") {
             let url = item["url"].as_str().unwrap_or("");
-            item["available"] = (ctx.actor == ctx.config.user && ctx.config.tool_urls.iter().any(|u| u == url)).into();
+            let enabled = ctx.config.tool_urls.iter().any(|u| u == url);
+            item["available"] = (enabled && ctx.config.at_desk(&ctx.actor)).into();
         }
         Ok(())
     }),
@@ -61,7 +62,7 @@ pub enum Listing {
 
 fn permit(ctx: &Ctx, url: &str) -> Result<()> {
     tool_protocol::allowed(&ctx.config.tool_urls, url)?;
-    require(ctx.actor == ctx.config.user, 403, "This local service belongs to a different operator.")
+    require(ctx.config.at_desk(&ctx.actor), 403, "This local service belongs to a different operator.")
 }
 
 /// The address to read, once this member may do so. Discovery happens outside any transaction,

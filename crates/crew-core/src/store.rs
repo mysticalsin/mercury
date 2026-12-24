@@ -53,6 +53,8 @@ pub struct Config {
     pub save_folders: Vec<String>,
     /// The identity this process was started for.
     pub user: String,
+    /// Where Mercury runs. Ask [`Config::at_desk`], [`Config::notes_of`] or [`Config::settings_root`].
+    pub host: Host,
     /// The Markdown vault behind Notes, Meetings and Tasks.
     pub vault: Option<PathBuf>,
     /// The open vault, for the agents of the person at this computer. Switching vaults swaps what is
@@ -74,6 +76,25 @@ pub struct Config {
 
 pub type Notebook = Arc<RwLock<workspace_core::WorkspaceVault>>;
 
+/// Where Mercury runs, which decides who may touch that machine and whose notes are whose.
+#[derive(Debug, Default)]
+pub enum Host {
+    /// A person's own computer. That person, [`Config::user`], may touch it, and the notes in
+    /// [`Config::notebook`] are theirs.
+    #[default]
+    Desk,
+    /// A server for one company. Nobody may touch the machine.
+    Shared { homes: Arc<dyn Homes> },
+}
+
+/// The folders of a server.
+pub trait Homes: std::fmt::Debug + Send + Sync {
+    /// Where the company's model providers and privacy setting live.
+    fn company(&self) -> PathBuf;
+    /// The notes of this person and of nobody else. `None` when they have none.
+    fn notes(&self, person: &str) -> Option<workspace_core::WorkspaceVault>;
+}
+
 /// Names a vault on this computer without telling anyone where it is.
 pub fn vault_id(root: &std::path::Path) -> String {
     let dir = workspace_core::state::dir_for(root);
@@ -81,9 +102,40 @@ pub fn vault_id(root: &std::path::Path) -> String {
 }
 
 impl Config {
-    /// The vault whose settings apply: the open one, or else the one named at the start.
+    /// The one person whose computer this is. `None` on a server.
+    pub fn desk_person(&self) -> Option<&str> {
+        match self.host {
+            Host::Desk => Some(&self.user),
+            Host::Shared { .. } => None,
+        }
+    }
+
+    /// Whether `actor` may touch the machine Mercury runs on: its programs, folders, screen,
+    /// local services and the agents' browser.
+    pub fn at_desk(&self, actor: &str) -> bool {
+        self.desk_person() == Some(actor)
+    }
+
+    /// The notes that are `person`'s own. Nobody is ever handed those of somebody else.
+    pub fn notes_of(&self, person: &str) -> Option<workspace_core::WorkspaceVault> {
+        match &self.host {
+            Host::Desk => self.open_vault().filter(|_| person == self.user),
+            Host::Shared { homes } => homes.notes(person),
+        }
+    }
+
+    /// Where model providers and the privacy setting live: on a desk the open vault, or else the one
+    /// named at the start.
+    pub fn settings_root(&self) -> Option<PathBuf> {
+        match &self.host {
+            Host::Desk => self.open_vault().map(|vault| vault.root().to_path_buf()).or_else(|| self.vault.clone()),
+            Host::Shared { homes } => Some(homes.company()),
+        }
+    }
+
+    /// The vault whose settings apply.
     pub fn root(&self) -> Option<PathBuf> {
-        self.open_vault().map(|vault| vault.root().to_path_buf()).or_else(|| self.vault.clone())
+        self.settings_root()
     }
 
     /// The vault that is open now.
@@ -91,14 +143,22 @@ impl Config {
         Some(self.notebook.as_ref()?.read().expect("vault lock").clone())
     }
 
-    /// The open vault, unless `job` has already worked in another one.
+    /// The vault a run for `owner` stays with: on a desk the open one, whoever asked.
+    pub(crate) fn run_vault(&self, owner: &str) -> Option<workspace_core::WorkspaceVault> {
+        match &self.host {
+            Host::Desk => self.open_vault(),
+            Host::Shared { homes } => homes.notes(owner),
+        }
+    }
+
+    /// The vault of `job`, unless the run has already worked in another one.
     pub(crate) fn vault_of(&self, job: &crate::Entry) -> Option<workspace_core::WorkspaceVault> {
-        self.open_vault().filter(|vault| !job.has("vault") || job.text("vault") == vault_id(vault.root()))
+        self.run_vault(&job.owner).filter(|vault| !job.has("vault") || job.text("vault") == vault_id(vault.root()))
     }
 
     /// Whether a vault is open that is not the one `job` was sent in.
     pub(crate) fn moved(&self, job: &crate::Entry) -> bool {
-        self.open_vault().is_some() && self.vault_of(job).is_none()
+        self.run_vault(&job.owner).is_some() && self.vault_of(job).is_none()
     }
 
     /// Whether nothing of a request to this model leaves this Mac. A model that was not looked up
