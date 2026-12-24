@@ -94,6 +94,8 @@ const UNANSWERED: &[&str] = &[
     "Qui est notre avocat à Montréal ?",
     "Quand arrive la nouvelle imprimante ?",
     "Combien coûte l'abonnement à la piscine ?",
+    // Frankfurt is known, and so is a plan with a cost, but no source holds both.
+    "How much does the Frankfurt plan cost?",
 ];
 
 /// A crew whose owner has both stores: records of the Brain and a vault of notes.
@@ -126,7 +128,7 @@ fn titles(hits: &[Hit]) -> Vec<&str> {
 #[test]
 fn questions_find_their_source_and_questions_without_one_find_nothing() {
     let (c, _) = both();
-    assert_eq!((ANSWERED.len(), UNANSWERED.len()), (40, 10));
+    assert_eq!((ANSWERED.len(), UNANSWERED.len()), (40, 11));
     let mut wrong = Vec::new();
     for (question, expected) in ANSWERED {
         let hits = find(&c, OWNER, question);
@@ -366,4 +368,29 @@ fn a_greeting_or_a_new_sentence_is_no_name_a_source_has_to_know() {
     ] {
         assert_eq!(titles(&find(&c, OWNER, question)).first(), Some(&"Acme contract"), "{question}");
     }
+}
+
+#[test]
+fn words_inside_attached_files_are_found_until_the_note_is_locked() {
+    let (c, vault) = both();
+    let save = |title: &str| vault.save_note(NoteEdit { title: Some(title.into()), body: Some("See the file.".into()), ..NoteEdit::default() }).unwrap();
+    let note = save("Invoice file");
+    vault.add_note_attachment(&note.id, "invoice.txt", "text/plain", b"Acme invoice 4471: 12,500 EUR due 15 January 2027.").unwrap();
+    for question in ["What is the amount of the Acme invoice 4471?", "12,500"] {
+        let hits = find(&c, OWNER, question);
+        assert_eq!(hits.first().map(|hit| hit.title.as_str()), Some("Invoice file"), "{question}: {:?}", titles(&hits));
+        assert!(hits[0].passage.contains("12,500"), "{}", hits[0].passage);
+    }
+    vault.lock_note(&note.id, "a long passphrase").unwrap();
+    assert!(find(&c, OWNER, "4471").is_empty());
+}
+
+#[test]
+fn a_word_and_its_endings_find_each_other() {
+    let (c, vault) = both();
+    for (title, body) in [("Priya", "Priya promised the warehouse export."), ("Monday", "The briefing is on Monday.")] {
+        vault.save_note(NoteEdit { title: Some(title.into()), body: Some(body.into()), ..NoteEdit::default() }).unwrap();
+    }
+    assert_eq!(titles(&find(&c, OWNER, "What did Priya promise?"))[0], "Priya");
+    assert_eq!(titles(&find(&c, OWNER, "briefings"))[0], "Monday");
 }
