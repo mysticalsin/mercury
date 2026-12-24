@@ -112,7 +112,8 @@ export function ConnectionsView({
   // Only what the person typed. Reading the connectors again must not replace it.
   const [pathDrafts, setPathDrafts] = useState<Record<string, string>>({});
   const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
-  const pathOf = (c: ConnectorDescriptor) => pathDrafts[c.id] ?? c.effectivePath ?? c.defaultPath ?? "";
+  const pathOf = (c: ConnectorDescriptor) =>
+    pathDrafts[c.id] ?? (c.id === "feeds" ? c.watchedFolders.join("\n") : (c.effectivePath ?? c.defaultPath ?? ""));
   const chatsOf = (c: ConnectorDescriptor) => chatDrafts[c.id] ?? c.selectedChats.join(", ");
   const forgetDrafts = (id: string) => {
     setPathDrafts(({ [id]: _, ...others }) => others);
@@ -290,7 +291,10 @@ export function ConnectionsView({
       } else if (c.id === "local_folders" && customPath) {
         await client.updateConnector(c.id, { watchedFolders: [customPath], customPath });
       }
-      const res = await client.syncConnector(c.id, customPath || undefined);
+      if (c.id === "feeds") {
+        await client.updateConnector(c.id, { watchedFolders: customPath.split(/\s+/).filter(Boolean) });
+      }
+      const res = await client.syncConnector(c.id, c.id === "feeds" ? undefined : customPath || undefined);
       say(res.report.message);
       await load();
       forgetDrafts(c.id);
@@ -673,6 +677,8 @@ export function ConnectionsView({
                           ? "Found"
                           : c.requiresFda && platform === "macos"
                             ? "Needs Full Disk Access"
+                            : c.id === "feeds"
+                            ? "Add an address"
                             : "Choose a location"}
                     </span>
                   </div>
@@ -680,18 +686,32 @@ export function ConnectionsView({
 
                 <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>{c.description}</p>
 
-                <label className="field">
-                  <span className="field-label">File or folder location</span>
-                  <input
-                    type="text"
-                    className="input"
-                    spellCheck={false}
-                    aria-label={`${c.name} path`}
-                    placeholder={c.defaultPath ?? "Paste the location"}
-                    value={pathOf(c)}
-                    onChange={(e) => setPathDrafts((prev) => ({ ...prev, [c.id]: e.target.value }))}
-                  />
-                </label>
+                {c.id === "feeds" ? (
+                  <label className="field">
+                    <span className="field-label">Feed addresses, one on each line</span>
+                    <textarea
+                      className="input"
+                      rows={3}
+                      spellCheck={false}
+                      aria-label={`${c.name} addresses`}
+                      value={pathOf(c)}
+                      onChange={(e) => setPathDrafts((prev) => ({ ...prev, [c.id]: e.target.value }))}
+                    />
+                  </label>
+                ) : (
+                  <label className="field">
+                    <span className="field-label">File or folder location</span>
+                    <input
+                      type="text"
+                      className="input"
+                      spellCheck={false}
+                      aria-label={`${c.name} path`}
+                      placeholder={c.defaultPath ?? "Paste the location"}
+                      value={pathOf(c)}
+                      onChange={(e) => setPathDrafts((prev) => ({ ...prev, [c.id]: e.target.value }))}
+                    />
+                  </label>
+                )}
 
                 {c.id === "imessage" || c.id === "whatsapp" ? (
                   <label className="field">

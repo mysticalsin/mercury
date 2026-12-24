@@ -1053,10 +1053,13 @@ export const client = {
       "/api/gateway/suggestions",
     ),
   captureLink: (body: { url: string; title?: string; note?: string; tags?: string[] }) =>
-    apiReq<{ ok: boolean; note: NoteItem }>("/api/capture/link", {
+    apiReq<{ ok: boolean; note: NoteItem; page?: { read: boolean; why: string; ask?: string } }>("/api/capture/link", {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  /** Reads the page of a link that is kept. Under On-device only it asks first. */
+  capturePage: (id: string) =>
+    apiReq<{ read: boolean; why: string }>("/api/capture/page", { method: "POST", body: JSON.stringify({ id }) }),
   localFirewallPreview: (title: string, content: string) =>
     apiReq<{ ok: boolean; firewall: LocalFirewallPreview }>("/api/firewall/preview", {
       method: "POST",

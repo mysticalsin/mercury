@@ -140,6 +140,12 @@ impl Index {
         db.query_row("SELECT count(*) FROM docs", [], |r| r.get::<_, i64>(0)).unwrap_or(0) as usize
     }
 
+    /// The state of a document as it was indexed.
+    pub(crate) fn version_of(&self, path: &str) -> Option<String> {
+        let db = self.read.lock().expect("index lock");
+        db.query_row("SELECT version FROM docs WHERE path = ?1", [path], |r| r.get(0)).ok()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -179,7 +185,12 @@ impl Index {
                     stats.changed += 1;
                 }
             }
+            // Of notes that are gone or locked.
+            let read = tx.execute("DELETE FROM attached WHERE note NOT IN (SELECT path FROM docs)", [])?;
             tx.commit()?;
+            if read > 0 {
+                empty_log(&db)?;
+            }
         }
         if let Some(model) = &model {
             let missing: Vec<(i64, String, String)> = db
@@ -244,11 +255,50 @@ impl Index {
         Ok(())
     }
 
+    /// The words kept for this state of an attached file, and the note it was seen with.
+    pub(crate) fn attached(&self, file: &str, stamp: &str) -> Option<(String, String)> {
+        let db = self.read.lock().expect("index lock");
+        db.query_row("SELECT text, note FROM attached WHERE file = ?1 AND stamp = ?2", [file, stamp], |r| Ok((r.get(0)?, r.get(1)?))).ok()
+    }
+
+    pub(crate) fn keep_attached(&self, file: &str, stamp: &str, note: &str, text: &str) -> Result<()> {
+        let db = self.write.lock().expect("index lock");
+        db.execute("INSERT OR REPLACE INTO attached(file, stamp, note, text) VALUES (?1, ?2, ?3, ?4)", [file, stamp, note, text])?;
+        Ok(())
+    }
+
+    /// Drops the words of files that this note no longer has.
+    pub(crate) fn prune_attached(&self, note: &str, files: &[&str]) -> Result<()> {
+        let db = self.write.lock().expect("index lock");
+        let kept: Vec<String> = db.prepare_cached("SELECT file FROM attached WHERE note = ?1")?.query_map([note], |r| r.get(0))?.collect::<Result<_>>()?;
+        let mut gone = 0;
+        for file in kept.iter().filter(|file| !files.contains(&file.as_str())) {
+            gone += db.execute("DELETE FROM attached WHERE file = ?1", [file])?;
+        }
+        if gone > 0 {
+            empty_log(&db)?;
+        }
+        Ok(())
+    }
+
+    /// A note's file was renamed, so what was read of its files goes with it.
+    pub(crate) fn move_attached(&self, from: &str, to: &str) -> Result<()> {
+        self.write.lock().expect("index lock").execute("UPDATE attached SET note = ?2 WHERE note = ?1", [from, to])?;
+        Ok(())
+    }
+
     /// Removes one document and leaves no trace of its words in the index files.
     pub fn remove(&self, path: &str) -> Result<()> {
         let mut db = self.write.lock().expect("index lock");
         let tx = db.transaction()?;
-        let Some(row) = row_of(&tx, path)? else { return Ok(()) };
+        let read = tx.execute("DELETE FROM attached WHERE note = ?1", [path])?;
+        let Some(row) = row_of(&tx, path)? else {
+            tx.commit()?;
+            if read > 0 {
+                empty_log(&db)?;
+            }
+            return Ok(());
+        };
         remove(&tx, row)?;
         let generation = next_generation(&tx)?;
         tx.commit()?;
@@ -506,7 +556,7 @@ fn connect(file: &Path) -> Result<Connection> {
     if schema != SCHEMA {
         db.execute_batch(&format!(
             "BEGIN IMMEDIATE;
-             DROP TABLE IF EXISTS words; DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS vectors; DROP TABLE IF EXISTS meta;
+             DROP TABLE IF EXISTS attached; DROP TABLE IF EXISTS words; DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS vectors; DROP TABLE IF EXISTS meta;
              CREATE TABLE docs(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, item TEXT NOT NULL,
                                title TEXT NOT NULL, tags TEXT NOT NULL, body TEXT NOT NULL, version TEXT NOT NULL,
                                model TEXT NOT NULL DEFAULT '');
@@ -521,6 +571,11 @@ fn connect(file: &Path) -> Result<Connection> {
              COMMIT;"
         ))?;
     }
+    // What was read out of attached files, so that each is read once, also by programs that cannot.
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS attached(file TEXT PRIMARY KEY, stamp TEXT NOT NULL, note TEXT NOT NULL, text TEXT NOT NULL);
+         CREATE INDEX IF NOT EXISTS attached_note ON attached(note);",
+    )?;
     db.execute_batch(&format!(
         "CREATE VIRTUAL TABLE temp.one USING fts5(title, tags, body, tokenize = '{TOKENIZE}');
          CREATE VIRTUAL TABLE temp.one_terms USING fts5vocab(temp, one, instance);

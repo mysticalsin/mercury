@@ -55,6 +55,7 @@ export interface Desk {
   notchKey: string | null;
   askKey: string | null;
   recordKey: string | null;
+  captureKey: string | null;
   askBeforeQuitting: boolean;
   /** The number on the app icon and in the menu bar. Zero shows none. */
   badge: number;
@@ -121,6 +122,8 @@ export type Signal =
   | { type: "test" }
   | { type: "pointer"; inside: boolean; x: number; y: number }
   | { type: "asked"; key: boolean }
+  /** Quick capture was asked for, with words to put in it. */
+  | { type: "capture"; text: string }
   /** The workspace window is in front of other apps, or no longer is. */
   | { type: "front"; front: boolean }
   | { type: "displays" }

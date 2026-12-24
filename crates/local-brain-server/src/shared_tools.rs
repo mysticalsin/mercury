@@ -179,6 +179,8 @@ impl Company for Shared {
 /// The program a client starts itself (`mcp --vault FOLDER`). Its key is checked on every line.
 pub fn run_stdio(vault: &WorkspaceVault) -> io::Result<()> {
     let token = std::env::var(TOKEN_VARIABLE).unwrap_or_default();
+    // So that this program reads office files that are new to the index, as the app does.
+    crew_core::capture::register();
     let file = crate::crew::launch::workspace_file(vault.root()).ok();
     serve_reading(vault, file, &token, io::stdin().lock(), io::stdout())
 }

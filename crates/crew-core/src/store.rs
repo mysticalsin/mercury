@@ -244,6 +244,7 @@ impl Store {
     pub fn open(path: impl AsRef<Path>, config: Arc<Config>) -> Result<Arc<Self>> {
         let path = path.as_ref().to_path_buf();
         let known = backup::workspace();
+        crate::capture::register();
         // Before anything is written: a damaged or a newer file is left exactly as it is.
         if let Some(why) = backup::trouble(&path, &known)? {
             return Err(Error::new(500, why));

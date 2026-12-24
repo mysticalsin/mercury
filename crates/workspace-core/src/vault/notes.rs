@@ -24,6 +24,7 @@ impl WorkspaceVault {
         let (from, target) = (safe_join(&self.root, &note.path)?, safe_join(&self.root, &to)?);
         fs::create_dir_all(target.parent().expect("a file in a folder"))?;
         places::rename_new(&from, &target)?;
+        let _ = self.shared.index.move_attached(&note.path, &to);
         self.forget(&note.path);
         note.path = to;
         let item = self.reload(&note.path)?;

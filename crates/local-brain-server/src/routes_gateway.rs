@@ -1,12 +1,16 @@
 //! Connected apps and accounts, questions about the vault, alerts, privacy and the bridge to
 //! department brains over HTTP.
 
-use axum::extract::{Path as AxumPath, Query, State};
+
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Extension, Json, Router};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use crew_core::actions::{self, Act};
+use crew_core::capture;
 use guard::policy::Policy;
 use reqwest::Url;
 use serde::Deserialize;
@@ -37,9 +41,14 @@ use crate::privacy::{PrivacySettings, asks_again, in_folder, load_privacy_settin
 use crate::reply::{Answer, Fault, Reply};
 use crate::shared_tools::Shared;
 
+/// A ZIP of up to 25 MB, as text.
+const CAPTURE_LIMIT: usize = 36 * 1024 * 1024;
+
 pub fn gateway_router() -> Router<AppState> {
     Router::new()
         .route("/api/capture/link", post(capture_link))
+        .route("/api/capture/page", post(capture_page))
+        .route("/api/capture", post(capture_anything).layer(DefaultBodyLimit::max(CAPTURE_LIMIT)))
         .route("/api/firewall/preview", post(firewall_preview))
         .route("/api/hindsight/graph", get(hindsight_graph))
         .route("/api/hindsight/reflect", post(hindsight_reflect))
@@ -117,6 +126,12 @@ async fn run_connector(State(app): App, AxumPath(id): AxumPath<String>, body: Op
     let path = body.and_then(|b| b.0.custom_path);
     guard::policy::never_on_a_server("A folder or app of this computer")
         .map_err(|why| Fault::new(StatusCode::FORBIDDEN, why.message))?;
+    // Feeds are read over the web, so they ask first where the privacy setting says so.
+    if id == "feeds" {
+        let vault = app.current_vault();
+        let report = crew_core::feeds::sync(app.web_config(&vault), vault, true).await.map_err(worded)?;
+        return Ok(Json(json!({ "ok": true, "report": report })));
+    }
     app.work(move |v| Ok(Json(json!({ "ok": true, "report": sync_connector(v, &id, path.as_deref())? })))).await
 }
 
@@ -375,7 +390,7 @@ async fn enterprise_recall(State(app): App, Json(recall): Json<Recall>) -> Answe
 // ---- Quick capture and the privacy preview ----
 
 #[derive(Deserialize)]
-struct Capture {
+struct Link {
     url: String,
     #[serde(default)]
     title: Option<String>,
@@ -383,9 +398,15 @@ struct Capture {
     note: Option<String>,
     #[serde(default)]
     tags: Vec<String>,
+    #[serde(default)]
+    folder: Option<String>,
 }
 
-async fn capture_link(State(app): App, Json(link): Json<Capture>) -> Reply {
+fn worded(error: crew_core::Error) -> Fault {
+    Fault::new(StatusCode::from_u16(error.status).unwrap_or(StatusCode::UNPROCESSABLE_ENTITY), &error.message)
+}
+
+async fn capture_link(State(app): App, Json(link): Json<Link>) -> Reply {
     let refuse = |why: &str| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, why);
     let mut url = Url::parse(link.url.trim()).map_err(|_| refuse("This is not a web address. It starts with https:// or http://."))?;
     if !matches!(url.scheme(), "https" | "http") {
@@ -405,11 +426,75 @@ async fn capture_link(State(app): App, Json(link): Json<Capture>) -> Reply {
         tags.push("link".into());
     }
     let address = url.to_string();
-    let note = app
-        .work(move |v| Ok(v.upsert_note_full(None, &title, &body, Some("link"), None, tags, Some("Links"), None, Some("web_link"), Some(&address))?))
+    let folder = given(link.folder).unwrap_or_else(|| capture::FOLDER.into());
+    let reference = address.clone();
+    let mut note = app
+        .work(move |v| {
+            let note = v.upsert_note_full(None, &title, &body, Some("link"), None, tags, Some(&folder), None, Some("web_link"), Some(&reference))?;
+            v.searchable(&note.id)?;
+            Ok(note)
+        })
         .await?;
     app.announce("note.created", &note.id);
-    Ok((StatusCode::CREATED, Json(json!({ "ok": true, "note": note }))).into_response())
+    // The link is kept first. Reading its page may need a yes, which the window then asks for.
+    let vault = app.current_vault();
+    let page = match guard::policy::outbound(Some(&app.settings_root(&vault)), &address, true) {
+        Err(refused) => json!({ "read": false, "why": refused.message, "ask": refused.ask }),
+        Ok(()) => match capture::read_page(app.web_config(&vault), vault, &note.id).await {
+            Ok(found) => {
+                note = found.note;
+                json!({ "read": found.read, "why": found.why })
+            }
+            Err(error) => json!({ "read": false, "why": error.message }),
+        },
+    };
+    Ok((StatusCode::CREATED, Json(json!({ "ok": true, "note": note, "page": page, "message": "Saved, and searchable." }))).into_response())
+}
+
+#[derive(Deserialize)]
+struct Page {
+    id: String,
+}
+
+/// Reads the page of a link that is already kept.
+async fn capture_page(State(app): App, Json(page): Json<Page>) -> Answer {
+    let vault = app.current_vault();
+    let found = capture::read_page(app.web_config(&vault), vault, &page.id).await.map_err(worded)?;
+    Ok(Json(json!(found)))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Anything {
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    folder: String,
+    /// The name of a file, sent with its bytes.
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    content_base64: String,
+}
+
+/// Keeps words or one file, without asking where they go.
+async fn capture_anything(State(app): App, Json(thing): Json<Anything>) -> Reply {
+    let saved = app
+        .work(move |v| {
+            if thing.content_base64.is_empty() {
+                return capture::text(v, &thing.title, &thing.text, &thing.folder).map_err(worded);
+            }
+            let data = STANDARD.decode(thing.content_base64.as_bytes());
+            let data = data.map_err(|_| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, "This file did not arrive whole. Try again."))?;
+            capture::file(v, &thing.name, &data, &thing.folder).map_err(worded)
+        })
+        .await?;
+    for note in &saved.notes {
+        app.announce("note.created", &note.id);
+    }
+    Ok((StatusCode::CREATED, Json(json!(saved))).into_response())
 }
 
 #[derive(Deserialize)]

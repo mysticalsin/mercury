@@ -4,7 +4,11 @@
 //! for deleted.
 
 mod databases;
+mod mac;
+mod plist;
 pub mod documents;
+#[cfg(test)]
+mod mac_tests;
 #[cfg(test)]
 mod tests;
 
@@ -127,7 +131,8 @@ fn inside(place: &str, reference: &str) -> bool {
 
 impl Found {
     fn deleted(&self, reference: &str) -> bool {
-        let mut hidden = self.problems.iter().map(|p| p.path.as_str()).filter(|p| !p.is_empty()).chain(self.empty.iter().map(String::as_str));
+        // A problem without a path means that anything may be where it could not be looked.
+        let mut hidden = self.problems.iter().map(|p| p.path.as_str()).chain(self.empty.iter().map(String::as_str));
         !self.items.contains_key(reference) && !hidden.any(|place| inside(place, reference))
     }
 }
@@ -253,6 +258,12 @@ const CATALOG: &[Meta] = &[
     Meta { id: "obsidian", name: "Obsidian", category: "knowledge", description: "Copies the Markdown notes of your Obsidian vaults.", database: false },
     Meta { id: "whatsapp", name: "WhatsApp", category: "messaging", description: "Copies conversations from WhatsApp for Mac, one note for each chat and month.", database: true },
     Meta { id: "apple_podcasts", name: "Apple Podcasts", category: "apple", description: "Copies the shows you follow and the episodes you played.", database: true },
+    Meta { id: "apple_mail", name: "Apple Mail", category: "apple", description: "Copies your mail, one note for each message, with people and dates. Junk, trash, drafts and unsent mail are left out, by the mailbox names used in English, French, Spanish, Portuguese, German, Italian and Dutch.", database: true },
+    Meta { id: "apple_calendar", name: "Apple Calendar", category: "apple", description: "Copies your events, one note for each calendar and month.", database: true },
+    Meta { id: "contacts", name: "Contacts", category: "apple", description: "Copies your contacts, one note for each person or organisation.", database: true },
+    Meta { id: "safari", name: "Safari", category: "apple", description: "Copies your reading list, one note for each page, and your bookmarks.", database: true },
+    Meta { id: "feeds", name: "Feeds", category: "knowledge", description: "Copies new entries of the RSS and Atom feeds you name, one address on each line.", database: false },
+    Meta { id: "apple_health", name: "Apple Health export", category: "apple", description: "Copies a summary for each month of the export file you choose.", database: false },
     Meta { id: "local_folders", name: "Folders", category: "files", description: "Copies the text of Markdown, text, CSV, JSON, RTF, HTML and PDF files from folders you choose.", database: false },
 ];
 
@@ -281,6 +292,14 @@ fn default_paths(id: &str) -> Vec<PathBuf> {
             let vaults = list["vaults"].as_object().into_iter().flat_map(|v| v.values());
             vaults.filter_map(|v| v["path"].as_str().map(PathBuf::from)).collect()
         }
+        "apple_mail" => vec![home.join("Library/Mail")],
+        "apple_calendar" => {
+            let places = [groups.join("group.com.apple.calendar/Calendar.sqlitedb"), home.join("Library/Calendars/Calendar.sqlitedb")];
+            let found = places.iter().position(|p| p.exists()).unwrap_or(0);
+            vec![places[found].clone()]
+        }
+        "contacts" => vec![home.join("Library/Application Support/AddressBook")],
+        "safari" => vec![home.join("Library/Safari/Bookmarks.plist")],
         "whatsapp" => vec![groups.join("group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite")],
         "apple_podcasts" => vec![groups.join("243LU875E5.groups.com.apple.podcasts/Documents/MTLibrary.sqlite")],
         _ => Vec::new(),
@@ -291,6 +310,7 @@ impl ConnectorConfig {
     fn paths(&self) -> Vec<PathBuf> {
         match &self.custom_path {
             _ if self.id == "local_folders" => self.watched_folders.iter().chain(&self.custom_path).map(PathBuf::from).collect(),
+            _ if self.id == "feeds" => self.watched_folders.iter().map(PathBuf::from).collect(),
             Some(path) => vec![PathBuf::from(path)],
             None => default_paths(&self.id),
         }
@@ -299,9 +319,19 @@ impl ConnectorConfig {
     fn open(&self, vault: &WorkspaceVault) -> Result<Box<dyn Source>> {
         let meta = meta(&self.id)?;
         let paths = self.paths();
+        if self.id == "feeds" {
+            return Err(ConnectorError::failed("Feeds are read over the web, by Mercury itself."));
+        }
         if paths.is_empty() {
-            let what = if self.id == "local_folders" { "Choose at least one folder first." } else { "No Obsidian vault was found. Choose its folder." };
+            let what = match self.id.as_str() {
+                "local_folders" => "Choose at least one folder first.",
+                "apple_health" => "Choose your export first: in the Health app, your picture, then Export All Health Data.",
+                _ => "No Obsidian vault was found. Choose its folder.",
+            };
             return Err(ConnectorError::new(ErrorKind::Missing, what));
+        }
+        if mac::handles(&self.id) {
+            return mac::open(&self.id, meta.name, &paths[0]);
         }
         if meta.database { databases::open(&self.id, meta.name, &paths[0], &self.selected_chats) } else { documents::open(&self.id, meta.name, &paths, vault.root()) }
     }
@@ -309,7 +339,8 @@ impl ConnectorConfig {
     /// Changes whenever the source or the choice of what to copy may have changed.
     fn watermark(&self) -> String {
         let meta = meta(&self.id).expect("a known connector");
-        if !meta.database {
+        // Mail and Contacts are folders, which are listed anyway.
+        if !meta.database && self.id != "apple_health" || matches!(self.id.as_str(), "apple_mail" | "contacts") {
             // Folders are listed anyway, which finds changes deep inside them.
             return String::new();
         }
@@ -396,6 +427,13 @@ fn copy_of<'a>(copies: &'a HashMap<String, NoteItem>, reference: &str) -> Option
     copies.get(reference).or_else(|| copies.get(&hidden_ref(reference)))
 }
 
+impl WorkspaceVault {
+    /// The note made from one item of a source, also when it has been locked since.
+    pub fn note_from(&self, app: &str, reference: &str) -> Option<NoteItem> {
+        copy_of(&copies_of(self, app), reference).cloned()
+    }
+}
+
 /// The connectors that have sync progress on this computer.
 fn synced(vault: &WorkspaceVault) -> std::io::Result<Vec<String>> {
     let mut ids = Vec::new();
@@ -469,7 +507,7 @@ pub fn list_connectors(vault: &WorkspaceVault) -> Vec<ConnectorDescriptor> {
             requires_fda: meta.database,
             default_path: shown(&default_paths(meta.id)),
             effective_path: shown(&paths),
-            detected_on_disk: paths.iter().any(|p| p.exists()),
+            detected_on_disk: if meta.id == "feeds" { !config.watched_folders.is_empty() } else { paths.iter().any(|p| p.exists()) },
             enabled: config.enabled,
             paused: config.paused,
             watched_folders: config.watched_folders,
@@ -505,6 +543,44 @@ pub fn update_connector(vault: &WorkspaceVault, id: &str, input: ConnectorUpdate
     configs.insert(id.into(), config);
     save_configs(vault, &configs)?;
     Ok(list_connectors(vault).into_iter().find(|d| d.id == id).expect("a known connector"))
+}
+
+/// What a connector that Mercury reads itself, such as feeds, is set to watch. `None` while it is
+/// paused.
+pub fn watched(vault: &WorkspaceVault, id: &str) -> Result<Option<(bool, Vec<String>)>> {
+    let config = config_of(&load_configs(vault)?, id);
+    Ok((!config.paused).then_some((config.enabled, config.watched_folders)))
+}
+
+/// Keeps how such a connector's sync went, as `sync_connector` does for the others.
+pub fn note_sync(vault: &WorkspaceVault, id: &str, done: std::result::Result<&SyncConnectorReport, &str>) -> Result<()> {
+    note_held_sync(vault, &hold_sync(vault)?, id, done)
+}
+
+/// The turn of one sync. No other starts, stops or removes anything while it is held.
+pub struct SyncHold(#[allow(dead_code)] Alone);
+
+/// For a reader of Mercury's own, such as feeds, to save what it read. Busy while another sync runs.
+pub fn hold_sync(vault: &WorkspaceVault) -> Result<SyncHold> {
+    alone(vault).map(SyncHold)
+}
+
+/// [`note_sync`] by whoever holds the turn.
+pub fn note_held_sync(vault: &WorkspaceVault, _held: &SyncHold, id: &str, done: std::result::Result<&SyncConnectorReport, &str>) -> Result<()> {
+    meta(id)?;
+    let mut configs = load_configs(vault)?;
+    let mut config = config_of(&configs, id);
+    match done {
+        Ok(report) => {
+            config.enabled = true;
+            config.last_error = None;
+            config.last_synced_at = Some(report.synced_at.clone());
+            config.last_report = Some(report.clone());
+        }
+        Err(why) => config.last_error = Some(why.to_string()),
+    }
+    configs.insert(id.into(), config);
+    save_configs(vault, &configs)
 }
 
 /// Turns a connector off and, when asked, moves its copies to the trash. The app keeps its own.

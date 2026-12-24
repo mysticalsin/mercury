@@ -22,7 +22,7 @@ const TRASH: i64 = 1;
 const COPY_TRIES: u32 = 5;
 
 pub(super) struct Snapshot {
-    db: Connection,
+    pub(super) db: Connection,
     /// Removed with everything in it when the snapshot is dropped.
     #[cfg_attr(not(test), expect(dead_code))]
     pub(super) dir: tempfile::TempDir,
@@ -117,7 +117,7 @@ pub(super) fn open(id: &str, name: &str, path: &Path, chats: &[String]) -> Resul
 }
 
 /// Small sources are read whole, and compared by the text they give.
-struct Whole(BTreeMap<String, Text>);
+pub(super) struct Whole(pub(super) BTreeMap<String, Text>);
 
 impl Source for Whole {
     fn items(&mut self) -> Result<Found> {
@@ -131,21 +131,21 @@ impl Source for Whole {
 }
 
 /// Column names differ between versions of an app.
-struct Columns(HashSet<String>);
+pub(super) struct Columns(pub(super) HashSet<String>);
 
 impl Columns {
-    fn of(db: &Connection, table: &str) -> Result<Self> {
+    pub(super) fn of(db: &Connection, table: &str) -> Result<Self> {
         let names = db.prepare("SELECT name FROM pragma_table_info(?1)")?.query_map([table], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(Self(names))
     }
 
     /// The first of these columns that has a value, or `other`.
-    fn first(&self, table: &str, names: &[&str], other: &str) -> String {
+    pub(super) fn first(&self, table: &str, names: &[&str], other: &str) -> String {
         let known: Vec<String> = names.iter().filter(|n| self.0.contains(**n)).map(|n| format!("{table}.{n}")).collect();
         if known.is_empty() { other.into() } else { format!("COALESCE({}, {other})", known.join(", ")) }
     }
 
-    fn need(&self, app: &str, names: &[&str]) -> Result<()> {
+    pub(super) fn need(&self, app: &str, names: &[&str]) -> Result<()> {
         match names.iter().find(|n| !self.0.contains(**n)) {
             Some(name) => Err(ConnectorError::failed(format!("This version of {app} stores its data in a form Mercury does not know yet ({name} is missing)."))),
             None => Ok(()),
@@ -153,21 +153,21 @@ impl Columns {
     }
 }
 
-fn apple_time(raw: f64) -> Option<DateTime<Local>> {
+pub(super) fn apple_time(raw: f64) -> Option<DateTime<Local>> {
     // Messages counts nanoseconds since macOS 10.13, everything else counts seconds.
     let seconds = if raw.abs() > 1e12 { raw / 1e9 } else { raw };
     (raw != 0.0).then(|| Local.timestamp_opt(seconds.floor() as i64 + APPLE_EPOCH, 0).single()).flatten()
 }
 
-fn iso(raw: f64) -> Option<String> {
+pub(super) fn iso(raw: f64) -> Option<String> {
     apple_time(raw).map(|t| t.with_timezone(&Utc).to_rfc3339_opts(SecondsFormat::Secs, true))
 }
 
-fn minute(raw: f64) -> String {
+pub(super) fn minute(raw: f64) -> String {
     apple_time(raw).map(|t| t.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_else(|| "no date".into())
 }
 
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

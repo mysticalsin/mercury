@@ -14,6 +14,7 @@ mod board;
 mod brain_draft;
 mod brain_mcp;
 mod browser_tools;
+mod capture;
 mod company;
 mod company_limits;
 mod decide;

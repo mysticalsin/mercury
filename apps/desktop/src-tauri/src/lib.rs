@@ -82,6 +82,9 @@ pub fn storage() -> String {
 pub fn run() {
     local_brain_server::diagnostics::start(std::io::stdout);
     tracing::info!("storage:\n{}", storage());
+    // Words in pictures and scanned pages are read by the Mac itself.
+    #[cfg(target_os = "macos")]
+    workspace_core::words::set_eye(|data, pdf| if pdf { macos_bridge::read_pages(data) } else { macos_bridge::read_words(data) }.ok());
     let mut context = context();
     // Before any plugin starts: single instance goes by the identifier.
     let apart = Apart::here();

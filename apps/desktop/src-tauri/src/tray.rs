@@ -52,7 +52,7 @@ fn lines(desk: &Desk, tape: &Tape) -> Vec<Line> {
             lines.push(action("open", &format!("{} more", items.len() - LISTED), None));
         }
     }
-    lines.extend([Line::Gap, action("open", "Open Mercury", None), action("ask", "Ask Mercury", None), action("talk", "Talk to Mercury", None), Line::Gap]);
+    lines.extend([Line::Gap, action("open", "Open Mercury", None), action("ask", "Ask Mercury", None), action("capture", "Capture", None), action("talk", "Talk to Mercury", None), Line::Gap]);
     if tape.on {
         lines.push(Line::Text(if tape.paused { "Recording paused" } else { "Recording" }.into()));
         lines.extend(tape.notes.iter().map(|note| Line::Text(note.clone())));
@@ -183,6 +183,7 @@ fn chosen(app: &AppHandle, id: &str) {
     match id.split_once(':').unwrap_or((id, "")) {
         ("open", _) => windows::show_main(app),
         ("ask", _) => crate::report("quick ask", windows::toggle_ask(app, false)),
+        ("capture", _) => crate::report("capture", windows::capture(app, String::new())),
         // Forward, so that a refusal or a permission question is seen.
         ("talk", _) => tell(app, Signal::Talk),
         ("record", what) => recording::act(app, what),
@@ -314,7 +315,7 @@ mod tests {
         let desk = Desk { waiting: items("w", 1), working: items("r", 8), ..Desk::default() };
         assert_eq!(
             actions(&desk),
-            ["item:w1", "item:r1", "item:r2", "item:r3", "item:r4", "item:r5", "item:r6", "open", "open", "ask", "talk", "settings", "quit"]
+            ["item:w1", "item:r1", "item:r2", "item:r3", "item:r4", "item:r5", "item:r6", "open", "open", "ask", "capture", "talk", "settings", "quit"]
         );
         assert!(lines(&desk, &Tape::default()).contains(&Line::Pause));
         let paused = Desk { paused: true, ..desk };

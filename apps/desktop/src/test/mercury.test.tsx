@@ -793,8 +793,13 @@ describe("Mercury section", () => {
       if (url === "/api/capture/link" && method === "POST") {
         return makeJsonResponse({
           ok: true,
-          note: { ...MOCK_OVERVIEW.notes[0], id: "note-link-1", title: "Link: rain.ai", folder: "Links" },
+          note: { ...MOCK_OVERVIEW.notes[0], id: "note-link-1", title: "Link: rain.ai", folder: "Inbox" },
+          page: { read: false, why: "On-device only is on.", ask: "https://rain.ai/docs" },
+          message: "Saved, and searchable.",
         });
+      }
+      if (url === "/api/capture/page" && method === "POST") {
+        return makeJsonResponse({ read: false, why: "The website returned HTTP 403." });
       }
       if (url === "/api/firewall/preview" && method === "POST") {
         return makeJsonResponse({
@@ -1014,7 +1019,7 @@ describe("Mercury section", () => {
   });
 
   it("captures a link and answers a question with citations", async () => {
-    open("graph/ask");
+    const host = open("graph/ask");
     expect(await screen.findByText("Ask about your work")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: /link/i }));
@@ -1028,6 +1033,8 @@ describe("Mercury section", () => {
         expect.objectContaining({ method: "POST" }),
       );
     });
+
+    await waitFor(() => expect(host.say).toHaveBeenCalledWith('Saved link "Link: rain.ai" in Inbox. The website returned HTTP 403.'));
 
     fireEvent.change(screen.getByTestId("lb-mind-ask-input"), {
       target: { value: "What is our DORA floor?" },
@@ -1811,6 +1818,28 @@ describe("Mercury section", () => {
     await waitFor(() => {
       const call = vi.mocked(globalThis.fetch).mock.calls.find(([url]) => url === "/api/oauth/google_gmail/disconnect");
       expect(JSON.parse(String(call?.[1]?.body))).toEqual({ purgeCopies: false });
+    });
+  });
+
+  it("keeps the feed addresses, one on each line, before it reads them", async () => {
+    const feeds = { id: "feeds", name: "Feeds", category: "knowledge", description: "Feeds", enabled: false, paused: false,
+      syncedCount: 0, detectedOnDisk: false, requiresFda: false, readOnly: true, watchedFolders: ["https://a.example/rss"],
+      selectedChats: [], customPath: null, defaultPath: null, effectivePath: null, lastError: null, lastSyncedAt: null };
+    answer({
+      "GET /api/connectors": () => ({ platform: "macos", connectors: [feeds] }),
+      "PATCH /api/connectors/feeds": () => ({ ok: true, connector: feeds }),
+      "POST /api/connectors/feeds/sync": () => ({ ok: true, report: { message: "Added 0 items." } }),
+    });
+    render(<ConnectionsView initialSection="mac" onRefresh={vi.fn()} onOpenSettings={vi.fn()} say={vi.fn()} />);
+    const box = await screen.findByRole("textbox", { name: "Feeds addresses" });
+    expect(box).toHaveValue("https://a.example/rss");
+    fireEvent.change(box, { target: { value: "https://a.example/rss\nhttps://b.example/atom\n" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sync now" }));
+    await waitFor(() => {
+      const calls = vi.mocked(globalThis.fetch).mock.calls;
+      const kept = calls.find(([url, init]) => url === "/api/connectors/feeds" && init?.method === "PATCH");
+      expect(JSON.parse(String(kept?.[1]?.body))).toEqual({ watchedFolders: ["https://a.example/rss", "https://b.example/atom"] });
+      expect(calls.some(([url]) => url === "/api/connectors/feeds/sync")).toBe(true);
     });
   });
 

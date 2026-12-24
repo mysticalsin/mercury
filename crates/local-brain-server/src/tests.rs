@@ -544,7 +544,7 @@ async fn the_search_model_is_downloaded_only_after_a_yes() {
 async fn links_are_kept_without_what_does_not_belong_in_a_note() {
     let mercury = Mercury::open().await;
     let saved = mercury.post("/api/capture/link", json!({ "url": "https://kim:secret@www.example.org/tides?day=1", "note": "Tide table" })).await["note"].clone();
-    assert_eq!((saved["title"].as_str(), saved["folder"].as_str()), (Some("Link: example.org"), Some("Links")));
+    assert_eq!((saved["title"].as_str(), saved["folder"].as_str()), (Some("Link: example.org"), Some("Inbox")));
     assert!(saved["body"].as_str().unwrap().contains("https://www.example.org/tides?day=1") && !saved.to_string().contains("secret"), "{saved}");
     for url in ["file:///etc/passwd", "javascript:alert(1)", "tides"] {
         assert_eq!(mercury.ask(Method::POST, "/api/capture/link", json!({ "url": url })).await.0, 422, "{url}");
@@ -793,4 +793,38 @@ async fn today_is_the_day_in_the_chosen_time_zone() {
     assert!(mercury.get("/api/overview").await["insights"]["insights"].to_string().contains("Due today"));
     let asked = mercury.post("/api/agent/ask", json!({ "prompt": "Remind me to ring tomorrow" })).await;
     assert!(asked.to_string().contains("2001-05-05"), "{asked}");
+}
+
+#[tokio::test]
+async fn a_link_is_kept_when_reading_its_page_needs_a_yes_and_anything_else_is_kept_at_once() {
+    let mercury = Mercury::open().await;
+    // On-device only is how Mercury starts, so nothing is contacted.
+    let saved = mercury.post("/api/capture/link", json!({ "url": "https://www.example.org/tides" })).await;
+    assert_eq!(saved["page"]["read"], false, "{saved}");
+    assert!(saved["page"]["ask"].as_str().is_some_and(|ask| ask.contains("example.org")), "{saved}");
+    let id = saved["note"]["id"].clone();
+    let (status, refusal) = mercury.ask(Method::POST, "/api/capture/page", json!({ "id": id })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refusal}");
+    assert_eq!(refusal["ask"], saved["page"]["ask"]);
+
+    let kept = mercury.post("/api/capture", json!({ "text": "Order the sailcloth" })).await;
+    assert_eq!(kept["message"], "Saved, and searchable.");
+    assert_eq!(mercury.get("/api/search?q=sailcloth").await["results"][0]["title"], "Order the sailcloth");
+    let file = mercury.post("/api/capture", json!({ "name": "a.txt", "contentBase64": "c3Bpbm5ha2Vy", "folder": "Boat" })).await;
+    assert_eq!(file["notes"][0]["title"], "a", "{file}");
+    // More than a plain request may carry.
+    let large = mercury.post("/api/capture", json!({ "name": "big.txt", "contentBase64": "YWJj".repeat(1_000_000) })).await;
+    assert_eq!(large["notes"].as_array().unwrap().len(), 1, "{large}");
+}
+
+#[tokio::test]
+async fn a_feed_asks_before_it_is_read() {
+    let mercury = Mercury::open().await;
+    // On-device only is how Mercury starts.
+    let watched = json!({ "watchedFolders": ["https://feeds.example.org/harbour.xml"] });
+    let (status, changed) = mercury.ask(Method::PATCH, "/api/connectors/feeds", watched).await;
+    assert_eq!(status, 200, "{changed}");
+    let (status, refusal) = mercury.ask(Method::POST, "/api/connectors/feeds/sync", json!({})).await;
+    assert_eq!(status, 403, "{refusal}");
+    assert!(refusal["ask"].as_str().is_some_and(|ask| ask.contains("feeds.example.org")), "{refusal}");
 }

@@ -107,6 +107,8 @@ const PERSONAL: Fields = &[
     ("askKey", Key, S("Meta+Shift+Space")),
     ("recordShortcut", Flag, B(true)),
     ("recordKey", Key, S("Control+Alt+R")),
+    ("captureShortcut", Flag, B(true)),
+    ("captureKey", Key, S("Control+Alt+C")),
     ("notchPlace", One(&["Screen", "Window"]), S("Screen")),
     ("dockPlace", One(&["Screen", "Window"]), S("Screen")),
     ("notchDisplay", Text(0, 200), S("")),
@@ -385,7 +387,7 @@ fn save_personal(ctx: &Ctx, old: &Map<String, Value>, mut data: Map<String, Valu
     if !text("here").is_empty() {
         check_zone(text("here"))?;
     }
-    for key in [text("notchKey"), text("askKey"), text("recordKey")] {
+    for key in [text("notchKey"), text("askKey"), text("recordKey"), text("captureKey")] {
         let held = ["Control+", "Alt+", "Meta+"].iter().any(|modifier| key.starts_with(modifier));
         valid(held, "Hold Control, Option or Command.")?;
         let single = key.strip_prefix("Control+").or(key.strip_prefix("Meta+")).unwrap_or("");

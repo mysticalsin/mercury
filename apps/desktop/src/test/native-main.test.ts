@@ -31,6 +31,7 @@ it("tells the app about settings and work, once per change", async () => {
     notchKey: "Alt+Space",
     askKey: "Meta+Shift+Space",
     recordKey: "Control+Alt+R",
+    captureKey: "Control+Alt+C",
     askBeforeQuitting: true,
     badge: 0,
     waiting: [],

@@ -42,6 +42,7 @@ pub struct Desk {
     pub notch_key: Option<String>,
     pub ask_key: Option<String>,
     pub record_key: Option<String>,
+    pub capture_key: Option<String>,
     pub ask_before_quitting: bool,
     /// The number on the app icon and in the menu bar. Zero shows none.
     pub badge: u32,
@@ -71,6 +72,7 @@ impl Default for Desk {
             notch_key: None,
             ask_key: None,
             record_key: None,
+            capture_key: None,
             ask_before_quitting: true,
             badge: 0,
             waiting: vec![],
@@ -161,6 +163,8 @@ pub enum Signal {
     Pointer { inside: bool, x: f64, y: f64 },
     /// The quick-ask window opened and has the keyboard. `key` when the talk key opened it.
     Asked { key: bool },
+    /// Quick capture was asked for, with words to put in it. Nothing is saved until the person says so.
+    Capture { text: String },
     /// The person looks at Mercury, or no longer does.
     Front { front: bool },
     /// Displays were added, removed or changed.
