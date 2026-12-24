@@ -76,7 +76,7 @@ it("shows every line with its source, and acts on offers and conclusions", async
 
 it("opens a record with all that is known, and the note a line comes from", async () => {
   press("Company Acme");
-  await waitFor(() => expect(q(".records h2")?.textContent).toBe("Acme"));
+  await waitFor(() => expect(q(".records h1")?.textContent).toBe("Acme"));
   expect(last("records.page")).toEqual({ id: "r1" });
   expect(q(".records").textContent).toContain("40 EUR");
   press("Take apart: acme sas");

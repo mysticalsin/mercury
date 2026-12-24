@@ -270,7 +270,8 @@ it("offers the site, the daily briefing, the Brain count and the calendar from a
   await go("canvas");
   expect(widget("Site health")).toHaveTextContent("No website yet");
   expect(widget("Site health")).toHaveTextContent(/response time, accessibility signals and the basics search engines/);
-  expect(widget("Brain")).toHaveTextContent("0things known");
+  // One small box: the empty state alone, or its words are cut off.
+  expect(widget("Brain")).not.toHaveTextContent("things known");
   expect(widget("Brain")).toHaveTextContent("Nothing saved yet");
   expect(within(widget("Brain")).getByRole("button", { name: "Open" })).toBeInTheDocument();
   expect(widget("Schedules")).toHaveTextContent("Brief me every morning at 7 AM");

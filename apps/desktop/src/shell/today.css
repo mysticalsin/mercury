@@ -1,5 +1,6 @@
 .today-page .brain-slot+.brain-slot {margin-top:28px}
 .today-page .upkeep-empty {padding:8px 0}
+.day-range {margin-bottom:20px}
 .day-lines {list-style:none;margin:4px 0 0;padding:0}
 .day-lines li {display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;padding:10px 0}
 .day-lines li+li {border-top:1px solid var(--line)}

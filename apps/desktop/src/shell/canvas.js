@@ -55,9 +55,9 @@ function schedules(){
 function brain(){
   const known=all('knowledge').filter(k=>k.state==='approved'&&get(k.source)?.enabled)
   return title('Brain',button('Open','go','brain','quiet'))+
-    `<div class="known-count"><h1>${known.length}</h1><p>things known</p></div>${known.length?
-      `<div class="tickets">${known.reverse().map(item=>row('Brain',item.title,'knowledge',item.id)).join('')}</div>`:
-      empty('Brain','Nothing saved yet','Add files and notes to the Brain.')}`
+    (known.length?`<div class="known-count"><h1>${known.length}</h1><p>things known</p></div>
+      <div class="tickets">${known.reverse().map(item=>row('Brain',item.title,'knowledge',item.id)).join('')}</div>`:
+      empty('Brain','Nothing saved yet','Add files and notes to the Brain.'))
 }
 const list=(name,rows,glyph,label,body,extra='')=>title(name,extra)+
   (rows?`<div class="tickets" data-scroll="tickets-${name}">${rows}</div>`:empty(glyph,label,body))

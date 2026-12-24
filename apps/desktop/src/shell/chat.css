@@ -103,7 +103,7 @@ li.task {list-style:none}
 .mini .chips {grid-column:1/-1}
 .mini textarea {padding-left:5px}
 .chat-notice {text-align:center;color:var(--muted);padding:24px}
-.rooms-page {margin:auto;max-width:660px;width:100%;padding:32px}
+.rooms-page {margin:0 auto;max-width:660px;width:100%;padding:32px}
 .room-form .dialog-title {margin-bottom:-4px}
 .room-form .form-end {padding-top:4px}
 .room-form .dialog-title h2 {font-size:1rem}

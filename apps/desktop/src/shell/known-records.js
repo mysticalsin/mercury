@@ -3,6 +3,8 @@
 import {s,all,get,lead,mainThread,path,action,afterDraw,draw} from './state.js'
 import {api} from './api.js'
 import {$,h,on,button,toast} from './ui.js'
+import {icon} from './icons.js'
+import {summary} from './brain-data.js'
 import {date} from './time.js'
 
 const kinds={person:'Person',company:'Company',project:'Project'}
@@ -35,18 +37,16 @@ const opens={
   note:line=>['go','mind/notes/open:'+encodeURIComponent(line.source)],
   meeting:line=>['go','mind/meetings/open:'+encodeURIComponent(line.source)],
 }
-function line(item,extra=''){
+function line(item,does=''){
   const [cmd,key]=opens[item.store](item)
-  const about=[said[item.type]||item.type,item.speaker,item.value&&item.value!==item.text?item.value:'',item.by==='model'?'Found by a model':'']
-  return `<li class="stack">
-    <q>${h(item.text)}</q>
-    ${item.says?`<b>Concluded: ${h(item.says)}</b>`:''}
-    <small>${h(about.filter(Boolean).join(' · '))}</small>
+  const about=[said[item.type]||item.type,item.speaker,item.value&&item.value!==item.text?item.value:'',item.by==='model'?'Found by a model':'',date(item.statedOn)]
+  return `<li><div class="said"><q>${h(item.text)}</q>${item.says?`<b>Concluded: ${h(item.says)}</b>`:''}
     <div class="flex wrap">${button(h(item.title),cmd,key,'link',`aria-label="Open the source: ${h(item.title)}"`)}
-      <small>${h(date(item.statedOn))}</small>${extra}</div></li>`
+      <small>${h(about.filter(Boolean).join(' · '))}</small></div></div>
+    ${does?`<div class="flex wrap">${does}</div>`:''}</li>`
 }
 const section=(title,items,empty)=>`<section class="brain-slot"><div class="line"><h3>${title}</h3><small>${items.length}</small></div>
-  ${items.length?`<ul class="first-facts">${items.map(item=>line(item)).join('')}</ul>`:`<p class="upkeep-empty">${empty}</p>`}</section>`
+  ${items.length?`<ul class="day-lines">${items.map(item=>line(item)).join('')}</ul>`:`<p class="upkeep-empty">${empty}</p>`}</section>`
 
 function canRead(){
   const mercury=lead(), model=mercury&&(mainThread(mercury.id)?.model||mercury.model)
@@ -61,7 +61,7 @@ function overview(list){
   const offers=list.offers.map(o=>`<div class="line card"><span>${h(o.fromName)} and ${h(o.toName)} may be the same.</span>
     <span class="flex">${button('Join','records-join',o.from+'|'+o.to+'|1','btn')}${button('Not the same','records-join',o.from+'|'+o.to+'|','quiet')}</span></div>`).join('')
   const waiting=list.waiting.length?`<section class="brain-slot"><h3>Waiting for your yes</h3>
-    <ul class="first-facts">${list.waiting.map(w=>line(w,`${button('Keep','records-review',w.id+'|1','btn',`aria-label="Keep: ${h(w.says)}"`)}${button('Not right','records-review',w.id+'|','quiet',`aria-label="Not right: ${h(w.says)}"`)}`)).join('')}</ul></section>`:''
+    <ul class="day-lines">${list.waiting.map(w=>line(w,`${button('Keep','records-review',w.id+'|1','btn',`aria-label="Keep: ${h(w.says)}"`)}${button('Not right','records-review',w.id+'|','quiet',`aria-label="Not right: ${h(w.says)}"`)}`)).join('')}</ul></section>`:''
   const concluded=list.concluded.length?section('Conclusions you kept',list.concluded,''):''
   const nothing=!list.concluded.length&&!list.records.length&&!list.decisions.length&&!list.promises.length&&!list.dates.length
   return `${offers}${waiting}${concluded}
@@ -72,16 +72,16 @@ function overview(list){
     ${section('Dates',list.dates,'No date is written down yet.')}`
 }
 function record(page){
-  return `<div class="line"><h2>${h(page.name)}</h2><small>${kinds[page.kind]}</small></div>
-    ${page.joined.length?`<div class="flex wrap"><small>Also:</small>${page.joined.map(j=>`<span class="flex">${h(j.key)}${button('Take apart','records-unjoin',j.key,'quiet',`aria-label="Take apart: ${h(j.key)}"`)}</span>`).join('')}</div>`:''}
-    <ul class="first-facts">${page.claims.map(item=>line(item)).join('')}</ul>`
+  return `${page.joined.length?`<div class="flex wrap"><small>Also:</small>${page.joined.map(j=>`<span class="flex">${h(j.key)}${button('Take apart','records-unjoin',j.key,'quiet',`aria-label="Take apart: ${h(j.key)}"`)}</span>`).join('')}</div>`:''}
+    <ul class="day-lines">${page.claims.map(item=>line(item)).join('')}</ul>`
 }
 export function records(){
   const here=held&&held.wid===s.ws.id&&held.sub===s.sub?held:null
   const reading=all('job').some(job=>job.recordsRead&&['queued','running'].includes(job.status))
-  const head=`<header class="brain-section"><h1>Records</h1><p>Who and what your sources speak of, each line with its source. Lines from your own notes are only yours.</p></header>
-    <div class="flex wrap">${s.sub?button('All records','go','brain/records','quiet'):
-      canRead()?button(reading?'Mercury is reading':'Read with Mercury','records-read','','btn',reading?'disabled':''):''}</div>`
+  const head=s.sub?button(icon('ChevronLeft',14)+'Records','go','brain/records','quiet')+
+      (here?.page?summary(here.page.name,kinds[here.page.kind]):''):
+    summary('Records','Who and what your sources speak of, each line with its source. Lines from your own notes are only yours.')+
+      (canRead()?`<div class="flex">${button(reading?'Mercury is reading':'Read with Mercury','records-read','','btn',reading?'disabled':'')}</div>`:'')
   const body=!here?'<div class="load" role="status">Reading your records…</div>':
     here.error?`<p class="danger" role="alert">${h(here.error)}</p>`:
     here.page?record(here.page):overview(here.list)

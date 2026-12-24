@@ -59,7 +59,7 @@ function row(item){
 export function connectedApps(){
   load()
   const {rows,error}=kept
-  return `<section class="stack" aria-label="Connected apps"><h3>Connected apps</h3>
+  return `<section class="stack connected-apps" aria-label="Connected apps"><h3>Connected apps</h3>
     ${rows===null?'<p role="status">Checking connections…</p>':
       rows.map(row).join('')||'<p class="upkeep-empty">No apps are connected.</p>'}
     ${error?`<p class="danger">${h(error)}</p>`:''}</section>`

@@ -83,9 +83,16 @@ function log(){
 export function hoverSettings(){
   if(!status&&!loading&&!problem)queueMicrotask(load)
   if(!status)return block('Hover',setting(problem?'Hover can’t be reached':'Loading…',problem,problem?button('Retry','hover-retry','','btn'):''))
-  const about='Hover reads the window in front and, after you say yes each time, clicks, types, opens apps and changes Mac settings such as volume. It never reads password managers or web vaults it knows, private browser windows, Notes, terminals, code editors, protected fields or Mercury itself. A vault you host yourself cannot be recognised, so keep it closed while Hover works. To read words it takes a picture of the window in memory, and never keeps or sends it. The first change to dark or light mode makes macOS ask you to let Mercury control System Events. A private agent you tick “Use other apps on this Mac” for can press, type, choose, use menus, scroll and open apps from your private chat with it, showing its plan and asking before each step. With or without a yes, Mercury never empties the trash, erases, closes or quits apps, or touches passwords, security settings, terminals or login windows.'
   const power=status.enabled?button('Turn off','hover-off','','btn'):button('Turn on Hover','hover-start','','primary',status.available&&!status.forbidden?'':'disabled')
-  return block('Hover',setting(status.enabled?'Hover is on':'Hover is off',status.forbidden?'Set by your organisation.':about,power))+
+  const limits=status.forbidden?'':[
+    ['What it never reads','Password managers and web vaults it knows, private browser windows, Notes, terminals, code editors, protected fields and Mercury itself. A vault you host yourself cannot be recognized, so keep it closed while Hover works.'],
+    ['How it reads words','It takes a picture of the window in memory, and never keeps or sends it.'],
+    ['What it never does','With or without a yes, it never empties the trash, erases, closes or quits apps, or touches passwords, security settings, terminals or login windows.'],
+    ['Your agents','A private agent you tick “Use other apps on this Mac” for can press, type, choose, use menus, scroll and open apps from your private chat with it. It shows its plan and asks before each step.'],
+    ['A question from macOS','The first change to dark or light mode makes macOS ask you to let Mercury control System Events.'],
+  ].map(([name,words])=>setting(name,words)).join('')
+  return block('Hover',setting(status.enabled?'Hover is on':'Hover is off',status.forbidden?'Set by your organization.':
+    'It reads the window in front and, after you say yes each time, clicks, types, opens apps and changes Mac settings such as volume.',power)+limits)+
     (status.enabled?requests()+setup()+log():'')+
     block('Not part of Hover',setting('Phone and more',
       'Hover takes typed requests only and does not answer to “Hey Mercury”. To talk with Mercury by voice, open Settings, Mercury. The phone companion, Browser Guard, opening web addresses, web research and image making are not switched on. No phone or network connection to Hover is opened.'))

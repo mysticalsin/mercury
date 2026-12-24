@@ -80,7 +80,7 @@ const habits=({on:learning})=>`<section class="brain-slot"><h3>Learning</h3>
     ${button('Clear history','today-clear','','quiet')}</div></section>`
 function weekly(page){
   const part=(title,list,none)=>section(title,list.map(line=>plain(line)).join(''),none)
-  return `<p><small>${h(dayWords(page.from))} to today</small></p>
+  return `<p class="day-range"><small>${h(dayWords(page.from))} to today</small></p>
     ${part('Decided',page.decided,'No decision is written down this week.')}
     ${part('Promised by you',page.byYou,'No open promise of yours is written down.')}
     ${part('Promised to you',page.toYou,'Nobody owes you anything that is written down.')}

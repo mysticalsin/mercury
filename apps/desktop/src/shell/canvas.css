@@ -51,7 +51,6 @@
 .schedule-suggest button {min-height:28px;padding:4px 10px}
 .known-count {padding:0 16px}
 .known-count p {color:var(--muted);font-size:.93rem;margin-top:3px}
-.known-count+.empty {margin-top:14px;min-height:122px;padding-top:6px}
 .known-count+.tickets {margin-top:12px}
 .health {display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:0 16px 14px}
 .health .link {overflow-wrap:anywhere}

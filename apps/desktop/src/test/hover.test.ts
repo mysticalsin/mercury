@@ -84,7 +84,7 @@ beforeAll(async () => {
 
 it("starts off, says what Hover can see and do, and asks macOS for nothing", async () => {
   expect(await screen.findByText("Hover is off")).toBeInTheDocument();
-  expect(screen.getByText(/never reads password managers/)).toHaveTextContent(/vault you host yourself cannot be recognised/);
+  expect(screen.getByText(/^Password managers and web vaults/)).toHaveTextContent(/vault you host yourself cannot be recognized/);
   expect(screen.queryByRole("textbox", { name: "What Hover should do" })).toBeNull();
   expect(screen.getByText(/phone companion/)).toBeInTheDocument();
   expect(sent).toEqual([]);
@@ -147,6 +147,7 @@ it("does not say Mercury has no voice, only that Hover takes no spoken requests"
 });
 
 it("does not claim that an agent can change the Mac's settings", async () => {
-  const about = await screen.findByText(/never reads password managers/);
+  const about = await screen.findByText(/private agent you tick/);
   expect(about.textContent?.split("private agent you tick")[1]).toMatch(/press, type, choose, use menus, scroll and open apps/);
+  expect(about).not.toHaveTextContent("settings");
 });
