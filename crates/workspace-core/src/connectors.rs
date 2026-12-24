@@ -428,11 +428,21 @@ pub(crate) fn references_left(vault: &WorkspaceVault, reference: &str) -> bool {
     synced(vault).map_or(true, |ids| ids.iter().any(|id| load_progress(vault, id).map_or(true, |p| p.items.contains_key(reference))))
 }
 
+/// Gives the lock back by saying so. Closing the file is not enough: a program that is started at that
+/// moment holds a copy of the open file until it runs, and the next sync would be refused.
+struct Alone(fs::File);
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Holds off a second sync, also one in another Mercury window.
-fn alone(vault: &WorkspaceVault) -> Result<fs::File> {
+fn alone(vault: &WorkspaceVault) -> Result<Alone> {
     let file = fs::File::options().create(true).truncate(false).write(true).open(vault.state_dir().join("connectors.lock"))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(Alone(file)),
         Err(fs::TryLockError::WouldBlock) => Err(ConnectorError::new(ErrorKind::Busy, "A sync is already running. Try again when it is done.")),
         Err(fs::TryLockError::Error(e)) => Err(e.into()),
     }

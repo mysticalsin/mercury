@@ -5,7 +5,7 @@ use std::fs;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crew_core::account_removal::{self, Confirmation};
 use crew_core::sign_in::{
@@ -114,24 +114,21 @@ fn a_right_a_wrong_and_an_unknown_password_take_about_the_same_time() {
     server.join(PAT, NOW);
     server.join("off@example.invalid", NOW);
     server.accounts.disable("off@example.invalid", NOW).unwrap();
-    // The quickest of several tries, so that a busy computer does not decide the answer.
-    let quickest = |address: &str, password: &str| {
-        (0..5)
-            .map(|turn| {
-                let started = Instant::now();
-                // Days apart, so that no wait is in the way.
-                let _ = server.sign_in(address, password, NOW + turn * 2 * DAY);
-                started.elapsed()
-            })
-            .min()
-            .unwrap_or(Duration::ZERO)
-            .as_secs_f64()
-    };
-    let wrong = quickest(PAT, "not the password");
+    // One try of each in turn and the quickest of each, so that a busy computer does not decide the answer.
     // A right password that is still refused does no more and no less than a wrong one, so the two
     // can be compared without the writing that a sign-in adds.
-    let right = quickest("off@example.invalid", PASSWORD);
-    for (what, taken) in [("right", right), ("unknown", quickest(OWNER, PASSWORD))] {
+    let mut quickest = [f64::MAX; 3];
+    for turn in 0..9 {
+        let tries = [(PAT, "not the password"), ("off@example.invalid", PASSWORD), (OWNER, PASSWORD)];
+        for (best, (address, password)) in quickest.iter_mut().zip(tries) {
+            let started = Instant::now();
+            // Days apart, so that no wait is in the way.
+            let _ = server.sign_in(address, password, NOW + turn * 2 * DAY);
+            *best = best.min(started.elapsed().as_secs_f64());
+        }
+    }
+    let [wrong, right, unknown] = quickest;
+    for (what, taken) in [("right", right), ("unknown", unknown)] {
         let ratio = taken / wrong;
         assert!((0.5..2.0).contains(&ratio), "{what}: {ratio}");
     }

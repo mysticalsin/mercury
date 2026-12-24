@@ -29,6 +29,18 @@ fn setup() -> Setup {
     Setup { data, vault, _dir: dir }
 }
 
+#[test]
+fn a_program_started_during_a_sync_does_not_hold_up_the_next_one() {
+    let s = setup();
+    let lock = alone(&s.vault).unwrap();
+    assert!(alone(&s.vault).is_err_and(|e| e.kind == ErrorKind::Busy));
+    // What a program that is just being started has of it.
+    let copy = lock.0.try_clone().unwrap();
+    drop(lock);
+    assert!(alone(&s.vault).is_ok());
+    drop(copy);
+}
+
 impl Setup {
     fn sync(&self, id: &str, path: &Path) -> SyncConnectorReport {
         sync_connector(&self.vault, id, Some(path.to_str().unwrap())).unwrap()
