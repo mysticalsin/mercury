@@ -867,3 +867,88 @@ async fn a_feed_asks_before_it_is_read() {
     assert_eq!(status, 403, "{refusal}");
     assert!(refusal["ask"].as_str().is_some_and(|ask| ask.contains("feeds.example.org")), "{refusal}");
 }
+
+/// `/mcp` as a server's door hands it on: with something that says whether the key still stands.
+/// `stands` is told how often it was asked before.
+async fn outside(stands: impl Fn(usize) -> bool + Send + Sync + 'static) -> (TempDir, WorkspaceVault, reqwest::RequestBuilder) {
+    let dir = tempdir().unwrap();
+    let vault = WorkspaceVault::open_or_init(dir.path().join("vault"), "Test").unwrap();
+    let (_, token) = mcp_server::clients::issue(&vault, "other", "Busy", mcp_server::clients::Access::Append).unwrap();
+    let state = AppState::new(vault.clone(), "/opt/mercury".into(), "http://127.0.0.1:1".into());
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let stands = move || stands(asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+    let layer = axum::Extension(crate::connect_routes::Stands(std::sync::Arc::new(stands)));
+    let app = crate::connect_routes::router().layer(layer).with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "create_task", "arguments": {"title": "Flood"}}});
+    let request = reqwest::Client::new().post(address).bearer_auth(token).json(&vec![call; 10]);
+    (dir, vault, request)
+}
+
+#[tokio::test]
+async fn a_list_of_calls_stops_when_the_key_it_came_with_ends() {
+    let (_dir, vault, request) = outside(|asked| asked < 3).await;
+    assert_eq!(request.send().await.unwrap().status(), 401);
+    assert_eq!(vault.load_tasks().len(), 3);
+}
+
+#[tokio::test]
+async fn a_key_that_ends_during_long_work_gets_no_answer_and_no_more_work() {
+    // The first look takes two seconds, as long work does. By the next one the key has ended.
+    let (_dir, vault, request) = outside(|asked| {
+        if asked == 0 {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        asked == 0
+    })
+    .await;
+    assert_eq!(request.send().await.unwrap().status(), 401);
+    assert_eq!(vault.load_tasks().len(), 0, "it was looked at while the work went on");
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(vault.load_tasks().len(), 1);
+}
+
+#[tokio::test]
+async fn work_stops_when_the_caller_has_gone() {
+    let (_dir, vault, request) = outside(|asked| {
+        if asked == 0 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        true
+    })
+    .await;
+    assert!(request.timeout(std::time::Duration::from_millis(300)).send().await.is_err());
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(vault.load_tasks().len(), 1);
+}
+
+/// An archive is received before the turn to unpack it is taken.
+#[tokio::test]
+async fn an_archive_that_stops_arriving_keeps_nobody_else_waiting() {
+    use std::io::{Read, Write};
+    let mercury = Mercury::open().await;
+    let address = mercury.base.trim_start_matches("http://").to_owned();
+    let mut first = std::net::TcpStream::connect(&address).unwrap();
+    write!(first, "POST /api/import/noura HTTP/1.1\r\nhost: {address}\r\nconnection: close\r\ncontent-length: 10\r\n\r\nhalf.").unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let soon = std::time::Duration::from_secs(10);
+    let other = Mercury::open().await;
+    let second = other.http.post(format!("{}/api/import/noura", other.base)).body("no archive").send();
+    let second = tokio::time::timeout(soon, second).await.expect("another person's import did not wait");
+    assert_eq!(second.unwrap().status(), 422);
+    // The same person is told to wait for the first one, so that only one of theirs is on its way.
+    let again = mercury.http.post(format!("{}/api/import/noura", mercury.base)).body("no archive").send();
+    let again = tokio::time::timeout(soon, again).await.expect("an answer to a second upload").unwrap();
+    assert_eq!(again.status(), 409);
+    write!(first, "rest.").unwrap();
+    let answer = tokio::task::spawn_blocking(move || {
+        let mut answer = String::new();
+        first.read_to_string(&mut answer).unwrap();
+        answer
+    })
+    .await
+    .unwrap();
+    assert!(answer.starts_with("HTTP/1.1 422"), "{answer}");
+}

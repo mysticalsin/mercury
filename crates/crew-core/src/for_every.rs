@@ -86,7 +86,7 @@ fn find(ctx: &Ctx, job: &mut Entry, _: &Entry, what: &str) -> Result<Next> {
     let scope = validate_job(ctx, job)?;
     let mut material = String::new();
     if history::may_receive(ctx, &from, &scope.agent, scope.room.as_ref())? {
-        history::carry(job, &from);
+        history::carry(ctx, job, &from)?;
         material = format!(
             "The finished piece of work.\nRequest: {}\nResult: {}",
             from.text("prompt"),
@@ -334,7 +334,7 @@ fn advance(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     // The table quotes the results, so it takes along what they were written from.
     for &i in &picked {
         if let Some(run) = ctx.load(items[i]["job"].as_str().unwrap_or(""))? {
-            history::carry(job, &run);
+            history::carry(ctx, job, &run)?;
         }
     }
     job.set("batchStage", "done");

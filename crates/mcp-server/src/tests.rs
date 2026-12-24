@@ -404,3 +404,97 @@ fn a_note_made_by_a_program_carries_its_mark() {
     let changed = call(json!({ "id": made["id"], "version": made["version"], "title": "Told", "body": "y" }));
     assert_eq!(changed["tags"], json!(["work", "mcp", "My-tool-locked-true"]));
 }
+
+/// One POST of a key, answered while `go` says so.
+fn sent(vault: &WorkspaceVault, token: &str, body: &str, go: &dyn Fn() -> bool) -> Reply {
+    let bearer = format!("Bearer {token}");
+    handle_http_while(vault, None, |name| (name == "authorization").then(|| bearer.clone()), body.as_bytes(), go)
+}
+
+fn tasks(count: usize) -> String {
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "create_task", "arguments": { "title": "Flood" } } });
+    json!(vec![call; count]).to_string()
+}
+
+#[test]
+fn a_list_longer_than_the_pace_is_one_refusal_whatever_it_holds() {
+    let (_dir, vault) = vault();
+    let (_, token) = clients::issue(&vault, "other", "Loud", Access::Read).unwrap();
+    let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    for list in [json!(vec![1; 1000]), json!(vec![note; 121])] {
+        let reply = sent(&vault, &token, &list.to_string(), &|| true);
+        let body = reply.body.expect("a refusal");
+        assert_eq!(reply.status, 400, "{body}");
+        assert!(body["error"]["message"].as_str().is_some_and(|m| m.contains("at most 120 messages")), "{body}");
+    }
+    // What is no request counts too.
+    assert_eq!(sent(&vault, &token, &json!(vec![1; 100]).to_string(), &|| true).status, 200);
+    assert_eq!(sent(&vault, &token, &json!(vec![1; 100]).to_string(), &|| true).status, 429);
+}
+
+#[test]
+fn a_body_of_very_many_values_is_refused_before_it_is_parsed() {
+    let (_dir, vault) = vault();
+    let (_, token) = clients::issue(&vault, "other", "Loud", Access::Read).unwrap();
+    let reply = sent(&vault, &token, &format!("[{}0]", "0,".repeat(2_000_000)), &|| true);
+    assert_eq!(reply.status, 413, "{:?}", reply.body.map(|b| b.to_string().chars().take(200).collect::<String>()));
+}
+
+#[test]
+fn a_list_stops_when_its_key_is_removed_or_its_caller_goes() {
+    let (_dir, vault) = vault();
+    let (key, token) = clients::issue(&vault, "other", "Busy", Access::Append).unwrap();
+    let asked = std::cell::Cell::new(0);
+    let removing = || {
+        asked.set(asked.get() + 1);
+        if asked.get() == 3 {
+            clients::revoke(&vault, &key.id).unwrap();
+        }
+        true
+    };
+    sent(&vault, &token, &tasks(10), &removing);
+    assert_eq!(vault.load_tasks().len(), 2, "nothing is done once the key is gone");
+
+    let (_, token) = clients::issue(&vault, "other", "Gone", Access::Append).unwrap();
+    let asked = std::cell::Cell::new(0);
+    let leaving = || {
+        asked.set(asked.get() + 1);
+        asked.get() <= 3
+    };
+    let answers = sent(&vault, &token, &tasks(10), &leaving).body.unwrap();
+    assert_eq!((answers.as_array().unwrap().len(), vault.load_tasks().len()), (3, 5));
+}
+
+#[test]
+fn a_list_goes_on_with_the_rights_the_key_has_by_then() {
+    let (_dir, vault) = vault();
+    let (key, token) = clients::issue(&vault, "other", "Busy", Access::Append).unwrap();
+    let asked = std::cell::Cell::new(0);
+    let narrowing = || {
+        asked.set(asked.get() + 1);
+        if asked.get() == 2 {
+            clients::set_access(&vault, &key.id, Access::Read).unwrap();
+        }
+        true
+    };
+    sent(&vault, &token, &tasks(3), &narrowing);
+    assert_eq!(vault.load_tasks().len(), 1);
+}
+
+#[test]
+fn a_tool_takes_texts_of_a_sensible_length() {
+    let (_dir, vault) = vault();
+    let long = "a ".repeat(2_501);
+    for (name, args) in [("search_notes", json!({ "query": long })), ("ask_mind", json!({ "query": long })),
+        ("genui_visualize", json!({ "prompt": long })), ("read_note", json!({ "idOrTitle": long })),
+        ("write_note", json!({ "title": "T", "body": "x", "tags": vec!["t"; 101] })),
+        ("write_note", json!({ "title": "T", "body": "x", "tags": ["t".repeat(201)] }))]
+    {
+        let said = tool(&vault, Access::Full, name, args).expect_err(name);
+        assert!(said.contains("at most"), "{name}: {said}");
+    }
+    assert!(tool(&vault, Access::Full, "search_notes", json!({ "query": "a ".repeat(2_000) })).is_ok());
+    assert!(tool(&vault, Access::Full, "write_note", json!({ "title": "Long", "body": "words ".repeat(20_000), "tags": ["work"] })).is_ok());
+    let titles: Vec<String> = vault.load_notes().into_iter().map(|note| note.title).collect();
+    assert!(titles.contains(&"Long".into()) && !titles.contains(&"T".into()), "{titles:?}");
+}

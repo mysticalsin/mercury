@@ -93,7 +93,9 @@ impl Shared {
         if client.access < Access::Append {
             return Some(Err(crew_core::Error::new(403, "This key may only read. A person can change that in Mercury under Settings > Connections.")));
         }
-        self.at(&seat.workspace, &seat.person, true, |ctx| room_keys::write(ctx, &client.id, &client.name, arguments))
+        self.at(&seat.workspace, &seat.person, true, |ctx| {
+            room_keys::write(ctx, &client.id, &room_keys::shown(ctx, &client.name)?, arguments)
+        })
     }
 
     /// The person's workspaces, for the screen where keys are made.
@@ -150,7 +152,9 @@ impl Company for Shared {
         let done = if room {
             self.in_rooms(client, name, arguments)
         } else {
-            self.with(client, writes, |ctx, level| brain_tools::run(ctx, level, &client.name, name, arguments))
+            self.with(client, writes, |ctx, level| {
+                brain_tools::run(ctx, level, &room_keys::shown(ctx, &client.name)?, name, arguments)
+            })
         };
         Some(match done {
             Some(Ok(value)) => Ok(value),

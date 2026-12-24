@@ -154,7 +154,7 @@ fn again(ctx: &Ctx, old: &mut Entry, new: &mut Entry) -> Result<()> {
     let room = if new.has("room") { Some(ctx.get(new.text("room"), "room")?) } else { None };
     let may = history::may_receive(ctx, old, &agent, room.as_ref())?;
     valid(may, "This agent may no longer read what the task was written from.")?;
-    history::carry(new, old);
+    history::carry(ctx, new, old)?;
     let ceiling = jobs::narrower(old.text("permission"), new.text("permission"));
     new.set("permission", ceiling);
     for key in ["handedBy", "beside", "had", "request"] {

@@ -22,7 +22,7 @@ use crate::entry::clip;
 use crate::jobs::{self, Send, Submit, step, submit};
 use crate::model_run::screened;
 use crate::module::{Hook, Module, Tool, ToolContext, ToolOutput};
-use crate::{Ctx, Entry, Error, Result, require, valid, work_plan};
+use crate::{Ctx, Entry, Error, Result, history, require, valid, work_plan};
 
 pub const HAND_OVER: &str = "hand_over";
 pub const HELPERS: &str = "start_helpers";
@@ -173,6 +173,8 @@ async fn hand_over(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
         let ceiling = jobs::narrower(job.text("permission"), next.text("permission"));
         next.set("permission", ceiling).set("handedBy", scope.agent.text("name"));
         next.set("had", had).set("request", request_of(job));
+        // The task was written from what this run had read. The member may not be allowed the sources.
+        history::carry_marks(ctx, &mut next, job)?;
         ctx.save(&mut next)?;
         let name = member.text("name");
         step(job, &format!("{} asked {name}", scope.agent.text("name")), "Delegate");

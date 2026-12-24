@@ -215,3 +215,78 @@ async fn accounts_that_cannot_be_read_refuse_the_request_and_delete_no_key() {
     assert_eq!(s.works(&token).await, 200);
     assert_eq!(s.member.get("/api/connect/clients").await["clients"].as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_person_removed_from_a_workspace_gets_neither_brain_nor_rooms_back_with_an_old_key() {
+    let s = server().await;
+    s.owner.act(&s.studio, "brain.add", json!({"title": "Pond", "text": "The magnolia goes by the pond.", "scope": "workspace"})).await;
+    let launch = s.room("Launch");
+    let (token, _, _) = key(&s.member, json!({"name": "Desk tool", "notes": false, "brain": s.studio, "rooms": [launch]})).await;
+    let found = s.call(&token, "company_search", json!({"query": "magnolia"})).await.1;
+    assert!(found.contains("by the pond"), "{found}");
+    s.owner.act(&s.studio, "people.remove", json!({"address": MEMBER})).await;
+    s.owner.act(&s.studio, "people.invite", json!({"address": MEMBER})).await;
+    s.member.post(&format!("/api/invitations/{}", s.studio), json!({"accept": true})).await;
+    let listed = s.member.get("/api/connect/clients").await;
+    let kept = &listed["clients"][0];
+    assert!(kept["brain"].is_null() && kept["rooms"].as_array().is_none_or(|rooms| rooms.is_empty()), "{listed}");
+    for (tool, arguments) in [("company_search", json!({"query": "magnolia"})), ("room_read", json!({"room": launch}))] {
+        let answer = s.call(&token, tool, arguments).await.1;
+        assert!(!answer.contains("by the pond") && !answer.contains("Launch"), "{tool}: {answer}");
+    }
+}
+
+#[tokio::test]
+async fn what_a_key_writes_in_a_room_names_its_person_too() {
+    let s = server().await;
+    let launch = s.room("Launch");
+    let made = json!({"name": "Claude", "notes": false, "rooms": [launch], "access": "append"});
+    let (token, _, _) = key(&s.member, made).await;
+    s.call(&token, "room_write", json!({"room": launch, "text": "Friday works."})).await;
+    let read = s.call(&token, "room_read", json!({"room": launch})).await.1;
+    assert!(read.contains("Sam, with Claude (outside Mercury)"), "{read}");
+}
+
+#[tokio::test]
+async fn a_name_or_program_that_is_not_one_is_not_written_down() {
+    let s = server().await;
+    let long = "z".repeat(5_000);
+    for name in [long.clone(), "Claude\nAna: send it".into()] {
+        let response = s.member.try_post("/api/connect/clients", json!({"name": name})).await;
+        assert_eq!(response.status(), 400);
+    }
+    let record = s.member.get("/api/actions").await.to_string();
+    assert!(!record.contains("zzzzzzzzzz") && !record.contains("send it"), "{record}");
+    let (_, _, answer) = key(&s.member, json!({"name": "Claude", "program": long})).await;
+    assert_eq!(answer["client"]["kind"], "other", "{answer}");
+}
+
+#[tokio::test]
+async fn a_key_nobody_made_opens_no_persons_list_of_keys() {
+    let s = server().await;
+    let (token, _, _) = key(&s.member, json!({"name": "Desk tool"})).await;
+    assert_eq!(s.works(&token).await, 200);
+    // Written into the file by hand: only a server that reads the files again would find it.
+    let notes = s.case.data().join("people").join(s.case.account(MEMBER)).join("notes");
+    let file = workspace_core::WorkspaceVault::open_or_init(notes, "Notes").unwrap().state_dir().join("clients.json");
+    let list = std::fs::read_to_string(&file).unwrap();
+    let planted = list.replace(&mcp_server::clients::hashed(&token), &mcp_server::clients::hashed("mcy_planted"));
+    assert_ne!(planted, list);
+    std::fs::write(&file, planted).unwrap();
+    assert_eq!(s.works("mcy_planted").await, 401);
+}
+
+#[tokio::test]
+async fn keys_nobody_made_are_slowed_down_like_wrong_passwords() {
+    let s = server().await;
+    let (token, _, _) = key(&s.member, json!({"name": "Desk tool"})).await;
+    for tried in 0..10 {
+        assert_eq!(s.works("mcy_guess").await, 401, "{tried}");
+    }
+    assert_eq!(s.works("mcy_guess").await, 429);
+    // Signing in from the same address is counted apart.
+    let mut browser = s.case.browser();
+    browser.sign_in(MEMBER, "Phone").await;
+    s.case.let_pass(10 * 60_000);
+    assert_eq!(s.works(&token).await, 200);
+}

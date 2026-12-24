@@ -471,7 +471,7 @@ impl Registry {
         // "Custom" names a choice in a list, not anything the person would know in a message.
         let name = if kind == Kind::Custom { "The server" } else { kind.defaults().0 };
         permitted(&Policy::current(Some(&self.root)), kind, endpoint).map_err(forbidden)?;
-        guard::net::validate_outbound_url_ssrf(endpoint, true)
+        guard::net::validate_model_url(endpoint)
             .await
             .map_err(|reason| EngineError::Address { provider: name.into(), reason })?;
         if kind.program().is_some() {
@@ -577,7 +577,7 @@ impl Registry {
             if on {
                 permitted(&Policy::current(Some(&self.root)), kind, &endpoint).map_err(|why| why.message)?;
             }
-            guard::net::validate_outbound_url_ssrf(&endpoint, true).await?;
+            guard::net::validate_model_url(&endpoint).await?;
             if endpoint.contains(['?', '#']) {
                 return Err(invalid("Enter the address without ? and #. A key belongs in the key field."));
             }

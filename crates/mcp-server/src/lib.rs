@@ -110,13 +110,7 @@ pub fn handle(vault: &WorkspaceVault, client: Option<&Client>, message: &Value) 
 /// [`handle`] with the company Brain at hand.
 pub fn handle_with(vault: &WorkspaceVault, company: Option<&dyn Company>, client: Option<&Client>, message: &Value) -> Reply {
     if let Some(list) = message.as_array().filter(|l| !l.is_empty()) {
-        // A list inside a list would hold requests that the pace does not count.
-        let one = |m: &Value| match m {
-            Value::Array(_) => Reply::failed(&Value::Null, failure(REQUEST, 400, "A list cannot hold another list.")),
-            _ => handle_with(vault, company, client, m),
-        };
-        let answers: Vec<Value> = list.iter().filter_map(|m| one(m).body).collect();
-        return if answers.is_empty() { Reply { status: 202, body: None } } else { Reply { status: 200, body: Some(answers.into()) } };
+        return batch(list, |m| Some(handle_with(vault, company, client, m)));
     }
     let id = message.get("id").filter(|id| id.is_string() || id.is_i64() || id.is_u64());
     let Some(method) = message["method"].as_str().filter(|_| message["jsonrpc"] == "2.0") else {
@@ -135,6 +129,26 @@ pub fn handle_with(vault: &WorkspaceVault, company: Option<&dyn Company>, client
     match answer(&vault.for_assistants(), company, client, method, &message["params"]) {
         Ok(result) => Reply { status: 200, body: Some(json!({ "jsonrpc": "2.0", "id": id, "result": result })) },
         Err(failure) => Reply::failed(id, failure),
+    }
+}
+
+/// Answers the messages of a list in turn with `one`, until it gives none.
+fn batch(list: &[Value], mut one: impl FnMut(&Value) -> Option<Reply>) -> Reply {
+    let replies = list.iter().map_while(|m| match m {
+        // A list inside a list would hold requests that the pace does not count.
+        Value::Array(_) => Some(Reply::failed(&Value::Null, failure(REQUEST, 400, "A list cannot hold another list."))),
+        _ => one(m),
+    });
+    let answers: Vec<Value> = replies.filter_map(|reply| reply.body).collect();
+    if answers.is_empty() { Reply { status: 202, body: None } } else { Reply { status: 200, body: Some(answers.into()) } }
+}
+
+/// One message, or a list of them that a key has sent. Before each message of a list `go` is asked,
+/// and the key is looked up again: it may have been removed or given less since the list began.
+fn keyed(vault: &WorkspaceVault, company: Option<&dyn Company>, token: &str, client: Option<&Client>, message: &Value, go: &dyn Fn() -> bool) -> Reply {
+    match message.as_array().filter(|l| !l.is_empty()) {
+        Some(list) => batch(list, |m| go().then(|| handle_with(vault, company, clients::check(vault, token).as_ref(), m))),
+        None => handle_with(vault, company, client, message),
     }
 }
 
@@ -303,11 +317,20 @@ pub fn handle_http(vault: &WorkspaceVault, header: impl Fn(&str) -> Option<Strin
 
 /// [`handle_http`] with the company Brain at hand.
 pub fn handle_http_with(vault: &WorkspaceVault, company: Option<&dyn Company>, header: impl Fn(&str) -> Option<String>, body: &[u8]) -> Reply {
+    handle_http_while(vault, company, header, body, &|| true)
+}
+
+/// [`handle_http_with`] that stops answering a list once `go` says no: the caller has gone, or the
+/// key has ended.
+pub fn handle_http_while(vault: &WorkspaceVault, company: Option<&dyn Company>, header: impl Fn(&str) -> Option<String>, body: &[u8], go: &dyn Fn() -> bool) -> Reply {
+    if !crew_core::fields::few_enough(body) {
+        return Reply::failed(&Value::Null, failure(REQUEST, 413, "The request holds too many values. Send less at a time."));
+    }
     let Ok(message) = serde_json::from_slice::<Value>(body) else {
         return Reply::failed(&Value::Null, failure(PARSE, 400, "The request is not valid JSON."));
     };
-    let token = header("authorization").and_then(|h| h.strip_prefix("Bearer ").map(str::to_string));
-    let Some(client) = token.and_then(|t| clients::check(vault, &t)) else {
+    let token = header("authorization").and_then(|h| h.strip_prefix("Bearer ").map(str::to_string)).unwrap_or_default();
+    let Some(client) = clients::check(vault, &token) else {
         return Reply::failed(&message["id"], failure(ACCESS, 401, NO_ACCESS));
     };
     if let Err(failure) = headers_fit(&header, &message) {
@@ -316,13 +339,17 @@ pub fn handle_http_with(vault: &WorkspaceVault, company: Option<&dyn Company>, h
     if let Err(refusal) = paced(&client, &message) {
         return refusal;
     }
-    handle_with(vault, company, Some(&client), &message)
+    keyed(vault, company, &token, Some(&client), &message, go)
 }
 
-/// Each request counts, also each one in a list.
+/// Each request counts, and each message of a list, whatever it is. A list longer than a minute
+/// allows is refused whole.
 fn paced(client: &Client, message: &Value) -> Result<(), Reply> {
-    let requests = message.as_array().map_or(std::slice::from_ref(message), Vec::as_slice);
-    let asked = requests.iter().filter(|m| m.get("id").is_some()).count();
+    let asked = message.as_array().map_or_else(|| usize::from(message.get("id").is_some()), Vec::len);
+    if asked > limit::PER_MINUTE {
+        let why = format!("A list can hold at most {} messages. Send fewer at a time.", limit::PER_MINUTE);
+        return Err(Reply::failed(&Value::Null, failure(REQUEST, 400, why)));
+    }
     limit::admit(&client.id, asked).map_err(|wait| {
         let why = format!("{} has reached {} requests in a minute, which is the most. Try again in {wait} seconds.", client.name, limit::PER_MINUTE);
         let id = message.get("id").cloned().unwrap_or(Value::Null);
@@ -380,7 +407,7 @@ pub fn serve_lines_with(vault: &WorkspaceVault, company: Option<&dyn Company>, t
             Ok(message) => {
                 let client = clients::check(vault, token);
                 match client.as_ref().map_or(Ok(()), |c| paced(c, &message)) {
-                    Ok(()) => handle_with(vault, company, client.as_ref(), &message),
+                    Ok(()) => keyed(vault, company, token, client.as_ref(), &message, &|| true),
                     Err(refusal) => refusal,
                 }
             }

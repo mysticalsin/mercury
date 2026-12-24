@@ -99,6 +99,8 @@ pub struct AppState {
     person: Arc<OnceLock<(Arc<crew_core::Store>, String)>>,
     /// When a window last asked what changed in the folder.
     pub(crate) asked: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    /// Held while an archive of this person is sent and unpacked.
+    arriving: Arc<tokio::sync::Mutex<()>>,
 }
 
 pub(crate) type ChosenDay = Box<dyn Fn() -> Option<chrono::NaiveDate> + Send + Sync>;
@@ -119,6 +121,7 @@ impl AppState {
             note_locks: Arc::default(),
             chosen_day: Arc::default(),
             asked: Arc::default(),
+            arriving: Arc::default(),
             company: Arc::default(),
             person: Arc::default(),
         }

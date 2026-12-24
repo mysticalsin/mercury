@@ -420,6 +420,9 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
     type Rejection = Refusal;
     async fn from_request(request: Request, state: &S) -> std::result::Result<Self, Refusal> {
         let bytes = Bytes::from_request(request, state).await.unwrap_or_default();
+        if !crew_core::fields::few_enough(&bytes) {
+            return Err(Error::new(413, "This request holds too many values. Send less at a time.").into());
+        }
         let fields: Map<String, Value> = serde_json::from_slice(&bytes).map_err(malformed)?;
         serde_json::from_value(fields.into()).map(Body).map_err(malformed)
     }

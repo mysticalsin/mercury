@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::computer;
 use crate::entry::clip;
 use crate::jobs::proposed;
-use crate::{Ctx, Entry, Result, agent_tools, brain, valid};
+use crate::{Ctx, Entry, Result, agent_tools, brain, public_links, valid};
 
 const MAX_TURNS: i64 = 7;
 /// How the result of a run the person stopped says so, see `jobs::stop`.
@@ -19,23 +19,45 @@ const MAX_REFERENCES: usize = 200;
 
 /// What `from` had read goes with any of its words that `job` is given, so that they are withheld,
 /// weighed and refused the same way.
-pub fn carry(job: &mut Entry, from: &Entry) {
-    agent_tools::note_read(job, from.strings("notes"));
+pub fn carry(ctx: &Ctx, job: &mut Entry, from: &Entry) -> Result<()> {
+    carry_marks(ctx, job, from)?;
     let mut used = job.get("evidence").as_object().cloned().unwrap_or_default();
     used.extend(from.get("evidence").as_object().cloned().unwrap_or_default());
     if !used.is_empty() {
         job.set("evidence", used);
     }
-    for flag in ["readPrivate", "readOutside", "outsideWords"] {
-        if from.has(flag) {
-            job.set(flag, true);
-        }
+    Ok(())
+}
+
+/// [`carry`] without the sources themselves, for a run that may not be allowed to read them.
+pub(crate) fn carry_marks(ctx: &Ctx, job: &mut Entry, from: &Entry) -> Result<()> {
+    agent_tools::note_read(job, from.strings("notes"));
+    // A search leaves only its citations, which do not travel, so what they were is marked.
+    if from.has("readPrivate") || used_private(ctx, from)? {
+        job.set("readPrivate", true);
+    }
+    if from.has("readOutside") {
+        job.set("readOutside", true);
+    }
+    if from.has("outsideWords") {
+        public_links::outside_words(job);
     }
     for site in from.strings("sitesRead") {
         if !job.contains("sitesRead", &site) {
             job.push("sitesRead", site);
         }
     }
+    Ok(())
+}
+
+/// Whether `job` used an item or a file that is not for everybody.
+pub(crate) fn used_private(ctx: &Ctx, job: &Entry) -> Result<bool> {
+    for id in references(job).keys() {
+        if ctx.load(id)?.is_none_or(|used| used.scope == "private") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `agent` may be given words of `from`: it must be able to read everything they came from.
@@ -174,6 +196,9 @@ pub(crate) fn take_over(ctx: &Ctx, job: &mut Entry, prior: &Entry, agent: &Entry
     agent_tools::note_read(job, prior.strings("notes"));
     if prior.has("readPrivate") {
         job.set("readPrivate", true);
+    }
+    if prior.has("outsideWords") {
+        public_links::outside_words(job);
     }
     for site in prior.strings("sitesRead") {
         if !job.contains("sitesRead", &site) {

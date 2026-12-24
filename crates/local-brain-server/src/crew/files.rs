@@ -101,6 +101,7 @@ async fn received(mut form: Multipart) -> Result<(String, Vec<u8>, Upload)> {
             }
             Some("metadata") => {
                 let text = field.text().await.map_err(broken)?;
+                valid(crew_core::fields::few_enough(text.as_bytes()), "Check the file details.")?;
                 let sent: Value = serde_json::from_str(&text).map_err(|_| Error::new(422, "Check the file details."))?;
                 choices = parse(sent)?;
             }

@@ -61,7 +61,13 @@ pub(crate) fn mark(job: &mut Entry, message: &str) {
     if message.is_empty() {
         return;
     }
-    job.set("outsideMessage", message).set("outsideWords", true).set("readOutside", true);
+    job.set("outsideMessage", message);
+    outside_words(job);
+}
+
+/// The run reads words from outside: what it does from here on is asked about.
+pub(crate) fn outside_words(job: &mut Entry) {
+    job.set("outsideWords", true).set("readOutside", true);
     if job.text("permission") == "Just do it" {
         job.set("permission", "Ask me first");
     }

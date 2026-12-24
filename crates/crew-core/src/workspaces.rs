@@ -264,6 +264,10 @@ pub fn remove_member(ctx: &Ctx, address: &str) -> Result<()> {
     let row = ctx.member(address)?;
     let removable = |role: &str| role != "owner" && (ctx.role == "owner" || (ctx.admin && role == "member"));
     let Some((_, manager)) = row.filter(|(role, _)| removable(role)) else { return allow(false) };
+    // First, so that a removal that fails here leaves them a member and can be tried again.
+    if let crate::Host::Shared { homes } = &ctx.config.host {
+        homes.left(address, &ctx.wid)?;
+    }
     updates::cancel_audits(ctx, Some(address))?;
     // Remove room access and pending decisions before removing membership. This also covers rooms
     // and private jobs the removing administrator cannot normally see.

@@ -177,6 +177,19 @@ fn denied(client: &Client) -> String {
     )
 }
 
+/// The most characters of one argument. Searching and drawing cost far more than their words do.
+fn most(name: &str) -> usize {
+    match name {
+        "body" => 2_000_000,
+        "query" | "prompt" => 4_000,
+        "tags" => 200,
+        _ => 1_000,
+    }
+}
+
+/// The most texts in a list.
+const MOST_TEXTS: usize = 100;
+
 fn checked(tool: &Tool, client: &Client, args: &Value) -> Result<(), String> {
     if tool.access > client.access {
         return Err(denied(client));
@@ -198,6 +211,13 @@ fn checked(tool: &Tool, client: &Client, args: &Value) -> Result<(), String> {
         }
         if *required && value.is_none_or(|v| v.as_str() == Some("")) {
             return Err(format!("{name} is missing."));
+        }
+        let texts = value.and_then(Value::as_array).map_or(value.map(std::slice::from_ref).unwrap_or_default(), Vec::as_slice);
+        if texts.len() > MOST_TEXTS {
+            return Err(format!("{name} may hold at most {MOST_TEXTS} texts."));
+        }
+        if texts.iter().filter_map(Value::as_str).any(|text| text.chars().count() > most(name)) {
+            return Err(format!("{name} may be at most {} characters long. Send a shorter one.", most(name)));
         }
     }
     Ok(())

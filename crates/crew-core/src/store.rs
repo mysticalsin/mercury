@@ -105,6 +105,11 @@ pub trait Homes: std::fmt::Debug + Send + Sync {
     fn company(&self) -> PathBuf;
     /// The notes of this person and of nobody else. `None` when they have none.
     fn notes(&self, person: &str) -> Option<workspace_core::WorkspaceVault>;
+    /// `person` is no longer in `workspace`. Whatever else they set up that reaches into it, such as
+    /// the keys of their AI tools, loses it for good.
+    fn left(&self, _person: &str, _workspace: &str) -> crate::Result<()> {
+        Ok(())
+    }
 }
 
 /// Names a vault on this computer without telling anyone where it is.

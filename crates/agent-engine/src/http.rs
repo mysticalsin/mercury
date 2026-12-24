@@ -76,7 +76,7 @@ impl Http {
             value.set_sensitive(true);
             headers.insert(HeaderName::from_static(auth.0), value);
         }
-        let mut builder = guard::net::client_builder()
+        let mut builder = guard::net::model_client_builder()
             .user_agent("desktop-app/1.0")
             .connect_timeout(Duration::from_secs(10))
             // A local model can take minutes to load and read a long prompt before its first word.
@@ -112,7 +112,7 @@ impl Http {
 
     async fn url(&self, path: &str) -> Result<String, EngineError> {
         let url = format!("{}{path}", self.base);
-        guard::net::validate_outbound_url_ssrf(&self.base, true)
+        guard::net::validate_model_url(&self.base)
             .await
             .map_err(|reason| self.fail(reason, false))?;
         Ok(url)

@@ -80,8 +80,8 @@ pub struct Flags {
     /// account only, so anybody who knows an address can make that person wait
     #[arg(long, value_name = "NAME", env = "MERCURY_VISITOR_HEADER")]
     pub visitor_header: Option<String>,
-    /// An address inside the server's own network that Mercury may call, such as your own model at
-    /// http://10.0.0.5:11434. Everything else in there stays out of reach. Can be given more than once
+    /// Where your own model runs inside the server's network, such as http://10.0.0.5:11434. Only the
+    /// models are reached there. Everything else in there stays out of reach. Can be given more than once
     #[arg(long, value_name = "URL", env = "MERCURY_INSIDE", value_delimiter = ',')]
     pub inside: Vec<String>,
     /// Stop when standard input closes, so that whoever started this never leaves it behind

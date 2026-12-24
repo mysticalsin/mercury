@@ -317,7 +317,7 @@ pub(crate) fn child(ctx: &Ctx, parent: &Entry, agent: &str, prompt: String, earl
     let mut given = Vec::new();
     for (head, source) in earlier {
         let text = if history::may_receive(ctx, source, &receiver, room.as_ref())? {
-            history::carry(&mut job, source);
+            history::carry(ctx, &mut job, source)?;
             clip(source.text("result"), 8000)
         } else {
             "Not shown: you may not read what it used.".into()
@@ -328,7 +328,7 @@ pub(crate) fn child(ctx: &Ctx, parent: &Entry, agent: &str, prompt: String, earl
         job.set("given", given.join("\n\n"));
     }
     // The lines of the plan were written by a run that may have read more than this agent may.
-    history::carry(&mut job, parent);
+    history::carry(ctx, &mut job, parent)?;
     if !history::may_receive(ctx, parent, &receiver, room.as_ref())? {
         let why = format!("{} may not read what this plan was made from.", receiver.text("name"));
         finish(ctx, &mut job, "failed", &why)?;
@@ -467,7 +467,7 @@ fn advance(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     for task in &tasks {
         for key in ["job", "check"] {
             if let Some(source) = ctx.load(text_of(task, key))? {
-                history::carry(job, &source);
+                history::carry(ctx, job, &source)?;
             }
         }
     }

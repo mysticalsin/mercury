@@ -26,7 +26,7 @@ It is **one program with two doors**, not a second backend. The Mac door lets in
 
 1. Nobody needs a server. The Mac app keeps working alone, with no account.
 2. A workspace has exactly one home: this Mac or the server. Two copies are never mixed.
-3. The server can never touch the machine it runs on for a member: no programs, no commands, no folders, no screen, no microphone, no addresses inside its own network.
+3. The server can never touch the machine it runs on for a member: no programs, no commands, no folders, no screen, no microphone, no addresses inside its own network. The one exception is the model that whoever starts the server names with `--inside`, and only the models are reached there.
 4. One company, one server. No shared server for several companies.
 5. Whoever runs the machine can read what is on it, except locked notes. The product says so.
 6. No telemetry. Nothing leaves the server except calls to the chosen AI model, to apps that people connected, and backups the owner asked for.

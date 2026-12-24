@@ -41,8 +41,9 @@ pub fn on_server() -> bool {
 /// Addresses inside the server's network that whoever started it named.
 static NAMED: RwLock<Vec<url::Url>> = RwLock::new(Vec::new());
 
-/// Lets a server call one address inside its own network, such as the company's own model. Only the
-/// start of the server comes here: nothing that is typed in the app does. The addresses where
+/// Lets the client of a server's models call one address inside its own network, such as the
+/// company's own model. Only the start of the server comes here: nothing that is typed in the app
+/// does, and nothing else a person can have the server call is let through by it. The addresses where
 /// clouds hand out keys to their machines stay closed.
 pub fn allow_inside(address: &str) -> Result<(), String> {
     let url = url::Url::parse(address).ok().filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
@@ -59,7 +60,7 @@ pub fn allow_inside(address: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `url` is at an address that was named so.
+/// Whether `url` is at an address that was named so. Only the path to a model asks this.
 pub fn named_inside(url: &url::Url) -> bool {
     let named = NAMED.read().unwrap_or_else(|held| held.into_inner());
     on_server() && named.iter().any(|known| known.origin() == url.origin())
@@ -69,6 +70,31 @@ pub fn named_inside(url: &url::Url) -> bool {
 pub fn host_named_inside(host: &str) -> bool {
     let named = NAMED.read().unwrap_or_else(|held| held.into_inner());
     on_server() && named.iter().any(|known| known.host_str() == Some(host))
+}
+
+#[cfg(debug_assertions)]
+static PUBLIC_IN_TESTS: RwLock<Vec<url::Url>> = RwLock::new(Vec::new());
+
+/// Lets a test on a server put a server of its own where a public one would stand. Release builds
+/// have no such way in.
+#[cfg(debug_assertions)]
+pub fn stand_in_for_test(address: &str) {
+    let url = url::Url::parse(address).expect("an address");
+    PUBLIC_IN_TESTS.write().unwrap_or_else(|held| held.into_inner()).push(url);
+}
+
+/// Whether a test did so for `url`. Never in a release.
+pub fn stands_in(url: &url::Url) -> bool {
+    #[cfg(debug_assertions)]
+    {
+        let named = PUBLIC_IN_TESTS.read().unwrap_or_else(|held| held.into_inner());
+        named.iter().any(|known| known.origin() == url.origin())
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = url;
+        false
+    }
 }
 
 /// Refuses `what` on a server, for a place that no organisation's rule speaks about.
@@ -219,8 +245,7 @@ pub fn download(vault: Option<&Path>, address: &str) -> Result<(), Refused> {
 
 /// `question` is what a person who is there is asked. `None` when nobody started this by hand.
 fn rule(vault: Option<&Path>, address: &str, question: Option<&str>) -> Result<(), Refused> {
-    let url = url::Url::parse(address).ok();
-    if url.as_ref().is_some_and(named_inside) {
+    if url::Url::parse(address).is_ok_and(|url| stands_in(&url)) {
         return Ok(());
     }
     if on_server() && inside(address) {
@@ -229,6 +254,7 @@ fn rule(vault: Option<&Path>, address: &str, question: Option<&str>) -> Result<(
     if crate::approved::on_this_computer(address) || !on_device_only(vault) {
         return Ok(());
     }
+    let url = url::Url::parse(address).ok();
     let host = url.as_ref().and_then(url::Url::host_str).unwrap_or("another computer");
     let policy = Policy::current(vault);
     if policy.damaged {

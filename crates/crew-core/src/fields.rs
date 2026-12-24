@@ -8,6 +8,25 @@ use serde_json::Value;
 
 use crate::error::{Error, Result, valid};
 
+/// A parsed value costs many times its size in the text, so a request may hold only so many.
+const MOST_VALUES: usize = 100_000;
+
+/// Whether JSON text holds no more lists, objects and items than a request may. Looked at before
+/// it is parsed.
+pub fn few_enough(json: &[u8]) -> bool {
+    let (mut count, mut quoted, mut escaped) = (0_usize, false, false);
+    for &byte in json {
+        if quoted {
+            quoted = escaped || byte != b'"';
+            escaped = !escaped && byte == b'\\';
+        } else {
+            quoted = byte == b'"';
+            count += usize::from(matches!(byte, b',' | b'[' | b'{'));
+        }
+    }
+    count <= MOST_VALUES
+}
+
 /// Trimmed text of `MIN` to `MAX` characters.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]

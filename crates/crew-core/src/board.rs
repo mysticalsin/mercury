@@ -292,7 +292,7 @@ fn run(ctx: &Ctx, card: &mut Entry) -> Result<()> {
     if let Some(before) = &before {
         let ceiling = jobs::narrower(before.text("permission"), next.text("permission"));
         next.set("permission", ceiling);
-        history::carry(&mut next, before);
+        history::carry(ctx, &mut next, before)?;
         let mut given = before.text("given").to_string();
         if before.text("status") == "completed" {
             given = format!("{given}\n\nYour earlier result:\n{}", clip(before.text("result"), 4000));
@@ -356,7 +356,7 @@ fn judge(ctx: &Ctx, card: &mut Entry, shown: Value, material: &str) -> Result<()
     check.set("permission", "Read only").set("planCheck", true).set("boardRun", card.id.as_str());
     check.set("model", agent.text("model")).set("given", format!("Result:\n{}", clip(material, 12_000)));
     if let Some(run) = &made {
-        history::carry(&mut check, run);
+        history::carry(ctx, &mut check, run)?;
     }
     ctx.save(&mut check)?;
     card.set("check", check.id.as_str()).set("checker", agent.text("name"));
