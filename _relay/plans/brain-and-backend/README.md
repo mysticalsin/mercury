@@ -115,7 +115,7 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | L3 | Who decides what | M | `rooms`, `schedules` | `decide` | joined |
 | L4 | The same for all of them | M | `rooms`, `mail` | `decide` | joined |
 | L5 | Threads side by side | S | `rooms` | `decide` | joined |
-| L6 | Seats | M | S5 | `server-apps` | |
+| L6 | Seats | M | S5 | `server-apps` | joined |
 | L7 | Board, proof and checking | L | `rooms` | `board` | joined |
 | L8 | One decision, well put | S | L3, L7 | `decide` | joined |
 | S1 | "At this computer" apart from "this person" | M | | `host` | joined |
@@ -125,10 +125,10 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | S5 | A second brain for each person on the server | L | S3, S4, B2 | `server-brain` | joined |
 | S6 | Company models, limits, work with every Mac off | M | S4 | `server-brain` | joined |
 | S7 | Quiet events, devices, leaving | M | S3 | `server-brain` | joined |
-| S8 | Connected apps on the server, always on | M | S5, `apps`, `inbox` | `server-apps` | |
+| S8 | Connected apps on the server, always on | M | S5, `apps`, `inbox` | `server-apps` | joined |
 | S9 | Container and start checks | M | S5 | `server-ship` | joined |
 | S10 | Backup, restore, update | M | S5 | `server-ship` | joined |
-| S11 | Claude, Cursor and other agents on the server | M | S5 | `server-apps` | |
+| S11 | Claude, Cursor and other agents on the server | M | S5 | `server-apps` | joined |
 | S12 | Webhooks and public pages | M | S4, S6 | `server-apps` | joined |
 | S13 | Proof before real company data | M | S1 to S12 | `server-ship` | |
 | S14 | Company sign-in | M | S3, Tony's IT | later | |
