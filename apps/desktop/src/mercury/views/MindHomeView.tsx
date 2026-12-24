@@ -334,7 +334,7 @@ export function MindHomeView({
   ).length;
 
   // A question is offered only when the vault holds something to answer it with.
-  const latestNote = overview.notes.find((n) => !n.locked);
+  const latestNote = overview.notes.find((n) => !n.locked && !n.tags?.includes("saved-answer"));
   const starters = [
     openTasksCount ? { icon: "tasks", text: "What is due this week across my tasks?" } : null,
     latestNote ? { icon: "notes", text: `What do my notes say about ${latestNote.title}?` } : null,
