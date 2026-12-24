@@ -122,7 +122,7 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | S2 | Accounts, passwords, sessions, links | M | | `accounts` | joined |
 | S3 | The door, two people in two browsers | L | S1, S2 | `door` | joined |
 | S4 | Every route has a rule, attack tests | M | S3 | `door` | joined |
-| S5 | A second brain for each person on the server | L | S3, S4, B2 | `server-brain` | runs |
+| S5 | A second brain for each person on the server | L | S3, S4, B2 | `server-brain` | joined |
 | S6 | Company models, limits, work with every Mac off | M | S4 | `server-brain` | joined |
 | S7 | Quiet events, devices, leaving | M | S3 | `server-brain` | joined |
 | S8 | Connected apps on the server, always on | M | S5, `apps`, `inbox` | `server-apps` | |
