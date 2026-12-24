@@ -9,7 +9,7 @@ use app_directory::http::Limits;
 use crew_core::apps::Hub;
 use serde_json::json;
 
-use crate::case::{Case, Feed, MEMBER, OWNER, Start};
+use crate::case::{Browser, Case, Feed, MEMBER, OWNER, Start};
 use crate::vendor::{Era, KEY, Vendor};
 
 const OUTSIDER: &str = "outsider@example.invalid";
@@ -22,20 +22,38 @@ async fn a_change_wakes_only_the_members_of_its_workspace() {
     let outsider = case.invited(&owner, &lab, OUTSIDER).await;
     let (mut inside, mut outside) = (Feed::open(&member).await, Feed::open(&outsider).await);
 
-    owner.act(&lab, "todo.create", json!({"title": "Theirs"})).await;
+    owner.tell_all(&lab).await;
     assert_eq!(outside.woken().await, lab);
     // Signing in somewhere else changes nothing that any window shows.
     case.browser().sign_in(OWNER, "Phone").await;
-    owner.act(&studio, "todo.create", json!({"title": "Ours"})).await;
+    owner.tell_all(&studio).await;
     assert_eq!(inside.woken().await, studio, "the member was woken for another workspace first");
-    owner.act(&lab, "todo.create", json!({"title": "Theirs again"})).await;
+    owner.tell_all(&lab).await;
     assert_eq!(outside.woken().await, lab, "the outsider heard of a workspace they are not in");
 
     // Somebody who was removed hears nothing more of it.
     owner.act(&studio, "people.remove", json!({"address": MEMBER})).await;
-    owner.act(&studio, "todo.create", json!({"title": "Later"})).await;
+    owner.tell_all(&studio).await;
     let own = member.post("/api/workspaces", json!({"name": "Mine"})).await["id"].as_str().unwrap().to_string();
     assert_eq!(inside.woken().await, own);
+}
+
+/// What only its owner can see gives a colleague nothing to load, while the owner's other windows hear it.
+#[tokio::test]
+async fn a_private_change_wakes_no_colleague() {
+    let case = Case::new().await;
+    let (owner, member, studio) = case.two().await;
+    let (mut colleague, mut own) = (Feed::open(&member).await, Feed::open(&owner).await);
+    let path = format!("/api/w/{studio}/revision");
+    let number = async |of: &Browser| of.get(&path).await["workspace"].as_i64().unwrap();
+    let before = (number(&owner).await, number(&member).await);
+    owner.act(&studio, "todo.create", json!({"title": "Mine"})).await;
+    assert_eq!(own.woken().await, studio);
+    assert!(number(&owner).await > before.0);
+    assert_eq!(number(&member).await, before.1, "the colleague would load everything again");
+    // The first thing the colleague hears is something of their own.
+    let theirs = member.post("/api/workspaces", json!({"name": "Mine"})).await["id"].as_str().unwrap().to_string();
+    assert_eq!(colleague.woken().await, theirs);
 }
 
 #[tokio::test]

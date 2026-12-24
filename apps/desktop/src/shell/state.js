@@ -323,7 +323,7 @@ async function check() {
     if(res.listener&&res.listener!==s.session.local.id){
       delete s.filters.sessions
       await refresh(true)
-    }else if(res.workspace>s.ws.revision||res.user>lastUser||s.offline)await refresh(true,true)
+    }else if(res.workspace!==s.ws.revision||res.user>lastUser||s.offline)await refresh(true,true)
     if(generation===epoch)offline(false)
   } catch (err) {
     if (generation!==epoch) return

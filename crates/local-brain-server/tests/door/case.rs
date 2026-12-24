@@ -261,6 +261,11 @@ impl Browser {
         answer(self.try_post(path, body).await).await
     }
 
+    /// Adds something that everybody in the workspace may see.
+    pub async fn tell_all(&self, workspace: &str) {
+        self.act(workspace, "brain.add", json!({"title": "News", "text": "For everybody", "scope": "workspace"})).await;
+    }
+
     pub async fn act(&self, workspace: &str, op: &str, body: Value) -> Value {
         self.post(&format!("/api/w/{workspace}/action/{op}"), body).await
     }

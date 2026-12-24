@@ -55,7 +55,7 @@ pub fn session(db: &Connection, actor: &str) -> Result<Map<String, Value>> {
     user["prefs"] = serde_json::from_str(&prefs)?;
     let workspaces = db
         .prepare_cached(
-            "SELECT w.id,w.name,m.role,w.revision FROM members m JOIN workspaces w ON m.workspace=w.id \
+            "SELECT w.id,w.name,m.role,w.revision+m.quiet FROM members m JOIN workspaces w ON m.workspace=w.id \
              WHERE m.address=? ORDER BY w.created",
         )?
         .query_map([actor], |r| {

@@ -17,7 +17,7 @@ fn keep_busy(owner: &Browser, workspace: &str) -> Arc<AtomicBool> {
     let stopped = stop.clone();
     tokio::spawn(async move {
         while !stopped.load(Ordering::Relaxed) {
-            owner.act(&workspace, "todo.create", json!({"title": "Again"})).await;
+            owner.tell_all(&workspace).await;
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     });

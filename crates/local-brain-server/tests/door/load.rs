@@ -61,7 +61,7 @@ async fn twenty_people_and_a_few_thousand_records() {
     let (mut writes, mut woken) = (Vec::new(), Vec::new());
     for _ in 0..30 {
         let started = Instant::now();
-        owner.act(&studio, "todo.create", json!({"title": "Now"})).await;
+        owner.tell_all(&studio).await;
         writes.push(started.elapsed());
         for feed in &mut studio_feeds {
             assert_eq!(feed.woken().await, studio);
@@ -69,7 +69,7 @@ async fn twenty_people_and_a_few_thousand_records() {
         woken.push(started.elapsed());
     }
     // The first thing the other workspace hears is its own change: it slept through all thirty.
-    owner.act(&lab, "todo.create", json!({"title": "Now"})).await;
+    owner.tell_all(&lab).await;
     for feed in &mut lab_feeds {
         assert_eq!(feed.woken().await, lab);
     }

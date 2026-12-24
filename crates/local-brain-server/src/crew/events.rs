@@ -1,6 +1,7 @@
 //! `GET /api/events`: tells open windows what changed, and streams a running job to those who may read it.
 
 use std::convert::Infallible;
+use std::pin::pin;
 use std::time::Duration;
 
 use axum::Router;
@@ -41,7 +42,8 @@ async fn frame(state: &CrewState, event: Event) -> Reply<Option<Frame>> {
         }
         Event::Talk { owner, state: shown } => Ok((owner == state.actor).then(|| Frame::default().event("talk").data(shown))),
         Event::Hover { owner } => Ok((owner == state.actor).then(|| Frame::default().event("hover").data("{}"))),
-        Event::Revision { workspace } => {
+        Event::Revision { only: Some(person), .. } if person != state.actor => Ok(None),
+        Event::Revision { workspace, .. } => {
             let frame = revision(&workspace);
             let known = state.read(move |db, s| {
                 let member = "SELECT 1 FROM members WHERE workspace=? AND address=?";
@@ -61,15 +63,17 @@ async fn events(State(state): State<CrewState>) -> Reply<Sse<impl Stream<Item = 
         if let Some(frame) = first {
             return Some((Ok(frame), (state, feed, None)));
         }
+        // Counted from this window's last frame, whatever others do meanwhile.
+        let mut silent = pin!(sleep(HEARTBEAT));
         loop {
             let event = tokio::select! {
                 () = state.closing.cancelled() => return None,
                 event = feed.recv() => match event {
                     Ok(event) => event,
-                    Err(RecvError::Lagged(_)) => Event::Revision { workspace: String::new() },
+                    Err(RecvError::Lagged(_)) => Event::Revision { workspace: String::new(), only: None },
                     Err(RecvError::Closed) => return None,
                 },
-                () = sleep(HEARTBEAT) => {
+                () = &mut silent => {
                     state.touch().await.ok()?;
                     return Some((Ok(Frame::default().comment("")), (state, feed, None)));
                 }

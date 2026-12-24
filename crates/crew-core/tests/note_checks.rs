@@ -188,10 +188,7 @@ fn a_newer_note_is_left_alone_and_leaving_or_deleting_cleans_up() {
     let back = "INSERT INTO members(workspace,address,role) VALUES(?,?,'member')";
     c.sql(back, [c.wid.as_str(), OTHER]);
     assert_eq!(status(c.decide(OTHER, &check, "update")), 404);
-    let revision: i64 = c
-        .store
-        .read(|db| Ok(db.query_row("SELECT revision FROM workspaces WHERE id=?", [&c.wid], |r| r.get(0))?))
-        .unwrap();
+    let revision = c.store.view(&c.wid, OWNER, |ctx| Ok(ctx.revision)).unwrap();
     let delete = |ctx: &crew_core::Ctx| execute(ctx, "workspace.delete", json!({"name": "Studio", "revision": revision}));
     c.store.edit(&c.wid, OWNER, delete).unwrap();
     let left: i64 = c

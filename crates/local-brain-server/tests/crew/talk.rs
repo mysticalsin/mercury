@@ -153,7 +153,7 @@ async fn spoken_words_become_a_chat_message_and_the_reply_is_read_in_the_chosen_
         crew_core::jobs::finish(ctx, &mut job, "completed", "Two things are due.")
     });
     // The write went through another store, so the running one is told as a real worker would.
-    me.state.store.events.send(crew_core::Event::Revision { workspace: String::new() }).unwrap();
+    me.state.store.events.send(crew_core::Event::Revision { workspace: String::new(), only: None }).unwrap();
     until(|| !speech.0.said.lock().unwrap().is_empty()).await;
     assert_eq!(speech.0.said.lock().unwrap()[0], ("Two things are due.".into(), "test.voice".into(), 120));
 
