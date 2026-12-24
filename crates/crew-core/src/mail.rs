@@ -616,7 +616,7 @@ pub(crate) fn on_cards(ctx: &Ctx, job: &mut Entry, agent: &Entry, room: Option<&
             ("cancelled", "unsure") => "closed, not certain whether it was sent",
             _ => continue,
         };
-        if !ctx.visible(&card)? || !history::carry(ctx, job, &card, agent, room)? {
+        if !ctx.visible(&card)? || !history::take_over(ctx, job, &card, agent, room)? {
             continue;
         }
         if card.has("readOutside") {
