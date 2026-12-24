@@ -5,4 +5,5 @@ mod case;
 mod checks;
 mod program;
 mod sessions;
+mod settings;
 mod two_people;

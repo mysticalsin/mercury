@@ -172,6 +172,21 @@ async fn one_visitor_guessing_does_not_slow_another_behind_the_same_proxy() {
     }
 }
 
+/// The program serves plain HTTP, so on https every visitor arrives from the proxy's address. With
+/// no header that names the visitor, that address must not count as one visitor.
+#[tokio::test]
+async fn a_stranger_guessing_through_an_unnamed_proxy_does_not_block_everybody() {
+    let case = Case::with(Start { https: true, ..Start::default() }).await;
+    let _owner = case.owner().await;
+    let stranger = case.browser();
+    for n in 0..20 {
+        let body = json!({"address": format!("made{n}@example.invalid"), "password": PASSWORD, "device": "x"});
+        stranger.try_post("/api/door/sign-in", body).await;
+    }
+    let body = json!({"address": OWNER, "password": PASSWORD, "device": "Laptop"});
+    assert_eq!(case.browser().try_post("/api/door/sign-in", body).await.status(), 200);
+}
+
 /// The table that ships, so that two of its paths that can't stand together are seen here.
 #[tokio::test]
 async fn the_real_table_can_be_registered() {

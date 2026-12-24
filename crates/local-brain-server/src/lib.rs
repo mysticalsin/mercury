@@ -68,6 +68,8 @@ pub struct AppState {
     pub binary_path: String,
     pub public_url: String,
     registry: OpenRegistry,
+    /// On a server: the company's folder, whose privacy setting counts instead of the vault's own.
+    company_settings: Arc<OnceLock<PathBuf>>,
     pub pending_oauth: PendingOAuthStore,
     clock: Arc<Once>,
     pub voice: Arc<voice::Voice>,
@@ -89,6 +91,7 @@ impl AppState {
             binary_path,
             public_url,
             registry: Arc::default(),
+            company_settings: Arc::default(),
             pending_oauth: new_pending_oauth_store(),
             clock: Arc::new(Once::new()),
             voice: voice::Voice::open(voice_routes::folder()),
@@ -102,6 +105,16 @@ impl AppState {
     pub(crate) fn use_registry(&self, registry: Arc<Registry>) {
         let root = self.current_vault().root().to_owned();
         *self.registry.lock().expect("registry lock") = Some((root, registry));
+    }
+
+    /// Reads and saves the privacy setting in this folder: a server has one for the company.
+    pub(crate) fn use_settings(&self, folder: PathBuf) {
+        let _ = self.company_settings.set(folder);
+    }
+
+    /// Where the privacy setting of this vault lives.
+    pub(crate) fn settings_root(&self, vault: &WorkspaceVault) -> PathBuf {
+        self.company_settings.get().cloned().unwrap_or_else(|| vault.root().to_owned())
     }
 
     /// Lets keys that cover the company Brain reach this workspace, as `actor`.

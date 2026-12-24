@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use crew_core::sign_in::{DEVICE_CODE_FOR, Joining, LINK_FOR, Person, Session, Signed, link_address};
-use crew_core::{Error, Result, require, workspaces};
+use crew_core::{Error, Result, workspaces};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -284,36 +284,23 @@ async fn device_code(State(door): Door, request: Request) -> Answer {
 #[serde(deny_unknown_fields)]
 struct Invited {
     address: String,
-    #[serde(default)]
-    workspace: String,
+    /// The app names the workspace it asks from. The owner's link is the same from everywhere.
+    #[serde(default, rename = "workspace")]
+    _workspace: String,
 }
 
-/// Whether this member may make a link for this address. The owner of the server may for anybody.
-///
-/// A link sets a password, and whoever holds it can use it. So an admin of a workspace, which anybody
-/// can become by making one, gets links only for people who never had a password: never one that
-/// would open an account that already holds somebody's notes.
-fn may_link(door: &Inner, session: &Session, address: &str, workspace: &str) -> Result<()> {
-    if session.person.owner {
-        return Ok(());
-    }
-    let refusal = "Only an admin of the workspace can make a link for somebody invited or a member there.";
-    door.store.view(workspace, &session.person.address, |ctx| {
-        let invited = "SELECT 1 FROM invitations WHERE workspace=? AND address=?";
-        let there = ctx.member(address)?.is_some()
-            || crew_core::store::exists(ctx.db, invited, [&ctx.wid, &address.to_string()])?;
-        require(ctx.admin && there, 403, refusal)
-    })?;
-    let owner = door.accounts.people(door.now())?.into_iter().any(|p| p.owner && p.address == address);
-    let joined = owner || door.accounts.has_joined(address)?;
-    require(!joined, 403, "This person has joined already. The owner of the server can make them a new link.")
-}
-
+/// A link sets the password of an account of the whole server, and whoever holds it can use it. So only
+/// the server's owner makes one. An admin of a workspace, which anybody can become by making one,
+/// could otherwise claim an address before or after somebody else invites it.
 async fn people_link(State(door): Door, request: Request) -> Answer {
-    let (session, _, p) = fresh::<Invited>(&door, request, "make a link that sets a password").await?;
+    let (session, _, p, ..) = member::<Invited>(&door, request).await?;
+    // Before the question for a password, which would lead nowhere for anybody else.
+    owner(&session)?;
+    if !door.fresh(&session) {
+        return Err(needs_proof("make a link that sets a password"));
+    }
     let made = door.run(move |door| {
         let address = workspaces::address(&p.address)?;
-        may_link(door, &session, &address, &p.workspace)?;
         let now = door.now();
         let code = door.accounts.link_code(&address, now)?;
         Ok(json!({"link": link_address(&door.address, &code)?, "until": now + LINK_FOR}))

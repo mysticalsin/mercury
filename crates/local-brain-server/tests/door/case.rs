@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
@@ -39,6 +39,9 @@ pub const TABLE: &[Rule] = &[
     rule("/api/notes", Who::Never, Who::Member),
     rule("/api/notes/{id}", Who::Member, Who::Member),
     rule("/api/computer", Who::Never, Who::Never),
+    // Open to everybody here: the door and the route have to hold by themselves.
+    rule("/api/privacy", Who::Member, Who::Member),
+    rule("/api/onboarding/complete", Who::Never, Who::Member),
     rule("/api/model-setup", Who::Owner, Who::Owner),
     Rule { path: "/api/orbs", read: Who::Member, write: Who::Member, fresh: true },
     // The door's own paths stay its own, whatever a table says.
@@ -73,6 +76,9 @@ impl Case {
     }
 
     pub async fn with(start: Start) -> Self {
+        // As `local-brain server` does: nothing of a test lands in this computer's own state folder.
+        static STATE: LazyLock<TempDir> = LazyLock::new(|| tempfile::tempdir().unwrap());
+        workspace_core::state::use_dir(STATE.path().to_path_buf());
         let dir = tempfile::tempdir().unwrap();
         let ui = dir.path().join("ui");
         std::fs::create_dir_all(&ui).unwrap();

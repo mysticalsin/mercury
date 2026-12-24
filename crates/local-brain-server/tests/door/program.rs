@@ -55,6 +55,13 @@ fn it_prints_one_line_and_ends_with_its_parent() {
 }
 
 #[test]
+fn the_help_names_the_header_a_proxy_must_set() {
+    let output = Command::new(env!("CARGO_BIN_EXE_local-brain")).args(["server", "--help"]).output().unwrap();
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(help.contains("--visitor-header") && help.contains("MERCURY_VISITOR_HEADER"), "{help}");
+}
+
+#[test]
 fn serve_listens_for_this_computer_alone() {
     let dir = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_local-brain"))

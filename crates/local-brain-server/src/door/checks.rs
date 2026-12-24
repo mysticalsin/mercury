@@ -125,7 +125,10 @@ impl Inner {
             let value = headers.get_all(name).iter().next_back()?.to_str().ok()?;
             value.rsplit(',').next()?.trim().parse::<IpAddr>().ok()
         });
-        forwarded.or_else(|| peer.map(|peer| peer.ip())).map(|address| address.to_string())
+        // The program serves plain HTTP, so behind `https` the peer is the proxy. Taking it for the
+        // visitor would let one stranger's wrong tries keep everybody out.
+        let peer = peer.filter(|_| !self.secure).map(|peer| peer.ip());
+        forwarded.or(peer).map(|address| address.to_string())
     }
 }
 

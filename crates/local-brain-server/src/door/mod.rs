@@ -65,6 +65,11 @@ pub struct Flags {
     /// Folder with the built interface
     #[arg(long, value_name = "DIR")]
     pub ui_dir: Option<PathBuf>,
+    /// The header in which your https proxy says who the visitor is, such as X-Forwarded-For. Name
+    /// only one that the proxy sets or adds to itself. Without it, wrong sign-ins are counted for each
+    /// account only, so anybody who knows an address can make that person wait
+    #[arg(long, value_name = "NAME", env = "MERCURY_VISITOR_HEADER")]
+    pub visitor_header: Option<String>,
     /// Stop when standard input closes, so that whoever started this never leaves it behind
     #[arg(long)]
     pub with_parent: bool,
@@ -79,7 +84,7 @@ pub struct Options {
     pub rounds: NonZeroU32,
     pub open_apps: usize,
     /// The header in which a proxy of ours says who the visitor is. Without one, the address the
-    /// request came from is all that is believed.
+    /// request came from is believed on `http` only: on `https` it is the proxy's.
     pub visitor_header: Option<HeaderName>,
     pub ui_dir: Option<PathBuf>,
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -289,10 +294,13 @@ async fn open(flags: &Flags) -> Result<(Door, TcpListener, fs::File)> {
     let listener = TcpListener::bind(at).await;
     let listener = listener.map_err(|_| Error::new(409, format!("Port {} is already in use.", at.port())))?;
     let port = listener.local_addr().map_err(|_| Error::new(500, "The port can’t be read."))?.port();
-    let header = std::env::var("MERCURY_VISITOR_HEADER").ok().filter(|name| !name.is_empty());
+    let header = flags.visitor_header.as_deref().filter(|name| !name.is_empty());
     let header = header
-        .map(|name| name.parse::<HeaderName>().map_err(|_| Error::new(422, "MERCURY_VISITOR_HEADER is not a header name.")))
+        .map(|name| name.parse::<HeaderName>().map_err(|_| Error::new(422, "--visitor-header is not a header name.")))
         .transpose()?;
+    if header.is_none() && address.starts_with("https:") {
+        tracing::warn!("Set --visitor-header to the header your proxy puts the visitor's address in.");
+    }
     let options = Options { ui_dir: flags.ui_dir.clone(), visitor_header: header, ..Options::default() };
     let door = Door::start(&flags.data, &address, port, options)?;
     Ok((door, listener, lock))

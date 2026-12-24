@@ -117,22 +117,38 @@ async fn signing_in_a_second_person_interrupts_nothing() {
 }
 
 #[tokio::test]
-async fn an_admin_can_not_make_a_link_into_an_account_that_is_in_use() {
+async fn only_the_owner_makes_links() {
     let case = Case::new().await;
     let (owner, member, workspace) = case.two().await;
     let link = |address: &str, workspace: &str| json!({"address": address, "workspace": workspace});
     let path = "/api/door/people/link";
-    // Not an admin here.
     refused(member.try_post(path, link("new@example.invalid", &workspace)).await, 403).await;
     // Anybody can be the admin of a workspace of their own, and invite whom they like.
     let own = member.post("/api/workspaces", json!({"name": "Mine"})).await["id"].as_str().unwrap().to_string();
-    member.act(&own, "people.invite", json!({"address": OWNER})).await;
-    refused(member.try_post(path, link(OWNER, &own)).await, 403).await;
-    refused(member.try_post(path, link("stranger@example.invalid", &own)).await, 403).await;
-    member.act(&own, "people.invite", json!({"address": "new@example.invalid"})).await;
-    assert!(member.post(path, link("new@example.invalid", &own)).await["link"].is_string());
-    // The owner can, for somebody who lost their password.
+    for address in [OWNER, "new@example.invalid"] {
+        member.act(&own, "people.invite", json!({"address": address})).await;
+        refused(member.try_post(path, link(address, &own)).await, 403).await;
+    }
+    // Also for somebody who lost their password.
     assert!(owner.post(path, link(MEMBER, "")).await["link"].is_string());
+}
+
+#[tokio::test]
+async fn an_invitation_of_the_owner_can_not_be_taken_over_by_another_admin() {
+    let case = Case::new().await;
+    let (owner, member, workspace) = case.two().await;
+    let carol = "carol@example.invalid";
+    owner.act(&workspace, "people.invite", json!({"address": carol})).await;
+    let own = member.post("/api/workspaces", json!({"name": "Mine"})).await["id"].as_str().unwrap().to_string();
+    member.act(&own, "people.invite", json!({"address": carol})).await;
+    let body = json!({"address": carol, "workspace": own});
+    refused(member.try_post("/api/door/people/link", body).await, 403).await;
+    // The owner's link still joins the person it was meant for.
+    let made = owner.post("/api/door/people/link", json!({"address": carol, "workspace": workspace})).await;
+    let mut joining = case.browser();
+    joining.join(code(made["link"].as_str().unwrap()), "", "Carol").await;
+    let session = joining.get("/api/session").await;
+    assert!(session["workspaces"].to_string().contains(&workspace), "{session}");
 }
 
 #[tokio::test]

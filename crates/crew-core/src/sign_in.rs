@@ -358,16 +358,6 @@ impl Accounts {
         })
     }
 
-    /// Whether the person at this address ever chose a password, also one that works no longer.
-    pub fn has_joined(&self, address: &str) -> Result<bool> {
-        let address = typed(address);
-        self.store.read(|db| {
-            // The row stays when a password stops working, after "sign out everywhere".
-            let sql = "SELECT 1 FROM accounts a JOIN credentials c ON c.account=a.instance WHERE a.address=?";
-            exists(db, sql, [&address])
-        })
-    }
-
     /// Uses a link once: sets the password, ends every earlier session of that person and signs in.
     pub fn use_code(&self, code: &str, joining: Joining, device: &str, now: i64) -> Result<Signed> {
         let (_, account_of_link) = self.store.read(|db| link_of(db, code, now))?;

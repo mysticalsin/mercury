@@ -73,6 +73,9 @@ impl Inner {
         let program = std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_default();
         let app = AppState::new(vault, program, self.address.clone());
         // The company's models and privacy setting, not ones kept beside somebody's notes.
+        if let Some(company) = self.store.config.settings_root() {
+            app.use_settings(company);
+        }
         match self.providers.registry() {
             Ok(registry) => app.use_registry(registry),
             Err(why) => tracing::warn!("model providers: {why}"),
