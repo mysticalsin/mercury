@@ -447,11 +447,15 @@ pub struct Export {
     pub data: Vec<u8>,
 }
 
-/// `format` is `original`, `txt`, `md`, `docx`, `pdf` or `eml`.
+/// `format` is `original`, `txt`, `md`, `docx`, `xlsx`, `pdf` or `eml`.
 pub fn export(ctx: &Ctx, item: &Entry, format: &str) -> Result<Export> {
     let (name, text) = (item.text("name"), item.text("text"));
     let made = |name: String, mime: &str, data: Vec<u8>| Ok(Export { name, mime: mime.into(), data });
-    // A table's formulas never leave as something a spreadsheet would run.
+    if item.has("table") && format == "xlsx" {
+        return made(format!("{name}.xlsx"), "application/octet-stream", table_workbook(item)?);
+    }
+    // A table's formulas never leave as something a spreadsheet would run. Only the Excel file above
+    // holds formulas, and only those of the app's own tables.
     if item.has("table") {
         valid(matches!(format, "original" | "txt" | "md"), "A table is exported as CSV.")?;
         let name = if name.to_lowercase().ends_with(".csv") { name.into() } else { format!("{name}.csv") };
@@ -474,6 +478,20 @@ pub fn export(ctx: &Ctx, item: &Entry, format: &str) -> Result<Export> {
         "pdf" => made(format!("{name}.pdf"), "application/pdf", documents::pdf(name, text)?),
         _ => Err(Error::new(422, "Choose a supported export format.")),
     }
+}
+
+fn table_workbook(item: &Entry) -> Result<Vec<u8>> {
+    let layout = item.get("table");
+    let widths = layout["widths"].as_array().into_iter().flatten();
+    // Pixels on the screen, about seven to a character.
+    let widths = widths.filter_map(Value::as_u64).map(|pixels| (pixels / 7) as usize).collect();
+    let sheet = documents::Sheet {
+        name: item.text("name").into(),
+        rows: tables::cells(item.text("text")),
+        heading: layout["heading"] == true,
+        widths,
+    };
+    Ok(documents::workbook(&[sheet])?.0)
 }
 
 pub static MODULE: Module = Module {

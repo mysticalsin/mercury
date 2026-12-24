@@ -183,9 +183,12 @@ function outputLink(j) {
     if(!item)return go+'<small>File saved · synced copy unavailable</small>'
     return go+button(icon('FileText',16)+h(item.name)+(item.job!==j.id?' · updated':''),'preview',item.id,'btn document-chip')
   }
+  // Files made earlier in the same reply, before the output.
+  const made=(j.made||[]).filter(id=>id!==j.output).map(id=>get(id)
+    ?button(icon('FileText',16)+h(get(id).name),'preview',id,'btn document-chip'):'<small>Output removed or unavailable</small>').join('')
   if(!j.output) return ''
-  if(!item) return '<small>Output removed or unavailable</small>'
-  return button(icon(item.kind==='knowledge'?'Brain':'FileText',16)+h(item.name||item.title),item.kind==='knowledge'?'knowledge':'preview',item.id,'btn document-chip')
+  if(!item) return made+'<small>Output removed or unavailable</small>'
+  return made+button(icon(item.kind==='knowledge'?'Brain':'FileText',16)+h(item.name||item.title),item.kind==='knowledge'?'knowledge':'preview',item.id,'btn document-chip')
 }
 function links(j) {
   return j.citations.map((c,index)=>get(c.id)?

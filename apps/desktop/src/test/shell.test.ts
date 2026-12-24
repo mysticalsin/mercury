@@ -428,6 +428,18 @@ it("offers to allow a script for a chat or every time, to undo, and to stop a co
   await refresh();
 });
 
+it("shows every file a reply made, not only the last one", async () => {
+  const { refresh } = await import("../shell/state.js");
+  const file = (id: string, name: string) => ({ kind: "artifact", id, name, owner: workspace.actor, workspace: "studio", version: 1, scope: "private", type: "Documents" });
+  location.hash = "#agents";
+  change(() => entries.push(file("word", "Notes.docx"), file("deck", "Talk.pptx"), job("completed", { result: "Here they are.", output: "deck", made: ["word", "deck"] })));
+  await refresh();
+  expect(await screen.findByRole("button", { name: "Notes.docx" })).toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: "Talk.pptx" })).toHaveLength(1);
+  change(() => entries.splice(-3, 3));
+  await refresh();
+});
+
 it("offers to tidy folders only when notes are out of place, then moves them and can undo", async () => {
   const visit = async () => {
     location.hash = "#settings/devices";

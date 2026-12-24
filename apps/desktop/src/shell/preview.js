@@ -135,7 +135,8 @@ on('table-export',async key=>{
 })
 on('file-export', (key,el)=>{
   const f=get(key)
-  if(f.table)return menu(el,row('Download','CSV, values only','table-export',key),{width:210,label:'Export'})
+  if(f.table)return menu(el,row('Download','CSV, values only','table-export',key)+saveLink(f,'xlsx','Excel, with formulas'),
+    {width:210,label:'Export'})
   menu(el,[['md','Markdown'],['txt','Plain text'],['pdf','PDF'],['docx','Word']].map(([fmt,label])=>saveLink(f,fmt,label)).join(''),{width:186,label:'Export'})
 })
 on('file-copy',key=>{

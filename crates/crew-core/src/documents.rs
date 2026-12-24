@@ -1,4 +1,4 @@
-//! Writes a page as a Word or PDF file.
+//! Writes a page or a new document as a Word, Excel, PowerPoint or PDF file.
 
 use std::fmt::Write as _;
 use std::io::{Cursor, Write as _};
@@ -7,6 +7,61 @@ use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
 use crate::error::{Error, Result};
+
+mod formula;
+pub(crate) mod make;
+mod markdown;
+mod sheet;
+mod slides;
+mod word;
+
+pub(crate) use sheet::{Sheet, workbook};
+
+/// The first line of every part of an Office file.
+const HEAD: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
+/// Where the relationship and content type names of Office files start.
+const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006";
+const LINK: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const OFFICE: &str = "application/vnd.openxmlformats-officedocument";
+
+/// An Office file from its parts. Parts that start with `<` get the XML line, others go in as they are.
+fn zipped(parts: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>> {
+    let mut zip = ZipWriter::new(Cursor::new(vec![]));
+    for (name, content) in parts {
+        zip.start_file(name, SimpleFileOptions::default()).map_err(failed)?;
+        if content.first() == Some(&b'<') {
+            zip.write_all(HEAD.as_bytes()).map_err(failed)?;
+        }
+        zip.write_all(&content).map_err(failed)?;
+    }
+    Ok(zip.finish().map_err(failed)?.into_inner())
+}
+
+/// The list of what each part is. `overrides` pairs a part with its type without the common start.
+fn content_types(defaults: &[(&str, &str)], overrides: &[(String, String)]) -> (String, Vec<u8>) {
+    let mut out = format!(
+        "<Types xmlns=\"{PACKAGE}/content-types\"><Default Extension=\"rels\" \
+         ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+         <Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+    );
+    for (ending, kind) in defaults {
+        let _ = write!(out, "<Default Extension=\"{ending}\" ContentType=\"{kind}\"/>");
+    }
+    for (part, kind) in overrides {
+        let _ = write!(out, "<Override PartName=\"/{part}\" ContentType=\"{OFFICE}.{kind}+xml\"/>");
+    }
+    ("[Content_Types].xml".into(), (out + "</Types>").into_bytes())
+}
+
+/// The relationships of one part, numbered from `rId1` in the order given.
+fn relations(name: &str, links: &[(&str, String)]) -> (String, Vec<u8>) {
+    let mut out = format!("<Relationships xmlns=\"{PACKAGE}/relationships\">");
+    for (index, (kind, target)) in links.iter().enumerate() {
+        let id = index + 1;
+        let _ = write!(out, "<Relationship Id=\"rId{id}\" Type=\"{LINK}/{kind}\" Target=\"{}\"/>", xml(target));
+    }
+    (name.into(), (out + "</Relationships>").into_bytes())
+}
 
 fn failed<E>(_: E) -> Error {
     Error::new(500, "This file could not be prepared.")
@@ -29,58 +84,9 @@ fn xml(text: &str) -> String {
     out
 }
 
+/// A page as it is written, one paragraph for each line.
 pub fn word(title: &str, text: &str) -> Result<Vec<u8>> {
-    const HEAD: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
-    const MAIN: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-    const TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
-    const LINK: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-    const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006";
-    let line = |style: &str, text: &str| {
-        format!("<w:p>{style}<w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>", xml(text))
-    };
-    let mut body = line("<w:pPr><w:pStyle w:val=\"Title\"/></w:pPr>", title);
-    text.lines().for_each(|part| body += &line("", part));
-    let files = [
-        (
-            "[Content_Types].xml",
-            format!(
-                "<Types xmlns=\"{PACKAGE}/content-types\"><Default Extension=\"rels\" \
-                 ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
-                 <Override PartName=\"/word/document.xml\" ContentType=\"{TYPE}.document.main+xml\"/>\
-                 <Override PartName=\"/word/styles.xml\" ContentType=\"{TYPE}.styles+xml\"/></Types>"
-            ),
-        ),
-        (
-            "_rels/.rels",
-            format!(
-                "<Relationships xmlns=\"{PACKAGE}/relationships\"><Relationship Id=\"rId1\" \
-                 Type=\"{LINK}/officeDocument\" Target=\"word/document.xml\"/></Relationships>"
-            ),
-        ),
-        (
-            "word/_rels/document.xml.rels",
-            format!(
-                "<Relationships xmlns=\"{PACKAGE}/relationships\"><Relationship Id=\"rId1\" \
-                 Type=\"{LINK}/styles\" Target=\"styles.xml\"/></Relationships>"
-            ),
-        ),
-        (
-            "word/styles.xml",
-            format!(
-                "<w:styles xmlns:w=\"{MAIN}\"><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\
-                 <w:name w:val=\"Normal\"/></w:style><w:style w:type=\"paragraph\" w:styleId=\"Title\">\
-                 <w:name w:val=\"Title\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:spacing w:after=\"240\"/></w:pPr>\
-                 <w:rPr><w:b/><w:sz w:val=\"40\"/></w:rPr></w:style></w:styles>"
-            ),
-        ),
-        ("word/document.xml", format!("<w:document xmlns:w=\"{MAIN}\"><w:body>{body}</w:body></w:document>")),
-    ];
-    let mut zip = ZipWriter::new(Cursor::new(vec![]));
-    for (name, content) in files {
-        zip.start_file(name, SimpleFileOptions::default()).map_err(failed)?;
-        zip.write_all(format!("{HEAD}{content}").as_bytes()).map_err(failed)?;
-    }
-    Ok(zip.finish().map_err(failed)?.into_inner())
+    word::plain(title, text)
 }
 
 /// Helvetica widths of the characters from space to `~`, in thousandths of the text size.

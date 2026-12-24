@@ -12,7 +12,7 @@ use workspace_core::{NoteEdit, TaskEdit, WorkspaceVault};
 use crate::entry::clip;
 use crate::module::{Module, Tool, ToolContext, ToolOutput};
 use crate::store::{Config, Store, vault_id};
-use crate::{Ctx, Entry, Error, Result, brain, history, jobs, library, valid};
+use crate::{Ctx, Entry, Error, Result, brain, documents, history, jobs, library, valid};
 
 pub static MODULE: Module = Module { name: "agent_tools", tools: Some(tools), ..Module::NONE };
 
@@ -87,7 +87,10 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
         ));
     }
     if can("Artifacts") {
-        found.push(save("save_page", "Save a page", "Save a new page in Markdown for the person.", "Pages"));
+        let about = "Save a new page in Markdown for the person. For a presentation that plays in Mercury, start \
+            the text with #!slides (or #!play to play by itself) and put --- on its own line between slides.";
+        found.push(save("save_page", "Save a page", about, "Pages"));
+        found.push(documents::make::tool());
     }
     if can("Drafts") {
         let about = "Save a draft of a text for the person to review. Nothing is sent. An email goes on a card with write_email.";
@@ -138,7 +141,7 @@ async fn search_brain(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
 }
 
 /// The same rule that later decides whether a result based on this file may be used again.
-fn readable(ctx: &Ctx, file: &Entry, agent: &Entry, room: Option<&Entry>) -> Result<bool> {
+pub(crate) fn readable(ctx: &Ctx, file: &Entry, agent: &Entry, room: Option<&Entry>) -> Result<bool> {
     let used = serde_json::Map::from_iter([(file.id.clone(), Value::from(file.version))]);
     history::allowed(ctx, &used, agent, room)
 }
