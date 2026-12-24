@@ -334,3 +334,52 @@ fn a_point_left_open_stays_when_a_models_minutes_are_accepted_unless_the_person_
     let without = vault.update_meeting(&meeting.id, edit).unwrap();
     assert_eq!(accept(&without).questions, ["Who pays?"]);
 }
+
+/// As a recognizer writes it, with the sides of a call, and as a person types it.
+#[test]
+fn what_people_say_in_plain_words_becomes_decisions_actions_and_open_questions() {
+    let (_dir, vault) = vault();
+    let call = "[00:02] Anna: Good morning Daniel. Thanks for joining. Today we talk about the new oven for the bakery.\n\
+        [00:08] Daniel: Good morning Anna. Yes, the old oven broke twice last month.\n\
+        [00:31] Anna: They promised delivery on 20 January. Let us decide. We buy the oven from Contoso.\n\
+        [00:38] Daniel: Agreed. I will call Contoso on Monday and sign the offer.\n\
+        [00:43] Anna: Great, I'll send the budget to Maria by Friday, she has to approve it.\n\
+        [00:48] Daniel: One more question, who trains the night shift on the new oven?\n\
+        [00:52] Anna: Good question, we leave that open until the oven is here.\n\
+        [00:58] Daniel: Perfect, thank you Anna, goodbye.";
+    let meeting = add(&vault, "2026-12-24", call);
+    let actions: Vec<_> = meeting.action_items.iter().map(|a| (a.text.as_str(), a.owner.as_deref(), a.due_day.as_deref())).collect();
+    assert_eq!(meeting.decisions, ["Anna: We buy the oven from Contoso."]);
+    assert_eq!(actions, [
+        ("Daniel: I will call Contoso on Monday and sign the offer.", Some("Daniel"), Some("2026-12-28")),
+        ("Anna: I'll send the budget to Maria by Friday, she has to approve it.", Some("Anna"), Some("2026-12-25")),
+    ]);
+    assert_eq!(meeting.questions, ["Daniel: Who trains the night shift on the new oven?"]);
+    for said in ["new oven for the bakery", "broke twice"] {
+        assert!(meeting.summary.contains(said), "{}", meeting.summary);
+    }
+    for polite in ["morning", "Thanks", "goodbye"] {
+        assert!(!meeting.summary.contains(polite), "{}", meeting.summary);
+    }
+
+    // One breath, as a recognizer often writes it, and nobody named.
+    let one = add(&vault, "2026-12-24", "[00:31] They promised delivery on 20 January, let us decide, we buy the oven from Contoso.");
+    assert_eq!(one.decisions, ["We buy the oven from Contoso."]);
+    let soft = "If we go with Contoso we save money. I think we go with Northwind. Let us decide on Friday. Let us go with green doors.";
+    assert_eq!(add(&vault, "2026-12-24", soft).decisions, ["Let us go with green doors."]);
+
+    let french = "[00:01] Léa: Bonjour à tous. On part sur Contoso pour le four.\n\
+        [00:09] Marc: D'accord, je vais appeler Contoso avant vendredi. Nous allons former l'équipe de nuit plus tard.\n\
+        [00:20] Léa: Qui paie la livraison ?\n[00:24] Marc: On laisse ça ouvert pour l'instant.";
+    let french = add(&vault, "2026-12-21", french);
+    assert_eq!(french.decisions, ["Léa: On part sur Contoso pour le four."]);
+    let actions: Vec<_> = french.action_items.iter().map(|a| (a.text.as_str(), a.owner.as_deref(), a.due_day.as_deref())).collect();
+    assert_eq!(actions, [("Marc: Je vais appeler Contoso avant vendredi.", Some("Marc"), Some("2026-12-25"))]);
+    assert_eq!(french.questions, ["Léa: Qui paie la livraison ?"]);
+
+    let nothing = "It will be sunny tomorrow. We have not decided yet. I will be late on Monday. That will cost nine thousand.\n\
+        Can they send it before February? The machine will check the weight by itself. I will not call them.\n\
+        Have we decided on the color? Mr. Smith will be there at 12.30.";
+    let nothing = add(&vault, "2026-12-24", nothing);
+    assert_eq!((nothing.decisions.len(), nothing.action_items.len(), nothing.questions.len()), (0, 0, 0), "{:?} {:?}", nothing.decisions, nothing.action_items);
+}

@@ -160,12 +160,14 @@ fn note_of(vault: &WorkspaceVault, voice: &Voice, id: &str, asked: bool) -> Resu
 fn write(vault: &WorkspaceVault, state: &voice::State, lines: &[Line]) -> Result<MeetingRecord, Fault> {
     let at = |millis: u64| DateTime::from_timestamp_millis(millis as i64).unwrap_or_default();
     let started = at(state.started).with_timezone(&Local);
+    // The microphone hears everybody in a room. Only beside the computer's side is it the person's own.
+    let sides = lines.iter().any(|line| line.speaker == Speaker::Others);
     let mut said: Vec<Said> = lines
         .iter()
         .map(|line| Said {
             start: Some(line.span.start as f64 / 1000.0),
             end: Some(line.span.end as f64 / 1000.0),
-            speaker: Some(line.speaker.label().into()),
+            speaker: sides.then(|| line.speaker.label().into()),
             text: line.span.text.clone(),
         })
         .collect();
@@ -186,7 +188,7 @@ fn write(vault: &WorkspaceVault, state: &voice::State, lines: &[Line]) -> Result
         language: state.language.clone(),
         model: state.model.clone(),
         consent_at: state.consent_at.map(|millis| at(millis).to_rfc3339_opts(SecondsFormat::Secs, true)),
-        speakers: speakers.iter().enumerate().map(|(n, name)| (format!("s{}", n + 1), name.to_string())).collect(),
+        speakers: speakers.iter().filter(|_| sides).enumerate().map(|(n, name)| (format!("s{}", n + 1), name.to_string())).collect(),
         draft: None,
     };
     let times = said.iter().filter_map(|s| {

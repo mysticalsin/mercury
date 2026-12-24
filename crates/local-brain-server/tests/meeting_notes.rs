@@ -107,7 +107,8 @@ async fn a_recording_that_ends_with_nobody_connected_gets_exactly_one_note() {
     let note = server.notes().remove(0);
     assert_eq!((note.title.as_str(), note.department.as_deref()), ("Weekly", Some("Operations")));
     assert!(note.attendees.starts_with(&["Alex".into(), "Sam".into()]), "{:?}", note.attendees);
-    assert_eq!(note.transcript, "[00:00] You: Decision: We ship on Monday.");
+    // The microphone alone hears a whole room, so nobody is named.
+    assert_eq!(note.transcript, "[00:00] Decision: We ship on Monday.");
     assert_eq!(note.decisions, ["We ship on Monday."]);
     let spoken = server.vault.read().unwrap().spoken(&note.id).unwrap();
     assert_eq!((spoken.meta.source.as_str(), spoken.meta.consent_at.is_some(), spoken.lines.len()), ("mic", true, 1));

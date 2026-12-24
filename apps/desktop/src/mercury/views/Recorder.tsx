@@ -100,6 +100,8 @@ export function Recorder({ dictating, onSetupSpeech, say }: Props) {
   const chooser = useRef<HTMLInputElement>(null);
   const both = can("computerSound");
   const listening = phase === "recording" || phase === "paused";
+  // The microphone hears everybody in a room. Only beside the computer's side is it "You".
+  const sides = state.computer || state.lines.some((line) => line.speaker === "others");
 
   useEffect(() => onPage(), []);
   useEffect(() => void recorder.adopt(), []);
@@ -258,7 +260,7 @@ export function Recorder({ dictating, onSetupSpeech, say }: Props) {
         <ol className="recorder-lines" role="log" aria-label="Live transcript" tabIndex={0}>
           {inOrder(state.lines).map((line) => (
             <li key={line.seq}>
-              <strong>{speaker(line)}:</strong> {line.text}
+              {sides ? <strong>{speaker(line)}:</strong> : null} {line.text}
             </li>
           ))}
           {/* The sentence still being said. Its final words take this place. */}
@@ -266,7 +268,7 @@ export function Recorder({ dictating, onSetupSpeech, say }: Props) {
             draft ? (
               <li key={`draft-${side}`}>
                 <em>
-                  <strong>{side ? "Others" : "You"}:</strong> {draft}…
+                  {sides ? <strong>{side ? "Others" : "You"}:</strong> : null} {draft}…
                 </em>
               </li>
             ) : null,

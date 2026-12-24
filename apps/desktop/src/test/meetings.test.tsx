@@ -282,7 +282,8 @@ describe("recording", () => {
     page();
     await record();
     const log = screen.getByRole("log", { name: "Live transcript" });
-    await waitFor(() => expect(log).toHaveTextContent("You: we could ship…"), { timeout: 3000 });
+    // The microphone alone hears a whole room, so nobody is named.
+    await waitFor(() => expect(within(log).getByRole("listitem").textContent?.trim()).toBe("we could ship…"), { timeout: 3000 });
   });
 
   it("leaves out the loudspeaker's copy of a sentence, and keeps an answer in the same words", async () => {

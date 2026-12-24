@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::defense::scrub_secrets;
 use crate::format::{Extra, FormatError, fm_extra, fm_str, fm_str_list, render_extra, split_frontmatter, version_of};
 use crate::slugify;
-use crate::transcript::{self, is_name, unstamp};
+use crate::transcript::{self, is_name, speaker_of, unstamp};
 
 pub mod lock;
 pub mod minutes;
@@ -290,6 +290,8 @@ pub fn analyze_transcript(raw_transcript: &str, explicit_attendees: &[String]) -
     let mut questions = Vec::new();
     let mut candidates = Vec::new();
     let mut prose_lines = Vec::new();
+    // The last question, and how many sentences ago it was asked.
+    let mut asked: Option<(usize, String)> = None;
 
     for raw_line in clean.lines().flat_map(labelled) {
         let line = raw_line.trim();
@@ -361,54 +363,71 @@ pub fn analyze_transcript(raw_transcript: &str, explicit_attendees: &[String]) -
             Some((kind, rest)) => (Some(kind), rest.to_string()),
             None => (None, stripped.to_string()),
         };
-        let candidate = |type_id: &str| MeetingOntologyCandidate {
+        let candidate = |type_id: &str, title: &str, snippet: &str| MeetingOntologyCandidate {
             type_id: type_id.into(),
-            title: clip_words(&text, 64),
-            snippet: clip_words(stripped, 140),
+            title: clip_words(title, 64),
+            snippet: clip_words(snippet, 140),
         };
 
-        // Decisions
-        if kind == Some(Kind::Decision) || rules::decided(stripped) {
+        let ticked = line.starts_with("- [x] ");
+        if ticked || line.starts_with("- [ ] ") || kind == Some(Kind::Action) {
             if !text.is_empty() {
-                candidates.push(candidate("decision"));
-                decisions.push(text);
+                actions.push(MeetingActionItem::new(&text, ticked));
+            }
+            continue;
+        }
+        if let Some(kind) = kind {
+            match kind {
+                _ if text.is_empty() => {}
+                Kind::Decision => {
+                    candidates.push(candidate("decision", &text, stripped));
+                    decisions.push(text);
+                }
+                Kind::Risk => {
+                    candidates.push(candidate("risk", &text, stripped));
+                    risks.push(text);
+                }
+                Kind::Question => questions.push(text),
+                Kind::Attendees | Kind::Action => {}
             }
             continue;
         }
 
-        // Action items
-        if line.starts_with("- [ ] ") || line.starts_with("- [x] ") || kind == Some(Kind::Action) || rules::acting(stripped) {
-            if !text.is_empty() {
-                actions.push(MeetingActionItem::new(&text, line.starts_with("- [x] ")));
+        // Said in plain words, and each sentence stands for itself.
+        let (who, said) = speaker_of(stripped);
+        let named = |said: &str| who.map_or_else(|| said.to_string(), |who| format!("{who}: {said}"));
+        let mut sentences = rules::sentences(said).into_iter();
+        while let Some(sentence) = sentences.next() {
+            let bare = rules::bare(sentence);
+            asked = asked.map(|(ago, question)| (ago + 1, question));
+            if sentence.ends_with('?') {
+                asked = Some((0, named(&bare)));
+                continue;
             }
-            continue;
-        }
-
-        // Risks & blockers
-        if kind == Some(Kind::Risk) || rules::risky(stripped) {
-            if !text.is_empty() {
-                candidates.push(candidate("risk"));
-                risks.push(text);
+            let announced = rules::deciding(sentence).map(|rest| if rest.is_empty() { sentences.next().unwrap_or_default() } else { rest });
+            let decided = announced.map(rules::bare).or_else(|| rules::decided(sentence).then(|| bare.clone()));
+            if let Some(decided) = decided {
+                if !decided.is_empty() {
+                    candidates.push(candidate("decision", &decided, stripped));
+                    decisions.push(named(&decided));
+                }
+            } else if rules::acting(sentence) {
+                actions.push(MeetingActionItem::new(&named(&bare), false));
+            } else if rules::risky(sentence) {
+                candidates.push(candidate("risk", &bare, stripped));
+                risks.push(named(&bare));
+            } else if rules::left_open(sentence) {
+                questions.extend(asked.take().filter(|(ago, _)| *ago <= 4).map(|(_, question)| question));
+            } else if bare.len() > 16 && !rules::polite(&bare) {
+                prose_lines.push(named(&bare));
             }
-            continue;
-        }
-
-        if kind == Some(Kind::Question) {
-            if !text.is_empty() {
-                questions.push(text);
-            }
-            continue;
-        }
-
-        if stripped.len() > 16 {
-            prose_lines.push(stripped.to_string());
         }
     }
 
     // Attendees set by a person survive an edited transcript, and the lead lines are quoted.
     // The title and the counts stand beside the summary already.
     let mut lead: Vec<String> = decisions.first().cloned().into_iter().collect();
-    lead.extend(prose_lines.iter().take(2).cloned());
+    lead.extend(prose_lines.iter().take(3).cloned());
     let summary = clip_words(&lead.join(" "), 320);
     TranscriptFacts { summary, attendees, decisions, actions, risks, questions, candidates }
 }
