@@ -34,7 +34,7 @@ const check = never => {
   const colour = text => { const n = (text.match(/[\d.]+(?:e-?\d+)?/g) ?? []).map(Number); return /^color\(/.test(text) ? [n[0] * 255, n[1] * 255, n[2] * 255, n[3] ?? 1] : [n[0], n[1], n[2], n[3] ?? 1]; };
   const light = ([r, g, b]) => { const f = v => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; return .2126 * f(r) + .7152 * f(g) + .0722 * f(b); };
   const ground = el => { for (let a = el; a; a = a.parentElement) { const c = getComputedStyle(a); if (c.backgroundImage !== "none") return null; const b = colour(c.backgroundColor); if (b[3] > .95) return b; if (b[3] > .02) return null; } return [0, 0, 0, 1]; };
-  const shown = el => { for (let a = el; a; a = a.parentElement) { const c = getComputedStyle(a); if (c.visibility === "hidden" || c.display === "none" || +c.opacity < .1) return false; } return true; };
+  const shown = el => { if (!el.checkVisibility({ contentVisibilityAuto: true })) return false; for (let a = el; a; a = a.parentElement) { const c = getComputedStyle(a); if (c.visibility === "hidden" || c.display === "none" || +c.opacity < .1) return false; } return true; };
   const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (walk.nextNode()) {
     const node = walk.currentNode, words = node.textContent.trim(), el = node.parentElement;

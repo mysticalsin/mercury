@@ -43,6 +43,17 @@ it("lets an iPhone hear a tap beside the open list", () => {
   expect(bare).toMatch(/& #app\.show-list \.work-area \{cursor:pointer[;}]/);
 });
 
+it("writes the names of the icons that a mouse would show on resting", () => {
+  expect(bare).toContain("& #app :is(.nav-rail .ib,.tool-rail .tool)::after {content:attr(data-tip)");
+  // The page beside each strip leaves it as much room as it takes.
+  for (const strip of ["#app.show-list .nav-rail", "#app .panel+.tool-rail"]) {
+    const from = bare.indexOf(`& ${strip} {`);
+    expect(bare.slice(from, bare.indexOf("}", from))).toMatch(/[;{]width:80px/);
+  }
+  expect(bare).toContain("left:calc(80px + env(safe-area-inset-left))");
+  expect(bare).toContain("right:80px;width:auto");
+});
+
 it("keeps a switch in its own shape, with a finger's target around it", () => {
   const rule = /& (:is\([^{]*)\{min-height:44px;min-width:44px\}/.exec(bare)![1].trim();
   document.body.innerHTML = '<div id="app"><button id="a"></button><button id="b" class="switch" role="switch"></button></div>';
