@@ -172,11 +172,11 @@ async fn delete(State(app): App, Path(id): Path<String>, Json(ticked): Json<Tick
 }
 
 fn drop_transcript(vault: &WorkspaceVault, id: &str, remark: &str) -> Result<(), FormatError> {
+    // Minutes that wait for the person quote it line by line. They go first: a transcript that is gone is not looked at again.
+    vault.set_minutes_draft(id, None)?;
     let version = vault.meeting(id)?.version;
     let edit = MeetingEdit { transcript: Some(remark.into()), version: Some(version), ..MeetingEdit::default() };
-    vault.update_meeting(id, edit)?;
-    // Minutes that wait for the person quote it line by line.
-    vault.set_minutes_draft(id, None)
+    vault.update_meeting(id, edit).map(|_| ())
 }
 
 /// The meetings whose transcript is older than `days`. 0 keeps every one.
