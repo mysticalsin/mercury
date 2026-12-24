@@ -52,7 +52,7 @@ fn whole(ctx: &Ctx, job: &Entry, input: &Value) -> Result<Value> {
 
 /// Offered to the person's own private agent that may make files, when there is a folder to write to.
 pub(super) fn tool(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Option<Tool>> {
-    if ctx.actor != ctx.config.user || folder_output::allowed(ctx, job, agent).is_err() {
+    if !ctx.config.at_desk(&ctx.actor) || folder_output::allowed(ctx, job, agent).is_err() {
         return Ok(None);
     }
     let names: Vec<String> = writable(ctx)?.iter().map(|folder| folder.text("name").to_string()).collect();

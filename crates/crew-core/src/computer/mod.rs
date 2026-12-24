@@ -473,7 +473,7 @@ fn folder_files(ctx: &Ctx, data: Value) -> Result<Value> {
         agent: String,
     }
     let p: Asked = parse(data)?;
-    require(ctx.actor == ctx.config.user, 403, "This folder is on another person’s computer.")?;
+    require(ctx.config.at_desk(&ctx.actor), 403, "This folder is on another person’s computer.")?;
     let agent = ctx.get(&p.agent, "agent")?;
     require(agent.owner == ctx.actor, 403, "Only the owner of this agent can see its folder.")?;
     let folder = agent_folder(Path::new(&database(ctx)?).parent().unwrap_or(Path::new(".")), &agent.id);
