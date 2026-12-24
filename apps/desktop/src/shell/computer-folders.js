@@ -5,12 +5,13 @@ import {api} from './api.js'
 import {s,afterDraw,draw} from './state.js'
 import {$,on,h,button,dialog,field,area,checkbox,footer,toast} from './ui.js'
 import {setting,open} from './settings-ui.js'
+import {offered} from '../place.ts'
 
 const RESTART='Quit and reopen Mercury to use the change.'
 
 afterDraw(()=>{
   if(s.page!=='settings'||s.id!=='devices')delete s.filters.computer
-  else if(!s.filters.computer){
+  else if(offered('folders')&&!s.filters.computer){
     const result=s.filters.computer={}
     api('computer').then(data=>result.data=data,error=>result.error=error.message)
       .then(()=>{if(s.filters.computer===result)draw()})

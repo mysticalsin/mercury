@@ -347,7 +347,26 @@ it("says where things are on a server, not on this computer", async () => {
   expect(sectionText()).not.toContain("starts, stays awake and updates");
   await go("settings/run");
   expect(sectionText()).toContain("On this server");
-  expect(sectionText()).not.toContain("this computer");
+  for (const page of ["run", "notifications", "appearance", "privacy", "devices"]) {
+    await go("settings/" + page);
+    expect(sectionText()).not.toMatch(/this computer\b|Mac banners|local app/);
+  }
+  answers = { "oauth/providers": { providers: [] } };
+  const all = () => q("#app").textContent!;
+  await go("brain/sources");
+  await waitFor(() => expect(all()).toContain("No apps are connected."));
+  expect(all()).not.toMatch(/this Mac|this computer|could not be read/);
+  await go("brain/folders");
+  await waitFor(() => expect(all()).toContain("No folder is copied yet."));
+  expect(all()).not.toMatch(/this Mac|this computer|local app/);
+});
+
+it("asks for nothing that a server does not answer", async () => {
+  for (const page of ["settings/privacy", "settings/devices", "brain/sources"]) {
+    await go(page);
+    await waitFor(() => expect(read).toContain("oauth/providers"));
+  }
+  for (const path of ["connectors", "identity", "computer"]) expect(read).not.toContain(path);
 });
 
 it("says the invitation is saved when the password question after Renew is cancelled", async () => {

@@ -27,6 +27,7 @@ import { tabKeys } from "../tabs";
 import { SourceChip } from "../components/SourceChip";
 import { markNext } from "../../mark";
 import { useKept } from "../kept";
+import { here } from "../../place";
 import type { Place } from "../places";
 import { canConnectCompany, connectCompany, hasDepartmentServer } from "../department";
 import { count, plain } from "../words";
@@ -380,7 +381,7 @@ export function MindHomeView({
                 <h1>Ask about your work</h1>
                 <p className="mind-welcome-sub">
                   Mercury searches {count(overview.notes.length, "note")}, {count(overview.meetings.length, "meeting")},{" "}
-                  {count(openTasksCount, "open task")} and {count(overview.skills.length, "skill")} saved on this computer.
+                  {count(openTasksCount, "open task")} and {count(overview.skills.length, "skill")} saved on {here()}.
                 </p>
               </div>
 
@@ -420,7 +421,7 @@ export function MindHomeView({
                     </button>
                   </div>
                   <span style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
-                    Saved on this computer as plain Markdown
+                    Saved on {here()} as plain Markdown
                   </span>
                 </div>
 
@@ -688,7 +689,7 @@ export function MindHomeView({
               >
                 <Cpu size={11} />
                 {privacy.modelMode === "on_device_only"
-                  ? "Only models on this computer"
+                  ? `Only models on ${here()}`
                   : "Cloud models allowed"}
               </button>
             </span>
@@ -767,7 +768,7 @@ export function MindHomeView({
             ) : null}
           </div>
           <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)", lineHeight: 1.45 }}>
-            Your notes, meetings and tasks are saved on this computer.
+            Your notes, meetings and tasks are saved on {here()}.
             {privacy.modelMode === "on_device_only" ? "" : " A cloud model you choose receives the parts it needs to answer."}
             {hasDepartmentServer(enterprise) ? " No note or meeting goes to a department until you check it and confirm." : ""}
           </p>

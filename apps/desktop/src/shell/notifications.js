@@ -5,7 +5,7 @@ import {minutes,tomorrowAtNine,dayKey} from './time.js'
 import {icon} from './icons.js'
 import {on,h,ib,button,menu,row,guard,toast,choices,clock,date,fire} from './ui.js'
 import {block,setting,open,toggle,selectPref,choicesPref,change} from './settings-ui.js'
-import {offered,productName} from '../place.ts'
+import {offered,onServer,productName} from '../place.ts'
 
 export const forever=9999999999999
 const levels=['Everything','Needs you','Nothing']
@@ -20,9 +20,10 @@ export function bannerStatus(){
   if(!window.Notification)return 'Unavailable'
   return {granted:'Allowed',denied:'Blocked',default:'No permission'}[Notification.permission]
 }
+const banners=outside?'Mac banners':'Banners from this browser'
 function bannerControl(){
   if(outside&&window.Notification.permission!=='granted')return open('Allow','allow-banners')
-  if(window.Notification?.permission==='granted'||s.ws.personal.banners)return toggle('banners','Mac banners')
+  if(window.Notification?.permission==='granted'||s.ws.personal.banners)return toggle('banners',banners)
   return open(bannerStatus(),'banner-status')
 }
 on('banner-status',()=>can('permissions')?permissionSettings('notifications'):
@@ -33,7 +34,7 @@ export function notificationSettings(){
     setting('Pause notifications','Work continues while notifications are paused.',button(pauseLabel(p.pause)+icon('ChevronDown',12),'pause','','btn'))+
     (offered('notch')?setting('The notch','Cards and display preferences.',open('Open','go','settings/notch',true),'','Monitor'):''))+
     block(offered('notch')?'Outside the notch':'Banners',
-      setting('Mac banners',outside?'While Mercury is not in front, and never during quiet hours.':'Desktop notifications require existing browser permission. Keep using in-app notices when system delivery is unavailable.',bannerControl())+
+      setting(banners,outside?'While Mercury is not in front, and never during quiet hours.':'Desktop notifications require existing browser permission. Keep using in-app notices when system delivery is unavailable.',bannerControl())+
       setting('Say what it’s about','Include a preview on a banner, including on the lock screen.',toggle('detailed','Say what it’s about'))+
       setting('Quiet hours','Keep the activity count visible.',selectPref('quiet','Quiet hours',[['Off','Off'],['22-08','10 pm to 8 am'],['19-09','7 pm to 9 am'],['Custom','Custom']]))+
       (p.quiet==='Custom'?setting('Start and end','Your profile time zone.',`<div class="flex">${['quietStart','quietEnd'].map(k=>`<input type="time" value="${p[k]}" aria-label="${k==='quietStart'?'Start':'End'}" data-preference="personal|${k}">`).join('')}</div>`):'')+
@@ -41,7 +42,7 @@ export function notificationSettings(){
       setting('Banners not showing?',outside?'Check that macOS allows them.':'Check notification permissions in your browser and system settings.',open('Check access','banner-status')))+
     block('From your agents',setting('Every agent','Unless you pick otherwise for one below.',choicesPref('notify','Every agent',levels))+
       Object.keys(overrides).filter(k=>get(k)).map(id=>setting(get(id).name,'',`<div class="flex"><select aria-label="Notifications for ${h(get(id).name)}" data-notify="${id}" data-focus="override-${id}">${choices([['','Same as all'],...levels],overrides[id])}</select>${ib('X','Remove override','drop-notify',id)}</div>`)).join('')+
-      setting('Pick for another agent','',open('Pick','pick-notify'),'','Plus'),'on this computer')+
+      setting('Pick for another agent','',open('Pick','pick-notify'),'','Plus'),onServer()?'':'on this computer')+
     block('Sounds',setting('When an agent finishes','Only while this window is behind others.',`<div class="flex">${button('Play','play','','quiet')}${selectPref('finishSound','Finish sound',['Off','Soft','Bright'])}</div>`)+
       setting('When you send or approve','A short sound when a request goes through.',toggle('sentSound','When you send or approve')))
 }

@@ -4,7 +4,9 @@ import {skipped} from './folder-picker.js'
 import {ValidationError} from './validation.js'
 import {icon} from './icons.js'
 import {h,button,dialog,footer,ib,on,fire,menu,row,rev,disabled,date,clock,select,confirmAction,toast} from './ui.js'
+import {offered} from '../place.ts'
 
+const title=()=>offered('folders')?'Folders on this computer':'Folders of files'
 const locations=()=>s.session?.capabilities?.folders||[]
 const online=plan=>locations().includes(plan.name)
 const time=value=>value?date(value)+' · '+clock(value):'Not scanned yet'
@@ -25,12 +27,12 @@ export function folderList(){
   const snapshots=all('source').filter(i=>i.folder&&!i.folderId)
   return `<div class="brain-upkeep source-catalog folder-hub">
     ${button(icon('ChevronLeft',14)+'Sources','go','brain/sources','quiet')}
-    ${summary('Folders on this computer','Selected files sync into your private Brain while the local app is running.')}
+    ${summary(title(),offered('folders')?'Selected files sync into your private Brain while the local app is running.':'A folder you choose is copied once. Your own files stay as they are.')}
     <div class="flex wrap">
     ${available().length?button(icon('Plus',15)+'Connect folder','folder-connect','','btn'):''}
     ${button('Import a snapshot','folder-snapshot','','quiet')}</div>
     ${plans.map(plan=>line('Folder',plan.name,Object.keys(plan.manifest).length+' files · '+time(plan.checked),'go','brain/folder/'+plan.id,`<small>${h(state(plan))}</small>`)).join('')}
-    ${plans.length?'':'<p class="upkeep-empty">No folders connected.</p>'}
+    ${plans.length?'':`<p class="upkeep-empty">${offered('folders')?'No folders connected.':'No folder is copied yet.'}</p>`}
     ${snapshots.length?'<h3>Saved copies</h3>'+snapshots.map(src=>line('FileText',src.title,src.folder,'source',src.id)).join(''):''}
     </div>`
 }
@@ -42,7 +44,7 @@ on('folder-connect',()=>{
 })
 export function folderView(){
   const plan=get(s.sub)
-  const back=button(icon('ChevronLeft',14)+'Folders on this computer','go','brain/folders','quiet')
+  const back=button(icon('ChevronLeft',14)+title(),'go','brain/folders','quiet')
   if(plan?.kind!=='folder')return `<div class="brain-upkeep source-catalog">${back}<p>This folder is unavailable.</p></div>`
   const files=Object.entries(plan.manifest)
   const schedule=get(plan.schedule)

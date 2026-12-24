@@ -3,11 +3,13 @@ import {api} from './api.js'
 import {s,afterDraw,draw} from './state.js'
 import {button,guard,on} from './ui.js'
 import {setting,muted} from './settings-ui.js'
+import {onServer} from '../place.ts'
 
 let status=null,opened=false
 const here=()=>s.ws&&s.page==='settings'&&s.id==='privacy'
 async function load(){
-  // A server without this route leaves the row out: nothing is claimed about it.
+  // A company server asks for the password instead. A copy without this route leaves the row out: nothing is claimed about it.
+  if(onServer())return
   try{status=await api('identity')}catch{return}
   if(typeof status?.on!=='boolean')status=null
   if(here())draw()

@@ -96,7 +96,7 @@ function appearance(){
   return block('Look',`<div class="look-row">${themes}</div>`,'','','looks')+
     block('Colour and text',
       setting('Accent','Switches that are on, focus, and what’s live.',`<div class="swatches">${colors}</div>`)+
-      setting('App icon','In the local app while it runs.',`<div class="swatches">${icons}</div>`,'app-icon-row')+
+      setting('App icon',onServer()?'The mark beside the name of your workspace.':'In the local app while it runs.',`<div class="swatches">${icons}</div>`,'app-icon-row')+
       setting('Agent colours','Each agent in its own colour, or tinted to the Look.',choicesPref('tinted','Agent colours',[[false,'Their own'],[true,'Tinted']]))+
       setting('Text size','Text and spacing across the app.',choicesPref('scale','Text size',[[90,'Smaller'],[100,'Default'],[110,'Larger'],[125,'Largest']]))+
       (can('glass')?setting('Translucent window','Lets the desktop show faintly behind the top bar, rail, lists and foot bar. Always solid in the Light look and with Reduce Transparency.',toggle('glass','Translucent window')):'')+

@@ -1,12 +1,20 @@
 // Opens every page of the interface in a real browser and lists what no test can see: squeezed, cut-off, overlapping or faint
 // text, controls without a name, console errors and failed requests. Keeps one picture per page and report.json.
 //   node look.mjs <chrome port> <address with ?k=…> <out folder> [WxH] [file with one route per line]
+// COOKIE=name=value signs somebody in on a company server. NOT='this Mac|Keychain' lists words that are wrong there.
 // Start Chrome with --headless=new --remote-debugging-port=<port> and an empty --user-data-dir, and the server with a made-up vault.
 import { writeFileSync, readFileSync, mkdirSync, existsSync } from "node:fs";
 const [port, address, out, size = "1280x860", routesFile] = process.argv.slice(2);
 const [W, H] = size.split("x").map(Number);
 mkdirSync(out, { recursive: true });
-const tab = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT" })).json();
+// A browser profile of its own per walk, so that two people can be looked at side by side.
+const browser = new WebSocket((await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()).webSocketDebuggerUrl);
+await new Promise(ok => (browser.onopen = ok));
+let asked = 0; const heard = new Map(); browser.onmessage = e => { const m = JSON.parse(e.data); heard.get(m.id)?.(m.result); };
+const tell = (method, params = {}) => new Promise(ok => { heard.set(++asked, ok); browser.send(JSON.stringify({ id: asked, method, params })); });
+const { browserContextId } = await tell("Target.createBrowserContext");
+const { targetId } = await tell("Target.createTarget", { url: "about:blank", browserContextId });
+const tab = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(t => t.id === targetId);
 const socket = new WebSocket(tab.webSocketDebuggerUrl);
 await new Promise((ok, no) => { socket.onopen = ok; socket.onerror = no; });
 let id = 0, trouble = []; const waits = new Map();
@@ -20,7 +28,7 @@ socket.onmessage = e => {
 const send = (method, params = {}) => new Promise(ok => { waits.set(++id, ok); socket.send(JSON.stringify({ id, method, params })); });
 const sleep = ms => new Promise(ok => setTimeout(ok, ms));
 const run = async js => { const r = await send("Runtime.evaluate", { expression: js, awaitPromise: true, returnByValue: true }); return r.result?.exceptionDetails ? "ERROR " + r.result.exceptionDetails.exception?.description : r.result?.result?.value; };
-const check = () => {
+const check = never => {
   const bad = [], leaves = [];
   const name = el => el.tagName.toLowerCase() + (typeof el.className === "string" && el.className.trim() ? "." + el.className.trim().split(/\s+/).slice(0, 2).join(".") : "");
   const colour = text => { const n = (text.match(/[\d.]+(?:e-?\d+)?/g) ?? []).map(Number); return /^color\(/.test(text) ? [n[0] * 255, n[1] * 255, n[2] * 255, n[3] ?? 1] : [n[0], n[1], n[2], n[3] ?? 1]; };
@@ -36,6 +44,7 @@ const check = () => {
     if (!lines.length || !shown(el)) continue;
     const say = kind => bad.push([kind, words.replace(/\s+/g, " ").slice(0, 70), name(el), Math.round(box.x) + "," + Math.round(box.y) + " " + Math.round(box.width) + "x" + Math.round(box.height)].join(" | "));
     if (/\bundefined\b|\bNaN\b|\[object |\bnull\b|Agently|Linus|Jarvis|superwhisper/i.test(words) && !el.closest("pre,code,textarea")) say("odd word");
+    if (never && new RegExp(never, "i").test(words)) bad.push("not here | " + words.replace(/\s+/g, " ").slice(0, 260));
     const rows = new Set(lines.map(l => Math.round(l.top))).size;
     if (words.length >= 14 && words.length / rows < 6) say("squeezed");
     let cut = false;
@@ -81,6 +90,7 @@ const check = () => {
 };
 await send("Page.enable"); await send("Runtime.enable"); await send("Log.enable");
 await send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceScaleFactor: 1, mobile: W < 600 });
+if (process.env.COOKIE) { const [name, ...value] = process.env.COOKIE.split("="); await send("Network.setCookie", { name, value: value.join("="), url: new URL(address).origin, httpOnly: true }); }
 await send("Page.navigate", { url: address }); await sleep(4000);
 const shape = route => route.split("/").map((p, i) => i && /[0-9a-f]{6,}|:|%|^\d+$/i.test(p) ? "*" : p).join("/");
 const given = routesFile && existsSync(routesFile) ? readFileSync(routesFile, "utf8").split("\n").filter(Boolean) : [];
@@ -90,7 +100,7 @@ while (queue.length && done.size < 170) {
   if (done.has(route) || !given.includes(route) && (shapes.get(shape(route)) ?? 0) >= 2) continue;
   done.add(route); shapes.set(shape(route), (shapes.get(shape(route)) ?? 0) + 1); trouble = [];
   await run(`location.hash=${JSON.stringify("#" + route)};1`); await sleep(1300);
-  let seen = await run(`(${check})()`);
+  let seen = await run(`(${check})(${JSON.stringify(process.env.NOT ?? "")})`);
   try { seen = JSON.parse(seen); } catch { report.push({ route, bad: ["the check failed: " + seen] }); continue; }
   const file = String(done.size).padStart(3, "0") + "-" + route.replace(/[^a-z0-9-]+/gi, "_").slice(0, 50) + ".jpg";
   const shot = await send("Page.captureScreenshot", { format: "jpeg", quality: 70 });
@@ -101,4 +111,4 @@ while (queue.length && done.size < 170) {
 writeFileSync(`${out}/report.json`, JSON.stringify(report, null, 1));
 console.log(done.size + " pages");
 for (const page of report) if (page.bad.length) console.log("\n#" + page.route + (page.where !== "#" + page.route ? " -> " + page.where : "") + "\n  " + page.bad.slice(0, 14).join("\n  ") + (page.bad.length > 14 ? "\n  … " + (page.bad.length - 14) + " more" : ""));
-await fetch(`http://127.0.0.1:${port}/json/close/${tab.id}`); socket.close();
+socket.close(); await tell("Target.disposeBrowserContext", { browserContextId }); browser.close();

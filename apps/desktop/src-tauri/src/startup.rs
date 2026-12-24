@@ -45,8 +45,9 @@ pub fn open(app: &AppHandle) -> Result<(Home, Running), String> {
     let pages = browser::pages(app);
     let opened = patiently(PATIENCE, move || server::serve(ui, folder, ports, Some(pages)), || {
         let text = format!(
-            "Still opening {shown}.\n\nA cloud folder or a drive that is slow to answer can hold this up, and so can \
-             another copy of Mercury that is busy with it."
+            "Still opening {shown}.\n\nmacOS may be asking whether Mercury may use the keys it saved, as it does after an \
+             update: choose Always Allow there.\n\nA cloud folder or a drive that is slow to answer can also hold this \
+             up, and so can another copy of Mercury that is busy with it."
         );
         app.dialog()
             .message(text)

@@ -149,8 +149,8 @@ function thisComputer(){
     <small class="first-state">Off</small></div>`
   const computerOff=!agents().some(a=>a.tools.includes('Computer'))
   return `<p>Nothing has been read yet. Your notes are ordinary files in <code data-notes>your Mercury folder</code>.</p>
-    <p>Chats, agents and settings are also kept on this computer. Mercury has no analytics.</p>
-    <p>Words leave this computer only if you use a cloud model, have a website read, connect an app or let an agent browse.</p>
+    <p>Chats, agents and settings are also kept on ${here()}. Mercury has no analytics.</p>
+    <p>Words leave ${here()} only if you use a cloud model, have a website read, connect an app or let an agent browse.</p>
     <p data-offline hidden></p>
     <div class="first-scroll">
     ${off('Hover','Clicks and types in other apps for you. Only you can turn it on, in Settings, Hover.')}

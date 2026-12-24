@@ -189,7 +189,7 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
         {unapproved && provider !== "anthropic" ? (
           <label className="item-row">
             <span>
-              <strong>This address was not entered on this computer</strong>
+              <strong>This address was not entered on {here()}</strong>
               <span style={{ display: "block", color: "var(--ink-muted)" }}>
                 It came with the vault, so nothing is sent to {endpoint}. Tick only if you trust it.
               </span>

@@ -251,7 +251,7 @@ on('folder-snapshot',()=>{
   const existing=records.map(src=>button(icon('File')+h(src.folder+' / '+src.title),'source',src.id,'menu-item')).join('')
   const wid=s.ws.id
   let files=[]
-  const form=dialog('Folders on this computer',`
+  const form=dialog('Add a folder of files',`
     <p class="dialog-hint">Import selected files into your private Brain. This browser reads a snapshot when you choose a folder. It does not watch for later changes.</p>
     <label class="field">Choose a folder<input type="file" multiple webkitdirectory></label>
     <p class="dialog-hint">Review every file before importing. Hidden folders, common credential filenames and unsupported types are skipped.</p>

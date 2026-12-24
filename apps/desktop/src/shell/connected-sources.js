@@ -4,6 +4,7 @@ import {s,all,draw,action} from './state.js'
 import {api} from './api.js'
 import {icon} from './icons.js'
 import {h,button,dialog,footer,on,fire,toast,date,clock,confirmAction} from './ui.js'
+import {here,offered} from '../place.ts'
 
 let kept={wid:'',rows:null,error:'',loading:false,at:0}
 const count=n=>n+' '+(n===1?'copy':'copies')
@@ -11,7 +12,8 @@ const signIn=/sign[- ]?in|reconnect|connect it again/i
 const when=value=>value?'Last copy '+date(Date.parse(value))+' · '+clock(Date.parse(value)):'Not copied yet'
 
 async function read(){
-  const [accounts,local,live]=await Promise.all(['oauth/providers','connectors','connections'].map(p=>api(p).catch(()=>null)))
+  const ask=address=>api(address).catch(()=>null)
+  const [accounts,local,live]=await Promise.all([ask('oauth/providers'),offered('macApps')?ask('connectors'):{},ask('connections')])
   const rows=[]
   for(const p of accounts?.providers||[]){
     if(!p.connected)continue
@@ -128,7 +130,7 @@ on('search-model',async()=>{
 export function pictureLine(){
   const found=s.session?.capabilities?.pictureModels
   if(!found)return ''
-  if(found.local)return `<p class="muted meaning-line">Pictures you add are described by ${h(found.local)} on this Mac, then wait in To review.</p>`
+  if(found.local)return `<p class="muted meaning-line">Pictures you add are described by ${h(found.local)} on ${here()}, then wait in To review.</p>`
   if(!found.cloud)return '<p class="muted meaning-line">No model that can see pictures is set up, so pictures wait in To review without a description.</p>'
   const allowed=all('pictureChoice').some(choice=>choice.cloud)
   return `<p class="muted meaning-line">${allowed?

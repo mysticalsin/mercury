@@ -26,6 +26,7 @@ import {
   type ConstellationColorMode,
 } from "../components/ConstellationCanvas";
 import { SourceChip } from "../components/SourceChip";
+import { here } from "../../place";
 import type { BrainMotionMode } from "../places";
 import { count, plain } from "../words";
 
@@ -660,7 +661,7 @@ export function GraphExplorer({
               <span className="chip">
                 {payload.stats.lastReflectedAt
                   ? `Updated ${payload.stats.lastReflectedAt.slice(0, 16).replace("T", " ")}`
-                  : "Made on this computer"}
+                  : `Made on ${here()}`}
               </span>
             </div>
 
