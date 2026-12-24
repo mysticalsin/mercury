@@ -12,6 +12,7 @@ mod members;
 pub mod rules;
 mod streams;
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
@@ -25,6 +26,7 @@ use axum::Router;
 use axum::http::HeaderName;
 use clap::{Args, Parser};
 use crew_core::sign_in::{Accounts, ROUNDS, link_address, server_address};
+use crew_core::apps::Hub;
 use crew_core::{Config, Error, Host, Result, Store, now, valid};
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -91,6 +93,8 @@ pub struct Options {
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     /// The company's models. `None` reads them from the data folder.
     pub providers: Option<Arc<Providers>>,
+    /// Everybody's connected apps. `None` keeps them beside the database.
+    pub apps: Option<Arc<Hub>>,
 }
 
 impl Default for Options {
@@ -104,6 +108,7 @@ impl Default for Options {
             ui_dir: None,
             clock: Arc::new(now),
             providers: None,
+            apps: None,
         }
     }
 }
@@ -154,6 +159,22 @@ impl Inner {
     }
 }
 
+impl Inner {
+    /// Somebody who was switched off, here or on the server's console, has their sign-ins at other
+    /// companies ended too. `done` holds those already seen to.
+    async fn end_apps(self: &Arc<Self>, done: &mut HashSet<String>) {
+        let Some(hub) = self.store.config.apps.get().cloned() else { return };
+        let Ok(off) = self.run(|door| door.accounts.switched_off()).await else { return };
+        let off: HashSet<String> = off.into_iter().collect();
+        for person in off.difference(done) {
+            let (hub, person) = (hub.clone(), person.clone());
+            // A vendor that does not answer holds up nothing else.
+            tokio::spawn(async move { hub.disconnect_all(&person).await });
+        }
+        *done = off;
+    }
+}
+
 /// An open server: its routes and its one worker.
 pub struct Door {
     inner: Arc<Inner>,
@@ -183,6 +204,9 @@ impl Door {
             host: Host::Shared { homes },
             ..Config::default()
         };
+        if let Some(apps) = &options.apps {
+            let _ = config.apps.set(apps.clone());
+        }
         let opened = crew::open_database(database, config)?;
         let store = opened.store.clone();
         // Once, before anybody is let in. Signing somebody in clears nothing.
@@ -212,6 +236,7 @@ impl Door {
         let closed = inner.streams.closed();
         let weak = Arc::downgrade(&inner);
         tokio::spawn(async move {
+            let mut off = HashSet::new();
             loop {
                 tokio::select! {
                     () = closed.cancelled() => return,
@@ -219,6 +244,7 @@ impl Door {
                 }
                 let Some(door) = weak.upgrade() else { return };
                 door.sweep().await;
+                door.end_apps(&mut off).await;
             }
         });
         tokio::spawn(async move { providers.refresh(&store.config).await });

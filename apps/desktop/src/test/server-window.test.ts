@@ -220,6 +220,10 @@ it("gives the owner the people of the server, to switch off and on, sign out and
   expect(sectionText()).toContain("Switched off");
   press("Switch off cy@example.com");
   await shown();
+  expect(modal()).toHaveTextContent("runs and schedules stop and their connected apps are disconnected");
+  expect(modal()).toHaveTextContent("deleted after 30 days");
+  // The folder of their own notes is never deleted, and the card says so.
+  expect(modal()).toHaveTextContent("notes, meetings and tasks in their own folder stay on the server");
   fireEvent.submit(q("#dialog form"));
   await waitFor(() => expect(posted("door/people/off")).toEqual([{ address: "cy@example.com" }]));
   await waitFor(() => expect(modal().open).toBe(false));
@@ -232,6 +236,21 @@ it("gives the owner the people of the server, to switch off and on, sign out and
   answers["door/people/link"] = { link: "https://mercury.example.com/join#new", until: Date.now() + 1000 };
   press("New link for cy@example.com");
   await waitFor(() => expect(modal()).toHaveTextContent("Send this link to cy@example.com"));
+});
+
+it("says on the removal card that the person's own notes folder stays on the server", async () => {
+  const none = { count: 0, names: [] };
+  const keys = ["rooms", "agents", "pages", "schedules", "files", "other", "theirs"];
+  answers["w/studio/action/people.shared"] = {
+    takers: ["you@example.com"],
+    shared: Object.fromEntries(keys.map((key) => [key, none])),
+  };
+  const { fire } = await import("../shell/ui.js" as string);
+  await go("settings/workspace");
+  void fire("remove-person", "cy@example.com");
+  await shown();
+  expect(modal()).toHaveTextContent("notes, meetings and tasks in their own folder stay on the server");
+  expect(modal()).not.toHaveTextContent("this Mac");
 });
 
 it("keeps the owner's page and the models from everybody else", async () => {

@@ -20,7 +20,7 @@ use crate::actions::{self, Act};
 use crate::error::{Error, Result, require, valid};
 use crate::module::Module;
 use crate::store::{Store, exists, uid};
-use crate::workspaces;
+use crate::{handover, workspaces};
 
 pub static MODULE: Module = Module {
     name: "sign_in",
@@ -658,7 +658,8 @@ impl Accounts {
         })
     }
 
-    /// Switches a person off: no sign-in, no session, no link. Their work is not touched here.
+    /// Switches a person off: no sign-in, no session, no link. Their runs and schedules stop, and what
+    /// is private to them is deleted [`handover::KEPT`] later. Their connected apps are the host's to end.
     pub fn disable(&self, address: &str, now: i64) -> Result<()> {
         let address = typed(address);
         self.store.write(|db| {
@@ -670,6 +671,7 @@ impl Accounts {
             )?;
             db.execute("DELETE FROM sessions WHERE account=?", [&account_id])?;
             db.execute("DELETE FROM join_codes WHERE account=?", [&account_id])?;
+            handover::switched_off(db, &self.store.config, &address, now)?;
             record(db, &address, "account", "Switched off", now)
         })
     }
@@ -682,7 +684,17 @@ impl Accounts {
             let (account_id, disabled) = account(db, &address)?.ok_or_else(|| Error::new(404, UNKNOWN))?;
             require(disabled, 409, "This person is not switched off.")?;
             db.execute("UPDATE credentials SET disabled=0 WHERE account=?", [&account_id])?;
+            handover::switched_on(db, &self.store.config, &address, now)?;
             record(db, &address, "account", "Switched on", now)
+        })
+    }
+
+    /// The addresses of the people who are switched off.
+    pub fn switched_off(&self) -> Result<Vec<String>> {
+        self.store.read(|db| {
+            let sql = "SELECT a.address FROM credentials c JOIN accounts a ON a.instance=c.account WHERE c.disabled=1";
+            let found = db.prepare_cached(sql)?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            Ok(found)
         })
     }
 
