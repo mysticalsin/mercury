@@ -323,7 +323,7 @@ impl Mercury {
                 state.close();
             }
         };
-        let served = axum::serve(listener, app).with_graceful_shutdown(stop).await;
+        let served = axum::serve(listener, crate::heard_out(app)).with_graceful_shutdown(stop).await;
         if let Some(background) = background {
             tokio::task::spawn_blocking(move || background.stop()).await?;
         }

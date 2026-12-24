@@ -24,6 +24,7 @@ mod public;
 #[cfg(all(test, feature = "desk"))]
 mod policy_tests;
 pub mod reply;
+mod rest;
 pub mod routes_gateway;
 mod search_model;
 pub mod shared_tools;
@@ -37,6 +38,7 @@ pub mod voice_routes;
 
 pub use crew_core::proof::Identity;
 pub use guard::secrets as keychain;
+pub use rest::heard_out;
 pub use crew_core::retrieval::{self, Source, Weights};
 #[cfg(feature = "desk")]
 pub use voice::recorder;

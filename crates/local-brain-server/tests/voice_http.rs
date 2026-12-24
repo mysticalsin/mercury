@@ -10,7 +10,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::routing::get;
 use futures::StreamExt;
-use local_brain_server::{AppState, build_router};
+use local_brain_server::{AppState, build_router, heard_out};
 use reqwest::Client;
 use serde_json::{Value, json};
 use voice::{CancellationToken, Models, Voice, Whisper, models::Model};
@@ -35,7 +35,7 @@ async fn serve_voice(dir: tempfile::TempDir, voice: Arc<Voice>) -> Server {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let mut state = AppState::new(vault, "local-brain".into(), base.clone());
     state.voice = voice;
-    tokio::spawn(async move { axum::serve(listener, build_router(state, None)).await.unwrap() });
+    tokio::spawn(async move { axum::serve(listener, heard_out(build_router(state, None))).await.unwrap() });
     Server { base, http: Client::new(), dir }
 }
 

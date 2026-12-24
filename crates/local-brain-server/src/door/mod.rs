@@ -480,7 +480,7 @@ async fn serve(
         tokio::select! { () = launch::stopped() => {}, () = gone.cancelled() => {}, () = asked.cancelled() => {} }
         hang_up();
     };
-    let app = app.into_make_service_with_connect_info::<SocketAddr>();
+    let app = crate::heard_out(app).into_make_service_with_connect_info::<SocketAddr>();
     let served = axum::serve(listener, app).with_graceful_shutdown(stop).await;
     door.close().await;
     served?;

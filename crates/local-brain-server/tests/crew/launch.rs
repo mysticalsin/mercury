@@ -238,6 +238,28 @@ async fn the_vault_answers_only_the_signed_in_app() {
     program.terminate();
 }
 
+/// The refusal comes from the size that is announced, while the file is still being sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_is_too_large_gets_the_reason_and_not_a_broken_connection() {
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join("workspace.sqlite");
+    let program = Program::start(command(home.path(), &["crew", "--db", db.to_str().unwrap(), "--port", "0"]));
+    let base = program.url.split_once("/?k=").unwrap().0.to_string();
+    let mut broken = Vec::new();
+    for _ in 0..20 {
+        let send = client().post(format!("{base}/api/workspaces")).bearer_auth(program.token()).header("x-mercury", "local");
+        match send.body(vec![b'x'; 24 << 20]).send().await {
+            Ok(reply) => {
+                assert_eq!(reply.status(), 413);
+                assert!(reply.text().await.unwrap().contains("too large"));
+            }
+            Err(error) => broken.push(format!("{error:?}")),
+        }
+    }
+    assert!(broken.is_empty(), "{} of 20 were cut off, the last with {}", broken.len(), broken.last().unwrap());
+    program.terminate();
+}
+
 #[cfg(unix)]
 #[test]
 fn serve_refuses_a_vault_that_would_hold_the_workspace_file() {
