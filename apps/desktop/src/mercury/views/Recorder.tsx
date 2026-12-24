@@ -1,6 +1,8 @@
 import { FileAudio, Mic, Pause, Play, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { can } from "../../native";
+import { client } from "../api/client";
+import { count } from "../words";
 import { openedFolder } from "../kept";
 import { type Meeting, speech } from "../audio";
 import { OwnWords } from "./OwnWords";
@@ -52,11 +54,15 @@ function Unfinished({ idle, say }: { idle: boolean; say: (message: string) => vo
       <strong style={{ fontSize: 12.5 }}>Unfinished recordings</strong>
       {left.map((m) => {
         const name = m.title || new Date(m.started).toLocaleString();
+        // Its note is made, so what is left to do is to put its sound away.
+        const unkept = Boolean(m.note) && !m.keepAudio;
+        const action = unkept ? "Keep the sound" : LEFT[m.status];
         return (
           <div key={m.id} className="recorder-row">
             <span>{name}</span>
-            <button type="button" className="btn sm" aria-label={`${LEFT[m.status]}: ${name}`} onClick={() => void recorder.takeUp(m)}>
-              {LEFT[m.status]}
+            {unkept ? <span>The note is made. Its sound is not kept yet.</span> : null}
+            <button type="button" className="btn sm" aria-label={`${action}: ${name}`} onClick={() => void recorder.takeUp(m)}>
+              {action}
             </button>
             <button type="button" className="btn ghost sm" aria-label={`${doomed === m.id ? "Delete for good" : "Delete"}: ${name}`} onClick={() => void remove(m.id)}>
               {doomed === m.id ? "Delete for good" : "Delete"}
@@ -80,6 +86,13 @@ export function Recorder({ dictating, onSetupSpeech, say }: Props) {
   const { phase } = state;
   const [asking, setAsking] = useState(false);
   const [agreed, setAgreed] = useState(false);
+  const [soundDays, setSoundDays] = useState(0);
+  useEffect(() => {
+    client.meetingKeep().then(
+      (keep) => setSoundDays(Number(keep?.soundDays) || 0),
+      () => {},
+    );
+  }, []);
   const [, tick] = useState(0);
   const chooser = useRef<HTMLInputElement>(null);
   const both = can("computerSound");
@@ -147,7 +160,9 @@ export function Recorder({ dictating, onSetupSpeech, say }: Props) {
             {both
               ? "Mercury records your microphone and the sound this computer plays."
               : "Microphone only: a browser cannot hear what the computer plays. Use the Mac app to record both sides."}{" "}
-            The sound stays on this computer and is deleted once the transcript is written.
+            {soundDays > 0
+              ? `The sound stays on this computer, locked away, and is deleted after ${count(soundDays, "day")}.`
+              : "The sound stays on this computer and is deleted once the transcript is written."}
           </span>
           <label className="recorder-row">
             <input type="checkbox" autoFocus checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />

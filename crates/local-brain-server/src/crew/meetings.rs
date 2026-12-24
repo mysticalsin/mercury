@@ -41,6 +41,7 @@ pub(crate) fn router() -> Router<AppState> {
     #[cfg(feature = "desk")]
     let router = router.route("/api/meetings/from-recording/{id}", post(from_recording));
     router
+        .merge(crate::meeting_keep::router())
         .route("/api/meetings/words", post(words).layer(DefaultBodyLimit::max(DOCUMENT)))
         .merge(super::minutes::router())
 }
@@ -48,10 +49,14 @@ pub(crate) fn router() -> Router<AppState> {
 #[cfg(feature = "desk")]
 /// The note of a recording, made now if the program has not made it yet. Null when nothing was said.
 async fn from_recording(State(app): State<AppState>, Path(id): Path<String>) -> Answer {
-    let (meeting, new) = make(&app, id, true).await?;
+    let (meeting, new, unkept) = make(&app, id, true).await?;
     if let Some(meeting) = meeting.as_ref().filter(|_| new) {
         app.announce("meeting.created", &meeting.id);
         write_up(app.clone(), meeting.id.clone());
+    }
+    if let Some(why) = unkept {
+        let words = format!("The note is saved, but its sound could not be kept. {} The recording is still under Unfinished recordings.", why.message);
+        return Err(conflict(&words));
     }
     Ok(Json(json!({ "ok": true, "meeting": meeting })))
 }
@@ -66,25 +71,56 @@ async fn words(data: Bytes) -> Answer {
 }
 
 #[cfg(feature = "desk")]
-async fn make(app: &AppState, id: String, asked: bool) -> Result<(Option<MeetingRecord>, bool), Fault> {
+async fn make(app: &AppState, id: String, asked: bool) -> Result<Noted, Fault> {
     let voice = app.voice.clone();
     app.work(move |vault| note_of(vault, &voice, &id, asked)).await
 }
 
 #[cfg(feature = "desk")]
+/// The note, whether it is new, and why the sound that was to be kept could not be.
+type Noted = (Option<MeetingRecord>, bool, Option<Fault>);
+
+/// The window and the program both ask when a recording ends.
+#[cfg(feature = "desk")]
+static TURN: Mutex<()> = Mutex::new(());
+
+/// Seals the sound that is to be kept, then deletes the recording. When it cannot be sealed the
+/// recording stays.
+#[cfg(feature = "desk")]
+fn put_away(vault: &WorkspaceVault, voice: &Voice, meeting: &str, recording: &str) -> Result<(), Fault> {
+    // A locked meeting takes no new sound.
+    if !vault.locked_meetings().iter().any(|locked| locked.id == meeting) {
+        crate::meeting_keep::sound::keep(voice, vault, meeting, recording)?;
+    }
+    voice.meetings.delete(recording).map_err(fault)
+}
+
+/// Finishes with the recordings of a meeting whose sound could not be put away before.
+#[cfg(feature = "desk")]
+pub(crate) fn settle(vault: &WorkspaceVault, voice: &Voice, meeting: &str) -> Result<(), Fault> {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let waiting = voice.meetings.list().into_iter().filter(|m| !m.keep_audio && m.note.as_deref() == Some(meeting));
+    for recording in waiting {
+        put_away(vault, voice, meeting, &recording.id)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "desk")]
 /// Returns the note and whether it is new. `asked` is a person's press: only then does a
 /// recording of an earlier version, which names no folder, go into the open one.
-fn note_of(vault: &WorkspaceVault, voice: &Voice, id: &str, asked: bool) -> Result<(Option<MeetingRecord>, bool), Fault> {
-    // The window and the program both ask when a recording ends.
-    static TURN: Mutex<()> = Mutex::new(());
+fn note_of(vault: &WorkspaceVault, voice: &Voice, id: &str, asked: bool) -> Result<Noted, Fault> {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let (state, lines) = match voice.meetings.get(id) {
         Ok(found) => found,
-        Err(voice::Error::Missing(_)) => return Ok((vault.meeting_of_recording(id), false)),
+        Err(voice::Error::Missing(_)) => return Ok((vault.meeting_of_recording(id), false, None)),
         Err(error) => return Err(fault(error)),
     };
     if let Some(note) = &state.note {
-        return Ok((vault.meeting(note).ok(), false));
+        // Cut off, or failed, between the note and the sealed sound.
+        let here = state.folder.as_ref().is_none_or(|folder| *folder == vault.load_manifest().id);
+        let unkept = if here && !state.keep_audio { put_away(vault, voice, note, id).err() } else { None };
+        return Ok((vault.meeting(note).ok(), false, unkept));
     }
     if state.status != Status::Done {
         return Err(conflict("The transcript of this recording is not complete."));
@@ -95,7 +131,7 @@ fn note_of(vault: &WorkspaceVault, voice: &Voice, id: &str, asked: bool) -> Resu
         ));
     }
     if state.folder.is_none() && !asked {
-        return Ok((None, false));
+        return Ok((None, false, None));
     }
     // Stored before, and Mercury ended before it could say so.
     let made = vault.meeting_of_recording(id);
@@ -108,10 +144,15 @@ fn note_of(vault: &WorkspaceVault, voice: &Voice, id: &str, asked: bool) -> Resu
     if let Some(note) = &note {
         voice.meetings.noted(id, &note.id).map_err(fault)?;
     }
-    if !state.keep_audio {
-        voice.meetings.delete(id).map_err(fault)?;
-    }
-    Ok((note, new))
+    let unkept = match &note {
+        _ if state.keep_audio => None,
+        Some(note) => put_away(vault, voice, &note.id, id).err(),
+        None => {
+            voice.meetings.delete(id).map_err(fault)?;
+            None
+        }
+    };
+    Ok((note, new, unkept))
 }
 
 #[cfg(feature = "desk")]
@@ -194,6 +235,8 @@ fn fault(error: voice::Error) -> Fault {
 pub(crate) fn connect(app: &AppState) {
     let vault = app.vault.clone();
     app.voice.meetings.folder_is(Arc::new(move || vault.read().expect("vault lock").load_manifest().id));
+    let vault = app.vault.clone();
+    app.voice.meetings.keeps_is(Arc::new(move || crate::meeting_keep::choice(&vault.read().expect("vault lock")).sound_days > 0));
     let recordings = app.voice.meetings.root().to_path_buf();
     app.voice.meetings.disk_is(Arc::new(move || {
         // The folder is made with the first recording.
@@ -224,11 +267,15 @@ pub(crate) async fn watch(app: AppState, mut ended: Receiver<Event>) {
 #[cfg(feature = "desk")]
 async fn finish(app: &AppState, id: String) {
     match make(app, id, false).await {
-        Ok((Some(meeting), true)) => {
-            app.announce("meeting.created", &meeting.id);
-            write_up(app.clone(), meeting.id);
+        Ok((meeting, new, unkept)) => {
+            if let Some(why) = unkept {
+                tracing::warn!("the sound of a meeting could not be kept: {}", why.message);
+            }
+            if let Some(meeting) = meeting.filter(|_| new) {
+                app.announce("meeting.created", &meeting.id);
+                write_up(app.clone(), meeting.id);
+            }
         }
-        Ok(_) => {}
         // It stays under Unfinished recordings, where the person is told why.
         Err(why) => tracing::info!("a meeting note was not made: {why:?}"),
     }
@@ -254,7 +301,9 @@ async fn sweep(app: &AppState) {
             // No request comes in here, so the rule the speech routes follow is asked for itself.
             (vault.load_manifest().id, Policy::current(Some(vault.root())).dictation().is_ok())
         };
-        let mine = voice.meetings.list().into_iter().filter(|m| m.note.is_none() && m.folder.as_deref() == Some(&*here));
+        // A recording with a note is here still when its sound was not put away.
+        let waits = |m: &voice::State| m.note.is_none() || !m.keep_audio;
+        let mine = voice.meetings.list().into_iter().filter(|m| waits(m) && m.folder.as_deref() == Some(&*here));
         let mut ended = Vec::new();
         for state in mine {
             match state.status {

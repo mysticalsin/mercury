@@ -115,8 +115,10 @@ fn refused(why: impl std::fmt::Display) -> Fault {
 /// words go only to a model on this computer. None when nobody may be asked.
 pub(crate) async fn run(app: &AppState, id: &str, template: Option<String>, asked: bool) -> Result<Option<Draft>, Fault> {
     let (vault, registry) = app.opened().await.map_err(Fault::from)?;
-    let Some(label) = llm::chosen(vault.root()) else {
-        return if asked { Err(refused("Choose a model in Settings first. Until then Mercury's own rules read the meeting.")) } else { Ok(None) };
+    // The model the person chose for the second brain, which on a server is the company's choice.
+    let Some(label) = llm::chosen(&app.settings_root(&vault)) else {
+        let why = "No model is chosen for your second brain. Choose one under Connections, Models. Until then Mercury's own rules read the meeting.";
+        return if asked { Err(refused(why)) } else { Ok(None) };
     };
     let _turn = Turn::take(id)?;
     let meeting = id.to_string();
@@ -166,11 +168,12 @@ pub(crate) async fn run(app: &AppState, id: &str, template: Option<String>, aske
 /// The draft that waits, and what a new one would be written with.
 async fn look(State(app): State<AppState>, Path(id): Path<String>) -> Answer {
     let busy = BUSY.lock().unwrap_or_else(PoisonError::into_inner).contains(&id);
+    let asked_of = app.clone();
     let (draft, templates, template, label) = app
         .work(move |vault| {
             let meeting = vault.meeting(&id)?;
             let template = meeting.template.clone().or_else(|| vault.series_template(&meeting)).unwrap_or_else(|| "General".into());
-            Ok((vault.minutes_draft(&id), vault.meeting_templates(), template, llm::chosen(vault.root())))
+            Ok((vault.minutes_draft(&id), vault.meeting_templates(), template, llm::chosen(&asked_of.settings_root(vault))))
         })
         .await?;
     let (mut model, mut leaves, mut unavailable) = (label.unwrap_or_default(), false, String::new());

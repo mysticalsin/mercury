@@ -5,6 +5,7 @@ pub mod audio;
 pub mod dictation;
 pub mod engine;
 pub mod error;
+pub mod kept;
 pub mod meeting;
 pub mod measure;
 pub mod models;

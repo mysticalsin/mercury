@@ -34,6 +34,8 @@ pub(super) async fn run(door: Weak<Inner>, notes: Arc<Layout>) {
                 let day = store.read(|db| crew_core::settings::chosen_day(db, &person)).ok().flatten();
                 let zoned = |db: &_| crew_core::settings::chosen_span(db, &person, before.to_utc(), now.to_utc());
                 let vault = vault.on_day(day);
+                // How long their transcripts stay is theirs to say too.
+                crate::meeting_keep::expire_transcripts(&vault);
                 // "9 o'clock" is theirs, not the server's.
                 let ran = match store.read(zoned).ok().flatten() {
                     Some((from, to)) => orbs_runtime::run_schedules(&vault, from, to),

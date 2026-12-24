@@ -12,9 +12,15 @@ use crate::format::{Extra, FormatError, fm_extra, fm_str, fm_str_list, render_ex
 use crate::slugify;
 use crate::transcript::{self, is_name, unstamp};
 
+pub mod lock;
 pub mod minutes;
+pub mod series;
 mod rules;
 use rules::Kind;
+
+/// Marks a note whose whole text stands where a transcript would, as one written by hand does.
+/// It is written back with the note, so that the mark stays when the note is rewritten.
+const BY_HAND: &str = "no_transcript_section";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -103,14 +109,25 @@ pub struct MeetingRecord {
     pub intro: String,
     #[serde(skip)]
     pub other: String,
+    /// The meetings that repeat with this one, worked out when all are read.
+    #[serde(default)]
+    pub series: Option<String>,
 }
 
 impl MeetingRecord {
+    /// Only such a transcript can be removed without taking a person's own text with it.
+    pub fn has_transcript(&self) -> bool {
+        !self.extra.contains_key(BY_HAND)
+    }
+
     /// Everything said or written in this meeting, as searches read it.
     pub fn search_text(&self) -> String {
         let actions: Vec<&str> = self.action_items.iter().map(|a| a.text.as_str()).collect();
         let lists = [self.decisions.join("\n"), self.risks.join("\n"), actions.join("\n")];
-        let parts = [&self.intro, &self.summary].into_iter().chain(&lists).chain([&self.other, &self.transcript]);
+        // A transcript with times comes first, so that a passage found in it can name its minute.
+        let timed = self.transcript.lines().any(|line| unstamp(line).is_some());
+        let (first, last) = if timed { (Some(&self.transcript), None) } else { (None, Some(&self.transcript)) };
+        let parts = first.into_iter().chain([&self.intro, &self.summary]).chain(&lists).chain([&self.other]).chain(last);
         parts.filter(|part| !part.is_empty()).map(String::as_str).collect::<Vec<_>>().join("\n\n")
     }
 }
@@ -120,6 +137,8 @@ impl MeetingRecord {
 #[serde(rename_all = "camelCase", default)]
 pub struct MeetingEdit {
     pub title: Option<String>,
+    /// The series the person puts this meeting in: empty to leave it to Mercury, `-` for none.
+    pub series: Option<String>,
     pub date: Option<String>,
     pub duration_minutes: Option<u32>,
     pub department: Option<String>,
@@ -157,6 +176,13 @@ impl MeetingRecord {
                 return Err(FormatError::Validation("Give the meeting a title.".into()));
             }
             self.title = title.trim().to_string();
+        }
+        if let Some(series) = edit.series {
+            let series = series.split_whitespace().collect::<Vec<_>>().join(" ");
+            match series.is_empty() {
+                true => self.extra.remove("series"),
+                false => self.extra.insert("series".into(), serde_yaml_ng::Value::String(series)),
+            };
         }
         if let Some(date) = edit.date {
             let date = date.trim();
@@ -232,7 +258,7 @@ pub struct CreateMeetingInput {
     pub recording: Option<String>,
 }
 
-pub fn analyze_transcript(title: &str, raw_transcript: &str, explicit_attendees: &[String]) -> TranscriptFacts {
+pub fn analyze_transcript(raw_transcript: &str, explicit_attendees: &[String]) -> TranscriptFacts {
     let clean = scrub_secrets(raw_transcript).redacted_text;
     let mut attendees: Vec<String> = explicit_attendees
         .iter()
@@ -361,12 +387,9 @@ pub fn analyze_transcript(title: &str, raw_transcript: &str, explicit_attendees:
     }
 
     // Attendees set by a person survive an edited transcript, and the lead lines are quoted.
-    let mut lead = decisions.first().map(|d| format!("Decision: {d}")).into_iter().collect::<Vec<_>>();
+    // The title and the counts stand beside the summary already.
+    let mut lead: Vec<String> = decisions.first().cloned().into_iter().collect();
     lead.extend(prose_lines.iter().take(2).cloned());
-    let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
-    if !decisions.is_empty() || !actions.is_empty() || !risks.is_empty() {
-        lead.push(format!("{title}: {}, {}, {}.", count(decisions.len(), "decision"), count(actions.len(), "action"), count(risks.len(), "risk")));
-    }
     let summary = clip_words(&lead.join(" "), 320);
     TranscriptFacts { summary, attendees, decisions, actions, risks, questions, candidates }
 }
@@ -536,7 +559,7 @@ pub(crate) fn parse_meeting(rel: &str, raw: &str, created_at: &str, changed_at: 
     let parts = sections(&body);
     let part = |name: &str| parts.iter().find(|p| p.0.eq_ignore_ascii_case(name)).map(|p| p.1.trim());
     let transcript = part("Transcript").unwrap_or(body.trim()).to_string();
-    let found = analyze_transcript(&title, &transcript, &fm_str_list(&fm, "attendees"));
+    let found = analyze_transcript(&transcript, &fm_str_list(&fm, "attendees"));
     let written = part("Transcript").is_some();
     let list = |name: &str, label: &str, found: Vec<String>| {
         if !written {
@@ -586,7 +609,12 @@ pub(crate) fn parse_meeting(rel: &str, raw: &str, created_at: &str, changed_at: 
     let created = fm_str(&fm, "created").unwrap_or_else(|| created_at.to_string());
     let date = fm_str(&fm, "date").unwrap_or_else(|| created.chars().take(10).collect());
     dated(&mut action_items, &date);
+    let mut extra = fm_extra(&fm, KNOWN);
+    if !written && !body.trim().is_empty() {
+        extra.insert(BY_HAND.into(), serde_yaml_ng::Value::Bool(true));
+    }
     MeetingRecord {
+        series: None,
         id: fm_str(&fm, "id").unwrap_or_else(|| format!("mtg_{}", slugify(stem))),
         path: rel.to_string(),
         title,
@@ -609,7 +637,7 @@ pub(crate) fn parse_meeting(rel: &str, raw: &str, created_at: &str, changed_at: 
         template: fm_str(&fm, "template"),
         sections: names,
         template_sections,
-        extra: fm_extra(&fm, KNOWN),
+        extra,
         intro,
         other: other.join("\n\n"),
     }
@@ -663,10 +691,11 @@ pub(crate) fn new_meeting(input: CreateMeetingInput, now: &str) -> Result<Meetin
         said = transcript::write(&read.lines);
     }
     let transcript = scrub_secrets(&said).redacted_text;
-    let mut found = analyze_transcript(title, &transcript, &attendees);
+    let mut found = analyze_transcript(&transcript, &attendees);
     let date = input.date.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string());
     dated(&mut found.actions, &date);
     Ok(MeetingRecord {
+        series: None,
         id: format!("mtg_{}", &Uuid::new_v4().simple().to_string()[..8]),
         path: String::new(),
         title: title.to_string(),
@@ -786,7 +815,7 @@ Risk: The legal review could slip.
         assert_eq!(m.action_items[0].due.as_deref(), Some("2026-12-28"));
         assert_eq!(m.risks.len(), 1);
         assert_eq!(m.duration_minutes, None, "an unknown length is not guessed");
-        assert!(m.summary.contains("1 decision, 1 action, 1 risk."), "{}", m.summary);
+        assert!(!m.summary.contains("Decision:") && !m.summary.contains("1 decision"), "{}", m.summary);
         assert!(new_meeting(input("  "), "").is_err());
     }
 

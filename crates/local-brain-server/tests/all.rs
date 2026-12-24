@@ -8,6 +8,9 @@ mod speech;
 mod admin;
 mod brain_mcp;
 mod hosting;
+mod meeting_ask;
+#[cfg(feature = "desk")]
+mod meeting_keep;
 #[cfg(feature = "desk")]
 mod meeting_minutes;
 #[cfg(feature = "desk")]

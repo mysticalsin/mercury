@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { client, type MeetingRecord, type MinutesDraft, type MinutesList, type MinutesLook, type MinutesPoint } from "../api/client";
 import { count } from "../words";
+import { runsTheCompany } from "../../place";
 
 const PARTS: [MinutesList, string][] = [
   ["summary", "Summary"],
@@ -153,10 +154,11 @@ interface Props {
   meeting: MeetingRecord;
   say: (message: string) => void;
   onSaved: () => void;
+  onModels?: () => void;
 }
 
 /** Who wrote the page, the button that has a model write it up, and the draft that waits. */
-export function Minutes({ meeting, say, onSaved }: Props) {
+export function Minutes({ meeting, say, onSaved, onModels }: Props) {
   const [look, setLook] = useState<MinutesLook | null>(null);
   const [template, setTemplate] = useState("");
   const [writing, setWriting] = useState(false);
@@ -230,11 +232,19 @@ export function Minutes({ meeting, say, onSaved }: Props) {
       ) : null}
       <small style={{ color: "var(--ink-muted)" }}>
         {!look.model
-          ? look.unavailable || "Choose a model in Settings to have it write the summary."
+          ? look.unavailable ||
+            (runsTheCompany()
+              ? "No model is chosen for your second brain, and the agents' model is a separate choice. Choose one under Connections, Models, to have it write the summary."
+              : "No model is chosen for the second brain. The owner of this server chooses it under Connections, Models.")
           : look.leaves
             ? `Writing sends the transcript to ${look.model}, outside this computer.`
             : `${look.model} writes it on this computer.`}
       </small>
+      {!look.model && onModels && runsTheCompany() ? (
+        <button type="button" className="btn ghost sm" onClick={onModels}>
+          Open Models
+        </button>
+      ) : null}
       {draft?.problem ? <span role="alert" className="recorder-problem">{draft.problem}</span> : null}
       {draft && !draft.problem && draft.dropped ? (
         <small>{count(draft.dropped, "entry", "entries")} left out because the transcript does not say them.</small>

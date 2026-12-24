@@ -471,7 +471,9 @@ impl WorkspaceVault {
     }
 
     pub fn load_meetings(&self) -> Vec<MeetingRecord> {
-        self.files().meetings()
+        let mut meetings = self.files().meetings();
+        meetings::series::mark(&mut meetings);
+        meetings
     }
 
     pub fn load_orbs(&self) -> (Vec<OrbItem>, Vec<OrbRunItem>) {

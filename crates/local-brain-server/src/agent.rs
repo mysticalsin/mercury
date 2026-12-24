@@ -116,6 +116,9 @@ pub struct ChatThread {
     pub title: String,
     pub updated_at: String,
     pub messages: Vec<ChatMessage>,
+    /// The one meeting this conversation is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meeting: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,6 +129,9 @@ pub struct AskMindRequest {
     pub thread_id: Option<String>,
     #[serde(default)]
     pub include_enterprise: bool,
+    /// Ask about this meeting and nothing else, for the rest of the conversation.
+    #[serde(default)]
+    pub meeting: Option<String>,
 }
 
 pub fn list_threads(vault_root: &Path) -> Vec<ChatThread> {
@@ -217,6 +223,9 @@ pub fn hide_locked(vault_root: &Path, note: &NoteItem) -> Result<(), String> {
 /// finished at a start, or an older note sealed when it was opened. Only what cites such a note,
 /// under its id of now or of before, can be told apart.
 pub fn hide_now_locked(vault: &WorkspaceVault) -> Result<(), String> {
+    for meeting in vault.locked_meetings() {
+        about_meeting::hide_locked(vault.root(), &meeting.id)?;
+    }
     let locked: Vec<NoteItem> = vault.load_notes().into_iter().filter(|n| n.locked).collect();
     if locked.is_empty() {
         return Ok(());
@@ -370,6 +379,8 @@ fn flagged(vault: &WorkspaceVault, notes: &[NoteItem], citations: &[AgentCitatio
     found
 }
 
+pub(crate) mod about_meeting;
+
 /// Disk and search work, which never runs on the threads that answer requests.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     let done = tokio::task::spawn_blocking(work).await;
@@ -391,6 +402,7 @@ fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, record
             title: prompt.chars().take(54).collect(),
             updated_at: now.clone(),
             messages: Vec::new(),
+            meeting: req.meeting.clone(),
         });
 
     let prior_history: Vec<(String, String)> = thread
@@ -409,6 +421,25 @@ fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, record
         tool_calls: Vec::new(),
         drafts: Vec::new(),
     };
+
+    // Keeping something or making a task works in such a conversation as in any other.
+    if thread.meeting.is_some() && after(prompt, &["remember that ", "remember: ", "save note", "note that ", "remind me", "add task", "create task"]).is_none() {
+        let empty = Gathered {
+            prompt: prompt.to_owned(),
+            thread,
+            existed,
+            asked,
+            prior_history,
+            citations: Vec::new(),
+            tool_calls: Vec::new(),
+            answer_blocks: Vec::new(),
+            all_notes: vault.load_notes(),
+            flagged: HashSet::new(),
+            chosen: llm::chosen(chosen_in),
+            drafts: Vec::new(),
+        };
+        return about_meeting::gather(vault, weights, empty);
+    }
 
     let mut tool_calls = Vec::new();
     let mut citations: Vec<AgentCitation> = Vec::new();
@@ -465,7 +496,11 @@ fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, record
             kind: h.store.clone(),
             id: h.id.clone(),
             title: h.title.clone(),
-            source: if h.path.is_empty() { "Brain".into() } else { h.path.clone() },
+            source: match &h.minute {
+                Some(minute) => about_meeting::said_at(h.stated_on, minute),
+                None if h.path.is_empty() => "Brain".into(),
+                None => h.path.clone(),
+            },
             excerpt: clean_excerpt(&h.passage, 170),
             passage: h.passage.clone(),
         });
@@ -729,7 +764,8 @@ pub async fn ask_mind_with(
     let Gathered { prompt, thread, existed, asked, prior_history, mut citations, mut tool_calls, mut answer_blocks, all_notes, mut flagged, chosen, drafts } =
         found;
 
-    if include_enterprise {
+    // A conversation about one meeting sends nothing about it anywhere else.
+    if include_enterprise && thread.meeting.is_none() {
         match query_enterprise_memory(vault.root(), &prompt).await {
             Ok(ent_hits) => {
                 tool_calls.push(AgentToolTrace {
@@ -846,7 +882,8 @@ pub async fn ask_mind_with(
                 summary_lines.push(if held_back(c) {
                     format!("- {HELD} [{}]", c.index)
                 } else {
-                    format!("- **{}**: {} [{}]", c.title, c.excerpt, c.index)
+                    let said = if c.source.starts_with("Meeting on ") { format!(" ({})", c.source) } else { String::new() };
+                    format!("- **{}**{said}: {} [{}]", c.title, c.excerpt, c.index)
                 });
             }
             answer_blocks.push(summary_lines.join("\n"));
@@ -913,6 +950,7 @@ mod tests {
                 prompt: "Remember that Frankfurt Bank prefers EU-only hosting".into(),
                 thread_id: None,
                 include_enterprise: false,
+                meeting: None,
             },
         )
         .await
@@ -930,6 +968,7 @@ mod tests {
                 prompt: "Remind me tomorrow to send the DORA redline".into(),
                 thread_id: None,
                 include_enterprise: false,
+                meeting: None,
             },
         )
         .await
@@ -967,6 +1006,7 @@ mod tests {
                 prompt: "quantum-canary-88".into(),
                 thread_id: None,
                 include_enterprise: false,
+                meeting: None,
             },
         )
         .await
@@ -983,7 +1023,7 @@ mod tests {
     }
 
     fn question(prompt: &str, thread_id: Option<String>) -> AskMindRequest {
-        AskMindRequest { prompt: prompt.into(), thread_id, include_enterprise: false }
+        AskMindRequest { prompt: prompt.into(), thread_id, include_enterprise: false, meeting: None }
     }
 
     /// What `ask_mind` saves once the departments and the model have had their time.
@@ -1021,7 +1061,7 @@ mod tests {
         };
         let cited = AgentCitation { index: 1, kind: "note".into(), id: note.id.clone(), title: note.title.clone(), source: note.path.clone(), excerpt: "zephyr".into(), passage: "zephyr".into() };
         let messages = vec![message("user", "before", vec![]), message("assistant", "z", vec![cited]), message("user", "after", vec![])];
-        save_thread(vault.root(), &ChatThread { id: "chat_a".into(), title: "Gate".into(), updated_at: Utc::now().to_rfc3339(), messages }).unwrap();
+        save_thread(vault.root(), &ChatThread { id: "chat_a".into(), title: "Gate".into(), updated_at: Utc::now().to_rfc3339(), messages, meeting: None }).unwrap();
         let locked = vault.lock_note(&note.id, "rain-mac-pass").unwrap();
         assert_ne!(locked.id, note.id);
         // As after a lock finished at a start: the note as it was is not at hand.
@@ -1157,7 +1197,7 @@ mod tests {
             vault.save_task(TaskEdit { title: Some(title.into()), due: due.map(str::to_string), ..Default::default() }).unwrap();
         }
         let ask = async |prompt: &str| {
-            let request = AskMindRequest { prompt: prompt.into(), thread_id: None, include_enterprise: false };
+            let request = AskMindRequest { prompt: prompt.into(), thread_id: None, include_enterprise: false, meeting: None };
             ask_mind(&vault, &models, request).await.unwrap().1
         };
         let tasks = ask("Which tasks are due?").await;

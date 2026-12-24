@@ -163,3 +163,62 @@ fn words_taken_out_of_a_transcript_with_its_times_leave_the_file_beside_it() {
     }
     assert!(beside.contains("Nothing more to say."), "{beside}");
 }
+
+#[test]
+fn meetings_of_one_title_and_people_are_a_series_until_the_person_says_otherwise() {
+    let (_dir, vault) = vault();
+    let make = |title: &str, date: &str, people: &[&str]| {
+        let input = serde_json::json!({ "title": title, "date": date, "transcript": "Hello.", "attendees": people });
+        vault.create_meeting(serde_json::from_value::<CreateMeetingInput>(input).unwrap()).unwrap().id
+    };
+    let first = make("Weekly sync", "2026-12-07", &["Ada", "Ben"]);
+    let second = make("Weekly sync", "2026-12-14", &["Ada", "Ben", "Cleo"]);
+    let other = make("Weekly sync", "2026-12-15", &["Dana", "Eli"]);
+    let odd = make("Catch up", "2026-12-21", &["Ada"]);
+    let series = |id: &str| vault.load_meetings().into_iter().find(|m| m.id == id).unwrap().series;
+    assert_eq!(series(&first).as_deref(), Some("Weekly sync"));
+    assert_eq!(series(&second), series(&first));
+    assert_eq!((series(&other), series(&odd)), (None, None));
+
+    let say = |id: &str, name: &str| {
+        let version = vault.meeting(id).unwrap().version;
+        let edit = serde_json::json!({ "series": name, "version": version });
+        vault.update_meeting(id, serde_json::from_value::<MeetingEdit>(edit).unwrap()).unwrap();
+    };
+    say(&odd, "weekly sync");
+    say(&second, "-");
+    assert_eq!(series(&odd), series(&first));
+    assert!(series(&odd).is_some());
+    assert_eq!(series(&second), None);
+    say(&second, "");
+    assert_eq!(series(&second), series(&first));
+}
+
+#[test]
+fn a_passage_of_a_transcript_names_the_minute_it_was_said() {
+    let (_dir, vault) = vault();
+    let said = "[00:05] Ada: Good morning.\n[41:10] Ben: The kiln budget is nine thousand.";
+    let text = add(&vault, "2026-12-21", said).search_text();
+    let at = |words: &str| {
+        let byte = text.find(words).unwrap();
+        workspace_core::transcript::minute_at(&text, text[..byte].chars().count())
+    };
+    assert_eq!(at("kiln budget").as_deref(), Some("41:10"));
+    assert_eq!(at("Good morning").as_deref(), Some("00:05"));
+}
+
+#[test]
+fn a_locked_meeting_travels_sealed_with_an_export() {
+    let (_dir, vault) = vault();
+    let meeting = add(&vault, "2026-12-21", "[00:05] Ada: The kiln budget is nine thousand.");
+    vault.lock_meeting(&meeting.id, "four grey herons", None).unwrap();
+    assert!(vault.load_meetings().is_empty());
+    let archive = vault.export_zip().unwrap().content;
+    let (_other, there) = self::vault();
+    there.import_zip(&archive).unwrap();
+    assert_eq!(there.locked_meetings()[0].id, meeting.id);
+    assert!(there.unlock_meeting(&meeting.id, "another passphrase").is_err());
+    let (back, _) = there.unlock_meeting(&meeting.id, "four grey herons").unwrap();
+    assert_eq!((back.title, back.transcript), (meeting.title, meeting.transcript));
+    assert_eq!(there.spoken(&meeting.id).unwrap().lines.len(), 1);
+}

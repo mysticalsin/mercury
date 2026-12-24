@@ -15,6 +15,8 @@ use crate::store::{Config, Store, is_vault};
 use crate::retrieval::{self, Weights};
 use crate::{Ctx, Entry, Error, Result, brain, documents, history, jobs, library, recall, valid};
 
+mod meeting_tools;
+
 pub static MODULE: Module = Module { name: "agent_tools", tools: Some(tools), ..Module::NONE };
 
 /// Characters of a document in one result.
@@ -119,7 +121,8 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
 
 /// What a search of the person's own files adds to a result, one block for each passage.
 fn own_lines(hits: &[retrieval::Hit]) -> Vec<String> {
-    hits.iter().map(|hit| format!("{} · {} · {}\n{}", hit.store, hit.id, hit.title, hit.passage)).collect()
+    let at = |hit: &retrieval::Hit| hit.minute.as_ref().map(|minute| format!(" · at {minute}")).unwrap_or_default();
+    hits.iter().map(|hit| format!("{} · {} · {}{}\n{}", hit.store, hit.id, hit.title, at(hit), hit.passage)).collect()
 }
 
 /// Records of the Brain as a model reads them, each kept on the run as a citation. What a run has
@@ -168,8 +171,13 @@ async fn own_hits(ctx: &ToolContext, query: &str, limit: usize) -> Result<(Vec<r
         retrieval::rank(&retrieval::notes(&vault, &query), model.as_deref(), &query, weights, false, limit)
     });
     let hits = found.await.map_err(|_| Error::new(500, "The notes could not be read."))?;
-    let seen = hits.iter().filter(|hit| hit.store == "note").map(|hit| hit.id.clone()).collect();
+    let seen = read_of(&hits);
     Ok((hits, seen))
+}
+
+/// The notes and meetings among the passages, which a later lock closes to the run again.
+fn read_of(hits: &[retrieval::Hit]) -> Vec<String> {
+    hits.iter().filter(|hit| ["note", "meeting"].contains(&hit.store.as_str())).map(|hit| hit.id.clone()).collect()
 }
 
 /// `search_notes`: the person's files first, then what the Brain holds about the same words.
@@ -186,7 +194,7 @@ async fn search_notes(ctx: ToolContext, vault: WorkspaceVault, input: Value) -> 
         let mut lines = own_lines(&files);
         let folders = !job.has("folderEvent");
         lines.extend(cited(job, brain::search(ctx, &query, &scope.agent.id, scope.room.as_ref(), 6, folders)?));
-        note_read(job, files.iter().filter(|hit| hit.store == "note").map(|hit| hit.id.clone()).collect());
+        note_read(job, read_of(&files));
         ctx.save(job)?;
         Ok(said(if lines.is_empty() { "Nothing found.".into() } else { lines.join("\n\n") }))
     })
@@ -317,9 +325,12 @@ impl<'a> Locks<'a> {
         let root = vault.root().to_path_buf();
         if !self.read.borrow().contains_key(&root) {
             let notes = vault.load_notes();
-            let locked = notes.iter().filter(|note| note.locked).map(|note| note.id.clone()).collect();
+            let sealed: Vec<String> = vault.locked_meetings().into_iter().map(|meeting| meeting.id).collect();
+            let locked: HashSet<String> = notes.iter().filter(|note| note.locked).map(|note| note.id.clone()).chain(sealed.iter().cloned()).collect();
             let formerly = vault.formerly(notes.iter().filter(|note| note.locked));
-            let all = notes.into_iter().map(|note| note.id).collect();
+            // Meetings a run has read are kept in the same list.
+            let meetings = vault.load_meetings().into_iter().map(|meeting| meeting.id);
+            let all = notes.into_iter().map(|note| note.id).chain(meetings).chain(sealed).collect();
             let read = Notes { root: root.clone(), all, locked, formerly };
             self.read.borrow_mut().insert(root.clone(), read);
         }
@@ -449,8 +460,9 @@ pub(crate) fn notes_open(ctx: &Ctx, job: &Entry, agent: &Entry, room: Option<&En
         && ctx.config.notes_of(&ctx.actor).is_some()
         && agent.contains("tools", "Brain");
     ctx.config.vault_of(job).filter(|_| own).is_some_and(|vault| {
-        let open = vault.for_assistants().load_notes();
-        seen.iter().all(|id| open.iter().any(|note| note.id == *id))
+        let vault = vault.for_assistants();
+        let (notes, meetings) = (vault.load_notes(), vault.load_meetings());
+        seen.iter().all(|id| notes.iter().any(|note| note.id == *id) || meetings.iter().any(|meeting| meeting.id == *id))
     })
 }
 
@@ -506,6 +518,30 @@ fn notes(vault: &WorkspaceVault, read: bool, write: bool) -> Vec<Tool> {
             let note = note.ok_or_else(|| Error::new(404, "There is no note with this id that can be read."))?;
             Ok((format!("{}\n\n{}", note.title, part(&note.body, input)?), vec![note.id]))
         },
+    );
+    offer(
+        read,
+        "list_meetings",
+        "List meetings",
+        Risk::Read,
+        "List the person's meetings, newest first. Every field only narrows the list.",
+        schema(&[
+            ("person", "Somebody who attended or owns an action", false),
+            ("day", "Day as YYYY-MM-DD, or a month as YYYY-MM", false),
+            ("series", "Name of a repeating series, as an earlier list shows it", false),
+            ("speaker", "Somebody who speaks in the transcript", false),
+        ]),
+        meeting_tools::list,
+    );
+    offer(
+        read,
+        "read_meeting",
+        "Read a meeting",
+        Risk::Read,
+        "Read one meeting: its decisions, actions and transcript. In your answer, name the meeting's title and the \
+         minute, such as 41:10, of what you quote.",
+        schema(&[("id", "Id from list_meetings or search_notes", true), ("start", "Character to start from", false)]),
+        meeting_tools::read,
     );
     offer(
         write,

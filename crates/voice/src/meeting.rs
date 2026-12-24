@@ -159,6 +159,10 @@ pub struct State {
     pub silent: u64,
     pub stop_after_silence: Option<u64>,
     pub keep_audio: bool,
+    /// The person chose to keep the sound for some days, so it stays until the note is made and
+    /// whoever makes it has sealed it.
+    #[serde(default)]
+    pub hold_audio: bool,
     /// Loudness from 0 to 1 of the microphone and of the computer.
     pub levels: [f32; 2],
     /// A side that sends sound in which nobody has been heard for half a minute.
@@ -414,6 +418,7 @@ struct Meeting {
 pub type Free = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
 /// The vault folder that is open now.
 pub type Folder = Arc<dyn Fn() -> String + Send + Sync>;
+pub type Keeps = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Seconds the computer slept between two looks at the wall clock.
 pub fn slept(before: SystemTime, now: SystemTime) -> Option<u64> {
@@ -595,7 +600,7 @@ impl Meeting {
             inner.state.transcribed = inner.state.recorded;
             save(&self.dir, &inner.state)?;
             // Only now can nothing need the audio again.
-            if !inner.state.keep_audio {
+            if !inner.state.keep_audio && !inner.state.hold_audio {
                 erase(&self.dir)?;
                 inner.state.audio_bytes = 0;
             }
@@ -888,6 +893,7 @@ pub struct Meetings {
     me: Weak<Self>,
     folder: OnceLock<Folder>,
     free: OnceLock<Free>,
+    keeps: OnceLock<Keeps>,
 }
 
 impl Meetings {
@@ -901,12 +907,18 @@ impl Meetings {
             me: me.clone(),
             folder: OnceLock::new(),
             free: OnceLock::new(),
+            keeps: OnceLock::new(),
         })
     }
 
     /// How to tell which vault folder is open when a recording starts.
     pub fn folder_is(&self, folder: Folder) {
         let _ = self.folder.set(folder);
+    }
+
+    /// How to ask whether the sound of a new recording is to be kept.
+    pub fn keeps_is(&self, keeps: Keeps) {
+        let _ = self.keeps.set(keeps);
     }
 
     /// How to ask for the room left on the disk.
@@ -1030,6 +1042,7 @@ impl Meetings {
             silent: 0,
             stop_after_silence: options.stop_after_silence,
             keep_audio: options.keep_audio,
+            hold_audio: self.keeps.get().is_some_and(|keeps| keeps()),
             levels: [0.0; 2],
             quiet: [false; 2],
             lines: 0,

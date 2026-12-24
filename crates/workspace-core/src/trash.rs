@@ -231,6 +231,12 @@ impl WorkspaceVault {
         }
     }
 
+    pub fn delete_locked_meeting(&self, id: &str) -> Result<bool> {
+        let _lock = self.lock()?;
+        let Some(path) = crate::meetings::lock::file_of(id).filter(|path| self.root().join(path).is_file()) else { return Ok(false) };
+        self.discard(self.entry("meeting", "Locked meeting", &path, "you"), &HashSet::new()).map(|_| true)
+    }
+
     /// Moves an orb with its memory and run receipts to the trash.
     pub fn delete_orb(&self, id: &str) -> Result<bool> {
         let _lock = self.lock()?;

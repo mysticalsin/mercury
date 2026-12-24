@@ -427,7 +427,7 @@ async fn duplicate_task(State(app): App, Path(id): Path<String>) -> Reply {
 // ---- Meetings ----
 
 async fn meetings(State(app): App) -> Answer {
-    app.work(|v| Ok(Json(json!({ "meetings": v.load_meetings() })))).await
+    app.work(|v| Ok(Json(json!({ "meetings": v.load_meetings(), "locked": v.locked_meetings() })))).await
 }
 
 async fn create_meeting(State(app): App, Json(input): Json<CreateMeetingInput>) -> Reply {
