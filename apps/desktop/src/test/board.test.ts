@@ -107,3 +107,15 @@ it("adds a card with an owner and what shows that it is done", async () => {
   await waitFor(() => expect(posted).toContainEqual(["card.add", { id: "r1", version: 1, title: "Publish",
     done: "It is online", who: "nora", proof: "page", address: "https://example.com/guide" }]));
 });
+
+it("lets the only person close their own card only for a mail found in Sent, and says so otherwise", async () => {
+  const own = { maker: "", person: me, decide: true };
+  await open([card("p", "Mine, mail found", "checking", { ...own, proof: { kind: "mail", name: "The mail, found in Sent" } }),
+    card("q", "Mine, a written result", "checking", { ...own, proof: { kind: "answer", name: "The written result" } }),
+    card("r", "Mine, a mail not found", "checking", { ...own, mail: "m1" })]);
+  expect(q('[data-cmd="card-accept"][data-key="p"]')).not.toBeNull();
+  expect(q('[data-cmd="card-accept"][data-key="q"]')).toBeNull();
+  expect(q('[data-cmd="card-accept"][data-key="r"]')).toBeNull();
+  expect(q('[data-board-card="q"]').textContent).toContain("You cannot accept your own work, and nobody else here can.");
+  expect(q('[data-board-card="p"]').textContent).not.toContain("You cannot accept");
+});

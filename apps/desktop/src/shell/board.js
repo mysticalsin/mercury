@@ -20,6 +20,11 @@ export function counts(list){
     waiting:list.filter(waitsFor).length}
 }
 
+// Somebody else accepts your work. Only your own mail that Mercury found in Sent, on a card nobody
+// else could accept, is yours to close.
+const alone=(card,room)=>card.person===s.ws.actor&&mine(card)&&mine(room)
+const mayAccept=(card,room)=>card.proof&&(card.person!==s.ws.actor||alone(card,room)&&card.proof.kind==='mail')
+
 function buttons(card,room){
   const out=[]
   const boss=mine(card)||mine(room)
@@ -28,7 +33,7 @@ function buttons(card,room){
   if(['todo','back'].includes(card.state)&&yours&&!(card.decide&&card.returns>=3))
     out.push(button('Hand in','card-hand',card.id,'btn'))
   if(card.decide&&boss){
-    if(!yours&&(card.proof||card.mail))out.push(button('Accept','card-accept',card.id,'primary'))
+    if(mayAccept(card,room))out.push(button('Accept','card-accept',card.id,'primary'))
     out.push(button('Send back','card-again',card.id,'btn'))
   }
   if(get(card.job))out.push(button('Open the work','card-open',card.job,'link'))
@@ -48,6 +53,7 @@ function ticket(card,room){
     ${card.returns?`<small>Came back ${card.returns} ${card.returns===1?'time':'times'}</small>`:''}
     ${card.reason&&card.state!=='done'?`<p>${h(card.reason)}</p>`:''}
     ${card.decide?`<p class="board-wait">Waiting for a person. ${h(card.why)}</p>`:''}
+    ${card.decide&&alone(card,room)&&!mayAccept(card,room)?'<small>You cannot accept your own work, and nobody else here can. Send it back to have it checked again, or drop it.</small>':''}
     <div class="flex wrap">${buttons(card,room)}</div>
   </article>`
 }

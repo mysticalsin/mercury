@@ -161,7 +161,7 @@ fn nobody_checks_their_own_work() {
 }
 
 #[test]
-fn a_persons_card_is_checked_by_an_agent_and_never_accepted_by_themselves() {
+fn a_persons_card_is_checked_by_an_agent() {
     let s = Studio::new();
     let card = s.add(OWNER, "");
     s.script(vec![Reply::Text("FAIL there is no date.")]);
@@ -204,4 +204,71 @@ fn a_card_of_a_private_chat_or_a_stranger_is_refused() {
     assert!(add("nobody@example.invalid", "").is_err());
     assert!(add(&s.nora.id, "mail").is_err(), "an agent cannot send mail in a room");
     assert!(add(&s.nora.id, "page").is_err(), "a page needs its address");
+}
+
+#[test]
+fn handing_in_on_a_task_card_closes_the_task_once_it_is_done() {
+    let s = Studio::new();
+    let room = s.c.load(&s.room.id);
+    s.c.act("room.assign", rev(&room, json!({"assignee": OTHER, "title": "Look at the figures"}))).unwrap();
+    let card = s.c.items("boardCard").pop().unwrap();
+    s.script(vec![Reply::Text("FAIL not all of them."), Reply::Text("PASS they were read.")]);
+    let hand = |card: &Entry, note: &str| {
+        s.c.entry(s.c.act_as(OTHER, "card.hand-in", rev(card, json!({"note": note}))))
+    };
+    let back = s.settle(&hand(&card, "Read some."));
+    assert_eq!(back.text("state"), "back", "{:?}", back.data);
+    let task = s.c.items("roomTask").pop().unwrap();
+    assert_eq!(task.text("state"), "open", "unfinished work stays open");
+    let done = s.settle(&hand(&back, "All read."));
+    assert_eq!(done.text("state"), "done", "{:?}", done.data);
+    assert_eq!(s.c.items("roomTask").pop().unwrap().text("state"), "completed");
+}
+
+#[test]
+fn a_task_finished_or_given_on_after_its_card_came_back_moves_the_card() {
+    let s = Studio::new();
+    let room = s.c.load(&s.room.id);
+    let came_back = |title: &str| {
+        let room = s.c.load(&room.id);
+        s.c.act("room.assign", rev(&room, json!({"assignee": OTHER, "title": title}))).unwrap();
+        let card = s.c.items("boardCard").pop().unwrap();
+        s.script(vec![Reply::Text("FAIL not yet.")]);
+        let fields = rev(&card, json!({"note": "Tried."}));
+        let handed = s.c.entry(s.c.act_as(OTHER, "card.hand-in", fields));
+        let back = s.settle(&handed);
+        assert_eq!(back.text("state"), "back", "{:?}", back.data);
+        (back, s.c.items("roomTask").pop().unwrap())
+    };
+    // The board is looked at once a second.
+    let moved = |card: &Entry| {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while s.c.load(&card.id).text("state") == "back" {
+            s.c.tick();
+            assert!(std::time::Instant::now() < limit, "{:?}", s.c.load(&card.id).data);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        s.c.load(&card.id)
+    };
+    let (card, task) = came_back("Finish it");
+    s.script(vec![Reply::Text("PASS it is there.")]);
+    s.c.act_as(OTHER, "room.task", rev(&task, json!({"operation": "complete", "note": "Done now"}))).unwrap();
+    assert_eq!(s.settle(&moved(&card)).text("state"), "done");
+
+    let (card, task) = came_back("Pass it on");
+    s.c.act("room.task", rev(&task, json!({"operation": "reassign", "assignee": OWNER}))).unwrap();
+    let card = moved(&card);
+    assert_eq!((card.text("state"), card.text("person"), card.text("reason")), ("todo", OWNER, ""));
+}
+
+#[test]
+fn cards_that_only_wait_never_keep_a_newer_one_from_moving() {
+    let s = Studio::new();
+    for i in 0..101 {
+        let room = s.c.load(&s.room.id);
+        s.c.act("room.assign", rev(&room, json!({"assignee": OTHER, "title": format!("Task {i}")}))).unwrap();
+    }
+    s.script(vec![Reply::Text("The launch is on 3 May."), Reply::Text("PASS it names the date.")]);
+    let card = s.start(&s.nora, "");
+    assert_eq!(s.settle(&card).text("state"), "done");
 }

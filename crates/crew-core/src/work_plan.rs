@@ -511,7 +511,7 @@ fn stop(ctx: &Ctx, job: &mut Entry) -> Result<()> {
                 jobs::interrupt(ctx, &mut next, "The plan stopped.")?;
             }
         }
-        room_tasks::close(ctx, text_of(task, "task"))?;
+        room_tasks::close(ctx, text_of(task, "task"), "The plan stopped.")?;
         board::drop_card(ctx, text_of(task, "card"), "The plan stopped.")?;
     }
     Ok(())

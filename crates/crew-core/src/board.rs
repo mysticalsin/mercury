@@ -5,7 +5,10 @@
 //! again, the sent mail is looked for in Sent. Agents cannot write mail in a room, so mail proof is a
 //! person's own sent card. A checker is another agent of the room, with another
 //! model when there is one. It gets the task and the result and nothing else. After the third return a
-//! person decides.
+//! person decides. A card with a room task and that task are one piece of work: the card follows what
+//! is said on the task, and closes it when the card is done.
+//! One case has nobody to look: a sole person's own mail in a shared room. Mercury found it in Sent,
+//! and they close the card themselves.
 
 use std::sync::Arc;
 
@@ -20,7 +23,8 @@ use crate::jobs::{self, LOCAL, Send, Submit, submit};
 use crate::model_run::screened;
 use crate::module::{Errand, Memory, Module};
 use crate::{
-    Action, Config, Ctx, Entry, Result, Store, agents, allow, history, library, mail_send, now, office, valid, web,
+    Action, Config, Ctx, Entry, Result, Store, agents, allow, history, library, mail_send, now, office, room_tasks,
+    valid, web,
 };
 
 /// The return that goes to a person.
@@ -52,7 +56,7 @@ fn create(ctx: &Ctx, room: &str, title: &str, done: &str, who: (&str, &str), mor
         "room": room, "thread": thread.id, "title": clip(title, 180), "done": clip(done, 600), "maker": who.0,
         "person": who.1, "kind": "auto", "address": "", "state": "todo", "job": "", "task": "", "plan": "",
         "check": "", "checker": "", "returns": 0, "reason": "", "decide": false, "why": "", "proof": null,
-        "note": "", "file": "", "mail": "", "looking": false,
+        "note": "", "file": "", "mail": "", "looking": false, "heard": 0,
     });
     if let (Some(fields), Value::Object(more)) = (fields.as_object_mut(), more) {
         fields.extend(more);
@@ -213,18 +217,20 @@ fn decide(ctx: &Ctx, p: Decide) -> Result<Entry> {
     valid(!["done", "dropped"].contains(&card.text("state")), "This card is closed.")?;
     match &*p.choice {
         "drop" => {
+            room_tasks::close(ctx, card.text("task"), "The card was dropped.")?;
             drop_card(ctx, &card.id, "The card was dropped.")?;
             return ctx.get(&card.id, "boardCard");
         }
         "accept" => {
             valid(card.has("decide"), "This card does not wait for a decision.")?;
-            valid(card.text("person") != ctx.actor, "Somebody else has to accept your own work.")?;
-            // A sent mail that Mercury could not find may be seen there by a person.
-            if !card.has("proof") && card.has("mail") {
-                card.set("proof", proof("mail", "A person found it in Sent", ""));
-            }
+            // Your own work is accepted by somebody else. One case has nobody else: your own mail that
+            // Mercury itself found in Sent, on a card only you could ever accept.
+            let alone = card.owner == ctx.actor && room.owner == ctx.actor;
+            let seen = alone && card.get("proof")["kind"] == "mail";
+            valid(card.text("person") != ctx.actor || seen, "Somebody else has to accept your own work.")?;
             valid(card.has("proof"), "There is no proof yet, so it cannot be done.")?;
             card.set("state", "done").set("decide", false).set("checker", ctx.actor.as_str());
+            finish_task(ctx, &card)?;
         }
         "again" => {
             valid(card.has("decide"), "This card does not wait for a decision.")?;
@@ -322,12 +328,17 @@ fn judge(ctx: &Ctx, card: &mut Entry, shown: Value, material: &str) -> Result<()
     let name = shown["name"].as_str().unwrap_or("").to_string();
     card.set("proof", shown).set("looking", false);
     let made = made_by(ctx, card)?;
+    let room = ctx.get(card.text("room"), "room")?;
+    // In a shared room a private mail's words are not shown to the room.
+    if card.has("mail") && room.has("shared") && made.as_ref().is_some_and(|mail| mail.scope == "private") {
+        ask_person(card, "The mail is private to its owner, so another agent does not read it.");
+        return Ok(());
+    }
     let used = made.as_ref().map_or("", |run| run.text("model"));
     let Some(agent) = checker(ctx, card, used)? else {
         ask_person(card, "No other agent with a connected model can check this.");
         return Ok(());
     };
-    let room = ctx.get(card.text("room"), "room")?;
     if let Some(run) = &made
         && !history::may_receive(ctx, run, &agent, Some(&room))?
     {
@@ -447,15 +458,10 @@ fn prove(ctx: &Ctx, card: &mut Entry) -> Result<()> {
             judge(ctx, card, shown, &seen.join("\n\n"))
         }
         "mail" => {
-            let room = ctx.get(card.text("room"), "room")?;
             let state = run.as_ref().map_or("", mail_send::state);
             match state {
                 "sent" => {
                     card.set("looking", true);
-                    // In a shared room a private mail's words are not shown to the room.
-                    if room.has("shared") && run.as_ref().is_some_and(|mail| mail.scope == "private") {
-                        ask_person(card, "The mail is private to its owner, so another agent does not read it.");
-                    }
                 }
                 "saved" => ask_person(card, "The mail was saved as a draft, not sent."),
                 "queued" | "sending" | "checking" => return Ok(()),
@@ -480,41 +486,57 @@ fn prove(ctx: &Ctx, card: &mut Entry) -> Result<()> {
     }
 }
 
-/// What a room task says about its person's card.
+/// What a room task says about its person's card. Each change of the task is heard once.
 fn follow_task(ctx: &Ctx, card: &mut Entry) -> Result<()> {
-    let Some(task) = ctx.load(card.text("task"))? else { return Ok(()) };
+    let Some(task) = ctx.load(card.text("task"))?.filter(|task| task.version != card.int("heard")) else {
+        return Ok(());
+    };
+    card.set("heard", task.version);
+    let back = card.text("state") == "back";
     if card.text("person") != task.text("assignee") {
         card.set("person", task.text("assignee"));
+        // What came back was somebody else's work.
+        if back {
+            card.set("state", "todo").set("reason", "").set("decide", false).set("why", "").set("check", "");
+            card.set("proof", Value::Null).set("note", "").set("file", "").set("mail", "");
+            return Ok(());
+        }
     }
     let note = |event: &str| {
         let found = task.items("events").iter().rev().find(|e| e["event"] == event);
         found.and_then(|e| e["note"].as_str()).unwrap_or("").to_string()
     };
     match task.text("state") {
-        "completed" => {
-            card.set("note", note("Completed")).set("state", "checking");
+        // A person who has to decide about the card is not overtaken by the task.
+        "completed" if !card.has("decide") => {
+            card.set("note", note("Completed")).set("state", "checking").set("check", "");
         }
         "cancelled" => {
-            card.set("state", "dropped");
+            card.set("state", "dropped").set("decide", false);
         }
-        "blocked" => {
+        "blocked" if !back => {
             card.set("state", "working").set("reason", format!("Blocked: {}", note("Blocked")));
         }
-        _ => {
+        "open" if !back => {
             let begun = task.items("events").iter().any(|e| e["event"] == "Progress" || e["event"] == "Resumed");
             if begun {
                 card.set("state", "working").set("reason", "");
             }
         }
+        _ => {}
     }
     Ok(())
+}
+
+/// A card that is done leaves no task open behind it.
+fn finish_task(ctx: &Ctx, card: &Entry) -> Result<()> {
+    room_tasks::complete(ctx, card.text("task"), card.text("person"), card.text("note"))
 }
 
 /// One step of one card.
 fn advance(ctx: &Ctx, card: &mut Entry) -> Result<()> {
     match card.text("state") {
-        "todo" if card.has("task") => follow_task(ctx, card),
-        "working" if card.has("task") => follow_task(ctx, card),
+        "todo" | "working" | "back" if card.has("task") => follow_task(ctx, card),
         "working" => {
             let Some(run) = ctx.load(card.text("job"))? else { return Ok(()) };
             if jobs::is_active(&run) {
@@ -541,7 +563,7 @@ fn advance(ctx: &Ctx, card: &mut Entry) -> Result<()> {
             let said = check.text("result").trim();
             if said.starts_with("PASS") {
                 card.set("state", "done").set("reason", "");
-                return Ok(());
+                return finish_task(ctx, card);
             }
             // The checker's words about a note stay with the check, where a lock reaches them.
             let why = if check.strings("notes").is_empty() {
@@ -569,17 +591,26 @@ fn steps(ctx: &Ctx, card: &mut Entry) -> Result<()> {
     Ok(())
 }
 
-/// Moves every open card on by one step. A step that fails is undone and goes to a person.
+/// Moves every open card on by one step. A step that fails is undone and goes to a person. Only cards
+/// that can move are looked at: a card with a task when the task changed, others when no run of theirs
+/// is still active. So there is no limit that waiting cards could fill.
 fn tick(db: &Connection, config: &Arc<Config>, _: i64) -> Result<()> {
     let rows = db
         .prepare_cached(
             "SELECT e.workspace,e.id,e.owner FROM entries e JOIN members m ON m.workspace=e.workspace \
              AND m.address=e.owner WHERE e.kind='boardCard' \
              AND json_extract(e.data,'$.state') IN ('todo','working','checking','back') \
-             AND (json_extract(e.data,'$.state')!='todo' OR json_extract(e.data,'$.task')!='') \
-             AND NOT (json_extract(e.data,'$.state')='back' AND json_extract(e.data,'$.maker')='') \
-             AND NOT json_extract(e.data,'$.decide') AND NOT json_extract(e.data,'$.looking') \
-             ORDER BY e.rowid LIMIT 100",
+             AND CASE WHEN json_extract(e.data,'$.task')!='' AND json_extract(e.data,'$.state')!='checking' \
+             THEN EXISTS (SELECT 1 FROM entries t WHERE t.workspace=e.workspace \
+                 AND t.id=json_extract(e.data,'$.task') AND t.version IS NOT json_extract(e.data,'$.heard')) \
+             ELSE json_extract(e.data,'$.state')!='todo' \
+                 AND NOT (json_extract(e.data,'$.state')='back' AND json_extract(e.data,'$.maker')='') \
+                 AND NOT json_extract(e.data,'$.decide') AND NOT json_extract(e.data,'$.looking') \
+                 AND NOT EXISTS (SELECT 1 FROM entries j WHERE j.workspace=e.workspace \
+                     AND j.id=CASE json_extract(e.data,'$.state') WHEN 'working' THEN json_extract(e.data,'$.job') \
+                         WHEN 'checking' THEN json_extract(e.data,'$.check') END \
+                     AND json_extract(j.data,'$.status') IN ('queued','running','waiting')) \
+             END ORDER BY e.rowid",
         )?
         .query_map(params![], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -608,52 +639,37 @@ fn tick(db: &Connection, config: &Arc<Config>, _: i64) -> Result<()> {
 /// What a second look found: the proof and what the checker reads, or why there is none.
 type Found = std::result::Result<(Value, String), String>;
 
-fn looked(ctx: &Ctx, id: &str, found: Found) -> Result<()> {
+fn looked(db: &Connection, ctx: &Ctx, id: &str, found: Found) -> Result<()> {
     let Some(mut card) = ctx.load(id)?.filter(|c| c.text("state") == "checking" && c.has("looking")) else {
         return Ok(());
     };
+    // Its owner left the room. It waits, and nobody can change it for them.
+    if !ctx.visible(&card)? {
+        return Ok(());
+    }
     match found {
-        Ok((shown, material)) => judge(ctx, &mut card, shown, &material)?,
+        Ok((shown, material)) => {
+            // A check that cannot be started goes to a person. Trying again would read again, for ever.
+            db.execute_batch("SAVEPOINT look")?;
+            if let Err(error) = judge(ctx, &mut card, shown, &material) {
+                db.execute_batch("ROLLBACK TO look")?;
+                ask_person(&mut card, &error.message);
+            }
+            db.execute_batch("RELEASE look")?;
+        }
         Err(why) => ask_person(&mut card, &why),
     }
     ctx.save(&mut card)
 }
 
-/// Reads a page or looks in Sent, one card at a time.
-fn errand(store: &Arc<Store>, db: &Connection, _: i64, _: &mut Memory) -> Result<Option<Errand>> {
-    let sql = "SELECT e.id,e.workspace,e.owner FROM entries e JOIN members m ON m.workspace=e.workspace \
-               AND m.address=e.owner WHERE e.kind='boardCard' AND json_extract(e.data,'$.looking') \
-               AND json_extract(e.data,'$.state')='checking' ORDER BY e.rowid LIMIT 1";
-    let row = |r: &rusqlite::Row| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?));
-    let Some((id, workspace, actor)) = rusqlite::OptionalExtension::optional(db.query_row(sql, [], row))? else {
-        return Ok(None);
-    };
-    let ctx = Ctx::new(db, &workspace, &actor, &store.config)?;
-    let Some(mut card) = ctx.load(&id)? else { return Ok(None) };
-    let run = made_by(&ctx, &card)?;
-    let work: futures::future::BoxFuture<'static, Result<Value>> = if kind(&card, run.as_ref()) == "mail" {
-        let Some(run) = run else { return Ok(None) };
-        // The mail belongs to the person who sent it, and only their account can look.
-        let theirs = Ctx::new(db, &workspace, &run.owner, &store.config)?;
-        let Some(look) = mail_send::look_in_sent(&theirs, &run)? else {
-            ask_person(&mut card, "This connection cannot look in Sent.");
-            ctx.save(&mut card)?;
-            return Ok(None);
-        };
-        let subject = run.get("proposal")["name"].as_str().unwrap_or("").to_string();
-        let text = format!("Subject: {subject}\n{}", run.get("proposal")["text"].as_str().unwrap_or(""));
-        Box::pin(async move {
-            let found = look.await;
-            Ok(if found["state"] == "sent" {
-                let link = found["link"].as_str().unwrap_or("");
-                json!({"proof": proof("mail", &format!("{subject}, found in Sent"), link), "seen": text})
-            } else {
-                json!({"why": format!("The mail left, but {}", found["why"].as_str().unwrap_or("it was not found"))})
-            })
-        })
-    } else {
-        let (address, store, actor) = (address(&card), store.clone(), actor.clone());
-        Box::pin(async move {
+/// What a second look does away from the database, or why there can be none.
+type Look = std::result::Result<futures::future::BoxFuture<'static, Result<Value>>, String>;
+
+fn look(store: &Arc<Store>, db: &Connection, ctx: &Ctx, card: &Entry) -> Result<Look> {
+    let run = made_by(ctx, card)?;
+    if kind(card, run.as_ref()) != "mail" {
+        let (address, store, actor) = (address(card), store.clone(), ctx.actor.clone());
+        return Ok(Ok(Box::pin(async move {
             // Written down before anything leaves this computer.
             let outcome = web::outcome_before(&store.config, &address);
             let act = Act { kind: "web read", destination: &address, outcome, ..Act::default() };
@@ -666,21 +682,76 @@ fn errand(store: &Arc<Store>, db: &Connection, _: i64, _: &mut Memory) -> Result
                 }
                 Err(failure) => json!({"why": format!("The page could not be read. {}", failure.error.message)}),
             })
+        })));
+    }
+    let Some(run) = run else { return Ok(Err("The sent mail is gone, so it cannot be looked for.".into())) };
+    // The mail belongs to the person who sent it, and only their account can look.
+    let theirs = Ctx::new(db, &ctx.wid, &run.owner, &store.config)?;
+    let Some(look) = mail_send::look_in_sent(&theirs, &run)? else {
+        return Ok(Err("This connection cannot look in Sent, so this card cannot be shown as done.".into()));
+    };
+    // In a shared room not even the subject of a private mail is shown to the room.
+    let private = ctx.get(card.text("room"), "room")?.has("shared") && run.scope == "private";
+    let subject = run.get("proposal")["name"].as_str().unwrap_or("").to_string();
+    let text = format!("Subject: {subject}\n{}", run.get("proposal")["text"].as_str().unwrap_or(""));
+    Ok(Ok(Box::pin(async move {
+        let found = look.await;
+        Ok(if found["state"] != "sent" {
+            let why = found["why"].as_str().unwrap_or("It was not found.");
+            json!({"why": format!("The mail left, but Mercury did not find it in Sent. {why} Send back looks again.")})
+        } else if private {
+            json!({"proof": proof("mail", "The mail, found in Sent", ""), "seen": ""})
+        } else {
+            let link = found["link"].as_str().unwrap_or("");
+            json!({"proof": proof("mail", &format!("{subject}, found in Sent"), link), "seen": text})
         })
-    };
-    let done = move |db: &Connection, config: &Arc<Config>, _: i64, _: &mut Memory, result: Result<Value>| {
-        let ctx = Ctx::new(db, &workspace, &actor, config)?;
-        let found: Found = match result {
-            Ok(value) if value.get("proof").is_some() => {
-                let seen = screened(value["seen"].as_str().unwrap_or(""), &mut 0);
-                Ok((value["proof"].clone(), seen))
+    })))
+}
+
+/// Reads a page or looks in Sent, one card at a time.
+fn errand(store: &Arc<Store>, db: &Connection, _: i64, _: &mut Memory) -> Result<Option<Errand>> {
+    let rows = db
+        .prepare_cached(
+            "SELECT e.id,e.workspace,e.owner FROM entries e JOIN members m ON m.workspace=e.workspace \
+             AND m.address=e.owner WHERE e.kind='boardCard' AND json_extract(e.data,'$.looking') \
+             AND json_extract(e.data,'$.state')='checking' ORDER BY e.rowid",
+        )?
+        .query_map(params![], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, workspace, actor) in rows {
+        let ctx = Ctx::new(db, &workspace, &actor, &store.config)?;
+        let Some(mut card) = ctx.load(&id)? else { continue };
+        if !ctx.visible(&card)? {
+            continue;
+        }
+        db.execute_batch("SAVEPOINT look")?;
+        let ready = look(store, db, &ctx, &card).unwrap_or_else(|error| Err(error.message));
+        let work = match ready {
+            Ok(work) => work,
+            Err(why) => {
+                db.execute_batch("ROLLBACK TO look")?;
+                db.execute_batch("RELEASE look")?;
+                ask_person(&mut card, &why);
+                ctx.save(&mut card)?;
+                return Ok(None);
             }
-            Ok(value) => Err(value["why"].as_str().unwrap_or("The proof could not be taken.").into()),
-            Err(error) => Err(format!("The proof could not be taken. {}", error.message)),
         };
-        looked(&ctx, &id, found)
-    };
-    Ok(Some(Errand { work, done: Box::new(done) }))
+        db.execute_batch("RELEASE look")?;
+        let done = move |db: &Connection, config: &Arc<Config>, _: i64, _: &mut Memory, result: Result<Value>| {
+            let ctx = Ctx::new(db, &workspace, &actor, config)?;
+            let found: Found = match result {
+                Ok(value) if value.get("proof").is_some() => {
+                    let seen = screened(value["seen"].as_str().unwrap_or(""), &mut 0);
+                    Ok((value["proof"].clone(), seen))
+                }
+                Ok(value) => Err(value["why"].as_str().unwrap_or("The proof could not be taken.").into()),
+                Err(error) => Err(format!("The proof could not be taken. {}", error.message)),
+            };
+            looked(db, &ctx, &id, found)
+        };
+        return Ok(Some(Errand { work, done: Box::new(done) }));
+    }
+    Ok(None)
 }
 
 /// A card waits for a person: to decide about it, or to put right what came back.
