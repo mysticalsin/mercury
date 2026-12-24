@@ -75,7 +75,7 @@ impl Streams {
 /// A body whose size is not known yet is cut off the moment its session ends, and every part of it is
 /// sent only while the session still counts.
 pub(super) fn bound_to(door: &Arc<Inner>, session: &str, response: Response) -> Response {
-    if true {
+    if response.body().size_hint().exact().is_some() {
         return response;
     }
     let (parts, body) = response.into_parts();
