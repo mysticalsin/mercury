@@ -356,6 +356,12 @@ pub const RULES: &[Rule] = &[
     never("/api/talk/cancel"),
     never("/api/talk/end"),
     never("/api/talk/sample"),
+    never("/api/talk/read"),
+    // Help during a call reads what this computer is recording.
+    never("/api/call/ask"),
+    never("/api/call/check"),
+    never("/api/call/said"),
+    never("/api/call/hint"),
     never("/api/voice/models"),
     never("/api/voice/models/{id}"),
     never("/api/voice/models/{id}/download"),

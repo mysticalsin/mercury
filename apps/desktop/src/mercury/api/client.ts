@@ -653,7 +653,17 @@ export interface LocalFirewallPreview {
   promptThreats: { rule_id: string; severity: string; title: string }[];
 }
 
+export interface Reading {
+  /** This Mac has a voice to read with. */
+  available: boolean;
+  reading?: boolean;
+  paused?: boolean;
+}
+
 export const client = {
+  reading: () => apiReq<Reading>("/api/talk/read"),
+  read: (step: "start" | "pause" | "resume" | "stop", text = "") =>
+    apiReq<Reading>("/api/talk/read", { method: "POST", body: JSON.stringify({ step, text }) }),
   overview: () => apiReq<VaultOverview>("/api/overview"),
   search: (q: string) =>
     apiReq<{ query: string; engine?: string; elapsedMs?: number; results: SearchHit[] }>(

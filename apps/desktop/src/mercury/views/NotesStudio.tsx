@@ -47,6 +47,7 @@ import { locate, markNext, takeMark } from "../../mark";
 import { linked, matches, type InText } from "../smart";
 import { preview as previewText } from "../words";
 import { EnterprisePushModal } from "./EnterprisePushModal";
+import { ReadAloud } from "./ReadAloud";
 import { hasDepartmentServer } from "../department";
 
 interface NotesStudioProps {
@@ -1050,6 +1051,7 @@ export function NotesStudio({
                   >
                     <Pin size={13} />
                   </button>
+                  {rawActive.locked || sealed ? null : <ReadAloud key={rawActive.id} say={say} text={`${title}\n${body}`} />}
                   {rawActive.locked ? null : (
                     <button
                       type="button"

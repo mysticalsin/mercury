@@ -40,6 +40,14 @@ impl Mouth for Voice {
         self.0.speaking()
     }
 
+    fn pause(&mut self) {
+        self.0.pause();
+    }
+
+    fn resume(&mut self) {
+        self.0.resume();
+    }
+
     fn stop(&mut self) {
         self.0.stop();
     }

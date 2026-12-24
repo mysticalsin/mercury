@@ -928,6 +928,13 @@ impl Meetings {
             .any(|m| matches!(m.lock().state.status, Status::Recording | Status::Paused))
     }
 
+    /// The recording under way, whoever started it.
+    pub fn under_way(&self) -> Option<String> {
+        let live = self.live.lock().expect("meetings");
+        let listening = |m: &Arc<Meeting>| matches!(m.lock().state.status, Status::Recording | Status::Paused);
+        live.iter().find(|(_, m)| listening(m)).map(|(id, _)| id.clone())
+    }
+
     /// The state of a recording under way, without its words.
     pub fn state(&self, id: &str) -> Result<State> {
         Ok(self.running(id)?.state())

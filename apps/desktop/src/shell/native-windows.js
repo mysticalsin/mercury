@@ -10,6 +10,7 @@ import {forever,noticeTarget,paused} from './notifications.js'
 import {tomorrowAtNine} from './time.js'
 import {askKey,captureKey,recordKey,describeKey} from './shortcuts.js'
 import {talk} from './talk.js'
+import {callHelp,focusCall} from './call.js'
 import {capturePanel,startCapture} from './capture.js'
 import {access,clicked} from './native-notices.js'
 import {reading,discoveryStatus} from './discovery.js'
@@ -190,15 +191,20 @@ const windows={
   },
   ask:{
     pointer:point,
+    recording:taped,
+    presenting,
     capture:({text})=>startCapture(text),
     asked({key}) {
       s.capture=false
       s.asked=Date.now()
       if(!s.ws)return
       draw()
+      // In a call the key asks about the call. With its words hidden there is only the message box.
+      if(s.recording&&focusCall())return
       focusComposer(mainThread(lead().id)?.id,'ask')
-      // The choice to listen is about the key. A menu opens the window to type in.
-      if(key&&s.ws.personal.talkStart==='Listening')return talk()
+      // The choice to listen is about the key. A menu opens the window to type in. A recording never
+      // starts a conversation: it would listen and read its reply aloud in the middle of the call.
+      if(key&&!s.recording&&s.ws.personal.talkStart==='Listening')return talk()
     }
   }
 }
@@ -225,7 +231,7 @@ export function ask() {
   return `<section class="ask" aria-label="Ask ${h(agent.name)}">
     <header>${face(agent,20)}<strong class="clip fill">${h(agent.name)}</strong>
       ${ib('Maximize2','Open in Mercury','agent',agent.id,'',15)}${ib('X','Close','ask-close','','',16)}</header>
-    ${recent?messages(thread,'ask',s.asked):''}${composer(thread,'ask')}
+    ${callHelp()}${recent?messages(thread,'ask',s.asked):''}${composer(thread,'ask')}
     <div class="ask-capture flex">${button(icon('StickyNote',14)+'Save as note','ask-note',thread.id,'quiet')}
       ${button(icon('Paperclip',14)+'Attach a file','ask-attach',thread.id,'quiet')}</div></section>`
 }

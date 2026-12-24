@@ -43,3 +43,13 @@
    for every text colour to keep 4.5 to 1, and the open chat stays solid. */
 :root[data-glass]:not([data-look="Light"]),:root[data-glass]:not([data-look="Light"]) body {background:transparent}
 :root[data-glass]:not([data-look="Light"]) #app {background:color-mix(in srgb,var(--chrome) 93%,transparent)}
+
+/* Help during a call, in the quick window and at the notch. */
+.call-help {margin:0 14px 10px;display:flex;flex-direction:column;gap:8px;min-height:0;overflow:auto}
+.call-help form {display:flex;gap:6px}
+.call-help input {flex:1;min-width:0}
+.call-help p {margin:0}
+.call-help ol, .call-help ul {margin:0;padding-left:18px}
+.call-answer {white-space:pre-wrap}
+.call-hint {display:flex;flex-direction:column;gap:4px;padding-bottom:8px}
+.call-hint p {margin:0}

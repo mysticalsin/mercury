@@ -84,6 +84,7 @@ const PERSONAL: Fields = &[
     ("talkLanguage", Text(2, 20), S("en-US")),
     ("talkVoice", Text(0, 200), S("")),
     ("talkSpeed", Range(70, 160), N(100)),
+    ("callHints", Flag, B(false)),
     ("notchWidth", Range(80, 130), N(100)),
     ("notchHeight", Range(100, 125), N(100)),
     ("live", Flag, B(true)),

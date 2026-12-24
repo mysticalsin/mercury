@@ -2,6 +2,7 @@
 //! connects them as a [`Device`]. What is heard becomes a message in the lead agent's chat, sent the
 //! way a typed one is, so permissions, cards and the record are the same. No audio is kept here.
 
+mod reading;
 mod session;
 mod speakable;
 
@@ -34,6 +35,9 @@ pub trait Mouth: Send {
     /// `voice` is empty for the usual one. `speed` is in percent of the usual pace.
     fn say(&mut self, text: &str, voice: &str, speed: u32);
     fn speaking(&mut self) -> bool;
+    /// Holds the voice where it is, until [`Mouth::resume`].
+    fn pause(&mut self);
+    fn resume(&mut self);
     fn stop(&mut self);
 }
 
@@ -75,6 +79,7 @@ pub struct Talk {
     live: Mutex<Option<Sender<Message>>>,
     view: Mutex<Option<Value>>,
     sample: Mutex<Option<Box<dyn Mouth>>>,
+    reading: reading::Reader,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -127,6 +132,8 @@ impl Talk {
             return Ok(());
         }
         lock(&self.sample).take();
+        // It would be heard as the person's own words.
+        self.reading.stop();
         allowed(&chat.store).map_err(|why| crew_core::Error::new(403, why))?;
         device.ready(&chat.setting("talkLanguage")?).map_err(|why| crew_core::Error::new(422, why))?;
         let (to, from) = mpsc::channel();
@@ -383,6 +390,7 @@ pub fn routes() -> Router<CrewState> {
         .route("/api/talk/cancel", post(cancel))
         .route("/api/talk/end", post(end))
         .route("/api/talk/sample", post(sample))
+        .route("/api/talk/read", get(reading::show).post(reading::change))
 }
 
 async fn show(State(state): State<CrewState>, Part(Query(at)): Part<Query<Where>>) -> Reply {

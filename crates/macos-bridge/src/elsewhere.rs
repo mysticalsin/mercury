@@ -122,6 +122,8 @@ impl Synthesizer {
     pub fn speaking(&self) -> bool {
         false
     }
+    pub fn pause(&self) {}
+    pub fn resume(&self) {}
     pub fn stop(&self) {}
 }
 

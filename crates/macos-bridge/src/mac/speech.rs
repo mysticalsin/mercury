@@ -370,6 +370,17 @@ impl Synthesizer {
         unsafe { msg_send![&*self.0, isSpeaking] }
     }
 
+    /// Holds the voice at once. Harmless when nothing is being said.
+    pub fn pause(&self) {
+        // SAFETY: zero is `AVSpeechBoundaryImmediate`.
+        let _: Bool = unsafe { msg_send![&*self.0, pauseSpeakingAtBoundary: 0_isize] };
+    }
+
+    pub fn resume(&self) {
+        // SAFETY: no arguments. Harmless when nothing is held.
+        let _: Bool = unsafe { msg_send![&*self.0, continueSpeaking] };
+    }
+
     pub fn stop(&self) {
         // SAFETY: zero is `AVSpeechBoundaryImmediate`. Harmless when nothing is being said.
         let _: Bool = unsafe { msg_send![&*self.0, stopSpeakingAtBoundary: 0_isize] };
