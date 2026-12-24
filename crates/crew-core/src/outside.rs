@@ -272,6 +272,7 @@ fn disconnect(ctx: &Ctx, p: Edit) -> Result<Value> {
 }
 
 /// The sealed key never reaches a window.
+#[allow(clippy::ptr_arg)] // The type is the hook's.
 fn present(_: &Ctx, items: &mut Vec<Value>) -> Result<()> {
     for item in items.iter_mut().filter(|item| item["kind"] == "outside") {
         if let Some(item) = item.as_object_mut() {
