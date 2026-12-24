@@ -87,7 +87,7 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | N7 | Old department screens lead to the new connection | S | C1 | `connect` | runs |
 | N8 | Secrets an agent may use | M | | `keys` | runs |
 | B1 | Your folder, as it is | M | | `folder` | joined |
-| B2 | One search and an honest Ask | L | `brain` | `find` | runs |
+| B2 | One search and an honest Ask | L | `brain` | `find` | joined |
 | B3 | Anything goes in | M | | `capture` | runs |
 | B4 | Full backup and full export | M | | `keep` | joined |
 | B5 | Bring your old brain along | M | B3 | `capture` | runs |
@@ -112,11 +112,11 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | M13 | Help during the call | L | M1, B2 | `call-help` | |
 | L1 | "Are we ready?" | M | B6, B8, L7 | fifth wave | |
 | L2 | Screens on request | L | B2 | `screens` | |
-| L3 | Who decides what | M | `rooms`, `schedules` | `decide` | runs |
-| L4 | The same for all of them | M | `rooms`, `mail` | `decide` | runs |
-| L5 | Threads side by side | S | `rooms` | `decide` | runs |
+| L3 | Who decides what | M | `rooms`, `schedules` | `decide` | joined |
+| L4 | The same for all of them | M | `rooms`, `mail` | `decide` | joined |
+| L5 | Threads side by side | S | `rooms` | `decide` | joined |
 | L6 | Seats | M | S5 | `server-apps` | |
-| L7 | Board, proof and checking | L | `rooms` | `board` | runs |
+| L7 | Board, proof and checking | L | `rooms` | `board` | joined |
 | L8 | One decision, well put | S | L3, L7 | `decide` | |
 | S1 | "At this computer" apart from "this person" | M | | `host` | joined |
 | S2 | Accounts, passwords, sessions, links | M | | `accounts` | joined |
