@@ -70,23 +70,28 @@ fn formulas(rows: &[Vec<String>]) -> HashMap<(usize, usize), Formula> {
             }
         }
     }
+    // Cells as (column, row), so a range is looked up one column at a time. `open` holds those not yet
+    // known to end, `new` those not yet looked at. The walk keeps its own stack: a chain can be long.
     let mut open: BTreeSet<(usize, usize)> = found.keys().map(|(row, column)| (*column, *row)).collect();
-    let mut order: Vec<(usize, usize)> = found.keys().copied().collect();
-    order.sort_unstable();
-    // A pass settles every formula whose inputs are settled. A long chain that runs upwards needs one
-    // pass each, so the passes are limited.
-    for _ in 0..100 {
-        let before = open.len();
-        for &(row, column) in &order {
-            let waits = |&(top, bottom, left, right): &formula::Area| {
-                (left..=right).any(|c| open.range((c, top)..=(c, bottom)).next().is_some())
-            };
-            if open.contains(&(column, row)) && !found[&(row, column)].reads.iter().any(waits) {
+    let mut new = open.clone();
+    let inside = |cells: &BTreeSet<(usize, usize)>, column: usize, row: usize| {
+        found[&(row, column)].reads.iter().find_map(|&(top, bottom, left, right)| {
+            (left..=right).find_map(|c| cells.range((c, top)..=(c, bottom)).next().copied())
+        })
+    };
+    while let Some(first) = new.pop_first() {
+        let mut stack = vec![first];
+        while let Some(&(column, row)) = stack.last() {
+            if let Some(next) = inside(&new, column, row) {
+                new.remove(&next);
+                stack.push(next);
+                continue;
+            }
+            // Everything it reads was looked at. What is still open is in a loop, or reads one.
+            if inside(&open, column, row).is_none() {
                 open.remove(&(column, row));
             }
-        }
-        if open.len() == before {
-            break;
+            stack.pop();
         }
     }
     found.retain(|(row, column), _| !open.contains(&(*column, *row)));

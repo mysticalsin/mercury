@@ -145,6 +145,38 @@ impl<'a> Package<'a> {
         Ok(pages)
     }
 
+    fn book(&mut self) -> Result<Book> {
+        Ok(Book { strings: self.strings()?, styles: self.styles()? })
+    }
+
+    /// What each cell style means, by its place in the list.
+    fn styles(&mut self) -> Result<Vec<Style>> {
+        const PATH: &str = "xl/styles.xml";
+        if !self.names.contains(PATH) {
+            return Ok(vec![]);
+        }
+        // Some workbooks, mostly old ones from a Mac, count their days from 1904.
+        let mut epoch = 0;
+        if self.names.contains("xl/workbook.xml") {
+            let text = self.xml("xl/workbook.xml")?;
+            let document = Document::parse(&text)?;
+            if children(document.root(), "workbookPr").any(|node| on(node.attribute("date1904"))) {
+                epoch = 1462;
+            }
+        }
+        let text = self.xml(PATH)?;
+        let document = Document::parse(&text)?;
+        let list = |name| children(document.root(), name).next().into_iter().flat_map(Node::children);
+        let codes: HashMap<i64, &str> = list("numFmts")
+            .filter_map(|node| Some((number(node.attribute("numFmtId"), -1), node.attribute("formatCode")?)))
+            .collect();
+        let styles = list("cellXfs").take(65_536).map(|node| {
+            let id = number(node.attribute("numFmtId"), 0);
+            style(id, codes.get(&id).copied(), epoch)
+        });
+        Ok(styles.collect())
+    }
+
     fn strings(&mut self) -> Result<Vec<String>> {
         const PATH: &str = "xl/sharedStrings.xml";
         if !self.names.contains(PATH) {
@@ -193,6 +225,13 @@ fn column(reference: &str) -> Option<usize> {
     letters.fold(0, |sum, letter| sum * 26 + usize::from(letter - b'A') + 1).checked_sub(1)
 }
 
+/// What the sheets of a workbook share.
+#[derive(Default)]
+struct Book {
+    strings: Vec<String>,
+    styles: Vec<Style>,
+}
+
 struct Row {
     number: i64,
     cells: Vec<String>,
@@ -200,9 +239,58 @@ struct Row {
     more: bool,
 }
 
+/// How a number cell is meant to be read. A spreadsheet stores both as bare numbers.
+#[derive(Clone, Copy)]
+enum Style {
+    Plain,
+    /// Days, and how many the workbook's first day lies after the usual one.
+    Date(i64),
+    Percent,
+}
+
+/// From the number format's code, without its quoted, escaped and bracketed parts.
+fn style(id: i64, code: Option<&str>, epoch: i64) -> Style {
+    let Some(code) = code else {
+        return match id {
+            9 | 10 => Style::Percent,
+            14..=17 | 22 => Style::Date(epoch),
+            _ => Style::Plain,
+        };
+    };
+    static ASIDE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""[^"]*"|\[[^\]]*\]|[\\_*]."#).expect("format"));
+    let code = ASIDE.replace_all(code, "").to_ascii_lowercase();
+    if code.contains('%') {
+        Style::Percent
+    } else if code.contains(['y', 'd']) {
+        Style::Date(epoch)
+    } else {
+        Style::Plain
+    }
+}
+
+/// The number as the spreadsheet would show it, where its format says it is a date or a percentage.
+fn styled(raw: &str, style: Style) -> Option<String> {
+    let value: f64 = raw.parse().ok().filter(|value: &f64| value.is_finite())?;
+    match style {
+        Style::Plain => None,
+        // Twelve digits are what is meant: 0.07 times 100 is 7.
+        Style::Percent => Some(format!("{}%", format!("{:.11e}", value * 100.0).parse::<f64>().ok()?)),
+        Style::Date(epoch) => {
+            // Day 61 is the first after a 29 February 1900 that spreadsheets count and never was.
+            let value = value + epoch as f64;
+            (61.0..3_000_000.0).contains(&value).then_some(())?;
+            let minutes = (value * 1440.0).round() as i64;
+            let start = chrono::NaiveDate::from_ymd_opt(1899, 12, 30)?.and_hms_opt(0, 0, 0)?;
+            let moment = start.checked_add_signed(chrono::TimeDelta::try_minutes(minutes)?)?;
+            let form = if minutes % 1440 == 0 { "%Y-%m-%d" } else { "%Y-%m-%d %H:%M" };
+            Some(moment.format(form).to_string())
+        }
+    }
+}
+
 /// Passes on rows with their real numbers until `each` has enough. Sparse columns keep their
 /// positions. One long string can be shared by every cell, so a row is cut at `MAX_TEXT`.
-fn rows(sheet: Node, strings: &[String], formulas: bool, limit: usize, mut each: impl FnMut(Row) -> bool) {
+fn rows(sheet: Node, book: &Book, formulas: bool, limit: usize, mut each: impl FnMut(Row) -> bool) {
     let mut hidden = HashSet::new();
     for group in sheet.outermost(&["col"]).filter(|group| on(group.attribute("hidden"))).take(16_384) {
         let first = number(group.attribute("min"), 0).max(1) as usize - 1;
@@ -231,9 +319,13 @@ fn rows(sheet: Node, strings: &[String], formulas: bool, limit: usize, mut each:
                 format!("={}", clip(formula, left)).into()
             } else {
                 match cell.attribute("t") {
-                    Some("s") => raw.parse().ok().and_then(|slot: usize| strings.get(slot)).map_or("", String::as_str).into(),
+                    Some("s") => raw.parse().ok().and_then(|slot: usize| book.strings.get(slot)).map_or("", String::as_str).into(),
                     Some("inlineStr") => paragraph(cell).into(),
                     Some("b") => if raw == "1" { "TRUE" } else { "FALSE" }.into(),
+                    None | Some("n") => {
+                        let slot = number(cell.attribute("s"), 0).max(0) as usize;
+                        book.styles.get(slot).and_then(|style| styled(raw, *style)).map_or(raw.into(), Cow::from)
+                    }
                     _ => raw.into(),
                 }
             };
@@ -276,7 +368,7 @@ impl Lines {
 pub fn text(data: &[u8], format: &str, limit: usize) -> Result<String> {
     let mut package = Package::open(data)?;
     let mut lines = Lines { text: String::new(), limit, count: 0 };
-    let strings = if format == "xlsx" { package.strings()? } else { vec![] };
+    let book = if format == "xlsx" { package.book()? } else { Book::default() };
     let mut noted = HashSet::new();
     for (index, (_, name)) in package.pages(format)?.into_iter().enumerate() {
         if lines.full() {
@@ -286,7 +378,7 @@ pub fn text(data: &[u8], format: &str, limit: usize) -> Result<String> {
         let document = Document::parse(&source)?;
         let root = document.root();
         match format {
-            "xlsx" => rows(root, &strings, false, 1024, |row| {
+            "xlsx" => rows(root, &book, false, 1024, |row| {
                 lines.push(&row.cells.join("\t"));
                 !lines.full()
             }),
@@ -499,7 +591,7 @@ pub fn preview(data: &[u8], format: &str, index: usize, formulas: bool) -> Resul
     let mut view = match format {
         "xlsx" => {
             let mut grid = Grid::default();
-            rows(root, &package.strings()?, formulas, MAX_COLUMNS, |row| grid.push(row.number, row.cells, row.more));
+            rows(root, &package.book()?, formulas, MAX_COLUMNS, |row| grid.push(row.number, row.cells, row.more));
             grid.view()
         }
         "pptx" => deck(&mut package, root, part)?,

@@ -1,7 +1,9 @@
 //! The "make a file" tool. An agent gives a kind, a title and the content, and the file lands in the
 //! person's Files, private to them. It only writes: nothing in it opens, runs or leaves the Mac.
 
+use std::collections::HashMap;
 use std::io::Cursor;
+use std::sync::Arc;
 
 use agent_engine::Risk;
 use image::{ImageFormat, ImageReader};
@@ -17,6 +19,8 @@ use crate::{Error, Result, agent_tools, tables, valid};
 
 /// Characters of content in one file, as for a saved page.
 const MOST: usize = 50_000;
+const MOST_PICTURES: usize = 40;
+const MOST_PICTURE_BYTES: usize = 60_000_000;
 
 const ABOUT: &str = "Make a real file for the person when they ask for a Word file, a spreadsheet, slides or a PDF. \
 It is saved in their Files and shown in your reply. Content is Markdown.
@@ -81,7 +85,12 @@ fn sheets(title: &str, content: &str) -> Vec<Sheet> {
         }
     }
     if found.is_empty() {
-        let mut rows = tables::cells(content.trim());
+        // CSV often comes fenced as a code block. The fence is no row of the sheet.
+        let text = match markdown::blocks(content).as_slice() {
+            [Block::Code(lines)] => lines.join("\n"),
+            _ => content.into(),
+        };
+        let mut rows = tables::cells(text.trim());
         rows.iter_mut().flatten().for_each(|cell| *cell = cell.trim().to_string());
         if !rows.is_empty() {
             found.push(Sheet { name: title.into(), rows, heading: true, widths: vec![] });
@@ -114,7 +123,7 @@ fn picture(data: Vec<u8>, words: &str) -> Option<Picture> {
             _ => return None,
         },
     };
-    Some(Picture { data, ending, width, height, words: words.into() })
+    Some(Picture { data: Arc::new(data), ending, width, height, words: words.into() })
 }
 
 async fn run(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
@@ -147,22 +156,36 @@ async fn run(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
                 (data, String::new())
             }
             "slides" => {
+                // A picture used again is read and stored once. So many and so much go into one file.
+                let mut kept: HashMap<String, Option<Picture>> = HashMap::new();
+                let (mut pictures, mut bytes) = (0, 0);
                 let mut used = job.get("evidence").as_object().cloned().unwrap_or_default();
                 let mut missing = 0;
                 let (data, count) = slides::deck(&title, &content, &mut |address, words| {
                     // Only pictures from Files that this run may read. Nothing is fetched.
                     let found = address.strip_prefix("mercury:file/").and_then(|id| {
-                        let file = ctx.get(id, "artifact").ok()?;
-                        agent_tools::readable(ctx, &file, &scope.agent, scope.room.as_ref()).ok()?.then_some(())?;
-                        let shown = picture(library::content(ctx, &file.id).ok()?, words)?;
-                        used.insert(file.id.clone(), file.version.into());
-                        Some(shown)
+                        let read = || {
+                            let file = ctx.get(id, "artifact").ok()?;
+                            agent_tools::readable(ctx, &file, &scope.agent, scope.room.as_ref()).ok()?.then_some(())?;
+                            let shown = picture(library::content(ctx, &file.id).ok()?, "")?;
+                            let size = shown.data.len();
+                            (pictures < MOST_PICTURES && bytes + size <= MOST_PICTURE_BYTES).then_some(())?;
+                            (pictures, bytes) = (pictures + 1, bytes + size);
+                            used.insert(file.id.clone(), file.version.into());
+                            Some(shown)
+                        };
+                        let shown = kept.entry(id.to_string()).or_insert_with(read).clone()?;
+                        Some(Picture { words: words.into(), ..shown })
                     });
                     missing += usize::from(found.is_none());
                     found
                 })?;
                 if missing > 0 {
-                    left_out.push(format!("{missing} picture(s) could not be put in. Only pictures in Files work."));
+                    left_out.push(format!(
+                        "{missing} picture(s) could not be put in. Only pictures in Files work, up to {MOST_PICTURES} \
+                         pictures and {} MB in one file.",
+                        MOST_PICTURE_BYTES / 1_000_000
+                    ));
                 }
                 job.set("evidence", used);
                 ctx.save(job)?;
@@ -176,6 +199,9 @@ async fn run(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
         let private = Audience { scope: "private".into(), agent: scope.agent.id.clone(), ..Audience::default() };
         let more = json!({"maker": scope.agent.id, "job": job.id, "thread": job.text("thread")});
         let item = library::store_upload(ctx, &private, &name, &data, &details, more)?;
+        // The reply shows the last thing made. Every file is also listed, so none is lost from it.
+        job.push("made", item.id.as_str());
+        ctx.save(job)?;
         let mut text = format!("Made {name} and saved it in the person's Files.{made}");
         for note in left_out {
             text = text + " " + &note;

@@ -207,7 +207,9 @@ pub(super) fn plain(blocks: &[Block]) -> String {
             Block::Text(lines) => out.extend(lines.iter().map(joined)),
             Block::Item { level, number, runs } => {
                 let mark = number.map_or("•".to_string(), |n| format!("{n}."));
-                out.push(format!("{}{mark} {}", "    ".repeat(*level), joined(runs)));
+                // The fonts of a PDF have no tick boxes.
+                let words = joined(runs).replacen('\u{2611}', "[x]", 1).replacen('\u{2610}', "[ ]", 1);
+                out.push(format!("{}{mark} {words}", "    ".repeat(*level)));
             }
             Block::Code(lines) => out.extend(lines.iter().cloned()),
             Block::Notes(text) => out.extend(text.lines().map(str::to_string)),

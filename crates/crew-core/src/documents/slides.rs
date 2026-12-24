@@ -2,6 +2,7 @@
 //! speaker notes. It reads the same text as the app's slide pages: `---` on its own line between slides.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use super::markdown::{self, Block, Run, Runs, runs};
 use super::{content_types, relations, xml, zipped};
@@ -12,8 +13,9 @@ const NAMESPACES: &str = "xmlns:a=\"http://schemas.openxmlformats.org/drawingml/
     xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"";
 
 /// A picture from Files, ready to go in.
+#[derive(Clone)]
 pub(super) struct Picture {
-    pub data: Vec<u8>,
+    pub data: Arc<Vec<u8>>,
     /// `png`, `jpeg` or `gif`.
     pub ending: &'static str,
     pub width: u32,
@@ -369,17 +371,23 @@ pub(super) fn deck(
     ];
     let mut links =
         vec![("slideMaster", "slideMasters/slideMaster1.xml".into()), ("theme", "theme/theme1.xml".into())];
-    let (mut parts, mut list, mut pictures) = (vec![], String::new(), 0);
+    let (mut parts, mut list) = (vec![], String::new());
+    // Each picture's bytes once, however many slides point at them.
+    let mut media: Vec<(&Arc<Vec<u8>>, String)> = vec![];
     let noted = slides.iter().any(|slide| !slide.notes.is_empty());
     for (index, slide) in slides.iter().enumerate() {
         let number = index + 1;
         let path = format!("ppt/slides/slide{number}.xml");
         let mut own = vec![("slideLayout", "../slideLayouts/slideLayout1.xml".into())];
         for found in &slide.pictures {
-            pictures += 1;
-            let name = format!("image{pictures}.{}", found.ending);
+            let known = media.iter().find(|(data, _)| Arc::ptr_eq(data, &found.data)).map(|(_, name)| name.clone());
+            let name = known.unwrap_or_else(|| {
+                let name = format!("image{}.{}", media.len() + 1, found.ending);
+                media.push((&found.data, name.clone()));
+                parts.push((format!("ppt/media/{name}"), found.data.to_vec()));
+                name
+            });
             own.push(("image", format!("../media/{name}")));
-            parts.push((format!("ppt/media/{name}"), found.data.clone()));
         }
         if !slide.notes.is_empty() {
             own.push(("notesSlide", format!("../notesSlides/notesSlide{number}.xml")));

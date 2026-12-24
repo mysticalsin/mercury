@@ -254,8 +254,11 @@ fn a_spreadsheet_keeps_numbers_dates_and_only_safe_formulas() {
     let cell = |row: usize, column: usize| view["rows"][row][1][column].as_str().unwrap().to_string();
     assert_eq!([cell(0, 0), cell(0, 2)], ["Day", "Note"]);
     quick_look("March.xlsx", &data);
-    // A date is a day number, a percentage a fraction, and leading zeros stay.
-    assert_eq!([cell(1, 0), cell(1, 1), cell(1, 2), cell(2, 1)], ["46082", "1200.5", "007", "0.15"]);
+    // The app's own viewer shows a date as a date and a percentage as one, and leading zeros stay.
+    assert_eq!([cell(1, 0), cell(1, 1), cell(1, 2), cell(2, 1)], ["2026-03-01", "1200.5", "007", "15%"]);
+    // The same words are what search and agents read, and what "Make an editable table" gets.
+    assert!(file.text("text").contains("2026-03-01\t1200.5\t007") && file.text("text").contains("15%"), "{}", file.text("text"));
+    assert_eq!(office::preview(&data, "xlsx", 0, false).unwrap()["rows"][1][1][0], "2026-03-01");
     assert_eq!(cell(3, 1), "=SUM(B2:B3)");
     assert_eq!(cell(5, 1), "=B2*B2*2");
     assert_eq!(cell(5, 2), "=ROUND(B2,0)");
@@ -386,4 +389,98 @@ fn a_table_page_leaves_as_excel_with_its_own_formulas() {
     let sheet = text(&sound(&out.data), "xl/worksheets/sheet1.xml");
     assert!(sheet.contains("<f>SUM(B2:B2)</f>") && !sheet.contains("<f>WEB"), "{sheet}");
     assert!(sheet.contains("width=\"30\""), "{sheet}");
+}
+
+#[test]
+fn a_task_list_keeps_its_marks_in_a_pdf() {
+    let c = crew();
+    let (file, _) = made(&c, "pdf", "Plan", "- [x] Book room\n- [ ] Send agenda");
+    let words = file.text("text");
+    assert!(words.contains("[x] Book room") && words.contains("[ ] Send agenda"), "{words}");
+    assert!(!words.contains('?') && !words.contains("can't be shown"), "{words}");
+}
+
+#[test]
+fn a_long_chain_that_runs_upwards_stays_formulas_and_a_loop_does_not() {
+    let c = crew();
+    // A running balance with the newest row on top: each cell reads the one below.
+    let mut cells = String::from("Amount,Balance\n");
+    for row in 2..300 {
+        cells += &format!("1,=B{}+A{row}\n", row + 1);
+    }
+    cells += "1,5\n=B301+1,=SUM(A301:A301)\n=B301,\n";
+    let page = c.entry(c.act(
+        "artifact.create",
+        json!({"name": "Balance", "text": cells, "table": {"widths": [90, 90], "heading": true}}),
+    ));
+    let out = c.store.view(&c.wid, jobs_base::OWNER, |ctx| library::export(ctx, &ctx.get(&page.id, "artifact")?, "xlsx")).unwrap();
+    let sheet = text(&sound(&out.data), "xl/worksheets/sheet1.xml");
+    assert_eq!(sheet.matches("<f>").count(), 298);
+    assert!(sheet.contains("<f>B3+A2</f>"), "the top of the chain");
+    // A301 reads B301, which adds up A301: a loop, so both stay words, and so does what reads them.
+    assert!(!sheet.contains("<f>B301+1</f>") && !sheet.contains("<f>SUM(A301:A301)</f>") && !sheet.contains("<f>B301</f>"), "loop");
+}
+
+#[test]
+fn csv_in_a_code_block_is_read_without_the_fence() {
+    let c = crew();
+    let (_, data) = made(&c, "spreadsheet", "Tea", "```csv\nItem,Price\nTea,4\nSum,=SUM(B2:B2)\n```");
+    let view = office::preview(&data, "xlsx", 0, true).unwrap();
+    assert_eq!(view["rows"], json!([[1, ["Item", "Price"]], [2, ["Tea", "4"]], [3, ["Sum", "=SUM(B2:B2)"]]]));
+}
+
+#[test]
+fn two_files_from_one_request_are_both_on_the_reply() {
+    let c = crew();
+    let turn = |id: &str, input: Value| Turn {
+        blocks: vec![Block::ToolUse { id: id.into(), name: "make_file".into(), input }],
+        stop: Stop::ToolUse,
+        usage: Usage { input: 10, output: 5, cached: 0 },
+    };
+    c.script.replies.lock().unwrap().extend([
+        Reply::Turn(turn("call-1", json!({"kind": "word", "title": "Notes", "content": "Grey."}))),
+        Reply::Turn(turn("call-2", json!({"kind": "slides", "title": "Talk", "content": "# Grey"}))),
+        Reply::Text("Here they are."),
+    ]);
+    let job = c.settle(&c.send("A Word file and slides"));
+    let made: Vec<&str> = job.items("made").iter().filter_map(Value::as_str).collect();
+    let names: Vec<String> = made.iter().map(|id| c.load(id).text("name").to_string()).collect();
+    assert_eq!(names, ["Notes.docx", "Talk.pptx"]);
+    assert_eq!(job.text("output"), made[1]);
+}
+
+fn kept_picture(c: &Crew, width: u32) -> Entry {
+    let mut out = Cursor::new(vec![]);
+    image::RgbImage::new(width, 4).write_to(&mut out, image::ImageFormat::Png).unwrap();
+    let data = out.into_inner();
+    let details = crew_core::extract::inspect("a.png", &data, crew_core::extract::Purpose::Library).unwrap();
+    let private = library::Audience { scope: "private".into(), ..library::Audience::default() };
+    c.store
+        .edit(&c.wid, jobs_base::OWNER, |ctx| library::store_upload(ctx, &private, "a.png", &data, &details, Value::Null))
+        .unwrap()
+}
+
+#[test]
+fn a_picture_used_again_is_in_the_slides_once() {
+    let c = crew();
+    let picture = kept_picture(&c, 8);
+    let mention = format!("![a](mercury:file/{})\n", picture.id);
+    let content = format!("# One\n\n{mention}{mention}---\n# Two\n\n{mention}");
+    let (_, data) = made(&c, "slides", "Again", &content);
+    let parts = sound(&data);
+    let media = parts.keys().filter(|name| name.starts_with("ppt/media/")).count();
+    assert_eq!(media, 1);
+    assert_eq!(text(&parts, "ppt/slides/slide1.xml").matches("<p:pic>").count(), 2);
+    assert_eq!(text(&parts, "ppt/slides/slide2.xml").matches("<p:pic>").count(), 1);
+}
+
+#[test]
+fn only_so_many_different_pictures_go_into_one_file() {
+    let c = crew();
+    let content: String = (1..=41).map(|n| format!("![a](mercury:file/{})\n", kept_picture(&c, n).id)).collect();
+    let (_, data) = made(&c, "slides", "Lots", &format!("# Lots\n\n{content}"));
+    let media = sound(&data).keys().filter(|name| name.starts_with("ppt/media/")).count();
+    assert_eq!(media, 40);
+    let (said, _) = answer(&c);
+    assert!(said.contains("1 picture(s) could not be put in") && said.contains("40 pictures"), "{said}");
 }
