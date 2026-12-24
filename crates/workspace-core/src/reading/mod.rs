@@ -27,6 +27,8 @@ const REMEMBERED: usize = 10_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     pub time: Duration,
+    /// How long it may wait for its turn.
+    pub turn: Duration,
     /// Bytes of memory, the file itself included.
     pub memory: usize,
 }
@@ -34,7 +36,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         let megabytes = if cfg!(target_os = "macos") { 512 } else { 256 };
-        Self { time: Duration::from_secs(30), memory: megabytes << 20 }
+        Self { time: Duration::from_secs(30), turn: Duration::from_secs(30), memory: megabytes << 20 }
     }
 }
 
@@ -48,7 +50,7 @@ pub enum Why {
     /// The reading process died on it.
     Crashed,
     Slow,
-    /// No reading process could be started. Nothing is known about the file.
+    /// No reading process could be started, or none was free in time. Nothing is known about the file.
     Unavailable,
 }
 
@@ -61,7 +63,7 @@ impl Why {
             Self::TooLarge => "This file is too large to read. Split it into smaller files, then add those.",
             Self::TooMany => "This ZIP holds too many files. Unzip it and add the folders you need.",
             Self::Slow => "Reading this file took too long. Split it or save a simpler copy, then add that.",
-            Self::Unavailable => "Mercury could not start its file reader. Restart Mercury, then try again.",
+            Self::Unavailable => "Mercury could not read this file just now. Try again in a minute. If that does not help, restart Mercury.",
         }
     }
 
@@ -150,10 +152,11 @@ static FREE: LazyLock<(Mutex<Vec<Option<Worker>>>, Condvar)> = LazyLock::new(|| 
 struct Place(Option<Worker>);
 
 impl Place {
-    fn take() -> Self {
+    /// None when no place became free in time.
+    fn take(turn: Duration) -> Option<Self> {
         let (free, given) = &*FREE;
-        let mut free = given.wait_while(free.lock().expect("reading places"), |free| free.is_empty()).expect("reading places");
-        Self(free.pop().flatten())
+        let waited = given.wait_timeout_while(free.lock().expect("reading places"), turn, |free| free.is_empty());
+        waited.expect("reading places").0.pop().map(Self)
     }
 }
 
@@ -219,7 +222,7 @@ fn exchange(input: &mut ChildStdin, output: &mut BufReader<ChildStdout>, questio
 }
 
 fn ask(question: &Question) -> Result<Vec<Part>, Why> {
-    let mut place = Place::take();
+    let mut place = Place::take(question.limits.turn).ok_or(Why::Unavailable)?;
     if place.0.as_ref().is_some_and(|worker| worker.used.elapsed() > FRESH) {
         place.0 = None;
     }
@@ -260,6 +263,12 @@ fn ask(question: &Question) -> Result<Vec<Part>, Why> {
 /// What files that could not be read, or held nothing, gave: by their content. A file is not tried
 /// again by every search. A new version of Mercury is a new process and tries it again.
 static KNOWN: LazyLock<Mutex<HashMap<String, Option<Why>>>> = LazyLock::new(Mutex::default);
+
+/// Lets a file be read again that could not be read before, because a person asks for it.
+pub fn try_again(data: &[u8]) {
+    let content = crate::embed::sha256_hex(data);
+    KNOWN.lock().expect("read files").retain(|key, _| !key.starts_with(&content));
+}
 
 fn read(kind: &[&str], data: &[u8], most: usize, limits: Limits) -> Result<Vec<Part>, Why> {
     let key = format!("{}:{}:{limits:?}", crate::embed::sha256_hex(data), kind.join(" "));

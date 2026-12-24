@@ -38,6 +38,42 @@ fn a_reading_that_takes_too_long_is_ended_and_no_more_than_two_run_at_once() {
 }
 
 #[test]
+fn a_file_waits_for_its_turn_no_longer_than_it_may_and_is_read_later() {
+    let slow = Limits { time: Duration::from_secs(4), ..Limits::default() };
+    let readers: Vec<_> = (0..2)
+        .map(|number| {
+            let mut file = outside::takes_forever();
+            file.extend(vec![b'\n'; number + 100]);
+            std::thread::spawn(move || pdf(&file, slow))
+        })
+        .collect();
+    std::thread::sleep(Duration::from_secs(1));
+    let (began, file) = (Instant::now(), outside::says("no hurry"));
+    let hurried = Limits { turn: Duration::from_millis(200), ..Limits::default() };
+    assert_eq!(pdf(&file, hurried), Err(Why::Unavailable));
+    assert!(began.elapsed() < Duration::from_secs(2), "{:?}", began.elapsed());
+    for reader in readers {
+        assert_eq!(reader.join().unwrap(), Err(Why::Slow));
+    }
+    assert_eq!(pdf(&file, hurried).unwrap().trim(), "no hurry");
+}
+
+#[test]
+fn a_file_is_tried_again_when_a_person_asks_for_it() {
+    let file = outside::takes_forever();
+    let short = Limits { time: Duration::from_millis(500), ..Limits::default() };
+    let took = || {
+        let began = Instant::now();
+        assert_eq!(pdf(&file, short), Err(Why::Slow));
+        began.elapsed()
+    };
+    assert!(took() >= Duration::from_millis(500));
+    assert!(took() < Duration::from_millis(400), "it is not tried by every search");
+    reading::try_again(&file);
+    assert!(took() >= Duration::from_millis(500));
+}
+
+#[test]
 fn memory_is_bounded_and_the_next_file_is_read() {
     let small = Limits { memory: 64 << 20, ..Limits::default() };
     assert_eq!(pdf(&outside::unpacks_to(200), small), Err(Why::TooLarge));

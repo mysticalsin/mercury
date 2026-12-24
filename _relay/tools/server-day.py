@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """server-day.py <program> <interface folder> [hours] [pause in seconds]
+server-day.py check <folder of a day that was kept with KEEP=1>      only the checks at the end, once more
 
 Two made-up people use one Mercury server for a day, and one of their Macs is off for half of it.
 The program is started the way a host starts it and spoken to only through its own addresses.
@@ -18,13 +19,14 @@ the schedule ran every hour; the agent finished while nobody was there; memory d
 Needs a model on 127.0.0.1:1234 (_relay/tools/scripted_model.py). Everything lies in a temporary folder."""
 import datetime, http.client, json, os, random, secrets, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, threading, time
 
-PROGRAM, PAGES = sys.argv[1:3]
-HOURS, PAUSE = float((sys.argv[3:] + ["10"])[0]), float((sys.argv[4:] + ["90"])[0])
+KEPT = json.load(open(sys.argv[2] + "/day.json")) if sys.argv[1] == "check" else None
+PROGRAM, PAGES = (KEPT["program"], KEPT["pages"]) if KEPT else sys.argv[1:3]
+HOURS, PAUSE = KEPT["hours"] if KEPT else float((sys.argv[3:] + ["10"])[0]), float((sys.argv[4:] + ["90"])[0])
 LENGTH = HOURS * 3600
 WORDS = "ferry harbor budget contract Northwind kiln glaze invoice deadline Friday review draft offer supplier garden launch plan risk travel hotel team lead quarter target report figure".split()
 MODEL = "LM Studio · scripted-test"
-folder = tempfile.mkdtemp(prefix="mercury-day-")
-faults, ledger, sizes, down, lock = [], [], [], [], threading.Lock()
+folder = sys.argv[2] if KEPT else tempfile.mkdtemp(prefix="mercury-day-")
+faults, ledger, sizes, down, people, running, lock = [], [], [], [], [], [], threading.Lock()
 over = threading.Event()
 
 
@@ -32,10 +34,11 @@ def say(*words): print(datetime.datetime.now().strftime("%H:%M:%S"), *words, flu
 
 
 class Server:
-    def __init__(self, name, key=None):
+    def __init__(self, name, key=None, port=None):
         self.data, self.log = f"{folder}/{name}/data", f"{folder}/{name}/log"
-        os.makedirs(self.data, 0o700)
-        with socket.create_server(("127.0.0.1", 0)) as free: self.port = free.getsockname()[1]
+        os.makedirs(self.data, 0o700, exist_ok=True)
+        # Below the ports the system hands out by itself, or another program has it while this server is away.
+        self.port = port or next(n for n in random.sample(range(20000, 32000), 99) if socket.socket().connect_ex(("127.0.0.1", n)))
         self.at = f"http://localhost:{self.port}"
         self.env = {"PATH": os.environ["PATH"], "HOME": f"{folder}/{name}", "MERCURY_SECRET_KEY": key or secrets.token_hex(32), "MERCURY_KEYCHAIN": "off",
                     "MERCURY_STATE_DIR": f"{folder}/{name}/state", "HOVER_DATA_DIR": f"{folder}/{name}/hover", "MERCURY_PUBLIC_URL": self.at, "MERCURY_INSIDE": "http://127.0.0.1:1234"}
@@ -143,7 +146,7 @@ def rows(data):
     table = next(t for (t,) in base.execute("SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE '%kind%' AND sql LIKE '%owner%' AND sql LIKE '%scope%'"))
     columns = [c[1] for c in base.execute(f"PRAGMA table_info({table})")]
     body = next(c for c in columns if c in ("data", "body", "value"))
-    return {row[0]: {**json.loads(row[1]), "kind": row[2], "owner": row[3]} for row in base.execute(f"SELECT id, {body}, kind, owner FROM {table}")}
+    return {row[0]: {**json.loads(row[1]), "kind": row[2], "owner": row[3], "created": row[4]} for row in base.execute(f"SELECT id, {body}, kind, owner, created FROM {table}")}
 
 
 def missing(server, persons):
@@ -159,7 +162,7 @@ def missing(server, persons):
     return gone, here
 
 
-def restart(why, how):
+def restart(server, why, how):
     began = time.time()
     down.append((began, began + 60))
     server.stop(how)
@@ -168,13 +171,25 @@ def restart(why, how):
     say(why, f"away for {time.time() - began:.1f} s")
 
 
-try:
+def the_day_again():
+    """The server and the people of a day that was kept."""
+    ledger.extend(KEPT["ledger"]); faults.extend(KEPT["faults"]); sizes.extend(KEPT["sizes"]); down.extend(KEPT["down"])
+    server = Server("company", KEPT["key"], KEPT["port"]).start()
+    for kept in KEPT["people"]:
+        people.append(Person(server, kept["name"]))
+        vars(people[-1]).update(kept)
+    return server, people, KEPT["began"], KEPT["hourly"], KEPT["long_run"]
+
+
+def the_day():
     server = Server("company").start()
+    running.append(server)
     link = None
     while not link:
         time.sleep(.1)
         link = next((w.strip('",}') for w in open(server.log).read().replace('"', " ").split() if "/join#" in w), None)
-    ana, ben = people = [Person(server, "Ana"), Person(server, "Ben")]
+    people.extend(Person(server, name) for name in ("Ana", "Ben"))
+    ana, ben = people
     ana.join(link)
     ana.workspace = ben.workspace = ana.ask("/api/workspaces", {"name": "Studio"})["id"]
     ana.act("people.invite", {"address": ben.address})
@@ -218,24 +233,37 @@ try:
             say("Ben closes his window while an agent writes for two minutes; nobody is there")
         elif what == "ben back":
             ben.here.set(); say("Ben is back")
-        elif what == "deploy": restart("a new version was deployed;", signal.SIGTERM)
-        elif what == "crash": restart("the machine died;", signal.SIGKILL)
+        elif what == "deploy": restart(server, "a new version was deployed;", signal.SIGTERM)
+        elif what == "crash": restart(server, "the machine died;", signal.SIGKILL)
         elif what == "ana back":
             if ana.asked != asked_away: faults.append("Ana's Mac asked something while it was off")
             ana.here.set(); say("Ana opens her Mac again, with the sign-in of this morning")
     over.set()
     time.sleep(4)
 
+    # Everything the checks need, so that a mistake in them does not cost the day.
+    with open(folder + "/day.json", "w") as kept:
+        json.dump({"program": PROGRAM, "pages": PAGES, "hours": HOURS, "began": began, "port": server.port, "key": server.env["MERCURY_SECRET_KEY"], "hourly": hourly["id"],
+                   "long_run": (long_run or {}).get("id"), "people": [{k: v for k, v in vars(p).items() if k in ("name", "mark", "password", "never", "cookie", "workspace", "asked")} for p in people],
+                   "ledger": ledger, "faults": faults, "sizes": sizes, "down": down}, kept)
+    return server, people, began, hourly["id"], (long_run or {}).get("id")
+
+
+try:
+    server, people, began, hourly, long_run = the_day_again() if KEPT else the_day()
+    running.append(server)
+    ana, ben = people
+    at = lambda share: began + LENGTH * share
     say("the day is over; checking")
     for person in people: person.here.set()
     gone, here = missing(server, people)
-    runs = sorted((e for e in here.values() if e["kind"] == "job" and e.get("schedule") == hourly["id"]), key=lambda e: e["created"])
+    runs = sorted((e for e in here.values() if e["kind"] == "job" and e.get("schedule") == hourly), key=lambda e: e["created"])
     first = int(began // 3600 + 1) * 3600
     due = [t for t in range(first, int(time.time()), 3600) if t < time.time() - 90]
     late = [min((abs(run["created"] / 1000 - t) for run in runs), default=1e9) for t in due]
     if any(l > 150 for l in late): faults.append(f"the hourly schedule missed {sum(l > 150 for l in late)} of {len(due)} hours")
     if any(run["status"] != "completed" for run in runs): faults.append("runs of the schedule that did not end well: " + ", ".join(run["status"] for run in runs if run["status"] != "completed"))
-    alone = here.get(long_run["id"], {}) if long_run else {}
+    alone = here.get(long_run, {})
     if alone.get("status") != "completed": faults.append(f"the run nobody watched ended as {alone.get('status')}")
     unfinished = [e for e in here.values() if e["kind"] == "job" and e.get("status") not in ("completed",)]
     seen_by_ana = {e["id"] for e in ana.ask(f"/api/w/{ana.workspace}")["entries"]}
@@ -243,12 +271,16 @@ try:
     if shared_away and shared_away[-1] not in seen_by_ana and here.get(shared_away[-1], {}).get("created", 0) > (time.time() - 3600) * 1000: faults.append("Ana does not see what Ben wrote to the desk while she was away")
 
     ana.ask("/api/door/confirm", {"password": ana.password}, sure=False)
-    key = ana.ask("/api/admin/backup/key", {})
+    # A server shows this key once. A second round of checks takes it from the file.
+    key = (KEPT or {}).get("backup_key") or (ana.ask("/api/admin/backup/key", {}) or {}).get("key", "")
+    day = json.load(open(folder + "/day.json"))
+    json.dump({**day, "backup_key": key}, open(folder + "/day.json", "w"))
     ana.ask("/api/admin/backup", {})
     checked = server.command("backup", "verify", "--data", server.data)
     newest = max((os.path.join(server.data, "backups", n) for n in os.listdir(server.data + "/backups") if n.endswith(".mercurybackup")), key=os.path.getmtime)
-    second = Server("restored")
-    second.command("restore", "--data", second.data, newest, MERCURY_BACKUP_KEY=(key or {}).get("key", ""))
+    second = Server("restored-" + secrets.token_hex(3))
+    running.append(second)
+    second.command("restore", "--data", second.data, newest, MERCURY_BACKUP_KEY=key)
     second.start()
     again = []
     for person in people:
@@ -277,7 +309,7 @@ try:
     second.stop(signal.SIGTERM)
 finally:
     over.set()
-    for one in (globals().get("server"), globals().get("second")):
-        if one and one.process.poll() is None: one.stop(signal.SIGTERM)
-    if not os.environ.get("KEEP"): shutil.rmtree(folder, ignore_errors=True)
+    for one in running:
+        if hasattr(one, "process") and one.process.poll() is None: one.stop(signal.SIGTERM)
+    if not os.environ.get("KEEP") and not KEPT: shutil.rmtree(folder, ignore_errors=True)
     else: print("kept:", folder)

@@ -162,7 +162,10 @@ async fn read_again(State(state): State<CrewState>, Path(wid): Path<String>, Bod
     let (file, data) = state.view(wid.clone(), move |ctx| brain::original(ctx, &asked)).await?;
     let reading = reader().await?;
     let (file, found) =
-        state.run(move |_| inspect(file.text("name"), &data, Purpose::Brain).map(|found| (file, found))).await?;
+        state.run(move |_| {
+            workspace_core::reading::try_again(&data);
+            inspect(file.text("name"), &data, Purpose::Brain).map(|found| (file, found))
+        }).await?;
     drop(reading);
     let saved = state.edit(wid, move |ctx| brain::reread(ctx, &p, &file, found)).await?;
     Ok(Json(public(saved.view())))
