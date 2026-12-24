@@ -4,13 +4,14 @@ services:
     name: mercury
     runtime: docker
     region: frankfurt
-    plan: starter
+    # Half a processor and 512 MB of memory. Render also knows it by its older name, starter.
+    plan: 0.5c-512mb
     # One copy: two would damage the database.
     numInstances: 1
     dockerfilePath: ./deploy/Dockerfile
     dockerContext: .
     # New code goes live only when somebody presses Deploy.
-    autoDeploy: false
+    autoDeployTrigger: 'off'
     healthCheckPath: /healthz
     disk:
       name: mercury-data

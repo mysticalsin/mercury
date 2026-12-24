@@ -59,7 +59,7 @@ fn every_host_file_names_its_header_keeps_one_copy_and_mounts_data() {
     }
     let render = read("deploy/render.yaml");
     for line in [
-        "region: frankfurt", "numInstances: 1", "autoDeploy: false", "healthCheckPath: /healthz",
+        "region: frankfurt", "numInstances: 1", "autoDeployTrigger: 'off'", "healthCheckPath: /healthz",
         "mountPath: /data", "sizeGB: 10", "generateValue: true", "value: cf-connecting-ip",
         "dockerfilePath: ./deploy/Dockerfile",
     ] {
