@@ -184,6 +184,7 @@ export function MindHomeView({
         title: question.slice(0, 90),
         body: [question, answer.text, sources.length ? `Sources:\n${sources.join("\n")}` : ""].filter(Boolean).join("\n\n"),
         folder: "Quick Notes",
+        tags: ["saved-answer"],
       });
       say(`Saved "${made.note.title}" in Quick Notes`);
       onRefresh();
@@ -343,15 +344,6 @@ export function MindHomeView({
 
   return (
     <div className="mind-workspace" data-testid="lb-mind-home">
-      <Briefs
-        briefs={(overview.saved_views ?? []).filter((v) => v.lens === "brief")}
-        threads={threads}
-        locked={new Set(overview.notes.filter((n) => n.locked).map((n) => n.id))}
-        includeEnterprise={includeEnterprise && Boolean(enterprise?.connected)}
-        onThreads={setThreads}
-        onRefresh={onRefresh}
-        say={say}
-      />
       {/* Focal Moment #1: Serene Personal Agent + Context Capture Stage */}
       <section className="mind-stage" aria-label="Ask your Mind">
         <div className="mind-stage-head">
@@ -781,6 +773,15 @@ export function MindHomeView({
 
       {/* Right Rail: Mind Pulse, Daily Brief & Sovereignty */}
       <aside className="mind-rail" aria-label="Daily brief and privacy">
+        <Briefs
+          briefs={(overview.saved_views ?? []).filter((v) => v.lens === "brief")}
+          threads={threads}
+          locked={new Set(overview.notes.filter((n) => n.locked).map((n) => n.id))}
+          includeEnterprise={includeEnterprise && Boolean(enterprise?.connected)}
+          onThreads={setThreads}
+          onRefresh={onRefresh}
+          say={say}
+        />
         <section className="panel-card" style={{ padding: 14, gap: 10 }}>
           <div className="pulse-grid">
             <button type="button" className="pulse-stat" onClick={() => onNavigate("notes")}>

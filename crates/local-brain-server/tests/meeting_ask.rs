@@ -82,6 +82,20 @@ async fn a_reminder_is_titled_by_what_to_do_and_the_canvas_lists_what_search_lis
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_saved_answer_is_no_source_for_its_own_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, vault) = serve(dir.path()).await;
+    let question = "What is the harbour fee?";
+    for (title, body, tags) in [("Harbour", "The harbour fee is 60 euros.", None), (question, "What is the harbour fee?\n\nThe harbour fee is 40 euros.", Some(vec!["saved-answer".to_string()]))] {
+        let edit = workspace_core::NoteEdit { title: Some(title.into()), body: Some(body.into()), tags, ..Default::default() };
+        vault.save_note(edit).unwrap();
+    }
+    let (_, answer) = ask(&base, json!({ "prompt": question })).await;
+    let cited: Vec<&str> = answer["reply"]["citations"].as_array().unwrap().iter().filter_map(|c| c["title"].as_str()).collect();
+    assert_eq!(cited, ["Harbour"], "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_conversation_about_one_meeting_stays_in_it() {
     let dir = tempfile::tempdir().unwrap();
     let (base, vault) = serve(dir.path()).await;

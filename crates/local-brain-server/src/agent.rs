@@ -489,6 +489,10 @@ fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, record
     let model = workspace_core::embed::installed();
     let mut sources = retrieval::notes(&outside, prompt);
     sources.extend(records);
+    // An answer that was saved as a note is no source for the question it answered, or asking
+    // again would read the old answer back instead of what has changed since.
+    let again: String = prompt.chars().take(90).collect();
+    sources.retain(|s| s.title != again.trim() || !s.labels.split(' ').any(|label| label == "saved-answer"));
     let hits = retrieval::rank(&sources, model.as_deref(), prompt, weights, false, 8);
     let all_notes = outside.load_notes();
     tool_calls.push(AgentToolTrace {
