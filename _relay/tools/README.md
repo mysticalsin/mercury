@@ -70,3 +70,30 @@ tools one after the other, `tools` names the tools it was offered, anything else
 
 `Mercury(port, token)` signs in with the start link's token. `ws()` reads the workspace, `act("job.send", {"thread": id,
 "prompt": "tools"})` runs an action, `wait(job)` waits for a run.
+
+## try.py and hand.mjs: use Mercury like a person, without a screen
+
+    python3 _relay/tools/try.py mine "$TMPDIR/one" 48900 target/debug/local-brain apps/desktop/dist
+    node _relay/tools/hand.mjs "$TMPDIR/one/window" "open:#notes" "click:New note" "type:Order the kiln" see shot:note
+    python3 _relay/tools/try.py stop "$TMPDIR/one"
+
+`try.py mine` is Mercury as on a person's own computer; `try.py company` is a server with Ana (owner), Ben (member) and Cem
+(another workspace) and a window each for Ana and Ben; `try.py ask` sends one request as one of them. `hand.mjs` works in the open
+window with a mouse and a keyboard, says what is on the screen, and prints every error of the page. Its first lines list the steps.
+Needs Google Chrome (it runs invisibly, with an empty profile) and Node 22 or newer.
+
+## look.mjs: every page at every size
+
+    node _relay/tools/look.mjs <port of the browser> "<address of Mercury>" <folder> 1280x860,390x844 _relay/tools/look-routes.txt
+
+Opens each page of `look-routes.txt`, takes a picture, and names words that are cut off, controls that lie over each other or are
+too small for a finger, and errors of the page.
+
+## server-load.py and server-day.py: a server at work
+
+    python3 _relay/tools/server-load.py <program> <pages> 25 120
+    python3 _relay/tools/server-day.py <program> <pages> 10
+
+`server-load.py`: 25 invented people at the same time; prints how long answers take, the processor and the memory.
+`server-day.py`: two people use one server for a day (10 hours) while one Mac is off for half of it; the server is updated, dies once,
+is backed up and restored into an empty folder, and everything it ever confirmed is looked for at the end. Needs `scripted_model.py`.
