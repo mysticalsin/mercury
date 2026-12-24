@@ -89,7 +89,7 @@ pub(super) fn bound_to(door: &Arc<Inner>, session: &str, response: Response) -> 
         }?;
         let session = watch.session.clone();
         let alive = door.run(move |door| door.accounts.alive(&session, door.now())).await;
-        alive.unwrap_or(false).then(|| (next, (body, watch, door)))
+        alive.unwrap_or(false).then_some((next, (body, watch, door)))
     });
     Response::from_parts(parts, Body::from_stream(kept))
 }
