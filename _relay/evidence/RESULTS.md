@@ -91,3 +91,21 @@ and a pretend model beside the server that repeats what it is asked. Everything 
 | Switching the second person off while their window is open | the window goes to the sign-in page, the old session gets 401 |
 
 Not tried: two computers, a full day, a real cloud model, a restore by the guide.
+
+## A Mac connects to a server (24 Dec 2026, 02:57 Toronto)
+
+The built Mac app of `b39420f` (a test copy with folders of its own) and the server program of the same commit, both on this Mac, with made-up people.
+
+| Step | What happened |
+| --- | --- |
+| A code is made on the server's page | 200, works once and for ten minutes |
+| The Mac connects with address and code | the company is listed with its address and person |
+| The same code a second time | "That code doesn't work. Make a new one on a device that is signed in." |
+| The server's list of devices | a new line "Mercury on a Mac" |
+| Disconnect | the Mac's list is empty, the server has one device fewer |
+
+Found and repaired: `localhost:47300` without `http://` was tried with a certificate and called offline.
+
+Not tried: the company's window itself by hand (it opens from the workspace switcher), a real address with a certificate, two computers.
+
+Older data: the server of the two-person trial and the Mac's test copy both opened what earlier versions had written.
