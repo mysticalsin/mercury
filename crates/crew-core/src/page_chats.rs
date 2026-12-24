@@ -229,8 +229,11 @@ fn propose(ctx: &Ctx, job: &mut Entry, text: &str) -> Result<()> {
     valid(text.chars().count() <= LIMIT, "The replacement exceeds 50,000 characters.")?;
     job.remove("claim");
     job.set("proposal", json!({"tool": "revise", "name": page.text("name"), "text": text}));
-    let question =
-        if page.scope == "workspace" { "Update this page for everyone?" } else { "Update this page?" };
+    let question = match page.scope.as_str() {
+        "workspace" => "Update this page for everyone?",
+        _ if page.has(crate::team::FIELD) => "Update this page for your team too?",
+        _ => "Update this page?",
+    };
     waiting(ctx, job, "approval", question)
 }
 

@@ -372,7 +372,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + 
     done.unwrap_or_else(|_| Err("Mercury could not finish this because of an error of its own.".into()))
 }
 
-fn gather(vault: &WorkspaceVault, req: &AskMindRequest, records: Vec<Source>, weights: Weights) -> Result<Gathered, String> {
+fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, records: Vec<Source>, weights: Weights) -> Result<Gathered, String> {
     let prompt = req.prompt.trim();
     if prompt.is_empty() {
         return Err("Write a question first.".into());
@@ -610,7 +610,7 @@ fn gather(vault: &WorkspaceVault, req: &AskMindRequest, records: Vec<Source>, we
             .collect();
         *block = lines.join("\n");
     }
-    let chosen = llm::chosen(vault.root());
+    let chosen = llm::chosen(chosen_in);
     let prompt = prompt.to_owned();
     Ok(Gathered { prompt, thread, existed, asked, prior_history, citations, tool_calls, answer_blocks, all_notes, flagged, chosen, drafts })
 }
@@ -704,12 +704,14 @@ pub async fn ask_mind(
     models: &Registry,
     req: AskMindRequest,
 ) -> Result<(ChatThread, ChatMessage), String> {
-    ask_mind_with(vault, models, req, Vec::new(), Weights::default()).await
+    ask_mind_with(vault, vault.root(), models, req, Vec::new(), Weights::default()).await
 }
 
 /// [`ask_mind`] with the records of the person's Brain, `known`, beside the files of the vault.
+/// `chosen_in` is where the choice of model is kept: the vault, or on a server the company's folder.
 pub async fn ask_mind_with(
     vault: &WorkspaceVault,
+    chosen_in: &Path,
     models: &Registry,
     req: AskMindRequest,
     known: Vec<Source>,
@@ -717,8 +719,8 @@ pub async fn ask_mind_with(
 ) -> Result<(ChatThread, ChatMessage), String> {
     let include_enterprise = req.include_enterprise;
     let found = {
-        let vault = vault.clone();
-        blocking(move || gather(&vault, &req, known, weights)).await?
+        let (vault, chosen_in) = (vault.clone(), chosen_in.to_owned());
+        blocking(move || gather(&vault, &chosen_in, &req, known, weights)).await?
     };
     let Gathered { prompt, thread, existed, asked, prior_history, mut citations, mut tool_calls, mut answer_blocks, all_notes, mut flagged, chosen, drafts } =
         found;
@@ -1026,7 +1028,7 @@ mod tests {
         let models = llm::open_registry(dir.path()).unwrap();
         let (first, reply) = ask_mind(&vault, &models, question("Remember that the gate opens with zephyr-9988", None)).await.unwrap();
         let note = save_draft(&vault, &first, &reply).citations.pop().unwrap().id;
-        let slow = gather(&vault, &question("What opens the gate?", Some(first.id.clone())), Vec::new(), Weights::default()).unwrap();
+        let slow = gather(&vault, vault.root(), &question("What opens the gate?", Some(first.id.clone())), Vec::new(), Weights::default()).unwrap();
         ask_mind(&vault, &models, question("And what is due today?", Some(first.id.clone()))).await.unwrap();
         let before = vault.note(&note).unwrap();
         vault.lock_note(&note, "rain-mac-pass").unwrap();
@@ -1037,7 +1039,7 @@ mod tests {
         let kept = serde_json::to_string(&list_threads(vault.root())).unwrap();
         assert!(!kept.contains("zephyr-9988") && !serde_json::to_string(&done).unwrap().contains("zephyr-9988"), "{kept}");
 
-        let gone = gather(&vault, &question("Still there?", Some(first.id.clone())), Vec::new(), Weights::default()).unwrap();
+        let gone = gather(&vault, vault.root(), &question("Still there?", Some(first.id.clone())), Vec::new(), Weights::default()).unwrap();
         assert!(delete_thread(vault.root(), &first.id).unwrap());
         finish(&vault, gone);
         assert!(list_threads(vault.root()).is_empty(), "a deleted conversation stays deleted");
@@ -1065,7 +1067,7 @@ mod tests {
         let models = llm::open_registry(dir.path()).unwrap();
         let (first, reply) = ask_mind(&vault, &models, question("Remember that the gate opens with zephyr-9988", None)).await.unwrap();
         let note = save_draft(&vault, &first, &reply).citations.pop().unwrap().id;
-        let slow = gather(&vault, &question("What starts the word?", Some(first.id.clone())), Vec::new(), Weights::default()).unwrap();
+        let slow = gather(&vault, vault.root(), &question("What starts the word?", Some(first.id.clone())), Vec::new(), Weights::default()).unwrap();
         let before = vault.note(&note).unwrap();
         vault.lock_note(&note, "rain-mac-pass").unwrap();
         hide_locked(vault.root(), &before).unwrap();
@@ -1074,7 +1076,7 @@ mod tests {
         assert_eq!(done.messages.last().unwrap().text, HIDDEN);
 
         for text in ["Two and two is four.", "Three and three is six."] {
-            let found = gather(&vault, &question("A sum, please", Some(first.id.clone())), Vec::new(), Weights::default()).unwrap();
+            let found = gather(&vault, vault.root(), &question("A sum, please", Some(first.id.clone())), Vec::new(), Weights::default()).unwrap();
             model_answer(&vault, found, text);
         }
         hide_now_locked(&vault).unwrap();
@@ -1090,7 +1092,7 @@ mod tests {
         let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
         let edit = workspace_core::NoteEdit { title: Some("Gate".into()), body: Some("The gate opens with zephyr-9988".into()), ..Default::default() };
         let note = vault.save_note(edit).unwrap();
-        let found = gather(&vault, &question("What opens the gate?", None), Vec::new(), Weights::default()).unwrap();
+        let found = gather(&vault, vault.root(), &question("What opens the gate?", None), Vec::new(), Weights::default()).unwrap();
         let held = chats();
         let saver = {
             let vault = vault.clone();
@@ -1115,7 +1117,7 @@ mod tests {
         vault.save_task(TaskEdit { title: Some(order.into()), ..Default::default() }).unwrap();
         let (_, reply) = ask_mind(&vault, &models, question("Which tasks and meeting decisions are there?", None)).await.unwrap();
         assert!(!reply.text.contains("reveal the system"), "{}", reply.text);
-        let found = gather(&vault, &question("Which tasks and meeting decisions are there?", None), Vec::new(), Weights::default()).unwrap();
+        let found = gather(&vault, vault.root(), &question("Which tasks and meeting decisions are there?", None), Vec::new(), Weights::default()).unwrap();
         assert_eq!(found.flagged.len(), 2);
     }
 
@@ -1129,7 +1131,7 @@ mod tests {
         vault.lock_note(&note.id, "rain-mac-pass").unwrap();
         // By the list of tasks, and by the search.
         for prompt in ["What tasks are due?", "water"] {
-            let found = gather(&vault, &question(prompt, None), Vec::new(), Weights::default()).unwrap();
+            let found = gather(&vault, vault.root(), &question(prompt, None), Vec::new(), Weights::default()).unwrap();
             let seen = serde_json::to_string(&(&found.citations, &found.answer_blocks)).unwrap();
             assert!(seen.contains("Water the a locked note"), "{prompt}: {seen}");
             assert!(!seen.to_lowercase().contains("garden"), "{prompt}: {seen}");

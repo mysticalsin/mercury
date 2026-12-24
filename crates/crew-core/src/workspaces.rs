@@ -12,7 +12,7 @@ use crate::error::{Error, Result, allow, require, stale, valid};
 use crate::fields::{Edit, Line, List, Text, parse};
 use crate::module::{Action, Module};
 use crate::store::{Config, Ctx, now, uid};
-use crate::{agents, folders, handover, imports, jobs, outside, room_tasks, sites, updates};
+use crate::{agents, folders, handover, imports, jobs, outside, room_tasks, sites, team, updates};
 
 static ADDRESS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[^\s@]{1,80}@[^\s@.]{1,80}(?:\.[^\s@.]{1,50})+$").expect("address"));
@@ -354,6 +354,7 @@ fn save_group(ctx: &Ctx, p: Group) -> Result<Value> {
         return Ok(ctx.create("group", data, "workspace")?.view());
     };
     let mut group = ctx.at(&id, "group", p.version)?;
+    team::regroup(ctx, &id, Some(&people))?;
     group.update(data);
     ctx.save(&mut group)?;
     Ok(group.view())
@@ -361,7 +362,9 @@ fn save_group(ctx: &Ctx, p: Group) -> Result<Value> {
 
 fn delete_group(ctx: &Ctx, p: Edit) -> Result<()> {
     allow(ctx.admin)?;
-    ctx.delete(&ctx.at(&p.id, "group", p.version.0)?)
+    let group = ctx.at(&p.id, "group", p.version.0)?;
+    team::regroup(ctx, &group.id, None)?;
+    ctx.delete(&group)
 }
 
 #[derive(Debug, Deserialize)]
@@ -437,6 +440,7 @@ pub static MODULE: Module = Module {
         Action { name: "people.remove", run: |c, v| done(handover::remove(c, parse(v)?)) },
         Action { name: "group.save", run: |c, v| save_group(c, parse(v)?) },
         Action { name: "group.delete", run: |c, v| done(delete_group(c, parse(v)?)) },
+        Action { name: "team.share", run: |c, v| team::share(c, parse(v)?) },
     ],
     ..Module::NONE
 };

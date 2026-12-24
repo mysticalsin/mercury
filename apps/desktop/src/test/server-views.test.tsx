@@ -44,6 +44,13 @@ it("offers no folder, no apps of a computer and no assistants on a server", () =
   expect(asked.filter((path) => /connectors$|connect\/status/.test(path))).toEqual([]);
 });
 
+it("shows the owner of a server the model chosen there, without asking about this computer", async () => {
+  learn({ server: { name: "Acme", owner: true }, capabilities: { desk: false } });
+  render(<ModelsView privacy={privacy} onToggleLock={vi.fn()} say={vi.fn()} />);
+  await vi.waitFor(() => expect(asked).toContain("/api/connect/llm"));
+  expect(asked).not.toContain("/api/connect/status");
+});
+
 it("leaves the models to the owner of the server", () => {
   learn(server);
   render(<ModelsView privacy={privacy} onToggleLock={vi.fn()} say={vi.fn()} />);

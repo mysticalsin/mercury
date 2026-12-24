@@ -30,16 +30,42 @@ impl Layout {
         Self { data: data.into(), database: database.into(), reader: Mutex::default(), open: Mutex::default() }
     }
 
-    fn account(&self, address: &str) -> rusqlite::Result<Option<String>> {
+    fn with_reader<T>(&self, read: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
         let mut reader = self.reader.lock().unwrap_or_else(|held| held.into_inner());
         if reader.is_none() {
             let db = Connection::open_with_flags(&self.database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             db.busy_timeout(Duration::from_secs(8))?;
             *reader = Some(db);
         }
-        let db = reader.as_ref().expect("just opened");
+        read(reader.as_ref().expect("just opened"))
+    }
+
+    fn account(&self, address: &str) -> rusqlite::Result<Option<String>> {
         let sql = "SELECT instance FROM accounts WHERE address=?";
-        db.query_row(sql, [address], |r| r.get(0)).optional()
+        self.with_reader(|db| db.query_row(sql, [address], |r| r.get(0)).optional())
+    }
+}
+
+impl Layout {
+    /// The people who may sign in and have a notes folder by now, each with that folder.
+    pub(super) fn kept(&self) -> Vec<(String, WorkspaceVault)> {
+        let folder = |account: &str| self.data.join("people").join(account).join("notes").is_dir();
+        let listed = self.listed().unwrap_or_else(|error| {
+            tracing::error!("people with notes: {error}");
+            Vec::new()
+        });
+        let kept = listed.into_iter().filter(|(_, account)| folder(account));
+        kept.filter_map(|(address, _)| self.notes(&address).map(|vault| (address, vault))).collect()
+    }
+
+    /// The address and account of everybody who is not switched off.
+    fn listed(&self) -> rusqlite::Result<Vec<(String, String)>> {
+        let sql = "SELECT a.address,a.instance FROM accounts a JOIN credentials c ON c.account=a.instance WHERE c.disabled=0";
+        self.with_reader(|db| {
+            let mut statement = db.prepare_cached(sql)?;
+            let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect()
+        })
     }
 }
 

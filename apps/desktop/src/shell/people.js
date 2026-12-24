@@ -30,7 +30,7 @@ export function workspaceSettings(){
     setting('Name','',admin?`<input value="${h(w.name)}" aria-label="Workspace name" data-focus="workspace-name" data-rename maxlength="80" required>`:ownersOnly(w.name))+
     setting('Company website',w.workspace.website||'No website yet',admin?open('Edit','site-url'):ownersOnly('')))+
     block('Teams',groups.length?groups.map(g=>setting(g.name,teamNames(g),admin?open('Manage','group',g.id):'')).join(''):
-      setting('No teams yet','Organize people into groups without changing access.'),'',admin?open('New team','group'):'')+
+      setting('No teams yet','A team can be chosen as who sees an agent, a room, a Brain item or a page.'),'',admin?open('New team','group'):'')+
     block('People',w.members.map(person).join(''),'',admin&&onServer()?button(icon('UserPlus',14)+' Invite','invite','','btn'):'')+
     (onServer()?'':block('',serverRow('Invite and join')))+
     (w.invitations.length?block('Invitations',w.invitations.map(i=>setting(i.address,invited(i),
@@ -177,7 +177,7 @@ on('group',id=>{
     changeMembers(form,id,chosen,previous,group.name)
   }
 })
-on('group-delete',id=>confirmAction('Delete team?','The group is removed. Members keep their workspace access.','Delete',()=>action('group.delete',rev(get(id))),true))
+on('group-delete',id=>confirmAction('Delete team?','What was shared with this team goes back to its owner alone, and work that relies on it stops. Members keep their workspace access.','Delete',()=>action('group.delete',rev(get(id))),true))
 on('delete-workspace',()=>{
   const w=s.ws
   const form=dialog('Delete workspace?',`<p>Everyone will lose access to ${h(w.name)}. This permanently deletes its conversations, files and settings.</p>

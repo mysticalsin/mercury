@@ -147,7 +147,7 @@ async fn api_ask_mind(State(st): App, Json(req): Json<AskMindRequest>) -> Respon
     let known = tokio::task::spawn_blocking(move || state.sources(None, &question)).await;
     let (known, weights) = known.unwrap_or_default();
     let answered = match st.opened().await {
-        Ok((vault, registry)) => ask_mind_with(&vault, &registry, req, known, weights).await,
+        Ok((vault, registry)) => ask_mind_with(&vault, &st.settings_root(&vault), &registry, req, known, weights).await,
         Err(error) => Err(error),
     };
     match answered {

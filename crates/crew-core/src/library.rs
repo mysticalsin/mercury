@@ -196,7 +196,7 @@ fn template(ctx: &Ctx, p: Template) -> Result<Entry> {
 }
 
 /// Whether a Brain source reads this file.
-fn is_source(ctx: &Ctx, artifact: &str) -> Result<bool> {
+pub(crate) fn is_source(ctx: &Ctx, artifact: &str) -> Result<bool> {
     let sql = "SELECT 1 FROM entries WHERE workspace=? AND kind='source' AND json_extract(data,'$.artifact')=?";
     exists(ctx.db, sql, params![ctx.wid, artifact])
 }
@@ -219,6 +219,14 @@ fn share(ctx: &Ctx, p: Sharing) -> Result<Entry> {
         return Ok(item);
     }
     item.scope = p.scope.name().into();
+    detach(ctx, &mut item)?;
+    ctx.save(&mut item)?;
+    Ok(item)
+}
+
+/// Cuts a page whose audience changes off from the private chats of its owner. It keeps where it
+/// came from without giving access to that conversation. The caller saves the page.
+pub(crate) fn detach(ctx: &Ctx, item: &mut Entry) -> Result<()> {
     item.set("sharingChanged", true);
     item.remove("lastEdit");
     for mut thread in ctx.all("thread")? {
@@ -227,9 +235,7 @@ fn share(ctx: &Ctx, p: Sharing) -> Result<Entry> {
             ctx.save(&mut thread)?;
         }
     }
-    // A page keeps where it came from without giving access to that private conversation.
-    ctx.save(&mut item)?;
-    Ok(item)
+    Ok(())
 }
 
 /// Ids of visible files whose name or text contains `query`.
@@ -353,7 +359,8 @@ fn delete(ctx: &Ctx, p: Edit) -> Result<()> {
 /// conversation, agent or run a shared page came from.
 fn present(ctx: &Ctx, items: &mut [Value]) -> Result<()> {
     for item in items.iter_mut().filter(|item| item["kind"] == "artifact") {
-        let foreign = item["owner"] != ctx.actor.as_str() && item["scope"] == "workspace";
+        let others = item["scope"] == "workspace" || item[crate::team::FIELD].is_string();
+        let foreign = item["owner"] != ctx.actor.as_str() && others;
         let Some(fields) = item.as_object_mut() else { continue };
         fields.shift_remove("text");
         if !foreign {

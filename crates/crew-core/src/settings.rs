@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use image::{ImageFormat, ImageReader};
 use regex::Regex;
@@ -311,12 +311,25 @@ pub(crate) fn own_zone<'a>(chosen: &'a Value, here: &'a Value) -> Option<&'a str
     chosen.as_str().filter(named).or_else(|| here.as_str().filter(named))
 }
 
-/// The day it is in the time zone this person chose. `None` when they left it to the computer.
-pub fn chosen_day(db: &Connection, address: &str) -> Result<Option<NaiveDate>> {
+fn zone_of(db: &Connection, address: &str) -> Result<Option<Tz>> {
     let prefs: String = db.query_row("SELECT prefs FROM accounts WHERE address=?", [address], |r| r.get(0))?;
     let prefs: Value = serde_json::from_str(&prefs)?;
-    let zone: Option<Tz> = own_zone(&prefs["zone"], &prefs["here"]).and_then(|zone| zone.parse().ok());
-    Ok(zone.map(|zone| chrono::Utc::now().with_timezone(&zone).date_naive()))
+    Ok(own_zone(&prefs["zone"], &prefs["here"]).and_then(|zone| zone.parse().ok()))
+}
+
+/// The day it is in the time zone this person chose. `None` when they left it to the computer.
+pub fn chosen_day(db: &Connection, address: &str) -> Result<Option<NaiveDate>> {
+    Ok(zone_of(db, address)?.map(|zone| chrono::Utc::now().with_timezone(&zone).date_naive()))
+}
+
+/// Both ends of a span of time, in the zone this person chose. `None` when they left it to the computer.
+pub fn chosen_span(
+    db: &Connection,
+    address: &str,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<Option<(DateTime<Tz>, DateTime<Tz>)>> {
+    Ok(zone_of(db, address)?.map(|zone| (from.with_timezone(&zone), to.with_timezone(&zone))))
 }
 
 pub fn member(ctx: &Ctx) -> Result<Map<String, Value>> {

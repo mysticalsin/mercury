@@ -67,6 +67,7 @@ pub struct Case {
     pub door: Door,
     later: Arc<AtomicI64>,
     http: Client,
+    serving: tokio::task::JoinHandle<()>,
 }
 
 #[derive(Default)]
@@ -103,6 +104,24 @@ impl Case {
         let base = format!("http://127.0.0.1:{port}");
         let public = if start.https { "https://mercury.example.invalid".to_string() } else { base.clone() };
         let later = Arc::new(AtomicI64::new(0));
+        Self::open(dir, listener, public, base, later, start)
+    }
+
+    /// The server stops and starts again on the same data and address, as after a restart. Browsers
+    /// made before it are of no more use.
+    pub async fn restart(self, start: Start) -> Self {
+        let Self { dir, public, base, door, later, serving, .. } = self;
+        serving.abort();
+        let _ = serving.await;
+        door.close().await;
+        let at = base.strip_prefix("http://").unwrap().to_string();
+        let listener = TcpListener::bind(at).await.unwrap();
+        Self::open(dir, listener, public, base, later, start)
+    }
+
+    fn open(dir: TempDir, listener: TcpListener, public: String, base: String, later: Arc<AtomicI64>, start: Start) -> Self {
+        let port = listener.local_addr().unwrap().port();
+        let ui = dir.path().join("ui");
         let clock = later.clone();
         let mut options = Options {
             rules: TABLE,
@@ -113,6 +132,7 @@ impl Case {
             clock: Arc::new(move || now() + clock.load(Ordering::Relaxed)),
             providers: start.providers.or_else(|| Some(Providers::new(|| Err("No models in this test.".into())))),
             apps: start.apps.clone(),
+            tick: Duration::from_millis(200),
             ..Options::default()
         };
         options.open_apps = start.open_apps.unwrap_or(options.open_apps);
@@ -123,11 +143,11 @@ impl Case {
         std::fs::create_dir_all(&data).unwrap();
         let door = Door::start(&data, &public, port, options).unwrap();
         let app = door.router().into_make_service_with_connect_info::<SocketAddr>();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         // With a limit, so that a server that stops answering fails the test instead of hanging it.
         let http = Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none());
         let http = http.timeout(Duration::from_secs(30)).build().unwrap();
-        Self { dir, public, base, door, later, http }
+        Self { dir, public, base, door, later, http, serving }
     }
 
     pub fn data(&self) -> PathBuf {

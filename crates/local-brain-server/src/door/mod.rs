@@ -7,6 +7,7 @@
 
 mod accounts;
 mod checks;
+mod clock;
 mod layout;
 mod members;
 pub mod rules;
@@ -99,6 +100,8 @@ pub struct Options {
     pub providers: Option<Arc<Providers>>,
     /// Everybody's connected apps. `None` keeps them beside the database.
     pub apps: Option<Arc<Hub>>,
+    /// How often the automations in people's notes are looked at. Shorter only in tests.
+    pub tick: Duration,
 }
 
 impl Default for Options {
@@ -113,6 +116,7 @@ impl Default for Options {
             clock: Arc::new(now),
             providers: None,
             apps: None,
+            tick: Duration::from_secs(20),
         }
     }
 }
@@ -203,6 +207,7 @@ impl Door {
         crew_core::computer::guard_port(port);
         let database = data.join("workspace.sqlite");
         let homes = Arc::new(Layout::new(data, &database));
+        let notes = homes.clone();
         let config = Config {
             models: RwLock::new(launch::models()),
             host: Host::Shared { homes },
@@ -255,6 +260,7 @@ impl Door {
                 door.end_apps(&mut off).await;
             }
         });
+        tokio::spawn(clock::run(Arc::downgrade(&inner), notes));
         tokio::spawn(async move { providers.refresh(&store.config).await });
         Ok(Self { inner, background })
     }

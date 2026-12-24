@@ -14,6 +14,7 @@ use crate::entry::clip;
 use crate::extract::{Details, TEXT_LIMIT};
 use crate::fields::{Edit, Id, Line, List, Text, Version, parse};
 use crate::library::{Audience, Share, check_audience};
+use crate::team;
 use crate::{Action, Ctx, Entry, Error, Module, Result, allow, brain_keeping, folders, now, recall, require, sites, stale, valid};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -371,7 +372,9 @@ fn enable(ctx: &Ctx, p: Switch) -> Result<Entry> {
 fn delete_source(ctx: &Ctx, source: &Entry) -> Result<()> {
     folders::forget(ctx, source)?;
     sites::forget_page(ctx, source)?;
-    ctx.delete(source)
+    ctx.delete(source)?;
+    // The document stays, for its owner alone.
+    team::withdraw(ctx, source.text("artifact"), source.text(team::FIELD))
 }
 
 fn remove(ctx: &Ctx, p: Edit) -> Result<()> {

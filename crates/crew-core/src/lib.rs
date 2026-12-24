@@ -105,6 +105,7 @@ pub mod statements;
 pub mod storage;
 pub mod store;
 mod tables;
+pub mod team;
 pub mod todos;
 pub mod tool_protocol;
 pub mod transcription;

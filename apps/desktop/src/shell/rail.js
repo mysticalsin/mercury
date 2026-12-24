@@ -309,7 +309,7 @@ on('permission',(id,el)=>{
   const options=[['Ask me first','Review writes one at a time.'],['Read only','Keep results in chat.'],['Just do it','Save new private items automatically.']]
   menu(el,(settings?'':`<small>How ${h(agent.name)} works</small>`)+options.map(([opt,desc])=>
     button(`<span class="fill">${opt}${settings?'':'<small>'+desc+'</small>'}</span>${opt===agent.permission?icon('Check',14):''}`,
-      'agent-permission',id+'|'+opt,'menu-item',disabled(opt==='Just do it' && agent.scope==='workspace'))).join(''),{width:settings?200:285})
+      'agent-permission',id+'|'+opt,'menu-item',disabled(opt==='Just do it' && (agent.scope==='workspace'||!!agent.sharedTeam)))).join(''),{width:settings?200:285})
 })
 on('agent-permission',key=>{
   const [id,permission]=key.split('|')

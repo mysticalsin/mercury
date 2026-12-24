@@ -23,7 +23,7 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
 
   const load = useCallback(async () => {
     try {
-      const next = await client.connectStatus();
+      const next = await (offered("assistants") ? client.connectStatus() : client.llmChoice());
       setStatus(next);
       setProvider(next.activeLlm.provider || "rust-local");
       if (next.activeLlm.endpoint) setEndpoint(next.activeLlm.endpoint);
