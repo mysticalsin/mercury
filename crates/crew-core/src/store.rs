@@ -26,7 +26,8 @@ pub fn uid() -> String {
 /// Pushed to open windows. Carries ids and text for the owner only.
 #[derive(Clone, Debug)]
 pub enum Event {
-    Revision { workspace: String },
+    /// `only` names a person when nobody else can see what changed.
+    Revision { workspace: String, only: Option<String> },
     /// Hover, which works outside every workspace, has something new for its owner.
     Hover { owner: String },
     /// Where the spoken conversation of its owner stands, as the windows show it. Never stored.
@@ -401,12 +402,12 @@ impl Store {
             let told = match stood {
                 _ if db.total_changes() == before => Vec::new(),
                 Some(stood) => stood.changed(db)?,
-                None => vec![String::new()],
+                None => vec![(String::new(), None)],
             };
             Ok((value, told))
         })?;
-        for workspace in told {
-            let _ = self.events.send(Event::Revision { workspace });
+        for (workspace, only) in told {
+            let _ = self.events.send(Event::Revision { workspace, only });
         }
         crate::brain_files::after_write(self);
         Ok(value)
@@ -445,6 +446,8 @@ impl Store {
 struct Stand {
     workspaces: HashMap<String, i64>,
     accounts: HashMap<String, i64>,
+    /// By workspace and address.
+    quiet: HashMap<(String, String), i64>,
 }
 
 impl Stand {
@@ -457,15 +460,20 @@ impl Stand {
         Ok(Self {
             workspaces: read("SELECT id,revision FROM workspaces")?,
             accounts: read("SELECT address,revision FROM accounts")?,
+            quiet: db
+                .prepare_cached("SELECT workspace,address,quiet FROM members")?
+                .query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?,
         })
     }
 
-    /// The workspaces whose windows have something new to read. An empty name means everybody, when a
-    /// workspace is gone. A write that moved no revision has nothing for any window.
-    fn changed(self, db: &Connection) -> Result<Vec<String>> {
+    /// The workspaces whose windows have something new to read, and for whom if not for all. An empty
+    /// name means everybody, when a workspace is gone. A write that moved no revision has nothing for
+    /// any window.
+    fn changed(self, db: &Connection) -> Result<Vec<(String, Option<String>)>> {
         let now = Self::of(db)?;
         if self.workspaces.keys().any(|id| !now.workspaces.contains_key(id)) {
-            return Ok(vec![String::new()]);
+            return Ok(vec![(String::new(), None)]);
         }
         let moved = |(id, revision): &(&String, &i64)| self.workspaces.get(*id) != Some(*revision);
         let mut told: BTreeSet<String> = now.workspaces.iter().filter(moved).map(|(id, _)| id.clone()).collect();
@@ -478,7 +486,10 @@ impl Stand {
                 }
             }
         }
-        Ok(told.into_iter().collect())
+        let quiet = now.quiet.into_iter().filter(|(member, count)| self.quiet.get(member).is_some_and(|before| before != count));
+        let quiet = quiet.map(|((workspace, person), _)| (workspace, Some(person))).filter(|(workspace, _)| !told.contains(workspace));
+        let quiet: Vec<_> = quiet.collect();
+        Ok(told.into_iter().map(|workspace| (workspace, None)).chain(quiet).collect())
     }
 }
 
@@ -699,7 +710,7 @@ impl<'a> Ctx<'a> {
     pub fn new(db: &'a Connection, workspace: &str, actor: &str, config: &'a Arc<Config>) -> Result<Self> {
         let row = db
             .prepare_cached(
-                "SELECT w.name,w.revision,w.options,m.role,m.prefs FROM workspaces w \
+                "SELECT w.name,w.revision+m.quiet,w.options,m.role,m.prefs FROM workspaces w \
                  JOIN members m ON m.workspace=w.id WHERE w.id=? AND m.address=?",
             )?
             .query_row(params![workspace, actor], |r| {
@@ -741,6 +752,18 @@ impl<'a> Ctx<'a> {
 
     pub fn touch(&self) -> Result<()> {
         self.db.prepare_cached("UPDATE workspaces SET revision=revision+1 WHERE id=?")?.execute([&self.wid])?;
+        Ok(())
+    }
+
+    /// Tells the windows that may show one of these items that it changed. A private item is shown to
+    /// its owner only, so the others have nothing to load. An agent's name shows wherever it works.
+    fn touch_for(&self, items: &[&Entry]) -> Result<()> {
+        let private = |item: &&Entry| item.scope == "private" && !item.has(crate::team::FIELD) && item.kind != "room" && item.kind != "agent";
+        if !items.iter().all(private) {
+            return self.touch();
+        }
+        let quietly = "UPDATE members SET quiet=quiet+1 WHERE workspace=? AND address=?";
+        self.db.prepare_cached(quietly)?.execute([&self.wid, &items[0].owner])?;
         Ok(())
     }
 
@@ -854,8 +877,9 @@ impl<'a> Ctx<'a> {
         self.db.prepare_cached("INSERT INTO entries VALUES (?,?,?,?,?,?,?,?,1)")?.execute(params![
             id, self.wid, kind, self.actor, scope, serde_json::to_string(&data)?, at, at
         ])?;
-        self.touch()?;
-        self.find(&id)
+        let made = self.find(&id)?;
+        self.touch_for(&[&made])?;
+        Ok(made)
     }
 
     /// Caller checks operation-specific permission first. 409 when `entry` is out of date.
@@ -874,7 +898,7 @@ impl<'a> Ctx<'a> {
         self.db
             .prepare_cached("UPDATE entries SET data=?,scope=?,updated=?,version=version+1 WHERE workspace=? AND id=?")?
             .execute(params![serde_json::to_string(&entry.data)?, entry.scope, at, self.wid, entry.id])?;
-        self.touch()?;
+        self.touch_for(&[&stored, entry])?;
         entry.updated = at;
         entry.version += 1;
         Ok(())
@@ -898,6 +922,6 @@ impl<'a> Ctx<'a> {
         let stored = self.at(&entry.id, &entry.kind, entry.version)?;
         self.keeps_team_item(&stored)?;
         self.db.prepare_cached("DELETE FROM entries WHERE workspace=? AND id=?")?.execute(params![self.wid, entry.id])?;
-        self.touch()
+        self.touch_for(&[&stored])
     }
 }

@@ -41,7 +41,8 @@ async fn frame(state: &CrewState, event: Event) -> Reply<Option<Frame>> {
         }
         Event::Talk { owner, state: shown } => Ok((owner == state.actor).then(|| Frame::default().event("talk").data(shown))),
         Event::Hover { owner } => Ok((owner == state.actor).then(|| Frame::default().event("hover").data("{}"))),
-        Event::Revision { workspace } => {
+        Event::Revision { only: Some(person), .. } if person != state.actor => Ok(None),
+        Event::Revision { workspace, .. } => {
             let frame = revision(&workspace);
             let known = state.read(move |db, s| {
                 let member = "SELECT 1 FROM members WHERE workspace=? AND address=?";
@@ -66,7 +67,7 @@ async fn events(State(state): State<CrewState>) -> Reply<Sse<impl Stream<Item = 
                 () = state.closing.cancelled() => return None,
                 event = feed.recv() => match event {
                     Ok(event) => event,
-                    Err(RecvError::Lagged(_)) => Event::Revision { workspace: String::new() },
+                    Err(RecvError::Lagged(_)) => Event::Revision { workspace: String::new(), only: None },
                     Err(RecvError::Closed) => return None,
                 },
                 () = sleep(HEARTBEAT) => {

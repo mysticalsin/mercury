@@ -29,6 +29,7 @@ pub static MODULE: Module = Module {
         ("sign_in_proofs", include_str!("../migrations/sign_in_proofs.sql")),
         ("sign_in_copies", include_str!("../migrations/sign_in_copies.sql")),
         ("keys_ended", include_str!("../migrations/keys_ended.sql")),
+        ("quiet", include_str!("../migrations/quiet.sql")),
     ],
     ..Module::NONE
 };

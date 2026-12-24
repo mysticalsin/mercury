@@ -56,9 +56,9 @@ async fn a_member_only_gets_their_own_deltas_and_workspaces() {
     assert_eq!(feed.next().await.unwrap(), ("revision".into(), json!({"workspace": ""})));
     let events = &me.state.store.events;
     events.send(delta(&wid, OTHER, "Somebody else's words")).unwrap();
-    events.send(Event::Revision { workspace: "not-mine".into() }).unwrap();
+    events.send(Event::Revision { workspace: "not-mine".into(), only: None }).unwrap();
     events.send(delta(&wid, OWNER, "Mine")).unwrap();
-    events.send(Event::Revision { workspace: wid.clone() }).unwrap();
+    events.send(Event::Revision { workspace: wid.clone(), only: None }).unwrap();
     let expected = json!({"workspace": wid, "job": "job-1", "thinking": false, "text": "Mine"});
     assert_eq!(feed.next().await.unwrap(), ("delta".into(), expected));
     assert_eq!(feed.next().await.unwrap(), ("revision".into(), json!({"workspace": wid})));
@@ -84,7 +84,7 @@ async fn the_stream_ends_with_the_session_and_with_the_server() {
     let mut feed = Feed::open(&peer).await;
     let end = json!({"current": me.local["id"], "mode": "other", "targets": [peer.local["id"]], "confirm": OWNER});
     me.post("/api/account/sign-out", end).await;
-    peer.state.store.events.send(Event::Revision { workspace: String::new() }).unwrap();
+    peer.state.store.events.send(Event::Revision { workspace: String::new(), only: None }).unwrap();
     assert_eq!(feed.next().await, None);
     let mut feed = Feed::open(&me).await;
     me.state.close();

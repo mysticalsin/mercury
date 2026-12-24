@@ -96,3 +96,43 @@ fn everything_a_person_sees_is_what_opens_for_them_one_by_one() {
         assert_eq!((seen.len(), seen), (count, opened), "{who}");
     }
 }
+
+/// A private change of one person gives the others nothing to load. Whatever they can see does.
+#[test]
+fn windows_are_told_only_of_changes_their_person_can_see() {
+    let (_dir, store, wid) = store();
+    let number = |who: &str| store.view(&wid, who, |c| Ok(c.revision)).unwrap();
+    let moved = |told: &str, change: &dyn Fn()| {
+        let before = [number(OWNER), number(OTHER)];
+        change();
+        let after = [number(OWNER), number(OTHER)];
+        assert!(after[0] > before[0], "{told}: the person who made it");
+        after[1] > before[1]
+    };
+    let make = |kind: &str, scope: &str| {
+        let data = json!({"title": "Plan", "members": [OWNER, OTHER], "people": [OWNER, OTHER]});
+        store.edit(&wid, OWNER, |c| c.create(kind, data, scope)).unwrap()
+    };
+    let change = |id: &str, with: &dyn Fn(&mut crew_core::Entry)| {
+        let saved = |c: &crew_core::store::Ctx| { let mut item = c.find(id)?; with(&mut item); c.save(&mut item) };
+        store.edit(&wid, OWNER, saved).unwrap();
+    };
+    let gone = |id: &str| store.edit(&wid, OWNER, |c| c.delete(&c.find(id)?)).unwrap();
+    let (note, shown, team) = (make("note", "private").id, make("note", "workspace").id, make("group", "workspace").id);
+    for (told, others, act) in [
+        ("made for oneself", false, &(|| drop(make("note", "private"))) as &dyn Fn()),
+        ("changed for oneself", false, &|| change(&note, &|n| { n.set("title", "Plan B"); })),
+        ("shared with all", true, &|| change(&note, &|n| n.scope = "workspace".into())),
+        ("changed for all", true, &|| change(&note, &|n| { n.set("title", "Plan C"); })),
+        ("taken back", true, &|| change(&note, &|n| n.scope = "private".into())),
+        ("shared with a team", true, &|| change(&note, &|n| { n.set("sharedTeam", team.as_str()); })),
+        ("changed for a team", true, &|| change(&note, &|n| { n.set("title", "Plan D"); })),
+        ("no longer for the team", true, &|| change(&note, &|n| { n.remove("sharedTeam"); })),
+        ("deleted for oneself", false, &|| gone(&note)),
+        ("deleted for all", true, &|| gone(&shown)),
+        ("a room", true, &|| drop(make("room", "private"))),
+        ("an agent, whose name shows in rooms", true, &|| drop(make("agent", "private"))),
+    ] {
+        assert_eq!(moved(told, act), others, "{told}");
+    }
+}

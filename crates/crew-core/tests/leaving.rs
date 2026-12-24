@@ -158,7 +158,7 @@ fn server() -> Crew {
 /// The workspaces the writes since the last look have named.
 fn named(feed: &mut tokio::sync::broadcast::Receiver<Event>) -> Vec<String> {
     let events = std::iter::from_fn(|| feed.try_recv().ok());
-    events.filter_map(|e| if let Event::Revision { workspace } = e { Some(workspace) } else { None }).collect()
+    events.filter_map(|e| if let Event::Revision { workspace, .. } = e { Some(workspace) } else { None }).collect()
 }
 
 #[test]

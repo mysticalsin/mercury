@@ -38,7 +38,7 @@ pub fn preview(db: &Connection, actor: &str) -> Result<Value> {
         })?;
     let spaces = db
         .prepare(
-            "SELECT w.id,w.name,w.revision,m.role,(SELECT COUNT(*) FROM members WHERE workspace=w.id) \
+            "SELECT w.id,w.name,w.revision+m.quiet,m.role,(SELECT COUNT(*) FROM members WHERE workspace=w.id) \
              FROM workspaces w JOIN members m ON m.workspace=w.id AND m.address=? ORDER BY w.id",
         )?
         .query_map([actor], |r| {
