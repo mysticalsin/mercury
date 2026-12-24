@@ -69,6 +69,7 @@ function restored({counts,deleted}){
   show(`<h1>Your backup is back</h1>
     <ul>${n(counts.people,'person','people')}${n(counts.notes,'note','notes')}${n(counts.chats,'chat','chats')}${n(counts.files,'file','files')}</ul>
     ${deleted?'<p>What was deleted after this backup was made stays deleted.</p>':''}
+    <p>Public pages and web addresses for schedules do not come back. Publish or make them again if you need them.</p>
     <p>The server is starting again. Sign in with your own password.</p>
     <p><a href="/sign-in">Sign in</a></p>`)
 }

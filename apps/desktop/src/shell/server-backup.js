@@ -32,7 +32,9 @@ export function serverBackup(){
   if(!report)return block('Backup','<p class="dialog-hint" role="status">Looking for backups…</p>')
   const {newest,checked,problem,keyShown}=report.backup
   const checkedNewest=checked&&newest&&checked.name===newest.name
+  const missing=[...new Set([...(newest?.missing||[]),...(checked?.missing||[])])]
   const rows=(problem?`<p role="alert" class="danger">${h(problem)}</p>`:'')+
+    (missing.length?`<div role="alert" class="danger"><p>Not in the backup:</p><ul>${missing.map(line=>`<li>${h(line)}</li>`).join('')}</ul></div>`:'')+
     setting('Last backup',newest?when(newest.made)+' · '+size(newest.size)+' · '+held(newest.counts):'None yet. The first one is made by itself in a moment.',
       button('Back up now','backup-now','','quiet'))+
     setting('Last check',!checked?'Not checked yet. A backup counts as good only after it was restored and counted.':
@@ -65,7 +67,7 @@ on('backup-refresh',()=>load())
 on('backup-now',()=>work('admin/backup','Backup made'))
 on('backup-check',()=>work('admin/backup/check','The backup was restored and counted'))
 on('backup-key',()=>showKey(false))
-on('backup-new-key',()=>confirmAction('Make a new backup key?','Backups from now on are locked with the new key. Older ones still need the old key. Make a new backup after this.','Make a new key',
+on('backup-new-key',()=>confirmAction('Make a new backup key?','Backups from now on are locked with the new key. Older ones still need the old key. A backup with the new key is made at once.','Make a new key',
   ()=>showKey(true)))
 on('backup-download',async()=>{
   // The sign-in is asked for before the download: a link could only fail.

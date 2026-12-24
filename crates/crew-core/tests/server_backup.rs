@@ -102,7 +102,7 @@ fn all_notes(data: &Path) -> Vec<String> {
 }
 
 fn file_of(data: &Path) -> (PathBuf, String) {
-    let key = server::show_key(data, FIRST, false).unwrap();
+    let key = server::show_key(data, FIRST, false, NOW).unwrap();
     let newest = server::newest(data).unwrap().unwrap();
     (server::file_of(data, &newest.name).unwrap(), key)
 }
@@ -291,10 +291,10 @@ fn the_nightly_backup_and_the_weekly_check_come_when_owed() {
 #[test]
 fn the_backup_key_is_shown_once_and_a_short_server_secret_is_refused() {
     let dir = filled();
-    let key = server::show_key(dir.path(), FIRST, false).unwrap();
+    let key = server::show_key(dir.path(), FIRST, false, NOW).unwrap();
     assert_eq!(key.replace('-', "").len(), 32);
-    assert!(refusal(server::show_key(dir.path(), FIRST, false)).contains("shown once"));
-    assert_ne!(server::show_key(dir.path(), FIRST, true).unwrap(), key);
+    assert!(refusal(server::show_key(dir.path(), FIRST, false, NOW)).contains("shown once"));
+    assert_ne!(server::show_key(dir.path(), FIRST, true, NOW).unwrap(), key);
     let state = fs::read_to_string(dir.path().join("backups/state.json")).unwrap();
     assert!(!state.contains(&key.replace('-', "")) && !state.contains(&key), "{state}");
     assert!(refusal(server::make(dir.path(), "too short", NOW)).contains("MERCURY_SECRET_KEY"));
@@ -338,6 +338,14 @@ fn an_update_that_fails_halfway_leaves_the_old_database_untouched_and_one_that_w
     store.take_back_update().unwrap();
     drop(store);
     assert_eq!(shape(data), before);
+    // The copy from before the update stays a file of its own, whatever is written from now on.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let live = fs::metadata(data.join("workspace.sqlite")).unwrap().ino();
+        let copies = fs::read_dir(data.join("workspace.sqlite.backups")).unwrap();
+        assert!(copies.flatten().all(|copy| copy.metadata().unwrap().ino() != live));
+    }
 }
 
 #[test]
@@ -348,4 +356,116 @@ fn an_older_program_refuses_a_newer_database() {
     drop(db);
     let error = Store::open(dir.path().join("workspace.sqlite"), Arc::new(Config::default())).err().unwrap();
     assert!(error.message.contains("newer version of Mercury"), "{}", error.message);
+}
+
+fn restore_newest(data: &Path) {
+    let (file, key) = file_of(data);
+    server::prepare(data, FIRST, &file, &key, NOW + 3 * DAY).unwrap();
+    assert!(server::apply(data).unwrap());
+}
+
+#[test]
+fn what_was_taken_back_before_the_backup_is_not_taken_away_again_by_a_restore() {
+    let dir = filled();
+    let data = dir.path();
+    let store = open(data);
+    let vault = notes_of(data, &store, OWNER);
+    let plans = vault.load_notes().into_iter().find(|n| n.body.contains("second office")).unwrap();
+    let joined = format!("INSERT INTO members(workspace,address,role) VALUES('w1','{PAT}','member')");
+    change(&store, &format!(
+        "INSERT INTO workspaces(id,name,created) VALUES('w1','Project',1); \
+         INSERT INTO members(workspace,address,role) VALUES('w1','{OWNER}','owner'); {joined}"
+    ));
+    accounts(&store).disable(PAT, NOW).unwrap();
+    change(&store, &format!("DELETE FROM members WHERE workspace='w1' AND address='{PAT}'"));
+    assert!(vault.delete_note(&plans.id).unwrap());
+    server::make(data, FIRST, NOW).unwrap();
+
+    accounts(&store).enable(PAT, NOW).unwrap();
+    change(&store, &joined);
+    let trashed = vault.list_trash().into_iter().find(|item| item.title == plans.title).unwrap();
+    vault.restore(&trashed.id).unwrap();
+    server::make(data, FIRST, NOW + DAY).unwrap();
+    store.release();
+    drop(store);
+
+    restore_newest(data);
+    let store = open(data);
+    assert_eq!(number(&store, "SELECT MAX(disabled) FROM credentials"), 0);
+    assert_eq!(number(&store, &format!("SELECT COUNT(*) FROM members WHERE address='{PAT}'")), 1);
+    assert!(all_notes(data).iter().any(|n| n.contains("second office")));
+}
+
+#[test]
+fn a_removal_from_one_workspace_leaves_the_persons_other_workspaces_theirs() {
+    let dir = filled();
+    let data = dir.path();
+    let store = open(data);
+    change(&store, &format!(
+        "INSERT INTO workspaces(id,name,created) VALUES('a','Theirs',1),('b','Own',1); \
+         INSERT INTO members(workspace,address,role) VALUES('a','{OWNER}','owner'),('a','{PAT}','member'), \
+         ('b','{PAT}','owner'),('b','{OWNER}','member')"
+    ));
+    server::make(data, FIRST, NOW).unwrap();
+    change(&store, &format!("DELETE FROM members WHERE workspace='a' AND address='{PAT}'"));
+    store.release();
+    drop(store);
+
+    restore_newest(data);
+    let store = open(data);
+    assert_eq!(number(&store, &format!("SELECT COUNT(*) FROM members WHERE workspace='a' AND address='{PAT}'")), 0);
+    assert_eq!(text(&store, &format!("SELECT role FROM members WHERE workspace='b' AND address='{PAT}'")), "owner");
+}
+
+#[test]
+fn a_public_page_and_a_web_address_do_not_come_back_from_a_backup() {
+    let dir = filled();
+    let data = dir.path();
+    let store = open(data);
+    change(&store, &format!(
+        "INSERT INTO public_pages VALUES('token','p1','w1','{OWNER}','Page','<p></p>',1,{NOW}); \
+         INSERT INTO outside_hooks VALUES('hook','s1','w1','{OWNER}','nonce',1)"
+    ));
+    server::make(data, FIRST, NOW).unwrap();
+    change(&store, "DELETE FROM public_pages; DELETE FROM outside_hooks");
+    store.release();
+    drop(store);
+
+    restore_newest(data);
+    let store = open(data);
+    assert_eq!(number(&store, "SELECT COUNT(*) FROM public_pages"), 0);
+    assert_eq!(number(&store, "SELECT COUNT(*) FROM outside_hooks"), 0);
+}
+
+#[test]
+fn a_new_backup_key_comes_with_a_backup_it_opens_and_older_ones_are_still_removed() {
+    let dir = filled();
+    let data = dir.path();
+    let first = server::make(data, FIRST, NOW).unwrap();
+    let key = server::show_key(data, FIRST, true, NOW + DAY).unwrap();
+    let newest = server::newest(data).unwrap().unwrap();
+    // The same server's name in both, so that the older one goes when its time is over.
+    assert_eq!(newest.name.split('-').nth(1), first.name.split('-').nth(1));
+    let file = server::file_of(data, &newest.name).unwrap();
+    server::prepare(data, FIRST, &file, &key, NOW + DAY).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn what_could_not_be_taken_is_said_without_the_names_of_somebodys_notes() {
+    let dir = filled();
+    let data = dir.path();
+    let store = open(data);
+    let pat = data.join("people").join(instance(&store, PAT)).join("notes");
+    std::os::unix::fs::symlink("/nowhere", pat.join("Private title.md")).unwrap();
+    let foreign = seal_under(SECOND, "somebody else's").unwrap();
+    change(&store, &format!("UPDATE server_settings SET value='{foreign}' WHERE key='outside_hooks'"));
+    server::make(data, FIRST, NOW).unwrap();
+    server::verify(data, FIRST, None, NOW).unwrap();
+    let status = server::status(data).unwrap();
+    for part in ["newest", "checked"] {
+        let said = status[part]["missing"].to_string();
+        assert!(said.contains(&format!("notes of {PAT}")) && said.contains("could not be opened"), "{part}: {said}");
+        assert!(!said.contains("Private title"), "{said}");
+    }
 }

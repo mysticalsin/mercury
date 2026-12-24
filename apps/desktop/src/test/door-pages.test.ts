@@ -163,6 +163,7 @@ it("offers a restore from a backup to the first owner of a new server, and says 
   expect(document.body).toHaveTextContent("3 people");
   expect(document.body).toHaveTextContent("12 notes");
   expect(document.body).toHaveTextContent("stays deleted");
+  expect(document.body).toHaveTextContent("Public pages and web addresses for schedules do not come back.");
   const [upload] = posted("door/restore");
   expect(upload.file).toBe(file);
   expect(upload.headers.get("X-Owner-Code")).toBe("owner-code");

@@ -132,7 +132,7 @@ async fn key(State(door): Door, request: Request) -> Answer {
     let done = door.run(move |door| {
         let (data, secret) = door.keeping()?;
         note_down(door, &person, "setting", "the backup key was asked for")?;
-        Ok(json!({"key": server::show_key(&data, &secret, again == [1])?}))
+        Ok(json!({"key": server::show_key(&data, &secret, again == [1], door.now())?}))
     });
     done.await.map(|value| Json(value).into_response()).map_err(said)
 }

@@ -177,6 +177,11 @@ fn count_line(counts: &server::Counts) -> String {
     )
 }
 
+/// What a backup could not take, under the line that says it was made or checked.
+fn missing_lines<'a>(missing: impl Iterator<Item = &'a str>) -> String {
+    missing.map(|line| format!("\nNot in the backup. {line}")).collect()
+}
+
 fn day(at: i64) -> String {
     chrono::DateTime::from_timestamp_millis(at).unwrap_or_default().format("%Y-%m-%d %H:%M UTC").to_string()
 }
@@ -185,7 +190,8 @@ fn backed_up(task: BackupTask) -> Result<String> {
     Ok(match task {
         BackupTask::Now(data) => {
             let made = server::make(&data.data, &secret()?, now())?;
-            format!("Made backups/{} ({} bytes). {}", made.name, made.size, count_line(&made.counts))
+            let missing = missing_lines(made.missing.iter().map(String::as_str));
+            format!("Made backups/{} ({} bytes). {}{missing}", made.name, made.size, count_line(&made.counts))
         }
         BackupTask::List(data) => {
             valid(data.data.is_dir(), "The data folder does not exist. Check --data.")?;
@@ -202,7 +208,11 @@ fn backed_up(task: BackupTask) -> Result<String> {
         }
         BackupTask::Verify(data) => {
             let counts = server::verify(&data.data, &secret()?, None, now())?;
-            format!("The newest backup was restored into an empty folder and opened. {}", count_line(&counts))
+            let status = server::status(&data.data)?;
+            let missing = status["checked"]["missing"].as_array().into_iter().flatten();
+            let missing = missing_lines(missing.filter_map(|line| line.as_str()));
+            let counts = count_line(&counts);
+            format!("The newest backup was restored into an empty folder and opened. {counts}{missing}")
         }
     })
 }
@@ -227,8 +237,8 @@ fn put_back(restore: Restore) -> Result<String> {
     let restored = server::prepare(&restore.data, &secret, &restore.file, &backup_key()?, now())?;
     server::apply(&restore.data)?;
     Ok(format!(
-        "Restored. {}. Left out because it was deleted since: {}.\nEverybody signs in again. What was there \
-         before is in before-restore/.",
+        "Restored. {}. Left out because it was deleted since: {}.\nEverybody signs in again. Public pages and web \
+         addresses for schedules do not come back. What was there before is in before-restore/.",
         count_line(&restored.counts),
         restored.deleted
     ))

@@ -268,6 +268,15 @@ it("shows the owner the last backup, its size and its last check, and the backup
   expect(posted("admin/backup/key")).toEqual([{ again: false }]);
 });
 
+it("names what the backup could not take", async () => {
+  const left = "Something in the notes of cy@example.com: It is a link to a place outside this list.";
+  answers["admin/status"] = overview({ newest: { ...newest, missing: [left] } });
+  await go("settings/profile");
+  await go("settings/server");
+  await waitFor(() => expect(sectionText()).toContain("Not in the backup:"));
+  expect(sectionText()).toContain(left);
+});
+
 it("says on the removal card that the person's own notes folder stays on the server", async () => {
   const none = { count: 0, names: [] };
   const keys = ["rooms", "agents", "pages", "schedules", "files", "other", "theirs"];

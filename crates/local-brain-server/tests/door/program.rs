@@ -146,7 +146,7 @@ fn the_console_makes_and_checks_a_backup_while_the_server_runs_and_restores_only
     assert!(worked && said.contains("restored into an empty folder"), "{said}");
     let (worked, said) = console(&["backup", "list"], data, "");
     assert!(worked && said.contains(".mercurybackup"), "{said}");
-    let key = crew_core::keep::server::show_key(data, SECRET, false).unwrap();
+    let key = crew_core::keep::server::show_key(data, SECRET, false, crew_core::now()).unwrap();
     let file = std::fs::read_dir(data.join("backups"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -232,6 +232,15 @@ fn the_script_that_proves_the_image_runs_its_two_people_against_the_program() {
         .args(["--url", &url, "--link", said["link"].as_str().unwrap()])
         .output()
         .unwrap();
+    // Without --url the link is read from the log, where a name stands before the line that holds it.
+    let read = "import runpy, sys; print(runpy.run_path(sys.argv[1])['owner_link'](sys.argv[2], sys.argv[3]))";
+    let found = Command::new("python3")
+        .args(["-I", "-c", read])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/check.py"))
+        .args([&format!("mercury-1  | {line}"), &url])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&found.stdout).trim(), said["link"].as_str().unwrap());
     drop(child.stdin.take());
     child.wait().unwrap();
     let printed = String::from_utf8_lossy(&output.stdout);

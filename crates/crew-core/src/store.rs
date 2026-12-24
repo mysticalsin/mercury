@@ -491,7 +491,8 @@ impl Updated {
         }
         let next = suffixed(&self.path, UPDATING);
         let _ = fs::remove_file(&next);
-        fs::hard_link(&self.old, &next).or_else(|_| fs::copy(&self.old, &next).map(drop)).map_err(failed)?;
+        // A copy, never a second name of the kept file, which would change with every write from now on.
+        fs::copy(&self.old, &next).map_err(failed)?;
         fs::rename(&next, &self.path).map_err(failed)
     }
 }
@@ -580,16 +581,21 @@ fn update(path: &Path) -> Result<Option<Updated>> {
     }
     let done = (|| -> Result<Updated> {
         let text = next.to_str().ok_or_else(|| failed(&"the folder name is not plain text"))?;
-        old.execute("VACUUM INTO ?", [text])?;
+        old.execute("VACUUM INTO ?", [text]).map_err(|why| not_kept(&why.into()))?;
         prepare_file(&next).map_err(|why| failed(&why))?;
         let new = Connection::open(&next)?;
         new.execute_batch("BEGIN IMMEDIATE")?;
-        scripts(&new, version).map_err(|why| failed(&why))?;
+        if let Err(why) = scripts(&new, version) {
+            drop(new);
+            // The copy from before the update is kept also when the update fails: the new file, rolled back.
+            backup::set_aside(path, &next).map_err(|why| not_kept(&why))?;
+            return Err(failed(&why));
+        }
         new.execute_batch("COMMIT")?;
         let sound: String = new.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
         require(sound == "ok", 500, "The updated copy of the workspace is damaged, so nothing was changed.")?;
         drop(new);
-        let kept = backup::set_aside(path).map_err(|why| not_kept(&why))?;
+        let kept = backup::set_aside(path, path).map_err(|why| not_kept(&why))?;
         fs::rename(&next, path).map_err(|why| failed(&why))?;
         Ok(Updated { path: path.into(), old: kept })
     })();

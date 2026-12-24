@@ -273,7 +273,7 @@ fn copy_from(source: &Connection, path: &Path, kind: Kind) -> Result<String> {
 
 /// Keeps the file as it is now under the name of a copy from before an update, without reading it.
 /// Only for a file that nothing writes to any more. Older copies beyond [`KEEP`] go.
-pub(crate) fn set_aside(path: &Path) -> Result<PathBuf> {
+pub(crate) fn set_aside(path: &Path, from: &Path) -> Result<PathBuf> {
     let to = folder(path);
     private_folder(&to).map_err(|error| not_made(&error))?;
     clear_cut_off(&to);
@@ -285,8 +285,8 @@ pub(crate) fn set_aside(path: &Path) -> Result<PathBuf> {
         std::thread::sleep(Duration::from_millis(1));
     };
     // A volume without hard links gets a copy.
-    fs::hard_link(path, &target)
-        .or_else(|_| fs::copy(path, &target).map(drop))
+    fs::hard_link(from, &target)
+        .or_else(|_| fs::copy(from, &target).map(drop))
         .map_err(|error| not_made(&error))?;
     for old in list(path).iter().filter(|c| c.kind == Kind::Upgrade.name()).skip(KEEP) {
         let _ = fs::remove_file(to.join(&old.file));

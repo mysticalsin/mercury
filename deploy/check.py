@@ -47,6 +47,12 @@ class Browser:
         return json.loads(text) if text[:1] in (b"{", b"[") else text.decode()
 
 
+def owner_link(log, url):
+    """The one-time link for this address in what the server printed. The line it first prints is
+    JSON, so the link ends where the characters of its code end."""
+    return re.search(re.escape(url) + r"/join#[A-Za-z0-9._-]+", log).group(0)
+
+
 def join(url, link, address, name):
     browser = Browser(url)
     code = link.split("/join#", 1)[1]
@@ -107,7 +113,7 @@ def image():
         run("up", "-d")
         wait(url)
         log = run("logs", "mercury", capture_output=True, text=True).stdout
-        link = re.search(r"https://localhost/join#\S+", log).group(0)
+        link = owner_link(log, url)
         workspace = two_people(url, link)
         run("restart", "mercury")
         wait(url)
