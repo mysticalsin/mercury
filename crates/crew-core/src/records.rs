@@ -689,13 +689,18 @@ fn alike(kind: &str, a: &str, b: &str) -> bool {
     x == y || kind == PERSON && (short(&x, &y) || short(&y, &x)) || close(a, b) && a.chars().count() >= 5
 }
 
-fn list(ctx: &Ctx) -> Result<Value> {
-    // Also what a server has not read yet, and what was written a moment ago.
+/// Also reads what a server has not read yet, and what was written a moment ago.
+pub(crate) fn fresh(ctx: &Ctx) -> Result<()> {
     for _ in 0..50 {
         if !sync(ctx.db, ctx.config, Some(&ctx.actor), 500)? {
             break;
         }
     }
+    Ok(())
+}
+
+fn list(ctx: &Ctx) -> Result<Value> {
+    fresh(ctx)?;
     let claims = visible(ctx)?;
     let records = grouped(&claims);
     let apart: HashSet<(String, String)> = ctx

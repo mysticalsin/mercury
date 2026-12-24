@@ -1,13 +1,31 @@
 import { Plus, Trash2 } from "lucide-react";
-import { type FormEvent, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { client, type TaskItem, type VaultOverview } from "../api/client";
 import { useKept } from "../kept";
 import { preview } from "../words";
+import type { Host } from "../Section";
+
+/** One line of the one list, as `tasks.list` answers it. */
+export interface OneTask {
+  key: string;
+  from: "task" | "note" | "meeting" | "todo";
+  title: string;
+  done: boolean;
+  status: string;
+  due: string;
+  owner: string;
+  source: string;
+  sourceTitle: string;
+  version: string;
+  /** A promise made to you: it ends with a follow up, not with a tick. */
+  fixed?: boolean;
+}
 
 interface TasksBoardProps {
   overview: VaultOverview;
   onRefresh: () => void;
   say: (msg: string) => void;
+  host?: Host;
 }
 
 const COLUMNS: { key: TaskItem["status"]; label: string }[] = [
@@ -18,7 +36,10 @@ const COLUMNS: { key: TaskItem["status"]; label: string }[] = [
 
 type TaskFilter = "all" | "urgent" | "orb" | "meeting";
 
-export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
+/** A date field reports years such as 0002 while a year is typed. An empty one takes the day away. */
+const wholeYear = (day: string) => day === "" || day >= "1970";
+
+export function TasksBoard({ overview, onRefresh, say, host }: TasksBoardProps) {
   const [title, setTitle] = useKept("task");
   const [priority, setPriority] = useState<TaskItem["priority"]>("medium");
   const [assignee, setAssignee] = useKept("task.assignee");
@@ -34,6 +55,31 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
       return true;
     });
   }, [overview.tasks, filter]);
+
+  // Checkboxes of notes, meeting actions and to-dos, read again whenever the folder was.
+  const [elsewhere, setElsewhere] = useState<OneTask[]>([]);
+  const [read, setRead] = useState(0);
+  useEffect(() => {
+    let current = true;
+    host?.tasks?.().then(
+      (all) => current && setElsewhere(all.filter((t) => t.from !== "task")),
+      (ex) => say(ex instanceof Error ? ex.message : "Could not read every task"),
+    );
+    return () => void (current = false);
+  }, [host, overview, read, say]);
+  const change = async (tk: OneTask, to: { status?: string; due?: string }) => {
+    try {
+      await host?.setTask?.({ key: tk.key, version: tk.version, ...to });
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not change the task");
+    }
+    setRead((n) => n + 1);
+    onRefresh();
+  };
+  const open = (tk: OneTask) => {
+    if (tk.from === "todo") host?.openTodo?.(tk.source);
+    else host?.go(`${tk.from === "note" ? "notes" : "meetings"}/open:${encodeURIComponent(tk.source)}`);
+  };
 
   const add = async (e: FormEvent) => {
     e.preventDefault();
@@ -84,14 +130,14 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
         <div>
           <h1>Tasks and reminders</h1>
           <p className="view-header-sub">
-            Your tasks, reminders, meeting actions and tasks added by automations. Each one is a
-            Markdown file in the Tasks folder.
+            Every task in one place: task files, checkboxes in your notes, meeting actions and
+            to-dos. A change is written where the task is.
           </p>
         </div>
         <div className="view-header-actions">
           <div className="seg-tabs" role="group" aria-label="Filter tasks">
             <button type="button" className={`seg-tab ${filter === "all" ? "active" : ""}`} aria-pressed={filter === "all"} onClick={() => setFilter("all")}>
-              All ({overview.tasks.length})
+              All ({overview.tasks.length + elsewhere.length})
             </button>
             <button type="button" className={`seg-tab ${filter === "urgent" ? "active" : ""}`} aria-pressed={filter === "urgent"} onClick={() => setFilter("urgent")}>
               High and urgent
@@ -161,13 +207,16 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
       <div className="kanban-grid">
         {COLUMNS.map((col) => {
           const items = visibleTasks.filter((t) => t.status === col.key);
+          const others = elsewhere.filter(
+            (t) => t.status === col.key && (filter === "all" || (filter === "meeting" && t.from === "meeting")),
+          );
           return (
             <section key={col.key} className="panel-card" aria-label={col.label}>
               <div className="panel-head">
                 <h2 className="panel-title">{col.label}</h2>
-                <span className="chip">{items.length}</span>
+                <span className="chip">{items.length + others.length}</span>
               </div>
-              {items.length === 0 ? (
+              {items.length + others.length === 0 ? (
                 <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
                   No tasks here.
                 </p>
@@ -221,6 +270,35 @@ export function TasksBoard({ overview, onRefresh, say }: TasksBoardProps) {
                     </li>
                     );
                   })}
+                  {others.map((tk) => (
+                    <li key={tk.key} className="item-row" style={{ flexDirection: "column", gap: 8 }}>
+                      <label style={{ display: "flex", gap: 8, alignItems: "baseline", fontWeight: 600, fontSize: 13.5 }}>
+                        {tk.fixed ? null : (
+                          <input
+                            type="checkbox"
+                            checked={tk.done}
+                            onChange={() => void change(tk, { status: tk.done ? "todo" : "done" })}
+                          />
+                        )}
+                        {tk.title}
+                      </label>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                        {/* Not controlled: each year on the way to the typed one must stay in the field. */}
+                        <input
+                          key={`${read}:${tk.version}:${tk.due}`}
+                          type="date"
+                          className="input"
+                          aria-label={`Due day: ${tk.title}`}
+                          defaultValue={tk.due}
+                          onChange={(e) => wholeYear(e.target.value) && void change(tk, { due: e.target.value })}
+                        />
+                        {tk.owner ? <span className="chip">{tk.owner}</span> : null}
+                        <button type="button" className="btn ghost sm" onClick={() => open(tk)}>
+                          {tk.sourceTitle}
+                        </button>
+                      </div>
+                    </li>
+                  ))}
                 </ul>
               )}
             </section>

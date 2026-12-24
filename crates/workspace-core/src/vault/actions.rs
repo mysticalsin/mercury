@@ -9,7 +9,7 @@ fn link(title: &str) -> String {
 }
 
 /// A task made by an earlier version has only the meeting's title, and the action as its own title.
-fn made_of(task: &TaskItem, meeting: &MeetingRecord, action: &str) -> bool {
+pub(super) fn made_of(task: &TaskItem, meeting: &MeetingRecord, action: &str) -> bool {
     match fm_str(&task.extra, "meeting") {
         Some(id) => id == meeting.id && fm_str(&task.extra, "action").as_deref() == Some(action),
         None => {
