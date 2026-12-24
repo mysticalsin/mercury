@@ -1,0 +1,286 @@
+//! A server on a port the system chooses, with a table of its own, and the browsers that use it.
+
+use std::net::SocketAddr;
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
+
+use crew_core::{Config, Store, now};
+use local_brain_server::crew::models::Providers;
+use local_brain_server::door::rules::{Rule, Who};
+use local_brain_server::door::{Door, Options};
+use reqwest::{Client, Method, RequestBuilder, Response};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+
+pub const OWNER: &str = "owner@example.invalid";
+pub const MEMBER: &str = "member@example.invalid";
+pub const PASSWORD: &str = "correct horse battery";
+
+const fn rule(path: &'static str, read: Who, write: Who) -> Rule {
+    Rule { path, read, write, fresh: false }
+}
+
+pub const TABLE: &[Rule] = &[
+    rule("/api/session", Who::Member, Who::Never),
+    rule("/api/events", Who::Member, Who::Never),
+    rule("/api/workspaces", Who::Never, Who::Member),
+    rule("/api/invitations/{wid}", Who::Never, Who::Member),
+    rule("/api/w/{wid}", Who::Member, Who::Never),
+    rule("/api/w/{wid}/action/{op}", Who::Never, Who::Member),
+    rule("/api/w/{wid}/item/{key}", Who::Member, Who::Never),
+    rule("/api/w/{wid}/export", Who::Member, Who::Never),
+    rule("/api/account/removal", Who::Member, Who::Member),
+    rule("/api/actions", Who::Member, Who::Never),
+    rule("/api/search", Who::Member, Who::Never),
+    rule("/api/notes", Who::Never, Who::Member),
+    rule("/api/notes/{id}", Who::Member, Who::Member),
+    rule("/api/computer", Who::Never, Who::Never),
+    rule("/api/model-setup", Who::Owner, Who::Owner),
+    Rule { path: "/api/orbs", read: Who::Member, write: Who::Member, fresh: true },
+    // The door's own paths stay its own, whatever a table says.
+    rule("/api/server", Who::Never, Who::Never),
+    rule("/api/{*rest}", Who::Never, Who::Never),
+];
+
+pub const FRESH: &[&str] = &["people.invite"];
+
+pub struct Case {
+    dir: TempDir,
+    /// The address people use.
+    pub public: String,
+    /// Where the test connects.
+    pub base: String,
+    pub door: Door,
+    later: Arc<AtomicI64>,
+    http: Client,
+}
+
+#[derive(Default)]
+pub struct Start {
+    /// An `https` address in front of the listener, as behind a proxy.
+    pub https: bool,
+    pub visitor_header: bool,
+    pub open_apps: Option<usize>,
+}
+
+impl Case {
+    pub async fn new() -> Self {
+        Self::with(Start::default()).await
+    }
+
+    pub async fn with(start: Start) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let ui = dir.path().join("ui");
+        std::fs::create_dir_all(&ui).unwrap();
+        for page in ["index.html", "sign-in.html", "join.html"] {
+            std::fs::write(ui.join(page), format!("<!doctype html><title>{page}</title>")).unwrap();
+        }
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+        let public = if start.https { "https://mercury.example.invalid".to_string() } else { base.clone() };
+        let later = Arc::new(AtomicI64::new(0));
+        let clock = later.clone();
+        let mut options = Options {
+            rules: TABLE,
+            fresh_actions: FRESH,
+            rounds: NonZeroU32::new(10).unwrap(),
+            visitor_header: start.visitor_header.then(|| "x-forwarded-for".parse().unwrap()),
+            ui_dir: Some(ui),
+            clock: Arc::new(move || now() + clock.load(Ordering::Relaxed)),
+            providers: Some(Providers::new(|| Err("No models in this test.".into()))),
+            ..Options::default()
+        };
+        options.open_apps = start.open_apps.unwrap_or(options.open_apps);
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let door = Door::start(&data, &public, port, options).unwrap();
+        let app = door.router().into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // With a limit, so that a server that stops answering fails the test instead of hanging it.
+        let http = Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none());
+        let http = http.timeout(Duration::from_secs(30)).build().unwrap();
+        Self { dir, public, base, door, later, http }
+    }
+
+    pub fn data(&self) -> PathBuf {
+        self.dir.path().join("data")
+    }
+
+    /// The same database, seen from the side, as the server's console sees it.
+    pub fn store(&self) -> Arc<Store> {
+        Store::open(self.data().join("workspace.sqlite"), Arc::new(Config::default())).unwrap()
+    }
+
+    pub fn let_pass(&self, milliseconds: i64) {
+        self.later.fetch_add(milliseconds, Ordering::Relaxed);
+    }
+
+    pub fn browser(&self) -> Browser {
+        let host = self.public.split_once("://").unwrap().1.to_string();
+        Browser { http: self.http.clone(), base: self.base.clone(), origin: self.public.clone(), host, cookie: None }
+    }
+
+    /// A browser that used the first owner's link.
+    pub async fn owner(&self) -> Browser {
+        let link = self.door.owner_link().unwrap().expect("no owner yet");
+        let mut browser = self.browser();
+        browser.join(code(&link), OWNER, "Robin").await;
+        browser
+    }
+
+    /// Somebody the owner invited to `workspace` and who used their link.
+    pub async fn invited(&self, owner: &Browser, workspace: &str, address: &str) -> Browser {
+        owner.act(workspace, "people.invite", json!({"address": address})).await;
+        let made = owner.post("/api/door/people/link", json!({"address": address, "workspace": workspace})).await;
+        let mut browser = self.browser();
+        browser.join(code(made["link"].as_str().unwrap()), "", "Sam").await;
+        browser
+    }
+
+    /// An owner, a workspace of theirs and a second person in it.
+    pub async fn two(&self) -> (Browser, Browser, String) {
+        let owner = self.owner().await;
+        let made = owner.post("/api/workspaces", json!({"name": "Studio"})).await;
+        let workspace = made["id"].as_str().unwrap().to_string();
+        let member = self.invited(&owner, &workspace, MEMBER).await;
+        (owner, member, workspace)
+    }
+}
+
+pub fn code(link: &str) -> &str {
+    link.split_once("/join#").expect("a link").1
+}
+
+#[derive(Clone)]
+pub struct Browser {
+    http: Client,
+    base: String,
+    pub origin: String,
+    pub host: String,
+    pub cookie: Option<String>,
+}
+
+impl Browser {
+    /// As the app sends it from a page of this server.
+    pub fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        let writes = method != Method::GET;
+        let mut request = self.bare(method, path).header("x-mercury", "local");
+        if writes {
+            request = request.header("origin", &self.origin);
+        }
+        request
+    }
+
+    /// With the cookie and the host name, and nothing else.
+    pub fn bare(&self, method: Method, path: &str) -> RequestBuilder {
+        let request = self.http.request(method, format!("{}{path}", self.base)).header("host", &self.host);
+        match &self.cookie {
+            Some(cookie) => request.header("cookie", cookie),
+            None => request,
+        }
+    }
+
+    pub async fn try_get(&self, path: &str) -> Response {
+        self.request(Method::GET, path).send().await.unwrap()
+    }
+
+    pub async fn try_post(&self, path: &str, body: Value) -> Response {
+        self.request(Method::POST, path).json(&body).send().await.unwrap()
+    }
+
+    pub async fn get(&self, path: &str) -> Value {
+        answer(self.try_get(path).await).await
+    }
+
+    pub async fn post(&self, path: &str, body: Value) -> Value {
+        answer(self.try_post(path, body).await).await
+    }
+
+    pub async fn act(&self, workspace: &str, op: &str, body: Value) -> Value {
+        self.post(&format!("/api/w/{workspace}/action/{op}"), body).await
+    }
+
+    /// Keeps the cookie of an answer, as a browser does.
+    pub async fn keep(&mut self, response: Response) -> Value {
+        let cookie = response.headers().get("set-cookie").map(|value| value.to_str().unwrap().to_string());
+        let value = answer(response).await;
+        if let Some(cookie) = cookie {
+            self.cookie = cookie.split(';').next().map(String::from);
+        }
+        value
+    }
+
+    pub async fn join(&mut self, code: &str, address: &str, name: &str) -> Value {
+        let body = json!({"code": code, "address": address, "name": name, "password": PASSWORD, "device": "Laptop"});
+        let response = self.try_post("/api/door/join", body).await;
+        self.keep(response).await
+    }
+
+    pub async fn sign_in(&mut self, address: &str, device: &str) {
+        let body = json!({"address": address, "password": PASSWORD, "device": device});
+        let response = self.try_post("/api/door/sign-in", body).await;
+        self.keep(response).await;
+    }
+}
+
+async fn answer(response: Response) -> Value {
+    let (status, url) = (response.status(), response.url().clone());
+    let text = response.text().await.unwrap();
+    assert!(status.is_success(), "{url} {status} {text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+/// The refusal's status and body.
+pub async fn refused(response: Response, status: u16) -> Value {
+    let url = response.url().clone();
+    let got = response.status();
+    let text = response.text().await.unwrap();
+    assert_eq!(got, status, "{url} {text}");
+    let body: Value = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{url} {text}"));
+    assert!(body["detail"].is_string(), "{body}");
+    body
+}
+
+/// The open stream of a window.
+pub struct Feed {
+    response: Response,
+    read: String,
+}
+
+impl Feed {
+    pub async fn open(browser: &Browser) -> Self {
+        let response = browser.try_get("/api/events").await;
+        assert_eq!(response.status(), 200);
+        let mut feed = Self { response, read: String::new() };
+        // The first frame says that the stream is listening.
+        assert_eq!(feed.next().await.as_deref(), Some("revision"));
+        feed
+    }
+
+    /// The name of the next event. `None` once the server has ended the stream.
+    pub async fn next(&mut self) -> Option<String> {
+        loop {
+            if let Some((frame, rest)) = self.read.split_once("\n\n") {
+                let name = frame.lines().find_map(|line| line.strip_prefix("event: ")).map(String::from);
+                self.read = rest.to_string();
+                match name {
+                    Some(name) => return Some(name),
+                    None => continue,
+                }
+            }
+            let chunk = tokio::time::timeout(Duration::from_secs(10), self.response.chunk()).await;
+            let chunk = chunk.expect("the stream is quiet");
+            self.read += &String::from_utf8_lossy(&chunk.ok().flatten()?);
+        }
+    }
+
+    /// Reads whatever was on its way and reports whether the stream ended within a few seconds.
+    pub async fn ends(&mut self) -> bool {
+        tokio::time::timeout(Duration::from_secs(5), async { while self.next().await.is_some() {} }).await.is_ok()
+    }
+}

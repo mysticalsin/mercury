@@ -98,6 +98,12 @@ impl AppState {
         }
     }
 
+    /// Uses these providers for the open vault instead of reading its own: a server has the company's.
+    pub(crate) fn use_registry(&self, registry: Arc<Registry>) {
+        let root = self.current_vault().root().to_owned();
+        *self.registry.lock().expect("registry lock") = Some((root, registry));
+    }
+
     /// Lets keys that cover the company Brain reach this workspace, as `actor`.
     pub fn share_workspace(&self, store: Arc<crew_core::Store>, actor: &str) {
         let _ = self.company.set(shared_tools::Shared::App(store, actor.into()));
@@ -176,7 +182,20 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         let app = state.clone();
         state.clock.call_once(|| drop(runtime.spawn(background::run(app))));
     }
-    let api = Router::new()
+    let api = api_router(state);
+    let app = match static_dir.filter(|d| d.exists()) {
+        Some(dir) => {
+            let index = dir.join("index.html");
+            api.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)))
+        }
+        None => api,
+    };
+    app.layer(middleware::from_fn(hand::by_hand)).layer(middleware::from_fn(security::local_security_middleware))
+}
+
+/// The routes alone: no clock, and nothing yet that asks who is calling.
+pub(crate) fn api_router(state: AppState) -> Router {
+    Router::new()
         .route("/api/health", get(api_health))
         .route("/api/overview", get(api_overview))
         .route("/api/vault/switch", post(api_switch_vault))
@@ -201,15 +220,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
                 // Outermost, so that only the app is ever asked a question.
                 .route_layer(middleware::from_fn(voice_routes::only_from_the_app)),
         )
-        .with_state(state);
-    let app = match static_dir.filter(|d| d.exists()) {
-        Some(dir) => {
-            let index = dir.join("index.html");
-            api.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)))
-        }
-        None => api,
-    };
-    app.layer(middleware::from_fn(hand::by_hand)).layer(middleware::from_fn(security::local_security_middleware))
+        .with_state(state)
 }
 
 /// Settings and conversations are files in the vault too.

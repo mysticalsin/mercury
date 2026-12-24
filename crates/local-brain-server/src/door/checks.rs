@@ -1,0 +1,294 @@
+//! What every request has to pass, in this order: the host name, the rule for its path, the session,
+//! the origin of a change, a fresh sign-in where the step is dangerous. Then it goes to the inner app
+//! of its person.
+
+use std::collections::HashSet;
+use std::convert::Infallible;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{Next, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get};
+use axum::{Json, Router, ServiceExt};
+use crew_core::sign_in::Session;
+use percent_encoding::percent_decode_str;
+use serde_json::json;
+use tower_http::services::{ServeDir, ServeFile};
+
+use super::rules::{Rule, Who};
+use super::{Inner, accounts, streams};
+use crate::crew::guard::harden;
+use crate::crew::identity::{self, ProofDue};
+
+pub(super) const FRESH_FOR: i64 = 10 * 60_000;
+
+/// What the inner app may know about the window that asks.
+#[derive(Clone)]
+pub(crate) struct Visit {
+    pub session: String,
+    pub owner: bool,
+    /// The server's name, as people reach it.
+    pub server: String,
+}
+
+/// `{"detail": "..."}`, the only shape the interface reads.
+pub(super) fn refused(status: u16, detail: &str) -> Response {
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(json!({"detail": detail}))).into_response()
+}
+
+fn not_found() -> Response {
+    refused(404, "Not Found")
+}
+
+pub(super) fn signed_out() -> Response {
+    (StatusCode::UNAUTHORIZED, Json(json!({"detail": "Sign in to continue.", "signIn": true}))).into_response()
+}
+
+fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    // A value that is not plain text can never match, but it still counts as sent.
+    headers.get(name).map(|value| value.to_str().unwrap_or("\u{0}"))
+}
+
+fn reads(method: &Method) -> bool {
+    matches!(*method, Method::GET | Method::HEAD)
+}
+
+impl Inner {
+    /// Browsers insist on `https` for the prefixed name.
+    pub(super) fn cookie_name(&self) -> &'static str {
+        if self.secure { "__Host-mercury" } else { "mercury_server" }
+    }
+
+    /// The token of this request, and whether a browser sent it by itself, as a cookie.
+    fn tokens(&self, headers: &HeaderMap) -> Vec<(String, bool)> {
+        if let Some(value) = text(headers, "authorization") {
+            return value.strip_prefix("Bearer ").map(|token| (token.to_string(), false)).into_iter().collect();
+        }
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split("; "))
+            .filter_map(|pair| pair.split_once('='))
+            .filter(|(name, _)| *name == self.cookie_name())
+            .map(|(_, token)| (token.to_string(), true))
+            .collect()
+    }
+
+    /// Who sent this, with the token and whether it came as a cookie. Also refuses a change that a
+    /// page of the server did not send.
+    pub(super) async fn visitor(
+        self: &Arc<Self>,
+        method: &Method,
+        headers: &HeaderMap,
+    ) -> Result<(Session, String, bool), Response> {
+        let tokens = self.tokens(headers);
+        let found = self.run(move |door| {
+            let now = door.now();
+            let held = tokens.into_iter().find_map(|(token, cookie)| {
+                let session = door.accounts.session(&token, now).ok()?;
+                Some((session, token, cookie))
+            });
+            Ok(held)
+        });
+        let found = found.await.map_err(|error| refused(error.status, &error.message))?;
+        let (session, token, cookie) = found.ok_or_else(signed_out)?;
+        if !reads(method) {
+            // A browser names the page a change comes from. A program has no such page.
+            if cookie && text(headers, "origin").is_none() {
+                return Err(refused(403, "Open the app to make changes."));
+            }
+            changes(headers)?;
+        }
+        let ended = text(headers, "x-session-epoch").is_some_and(|sent| sent != session.id);
+        let other = text(headers, "x-account-instance").is_some_and(|sent| sent != session.person.account);
+        if ended || other {
+            let mut response = refused(410, "This session has ended.");
+            response.headers_mut().insert("x-session-ended", HeaderValue::from_static("signed-out"));
+            return Err(response);
+        }
+        Ok((session, token, cookie))
+    }
+
+    pub(super) fn fresh(&self, session: &Session) -> bool {
+        self.now() - session.since < FRESH_FOR
+    }
+
+    /// Where the request came from, as far as it can be told.
+    pub(super) fn source(&self, headers: &HeaderMap, peer: Option<SocketAddr>) -> Option<String> {
+        // A proxy adds the address it saw at the end. What stands before it, the visitor wrote.
+        let forwarded = self.options.visitor_header.as_ref().and_then(|name| {
+            let value = headers.get_all(name).iter().next_back()?.to_str().ok()?;
+            value.rsplit(',').next()?.trim().parse::<IpAddr>().ok()
+        });
+        forwarded.or_else(|| peer.map(|peer| peer.ip())).map(|address| address.to_string())
+    }
+}
+
+/// Only the app says this, and a form on another page can't.
+pub(super) fn changes(headers: &HeaderMap) -> Result<(), Response> {
+    match text(headers, "x-mercury") {
+        Some("local") => Ok(()),
+        _ => Err(refused(403, "Open the app to make changes.")),
+    }
+}
+
+pub(super) fn needs_proof(reason: &str) -> Response {
+    identity::refusal(reason)
+}
+
+/// The public name, the pages of this server, and the headers every answer carries.
+async fn outside(State(door): State<Arc<Inner>>, request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let headers = request.headers();
+    let host = text(headers, "host").or_else(|| request.uri().authority().map(|a| a.as_str()));
+    let api = path == "/mcp" || path == "/api" || path.starts_with("/api/");
+    let mut response = if path != "/healthz" && !host.is_some_and(|host| host.eq_ignore_ascii_case(&door.host)) {
+        refused(403, "Use the address of this server.")
+    } else if api
+        && (text(headers, "origin").is_some_and(|origin| origin != door.address)
+            || matches!(text(headers, "sec-fetch-site"), Some("cross-site" | "same-site")))
+    {
+        // A page may be opened from another site: it holds nothing private. Nothing else may.
+        refused(403, "Use Mercury in its own window.")
+    } else if percent_decode_str(path).decode_utf8().is_err() {
+        not_found()
+    } else {
+        next.run(request).await
+    };
+    harden(&mut response);
+    if door.secure {
+        let always = HeaderValue::from_static("max-age=31536000");
+        response.headers_mut().insert(header::STRICT_TRANSPORT_SECURITY, always);
+    }
+    response
+}
+
+/// Calls a router, which is a service of a trait this crate has no dependency of its own on.
+async fn call<S>(mut service: S, request: Request) -> Response
+where
+    S: ServiceExt<Request, Response = Response, Error = Infallible>,
+{
+    let Ok(()) = std::future::poll_fn(|context| service.poll_ready(context)).await;
+    let Ok(response) = service.call(request).await;
+    response
+}
+
+/// The request as it came in. The door's router has noted the parts of the path on it, which the
+/// inner router would take for its own a second time.
+fn unmatched(request: Request) -> Request {
+    let (parts, body) = request.into_parts();
+    let mut clean = Request::new(body);
+    *clean.method_mut() = parts.method;
+    *clean.uri_mut() = parts.uri;
+    *clean.version_mut() = parts.version;
+    *clean.headers_mut() = parts.headers;
+    clean
+}
+
+/// What a dangerous step is called, when this request is one.
+fn step(door: &Inner, rule: &Rule, method: &Method, path: &str) -> Option<&'static str> {
+    let decoded: Vec<_> = path.split('/').map(|part| percent_decode_str(part).decode_utf8_lossy()).collect();
+    let parts: Vec<&str> = decoded.iter().map(|part| part.as_ref()).collect();
+    // The Mac asks for a proof of identity before these, so a server asks for a fresh sign-in.
+    if let Some(named) = identity::sensitive(method, &parts) {
+        return Some(named);
+    }
+    let action = matches!(parts.as_slice(), ["", "api", "w", _, "action", op] if door.options.fresh_actions.contains(op));
+    (!reads(method) && (rule.fresh || action)).then_some("make this change")
+}
+
+/// A request for a path of the table.
+async fn forward(door: Arc<Inner>, rule: &'static Rule, mut request: Request) -> Response {
+    let method = request.method().clone();
+    let who = if reads(&method) { rule.read } else { rule.write };
+    if who == Who::Never {
+        return not_found();
+    }
+    let (session, _, _) = match door.visitor(&method, request.headers()).await {
+        Ok(visitor) => visitor,
+        Err(refusal) => return refusal,
+    };
+    let person = &session.person;
+    if who == Who::Owner && !person.owner {
+        return refused(403, "Only the owner of this server can do this.");
+    }
+    let fresh = door.fresh(&session);
+    if let Some(reason) = step(&door, rule, &method, request.uri().path())
+        && !fresh
+    {
+        return needs_proof(reason);
+    }
+    let removal = method == Method::POST && request.uri().path() == "/api/account/removal";
+    if removal && person.owner {
+        return refused(422, "The server’s owner can’t delete their account.");
+    }
+    let app = match door.app(person).await {
+        Ok(app) => app,
+        Err(error) => return refused(error.status, &error.message),
+    };
+    if !person.owner {
+        // Saying yes to an address past the company's privacy setting is not a member's to say.
+        request.headers_mut().remove("x-mercury-allow");
+    }
+    let mut request = unmatched(request);
+    if !fresh {
+        request.extensions_mut().insert(ProofDue);
+    }
+    let visit = Visit { session: session.id.clone(), owner: person.owner, server: door.host.clone() };
+    request.extensions_mut().insert(visit);
+    let response = call(app, request).await;
+    if removal {
+        door.sweep().await;
+        if response.status().is_success() {
+            door.members.forget(&person.account);
+        }
+        return response;
+    }
+    // Signed out while the answer was being made: it goes nowhere.
+    let id = session.id.clone();
+    let alive = door.run(move |door| door.accounts.alive(&id, door.now())).await;
+    if !alive.unwrap_or(false) {
+        return signed_out();
+    }
+    streams::bound_to(&door, &session.id, response)
+}
+
+pub(super) fn peer(request: &Request) -> Option<SocketAddr> {
+    request.extensions().get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(peer)| *peer)
+}
+
+/// Paths the door answers itself, whatever a table says about them.
+fn own(path: &str) -> bool {
+    matches!(path, "/" | "/sign-in" | "/join" | "/healthz" | "/api" | "/api/server" | "/api/{*rest}")
+        || path.starts_with("/api/door/")
+}
+
+pub(super) fn router(door: Arc<Inner>) -> Router {
+    let mut router: Router<Arc<Inner>> = accounts::routes()
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/api", any(|| async { not_found() }))
+        .route("/api/{*rest}", any(|| async { not_found() }));
+    let mut registered = HashSet::new();
+    for rule in door.options.rules {
+        if own(rule.path) || !registered.insert(rule.path) {
+            continue;
+        }
+        let handler = move |State(door): State<Arc<Inner>>, request: Request| forward(door, rule, request);
+        router = router.route(rule.path, any(handler));
+    }
+    let router = router.method_not_allowed_fallback(|| async { refused(405, "Method Not Allowed") });
+    let router = match &door.options.ui_dir {
+        Some(folder) => router
+            .route_service("/sign-in", ServeFile::new(folder.join("sign-in.html")))
+            .route_service("/join", ServeFile::new(folder.join("join.html")))
+            .fallback_service(ServeDir::new(folder)),
+        None => router.fallback(|| async { not_found() }),
+    };
+    router.layer(from_fn_with_state(door.clone(), outside)).with_state(door)
+}

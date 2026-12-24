@@ -17,8 +17,8 @@ This repository (`mysticalsin/mercury`) is the standalone, pure-Rust + Tauri v2 
 - **Spotlight-Speed Global Overlay (next upgrade for Codex):** pre-warmed menu bar daemon + `Cmd + Shift + Space` floating `NSPanel` Quick Ask / Quick Capture.
 
 ## 3. Twelve Mandatory Security Invariants (Fail-Closed)
-1. **No Wildcard CORS:** Never use `CorsLayer::allow_origin(Any)`. Enforce strict loopback/Tauri origin allowlist (`crates/local-brain-server/src/security.rs`).
-2. **DNS-Rebinding Defense:** Reject any non-loopback `Host` header (`localhost`, `127.0.0.1`, `[::1]`) with `403` (`security.rs`).
+1. **No Wildcard CORS:** Never use `CorsLayer::allow_origin(Any)`. Enforce strict loopback/Tauri origin allowlist (`crates/local-brain-server/src/security.rs`). That holds for the Mac's door; the server's door (`crates/local-brain-server/src/door/`) allows exactly the public host and its https address, with a session in place of the launch token.
+2. **DNS-Rebinding Defense:** Reject any non-loopback `Host` header (`localhost`, `127.0.0.1`, `[::1]`) with `403` (`security.rs`). That holds for the Mac's door; the server's door allows exactly the public host (only `/healthz` answers any name).
 3. **Hardened Response Headers:** Always emit `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`.
 4. **Zero Plaintext Secrets on Disk:** Store Rain PATs, Custom MCP tokens, and BYO LLM API keys in macOS Keychain (`dev.rain.mercury`) with `ring` AES-256-GCM fallback (`crates/guard/src/secrets.rs`).
 5. **AES-256-GCM Locked Notes:** Encrypt at rest (`crates/workspace-core/src/crypto.rs`); locked note bodies MUST NEVER enter FTS5, vector indexes, MCP responses, or Enterprise pushes.

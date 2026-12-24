@@ -2,7 +2,7 @@
 
 pub mod coding_chats;
 mod events;
-mod guard;
+pub(crate) mod guard;
 pub mod hover;
 pub mod identity;
 pub mod launch;
@@ -84,7 +84,73 @@ impl std::ops::Deref for CrewState {
     }
 }
 
+/// What happens once for one database, however many people use it: opening it, today's backup.
+pub(crate) struct Opened {
+    pub store: Arc<Store>,
+    /// Why the regular backup of this start could not be made.
+    unsaved: Option<Error>,
+}
+
+pub(crate) fn open_database(db: PathBuf, config: Config) -> Result<Opened> {
+    connect_apps(&db, &config)?;
+    let existed = db.is_file();
+    let store = Store::open(db, Arc::new(config))?;
+    // A workspace made just now has nothing to keep yet.
+    let unsaved = existed.then(|| backup::daily(store.path()).err()).flatten();
+    if let Some(error) = &unsaved {
+        tracing::warn!("{error}");
+    }
+    if let Some(hub) = store.config.apps.get() {
+        hub.record_into(store.path());
+    }
+    Ok(Opened { store, unsaved })
+}
+
+/// The one worker of a database and what follows it.
+pub(crate) fn work_on(store: &Arc<Store>, models: Arc<dyn Models>) -> Background {
+    let worker = Worker::new(store.clone(), models);
+    worker.start();
+    let (leader, folder_leader) = (worker.clone(), worker.clone());
+    Background {
+        exports: Dispatcher::start(store.clone(), move || leader.leading()),
+        folders: Monitor::start(store.clone(), move || folder_leader.leading()),
+        worker,
+    }
+}
+
 impl CrewState {
+    /// One signed-in person of a server: who they are, on the store that everybody shares. A server
+    /// has no local session and no launch token, and nothing here starts or clears any work.
+    pub(crate) fn of_person(opened: &Opened, actor: String, instance: String) -> Result<Self> {
+        let store = opened.store.clone();
+        let data = store.path().parent().map(PathBuf::from).unwrap_or_default();
+        // Nothing ever compares with it: the door lets people in by their own sessions.
+        let unused = crew_core::uid();
+        let hover = hover::Hover::new(&data.join("state"), &actor, store.clone());
+        Ok(Self(Arc::new(Inner {
+            chosen: Default::default(),
+            actor,
+            client: Client { id: 0, port: 0, epoch: 0 },
+            instance,
+            token: guard::Token::new(&unused)?,
+            contact: Contact::default(),
+            providers: OnceLock::new(),
+            models: OnceLock::new(),
+            hover,
+            talk: Arc::default(),
+            closing: CancellationToken::new(),
+            unsaved: opened.unsaved.clone(),
+            identity: Arc::default(),
+            store,
+        })))
+    }
+
+    /// Where drafting an agent and the like find their models. The worker of a server is not per person.
+    pub(crate) fn answer_with(&self, providers: Arc<models::Providers>) {
+        let _ = self.models.set(providers.clone());
+        self.use_models(providers);
+    }
+
     /// `port` is the one already bound, so a failed launch never touches the running one's session.
     pub fn open(db: PathBuf, config: Config, port: u16, token: &str) -> Result<Self> {
         let actor = workspaces::address(config.desk_person().unwrap_or_default())?;
@@ -92,15 +158,8 @@ impl CrewState {
         crew_core::computer::guard_port(port);
         let mut config = Config { user: actor.clone(), ..config };
         let chosen = computer::apply(&db, &actor, &mut config);
-        connect_apps(&db, &config)?;
         let data = db.parent().map(PathBuf::from).unwrap_or_default();
-        let existed = db.is_file();
-        let store = Store::open(db, Arc::new(config))?;
-        // A workspace made just now has nothing to keep yet.
-        let unsaved = existed.then(|| backup::daily(store.path()).err()).flatten();
-        if let Some(error) = &unsaved {
-            tracing::warn!("{error}");
-        }
+        let Opened { store, unsaved } = open_database(db, config)?;
         let (instance, client) = store.write(|db| {
             workspaces::introduce(db, &actor)?;
             crew_core::company::interrupted(db)?;
@@ -113,9 +172,6 @@ impl CrewState {
         let vault = store.config.open_vault().map(|vault| vault.root().to_path_buf());
         if let Some(vault) = vault.or_else(|| store.config.vault.clone()) {
             crew_core::actions::follow(&vault, store.path(), &actor);
-        }
-        if let Some(hub) = store.config.apps.get() {
-            hub.record_into(store.path());
         }
         let hover = hover::Hover::new(&data, &actor, store.clone());
         Ok(Self(Arc::new(Inner {
@@ -182,7 +238,10 @@ impl CrewState {
     /// Records that a window is in contact. Refused once the session is over.
     pub async fn touch(&self) -> Reply<()> {
         self.run(|s| {
-            s.contact.touch(&s.store, &s.actor, &s.client)?;
+            // A server has no local sessions, which have an id from 1 on.
+            if s.client.id != 0 {
+                s.contact.touch(&s.store, &s.actor, &s.client)?;
+            }
             s.store.read(|_| Ok(()))
         })
         .await
@@ -197,14 +256,7 @@ impl CrewState {
     pub fn start(&self, models: Arc<dyn Models>) -> Background {
         self.hover.connect(models.clone());
         let _ = self.models.set(models.clone());
-        let worker = Worker::new(self.store.clone(), models);
-        worker.start();
-        let (leader, folder_leader) = (worker.clone(), worker.clone());
-        Background {
-            exports: Dispatcher::start(self.store.clone(), move || leader.leading()),
-            folders: Monitor::start(self.store.clone(), move || folder_leader.leading()),
-            worker,
-        }
+        work_on(&self.store, models)
     }
 
     /// Ends open streams and this local session.
@@ -250,9 +302,12 @@ impl Background {
     }
 }
 
-/// The workspace routes and, for every other path, the interface files. Everything needs the token.
-pub fn router(state: CrewState, ui: Option<PathBuf>) -> Router {
-    let missing = || async { Refusal(Error::new(404, "Not Found")) };
+async fn missing() -> Refusal {
+    Refusal(Error::new(404, "Not Found"))
+}
+
+/// Every route of the workspace, without the question who is asking.
+fn workspace_routes() -> Router<CrewState> {
     let features = [
         coding_chats::routes(),
         skill_drafts::routes(),
@@ -262,7 +317,20 @@ pub fn router(state: CrewState, ui: Option<PathBuf>) -> Router {
         identity::routes(),
     ];
     let router = features.into_iter().fold(routes(), Router::merge).route("/api/{*rest}", axum::routing::any(missing));
-    let router = router.method_not_allowed_fallback(|| async { Refusal(Error::new(405, "Method Not Allowed")) });
+    router.method_not_allowed_fallback(|| async { Refusal(Error::new(405, "Method Not Allowed")) })
+}
+
+/// The workspace routes behind a door that has asked who it is already. Writes keep their size limits.
+pub(crate) fn behind_door(state: CrewState) -> Router {
+    workspace_routes()
+        .layer(DefaultBodyLimit::disable())
+        .layer(axum::middleware::from_fn(guard::sized))
+        .with_state(state)
+}
+
+/// The workspace routes and, for every other path, the interface files. Everything needs the token.
+pub fn router(state: CrewState, ui: Option<PathBuf>) -> Router {
+    let router = workspace_routes();
     let router = match ui {
         Some(folder) => {
             let files = ServeDir::new(folder).call_fallback_on_method_not_allowed(true);

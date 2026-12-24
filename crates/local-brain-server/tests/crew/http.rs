@@ -48,7 +48,7 @@ async fn the_session_names_what_this_server_can_do() {
     let session = me.get("/api/session").await;
     let expected = json!({
         "models": ["Local tools"], "sites": ["https://site.invalid"], "anySite": false, "saveFolders": ["Board"],
-        "folders": ["Board", "Notes"], "localTools": true,
+        "folders": ["Board", "Notes"], "localTools": true, "desk": true,
     });
     assert_eq!(session["capabilities"], expected);
     assert_eq!(session["archive"], json!({"state": "none"}));

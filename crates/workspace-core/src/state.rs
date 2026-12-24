@@ -9,7 +9,15 @@ use crate::format::version_of;
 
 /// Mercury's application-support folder. `MERCURY_STATE_DIR` replaces it.
 pub fn base_dir() -> PathBuf {
-    named_dir().unwrap_or_else(everyday_dir)
+    named_dir().or_else(|| GIVEN.get().cloned()).unwrap_or_else(everyday_dir)
+}
+
+static GIVEN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Keeps this process's state in `folder`, as a server does in its data folder. Only the first call
+/// counts, and `MERCURY_STATE_DIR` still comes before it.
+pub fn use_dir(folder: PathBuf) {
+    let _ = GIVEN.set(folder);
 }
 
 fn named_dir() -> Option<PathBuf> {
