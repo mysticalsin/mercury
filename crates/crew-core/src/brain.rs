@@ -14,7 +14,7 @@ use crate::entry::clip;
 use crate::extract::{Details, TEXT_LIMIT};
 use crate::fields::{Edit, Id, Line, List, Text, Version, parse};
 use crate::library::{Audience, Share, check_audience};
-use crate::{Action, Ctx, Entry, Error, Module, Result, allow, folders, brain_keeping, now, recall, require, sites, stale, valid};
+use crate::{Action, Ctx, Entry, Error, Module, Result, allow, brain_keeping, folders, now, recall, require, sites, stale, valid};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 pub enum SourceType {
