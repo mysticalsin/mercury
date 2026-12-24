@@ -27,8 +27,10 @@ export const minutes=stamp=>{
   const {hour,minute}=local(stamp)
   return hour*60+minute
 }
-export function tomorrowAtNine(){
-  const target=dayKey()+33*3600_000
+export const tomorrowAtNine=()=>instant(dayKey()+33*3600_000)
+// The first moment of a calendar day such as 2026-12-25, in the profile zone.
+export const startOfDay=day=>instant(Date.parse(day))
+function instant(target){
   let result=target
   // Convert the wall-clock time back to an instant, rechecking any DST shift.
   for(let i=0;i<3;i++)result+=target-(dayKey(result)+minutes(result)*60000)

@@ -131,6 +131,8 @@ export function dialog(title,html,{cls='',width=460,submit,init,form=true,close=
   if (!dlg.open) {opener=document.activeElement;openedBy=same(opener)}
   const tag=form?'form':'div'
   dlg.className=cls
+  // A window that must be answered: no number of Escapes closes it.
+  dlg.toggleAttribute('data-must',!close)
   dlg.style.width=width+'px'
   dlg.innerHTML=`<${tag} class="dialog-body">
     <div class="${header?'dialog-title':'sr'}"><h2 id="dialog-title">${h(title)}</h2>
@@ -190,7 +192,7 @@ document.addEventListener('click',event=>{
 document.addEventListener('click',event=>{
   const el=event.target.closest('[data-cmd]')
   if (el && !el.disabled) {
-    if (el.closest('#popover') && !el.hasAttribute('data-keep')) closeMenu()
+    if (el.closest('#popover') && !el.hasAttribute('data-keep')) closeMenu(true)
     guard(fire)(el.dataset.cmd,el.dataset.key,el,event)
   }
 })
@@ -206,6 +208,8 @@ document.addEventListener('keydown',event=>{
     closeMenu(true)
     return
   }
+  // Chrome ignores a second cancel that is prevented, so the key itself is stopped.
+  if (event.key==='Escape' && $('#dialog[open][data-must]')) event.preventDefault()
   if (event.key==='Tab' && $('#popover')) closeMenu(true)
   if ((event.metaKey || event.ctrlKey) && event.key==='Enter' && $('#dialog[open] form')) {
     event.preventDefault()

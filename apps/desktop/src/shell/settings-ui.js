@@ -39,7 +39,7 @@ function clearUndo(){
   document.querySelector('#saved-toast')?.remove()
 }
 window.addEventListener('workspace-changing',clearUndo)
-export async function change(group,values,expected){
+export async function change(group,values,expected,name){
   const wid=s.ws.id
   const {previous,saved}=expected?
     await action('settings',{group,values,previous:expected},{session:group==='personal'}):
@@ -48,7 +48,7 @@ export async function change(group,values,expected){
   if(group==='personal' || group==='workspace' || 'notifyAgents' in saved){
     const fields=Object.keys(saved)
     const labels={notchKey:'Notch shortcut',recordKey:'Recording shortcut',recordShortcut:'Recording shortcut',callHints:'Suggestions during a call',look:'Look',icon:'App icon',tinted:'Agent colours',scale:'Text size',parallel:'Local jobs',notify:'Notifications',notifyAgents:'Agent notifications',pause:'Notification pause',dock:'Agent dock',zone:'Time zone',links:'Link preference'}
-    const label=fields.length===1 ? labels[fields[0]] || fields[0].replace(/[A-Z]/g,c=>' '+c.toLowerCase()) : fields.includes('name')?'Profile':'Settings'
+    const label=name ? name : fields.length===1 ? labels[fields[0]] || fields[0].replace(/[A-Z]/g,c=>' '+c.toLowerCase()) : fields.includes('name')?'Profile':'Settings'
     last={group,previous,saved,wid}
     const item=document.createElement('div')
     item.className='toast flex'
@@ -66,11 +66,16 @@ on('undo-setting',async()=>{
     group:undo.group,values:undo.previous,previous:undo.saved
   },{session:undo.group==='personal'})
 })
-function update(group,key,raw) {
+// The name the person reads on the row of a control.
+const named=el=>el?.closest('.setting-row')?.querySelector('h4')?.textContent.trim()
+function update(group,key,raw,el) {
   const value=typeof s.ws[group][key]==='string'?raw:JSON.parse(raw)
-  return change(group,{[key]:value})
+  return change(group,{[key]:value},undefined,named(el))
 }
-on('setting',key=>update(...key.split('|')))
+on('setting',(key,el)=>{
+  const [group,name,raw]=key.split('|')
+  return update(group,name,raw,el)
+})
 document.addEventListener('change',guard(event=>{
   const el=event.target
   if(el.matches('[data-preference]')){

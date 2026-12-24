@@ -100,3 +100,15 @@ it("names what could not be brought back", async () => {
   await waitFor(() => expect(dialog()).toHaveTextContent("so not brought back (1):"));
   expect(dialog()).toHaveTextContent("Projects: This folder could not be read.");
 });
+
+it("keeps the recovery key open however often Escape is pressed", async () => {
+  await fire("full-backup");
+  await waitFor(() => expect(dialog()).toHaveTextContent("Switch on backups"));
+  // An ordinary window lets the key through, so the browser closes it.
+  expect(fireEvent.keyDown(button("Close"), { key: "Escape" })).toBe(true);
+  type("folder", "/Volumes/Disk");
+  fireEvent.submit(dialog().querySelector("form")!);
+  await waitFor(() => expect(dialog()).toHaveTextContent("I have written it down"));
+  for (let i = 0; i < 3; i++)
+    expect(fireEvent.keyDown(button("I have written it down"), { key: "Escape" })).toBe(false);
+});
