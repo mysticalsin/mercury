@@ -181,7 +181,10 @@ fn hand(ctx: &Ctx, data: Value) -> Result<Value> {
         prompt: format!("{}\n\nAbout this entry from Needs you:\n{about}", &*p.note),
         ..Send::default()
     };
-    let job = submit(ctx, send, Submit::default())?;
+    let mut job = submit(ctx, send, Submit::default())?;
+    // Of these words the person typed the note alone.
+    job.set("typed", &*p.note);
+    ctx.save(&mut job)?;
     let version = item.version;
     mark(ctx, &item, |mark| {
         mark.set("state", "done").set("at", version);

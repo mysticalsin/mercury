@@ -29,6 +29,7 @@ pub static MODULE: Module = Module {
         ("sign_in_proofs", include_str!("../migrations/sign_in_proofs.sql")),
         ("sign_in_copies", include_str!("../migrations/sign_in_copies.sql")),
         ("keys_ended", include_str!("../migrations/keys_ended.sql")),
+        ("sign_in_wrong", include_str!("../migrations/sign_in_wrong.sql")),
         ("quiet", include_str!("../migrations/quiet.sql")),
         ("sign_in_joins", include_str!("../migrations/sign_in_joins.sql")),
     ],
@@ -67,9 +68,12 @@ const FREE_PER_SOURCE: u32 = 10;
 /// And for one account from everywhere together. One address alone, waiting as it must, makes about
 /// 300 tries a day and stays below this.
 const FREE_PER_ACCOUNT_ANYWHERE: u32 = 1000;
-/// The longest wait. It does not rule out locking a person out: several addresses together can use up
-/// the account's own count, and so can anybody who tries from the person's own address, or from any
-/// address when the caller names none. The way in then is a new link.
+/// How long the lines about wrong passwords are kept.
+const WRONG_KEPT: i64 = 90 * DAY;
+/// The longest wait at the sign-in page. It does not rule out locking a person out there: several
+/// addresses together can use up the account's own count, and so can anybody who tries from the
+/// person's own address, or from any address when the caller names none. The way in then is a new
+/// link. Whoever is signed in already confirms who they are by the count of their session.
 const LONGEST_WAIT: i64 = 5 * 60_000;
 
 const WRONG: &str = "That email and password don’t match.";
@@ -117,6 +121,14 @@ pub struct Device {
     pub copies: bool,
 }
 
+/// Wrong passwords that were typed for one account in one hour.
+#[derive(Debug, Clone, Serialize)]
+pub struct Wrong {
+    /// When the hour began.
+    pub hour: i64,
+    pub times: i64,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Listed {
     pub address: String,
@@ -126,6 +138,8 @@ pub struct Listed {
     pub joined: bool,
     pub disabled: bool,
     pub sessions: i64,
+    /// The latest first.
+    pub wrong: Vec<Wrong>,
 }
 
 /// What the person typed when they opened a link. `address` counts for the first owner's link only:
@@ -199,8 +213,21 @@ fn count(db: &Connection, subject: &[u8], about: &[u8], failures: u32, free: u32
     Ok(())
 }
 
-/// The waits a try counts towards: its subject, the account it is about and what is free.
-fn turns(address: &str, source: Option<&str>) -> Vec<(Vec<u8>, Vec<u8>, u32)> {
+/// A wait a try counts towards: its subject, the account it is about and what is free.
+type Turn = (Vec<u8>, Vec<u8>, u32);
+
+/// The waits of "confirm it is you" go by the session, so that what strangers type at the sign-in
+/// page holds nobody up who is signed in. All sessions of an account share the large count.
+fn confirm_turns(address: &str, session: &str) -> Vec<Turn> {
+    let account = subject("account", address);
+    vec![
+        (subject("session", session), account.clone(), FREE_PER_ACCOUNT),
+        (subject("confirm", address), account, FREE_PER_ACCOUNT_ANYWHERE),
+    ]
+}
+
+/// The waits of a try at the sign-in page.
+fn turns(address: &str, source: Option<&str>) -> Vec<Turn> {
     let account = subject("account", address);
     let Some(source) = source else {
         return vec![(account.clone(), account, FREE_PER_ACCOUNT)];
@@ -216,6 +243,15 @@ fn turns(address: &str, source: Option<&str>) -> Vec<(Vec<u8>, Vec<u8>, u32)> {
 fn forget_ended(db: &Connection, now: i64) -> Result<()> {
     db.execute("DELETE FROM sessions WHERE created<=? OR used<=?", params![now - SESSION_FOR, now - UNUSED_FOR])?;
     Ok(())
+}
+
+fn wrong_of(db: &Connection, account: &str, now: i64) -> Result<Vec<Wrong>> {
+    let sql = "SELECT hour,times FROM sign_in_wrong WHERE account=? AND hour>? ORDER BY hour DESC";
+    let found = db
+        .prepare_cached(sql)?
+        .query_map(params![account, now - WRONG_KEPT], |r| Ok(Wrong { hour: r.get(0)?, times: r.get(1)? }))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(found)
 }
 
 /// The account at this address now: its id and whether it is switched off.
@@ -445,17 +481,17 @@ impl Accounts {
 
     /// Counts the try before the password is looked at, so that many at once get no further than one.
     /// Returns what each subject of [`turns`] stood at before.
-    fn take_turn(&self, address: &str, source: Option<&str>, now: i64) -> Result<Vec<(u32, i64)>> {
+    fn take_turn(&self, turns: &[Turn], now: i64) -> Result<Vec<(u32, i64)>> {
         self.quietly(|db| {
             db.execute("DELETE FROM sign_in_waits WHERE at<=?", [now - DAY])?;
             let mut before = Vec::new();
-            for (subject, about, free) in turns(address, source) {
-                let (failed, until) = failures(db, &subject)?;
+            for (subject, about, free) in turns {
+                let (failed, until) = failures(db, subject)?;
                 if now < until {
                     let seconds = (until - now + 999) / 1000;
                     return Err(Error::new(429, format!("Too many tries. Try again in {seconds} s.")));
                 }
-                count(db, &subject, &about, failed.saturating_add(1), free, now)?;
+                count(db, subject, about, failed.saturating_add(1), *free, now)?;
                 before.push((failed, until));
             }
             Ok(before)
@@ -486,14 +522,16 @@ impl Accounts {
     /// caller can trust what it was told. Give it whenever it is known: without it, anybody who knows
     /// an address can keep that person waiting.
     pub fn sign_in(&self, address: &str, password: &str, source: Option<&str>, device: &str, now: i64) -> Result<Signed> {
-        self.proven(address, password, source, now, |db, account| open_session(db, account, device, now))
+        let address = typed(address);
+        self.proven(&address, password, &turns(&address, source), now, |db, account| open_session(db, account, device, now))
     }
 
     /// Asks whoever holds `token` for their password again and makes their session fresh. Wrong tries
-    /// wait like those of a sign-in.
-    pub fn confirm(&self, token: &str, password: &str, source: Option<&str>, now: i64) -> Result<()> {
+    /// of this session wait; those of the sign-in page do not count here.
+    pub fn confirm(&self, token: &str, password: &str, now: i64) -> Result<()> {
         let session = self.session(token, now)?;
-        self.proven(&session.person.address, password, source, now, |db, account| {
+        let address = typed(&session.person.address);
+        self.proven(&address, password, &confirm_turns(&address, &session.id), now, |db, account| {
             let same = account == session.person.account
                 && exists(db, "SELECT 1 FROM sessions WHERE id=?", [&session.id])?;
             require(same, 401, SIGNED_OUT)?;
@@ -543,12 +581,11 @@ impl Accounts {
         &self,
         address: &str,
         password: &str,
-        source: Option<&str>,
+        turns: &[Turn],
         now: i64,
         then: impl FnOnce(&Connection, &str) -> Result<T>,
     ) -> Result<T> {
-        let address = typed(address);
-        let before = self.take_turn(&address, source, now)?;
+        let before = self.take_turn(turns, now)?;
         let found = self.store.read(|db| {
             let sql = "SELECT c.account,c.rounds,c.salt,c.hash,c.disabled FROM accounts a \
                        JOIN credentials c ON c.account=a.instance WHERE a.address=? AND c.method=?";
@@ -565,9 +602,13 @@ impl Accounts {
         let Some((account_id, rounds, salt, hash, disabled)) = known else {
             // The same work as for a real person, so that the time says nothing about who exists.
             let _ = pbkdf2::verify(pbkdf2::PBKDF2_HMAC_SHA256, self.rounds, &[0; 32], password, &[0; 32]);
+            self.wrong("", now)?;
             return Err(Error::new(401, WRONG));
         };
         let right = pbkdf2::verify(pbkdf2::PBKDF2_HMAC_SHA256, rounds, &salt, password, &hash).is_ok();
+        if !right {
+            self.wrong(&account_id, now)?;
+        }
         require(right && !disabled, 401, WRONG)?;
         self.store.write(|db| {
             // Switched off, removed or given a new password while the old one was checked.
@@ -575,13 +616,13 @@ impl Accounts {
             require(exists(db, sql, params![account_id, salt])?, 401, WRONG)?;
             // The account's own counts start again. From a shared address only this try is taken back,
             // or one account of their own would clear a guesser's count.
-            for ((subject, about, _), (failed_before, until_before)) in turns(&address, source).into_iter().zip(before) {
+            for ((subject, about, _), (failed_before, until_before)) in turns.iter().zip(before) {
                 if !about.is_empty() {
                     db.execute("DELETE FROM sign_in_waits WHERE subject=?", [subject])?;
                     continue;
                 }
                 // As it was before this try, unless others have come from there since.
-                let (failed, until) = failures(db, &subject)?;
+                let (failed, until) = failures(db, subject)?;
                 let (failed, until) = match failed == failed_before + 1 {
                     true => (failed_before, until_before),
                     false => (failed.saturating_sub(1), until),
@@ -592,6 +633,21 @@ impl Accounts {
             }
             then(db, &account_id)
         })
+    }
+
+    /// Writes down that a wrong password was typed, in the line of its hour. Never the word.
+    fn wrong(&self, account: &str, now: i64) -> Result<()> {
+        self.quietly(|db| {
+            db.execute("DELETE FROM sign_in_wrong WHERE hour<=?", [now - WRONG_KEPT])?;
+            let sql = "INSERT INTO sign_in_wrong VALUES(?,?,1) ON CONFLICT(account,hour) DO UPDATE SET times=times+1";
+            db.execute(sql, params![account, now - now.rem_euclid(HOUR)])?;
+            Ok(())
+        })
+    }
+
+    /// The wrong passwords of one account, the latest hour first.
+    pub fn wrong_passwords(&self, account: &str, now: i64) -> Result<Vec<Wrong>> {
+        self.store.read(|db| wrong_of(db, account, now))
     }
 
     /// A short code, such as `K7QM-2HXP`, for somebody who is signed in to type on a Mac. It takes the
@@ -620,11 +676,12 @@ impl Accounts {
         let (id, secret) = code.split_at_checked(4).unwrap_or_default();
         // A wrong try has to stay written down, so refusing comes after the transaction.
         let signed = self.store.write(|db| {
-            let sql = "SELECT d.hash,d.account FROM device_codes d JOIN sessions s ON s.id=d.session \
+            let sql = "SELECT d.hash,d.account,coalesce(p.at,s.created) FROM device_codes d \
+                       JOIN sessions s ON s.id=d.session LEFT JOIN session_proofs p ON p.session=s.id \
                        WHERE d.id=? AND d.ends>?";
-            let found: Option<(Vec<u8>, String)> =
-                db.query_row(sql, params![id, now], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-            let Some((hash, account_id)) = found else {
+            let found: Option<(Vec<u8>, String, i64)> =
+                db.query_row(sql, params![id, now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+            let Some((hash, account_id, proven)) = found else {
                 return Ok(None);
             };
             if !fits("device", secret, &hash) {
@@ -633,7 +690,11 @@ impl Accounts {
                 return Ok(None);
             }
             db.execute("DELETE FROM device_codes WHERE id=?", [id])?;
-            open_session(db, &account_id, device, now).map(Some)
+            let signed = open_session(db, &account_id, device, now)?;
+            // Nobody typed a password here: the new session is as fresh as the one that made the code.
+            let session = signed.token.split_once('.').unwrap_or_default().0;
+            db.execute("INSERT INTO session_proofs VALUES(?,?)", params![session, proven])?;
+            Ok(Some(signed))
         })?;
         signed.ok_or_else(|| Error::new(404, NO_CODE))
     }
@@ -667,11 +728,18 @@ impl Accounts {
 
     /// Whether the session with this id still counts. Asks nothing of a token and notes no use.
     pub fn alive(&self, id: &str, now: i64) -> Result<bool> {
+        Ok(self.since(id, now)?.is_some())
+    }
+
+    /// When the person of a session that still counts last proved who they are.
+    pub fn since(&self, id: &str, now: i64) -> Result<Option<i64>> {
         self.store.read(|db| {
-            let sql = "SELECT 1 FROM sessions s JOIN accounts a ON a.instance=s.account \
+            let sql = "SELECT coalesce(p.at,s.created) FROM sessions s JOIN accounts a ON a.instance=s.account \
+                       LEFT JOIN session_proofs p ON p.session=s.id \
                        LEFT JOIN credentials c ON c.account=s.account \
                        WHERE s.id=? AND s.created>? AND s.used>? AND coalesce(c.disabled,0)=0";
-            exists(db, sql, params![id, now - SESSION_FOR, now - UNUSED_FOR])
+            let found = db.query_row(sql, params![id, now - SESSION_FOR, now - UNUSED_FOR], |r| r.get(0));
+            Ok(found.optional()?)
         })
     }
 
@@ -819,10 +887,17 @@ impl Accounts {
                         joined: r.get(3)?,
                         disabled: r.get(4)?,
                         sessions: r.get(5)?,
+                        wrong: Vec::new(),
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(people)
+            let people = people.into_iter().map(|mut person| {
+                if let Some((account_id, _)) = account(db, &person.address)? {
+                    person.wrong = wrong_of(db, &account_id, now)?;
+                }
+                Ok(person)
+            });
+            people.collect()
         })
     }
 }

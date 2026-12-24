@@ -81,3 +81,17 @@ it("names the files that stay because of a lock, and sends one again only after 
   fireEvent.submit(q("#dialog form"));
   await waitFor(() => expect(posted()).toEqual([{ path: "company/a1/step/send", body: { folder: "Projects", path: "Projects/Plan.md" } }]));
 });
+
+it("asks before an open copy of a note locked elsewhere goes, and says what stays readable", async () => {
+  const waiting = { ...nothing, locked: ["Projects/Plan.md"] };
+  await shown(page([folder({ waiting })]));
+  expect(dialog()).toHaveTextContent("Waiting for your answer");
+  expect(dialog()).toHaveTextContent("Locked on another computer and still open on this Mac, where agents can read them until you answer: Projects/Plan.md");
+  press("Delete them");
+  await waitFor(() => expect(dialog()).toHaveTextContent("removed from this Mac for good"));
+  expect(dialog()).not.toHaveTextContent("moved to the trash");
+  expect(posted()).toEqual([]);
+  answers["POST company/a1/step/answer"] = page([folder({})]);
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(posted()).toEqual([{ path: "company/a1/step/answer", body: { folder: "Projects", delete: true, waiting } }]));
+});

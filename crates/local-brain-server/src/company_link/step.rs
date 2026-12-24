@@ -17,11 +17,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use workspace_core::WorkspaceVault;
-use workspace_core::sync::folder::{Folder, folders};
+use workspace_core::sync::folder::{Folder, MOST_BYTES, folders};
 use workspace_core::sync::{Asked, Base, Cut, Deletions, Done, Had, Listing, Memory, Report, Side, Step, key, run};
 
 use super::{Companies, Result, Stored, look, may_contact, name, permitted, record, refuse, request, said, send};
 use crate::AppState;
+use crate::body::Unread;
 use crate::reply::{Answer, Fault};
 
 const FILE: &str = "in-step.json";
@@ -30,6 +31,8 @@ const EVERY: Duration = Duration::from_secs(60);
 /// A file of 25 MB over a slow line.
 const CARRIES: Duration = Duration::from_secs(300);
 const MOST_COPIES: usize = 20;
+/// More than the list of a very large folder takes.
+const LIST_BYTES: usize = 4 * crate::body::LARGEST;
 
 /// One chosen folder.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -45,6 +48,8 @@ pub struct Kept {
     pub skipped: BTreeMap<String, String>,
     /// The deletions the person agreed to.
     yes: Deletions,
+    /// When each file was deleted here without a question, in seconds, for the last day.
+    gone: Vec<i64>,
     /// Copies of locked notes, which stay on this Mac.
     stays: BTreeSet<String>,
     base: Base,
@@ -91,6 +96,10 @@ fn in_folder(vault: &WorkspaceVault, id: &str, folder: &str, step: impl FnOnce(&
     })
 }
 
+fn a_day_ago() -> i64 {
+    Utc::now().timestamp() - 86_400
+}
+
 /// What this Mac remembers about a folder while a round runs.
 struct Held {
     vault: WorkspaceVault,
@@ -118,6 +127,20 @@ impl Memory for Held {
         let at = at.to_string();
         in_folder(&self.vault, &self.id, &self.folder, |kept| {
             kept.stays.insert(at);
+        })
+        .map_err(|fault| Cut(fault.message))
+    }
+
+    fn gone_lately(&mut self) -> std::result::Result<usize, Cut> {
+        let saved = load(&self.vault).map_err(|fault| Cut(fault.message))?;
+        let kept = saved.get(&self.id).and_then(|linked| linked.folders.get(&self.folder));
+        Ok(kept.map_or(0, |kept| kept.gone.iter().filter(|at| **at > a_day_ago()).count()))
+    }
+
+    fn gone(&mut self, _path: &str) -> std::result::Result<(), Cut> {
+        in_folder(&self.vault, &self.id, &self.folder, |kept| {
+            kept.gone.retain(|at| *at > a_day_ago());
+            kept.gone.push(Utc::now().timestamp());
         })
         .map_err(|fault| Cut(fault.message))
     }
@@ -168,7 +191,8 @@ impl Far {
         if !response.status().is_success() {
             return Err(self.refused(response));
         }
-        self.runtime.block_on(response.json()).map_err(|_| Cut("The server sent an answer Mercury can’t read.".into()))
+        let content = self.runtime.block_on(crate::body::bytes(response, LIST_BYTES)).ok();
+        content.and_then(|content| serde_json::from_slice(&content).ok()).ok_or_else(|| Cut("The server sent an answer Mercury can’t read.".into()))
     }
 
     fn done(&mut self, response: Response) -> std::result::Result<Done, Cut> {
@@ -196,8 +220,14 @@ impl Side for Far {
         if !response.status().is_success() {
             return Err(self.refused(response));
         }
-        let content = self.runtime.block_on(response.bytes()).map_err(|_| Cut("The file did not arrive whole.".into()))?;
-        Ok(Some(content.to_vec()))
+        // Counted while it arrives, so that no answer can fill the memory.
+        let content = self.runtime.block_on(crate::body::bytes(response, MOST_BYTES as usize)).map_err(|unread| {
+            Cut(match unread {
+                Unread::TooLarge => format!("The server sent more than 25 MB for {path}, so this round stopped."),
+                Unread::Broken => "The file did not arrive whole.".into(),
+            })
+        })?;
+        Ok(Some(content))
     }
 
     fn write(&mut self, path: &str, content: &[u8], expected: Option<&str>) -> std::result::Result<Done, Cut> {
@@ -249,8 +279,10 @@ struct One {
 impl One {
     fn run(&self, folder: &str, linked: &Linked, runtime: Handle) -> std::result::Result<Report, Cut> {
         let Some(known) = linked.folders.get(folder) else { return Ok(Report::default()) };
-        let kept: BTreeSet<String> = linked.keep.iter().map(|path| key(path)).chain(known.stays.iter().cloned()).collect();
-        let mut memory = Held { vault: self.vault.clone(), id: self.company.id.clone(), folder: folder.into(), base: known.base.clone(), unsaved: 0 };
+        let kept: BTreeSet<String> = linked.keep.iter().chain(&known.stays).map(|path| key(path)).collect();
+        // What an earlier Mercury wrote down, under the names' keys of today.
+        let base = known.base.values().map(|had| (key(&had.path), Had { of: had.of.as_deref().map(key), ..had.clone() })).collect();
+        let mut memory = Held { vault: self.vault.clone(), id: self.company.id.clone(), folder: folder.into(), base, unsaved: 0 };
         let mut here = Folder::new(self.vault.clone());
         let mut there = Far { address: self.company.address.clone(), token: self.token.clone(), folder: String::new(), runtime, changed: false };
         let date = Local::now().format("%Y-%m-%d").to_string();
@@ -361,7 +393,8 @@ impl Companies {
     }
 
     /// The person's answer to deletions that wait: yes deletes them, no brings the files back to
-    /// the side that no longer has them. It covers the files of `shown`, which the person saw, and
+    /// the side that no longer has them. An open file that a lock would take stays on this Mac
+    /// instead, and is not sent. The answer covers the files of `shown`, which the person saw, and
     /// not what has come to wait since.
     pub async fn answer(&self, vault: &WorkspaceVault, id: &str, folder: &str, delete: bool, shown: &Deletions) -> Result<()> {
         // Not while a round runs, which would write over the answer.
@@ -371,12 +404,19 @@ impl Companies {
             let answered = Deletions {
                 here: waiting.here.intersection(&shown.here).cloned().collect(),
                 there: waiting.there.intersection(&shown.there).cloned().collect(),
+                locked: waiting.locked.intersection(&shown.locked).cloned().collect(),
             };
             waiting.here.retain(|path| !answered.here.contains(path));
             waiting.there.retain(|path| !answered.there.contains(path));
+            waiting.locked.retain(|path| !answered.locked.contains(path));
+            // The person has looked: the count of what went unasked starts again.
+            if !answered.here.is_empty() {
+                kept.gone.clear();
+            }
             if delete {
                 kept.yes = answered;
             } else {
+                kept.stays.extend(answered.locked.iter().map(|path| key(path)));
                 kept.base.retain(|_, had| !answered.here.contains(&had.path) && !answered.there.contains(&had.path));
             }
         })
@@ -447,7 +487,8 @@ impl Companies {
         if !response.status().is_success() {
             return Err(said(response).await);
         }
-        let there: There = response.json().await.map_err(|_| refuse("The server sent an answer Mercury can’t read."))?;
+        let content = crate::body::bytes(response, LIST_BYTES).await.ok();
+        let there: There = content.and_then(|content| serde_json::from_slice(&content).ok()).ok_or_else(|| refuse("The server sent an answer Mercury can’t read."))?;
         Ok(there.folders)
     }
 

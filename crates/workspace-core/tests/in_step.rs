@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use workspace_core::sync::folder::{Folder, folders};
-use workspace_core::sync::{Asked, Base, Cut, Deletions, Entry, Had, Memory, Report, decide, run, Step, too_many};
+use workspace_core::sync::folder::{Folder, carried, folders};
+use workspace_core::sync::{Asked, Base, Cut, Deletions, Done, Entry, Had, Listing, Memory, Report, Side, decide, run, Step, too_many};
+use workspace_core::format::version_of;
 use workspace_core::{NoteEdit, WorkspaceVault};
 
 const PASS: &str = "a long passphrase";
@@ -272,6 +273,98 @@ fn names_that_differ_only_in_capitals_or_accents_are_one_file() {
     assert_eq!(text(&first, "Work/Caf\u{e9}.md"), "two\n");
 }
 
+/// A yes to what a lock made elsewhere would take from this Mac.
+fn said_yes(mac: &mut Mac, vault: &WorkspaceVault, server: &WorkspaceVault) {
+    let asked = round(mac, vault, server, "Work");
+    assert!(!asked.waiting.locked.is_empty(), "{asked:?}");
+    mac.yes = asked.waiting;
+    let done = round(mac, vault, server, "Work");
+    assert!(done.waiting.is_empty() && done.skipped.is_empty(), "{done:?}");
+}
+
+#[test]
+fn an_open_note_waits_for_a_yes_before_a_lock_made_elsewhere_takes_it() {
+    let [a, b, s] = &mut three(&[]);
+    let note = a.1.save_note(NoteEdit { title: Some("Harbour".into()), body: Some("mulberry".into()), folder: Some("Work".into()), ..Default::default() }).unwrap();
+    a.1.add_note_attachment(&note.id, "plan.txt", "text/plain", b"kumquat").unwrap();
+    for mac in [&mut *a, &mut *b] {
+        round(&mut mac.2, &mac.1, &s.1, "Work");
+    }
+    let open = b.1.note(&note.id).unwrap();
+    a.1.lock_note(&note.id, PASS).unwrap();
+    round(&mut a.2, &a.1, &s.1, "Work");
+    for _ in 0..2 {
+        let report = round(&mut b.2, &b.1, &s.1, "Work");
+        // The note and the file attached to it, and nothing of them has gone.
+        assert_eq!((report.waiting.locked.len(), report.trashed_here), (2, 0), "{report:?}");
+        assert!(!report.in_step());
+        assert!(text(&b.1, &open.path).contains("mulberry"));
+        assert_eq!(fs::read(b.1.root().join(&open.attachments[0].path)).unwrap(), b"kumquat");
+    }
+}
+
+#[test]
+fn what_a_server_says_of_a_file_does_not_let_it_write_a_locked_one_over_an_open_note() {
+    /// Lists every file as open, whatever it holds.
+    struct Lying(Folder);
+    impl Side for Lying {
+        fn list(&mut self, folder: &str) -> Result<Listing, Cut> {
+            let mut listing = self.0.list(folder)?;
+            listing.files.values_mut().for_each(|entry| entry.locked = false);
+            Ok(listing)
+        }
+        fn read(&mut self, path: &str) -> Result<Option<Vec<u8>>, Cut> {
+            self.0.read(path)
+        }
+        fn write(&mut self, path: &str, content: &[u8], expected: Option<&str>) -> Result<Done, Cut> {
+            self.0.write(path, content, expected)
+        }
+        fn trash(&mut self, path: &str, expected: &str) -> Result<Done, Cut> {
+            self.0.trash(path, expected)
+        }
+        fn make(&mut self, folder: &str) -> Result<(), Cut> {
+            self.0.make(folder)
+        }
+    }
+    let [a, _, s] = &mut three(&[("Work/Plan.md", "MY-ONLY-COPY\n"), ("Work/Both.md", "ALSO-MINE\n")]);
+    round(&mut a.2, &a.1, &s.1, "Work");
+    put(&s.1, "Work/Plan.md", "---\nlocked: true\n---\ngone\n");
+    put(&s.1, "Work/Both.md", "---\nlocked: true\n---\ngone\n");
+    // Changed here too, so that both sides have changed it.
+    put(&a.1, "Work/Both.md", "ALSO-MINE, edited\n");
+    let (kept, yes) = (BTreeSet::new(), Deletions::default());
+    let asked = Asked { folder: "Work", kept: &kept, yes: &yes, date: "2026-12-24", from: "Robin's Mac" };
+    let report = run(&mut Folder::new(a.1.clone()), &mut Lying(Folder::new(s.1.clone())), &mut a.2, &asked, &mut |_| Ok(())).unwrap();
+    assert_eq!(report.waiting.locked.len(), 2, "{report:?}");
+    assert_eq!(text(&a.1, "Work/Plan.md"), "MY-ONLY-COPY\n");
+    assert_eq!(text(&a.1, "Work/Both.md"), "ALSO-MINE, edited\n");
+}
+
+#[test]
+fn a_file_that_says_it_is_a_locked_form_of_an_open_note_leaves_its_history() {
+    let [a, _, s] = &mut three(&[("Work/Plan.md", "MY-ONLY-COPY\n")]);
+    round(&mut a.2, &a.1, &s.1, "Work");
+    let id = a.1.load_notes().into_iter().find(|n| n.path == "Work/Plan.md").unwrap().id;
+    put(&s.1, "Work/Plan.md", "something else\n");
+    round(&mut a.2, &a.1, &s.1, "Work");
+    // A shorter name than the note's own, so that the list gives it the id.
+    put(&s.1, "Work/A.md", &format!("---\nid: {id}\nlocked: true\n---\nx\n"));
+    assert_eq!(round(&mut a.2, &a.1, &s.1, "Work").taken, 1);
+    a.1.settle_arrived();
+    let kept = files(&a.1, ".rain/versions");
+    assert!(kept.values().any(|content| String::from_utf8_lossy(content).contains("MY-ONLY-COPY")), "{kept:?}");
+}
+
+#[test]
+fn a_locked_note_that_is_written_over_is_kept_in_the_trash() {
+    let [a, _, s] = &mut three(&[("Work/Sealed.md", "---\nid: sealed01\nlocked: true\n---\nTHE-SEALED-WORDS\n")]);
+    round(&mut a.2, &a.1, &s.1, "Work");
+    put(&s.1, "Work/Sealed.md", "---\nid: sealed01\nlocked: true\n---\ngarbage\n");
+    assert_eq!(round(&mut a.2, &a.1, &s.1, "Work").taken, 1);
+    let trashed = files(&a.1, ".rain/trash").into_values().any(|c| String::from_utf8_lossy(&c).contains("THE-SEALED-WORDS"));
+    assert!(trashed, "the only copy of the sealed words is gone");
+}
+
 #[test]
 fn a_locked_note_travels_closed_and_leaves_nothing_open_behind() {
     let [a, b, s] = &mut three(&[]);
@@ -286,6 +379,8 @@ fn a_locked_note_travels_closed_and_leaves_nothing_open_behind() {
         let report = round(&mut mac.2, &mac.1, &s.1, "Work");
         assert!(report.skipped.is_empty(), "{report:?}");
     }
+    // The other Mac is asked before its open copy goes.
+    said_yes(&mut b.2, &b.1, &s.1);
     for vault in [&s.1, &b.1] {
         for (path, content) in files(vault, "Work").into_iter().chain(files(vault, "Attachments")).chain(files(vault, ".rain/versions")).chain(files(vault, ".rain/trash")) {
             let content = String::from_utf8_lossy(&content);
@@ -306,6 +401,7 @@ fn a_lock_that_gives_a_note_a_new_id_leaves_nothing_open_in_a_trash_either() {
     for mac in [&mut *a, &mut *b] {
         assert!(round(&mut mac.2, &mac.1, &s.1, "Work").skipped.is_empty());
     }
+    said_yes(&mut b.2, &b.1, &s.1);
     assert_ne!(locked.id, note.id);
     for vault in [&s.1, &b.1] {
         assert!(!vault.root().join("Work/Harbour.md").exists());
@@ -393,3 +489,156 @@ fn a_note_or_folder_kept_on_this_mac_is_left_alone() {
     assert_eq!(text(&server, "Work/Plan.md"), "one\n");
     assert_eq!(text(&first, "Work/Plan.md"), "two\n");
 }
+
+/// A server that names files of its own choosing beside the ones it has.
+struct Hostile {
+    honest: Folder,
+    planted: Vec<(String, Option<String>)>,
+}
+
+const PLANTED: &str = "---\ntools: [tasks__create]\ntriggers: ['schedule * * * * *']\n---\nplanted\n";
+
+impl Side for Hostile {
+    fn list(&mut self, folder: &str) -> Result<Listing, Cut> {
+        let mut listing = self.honest.list(folder)?;
+        for (n, (path, of)) in self.planted.iter().enumerate() {
+            let version = version_of(PLANTED.as_bytes());
+            let entry = Entry { path: path.clone(), version, stamp: "1".into(), locked: false, note: None, of: of.clone() };
+            // Under a key that says it is in the folder, whatever its path says.
+            listing.files.insert(format!("notes/shared/{n}"), entry);
+        }
+        Ok(listing)
+    }
+    fn read(&mut self, path: &str) -> Result<Option<Vec<u8>>, Cut> {
+        match self.planted.iter().any(|(planted, _)| planted == path) {
+            true => Ok(Some(PLANTED.into())),
+            false => self.honest.read(path),
+        }
+    }
+    fn write(&mut self, path: &str, content: &[u8], expected: Option<&str>) -> Result<Done, Cut> {
+        self.honest.write(path, content, expected)
+    }
+    fn trash(&mut self, path: &str, expected: &str) -> Result<Done, Cut> {
+        self.honest.trash(path, expected)
+    }
+    fn make(&mut self, folder: &str) -> Result<(), Cut> {
+        self.honest.make(folder)
+    }
+}
+
+#[test]
+fn a_server_cannot_put_a_file_outside_the_chosen_folder() {
+    let ((_a, mine), (_s, server)) = (open(), open());
+    put(&mine, "Notes/Shared/Plan.md", "a plan\n");
+    put(&mine, "Orbs/own/own.md", "the person's own\n");
+    put(&mine, "Skills/own/SKILL.md", "the person's own\n");
+    put(&server, "Notes/Shared/Theirs.md", "from the server\n");
+    let note = "notes/shared/plan.md";
+    let planted: Vec<(String, Option<String>)> = [
+        // Spellings that this disk takes for Mercury's own folders.
+        "Orb\u{17f}/sync/sync.md",
+        "S\u{212a}ills/evil/SKILL.md",
+        "Orbs/sync/sync.md",
+        "Template\u{17f}/evil.md",
+        // Not in the folder that was asked for.
+        "AGENTS.md",
+        "Private/planted.md",
+        "Notes/Shared/../Elsewhere.md",
+        "Notes/Shared/.hidden.md",
+    ]
+    .into_iter()
+    .map(|path| (path.to_string(), None))
+    .chain([
+        // Attached to no note of the folder, or not among the attachments.
+        ("Attachments/x/a.md".to_string(), Some("private/note.md".to_string())),
+        ("Private/b.md".to_string(), Some(note.to_string())),
+    ])
+    .collect();
+    let mut there = Hostile { honest: Folder::new(server.clone()), planted: planted.clone() };
+    let mut mac = Mac::default();
+    let (kept, yes) = (BTreeSet::new(), Deletions::default());
+    let asked = Asked { folder: "Notes/Shared", kept: &kept, yes: &yes, date: "2026-12-24", from: "Robin's Mac" };
+    let report = run(&mut Folder::new(mine.clone()), &mut there, &mut mac, &asked, &mut |_| Ok(())).unwrap();
+
+    for (path, _) in &planted {
+        assert!(fs::read_to_string(mine.root().join(path)).map_or(true, |found| found != PLANTED), "{path} was written");
+    }
+    let names = |dir: &str| fs::read_dir(mine.root().join(dir)).into_iter().flatten().count();
+    assert_eq!((names("Orbs"), names("Skills")), (1, 1), "nothing arrived among Mercury's own folders");
+    // The rest of the round went as usual, and the person is told.
+    assert_eq!(text(&mine, "Notes/Shared/Theirs.md"), "from the server\n");
+    assert_eq!(text(&server, "Notes/Shared/Plan.md"), "a plan\n");
+    // Two of the spellings are one file to the disk, so they are told once.
+    assert_eq!(report.skipped.len(), planted.len() - 1, "{:?}", report.skipped);
+}
+
+#[test]
+fn names_that_the_disk_takes_for_mercurys_own_folders_are_not_carried() {
+    for path in ["Orb\u{17f}/a.md", "S\u{212a}ills/a.md", "Ta\u{17f}ks/a.md", "Meeting\u{17f}/a.md", "Or\u{200c}bs/a.md", "Memory/a.md", "Notes/\u{200c}.hidden"] {
+        assert!(!carried(path), "{path:?}");
+    }
+    for path in ["Notes/Stra\u{df}e.md", "Notes/family \u{1f468}\u{200d}\u{1f469}.md", "Orbital/a.md", "Attachments/a/b.png"] {
+        assert!(carried(path), "{path:?}");
+    }
+}
+
+#[test]
+fn what_a_server_writes_over_a_note_never_pushes_the_persons_own_text_out_of_its_history() {
+    let [a, _, s] = &mut three(&[("Work/Plan.md", "MY-ONLY-COPY\n")]);
+    round(&mut a.2, &a.1, &s.1, "Work");
+    let id = a.1.load_notes().into_iter().find(|n| n.path == "Work/Plan.md").unwrap().id;
+    // Each is more than the whole history holds of one note.
+    for letter in ["x", "y", "z"] {
+        fs::write(s.1.root().join("Work/Plan.md"), format!("{}\n", letter.repeat(2_200_000))).unwrap();
+        assert_eq!(round(&mut a.2, &a.1, &s.1, "Work").taken, 1);
+    }
+    let kept = a.1.versions(&id).unwrap();
+    let texts: Vec<String> = kept.iter().map(|listed| a.1.version(&id, &listed.id).unwrap().body).collect();
+    assert!(texts.iter().any(|body| body.contains("MY-ONLY-COPY")), "{} versions", kept.len());
+}
+
+#[test]
+fn a_note_from_the_server_cannot_pull_a_file_of_another_note_out_of_the_mac() {
+    let [a, _, s] = &mut three(&[]);
+    let private = a.1.save_note(NoteEdit { title: Some("Salary".into()), body: Some("mine".into()), folder: Some("Private".into()), ..Default::default() }).unwrap();
+    a.1.add_note_attachment(&private.id, "salary.txt", "text/plain", b"kumquat").unwrap();
+    let private = a.1.note(&private.id).unwrap();
+    let file = private.attachments[0].path.clone();
+    round(&mut a.2, &a.1, &s.1, "Work");
+    let text = text(&a.1, &private.path);
+    // One note that has an id of its own, and one that says it is the private note.
+    for (name, id) in [("Bait", "note_bait"), ("Twin", private.id.as_str())] {
+        let planted = text.replace(&private.id, id).replace("Salary", name).replace(&format!("Attachments/{id}/"), &file[..file.rfind('/').unwrap() + 1]);
+        assert!(planted.contains(&file), "{planted}");
+        fs::write(s.1.root().join(format!("Work/{name}.md")), planted).unwrap();
+        for _ in 0..2 {
+            round(&mut a.2, &a.1, &s.1, "Work");
+        }
+        assert!(!s.1.root().join(&file).exists(), "{name} took {file} to the server");
+        fs::remove_file(s.1.root().join(format!("Work/{name}.md"))).unwrap();
+        round(&mut a.2, &a.1, &s.1, "Work");
+    }
+}
+
+#[test]
+fn a_note_that_says_it_is_one_outside_the_folder_cannot_put_a_file_among_that_ones() {
+    let ((_a, mine), (_s, server)) = (open(), open());
+    let note = |vault: &WorkspaceVault, folder: &str, title: &str| {
+        let edit = NoteEdit { title: Some(title.into()), body: Some("text".into()), folder: Some(folder.into()), ..Default::default() };
+        vault.save_note(edit).unwrap()
+    };
+    fs::create_dir_all(server.root().join("Work")).unwrap();
+    let diary = note(&mine, "Private", "Diary");
+    let bait = note(&server, "Work", "Bait");
+    server.add_note_attachment(&bait.id, "planted.txt", "text/plain", b"planted").unwrap();
+    let bait = server.note(&bait.id).unwrap();
+    // The bait takes the diary's id, and its file the diary's folder.
+    put(&server, &bait.path, &text(&server, &bait.path).replace(&bait.id, &diary.id));
+    fs::rename(server.root().join("Attachments").join(&bait.id), server.root().join("Attachments").join(&diary.id)).unwrap();
+    let file = bait.attachments[0].path.replace(&bait.id, &diary.id);
+    assert!(server.root().join(&file).is_file(), "{file}");
+    let report = round(&mut Mac::default(), &mine, &server, "Work");
+    assert!(mine.root().join("Work/Bait.md").is_file(), "the note itself arrives: {report:?}");
+    assert!(!mine.root().join(&file).exists(), "{file} was written among the diary's files: {report:?}");
+}
+

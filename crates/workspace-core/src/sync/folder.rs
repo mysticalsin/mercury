@@ -3,14 +3,14 @@
 //! replaced is kept, as an earlier version of a note's text or else in the trash, and what is
 //! deleted goes to the trash. What a lock took away is neither: it would stay readable.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use super::{Cut, Done, Entry, Listing, Side, key};
 use crate::files::Stamp;
-use crate::format::{atomic_write, safe_join, version_of};
+use crate::format::{atomic_write, safe_filename, safe_join, version_of};
 use crate::lock::lock_id;
 use crate::places;
 use crate::format::NoteItem;
@@ -45,15 +45,18 @@ impl WorkspaceVault {
 /// Whether a path, relative to the vault, may be carried: no hidden file, nothing outside, and of
 /// Mercury's own folders only the attachments.
 pub fn carried(path: &str) -> bool {
-    let plain = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.contains(['\\', '\0']);
+    let plain = |part: &str| {
+        let seen = places::seen(part);
+        !seen.is_empty() && !seen.starts_with('.') && !part.contains(['\\', '\0'])
+    };
     let top = path.split('/').next().unwrap_or_default();
-    let own = places::own(top).is_some_and(|name| name != ATTACHMENTS) || top.eq_ignore_ascii_case("Memory");
+    let own = places::own(top).is_some_and(|name| name != ATTACHMENTS) || places::names_folder(top, "Memory");
     !own && path.split('/').all(plain)
 }
 
 /// Whether this folder of a vault can be kept in step.
 pub fn can_be_chosen(folder: &str) -> bool {
-    carried(folder) && !folder.split('/').next().is_some_and(|top| top.eq_ignore_ascii_case(ATTACHMENTS))
+    carried(folder) && !folder.split('/').next().is_some_and(|top| places::names_folder(top, ATTACHMENTS))
 }
 
 /// The folders of a vault that can be kept in step, as paths from its top.
@@ -85,9 +88,19 @@ struct Seen {
     locked: bool,
     note: Option<String>,
     attached: Vec<String>,
+    /// Where the files of this note's own are.
+    own: String,
 }
 
 static SEEN: LazyLock<Mutex<HashMap<PathBuf, Seen>>> = LazyLock::new(Mutex::default);
+
+/// Where Mercury puts the files of the note `id`, as a key.
+pub(super) fn own_files(id: &str) -> String {
+    key(&format!("Attachments/{}/", safe_filename(id, "note")))
+}
+
+const NOT_ITS_OWN: &str = "A note names this file, but it is not among that note's own attachments, so it stays where it is.";
+const USED_OUTSIDE: &str = "A note outside this folder uses this file too, so it stays where it is.";
 
 fn stem(path: &str) -> String {
     Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
@@ -97,6 +110,11 @@ fn is_note(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".md")
 }
 
+/// Whether `content`, as the file `path`, is a locked note.
+pub(super) fn says_locked(path: &str, content: &[u8]) -> bool {
+    is_note(path) && std::str::from_utf8(content).is_ok_and(|text| parse_note(path, &stem(path), text, Default::default).locked)
+}
+
 fn look(path: &Path, rel: &str) -> std::io::Result<Seen> {
     let stamp = Stamp::of(&fs::metadata(path)?);
     let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -104,7 +122,7 @@ fn look(path: &Path, rel: &str) -> std::io::Result<Seen> {
         return Ok(known.clone());
     }
     let content = fs::read(path)?;
-    let mut found = Seen { stamp, version: version_of(&content), locked: false, note: None, attached: Vec::new() };
+    let mut found = Seen { stamp, version: version_of(&content), locked: false, note: None, attached: Vec::new(), own: String::new() };
     if is_note(rel)
         && let Ok(text) = std::str::from_utf8(&content)
     {
@@ -112,6 +130,7 @@ fn look(path: &Path, rel: &str) -> std::io::Result<Seen> {
         let note = parse_note(rel, &stem(rel), text, Default::default);
         found.locked = note.locked;
         found.note = Some(lock_id(&note).to_string());
+        found.own = own_files(&note.id);
         found.attached = note.attachments.into_iter().map(|file| file.path).collect();
     }
     // A file written within the last moments could change again without its time changing.
@@ -177,8 +196,14 @@ impl Folder {
         } else {
             match look(&path, rel) {
                 Ok(seen) => {
+                    // What a note names may have come from another computer: only its own
+                    // files go along.
                     for attached in &seen.attached {
-                        self.add(listing, attached, Some(at.clone()));
+                        if key(attached).starts_with(&seen.own) {
+                            self.add(listing, attached, Some(at.clone()));
+                        } else {
+                            listing.unknown.insert(key(attached), NOT_ITS_OWN.into());
+                        }
                     }
                     let stamp = stamp_of(&seen.stamp);
                     let entry = Entry { path: rel.into(), version: seen.version, stamp, locked: seen.locked, note: seen.note, of };
@@ -234,22 +259,24 @@ impl Folder {
         let (Ok(old_text), Ok(new_text), true) = (std::str::from_utf8(old), std::str::from_utf8(new), is_note(path)) else { return to_trash() };
         let stem = stem(path);
         let after = parse_note(path, &stem, new_text, Default::default);
+        let before = parse_note(path, &stem, old_text, Default::default);
         if !after.locked {
             // No version when only the properties changed.
-            return match self.vault.keep_version(old, &after) {
+            return match self.vault.keep_replaced(old, &after) {
                 Ok(true) => Ok(()),
                 Ok(false) => to_trash(),
                 Err(error) => Err(error.to_string()),
             };
         }
-        let before = parse_note(path, &stem, old_text, Default::default);
-        if !before.locked {
-            let _ = self.vault.drop_versions(&before.id);
-            let sealed_are_here = after.attachments.iter().all(|file| self.vault.root().join(&file.path).is_file());
-            if sealed_are_here && after.attachments.len() >= before.attachments.len() {
-                for file in before.attachments.iter().filter(|file| after.attachments.iter().all(|kept| kept.path != file.path)) {
-                    let _ = fs::remove_file(self.vault.root().join(&file.path));
-                }
+        // Sealed already, so keeping it shows nothing, and it may be the only copy of its words.
+        if before.locked {
+            return to_trash();
+        }
+        let _ = self.vault.drop_versions(&before.id);
+        let sealed_are_here = after.attachments.iter().all(|file| self.vault.root().join(&file.path).is_file());
+        if sealed_are_here && after.attachments.len() >= before.attachments.len() {
+            for file in before.attachments.iter().filter(|file| after.attachments.iter().all(|kept| kept.path != file.path)) {
+                let _ = fs::remove_file(self.vault.root().join(&file.path));
             }
         }
         Ok(())
@@ -287,6 +314,28 @@ fn refused(why: impl std::fmt::Display) -> Done {
 const IN_THE_WAY: &str = "A link, a folder or a second file of the same name is in the way.";
 
 impl Side for Folder {
+    /// A note that arrived can say it is one that is not in the folder. Files such a note uses
+    /// stay out of it.
+    fn leave_others_files(&mut self, listing: &mut Listing, folder: &str) {
+        if listing.files.values().all(|entry| entry.of.is_none()) {
+            return;
+        }
+        let inside = format!("{}/", key(folder));
+        let (mut named, mut owned) = (HashSet::new(), Vec::new());
+        for note in self.vault.load_notes().iter().filter(|note| !key(&note.path).starts_with(&inside)) {
+            named.extend(note.attachments.iter().map(|file| key(&file.path)));
+            owned.push(own_files(&note.id));
+        }
+        let Listing { files, unknown, .. } = listing;
+        files.retain(|at, entry| {
+            let others = entry.of.is_some() && (named.contains(at) || owned.iter().any(|dir| at.starts_with(dir.as_str())));
+            if others {
+                unknown.insert(at.clone(), USED_OUTSIDE.into());
+            }
+            !others
+        });
+    }
+
     fn list(&mut self, folder: &str) -> Result<Listing, Cut> {
         self.chosen = folder.to_string();
         let mut listing = Listing::default();
@@ -297,6 +346,7 @@ impl Side for Folder {
         }
         listing.there = true;
         self.walk(&mut listing, &dir);
+        self.leave_others_files(&mut listing, folder);
         Ok(listing)
     }
 

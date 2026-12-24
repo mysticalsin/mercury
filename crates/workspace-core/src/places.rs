@@ -19,14 +19,30 @@ const NOT_NOTES: [&str; 6] = ["Tasks", "Meetings", "Skills", "Orbs", "Templates"
 /// The folder an agent's memory is kept in. Its notes stay where they are.
 const MEMORY: &str = "Memory";
 
-/// The name of the folder of Mercury's own that `top` is, in any letter case.
+/// The name of the folder of Mercury's own that `top` is, however the disk lets it be spelled.
 pub(crate) fn own(top: &str) -> Option<&'static str> {
-    NOT_NOTES.into_iter().find(|name| name.eq_ignore_ascii_case(top))
+    NOT_NOTES.into_iter().find(|name| names_folder(top, name))
 }
 
-/// What two names that a Mac takes for one have in common.
+/// Whether a disk takes `top` for the folder `name`.
+pub(crate) fn names_folder(top: &str, name: &str) -> bool {
+    key(&seen(top)) == key(name)
+}
+
+/// A name without the marks that nobody sees and that an HFS disk passes over.
+pub(crate) fn seen(name: &str) -> String {
+    name.chars().filter(|c| !matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')).collect()
+}
+
+/// What two names that a Mac takes for one have in common: capitals as Unicode folds them (the
+/// long `ſ` is an `s`, `ß` is `ss`), and the way an accent is written.
 pub(crate) fn key(name: &str) -> String {
-    name.nfc().flat_map(char::to_lowercase).nfc().collect()
+    // The dotless i of Turkish is a letter of its own, although its capital is that of `i`.
+    let fold = |c: char| {
+        let both = c.to_lowercase().flat_map(char::to_uppercase).flat_map(char::to_lowercase);
+        if c == '\u{131}' { vec![c] } else { both.collect() }
+    };
+    name.nfc().flat_map(fold).nfc().collect()
 }
 
 /// A folder as Mercury names it: `Work/Plans`, or `Notes` for none. The name may come from a
@@ -118,7 +134,7 @@ fn directory_for(root: &Path, folder_name: &str, outside: bool) -> Option<String
     let mut parts = names(folder_name);
     let mut dir = ROOT.to_string();
     // A folder that a person has beside `Notes` keeps its notes there.
-    if let Some(first) = parts.first().filter(|first| own(first).is_none() && !first.eq_ignore_ascii_case(MEMORY) && !first.eq_ignore_ascii_case(ROOT)) {
+    if let Some(first) = parts.first().filter(|first| own(first).is_none() && !names_folder(first, MEMORY) && !first.eq_ignore_ascii_case(ROOT)) {
         let there = fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).find(|n| key(n) == key(first));
         let under = root.join(ROOT).join(first).is_dir() || root.join(ROOT).join(safe_filename(first, "Folder")).is_dir();
         match there {

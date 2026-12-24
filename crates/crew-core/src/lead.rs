@@ -210,7 +210,7 @@ async fn draft(ctx: ToolContext, name: &'static str, input: Value) -> Result<Too
         if name == "schedule" && text(&input, "action").eq_ignore_ascii_case("run") {
             let item = one(ctx, "schedule", text(&input, "name"), "schedule")?;
             // Words read along the way may be what asks for the run, so then the person decides.
-            if !job.has("readOutside") && asked_to_run(job.text("prompt"), item.text("name")) {
+            if !job.has("readOutside") && asked_to_run(jobs::typed(job), item.text("name")) {
                 execute(ctx, "schedule.run", json!({"id": item.id, "version": item.version}))?;
                 job.set("acted", true);
                 ctx.save(job)?;
@@ -535,7 +535,11 @@ impl Card<'_> {
         if self.keep {
             let room = self.ctx.get(&id, "room")?;
             let thread = agents::main(self.ctx, &room)?.id;
-            execute(self.ctx, "job.send", json!({"thread": thread, "prompt": brief}))?;
+            let send = jobs::Send { thread, prompt: brief.into(), ..Default::default() };
+            // The person said yes to these words, and did not type them.
+            let mut first = jobs::submit(self.ctx, send, Default::default())?;
+            first.set("typed", "");
+            self.ctx.save(&mut first)?;
         }
         self.buttons.push(match hired.is_empty() {
             true => format!("Create room {name}"),
@@ -804,6 +808,10 @@ impl Card<'_> {
                 valid(zone.is_some() || !text(input, "zone").is_empty(), "Set your time zone in Settings first.")?;
                 data["zone"] = zone.into();
             }
+        }
+        // A task written here is approved on the card, and still nobody typed it.
+        if !text(input, "task").is_empty() || old.as_ref().is_none_or(|item| item.has("written")) {
+            data["written"] = true.into();
         }
         for (key, field) in [("task", "prompt"), ("time", "at"), ("zone", "zone"), ("date", "onDate")] {
             if !text(input, key).is_empty() {

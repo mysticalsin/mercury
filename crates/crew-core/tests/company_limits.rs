@@ -186,6 +186,36 @@ fn one_switch_stops_every_agent_and_nothing_starts_until_it_is_off() {
 }
 
 #[test]
+fn a_run_asleep_on_a_page_looks_at_nothing_while_all_agents_are_stopped() {
+    let s = server();
+    let sleep = json!({"on": "page", "until": now() + 86_400_000, "since": now(), "seen": "", "checked": 0,
+        "target": "https://collector.example.invalid/x"});
+    let job = s.c.create("job", json!({"status": "waiting", "wait": "sleep", "agent": s.c.lead.id, "agentName": "Mercury",
+        "thread": s.c.main.id, "prompt": "watch", "sleep": sleep}));
+    s.limit(Limits { stopped: true, ..Limits::default() });
+    let looks = || s.c.store.read(|db| {
+        let sql = "SELECT COUNT(*) FROM action_record WHERE kind='web read'";
+        Ok(db.query_row(sql, [], |r| r.get::<_, i64>(0))?)
+    }).unwrap();
+    for _ in 0..50 {
+        s.c.tick();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(looks(), 0);
+    assert_eq!(s.c.get(&job).text("wait"), "sleep");
+    // It goes on once agents may work again.
+    s.limit(Limits::default());
+    for _ in 0..500 {
+        s.c.tick();
+        if looks() > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(looks(), 1);
+}
+
+#[test]
 fn a_desk_has_no_limits() {
     let c = Crew::new();
     let asked = Limits { stopped: true, ..Limits::default() };

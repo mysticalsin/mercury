@@ -28,6 +28,10 @@ pub struct Reading {
     /// Removed, or no longer visible to whoever this work is for.
     pub skipped: usize,
     pub cut: bool,
+    /// Pages left out because a note behind them is locked or closed.
+    pub kept: usize,
+    /// The pages that were read.
+    pub ids: Vec<String>,
 }
 
 /// The agent's reference pages as they are now. A page that is gone or private to someone else is
@@ -49,9 +53,14 @@ pub fn references(ctx: &Ctx, agent: &Entry, room: Option<&Entry>) -> Result<Read
             found.skipped += 1;
             continue;
         }
+        if crate::readers::kept_back(ctx, &page)? {
+            found.kept += 1;
+            continue;
+        }
         pages.push(page);
     }
     found.read = pages.len();
+    found.ids = pages.iter().map(|page| page.id.clone()).collect();
     let each = PAGES / pages.len().max(1);
     for page in pages {
         found.cut |= page.text("text").chars().count() > each;

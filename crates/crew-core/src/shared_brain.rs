@@ -34,7 +34,7 @@ pub fn approved(ctx: &Ctx) -> Result<Vec<(Entry, Entry)>> {
     for item in shared(ctx, "knowledge")? {
         let Some(source) = sources.iter().find(|s| s.id == item.text("source") && s.has("enabled")) else { continue };
         let usable = item.text("state") == "approved" && !item.text("text").trim().is_empty();
-        if usable && !crate::readers::from_closed(ctx, source.text("job"))? {
+        if usable && !crate::readers::kept_back(ctx, &item)? {
             found.push((item, source.clone()));
         }
     }

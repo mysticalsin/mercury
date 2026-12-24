@@ -258,6 +258,8 @@ fn import(ctx: &Ctx, p: Import) -> Result<Entry> {
                 fields.shift_remove("reviewed");
                 fields.insert("agent".into(), agent.id.as_str().into());
                 fields.insert("enabled".into(), false.into());
+                // From a file, so the person did not type this task.
+                fields.insert("written".into(), true.into());
             }
             plans.push(schedules::create(ctx, data)?.id);
         }

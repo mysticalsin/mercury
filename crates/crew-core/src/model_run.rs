@@ -139,6 +139,7 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
     if pages.read > 0 {
         // The person's own pages, so an address or a field must not carry them away unasked.
         job.set("readPrivate", true);
+        crate::readers::was_given(job, pages.ids.clone());
         prompt = format!("{prompt}\n\nReference pages to read first:{}", screened(&pages.text, &mut removed));
         let cut = if pages.cut { ", long ones cut short" } else { "" };
         step(job, &format!("Read {} reference page{}{cut}", pages.read, if pages.read == 1 { "" } else { "s" }), "Pages");
@@ -147,6 +148,11 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
         let what = if pages.skipped == 1 { "1 reference page that was" } else { "reference pages that were" };
         let count = if pages.skipped == 1 { String::new() } else { format!("{} ", pages.skipped) };
         step(job, &format!("Skipped {count}{what} removed or made private"), "Pages");
+    }
+    if pages.kept > 0 {
+        let what = if pages.kept == 1 { "1 reference page" } else { "reference pages" };
+        let count = if pages.kept == 1 { String::new() } else { format!("{} ", pages.kept) };
+        step(job, &format!("Left out {count}{what} written from a note that is locked or closed"), "Pages");
     }
     // Attached files, web pages and other material may ask for anything.
     if !material.is_empty() || !scope.files.is_empty() || pages.read > 0 {

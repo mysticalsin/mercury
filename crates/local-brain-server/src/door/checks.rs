@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -19,7 +19,7 @@ use serde_json::json;
 use tower_http::services::{ServeDir, ServeFile};
 
 use super::rules::{Rule, Who};
-use super::{Attempt, Inner, accounts, backup, keys, returns, streams};
+use super::{Attempt, Inner, accounts, backup, held, keys, returns, streams};
 use crate::crew::guard::harden;
 use crate::crew::identity::{self, ProofDue};
 use crate::public::{self, Policy};
@@ -129,11 +129,19 @@ impl Inner {
         // The program serves plain HTTP, so behind `https` the peer is the proxy. Taking it for the
         // visitor would let one stranger's wrong tries keep everybody out.
         let peer = peer.filter(|_| !self.secure).map(|peer| peer.ip());
-        // A home or a rented machine has a whole IPv6 network, so the network is the visitor.
-        Some(match forwarded.or(peer)?.to_canonical() {
-            IpAddr::V6(address) => std::net::Ipv6Addr::from(u128::from(address) >> 64 << 64).to_string(),
-            address => address.to_string(),
-        })
+        forwarded.or(peer).map(one_source)
+    }
+}
+
+/// One visitor's address as it is counted. Of an IPv6 address the first half: a single line gets
+/// all the addresses that begin with it, so counted one by one they would never run out.
+fn one_source(address: IpAddr) -> String {
+    match address.to_canonical() {
+        IpAddr::V6(six) => {
+            let [a, b, c, d, ..] = six.segments();
+            format!("{}/64", std::net::Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0))
+        }
+        four => four.to_string(),
     }
 }
 
@@ -239,7 +247,8 @@ async fn forward(door: Arc<Inner>, rule: &'static Rule, mut request: Request) ->
         return refused(403, "Only the owner of this server can do this.");
     }
     let fresh = door.fresh(&session);
-    if let Some(reason) = step(&door, rule, &method, request.uri().path())
+    let dangerous = step(&door, rule, &method, request.uri().path());
+    if let Some(reason) = dangerous
         && !fresh
     {
         return needs_proof(reason);
@@ -275,8 +284,19 @@ async fn forward(door: Arc<Inner>, rule: &'static Rule, mut request: Request) ->
     }
     let visit = Visit { session: session.id.clone(), owner: person.owner, server: door.host.clone() };
     request.extensions_mut().insert(visit);
+    let mut refusal = None;
+    if !reads(&method) {
+        // A change is made by who somebody is when it happens, not when its first bytes arrived.
+        let (door, id) = (door.clone(), session.id.clone());
+        let ask = move || still(door.clone(), id.clone(), dangerous);
+        let (held, told) = held::while_allowed(request, ask);
+        (request, refusal) = (held, Some(told));
+    }
     // What the models are asked on the way is counted for this person.
     let mut response = agent_engine::meter::for_person(person.address.clone(), call(app, request)).await;
+    if let Some(no) = refusal.and_then(|told| told.lock().unwrap_or_else(PoisonError::into_inner).take()) {
+        return no;
+    }
     // The route sent the person somewhere to sign in: this browser gets the cookie for coming back.
     if let Some(attempt) = response.extensions_mut().remove::<Attempt>()
         && let Some(cookie) = door.returns.keep(attempt, &session.id, door.now(), door.secure)
@@ -297,6 +317,17 @@ async fn forward(door: Arc<Inner>, rule: &'static Rule, mut request: Request) ->
         return signed_out();
     }
     streams::bound_to(&door, &session.id, response)
+}
+
+/// Why this session may no longer make the change it began, if it may not.
+async fn still(door: Arc<Inner>, id: String, dangerous: Option<&'static str>) -> Option<Response> {
+    let asked = door.run(move |door| Ok(door.accounts.since(&id, door.now())?.map(|since| door.now() - since < FRESH_FOR)));
+    match (asked.await, dangerous) {
+        (Ok(Some(false)), Some(reason)) => Some(needs_proof(reason)),
+        (Ok(Some(_)), _) => None,
+        (Ok(None), _) => Some(signed_out()),
+        (Err(error), _) => Some(refused(error.status, &error.message)),
+    }
 }
 
 pub(crate) fn peer(request: &Request) -> Option<SocketAddr> {

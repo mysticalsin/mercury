@@ -168,7 +168,7 @@ export function sendingSettings() {
   if(!can('companies')||onServer())return ''
   const here=moved.find(m=>m.workspace===s.ws.id)
   const move=here?setting('This workspace moved to '+here.name_of_company,
-      'Here it can only be read. Its schedules are paused on this Mac.',button('Change it here again','move-back',here.workspace,'btn')):
+      'Here it can only be read, and nothing was removed. Its schedules are paused on this Mac.',button('Change it here again','move-back',here.workspace,'btn')):
     names.map(c=>setting('Move this workspace to '+c.name,'You see what goes along and what stays before anything is copied.',
       button('Move…','move-workspace',c.id,'btn',`aria-label="Move to ${h(c.name)}"`))).join('')
   return (sent.length?block('Sent from this Mac',sent.map(sentRow).join('')):'')+(move?block('Where this workspace lives',move):'')
@@ -200,7 +200,7 @@ on('move-workspace',async id=>{
     <h3>Goes along</h3>${list(plan.goes.map(([what,count])=>what+': '+count))}
     <h3>Stays on this Mac</h3>${list(plan.stays)}
     <p class="dialog-hint">Schedules arrive paused. Private things stay yours. Once the server has counted everything,
-      the workspace here can only be read. You can take that back.</p>
+      the workspace here can only be read. Nothing is removed from this Mac: you can use it here again at any time.</p>
     ${footer('Copy and move')}`,{
     width:520,
     submit:async()=>{

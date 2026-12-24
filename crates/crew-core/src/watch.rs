@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::actions::{self, Act};
 use crate::module::{Errand, Memory, Module};
-use crate::{Config, Ctx, Entry, Result, Store, brain, require, schedules, sleeping, valid, web};
+use crate::{Config, Ctx, Entry, Result, Store, brain, company_limits, require, schedules, sleeping, valid, web};
 
 pub static MODULE: Module = Module { name: "watch", errand: Some(errand), ..Module::NONE };
 
@@ -138,6 +138,10 @@ fn select(db: &Connection, config: &Arc<Config>, stamp: i64) -> Result<Option<Ta
         db.query_row(sql, params![at], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
             .optional()
     };
+    // While the owner of a server has all agents stopped, nothing is looked at, so nothing is sent.
+    if company_limits::read(db, config)?.stopped {
+        return Ok(None);
+    }
     // An owner who is no longer a member has nothing looked at.
     const SCHEDULE: &str = "SELECT e.id,e.workspace,e.owner FROM entries e JOIN members m \
         ON m.workspace=e.workspace AND m.address=e.owner WHERE e.kind='schedule' \

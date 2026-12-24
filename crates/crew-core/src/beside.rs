@@ -12,7 +12,7 @@ use crate::jobs::{self, Send, Submit, step, submit};
 use crate::module::{Hook, Module, Tool, ToolContext, ToolOutput};
 use crate::{Ctx, Entry, Error, Result, computer, history, now, valid};
 
-const START: &str = "start_threads";
+pub(crate) const START: &str = "start_threads";
 const MOST: usize = 5;
 
 pub static MODULE: Module = Module {
@@ -133,8 +133,7 @@ async fn start(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
             let may = history::take_over(ctx, &mut next, job, &member, scope.room.as_ref())?;
             let name = member.text("name");
             valid(may, &format!("{name} may not read what this request used. Do that job yourself."))?;
-            if job.has("readOutside") {
-                next.set("readOutside", true);
+            if next.has("readOutside") {
                 computer::outside(ctx, &next, None)?;
             }
             ctx.save(&mut next)?;

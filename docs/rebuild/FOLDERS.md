@@ -51,7 +51,7 @@ All of it is in the Notes page. The library list opens each of them; no new page
 
 **Templates.** Plain Markdown in `Templates/`, so they can be written in any editor. "Templates" next to "New" starts a note with that text. A note can be saved as a template under a name that is not taken. Locked notes cannot. A removed template goes to the trash. An export holds the templates.
 
-**Older versions.** Each time the title or text of a note changes, the form it had is written to `.rain/versions/<note id>/`. At most 30 versions and 2 MB per note are kept, the newest one always. "Versions" lists them, shows one and restores it; the present text becomes a version first. They are not searched, exported, or shown to agents and MCP.
+**Older versions.** Each time the title or text of a note changes, the form it had is written to `.rain/versions/<note id>/`. At most 30 versions and 2 MB per note are kept, the newest one always. A form that text from another computer replaced is kept for 30 days whatever these bounds say, so that a server cannot push the person's own text out by writing over a note again and again. "Versions" lists them, shows one and restores it; the present text becomes a version first. They are not searched, exported, or shown to agents and MCP.
 
 **A locked note keeps no version.** Locking removes all of them, and the lock window says so. A lock that was cut short finishes this at the next start.
 

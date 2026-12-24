@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent_run::{self, Host};
 use crate::entry::clip;
 use crate::jobs::{self, Send, Submit, step, submit};
+use crate::{beside, history};
 use crate::model_run::screened;
 use crate::module::{Hook, Module, Tool, ToolContext, ToolOutput};
 use crate::{Ctx, Entry, Error, Result, history, require, valid, work_plan};
@@ -168,13 +169,24 @@ async fn hand_over(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
             ..Send::default()
         };
         let mut next = submit(ctx, send, Submit { aside: true, ..Submit::default() })?;
+        // Passed on whole, it is still what the person typed.
+        if part.is_empty() {
+            next.set("typed", jobs::typed(job));
+        }
         let mut had = job.strings("had");
         had.push(scope.agent.id.clone());
         let ceiling = jobs::narrower(job.text("permission"), next.text("permission"));
         next.set("permission", ceiling).set("handedBy", scope.agent.text("name"));
         next.set("had", had).set("request", request_of(job));
-        // The task was written from what this run had read. The member may not be allowed the sources.
-        history::carry_marks(ctx, &mut next, job)?;
+        // What this run had read goes on with the request, and with a part it wrote from it.
+        if part.is_empty() {
+            history::marks(&mut next, job);
+        } else {
+            let may = history::take_over(ctx, &mut next, job, &member, scope.room.as_ref())?;
+            let name = member.text("name");
+            valid(may, &format!("{name} may not read what this request used. Answer it yourself."))?;
+            history::carry_marks(ctx, &mut next, job)?;
+        }
         ctx.save(&mut next)?;
         let name = member.text("name");
         step(job, &format!("{} asked {name}", scope.agent.text("name")), "Delegate");
@@ -252,7 +264,7 @@ fn reading(tool: &crate::Tool) -> bool {
         && !tool.drafts
         && tool.exact.is_none()
         && tool.weigh.is_none()
-        && ![HELPERS, HAND_OVER, work_plan::PROPOSE].contains(&tool.spec.name.as_str())
+        && ![HELPERS, HAND_OVER, work_plan::PROPOSE, beside::START].contains(&tool.spec.name.as_str())
 }
 
 pub async fn helpers(host: &Host, input: &Value, cancel: &CancellationToken) -> Result<ToolOutput> {

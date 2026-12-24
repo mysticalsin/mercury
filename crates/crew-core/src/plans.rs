@@ -172,7 +172,8 @@ fn review(ctx: &Ctx, data: Value) -> Result<Value> {
         ..Send::default()
     };
     let mut job = submit(ctx, send, Submit::default())?;
-    job.set("plan", p.id).set("permission", "Ask me first");
+    // Its words are the plan's, which a model wrote.
+    job.set("plan", p.id).set("permission", "Ask me first").set("typed", "");
     step(&mut job, "Requested a separate review of the planned file", "Plan");
     ctx.save(&mut job)?;
     Ok(job.view())

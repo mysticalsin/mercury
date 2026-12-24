@@ -36,12 +36,8 @@ pub(crate) fn carry_marks(ctx: &Ctx, job: &mut Entry, from: &Entry) -> Result<()
     if from.has("readPrivate") || used_private(ctx, from)? {
         job.set("readPrivate", true);
     }
-    if from.has("readOutside") {
-        job.set("readOutside", true);
-    }
-    if from.has("outsideWords") {
-        public_links::outside_words(job);
-    }
+    marks(job, from);
+    crate::readers::was_given(job, crate::readers::given(from));
     for site in from.strings("sitesRead") {
         if !job.contains("sitesRead", &site) {
             job.push("sitesRead", site);
@@ -58,6 +54,17 @@ pub(crate) fn used_private(ctx: &Ctx, job: &Entry) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// The marks for words from outside belong to everything a later run can read, so they go along. Words
+/// a stranger may have written also keep it from changing anything without a yes.
+pub(crate) fn marks(job: &mut Entry, from: &Entry) {
+    if from.has("readOutside") {
+        job.set("readOutside", true);
+    }
+    if from.has("outsideWords") {
+        public_links::outside_words(job);
+    }
 }
 
 /// Whether `agent` may be given words of `from`: it must be able to read everything they came from.
@@ -157,7 +164,7 @@ pub fn allowed(ctx: &Ctx, refs: &Map<String, Value>, agent: &Entry, room: Option
                     && (!item.has("agent") || item.text("agent") == agent.id)
                     && (!item.has("room") || room.is_some_and(|r| r.id == item.text("room")))
                     && (room.is_none() || item.scope != "private")
-                    && !crate::readers::from_closed(ctx, item.text("job"))?
+                    && !crate::readers::kept_back(ctx, &item)?
             }
             _ => false,
         };
@@ -184,6 +191,10 @@ pub(crate) fn take_over(ctx: &Ctx, job: &mut Entry, prior: &Entry, agent: &Entry
     if ctx.config.moved(prior) || !agent_tools::notes_open(ctx, prior, agent, room) {
         return Ok(false);
     }
+    // A reference page or an attached file of it may be from a note that is locked or closed since.
+    if crate::readers::run_kept_back(ctx, &prior.id)? {
+        return Ok(false);
+    }
     let refs = references(prior);
     let mut combined = job.get("evidence").as_object().cloned().unwrap_or_default();
     combined.extend(refs.clone());
@@ -197,9 +208,8 @@ pub(crate) fn take_over(ctx: &Ctx, job: &mut Entry, prior: &Entry, agent: &Entry
     if prior.has("readPrivate") {
         job.set("readPrivate", true);
     }
-    if prior.has("outsideWords") {
-        public_links::outside_words(job);
-    }
+    marks(job, prior);
+    crate::readers::was_given(job, crate::readers::given(prior));
     for site in prior.strings("sitesRead") {
         if !job.contains("sitesRead", &site) {
             job.push("sitesRead", site);
@@ -255,11 +265,20 @@ pub fn turns(ctx: &Ctx, thread: &Entry, job: &mut Entry, agent: &Entry, room: Op
         if item.text("agent") != agent.id && item.text("delegatedBy") != agent.id {
             continue;
         }
+        // A run of a schedule reads nothing a stranger may have written, unless a message from outside
+        // started it: one message must not hold back every run that comes after it.
+        if job.has("schedule") && !job.has("outsideWords") && item.has("outsideWords") {
+            continue;
+        }
         match inherit(ctx, job, item, agent, room) {
             Ok(true) => {}
             Ok(false) => continue,
             Err(error) if matches!(error.status, 403 | 404) => continue,
             Err(error) => return Err(error),
+        }
+        // What somebody else wrote is from outside too.
+        if item.owner != job.owner {
+            job.set("readOutside", true);
         }
         used.push(Value::from(item.id.as_str()));
         messages.push(Message::text(Role::User, clip(item.text("prompt"), 3000)));
