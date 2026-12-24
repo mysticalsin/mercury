@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use workspace_core::WorkspaceVault;
-use workspace_core::sync::folder::{Folder, can_be_chosen, folders};
+use workspace_core::sync::folder::{Folder, folders};
 use workspace_core::sync::{Asked, Base, Cut, Deletions, Done, Had, Listing, Memory, Report, Side, Step, key, run};
 
 use super::{Companies, Result, Stored, look, may_contact, name, permitted, record, refuse, request, said, send};
@@ -316,7 +316,7 @@ impl Companies {
                 }
             });
         }
-        if !can_be_chosen(folder) {
+        if !vault.can_keep_in_step(folder) {
             return Err(refuse("This folder cannot be kept in step."));
         }
         let at = key(folder);

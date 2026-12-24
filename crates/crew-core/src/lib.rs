@@ -21,6 +21,7 @@ pub mod calendar_link;
 pub mod capture;
 pub mod brain;
 pub mod brain_draft;
+pub mod brain_files;
 pub mod brain_keeping;
 pub mod brain_mcp;
 pub mod brain_tools;

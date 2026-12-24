@@ -10,6 +10,7 @@ import {bannerStatus} from './notifications.js'
 import {outside} from './native-host.js'
 import {macPermissions,thisComputer} from './native-settings.js'
 import {computerFolders} from './computer-folders.js'
+import {brainFilesRow} from './brain-files.js'
 import {tidySetting} from './tidy.js'
 import {offered,onServer} from '../place.ts'
 
@@ -117,7 +118,7 @@ export function devices(){
       ['Mic','Microphone','Dictate messages and meeting notes.'],
       ['Monitor','Screen Recording','Share a screen with an agent.']
     ].map(([glyph,key,detail])=>setting(key,detail,muted(key==='Microphone'?'Asked when used':'No app access'),'',glyph)).join(''))+
-      folders()+computerFolders()+
+      folders()+brainFilesRow()+computerFolders()+
       setting('Notifications','For notices outside this window.',`<div class="flex">${muted(bannerStatus())}${open('Preferences','go','settings/notifications')}</div>`,'','Bell')+
       setting('Connection','Check the connection and notification access again.',open('Check again','check-service')),
       outside?'':'this browser')+

@@ -149,6 +149,20 @@ fn three(notes: &[(&str, &str)]) -> [(tempfile::TempDir, WorkspaceVault, Mac); 3
     all
 }
 
+/// Each computer writes its own Brain there. In step, two of them would take each other's files for
+/// the person's.
+#[test]
+fn the_folders_of_the_brains_files_are_not_kept_in_step() {
+    let (_dir, vault) = open();
+    put(&vault, "Projects/plan.md", "The plan.");
+    vault.switch_brain_folder(true).unwrap();
+    put(&vault, "Brain/Studio/Clients/Northwind.md", "---\nmercury-brain: 1\n---\nPays late.");
+    put(&vault, "Sources/Studio/brief.pdf", "%PDF");
+    let offered = folders(&vault);
+    assert!(offered.contains(&"Projects".to_string()), "{offered:?}");
+    assert!(!offered.iter().any(|folder| folder.starts_with("Brain") || folder.starts_with("Sources")), "{offered:?}");
+}
+
 #[test]
 fn a_change_travels_and_the_earlier_text_is_kept() {
     let [a, b, s] = &mut three(&[("Work/Plan.md", "one\n")]);

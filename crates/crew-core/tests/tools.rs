@@ -314,6 +314,18 @@ fn the_owners_agent_reads_and_adds_notes() {
 }
 
 #[test]
+fn a_file_of_the_brain_is_not_a_note_to_an_agents_tools() {
+    let (c, vault) = with_notes(OWNER);
+    let file = "---\nmercury-brain: 1\nid: \"kept1\"\ntitle: \"Kept\"\n---\n\nOnly the file says saffron.\n";
+    vault.brain_write("Brain/Studio/Business/Kept.md", file.as_bytes(), true).unwrap();
+    let calls = [("search_notes", json!({"query": "saffron"})), ("read_note", json!({"id": "kept1"}))];
+    run_with(&c, "Look it up", json!({}), vec![uses(&calls), Reply::Text("Nothing.")]);
+    let found = results(&c);
+    assert_eq!(found[0].0, "Nothing found.");
+    assert!(found[1].1 && !found[1].0.contains("saffron"), "{found:?}");
+}
+
+#[test]
 fn locked_notes_do_not_exist_for_an_agent() {
     let (c, vault) = with_notes(OWNER);
     let garden = vault.load_notes().remove(0);

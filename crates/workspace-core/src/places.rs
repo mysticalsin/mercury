@@ -188,7 +188,7 @@ pub(crate) fn free(root: &Path, dir: &str, stem: &str, claimed: &HashSet<String>
 
 /// Where a new note goes. When its folder cannot hold it, it goes into `Notes`, where the line
 /// in the file keeps the folder.
-pub(crate) fn note_stem(title: &str) -> String {
+pub fn note_stem(title: &str) -> String {
     safe_filename(&title.replace(LINK_BREAKERS, " "), "Untitled")
 }
 

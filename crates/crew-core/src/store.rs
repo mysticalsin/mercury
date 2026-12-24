@@ -408,6 +408,7 @@ impl Store {
         for workspace in told {
             let _ = self.events.send(Event::Revision { workspace });
         }
+        crate::brain_files::after_write(self);
         Ok(value)
     }
 

@@ -28,6 +28,14 @@ impl WorkspaceVault {
         self.drop_versions_of_locked();
         self.look();
     }
+
+    /// Whether this folder here can be kept in step. Not where the Brain is kept as files: each
+    /// computer writes its own there, and two of them would take each other's for the person's.
+    pub fn can_keep_in_step(&self, folder: &str) -> bool {
+        let top = places::key(folder.split('/').next().unwrap_or_default());
+        can_be_chosen(folder)
+            && self.brain_folder().is_ok_and(|brain| [brain.folder, brain.sources].iter().all(|name| places::key(name) != top))
+    }
 }
 
 /// Whether a path, relative to the vault, may be carried: no hidden file, nothing outside, and of
@@ -46,19 +54,21 @@ pub fn can_be_chosen(folder: &str) -> bool {
 
 /// The folders of a vault that can be kept in step, as paths from its top.
 pub fn folders(vault: &WorkspaceVault) -> Vec<String> {
-    fn walk(root: &Path, at: &str, found: &mut Vec<String>) {
-        let Ok(entries) = fs::read_dir(root.join(at)) else { return };
+    fn walk(vault: &WorkspaceVault, at: &str, found: &mut Vec<String>) {
+        let Ok(entries) = fs::read_dir(vault.root().join(at)) else { return };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let path = places::join(at, &name);
-            if found.len() < 2000 && can_be_chosen(&path) && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            // What is true of a folder at the top is true of all in it.
+            let may = if at.is_empty() { vault.can_keep_in_step(&path) } else { can_be_chosen(&path) };
+            if found.len() < 2000 && may && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 found.push(path.clone());
-                walk(root, &path, found);
+                walk(vault, &path, found);
             }
         }
     }
     let mut found = Vec::new();
-    walk(vault.root(), "", &mut found);
+    walk(vault, "", &mut found);
     found.sort();
     found
 }

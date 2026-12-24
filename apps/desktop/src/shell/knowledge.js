@@ -11,6 +11,7 @@ import {$,h,button,ib,on,fire,dialog,dismiss,field,area,rev,date,clock,select,fo
 import {teamButton} from './team-share.js'
 import {known,pending,knowledgeLine,mayManage,mayReview,sourceIcons,areas,summary,line} from './brain-data.js'
 import {audience,readAudience,wireAudience,scopeLabel,readRecord} from './records.js'
+import {goneSection,rivalCard} from './brain-files.js'
 
 // Words another program wrote or changed say so wherever they are judged.
 function origin(item){
@@ -47,7 +48,7 @@ function reason(k){
 export function review(){
   const items=pending().sort((a,b)=>Number(!!mayReview(b))-Number(!!mayReview(a))||b.updated-a.updated)
   const rejected=all('knowledge').filter(k=>k.state==='rejected')
-  const card=k=>`<article class="review-card card stack">
+  const card=k=>rivalCard(k)||`<article class="review-card card stack">
     <div class="line">${button(h(k.title),'knowledge',k.id,'link')}<span class="pill">${h(k.area)}</span></div>
     ${origin(k)}
     <p>${h(k.text.slice(0,540))}${k.text.length>540?'…':''}</p>
@@ -56,7 +57,8 @@ export function review(){
     ${reason(k)}${reviewButtons(k)}
   </article>`
   return `<div class="brain-upkeep">${summary('To review','Things the Brain picked up but won’t use until you say so.')}
-    ${items.length?items.slice(0,50).map(card).join(''):'<p class="upkeep-empty">All caught up. New things to check land here.</p>'}
+    ${goneSection()}
+    ${items.length?items.slice(0,50).map(card).join(''):goneSection()?'':'<p class="upkeep-empty">All caught up. New things to check land here.</p>'}
     ${items.length>50?`<p>${items.length-50} more after this group.</p>`:''}
     ${deleted()}
     ${rejected.length?`<details class="rejected"><summary>Not right · ${rejected.length}</summary>${rejected.map(knowledgeLine).join('')}</details>`:''}

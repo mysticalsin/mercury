@@ -56,6 +56,11 @@ pub struct TrashItem {
 }
 
 impl TrashItem {
+    /// Names every file the item takes along.
+    pub(crate) fn hold(&mut self, files: Vec<String>) {
+        self.files = files;
+    }
+
     /// The note a deleted attachment belonged to.
     pub(crate) fn attached_to(&self) -> Option<&str> {
         self.attachment.as_ref().map(|(note, _)| note.as_str())
@@ -127,7 +132,7 @@ pub(crate) fn new_form(item: &TrashItem, unlock: bool) -> String {
 impl WorkspaceVault {
     /// Moves the files of an item into the trash. A file in `shared` belongs to another note
     /// as well, so the trash gets a copy of it.
-    fn discard(&self, mut item: TrashItem, shared: &HashSet<String>) -> Result<TrashItem> {
+    pub(crate) fn discard(&self, mut item: TrashItem, shared: &HashSet<String>) -> Result<TrashItem> {
         if item.files.iter().any(|rel| away(&self.root().join(rel))) {
             return Err(FormatError::Unavailable("This item is still in the cloud, not on this computer. Download it in Finder, then delete it.".into()));
         }
@@ -162,7 +167,7 @@ impl WorkspaceVault {
         Ok(item)
     }
 
-    fn entry(&self, kind: &str, title: &str, path: &str, by: &str) -> TrashItem {
+    pub(crate) fn entry(&self, kind: &str, title: &str, path: &str, by: &str) -> TrashItem {
         TrashItem {
             id: new_id("trash"),
             kind: kind.into(),

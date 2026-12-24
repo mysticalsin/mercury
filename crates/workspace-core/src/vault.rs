@@ -45,6 +45,8 @@ enum Item {
     Run(Arc<OrbRunItem>),
     Text(Arc<str>),
     Canvas(Arc<canvas::CanvasItem>),
+    /// A file of the Brain that Mercury wrote. It is not a note and is not searched.
+    Mercurys,
 }
 
 #[derive(Default)]
@@ -71,7 +73,7 @@ mod boxes;
 pub use boxes::{LooseAction, NoteBox, without_day};
 mod canvas;
 mod folders;
-mod header;
+pub(crate) mod header;
 mod notes;
 mod parsing;
 mod pictures;
@@ -324,6 +326,12 @@ impl WorkspaceVault {
         let mut listing = list(&self.root, &[""], &[".md", ".canvas"], &mut reader);
         let ignored = canvas::ignored(&self.root, &mut reader);
         listing.files.retain(|(rel, _)| canvas::read_here(rel, &ignored));
+        // The originals of the Brain are Mercury's, also those that are Markdown.
+        if let Ok(text) = reader.text(&self.root.join(crate::brain_folder::FILE))
+            && let Ok(brain) = serde_json::from_str::<crate::BrainFolder>(&text)
+        {
+            listing.files.retain(|(rel, _)| !brain.originals.contains(rel));
+        }
         // A signed-out cloud folder looks empty. That is not a vault whose notes were deleted.
         if !self.root.join(".noura/workspace.yaml").exists() && listing.files.is_empty() {
             listing.problems.push(Problem { path: String::new(), reason: "The vault folder is empty or not available right now.".into() });
@@ -427,6 +435,9 @@ impl WorkspaceVault {
         let (stem, ending) = parts.last()?.rsplit_once('.')?;
         if ending.eq_ignore_ascii_case("canvas") {
             return canvas::parse(rel, stem, raw).map(|canvas| Item::Canvas(Arc::new(canvas)));
+        }
+        if crate::brain_folder::is_ours(raw) {
+            return Some(Item::Mercurys);
         }
         let top = if parts.len() > 1 { places::own(parts[0]).unwrap_or(parts[0]) } else { "" };
         Some(match (top, parts.len()) {
@@ -1559,7 +1570,7 @@ fn doc_of(item: &Item) -> Option<Doc> {
             version: o.version.clone(),
         },
         Item::Canvas(c) => Doc { kind: "canvas", id: c.id.clone(), path: c.path.clone(), title: c.title.clone(), tags: Vec::new(), body: c.text.clone(), version: c.version.clone() },
-        Item::Run(_) | Item::Text(_) => return None,
+        Item::Run(_) | Item::Text(_) | Item::Mercurys => return None,
     })
 }
 
