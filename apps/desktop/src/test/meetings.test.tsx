@@ -659,7 +659,6 @@ describe("a meeting note", () => {
     click(/^Stop \(/);
     await screen.findByRole("button", { name: "Live Dictate" });
     expect((await save(1)).durationMinutes).toBe(1);
-    click("New");
     expect(await save(2)).not.toHaveProperty("durationMinutes");
   });
 });
