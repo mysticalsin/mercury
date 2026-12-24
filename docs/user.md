@@ -32,7 +32,7 @@ they change anything.
 
 ## Everyday use
 
-- **Agents:** chat with Mercury and your other agents. Press ⌘N to hire another and ⌘K to search.
+- **Agents:** chat with Mercury and your other agents. Press ⌘J to hire another, ⌘K to search and ⌘N to capture a note.
 - **Canvas:** what is running and what waits for your answer.
 - **Brain:** what agents may know. **Artifacts:** what they made. **Marketplace:** more agents.
 - **Mercury mind:** your notes, meetings, tasks, mind graph, automations and connections.

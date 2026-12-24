@@ -207,7 +207,7 @@ it("opens help, hiring, settings and agents from the keyboard, with Command or C
   await waitFor(() => expect(modal()).toHaveTextContent("Keyboard shortcuts"));
   fireEvent.click(inDialog().getAllByRole("button", { name: "Close" }).at(-1)!);
   await waitFor(() => expect(modal().open).toBe(false));
-  key({ key: "n", ctrlKey: true });
+  key({ key: "j", ctrlKey: true });
   await waitFor(() => expect(modal().open).toBe(true));
   await waitFor(() => expect(modal()).toHaveTextContent(/hire|New agent/i));
   press("Not now", modal());
