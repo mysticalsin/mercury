@@ -226,11 +226,11 @@ fn timed_blocks(lines: &[&str]) -> Option<Read> {
     let header: Vec<&str> = lines[..first].iter().copied().filter(|l| !l.is_empty()).collect();
     let listed = header.iter().position(|l| l.eq_ignore_ascii_case("Attendees")).filter(|at| *at <= 1)?;
     let (last, names) = header[listed + 1..].split_last()?;
-    let names = names.iter().flat_map(|l| l.split(',')).map(str::trim).filter(|n| !n.is_empty());
-    let attendees: Vec<String> = names.map(String::from).collect();
-    if !last.eq_ignore_ascii_case("Transcript") || !attendees.iter().all(|n| is_name(n)) {
+    if !last.eq_ignore_ascii_case("Transcript") {
         return None;
     }
+    let names = names.iter().flat_map(|l| l.split(',')).map(str::trim).filter(|n| is_name(n));
+    let attendees = names.map(String::from).collect();
     let (mut out, mut at) = (Vec::new(), None);
     let mut named = 0;
     for line in lines[first..].iter().filter(|l| !l.is_empty()) {
