@@ -94,7 +94,7 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | B6 | People, companies, decisions, promises, dates | L | B2 | `records` | joined |
 | B7 | Staying true | M | B6 | `records` |  |
 | B8 | From knowing to doing | L | B6, `schedules` | `today` | joined |
-| B9 | Who may read what | M | B2 | `today` | |
+| B9 | Who may read what | M | B2 | `today` | joined |
 | B10 | The Brain as files | M | B1, B2 | `records` | |
 | B11 | Mac sources still missing (Mail, Calendar, Contacts, Safari, feeds, Health) | M | B1 | `capture` | joined |
 | M1 | The note makes itself | M | | `meetings` | joined |
