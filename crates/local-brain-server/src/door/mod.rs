@@ -11,6 +11,8 @@ mod checks;
 mod clock;
 mod layout;
 mod members;
+mod keys;
+mod returns;
 pub mod rules;
 pub(crate) mod start;
 pub(crate) use start::secret;
@@ -47,6 +49,7 @@ use crate::crew::{self, Background, Opened};
 use crate::llm::open_registry;
 
 pub(crate) use self::checks::{Visit, peer, refused};
+pub(crate) use self::returns::{Attempt, PATH as RETURN_PATH};
 
 /// The port when neither `--port` nor the address names one.
 const PORT: u16 = 47_300;
@@ -139,6 +142,8 @@ pub(crate) struct Inner {
     options: Options,
     providers: Arc<Providers>,
     members: Members,
+    returns: returns::Returns,
+    homes: Arc<Layout>,
     streams: Streams,
     /// Requests to the addresses that need no sign-in.
     pub(crate) public: crate::public::Counts,
@@ -245,6 +250,10 @@ impl Door {
         let store = opened.store.clone();
         // A start that fails from here on leaves the database as the older version knows it.
         let undo = Undo(Some(store.clone()));
+        // People's browsers are somewhere else, so every sign-in to an app comes back to one address.
+        if let Some(hub) = store.config.apps.get() {
+            hub.return_to(format!("{address}{RETURN_PATH}"));
+        }
         // Once, before anybody is let in. Signing somebody in clears nothing.
         store.write(crew_core::company::interrupted)?;
         let providers = match &options.providers {
@@ -262,6 +271,8 @@ impl Door {
         accounts.set_address(&address)?;
         let inner = Arc::new(Inner {
             members: Members::new(options.open_apps),
+            returns: Default::default(),
+            homes: notes.clone(),
             streams: Streams::default(),
             public: Default::default(),
             data: data.into(),

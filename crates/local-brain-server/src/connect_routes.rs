@@ -13,13 +13,14 @@ use mcp_server::{Company, handle_http_with, tools};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use workspace_core::WorkspaceVault;
+use workspace_core::privacy::{PrivacySettings, load_privacy_settings, save_privacy_settings};
 
 use crate::AppState;
 use crate::reply::{Answer, Fault, Reply};
 use crate::shared_tools::Shared;
 
 /// Room for a page of 2 MB once it is written as JSON.
-const MCP_LIMIT: usize = 6 * 1024 * 1024;
+pub(crate) const MCP_LIMIT: usize = 6 * 1024 * 1024;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -28,6 +29,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/connect/clients", get(list).post(create))
         .route("/api/connect/clients/{id}", patch(change).delete(revoke))
         .route("/api/connect/tools", get(tool_list))
+        .route("/api/connect/adding-only", post(adding_only))
         .route("/mcp", post(mcp).layer(DefaultBodyLimit::max(MCP_LIMIT)))
 }
 
@@ -140,8 +142,32 @@ async fn list(State(app): App) -> Answer {
         let (mut keys, rooms) = (clients::list(v)?, rooms(company.get())?);
         // A room that was deleted or left is not counted.
         keys.iter_mut().for_each(|key| key.rooms.retain(|seat| rooms.iter().any(|room| room["id"] == seat.room.as_str())));
-        let listed = json!({ "clients": keys, "workspaces": workspaces(company.get())?, "rooms": rooms, "url": url, "max": clients::MAX_KEYS });
+        let mut listed = json!({ "clients": keys, "workspaces": workspaces(company.get())?, "rooms": rooms, "url": url, "max": clients::MAX_KEYS });
+        if guard::policy::on_server() {
+            listed["addingOnly"] = load_privacy_settings(v.root()).mcp_safe_append_only.into();
+        }
         Ok(Json(listed))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct AddingOnly {
+    on: bool,
+}
+
+/// On a server each person says for their own keys whether a tool may change what exists. A Mac has
+/// the same switch among its privacy settings.
+async fn adding_only(State(app): App, Json(asked): Json<AddingOnly>) -> Answer {
+    app.work(move |v| {
+        if !guard::policy::on_server() {
+            return Err(Fault::new(StatusCode::FORBIDDEN, "Change this among the privacy settings."));
+        }
+        let outcome = if asked.on { "may only add" } else { "may change what exists" };
+        recorded(v, "setting", "AI tools", outcome)?;
+        let settings = PrivacySettings { mcp_safe_append_only: asked.on, ..load_privacy_settings(v.root()) };
+        save_privacy_settings(v.root(), settings)?;
+        Ok(Json(json!({ "addingOnly": asked.on })))
     })
     .await
 }
@@ -178,7 +204,12 @@ async fn create(State(app): App, Json(new): Json<New>) -> Reply {
             let rights = Rights { access: new.access, notes: new.notes, brain, rooms: seats(company.get(), &new.rooms, &[])? };
             let program = if new.program.is_empty() { "other" } else { &new.program };
             recorded(v, "setting", &new.name, &format!("key added. {}", described(&rights)))?;
-            Ok(connect_other(v, program, &new.name, rights, &binary, &url)?)
+            let mut made = connect_other(v, program, &new.name, rights, &binary, &url)?;
+            // A server runs nothing on a tool's own computer, and its folders are nobody's to know.
+            if guard::policy::on_server() {
+                made.stdio.clear();
+            }
+            Ok(made)
         })
         .await?;
     Ok((StatusCode::CREATED, [(header::CACHE_CONTROL, "no-store")], Json(json!(made))).into_response())

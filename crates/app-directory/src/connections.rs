@@ -5,7 +5,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use agent_engine::{Risk, ToolReply, ToolSpec};
@@ -15,6 +15,7 @@ use reqwest::Method as Verb;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 use url::Url;
 
@@ -180,6 +181,19 @@ struct Flow {
     port: Option<u16>,
     stop: AbortHandle,
     done: Shared<BoxFuture<'static, Result<Connection>>>,
+    /// The one-time value of this attempt, and where its answer is handed in on a server.
+    state: String,
+    hand_in: HandIn,
+}
+
+type HandIn = Arc<Mutex<Option<oneshot::Sender<BTreeMap<String, String>>>>>;
+
+/// Where the vendor's answer is waited for.
+enum Waiting {
+    /// On this computer, by a listener of its own.
+    Here(Listener),
+    /// At the server's one return address, handed in by [`Apps::answer`].
+    Returned(oneshot::Receiver<BTreeMap<String, String>>),
 }
 
 impl Flow {
@@ -222,6 +236,8 @@ pub struct Apps {
     files: Mutex<()>,
     live: Mutex<HashMap<String, Arc<Live>>>,
     flows: Mutex<HashMap<String, Flow>>,
+    /// On a server: the one address every browser sign-in comes back to.
+    returns_to: OnceLock<String>,
 }
 
 impl Apps {
@@ -235,6 +251,7 @@ impl Apps {
             files: Mutex::default(),
             live: Mutex::default(),
             flows: Mutex::default(),
+            returns_to: OnceLock::new(),
         }))
     }
 
@@ -562,19 +579,39 @@ impl Apps {
         if !scopes.is_empty() {
             target.scopes = scopes;
         }
-        let fixed = own_client.then(|| redirect.unwrap_or_else(|| OWN_CLIENT_REDIRECT.into()));
-        self.make_room(&draft, fixed.as_deref()).await;
-        let listener = Listener::open(fixed.as_deref()).await?;
+        let returns_to = self.returns_to.get().cloned();
+        if returns_to.is_some() && redirect.is_some() {
+            return refuse(format!(
+                "{} can only be connected from Mercury on a Mac: it sends the sign-in back to an address of the person's own computer.",
+                draft.name
+            ));
+        }
+        let hand_in = HandIn::default();
+        let (waiting, came_back) = match &returns_to {
+            Some(address) => {
+                self.make_room(&draft, None).await;
+                let (sender, handed) = oneshot::channel();
+                *hand_in.lock().expect("hand in") = Some(sender);
+                (Waiting::Returned(handed), address.clone())
+            }
+            None => {
+                let fixed = own_client.then(|| redirect.unwrap_or_else(|| OWN_CLIENT_REDIRECT.into()));
+                self.make_room(&draft, fixed.as_deref()).await;
+                let listener = Listener::open(fixed.as_deref()).await?;
+                let redirect = listener.redirect.clone();
+                (Waiting::Here(listener), redirect)
+            }
+        };
         let (client, redirect) = if own_client {
             let id = draft.values.get("client_id").cloned().unwrap_or_default();
             (
                 target
                     .server
                     .own_client(&id, draft.values.get("client_secret").map(String::as_str)),
-                listener.redirect.clone(),
+                came_back,
             )
         } else {
-            oauth::register(&self.http, &target, &listener.redirect).await?
+            oauth::register(&self.http, &target, &came_back).await?
         };
         let (verifier, challenge) = oauth::pkce()?;
         let state = oauth::state()?;
@@ -590,7 +627,9 @@ impl Apps {
         self.allow(&draft.name, &url)?;
         let id = uid();
         let (owner, name) = (draft.owner.clone(), draft.name.clone());
-        let port = port(&redirect);
+        // A server has one port for everybody's sign-ins, so none of them makes room by it.
+        let port = returns_to.is_none().then(|| port(&redirect)).flatten();
+        let one_time = state.clone();
         let (apps, base) = (self.clone(), base.clone());
         let work = tokio::spawn(async move {
             let request = Request {
@@ -601,16 +640,23 @@ impl Apps {
                 challenge: &challenge,
                 extra: &extra,
             };
-            let Ok(code) =
-                tokio::time::timeout(PATIENCE, listener.code(&state, &target.server)).await
-            else {
+            let server = &target.server;
+            let waited = async {
+                match waiting {
+                    Waiting::Here(listener) => listener.code(&state, server).await,
+                    Waiting::Returned(handed) => match handed.await {
+                        Ok(query) => oauth::outcome(&query, server),
+                        Err(_) => refuse("This sign-in was cancelled."),
+                    },
+                }
+            };
+            let Ok(code) = tokio::time::timeout(PATIENCE, waited).await else {
                 return refuse(format!(
                     "The {} sign-in was not finished in time. Connect again.",
                     draft.name
                 ));
             };
             let code = code?;
-            drop(listener);
             apps.allow(&draft.name, &base)?;
             let grant = oauth::exchange(&apps.http, &request, &code, &verifier)
                 .await
@@ -631,6 +677,8 @@ impl Apps {
                 .map(|w| w.unwrap_or_else(|_| refuse("This sign-in was cancelled.")))
                 .boxed()
                 .shared(),
+            state: one_time,
+            hand_in,
         };
         self.flows.lock().expect("flows").insert(id.clone(), flow);
         Ok(SignIn {
@@ -673,6 +721,27 @@ impl Apps {
         let done = self.flow(owner, sign_in)?.done.await;
         self.flows.lock().expect("flows").remove(sign_in);
         done
+    }
+
+    /// From now on every browser sign-in comes back to `address`, and its answer is handed in with
+    /// [`Apps::answer`]. For a server, whose people are somewhere else.
+    pub fn return_to(&self, address: String) {
+        let _ = self.returns_to.set(address);
+    }
+
+    pub fn returns_to(&self) -> Option<&str> {
+        self.returns_to.get().map(String::as_str)
+    }
+
+    /// Takes what the vendor sent back for one of `owner`'s sign-ins and finishes it. Once only.
+    pub async fn answer(&self, owner: &str, sign_in: &str, query: BTreeMap<String, String>) -> Result<Connection> {
+        let flow = self.flow(owner, sign_in)?;
+        if query.get("state") != Some(&flow.state) {
+            return Err(Error::Missing);
+        }
+        let sender = flow.hand_in.lock().expect("hand in").take().ok_or(Error::Missing)?;
+        let _ = sender.send(query);
+        flow.done.await
     }
 
     pub async fn cancel(&self, owner: &str, sign_in: &str) -> Result<()> {

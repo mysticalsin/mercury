@@ -296,9 +296,15 @@ pub fn lead(ctx: &Ctx) -> Result<Entry> {
     }
 }
 
+/// The person an agent has a seat under, or empty. It takes work from them alone, so whatever it
+/// reads, it reads as them: never more than they may, now and later.
+pub const SEAT: &str = "seat";
+
 pub fn available(ctx: &Ctx, id: &str) -> Result<Entry> {
     let agent = ctx.get(id, "agent")?;
     valid(!agent.has("archived"), "This agent is archived.")?;
+    let seat = agent.text(SEAT);
+    require(seat.is_empty() || seat == ctx.actor, 403, "This agent sits under somebody else and takes work only from them.")?;
     Ok(agent)
 }
 
@@ -370,9 +376,16 @@ pub fn change(ctx: &Ctx, id: &str, version: i64, changes: Map<String, Value>) ->
     let mut fields = agent.data.clone();
     fields.insert("scope".into(), agent.scope.as_str().into());
     fields.retain(|key, _| EDITABLE.contains(&key.as_str()));
+    let changes_reports = changes.contains_key("reports");
     fields.extend(changes);
     let mut spec: Hire = parse(Value::Object(fields))?;
     check(ctx, &spec, agent.has("lead"), Some(&agent))?;
+    let seat = agent.text(SEAT).to_string();
+    if !seat.is_empty() {
+        let hides = seat != agent.owner && spec.scope == Scope::Private;
+        let moves = changes_reports && *spec.reports != *seat;
+        valid(!hides && !moves, "Take the seat away first.")?;
+    }
     if agent.scope != spec.scope.name() {
         stop_dependent(ctx, id, "Agent sharing changed.", false, "")?;
     }
@@ -389,6 +402,13 @@ pub fn change(ctx: &Ctx, id: &str, version: i64, changes: Map<String, Value>) ->
     agent.update(data);
     agent.scope = spec.scope.name().into();
     ctx.save_with_history(&mut agent)?;
+    // What the seated person switched on was for the agent as it was. A new name or look steers nothing.
+    // A list that was never written and an empty one say the same.
+    let said = |value: Option<&Value>| value.filter(|v| v.as_array().is_none_or(|list| !list.is_empty())).cloned();
+    let steers = |key: &&str| !matches!(*key, "name" | "face" | "reports") && said(was.data.get(*key)) != said(agent.data.get(*key));
+    if !seat.is_empty() && seat != ctx.actor && EDITABLE.iter().any(steers) {
+        forget_apps(ctx, &seat, &agent)?;
+    }
     // How far it may go in a connection is kept there, and only a stricter choice here moves it.
     if let Some(hub) = ctx.config.apps.get() {
         hub.settle(&ctx.actor, &was, &agent)?;
@@ -406,6 +426,23 @@ pub fn change(ctx: &Ctx, id: &str, version: i64, changes: Map<String, Value>) ->
         actions::add(ctx, &act)?;
     }
     Ok(agent)
+}
+
+/// Switches the apps of `person` off for an agent: it is no longer what they switched them on for,
+/// or no longer sits under them.
+fn forget_apps(ctx: &Ctx, person: &str, agent: &Entry) -> Result<()> {
+    let Some(hub) = ctx.config.apps.get() else { return Ok(()) };
+    for app in hub.forget_agent(person, &agent.id)? {
+        let act = actions::Act {
+            kind: "setting",
+            agent: agent.text("name"),
+            destination: &app,
+            outcome: "An agent may no longer use it",
+            ..actions::Act::default()
+        };
+        actions::append(ctx.db, person, &act)?;
+    }
+    Ok(())
 }
 
 /// Stop every run, schedule and website read that relies on an agent, or on a room when `room` is set.
@@ -459,6 +496,67 @@ pub fn stop_where(
         }
     }
     Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seat {
+    id: Id,
+    version: Version,
+    /// Whom it sits under, or empty to take the seat away.
+    person: String,
+}
+
+const UNSEATED: &str = "The seat was taken away.";
+
+/// Gives an agent its seat under a person, or takes it away. The owner does either; the person it
+/// sits under may take it away.
+fn seat(ctx: &Ctx, p: Seat) -> Result<Entry> {
+    let mut agent = ctx.get(&p.id, "agent")?;
+    let seated = agent.text(SEAT).to_string();
+    let person = p.person.trim();
+    let owns = agent.owner == ctx.actor;
+    let may = owns || (person.is_empty() && seated == ctx.actor);
+    require(may, 403, "Only its owner gives an agent a seat. The person it sits under can take it away.")?;
+    require(agent.version == p.version.0, 409, "This agent was changed somewhere else. Try again.")?;
+    if person.is_empty() {
+        valid(!seated.is_empty(), "This agent has no seat.")?;
+        stop_where(ctx, &p.id, UNSEATED, false, "", |item| item.owner == seated)?;
+        agent.data.shift_remove(SEAT);
+        agent.data.shift_remove("reports");
+        if seated != agent.owner {
+            forget_apps(ctx, &seated, &agent)?;
+        }
+    } else {
+        valid(!agent.has("lead"), "Mercury stays with its own person.")?;
+        valid(!agent.has("archived"), "Restore the agent first.")?;
+        valid(ctx.member(person)?.is_some(), "Choose a person in this workspace.")?;
+        valid(person == agent.owner || agent.scope == "workspace", "Share the agent first, so that they can see it.")?;
+        let in_rooms = crate::store::exists(
+            ctx.db,
+            "SELECT 1 FROM entries e, json_each(e.data,'$.agents') a WHERE e.workspace=? AND e.kind='room' AND a.value=?",
+            params![ctx.wid, agent.id],
+        )?;
+        valid(!in_rooms, "Remove this agent from its rooms first: others could not give it work there.")?;
+        stop_where(ctx, &p.id, "The agent now sits under somebody else.", false, "", |item| item.owner != person)?;
+        if !seated.is_empty() && seated != person && seated != agent.owner {
+            forget_apps(ctx, &seated, &agent)?;
+        }
+        agent.set(SEAT, person).set("reports", person);
+    }
+    // The person who takes a seat away need not own the agent.
+    let as_owner = ctx.as_member(&agent.owner)?;
+    as_owner.save_with_history(&mut agent)?;
+    let act = actions::Act {
+        kind: "setting",
+        agent: agent.text("name"),
+        destination: "Seat",
+        decision: if person.is_empty() { &seated } else { person },
+        outcome: if person.is_empty() { "taken away" } else { "given" },
+        ..actions::Act::default()
+    };
+    actions::add(ctx, &act)?;
+    Ok(agent)
 }
 
 #[derive(Debug, Deserialize)]
@@ -642,7 +740,27 @@ fn save_skill(ctx: &Ctx, p: Skill) -> Result<Entry> {
     valid(skill.scope == p.scope.name(), "Create a new skill to change its audience.")?;
     skill.update(fields);
     ctx.save_with_history(&mut skill)?;
+    skill_rewritten(ctx, &skill.id)?;
     Ok(skill)
+}
+
+/// A skill is part of what an agent is told, so another person rewriting one counts as a change to
+/// each agent that carries it.
+pub(crate) fn skill_rewritten(ctx: &Ctx, skill: &str) -> Result<()> {
+    let sql = "SELECT e.id FROM entries e, json_each(e.data,'$.skills') s WHERE e.workspace=? AND e.kind='agent' AND s.value=?";
+    let carriers = ctx
+        .db
+        .prepare_cached(sql)?
+        .query_map(params![ctx.wid, skill], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in carriers {
+        let Some(agent) = ctx.load(&id)? else { continue };
+        let seat = agent.text(SEAT);
+        if !seat.is_empty() && seat != ctx.actor {
+            forget_apps(ctx, seat, &agent)?;
+        }
+    }
+    Ok(())
 }
 
 fn remove_skill(ctx: &Ctx, p: Edit) -> Result<()> {
@@ -771,6 +889,7 @@ pub static MODULE: Module = Module {
             },
         },
         Action { name: "agent.archive", run: |c, v| Ok(archive(c, parse(v)?)?.view()) },
+        Action { name: "agent.seat", run: |c, v| Ok(seat(c, parse(v)?)?.view()) },
         Action { name: "agent.setup", run: |c, v| Ok(configure(c, parse(v)?)?.view()) },
         Action {
             name: "catalog.hire",

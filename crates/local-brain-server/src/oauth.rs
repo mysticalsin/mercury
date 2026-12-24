@@ -14,7 +14,7 @@
 //! - Zero plaintext tokens ever touch `.rain/oauth_connections.json`.
 //! - Every outbound token exchange passes `security::validate_outbound_url_ssrf` with redirects disabled.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
@@ -398,7 +398,34 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     workspace_core::write_private(path, &bytes).map_err(|e| e.to_string())
 }
 
+/// The vaults of people on a server, each with the company's folder. The app registrations and the
+/// privacy setting there count for them, not ones beside their notes.
+fn companies() -> MutexGuard<'static, BTreeMap<PathBuf, PathBuf>> {
+    static SERVED: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
+    SERVED.lock().unwrap_or_else(|held| held.into_inner())
+}
+
+pub(crate) fn served_by(vault: &Path, company: PathBuf) {
+    companies().insert(vault.to_path_buf(), company);
+}
+
+/// Where app registrations and settings of this vault are kept: beside it, on a person's own computer.
+fn company_of(vault: &Path) -> PathBuf {
+    companies().get(vault).cloned().unwrap_or_else(|| vault.to_path_buf())
+}
+
+/// The address a sign-in comes back to. A server has one for all of them.
+fn redirect_for(public_url: &str, provider: OAuthProvider) -> String {
+    let base = public_url.trim_end_matches('/');
+    if guard::policy::on_server() {
+        format!("{base}{}", crate::door::RETURN_PATH)
+    } else {
+        format!("{base}/api/oauth/{}/callback", provider.id())
+    }
+}
+
 fn load_apps_disk(vault_root: &Path) -> Result<OAuthAppsDisk, String> {
+    let vault_root = &company_of(vault_root);
     Ok(workspace_core::files::settings(&vault_root.join(APP_CONFIGS_FILE))?.unwrap_or_default())
 }
 
@@ -449,7 +476,7 @@ fn env_broker() -> Option<String> {
 }
 
 fn approval_file(vault_root: &Path) -> PathBuf {
-    workspace_core::state::dir_for(vault_root).join(APPROVED_BROKER)
+    workspace_core::state::dir_for(&company_of(vault_root)).join(APPROVED_BROKER)
 }
 
 /// The broker the settings name, entered here or not.
@@ -472,6 +499,7 @@ fn resolve_provider_client(
     vault_root: &Path,
     provider: OAuthProvider,
 ) -> (Option<String>, Option<String>, &'static str) {
+    let vault_root = &company_of(vault_root);
     // 1. Check Rain Edge OAuth Broker first (zero client IDs needed on desktop!)
     if resolve_broker_url(vault_root).is_some() {
         return (Some("broker".into()), None, "broker");
@@ -554,6 +582,7 @@ pub async fn save_oauth_app_config(
         Some(_) => Some(None),
         None => None,
     };
+    let vault_root = &company_of(vault_root);
     let alone = alone();
     let mut disk = load_apps_disk(vault_root)?;
     // The form is blank for a broker that was not entered here, so blank does not mean remove it.
@@ -621,11 +650,7 @@ pub fn list_oauth_providers(
         .map(|&p| {
             let (cid, _, src) = resolve_provider_client(vault_root, p);
             let stored = conns.get(p.id());
-            let redirect_uri = format!(
-                "{}/api/oauth/{}/callback",
-                public_url.trim_end_matches('/'),
-                p.id()
-            );
+            let redirect_uri = redirect_for(public_url, p);
             OAuthProviderView {
                 id: p.id().to_string(),
                 name: p.display_name().to_string(),
@@ -655,12 +680,13 @@ pub fn list_oauth_providers(
 
 /// Whether the organisation allows this account app.
 pub(crate) fn may_use(vault_root: &Path, provider: OAuthProvider) -> Result<(), String> {
-    let policy = guard::policy::Policy::current(Some(vault_root));
+    let policy = guard::policy::Policy::current(Some(&company_of(vault_root)));
     policy.app(&[provider.display_name(), provider.id()]).map_err(|why| why.message)
 }
 
 /// "On-device only" covers sign-ins and what they read, not just models.
 pub(crate) fn may_leave(vault_root: &Path, address: &str) -> Result<(), String> {
+    let vault_root = &company_of(vault_root);
     let Err(why) = guard::policy::outbound(Some(vault_root), address, false) else { return Ok(()) };
     if guard::policy::Policy::current(Some(vault_root)).on_device_only {
         return Err(why.message);
@@ -755,11 +781,7 @@ pub fn start_oauth_flow(
 
     let (code_verifier, code_challenge) = generate_pkce_pair()?;
     let state = generate_oauth_state()?;
-    let redirect_uri = format!(
-        "{}/api/oauth/{}/callback",
-        public_url.trim_end_matches('/'),
-        provider.id()
-    );
+    let redirect_uri = redirect_for(public_url, provider);
 
     let authorize_url = if let Some(ref broker) = broker_url {
         format!(
@@ -1271,6 +1293,7 @@ pub fn render_callback_html(title: &str, detail: &str, ok: bool) -> String {
     let accent = if ok { "#C7DF4E" } else { "#FF9A62" };
     let safe_title = title.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let safe_detail = detail.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let kept = if guard::policy::on_server() { "The sign-in is kept sealed on this server" } else { "Credentials sealed in local Keychain" };
     format!(
         r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>{safe_title} · Mercury Brain</title>
@@ -1286,7 +1309,7 @@ pub fn render_callback_html(title: &str, detail: &str, ok: bool) -> String {
   <div style="font-size:12px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:{accent}"><span class="dot"></span>Mercury Brain</div>
   <h1>{safe_title}</h1>
   <p>{safe_detail}</p>
-  <p class="foot">Credentials sealed in local Keychain · You may safely close this tab and return to Mercury.</p>
+  <p class="foot">{kept} · You may safely close this tab and return to Mercury.</p>
 </div>
 <script>try {{ if (window.opener) window.opener.postMessage({{ type: "mercury:oauth:complete", ok: {ok} }}, "*"); }} catch (e) {{}}</script>
 </body></html>"#

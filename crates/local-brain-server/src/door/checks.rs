@@ -11,7 +11,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 use axum::{Json, Router, ServiceExt};
 use crew_core::sign_in::Session;
 use percent_encoding::percent_decode_str;
@@ -19,7 +19,7 @@ use serde_json::json;
 use tower_http::services::{ServeDir, ServeFile};
 
 use super::rules::{Rule, Who};
-use super::{Inner, accounts, backup, streams};
+use super::{Attempt, Inner, accounts, backup, keys, returns, streams};
 use crate::crew::guard::harden;
 use crate::crew::identity::{self, ProofDue};
 use crate::public::{self, Policy};
@@ -154,6 +154,8 @@ async fn outside(State(door): State<Arc<Inner>>, request: Request, next: Next) -
     let mut response = if path != "/healthz" && !host.is_some_and(|host| host.eq_ignore_ascii_case(&door.host)) {
         refused(403, "Use the address of this server.")
     } else if api
+        // A browser comes back from another site to this one address, which checks for itself.
+        && !(path == super::returns::PATH && reads(request.method()))
         && (text(headers, "origin").is_some_and(|origin| origin != door.address)
             || matches!(text(headers, "sec-fetch-site"), Some("cross-site" | "same-site")))
     {
@@ -177,7 +179,7 @@ async fn outside(State(door): State<Arc<Inner>>, request: Request, next: Next) -
 }
 
 /// Calls a router, which is a service of a trait this crate has no dependency of its own on.
-async fn call<S>(mut service: S, request: Request) -> Response
+pub(super) async fn call<S>(mut service: S, request: Request) -> Response
 where
     S: ServiceExt<Request, Response = Response, Error = Infallible>,
 {
@@ -188,7 +190,7 @@ where
 
 /// The request as it came in. The door's router has noted the parts of the path on it, which the
 /// inner router would take for its own a second time.
-fn unmatched(request: Request) -> Request {
+pub(super) fn unmatched(request: Request) -> Request {
     let (parts, body) = request.into_parts();
     let mut clean = Request::new(body);
     *clean.method_mut() = parts.method;
@@ -238,6 +240,19 @@ async fn forward(door: Arc<Inner>, rule: &'static Rule, mut request: Request) ->
     {
         return needs_proof(reason);
     }
+    // Keys that a sign-out everywhere ended are gone before anybody sees the list.
+    if rule.path.starts_with("/api/connect/clients") {
+        let address = person.address.clone();
+        let ended = door.run(move |door| {
+            if let Some(vault) = door.store.config.notes_of(&address) {
+                door.end_keys(&address, &vault)?;
+            }
+            Ok(())
+        });
+        if let Err(error) = ended.await {
+            return refused(error.status, &error.message);
+        }
+    }
     let removal = method == Method::POST && request.uri().path() == "/api/account/removal";
     if removal && person.owner {
         return refused(422, "The server’s owner can’t delete their account.");
@@ -257,7 +272,13 @@ async fn forward(door: Arc<Inner>, rule: &'static Rule, mut request: Request) ->
     let visit = Visit { session: session.id.clone(), owner: person.owner, server: door.host.clone() };
     request.extensions_mut().insert(visit);
     // What the models are asked on the way is counted for this person.
-    let response = agent_engine::meter::for_person(person.address.clone(), call(app, request)).await;
+    let mut response = agent_engine::meter::for_person(person.address.clone(), call(app, request)).await;
+    // The route sent the person somewhere to sign in: this browser gets the cookie for coming back.
+    if let Some(attempt) = response.extensions_mut().remove::<Attempt>()
+        && let Some(cookie) = door.returns.keep(attempt, &session.id, door.now(), door.secure)
+    {
+        response.headers_mut().append(header::SET_COOKIE, cookie);
+    }
     if removal {
         door.sweep().await;
         if response.status().is_success() {
@@ -280,7 +301,7 @@ pub(crate) fn peer(request: &Request) -> Option<SocketAddr> {
 
 /// Paths the door answers itself, whatever a table says about them.
 fn own(path: &str) -> bool {
-    matches!(path, "/" | "/sign-in" | "/join" | "/healthz" | "/api" | "/api/server" | "/api/{*rest}" | "/api/hooks/{id}" | "/p/{token}")
+    matches!(path, returns::PATH | "/mcp" | "/" | "/sign-in" | "/join" | "/healthz" | "/api" | "/api/server" | "/api/{*rest}" | "/api/hooks/{id}" | "/p/{token}")
         || path.starts_with("/api/door/")
         || path.starts_with("/api/admin/")
 }
@@ -291,6 +312,8 @@ pub(super) fn router(door: Arc<Inner>) -> Router {
         .merge(backup::routes())
         .merge(public::routes())
         .route("/healthz", get(|| async { "ok" }))
+        .route("/api/oauth/return", get(returns::answer).fallback(|| async { StatusCode::NOT_FOUND }))
+        .route("/mcp", post(keys::mcp).layer(DefaultBodyLimit::max(crate::connect_routes::MCP_LIMIT)))
         .route("/api", any(|| async { not_found() }))
         .route("/api/{*rest}", any(|| async { not_found() }));
     let mut registered = HashSet::new();

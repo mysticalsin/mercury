@@ -2,11 +2,16 @@
 //! and the folders of the person who asked.
 
 mod jobs_base;
+#[path = "../../app-directory/tests/common/mod.rs"]
+mod vendor;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
+use app_directory::Settings;
+use app_directory::http::Limits;
+use crew_core::apps::Hub;
 use agent_engine::{Block, EngineError, Provider, Role, Stop, Turn, Usage};
 use crew_core::browser_tools::{Answer, Browser, Pages};
 use crew_core::fields;
@@ -71,6 +76,10 @@ struct Server {
 /// `host` is `Shared`, but the fields of a desk are filled in too, the owner's name among them.
 /// None of them may count on a server.
 fn server() -> Server {
+    server_with(None)
+}
+
+fn server_with(apps: Option<Arc<Hub>>) -> Server {
     let homes = tempfile::tempdir().unwrap();
     let mine = vault(homes.path(), "Mine", "The magnolia goes by the gate.");
     let theirs = vault(homes.path(), "Theirs", "The magnolia goes by the pond.");
@@ -94,6 +103,9 @@ fn server() -> Server {
         ..Config::default()
     };
     assert!(config.browser.set(Browser::new(Arc::new(NoWindows))).is_ok());
+    if let Some(apps) = apps {
+        config.apps.set(apps).unwrap();
+    }
     let c = Crew::with(config);
     let chat = c.join();
     let fields = json!({"model": FIXTURE, "permission": "Just do it", "tools": ["Computer", "Browser", "Brain"]});
@@ -309,4 +321,30 @@ fn only_the_store_reads_the_name_of_the_desks_owner() {
     };
     let readers: Vec<_> = found.iter().filter(reads).collect();
     assert!(readers.is_empty(), "{readers:?}");
+}
+
+/// Connections are each person's own, and using one touches nothing of the server's machine.
+#[test]
+fn on_a_server_an_agent_uses_the_apps_of_the_person_who_asked_and_nobody_elses() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let vendor = runtime.block_on(vendor::Vendor::start(vendor::Era::Modern));
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = Settings::new(root.path(), || false);
+    settings.catalog = vendor.catalog();
+    settings.limits = Limits::new(3, 200_000);
+    let hub = Hub::open(settings).unwrap();
+    let server = server_with(Some(hub.clone()));
+    let agent = their_agent(&server.c);
+    let id = runtime.block_on(async {
+        let started = hub.connect(OTHER, "Acme Desk", "mcp", &Default::default()).await.unwrap();
+        vendor::browse(started["signIn"]["url"].as_str().unwrap()).await;
+        let done = hub.finish(OTHER, started["signIn"]["id"].as_str().unwrap()).await.unwrap();
+        done["connection"]["id"].as_str().unwrap().to_string()
+    });
+    hub.set_agent(OTHER, &id, &agent, true).unwrap();
+    let theirs = |offered: &[String]| offered.iter().any(|tool| tool == "acme_desk__look");
+    let (job, offered, _) = server.run(OTHER);
+    assert!(theirs(&offered), "{} {offered:?}", job.text("status"));
+    let (_, offered, _) = server.run(OWNER);
+    assert!(!theirs(&offered), "{offered:?}");
 }

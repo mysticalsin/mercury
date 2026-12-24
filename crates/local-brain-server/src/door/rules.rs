@@ -191,7 +191,9 @@ pub const RULES: &[Rule] = &[
     shown("/api/oauth/providers"),
     owner("/api/oauth/apps").fresh(),
     done("/api/oauth/{provider}/start").fresh(),
-    shown("/api/oauth/{provider}/callback"),
+    // Where a sign-in comes back to on a Mac. A server has one address for all, /api/oauth/return,
+    // which the door answers itself: it takes only what fits the attempt's own cookie.
+    never("/api/oauth/{provider}/callback"),
     done("/api/oauth/{provider}/sync"),
     done("/api/oauth/{provider}/retry"),
     shown("/api/copies"),
@@ -329,10 +331,13 @@ pub const RULES: &[Rule] = &[
     never("/api/connect/status"),
     never("/api/connect/install"),
     never("/api/connect/uninstall"),
-    never("/api/connect/clients"),
-    never("/api/connect/clients/{id}"),
-    never("/api/connect/tools"),
-    never("/mcp"),
+    member("/api/connect/clients").fresh(),
+    member("/api/connect/clients/{id}").fresh(),
+    shown("/api/connect/tools"),
+    // Each person's own choice of what their keys may do, asked for as a new key is.
+    member("/api/connect/adding-only").fresh(),
+    // A key for another AI tool stands for the person. The door looks up whose it is.
+    anyone_sends("/mcp"),
     // Its screen, its pointer and its windows.
     never("/api/hover"),
     never("/api/hover/start"),

@@ -246,6 +246,9 @@ fn clean(data: &mut Map<String, Value>, actor: &str) {
             redact(event, &["by", "assignee"]);
         }
     }
+    if data.get("seat").is_some_and(|seat| *seat == actor) {
+        data["seat"] = Value::Null;
+    }
     if let Some(reports) = data.get_mut("reports").filter(|reports| **reports == actor) {
         *reports = "".into();
     }

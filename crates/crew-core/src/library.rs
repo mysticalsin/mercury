@@ -457,6 +457,9 @@ fn restore(ctx: &Ctx, p: Restore) -> Result<Entry> {
         item.remove("lastEdit");
     }
     ctx.save_with_history(&mut item)?;
+    if item.kind == "skill" {
+        agents::skill_rewritten(ctx, &item.id)?;
+    }
     Ok(item)
 }
 

@@ -27,7 +27,8 @@ use crate::AppState;
 use crate::agent::{AskMindRequest, ask_mind_with, delete_thread, hide_now_locked, list_threads, resolve_draft};
 use crate::cloud_sync::{purge_oauth_synced_notes, retry_copy, sync_oauth_provider};
 use crate::custom_mcp::{AddCustomMcpRequest, add_custom_mcp_server, delete_custom_mcp_server, list_custom_mcp_servers, open_server};
-use crate::door::Visit;
+use crate::crew::began;
+use crate::door::{Attempt, Visit};
 use crate::enterprise::{
     BatchPushRequest, batch_push_to_enterprise, fetch_enterprise_ontologies, load_enterprise_status, pull_enterprise_skills, query_enterprise_memory,
     sign_in_page,
@@ -307,7 +308,7 @@ async fn remove_custom_mcp(State(app): App, AxumPath(id): AxumPath<String>) -> A
 
 /// Moves a server added under Mind, Connections into the one list of connections, where agents can
 /// be allowed to use it. No agent may until the person says so.
-async fn move_custom_mcp(State(app): App, AxumPath(id): AxumPath<String>) -> Answer {
+async fn move_custom_mcp(State(app): App, AxumPath(id): AxumPath<String>) -> Reply {
     let closed = || Fault::new(StatusCode::CONFLICT, "Open this in the Mercury app to move the server.");
     let Some(Shared::App(store, actor)) = app.company.get() else { return Err(closed()) };
     let hub = store.config.apps.get().cloned().ok_or_else(closed)?;
@@ -320,7 +321,9 @@ async fn move_custom_mcp(State(app): App, AxumPath(id): AxumPath<String>) -> Ans
     if added.get("connection").is_some() {
         delete_custom_mcp_server(&root, &id)?;
     }
-    Ok(Json(added))
+    // On a server a sign-in comes back to the door, which needs this browser's cookie for it.
+    let began = began(hub, actor, Ok(added)).map_err(|_| closed())?;
+    Ok(began.into_response())
 }
 
 // ---- Department brains ----
@@ -590,7 +593,16 @@ async fn oauth_start(
         return Ok(crate::crew::identity::refusal("replace a stored key"));
     }
     let open = body.is_none_or(|b| b.open_browser);
-    Ok(Json(json!(start_oauth_flow(vault.root(), &app.public_url, &app.pending_oauth, provider, open, None)?)).into_response())
+    let started = start_oauth_flow(vault.root(), &app.public_url, &app.pending_oauth, provider, open, None)?;
+    // On a server the answer comes back to the door, which hands it to this.
+    let attempt = guard::policy::on_server().then(|| {
+        Attempt::new(&started.authorize_url, move |mut query| {
+            let mut of = |name: &str| query.remove(name);
+            let back = Callback { code: of("code").unwrap_or_default(), state: of("state").unwrap_or_default(), error: of("error"), error_description: of("error_description") };
+            async move { returned(app, provider, back).await.map_err(|(_, why)| why) }
+        })
+    });
+    Ok((attempt.flatten().map(Extension), Json(json!(started))).into_response())
 }
 
 #[derive(Deserialize)]
@@ -605,27 +617,32 @@ struct Callback {
     error_description: Option<String>,
 }
 
+/// Finishes a sign-in with what the vendor sent back, and starts the first copy. Says what to show.
+async fn returned(app: AppState, provider: OAuthProvider, q: Callback) -> Result<String, (String, String)> {
+    let name = provider.display_name();
+    if let Some(code) = q.error.filter(|s| !s.trim().is_empty()) {
+        let why = q.error_description.unwrap_or_else(|| format!("{name} did not allow the sign-in ({code})."));
+        return Err((format!("{name} sign-in cancelled"), why));
+    }
+    let vault = app.current_vault();
+    let account = complete_oauth_callback(vault.root(), &app.pending_oauth, provider, &q.code, &q.state).await;
+    let account = account.map_err(|why| (format!("Could not connect {name}"), why))?;
+    tokio::spawn(async move {
+        // A failure is kept with the account and shown there.
+        let _ = sync_oauth_provider(&vault, provider).await;
+    });
+    let who = account.account_email.or(account.account_name).map(|w| format!(" as {w}")).unwrap_or_default();
+    Ok(format!("Mercury is signed in{who} and has started to copy into your vault. You can close this page."))
+}
+
 async fn oauth_callback(State(app): App, AxumPath(id): AxumPath<String>, Query(q): Query<Callback>) -> Response {
     let page = |status: StatusCode, title: String, detail: &str| (status, Html(render_callback_html(&title, detail, status.is_success()))).into_response();
     let Some(provider) = OAuthProvider::from_str_id(&id) else {
         return page(StatusCode::NOT_FOUND, "Unknown service".into(), "Mercury has no connector for this sign-in.");
     };
-    let name = provider.display_name();
-    if let Some(code) = q.error.filter(|s| !s.trim().is_empty()) {
-        let why = q.error_description.unwrap_or_else(|| format!("{name} did not allow the sign-in ({code})."));
-        return page(StatusCode::BAD_REQUEST, format!("{name} sign-in cancelled"), &why);
-    }
-    let vault = app.current_vault();
-    match complete_oauth_callback(vault.root(), &app.pending_oauth, provider, &q.code, &q.state).await {
-        Ok(account) => {
-            tokio::spawn(async move {
-                // A failure is kept with the account and shown there.
-                let _ = sync_oauth_provider(&vault, provider).await;
-            });
-            let who = account.account_email.or(account.account_name).map(|w| format!(" as {w}")).unwrap_or_default();
-            page(StatusCode::OK, format!("Connected to {name}"), &format!("Mercury is signed in{who} and has started to copy into your vault. You can close this page."))
-        }
-        Err(why) => page(StatusCode::BAD_REQUEST, format!("Could not connect {name}"), &why),
+    match returned(app, provider, q).await {
+        Ok(detail) => page(StatusCode::OK, format!("Connected to {}", provider.display_name()), &detail),
+        Err((title, why)) => page(StatusCode::BAD_REQUEST, title, &why),
     }
 }
 

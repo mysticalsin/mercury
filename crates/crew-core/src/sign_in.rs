@@ -208,6 +208,9 @@ fn forget_ended(db: &Connection, now: i64) -> Result<()> {
     Ok(())
 }
 
+/// What the record says when everybody at once lost their keys for AI tools.
+pub const KEYS_ENDED: &str = "Keys for AI tools ended";
+
 /// The account at this address now: its id and whether it is switched off.
 fn account(db: &Connection, address: &str) -> Result<Option<(String, bool)>> {
     let sql = "SELECT a.instance,coalesce(c.disabled,0) FROM accounts a \
@@ -648,6 +651,16 @@ impl Accounts {
                 let sql = "DELETE FROM sessions WHERE account=(SELECT instance FROM accounts WHERE address=?)";
                 ended += db.execute(sql, [&who])?;
                 record(db, &who, "sign-out", "Signed out everywhere", now)?;
+            }
+            // Keys for AI tools end with this too, also for those who have no session just now.
+            if of_one.is_none() {
+                let everybody = db
+                    .prepare("SELECT address FROM accounts")?
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                for who in everybody {
+                    record(db, &who, "disconnect", KEYS_ENDED, now)?;
+                }
             }
             if let Some(account_id) = &of_one {
                 db.execute("DELETE FROM join_codes WHERE account=?", [account_id])?;

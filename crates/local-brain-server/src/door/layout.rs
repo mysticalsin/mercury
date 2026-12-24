@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crew_core::Homes;
+use crew_core::sign_in::Person;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use workspace_core::WorkspaceVault;
 
@@ -58,6 +59,26 @@ impl Layout {
         kept.filter_map(|(address, _)| self.notes(&address).map(|vault| (address, vault))).collect()
     }
 
+    /// The first person whose notes `holds` what is looked for.
+    pub(super) fn holder(&self, holds: impl Fn(&WorkspaceVault) -> bool) -> Option<(Person, WorkspaceVault)> {
+        let listed = self.listed().unwrap_or_else(|error| {
+            tracing::error!("people with notes: {error}");
+            Vec::new()
+        });
+        listed.into_iter().filter(|(_, account)| self.data.join("people").join(account).join("notes").is_dir()).find_map(|(address, account)| {
+            let vault = self.notes(&address).filter(|vault| holds(vault))?;
+            Some((Person { account, address, name: String::new(), owner: false }, vault))
+        })
+    }
+
+    /// When this person was last signed out everywhere or switched off.
+    pub(super) fn keys_ended(&self, address: &str) -> rusqlite::Result<Option<i64>> {
+        let sql = "SELECT max(at) FROM action_record WHERE person=?1 AND \
+                   ((kind='sign-out' AND outcome='Signed out everywhere') OR (kind='account' AND outcome='Switched off') \
+                    OR (kind='disconnect' AND outcome=?2))";
+        self.with_reader(|db| db.query_row(sql, [address, crew_core::sign_in::KEYS_ENDED], |r| r.get::<_, Option<i64>>(0)))
+    }
+
     /// The address and account of everybody who is not switched off.
     fn listed(&self) -> rusqlite::Result<Vec<(String, String)>> {
         let sql = "SELECT a.address,a.instance FROM accounts a JOIN credentials c ON c.account=a.instance WHERE c.disabled=0";
@@ -94,6 +115,8 @@ impl Homes for Layout {
         let folder = self.data.join("people").join(&account).join("notes");
         match WorkspaceVault::open_or_init(folder, "Notes") {
             Ok(vault) => {
+                // Sign-ins and copies go by the company's settings, not by ones beside the notes.
+                crate::oauth::served_by(vault.root(), self.company());
                 open.insert(account, vault.clone());
                 Some(vault)
             }

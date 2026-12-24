@@ -73,7 +73,7 @@ fn what_touches_the_machine_is_never_and_company_settings_are_the_owners() {
         "/api/vault/switch", "/api/computer", "/api/w/{wid}/folder-files", "/api/w/{wid}/local-tools",
         "/api/connections/program", "/api/model-setup/program", "/api/model-setup/programs", "/api/hover/ask",
         "/api/talk/start", "/api/voice/transcribe", "/api/coding-chats/read", "/api/connect/install",
-        "/api/connectors/{id}/sync", "/api/diagnostics", "/api/identity", "/mcp",
+        "/api/connectors/{id}/sync", "/api/diagnostics", "/api/identity",
     ];
     for path in machine {
         assert_eq!((rule(path).read, rule(path).write), (Who::Never, Who::Never), "{path}");
@@ -85,10 +85,11 @@ fn what_touches_the_machine_is_never_and_company_settings_are_the_owners() {
     for path in company {
         assert_eq!(rule(path).write, Who::Owner, "{path}");
     }
-    // Besides the door's own calls, only these two are asked without a sign-in.
+    // Besides the door's own calls, only these are asked without a sign-in. An AI tool has no sign-in:
+    // the door looks up whose key it sends.
     let open = RULES.iter().filter(|rule| rule.read == Who::Anyone || rule.write == Who::Anyone);
     let open: Vec<_> = open.map(|rule| (rule.path, rule.read, rule.write)).collect();
-    let expected = [("/api/hooks/{id}", Who::Never, Who::Anyone), ("/p/{token}", Who::Anyone, Who::Never)];
+    let expected = [("/api/hooks/{id}", Who::Never, Who::Anyone), ("/p/{token}", Who::Anyone, Who::Never), ("/mcp", Who::Never, Who::Anyone)];
     assert_eq!(open, expected);
 }
 

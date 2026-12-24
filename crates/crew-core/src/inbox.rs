@@ -432,7 +432,7 @@ fn draft(ctx: &Ctx, data: Value) -> Result<Value> {
         "invite" => return Err(Error::new(422, "Answer an invitation in the calendar it came from.")),
         _ => {
             let used = hub(ctx)?.used_by(&ctx.actor, &lead);
-            let allowed = ctx.config.at_desk(&ctx.actor) && used.contains(&item.app);
+            let allowed = used.contains(&item.app);
             valid(allowed, &format!("Let your lead agent use {} first, under Connected apps.", item.app))?;
             let place = if found.reply.is_empty() {
                 format!("at {}", found.link)

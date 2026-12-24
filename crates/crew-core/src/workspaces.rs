@@ -316,7 +316,7 @@ pub fn remove_member(ctx: &Ctx, address: &str) -> Result<()> {
         }
     }
     ctx.db.execute(
-        "UPDATE entries SET data=json_remove(data,'$.reports'), version=version+1 \
+        "UPDATE entries SET data=json_remove(data,'$.reports','$.seat'), version=version+1 \
          WHERE kind='agent' AND workspace=? AND json_extract(data,'$.reports')=?",
         params![ctx.wid, address],
     )?;

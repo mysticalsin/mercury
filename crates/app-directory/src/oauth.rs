@@ -323,13 +323,15 @@ pub async fn register(http: &Http, target: &Target, redirect: &str) -> Result<(C
     let other = redirect.replacen("//127.0.0.1:", "//localhost:", 1);
     let mut last = Error::Missing;
     for redirect in [redirect, &other] {
+        // A server's return address is a page on the web, not one of this computer.
+        let here = ["http://127.0.0.1", "http://localhost"].iter().any(|start| redirect.starts_with(start));
         let mut wish = json!({
             "client_name": http.name,
             "redirect_uris": [redirect],
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"],
             "token_endpoint_auth_method": target.server.style(),
-            "application_type": "native",
+            "application_type": if here { "native" } else { "web" },
         });
         if !target.scopes.is_empty() {
             wish["scope"] = target.scopes.join(" ").into();
@@ -475,7 +477,7 @@ impl Listener {
     }
 }
 
-fn outcome(query: &BTreeMap<String, String>, server: &Server) -> Result<String> {
+pub(crate) fn outcome(query: &BTreeMap<String, String>, server: &Server) -> Result<String> {
     // RFC 9207. A code from another sign-in service must not be sent to this one.
     let honest = match query.get("iss") {
         Some(named) => server.issuer.is_empty() || *named == server.issuer,
