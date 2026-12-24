@@ -88,7 +88,15 @@ impl WorkspaceVault {
         let mut note = self.reread(&note.path)?;
         note.folder = folder;
         note.updated = now();
-        self.put_note(&note)
+        let saved = self.put_note(&note)?;
+        // A file that says its folder says the one it is in now.
+        match header::in_folder(&self.read_text(&saved.path)?, &saved.folder) {
+            Some(text) => {
+                self.put(&saved.path, &text)?;
+                self.reread(&saved.path)
+            }
+            None => Ok(saved),
+        }
     }
 
     /// The attachment files that notes other than the one at `rel` refer to, as when a note
@@ -269,6 +277,14 @@ impl WorkspaceVault {
             let folder = if rel == note.path { note.folder.as_str() } else { &folder };
             let wiki = |name: &str| {
                 let target = names.find(name, folder).filter(|n| n.id == note.id || n.path == was)?;
+                // Another name of the note still leads to it, so the words stay as they were written.
+                let said = name.to_lowercase();
+                if note.aliases.iter().any(|alias| alias.to_lowercase() == said)
+                    && said != old_title.to_lowercase()
+                    && said != old_stem.to_lowercase()
+                {
+                    return None;
+                }
                 // A link by the id still works. In a file without a header the id is made from
                 // the name, and there the link is by name.
                 if name.eq_ignore_ascii_case(&target.id) && !name.eq_ignore_ascii_case(old_title) && !name.eq_ignore_ascii_case(old_stem) {
@@ -314,6 +330,51 @@ impl WorkspaceVault {
             }
         }
         renamed
+    }
+
+    /// Writes anew the links that name the place of a note that moved with its folder, given the
+    /// notes as they were. A link by a title, another name or an id stays as it was written.
+    pub(super) fn relink_moved(&self, before: &[NoteItem]) {
+        let now: HashMap<String, String> = self.load_notes().into_iter().map(|n| (n.id, n.path)).collect();
+        let moved: HashMap<&str, (&str, &str)> = before
+            .iter()
+            .filter_map(|n| now.get(&n.id).filter(|path| **path != n.path).map(|path| (n.id.as_str(), (n.path.as_str(), path.as_str()))))
+            .collect();
+        if moved.is_empty() {
+            return;
+        }
+        let names = crate::NoteNames::of(before);
+        let paths: Vec<(String, String)> = {
+            let files = self.shared.files.lock().expect("vault files");
+            let held = files.items.iter().filter_map(|(rel, (_, item))| match item {
+                Item::Note(n) if !n.locked => Some((rel.clone(), n.folder.clone())),
+                Item::Task(_) | Item::Meeting(_) | Item::Canvas(_) => Some((rel.clone(), String::new())),
+                _ => None,
+            });
+            held.collect()
+        };
+        let old: Vec<&str> = before.iter().map(|n| n.path.as_str()).collect();
+        for (rel, folder) in paths {
+            let Ok(raw) = self.read_text(&rel) else { continue };
+            let wiki = |name: &str| {
+                let target = names.find(name, &folder).filter(|_| name.contains('/'))?;
+                let (_, path) = moved.get(target.id.as_str())?;
+                let path = path.strip_suffix(".md").unwrap_or(path);
+                let ending = if name.to_lowercase().ends_with(".md") { ".md" } else { "" };
+                (!path.contains(places::LINK_BREAKERS)).then(|| (format!("{path}{ending}"), None))
+            };
+            // Files that moved together still find each other by where they lie beside one another.
+            let beside = moved.values().any(|(_, path)| *path == rel);
+            let address = |address: &str| moved.values().filter(|_| !beside).find_map(|(was, path)| new_target(address, &rel, was, path, &old));
+            let (text, count) = match rel.ends_with(".canvas") {
+                true => canvas::rename(&raw, wiki, |file| moved.values().find(|(was, _)| *was == file).map(|(_, path)| path.to_string()), address),
+                false => rename_links(&raw, wiki, address),
+            };
+            // One that cannot be written keeps its old words; the note is still in its folder.
+            if count > 0 {
+                let _ = self.put(&rel, &text);
+            }
+        }
     }
 
     /// Creates or replaces a note's title, text and tags.

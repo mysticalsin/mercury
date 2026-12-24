@@ -102,6 +102,26 @@ fn says(raw: &str, path: &str) -> impl PartialEq + use<> {
     (n.title, n.folder, n.category, n.tags, n.aliases, n.pinned, (n.department, n.author, n.attachments.len(), n.body.trim().to_string()))
 }
 
+/// `raw` with its line about the folder saying `folder`, when it says another one.
+pub(super) fn in_folder(raw: &str, folder: &str) -> Option<String> {
+    let (mark, raw) = raw.strip_prefix('\u{feff}').map_or(("", raw), |rest| ("\u{feff}", rest));
+    let written = crate::format::fm_str(&split_frontmatter(raw).0, "folder")?;
+    let parts = cut(raw);
+    if !parts.header || places::folder(&written) == folder {
+        return None;
+    }
+    let end = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut header = String::new();
+    for block in &parts.blocks {
+        header += &block.above;
+        match block.key == "folder" {
+            true => header += &format!("folder: {}{end}", serde_json::Value::from(folder)),
+            false => header += &block.lines,
+        }
+    }
+    Some(format!("{mark}---{end}{header}{}---{end}{}", parts.below, parts.rest))
+}
+
 /// `rendered`, a file of the Brain as Mercury writes it, with every setting of `found` that is not
 /// one of `own` kept where it was. In a file that had no `mark` of Mercury's yet, a setting of the
 /// person's under one of those names is kept as `your-` and the name.

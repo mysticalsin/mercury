@@ -412,3 +412,28 @@ fn a_line_taken_out_is_not_kept_for_a_colleague_who_had_a_model_read_it() {
     let then = c.act_as(OTHER, "records.page", json!({"id": contoso, "on": day})).unwrap().to_string();
     assert!(!then.contains("XSECRET"), "{then}");
 }
+
+#[test]
+fn a_large_note_is_read_in_the_background_and_written_down_a_step_at_a_time() {
+    let (c, vault) = with_notes();
+    let body = "- [ ] Call Claire Dubois\n".repeat(11_000) + "Claire Dubois is the CFO of Acme.\n";
+    let note = write(&vault, "Long call", &body);
+    // A request does not sit reading it.
+    assert!(names(&list(&c)).is_empty());
+
+    let claims = format!("SELECT count(*) FROM claims WHERE source='{note}'");
+    let read = format!("SELECT count(*) FROM claim_reads WHERE source='{note}'");
+    let mut seen = Vec::new();
+    for second in 1..600 {
+        c.worker.tick(crew_core::now() + second * 1000).unwrap();
+        seen.push(count(&c, &claims));
+        if count(&c, &read) == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let all = count(&c, &claims);
+    assert!(all > 11_000, "{all} {seen:?}");
+    assert!(seen.iter().any(|some| *some > 0 && *some < all), "it went in one write: {seen:?}");
+    assert!(names(&list(&c)).iter().any(|name| name == "company Acme"));
+}

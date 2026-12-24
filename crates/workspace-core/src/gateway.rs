@@ -357,6 +357,35 @@ pub fn delete_smart_folder(vault_root: &Path, id: &str) -> Result<Vec<SmartFolde
     Ok(list)
 }
 
+/// Adds the smart folders of an archive. One made here under the same id stays as it is.
+pub(crate) fn merge_smart_folders(vault_root: &Path, found: &[u8]) -> Result<(), String> {
+    let theirs: Vec<SmartFolder> = serde_json::from_slice(found).map_err(|e| e.to_string())?;
+    let mine: Option<Vec<SmartFolder>> = settings(&vault_root.join(SMART_FOLDERS_PATH))?;
+    let list = match mine {
+        Some(mut mine) => {
+            let new: Vec<SmartFolder> = theirs.into_iter().filter(|theirs| mine.iter().all(|own| own.id != theirs.id)).collect();
+            mine.extend(new);
+            mine
+        }
+        None => theirs,
+    };
+    store_smart_folders(vault_root, &list)
+}
+
+/// The smart folders that look into a renamed folder, or one inside it, look under its new name.
+pub(crate) fn move_smart_folders(vault_root: &Path, from: &str, to: &str) -> Result<(), String> {
+    let mut list = stored_smart_folders(vault_root)?;
+    let mut moved = false;
+    for folder in list.iter_mut().filter_map(|smart| smart.folder.as_mut()) {
+        let Some((head, rest)) = folder.split_at_checked(from.len()) else { continue };
+        if head.eq_ignore_ascii_case(from) && (rest.is_empty() || rest.starts_with('/')) {
+            *folder = format!("{to}{rest}");
+            moved = true;
+        }
+    }
+    if moved { store_smart_folders(vault_root, &list) } else { Ok(()) }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;

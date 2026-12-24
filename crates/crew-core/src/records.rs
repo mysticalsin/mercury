@@ -5,7 +5,8 @@
 //! here is ever told to an agent. The company profile gets lines from shared knowledge, which wait
 //! for a yes like every other line.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -22,6 +23,12 @@ use crate::{Action, Config, Ctx, Entry, Errand, Memory, Module, Result, Store, b
 
 /// Sources read in one tick, so that reading never holds other work up.
 const STEP: usize = 40;
+/// Text of the person's files read in one step, in bytes. A larger file is a step of its own.
+const BYTES: usize = 1_000_000;
+/// Claims written down in one step, so that the database is never held for long.
+const CHUNK: usize = 4000;
+/// Text a request reads by itself. What is more waits for the background, which holds nothing up.
+const AT_ONCE: usize = 256_000;
 /// Claims of one kind a list shows.
 const LISTED: usize = 200;
 
@@ -246,72 +253,95 @@ fn outcome(doc: &Doc, names: &[Name]) -> Vec<Found> {
     out
 }
 
-/// Reads these sources again. A claim a model found stays while its source stays as it was.
+/// The names a source gives: the ones it writes and the ones it has by what it is.
+fn named_in(doc: &Doc) -> Vec<Name> {
+    let mut names = extract_claims::names(&doc.text);
+    names.extend(given(doc));
+    names
+}
+
+/// What a source says, with the names it gives itself and `all` those known besides.
+fn found_in(doc: &Doc, own: &[Name], all: &[Name]) -> Vec<Found> {
+    let mut theirs = all.to_vec();
+    let mut had: HashSet<String> = theirs.iter().map(|name| key(&name.name)).collect();
+    theirs.extend(own.iter().filter(|name| had.insert(key(&name.name))).cloned());
+    // A note that is named after somebody is about them.
+    let titled = theirs.iter().find(|name| key(&name.name) == key(&doc.title));
+    let how = Read { outcomes: doc.meeting.is_none(), own: doc.own, about: doc.about.as_ref().or(titled), slot: doc.slot };
+    let mut found = extract_claims::claims(&doc.text, &theirs, how);
+    found.extend(outcome(doc, &theirs));
+    let mut seen = HashSet::new();
+    found.retain(|claim| {
+        let about = claim.about.as_ref().map(|name| key(&name.name));
+        !doc.forgotten.found_in(&claim.text) && seen.insert((about, claim.kind, claim.start, claim.value.clone()))
+    });
+    found
+}
+
+/// Takes away what was read from this source before. What a model found, for whoever asked, stays
+/// while the source stays as it was.
+fn start(db: &Connection, doc: &Doc) -> Result<()> {
+    const STALE: &str = "c.store=?1 AND c.source=?2 AND (c.owner=?3 AND (c.by='rules' OR c.source_version!=?4) \
+        OR ?1='knowledge' AND c.source_version!=?4)";
+    db.prepare_cached(&format!("{RETIRE} WHERE c.state='kept' AND {STALE}"))?
+        .execute(params![doc.store, doc.id, doc.owner, doc.version, doc.date])?;
+    db.prepare_cached(&format!("DELETE FROM claims AS c WHERE {STALE}"))?
+        .execute(params![doc.store, doc.id, doc.owner, doc.version])?;
+    Ok(())
+}
+
+fn add(db: &Connection, doc: &Doc, found: &[Found]) -> Result<()> {
+    found.iter().try_for_each(|claim| insert(db, doc, &doc.owner, claim, "", "kept", "rules"))
+}
+
+/// Ends the reading of one source, once all it says is written down.
+fn finish(db: &Connection, doc: &Doc) -> Result<()> {
+    let mine = params![doc.store, doc.id, doc.owner];
+    // A line that is still there was first said when it was first read.
+    db.prepare_cached(
+        "UPDATE claims SET stated_on=min(claims.stated_on,p.first) FROM (SELECT text,min(stated_on) AS first \
+         FROM claim_past WHERE store=?1 AND source=?2 AND owner=?3 GROUP BY text) AS p \
+         WHERE claims.store=?1 AND claims.source=?2 AND claims.owner=?3 AND claims.text=p.text",
+    )?
+    .execute(mine)?;
+    db.prepare_cached("UPDATE claims SET confirmed_on=stated_on WHERE store=?1 AND source=?2 AND owner=?3 AND by='rules'")?
+        .execute(params![doc.store, doc.id, doc.owner])?;
+    db.prepare_cached(
+        "DELETE FROM claim_past WHERE store=?1 AND source=?2 AND owner=?3 AND text IN \
+         (SELECT text FROM claims WHERE store=?1 AND source=?2 AND owner=?3)",
+    )?
+    .execute(params![doc.store, doc.id, doc.owner])?;
+    db.prepare_cached("INSERT OR REPLACE INTO claim_reads VALUES(?,?,?,?)")?
+        .execute(params![doc.store, doc.id, doc.owner, doc.version])?;
+    Ok(())
+}
+
+/// Reads these sources again.
 fn read<'a>(db: &Connection, docs: &'a [Doc]) -> Result<Vec<(&'a str, String)>> {
     let mut new = Vec::new();
     // What is read together knows each other's names, whichever source comes first.
     let mut together: HashMap<&str, Vec<Name>> = HashMap::new();
-    for doc in docs {
-        let mut names = extract_claims::names(&doc.text);
-        names.extend(given(doc));
-        names.retain(|name| !doc.forgotten.found_in(&name.name));
-        for name in names {
+    let given: Vec<Vec<Name>> = docs.iter().map(named_in).collect();
+    for (doc, names) in docs.iter().zip(&given) {
+        for name in names.iter().filter(|name| !doc.forgotten.found_in(&name.name)) {
             together.entry(&doc.owner).or_default().push(name.clone());
-            if record(db, &doc.workspace, &doc.owner, &name)?.1 {
-                new.push((doc.owner.as_str(), name.name));
+            if record(db, &doc.workspace, &doc.owner, name)?.1 {
+                new.push((doc.owner.as_str(), name.name.clone()));
             }
         }
     }
     let mut names: HashMap<&str, Vec<Name>> = HashMap::new();
-    for doc in docs {
+    for (doc, own) in docs.iter().zip(&given) {
         if !names.contains_key(doc.owner.as_str()) {
             let mut all = known(db, &doc.owner)?;
             let mut had: HashSet<String> = all.iter().map(|name| key(&name.name)).collect();
             all.extend(together.get(doc.owner.as_str()).into_iter().flatten().filter(|n| had.insert(key(&n.name))).cloned());
             names.insert(&doc.owner, all);
         }
-        let mut theirs = names[doc.owner.as_str()].clone();
-        for name in extract_claims::names(&doc.text).into_iter().chain(given(doc)) {
-            if !theirs.iter().any(|known| key(&known.name) == key(&name.name)) {
-                theirs.push(name);
-            }
-        }
-        // A note that is named after somebody is about them.
-        let titled = theirs.iter().find(|name| key(&name.name) == key(&doc.title));
-        let how = Read { outcomes: doc.meeting.is_none(), own: doc.own, about: doc.about.as_ref().or(titled), slot: doc.slot };
-        let mut found = extract_claims::claims(&doc.text, &theirs, how);
-        found.extend(outcome(doc, &theirs));
-        found.retain(|claim| !doc.forgotten.found_in(&claim.text));
-        // What a model found, for whoever asked, stays while the source stays as it was.
-        const STALE: &str = "c.store=?1 AND c.source=?2 AND (c.owner=?3 AND (c.by='rules' OR c.source_version!=?4) \
-            OR ?1='knowledge' AND c.source_version!=?4)";
-        let mine = params![doc.store, doc.id, doc.owner, doc.version];
-        db.prepare_cached(&format!("{RETIRE} WHERE c.state='kept' AND {STALE}"))?
-            .execute(params![doc.store, doc.id, doc.owner, doc.version, doc.date])?;
-        db.prepare_cached(&format!("DELETE FROM claims AS c WHERE {STALE}"))?.execute(mine)?;
-        let mut seen = HashSet::new();
-        for claim in found {
-            let about = claim.about.as_ref().map(|name| key(&name.name));
-            if seen.insert((about, claim.kind, claim.start, claim.value.clone())) {
-                insert(db, doc, &doc.owner, &claim, "", "kept", "rules")?;
-            }
-        }
-        // A line that is still there was first said when it was first read.
-        db.prepare_cached(
-            "UPDATE claims SET stated_on=min(stated_on,ifnull((SELECT min(p.stated_on) FROM claim_past p \
-             WHERE p.store=claims.store AND p.source=claims.source AND p.owner=claims.owner AND p.text=claims.text),stated_on)) \
-             WHERE store=?1 AND source=?2 AND owner=?3",
-        )?
-        .execute(params![doc.store, doc.id, doc.owner])?;
-        db.prepare_cached("UPDATE claims SET confirmed_on=stated_on WHERE store=?1 AND source=?2 AND owner=?3 AND by='rules'")?
-            .execute(params![doc.store, doc.id, doc.owner])?;
-        db.prepare_cached(
-            "DELETE FROM claim_past WHERE store=?1 AND source=?2 AND owner=?3 AND text IN \
-             (SELECT text FROM claims WHERE store=?1 AND source=?2 AND owner=?3)",
-        )?
-        .execute(params![doc.store, doc.id, doc.owner])?;
-        db.prepare_cached("INSERT OR REPLACE INTO claim_reads VALUES(?,?,?,?)")?
-            .execute(params![doc.store, doc.id, doc.owner, doc.version])?;
+        let found = found_in(doc, own, &names[doc.owner.as_str()]);
+        start(db, doc)?;
+        add(db, doc, &found)?;
+        finish(db, doc)?;
     }
     Ok(new)
 }
@@ -363,8 +393,8 @@ fn from_files(db: &Connection, owner: &str) -> Result<Vec<(String, String)>> {
 }
 
 /// Removes what was taken from files that are no longer there to read, such as locked notes.
-fn forget_gone(db: &Connection, owner: &str, there: &[Doc]) -> Result<bool> {
-    let there: HashSet<(&str, &str)> = there.iter().map(|doc| (doc.store, doc.id.as_str())).collect();
+fn forget_gone<'a>(db: &Connection, owner: &str, there: impl Iterator<Item = (&'a str, &'a str)>) -> Result<bool> {
+    let there: HashSet<(&str, &str)> = there.collect();
     let mut any = false;
     for (store, source) in from_files(db, owner)? {
         if !there.contains(&(store.as_str(), source.as_str())) {
@@ -383,7 +413,9 @@ fn forget_gone(db: &Connection, owner: &str, there: &[Doc]) -> Result<bool> {
 /// Call after a note was locked: what it said is removed at once.
 pub(crate) fn forget_closed(store: &Store) -> Result<()> {
     // Nothing that was read before the lock is used after it.
+    CLOSED.fetch_add(1, Ordering::SeqCst);
     LOADED.lock().expect("loaded").clear();
+    PENDING.lock().expect("pending").clear();
     let owners = store.read(|db| {
         let mut statement = db.prepare(
             "SELECT owner FROM claims WHERE store IN ('note','meeting') UNION SELECT owner FROM claim_past WHERE store IN ('note','meeting')",
@@ -394,7 +426,7 @@ pub(crate) fn forget_closed(store: &Store) -> Result<()> {
     for owner in owners {
         let Some(vault) = store.config.notes_of(&owner).filter(|vault| vault.present().is_ok()) else { continue };
         let there = files(&vault, &owner);
-        store.write(|db| forget_gone(db, &owner, &there))?;
+        store.write(|db| forget_gone(db, &owner, there.iter().map(|doc| (doc.store, doc.id.as_str()))))?;
     }
     Ok(())
 }
@@ -425,6 +457,24 @@ fn due_knowledge(db: &Connection, limit: usize) -> Result<Vec<Doc>> {
     Ok(out)
 }
 
+const UNREAD: &str = "DELETE FROM claim_reads WHERE store=? AND source=? AND owner=?";
+
+/// The files of `owner` that hold one of `names`.
+fn holding<'a>(docs: &'a [Doc], owner: &str, names: &[&str], quit: &AtomicBool) -> Vec<&'a Doc> {
+    // Each text and each name is folded once, however many there are.
+    let names: Vec<String> = names.iter().map(|name| fold(name)).collect();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let holds = |doc: &&Doc| {
+        !quit.load(Ordering::Relaxed) && doc.owner == owner && {
+            let text = fold(&doc.text);
+            names.iter().any(|name| extract_claims::holds(&text, name))
+        }
+    };
+    docs.iter().filter(holds).collect()
+}
+
 /// A new name may stand in sources that were read before it was known. Those are read once more.
 /// `before` are the person's files that were read already; the others are still to come.
 fn again(db: &Connection, new: &[(&str, String)], read: &[Doc], before: &[Doc]) -> Result<bool> {
@@ -443,24 +493,16 @@ fn again(db: &Connection, new: &[(&str, String)], read: &[Doc], before: &[Doc]) 
             )?
             .execute(params![owner, json!(names).to_string(), done])?
             > 0;
-        // Each text and each name is folded once, however many there are.
-        let names: Vec<String> = names.iter().map(|name| fold(name)).collect();
-        for doc in before.iter().filter(|doc| doc.owner == owner) {
-            let text = fold(&doc.text);
-            if names.iter().any(|name| extract_claims::holds(&text, name)) {
-                any |= db
-                    .prepare_cached("DELETE FROM claim_reads WHERE store=? AND source=? AND owner=?")?
-                    .execute(params![doc.store, doc.id, owner])?
-                    > 0;
-            }
+        for doc in holding(before, owner, &names, &AtomicBool::new(false)) {
+            any |= db.prepare_cached(UNREAD)?.execute(params![doc.store, doc.id, owner])? > 0;
         }
     }
     Ok(any)
 }
 
 /// Brings the claims up to date with up to `limit` sources of each store. `person`'s files are read
-/// when one is named. Says whether more is waiting.
-fn sync(db: &Connection, config: &Arc<Config>, person: Option<&str>, limit: usize) -> Result<bool> {
+/// when one is named, as far as `room` bytes of text go. Says whether more is waiting.
+fn sync(db: &Connection, config: &Arc<Config>, person: Option<&str>, limit: usize, room: &mut usize) -> Result<bool> {
     let gone = "store='knowledge' AND source NOT IN (SELECT id FROM entries WHERE kind='knowledge' \
         AND json_extract(data,'$.state')='approved')";
     db.execute(
@@ -484,7 +526,7 @@ fn sync(db: &Connection, config: &Arc<Config>, person: Option<&str>, limit: usiz
         && let Some(vault) = config.notes_of(person).filter(|vault| vault.present().is_ok())
     {
         there = loaded(db, &vault).unwrap_or_else(|| files(&vault, person));
-        forget_gone(db, person, &there)?;
+        forget_gone(db, person, there.iter().map(|doc| (doc.store, doc.id.as_str())))?;
         let mut mark = db.prepare_cached("SELECT version FROM claim_reads WHERE store=? AND source=? AND owner=?")?;
         let mut due = 0;
         let mut before = Vec::new();
@@ -492,10 +534,13 @@ fn sync(db: &Connection, config: &Arc<Config>, person: Option<&str>, limit: usiz
             let version: Option<String> = mark.query_row(params![doc.store, doc.id, person], |r| r.get(0)).optional()?;
             if version.as_ref() == Some(&doc.version) {
                 before.push(doc);
+            } else if doc.text.len() > *room {
+                // Left for the background.
             } else if due == limit {
                 more = true;
             } else {
                 due += 1;
+                *room -= doc.text.len();
                 docs.push(doc);
             }
         }
@@ -582,15 +627,165 @@ fn loaded(db: &Connection, vault: &WorkspaceVault) -> Option<Vec<Doc>> {
 fn tick(db: &Connection, config: &Arc<Config>, _: i64) -> Result<()> {
     let (mark, read): (i64, i64) =
         db.prepare_cached("SELECT changed,read FROM record_marks")?.query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    if mark != read && !sync(db, config, None, STEP)? {
+    if mark != read && !sync(db, config, None, STEP, &mut 0)? {
         db.prepare_cached("UPDATE record_marks SET read=?")?.execute([mark])?;
     }
     Ok(())
 }
 
+/// Counts the notes that were locked, so that nothing read before is written down after.
+static CLOSED: AtomicU64 = AtomicU64::new(0);
+
+/// One file that was read, and how much of what it says is written down.
+struct Ready {
+    doc: Doc,
+    names: Vec<Name>,
+    found: Vec<Found>,
+    at: usize,
+}
+
+/// One step of reading a desk's files, waiting to be written down.
+struct Pending {
+    closed: u64,
+    revision: u64,
+    queue: VecDeque<Ready>,
+    /// Every file that may be read, and the files to read once more for a name that is new. Both are
+    /// seen to once, with the first part of the step.
+    there: Option<Vec<(&'static str, String)>>,
+    again: Vec<(&'static str, String)>,
+    /// Names no record stood for, which the shared Brain may hold as well.
+    new: Vec<String>,
+    /// Nothing was waiting: the folder is read as it stands.
+    idle: bool,
+}
+
+static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> = LazyLock::new(Mutex::default);
+
+/// Reads the next files of the person, outside of any write: one step, which `write_step` puts down.
+fn prepare(store: &Store, vault: &WorkspaceVault, person: &str, at: &str, quit: &AtomicBool) -> Result<()> {
+    let (closed, revision) = (CLOSED.load(Ordering::SeqCst), vault.revision());
+    let held = LOADED.lock().expect("loaded").get(at).filter(|held| held.0 == revision).map(|held| held.1.clone());
+    let docs = held.unwrap_or_else(|| {
+        let docs = Arc::new(files(vault, person));
+        LOADED.lock().expect("loaded").insert(at.to_string(), (revision, docs.clone()));
+        docs
+    });
+    let (due, before, mut all, records) = store.read(|db| {
+        let mut mark = db.prepare_cached("SELECT version FROM claim_reads WHERE store=? AND source=? AND owner=?")?;
+        let (mut due, mut before, mut bytes) = (Vec::new(), Vec::new(), 0);
+        for doc in docs.iter() {
+            let version: Option<String> = mark.query_row(params![doc.store, doc.id, person], |r| r.get(0)).optional()?;
+            if version.as_ref() == Some(&doc.version) {
+                before.push(doc);
+            } else if due.len() < STEP && bytes < BYTES {
+                bytes += doc.text.len();
+                due.push(doc);
+            }
+        }
+        let records: HashSet<String> = db
+            .prepare_cached("SELECT key FROM records WHERE workspace='' AND owner=?")?
+            .query_map([person], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok((due, before, known(db, person)?, records))
+    })?;
+    let stopped = || crate::Error::new(503, "Mercury is closing.");
+    let mut queue = VecDeque::new();
+    let mut had: HashSet<String> = all.iter().map(|name| key(&name.name)).collect();
+    let mut new = Vec::new();
+    for doc in &due {
+        require(!quit.load(Ordering::Relaxed), 503, "Mercury is closing.")?;
+        let names = named_in(doc);
+        for name in names.iter().filter(|name| !doc.forgotten.found_in(&name.name)) {
+            if had.insert(key(&name.name)) {
+                all.push(name.clone());
+            }
+            if !records.contains(&key(&name.name)) {
+                new.push(name.name.clone());
+            }
+        }
+        queue.push_back(Ready { doc: (*doc).clone(), names, found: Vec::new(), at: 0 });
+    }
+    for ready in &mut queue {
+        if quit.load(Ordering::Relaxed) {
+            return Err(stopped());
+        }
+        ready.found = found_in(&ready.doc, &ready.names, &all);
+    }
+    let read: Vec<Doc> = before.iter().map(|doc| (*doc).clone()).collect();
+    let names: Vec<&str> = new.iter().map(String::as_str).collect();
+    let again = holding(&read, person, &names, quit).iter().map(|doc| (doc.store, doc.id.clone())).collect();
+    let there = docs.iter().map(|doc| (doc.store, doc.id.clone())).collect();
+    let idle = queue.is_empty();
+    PENDING.lock().expect("pending").insert(at.to_string(), Pending { closed, revision, queue, there: Some(there), again, new, idle });
+    Ok(())
+}
+
+/// Writes down the next part of what was read, a bounded one. Says whether the folder is done with.
+fn write_step(db: &Connection, person: &str, vault: &WorkspaceVault, at: &str) -> Result<bool> {
+    let Some(mut pending) = PENDING.lock().expect("pending").remove(at) else { return Ok(false) };
+    // A file changed or a note was locked since it was read: it is read again.
+    let stale = pending.closed != CLOSED.load(Ordering::SeqCst) || pending.revision != vault.revision();
+    if stale || !crate::store::exists(db, "SELECT 1 FROM accounts WHERE address=?", [person])? {
+        return Ok(false);
+    }
+    if let Some(there) = pending.there.take() {
+        forget_gone(db, person, there.iter().map(|(store, id)| (*store, id.as_str())))?;
+    }
+    for (store, id) in pending.again.drain(..) {
+        db.prepare_cached(UNREAD)?.execute(params![store, id, person])?;
+    }
+    let new: Vec<(&str, String)> = pending.new.drain(..).map(|name| (person, name)).collect();
+    if again(db, &new, &[], &[])? {
+        db.execute("UPDATE record_marks SET changed=changed+1", [])?;
+    }
+    if pending.idle {
+        return Ok(true);
+    }
+    let mut room = CHUNK;
+    while room > 0
+        && let Some(ready) = pending.queue.front_mut()
+    {
+        let doc = &ready.doc;
+        if ready.at == 0 {
+            for name in ready.names.iter().filter(|name| !doc.forgotten.found_in(&name.name)) {
+                record(db, &doc.workspace, &doc.owner, name)?;
+            }
+            start(db, doc)?;
+        } else if crate::store::exists(
+            db,
+            "SELECT 1 FROM claim_reads WHERE store=? AND source=? AND owner=? AND version=?",
+            [doc.store, &doc.id, &doc.owner, &doc.version],
+        )? {
+            // A request read it meanwhile.
+            pending.queue.pop_front();
+            continue;
+        }
+        let upto = ready.found.len().min(ready.at + room);
+        add(db, doc, &ready.found[ready.at..upto])?;
+        room = room.saturating_sub(upto - ready.at + 1);
+        ready.at = upto;
+        if upto < ready.found.len() {
+            break;
+        }
+        finish(db, doc)?;
+        pending.queue.pop_front();
+    }
+    PENDING.lock().expect("pending").insert(at.to_string(), pending);
+    Ok(false)
+}
+
+/// Tells the reading to stop once nobody waits for it, as when Mercury is told to quit.
+struct Quit(Arc<AtomicBool>);
+
+impl Drop for Quit {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// The files of the person at this computer, once something in their folder changed. They are read
-/// outside of any transaction and written down a step at a time, so that a large folder holds nothing
-/// else up. A server reads each person's when they open their records.
+/// outside of any write and written down a step at a time, so that a large folder holds nothing else
+/// up. A server reads each person's when they open their records.
 fn errand(store: &Arc<Store>, db: &Connection, _: i64, _: &mut Memory) -> Result<Option<Errand>> {
     let config = &store.config;
     let Some((person, vault)) = config.desk_person().and_then(|person| Some((person.to_string(), config.notes_of(person)?))) else {
@@ -601,21 +796,24 @@ fn errand(store: &Arc<Store>, db: &Connection, _: i64, _: &mut Memory) -> Result
     if SEEN.lock().expect("seen").get(&at) == Some(&revision) {
         return Ok(None);
     }
-    let held = LOADED.lock().expect("loaded").get(&at).is_some_and(|held| held.0 == revision);
-    let (key, owner, folder) = (at.clone(), person.clone(), vault.clone());
+    let waiting = PENDING.lock().expect("pending").get(&at).is_some_and(|pending| !pending.queue.is_empty());
+    let (key, owner, folder, store) = (at.clone(), person.clone(), vault.clone(), store.clone());
     let work = Box::pin(async move {
-        if !held {
-            let docs = tokio::task::spawn_blocking(move || files(&folder, &owner)).await;
-            let docs = docs.map_err(|_| crate::Error::new(500, "The notes could not be read."))?;
-            LOADED.lock().expect("loaded").insert(key, (revision, Arc::new(docs)));
+        if !waiting {
+            let quit = Quit(Arc::default());
+            let stop = quit.0.clone();
+            let (done, read) = tokio::sync::oneshot::channel();
+            // A thread of its own: quitting does not wait for it.
+            std::thread::spawn(move || done.send(prepare(&store, &folder, &owner, &key, &stop)));
+            read.await.unwrap_or_else(|_| Err(crate::Error::new(500, "The notes could not be read.")))?;
         }
         Ok(Value::Null)
     });
     Ok(Some(Errand {
         work,
-        done: Box::new(move |db, config, _, _, read| {
+        done: Box::new(move |db, _, _, _, read| {
             read?;
-            if !sync(db, config, Some(&person), STEP)? {
+            if write_step(db, &person, &vault, &at)? {
                 LOADED.lock().expect("loaded").remove(&at);
                 SEEN.lock().expect("seen").insert(at, revision);
             }
@@ -852,9 +1050,11 @@ pub(crate) fn fresh(ctx: &Ctx) -> Result<()> {
         LOADED.lock().expect("loaded").insert(at.clone(), (vault.revision(), docs));
         at
     });
+    // At the desk the background reads what is large. A server has only this moment for it.
+    let mut room = if ctx.config.desk_person().is_some() { AT_ONCE } else { usize::MAX };
     let done = (|| {
         for _ in 0..50 {
-            if !sync(ctx.db, ctx.config, Some(&ctx.actor), 500)? {
+            if !sync(ctx.db, ctx.config, Some(&ctx.actor), 500, &mut room)? {
                 break;
             }
         }

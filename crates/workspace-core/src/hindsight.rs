@@ -247,7 +247,19 @@ fn entity_key(raw: &str) -> String {
 }
 
 fn clip(text: &str, most: usize) -> String {
-    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Only as much of a long note as the line can hold is gone through.
+    let (mut clean, mut long) = (String::new(), 0);
+    for word in text.split_whitespace() {
+        if long > most {
+            break;
+        }
+        if long > 0 {
+            clean.push(' ');
+            long += 1;
+        }
+        clean.push_str(word);
+        long += word.chars().count();
+    }
     if clean.chars().count() <= most {
         return clean;
     }
@@ -294,7 +306,10 @@ fn names_in(text: &str, people: &HashSet<String>) -> Vec<(String, &'static str)>
         }
     };
     let capitalised = |w: &str| w.len() >= 2 && w.starts_with(char::is_uppercase) && w.chars().all(|c| c.is_alphabetic() || matches!(c, '-' | '\'')) && w.chars().any(char::is_lowercase);
-    for piece in text.split(['\n', ',', ';', ':', '.', '!', '?', '(', ')', '[', ']', '|', '"', '`', '*']) {
+    // A name has a capital letter or starts with @. Most lines of a long note have neither, and
+    // those are not cut up.
+    let may_name = |line: &&str| line.bytes().any(|b| b == b'@' || b.is_ascii_uppercase() || !b.is_ascii());
+    for piece in text.split('\n').filter(may_name).flat_map(|line| line.split([',', ';', ':', '.', '!', '?', '(', ')', '[', ']', '|', '"', '`', '*'])) {
         let list: Vec<&str> = piece.trim().trim_start_matches(['#', '-', '>', ' ']).split_whitespace().collect();
         let mut i = 0;
         while i < list.len() {

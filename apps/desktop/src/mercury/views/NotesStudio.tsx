@@ -41,6 +41,7 @@ import { tabKeys } from "../tabs";
 import { Modal } from "../components/Modal";
 import { CHECKBOX, NoteText } from "../components/NoteText";
 import { closedBy, FolderAccess, NoteAccess } from "../components/AgentsAccess";
+import { FolderActions } from "../components/FolderActions";
 import { SmartFolderModal } from "../components/SmartFolderModal";
 import { TemplatesModal } from "../components/TemplatesModal";
 import { TrashModal } from "../components/TrashModal";
@@ -91,6 +92,9 @@ function renamedWords({ links, locked, failed }: Renamed): string {
   const stuck = failed.length ? `. Could not be changed: ${failed.join(", ")}. Links in them still work` : "";
   return rewritten + closed + stuck;
 }
+/** The largest file a note takes: what the server accepts once it is written as text. */
+const MOST_ATTACHED = 11 * 1024 * 1024;
+const TOO_LARGE = "This file is larger than 11 MB, so it was not attached.";
 const BLANK: Draft = { title: "", folder: "Notes", category: "note", department: "", tagsText: "", body: "" };
 const PREFIX = "mercury.noteDraft/";
 const storedAs = (folder: string, id: string) => PREFIX + JSON.stringify([folder, id]);
@@ -188,6 +192,8 @@ export function NotesStudio({
   const [newFolderName, setNewFolderName] = useState("");
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [showAllTags, setShowAllTags] = useState(false);
+  // On a phone the library is folded away until it is asked for.
+  const [libraryOpen, setLibraryOpen] = useState(false);
 
   const [blank, setBlank] = useState(BLANK);
   const [isNew, setIsNew] = useState(() => !selectedNoteId && drafts.has(NEW));
@@ -338,7 +344,7 @@ export function NotesStudio({
       here = false;
     };
   }, [cut?.id, cut?.version, read]);
-  const isLockedView = Boolean(rawActive?.locked && !unlockedCache[rawActive.id]);
+  const isLockedView = Boolean(!isNew && rawActive?.locked && !unlockedCache[rawActive.id]);
 
   // Opened with its passphrase but still encrypted on disk: it is saved encrypted, and the text must not leave this view.
   const sealed = Boolean(!isNew && active?.locked && !isLockedView);
@@ -631,6 +637,7 @@ export function NotesStudio({
 
   const uploadAttachmentFile = async (file: File) => {
     if (!active || isNew) return;
+    if (file.size > MOST_ATTACHED) return say(TOO_LARGE);
     try {
       const buf = new Uint8Array(await file.arrayBuffer());
       let bin = "";
@@ -641,6 +648,7 @@ export function NotesStudio({
       say(`Attached "${res.attachment.name}" (${Math.max(1, Math.round(res.attachment.size_bytes / 1024))} KB)`);
       onRefresh();
     } catch (ex) {
+      if (ex instanceof ApiError && ex.status === 413) return say(TOO_LARGE);
       say(ex instanceof Error ? ex.message : "Could not attach the file");
     }
   };
@@ -725,9 +733,12 @@ export function NotesStudio({
   return (
     <div className="apple-notes-3pane" data-testid="lb-notes-studio">
       {/* Pane 1: Folders, Smart Folders & Compact Tags */}
-      <aside className="panel-card apple-pane-folders" aria-label="Folders and smart folders">
+      <aside className={`panel-card apple-pane-folders${libraryOpen ? " open" : ""}`} aria-label="Folders and smart folders">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0 4px" }}>
           <span style={{ fontSize: 12, fontWeight: 600, color: "var(--ink-secondary)" }}>Library</span>
+          <button type="button" className="btn ghost sm library-toggle" aria-expanded={libraryOpen} onClick={() => setLibraryOpen((v) => !v)}>
+            {libraryOpen ? "Hide folders" : "Folders and Trash"}
+          </button>
           <button
             type="button"
             className="btn ghost sm icon-only"
@@ -815,6 +826,25 @@ export function NotesStudio({
 
         {filter.kind === "folder" ? (
           <FolderAccess folder={filter.name} chosen={closedFolders} onChange={setClosedFolders} say={say} />
+        ) : null}
+        {filter.kind === "folder" && filter.name !== "Notes" ? (
+          <FolderActions
+            key={filter.name}
+            folder={filter.name}
+            notes={overview.notes.filter((n) => n.folder === filter.name || n.folder.startsWith(`${filter.name}/`)).length}
+            onDone={(name) => {
+              // Unsaved text goes on into the folder under its new name, not back into the old one.
+              for (const [id, draft] of drafts) {
+                const rest = draft.folder.slice(filter.name.length);
+                if (draft.folder.startsWith(filter.name) && (!rest || rest.startsWith("/")))
+                  drafts.set(id, { ...draft, folder: name ? name + rest : "Notes" });
+              }
+              setFilter(name ? { kind: "folder", name } : { kind: "all" });
+              void client.closedFolders().then((found) => setClosedFolders(found.folders ?? []));
+              onRefresh();
+            }}
+            say={say}
+          />
         ) : null}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingRight: 4 }}>
           <div className="folder-section-title">Smart folders</div>

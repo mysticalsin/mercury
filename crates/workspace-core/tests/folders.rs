@@ -3,7 +3,7 @@
 use std::fs;
 use std::io::{Cursor, Write};
 
-use workspace_core::{NoteEdit, NoteItem, SourceText, WorkspaceVault, save_account_items};
+use workspace_core::{NoteEdit, NoteItem, SmartFolder, SourceText, WorkspaceVault, load_smart_folders, save_account_items, save_smart_folder};
 use zip::write::SimpleFileOptions;
 
 fn vault() -> (tempfile::TempDir, WorkspaceVault) {
@@ -148,4 +148,91 @@ fn neither_dots_nor_links_lead_out_of_the_vault() {
     vault.import_zip(&zip_of(&[("Notes/Away/In.md", "text"), ("Notes/Other.md", "---\nfolder: \"../../x\"\n---\ny\n")])).unwrap();
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
     assert!(!dir.path().join("x").exists() && vault.root().join("Notes/x/Other.md").exists());
+}
+
+#[test]
+fn a_new_title_leaves_links_by_another_name_as_they_were_written() {
+    let (_dir, vault) = vault();
+    let acme = note(&vault, "Acme Corporation", "");
+    let path = vault.root().join(&acme.path);
+    let raw = fs::read_to_string(&path).unwrap().replacen("---\n", "---\naliases: [Acme, ACME Corp]\n", 1);
+    fs::write(&path, raw).unwrap();
+    let edit = NoteEdit { title: Some("Day".into()), body: Some("met [[Acme]] team, signed with [[ACME Corp]], wrote [[Acme Corporation]]".into()), ..Default::default() };
+    let day = vault.save_note(edit).unwrap();
+    let rename = NoteEdit { id: Some(acme.id.clone()), title: Some("Acme master record".into()), ..Default::default() };
+    vault.save_note(rename).unwrap();
+    let body = vault.note(&day.id).unwrap().body;
+    assert_eq!(body.trim(), "met [[Acme]] team, signed with [[ACME Corp]], wrote [[Acme master record]]");
+}
+
+#[test]
+fn a_moved_note_does_not_keep_the_old_folder_in_its_file() {
+    let (_dir, vault) = vault();
+    let plan = note(&vault, "Plan", "");
+    assert!(fs::read_to_string(vault.root().join(&plan.path)).unwrap().contains("folder: \"Notes\""));
+    let moved = vault.move_note_folder(&plan.id, "Test/Plans").unwrap();
+    assert_eq!(moved.path, "Notes/Test/Plans/Plan.md");
+    let file = fs::read_to_string(vault.root().join(&moved.path)).unwrap();
+    assert!(file.contains("folder: \"Test/Plans\"") && !file.contains("folder: \"Notes\""), "{file}");
+}
+
+#[test]
+fn a_renamed_folder_takes_its_links_its_smart_folders_and_its_closed_state_along() {
+    let (_dir, vault) = vault();
+    note(&vault, "Keel", "Boat");
+    vault.set_folder_closed("Boat", true).unwrap();
+    let edit = NoteEdit { title: Some("Index".into()), body: Some("[[Boat/Keel]] and [[Keel]] and [plan](Boat/Keel.md)".into()), ..Default::default() };
+    let index = vault.save_note(edit).unwrap();
+    let smart = load_smart_folders(vault.root()).remove(0);
+    save_smart_folder(vault.root(), SmartFolder { id: "sf_boat".into(), folder: Some("Boat".into()), ..smart }).unwrap();
+
+    vault.rename_folder("Boat", "Ship").unwrap();
+
+    assert_eq!(vault.note(&index.id).unwrap().body.trim(), "[[Notes/Ship/Keel]] and [[Keel]] and [plan](Ship/Keel.md)");
+    assert_eq!(vault.closed_folders().unwrap(), ["Ship"]);
+    let smart = load_smart_folders(vault.root());
+    assert_eq!(smart.iter().find(|f| f.id == "sf_boat").unwrap().folder.as_deref(), Some("Ship"));
+}
+
+#[test]
+fn a_deleted_folder_sends_its_notes_to_the_trash_and_a_closed_one_stays_closed() {
+    let (_dir, vault) = vault();
+    let secret = note(&vault, "Salary", "Private/Pay");
+    vault.create_folder("Private/Empty").unwrap();
+    vault.set_folder_closed("Private", true).unwrap();
+
+    assert_eq!(vault.trash_folder("Private").unwrap(), 1);
+
+    assert!(vault.list_folders().iter().all(|f| !f.starts_with("Private")));
+    assert!(!vault.root().join("Notes/Private").exists());
+    let trashed = vault.list_trash().into_iter().find(|item| item.title == "Salary").unwrap();
+    vault.restore(&trashed.id).unwrap();
+    assert_eq!(vault.note(&secret.id).unwrap().folder, "Private/Pay");
+    assert!(vault.for_assistants().note(&secret.id).is_err());
+}
+
+#[test]
+fn an_export_brought_into_a_new_vault_gives_the_same() {
+    let (_a, from) = vault();
+    fs::create_dir_all(from.root().join("Clients/attachments")).unwrap();
+    fs::write(from.root().join("Clients/attachments/acme-chart.png"), [137, 80, 78, 71]).unwrap();
+    fs::write(from.root().join("Clients/Clients.base"), "views: []\n").unwrap();
+    fs::write(from.root().join("Clients/Acme.md"), "![[acme-chart.png]]\n").unwrap();
+    from.set_folder_closed("Secret Clients", true).unwrap();
+    from.create_folder("Secret Clients").unwrap();
+    let mine = load_smart_folders(from.root()).pop().unwrap();
+    save_smart_folder(from.root(), SmartFolder { id: "sf_mine".into(), name: "Mine".into(), ..mine }).unwrap();
+    let export = from.export_zip().unwrap();
+
+    let (_b, to) = vault();
+    to.set_folder_closed("Private", true).unwrap();
+    let report = to.import_zip(&export.content).unwrap();
+    assert!(report.problems.iter().all(|p| p.path.starts_with("Notes/")), "{report:?}");
+    for file in ["Clients/attachments/acme-chart.png", "Clients/Clients.base", "Clients/Acme.md"] {
+        assert_eq!(fs::read(to.root().join(file)).unwrap(), fs::read(from.root().join(file)).unwrap(), "{file}");
+    }
+    assert_eq!(to.closed_folders().unwrap(), ["Private", "Secret Clients"]);
+    assert!(to.list_folders().contains(&"Secret Clients".to_string()) || to.closed().folder("Secret Clients"));
+    assert!(load_smart_folders(to.root()).iter().any(|folder| folder.name == "Mine"));
+    assert!(!to.root().join("What is not in this export.txt").exists());
 }

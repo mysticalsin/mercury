@@ -132,11 +132,33 @@ export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
           </>
         ) : null}
       </section>
+      {overview.problems?.length ? (
+        <section className="panel-card" aria-label="Files that cannot be read">
+          <h2 className="panel-title">Files that cannot be read</h2>
+          <p style={{ margin: 0, color: "var(--ink-muted)" }}>
+            These are in the folder but not among your notes, meetings or tasks. Nothing is done to them.
+          </p>
+          <ul style={{ margin: 0 }}>
+            {overview.problems.map((problem) => (
+              <li key={problem.path + problem.reason}>
+                {problem.path ? `${problem.path}: ` : ""}
+                {problem.reason}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       <section className="panel-card">
         <h2 className="panel-title">Import and export</h2>
         <p style={{ margin: 0, color: "var(--ink-muted)" }}>
-          An export is a zip of the whole vault. Importing one adds its files to this vault. API keys and
-          other secrets found in imported files are removed.
+          An export is a zip of every file in the vault folder, with your smart folders and which folders
+          and notes are closed to agents. Importing one adds to this vault, and nothing closed here opens.
+          Keys and other secrets found in the files are removed.
+        </p>
+        <p style={{ margin: 0, color: "var(--ink-muted)" }}>
+          Not in an export: settings, API keys and connected apps, the Trash, earlier versions of notes, the
+          list of who read what, hidden files, and your agents with their chats and Brain. A full backup,
+          under Settings, keeps those.
         </p>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <label className="btn sm">

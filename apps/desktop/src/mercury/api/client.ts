@@ -389,6 +389,8 @@ export interface VaultOverview {
   graph: KnowledgeGraph;
   unlinked_mentions: MentionRecord[];
   health: BrainHealth;
+  /** Files of the folder that could not be read, and why. */
+  problems?: { path: string; reason: string }[];
 }
 
 export interface GenUiBlock {
@@ -825,6 +827,10 @@ export const client = {
   closedFolders: () => apiReq<{ folders: string[] }>("/api/folders/closed"),
   closeFolder: (name: string, closed: boolean) =>
     apiReq<{ folders: string[] }>("/api/folders/closed", { method: "POST", body: JSON.stringify({ name, closed }) }),
+  renameFolder: (from: string, to: string) =>
+    apiReq<{ ok: boolean; folders: string[] }>("/api/folders", { method: "PATCH", body: JSON.stringify({ from, to }) }),
+  deleteFolder: (name: string) =>
+    apiReq<{ ok: boolean; trashed: number; folders: string[] }>(`/api/folders?name=${encodeURIComponent(name)}`, { method: "DELETE" }),
   createFolder: (name: string) =>
     apiReq<{ ok: boolean; folders: string[] }>("/api/folders", {
       method: "POST",

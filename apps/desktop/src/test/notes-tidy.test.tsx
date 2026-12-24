@@ -462,3 +462,50 @@ describe("an unsaved note", () => {
     expect(written()).toEqual([]);
   });
 });
+
+describe("what people found", () => {
+  const locked = note("a", { title: "Secret", locked: true, updated: "2026-05-01T00:00:00Z" });
+
+  it("opens an empty draft with New while a locked note is on top", () => {
+    studio([locked]);
+    fireEvent.click(screen.getByTestId("lb-new-note-btn"));
+    expect(screen.getByRole("textbox", { name: /title/i })).toBeTruthy();
+    expect(screen.queryByText(/Unlock with passphrase/i)).toBeNull();
+    expect(screen.queryByDisplayValue(/checklist item/i)).toBeNull();
+  });
+
+  it("starts a new note with no text of its own", async () => {
+    studio([note("a")]);
+    fireEvent.click(screen.getByTestId("lb-new-note-btn"));
+    type(screen.getByRole("textbox", { name: /title/i }), "Only a title");
+    click(/^Save/);
+    await waitFor(() => expect(sent("POST /api/notes")).toHaveLength(1));
+    expect(sent("POST /api/notes")[0]).toMatchObject({ title: "Only a title", body: "" });
+  });
+
+  it("says the limit of an attachment and sends nothing", async () => {
+    const say = studio([note("a")]);
+    const big = new File(["x"], "scan.pdf");
+    Object.defineProperty(big, "size", { value: 12 * 1024 * 1024 });
+    fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [big] } });
+    await waitFor(() => expect(say).toHaveBeenCalledWith("This file is larger than 11 MB, so it was not attached."));
+    expect(calls.some((c) => c.at.includes("attachments"))).toBe(false);
+  });
+
+  it("renames a folder, and deletes one only after saying how many notes go", async () => {
+    replies["DELETE /api/folders?name=Work"] = { ok: true, trashed: 2, folders: ["Notes"] };
+    const say = studio([note("a", { folder: "Work" }), note("b", { folder: "Work/Bids" })]);
+    click(/^Work/);
+    click("Rename folder");
+    type(screen.getByRole("textbox", { name: "New folder name" }), "Trade");
+    click("Rename");
+    await waitFor(() => expect(sent("PATCH /api/folders")).toEqual([{ from: "Work", to: "Trade" }]));
+
+    click(/^Work/);
+    click("Delete folder");
+    expect(screen.getByRole("alertdialog").textContent).toContain("Its 2 notes go to the Trash.");
+    expect(calls.some((c) => c.at.startsWith("DELETE /api/folders"))).toBe(false);
+    click("Delete");
+    await waitFor(() => expect(say).toHaveBeenCalledWith('Deleted the folder "Work". 2 notes are in the Trash'));
+  });
+});

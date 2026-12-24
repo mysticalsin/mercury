@@ -300,6 +300,20 @@ fn note_down(kept: &mut Kept, outcome: std::result::Result<Report, Cut>) {
     }
 }
 
+/// Refuses to rename or delete a folder while it, one inside it or one around it is kept in step:
+/// the server would take that for notes to delete there.
+pub fn free_to_move(vault: &WorkspaceVault, folder: &str) -> Result<()> {
+    let within = |one: &str, other: &str| one.strip_prefix(other).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    let at = key(folder.trim());
+    let held = load(vault)?.values().flat_map(|linked| linked.folders.keys()).find(|kept| within(&at, &key(kept)) || within(&key(kept), &at)).cloned();
+    match held {
+        Some(kept) => Err(refuse(format!(
+            "The folder {kept} is kept in step with your company. Switch that off on the Company page first, then try again."
+        ))),
+        None => Ok(()),
+    }
+}
+
 impl Companies {
     /// The folders of this vault that are kept in step over one connection.
     pub fn in_step(&self, vault: &WorkspaceVault, id: &str) -> Result<Linked> {
@@ -607,4 +621,21 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/company/{id}/step/answer", post(answer))
         .route("/api/company/{id}/step/now", post(now))
         .route("/api/company/{id}/step/send", post(send_held))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_kept_in_step_and_what_is_around_it_cannot_be_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = WorkspaceVault::open_or_init(dir.path().join("vault"), "Notes").unwrap();
+        change(&vault, |saved| saved.entry("acme".into()).or_default().folders.insert("Work/Bids".into(), Kept::default())).unwrap();
+        for held in ["Work/Bids", "Work", "Work/Bids/2026"] {
+            let why = free_to_move(&vault, held).unwrap_err().message;
+            assert!(why.contains("Switch that off on the Company page"), "{held}: {why}");
+        }
+        free_to_move(&vault, "Work/Other").unwrap();
+    }
 }

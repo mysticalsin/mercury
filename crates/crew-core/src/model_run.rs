@@ -52,6 +52,17 @@ fn source<'a>(config: &Config, label: &'a str) -> &'a str {
     }
 }
 
+/// Whether no part of `text` can be an instruction to a model: what a few of its lines say, the whole
+/// of it says as well. Then a long text is not looked at a few lines at a time.
+pub(crate) fn calm(text: &str) -> bool {
+    let mut flat = String::with_capacity(text.len());
+    text.split_whitespace().for_each(|word| {
+        flat.push_str(word);
+        flat.push(' ');
+    });
+    scan_prompt_threats(&flat).is_empty()
+}
+
 /// Text from files, notes and earlier results is data. Lines that try to instruct the model and
 /// anything that looks like a credential stay on this computer.
 pub fn screened(text: &str, removed: &mut usize) -> String {
@@ -60,7 +71,8 @@ pub fn screened(text: &str, removed: &mut usize) -> String {
     let mut lines: Vec<&str> = clean.redacted_text.split('\n').collect();
     let mut left_out = vec![false; lines.len()];
     // Documents wrap sentences, so an instruction may span a few lines.
-    for width in 1..=3 {
+    let widest = if calm(&clean.redacted_text) { 0 } else { 3 };
+    for width in 1..=widest {
         for start in 0..(lines.len() + 1).saturating_sub(width) {
             let part = start..start + width;
             if left_out[part.clone()].contains(&true) {

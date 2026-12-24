@@ -2,6 +2,7 @@
 //! alone, in English and French. Nothing here asks a model, and nothing here keeps a line that tries
 //! to instruct one. Places count characters of the text, as search passages do.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use chrono::NaiveDate;
@@ -10,7 +11,7 @@ use workspace_core::defense::scan_prompt_threats;
 use workspace_core::search::fold;
 
 use crate::entry::clip;
-use crate::model_run::screened;
+use crate::model_run::{calm, screened};
 use crate::retrieval::pieces;
 
 /// The most characters of one line that a claim keeps.
@@ -89,10 +90,13 @@ pub fn readable(text: &str) -> Vec<(usize, usize)> {
     let mut removed = 0;
     let clean = screened(text, &mut removed);
     let kept: Vec<bool> = text.split('\n').zip(clean.split('\n')).map(|(was, is)| was == is).collect();
+    // Line numbers are looked up, never counted again from the start: a long note has many lines.
+    let breaks: Vec<usize> = text.match_indices('\n').map(|(at, _)| at).collect();
+    let line_of = |at| breaks.partition_point(|broken| *broken < at);
+    let calm = calm(text);
     let safe = |(from, to): &(usize, usize)| {
-        let first = text[..*from].matches('\n').count();
-        let last = first + text[*from..*to].matches('\n').count();
-        (first..=last).all(|line| kept.get(line).copied().unwrap_or(false)) && scan_prompt_threats(&text[*from..*to]).is_empty()
+        (line_of(*from)..=line_of(*to)).all(|line| kept.get(line).copied().unwrap_or(false))
+            && (calm || scan_prompt_threats(&text[*from..*to]).is_empty())
     };
     // "Mr. Smith" is one sentence.
     let mut lines: Vec<(usize, usize)> = Vec::new();
@@ -110,11 +114,12 @@ pub fn readable(text: &str) -> Vec<(usize, usize)> {
 /// The people, companies and projects a text names by the way it is written.
 pub fn names(text: &str) -> Vec<Name> {
     let mut found: Vec<Name> = Vec::new();
+    let mut had: HashSet<String> = HashSet::new();
     for (from, to) in readable(text) {
         let line = &text[from..to];
         let mut add = |name: Option<Name>| {
             if let Some(name) = name
-                && !found.iter().any(|known| fold(&known.name) == fold(&name.name))
+                && had.insert(fold(&name.name))
             {
                 found.push(name);
             }
@@ -328,8 +333,12 @@ pub fn place(text: &str, from: usize, to: usize) -> (String, usize, usize) {
 pub fn claims(text: &str, known: &[Name], read: Read) -> Vec<Found> {
     let mut out = Vec::new();
     let folded: Vec<String> = known.iter().map(|name| fold(&name.name)).collect();
+    let (mut counted, mut before) = (0, 0);
     for (from, to) in readable(text) {
-        let (line, start, end) = place(text, from, to);
+        before += text[counted..from].chars().count();
+        counted = from;
+        let line = clip(&text[from..to], LINE);
+        let (start, end) = (before, before + line.chars().count());
         let said_in = fold(&line);
         let mut about: Vec<&Name> =
             known.iter().zip(&folded).filter(|(_, name)| holds(&said_in, name)).map(|(name, _)| name).collect();
@@ -403,6 +412,16 @@ mod tests {
         let money = amounts("$1,200.50 or 40 euros, 1 200 €, 3k EUR, CHF 2.500, £7 and 12 %.");
         assert_eq!(money, ["1200.5 USD", "40 EUR", "1200 EUR", "3000 EUR", "2500 CHF", "7 GBP"]);
         assert!(dates("31 February 2026").is_empty());
+    }
+
+    #[test]
+    fn a_very_long_note_is_read_in_under_a_second() {
+        let text = "mosswhale line\n".repeat(70_000);
+        let from = std::time::Instant::now();
+        assert_eq!(readable(&text).len(), 70_000);
+        // Well under a second on its own. The room is for a test machine busy with other work; counting
+        // the lines again from the start for every sentence takes far longer than this.
+        assert!(from.elapsed().as_secs() < 5, "{:?}", from.elapsed());
     }
 
     #[test]

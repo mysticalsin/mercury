@@ -200,6 +200,22 @@ impl WorkspaceVault {
         Ok(chosen.folders.into_iter().collect())
     }
 
+    /// Adds what an archive says is closed. Nothing that is closed here opens, and a choice made here
+    /// that cannot be read is not written over. The caller holds the lock.
+    pub(crate) fn merge_closed(&self, found: &[u8]) -> Result<(), FormatError> {
+        let theirs: Chosen = serde_json::from_slice(found).map_err(|e| FormatError::Validation(e.to_string()))?;
+        let mut chosen = self.chosen()?;
+        for folder in theirs.folders {
+            if !chosen.folders.iter().any(|known| key(known) == key(&folder)) {
+                chosen.folders.insert(places::folder(&folder));
+            }
+        }
+        for (id, path) in theirs.notes {
+            chosen.notes.entry(id).or_insert(path);
+        }
+        self.keep_chosen(&mut chosen)
+    }
+
     pub fn set_note_closed(&self, id: &str, closed: bool) -> Result<(), FormatError> {
         let mut note = self.note(id)?;
         let _lock = self.lock()?;
