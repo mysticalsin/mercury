@@ -101,6 +101,7 @@ pub mod room_requests;
 pub mod room_tasks;
 pub mod rooms;
 pub mod runner;
+pub mod sent;
 pub mod schedule_log;
 pub mod schedule_review;
 pub mod schedules;

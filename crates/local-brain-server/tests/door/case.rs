@@ -153,6 +153,14 @@ impl Case {
         Self { dir, public, base, door, later, http, serving }
     }
 
+    /// The server is gone, as when the network is.
+    pub async fn unplug(&self) {
+        self.serving.abort();
+        while !self.serving.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    }
+
     pub fn data(&self) -> PathBuf {
         self.dir.path().join("data")
     }

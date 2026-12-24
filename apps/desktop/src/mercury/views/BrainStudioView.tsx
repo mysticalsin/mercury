@@ -30,6 +30,7 @@ import { type BrainMotionMode, type Place, sourceRoute } from "../places";
 import { count, linkName, plain } from "../words";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 import { hasDepartmentServer } from "../department";
+import { SendToCompany } from "../components/SendToCompany";
 
 type BrainViewMode = "neural" | "orbit" | "matrix";
 type KindFilter = "all" | "note" | "meeting" | "task" | "observation" | "mental_model" | "skill";
@@ -443,29 +444,37 @@ export function BrainStudioView({
                   <Bot size={12} /> Ask about this
                 </button>
 
-                {selectedFullNote && !selectedFullNote.locked && hasDepartmentServer(enterprise) ? (
-                  <button
-                    type="button"
-                    className="btn sm"
-                    style={{ background: "rgba(255, 154, 98, 0.14)", color: "#ffb083", borderColor: "rgba(255, 154, 98, 0.34)" }}
-                    onClick={() => {
-                      if (enterprise?.connected) {
-                        // What is sent is the whole text, also where only its beginning is here.
-                        const whole = selectedFullNote.partial
-                          ? client.note(selectedFullNote.id).then(({ note }) => note)
-                          : Promise.resolve(selectedFullNote);
-                        void whole
-                          .then(({ id, title, body }) => setPushModalNote({ id, title, body }))
-                          .catch((ex) => say(ex instanceof Error ? ex.message : "Could not read the note"));
-                      } else {
-                        say("Connect Enterprise Brain first. Nothing is sent until you confirm.");
-                        onNavigate("gateway");
-                      }
-                    }}
-                    title="You check what will be sent and confirm before anything leaves this computer"
-                  >
-                    <Building2 size={12} /> Send to a department
-                  </button>
+                {selectedFullNote && !selectedFullNote.locked ? (
+                  <SendToCompany
+                    kind="note"
+                    id={selectedFullNote.id}
+                    old={
+                      hasDepartmentServer(enterprise) ? (
+                      <button
+                        type="button"
+                        className="btn sm"
+                        style={{ background: "rgba(255, 154, 98, 0.14)", color: "#ffb083", borderColor: "rgba(255, 154, 98, 0.34)" }}
+                        onClick={() => {
+                          if (enterprise?.connected) {
+                            // What is sent is the whole text, also where only its beginning is here.
+                            const whole = selectedFullNote.partial
+                              ? client.note(selectedFullNote.id).then(({ note }) => note)
+                              : Promise.resolve(selectedFullNote);
+                            void whole
+                              .then(({ id, title, body }) => setPushModalNote({ id, title, body }))
+                              .catch((ex) => say(ex instanceof Error ? ex.message : "Could not read the note"));
+                          } else {
+                            say("Connect Enterprise Brain first. Nothing is sent until you confirm.");
+                            onNavigate("gateway");
+                          }
+                        }}
+                        title="You check what will be sent and confirm before anything leaves this computer"
+                      >
+                        <Building2 size={12} /> Send to a department
+                      </button>
+                                          ) : null
+                    }
+                  />
                 ) : null}
               </div>
 

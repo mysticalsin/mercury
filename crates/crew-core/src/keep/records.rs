@@ -35,8 +35,19 @@ fn safe(name: &str) -> String {
 /// Everything in the scrubbed copy at `db`.
 pub fn save(pack: &mut Pack, db: &Path) -> Result<()> {
     let db = Connection::open(db)?;
-    for table in tables(&db)? {
-        let names = columns(&db, &table)?;
+    let all = tables(&db)?;
+    rows(pack, &db, &all.iter().map(String::as_str).collect::<Vec<_>>())?;
+    readable(pack, &db)
+}
+
+/// The rows of these tables alone, without the readable copies.
+pub fn save_only(pack: &mut Pack, db: &Path, only: &[&str]) -> Result<()> {
+    rows(pack, &Connection::open(db)?, only)
+}
+
+fn rows(pack: &mut Pack, db: &Connection, only: &[&str]) -> Result<()> {
+    for &table in only {
+        let names = columns(db, table)?;
         let mut statement = db.prepare(&format!("SELECT * FROM \"{table}\""))?;
         let mut rows = statement.query([])?;
         let mut all = Vec::new();
@@ -64,7 +75,7 @@ pub fn save(pack: &mut Pack, db: &Path) -> Result<()> {
         }
         pack.add(&format!("{RECORDS}{table}.json"), &serde_json::to_vec_pretty(&all)?)?;
     }
-    readable(pack, &db)
+    Ok(())
 }
 
 fn readable(pack: &mut Pack, db: &Connection) -> Result<()> {

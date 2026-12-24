@@ -1,3 +1,4 @@
+import {sendButton} from './company-send.js'
 import {locate,takeMark} from '../mark.ts'
 import {showReaders} from './readers.js'
 import {promiseStatus} from './todos.js'
@@ -133,7 +134,7 @@ on('knowledge',(key,el)=>{
     ${reviewButtons(k)}
     <div data-readers="${h(k.id)}"></div>
     ${mine(k)||mayManage(k)?`<div class="line">
-      ${mine(k)?button('Earlier versions','history',k.id,'quiet')+teamButton(k,'quiet'):''}
+      ${mine(k)?button('Earlier versions','history',k.id,'quiet')+teamButton(k,'quiet'):''}${sendButton('brain',k.id,'quiet')}
       ${mayManage(k)?button(k.area==='People'?'Forget':'Delete','knowledge-delete',k.id,'quiet danger'):''}</div>`:''}`,
     {form:false,cls:'side-sheet knowledge-record',width:576})
   return showReaders(k.id)

@@ -39,6 +39,9 @@ pub fn routes() -> Router<CrewState> {
         .route("/api/w/{wid}/library-search", post(search))
         .route("/api/w/{wid}/history/{key}", get(history))
         .route("/api/w/{wid}/upload", post(upload))
+        // Ends in `upload`, so that a file fits.
+        .route("/api/w/{wid}/sent/upload", post(super::sent::sent))
+        .route("/api/moves/upload", post(super::sent::moved_in))
         .route("/api/w/{wid}/action/brain.retry-file", post(read_again))
         .route("/api/w/{wid}/files/{key}", get(download))
         .route("/api/w/{wid}/preview/{key}", get(preview))

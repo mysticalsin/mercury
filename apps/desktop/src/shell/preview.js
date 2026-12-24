@@ -1,3 +1,4 @@
+import {sendButton} from './company-send.js'
 import {signalDraft} from './companion.js'
 import {ValidationError} from './validation.js'
 import {s,all,get,mine,who,action,afterDraw,lead,mainThread,navigate,draft,path} from './state.js'
@@ -58,6 +59,7 @@ export function toolbar(f,here=false){
     ${edit?button('Earlier versions','history',f.id,'quiet'):''}
     ${edit&&page?publicButton(f):''}
     <div class="fill"></div>${page?button('Export'+icon('ChevronDown',14),'file-export',f.id,'btn'):saveLink(f,'original',f.mail?'Download .eml':'Download')}
+    ${sendButton('file',f.id)}
     ${edit?ib('Copy','Make a copy','file-copy',f.id):''}
     ${edit&&!f.folderId?ib('Trash2',page?'Delete page':'Delete file','delete-file',f.id):''}</div>`
 }

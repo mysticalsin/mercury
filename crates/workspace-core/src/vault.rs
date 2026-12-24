@@ -532,6 +532,15 @@ impl WorkspaceVault {
         Titles::of(all!(files, Note).filter(|n| n.locked), &self.locked_here(), closed)
     }
 
+    /// The text with the titles of locked notes taken out, for words that leave this computer.
+    pub fn without_locked_titles(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        if let Some(titles) = self.for_assistants().hidden_titles(&self.files()) {
+            titles.hide(&mut out);
+        }
+        out
+    }
+
     /// Whether a text, such as the name of a file, holds a title of this locked note.
     pub(crate) fn names_title(&self, note: &NoteItem, text: &str) -> bool {
         Titles::of(std::iter::once(&Arc::new(note.clone())), &self.locked_here(), std::iter::empty()).is_some_and(|titles| !titles.found(text).is_empty())

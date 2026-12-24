@@ -51,6 +51,7 @@ import { preview as previewText } from "../words";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 import { ReadAloud } from "./ReadAloud";
 import { hasDepartmentServer } from "../department";
+import { SendToCompany } from "../components/SendToCompany";
 
 interface NotesStudioProps {
   overview: VaultOverview;
@@ -1034,7 +1035,15 @@ export function NotesStudio({
                   >
                     <Save size={13} /> {saving ? "Saving…" : "Save"}
                   </button>
-              {sealed || !hasDepartmentServer(enterprise) ? null : (
+              {sealed ? null : (
+                <SendToCompany
+                  kind="note"
+                  id={isNew || !active || active.locked ? null : active.id}
+                  className="btn ghost sm"
+                  say={say}
+                  wait={() => (unsaved ? "Save your changes first" : null)}
+                  old={
+                    hasDepartmentServer(enterprise) ? (
                   <button
                     type="button"
                     className="btn ghost sm"
@@ -1050,6 +1059,9 @@ export function NotesStudio({
                   >
                     <CloudUpload size={13} /> Send
                   </button>
+                    ) : null
+                  }
+                />
               )}
               {isNew || unsaved ? (
                 <button type="button" className="btn ghost sm" onClick={(e) => askToDiscard(e.currentTarget)}>
