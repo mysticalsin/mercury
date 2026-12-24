@@ -14,7 +14,7 @@ use super::content::{self, DATABASE, Left, NOTES};
 use super::{alone, disk, home, new_file, record, records, seal};
 use crate::backup;
 use crate::error::{Error, Result, require, valid};
-use crate::store::{Store, exists};
+use crate::store::{Store, exists, vault_id};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,7 +51,6 @@ pub fn unsealed(file: &Path, key: Option<&str>) -> Result<ZipArchive<File>> {
 /// Only plain names, so that nothing is written outside the folder.
 fn inside(rel: &str) -> bool {
     !rel.is_empty()
-        && !rel.contains('\\')
         && !rel.ends_with('/')
         && Path::new(rel).components().all(|part| matches!(part, Component::Normal(_)))
 }
@@ -88,7 +87,8 @@ pub fn bring_back(
     let mut zip = unsealed(file, key)?;
     let contents = content::check(&mut zip)?;
     let files: Vec<&str> = contents.files.iter().filter_map(|f| f.path.strip_prefix(NOTES)).collect();
-    require(files.iter().all(|rel| inside(rel)), 422, seal::DAMAGED)?;
+    let folders = contents.folders.iter().map(String::as_str);
+    require(files.iter().copied().chain(folders).all(inside), 422, seal::DAMAGED)?;
 
     let work = tempfile::tempdir().map_err(disk)?;
     let made = work.path().join(DATABASE);
@@ -107,6 +107,9 @@ pub fn bring_back(
     let mine = exists(&db, "SELECT 1 FROM accounts WHERE address=?", [&store.config.user])?;
     require(mine, 422, "This was saved for another person, so it was not brought in.")?;
     drop(db);
+    if let Some(was) = &contents.vault {
+        content::moved(&made, was, &vault_id(notes))?;
+    }
 
     // It goes where the other copies are, and takes the workspace's place at the next start.
     let copies = backup::folder(store.path());
@@ -128,6 +131,10 @@ pub fn bring_back(
         File::create_new(&target)
             .and_then(|mut out| out.write_all(&content))
             .map_err(|why| Error::new(500, format!("{rel} could not be written: {why}")))?;
+    }
+    for rel in &contents.folders {
+        let target = workspace_core::safe_join(notes, rel).map_err(|_| Error::new(422, seal::DAMAGED))?;
+        fs::create_dir_all(target).map_err(disk)?;
     }
     backup::plan(store.path(), &backup::workspace(), &name)?;
     open_next(notes).map_err(|why| Error::new(500, format!("The notes folder could not be remembered: {why}")))?;

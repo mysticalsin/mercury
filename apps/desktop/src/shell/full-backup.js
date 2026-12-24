@@ -18,10 +18,12 @@ on('full-pick',async(name,el)=>{
   if(path&&path!=='unavailable')$(`[name="${name}"]`,form).value=path
 })
 
+const names=left=>`<ul>${left.slice(0,20).map(item=>`<li>${h(item.what)}: ${h(item.why)}</li>`).join('')}</ul>`+
+  (left.length>20?`<p>And ${left.length-20} more.</p>`:'')
 function onBody(status){
   const problem=status.problem?`<p role="alert">No backup since ${h(when(status.noBackupSince))}. ${h(status.problem)}</p>`:''
   const last=status.lastBackup?'Last backup '+when(status.lastBackup)+', read back and checked.':'No backup yet.'
-  const unread=status.unread?`<p role="status">${count(status.unread,'file')} could not be read and is not in the last backup. The list inside says which.</p>`:''
+  const unread=status.unread?`<div role="status"><p>Not in the last backup (${status.unread}):</p>${names(status.missing)}</div>`:''
   return `<p>Daily backups go to ${h(status.folder)}. The last 7 days and 4 weeks are kept.</p>
     ${problem}<p role="status">${h(last)}</p>${unread}
     <div class="flex wrap">${button('Back up now','full-now','','btn')}${button('Switch off','full-off','','quiet')}</div>`
@@ -81,8 +83,12 @@ on('full-bring',async()=>{
 })
 function brought(done){
   const signIns=done.signIns.length?`<p>Sign in again, or enter the key again, for:</p><ul>${done.signIns.map(name=>`<li>${h(name)}</li>`).join('')}</ul>`:''
+  const missing=done.notIncluded.filter(item=>item.lost)
+  const rest=done.notIncluded.filter(item=>!item.lost)
+  const left=(missing.length?`<div><p>Not in that file, so not brought back (${missing.length}):</p>${names(missing)}</div>`:'')+
+    (rest.length?`<details><summary>What else is never in such a file</summary>${names(rest)}</details>`:'')
   dialog('Almost back',`<div class="stack"><p role="status">${count(done.files,'file')} written to ${h(done.notes)}. Quit Mercury and open it again to finish.</p>
-    ${signIns}<p>Switch daily backups on again on this Mac, and choose again which folders agents may use.</p>
+    ${left}${signIns}<p>Switch daily backups on again on this Mac, and choose again which folders agents may use.</p>
     <footer class="form-end">${button('Close','dismiss','','quiet')}</footer></div>`,{form:false,width:520,showClose:false})
 }
 

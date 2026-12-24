@@ -326,3 +326,185 @@ fn on_device_only_asks_before_a_cloud_folder_is_written_to() {
     assert_eq!(fs::read_dir(&cloud).unwrap().count(), 0);
     assert_eq!(keep::status(&mac.store).unwrap()["on"], false);
 }
+
+#[test]
+fn a_backup_folder_that_holds_the_notes_folder_still_gets_the_notes() {
+    let mac = filled();
+    let above = mac.dir.path().to_path_buf();
+    let key = keep::switch_on(&mac.store, &above, 1).unwrap();
+    let file = keep::make(&mac.store, 1).unwrap();
+    let zip = keep::unsealed(&file, Some(&key)).unwrap();
+    assert!(zip.file_names().any(|name| name == "notes/Meetings/Monday.md"), "{:?}", zip.file_names().collect::<Vec<_>>());
+}
+
+#[test]
+fn empty_folders_and_names_with_a_backslash_come_back() {
+    let mac = filled();
+    fs::create_dir_all(mac.vault.root().join("Projects/Later")).unwrap();
+    fs::write(mac.vault.root().join("a\\b.md"), "odd name").unwrap();
+    let (key, file) = backed_up(&mac, crew_core::now());
+    let (dir, _, _) = brought_back(&file, Some(&key));
+    let restored = dir.path().join("restored");
+    assert!(restored.join("Projects/Later").is_dir());
+    assert_eq!(fs::read_to_string(restored.join("a\\b.md")).unwrap(), "odd name");
+}
+
+#[test]
+fn a_workspace_that_others_joined_later_says_why_there_is_no_backup() {
+    let mac = filled();
+    keep::switch_on(&mac.store, &mac.disk(), 1).unwrap();
+    mac.store.write(|db| workspaces::introduce(db, "member@example.invalid")).unwrap();
+    assert!(keep::daily(&mac.store, 2 * DAY).is_err());
+    let status = keep::status(&mac.store).unwrap();
+    assert!(status["problem"].as_str().unwrap().contains("Other people"), "{status}");
+    assert_eq!(status["noBackupSince"], 1);
+}
+
+#[test]
+fn while_the_app_runs_the_backup_of_the_day_is_made_by_itself() {
+    let mac = filled();
+    keep::switch_on(&mac.store, &mac.disk(), crew_core::now()).unwrap();
+    let dispatcher = keep::Dispatcher::start(mac.store.clone(), || true);
+    let started = std::time::Instant::now();
+    while keep::archives(&mac.disk()).is_empty() {
+        assert!(started.elapsed().as_secs() < 30, "no backup was made");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    dispatcher.stop();
+}
+
+/// What a window is shown of the one job, and what is stored of it.
+fn job_of(store: &Store) -> (String, String) {
+    let found: (String, String) = store
+        .read(|db| {
+            let sql = "SELECT workspace,id FROM entries WHERE kind='job'";
+            Ok(db.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?)
+        })
+        .unwrap();
+    store
+        .view(&found.0, OWNER, |ctx| {
+            let job = ctx.find(&found.1)?;
+            let mut items = vec![job.view()];
+            for present in crew_core::module::all().filter_map(|m| m.present) {
+                present(ctx, &mut items)?;
+            }
+            Ok((items.remove(0).to_string(), job.view().to_string()))
+        })
+        .unwrap()
+}
+
+/// Says that the run of `filled` read `note` in the open folder, as a run does.
+fn read_note(mac: &Mac, note: &str) {
+    let vault = crew_core::vault_id(mac.vault.root());
+    mac.store
+        .write(|db| {
+            let sql = "UPDATE entries SET data=json_set(data,'$.notes',json_array(?1),'$.vault',?2,\
+                       '$.result','QUOTE of the note') WHERE kind='job'";
+            db.execute(sql, [note, &vault])?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// Opens a brought back computer with its restored notes folder, as the app does.
+fn open_again(store: Arc<Store>, notes: &Path) -> (WorkspaceVault, Arc<Store>) {
+    let vault = WorkspaceVault::open_or_init(notes, "Test").unwrap();
+    let path = store.path().to_path_buf();
+    drop(store);
+    let store = Store::open(path, Arc::new(config(&vault))).unwrap();
+    (vault, store)
+}
+
+#[test]
+fn an_answer_that_read_notes_is_shown_after_everything_is_brought_back() {
+    let mac = filled();
+    let note = mac.vault.upsert_note(None, "Garden", "roses", None, None, vec![]).unwrap();
+    read_note(&mac, &note.id);
+    let (key, file) = backed_up(&mac, crew_core::now());
+    let open = keep::export_everything(&mac.store, &mac.disk(), crew_core::now()).unwrap();
+    for (file, key) in [(file, Some(key)), (PathBuf::from(open["file"].as_str().unwrap()), None)] {
+        let (dir, store, _) = brought_back(&file, key.as_deref());
+        let (_, store) = open_again(store, &dir.path().join("restored"));
+        let (shown, _) = job_of(&store);
+        assert!(shown.contains("QUOTE of the note"), "{shown}");
+    }
+}
+
+#[test]
+fn a_backup_keeps_the_words_of_runs_that_used_a_locked_note_and_the_open_copy_says_it_does_not() {
+    let mac = filled();
+    let note = mac.vault.upsert_note(None, "Garden", "roses", None, None, vec![]).unwrap();
+    let locked = mac.vault.lock_note(&note.id, "a long passphrase").unwrap();
+    read_note(&mac, &locked.id);
+    let (key, file) = backed_up(&mac, crew_core::now());
+    let (dir, store, _) = brought_back(&file, Some(&key));
+    let (vault, store) = open_again(store, &dir.path().join("restored"));
+    let (shown, stored) = job_of(&store);
+    assert!(!shown.contains("QUOTE"), "{shown}");
+    assert!(stored.contains("QUOTE of the note"), "{stored}");
+    vault.unlock_note(&locked.id, "a long passphrase", true).unwrap();
+    let (shown, _) = job_of(&store);
+    assert!(shown.contains("QUOTE of the note"), "{shown}");
+
+    let made = keep::export_everything(&mac.store, &mac.disk(), crew_core::now()).unwrap();
+    assert!(made["notIncluded"].to_string().contains("locked"), "{made}");
+    let mut zip = keep::unsealed(Path::new(made["file"].as_str().unwrap()), None).unwrap();
+    let mut rows = String::new();
+    zip.by_name("records/entries.json").unwrap().read_to_string(&mut rows).unwrap();
+    assert!(!rows.contains("QUOTE"));
+}
+
+#[test]
+fn what_a_backup_could_not_take_is_named() {
+    let mac = filled();
+    std::os::unix::fs::symlink(mac.disk(), mac.vault.root().join("Elsewhere")).unwrap();
+    fs::write(mac.vault.root().join(".Away.md.icloud"), "marker").unwrap();
+    backed_up(&mac, crew_core::now());
+    let status = keep::status(&mac.store).unwrap();
+    assert_eq!(status["unread"], 2, "{status}");
+    let named = status["missing"].to_string();
+    assert!(named.contains("Elsewhere") && named.contains("Away.md"), "{status}");
+}
+
+#[test]
+fn a_yes_to_a_cloud_folder_given_later_holds_for_the_daily_backup() {
+    use workspace_core::privacy::{PrivacySettings, remember_cloud_yes, save_privacy_settings};
+    let mac = filled();
+    let root = mac.vault.root();
+    let open = PrivacySettings { model_mode: "cloud_enabled".into(), ..Default::default() };
+    save_privacy_settings(root, open).unwrap();
+    remember_cloud_yes(root, true).unwrap();
+    let cloud = mac.path("Library/CloudStorage/Drive");
+    fs::create_dir_all(&cloud).unwrap();
+    keep::switch_on(&mac.store, &cloud, 1).unwrap();
+    remember_cloud_yes(root, false).unwrap();
+    assert_eq!(keep::daily(&mac.store, 2 * DAY).unwrap_err().status, 403);
+    // Back up now, and yes to the question.
+    let address = cloud.canonicalize().unwrap().to_string_lossy().into_owned();
+    let now = guard::policy::by_hand(Some(address), async { keep::make(&mac.store, 3 * DAY) });
+    futures::executor::block_on(now).0.unwrap();
+    assert!(keep::daily(&mac.store, 4 * DAY).unwrap());
+}
+
+#[test]
+fn a_deleted_account_is_not_another_person() {
+    use crew_core::account_removal;
+    let mac = filled();
+    let review = mac.store.read(|db| account_removal::preview(db, OWNER)).unwrap();
+    let confirm = serde_json::from_value(json!({"email": OWNER, "review": review})).unwrap();
+    mac.store.write(|db| account_removal::remove(db, &mac.store.config, OWNER, &confirm)).unwrap();
+    // The next start.
+    mac.store.write(|db| workspaces::introduce(db, OWNER)).unwrap();
+    keep::switch_on(&mac.store, &mac.disk(), 1).unwrap();
+}
+
+#[test]
+fn documents_that_icloud_syncs_are_asked_about_too() {
+    let mac = filled();
+    let folder = mac.path("Documents/backup");
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir_all(mac.path("Library/Mobile Documents/com~apple~CloudDocs/Documents")).unwrap();
+    let why = keep::export_everything(&mac.store, &folder, 1).unwrap_err();
+    assert_eq!(why.status, 403, "{}", why.message);
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+}

@@ -75,3 +75,28 @@ it("says which sign-ins must be done again after bringing everything back", asyn
     notes: "/Users/x/Notes",
   });
 });
+
+it("names what the last backup could not take", async () => {
+  const missing = [{ what: "Away.md", why: "It was still in the cloud, not on this computer.", lost: true }];
+  status = { ...on, lastBackup: made, problem: "", noBackupSince: null, unread: 1, missing };
+  await fire("full-backup");
+  await waitFor(() => expect(dialog()).toHaveTextContent("Not in the last backup (1):"));
+  expect(dialog()).toHaveTextContent("Away.md: It was still in the cloud");
+});
+
+it("names what could not be brought back", async () => {
+  const notIncluded = [
+    { what: "Projects", why: "This folder could not be read.", lost: true },
+    { what: "What Hover remembers", why: "It stays on the computer that learned it.", lost: false },
+  ];
+  server.api.mockImplementation(async (name: string) =>
+    name === "keep/bring" ? { notes: "/Users/x/Notes", files: 3, signIns: [], notIncluded } : status,
+  );
+  await fire("full-bring");
+  await waitFor(() => expect(dialog()).toHaveTextContent("Bring everything back"));
+  type("file", "/Volumes/Disk/copy.mercurybackup");
+  type("notes", "/Users/x/Notes");
+  fireEvent.submit(dialog().querySelector("form")!);
+  await waitFor(() => expect(dialog()).toHaveTextContent("so not brought back (1):"));
+  expect(dialog()).toHaveTextContent("Projects: This folder could not be read.");
+});

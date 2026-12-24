@@ -37,6 +37,9 @@ pub struct Listed {
 pub struct Left {
     pub what: String,
     pub why: String,
+    /// Something of the person's that should be in here and is not, or not whole.
+    #[serde(default)]
+    pub lost: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -47,6 +50,12 @@ pub struct Contents {
     pub kind: String,
     pub made: i64,
     pub files: Vec<Listed>,
+    /// The name the runs have for the notes folder they read, see `vault_id`.
+    #[serde(default)]
+    pub vault: Option<String>,
+    /// Folders of the notes folder with nothing in them.
+    #[serde(default)]
+    pub folders: Vec<String>,
     /// What has to be signed in to or chosen again, by name.
     pub sign_ins: Vec<String>,
     pub not_included: Vec<Left>,
@@ -81,6 +90,8 @@ impl Pack {
             kind: kind.into(),
             made,
             files: Vec::new(),
+            vault: None,
+            folders: Vec::new(),
             sign_ins: Vec::new(),
             not_included: Vec::new(),
         };
@@ -101,7 +112,12 @@ impl Pack {
     }
 
     pub fn leave(&mut self, what: impl Into<String>, why: impl Into<String>) {
-        self.contents.not_included.push(Left { what: what.into(), why: why.into() });
+        self.contents.not_included.push(Left { what: what.into(), why: why.into(), lost: false });
+    }
+
+    /// As [`Self::leave`], for what the person has to be told about.
+    pub fn lose(&mut self, what: impl Into<String>, why: impl Into<String>) {
+        self.contents.not_included.push(Left { what: what.into(), why: why.into(), lost: true });
     }
 
     pub fn finish(mut self) -> Result<(File, Contents)> {
@@ -257,15 +273,18 @@ pub fn notes(pack: &mut Pack, root: &Path, own: &[PathBuf], plain: bool) -> Resu
             Ok(entries) => entries,
             Err(error) if folder.is_empty() => return Err(disk(error)),
             Err(error) => {
-                pack.leave(folder, format!("This folder could not be read: {error}"));
+                pack.lose(folder, format!("This folder could not be read: {error}"));
                 continue;
             }
         };
         entries.sort_by_key(|entry| entry.file_name());
+        if entries.is_empty() && !folder.is_empty() {
+            pack.contents.folders.push(folder.trim_end_matches('/').to_string());
+        }
         for entry in entries {
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
-                pack.leave(format!("{folder}{}", name.to_string_lossy()), "Its name is not plain text.");
+                pack.lose(format!("{folder}{}", name.to_string_lossy()), "Its name is not plain text.");
                 continue;
             };
             let rel = format!("{folder}{name}");
@@ -274,7 +293,7 @@ pub fn notes(pack: &mut Pack, root: &Path, own: &[PathBuf], plain: bool) -> Resu
                 continue;
             }
             if let Some(away) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".icloud")) {
-                pack.leave(format!("{folder}{away}"), "It was still in the cloud, not on this computer.");
+                pack.lose(format!("{folder}{away}"), "It was still in the cloud, not on this computer.");
                 continue;
             }
             if holds_keys(&rel) {
@@ -283,7 +302,7 @@ pub fn notes(pack: &mut Pack, root: &Path, own: &[PathBuf], plain: bool) -> Resu
             }
             let kind = entry.file_type().map_err(disk)?;
             if kind.is_symlink() {
-                pack.leave(rel, "It is a link to a place outside this list.");
+                pack.lose(rel, "It is a link to a place outside this list.");
             } else if kind.is_dir() {
                 if name == ".git" {
                     pack.leave(rel, "The history of a Git folder is left to Git.");
@@ -294,7 +313,7 @@ pub fn notes(pack: &mut Pack, root: &Path, own: &[PathBuf], plain: bool) -> Resu
                 match reader.read(&path) {
                     Ok(content) => note(pack, &rel, content, plain)?,
                     Err(workspace_core::files::ReadError::Gone) => {}
-                    Err(workspace_core::files::ReadError::Skipped(why)) => pack.leave(rel, why),
+                    Err(workspace_core::files::ReadError::Skipped(why)) => pack.lose(rel, why),
                 }
             }
         }
@@ -317,16 +336,17 @@ fn note(pack: &mut Pack, rel: &str, mut content: Vec<u8>, plain: bool) -> Result
         && removed > 0
     {
         content = clean;
-        pack.leave(rel, "Something in it looked like a key or password and was taken out of this copy.");
+        pack.lose(rel, "Something in it looked like a key or password and was taken out of this copy.");
     }
     pack.add(&format!("{NOTES}{rel}"), &content)
 }
 
 // ---- The database ----
 
-/// A copy of the database at `to` without keys, sign-ins and finished downloads, and without words
-/// read from notes that are locked now.
-pub fn database(from: &Path, to: &Path, config: &Config) -> Result<()> {
+/// A copy of the database at `to` without keys, sign-ins and finished downloads. `plain`, for a copy
+/// that is not sealed, also takes out the words of runs that read a note that is locked now, and
+/// answers how many those were. A sealed copy keeps them, so that unlocking brings them back.
+pub fn database(from: &Path, to: &Path, config: &Config, plain: bool) -> Result<usize> {
     let text = to.to_str().ok_or_else(|| Error::new(500, "The folder name is not plain text."))?;
     let source = Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     source.busy_timeout(Duration::from_secs(8))?;
@@ -336,21 +356,23 @@ pub fn database(from: &Path, to: &Path, config: &Config) -> Result<()> {
     let triggers = drop_triggers(&db)?;
     db.execute_batch("DELETE FROM local_sessions; DELETE FROM export_parts; DELETE FROM personal_exports")?;
     let locks = Locks::new(config);
-    for (table, key) in [("entries", "id"), ("revisions", "entry")] {
+    let mut held = BTreeSet::new();
+    for (table, key) in [("entries", "id"), ("revisions", "entry")].into_iter().filter(|_| plain) {
         let sql = format!(
-            "SELECT t.rowid,t.data FROM {table} t JOIN entries e ON e.id=t.{key} \
+            "SELECT t.rowid,t.data,e.id FROM {table} t JOIN entries e ON e.id=t.{key} \
              WHERE e.kind='job' AND json_extract(t.data,'$.notes') IS NOT NULL"
         );
         let rows = db
             .prepare(&sql)?
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (row, data) in rows {
+        for (row, data, id) in rows {
             let mut job = serde_json::from_str(&data)?;
             let before = Value::Object(Clone::clone(&job));
             locks.withhold(&mut job);
             let after = Value::Object(job);
             if after != before {
+                held.insert(id);
                 db.execute(&format!("UPDATE {table} SET data=? WHERE rowid=?"), params![after.to_string(), row])?;
             }
         }
@@ -385,6 +407,23 @@ pub fn database(from: &Path, to: &Path, config: &Config) -> Result<()> {
         db.execute_batch(&trigger)?;
     }
     db.execute_batch("VACUUM")?;
+    Ok(held.len())
+}
+
+/// The notes folder has another path on this computer, so the runs that read it are told its new name.
+pub fn moved(db: &Path, was: &str, is: &str) -> Result<()> {
+    let db = Connection::open(db)?;
+    let triggers = drop_triggers(&db)?;
+    for (table, key) in [("entries", "id"), ("revisions", "entry")] {
+        let sql = format!(
+            "UPDATE {table} SET data=json_set(data,'$.vault',?2) WHERE json_extract(data,'$.vault')=?1 \
+             AND {key} IN (SELECT id FROM entries WHERE kind='job')"
+        );
+        db.execute(&sql, [was, is])?;
+    }
+    for trigger in triggers {
+        db.execute_batch(&trigger)?;
+    }
     Ok(())
 }
 

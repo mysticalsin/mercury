@@ -28,7 +28,7 @@ use zip::ZipArchive;
 
 use crate::actions::{self, Act};
 use crate::error::{Error, Result, require, valid};
-use crate::store::{Store, uid};
+use crate::store::{Store, uid, vault_id};
 
 pub use content::{Contents, LIST, Left, Listed};
 pub use restore::{Brought, bring_back, unsealed};
@@ -54,8 +54,8 @@ struct State {
     last_ok: i64,
     tried: i64,
     problem: String,
-    /// Files the last backup could not read.
-    unread: usize,
+    /// What should have been in the last backup and is not.
+    missing: Vec<Left>,
     /// The person said yes to a cloud folder while On-device only was on.
     cloud_yes: bool,
 }
@@ -96,8 +96,10 @@ fn save(db: &Path, state: &State) -> Result<()> {
 
 /// A full copy holds everything in the database, so it is only for a database of one person.
 pub fn alone(store: &Store) -> Result<()> {
-    let others = "SELECT 1 FROM accounts WHERE address<>?";
-    let shared = store.read(|db| crate::store::exists(db, others, [&store.config.user]))?;
+    let others = "SELECT 1 FROM accounts WHERE address NOT IN (?,?)";
+    // The name under which deleted accounts are kept is nobody.
+    let not_others = [store.config.user.as_str(), crate::account_removal::DELETED];
+    let shared = store.read(|db| crate::store::exists(db, others, not_others))?;
     require(
         !shared,
         409,
@@ -110,6 +112,19 @@ pub fn alone(store: &Store) -> Result<()> {
 fn in_cloud(folder: &Path) -> bool {
     let parts: Vec<_> = folder.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
     parts.windows(2).any(|pair| pair[0] == "Library" && (pair[1] == "CloudStorage" || pair[1] == "Mobile Documents"))
+        || folder.ancestors().any(synced_by_icloud)
+}
+
+/// Desktop or Documents while iCloud Drive syncs them. They keep their paths, and iCloud Drive then
+/// has a folder of the same name.
+fn synced_by_icloud(folder: &Path) -> bool {
+    let (Some(home), Some(name)) = (folder.parent(), folder.file_name()) else { return false };
+    if name != "Desktop" && name != "Documents" {
+        return false;
+    }
+    let in_icloud = home.join("Library/Mobile Documents/com~apple~CloudDocs").join(name);
+    // A folder that may not be looked at counts as there, which only means being asked.
+    !matches!(fs::symlink_metadata(in_icloud), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
 const MISSING: &str = "The folder is not there. Connect the disk or sign in to the cloud service it is on.";
@@ -207,22 +222,24 @@ pub fn status(store: &Store) -> Result<Value> {
     if !state.folder.is_dir() {
         problem = MISSING.into();
     }
-    let none_since = (!problem.is_empty()).then(|| if state.last_ok > 0 { state.last_ok } else { state.since });
+    let since = if state.last_ok > 0 { state.last_ok } else { state.since };
+    let none_since = (!problem.is_empty()).then_some(since);
     Ok(json!({
         "on": true, "shared": shared, "folder": state.folder, "lastBackup": state.last_ok, "problem": problem,
-        "noBackupSince": none_since, "unread": state.unread, "archives": archives(&state.folder),
+        "noBackupSince": none_since, "unread": state.missing.len(), "missing": state.missing,
+        "archives": archives(&state.folder),
     }))
 }
 
 // ---- Making one ----
 
 /// The database, the notes folder and the list, packed into `to`.
-fn build(store: &Store, kind: &str, to: File, folder: &Path, now: i64) -> Result<(File, Contents)> {
+fn build(store: &Store, kind: &str, to: File, now: i64) -> Result<(File, Contents)> {
     let db = store.path();
     let work = tempfile::tempdir().map_err(disk)?;
     let copy = work.path().join(content::DATABASE);
-    content::database(db, &copy, &store.config)?;
     let open = kind == "everything";
+    let held = content::database(db, &copy, &store.config, open)?;
     let mut pack = content::Pack::new(to, kind, now);
     if open {
         records::save(&mut pack, &copy)?;
@@ -230,7 +247,12 @@ fn build(store: &Store, kind: &str, to: File, folder: &Path, now: i64) -> Result
     } else {
         pack.add(content::DATABASE, &fs::read(&copy).map_err(disk)?)?;
     }
+    if held > 0 {
+        let why = "Their words may quote a note that is locked now, so they are left out of this unlocked copy.";
+        pack.lose(format!("Answers of {held} run(s) that read a locked note"), why);
+    }
     let root = store.config.root();
+    pack.contents.vault = root.as_deref().map(vault_id);
     match &root {
         Some(root) => {
             let root = root.canonicalize().map_err(|_| {
@@ -239,18 +261,22 @@ fn build(store: &Store, kind: &str, to: File, folder: &Path, now: i64) -> Result
             let at = home(db).canonicalize().map_err(disk)?;
             let name = db.file_name().unwrap_or_default();
             // The database and what lies beside it, should it be kept in the notes folder.
-            let mut own: Vec<PathBuf> = ["", "-wal", "-shm", "-journal", ".backups", ".keep.json", ".keep.lock", ".restore"]
+            let own: Vec<PathBuf> = ["", "-wal", "-shm", "-journal", ".backups", ".keep.json", ".keep.lock", ".restore"]
                 .iter()
                 .map(|suffix| beside(&at.join(name), suffix))
                 .collect();
-            own.push(folder.to_path_buf());
             content::notes(&mut pack, &root, &own, open)?;
         }
         None => pack.leave("Notes, tasks and meetings", "No notes folder is open."),
     }
+    if fs::read_dir(workspace_core::state::base_dir().join("voice/meetings")).is_ok_and(|mut any| any.next().is_some()) {
+        pack.leave("Meeting recordings", "Their sound and live transcript stay on this Mac. Meeting notes are saved.");
+    }
     pack.contents.sign_ins = content::sign_ins(home(db), root.as_deref());
     for (what, why) in [
         ("Keys, passwords and sign-ins", "They are never saved. Sign in again and enter the keys again."),
+        ("Website sign-ins of the agents’ browser", "Sign in on those websites again."),
+        ("Connected Mac apps and outside AI tools", "Connect them again in Settings."),
         ("Folders shared with agents, and permissions for this Mac", "Choose and allow them again."),
         ("What Hover remembers", "It stays on the computer that learned it."),
         ("Search index, downloaded models and caches", "Mercury makes or downloads them again."),
@@ -292,13 +318,15 @@ fn stamp(now: i64) -> String {
     DateTime::from_timestamp_millis(now).unwrap_or_default().format(STAMP).to_string()
 }
 
-fn write_backup(store: &Store, state: &State, now: i64) -> Result<(PathBuf, usize)> {
+fn write_backup(store: &Store, state: &State, now: i64) -> Result<(PathBuf, Vec<Left>)> {
+    // Somebody may have joined since backups were switched on.
+    alone(store)?;
     let folder = usable(store, &state.folder, state.cloud_yes)?;
     let account = secrets::vault_account(home(store.path()), KEY_FIELD);
     let key = secrets::open_secret(home(store.path()), &account, &state.key).map_err(|why| Error::new(500, why))?;
     // Written down before anything goes there.
     record(store, "sync", &folder, "writing a backup")?;
-    let (mut packed, contents) = build(store, "backup", tempfile::tempfile().map_err(disk)?, &folder, now)?;
+    let (mut packed, contents) = build(store, "backup", tempfile::tempfile().map_err(disk)?, now)?;
     let target = folder.join(format!("mercury-{}-{}{ENDING}", state.id, stamp(now)));
     whole(&target, |part| {
         let mut file = new_file(part)?;
@@ -312,13 +340,11 @@ fn write_backup(store: &Store, state: &State, now: i64) -> Result<(PathBuf, usiz
         content::check(&mut ZipArchive::new(back).map_err(|_| Error::new(500, seal::DAMAGED))?)?;
         Ok(())
     })?;
-    let unread = contents.not_included.iter().filter(|left| left.why.starts_with("This f")).count();
-    Ok((target, unread))
+    Ok((target, contents.not_included.into_iter().filter(|left| left.lost).collect()))
 }
 
 /// One backup, now. Older ones of this computer beyond seven days and four weeks go.
 pub fn make(store: &Store, now: i64) -> Result<PathBuf> {
-    alone(store)?;
     let db = store.path();
     let lock = fs::File::options().create(true).truncate(false).write(true).open(beside(db, ".keep.lock"));
     let lock = lock.map_err(disk)?;
@@ -327,16 +353,20 @@ pub fn make(store: &Store, now: i64) -> Result<PathBuf> {
     state.tried = now;
     let done = write_backup(store, &state, now);
     match &done {
-        Ok((target, unread)) => {
-            (state.last_ok, state.problem, state.unread) = (now, String::new(), *unread);
+        Ok((target, missing)) => {
+            (state.last_ok, state.problem, state.missing) = (now, String::new(), missing.clone());
             if let Some(folder) = target.parent() {
+                // It was written, so a question about this folder was answered with yes. That holds
+                // for the daily backup too.
+                state.cloud_yes |= in_cloud(folder) && guard::policy::on_device_only(store.config.root().as_deref());
                 prune(folder, &state.id);
             }
         }
         Err(error) => state.problem = error.message.clone(),
     }
-    // Switched off while this one was being written.
-    if beside(db, ".keep.json").exists() {
+    // Switched off, or on again with another key, while this one was being written: what is there
+    // now must stay.
+    if self::state(db)?.is_some_and(|current| current.id == state.id) {
         save(db, &state)?;
     }
     done.map(|(target, _)| target)
@@ -422,7 +452,7 @@ pub fn export_everything(store: &Store, folder: &Path, now: i64) -> Result<Value
     record(store, "sync", &folder, "writing an export of everything")?;
     let target = folder.join(format!("mercury-everything-{}.zip", stamp(now)));
     let contents = whole(&target, |part| {
-        let (file, contents) = build(store, "everything", new_file(part)?, &folder, now)?;
+        let (file, contents) = build(store, "everything", new_file(part)?, now)?;
         file.sync_all().map_err(disk)?;
         content::check(&mut ZipArchive::new(file).map_err(|_| Error::new(500, seal::DAMAGED))?)?;
         Ok(contents)

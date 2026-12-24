@@ -7,6 +7,7 @@ use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use crew_core::{keep, now};
+use guard::policy;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -57,7 +58,9 @@ async fn show(State(state): State<CrewState>) -> Reply {
 
 async fn on(State(state): State<CrewState>, Body(p): Body<Folder>) -> Reply {
     state.read(|_, _| Ok(())).await?;
-    let key = state.run(move |s| keep::switch_on(&s.store, &full(&p.folder), now())).await?;
+    // A cloud folder is asked about on the thread that writes, so the request goes there too.
+    let hand = policy::carry();
+    let key = state.run(move |s| hand.during(|| keep::switch_on(&s.store, &full(&p.folder), now()))).await?;
     Ok(Json(json!({ "recoveryKey": key })))
 }
 
@@ -68,7 +71,8 @@ async fn off(State(state): State<CrewState>, Body(Nothing {}): Body<Nothing>) ->
 
 async fn make(State(state): State<CrewState>, Body(Nothing {}): Body<Nothing>) -> Reply {
     state.read(|_, _| Ok(())).await?;
-    state.run(|s| keep::make(&s.store, now()).and_then(|_| keep::status(&s.store)).map(Json)).await
+    let hand = policy::carry();
+    state.run(|s| hand.during(|| keep::make(&s.store, now())).and_then(|_| keep::status(&s.store)).map(Json)).await
 }
 
 async fn list(State(state): State<CrewState>, Body(p): Body<Folder>) -> Reply {
@@ -78,7 +82,8 @@ async fn list(State(state): State<CrewState>, Body(p): Body<Folder>) -> Reply {
 
 async fn everything(State(state): State<CrewState>, Body(p): Body<Folder>) -> Reply {
     state.read(|_, _| Ok(())).await?;
-    state.run(move |s| keep::export_everything(&s.store, &full(&p.folder), now()).map(Json)).await
+    let hand = policy::carry();
+    state.run(move |s| hand.during(|| keep::export_everything(&s.store, &full(&p.folder), now())).map(Json)).await
 }
 
 async fn bring(State(state): State<CrewState>, Body(p): Body<Back>) -> Reply<Json<Value>> {
