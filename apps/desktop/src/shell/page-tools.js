@@ -147,7 +147,7 @@ on('pfolder-moved',async value=>{
   await action('pagefolder.move',{...rev(get(id)),parent})
   await fire('dismiss')
 })
-on('pfolder-delete',id=>confirmAction('Delete the folder '+get(id).name+'?','Pages and folders inside it move up one level. No page is deleted.','Delete folder',async()=>{
+on('pfolder-delete',id=>confirmAction('Delete the folder '+get(id).name+'?','Files and folders inside it move up one level. Nothing in it is deleted.','Delete folder',async()=>{
   if(s.filters.library?.folder===id)s.filters.library.folder=''
   await action('pagefolder.delete',rev(get(id)))
 },true))

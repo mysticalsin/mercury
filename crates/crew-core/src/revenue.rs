@@ -7,20 +7,19 @@ use chrono::{Months, NaiveDate};
 use regex::Regex;
 
 use crate::fields::printable;
-use crate::finance_csv::{Amount, Csv, iso_date};
-use crate::jobs::{LOCAL, Scope, finish, step};
-use crate::module::{Hook, Module, Next};
-use crate::{Ctx, Entry, Error, Result, valid};
+use crate::finance_csv::{Amount, Csv, commas, iso_date};
+use crate::jobs::{self, LOCAL, Scope, finish, step};
+use crate::module::{Command, Hook, Module, Next};
+use crate::{Ctx, Entry, Error, Result, skills, valid};
 
 const NAME: &str = "Revenue report";
 
 pub static MODULE: Module = Module {
     name: "revenue",
-    hooks: &[Hook {
-        on: |job| job.text("skill") == NAME && job.text("model") == LOCAL,
-        skill: Some(skill),
-        ..Hook::NONE
-    }],
+    // Mercury works the figures out itself, whatever model the chat uses.
+    hooks: &[Hook { on: |job| job.text("skill") == NAME, skill: Some(skill), ..Hook::NONE }],
+    // `/revenue-report` picks the skill where it is on. Where it is off, both say so.
+    commands: &[Command { name: "revenue", run: command }, Command { name: "revenue-report", run: command }],
     ..Module::NONE
 };
 
@@ -81,6 +80,7 @@ fn read_file(file: &Entry, filtered: bool, each: &mut impl FnMut(Entryline) -> R
     let mut reader = Csv::new(file.text("text"));
     let header = reader.record().map_err(broken)?.unwrap_or_default();
     let header: Vec<String> = header.iter().map(|key| key.trim().to_lowercase()).collect();
+    commas(&header)?;
     let unique: BTreeSet<&str> = header.iter().map(String::as_str).collect();
     valid(unique.len() == header.len() && !unique.contains(""), "Check the CSV for blank or repeated columns.")?;
     let has = |names: &[&str]| names.iter().all(|name| unique.contains(name));
@@ -276,8 +276,20 @@ pub fn report(files: &[Entry], arg: &str) -> Result<String> {
     Ok(result.join("\n"))
 }
 
+fn command(ctx: &Ctx, job: &mut Entry, agent: &Entry, arg: &str) -> Result<Next> {
+    let on = agent.contains("skills", NAME) && skills::check_active(ctx, NAME).is_ok();
+    valid(on, "Turn on the Revenue report skill for this agent in Skills, then send the command again.")?;
+    let files = jobs::attachments(ctx, job, agent)?;
+    calculate(ctx, job, &files, arg)
+}
+
 fn skill(ctx: &Ctx, job: &mut Entry, scope: &Scope, arg: &str) -> Result<Next> {
-    let result = report(&scope.files, arg)?;
+    calculate(ctx, job, &scope.files, arg)
+}
+
+fn calculate(ctx: &Ctx, job: &mut Entry, files: &[Entry], arg: &str) -> Result<Next> {
+    let result = report(files, arg)?;
+    job.set("model", LOCAL);
     step(job, "Calculated measures from the attached CSVs by currency", NAME);
     finish(ctx, job, "completed", &result)?;
     Ok(Next::Rest)

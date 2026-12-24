@@ -149,12 +149,19 @@ on('brain-new',key=>{
           if(s.ws?.id===wid && form.isConnected)navigate('brain/website/'+plan.id)
           return
         }
-        await api(path()+'/webpage',{...request,sourceType:'Webpage'})
-        if(s.ws?.id===wid){await refresh();navigate('brain/review')}
+        const made=await api(path()+'/webpage',{...request,sourceType:'Webpage'})
+        if(s.ws?.id!==wid)return
+        await refresh()
+        if(made.added==='same'){
+          toast('This page is already a source. Nothing new was added.')
+          return navigate('brain/sources')
+        }
+        if(made.added==='changed')toast('This page is already a source. Its new words wait in To review.')
+        navigate('brain/review')
       }else{
         const list=pending[tab]
         if(!list.length) throw new ValidationError('Select at least one file.')
-        const refused=[]
+        const refused=[],known=[]
         let added=0
         try{
           for(const file of [...list]){
@@ -163,8 +170,9 @@ on('brain-new',key=>{
             if(why){refused.push(why);continue}
             $('.upload-progress',form).textContent='Adding '+file.name+'…'
             try{
-              await upload(wid,file,{...opts,purpose:'brain',text:tab==='Image'?opts.description:''})
-              added++
+              const made=await upload(wid,file,{...opts,purpose:'brain',text:tab==='Image'?opts.description:''})
+              if(made.existing)known.push(file.name+' is already in the Brain.')
+              else added++
               list.splice(list.indexOf(file),1)
               selectedFiles(form,tab,list)
             }catch(error){
@@ -176,13 +184,14 @@ on('brain-new',key=>{
           if(s.ws?.id===wid) await refresh()
         }
         if(!form.isConnected) return
-        if(!refused.length) return navigate('brain/review')
-        if(!added) throw new ValidationError(refused.join(' '))
+        if(!refused.length && !known.length) return navigate('brain/review')
+        if(!added && !known.length) throw new ValidationError(refused.join(' '))
         // The others are in. What was refused stays on screen until the person has read it.
         list.length=0
         $(`.add-drop[data-type="${tab}"] .pending-files`,form).innerHTML=
-          `<div class="refused-files" role="alert"><b>${added} added. ${refused.length} refused:</b>
-            <ul>${refused.map(why=>`<li>${h(why)}</li>`).join('')}</ul>${button('To review','go','brain/review','btn')}</div>`
+          `<div class="refused-files" role="alert">${refused.length?`<b>${added} added. ${refused.length} refused:</b>
+            <ul>${refused.map(why=>`<li>${h(why)}</li>`).join('')}</ul>`:added?`<b>${added} added.</b>`:''}
+            ${known.map(why=>`<p>${h(why)}</p>`).join('')}${button('To review','go','brain/review','btn')}</div>`
         $('[type=submit]',form).disabled=true
         return false
       }

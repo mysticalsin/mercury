@@ -145,7 +145,16 @@ pub(super) fn blocks(text: &str) -> Vec<Block> {
                 at += 1;
             }
             at += 1;
-            out.push(if kind == "notes" { Block::Notes(body.join("\n")) } else { Block::Code(body) });
+            out.push(match kind.as_str() {
+                "notes" => Block::Notes(body.join("\n")),
+                // A page draws these two. A file shows what they say.
+                "chart" => {
+                    let lines = std::iter::once("Label | Value").chain(body.iter().map(String::as_str));
+                    Block::Table(lines.map(row).collect())
+                }
+                "diagram" => Block::Text(body.iter().map(|line| runs(&line.replace("->", "\u{2192}"))).collect()),
+                _ => Block::Code(body),
+            });
         } else if let Some(found) = HEADING.captures(line) {
             let title = found.get(2).map_or("", |title| title.as_str());
             out.push(Block::Heading(found[1].len(), runs(title.trim())));
@@ -189,36 +198,4 @@ pub(super) fn blocks(text: &str) -> Vec<Block> {
         }
     }
     out
-}
-
-/// The blocks as lines without marks, for a PDF.
-pub(super) fn plain(blocks: &[Block]) -> String {
-    let joined = |runs: &Runs| runs.iter().map(|run| run.text.as_str()).collect::<String>();
-    let mut out: Vec<String> = vec![];
-    let mut listed = false;
-    for block in blocks {
-        let item = matches!(block, Block::Item { .. });
-        if !(out.is_empty() || item && listed) {
-            out.push(String::new());
-        }
-        listed = item;
-        match block {
-            Block::Heading(_, runs) | Block::Quote(runs) => out.push(joined(runs)),
-            Block::Text(lines) => out.extend(lines.iter().map(joined)),
-            Block::Item { level, number, runs } => {
-                let mark = number.map_or("•".to_string(), |n| format!("{n}."));
-                // The fonts of a PDF have no tick boxes.
-                let words = joined(runs).replacen('\u{2611}', "[x]", 1).replacen('\u{2610}', "[ ]", 1);
-                out.push(format!("{}{mark} {words}", "    ".repeat(*level)));
-            }
-            Block::Code(lines) => out.extend(lines.iter().cloned()),
-            Block::Notes(text) => out.extend(text.lines().map(str::to_string)),
-            Block::Table(rows) => {
-                out.extend(rows.iter().map(|row| row.iter().map(|cell| words(cell)).collect::<Vec<_>>().join(" | ")));
-            }
-            Block::Picture { words, .. } => out.push(format!("Picture: {words}")),
-            Block::Rule => {}
-        }
-    }
-    out.join("\n")
 }

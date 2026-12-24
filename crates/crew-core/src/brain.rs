@@ -13,7 +13,7 @@ use crate::catalog::AREAS;
 use crate::entry::clip;
 use crate::extract::{Details, TEXT_LIMIT};
 use crate::fields::{Edit, Id, Line, List, Text, Version, parse};
-use crate::library::{Audience, Share, check_audience};
+use crate::library::{self, Audience, Share, check_audience};
 use crate::team;
 use crate::{Action, Ctx, Entry, Error, Module, Result, allow, brain_keeping, folders, forgetting, now, recall, require, sites, stale, valid};
 
@@ -265,6 +265,37 @@ fn bulk(ctx: &Ctx, p: Batch) -> Result<Value> {
     Ok(json!({"created": created, "skipped": skipped}))
 }
 
+/// What the person already has for this audience from the same place: a source and the text that
+/// came from it and was not turned down.
+pub(crate) fn already(ctx: &Ctx, audience: &Audience, same: impl Fn(&Entry) -> bool) -> Result<Option<(Entry, Entry)>> {
+    let ours = |item: &Entry| {
+        item.owner == ctx.actor
+            && item.scope == audience.scope
+            && item.text("room") == audience.room
+            && item.text("agent") == audience.agent
+            && item.text("state") != "rejected"
+    };
+    for item in ctx.all("knowledge")?.into_iter().filter(ours) {
+        let source = ctx.load(item.text("source"))?.filter(|source| source.kind == "source");
+        if let Some(source) = source.filter(&same) {
+            return Ok(Some((source, item)));
+        }
+    }
+    Ok(None)
+}
+
+/// The text already made from a file with these bytes, and that file's id. Where the person typed
+/// words about it that the one there does not hold, it is not the same.
+pub fn same_document(ctx: &Ctx, audience: &Audience, data: &[u8], words: &str) -> Result<Option<(String, String)>> {
+    let files: Vec<String> = library::same_files(ctx, audience, data)?.into_iter().map(|file| file.id).collect();
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let held = |source: &Entry| files.iter().any(|file| file == source.text("artifact"));
+    let found = already(ctx, audience, held)?.filter(|(_, item)| words.is_empty() || item.text("text") == words);
+    Ok(found.map(|(source, item)| (source.text("artifact").into(), item.id)))
+}
+
 /// Administrators look after what the workspace shares. Everything else belongs to its owner.
 pub fn can_manage(ctx: &Ctx, record: &Entry) -> bool {
     if record.scope == "workspace" { ctx.admin } else { record.owner == ctx.actor }
@@ -346,6 +377,7 @@ fn edit(ctx: &Ctx, p: Update) -> Result<Entry> {
     if item.has("inferred") {
         back_to_review(&mut item);
     }
+    ctx.wrote(&mut item);
     ctx.save_with_history(&mut item)?;
     forgetting::by_hand(ctx, &item.id)?;
     Ok(item)

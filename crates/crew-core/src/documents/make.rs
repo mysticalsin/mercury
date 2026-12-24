@@ -144,7 +144,7 @@ async fn run(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
         let mut left_out = vec![];
         let (data, made) = match kind.as_str() {
             "word" => (word::rich(&title, &markdown::blocks(&content))?, String::new()),
-            "pdf" => (super::pdf(&title, &markdown::plain(&markdown::blocks(&content)))?, String::new()),
+            "pdf" => (super::pdf::rich(&title, &markdown::blocks(&content))?, String::new()),
             "spreadsheet" => {
                 let (data, words) = workbook(&sheets(&title, &content))?;
                 if words > 0 {

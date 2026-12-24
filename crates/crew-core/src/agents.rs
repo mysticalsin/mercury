@@ -401,6 +401,7 @@ pub fn change(ctx: &Ctx, id: &str, version: i64, changes: Map<String, Value>) ->
     let was = agent.clone();
     agent.update(data);
     agent.scope = spec.scope.name().into();
+    ctx.wrote(&mut agent);
     ctx.save_with_history(&mut agent)?;
     // What the seated person switched on was for the agent as it was. A new name or look steers nothing.
     // A list that was never written and an empty one say the same.
@@ -595,6 +596,7 @@ fn archive(ctx: &Ctx, p: Archive) -> Result<Entry> {
         }
     }
     agent.set("archived", p.archived);
+    ctx.wrote(&mut agent);
     ctx.save_with_history(&mut agent)?;
     Ok(agent)
 }
@@ -739,6 +741,7 @@ fn save_skill(ctx: &Ctx, p: Skill) -> Result<Entry> {
     let mut skill = ctx.own_at(&p.id, "skill", p.version)?;
     valid(skill.scope == p.scope.name(), "Create a new skill to change its audience.")?;
     skill.update(fields);
+    ctx.wrote(&mut skill);
     ctx.save_with_history(&mut skill)?;
     skill_rewritten(ctx, &skill.id)?;
     Ok(skill)

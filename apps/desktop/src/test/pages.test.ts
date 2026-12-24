@@ -201,7 +201,7 @@ it("orders pages in folders, by menu and by drag", async () => {
   await waitFor(() => expect([...document.querySelectorAll(".file-tile b")].map(text)).toEqual(["plan"]));
   await press("Folder actions: Acme");
   await click(screen.getByRole("menuitem", { name: "Delete folder" }));
-  expect(q("#dialog")).toHaveTextContent("No page is deleted.");
+  expect(q("#dialog")).toHaveTextContent("Nothing in it is deleted.");
   fireEvent.submit(q("#dialog form"));
   await waitFor(() => expect(sent()[0]).toEqual(["pagefolder.delete", { id: "f2", version: 1 }]));
   posted.length = 0;

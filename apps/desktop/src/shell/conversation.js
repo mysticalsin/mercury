@@ -584,6 +584,7 @@ async function attach(id, files) {
     if(s.ws.id!==wid) break
     await refresh()
     chip(id+'|file|'+record.id)
+    if(record.existing)toast(file.name+' is already in Artifacts, so that one is attached.')
   }
 }
 on('attach',id=>{

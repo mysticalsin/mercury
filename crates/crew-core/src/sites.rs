@@ -320,7 +320,7 @@ pub fn save_page(ctx: &Ctx, record: &Entry, pin: &Pin, page: &Page, stamp: i64) 
         source_type: brain::SourceType::Webpage,
         cadence: Cadence::ByHand,
     };
-    let item = web::webpage(ctx, &import, page)?;
+    let item = web::new_webpage(ctx, &import, page)?;
     let mut source = ctx.own(item.text("source"), "source")?;
     source.set("site", record.id.as_str()).set("checked", stamp);
     ctx.save(&mut source)?;

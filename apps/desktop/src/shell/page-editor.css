@@ -43,3 +43,15 @@
 .sheet-cells td.here {box-shadow:inset 0 0 0 2px var(--accent)}
 .sheet-grip {position:absolute;top:0;right:0;width:6px;height:100%;cursor:col-resize}
 .sheet-input {width:100%;border:0;padding:0;font:inherit;background:var(--base);color:var(--text)}
+.version-changes p {margin:0;padding:1px 6px;white-space:pre-wrap;overflow-wrap:anywhere}
+.version-changes .removed {background:color-mix(in srgb,var(--danger) 14%,transparent)}
+.version-changes .added {background:color-mix(in srgb,var(--accent) 16%,transparent)}
+.version-changes ins {text-decoration:none}
+@media (max-width:600px) {
+  .page-bar {padding:8px}
+  .page-bar .page-name {flex-basis:100%;min-width:0}
+  .page-bar .fill {display:none}
+  .block-editor {padding:16px 8px 60px}
+  .page-surface .word-table {overflow-x:auto}
+  .page-surface .word-table :is(th,td) {min-width:7em;overflow-wrap:normal;word-break:normal}
+}

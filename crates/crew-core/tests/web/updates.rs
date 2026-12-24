@@ -203,3 +203,24 @@ fn large_and_unsupported_documents_are_refused() {
     assert_eq!(fetch(&case, &case.site.url("/binary")).unwrap_err().message, "Choose HTML or plain text.");
     assert_eq!(fetch(&case, &case.site.url("/members")).unwrap_err().message, "The website returned HTTP 401.");
 }
+
+#[test]
+fn a_web_page_added_again_stays_one_source() {
+    let case = Case::new();
+    let url = case.site.url("/offer");
+    let input: ImportPage = serde_json::from_value(json!({"url": url, "sourceType": "Webpage"})).unwrap();
+    let import = || {
+        let page = fetch(&case, &url).unwrap();
+        case.open(OWNER, |ctx| web::webpage(ctx, &input, &page)).unwrap()
+    };
+    case.site.route("/offer", 200, "text/plain", "Open Monday.");
+    let first = import();
+    let again = import();
+    assert_eq!((&again.id, again.text("added")), (&first.id, "same"));
+    case.site.route("/offer", 200, "text/plain", "Open Friday.");
+    let changed = import();
+    assert_eq!((&changed.id, changed.text("added"), changed.text("text")), (&first.id, "changed", "Open Friday."));
+    assert_eq!(changed.text("state"), "pending");
+    assert_eq!((case.items("source").len(), case.items("knowledge").len()), (1, 1));
+    assert_eq!(case.items("source")[0].text("original"), "Open Friday.");
+}

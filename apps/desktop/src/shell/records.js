@@ -2,6 +2,7 @@ import {mayManage} from './brain-data.js'
 import {s,all,get,agents,action,path,who} from './state.js'
 import {api} from './api.js'
 import {$,on,fire,h,button,dialog,dismiss,date,clock,rev,empty,select,confirmAction,toast} from './ui.js'
+import {changes} from './line-diff.js'
 
 export function audience(item={}) {
   const scope=item.room || item.scope || 'private'
@@ -41,16 +42,21 @@ export async function readRecord(key, show, endpoint='item') {
     if (box.isConnected) throw err
   }
 }
+const writer=actor=>actor?get(actor)?.name||who(actor):''
 function versionSummary(item,values) {
   if(item.kind==='agent') return [values.title,values.purpose,values.instructions,values.rules,values.model,values.permission].filter(Boolean).join('\n\n')
   return values.text || values.instructions || values.original || values.type || ''
 }
-on('history',key=>readRecord(key,history=>{
-  const item=get(key)
+on('history',key=>readRecord(key,async history=>{
+  const item=get(key),wid=s.ws.id,box=$('#dialog')
+  const current=history.length?await api(path()+'/item/'+encodeURIComponent(key)):null
+  if(!box.open||wid!==s.ws?.id)return
   const body=history.map(row=>{
     const v=row.values
-    return `<details class="revision"><summary>${h(v.name||v.title)} · v${row.version}<small>${date(row.saved)} · ${clock(row.saved)} · ${h(who(row.actor))}</small></summary>
-      <pre>${h(versionSummary(item,v))}</pre>
+    // A version kept before Mercury noted its writer says nothing about who or when.
+    const written=[row.saved&&date(row.saved),row.saved&&clock(row.saved),h(writer(row.actor))].filter(Boolean).join(' · ')
+    return `<details class="revision"><summary>${h(v.name||v.title)} · v${row.version}${written?`<small>${written}</small>`:''}</summary>
+      ${changes(versionSummary(item,v),versionSummary(item,current))}
       ${item.kind==='source'||item.folderCopy||item.kind==='knowledge'&&!mayManage(item)?'':button('Restore this version','restore-version',[key,item.version,row.version].join('|'),'btn')}</details>`
   }).join('')
   dialog('Earlier versions',body||empty('History','No earlier versions','Changes are saved here when you edit this item.'),{form:false,width:630})
