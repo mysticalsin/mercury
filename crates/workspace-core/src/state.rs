@@ -9,7 +9,14 @@ use crate::format::version_of;
 
 /// Mercury's application-support folder. `MERCURY_STATE_DIR` replaces it.
 pub fn base_dir() -> PathBuf {
-    named_dir().or_else(|| GIVEN.get().cloned()).unwrap_or_else(everyday_dir)
+    named_dir().or_else(|| GIVEN.get().cloned()).or_else(stray_dir).unwrap_or_else(everyday_dir)
+}
+
+/// Where a build for development keeps its state when nobody names a folder. Cargo names one
+/// (`.cargo/config.toml`), but a test program can be started without Cargo, and it must not write
+/// into the Mercury of the person at this Mac.
+fn stray_dir() -> Option<PathBuf> {
+    cfg!(debug_assertions).then(|| std::env::temp_dir().join("mercury-development"))
 }
 
 static GIVEN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -35,7 +42,7 @@ pub fn everyday_dir() -> PathBuf {
 /// This, and nothing else, makes a copy of Mercury a test copy. Whatever must not be shared with the
 /// everyday one goes by it.
 pub fn own_dir() -> Option<PathBuf> {
-    own_of(named_dir().as_deref(), &everyday_dir())
+    own_of(named_dir().or_else(stray_dir).as_deref(), &everyday_dir())
 }
 
 fn own_of(named: Option<&Path>, everyday: &Path) -> Option<PathBuf> {
@@ -364,6 +371,13 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cargo names a folder for the tests. This one says something when its program is started by hand.
+    #[test]
+    fn a_program_in_development_keeps_away_from_the_everyday_mercury() {
+        assert!(!base_dir().starts_with(everyday_dir()), "{:?}", base_dir());
+        assert!(own_dir().is_some());
+    }
 
     #[test]
     fn a_computer_that_opened_one_vault_knows_whose_the_old_items_are() {

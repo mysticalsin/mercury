@@ -15,9 +15,12 @@ for crate in ("crew-core", "workspace-core", "local-brain-server"):
     folders = sorted(d for d in os.listdir(t) if os.path.isfile(t + d + "/main.rs") and d not in own)
     shared = [d for d in sorted(os.listdir(t)) if os.path.isfile(t + d + "/mod.rs")]
     lent = LENT.get(crate, {})
-    text = HEAD + "".join(f'#[path = "{p}"]\nmod {d};\n' for d, p in lent.items()) + "".join(f"mod {d};\n" for d in shared) + ("\n" if shared or lent else "")
-    text += "".join(f"mod {f};\n" for f in files)
-    text += "".join(f'#[path = "{d}/main.rs"]\nmod {d};\n' for d in folders)
+    # A file that needs a feature of the crate keeps the line that says so.
+    before = open(t + "all.rs").read() if os.path.isfile(t + "all.rs") else ""
+    when = {name: line for line, name in re.findall(r'(#\[cfg\([^\n]*\)\]\n)(?:#\[path = "[^"]*"\]\n)?mod (\w+);', before)}
+    text = HEAD + "".join(f'{when.get(d, "")}#[path = "{p}"]\nmod {d};\n' for d, p in lent.items()) + "".join(f"{when.get(d, '')}mod {d};\n" for d in shared) + ("\n" if shared or lent else "")
+    text += "".join(f"{when.get(f, '')}mod {f};\n" for f in files)
+    text += "".join(f'{when.get(d, "")}#[path = "{d}/main.rs"]\nmod {d};\n' for d in folders)
     open(t + "all.rs", "w").write(text)
     for path in [t + f + ".rs" for f in files] + [t + d + "/main.rs" for d in folders]:
         s = open(path).read(); n = s

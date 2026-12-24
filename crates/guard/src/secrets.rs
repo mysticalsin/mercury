@@ -116,13 +116,13 @@ fn unmarked(field: &str) -> &str {
     field.rsplit_once('_').filter(|(_, tail)| mark(tail)).map_or(field, |(name, _)| name)
 }
 
-/// `MERCURY_KEYCHAIN=off` keeps secrets in the encrypted file instead. Tests run with it, because
-/// the Keychain belongs to the person at this Mac and not to one vault. A release always uses the
-/// Keychain: Cargo sets the variable for `cargo run --release` too.
+/// The Keychain belongs to the person at this Mac and not to one vault. So a build for development,
+/// tests included, keeps secrets in the encrypted file unless `MERCURY_KEYCHAIN=on` asks for the
+/// Keychain, however it was started. A release always uses the Keychain.
 #[cfg(target_os = "macos")]
 fn keychain_on() -> bool {
-    let switch = cfg!(any(test, debug_assertions));
-    !switch || std::env::var_os("MERCURY_KEYCHAIN").is_none_or(|value| value != "off")
+    let development = cfg!(any(test, debug_assertions));
+    !development || std::env::var_os("MERCURY_KEYCHAIN").is_some_and(|value| value == "on")
 }
 
 /// A key file, or `None` when there is none. A damaged one is never replaced.
