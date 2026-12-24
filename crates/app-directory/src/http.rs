@@ -234,7 +234,7 @@ pub async fn check(url: &Url, local: bool) -> Result<()> {
         return refuse("An address may not contain a user name or password.");
     }
     if is_loopback(url) {
-        return if local && matches!(url.scheme(), "http" | "https") {
+        return if local && !guard::policy::on_server() && matches!(url.scheme(), "http" | "https") {
             Ok(())
         } else {
             refuse("A remote service may not send Mercury to an address on this computer.")

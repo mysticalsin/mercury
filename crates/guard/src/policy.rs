@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::io::{Cursor, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use workspace_core::privacy::load_privacy_settings;
 
@@ -17,6 +17,39 @@ pub const FILE: &str = "/Library/Managed Preferences/dev.rain.mercury.plist";
 
 const DAMAGED: &str = "Your organisation's Mercury settings cannot be read, so Mercury uses the strictest \
                        settings. Ask your administrator.";
+
+static SERVER: OnceLock<()> = OnceLock::new();
+
+/// Switches on the floor of a server, once, at start. Nothing switches it off again, and no
+/// workspace, profile or saved setting goes below it: no programs, no commands, no folders, no
+/// Hover, no speech, no plan programs and no address inside a network.
+pub fn server_floor() {
+    SERVER.get_or_init(|| ());
+}
+
+/// Whether the floor of a server is on.
+pub fn on_server() -> bool {
+    SERVER.get().is_some()
+}
+
+/// Refuses `what` on a server, for a place that no organisation's rule speaks about.
+pub fn never_on_a_server(what: &str) -> Result<(), Refused> {
+    if !on_server() {
+        return Ok(());
+    }
+    Err(refused(format!("{what} is not available on a server."), None))
+}
+
+/// Whether `address` names this machine, or is written as an address inside a network. A name is
+/// checked where it is looked up.
+fn inside(address: &str) -> bool {
+    let written = url::Url::parse(address).ok().and_then(|url| match url.host()? {
+        url::Host::Ipv4(ip) => Some(std::net::IpAddr::from(ip)),
+        url::Host::Ipv6(ip) => Some(ip.into()),
+        url::Host::Domain(_) => None,
+    });
+    crate::approved::on_this_computer(address) || written.is_some_and(|ip| crate::net::is_blocked_ssrf_ip(ip, false))
+}
 
 /// The default is what Mercury does without a profile.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -130,6 +163,9 @@ pub fn download(vault: Option<&Path>, address: &str) -> Result<(), Refused> {
 
 /// `question` is what a person who is there is asked. `None` when nobody started this by hand.
 fn rule(vault: Option<&Path>, address: &str, question: Option<&str>) -> Result<(), Refused> {
+    if on_server() && inside(address) {
+        return Err(refused("A server calls no address inside its own network.", None));
+    }
     if crate::approved::on_this_computer(address) || !on_device_only(vault) {
         return Ok(());
     }
@@ -174,8 +210,21 @@ pub fn set_for_test(vault: &Path, policy: Policy) {
 }
 
 impl Policy {
-    /// The policy in force now.
+    /// The policy in force now, never below the floor of a server.
     pub fn current(vault: Option<&Path>) -> Self {
+        let mut policy = Self::set_for(vault);
+        if on_server() {
+            policy.no_programs = true;
+            policy.no_commands = true;
+            policy.no_hover = true;
+            policy.no_dictation = true;
+            policy.allowed_folders = Some(Vec::new());
+        }
+        policy
+    }
+
+    /// What the organisation's profile says.
+    fn set_for(vault: Option<&Path>) -> Self {
         #[cfg(debug_assertions)]
         if let Some(vault) = vault {
             let all = FOR_TESTS.lock().unwrap_or_else(|held| held.into_inner());
@@ -318,23 +367,28 @@ impl Policy {
     }
 
     pub fn program(&self) -> Result<(), Refused> {
+        never_on_a_server("Running programs")?;
         self.allow(!self.no_programs, "running connected programs")
     }
 
     pub fn hover(&self) -> Result<(), Refused> {
+        never_on_a_server("Hover")?;
         self.allow(!self.no_hover, "Hover")
     }
 
     pub fn dictation(&self) -> Result<(), Refused> {
+        never_on_a_server("Dictation and recording")?;
         self.allow(!self.no_dictation, "dictation and recording")
     }
 
     pub fn command(&self) -> Result<(), Refused> {
+        never_on_a_server("Running commands")?;
         self.allow(!self.no_commands, "running commands")
     }
 
     /// `path` is one of the allowed folders or inside one.
     pub fn folder(&self, path: &Path) -> Result<(), Refused> {
+        never_on_a_server("A folder of this computer")?;
         let path = real(path);
         let inside = |folders: &Vec<PathBuf>| folders.iter().any(|folder| path.starts_with(real(folder)));
         self.allow(self.allowed_folders.as_ref().is_none_or(inside), "this folder")

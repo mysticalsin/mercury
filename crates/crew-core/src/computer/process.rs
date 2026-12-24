@@ -215,6 +215,7 @@ pub(super) struct Started {
 }
 
 pub(super) fn start(spec: &Spec) -> Result<Started> {
+    guard::policy::never_on_a_server("Running commands").map_err(|why| Error::new(403, why.message))?;
     let failed = |error: std::io::Error| Error::new(422, format!("The command could not be started: {error}"));
     std::fs::create_dir_all(&spec.logs).map_err(failed)?;
     let output = tempfile::tempfile_in(&spec.logs).map_err(failed)?;

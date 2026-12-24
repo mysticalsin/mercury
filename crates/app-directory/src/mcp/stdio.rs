@@ -95,6 +95,9 @@ impl Stdio {
         let kept = INHERITED
             .iter()
             .filter_map(|k| Some((*k, std::env::var(k).ok()?)));
+        if let Err(why) = guard::policy::never_on_a_server("Running programs") {
+            return refuse(why.message);
+        }
         let mut command = tokio::process::Command::new(&self.command.program);
         command
             .args(&self.command.args)

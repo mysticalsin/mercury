@@ -74,7 +74,9 @@ pub(crate) async fn tick(app: &AppState, from: DateTime<Local>, to: DateTime<Loc
                     tracing::warn!("An automation did not run on its schedule: {why}");
                 }
             }
-            for connector in list_connectors(v) {
+            // These copy from folders and apps of the machine, which a server never does.
+            let connectors = if guard::policy::on_server() { Vec::new() } else { list_connectors(v) };
+            for connector in connectors {
                 let id = key(v.root(), &connector.id);
                 if connector.enabled && !connector.paused && is_due(connector.last_synced_at.as_deref(), APPS_EVERY, now) && !waits(&id, APPS_EVERY, now) {
                     // The reason is kept with the connector and shown there.

@@ -38,6 +38,12 @@ struct Named {
     client_id: String,
 }
 
+/// The settings of other programs on the machine, which a server leaves alone.
+fn on_a_computer() -> Result<(), Fault> {
+    guard::policy::never_on_a_server("Connecting a program on this computer")
+        .map_err(|why| Fault::new(StatusCode::FORBIDDEN, why.message))
+}
+
 /// A row in the record before who may reach Mercury changes.
 fn recorded(vault: &WorkspaceVault, kind: &str, name: &str, outcome: &str) -> Result<(), Fault> {
     let act = Act { kind, agent: name, destination: "outside tool access", outcome, ..Act::default() };
@@ -58,6 +64,7 @@ fn described(rights: &Rights) -> String {
 async fn install(State(app): App, Json(which): Json<Named>) -> Answer {
     let binary = app.binary_path.clone();
     app.work(move |v| {
+        on_a_computer()?;
         recorded(v, "setting", &which.client_id, "set up to use Mercury")?;
         Ok(Json(json!(install_client_config(&which.client_id, &binary, &v.root().display().to_string(), None)?)))
     })
@@ -66,6 +73,7 @@ async fn install(State(app): App, Json(which): Json<Named>) -> Answer {
 
 async fn uninstall(State(app): App, Json(which): Json<Named>) -> Answer {
     app.work(move |v| {
+        on_a_computer()?;
         recorded(v, "disconnect", &which.client_id, "removed")?;
         Ok(Json(json!(remove_client_config(&which.client_id, &v.root().display().to_string(), None)?)))
     })

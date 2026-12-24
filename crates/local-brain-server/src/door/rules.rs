@@ -23,10 +23,301 @@ pub struct Rule {
     pub fresh: bool,
 }
 
-pub const RULES: &[Rule] = &[];
+/// Asked and changed by everybody who is signed in.
+const fn member(path: &'static str) -> Rule {
+    Rule { path, read: Who::Member, write: Who::Member, fresh: false }
+}
+
+/// Only read, by everybody who is signed in. The router has nothing else there.
+const fn shown(path: &'static str) -> Rule {
+    Rule { path, read: Who::Member, write: Who::Never, fresh: false }
+}
+
+/// Only changed, by everybody who is signed in.
+const fn done(path: &'static str) -> Rule {
+    Rule { path, read: Who::Never, write: Who::Member, fresh: false }
+}
+
+/// Seen by everybody who is signed in, changed by the owner.
+const fn set_by_owner(path: &'static str) -> Rule {
+    Rule { path, read: Who::Member, write: Who::Owner, fresh: false }
+}
+
+/// The owner's alone.
+const fn owner(path: &'static str) -> Rule {
+    Rule { path, read: Who::Owner, write: Who::Owner, fresh: false }
+}
+
+/// Only changed, by the owner.
+const fn owner_does(path: &'static str) -> Rule {
+    Rule { path, read: Who::Never, write: Who::Owner, fresh: false }
+}
+
+const fn never(path: &'static str) -> Rule {
+    Rule { path, read: Who::Never, write: Who::Never, fresh: false }
+}
+
+impl Rule {
+    const fn fresh(self) -> Self {
+        Rule { fresh: true, ..self }
+    }
+}
+
+pub const RULES: &[Rule] = &[
+    // The session and the account. Signing out and the list of devices are the door's own calls:
+    // the two routes here are about windows on one computer.
+    shown("/api/session"),
+    never("/api/account/sessions"),
+    never("/api/account/sign-out"),
+    member("/api/account/removal").fresh(),
+    // Workspaces. Who may do what inside one is checked by the workspace itself. Making one is the
+    // owner's: a restore is only for somebody who owns every workspace here.
+    owner_does("/api/workspaces"),
+    done("/api/invitations/{wid}"),
+    shown("/api/w/{wid}"),
+    shown("/api/w/{wid}/revision"),
+    done("/api/w/{wid}/confirmations"),
+    done("/api/w/{wid}/action/{op}"),
+    done("/api/w/{wid}/action/brain.retry-file"),
+    shown("/api/w/{wid}/item/{key}"),
+    shown("/api/w/{wid}/org"),
+    shown("/api/w/{wid}/storage"),
+    done("/api/w/{wid}/outside"),
+    done("/api/w/{wid}/outside/{key}"),
+    // Taking one's own data away. The downloads need a fresh sign-in, and a read cannot be marked as
+    // fresh, so they are closed: an old session must not be able to carry everything off.
+    member("/api/exports").fresh(),
+    never("/api/exports/{key}"),
+    never("/api/w/{wid}/export"),
+    never("/api/export/noura"),
+    done("/api/exports/{key}/remove"),
+    // Files, pages of the web and drafts, all inside a workspace and checked by it. Addresses
+    // inside a network are refused below, by the floor.
+    done("/api/w/{wid}/library-search"),
+    shown("/api/w/{wid}/history/{key}"),
+    done("/api/w/{wid}/upload"),
+    shown("/api/w/{wid}/files/{key}"),
+    shown("/api/w/{wid}/preview/{key}"),
+    shown("/api/w/{wid}/schedules/{key}/gaps/{gap}"),
+    shown("/api/w/{wid}/schedules.ics"),
+    done("/api/w/{wid}/read-page"),
+    done("/api/w/{wid}/webpage"),
+    done("/api/w/{wid}/refresh-page"),
+    done("/api/w/{wid}/audit"),
+    done("/api/w/{wid}/company/read"),
+    done("/api/w/{wid}/draft-agent"),
+    done("/api/w/{wid}/skill-draft"),
+    shown("/api/w/{wid}/brain-client"),
+    shown("/api/events"),
+    // The person's own record.
+    shown("/api/actions"),
+    shown("/api/actions/export"),
+    done("/api/actions/verify"),
+    done("/api/actions/keep"),
+    done("/api/actions/confirm"),
+    // Models and their keys belong to the whole server. Members see which models there are.
+    // Looking for programs, and using one, starts it on this machine.
+    shown("/api/models"),
+    shown("/api/models/limits"),
+    owner("/api/model-setup"),
+    never("/api/model-setup/programs"),
+    never("/api/model-setup/program"),
+    owner_does("/api/model-setup/key").fresh(),
+    owner_does("/api/model-setup/test"),
+    owner_does("/api/model-setup/remove").fresh(),
+    owner_does("/api/connect/llm").fresh(),
+    // Privacy and what was set for Mercury as a whole.
+    set_by_owner("/api/privacy"),
+    shown("/api/policy"),
+    // Backups put back every workspace.
+    owner("/api/backups"),
+    owner_does("/api/backups/restore").fresh(),
+    owner_does("/api/backups/cancel").fresh(),
+    // Connected apps. A connection is the person's own. A program is run on this machine.
+    shown("/api/catalog"),
+    shown("/api/apps"),
+    member("/api/connections"),
+    done("/api/connections/server"),
+    never("/api/connections/program"),
+    done("/api/sign-ins/{id}/finish"),
+    done("/api/sign-ins/{id}/cancel"),
+    shown("/api/connections/{id}"),
+    done("/api/connections/{id}/reconnect").fresh(),
+    done("/api/connections/{id}/check"),
+    done("/api/connections/{id}/tools"),
+    done("/api/connections/{id}/agents"),
+    done("/api/connections/{id}/disconnect").fresh(),
+    // Accounts of the person at large vendors. How Mercury is registered there is the owner's.
+    shown("/api/oauth/providers"),
+    owner("/api/oauth/apps").fresh(),
+    done("/api/oauth/{provider}/start").fresh(),
+    shown("/api/oauth/{provider}/callback"),
+    done("/api/oauth/{provider}/sync"),
+    done("/api/oauth/{provider}/disconnect").fresh(),
+    done("/api/oauth/{provider}"),
+    // Servers with tools, and the company's own server: where words may be sent is the owner's.
+    set_by_owner("/api/custom-mcp").fresh(),
+    owner_does("/api/custom-mcp/{id}").fresh(),
+    owner_does("/api/custom-mcp/{id}/invoke"),
+    shown("/api/enterprise/status"),
+    owner_does("/api/enterprise/connect").fresh(),
+    owner_does("/api/enterprise/disconnect").fresh(),
+    done("/api/enterprise/push"),
+    done("/api/enterprise/batch-push"),
+    done("/api/enterprise/pull-skills"),
+    shown("/api/enterprise/ontologies"),
+    done("/api/enterprise/recall"),
+    // Opens a browser on the machine.
+    never("/api/enterprise/browser-connect/start"),
+    // The person's notes, tasks and meetings. Their own folder, once each person has one.
+    shown("/api/overview"),
+    shown("/api/search"),
+    set_by_owner("/api/search/model"),
+    done("/api/notes"),
+    member("/api/notes/{id}"),
+    done("/api/notes/{id}/duplicate"),
+    shown("/api/notes/{id}/export"),
+    shown("/api/notes/{id}/mentions"),
+    done("/api/notes/{id}/link-mention"),
+    done("/api/notes/{id}/pin"),
+    done("/api/notes/{id}/folder"),
+    done("/api/notes/{id}/lock"),
+    done("/api/notes/{id}/unlock"),
+    done("/api/notes/{id}/checklist/toggle"),
+    done("/api/notes/{id}/attachments"),
+    member("/api/notes/{id}/attachments/{file}"),
+    shown("/api/notes/{id}/versions"),
+    shown("/api/notes/{id}/versions/{version}"),
+    done("/api/notes/{id}/versions/{version}/restore"),
+    done("/api/notes/{id}/template"),
+    done("/api/notes/{id}/locked"),
+    shown("/api/templates"),
+    member("/api/templates/{name}"),
+    member("/api/tidy"),
+    done("/api/tidy/undo"),
+    member("/api/folders"),
+    member("/api/smart-folders"),
+    done("/api/smart-folders/{id}"),
+    done("/api/tasks"),
+    done("/api/tasks/{id}"),
+    done("/api/tasks/{id}/duplicate"),
+    member("/api/meetings"),
+    done("/api/meetings/{id}"),
+    done("/api/meetings/{id}/actions-to-tasks"),
+    done("/api/views"),
+    done("/api/views/{id}"),
+    member("/api/trash"),
+    done("/api/trash/{id}"),
+    done("/api/trash/{id}/restore"),
+    done("/api/import/noura"),
+    // Questions, automations and what Mercury noticed in those notes.
+    done("/api/capture/link"),
+    done("/api/firewall/preview"),
+    shown("/api/hindsight/graph"),
+    done("/api/hindsight/reflect"),
+    member("/api/hindsight/labels"),
+    shown("/api/alerts"),
+    done("/api/alerts/{id}/dismiss"),
+    done("/api/alerts/{id}/snooze"),
+    done("/api/alerts/restore"),
+    member("/api/alerts/preferences"),
+    // Finishing the first steps also says where models may run.
+    shown("/api/onboarding"),
+    owner_does("/api/onboarding/complete"),
+    owner_does("/api/onboarding/reset"),
+    member("/api/orbs"),
+    done("/api/orbs/{id}"),
+    done("/api/orbs/{id}/run"),
+    done("/api/genui"),
+    shown("/api/agent/threads"),
+    done("/api/agent/ask"),
+    done("/api/agent/threads/{id}"),
+    done("/api/agent/threads/{id}/messages/{message}/drafts/{index}"),
+    shown("/api/insights"),
+    member("/api/gateway/rules"),
+    done("/api/gateway/rules/{id}"),
+    shown("/api/gateway/suggestions"),
+    // The machine Mercury runs on: its folders, programs and state.
+    never("/api/health"),
+    never("/api/vault/switch"),
+    never("/api/computer"),
+    never("/api/w/{wid}/folder-files"),
+    never("/api/w/{wid}/local-tools"),
+    never("/api/w/{wid}/local-tools/refresh"),
+    never("/api/w/{wid}/read-text"),
+    never("/api/connectors"),
+    never("/api/connectors/{id}"),
+    never("/api/connectors/{id}/sync"),
+    never("/api/connectors/{id}/disconnect"),
+    never("/api/diagnostics"),
+    never("/api/diagnostics.zip"),
+    never("/api/diagnostics/clear"),
+    // Coding chats on its disk.
+    never("/api/coding-chats"),
+    never("/api/coding-chats/look"),
+    never("/api/coding-chats/read"),
+    never("/api/coding-chats/stop"),
+    never("/api/coding-chats/resume"),
+    never("/api/coding-chats/discard"),
+    never("/api/w/{wid}/coding-chats/hire"),
+    // Proof of identity by the computer's own prompt. A server asks for the password at its door.
+    never("/api/identity"),
+    never("/api/identity/check"),
+    // Other programs on the computer that use Mercury, with keys made for this machine.
+    never("/api/connect/status"),
+    never("/api/connect/install"),
+    never("/api/connect/uninstall"),
+    never("/api/connect/clients"),
+    never("/api/connect/clients/{id}"),
+    never("/api/connect/tools"),
+    never("/mcp"),
+    // Its screen, its pointer and its windows.
+    never("/api/hover"),
+    never("/api/hover/start"),
+    never("/api/hover/off"),
+    never("/api/hover/stop"),
+    never("/api/hover/resume"),
+    never("/api/hover/ask"),
+    never("/api/hover/approve"),
+    never("/api/hover/deny"),
+    never("/api/hover/settings"),
+    never("/api/hover/permissions"),
+    never("/api/hover/history"),
+    never("/api/hover/history/clear"),
+    // Its microphone and its voice.
+    never("/api/talk"),
+    never("/api/talk/start"),
+    never("/api/talk/send"),
+    never("/api/talk/mute"),
+    never("/api/talk/quiet"),
+    never("/api/talk/held"),
+    never("/api/talk/cancel"),
+    never("/api/talk/end"),
+    never("/api/talk/sample"),
+    never("/api/voice/models"),
+    never("/api/voice/models/{id}"),
+    never("/api/voice/models/{id}/download"),
+    never("/api/voice/transcribe"),
+    never("/api/voice/dictation"),
+    never("/api/voice/dictation/{id}"),
+    never("/api/voice/dictation/{id}/audio"),
+    never("/api/voice/dictation/{id}/stop"),
+    never("/api/voice/meetings"),
+    never("/api/voice/meetings/{id}"),
+    never("/api/voice/meetings/{id}/transcript"),
+    never("/api/voice/meetings/{id}/audio"),
+    never("/api/voice/meetings/{id}/pause"),
+    never("/api/voice/meetings/{id}/resume"),
+    never("/api/voice/meetings/{id}/stop"),
+    never("/api/voice/meetings/{id}/recover"),
+    // The page about a damaged workspace, and every address that nothing answers.
+    never("/api/recovery"),
+    never("/recovery.js"),
+    never("/api/{*rest}"),
+];
 
 /// Operations under `/api/w/{wid}/action/{op}` that need a fresh sign-in.
-pub const FRESH_ACTIONS: &[&str] = &[];
+pub const FRESH_ACTIONS: &[&str] = &["people.invite", "people.role", "people.remove", "workspace.delete"];
 
 pub fn find(path: &str) -> Option<&'static Rule> {
     RULES.iter().find(|rule| rule.path == path)

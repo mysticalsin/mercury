@@ -34,6 +34,7 @@ pub fn endpoint(url: &str) -> Result<&str> {
 
 /// Refused unless the operator enabled exactly this address.
 pub fn allowed(enabled: &[String], url: &str) -> Result<()> {
+    guard::policy::never_on_a_server("A tool on this computer").map_err(|why| Error::new(403, why.message))?;
     let url = endpoint(url)?;
     require(
         enabled.iter().any(|known| known == url),

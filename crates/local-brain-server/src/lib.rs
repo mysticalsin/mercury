@@ -265,6 +265,8 @@ async fn api_switch_vault(State(st): State<AppState>, Json(req): Json<SwitchVaul
     let app = st.clone();
     let overview = st
         .work(move |old| {
+            guard::policy::never_on_a_server("Switching the notes folder")
+                .map_err(|why| Fault::new(StatusCode::FORBIDDEN, why.message))?;
             let path = req.path.trim();
             let path = match path.strip_prefix("~/").and_then(|rest| Some(directories::UserDirs::new()?.home_dir().join(rest))) {
                 Some(path) => path,

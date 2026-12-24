@@ -90,6 +90,10 @@ pub fn search_path() -> Vec<PathBuf> {
 }
 
 pub fn find(program: Program, places: &[PathBuf]) -> Option<PathBuf> {
+    // A server has no plan programs, installed or not.
+    if guard::policy::on_server() {
+        return None;
+    }
     places.iter().map(|place| place.join(program.command())).find(|path| runnable(path))
 }
 

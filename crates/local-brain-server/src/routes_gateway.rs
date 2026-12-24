@@ -108,6 +108,8 @@ struct SyncFrom {
 
 async fn run_connector(State(app): App, AxumPath(id): AxumPath<String>, body: Option<Json<SyncFrom>>) -> Answer {
     let path = body.and_then(|b| b.0.custom_path);
+    guard::policy::never_on_a_server("A folder or app of this computer")
+        .map_err(|why| Fault::new(StatusCode::FORBIDDEN, why.message))?;
     app.work(move |v| Ok(Json(json!({ "ok": true, "report": sync_connector(v, &id, path.as_deref())? })))).await
 }
 

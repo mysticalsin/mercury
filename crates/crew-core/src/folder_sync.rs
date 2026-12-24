@@ -33,7 +33,7 @@ pub struct Plan {
 /// The next folder due, oldest first.
 pub fn prepare(store: &Store, stamp: i64) -> Result<Option<Plan>> {
     let owner = store.config.desk_person().unwrap_or_default();
-    if store.config.folders.is_empty() || owner.is_empty() {
+    if guard::policy::on_server() || store.config.folders.is_empty() || owner.is_empty() {
         return Ok(None);
     }
     store.read(|db| {
