@@ -1014,6 +1014,22 @@ impl Apps {
         self.tools(owner, id).await
     }
 
+    /// The address a call with `input` goes to. `None` for a program on this computer.
+    pub async fn destination(&self, owner: &str, id: &str, input: &Value) -> Result<Option<String>> {
+        let record = self.record(owner, id)?;
+        if matches!(record.connection.place, Place::Command { .. }) {
+            return Ok(None);
+        }
+        let method = self.method(&record.connection)?;
+        let base = access(&method, &record.values, &self.secrets(&record).await?)?.base;
+        if method.kind != Kind::Api {
+            return Ok(Some(base.into()));
+        }
+        let path = input["path"].as_str().unwrap_or_default();
+        let url = locate(&base, &method.allowed_hosts(&base), path, &Values::new())?;
+        Ok(Some(url.into()))
+    }
+
     /// Runs one of [`Apps::tools`]. The reply is text from outside and must be treated as data.
     pub async fn call(
         &self,

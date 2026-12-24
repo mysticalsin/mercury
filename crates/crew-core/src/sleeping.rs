@@ -175,7 +175,8 @@ fn reply(ctx: &Ctx, job: &Entry) -> Result<Option<String>> {
 fn reason(ctx: &Ctx, job: &Entry, at: i64) -> Result<Option<String>> {
     let sleep = job.get("sleep");
     let on = sleep["on"].as_str().unwrap_or("");
-    if sleep["until"].as_i64().unwrap_or(0) <= at {
+    let due = sleep["until"].as_i64().unwrap_or(0) <= at;
+    if due && !matches!(on, "folder" | "file") {
         let why = match on {
             "date" => "The time has come.",
             "page" if sleep["seen"].as_str().unwrap_or("").is_empty() => {
@@ -195,9 +196,14 @@ fn reason(ctx: &Ctx, job: &Entry, at: i64) -> Result<Option<String>> {
         "file" => Source::File { id: target },
         _ => return Ok(None),
     };
-    let found = watch::stored(ctx, &source, job.text("agent"), None)?;
-    let changed = found.is_some_and(|found| sleep["seen"] != found.as_str());
-    Ok(changed.then(|| format!("The {on} changed.")))
+    let Some(found) = watch::stored(ctx, &source, job.text("agent"), None)? else {
+        // Removed or paused. Nobody could look, so it is not said that nothing changed.
+        return Ok(due.then(|| format!("Time is up. The {on} could not be looked at, so it is not known whether it changed.")));
+    };
+    if sleep["seen"] != found.as_str() {
+        return Ok(Some(format!("The {on} changed.")));
+    }
+    Ok(due.then(|| "Time is up and nothing changed.".into()))
 }
 
 /// What a look at a watched page found.

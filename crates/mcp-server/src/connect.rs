@@ -264,7 +264,7 @@ pub fn install_client_config(client_id: &str, binary_path: &str, vault_path: &st
     let (mut settings, old) = Settings::read(&path)?;
     let earlier = settings.entry(ENTRY).and_then(|e| clients::find(&vault, &e.token?));
     // Setting it up again keeps the rights a person chose.
-    let rights = earlier.as_ref().map_or_else(|| Rights::notes(Default::default()), |c| Rights { access: c.access, notes: c.notes, brain: c.brain.clone() });
+    let rights = earlier.as_ref().map_or_else(|| Rights::notes(Default::default()), |c| Rights { access: c.access, notes: c.notes, brain: c.brain.clone(), rooms: c.rooms.clone() });
     let (client, token) = clients::issue_with(&vault, app.id, app.name, rights, earlier.as_ref().map(|c| c.id.as_str()))?;
     settings.set(&Entry { command: binary_path.into(), args: start(vault_path), token: Some(token) });
     let backup = settings.write(&path, old.as_deref()).inspect_err(|_| drop(clients::revoke(&vault, &client.id)))?;

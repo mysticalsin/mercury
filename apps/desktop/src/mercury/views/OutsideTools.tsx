@@ -70,7 +70,8 @@ function steps(made: Made, url: string): { how: string; text: string } {
   }
 }
 
-const covers = (key: OutsideKey) => [key.notes && "My notes", key.brain && "Company Brain"].filter(Boolean).join(" and ");
+const covers = (key: OutsideKey) =>
+  [key.notes && "My notes", key.brain && "Company Brain", key.rooms?.length && count(key.rooms.length, "room", "rooms")].filter(Boolean).join(" and ") || "Reaches nothing";
 
 /** "3 searches, 1 note" for the last seven days. Kinds and counts only. */
 function lately(key: OutsideKey): string {
@@ -94,9 +95,10 @@ interface Draft {
   access: Access;
   notes: boolean;
   brain: string;
+  rooms: string[];
 }
 
-const NEW: Draft = { program: "claude-code", name: "", access: "read", notes: true, brain: "" };
+const NEW: Draft = { program: "claude-code", name: "", access: "read", notes: true, brain: "", rooms: [] };
 
 interface OutsideToolsProps {
   say: (msg: string) => void;
@@ -141,7 +143,7 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
 
   const save = (d: Draft) =>
     attempt(async () => {
-      const rights = { access: d.access, notes: d.notes, brain: d.brain };
+      const rights = { access: d.access, notes: d.notes, brain: d.brain, rooms: d.rooms };
       if (d.id) {
         await client.changeOutsideKey(d.id, rights);
       } else {
@@ -214,7 +216,7 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
                   className="btn ghost sm"
                   aria-label={`Change ${key.name}`}
                   onClick={() =>
-                    setDraft({ id: key.id, program: key.kind as Program, name: key.name, access: key.access, notes: key.notes, brain: key.brain?.workspace ?? "" })
+                    setDraft({ id: key.id, program: key.kind as Program, name: key.name, access: key.access, notes: key.notes, brain: key.brain?.workspace ?? "", rooms: key.rooms?.map((r) => r.room) ?? [] })
                   }
                 >
                   Change
@@ -280,6 +282,27 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
                 ))}
               </select>
             </label>
+            {keys.rooms?.length ? (
+              <fieldset style={{ border: 0, margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 4 }}>
+                <legend className="field-label">Rooms it takes part in</legend>
+                {keys.rooms.map((room) => (
+                  <label className="check" key={room.id}>
+                    <input
+                      type="checkbox"
+                      checked={draft.rooms.includes(room.id)}
+                      onChange={(e) => setDraft({ ...draft, rooms: e.target.checked ? [...draft.rooms, room.id] : draft.rooms.filter((id) => id !== room.id) })}
+                    />
+                    {room.name}
+                  </label>
+                ))}
+              </fieldset>
+            ) : null}
+            {draft.rooms.length ? (
+              <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)" }}>
+                In a room the tool reads what is written from now on.{" "}
+                {draft.access === "read" || draft.program === "claude-desktop" ? "It cannot write there." : "It writes there under its own name."}
+              </p>
+            ) : null}
             <label className="field">
               <span className="field-label">Access</span>
               <select className="select" value={draft.access} onChange={(e) => setDraft({ ...draft, access: e.target.value as Access })}>
@@ -307,7 +330,7 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
               <button type="button" className="btn ghost sm" onClick={() => setDraft(null)}>
                 Cancel
               </button>
-              <button type="submit" className="btn primary sm" disabled={busy || (!draft.notes && !draft.brain)}>
+              <button type="submit" className="btn primary sm" disabled={busy || (!draft.notes && !draft.brain && !draft.rooms.length)}>
                 {draft.id ? "Save" : "Make the key"}
               </button>
             </div>

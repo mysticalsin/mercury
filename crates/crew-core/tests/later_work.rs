@@ -281,3 +281,27 @@ fn an_entry_is_handed_to_an_agent_with_the_persons_note() {
     assert!(job.text("prompt").starts_with("Find out why.") && job.text("prompt").contains("Repeat failed"));
     assert!(!ids(&c).contains(&lost));
 }
+
+#[test]
+fn a_folder_or_file_that_cannot_be_looked_at_any_more_is_not_called_unchanged() {
+    for kind in ["folder", "file"] {
+        let c = Crew::new();
+        c.change(&c.lead, json!({"model": FIXTURE}));
+        let watched = match kind {
+            "folder" => c.create("folder", json!({"name": "Offers", "manifest": []})),
+            _ => c.file("Prices.md", "one"),
+        };
+        let target = if kind == "folder" { "Offers" } else { watched.id.as_str() };
+        c.script.replies.lock().unwrap().extend([sleeps(json!({"on": kind, "target": target})), Reply::Text("I could not tell.")]);
+        let job = c.settle(&c.send("Watch it"));
+        assert_eq!(job.text("wait"), "sleep", "{}", job.text("result"));
+        if kind == "folder" {
+            c.change(&watched, json!({"paused": true}));
+        } else {
+            c.store.edit(&c.wid, OWNER, |ctx| ctx.delete(&watched)).unwrap();
+        }
+        wakes(&c, &job, job.get("sleep")["until"].as_i64().unwrap() + HOUR);
+        let told = format!("{:?}", c.script.requests.lock().unwrap().last().unwrap().messages);
+        assert!(told.contains(&format!("The {kind} could not be looked at")) && !told.contains("nothing changed"), "{told}");
+    }
+}

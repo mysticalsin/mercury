@@ -23,6 +23,7 @@ import './help.js'
 import {workspaceSettings} from './people.js'
 import {plans} from './providers.js'
 import {connected,connections} from './connections.js'
+import {secrets} from './secrets.js'
 
 import {browserData} from './reader.js'
 import {cookieSites} from './agent-browser.js'
@@ -42,7 +43,7 @@ const onAServer={
   mercury:'Your chief of staff.',
   plans:'What your agents think with. Keys and models.'
 }
-const settingIcons={profile:'UserRound',appearance:'Palette',notifications:'Bell',devices:'Monitor',privacy:'Shield',mercury:'Mic',hover:'SlidersHorizontal',notch:'Monitor',plans:'Sparkles',run:'SlidersHorizontal',connected:'Plug',dock:'Laptop',workspace:'Building2',connections:'Plug',about:'CircleHelp',server:'Server',deciding:'BadgeCheck'}
+const settingIcons={profile:'UserRound',appearance:'Palette',notifications:'Bell',devices:'Monitor',privacy:'Shield',mercury:'Mic',hover:'SlidersHorizontal',notch:'Monitor',plans:'Sparkles',run:'SlidersHorizontal',connected:'Plug',dock:'Laptop',workspace:'Building2',connections:'Plug',about:'CircleHelp',server:'Server',deciding:'BadgeCheck',secrets:'Lock'}
 const description={
   profile:'Your details on this computer.',
   appearance:'How Mercury looks to you.',
@@ -59,6 +60,7 @@ const description={
   workspace:'Manage this workspace, teams and people.',
   deciding:'Which person or agent says yes to what, and who steps in.',
   connections:'The apps your agents work in, and the AI tools that read your Brain.',
+  secrets:'Keys your agents may use without seeing them. Mercury puts a value in only when a call leaves for its address.',
   about:'What Mercury is made of.',
   server:'Who has an account here. Only you see this page.'
 }
@@ -68,8 +70,9 @@ const hints={
   privacy:'cookies analytics export backup restore browser delete account touch id password identity', notch:'width height cards feedback', mercury:'voice chief',
   hover:'computer control mac click type open apps volume automation permissions',
   plans:'api key claude codex opencode ollama google grok', run:'concurrency thinking effort chat enter steps links schedules calendar models',
-  dock:'edge pins strip reply above', connected:'outside access code AI', workspace:'invite roles team people member admin delete logo',
+  dock:'edge pins strip reply above', connected:'outside AI tools keys rooms', workspace:'invite roles team people member admin delete logo',
   connections:'mcp custom server import tools brain apps connect sign in key program directory',
+  secrets:'secret key token password keychain api',
   about:'licences licenses open source third party components notices version',
   server:'people accounts switch off sign out new link lost password',
   deciding:'rules approval limit refund payment discount contract publishing away backup who decides'
@@ -218,7 +221,7 @@ on('licences',async()=>{
   dialog('Licences',`<pre class="licences" tabindex="0">${h(await reply.text())}</pre>
     <footer class="form-end">${button('Close','dismiss','','quiet')}</footer>`,{form:false,width:680,showClose:false})
 })
-const pages={profile,appearance,notifications:notificationSettings,privacy,run:runDefaults,devices,mercury,hover:hoverSettings,notch:notchSettings,dock:dockSettings,workspace:workspaceSettings,plans,connected,connections,about,server:serverPeople,deciding}
+const pages={profile,appearance,notifications:notificationSettings,privacy,run:runDefaults,devices,mercury,hover:hoverSettings,notch:notchSettings,dock:dockSettings,workspace:workspaceSettings,plans,connected,connections,about,server:serverPeople,deciding,secrets}
 registerSettings(pages)
 export function settingsPage(){
   const shown=Object.values(shownSettings())

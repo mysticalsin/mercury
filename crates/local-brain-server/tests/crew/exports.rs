@@ -63,6 +63,20 @@ async fn an_account_download_is_private_and_can_be_withdrawn() {
 }
 
 #[tokio::test]
+async fn the_workspace_download_holds_no_sealed_secret() {
+    let case = Case::new();
+    let (me, wid) = case.studio().await;
+    let data = json!({"name": "Desk key", "address": "https://api.example.com", "agents": [], "apps": [],
+        "keyField": "secret_field1", "key": "rain-lock-v1:sealedvalue"});
+    case.seed(&wid, OWNER, "secret", data, "private");
+    let download = me.get(&format!("/api/w/{wid}/export")).await.to_string();
+    assert!(download.contains("Desk key"), "{download}");
+    for held in ["sealedvalue", "secret_field1", "keyField"] {
+        assert!(!download.contains(held), "{held}: {download}");
+    }
+}
+
+#[tokio::test]
 async fn an_export_follows_the_account_not_one_workspace() {
     let case = Case::new();
     let (me, wid) = case.studio().await;

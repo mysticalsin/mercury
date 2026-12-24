@@ -44,6 +44,7 @@ pub mod folder_sync;
 pub mod folders;
 mod for_every;
 pub mod handover;
+pub mod held_secrets;
 pub mod headlines;
 pub mod history;
 #[cfg(test)]
@@ -86,6 +87,7 @@ pub mod retrieval;
 pub mod received;
 pub mod revenue;
 pub mod room_changes;
+pub mod room_keys;
 pub mod room_requests;
 pub mod room_tasks;
 pub mod rooms;

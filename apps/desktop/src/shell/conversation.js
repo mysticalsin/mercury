@@ -285,10 +285,15 @@ function runCard(j,kind) {
     </div>`:''}
   </article>`
 }
+// Words another program wrote into the room through its key: shown as text, with where they came from.
+function outsidePost(post) {
+  return `<article class="turn" aria-label="${h(post.name)}, outside Mercury"><small class="sender">${h(post.name)} · outside Mercury</small>
+    <div class="bubble prewrap" title="${h(clock(post.created))}">${h(post.text)}</div></article>`
+}
 export function messages(thread,kind='main',since=0) {
   const target=get(thread.target)
   let last=dayLabel(target.created)
-  const records=[...all('todo'),...all('roomTask')].filter(t=>t.thread===thread.id&&t.created>=since)
+  const records=[...all('todo'),...all('roomTask'),...all('roomPost')].filter(t=>t.thread===thread.id&&t.created>=since)
   const turns=jobs(thread.id).filter(j=>j.created>=since)
   if(records.length)turns.push(...records)
   if(records.length)turns.sort((a,b)=>a.created-b.created)
@@ -296,7 +301,7 @@ export function messages(thread,kind='main',since=0) {
     const now=dayLabel(j.created)
     const separator=last!==now?`<div class="day">${now}</div>`:''
     last=now
-    return separator+(j.kind==='roomTask'?roomTaskCard(j,kind):j.kind==='todo'?taskCard(j,kind):runCard(j,kind))
+    return separator+(j.kind==='roomTask'?roomTaskCard(j,kind):j.kind==='todo'?taskCard(j,kind):j.kind==='roomPost'?outsidePost(j):runCard(j,kind))
   }).join('')
   const partial=kind!=='main'
   const source=kind==='page'&&get(thread.fork?.[0])

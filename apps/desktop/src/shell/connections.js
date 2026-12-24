@@ -14,8 +14,7 @@ export function connected(){
   const outside=all('outside')
   return block('Outside agents',(outside.length?outside.map(a=>setting(a.name,a.operator||a.url,open('Open','outside',a.id))).join(''):
     setting('No outside agents yet','These agents run on other servers. Add one by its Agent Card address. Mercury asks before it talks to a new address.')),'',button(icon('Cloud',15)+' Connect your agents','outside-form','','quiet'))+
-    block('Access code',setting('Agent access code','Approving requests to join needs an online account, which Mercury does not have.',muted('Unavailable')))+
-    (offered('assistants')?block('Your AI apps',setting('Manage AI tools','Keys that let Claude, ChatGPT, Codex and other programs on this computer use Mercury, and what each one may read.',open('Open','go','mind/connections/mcp',true))):'')
+    (offered('assistants')?block('Your AI apps',setting('Manage AI tools','Keys that let Claude, ChatGPT, Codex and other programs on this computer use Mercury, and what each one may read, rooms included.',open('Open','go','mind/connections/mcp',true))):'')
 }
 export function connections(){
   return appDirectory()+

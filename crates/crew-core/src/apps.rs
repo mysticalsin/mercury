@@ -28,7 +28,7 @@ use crate::actions::{self, Act};
 use crate::entry::clip;
 use crate::model_run::screened;
 use crate::module::{Module, Tool, ToolContext, ToolOutput};
-use crate::{Ctx, Entry, Error, Result, approval, now, require, valid};
+use crate::{Ctx, Entry, Error, Result, approval, held_secrets, now, require, valid};
 
 pub static MODULE: Module = Module { name: "apps", tools: Some(tools), ..Module::NONE };
 
@@ -888,6 +888,10 @@ impl Hub {
         self.get(owner, id).is_ok_and(|connection| standing(&connection, &kept, agent).is_some())
     }
 
+    pub(crate) fn all_of(&self, owner: &str) -> Vec<Connection> {
+        self.apps.list(owner)
+    }
+
     /// The check right before a call: connection, owner, agent, tool switch and level.
     fn may(&self, owner: &str, agent: &Entry, id: &str, tool: &str, input: &Value) -> Result<()> {
         let found = self.usable(owner, agent).into_iter().find(|(c, ..)| c.id == id);
@@ -967,7 +971,8 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
             let whose = held.clone();
             let to = reached(connection);
             let reach = to.clone();
-            let description = format!("{account}{}", screened(&clip(&spec.description, 1000), &mut 0));
+            let secrets = held_secrets::offered(ctx, &agent.id, &connection.id)?;
+            let description = format!("{account}{}{secrets}", screened(&clip(&spec.description, 1000), &mut 0));
             let mut tool = Tool::new(
                 &spec.name,
                 &label,
@@ -1097,9 +1102,19 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
         valid(same, CHANGED)?;
         // Reading the list took a while, so everything is checked once more.
         allowed(&ctx, &hub, &id, &name, &input).await?;
+        // Secrets go in last, so that the card, the record and the job keep only their names.
+        let address = if held_secrets::asked(&input)? {
+            hub.apps.destination(&ctx.actor, &id, &input).await.map_err(refusal)?
+        } else {
+            None
+        };
+        let (app, given) = (id.clone(), input.clone());
+        let (filled, hidden) = ctx
+            .edit(move |ctx, _, scope| held_secrets::fill(ctx, &scope.agent.id, &app, address.as_deref(), &given))
+            .await?;
         who = Some(leaving(&ctx, &name, &to, changes, &input).await?);
         sent.store(true, Ordering::Release);
-        let reply = hub.apps.call(&ctx.actor, &id, &name, &input).await.map_err(|error| {
+        let mut reply = hub.apps.call(&ctx.actor, &id, &name, &filled).await.map_err(|error| {
             // Without an answer nobody knows what happened.
             use app_directory::Error as E;
             // Stopped before it was sent, or turned away at the sign-in.
@@ -1113,7 +1128,8 @@ async fn run(ctx: ToolContext, target: Target, changes: bool, input: Value) -> R
                 }
                 other => refusal(other),
             }
-        })?;
+        }).map_err(|error| Error::new(error.status, hidden.scrub(&error.message)))?;
+        reply.content = hidden.scrub(&reply.content);
         if changes {
             ended(&ctx, if reply.is_error { "failed" } else { "done" }).await;
         }

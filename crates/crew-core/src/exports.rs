@@ -222,7 +222,7 @@ impl Archive<'_> {
         for mut item in ctx.select(owned, params![ctx.wid, ctx.actor])? {
             item.remove("claim");
             item.remove("run");
-            if item.kind == "outside" {
+            if item.kind == "outside" || item.kind == "secret" {
                 item.remove("key");
                 item.remove("keyField");
             }

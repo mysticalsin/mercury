@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use crew_core::actions::{self, Act};
-use mcp_server::clients::{self, Access, Client, Reach, Rights};
+use mcp_server::clients::{self, Access, Client, Reach, Rights, Seat};
 use mcp_server::connect::{connect_other, install_client_config, remove_client_config};
 use mcp_server::{Company, handle_http_with, tools};
 use serde::Deserialize;
@@ -56,7 +56,12 @@ fn described(rights: &Rights) -> String {
         Access::Append => "Can add",
         Access::Full => "Can change",
     };
-    let covers = [(rights.notes, "My notes"), (rights.brain.is_some(), "Company Brain")];
+    let rooms = match rights.rooms.len() {
+        0 => String::new(),
+        1 => "1 room".into(),
+        more => format!("{more} rooms"),
+    };
+    let covers = [(rights.notes, "My notes"), (rights.brain.is_some(), "Company Brain"), (!rooms.is_empty(), rooms.as_str())];
     let covers: Vec<&str> = covers.iter().filter(|c| c.0).map(|c| c.1).collect();
     format!("{access}: {}", covers.join(" and "))
 }
@@ -96,10 +101,46 @@ fn reach(company: Option<&Shared>, workspace: &str) -> Result<Option<Reach>, Fau
     Ok(Some(Reach { workspace: workspace.into(), person: person.into() }))
 }
 
+/// The named rooms of the person. A room the key already had keeps the day it was let in.
+fn seats(company: Option<&Shared>, ids: &[String], earlier: &[Seat]) -> Result<Vec<Seat>, Fault> {
+    let listed = rooms(company)?;
+    let unknown = || Fault::new(StatusCode::UNPROCESSABLE_ENTITY, "Choose one of your rooms.");
+    let mut seats: Vec<Seat> = Vec::new();
+    for id in ids {
+        if seats.iter().any(|seat| seat.room == *id) {
+            continue;
+        }
+        let Some(room) = listed.iter().find(|room| room["id"] == id.as_str()) else {
+            // Deleted or left since the key got it: it goes, and the rest can still be changed.
+            if earlier.iter().any(|seat| seat.room == *id) {
+                continue;
+            }
+            return Err(unknown());
+        };
+        let person = company.and_then(Shared::person).ok_or_else(unknown)?;
+        let seat = earlier.iter().find(|seat| seat.room == *id).cloned().unwrap_or_else(|| Seat {
+            workspace: room["workspace"].as_str().unwrap_or_default().into(),
+            person: person.into(),
+            room: id.clone(),
+            since: crew_core::now(),
+        });
+        seats.push(seat);
+    }
+    Ok(seats)
+}
+
+fn rooms(company: Option<&Shared>) -> Result<Vec<Value>, Fault> {
+    let listed = company.map_or_else(|| Ok(Vec::new()), Shared::rooms);
+    listed.map_err(|error| Fault::new(StatusCode::INTERNAL_SERVER_ERROR, error.message))
+}
+
 async fn list(State(app): App) -> Answer {
     let (company, url) = (app.company.clone(), format!("{}/mcp", app.public_url));
     app.work(move |v| {
-        let listed = json!({ "clients": clients::list(v)?, "workspaces": workspaces(company.get())?, "url": url, "max": clients::MAX_KEYS });
+        let (mut keys, rooms) = (clients::list(v)?, rooms(company.get())?);
+        // A room that was deleted or left is not counted.
+        keys.iter_mut().for_each(|key| key.rooms.retain(|seat| rooms.iter().any(|room| room["id"] == seat.room.as_str())));
+        let listed = json!({ "clients": keys, "workspaces": workspaces(company.get())?, "rooms": rooms, "url": url, "max": clients::MAX_KEYS });
         Ok(Json(listed))
     })
     .await
@@ -120,6 +161,9 @@ struct New {
     /// The workspace whose Brain the key covers, or empty.
     #[serde(default)]
     brain: String,
+    /// The rooms the key is let into.
+    #[serde(default)]
+    rooms: Vec<String>,
     /// The program the steps are for.
     #[serde(default)]
     program: String,
@@ -130,7 +174,8 @@ async fn create(State(app): App, Json(new): Json<New>) -> Reply {
     let (binary, url, company) = (app.binary_path.clone(), app.public_url.clone(), app.company.clone());
     let made = app
         .work(move |v| {
-            let rights = Rights { access: new.access, notes: new.notes, brain: reach(company.get(), &new.brain)? };
+            let brain = reach(company.get(), &new.brain)?;
+            let rights = Rights { access: new.access, notes: new.notes, brain, rooms: seats(company.get(), &new.rooms, &[])? };
             let program = if new.program.is_empty() { "other" } else { &new.program };
             recorded(v, "setting", &new.name, &format!("key added. {}", described(&rights)))?;
             Ok(connect_other(v, program, &new.name, rights, &binary, &url)?)
@@ -145,6 +190,7 @@ struct Change {
     access: Option<Access>,
     notes: Option<bool>,
     brain: Option<String>,
+    rooms: Option<Vec<String>>,
 }
 
 fn known(vault: &WorkspaceVault, id: &str) -> Result<Client, Fault> {
@@ -159,7 +205,11 @@ async fn change(State(app): App, Path(id): Path<String>, Json(to): Json<Change>)
             Some(workspace) => reach(company.get(), workspace)?,
             None => now.brain,
         };
-        let rights = Rights { access: to.access.unwrap_or(now.access), notes: to.notes.unwrap_or(now.notes), brain };
+        let rooms = match &to.rooms {
+            Some(ids) => seats(company.get(), ids, &now.rooms)?,
+            None => now.rooms,
+        };
+        let rights = Rights { access: to.access.unwrap_or(now.access), notes: to.notes.unwrap_or(now.notes), brain, rooms };
         recorded(v, "setting", &now.name, &format!("key changed. {}", described(&rights)))?;
         Ok(Json(json!({ "ok": true, "client": clients::set_rights(v, &id, rights)? })))
     })

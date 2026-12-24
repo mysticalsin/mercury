@@ -253,7 +253,7 @@ pub fn forget(field: &str, sealed: &str) {
 pub(crate) fn forget_all(db: &Connection, column: &str, value: &str) -> Result<()> {
     let sql = format!(
         "SELECT COALESCE(json_extract(data,'$.keyField'),''),COALESCE(json_extract(data,'$.key'),'') \
-         FROM entries WHERE kind='outside' AND {column}=?"
+         FROM entries WHERE kind IN ('outside','secret') AND {column}=?"
     );
     let mut rows = db.prepare(&sql)?;
     let kept = rows.query_map([value], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;

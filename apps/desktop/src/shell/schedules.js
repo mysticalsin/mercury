@@ -78,7 +78,7 @@ function planValues(box,rooms){
 function proposal(sentence,agent){
   return propose(sentence,{agent,agents:agents(),models:s.session.capabilities.models,folders:all('folder'),zone:defaults().zone})
 }
-export function scheduleEditor({existing,thread,prompt,name,finish,parsed,why}={}) {
+export function scheduleEditor({existing,thread,prompt,name,finish,parsed,why,timing}={}) {
   const t=thread&&get(thread), target=t&&get(t.target)
   const agent=existing?get(existing.agent):target?targetAgent(target):lead()
   if(!agent||agent.archived)return toast('Restore this agent before setting a schedule.',true)
@@ -95,6 +95,7 @@ export function scheduleEditor({existing,thread,prompt,name,finish,parsed,why}={
   const form=dialog(existing?'Edit schedule':'New schedule',`
     ${existing?'':`<div class="flex schedule-describe">${field('describe','Describe it in one sentence','','class="fill" placeholder="Every weekday at 9 check for new replies"')}
       ${button('Fill in','schedule-propose','','btn')}</div>`}
+    ${timing?`<small>The automation ran on “${h(timing)}”. That timing is not carried over. Choose below when the agent runs.</small>`:''}
     ${why?`<div class="card stack schedule-why"><strong>Proposed from your sentence</strong>
       ${why.map(([name,value,reason])=>`<div><small>${h(name)} · ${h(value)}</small><small class="quieter">${h(reason)}</small></div>`).join('')}
       <small>Change anything below before you save.</small></div>`:''}
@@ -122,7 +123,7 @@ export function scheduleEditor({existing,thread,prompt,name,finish,parsed,why}={
       await action('schedule.save',{...values,...(existing?rev(existing):{})})
       if(wid!==s.ws?.id)return
       if(thread&&!finish&&draft(thread).text===sourceDraft){s.drafts.delete(thread);signalDraft(thread);draw()}
-      if(finish)await finish()
+      if(finish)await finish(values.enabled)
       toast(existing?'Schedule updated':'Schedule created')
     }
   })
@@ -131,7 +132,7 @@ export function scheduleEditor({existing,thread,prompt,name,finish,parsed,why}={
     const sentence=e.describe.value.trim()
     if(!sentence)return e.describe.focus()
     const next=proposal(sentence,get(e.agent.value)||agent)
-    scheduleEditor({thread,finish,parsed:next.values,why:next.why})
+    scheduleEditor({thread,finish,timing,parsed:next.values,why:next.why})
   }
   function updateAudience(room){
     const list=room?available.filter(a=>room.agents.includes(a.id)):available

@@ -412,13 +412,13 @@ async fn storage_usage(State(state): State<CrewState>, Path(wid): Path<String>) 
 async fn export_workspace(State(state): State<CrewState>, Path(wid): Path<String>) -> Reply {
     let export = |ctx: &Ctx| {
         let mine: Vec<_> = ctx.everything()?.into_iter().filter(|item| item.owner == ctx.actor).collect();
-        // Runs as the snapshot shows them, with the words of a locked note hidden. Other records are
-        // kept whole, because the snapshot leaves long text out.
+        // Runs as the snapshot shows them, with the words of a locked note hidden, and secrets without
+        // their sealed value. Other records are kept whole, because the snapshot leaves long text out.
         let records: Vec<_> = mine
             .iter()
             .zip(present(ctx, &mine)?)
             .map(|(entry, shown)| {
-                let mut record = if entry.kind == "job" { shown } else { public(entry.view()) };
+                let mut record = if matches!(entry.kind.as_str(), "job" | "secret") { shown } else { public(entry.view()) };
                 outside::hide_key(&mut record);
                 record
             })

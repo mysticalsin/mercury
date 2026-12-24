@@ -24,6 +24,16 @@ function latestState(item,runs){
 const missed=item=>item.enabled&&item.reason==='Mercury was closed.'
 const history=id=>all('job').filter(j=>j.schedule===id&&!j.parentJob).reverse()
 export const scheduleState=item=>latestState(item,history(item.id))
+// One word for how a schedule is doing, in the list it shares with automations.
+export function scheduleWord(item){
+  const runs=history(item.id)
+  if(item.looking||runs.some(run=>run.status==='running'))return 'Working'
+  if(runs.some(run=>run.status==='queued'||run.status==='waiting'))return 'Waiting'
+  if(!item.enabled)return item.frequency==='Once'&&!item.next?'Finished':'Paused'
+  if(get(item.last)?.status==='failed')return 'Stuck'
+  if(missed(item))return 'Missed'
+  return item.next?'On':'Finished'
+}
 
 export function cadence(item) {
   let label=item.frequency

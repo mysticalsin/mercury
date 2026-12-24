@@ -1,6 +1,7 @@
-import { Compass, FileCode2, Pause, Play, Plus, Trash2 } from "lucide-react";
+import { Bot, Compass, FileCode2, Pause, Play, Plus, Repeat, Trash2 } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { client, type OrbItem, type VaultOverview } from "../api/client";
+import type { Host } from "../Section";
 import { count, plain, preview } from "../words";
 
 const TOOL_IDS = [
@@ -16,9 +17,20 @@ interface OrbsConsoleProps {
   overview: VaultOverview;
   onRefresh: () => void;
   say: (msg: string) => void;
+  host?: Pick<Host, "schedules" | "openSchedule" | "handOver">;
 }
 
-export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
+export function OrbsConsole({ overview, onRefresh, say, host }: OrbsConsoleProps) {
+  const schedules = host?.schedules?.() ?? [];
+  // One word for each state, the same words as for schedules.
+  const state = (orb: OrbItem) =>
+    orb.paused ? "Paused" : overview.runs.find((r) => r.orb_id === orb.id)?.status === "failed" ? "Stuck" : "On";
+  const handOver = (orb: OrbItem) =>
+    host?.handOver?.({ name: orb.name, prompt: orb.instructions, timing: orb.triggers.join(", ") }, (enabled) =>
+      enabled
+        ? change(client.setOrbPaused(orb.id, true), `${orb.name} is paused. The agent's schedule does it now.`)
+        : say(`${orb.name} keeps running, because the new schedule is switched off.`),
+    );
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState("");
   const [instructions, setInstructions] = useState(
@@ -100,7 +112,8 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
           <h1>Automations</h1>
           <p className="view-header-sub">
             An automation searches notes, finds missing links or adds tasks, using only the tools you pick.
-            Each one is a folder of text files in Orbs, and every run is recorded there.
+            Each one is a folder of text files in Orbs, and every run is recorded there. It asks no model:
+            give it to an agent when it needs one. The agents' schedules are listed here too.
           </p>
         </div>
         <div className="view-header-actions">
@@ -186,7 +199,7 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
                     {orb.name}
                   </div>
                   <div style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}>
-                    {orb.paused ? "Paused" : "Active"}
+                    {state(orb)}
                   </div>
                 </div>
               </div>
@@ -245,6 +258,11 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
                 >
                   <Pause size={12} aria-hidden /> {orb.paused ? "Resume" : "Pause"}
                 </button>
+                {host?.handOver && !orb.triggers.some((t) => t.startsWith("event ")) ? (
+                  <button type="button" className="btn sm" onClick={() => handOver(orb)} title="Makes it a schedule of an agent, which asks its model. This automation is then paused.">
+                    <Bot size={12} aria-hidden /> Give to an agent
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="btn ghost sm icon-only"
@@ -255,6 +273,23 @@ export function OrbsConsole({ overview, onRefresh, say }: OrbsConsoleProps) {
                   <Trash2 size={13} aria-hidden />
                 </button>
               </div>
+            </div>
+          </article>
+        ))}
+        {schedules.map((item) => (
+          <article key={item.id} className="panel-card orb-card" aria-label={`Schedule ${item.name}`}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              <Repeat size={16} aria-hidden style={{ flexShrink: 0, color: "var(--ink-secondary)" }} />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 600, fontSize: 14.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.name}</div>
+                <div style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--ink-muted)" }}>{item.state}</div>
+              </div>
+            </div>
+            <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>A schedule of {item.who}.</p>
+            <div>
+              <button type="button" className="btn sm" aria-label={`Open ${item.name}`} onClick={() => host?.openSchedule?.(item.id)}>
+                Open
+              </button>
             </div>
           </article>
         ))}
