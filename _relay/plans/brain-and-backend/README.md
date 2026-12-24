@@ -92,7 +92,7 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | B4 | Full backup and full export | M | | `keep` | joined |
 | B5 | Bring your old brain along | M | B3 | `capture` | joined |
 | B6 | People, companies, decisions, promises, dates | L | B2 | `records` | joined |
-| B7 | Staying true | M | B6 | `records` |  |
+| B7 | Staying true | M | B6 | `records` | joined |
 | B8 | From knowing to doing | L | B6, `schedules` | `today` | joined |
 | B9 | Who may read what | M | B2 | `today` | joined |
 | B10 | The Brain as files | M | B1, B2 | `records` | |
@@ -102,15 +102,15 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | M3 | A recording that survives | S | | `meetings` | joined |
 | M4 | A summary you can trust | L | M1, M2 | `minutes` | joined |
 | M5 | One press, from anywhere | L | M1, M3 | `minutes` | joined |
-| M6 | Lock, keep, delete, play | M | M1 | `ask-meetings` | |
-| M7 | Ask your meetings | M | M1, B2 | `ask-meetings` | |
+| M6 | Lock, keep, delete, play | M | M1 | `ask-meetings` | joined |
+| M7 | Ask your meetings | M | M1, B2 | `ask-meetings` | joined |
 | M8 | Who is speaking | L | M1, D5 | later | |
 | M9 | Before the call | L | M1, B6 | `before-calls` | |
 | M10 | After the call | M | M4, `mail`, `office`, B6 | `before-calls` | |
 | M11 | Meetings Mercury did not hear | M | D6, `apps` | later | |
 | M12 | A visible helper that joins calls | L | Tony | last | |
 | M13 | Help during the call | L | M1, B2 | `call-help` | joined |
-| L1 | "Are we ready?" | M | B6, B8, L7 | fifth wave | runs |
+| L1 | "Are we ready?" | M | B6, B8, L7 | fifth wave | joined |
 | L2 | Screens on request | L | B2 | `screens` | joined |
 | L3 | Who decides what | M | `rooms`, `schedules` | `decide` | joined |
 | L4 | The same for all of them | M | `rooms`, `mail` | `decide` | joined |
@@ -134,10 +134,10 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | S14 | Company sign-in | M | S3, Tony's IT | later | |
 | S15 | Ask Mercury from Slack | M | S5, S12, D6 | later | |
 | C1 | The Mac opens the company workspace | M | S3, S4, S7 | `connect` | joined |
-| C2 | Send to the company | M | C1, S5 | `connect` | |
+| C2 | Send to the company | M | C1, S5 | `connect` | joined |
 | C3 | Your Mac keeps the server's backup | S | S10, C1 | `connect` | runs |
 | C4 | On the phone, in the browser | M | S3, S5 | `phone` | joined |
-| C5 | Move a workspace to the server | M | S5, B4 | `connect` | |
+| C5 | Move a workspace to the server | M | S5, B4 | `connect` | joined |
 | C6 | Notes in step | L | B1, S5, C1 | `in-step` | |
 | R1 | Signed app | S | D7 | later | |
 | R2 | Updates from GitHub releases | M | R1 | later | |
