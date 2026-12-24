@@ -171,7 +171,7 @@ fn prepare(ctx: &Ctx, data: Value) -> Result<Value> {
 
 /// A card whose words are hidden now is not copied, changed, brought back or sent.
 pub(crate) fn readable(ctx: &Ctx, job: &Entry) -> Result<()> {
-    match Locks::new(ctx.config).hidden(&job.data) {
+    match Locks::new(ctx.config).hidden(&job.owner, &job.data) {
         Some(why) => Err(Error::new(422, why)),
         None => Ok(()),
     }
