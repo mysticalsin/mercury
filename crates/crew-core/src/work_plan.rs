@@ -287,11 +287,11 @@ fn result_of(ctx: &Ctx, task: &Value) -> Result<String> {
 }
 
 /// Words an earlier run wrote, under their heading, for a later run to read.
-type Earlier = (String, Entry);
+pub(crate) type Earlier = (String, Entry);
 
 /// A run of one agent for the plan. What it is given to read is kept apart from its prompt, and
 /// takes along everything that was read to write it.
-fn child(ctx: &Ctx, parent: &Entry, agent: &str, prompt: String, earlier: &[Earlier]) -> Result<Entry> {
+pub(crate) fn child(ctx: &Ctx, parent: &Entry, agent: &str, prompt: String, earlier: &[Earlier]) -> Result<Entry> {
     let send = Send { thread: parent.text("thread").into(), delegate: agent.into(), prompt, ..Send::default() };
     let mut job = submit(ctx, send, Submit { aside: true, ..Submit::default() })?;
     let ceiling = jobs::narrower(parent.text("permission"), job.text("permission"));

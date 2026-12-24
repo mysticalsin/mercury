@@ -347,7 +347,7 @@ fn item<'a>(page: &'a Snapshot, input: &Value) -> Result<(usize, &'a Item)> {
 
 /// Whether this run has read something of the person's that an address or a field could carry away.
 /// `readPrivate` marks what came from files, apps and the computer.
-fn private_material(job: &Entry) -> bool {
+pub(crate) fn private_material(job: &Entry) -> bool {
     ["readPrivate", "notes", "evidence", "citations", "attachments"].iter().any(|key| match job.get(key) {
         Value::Bool(read) => *read,
         Value::Array(list) => !list.is_empty(),
@@ -370,7 +370,9 @@ fn weigh(ctx: &Ctx, job: &Entry, agent: &str, step: Step, input: &Value) -> Risk
         Step::Open => {
             let url = input["url"].as_str().unwrap_or("").trim();
             let carries = private_material(job) || read_elsewhere(job, &host(url).unwrap_or_default());
-            if carries && !job.text("prompt").contains(url) { Risk::High } else { Risk::Read }
+            // Only an address a person typed is theirs: a task a model wrote may carry anything in one.
+            let written = ["beside", "handedBy", "planJob"].iter().any(|key| job.has(key));
+            if carries && (written || !job.text("prompt").contains(url)) { Risk::High } else { Risk::Read }
         }
         Step::Type | Step::Choose => {
             let site = page.and_then(|page| host(&page.url)).unwrap_or_default();

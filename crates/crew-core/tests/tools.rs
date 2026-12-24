@@ -93,8 +93,10 @@ fn a_write_waits_and_the_approved_call_is_the_one_that_was_shown() {
     script(&c, vec![uses(&[page("Plan")]), Reply::Text("Saved it.")]);
     let asked = c.settle(&c.send("Write a plan"));
     assert_eq!((asked.text("status"), asked.text("wait")), ("waiting", "approval"));
-    assert_eq!(asked.text("question"), "Allow save a page?");
-    assert_eq!(asked.get("proposal")["text"], "name: Plan\ntext:\nFirst line\nSecond line");
+    // Mercury's own change reads like the card of /draft: what is asked, and the text as text.
+    assert_eq!(asked.text("question"), "Save Plan?");
+    assert_eq!(asked.get("proposal")["text"], "First line\nSecond line");
+    assert_eq!((&asked.get("proposal")["verb"], &asked.get("proposal")["fields"]), (&json!("Save page"), &json!([])));
     assert!(c.items("artifact").is_empty());
     // The model's conversation never reaches a window.
     let shown = c.snapshot(&c.wid, OWNER);
@@ -138,7 +140,7 @@ fn every_write_needs_its_own_decision() {
     c.respond(&first, "approve", json!({})).unwrap();
     let second = c.settle(&first);
     assert_eq!(second.text("wait"), "approval");
-    assert!(second.get("proposal")["text"].as_str().unwrap().contains("Two"));
+    assert_eq!(second.text("question"), "Save Two?");
     assert_eq!(c.items("artifact").len(), 1);
     // The first card is not a yes to the second call.
     assert!(c.respond(&first, "approve", json!({})).is_err());
@@ -158,7 +160,7 @@ fn read_only_agents_are_never_offered_a_write_and_cannot_force_one() {
     assert_eq!(job.text("status"), "completed");
     assert_eq!(
         offered(&requests(&c)[0]),
-        ["search_brain", "list_files", "read_file", "look_around", "start_helpers", "ask_user", "sleep"]
+        ["search_brain", "list_files", "read_file", "look_around", "start_helpers", "start_threads", "ask_user", "sleep"]
     );
     assert!(results(&c)[0].1);
     assert!(c.items("artifact").is_empty());
@@ -747,4 +749,90 @@ fn a_locked_note_leaves_every_part_of_a_plan() {
     for job in c.items("job") {
         assert!(!shown(&c, &job).contains("QUOTE"), "{}", shown(&c, &job));
     }
+}
+
+#[test]
+fn every_card_of_mercurys_own_tools_names_its_fields_in_plain_words() {
+    let c = connected(json!({}));
+    let file = json!({"kind": "word", "title": "Glaze plan", "content": "# Glaze plan\n\nFire on Friday."});
+    let memory = json!({"title": "Kiln", "text": "The kiln is booked on Friday."});
+    for (tool, input, question, verb, text, fields) in [
+        ("make_file", file, "Make Glaze plan?", "Make the file", "# Glaze plan\n\nFire on Friday.", json!([["File", "Word file"]])),
+        ("remember", memory, "Remember Kiln?", "Submit for review", "The kiln is booked on Friday.",
+            json!([["Goes to", "To review in the Brain. Nobody uses it before you accept it."]])),
+    ] {
+        c.script.replies.lock().unwrap().clear();
+        script(&c, vec![uses(&[(tool, input)]), Reply::Text("Done.")]);
+        let asked = c.settle(&c.send("Please"));
+        let card = asked.get("proposal");
+        assert_eq!((asked.text("question"), card["verb"].as_str()), (question, Some(verb)), "{tool}");
+        assert_eq!((card["text"].as_str(), &card["fields"]), (Some(text), &fields), "{tool}");
+        c.respond(&asked, "deny", json!({})).unwrap();
+    }
+}
+
+/// Everything a window is told, as one text.
+fn everything(c: &Crew) -> String {
+    c.snapshot(&c.wid, OWNER).to_string()
+}
+
+fn threads_of(c: &Crew, job: &Entry) -> Vec<Entry> {
+    let lines = c.get(job).items("threads").to_vec();
+    lines.iter().map(|line| c.load(line["job"].as_str().unwrap())).collect()
+}
+
+#[test]
+fn threads_take_along_what_was_read_and_show_none_of_it_once_locked() {
+    let (c, vault) = with_notes(OWNER);
+    let garden = vault.load_notes().remove(0);
+    let threads = json!({"threads": [{"title": "QUOTE one", "task": "QUOTE order it"},
+        {"title": "QUOTE two", "task": "QUOTE plant it"}]});
+    script(&c, vec![uses(&[("read_note", json!({"id": garden.id}))]), uses(&[("start_threads", threads)]),
+        Reply::Text("Started."), Reply::Text("Ordered."), Reply::Text("Planted.")]);
+    let asked = c.settle(&c.send("Order and plant what the note says"));
+    for run in threads_of(&c, &asked) {
+        assert_eq!(run.items("notes"), [json!(garden.id)], "the thread knows what its task came from");
+        c.settle(&run);
+    }
+    vault.lock_note(&garden.id, "a long passphrase").unwrap();
+    crew_core::note_locks_changed(&c.store).unwrap();
+    assert!(!everything(&c).contains("QUOTE"), "{}", everything(&c));
+}
+
+#[test]
+fn a_member_who_may_not_read_it_gets_no_thread() {
+    let (c, vault) = with_notes(OWNER);
+    let garden = vault.load_notes().remove(0);
+    c.hire("Ada", json!({"model": FIXTURE, "tools": []}));
+    let threads = json!({"threads": [{"title": "One", "task": "Order it", "member": "Ada"},
+        {"title": "Two", "task": "Plant it", "member": "Ada"}]});
+    script(&c, vec![uses(&[("read_note", json!({"id": garden.id}))]), uses(&[("start_threads", threads)]),
+        Reply::Text("I will do it myself.")]);
+    let asked = c.settle(&c.send("Order and plant what the note says"));
+    assert!(results(&c)[0].1 && results(&c)[0].0.contains("Ada"), "{:?}", results(&c));
+    assert!(!asked.has("threads"));
+    assert_eq!(c.items("job").len(), 1);
+}
+
+#[test]
+fn a_list_made_from_a_note_shows_none_of_it_once_locked() {
+    let (c, vault) = with_notes(OWNER);
+    let garden = vault.load_notes().remove(0);
+    let done = run_with(&c, "Order for the garden", json!({}),
+        vec![uses(&[("read_note", json!({"id": garden.id}))]), Reply::Text("QUOTE ordered.")]);
+    script(&c, vec![uses(&[("list_items", json!({"items": [{"title": "QUOTE magnolia", "detail": "QUOTE March"}]}))]),
+        Reply::Text("Found one.")]);
+    let list = c.entry(c.act("every.begin", json!({"job": done.id, "what": "plant"})));
+    let list = c.settle(&list);
+    script(&c, vec![Reply::Text("QUOTE planted.")]);
+    c.act("every.example", rev(&list, json!({"ticked": [0]}))).unwrap();
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while matches!(c.get(&list).text("status"), "queued" | "running") {
+        c.tick();
+        assert!(std::time::Instant::now() < limit);
+    }
+    assert!(everything(&c).contains("QUOTE magnolia"));
+    vault.lock_note(&garden.id, "a long passphrase").unwrap();
+    crew_core::note_locks_changed(&c.store).unwrap();
+    assert!(!everything(&c).contains("QUOTE"), "{}", everything(&c));
 }

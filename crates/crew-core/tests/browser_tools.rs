@@ -654,3 +654,19 @@ fn a_press_that_may_have_arrived_is_not_called_undone_and_a_retry_says_so_on_its
     let again = retried(&c, &asked, vec![open(), uses("web_press", json!({"number": 5})), Reply::Text("Done.")]);
     assert!(card(&again).contains("may have gone already: Pressed Show more"), "{}", card(&again));
 }
+
+#[test]
+fn an_address_in_a_task_a_model_wrote_is_not_the_persons_own() {
+    for (written_by_a_model, ends) in [(false, "completed"), (true, "waiting")] {
+        let fake = shop();
+        let c = crew(&fake, json!({}));
+        c.script.replies.lock().unwrap().extend([open(), Reply::Text("Done.")]);
+        let job = c.send(&format!("Look at {SHOP}"));
+        // The run has read something of the person's that an address could carry away.
+        let marked = if written_by_a_model { "'$.readPrivate',json('true'),'$.handedBy','Mercury'" } else { "'$.readPrivate',json('true')" };
+        c.sql(&format!("UPDATE entries SET data=json_set(data,{marked}) WHERE id=?"), [&job.id]);
+        let job = c.settle(&job);
+        assert_eq!(job.text("status"), ends, "{written_by_a_model}: {}", job.text("result"));
+        assert_eq!(fake.opened.lock().unwrap().is_empty(), written_by_a_model);
+    }
+}

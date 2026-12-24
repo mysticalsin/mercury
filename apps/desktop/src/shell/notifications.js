@@ -115,7 +115,7 @@ export function shouldNotify(job){
   }
   return job.status==='failed'||(job.status==='completed' && level==='Everything')
 }
-export const noticeTarget=job=>job.kind==='roomTask'?'room-task':job.kind==='todo'?'task-chat':job.kind==='workflowProposal'?'flow-plan':job.kind==='noteCheck'?'note-check':job.kind==='received'?'received':'job'
+export const noticeTarget=job=>job.kind==='roomTask'?'room-task':job.kind==='todo'?'task-chat':job.kind==='workflowProposal'?'flow-plan':job.kind==='noteCheck'?'note-check':job.kind==='received'?'received':job.kind==='decision'?'decision':'job'
 const notices=new Map()
 function closeNotice(id){
   const entry=notices.get(id)
@@ -159,7 +159,7 @@ export function dropInWindow(job){
 function notificationText(job){
   const decision=needsAction(job)
   const plan=get(job.schedule)
-  const subject=['todo','roomTask'].includes(job.kind)?job.title:job.kind==='noteCheck'?'Out-of-date note':job.kind==='workflowProposal'?job.spec.name:plan?plan.name+' · '+(job.result||job.question):job.prompt
+  const subject=['todo','roomTask'].includes(job.kind)?job.title:job.kind==='noteCheck'?'Out-of-date note':job.kind==='decision'?job.question:job.kind==='workflowProposal'?job.spec.name:plan?plan.name+' · '+(job.result||job.question):job.prompt
   const title=job.kind==='roomTask'?'Room task · '+job.state:job.kind==='todo'?'A reminder is due':decision?'A decision needs your attention':job.status==='failed'?'An agent needs help':'An agent finished'
   return s.ws.personal.detailed&&!s.ws.personal.discreet?title+' · '+subject.slice(0,64):title
 }

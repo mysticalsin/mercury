@@ -28,7 +28,7 @@ export const mindViews={
 export const settingsMap={
   'You':{profile:'Profile',appearance:'Appearance',notifications:'Notifications',devices:'Devices',privacy:'Privacy'},
   'Agents':{mercury:'Mercury',hover:'Hover',notch:'Notch',plans:'Models and keys',run:'How agents run',connected:'Connected agents',dock:'Agent dock'},
-  'Workspace':{workspace:'Workspace',server:'This server',billing:'Billing',connections:'Connections'},
+  'Workspace':{workspace:'Workspace',deciding:'Who decides',server:'This server',billing:'Billing',connections:'Connections'},
   'Mercury':{about:'About'}
 }
 // What has no effect for this person here has no page.

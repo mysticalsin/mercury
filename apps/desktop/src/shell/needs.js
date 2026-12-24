@@ -17,6 +17,7 @@ export function advice(item){
   if(item.kind==='todo')return item.type==='todo'?'Do it, or move it to another day.':'Keep the promise, or say where it stands.'
   if(item.kind==='roomTask')return 'Update the task.'
   if(item.kind==='noteCheck')return 'Check which value is right.'
+  if(item.kind==='decision')return 'Say yes or no for a colleague.'
   if(item.kind==='workflowProposal')return 'Decide on the workflow.'
   if(item.kind==='received')return 'Read it, then keep or dismiss it.'
   return {approval:'Check it and answer.',question:'Answer the question.',draft:'Review the draft.',
@@ -27,7 +28,7 @@ export const noticeTicket=item=>button(`${icon(item.about==='stopped'?'Repeat':'
   <strong class="clip">${h(item.title)}</strong><span class="clip">${h(item.detail)}</span></span>`+icon('ChevronRight',14),
   'needs-open',item.id,'ticket')
 
-export const moreButton=item=>item.kind==='todo'||item.wait==='draft'?'':
+export const moreButton=item=>item.kind==='todo'||item.kind==='decision'||item.wait==='draft'?'':
   ib('Ellipsis','Options for this entry','needs-menu',item.id,'',15,'aria-haspopup="menu"')
 
 /** Refusing a request from its menu. A run in the browser is ended with Stop instead. */
@@ -42,7 +43,7 @@ on('needs-open',id=>{
   if(!item)return
   if(item.kind==='notice')return item.about==='stopped'?fire('schedule',item.schedule):fire('job',item.job)
   const where={todo:['task-chat',id],roomTask:['room-task',id],noteCheck:['knowledge',item.note],
-    workflowProposal:['flow-plan',id],received:['received',id]}[item.kind]||['job',id]
+    decision:['decision',id],    workflowProposal:['flow-plan',id],received:['received',id]}[item.kind]||['job',id]
   return fire(...where)
 })
 on('needs-menu',(id,el)=>{

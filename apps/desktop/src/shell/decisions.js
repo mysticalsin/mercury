@@ -1,12 +1,13 @@
 // Render the same versioned decision in a turn, the dock, or a schedule.
 // Never substitute a newer job version when processing an older visible card.
-import {s,action,get,afterDraw,needsAction} from './state.js'
+import {s,action,get,mine,afterDraw,needsAction} from './state.js'
 import {confirmRoomDeletion} from './room-review.js'
 import {browserQuestion} from './browser-run.js'
 import {signInCard} from './agent-browser.js'
 import {review,editReplacement,confirmRemoval} from './change-review.js'
 import {proposed,standingList} from './appcall.js'
 import {mailCard,mailSend} from './mail-card.js'
+import {everyCard} from './for-every.js'
 import {icon} from './icons.js'
 import {$,$$,on,fire,h,ib,button,menu,row,dialog,dismiss,field,area,footer,date,clock,rev,toast,announce} from './ui.js'
 
@@ -24,17 +25,21 @@ function verdict(j) {
   return tool==='brief'?'Save brief':'Save '+tool
 }
 const identity=j=>j.id+'|'+j.version
+// A rule gave the yes to somebody else. The person who asked can still say no.
+const givenAway=j=>mine(j)&&!!j.decider&&j.decider.person!==s.ws.actor
 function current(key){
   const [id,version]=key.split('|')
   const job=get(id)
-  if(job?.status==='waiting'&&job.version===Number(version)&&needsAction(job))return job
+  if(job?.status==='waiting'&&job.version===Number(version)&&(needsAction(job)||givenAway(job)))return job
   toast('This request changed. Review the latest card.',true)
 }
 export function requestCard(j,full=false,queue=false) {
   if(j.wait==='browser')return browserQuestion(j)
   if(j.wait==='approval'&&j.proposal?.tool==='web_sign_in')return signInCard(j)
   if(j.proposal?.tool==='email')return mailCard(j,full,queue)
-  const room=j.wait==='room', c=j.proposal, can=needsAction(j)
+  if(j.wait==='approval'&&j.proposal?.tool==='every')return everyCard(j)
+  const given=givenAway(j)
+  const room=j.wait==='room', c=j.proposal, can=needsAction(j)||given
   const key=identity(j)
   const label=room?'Room approval required':c?'Approval required':'Question'
   const change=review(j)
@@ -47,7 +52,7 @@ export function requestCard(j,full=false,queue=false) {
   const until=j.askUntil?`<small>Expires ${date(j.askUntil)} · ${clock(j.askUntil)}</small>`:''
   const decline=button(queue?'Dismiss':'No','deny',key,'quiet','aria-keyshortcuts="Escape"')
   const other=change?.redirect?button('Change something','request-redirect',key,'btn'):''
-  const buttons=change?.stale||c?.secret?decline+other:decline+other+
+  const buttons=given?decline:change?.stale||c?.secret?decline+other:decline+other+
     (c&&!j.toolCall&&!j.modelCall&&!change?.locked?button('Edit','edit-request',key,'btn'):'')+
     (text?button('Show all','show-request',key,'primary','hidden')+
           (c?.chat?button('Allow in this chat','approve-chat',key,'btn','data-also disabled'):'')+
@@ -59,6 +64,8 @@ export function requestCard(j,full=false,queue=false) {
     <div class="line"><div class="flex">${icon(c||room?'Shield':'MessageCircle',18)}<strong>${h(j.question)}</strong></div>${more}</div>
     ${extra}${prompt}${change?.extra||''}
     ${laid?proposed(c.view,text):text?`<pre data-proposed tabindex="0" aria-label="${room?'Requested prompt':'Proposed contents'}" dir="auto">${h(text)}</pre>`:''}
+    ${(c?.fields||[]).map(([name,value])=>`<small>${h(name)}: ${h(value)}</small>`).join('')}
+    ${j.decider?`<small>${h(j.decider.why)}${given?` ${h(j.decider.name)} decides. You can still say No.`:''}</small>`:''}
     ${c?.note?`<small>${h(c.note)}</small>`:''}
     ${c?.secret?'<p role="status">Something here looks like a secret. It is hidden, and this request can only be declined.</p>':''}
     ${until}

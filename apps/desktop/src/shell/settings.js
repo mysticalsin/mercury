@@ -9,6 +9,7 @@ import {backupSetting} from './backups.js'
 import {recordSetting} from './actions.js'
 import {s,lead,get,all,agents,path,mine} from './state.js'
 import {serverPeople} from './server-people.js'
+import {deciding} from './who-decides.js'
 import {working,frame,settingsMap,shownSettings,accents,appIcons} from './shell.js'
 import {supported as canDetach} from './companion.js'
 import {pins} from './dock.js'
@@ -41,7 +42,7 @@ const onAServer={
   mercury:'Your chief of staff.',
   plans:'What your agents think with. Keys and models.'
 }
-const settingIcons={profile:'UserRound',appearance:'Palette',notifications:'Bell',devices:'Monitor',privacy:'Shield',mercury:'Mic',hover:'SlidersHorizontal',notch:'Monitor',plans:'Sparkles',run:'SlidersHorizontal',connected:'Plug',dock:'Laptop',workspace:'Building2',billing:'CreditCard',connections:'Plug',about:'CircleHelp',server:'Server'}
+const settingIcons={profile:'UserRound',appearance:'Palette',notifications:'Bell',devices:'Monitor',privacy:'Shield',mercury:'Mic',hover:'SlidersHorizontal',notch:'Monitor',plans:'Sparkles',run:'SlidersHorizontal',connected:'Plug',dock:'Laptop',workspace:'Building2',billing:'CreditCard',connections:'Plug',about:'CircleHelp',server:'Server',deciding:'BadgeCheck'}
 const description={
   profile:'Your details on this computer.',
   appearance:'How Mercury looks to you.',
@@ -56,6 +57,7 @@ const description={
   connected:'Other companies’ agents and your own AI apps. They only read and post where you add them.',
   dock:'Your agents along the edge of the screen, one click away, with a floating chat.',
   workspace:'Manage this workspace, teams and people.',
+  deciding:'Which person or agent says yes to what, and who steps in.',
   billing:'Plans, usage, credits and invoices.',
   connections:'The apps your agents work in, and the AI tools that read your Brain.',
   about:'What Mercury is made of.',
@@ -70,7 +72,8 @@ const hints={
   dock:'edge pins strip reply above', connected:'outside access code AI', workspace:'invite roles team people member admin delete logo',
   billing:'invoice plan payments',connections:'mcp custom server import tools brain apps connect sign in key program directory',
   about:'licences licenses open source third party components notices version',
-  server:'people accounts switch off sign out new link lost password'
+  server:'people accounts switch off sign out new link lost password',
+  deciding:'rules approval limit refund payment discount contract publishing away backup who decides'
 }
 function sidebar(id) {
   return `<div class="settings-menu" data-scroll="settings-menu">
@@ -212,7 +215,7 @@ on('licences',async()=>{
   dialog('Licences',`<pre class="licences" tabindex="0">${h(await reply.text())}</pre>
     <footer class="form-end">${button('Close','dismiss','','quiet')}</footer>`,{form:false,width:680,showClose:false})
 })
-const pages={profile,appearance,notifications:notificationSettings,privacy,run:runDefaults,devices,mercury,hover:hoverSettings,notch:notchSettings,dock:dockSettings,workspace:workspaceSettings,plans,connected,connections,billing,about,server:serverPeople}
+const pages={profile,appearance,notifications:notificationSettings,privacy,run:runDefaults,devices,mercury,hover:hoverSettings,notch:notchSettings,dock:dockSettings,workspace:workspaceSettings,plans,connected,connections,billing,about,server:serverPeople,deciding}
 registerSettings(pages)
 export function settingsPage(){
   const shown=Object.values(shownSettings())
