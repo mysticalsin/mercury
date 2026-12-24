@@ -650,6 +650,10 @@ pub fn exists(db: &Connection, sql: &str, params: impl Params) -> Result<bool> {
 
 const COLUMNS: &str = "id,workspace,kind,owner,scope,data,created,updated,version";
 
+/// Leaves out what [`Ctx::visible`] would refuse to the person `?2` anyway: private items of others
+/// that name no team. In a company most items are such, and reading them took most of each look.
+const PERHAPS: &str = "(scope<>'private' OR owner=?2 OR kind='room' OR instr(data,'sharedTeam')>0)";
+
 fn unpack(row: &Row) -> rusqlite::Result<(Entry, String)> {
     let raw: String = row.get("data")?;
     Ok((
@@ -817,11 +821,11 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn all(&self, kind: &str) -> Result<Vec<Entry>> {
-        self.select("workspace=? AND kind=? ORDER BY rowid", params![self.wid, kind])
+        self.select(&format!("workspace=?1 AND {PERHAPS} AND kind=?3 ORDER BY rowid"), params![self.wid, self.actor, kind])
     }
 
     pub fn everything(&self) -> Result<Vec<Entry>> {
-        self.select("workspace=? ORDER BY rowid", params![self.wid])
+        self.select(&format!("workspace=?1 AND {PERHAPS} ORDER BY rowid"), params![self.wid, self.actor])
     }
 
     /// Visible entries matching a trusted SQL condition over the `entries` table.
