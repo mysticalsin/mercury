@@ -157,6 +157,8 @@ pub struct Tool {
     /// Looks at what one call would really do. A tool that has this never runs without a yes,
     /// or a rule, for exactly that.
     pub exact: Option<Look>,
+    /// Why one call with these arguments is refused in every mode, when it is.
+    pub barred: Option<Barred>,
     /// How risky this very call is, where that depends on what it would do. Without it, the
     /// definition's risk. A call weighed as one that may run alone needs no yes for its [`Exact`].
     pub weigh: Option<Weigh>,
@@ -164,6 +166,8 @@ pub struct Tool {
     /// the model gave, and counts as having changed nothing.
     pub drafts: bool,
 }
+
+pub type Barred = Arc<dyn Fn(&Value) -> Option<String> + Send + Sync>;
 
 pub type Weigh = Arc<dyn Fn(&Ctx, &Entry, &Value) -> Risk + Send + Sync>;
 
@@ -200,6 +204,7 @@ impl Tool {
             outward: false,
             outside: true,
             exact: None,
+            barred: None,
             weigh: None,
             drafts: false,
         }

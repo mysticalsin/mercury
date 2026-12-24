@@ -201,12 +201,39 @@ knows. Under Mercury mind, Connections, AI apps, press "Add a tool".
   drafts it for you to check, or bring in several `SKILL.md` files or a folder, one review each (the first 25 at a time). An agent may open one
   of its own switched-on skills when it fits; the reply says "Used skill".
 
+## Connected apps and your own servers
+
+There is one list, under Settings, Connections. Add an app from the directory, a server by its address, or a
+program. A server can take its key under a header name you give, or an OAuth client ID (under Advanced). If the
+server's team asks for a redirect address to go with that ID, it is `http://127.0.0.1:47219/callback`.
+Servers added earlier under Mercury mind, Connections are listed there with "Move to the list"; no agent can use
+one until you move it.
+
+- **Which agents, and how far:** open a connection, or "How it works" on an agent, and choose Not allowed, Read,
+  Create and change, Send, "Everything, asking before each change" or Everything. Both pages show the same choice.
+  In a directory app, reading runs. Changing and sending follow the agent's setting. Deleting and paying always
+  ask, and there is no way to switch that off. A tool whose kind nobody can tell counts as Everything.
+- **Your own servers and programs** have no Read level. Their word that a tool only reads cannot be checked, so
+  such a tool counts as a change and asks unless the agent is set to Just do it.
+- **What you chose when hiring** (no access, read only, ask first) is where the choice starts when you first
+  allow that agent. If you later make that choice stricter, the level is lowered to match. Making it looser
+  raises nothing; raise the level itself.
+- **In the edit sheet** a level is saved with Save. On "How it works" and on the connection it applies at once.
+- **Two accounts of one app:** agents use the default one, which is the oldest until you choose another. If you
+  remove it, the next oldest takes over.
+- **Broken connections** are listed first, with Reconnect. A connection that can only send says so.
+- **Scheduled runs** do not get tools their server does not describe.
+
+For accounts that Mercury copies from (Mercury mind, Connections): documents that could not be copied are listed
+with the reason and Retry, and every sync asks for them again. A first copy that is not complete after a day says so and starts again. Disconnecting
+keeps the copies; choose which to move to the trash there. Locked copies are not listed and stay.
+
 ## Off until you turn it on
 
 | What | Where to turn it on |
 |---|---|
 | Cloud AI models | Mercury mind, Connections, Models |
-| Connected apps, such as mail or a CRM | Settings, Connections, then allow each agent |
+| Connected apps and your own servers | Settings, Connections, then choose how far each agent may go |
 | The department server | Mercury mind, Enterprise |
 | Hover, which clicks and types in other apps | Settings, Hover |
 | Changing files on this Mac, with your approval each time | Tick "Change files on this Mac" for that agent |

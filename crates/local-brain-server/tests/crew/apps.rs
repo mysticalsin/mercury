@@ -248,3 +248,25 @@ async fn a_damaged_connection_can_be_removed() {
     assert!(!file.exists());
     assert_eq!(me.get("/api/connections").await["damaged"], json!([]));
 }
+
+#[tokio::test]
+async fn one_value_says_how_far_an_agent_may_go_and_an_account_can_be_the_default() {
+    let (case, vendor) = (Case::new(), Vendor::start(Era::Modern).await);
+    let (me, wid) = studio(&case, &vendor).await;
+    let mine = me.get(&format!("/api/w/{wid}")).await;
+    let lead = mine["entries"].as_array().unwrap().iter().find(|e| e["kind"] == "agent" && e["owner"] == OWNER);
+    let lead = lead.unwrap()["id"].as_str().unwrap().to_string();
+    let id = with_key(&me).await;
+    let path = format!("/api/connections/{id}/agents");
+    let set = me.post(&path, json!({"workspace": wid, "agent": lead, "level": "read"})).await;
+    assert_eq!((set["levels"][&lead].as_str(), &set["agents"]), (Some("read"), &json!([lead])));
+    let off = me.post(&path, json!({"workspace": wid, "agent": lead, "allowed": false})).await;
+    assert_eq!((&off["levels"], &off["agents"]), (&json!({}), &json!([])));
+    refused(me.try_post(&path, json!({"workspace": wid, "agent": lead, "level": "admin"})).await, 422).await;
+
+    let second = with_key(&me).await;
+    let chosen = me.post(&format!("/api/connections/{second}/default"), json!({})).await;
+    assert_eq!(chosen["connection"]["isDefault"], true);
+    let first = me.get(&format!("/api/connections/{id}")).await;
+    assert_eq!((first["connection"]["isDefault"].as_bool(), first["connection"]["accounts"].as_u64()), (Some(false), Some(2)));
+}

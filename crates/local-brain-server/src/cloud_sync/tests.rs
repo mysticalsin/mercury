@@ -200,11 +200,14 @@ async fn documents_follow_the_list_of_changes() {
     s.set(&drive("/changes"), "pageToken=10", json!({ "nextPageToken": "11", "changes": [{ "fileId": "d1", "removed": false, "file": file("d1", "Plan", "2026-01-03T00:00:00Z") }, { "fileId": "x", "removed": false, "file": { "id": "x", "mimeType": "image/png" } }] }));
     s.set(&drive("/changes"), "pageToken=11", json!({ "newStartPageToken": "12", "changes": [{ "fileId": "d2", "removed": true }] }));
     s.fail(&drive("/files/d1/export"), 500);
-    account.sync().await.unwrap_err();
-    assert_eq!(account.connection().watermark.as_deref(), Some("10"), "the change is read again next time");
-    s.set(&drive("/files/d1/export"), "", json!("Sail south."));
     let report = account.sync().await.unwrap();
-    assert_eq!((report.updated_existing, report.removed, report.watermark.as_deref()), (1, 1, Some("12")));
+    assert_eq!((report.removed, report.watermark.as_deref()), (1, Some("12")), "one failure holds up nothing else");
+    assert_eq!(account.connection().failed[0].reference, "gdrive:d1", "and it is kept to be tried again");
+    s.set(&drive("/files/d1"), "", file("d1", "Plan", "2026-01-03T00:00:00Z"));
+    s.set(&drive("/files/d1/export"), "", json!("Sail south."));
+    let retried = retry_with(&account.vault, account.provider, &account.api, "gdrive:d1").await.unwrap();
+    assert_eq!(retried.updated_existing, 1);
+    assert!(account.connection().failed.is_empty());
     assert!(account.note("Plan").body.contains("Sail south."));
 }
 
@@ -315,4 +318,86 @@ async fn an_account_disconnected_meanwhile_leaves_nothing_behind() {
     crate::oauth::disconnect_oauth_provider(account.vault.root(), account.provider).unwrap();
     assert!(account.sync().await.unwrap_err().contains("disconnected"));
     assert!(account.vault.load_notes().is_empty());
+}
+
+#[tokio::test]
+async fn a_document_that_fails_is_listed_with_the_reason_and_can_be_tried_again() {
+    let account = Account::open(OAuthProvider::GoogleDrive).await;
+    let drive = |path: &str| format!("/www.googleapis.com/drive/v3{path}");
+    let file = |id: &str, name: &str| json!({ "id": id, "name": name, "mimeType": DOCUMENT, "trashed": false, "modifiedTime": "2026-01-02T00:00:00Z", "createdTime": "2026-01-02T00:00:00Z" });
+    let s = &account.servers;
+    s.set(&drive("/changes/startPageToken"), "", json!({ "startPageToken": "10" }));
+    s.set(&drive("/files"), "", json!({ "files": [file("d1", "Plan"), file("d2", "Charts")] }));
+    s.set(&drive("/files/d1/export"), "", json!("Sail north."));
+    s.fail(&drive("/files/d2/export"), 500);
+    let report = account.sync().await.unwrap();
+    assert_eq!(report.synced_new, 1, "one failure does not hold up the others");
+    assert!(report.message.contains("1 could not be read"), "{}", report.message);
+    let failed = account.connection().failed;
+    assert_eq!((failed.len(), failed[0].reference.as_str(), failed[0].name.as_str()), (1, "gdrive:d2", "Charts"));
+    assert!(failed[0].why.contains("500"), "{}", failed[0].why);
+
+    let retry = || retry_with(&account.vault, account.provider, &account.api, "gdrive:d2");
+    s.set(&drive("/files/d2"), "", file("d2", "Charts"));
+    assert!(retry().await.unwrap_err().contains("500"));
+    assert_eq!(account.connection().failed.len(), 1);
+    s.set(&drive("/files/d2/export"), "", json!("Reefs."));
+    assert_eq!(retry().await.unwrap().synced_new, 1);
+    assert!(account.connection().failed.is_empty() && account.note("Charts").body.contains("Reefs."));
+    assert!(retry().await.is_err(), "nothing that is not on the list is asked for");
+}
+
+/// A short outage of the service leaves nothing behind for good.
+#[tokio::test]
+async fn the_next_sync_asks_again_for_what_is_listed_as_failed() {
+    let account = Account::open(OAuthProvider::GoogleDrive).await;
+    let drive = |path: &str| format!("/www.googleapis.com/drive/v3{path}");
+    let file = json!({ "id": "d2", "name": "Charts", "mimeType": DOCUMENT, "trashed": false, "modifiedTime": "2026-01-02T00:00:00Z" });
+    let s = &account.servers;
+    s.set(&drive("/changes/startPageToken"), "", json!({ "startPageToken": "10" }));
+    s.set(&drive("/files"), "", json!({ "files": [file] }));
+    s.fail(&drive("/files/d2/export"), 503);
+    account.sync().await.unwrap();
+    assert_eq!(account.connection().failed.len(), 1);
+    s.set(&drive("/changes"), "pageToken=10", json!({ "newStartPageToken": "11", "changes": [] }));
+    s.set(&drive("/files/d2"), "", file.clone());
+    s.set(&drive("/files/d2/export"), "", json!("Reefs."));
+    assert_eq!(account.sync().await.unwrap().synced_new, 1);
+    assert!(account.connection().failed.is_empty() && account.note("Charts").body.contains("Reefs."));
+}
+
+#[tokio::test]
+async fn a_first_copy_that_is_not_complete_after_a_day_starts_again() {
+    let account = Account::open(OAuthProvider::GoogleDrive).await;
+    let at = |time: &str| DateTime::parse_from_rfc3339(time).unwrap().to_utc();
+    let again = |time: &str| start_again_if_stalled(&account.vault, account.provider, at(time));
+    assert!(!again("2026-01-01T23:00:00Z"));
+    assert!(again("2026-01-02T01:00:00Z"));
+    let connection = account.connection();
+    assert!(connection.last_error.unwrap().contains("started again") && connection.restarted_at.is_some());
+    assert!(!again("2026-01-02T02:00:00Z"), "once a day");
+    assert!(again("2026-01-03T02:00:00Z"));
+    // One that is read only on request is not said to have been started again.
+    note_result(&account.vault, account.provider, |c| c.sync_interval_mins = 0);
+    assert!(!again("2026-01-09T02:00:00Z"));
+}
+
+#[tokio::test]
+async fn a_full_list_of_failed_documents_holds_the_place_and_drops_nothing_listed() {
+    let account = Account::open(OAuthProvider::GoogleDrive).await;
+    let drive = |path: &str| format!("/www.googleapis.com/drive/v3{path}");
+    let s = &account.servers;
+    note_result(&account.vault, account.provider, |c| {
+        c.watermark = Some("10".into());
+        // Ids that are not asked for again, so that the list stays full.
+        let one = |n: usize| FailedCopy { reference: format!("gdrive:x.{n}"), name: String::new(), why: String::new() };
+        c.failed = (0..MOST).map(one).collect();
+    });
+    let file = json!({ "id": "new", "name": "New", "mimeType": DOCUMENT, "trashed": false, "modifiedTime": "2026-01-03T00:00:00Z" });
+    s.set(&drive("/changes"), "pageToken=10", json!({ "newStartPageToken": "11", "changes": [{ "fileId": "new", "removed": false, "file": file }] }));
+    s.fail(&drive("/files/new/export"), 400);
+    account.sync().await.unwrap_err();
+    let connection = account.connection();
+    assert_eq!(connection.watermark.as_deref(), Some("10"), "so it is read again");
+    assert_eq!((connection.failed.len(), connection.failed[0].reference.as_str()), (MOST, "gdrive:x.0"));
 }

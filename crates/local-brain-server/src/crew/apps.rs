@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use crew_core::apps::Hub;
+use crew_core::apps::{Hub, Level};
 use crew_core::{Error, require};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -27,6 +27,7 @@ pub fn routes() -> Router<CrewState> {
         .route("/api/connections/{id}/check", post(check))
         .route("/api/connections/{id}/tools", post(set_tool))
         .route("/api/connections/{id}/agents", post(set_agent))
+        .route("/api/connections/{id}/default", post(make_default))
         .route("/api/connections/{id}/disconnect", post(disconnect))
 }
 
@@ -76,10 +77,16 @@ struct Server {
     url: String,
     #[serde(default)]
     token: String,
+    /// The header the key travels in, when it is not the usual one.
+    #[serde(default)]
+    header: String,
+    #[serde(default, rename = "clientId")]
+    client_id: String,
 }
 
 async fn add_server(State(state): State<CrewState>, Body(p): Body<Server>) -> Reply {
-    done(hub(&state).await?.add_server(&state.actor, &p.name, &p.url, &p.token).await)
+    let hub = hub(&state).await?;
+    done(hub.add_server_with(&state.actor, &p.name, &p.url, &p.token, &p.header, &p.client_id).await)
 }
 
 #[derive(Deserialize)]
@@ -149,22 +156,42 @@ async fn set_tool(State(state): State<CrewState>, Path(id): Path<String>, Body(p
 struct Allow {
     workspace: String,
     agent: String,
+    /// How far it may go. Missing or null leaves that to `allowed`.
+    #[serde(default)]
+    level: Option<Level>,
+    /// On or off, as far as was chosen for the agent.
+    #[serde(default)]
     allowed: bool,
 }
 
 async fn set_agent(State(state): State<CrewState>, Path(id): Path<String>, Body(p): Body<Allow>) -> Reply {
     let hub = hub(&state).await?;
-    let (agent, allowed) = (p.agent.clone(), p.allowed);
+    let (agent, allowed) = (p.agent.clone(), p.allowed || p.level.is_some());
     // Switching an agent off works even after the agent is gone.
-    if allowed {
-        state
-            .view(p.workspace, move |ctx| {
-                let agent = ctx.get(&agent, "agent")?;
-                require(agent.owner == ctx.actor, 403, "You can connect apps only to your own agents.")
-            })
-            .await?;
-    }
-    state.run(move |s| hub.set_agent(&s.actor, &id, &p.agent, allowed).map(Json)).await
+    let found = if allowed {
+        let own = state.view(p.workspace, move |ctx| {
+            let agent = ctx.get(&agent, "agent")?;
+            require(agent.owner == ctx.actor, 403, "You can connect apps only to your own agents.")?;
+            Ok(agent)
+        });
+        Some(own.await?)
+    } else {
+        None
+    };
+    state
+        .run(move |s| {
+            let set = match (p.level, found) {
+                (None, Some(agent)) => hub.set_agent(&s.actor, &id, &agent, true),
+                (level, _) => hub.set_level(&s.actor, &id, &p.agent, level),
+            };
+            set.map(Json)
+        })
+        .await
+}
+
+async fn make_default(State(state): State<CrewState>, Path(id): Path<String>) -> Reply {
+    let hub = hub(&state).await?;
+    state.run(move |s| hub.make_default(&s.actor, &id).map(Json)).await
 }
 
 async fn disconnect(State(state): State<CrewState>, Path(id): Path<String>) -> Reply {

@@ -61,6 +61,8 @@ pub struct Mock {
     pub vague_sessions: Option<&'static str>,
     /// Repeats the credential in every explanation.
     pub chatty: bool,
+    /// The permissions it says it granted, in place of what was asked for.
+    pub grants: Option<&'static str>,
     /// One address in the metadata that points away from this computer.
     pub elsewhere: Option<&'static str>,
     /// Path and query of every MCP request.
@@ -117,6 +119,7 @@ impl Vendor {
             asks_late: false,
             vague_sessions: None,
             chatty: false,
+            grants: None,
             elsewhere: None,
             addresses: vec![],
             registered: vec![],
@@ -436,7 +439,7 @@ fn issue(vendor: &Vendor, headers: HeaderMap, form: Pairs) -> Response {
         format!("refresh-token-{}", mock.count),
     );
     mock.access = vec![access.clone()];
-    let mut answer = json!({ "access_token": access, "token_type": "Bearer", "expires_in": mock.expires_in, "scope": "tools" });
+    let mut answer = json!({ "access_token": access, "token_type": "Bearer", "expires_in": mock.expires_in, "scope": mock.grants.unwrap_or("tools") });
     if form["grant_type"] != "client_credentials" && !mock.no_refresh {
         mock.refresh.push(refresh.clone());
         answer["refresh_token"] = refresh.into();

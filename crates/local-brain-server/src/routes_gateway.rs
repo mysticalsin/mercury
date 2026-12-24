@@ -15,24 +15,26 @@ use workspace_core::{
     AlertEvalContext, AlertPreferences, ConnectorUpdateInput, CreateRoutingRuleInput, OntologyLabelsConfig, WorkspaceVault, add_routing_rule,
     compute_routing_suggestions, delete_routing_rule, disconnect_connector, dismiss_alert, evaluate_proactive_alerts_on, list_connectors,
     load_alerts_state, load_onboarding_state, load_ontology_labels, load_routing_rules, preview_privacy_firewall, restore_dismissed_alerts,
-    save_onboarding_state, save_ontology_labels, snooze_alert, sync_connector, update_alert_preferences, update_connector,
+    save_onboarding_state, save_ontology_labels, snooze_alert, source_copies, source_copy_counts, sync_connector,
+    trash_source_copies, update_alert_preferences, update_connector, account_copy,
 };
 
 use crate::AppState;
 use crate::agent::{AskMindRequest, ask_mind, delete_thread, hide_now_locked, list_threads, resolve_draft};
-use crate::cloud_sync::{purge_oauth_synced_notes, sync_oauth_provider};
-use crate::custom_mcp::{AddCustomMcpRequest, add_custom_mcp_server, delete_custom_mcp_server, invoke_custom_mcp_tool, list_custom_mcp_servers};
+use crate::cloud_sync::{purge_oauth_synced_notes, retry_copy, sync_oauth_provider};
+use crate::custom_mcp::{AddCustomMcpRequest, add_custom_mcp_server, delete_custom_mcp_server, list_custom_mcp_servers, open_server};
 use crate::enterprise::{
     BatchPushRequest, batch_push_to_enterprise, fetch_enterprise_ontologies, load_enterprise_status, pull_enterprise_skills, query_enterprise_memory,
     sign_in_page,
 };
 use crate::oauth::{
-    OAuthProvider, SaveOAuthAppRequest, complete_oauth_callback, disconnect_oauth_provider, get_oauth_apps_summary, launch_system_browser,
-    list_oauth_providers, render_callback_html, replaces_app_secret, save_oauth_app_config, signed_in, start_oauth_flow,
-    update_oauth_connection_settings,
+    OAuthProvider, OAuthProviderView, SaveOAuthAppRequest, complete_oauth_callback, disconnect_oauth_provider, get_oauth_apps_summary,
+    launch_system_browser, list_oauth_providers, render_callback_html, replaces_app_secret, save_oauth_app_config, signed_in,
+    start_oauth_flow, update_oauth_connection_settings,
 };
 use crate::privacy::{PrivacySettings, asks_again, in_folder, load_privacy_settings, remember_cloud_yes, save_privacy_settings};
 use crate::reply::{Answer, Fault, Reply};
+use crate::shared_tools::Shared;
 
 pub fn gateway_router() -> Router<AppState> {
     Router::new()
@@ -54,6 +56,10 @@ pub fn gateway_router() -> Router<AppState> {
         .route("/api/oauth/{provider}/start", post(oauth_start))
         .route("/api/oauth/{provider}/callback", get(oauth_callback))
         .route("/api/oauth/{provider}/sync", post(oauth_sync))
+        .route("/api/oauth/{provider}/retry", post(oauth_retry))
+        .route("/api/copies", get(copy_counts))
+        .route("/api/copies/{source}", get(copies))
+        .route("/api/copies/{source}/trash", post(trash_copies))
         .route("/api/oauth/{provider}/disconnect", post(oauth_disconnect))
         .route("/api/oauth/{provider}", patch(oauth_update))
         .route("/api/connectors", get(connectors))
@@ -69,7 +75,7 @@ pub fn gateway_router() -> Router<AppState> {
         .route("/api/policy", get(policy))
         .route("/api/custom-mcp", get(custom_mcp).post(add_custom_mcp))
         .route("/api/custom-mcp/{id}", delete(remove_custom_mcp))
-        .route("/api/custom-mcp/{id}/invoke", post(invoke_custom_mcp))
+        .route("/api/custom-mcp/{id}/move", post(move_custom_mcp))
         .route("/api/gateway/rules", get(rules).post(create_rule))
         .route("/api/gateway/rules/{id}", delete(remove_rule))
         .route("/api/gateway/suggestions", get(suggestions))
@@ -263,16 +269,22 @@ async fn remove_custom_mcp(State(app): App, AxumPath(id): AxumPath<String>) -> A
     app.work(move |v| gone(delete_custom_mcp_server(v.root(), &id)?, id, "server")).await
 }
 
-#[derive(Deserialize)]
-struct Invoke {
-    tool: String,
-    #[serde(default)]
-    arguments: Value,
-}
-
-async fn invoke_custom_mcp(State(app): App, AxumPath(id): AxumPath<String>, Json(call): Json<Invoke>) -> Answer {
-    let result = invoke_custom_mcp_tool(app.current_vault().root(), &id, &call.tool, call.arguments).await?;
-    Ok(Json(json!({ "ok": true, "result": result })))
+/// Moves a server added under Mind, Connections into the one list of connections, where agents can
+/// be allowed to use it. No agent may until the person says so.
+async fn move_custom_mcp(State(app): App, AxumPath(id): AxumPath<String>) -> Answer {
+    let closed = || Fault::new(StatusCode::CONFLICT, "Open this in the Mercury app to move the server.");
+    let Some(Shared::App(store, actor)) = app.company.get() else { return Err(closed()) };
+    let hub = store.config.apps.get().cloned().ok_or_else(closed)?;
+    let root = app.current_vault().root().to_path_buf();
+    let server = open_server(&root, &id)?;
+    let token = server.token.as_deref().unwrap_or_default();
+    let added = hub.add_server(actor, &server.name, &server.url, token).await;
+    let added = added.map_err(|error| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, error.message))?;
+    // One that still waits for a sign-in stays here, so that giving up loses nothing.
+    if added.get("connection").is_some() {
+        delete_custom_mcp_server(&root, &id)?;
+    }
+    Ok(Json(added))
 }
 
 // ---- Department brains ----
@@ -414,9 +426,27 @@ fn provider(id: &str) -> Result<OAuthProvider, Fault> {
     OAuthProvider::from_str_id(id).ok_or_else(|| Fault::new(StatusCode::NOT_FOUND, format!("Mercury has no connector called {id}.")))
 }
 
+/// The accounts as a screen may list them: a failed document that has a copy takes its name from
+/// it, and one whose copy is locked is not listed.
+fn accounts(app: &AppState, vault: &WorkspaceVault) -> Vec<OAuthProviderView> {
+    let mut accounts = list_oauth_providers(vault.root(), &app.public_url, &app.pending_oauth);
+    for account in &mut accounts {
+        let id = account.id.clone();
+        account.failed.retain_mut(|failed| match account_copy(vault, &id, &failed.reference) {
+            Some((true, _)) => false,
+            Some((false, title)) => {
+                failed.name = title;
+                true
+            }
+            None => true,
+        });
+    }
+    accounts
+}
+
 async fn oauth_providers(State(app): App) -> Json<Value> {
     let vault = app.current_vault();
-    Json(json!({ "providers": list_oauth_providers(vault.root(), &app.public_url, &app.pending_oauth), "apps": get_oauth_apps_summary(vault.root()) }))
+    Json(json!({ "providers": accounts(&app, &vault), "apps": get_oauth_apps_summary(vault.root()) }))
 }
 
 async fn oauth_apps(State(app): App) -> Json<Value> {
@@ -501,7 +531,7 @@ struct ChangeAccount {
 async fn oauth_update(State(app): App, AxumPath(id): AxumPath<String>, Json(to): Json<ChangeAccount>) -> Answer {
     let vault = app.current_vault();
     update_oauth_connection_settings(vault.root(), provider(&id)?, to.paused, to.sync_interval_mins)?;
-    Ok(Json(json!({ "ok": true, "providers": list_oauth_providers(vault.root(), &app.public_url, &app.pending_oauth) })))
+    Ok(Json(json!({ "ok": true, "providers": accounts(&app, &vault) })))
 }
 
 #[derive(Deserialize, Default)]
@@ -518,8 +548,39 @@ async fn oauth_disconnect(State(app): App, AxumPath(id): AxumPath<String>, body:
             Ok(if purge { purge_oauth_synced_notes(v, provider)? } else { 0 })
         })
         .await?;
-    let providers = list_oauth_providers(app.current_vault().root(), &app.public_url, &app.pending_oauth);
+    let providers = accounts(&app, &app.current_vault());
     Ok(Json(json!({ "ok": true, "removedCopies": removed, "providers": providers })))
+}
+
+#[derive(Deserialize)]
+struct Retry {
+    reference: String,
+}
+
+async fn oauth_retry(State(app): App, AxumPath(id): AxumPath<String>, Json(one): Json<Retry>) -> Answer {
+    let report = retry_copy(&app.current_vault(), provider(&id)?, &one.reference).await?;
+    Ok(Json(json!({ "ok": true, "report": report })))
+}
+
+// ---- Copies kept from a source ----
+
+async fn copy_counts(State(app): App) -> Answer {
+    app.work(|v| Ok(Json(json!({ "counts": source_copy_counts(v) })))).await
+}
+
+async fn copies(State(app): App, AxumPath(source): AxumPath<String>) -> Answer {
+    app.work(move |v| Ok(Json(json!({ "copies": source_copies(v, &source) })))).await
+}
+
+#[derive(Deserialize)]
+struct Chosen {
+    ids: Vec<String>,
+}
+
+async fn trash_copies(State(app): App, AxumPath(source): AxumPath<String>, Json(chosen): Json<Chosen>) -> Answer {
+    let by = OAuthProvider::from_str_id(&source).map_or_else(|| source.clone(), |p| p.display_name().into());
+    let removed = app.work(move |v| Ok(trash_source_copies(v, &source, &chosen.ids, &by)?)).await?;
+    Ok(Json(json!({ "ok": true, "removedCopies": removed })))
 }
 
 // ---- Alerts and the first start ----

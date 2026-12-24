@@ -292,7 +292,7 @@ pub(crate) fn missing_apps(ctx: &Ctx, agent: &Entry) -> String {
     if let Some(listed) = catalog::specialist_named(agent.text("template")) {
         needed.extend(listed.apps.iter().cloned());
     }
-    let used = ctx.config.apps.get().map(|hub| hub.used_by(&ctx.actor, &agent.id)).unwrap_or_default();
+    let used = ctx.config.apps.get().map(|hub| hub.used_by(&ctx.actor, agent)).unwrap_or_default();
     needed.retain(|app| !used.contains(app));
     needed.sort();
     needed.dedup();

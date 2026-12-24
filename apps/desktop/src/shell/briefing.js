@@ -4,6 +4,7 @@ import {api} from './api.js'
 import {s,all,draw} from './state.js'
 import {$,h,on,button,select,field,checkbox,area,toast} from './ui.js'
 import {cadence} from './schedule-details.js'
+import {heldLevel,levelName} from './levels.js'
 
 export const levels=[['none','No access'],['read','Read only'],['ask','Changes, asks first']]
 export const moneyNote='Paying and deleting always ask.'
@@ -30,19 +31,24 @@ document.addEventListener('close',()=>{
 
 /** What can be done about one app for a hired agent, as things stand. */
 function appState(agent,use){
+  const known=connections()
+  const found=(known?.connections||[]).filter(c=>c.app===use.name)
+  // What the connection says wins over what was chosen at hiring.
+  const level=heldLevel(found,use.name,agent)
+  if(level)return `<small>${h(agent.name)} may use it: ${h(levelName(level))}</small>`
   if(use.access==='none')return '<small>No access</small>'
   if(s.catalog.apps.find(app=>app.name===use.name)?.status==='coming')return '<small>Not available yet</small>'
-  const known=connections()
   if(!known)return '<small>Checking…</small>'
-  const found=(known.connections||[]).filter(c=>c.app===use.name)
-  if(found.some(c=>c.who?.includes(agent.id)))return `<small>${h(agent.name)} may use it</small>`
   const open=found.find(c=>!c.blocked)
   if(open)return button('Let '+h(agent.name)+' use it','app-allow',open.id+'|'+agent.id,'btn')
   if(found.length)return '<small>Blocked by On-device only</small>'
   return button('Connect','app-connect',use.name,'btn',`aria-label="Connect ${h(use.name)}"`)
 }
+// The choice made at hiring is only said while no connection holds a level.
+const chosenFor=(agent,use)=>heldLevel(connections()?.connections||[],use.name,agent)?'':
+  levels.find(([key])=>key===use.access)?.[1]||''
 export const appRows=agent=>agent.apps.map(use=>`<div class="line"><span>${h(use.name)}
-  <small>${h(levels.find(([key])=>key===use.access)?.[1]||'')}</small></span>${appState(agent,use)}</div>`).join('')
+  <small>${h(chosenFor(agent,use))}</small></span>${appState(agent,use)}</div>`).join('')
 on('app-allow',async key=>{
   const [id,agent]=key.split('|')
   await api(`connections/${id}/agents`,{workspace:s.ws.id,agent,allowed:true})
@@ -107,7 +113,7 @@ export function readBriefing(values,form,spec){
       ...(time.monthDay?{monthDay:time.monthDay}:{}),prompt,...local}]
   })
   for(const key of Object.keys(values)){
-    if(/^(access:|time|addApp$|moreStops$|stop$|reference$)/.test(key))delete values[key]
+    if(/^(access:|level:|time|addApp$|moreStops$|stop$|reference$)/.test(key))delete values[key]
   }
   Object.assign(values,{apps,stops,references:list.getAll('reference')})
   if(schedules.length)Object.assign(values,{schedules,zone:zoneNow()})

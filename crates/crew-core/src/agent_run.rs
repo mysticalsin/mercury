@@ -534,6 +534,9 @@ impl ToolHost for Host {
             if matches!(verdict, Verdict::Refuse(_)) {
                 return Ok(verdict);
             }
+            if let Some(why) = tool.barred.as_ref().and_then(|barred| barred(&input)) {
+                return Ok(Verdict::Refuse(why));
+            }
             if tool.drafts {
                 return Ok(Verdict::Run);
             }

@@ -785,17 +785,21 @@ export const client = {
       body: JSON.stringify(body),
     }),
   customMcpList: () => apiReq<{ servers: CustomMcpServer[] }>("/api/custom-mcp"),
-  addCustomMcp: (body: { name: string; url: string; bearerToken?: string }) =>
-    apiReq<{ ok: boolean; server: CustomMcpServer }>("/api/custom-mcp", {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
+  moveCustomMcp: (id: string) =>
+    apiReq<{ connection?: { id: string }; signIn?: { url: string } }>(`/api/custom-mcp/${encodeURIComponent(id)}/move`, { method: "POST" }),
   deleteCustomMcp: (id: string) =>
     apiReq<{ ok: boolean }>(`/api/custom-mcp/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  invokeCustomMcp: (id: string, tool: string, args: Record<string, unknown> = {}) =>
-    apiReq<{ ok: boolean; result: unknown }>(`/api/custom-mcp/${encodeURIComponent(id)}/invoke`, {
+  oauthRetry: (provider: string, reference: string) =>
+    apiReq<{ ok: boolean; report: { message: string } }>(`/api/oauth/${encodeURIComponent(provider)}/retry`, {
       method: "POST",
-      body: JSON.stringify({ tool, arguments: args }),
+      body: JSON.stringify({ reference }),
+    }),
+  copyCounts: () => apiReq<{ counts: Record<string, number> }>("/api/copies"),
+  copies: (source: string) => apiReq<{ copies: KeptCopy[] }>(`/api/copies/${encodeURIComponent(source)}`),
+  trashCopies: (source: string, ids: string[]) =>
+    apiReq<{ ok: boolean; removedCopies: number }>(`/api/copies/${encodeURIComponent(source)}/trash`, {
+      method: "POST",
+      body: JSON.stringify({ ids }),
     }),
   // Tasks & Orbs
   createTask: (body: {
@@ -1213,6 +1217,14 @@ export interface OAuthProviderView {
   watermark?: string | null;
   paused: boolean;
   syncIntervalMins: number;
+  failed?: { reference: string; name: string; why: string }[];
+  restarted?: boolean;
+}
+
+export interface KeptCopy {
+  id: string;
+  title: string;
+  updated: string;
 }
 
 export interface StartOAuthResponse {

@@ -7,6 +7,7 @@ import {icon,face} from './icons.js'
 import {$,on,h,button,dialog,dismiss,field,area,select,footer,confirmAction,toast,fail,fire,searchField} from './ui.js'
 import {block,setting,open} from './settings-ui.js'
 import {offered} from '../place.ts'
+import {atHiring,levelBody,levelSelect,levelOf} from './levels.js'
 
 let connected=null, directory=null, loading=false, failure='', query='', wanted=''
 const waiting=new Set()
@@ -48,10 +49,17 @@ const statusText={connected:'Connected',needs_sign_in:'Needs sign in',unreachabl
 const status=c=>c.forbidden?'Set by your organisation':c.blocked?'Blocked by On-device only':statusText[c.status]||c.status
 const offText='On-device only is on, so online apps, your own servers on other computers and connected programs are off. To use them, turn off “Only use models on this computer” under Mind, Connections, Models.'
 
+/** Not working for a reason the person can put right from here. */
+const broken=c=>!c.forbidden&&!c.blocked&&c.status!=='connected'
 function row(c){
-  const detail=c.error||(c.kind==='app'?c.account:c.where)||''
-  const retry=c.status==='unreachable'&&!c.blocked?button('Retry','conn-retry',c.id,'quiet',`aria-label="Retry ${h(c.name)}"`):''
-  return setting(c.name,detail,`${retry}${button(h(status(c))+icon('ChevronRight',14),'conn-open',c.id,'quiet',`aria-label="${h(c.name)}: ${h(status(c))}" data-focus="conn-${c.id}"`)}`,'','Plug')
+  const what=c.error||(c.kind==='app'?c.account:c.where)||''
+  const detail=[what,c.sendOnly&&'Can only send. It cannot read yet.',c.accounts>1&&c.isDefault&&'Default account']
+    .filter(Boolean).join(' · ')
+  const named=verb=>`aria-label="${verb} ${h(c.name)}"`
+  const again=broken(c)&&c.kind!=='program'?button('Reconnect','conn-reconnect',c.id,'primary',named('Reconnect')):''
+  const reading=c.sendOnly&&!broken(c)&&!c.blocked?button('Add reading','conn-reconnect',c.id,'quiet',named('Add reading to')):''
+  const retry=c.status==='unreachable'&&!c.blocked?button('Retry','conn-retry',c.id,'quiet',named('Retry')):''
+  return setting(c.name,detail,`${again}${reading}${retry}${button(h(status(c))+icon('ChevronRight',14),'conn-open',c.id,'quiet',`aria-label="${h(c.name)}: ${h(status(c))}" data-focus="conn-${c.id}"`)}`,'','Plug')
 }
 const pendingRow=p=>setting(p.name,'Waiting for sign-in. Finish in your browser.',
   `${button('Open sign-in page','visit',p.url,'quiet')}${button('Cancel','signin-cancel',p.id,'quiet')}`,'','Clock3')
@@ -81,7 +89,8 @@ export function appDirectory(){
     wanted=''
     setTimeout(()=>fire('app-page',name))
   }
-  const rows=connected.connections.map(row).join('')+connected.pending.map(pendingRow).join('')+(connected.damaged||[]).map(damagedRow).join('')
+  // Broken ones come first. The rest keep their order.
+  const rows=[...connected.connections].sort((a,b)=>broken(b)-broken(a)).map(row).join('')+connected.pending.map(pendingRow).join('')+(connected.damaged||[]).map(damagedRow).join('')
   return block('Apps',
     (connected.onDeviceOnly?setting('On-device only',offText,open('Open','go','mind/connections/models',true),'','Shield'):'')+
     (rows||setting('No app yet','Connect one below. No agent can use it until you allow that agent.'))+
@@ -191,9 +200,15 @@ on('own-server',()=>dialog('Add your own MCP server',`
   ${field('name','Name','','required maxlength="60" autocomplete="off" autofocus')}
   ${field('url','Server address','','type="url" required maxlength="2048" placeholder="https://example.com/mcp" autocomplete="off"')}
   ${field('token','Token (optional)','','type="password" maxlength="8192" autocomplete="off"')}
+  <details><summary>Advanced</summary><div class="stack">
+    ${field('header','Header for the token (optional)','','maxlength="100" autocomplete="off" spellcheck="false" placeholder="X-API-Key"')}
+    <small>Without one, the token is sent as a bearer token.</small>
+    ${field('clientId','OAuth client ID (optional)','','maxlength="512" autocomplete="off" spellcheck="false"')}
+    <small>Only when the server’s team gave you one. Use it instead of a token.</small>
+    ${connected?.redirect?`<small>If they ask for a redirect address, give them <code>${h(connected.redirect)}</code></small>`:''}</div></details>
   <p class="dialog-hint">Without a token Mercury connects directly, or opens your browser if the server asks you to sign in. Only add a server you trust: it names and describes its own tools.</p>
-  ${footer('Connect')}`,{submit:async({name,url,token})=>{
-    await began(await api('connections/server',{name,url,token}),name)
+  ${footer('Connect')}`,{submit:async({name,url,token,header,clientId})=>{
+    await began(await api('connections/server',{name,url,token,...(header&&{header}),...(clientId&&{clientId})}),name)
     return false
   }}))
 const lines=text=>text.split('\n').map(line=>line.trim()).filter(Boolean)
@@ -216,16 +231,20 @@ on('own-program',()=>dialog('Run an MCP program',`
 
 const riskText={read:'Runs without asking',write:'Asks first, unless the agent is set to Just do it',high:'Always asks first'}
 const stateText={new:'New since you looked',changed:'Changed since you looked'}
+const hired={none:'No access',read:'Read only',ask:'Changes, asks first'}
 let shown=null
 const toggle=(isOn,cmd,key,label)=>button('<i></i>',cmd,key,'switch',`role="switch" aria-checked="${isOn}" aria-label="${h(label)}" data-focus="${cmd}-${h(key)}"`)
 
 function connectionPage(data,focus=''){
-  const {connection:c,tools,agents:allowed,problem}=data
+  const {connection,tools,agents:allowed,levels,problem}=data
+  const c={...connection,who:allowed,levels}
   shown=data
   const trouble=problem||c.error
   const again=c.fields?.length?'Update credentials':'Sign in again'
-  const people=all('agent').filter(a=>!a.archived&&mine(a)).map(a=>`<div class="line">
-    <span class="flex">${face(a,20)}${h(a.name)}</span>${toggle(allowed.includes(a.id),'conn-agent',a.id,'Let '+a.name+' use '+c.name)}</div>`).join('')
+  const people=all('agent').filter(a=>!a.archived&&mine(a)).map(a=>{
+    const chosen=!levelOf(c,a)&&atHiring(c,a)
+    return `<div>${levelSelect(c,a,a.name)}${chosen?`<small>Chosen for it at hiring: ${h(hired[chosen])}</small>`:''}</div>`
+  }).join('')
   const list=tools.map(t=>`<div class="card stack">
     <div class="line"><strong>${h(t.tool)}</strong>${toggle(t.on,'conn-tool',t.name,t.tool)}</div>
     ${t.description?`<p class="prewrap">${h(t.description)}</p>`:'<p class="muted">No description.</p>'}
@@ -235,16 +254,20 @@ function connectionPage(data,focus=''){
     <div class="line"><span class="pill" role="status">${h(status(c))}</span><small>${h(c.account||c.where||'')}</small></div>
     ${c.blocked?`<p>${h(offText)}</p>`:''}
     ${trouble?`<p role="alert">${h(trouble)}</p>`:''}
+    ${c.sendOnly?`<p>This sign-in can only send. ${button('Add reading','conn-again','','link')}</p>`:''}
+    ${c.accounts>1?(c.isDefault?`<p class="dialog-hint">Agents use this account unless you name another.</p>`:
+      `<p class="dialog-hint">Another account is the default. ${button('Use this one by default','conn-default','','link')}</p>`):''}
     <div class="flex wrap">${c.blocked?'':button(icon('RefreshCw',14)+(c.status==='connected'?' Check':' Retry'),'conn-check','','quiet')}
       ${c.blocked||c.kind==='program'?'':button(again,'conn-again','',c.status==='needs_sign_in'?'primary':'quiet')}</div>
-    <h3>Which agents may use it</h3>
-    <p class="dialog-hint">Only in your own private chats and schedules. A Read only agent can only read.</p>
+    <h3>How far each agent may go</h3>
+    <p class="dialog-hint">Only in your own private chats and schedules. Changes follow the agent’s permission. Deleting and paying always ask.</p>
     ${people||'<small>You have no agents in this workspace.</small>'}
     <h3>Tools</h3>
     ${list||'<small>No tools to show.</small>'}
     <footer class="line">${button('Disconnect','conn-disconnect','','quiet danger')}${button('Done','dismiss','','primary')}</footer>`,
     {width:520,form:false,cls:'tool-detail'})
   box.dataset.connection=c.id
+  for(const el of box.querySelectorAll('[data-level]'))el.dataset.focus='level-'+el.dataset.level
   if(focus)$(`[data-focus="${CSS.escape(focus)}"]`,box)?.focus()
 }
 async function show(id){
@@ -281,17 +304,24 @@ async function change(el,path,body){
 const switched=(el,name,isOn)=>change(el,'tools',{name,on:isOn,...(isOn&&{pin:shown.tools.find(t=>t.name===name)?.pin})})
 on('conn-tool',(name,el)=>switched(el,name,el.getAttribute('aria-checked')!=='true'))
 on('conn-accept',(name,el)=>switched(el,name,true))
-on('conn-agent',(agent,el)=>change(el,'agents',{workspace:s.ws.id,agent,allowed:el.getAttribute('aria-checked')!=='true'}))
+document.addEventListener('change',event=>{
+  const el=event.target
+  if(!el.dataset?.level||!el.closest('[data-connection]'))return
+  el.dataset.focus='level-'+el.dataset.level
+  change(el,'agents',levelBody(el.dataset.level,el.value)).catch(error=>toast(error.message))
+})
+on('conn-default',(_,el)=>change(el,'default',{}))
 on('conn-check',(_,el)=>change(el,'check',{}))
-/** Signs in again from the connection's own page, or from a list elsewhere that names it. */
-on('conn-again',async id=>{
-  const c=id?(await api('connections/'+id)).connection:shown.connection
+function again(c){
   if(!c.fields?.length)return api(`connections/${c.id}/reconnect`,{values:{}}).then(data=>began(data,c.name))
   dialog('Sign in to '+c.name+' again',c.fields.map(f=>input(f,true)).join('')+footer('Connect'),{submit:async data=>{
     await began(await api(`connections/${c.id}/reconnect`,{values:values(data,c.fields)}),c.name)
     return false
   }})
-})
+}
+// From the connection's own page, or from a list elsewhere that names it.
+on('conn-again',async id=>again(id?(await api('connections/'+id)).connection:shown.connection))
+on('conn-reconnect',id=>again(connected.connections.find(c=>c.id===id)))
 on('conn-disconnect',()=>{
   const c=shown.connection
   confirmAction('Disconnect '+c.name+'?','Its keys and sign-in are deleted from this computer, running calls stop and agents lose its tools.','Disconnect',async()=>{

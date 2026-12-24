@@ -55,7 +55,8 @@ const posted = () => server.api.mock.calls.filter(([, body]) => body !== undefin
 
 function answer(path: string, body?: unknown) {
   if (path === "apps") return directory;
-  if (path === "connections" && body === undefined) return { connections, pending, onDeviceOnly: directory.onDeviceOnly };
+  if (path === "connections" && body === undefined)
+    return { connections, pending, onDeviceOnly: directory.onDeviceOnly, redirect: "http://127.0.0.1:47219/callback" };
   if (path === "connections") {
     connections = [connection];
     return { connection };
@@ -125,7 +126,7 @@ it("connects with a key, then shows the tools and which agents may use them", as
   expect(key).toHaveAttribute("type", "password");
   fireEvent.change(key, { target: { value: "secret-key" } });
   fireEvent.submit(key.closest("form")!);
-  await waitFor(() => expect(dialog().getByText("Which agents may use it")).toBeInTheDocument());
+  await waitFor(() => expect(dialog().getByText("How far each agent may go")).toBeInTheDocument());
   expect(posted()[0]).toEqual(["connections", { app: "Ledger", method: "key", values: { token: "secret-key" } }]);
 
   // A server's text is shown as text.
@@ -133,11 +134,11 @@ it("connects with a key, then shows the tools and which agents may use them", as
   expect(document.querySelector("#dialog img")).toBeNull();
   expect(dialog().getByText(/Always asks first · Changed since you looked/)).toBeInTheDocument();
 
-  const allow = dialog().getByRole("switch", { name: "Let Mercury use Ledger" });
-  expect(allow).toHaveAttribute("aria-checked", "false");
-  fireEvent.click(allow);
+  const level = dialog().getByRole("combobox", { name: "Mercury" });
+  expect(level).toHaveValue("");
+  fireEvent.change(level, { target: { value: "read" } });
   await waitFor(() => expect(posted().at(-1)).toEqual(
-    ["connections/c1/agents", { workspace: "studio", agent: "a1", allowed: true }]));
+    ["connections/c1/agents", { workspace: "studio", agent: "a1", level: "read" }]));
   await waitFor(() => expect(dialog().getByRole("switch", { name: "look" })).toBeEnabled());
   fireEvent.click(dialog().getByRole("switch", { name: "look" }));
   await waitFor(() => expect(posted().at(-1)).toEqual(["connections/c1/tools", { name: "ledger__look", on: false }]));
@@ -237,4 +238,60 @@ it("names the page that holds the On-device only switch, and forgets unsaved not
   window.dispatchEvent(new Event("workspace-changing"));
   s.closed = false;
   expect(localStorage.getItem("mercury.noteDraft/x")).toBeNull();
+});
+
+it("shows the level of each agent and takes it away with Not allowed", async () => {
+  connections = [connection];
+  server.api.mockImplementation(async (path: string, body?: unknown) =>
+    path === "connections/c1" ? { ...detail(), agents: ["a1"], levels: { a1: "send" } } : structuredClone(answer(path, body)));
+  await opened();
+  fireEvent.click(screen.getByRole("button", { name: "Ledger: Connected" }));
+  const level = await waitFor(() => dialog().getByRole("combobox", { name: "Mercury" }));
+  expect(level).toHaveValue("send");
+  expect(within(level).getAllByRole("option").map((o) => o.textContent)).toEqual(
+    ["Not allowed", "Read", "Create and change", "Send", "Everything, asking before each change", "Everything"]);
+  fireEvent.change(level, { target: { value: "" } });
+  await waitFor(() => expect(posted().at(-1)).toEqual(
+    ["connections/c1/agents", { workspace: "studio", agent: "a1", allowed: false }]));
+});
+
+it("puts broken connections first with Reconnect, and offers reading to a send-only one", async () => {
+  const fine = { ...connection, id: "c2", name: "Mailer", app: "Mailer", sendOnly: true, fields: [] };
+  const broken = { ...connection, status: "needs_sign_in", error: "Sign in again.", fields: [] };
+  connections = [fine, broken] as (typeof connection)[];
+  await opened();
+  const names = screen.getAllByRole("button", { name: /^(Mailer|Ledger):/ }).map((b) => b.getAttribute("aria-label"));
+  expect(names[0]).toMatch(/^Ledger:/);
+  expect(screen.getByText(/Can only send/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Add reading to Mailer" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Reconnect Mailer" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Reconnect Ledger" }));
+  await waitFor(() => expect(posted()).toContainEqual(["connections/c1/reconnect", { values: {} }]));
+});
+
+it("says which account is the default and lets another one take over", async () => {
+  connections = [{ ...connection, accounts: 2, isDefault: false } as typeof connection];
+  server.api.mockImplementation(async (path: string, body?: unknown) =>
+    path.startsWith("connections/c1") ? { ...detail(), connection: connections[0] } : structuredClone(answer(path, body)));
+  await opened();
+  fireEvent.click(screen.getByRole("button", { name: "Ledger: Connected" }));
+  fireEvent.click(await waitFor(() => dialog().getByRole("button", { name: "Use this one by default" })));
+  await waitFor(() => expect(posted()).toContainEqual(["connections/c1/default", {}]));
+});
+
+it("takes a header name and a client ID for an own server", async () => {
+  await opened();
+  fireEvent.click(screen.getByRole("button", { name: "Add server" }));
+  await waitFor(() => dialog().getByLabelText("Header for the token (optional)"));
+  // What the server's team has to register, before anyone signs in with their client ID.
+  expect(dialog().getByText("http://127.0.0.1:47219/callback")).toBeTruthy();
+  const fill = (label: string, value: string) => fireEvent.change(dialog().getByLabelText(label), { target: { value } });
+  fill("Name", "Mine");
+  fill("Server address", "https://mine.example/mcp");
+  fill("Token (optional)", "k");
+  fill("Header for the token (optional)", "X-API-Key");
+  fill("OAuth client ID (optional)", "abc");
+  fireEvent.submit(dialog().getByLabelText("Name").closest("form")!);
+  await waitFor(() => expect(posted()).toContainEqual(
+    ["connections/server", { name: "Mine", url: "https://mine.example/mcp", token: "k", header: "X-API-Key", clientId: "abc" }]));
 });

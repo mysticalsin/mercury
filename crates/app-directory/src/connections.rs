@@ -257,6 +257,20 @@ impl Apps {
         Ok(self.record(owner, id)?.connection)
     }
 
+    /// The vendor allowed sending and nothing that reads, although Mercury asks for both.
+    pub fn send_only(&self, connection: &Connection) -> bool {
+        let Ok(Method { auth: Auth::Oauth { scopes, .. }, .. }) = self.method(connection) else {
+            return false;
+        };
+        // These say who the person is, and read none of their things.
+        const WHO: [&str; 5] = ["openid", "profile", "email", "offline_access", "User.Read"];
+        let reads = |scope: &&String| !WHO.contains(&scope.as_str()) && !scope.to_ascii_lowercase().contains("send");
+        let granted = &connection.scopes;
+        granted.iter().any(|s| s.to_ascii_lowercase().contains("send"))
+            && !granted.iter().any(|s| reads(&s))
+            && scopes.iter().any(|s| reads(&s))
+    }
+
     /// Connects an app from the directory. A key is proven before it is stored.
     pub async fn connect(
         self: &Arc<Self>,
@@ -291,23 +305,54 @@ impl Apps {
         address: &str,
         token: Option<&str>,
     ) -> Result<Started> {
+        self.add_server_with(owner, name, address, token, None, None).await
+    }
+
+    /// [`Apps::add_server`] for a server that takes its key under `header`, or that signs in with
+    /// a client ID its team issued.
+    pub async fn add_server_with(
+        self: &Arc<Self>,
+        owner: &str,
+        name: &str,
+        address: &str,
+        token: Option<&str>,
+        header: Option<&str>,
+        client_id: Option<&str>,
+    ) -> Result<Started> {
         let name = named(name)?;
+        let header = header.map(str::trim).filter(|h| !h.is_empty()).map(key_header).transpose()?;
+        let client_id = client_id.map(str::trim).filter(|c| !c.is_empty());
+        let token = token.map(str::trim).filter(|t| !t.is_empty());
+        if token.is_some() && client_id.is_some() {
+            return invalid("Give a key or a client ID, not both.");
+        }
+        if header.is_some() && token.is_none() {
+            return invalid("Enter the key that goes under this header.");
+        }
         let url = parse(address.trim())?;
         let shown = shown(&url);
         let sealed = shown != url.as_str();
         let whole = sealed.then(|| ("address".to_string(), url.to_string()));
         let mut values = Values::from_iter(whole.clone());
-        let auth = match token.map(str::trim).filter(|t| !t.is_empty()) {
+        let auth = match token {
             Some(token) => {
                 values.insert("token".into(), token.into());
+                // A header the person named carries the key as it is.
+                let (name, template) = match header {
+                    Some(name) => (name, "{token}"),
+                    None => ("Authorization".to_string(), "Bearer {token}"),
+                };
                 Auth::Key {
-                    headers: BTreeMap::from([(
-                        "Authorization".to_string(),
-                        "Bearer {token}".to_string(),
-                    )]),
+                    headers: BTreeMap::from([(name, template.to_string())]),
                 }
             }
-            None => Auth::None,
+            None => match client_id {
+                Some(id) => {
+                    values.insert("client_id".into(), id.into());
+                    own_client()
+                }
+                None => Auth::None,
+            },
         };
         let draft = |auth: Auth, values: Values| Draft {
             id: None,
@@ -932,6 +977,8 @@ impl Apps {
             &self.method(&self.record(owner, id)?.connection)?,
             verb,
             path,
+            &Values::new(),
+            None,
         ))
     }
 
@@ -1009,21 +1056,15 @@ impl Apps {
         input: &Value,
     ) -> Result<ToolReply> {
         let path = input["path"].as_str().unwrap_or_default();
-        let given = input["method"].as_str().unwrap_or("GET");
+        let form = matches!(method.auth, Auth::Form { .. });
+        let given = input["method"].as_str().unwrap_or(if form { "POST" } else { "GET" });
         let granted = match tool.strip_prefix(&connection.handle) {
             Some("_read") => Risk::Read,
             Some("_write") => Risk::Write,
             Some("_change") => Risk::High,
             _ => return invalid(format!("{} has no tool named {tool}.", connection.name)),
         };
-        // The approval was given for this class of call, so nothing stronger may pass.
-        if risk(method, given, path) > granted {
-            return refuse(format!(
-                "{given} {path} changes something in {}. Use {}_change for it.",
-                connection.name, connection.handle
-            ));
-        }
-        let query = input["query"]
+        let query: Values = input["query"]
             .as_object()
             .into_iter()
             .flatten()
@@ -1035,6 +1076,13 @@ impl Apps {
             })
             .collect();
         let body = input.get("body").filter(|b| !b.is_null()).cloned();
+        // The approval was given for this class of call, so nothing stronger may pass.
+        if risk(method, given, path, &query, body.as_ref()) > granted {
+            return refuse(format!(
+                "{given} {path} changes something in {}. Use {}_change for it.",
+                connection.name, connection.handle
+            ));
+        }
         let answer = self
             .request(&connection.owner, &connection.id, given, path, &query, body)
             .await?;
@@ -1742,6 +1790,24 @@ fn browser() -> Auth {
     }
 }
 
+/// The same, with a client the server's team issued.
+fn own_client() -> Auth {
+    let mut auth = browser();
+    if let Auth::Oauth { own_client, .. } = &mut auth {
+        *own_client = true;
+    }
+    auth
+}
+
+/// A header a key may travel in. The ones the protocol sets itself are not for a key.
+fn key_header(name: &str) -> Result<String> {
+    const OURS: [&str; 6] = ["host", "content-length", "content-type", "accept", "connection", "transfer-encoding"];
+    match reqwest::header::HeaderName::try_from(name) {
+        Ok(found) if !OURS.contains(&found.as_str()) && !found.as_str().starts_with("mcp-") => Ok(name.to_string()),
+        _ => invalid(format!("{name} can’t carry a key. Enter a header such as X-API-Key.")),
+    }
+}
+
 /// Entry for a server the person added.
 pub(crate) fn custom(url: &str, auth: Auth, sealed: bool) -> Method {
     let secret = |id: &str, label: &str| Field {
@@ -1755,6 +1821,9 @@ pub(crate) fn custom(url: &str, auth: Auth, sealed: bool) -> Method {
     let mut fields = Vec::new();
     if matches!(auth, Auth::Key { .. }) {
         fields.push(secret("token", "Token"));
+    }
+    if matches!(auth, Auth::Oauth { own_client: true, .. }) {
+        fields.push(secret("client_id", "Client ID"));
     }
     if sealed {
         fields.push(secret("address", "Address"));

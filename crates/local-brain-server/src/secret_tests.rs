@@ -213,8 +213,8 @@ async fn a_token_in_the_address_is_not_written_down_or_listed() {
     for text in [added.to_string(), listed.to_string(), fs::read_to_string(&file).unwrap()] {
         assert!(!text.contains("query-token"), "{text}");
     }
-    let path = format!("/api/custom-mcp/{}/invoke", added["server"]["id"].as_str().unwrap());
-    mercury.post(&path, json!({ "tool": "first" })).await;
+    let root = mercury.state.current_vault().root().to_path_buf();
+    invoke_custom_mcp_tool(&root, added["server"]["id"].as_str().unwrap(), "first", json!({})).await.unwrap();
     assert!(own.got("key=query-token"));
 
     // An entry of an earlier version is sealed the next time it is listed.
@@ -222,7 +222,7 @@ async fn a_token_in_the_address_is_not_written_down_or_listed() {
     fs::write(&file, old.to_string()).unwrap();
     let listed = mercury.ask(Method::GET, "/api/custom-mcp", Value::Null).await.1;
     assert!(!listed.to_string().contains("query-token") && !fs::read_to_string(&file).unwrap().contains("query-token"));
-    mercury.post("/api/custom-mcp/mcp_old/invoke", json!({ "tool": "first" })).await;
+    invoke_custom_mcp_tool(&root, "mcp_old", "first", json!({})).await.unwrap();
 }
 
 #[tokio::test]

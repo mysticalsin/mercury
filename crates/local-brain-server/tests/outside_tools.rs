@@ -2,12 +2,16 @@
 
 use std::sync::Arc;
 
+use crew_core::apps::Hub;
 use crew_core::{Config, Store, actions, workspaces};
 use local_brain_server::{AppState, build_router};
 use reqwest::{Client, Method, Response};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use workspace_core::WorkspaceVault;
+
+#[path = "../../app-directory/tests/common/mod.rs"]
+mod vendor;
 
 const OWNER: &str = "owner@example.invalid";
 
@@ -24,7 +28,9 @@ impl Mac {
     async fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let vault = WorkspaceVault::open_or_init(dir.path().join("vault"), "Test").unwrap();
-        let store = Store::open(dir.path().join("workspace.sqlite"), Arc::new(Config::default())).unwrap();
+        let config = Config::default();
+        config.apps.set(Hub::open(app_directory::Settings::new(dir.path(), || false)).unwrap()).unwrap();
+        let store = Store::open(dir.path().join("workspace.sqlite"), Arc::new(config)).unwrap();
         let wid = store
             .write(|db| {
                 db.execute("INSERT INTO accounts(address,name) VALUES(?,'Olive')", [OWNER])?;
@@ -174,4 +180,26 @@ async fn the_program_on_standard_streams_reads_the_brain_and_writes_nothing() {
     assert_eq!(rows[1]["result"]["structuredContent"]["matches"][0]["title"], "Alpha", "{out}");
     let refused = rows[2]["result"].to_string();
     assert!(refused.contains("can only be read") && !refused.contains("Settings > Connections"), "the reason is the connection, not the key: {refused}");
+}
+
+#[tokio::test]
+async fn a_server_added_under_mind_moves_into_the_one_list_and_no_agent_has_it_yet() {
+    let mac = Mac::start().await;
+    let server = vendor::Vendor::start(vendor::Era::Modern).await;
+    server.mock().open = true;
+    let address = format!("{}/mcp", server.base);
+    let add = |name: &str| mac.window(Method::POST, "/api/custom-mcp", json!({"name": name, "url": address}));
+    let listed = || mac.window(Method::GET, "/api/custom-mcp", Value::Null);
+    let old = add("Wiki").await.1["server"]["id"].as_str().unwrap().to_string();
+    let (status, moved) = mac.window(Method::POST, &format!("/api/custom-mcp/{old}/move"), json!({})).await;
+    assert_eq!(status, 200, "{moved}");
+    assert_eq!((moved["connection"]["name"].as_str(), moved["connection"]["agents"].as_u64()), (Some("Wiki"), Some(0)));
+    assert_eq!(listed().await.1["servers"], json!([]));
+
+    // One that now wants a sign-in is not dropped before the sign-in is done.
+    let waiting = add("Desk").await.1["server"]["id"].as_str().unwrap().to_string();
+    server.mock().open = false;
+    let (_, started) = mac.window(Method::POST, &format!("/api/custom-mcp/{waiting}/move"), json!({})).await;
+    assert!(started["signIn"]["url"].is_string(), "{started}");
+    assert_eq!(listed().await.1["servers"].as_array().unwrap().len(), 1);
 }

@@ -99,6 +99,14 @@ Shared rooms and shared agents never exceed "Ask me first". An approval runs exa
 file changes and app sends wait 5 seconds with Undo. Text from websites, messages, files and tools is
 checked for instructions before a model sees it. That check can miss things, so read what you approve.
 
+In a connected app or an own server, each agent also has a level for that connection: Read, Create and change,
+Send, or Everything, with or without a yes for every change. It is checked when tools are offered and again when
+one is called. It only narrows the table above. Deleting and paying always ask. A key or OAuth client ID for an
+own server is kept in the Keychain. A change of level or of default account is written to the record of actions.
+An own server's "read only" mark is not believed: such a tool needs Create and change at least, so there is no
+Read level there. Mercury's own request tools for a directory app stay reviewed when an update only rewords them
+with the same risk and input.
+
 ## Sending a mail card
 
 A mail an agent writes with `write_email` sends nothing by itself. It is sent only by the person's press on its card,

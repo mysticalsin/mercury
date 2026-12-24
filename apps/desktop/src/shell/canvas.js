@@ -2,16 +2,20 @@ import {ticket,attention} from './attention.js'
 import {todayTimeline} from './timeline.js'
 import {s,all,runs,waiting,get,draw,preference,active,deferred} from './state.js'
 import {dayKey,local} from './time.js'
+import {api} from './api.js'
 import {health} from './websites.js'
 import {scheduleState} from './schedules.js'
 import {working,frame} from './shell.js'
 import {face,icon} from './icons.js'
 import {askWidget} from './canvas-ask.js'
-import {$,on,guard,h,button,ib,row,empty,menu,dialog,disabled} from './ui.js'
+import {$,on,guard,h,button,ib,row,empty,menu,dialog,disabled,relative} from './ui.js'
 
 const defaults=[
-  ['Needs you',5,2],['Working now',4,2],['Handled',3,1],['Site health',3,1],['Today',12,1],['Schedules',5,1],['Brain',7,1],['Ask',12,1]
+  ['Needs you',5,2],['Working now',4,2],['Handled',3,1],['Site health',3,1],['Today',12,1],['Schedules',5,1],['Brain',7,1],
+  ['Ask',12,1],['Sources',4,2],['New files',4,2],['Record',4,2]
 ].map(([name,width,height])=>({name,width,height}))
+/** What a new Canvas starts with. The others are added by the person. */
+const starting=defaults.slice(0,8)
 const layout=()=>s.ws.member.layout
 const editing=()=>!!s.filters.customize
 const currentDay=ms=>dayKey(ms)===dayKey()
@@ -54,6 +58,42 @@ function brain(){
       `<div class="tickets">${known.reverse().map(item=>row('Brain',item.title,'knowledge',item.id)).join('')}</div>`:
       empty('Brain','Nothing saved yet','Add files and notes to the Brain.')}`
 }
+const list=(name,rows,glyph,label,body,extra='')=>title(name,extra)+
+  (rows?`<div class="tickets" data-scroll="tickets-${name}">${rows}</div>`:empty(glyph,label,body))
+function sources(){
+  const rows=all('source').slice(-8).reverse().map(src=>button(
+    `<span class="fill"><strong>${h(src.title)}</strong><small>${h(src.type)} · ${src.enabled?'Enabled':'Disabled'}</small></span>`,
+    'source',src.id,'ticket')).join('')
+  return list('Sources',rows,'BookOpen','No sources yet','Pages, files and notes you give the Brain show here.',
+    button('Open','go','brain','quiet'))
+}
+function newFiles(){
+  const rows=all('artifact').sort((a,b)=>b.updated-a.updated).slice(0,8).map(f=>button(
+    `<span class="fill"><strong>${h(f.name)}</strong><small>${h(f.type)} · ${relative(f.updated)}</small></span>`,
+    'preview',f.id,'ticket')).join('')
+  return list('New files',rows,'File','No files yet','Files you add and files agents make show here.',
+    button('Open','go','artifacts','quiet'))
+}
+// The record lives on the server, so it is read when the widget is first drawn and then each minute.
+let recorded=null, reading=false, stale=false
+function readRecord(){
+  if(reading)return
+  reading=true
+  api('actions?limit=8').then(page=>{recorded=page.entries},()=>{recorded=false}).finally(()=>{reading=false;draw()})
+}
+function record(){
+  // The rows on screen stay while newer ones are read.
+  if(recorded===null||stale){
+    stale=false
+    readRecord()
+  }
+  const rows=(recorded||[]).map(entry=>`<div class="line"><span class="fill">${h(entry.kind)}
+    <small>${h([entry.destination,entry.agent,entry.outcome].filter(Boolean).join(' · '))}</small></span>
+    <small>${relative(entry.at)}</small></div>`).join('')
+  const nothing=recorded===false?['The record could not be read','Open it in Settings to try again.']:
+    recorded?['Nothing recorded yet','What was approved, sent and changed shows here.']:['Reading the record…','']
+  return list('Record',rows,'ListChecks',...nothing,button('Show record','action-record','','quiet'))
+}
 function widgetContent(name){
   switch(name) {
     case 'Needs you':return attention(title)
@@ -64,6 +104,9 @@ function widgetContent(name){
     case 'Schedules':return schedules()
     case 'Brain':return brain()
     case 'Ask':return askWidget(title)
+    case 'Sources':return sources()
+    case 'New files':return newFiles()
+    case 'Record':return record()
   }
 }
 function widget(w,index){
@@ -113,7 +156,7 @@ async function saveLayout(next,undo=false){
   try {await preference('member',{layout:next})}
   catch(err){if(!undo)queue.pop();throw err}
 }
-on('layout-reset',()=>saveLayout(defaults))
+on('layout-reset',()=>saveLayout(starting))
 on('layout-undo',()=>saveLayout(s.filters.undo.pop(),true))
 on('widget-add',name=>saveLayout([...layout(),defaults.find(w=>w.name===name)]))
 function move(index,to){
@@ -153,5 +196,8 @@ document.addEventListener('drop',e=>{
   }
 })
 setInterval(()=>{
-  if(s.page==='canvas' && s.ws && !editing() && !$('#dialog[open]'))draw()
+  if(s.page==='canvas' && s.ws && !document.hidden && !editing() && !$('#dialog[open]')){
+    stale=true
+    draw()
+  }
 },60000)

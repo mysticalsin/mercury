@@ -69,6 +69,7 @@ function answer(path: string, body?: any): unknown {
     return path === "w/studio/action/team.hire" ? { room: { id: "r1" } } : {};
   }
   if (path === "catalog") return catalog;
+  if (path === "actions?limit=8") return { entries: [{ kind: "send", destination: "ledger.example", agent: "Mercury", outcome: "done", at: now() - 90_000 }] };
   if (path === "models") return { status: "ready", enabled: true, available: [], missing: [], models: ["Local tools"] };
   if (path === "session") return fixture.session;
   if (path === "apps") return { apps: directory.apps.map((a) => ({ ...a, methods: [] })), onDeviceOnly: false };
@@ -80,6 +81,7 @@ function answer(path: string, body?: any): unknown {
 }
 
 let refresh: (session?: boolean) => Promise<void>;
+const minutely: (() => void)[] = [];
 const q = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const main = () => within(q("#app"));
 const dialog = () => within(q("#dialog"));
@@ -115,7 +117,10 @@ beforeAll(async () => {
   });
   // No polling: each test loads what it set up.
   const every = globalThis.setInterval;
-  vi.stubGlobal("setInterval", (run: () => void, ms: number) => (ms === 380 ? 0 : every(run, ms)));
+  vi.stubGlobal("setInterval", (run: () => void, ms: number) => {
+    if (ms === 60_000) minutely.push(run);
+    return ms === 380 ? 0 : every(run, ms);
+  });
   location.hash = "#canvas";
   await import("../shell/main.js");
   refresh = (await import("../shell/state.js")).refresh as never;
@@ -212,6 +217,27 @@ it("adds, removes, moves, resizes and restores widgets and saves the layout for 
   await settle(() => expect(saved().values.layout[1].height).toBe(2));
   await press("Reset layout");
   await settle(() => expect(names()).toEqual([...start, "Ask"]));
+  await press(/Done/);
+});
+
+it("adds widgets for sources, newest files and the record of actions", async () => {
+  await go("canvas", [source("src"), file("report", "Documents"), file("older", "Documents", { updated: now() - 9000 })]);
+  expect(widget("Sources")).toBeNull();
+  await press(/Customize/);
+  for (const name of ["Sources", "New files", "Record"]) {
+    await press(name, within(q(".customize")));
+    await waitFor(() => expect(widget(name)).not.toBeNull());
+  }
+  expect(widget("Sources")).toHaveTextContent("src source");
+  expect([...widget("New files")!.querySelectorAll(".ticket strong")].map(text)).toEqual(["report", "older"]);
+  await waitFor(() => expect(widget("Record")).toHaveTextContent("ledger.example · Mercury · done"));
+  await press(/Done/);
+  // Read again each minute, with the rows left on screen meanwhile.
+  minutely.forEach((run) => run());
+  expect(widget("Record")).toHaveTextContent("ledger.example · Mercury · done");
+  await press(/Customize/);
+  await press("Reset layout");
+  await waitFor(() => expect(widget("Record")).toBeNull());
   await press(/Done/);
 });
 

@@ -725,6 +725,53 @@ pub fn save_account_items(vault: &WorkspaceVault, id: &str, name: &str, items: V
     Ok(report)
 }
 
+/// A copy kept in the vault, as a list may show it. Locked notes are never among them.
+#[derive(Debug, Clone, Serialize)]
+pub struct KeptCopy {
+    pub id: String,
+    pub title: String,
+    pub updated: String,
+}
+
+/// How many copies of each source are in the vault, locked ones counted too.
+pub fn source_copy_counts(vault: &WorkspaceVault) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for source in vault.load_notes().into_iter().filter_map(|note| note.source_app) {
+        *counts.entry(source).or_default() += 1;
+    }
+    counts
+}
+
+/// The copies of one source that may be listed, newest first.
+pub fn source_copies(vault: &WorkspaceVault, id: &str) -> Vec<KeptCopy> {
+    let mut copies: Vec<KeptCopy> = vault
+        .load_notes()
+        .into_iter()
+        .filter(|note| !note.locked && note.source_app.as_deref() == Some(id))
+        .map(|note| KeptCopy { id: note.id, title: note.title, updated: note.updated })
+        .collect();
+    copies.sort_by(|a, b| b.updated.cmp(&a.updated));
+    copies
+}
+
+/// Moves the chosen copies of one source to the trash. Anything else named is left alone.
+pub fn trash_source_copies(vault: &WorkspaceVault, id: &str, chosen: &[String], by: &str) -> Result<usize> {
+    let _alone = alone(vault)?;
+    let mut removed = 0;
+    for copy in source_copies(vault, id).iter().filter(|copy| chosen.contains(&copy.id)) {
+        removed += usize::from(vault.trash_note(&copy.id, by)?);
+    }
+    Ok(removed)
+}
+
+/// The copy of one item of an account, if there is one: whether it is locked, and its title when
+/// it is not.
+pub fn account_copy(vault: &WorkspaceVault, id: &str, reference: &str) -> Option<(bool, String)> {
+    let copies = copies_of(vault, id);
+    let note = copy_of(&copies, reference)?;
+    Some((note.locked, if note.locked { String::new() } else { note.title.clone() }))
+}
+
 /// Forgets an account and moves its copies to the trash.
 pub fn remove_account_items(vault: &WorkspaceVault, id: &str, name: &str) -> Result<usize> {
     let mut removed = 0;

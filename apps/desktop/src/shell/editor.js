@@ -1,6 +1,7 @@
 import {api,download} from './api.js'
 import {can} from '../native.ts'
 import {briefingFields,readBriefing,levels} from './briefing.js'
+import {agentConnections,editLevels,saveLevels} from './levels.js'
 import {clean} from './import-reader.js'
 import {s,all,action,get,mine,agents,navigate,mainThread,path} from './state.js'
 import {findSchedule} from './schedule-language.js'
@@ -112,7 +113,7 @@ function privateOnly(form) {
 }
 export function editor(spec={},template='',schedule) {
   const edit=!!spec.id
-  dialog(edit?'Edit '+spec.name:'Hire an agent',agentForm(spec,edit,schedule),{
+  const box=dialog(edit?'Edit '+spec.name:'Hire an agent',agentForm(spec,edit,schedule),{
     width:576,cls:'side-sheet',init:privateOnly,
     submit:async(values,form)=>{
       values.tools=new FormData(form).getAll('tools')
@@ -121,7 +122,11 @@ export function editor(spec={},template='',schedule) {
       if(!spec.lead)readBriefing(values,form,spec)
       const a=edit?await action('agent.change',{...rev(spec),changes:values}):
         await action('agent.hire',{...values,template})
-      if(edit) return toast('Agent updated')
+      if(edit){
+        // The agent is saved by now, so a level that fails is said rather than keeping the sheet open.
+        try{await saveLevels(form)}catch(error){return toast('Agent updated, but not how far it may go: '+error.message)}
+        return toast('Agent updated')
+      }
       if(!review||window.mercuryCompanion) return navigate('agents/'+a.id)
       // The route change closes dialogs, so the review opens after it.
       await new Promise(resolve=>{
@@ -131,6 +136,7 @@ export function editor(spec={},template='',schedule) {
       scheduleEditor({thread:mainThread(a.id).id,prompt:review.task,name:review.task.slice(0,80),parsed:review.settings})
     }
   })
+  if(edit&&!spec.lead)editLevels(box,spec)
 }
 on('agent-edit',id=>editor(get(id)))
 on('agent-template',key=>{
@@ -140,17 +146,20 @@ on('agent-template',key=>{
 on('agent-details',id=>{
   const a=get(id)
   const imported=all('agentImport').find(item=>item.roles.some(role=>role.agent===a.id))
-  dialog('How '+a.name+' works',`<div class="line"><div class="flex">${face(a,38)}<div><h3>${h(a.name)}</h3><small>${h(a.title)}</small></div></div>
+  const box=dialog('How '+a.name+' works',`<div class="line"><div class="flex">${face(a,38)}<div><h3>${h(a.name)}</h3><small>${h(a.title)}</small></div></div>
     ${mine(a)&&!a.archived?button('Edit','agent-edit',a.id,'btn'):''}</div>
     <p>${h(a.purpose)}</p>
     ${[['Instructions',a.instructions],['Rules',a.rules],
       ['Stops and asks before',(a.stops||[]).filter(stop=>stop.on).map(stop=>stop.text).join('\n')],
       ['Apps',(a.apps||[]).map(use=>use.name+' · '+(levels.find(([key])=>key===use.access)?.[1]||use.access)).join('\n')],
-      ['Reads first',(a.references||[]).map(id=>get(id)?.name||'A removed or private page').join('\n')],['Tools',a.tools.map(t=>t==='Computer'?'Change files on this Mac':t==='Mac'?'Use other apps on this Mac':t).join(', ')],['Model',a.model],['Reports to',a.reports],['Owner',a.owner],['Sharing',a.scope==='workspace'?'Workspace':'Just me']].filter(([,v])=>v).map(([label,v])=>`<div><small>${label}</small><p class="prewrap">${h(v)}</p></div>`).join('')}
+      ['Reads first',(a.references||[]).map(id=>get(id)?.name||'A removed or private page').join('\n')],['Tools',a.tools.map(t=>t==='Computer'?'Change files on this Mac':t==='Mac'?'Use other apps on this Mac':t).join(', ')],['Model',a.model],['Reports to',a.reports],['Owner',a.owner],['Sharing',a.scope==='workspace'?'Workspace':'Just me']].filter(([,v])=>v).map(([label,v])=>`<div><small>${label}</small><p class="prewrap"${label==='Apps'?' data-agent-apps':''}>${h(v)}</p></div>`).join('')}
+    ${mine(a)?'<div class="stack" data-agent-connections></div>':''}
     ${mine(a)&&!a.lead?button('Share a copy','agent-share',a.id,'btn'):''}
     ${imported?button('Import summary','import-summary',imported.id,'btn'):''}
     ${mine(a)?button('History','history',a.id,'btn'):''}
     ${!a.lead&&mine(a)?button(a.archived?'Restore':'Archive…','archive',a.id,'quiet'):''}`,{form:false,cls:'side-sheet',width:480})
+  if(mine(a))agentConnections(box?.querySelector('[data-agent-connections]'),a,box?.querySelector('[data-agent-apps]'),
+    access=>levels.find(([key])=>key===access)?.[1]||access)
 })
 on('archive',id=>{
   const a=get(id)

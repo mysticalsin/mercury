@@ -753,6 +753,7 @@
           "auth": {"type": "form", "field": "requestJobDescription", "credentials": {"partnerUserID": "{user}", "partnerUserSecret": "{secret}"}},
           "fields": [{"id": "user", "label": "Partner user ID", "kind": "secret"}, {"id": "secret", "label": "Partner user secret", "kind": "secret"}],
           "probe": {"body": {"type": "get", "inputSettings": {"type": "policyList"}}, "expect": {"/responseCode": 200}},
+          "reads": ["get policyList", "get policy", "get domainCardList"],
           "get": "https://www.expensify.com/tools/integrations/",
           "docs": "https://integrations.expensify.com/Integration-Server/doc/"
         }
@@ -905,6 +906,18 @@
       "name": "Recharge",
       "category": "Finance & commerce",
       "methods": [
+        {
+          "id": "token",
+          "label": "API token",
+          "kind": "api",
+          "url": "https://api.rechargeapps.com",
+          "auth": {"type": "key", "headers": {"X-Recharge-Access-Token": "{token}"}},
+          "fields": [{"id": "token", "label": "API token", "kind": "secret"}],
+          "probe": {"path": "/token_information"},
+          "writes": ["POST /customers", "PUT /customers/*"],
+          "get": "https://developer.rechargepayments.com/2021-11/authentication",
+          "docs": "https://developer.rechargepayments.com/2021-11/token_information"
+        },
         {
           "id": "sign-in",
           "label": "Sign in",
@@ -1357,6 +1370,21 @@
           "url": "https://mcp.grafana.com/mcp",
           "auth": {"type": "oauth"},
           "docs": "https://grafana.com/docs/grafana-cloud/ai-tools/mcp-servers/cloud-mcp/"
+        },
+        {
+          "id": "token",
+          "label": "Address and service account token",
+          "kind": "api",
+          "url": "{site}",
+          "auth": {"type": "key", "headers": {"Authorization": "Bearer {token}"}},
+          "fields": [
+            {"id": "site", "label": "Grafana address", "kind": "site", "hint": "Such as https://grafana.example.com"},
+            {"id": "token", "label": "Service account token", "kind": "secret"}
+          ],
+          "probe": {"path": "/api/org", "account": "/name"},
+          "writes": ["POST /api/annotations"],
+          "get": "https://grafana.com/docs/grafana/latest/developers/http_api/org/",
+          "docs": "https://grafana.com/docs/grafana/latest/developers/http_api/annotations/"
         }
       ]
     },
@@ -1428,7 +1456,8 @@
             "GET /getMyName",
             "GET /getMyDescription",
             "GET /getWebhookInfo",
-            "GET /getFile"
+            "GET /getFile",
+            "GET /getUpdates?limit,timeout"
           ],
           "get": "https://core.telegram.org/bots/features#botfather",
           "docs": "https://core.telegram.org/bots/api"

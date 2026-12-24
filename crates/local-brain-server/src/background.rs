@@ -10,7 +10,7 @@ use chrono::{DateTime, Local, Utc};
 use workspace_core::{list_connectors, sync_connector};
 
 use crate::AppState;
-use crate::cloud_sync::sync_oauth_provider;
+use crate::cloud_sync::{start_again_if_stalled, sync_oauth_provider};
 use crate::oauth::{OAuthProvider, list_oauth_providers};
 
 const TICK: Duration = Duration::from_secs(20);
@@ -88,7 +88,16 @@ pub(crate) async fn tick(app: &AppState, from: DateTime<Local>, to: DateTime<Loc
         })
         .await;
     let vault = app.current_vault();
-    for account in list_oauth_providers(vault.root(), &app.public_url, &app.pending_oauth) {
+    for mut account in list_oauth_providers(vault.root(), &app.public_url, &app.pending_oauth) {
+        // A first copy stuck for a day is tried again now, whatever it had to wait.
+        if account.connected
+            && account.last_sync_at.is_none()
+            && let Some(provider) = OAuthProvider::from_str_id(&account.id)
+            && start_again_if_stalled(&vault, provider, now)
+        {
+            tried(key(vault.root(), &account.id), true, now);
+            account.last_sync_at = None;
+        }
         let every = i64::from(account.sync_interval_mins);
         if account.connected
             && !account.paused
