@@ -364,9 +364,11 @@ fn notices(ctx: &Ctx, _: &[Entry]) -> Result<Vec<Entry>> {
         }
         let proposal = job.get("proposal");
         let hidden = agent_tools::Locks::new(ctx.config).hidden(&job.owner, &job.data).is_some();
-        // What the run wrote may quote what it read of its owner's: notes, files, mail, apps or a signed-in
-        // page. What would be sent is shown either way.
-        let private = hidden || browser_tools::private_material(&job) || job.has("sitesRead");
+        // The chat behind a card is its owner's: the request and what was made there are shown only to
+        // somebody who can open the run itself. Even then what the run wrote may quote what it read of its
+        // owner's: notes, files, mail, apps or a signed-in page. What would be sent is shown either way.
+        let private =
+            hidden || browser_tools::private_material(&job) || job.has("sitesRead") || !ctx.visible(&job)?;
         let mut pieces = Vec::new();
         if !private {
             let sql = "SELECT id FROM entries WHERE workspace=?1 AND kind='artifact' \
@@ -377,7 +379,9 @@ fn notices(ctx: &Ctx, _: &[Entry]) -> Result<Vec<Entry>> {
                 .query_map([&ctx.wid, &job.id], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             for piece in made {
-                if let Some(piece) = ctx.load(&piece)? {
+                if let Some(piece) = ctx.load(&piece)?
+                    && ctx.visible(&piece)?
+                {
                     pieces.push(json!({"name": piece.text("name"), "text": clip(piece.text("text"), 4000)}));
                 }
             }

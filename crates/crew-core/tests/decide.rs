@@ -120,7 +120,8 @@ fn the_card_goes_to_the_person_the_rule_names_and_says_why() {
     assert_eq!((refused.status, refused.message.as_str()), (403, "Ana decides this. You can still say No."));
     let [card] = &s.cards(OTHER)[..] else { panic!("one card for Ana") };
     assert_eq!(card["why"], "A rule says Ana decides refunds up to 500 EUR.");
-    assert_eq!((card["from"].as_str(), card["asked"].as_str()), (Some("Olle"), Some("Please do it")));
+    // Nothing of the private chat behind it.
+    assert_eq!((card["from"].as_str(), card["asked"].as_str()), (Some("Olle"), Some("")));
     assert_eq!(card["view"], json!([["amount", "40"], ["currency", "eur"]]));
     // It is in Ana's list and not in the owner's, and the owner sees who has it.
     assert_eq!(s.c.inbox(OTHER)["ids"], json!([card["id"]]));
@@ -279,13 +280,44 @@ fn a_call_that_is_two_kinds_of_thing_obeys_both_rules() {
 }
 
 #[test]
-fn the_card_keeps_back_what_the_run_read_of_its_owners() {
+fn a_card_from_a_private_chat_shows_nothing_of_the_chat() {
+    let s = shop();
+    s.rule(refunds_are_anas());
+    let call = Block::ToolUse {
+        id: crew_core::uid(),
+        name: "acme_desk__create_refund".into(),
+        input: json!({"amount": 40, "currency": "eur"}),
+    };
+    let words = Block::Text { text: "QSAID in the chat.".into() };
+    let turn = Turn { blocks: vec![words, call], stop: Stop::ToolUse, usage: Usage::default() };
+    s.c.script.replies.lock().unwrap().clear();
+    s.c.script.replies.lock().unwrap().push_back(Reply::Turn(turn));
+    let asked = s.c.settle(&s.c.send("QPROMPT: my private resignation letter"));
+    s.c.create("artifact", json!({"name": "QPIECE.docx", "text": "QBODY", "type": "Drafts", "size": 5,
+        "room": "", "agent": "", "uploaded": false, "maker": "", "job": asked.id}));
+    let [card] = &s.cards(OTHER)[..] else { panic!("one card") };
+    assert_eq!((card["asked"].as_str(), &card["pieces"]), (Some(""), &json!([])), "{card}");
+    for private in ["QPROMPT", "QSAID", "QPIECE", "QBODY"] {
+        assert!(!card.to_string().contains(private), "{private}: {card}");
+    }
+    // What would be done stays.
+    assert_eq!(card["view"], json!([["amount", "40"], ["currency", "eur"]]));
+}
+
+#[test]
+fn a_card_from_a_shared_room_keeps_back_what_the_run_read_of_its_owners() {
     let s = shop();
     s.rule(refunds_are_anas());
     let asked = s.refund(40);
-    s.c.create("artifact", json!({"name": "Reply.md", "text": "QUOTE from the file", "type": "Drafts", "size": 19,
-        "room": "", "agent": "", "uploaded": false, "maker": "", "job": asked.id}));
+    // As a run in a room that Ana is in is stored.
+    let (room, _) = s.c.room(&[&s.c.lead]);
+    let moved = "UPDATE entries SET scope='room', data=json_set(data,'$.room',?1) WHERE id=?2";
+    s.c.sql(moved, [&room.id, &asked.id]);
+    let piece = s.c.create("artifact", json!({"name": "Reply.md", "text": "QUOTE from the file", "type": "Drafts",
+        "size": 19, "room": room.id, "agent": "", "uploaded": false, "maker": "", "job": asked.id}));
+    s.c.sql("UPDATE entries SET scope='room' WHERE id=?", [&piece.id]);
     let [card] = &s.cards(OTHER)[..] else { panic!("one card") };
+    assert_eq!(card["asked"], "Please do it", "{card}");
     assert_eq!(card["pieces"][0]["text"], "QUOTE from the file");
     for (key, value) in [("readPrivate", "true"), ("attachments", r#"["a"]"#), ("evidence", r#"{"a":1}"#),
         ("citations", r#"[{"id":"a"}]"#), ("sitesRead", r#"["mail.example"]"#)]

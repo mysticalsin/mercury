@@ -683,10 +683,12 @@ fn visible_at(ctx: &Ctx, until: Option<i64>) -> Result<Vec<Claim>> {
          c.stated_on,c.state,c.by,c.owner,r.id,r.kind,r.name,r.key,c.confirmed_on FROM claims c LEFT JOIN records r \
          ON r.id=c.record WHERE c.state!='rejected' AND (c.workspace=?1 OR c.workspace='' AND c.owner=?2) \
          AND (c.by!='model' OR c.owner=?2) AND c.stated_on<=?3";
-    // Lines a source no longer holds, for a day when it still did.
+    // Lines a source no longer holds, for a day when it still did. Only whoever wrote them sees them: what
+    // was taken out, perhaps before sharing, stays out for everybody else. A colleague who had a model read
+    // a shared record has rows under their own name, so the reader must own the record too.
     let past = "SELECT 'past'||rowid,type,text,value,date,speaker,says,store,source,'',start,\"end\",stated_on,'kept',by,owner,\
-         record,kind,name,key,stated_on FROM claim_past WHERE (workspace=?1 OR workspace='' AND owner=?2) \
-         AND (by!='model' OR owner=?2) AND stated_on<=?3 AND until>?3";
+         record,kind,name,key,stated_on FROM claim_past WHERE (workspace=?1 OR workspace='') AND owner=?2 \
+         AND (store!='knowledge' OR source IN (SELECT id FROM entries WHERE owner=?2)) AND stated_on<=?3 AND until>?3";
     let sql = match until {
         Some(_) => format!("{now} UNION ALL {past} ORDER BY 13 DESC,11"),
         None => format!("{now} ORDER BY c.stated_on DESC,c.start"),

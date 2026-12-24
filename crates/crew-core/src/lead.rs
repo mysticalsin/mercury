@@ -1071,7 +1071,8 @@ fn looks(ctx: &Ctx, schedule: &Entry) -> String {
         return "No, every time runs".into();
     }
     let name = |id: &Value| {
-        let found = ctx.load(id.as_str().unwrap_or("")).ok().flatten();
+        // Only what the person may still open is named, whatever it was when it was chosen.
+        let found = ctx.find(id.as_str().unwrap_or(""));
         found.map_or("Unavailable".to_string(), |item| item.text("name").into())
     };
     let seen: Vec<String> = schedule
