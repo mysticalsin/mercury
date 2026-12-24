@@ -124,13 +124,15 @@ async fn upload(State(state): State<CrewState>, Path(wid): Path<String>, form: M
         })
         .await?;
     drop(reading);
+    // A document that was not read is kept, and the window says so at once.
+    let unread = details.unreadable.map(|why| why.sentence());
     let saved = state
         .edit(wid, move |ctx| {
             let audience =
                 Audience { scope: p.scope.name().into(), room: p.room.into_string(), agent: p.agent.into_string() };
             let file = library::store_upload(ctx, &audience, &name, &data, &details, Value::Null)?;
             if purpose != Purpose::Brain {
-                return Ok(json!({"id": file.id}));
+                return Ok(json!({"id": file.id, "unread": unread}));
             }
             let entry = brain::Add {
                 scope: audience.scope,
@@ -146,7 +148,7 @@ async fn upload(State(state): State<CrewState>, Path(wid): Path<String>, form: M
                 artifact: file.id.clone(),
                 ..brain::Add::default()
             };
-            Ok(json!({"id": file.id, "knowledge": brain::add(ctx, entry, None)?.id}))
+            Ok(json!({"id": file.id, "knowledge": brain::add(ctx, entry, None)?.id, "unread": unread}))
         })
         .await?;
     Ok(Json(saved))

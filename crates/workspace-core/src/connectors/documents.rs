@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -10,6 +9,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use super::{ConnectorError, Found, Result, Source, Text};
 use crate::files::{Problem, ReadError, Reader, Stamp, list};
 use crate::format::{fm_str, fm_str_list, safe_filename, split_frontmatter};
+use crate::reading::{Limits, Why};
 
 const MOST_BYTES: u64 = 25 * 1024 * 1024;
 const MOST_TEXT: usize = 2 * 1024 * 1024;
@@ -81,7 +81,7 @@ impl Source for Folders {
             ReadError::Skipped(reason) => ConnectorError::failed(reason),
         })?;
         let ending = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let raw = if ending == "pdf" { pdf_text(&bytes)? } else { decode(&bytes)? };
+        let raw = if ending == "pdf" { pdf_start(&bytes, u32::MAX, MOST_TEXT).map_err(|why| ConnectorError::failed(why.sentence()))? } else { decode(&bytes)? };
         let mut tags = vec![if self.obsidian { "obsidian".to_string() } else { ending.clone() }];
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let mut title = stem;
@@ -132,37 +132,10 @@ fn decode(bytes: &[u8]) -> Result<String> {
     text.filter(|t| !t.contains('\0')).ok_or_else(|| ConnectorError::failed("This file is not text."))
 }
 
-/// The text of a PDF. Scanned pages have none.
-pub fn pdf_text(bytes: &[u8]) -> Result<String> {
-    // The PDF reader panics on some damaged files.
-    let read = catch_unwind(AssertUnwindSafe(|| pdf_extract::extract_text_from_mem(bytes)));
-    match read {
-        Ok(Ok(text)) => Ok(text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n")),
-        _ => Err(ConnectorError::failed("The text of this PDF could not be read. It may be protected or damaged.")),
-    }
-}
-
-/// The text of the first `pages` pages of a PDF, a little over `limit` bytes at most.
-pub fn pdf_start(bytes: &[u8], pages: u32, limit: usize) -> Result<String> {
-    // The PDF reader panics on some damaged files.
-    let read = catch_unwind(AssertUnwindSafe(|| -> std::result::Result<String, pdf_extract::OutputError> {
-        let mut document = pdf_extract::Document::load_mem(bytes)?;
-        if document.is_encrypted() {
-            document.decrypt("")?;
-        }
-        let mut text = String::new();
-        for page in 1..=pages.min(document.get_pages().len() as u32) {
-            if text.len() > limit {
-                break;
-            }
-            pdf_extract::output_doc_page(&document, &mut pdf_extract::PlainTextOutput::new(&mut text), page)?;
-        }
-        Ok(text)
-    }));
-    match read {
-        Ok(Ok(text)) => Ok(text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n")),
-        _ => Err(ConnectorError::failed("The text of this PDF could not be read. It may be protected or damaged.")),
-    }
+/// The text of the first `pages` pages of a PDF, a little over `limit` bytes at most. Scanned pages
+/// have none. It is read in a second process: see [`crate::reading`].
+pub fn pdf_start(bytes: &[u8], pages: u32, limit: usize) -> std::result::Result<String, Why> {
+    crate::reading::pdf(bytes, pages, limit, Limits::default())
 }
 
 /// The text of an RTF document.

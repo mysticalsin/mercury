@@ -324,8 +324,14 @@ struct Attachment {
 async fn add_attachment(State(app): App, Path(id): Path<String>, Json(new): Json<Attachment>) -> Reply {
     let content = B64.decode(new.content_base64.trim()).map_err(|_| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, "The file did not arrive whole. Attach it again."))?;
     let mime = if new.mime.is_empty() { "application/octet-stream".into() } else { new.mime };
-    let (note, attachment) = app.work(move |v| Ok(v.add_note_attachment(&id, &new.filename, &mime, &content)?)).await?;
-    created(true, json!({ "ok": true, "note": note, "attachment": attachment }))
+    let (note, attachment, notice) = app
+        .work(move |v| {
+            let (note, attachment) = v.add_note_attachment(&id, &new.filename, &mime, &content)?;
+            // The file is kept as it came. What search cannot read in it is said now.
+            Ok((note, attachment, workspace_core::words::problem(&content, &new.filename)))
+        })
+        .await?;
+    created(true, json!({ "ok": true, "note": note, "attachment": attachment, "notice": notice }))
 }
 
 async fn attachment(app: AppState, id: String, name: String, passphrase: Option<String>) -> Reply {

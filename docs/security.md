@@ -141,6 +141,17 @@ the proof itself and is recorded. A Mac without a password, and the server run w
 usual confirmation cards, and Settings says so. This guards an unlocked, unattended screen. It does not guard
 against someone who can change the files on the Mac.
 
+## Reading files from outside
+
+A file can be built to stop the program that reads it. PDF, Word, Excel, PowerPoint, OpenDocument, Pages and ZIP
+files are therefore read by a second process of Mercury, which opens no window, folder, Keychain or connection of
+its own and runs as you. Words go in and out through its input and output. It is ended after 30 seconds, or when it
+needs more than 512 MB on a Mac or 256 MB on a server, and at most two run at once. If it cannot be started, the
+file counts as not readable. This bounds what a file can use. It is not a sandbox.
+
+Not read this way: pictures and scanned pages, which Apple's own readers look at, the Health app's export and
+Mercury's own exports and backups, which are read with limits on their size.
+
 ## Files an agent may change
 
 **Agents cannot run commands, scripts or `git` in this version.** No setting turns it on. Mercury has no command tool

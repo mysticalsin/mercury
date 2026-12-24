@@ -1,4 +1,5 @@
-//! Bounded local views of standard Office files. Links to other files are never followed.
+//! Bounded local views of standard Office files. Links to other files are never followed. A file is
+//! only ever parsed in the reading process: see `workspace_core::reading`.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -7,6 +8,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::{Value, json};
+use workspace_core::reading::{self, Why};
 use zip::ZipArchive;
 
 use crate::entry::clip;
@@ -19,6 +21,10 @@ const MAX_COLUMNS: usize = 64;
 const MAX_CELL: usize = 2_000;
 const MAX_CELLS: usize = 16_000;
 const MAX_TEXT: usize = 250_000;
+const TOO_LARGE: &str = "This document is too large.";
+const NO_PART: &str = "This part of the document is unavailable.";
+/// The largest preview picture of a Pages document.
+const MOST_PREVIEW: u64 = 20_000_000;
 
 fn unreadable<E>(_: E) -> Error {
     Error::new(422, "This document can’t be read.")
@@ -59,7 +65,7 @@ impl<'a> Package<'a> {
     fn open(data: &'a [u8]) -> Result<Self> {
         let mut zip = ZipArchive::new(Cursor::new(data)).map_err(unreadable)?;
         let (mut total, mut names) = (0u64, HashSet::new());
-        valid(zip.len() <= 3000, "This document is too large.")?;
+        valid(zip.len() <= 3000, TOO_LARGE)?;
         for index in 0..zip.len() {
             let file = zip.by_index_raw(index).map_err(unreadable)?;
             total = total.saturating_add(file.size());
@@ -67,7 +73,7 @@ impl<'a> Package<'a> {
                 names.insert(file.name().to_string());
             }
         }
-        valid(total <= MAX_PACKAGE, "This document is too large.")?;
+        valid(total <= MAX_PACKAGE, TOO_LARGE)?;
         Ok(Self { zip, names })
     }
 
@@ -77,7 +83,7 @@ impl<'a> Package<'a> {
         let file = self.zip.by_name(name).map_err(unreadable)?;
         // The total was checked with the declared sizes, so no part may unpack to more than its own.
         let declared = file.size();
-        valid(declared <= limit, "This document is too large.")?;
+        valid(declared <= limit, TOO_LARGE)?;
         file.take(declared + 1).read_to_end(&mut data).map_err(unreadable)?;
         valid(data.len() as u64 <= declared, "This document can’t be read.")?;
         Ok(data)
@@ -364,8 +370,7 @@ impl Lines {
     }
 }
 
-/// The readable text of a document, a little over `limit` characters at most when there is more.
-pub fn text(data: &[u8], format: &str, limit: usize) -> Result<String> {
+fn parse_text(data: &[u8], format: &str, limit: usize) -> Result<String> {
     let mut package = Package::open(data)?;
     let mut lines = Lines { text: String::new(), limit, count: 0 };
     let book = if format == "xlsx" { package.book()? } else { Book::default() };
@@ -410,9 +415,7 @@ pub fn text(data: &[u8], format: &str, limit: usize) -> Result<String> {
     Ok(lines.text.trim().to_string())
 }
 
-/// The words of a transcript saved as a Word document. A line break inside a paragraph stays one,
-/// because it parts a name from what was said.
-pub fn transcript_text(data: &[u8], limit: usize) -> Result<String> {
+fn parse_transcript(data: &[u8], limit: usize) -> Result<String> {
     let mut package = Package::open(data)?;
     let mut text = String::new();
     for (_, name) in package.pages("docx")? {
@@ -436,11 +439,10 @@ pub fn transcript_text(data: &[u8], limit: usize) -> Result<String> {
     Ok(text.trim().to_string())
 }
 
-/// The PDF preview inside a Pages document.
-pub fn quick_look(data: &[u8]) -> Result<Option<Vec<u8>>> {
+fn parse_quick_look(data: &[u8]) -> Result<Option<Vec<u8>>> {
     const PATH: &str = "QuickLook/Preview.pdf";
     let mut package = Package::open(data)?;
-    if package.names.contains(PATH) { package.bytes(PATH, 20_000_000).map(Some) } else { Ok(None) }
+    if package.names.contains(PATH) { package.bytes(PATH, MOST_PREVIEW).map(Some) } else { Ok(None) }
 }
 
 fn slide_lines(root: Node) -> Vec<String> {
@@ -604,12 +606,11 @@ fn deck(package: &mut Package, root: Node, name: &str) -> Result<Value> {
         "ratio": ratio}))
 }
 
-/// One sheet, slide or document for the file viewer.
-pub fn preview(data: &[u8], format: &str, index: usize, formulas: bool) -> Result<Value> {
+fn parse_preview(data: &[u8], format: &str, index: usize, formulas: bool) -> Result<Value> {
     let mut package = Package::open(data)?;
     let pages = package.pages(format)?;
     let Some((label, part)) = pages.get(index) else {
-        return Err(Error::new(422, "This part of the document is unavailable."));
+        return Err(Error::new(422, NO_PART));
     };
     let source = package.xml(part)?;
     let document = Document::parse(&source)?;
@@ -625,5 +626,87 @@ pub fn preview(data: &[u8], format: &str, index: usize, formulas: bool) -> Resul
     };
     view["count"] = pages.len().into();
     view["label"] = label.as_str().into();
+    Ok(view)
+}
+
+/// The first thing a program of Mercury does: as a reading process it reads files, Office files
+/// among them, and ends here.
+pub fn answer_if_asked() {
+    reading::answer_if_asked(job);
+}
+
+/// What the reading process does for this crate.
+fn job(kind: &[String], data: &[u8]) -> std::result::Result<Vec<u8>, Why> {
+    let word = |at: usize| kind.get(at).map_or("", String::as_str);
+    let number = |at: usize| word(at).parse::<usize>().unwrap_or(0);
+    // Word, Excel and PowerPoint put a document with a password into an older kind of container.
+    if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
+        let name: Vec<u8> = "EncryptedPackage".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let locked = data.windows(name.len()).any(|window| window == name);
+        return Err(if locked { Why::Password } else { Why::Damaged });
+    }
+    let why = |error: Error| if error.message == TOO_LARGE { Why::TooLarge } else { Why::Damaged };
+    // One line or cell can hold far more than was asked for.
+    let short = |text: String, most: usize| clip(&text, most).into_bytes();
+    match word(0) {
+        "office-text" => {
+            // OpenDocument says in its list of parts that they are encrypted.
+            let mut package = Package::open(data).map_err(why)?;
+            if package.names.contains("META-INF/manifest.xml") && package.xml("META-INF/manifest.xml").is_ok_and(|list| list.contains("encryption-data")) {
+                return Err(Why::Password);
+            }
+            let limit = number(2);
+            parse_text(data, word(1), limit).map(|text| short(text, limit.saturating_add(1))).map_err(why)
+        }
+        "office-transcript" => parse_transcript(data, number(1)).map(|text| short(text, number(1).saturating_add(1))).map_err(why),
+        "office-quick-look" => Ok(parse_quick_look(data).map_err(why)?.unwrap_or_default()),
+        "office-preview" => match parse_preview(data, word(1), number(2), word(3) == "true") {
+            Ok(view) => Ok(view.to_string().into_bytes()),
+            Err(error) if error.message == NO_PART => Ok(b"null".to_vec()),
+            Err(error) => Err(why(error)),
+        },
+        _ => Err(Why::Damaged),
+    }
+}
+
+/// A file that was not read, as the refusal a person sees.
+pub fn told(why: Why) -> Error {
+    Error::new(if why == Why::Unavailable { 503 } else { 422 }, why.sentence())
+}
+
+/// Room for `characters` of any kind.
+fn room(characters: usize) -> usize {
+    characters.saturating_mul(4).saturating_add(1 << 20)
+}
+
+/// The readable text of a document, a little over `limit` characters at most when there is more.
+pub fn read(data: &[u8], format: &str, limit: usize) -> std::result::Result<String, Why> {
+    let text = reading::lent(&["office-text", format, &limit.to_string()], data, room(limit))?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// Like [`read`], with the refusal a person sees.
+pub fn text(data: &[u8], format: &str, limit: usize) -> Result<String> {
+    read(data, format, limit).map_err(told)
+}
+
+/// The words of a transcript saved as a Word document. A line break inside a paragraph stays one,
+/// because it parts a name from what was said.
+pub fn transcript_text(data: &[u8], limit: usize) -> Result<String> {
+    let text = reading::lent(&["office-transcript", &limit.to_string()], data, room(limit)).map_err(told)?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// The PDF preview inside a Pages document.
+pub fn quick_look(data: &[u8]) -> std::result::Result<Option<Vec<u8>>, Why> {
+    let preview = reading::lent(&["office-quick-look"], data, MOST_PREVIEW as usize + (1 << 20))?;
+    Ok((!preview.is_empty()).then_some(preview))
+}
+
+/// One sheet, slide or document for the file viewer.
+pub fn preview(data: &[u8], format: &str, index: usize, formulas: bool) -> Result<Value> {
+    let view = reading::lent(&["office-preview", format, &index.to_string(), &formulas.to_string()], data, room(MAX_TEXT) * 4).map_err(told)?;
+    let view: Value = serde_json::from_slice(&view).map_err(|_| told(Why::Damaged))?;
+    valid(!view.is_null(), NO_PART)?;
     Ok(view)
 }

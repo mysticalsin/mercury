@@ -151,6 +151,19 @@ it("adds each file on its own and names the ones it refused and why", async () =
   expect(q("#dialog .refused-files")).toHaveTextContent("old.doc: Old Word files are not read. Save it as a .docx file.");
 });
 
+it("says in the window that a document was kept without its words, and why", async () => {
+  extra = { "w/studio/upload": { id: "a1", unread: "This file is protected by a password." } };
+  await go("brain");
+  await click(q('[data-cmd="source-picker"]'));
+  await click(dialog().getByRole("button", { name: /Files and notes/ }));
+  await click(dialog().getByRole("button", { name: "Document" }));
+  const zone = q("#dialog fieldset:not([disabled]) .add-drop");
+  fireEvent.drop(zone, { dataTransfer: { files: [new File(["x"], "offer.pdf")], getData: () => "" } });
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(q("#dialog .refused-files")).toHaveTextContent("1 added. 1 kept without their words:"));
+  expect(q("#dialog .refused-files")).toHaveTextContent("offer.pdf: This file is protected by a password.");
+});
+
 it("restores deleted knowledge and names the agent that handles a contact", async () => {
   await go("brain/review", [record("deletedKnowledge", "gone", { title: "Opening", area: "Business", until: 1 })]);
   await click(app().getByRole("button", { name: "Restore" }));

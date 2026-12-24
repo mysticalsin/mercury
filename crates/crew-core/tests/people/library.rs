@@ -211,7 +211,7 @@ fn office_files_and_pages_are_read_and_nothing_in_them_runs() {
     assert!(text("deck.pptx", &deck()).text.contains("Welcome"));
     assert_eq!(text("x.html", b"<b>Visible</b><script>Hidden</script>").text.trim(), "Visible");
     let broken = text("x.pdf", b"unreadable");
-    assert!(broken.text.is_empty() && broken.notice.contains("No readable"));
+    assert!(broken.text.is_empty() && broken.notice.contains("damaged"), "{}", broken.notice);
     // A tiny file that would unpack into gigabytes is given up on, and never fills the memory.
     let entities = format!(r#"<!DOCTYPE w [<!ENTITY a "{}">]><w xmlns="x">&a;&a;</w>"#, "z".repeat(1000));
     assert!(text("bomb.docx", &package(&[("word/document.xml", &entities)])).text.is_empty());

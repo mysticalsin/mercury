@@ -1,6 +1,7 @@
 //! Mercury's vault: notes, tasks, meetings and skills as Markdown files on this computer,
 //! with search, links, connectors and the views built from them.
-#![forbid(unsafe_code)]
+// The one exception is the allocator that bounds a reading process, in `reading/memory.rs`.
+#![deny(unsafe_code)]
 
 pub mod alerts;
 pub mod archive;
@@ -28,6 +29,7 @@ pub mod mime;
 mod names;
 mod places;
 pub mod privacy;
+pub mod reading;
 pub mod search;
 pub mod seed;
 pub mod sensitive;

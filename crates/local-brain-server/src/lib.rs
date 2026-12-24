@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+/// The first thing a program that serves Mercury does: see `workspace_core::reading`.
+pub use crew_core::office::answer_if_asked as answer_if_reading_files;
 pub mod admin;
 pub mod agent;
 mod meeting_keep;

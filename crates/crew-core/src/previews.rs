@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use crate::office::Grid;
-use crate::{Ctx, Entry, Error, Result, extract, library, office, require, valid};
+use crate::{Ctx, Entry, Result, extract, library, office, require, valid};
 
 const FORMATS: [&str; 7] = ["pdf", "pages", "docx", "pptx", "xlsx", "csv", "tsv"];
 
@@ -95,11 +95,8 @@ pub fn read(file: &Entry, data: &[u8], index: usize, formulas: bool) -> Result<V
             view["count"] = json!(1);
             Ok(view)
         }
-        // A damaged file can put private text in its error message.
-        _ => office::preview(data, &format, index, formulas).map_err(|error| {
-            let known = error.message == "This part of the document is unavailable.";
-            if known { error } else { Error::new(422, "Can’t format this document. Try the text view or download.") }
-        }),
+        // Its refusals are Mercury's own words: a file cannot put private text into them.
+        _ => office::preview(data, &format, index, formulas),
     }
 }
 

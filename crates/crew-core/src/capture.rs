@@ -1,12 +1,12 @@
 //! Keeping anything that is handed over: words, a file or a web page. Nobody is asked where it
 //! goes: it lands in the Inbox unless a folder is named, and can be found straight away.
 
-use std::io::{Cursor, Read};
 use std::sync::Arc;
 
 use chrono::Local;
 use serde::Serialize;
 use workspace_core::defense::scrub_secrets;
+use workspace_core::reading::{self, Why};
 use workspace_core::{NoteEdit, NoteItem, WorkspaceVault, ics, mime, words};
 
 use crate::actions::{self, Act};
@@ -51,7 +51,7 @@ pub struct PageRead {
 
 /// Lends search the reader of office files.
 pub fn register() {
-    words::set_office(|data, ending| office::text(data, ending, 200_000).ok());
+    words::set_office(|data, ending| office::read(data, ending, 200_000));
 }
 
 fn vault_error(error: impl std::fmt::Display) -> Error {
@@ -179,7 +179,11 @@ fn one(vault: &WorkspaceVault, saved: &mut Saved, name: &str, data: &[u8], folde
         "ics" => return calendar(vault, saved, name, data, folder),
         _ => {}
     }
-    let found = words::of(data, &ending);
+    // A file that could not be read still comes in, and its note says why.
+    let (found, why) = match words::read(data, &ending) {
+        Ok(found) => (found, "No words could be read in it."),
+        Err(why) => (None, why.sentence()),
+    };
     let readable = found.is_some()
         || words::is_picture(&ending)
         || matches!(ending.as_str(), "pdf" | "docx" | "xlsx" | "pptx" | "odt" | "rtf" | "html" | "htm" | "txt" | "md" | "csv");
@@ -201,7 +205,7 @@ fn one(vault: &WorkspaceVault, saved: &mut Saved, name: &str, data: &[u8], folde
     let body = match &found {
         Some(words) if plain => words.clone(),
         Some(words) => format!("From the file {name}.\n\n{words}\n"),
-        None => format!("From the file {name}. No words could be read in it.\n"),
+        None => format!("From the file {name}. {why}\n"),
     };
     let new = New { title: title_of(stem, name), body, category: "document", folder, source: "capture", reference: Some(reference), created: None };
     let note = add(vault, new)?;
@@ -272,25 +276,21 @@ fn calendar(vault: &WorkspaceVault, saved: &mut Saved, name: &str, data: &[u8], 
 
 fn unzip(vault: &WorkspaceVault, saved: &mut Saved, data: &[u8], folder: &str) -> Result<()> {
     valid(data.len() <= MOST_ZIP, "This ZIP is larger than 25 MB. Unzip it and add the files inside.")?;
-    let unreadable = |_| Error::new(422, "This ZIP could not be opened.");
-    let mut archive = zip::ZipArchive::new(Cursor::new(data)).map_err(unreadable)?;
-    valid(archive.len() <= MOST_INSIDE, "This ZIP holds more than 200 files. Unzip it and add the folders you need.")?;
-    let mut inside = Vec::new();
-    let mut total = 0;
-    // Everything is measured before anything is saved. The sizes a ZIP claims are not believed.
-    for index in 0..archive.len() {
-        let entry = archive.by_index(index).map_err(unreadable)?;
-        let path = entry.name().replace('\\', "/");
-        if entry.is_dir() || path.split('/').any(|part| part.starts_with('.') || part == "__MACOSX") {
-            continue;
-        }
-        let name = path.rsplit('/').next().unwrap_or_default().to_string();
-        let mut bytes = Vec::new();
-        entry.take(MOST_FILE as u64 + 1).read_to_end(&mut bytes).map_err(|_| Error::new(422, "A file in this ZIP is damaged or locked with a password."))?;
-        total += bytes.len() as u64;
-        valid(total <= MOST_UNPACKED, "Unzipped, this is larger than 100 MB. Unzip it and add the folders you need.")?;
-        inside.push((name, bytes));
-    }
+    // Unpacked in a second process, and measured before anything is saved.
+    let unpacked = reading::unzip(data, MOST_INSIDE, MOST_UNPACKED, MOST_FILE as u64 + 1).map_err(|why| {
+        let words = match why {
+            Why::Damaged => "This ZIP could not be opened.",
+            Why::Password => "A file in this ZIP is damaged or locked with a password.",
+            Why::TooMany => "This ZIP holds more than 200 files. Unzip it and add the folders you need.",
+            Why::TooLarge => "Unzipped, this is larger than 100 MB. Unzip it and add the folders you need.",
+            why => why.sentence(),
+        };
+        Error::new(422, words)
+    })?;
+    let inside = unpacked.into_iter().filter(|(path, _)| !reading::hidden_in_zip(path)).map(|(path, bytes)| {
+        let path = path.replace('\\', "/");
+        (path.rsplit('/').next().unwrap_or_default().to_string(), bytes)
+    });
     for (name, bytes) in inside {
         match extract::filename(&name) {
             Ok(name) if extract::extension(&name) == "zip" => saved.refused.push(format!("{name}: A ZIP inside a ZIP is not opened.")),

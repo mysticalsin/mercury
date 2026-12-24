@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 fn main() {
+    // Before anything else: as a reading process it opens no window, folder or Keychain.
+    local_brain_server::answer_if_reading_files();
     let mut arguments = std::env::args_os().skip(1);
     match arguments.next() {
         Some(first) if first == "mcp" => {}

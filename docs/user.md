@@ -114,6 +114,8 @@ mail.
   site. You can pause and resume, and the website's page lists what could not be read and why.
 - **Files.** Several files can be added at once. Each stands on its own, and the ones refused are named with the
   reason. Old Word, Excel and PowerPoint files and ZIP files are not read: save as .docx, .xlsx or .pptx, or unzip.
+  A document that is damaged, asks for a password or is too large to read is kept without its words. The window and
+  the file say which of these it is and what to do.
 - **Pictures.** A model on this Mac that can see pictures writes a description by itself. A cloud model does so only
   after you allow it under Brain, Sources, and only for pictures you add by hand after that yes. Pictures already
   waiting and pictures from connected folders are not sent to it. The picture then waits in To review.
