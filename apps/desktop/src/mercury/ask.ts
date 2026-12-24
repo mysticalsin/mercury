@@ -9,17 +9,18 @@ export function askOnce(question: string): Promise<boolean> {
     const words = document.createElement("p");
     words.textContent = question;
     words.style.overflowWrap = "anywhere";
-    const form = document.createElement("form");
-    form.method = "dialog";
-    form.style.cssText = "display:flex;gap:8px;justify-content:flex-end";
+    // No form: the shell cancels every form, and the box would stay open.
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;gap:8px;justify-content:flex-end";
     for (const [value, label] of [["no", "Cancel"], ["yes", "Allow once"]]) {
       const button = document.createElement("button");
+      button.type = "button";
       button.className = "btn";
-      button.value = value;
       button.textContent = label;
-      form.append(button);
+      button.addEventListener("click", () => box.close(value));
+      row.append(button);
     }
-    box.append(words, form);
+    box.append(words, row);
     box.addEventListener("close", () => {
       box.remove();
       answered(box.returnValue === "yes");

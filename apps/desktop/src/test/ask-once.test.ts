@@ -2,15 +2,17 @@ import { fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { askOnce } from "../mercury/ask";
 
-// A dialog stand-in: a button closes with its value, Escape closes with none.
-beforeAll(() => {
+// A dialog stand-in: a form of the method "dialog" closes it unless somebody cancels the form, and Escape closes it
+// with no answer. The shell cancels every form.
+beforeAll(async () => {
+  await import("../shell/ui.js" as string);
   HTMLDialogElement.prototype.showModal = function showModal() {
     this.open = true;
     this.addEventListener("click", (event) => {
       const button = (event.target as Element).closest("button");
-      if (!button) return;
+      if (button?.type !== "submit" || button.form?.getAttribute("method") !== "dialog") return;
       event.preventDefault();
-      this.close(button.value);
+      if (button.form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))) this.close(button.value);
     });
     this.addEventListener("keydown", (event) => {
       if (event.key === "Escape") this.close();
