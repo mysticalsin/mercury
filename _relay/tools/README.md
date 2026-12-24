@@ -1,6 +1,6 @@
-# MCP test tools
+# Test tools
 
-Two test tools for Mercury's MCP features. Python 3 standard library only, loopback only. Not part of the product.
+Tools for trying Mercury. Python 3 standard library only, loopback only. Not part of the product.
 Run from the repository root. Use a test vault: the folder name must contain `Test`.
 
 ## mcp_probe.py: Mercury as a server (LIVE-TEST-PLAN C1, C2)
@@ -56,3 +56,17 @@ Tools: `echo`, `add`, `slow` (`seconds`; Mercury gives up at 20 s), `fail`, `lon
 The log records whether an Authorization header arrived and the first 12 characters of the token's SHA-256,
 never the value. Compare with `printf %s "$MCP_TEST_TOKEN" | shasum -a 256`.
 Disconnect and reconnect: stop the server with Ctrl+C and start it again.
+
+## scripted_model.py: agents without a real model
+
+    python3 _relay/tools/scripted_model.py
+
+Pretends to be LM Studio on `127.0.0.1:1234`; Mercury finds it by itself as `LM Studio · scripted-test`. A message says what
+it does: `wait 30` writes a word a second, `call save_page {"name":"A","text":"B"} then ask_user {"question":"C?"}` calls
+tools one after the other, `tools` names the tools it was offered, anything else is repeated. Every request is kept in
+`scripted-requests.jsonl` beside the file (not tracked), so a test can read what left Mercury.
+
+## client.py: the calls of the page, from Python
+
+`Mercury(port, token)` signs in with the start link's token. `ws()` reads the workspace, `act("job.send", {"thread": id,
+"prompt": "tools"})` runs an action, `wait(job)` waits for a run.

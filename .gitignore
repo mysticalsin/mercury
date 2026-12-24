@@ -11,3 +11,4 @@ node_modules/
 /crates/hover/dist/
 /crates/hover/phone-dist/
 /crates/hover/src-rust/gen/
+_relay/tools/scripted-requests.jsonl
