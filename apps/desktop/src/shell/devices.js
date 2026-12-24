@@ -110,7 +110,8 @@ export function devices(){
     (outside?thisComputer():setting('Open when you log in','Only the Mac app can do this.',muted('Unavailable'))+
     setting('Keep this computer awake','Only the Mac app can do this. Work stops while your computer sleeps.',
       muted('Off')))+
-    setting('Ask before quitting',outside?'When agents are working.':'Warn before leaving this page while jobs are active.',toggle('quitWarning','Ask before quitting')),outside?'':'browser session')+
+    setting('Ask before quitting',outside?'When agents are working.':'Warn before leaving this page while jobs are active.',toggle('quitWarning','Ask before quitting'))+
+    (outside?setting('Ask to record calls','When a microphone comes into use, Mercury asks "Record this?". Nothing is recorded until you say yes.',toggle('noticeCalls','Ask to record calls')):''),outside?'':'browser session')+
     block('Permissions',(outside?macPermissions():[
       ['MousePointer2','Accessibility','Point to elements in other apps.'],
       ['Mic','Microphone','Dictate messages and meeting notes.'],

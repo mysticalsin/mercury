@@ -374,11 +374,18 @@ impl MeetingRecord {
             self.summary = summary.join(" ");
             self.written_by = Some(model.to_string()).filter(|m| !m.is_empty());
         }
+        // A model does not know the agenda, so what was left open is not its to drop.
+        let open = self.agenda_questions();
         for (list, points) in [(&mut self.decisions, &reviewed.decisions), (&mut self.risks, &reviewed.risks), (&mut self.questions, &reviewed.questions)] {
             let kept = lines(points, false);
             if !kept.is_empty() {
                 *list = kept;
                 self.written_by = Some(model.to_string()).filter(|m| !m.is_empty());
+            }
+        }
+        for point in open {
+            if !self.questions.iter().any(|q| super::same_words(q, &point)) {
+                self.questions.push(point);
             }
         }
         let actions: Vec<(String, &Point)> = reviewed.actions.iter().map(|p| (written(p, true), p)).filter(|a| !a.0.is_empty()).collect();

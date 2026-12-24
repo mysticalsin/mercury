@@ -19,14 +19,34 @@ interface Props {
   say?: (message: string) => void;
 }
 
+const ask = (path: string) => fetch("/api/" + path, { headers: { "X-Mercury": "local" } }).then((response) => response.json());
+
+/** The companies a note or a meeting was sent to, said before it is deleted here. */
+export function SentToCompanies({ kind, id }: { kind: Props["kind"]; id: string }) {
+  const [names, setNames] = useState<string[]>([]);
+  useEffect(() => {
+    if (!canConnectCompany() || onServer()) return;
+    void ask("company/sent")
+      .then((answer: { items?: { kind: string; id: string; name: string }[] }) => {
+        const sent = (answer.items ?? []).filter((item) => item.kind === kind && item.id === id);
+        setNames([...new Set(sent.map((item) => item.name))]);
+      })
+      .catch(() => {});
+  }, [kind, id]);
+  return names.length ? (
+    <p className="mind-note">
+      It was also sent to {names.join(" and ")}. Deleting here does not take that back. Settings, Workspace does.
+    </p>
+  ) : null;
+}
+
 export function SendToCompany({ kind, id, className = "btn sm", style, old, wait, say }: Props) {
   const here = canConnectCompany() && !onServer();
   const [names, setNames] = useState<string[] | null>(null);
   useEffect(() => {
     if (!here) return;
     let gone = false;
-    void fetch("/api/company", { headers: { "X-Mercury": "local" } })
-      .then((response) => response.json())
+    void ask("company")
       .then((answer: { companies?: { name: string }[] }) => {
         if (!gone) setNames((answer.companies ?? []).map((company) => company.name));
       })

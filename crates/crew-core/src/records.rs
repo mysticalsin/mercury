@@ -225,9 +225,19 @@ fn outcome(doc: &Doc, names: &[Name]) -> Vec<Found> {
         let date = extract_claims::dates(decision).into_iter().find(|d| !d.is_empty()).unwrap_or_default();
         add("decision", decision, String::new(), date, String::new());
     }
+    // The recorder writes the person's own side as "You", and an action loses that mark.
+    let own_side = |said: &str| {
+        meeting.transcript.lines().any(|line| {
+            let line = line.trim();
+            let line = line.strip_prefix('[').and_then(|stamped| stamped.split_once("] ")).map_or(line, |(_, line)| line);
+            line.strip_prefix("You: ").is_some_and(|line| line.contains(said))
+        })
+    };
     for item in &meeting.action_items {
         let who = item.owner.as_deref().and_then(attendee).map(|name| name.name).unwrap_or_default();
         let due = item.due_day.clone().or_else(|| item.due.clone()).unwrap_or_default();
+        let own = item.owner.is_none() && own_side(&item.text) && extract_claims::promised(&item.text).as_deref() == Some("me");
+        let who = if own { "me".to_string() } else { who };
         let kind = if who.is_empty() { "task" } else { "promise" };
         add(kind, &item.text, if item.done { "done" } else { "open" }.into(), due, who);
     }

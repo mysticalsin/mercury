@@ -610,6 +610,26 @@ pub fn disconnect_connector(vault: &WorkspaceVault, id: &str, remove_copies: boo
     Ok(removed)
 }
 
+/// An event of the Mac's calendar. `start` is in Unix milliseconds.
+#[derive(Debug, Clone)]
+pub struct CalendarEvent {
+    pub title: String,
+    pub start: i64,
+    pub all_day: bool,
+    pub people: Vec<String>,
+}
+
+/// The events of the Mac's calendar between two moments, read only. None while the person has not
+/// connected it, or has paused it.
+pub fn calendar_events(vault: &WorkspaceVault, from: i64, to: i64) -> Option<Result<Vec<CalendarEvent>>> {
+    let config = config_of(&load_configs(vault).ok()?, "apple_calendar");
+    if !config.enabled || config.paused {
+        return None;
+    }
+    let path = config.paths().into_iter().next()?;
+    Some(mac::events_between("Apple Calendar", &path, from, to))
+}
+
 /// Reads what changed in one app since the last sync.
 pub fn sync_connector(vault: &WorkspaceVault, id: &str, path: Option<&str>) -> Result<SyncConnectorReport> {
     meta(id)?;

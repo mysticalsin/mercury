@@ -44,6 +44,7 @@ pub(crate) fn router() -> Router<AppState> {
         .merge(crate::meeting_keep::router())
         .route("/api/meetings/words", post(words).layer(DefaultBodyLimit::max(DOCUMENT)))
         .merge(super::minutes::router())
+        .merge(super::around::router())
 }
 
 #[cfg(feature = "desk")]
@@ -204,7 +205,18 @@ fn write(vault: &WorkspaceVault, state: &voice::State, lines: &[Line]) -> Result
         date: Some(started.format("%Y-%m-%d").to_string()),
         recording: Some(state.id.clone()),
     };
-    Ok(vault.create_recorded_meeting(input, spoken)?)
+    let note = vault.create_recorded_meeting(input, spoken)?;
+    still_open(vault, note, &state.agenda)
+}
+
+#[cfg(feature = "desk")]
+/// What was to be covered and still was not is an open question of the meeting.
+fn still_open(vault: &WorkspaceVault, note: MeetingRecord, agenda: &[String]) -> Result<MeetingRecord, Fault> {
+    if agenda.iter().all(|point| point.trim().is_empty()) {
+        return Ok(note);
+    }
+    let edit = workspace_core::MeetingEdit { still_open: Some(agenda.to_vec()), ..Default::default() };
+    Ok(vault.update_meeting(&note.id, edit)?)
 }
 
 #[cfg(feature = "desk")]

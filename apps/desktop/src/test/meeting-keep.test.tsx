@@ -1,11 +1,16 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Host } from "../mercury/Section";
 import { MeetingsView } from "../mercury/views/MeetingsView";
 
 const meeting = {
   id: "m1", date: "2026-12-14", title: "Glaze review", summary: "", attendees: [], decisions: [], actionItems: [], risks: [], questions: [],
   ontologyCandidates: [], templateSections: [], version: "v1", transcript: "[00:00] You: Good morning.\n[01:05] Others: Order the clay.",
 };
+
+// Only the Mac app can be connected to a company.
+let macApp = false;
+vi.mock("../native", async (original) => ({ ...(await original<object>()), can: (ability: string) => macApp && ability === "companies" }));
 
 let sent: { method: string; path: string; query: string; body: unknown }[];
 beforeEach(() => {
@@ -24,12 +29,16 @@ beforeEach(() => {
     if (path === "meetings/keep" && method === "PUT" && limit?.transcriptDays && !limit.confirmed) body = { removes: 2 };
     if (path === "meetings/m1/places")
       body = { transcript: true, sound: { seconds: 600, until: 1 }, tasks: [{ id: "t", title: "Order the clay" }], sentTo: "Operations" };
+    if (path === "company") body = { companies: [{ name: "Harbour Works" }] };
+    if (path === "company/sent")
+      body = { items: [{ kind: "meeting", id: "m1", name: "Harbour Works" }, { kind: "note", id: "m1", name: "Another Company" }, { kind: "meeting", id: "m2", name: "A Third" }] };
     if (path.endsWith("/minutes")) body = { draft: null, templates: ["General"], template: "General", model: "a", leaves: false, unavailable: "", busy: false };
     return new Response(JSON.stringify(body), { status: 200 });
   });
 });
 afterEach(() => {
   cleanup();
+  macApp = false;
   vi.unstubAllGlobals();
 });
 
@@ -53,6 +62,29 @@ it("lists every place before deleting and does only what is ticked", async () =>
   fireEvent.click(screen.getByRole("checkbox", { name: /1 task made from it: Order the clay/ }));
   click("Delete what is ticked");
   await waitFor(() => expect(posted("meetings/m1/delete")?.body).toEqual({ note: false, transcript: false, sound: false, tasks: true }));
+});
+
+it("names the company Brain and the companies it went to, and takes a shared part back from there", async () => {
+  macApp = true;
+  const inBrain = [{ source: "s1", title: "Glaze review, decisions", state: "approved", at: 0 }];
+  const ask = vi.fn(async (op: string) => {
+    if (op === "unshare") inBrain.pop();
+    return { shared: op === "shared" ? [...inBrain] : [] };
+  });
+  render(<MeetingsView overview={{ meetings: [meeting] } as never} enterprise={null} onSetupSpeech={vi.fn()} onRefresh={vi.fn()} say={vi.fn()} host={{ meeting: ask } as unknown as Host} />);
+  click("Delete meeting");
+  const places = await screen.findByRole("form", { name: "Delete meeting" });
+  await waitFor(() => expect(places).toHaveTextContent("Glaze review, decisions"));
+  expect(places).toHaveTextContent("also sent to Harbour Works.");
+  expect(places).not.toHaveTextContent(/Another Company|A Third/);
+  const back = () => within(places).getByRole("button", { name: /^Take back/ });
+  fireEvent.click(back());
+  expect(ask).not.toHaveBeenCalledWith("unshare", expect.anything());
+  fireEvent.click(back());
+  await waitFor(() => expect(ask).toHaveBeenCalledWith("unshare", { source: "s1" }));
+  // Taking back is not deleting: the window stays, and nothing was deleted.
+  await waitFor(() => expect(places).not.toHaveTextContent("Glaze review, decisions"));
+  expect(posted("meetings/m1/delete")).toBeUndefined();
 });
 
 it("locks a meeting with a passphrase and unlocks one that shows nothing but that it is there", async () => {

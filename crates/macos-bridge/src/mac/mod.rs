@@ -1,4 +1,5 @@
 mod access;
+mod activity;
 mod audio;
 mod desktop;
 mod notices;
@@ -16,6 +17,7 @@ use objc2_foundation::NSError;
 use crate::{Error, Result};
 
 pub use access::{access, can_confirm, confirm, open_settings, request};
+pub use activity::microphone_in_use;
 pub use audio::{Microphone, SystemAudio};
 pub use desktop::{haptic, presenting, reduce_transparency, set_dock_icon};
 pub use notices::{notify, on_notice, withdraw};

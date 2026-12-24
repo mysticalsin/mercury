@@ -3,6 +3,7 @@
 
 pub mod assistant;
 mod browser;
+mod calls;
 mod commands;
 mod company;
 mod instance;
@@ -260,6 +261,7 @@ fn watch(app: &AppHandle) {
         let shell = shell(app);
         let recording = app.try_state::<server::Running>().is_some_and(|server| server.recording());
         shell.recording.store(recording, std::sync::atomic::Ordering::Relaxed);
+        calls::watch(app);
         shell.settle_power();
         shell.save();
         let Ok(now) = shell::on_main(app, |app| format!("{:?}", windows::screens(app))) else { return };

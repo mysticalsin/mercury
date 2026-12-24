@@ -19,6 +19,9 @@ const HEADING: Record<Phase, string> = {
   saving: "Saving the meeting note…",
 };
 
+const NOTICE =
+  "I would like to record this meeting to write its notes. The sound stays on my computer and is deleted once the words are written. Please tell me if you would rather I did not.";
+
 const LEFT: Record<string, string> = {
   recording: "Stop and make note",
   paused: "Stop and make note",
@@ -164,6 +167,20 @@ export function Recorder({ dictating, onSetupSpeech, say }: Props) {
               ? `The sound stays on this computer, locked away, and is deleted after ${count(soundDays, "day")}.`
               : "The sound stays on this computer and is deleted once the transcript is written."}
           </span>
+          <div className="recorder-row">
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={() =>
+                void navigator.clipboard.writeText(NOTICE).then(
+                  () => say("Copied. Send it to the others yourself."),
+                  () => say(NOTICE),
+                )
+              }
+            >
+              Copy a notice for the others
+            </button>
+          </div>
           <label className="recorder-row">
             <input type="checkbox" autoFocus checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
             Everyone in this meeting knows it is being recorded

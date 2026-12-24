@@ -275,6 +275,8 @@ pub static MODULES: &[&Module] = &[
     &crate::watch::MODULE,
     &crate::sleeping::MODULE,
     &crate::calendar_link::MODULE,
+    &crate::before_call::MODULE,
+    &crate::after_call::MODULE,
     &crate::inbox_marks::MODULE,
     &crate::inbox::MODULE,
     &crate::attention::MODULE,

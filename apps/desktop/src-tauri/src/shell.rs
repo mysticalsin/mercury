@@ -62,6 +62,8 @@ pub struct Desk {
     pub notch_display: String,
     /// A capsule on every other display too.
     pub notch_every: bool,
+    /// Ask "Record this?" when a microphone comes into use.
+    pub notice_calls: bool,
 }
 
 impl Default for Desk {
@@ -84,6 +86,7 @@ impl Default for Desk {
             dock_display: String::new(),
             notch_display: String::new(),
             notch_every: false,
+            notice_calls: false,
         }
     }
 }

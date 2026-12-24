@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use super::databases::{Columns, Whole, apple_time, iso, one_line, snapshot};
 use super::plist::{self, Value};
-use super::{ConnectorError, ErrorKind, Found, Result, Source, Text};
+use rusqlite::Connection;
+
+use super::{CalendarEvent, ConnectorError, ErrorKind, Found, Result, Source, Text};
 use crate::files::{Problem, Stamp};
 use crate::format::safe_filename;
 
@@ -162,9 +164,21 @@ struct Month {
     events: Vec<(f64, String)>,
 }
 
-fn calendar(name: &str, path: &Path) -> Result<BTreeMap<String, Text>> {
-    let snap = snapshot(name, path)?;
-    let db = &snap.db;
+/// One event as the Mac's calendar database holds it. Times are its own seconds.
+struct Entry {
+    item: i64,
+    title: String,
+    start: f64,
+    end: f64,
+    all_day: bool,
+    about: String,
+    place: String,
+    calendar: i64,
+    calendar_name: String,
+}
+
+/// Reads every event once, from a private copy. The only reader of this database.
+fn entries(name: &str, db: &Connection, mut each: impl FnMut(Entry, &[String])) -> Result<()> {
     let items = Columns::of(db, "CalendarItem")?;
     items.need(name, &["summary", "start_date", "calendar_id"])?;
     Columns::of(db, "Calendar")?.need(name, &["title"])?;
@@ -198,7 +212,6 @@ fn calendar(name: &str, path: &Path) -> Result<BTreeMap<String, Text>> {
         }
     }
 
-    let mut months: BTreeMap<String, Month> = BTreeMap::new();
     let mut find = db.prepare(&format!(
         "SELECT i.ROWID, COALESCE(i.summary, ''), i.start_date, {end}, {all_day}, {about}, {place_column}, i.calendar_id, COALESCE(c.title, 'Calendar')
          FROM CalendarItem i JOIN Calendar c ON c.ROWID = i.calendar_id {place_join}
@@ -206,13 +219,63 @@ fn calendar(name: &str, path: &Path) -> Result<BTreeMap<String, Text>> {
     ))?;
     let mut rows = find.query([])?;
     while let Some(row) = rows.next()? {
-        let (item, title, start): (i64, String, f64) = (row.get(0)?, row.get(1)?, row.get(2)?);
-        let (end, all_day, about): (f64, i64, String) = (row.get(3)?, row.get(4)?, row.get(5)?);
-        let (place, calendar, calendar_name): (String, i64, String) = (row.get(6)?, row.get(7)?, row.get(8)?);
-        let Some(began) = apple_time(start) else { continue };
+        let entry = Entry {
+            item: row.get(0)?,
+            title: row.get(1)?,
+            start: row.get(2)?,
+            end: row.get(3)?,
+            all_day: row.get::<_, i64>(4)? != 0,
+            about: row.get(5)?,
+            place: row.get(6)?,
+            calendar: row.get(7)?,
+            calendar_name: row.get(8)?,
+        };
+        let people = invited.get(&entry.item).map_or(&[][..], Vec::as_slice);
+        each(entry, people);
+    }
+    Ok(())
+}
+
+/// The events that begin between two moments, in Unix milliseconds, also the later times of a
+/// meeting that repeats, where the calendar keeps them.
+pub(super) fn events_between(name: &str, path: &Path, from: i64, to: i64) -> Result<Vec<CalendarEvent>> {
+    let snap = snapshot(name, path)?;
+    let db = &snap.db;
+    // macOS lists the times of repeating events in a table of their own.
+    let mut again: BTreeMap<i64, Vec<f64>> = BTreeMap::new();
+    let repeats = Columns::of(db, "OccurrenceCache")?;
+    if repeats.0.contains("event_id") && repeats.0.contains("occurrence_date") {
+        let mut find = db.prepare("SELECT event_id, occurrence_date FROM OccurrenceCache WHERE occurrence_date IS NOT NULL")?;
+        let mut rows = find.query([])?;
+        while let Some(row) = rows.next()? {
+            again.entry(row.get(0)?).or_default().push(row.get(1)?);
+        }
+    }
+    let mut out: Vec<CalendarEvent> = Vec::new();
+    entries(name, db, |entry, people| {
+        // A whole day starts at midnight and is not over until the next one.
+        let from = if entry.all_day { from - 86_400_000 } else { from };
+        let times = std::iter::once(entry.start).chain(again.get(&entry.item).into_iter().flatten().copied());
+        let mut taken: Vec<i64> = Vec::new();
+        for at in times.filter_map(apple_time).map(|at| at.timestamp_millis()) {
+            if (from..=to).contains(&at) && !taken.contains(&at) {
+                taken.push(at);
+                let title = one_line(&entry.title);
+                out.push(CalendarEvent { title, start: at, all_day: entry.all_day, people: people.to_vec() });
+            }
+        }
+    })?;
+    Ok(out)
+}
+
+fn calendar(name: &str, path: &Path) -> Result<BTreeMap<String, Text>> {
+    let snap = snapshot(name, path)?;
+    let mut months: BTreeMap<String, Month> = BTreeMap::new();
+    entries(name, &snap.db, |Entry { title, start, end, all_day, about, place, calendar, calendar_name, .. }, people| {
+        let Some(began) = apple_time(start) else { return };
         let month = began.format("%Y-%m").to_string();
         let when = |raw: f64, pattern: &str| apple_time(raw).map(|t| t.format(pattern).to_string()).unwrap_or_default();
-        let mut line = if all_day != 0 {
+        let mut line = if all_day {
             format!("- {}, all day: {}", when(start, "%Y-%m-%d"), one_line(&title))
         } else {
             let until = if end > start { format!(" to {}", when(end, "%H:%M")) } else { String::new() };
@@ -221,7 +284,7 @@ fn calendar(name: &str, path: &Path) -> Result<BTreeMap<String, Text>> {
         if !place.trim().is_empty() {
             line += &format!("\n  Where: {}", one_line(&place));
         }
-        if let Some(people) = invited.get(&item) {
+        if !people.is_empty() {
             line += &format!("\n  People: {}", people.join(", "));
         }
         if !about.trim().is_empty() {
@@ -234,7 +297,7 @@ fn calendar(name: &str, path: &Path) -> Result<BTreeMap<String, Text>> {
             events: Vec::new(),
         });
         entry.events.push((start, line));
-    }
+    })?;
     Ok(months
         .into_iter()
         .map(|(reference, mut month)| {

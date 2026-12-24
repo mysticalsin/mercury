@@ -43,6 +43,7 @@ it("tells the app about settings and work, once per change", async () => {
     dockDisplay: "",
     notchDisplay: "",
     notchEvery: false,
+    noticeCalls: false,
   });
   await change(() => {});
   await new Promise((done) => setTimeout(done, 50));

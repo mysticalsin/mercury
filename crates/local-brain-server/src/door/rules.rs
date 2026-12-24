@@ -278,6 +278,10 @@ pub const RULES: &[Rule] = &[
     done("/api/meetings/{id}/delete"),
     // A recording's sound stays on the computer that made it.
     never("/api/meetings/{id}/sound"),
+    shown("/api/meetings/upcoming"),
+    done("/api/meetings/brief-words"),
+    // A download that carries a meeting away.
+    shown("/api/meetings/{id}/export").fresh_read(),
     // A recording is on the computer that made it.
     never("/api/meetings/from-recording/{id}"),
     member("/api/meetings/{id}/minutes"),

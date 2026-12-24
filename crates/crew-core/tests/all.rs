@@ -7,6 +7,7 @@ mod jobs_base;
 
 mod actions;
 mod apps;
+mod around_meetings;
 mod attention;
 mod backups;
 mod beside;

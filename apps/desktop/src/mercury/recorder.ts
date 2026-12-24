@@ -16,6 +16,7 @@ import {
   transcribeFile,
 } from "./audio";
 import { keep, keptText, openedFolder } from "./kept";
+import { recordedPoints } from "./agenda";
 import "./recorder.css";
 
 export type Phase = "idle" | "starting" | "recording" | "paused" | "stopping" | "writing" | "saving";
@@ -163,10 +164,12 @@ const unwarn = (text: string) => set({ warnings: state.warnings.filter((w) => w 
 function filled(folder: string) {
   const text = (key: string) => keptText(`meeting.${key}`, folder).trim();
   const attendees = text("attendees").split(",").map((name) => name.trim()).filter(Boolean);
+  const agenda = recordedPoints(text("agenda"));
   return {
     ...(text("title") ? { title: text("title") } : {}),
     ...(attendees.length ? { attendees } : {}),
     ...(text("department") ? { department: text("department") } : {}),
+    ...(agenda.length ? { agenda } : {}),
   };
 }
 
@@ -178,7 +181,7 @@ async function send(mine: Session) {
   if (next === had) return;
   const emptied = Object.keys(JSON.parse(had))
     .filter((key) => !(key in now))
-    .map((key) => [key, key === "attendees" ? [] : ""]);
+    .map((key) => [key, key === "attendees" || key === "agenda" ? [] : ""]);
   mine.told = next;
   // Sent again with the next look if it did not arrive.
   await speech.describe(mine.id, { ...Object.fromEntries(emptied), ...now }).catch(() => (mine.told = had));
@@ -304,13 +307,14 @@ export const inOrder = (lines: MeetingLine[]) =>
 export const speaker = (line: MeetingLine) => (line.speaker === "you" ? "You" : "Others");
 
 /** Empties the fields whose words are on the note. True when something typed is not. */
-function clearForm(folder: string, note: { title: string; department?: string | null; attendees?: string[] }): boolean {
+function clearForm(folder: string, note: { title: string; department?: string | null; attendees?: string[]; questions?: string[] }): boolean {
   const typed = filled(folder);
   const there = new Set(note.attendees?.map((name) => name.toLowerCase()));
   const carried = {
     title: !typed.title || typed.title === note.title,
     department: !typed.department || typed.department === note.department,
     attendees: !typed.attendees || typed.attendees.every((name) => there.has(name.toLowerCase())),
+    agenda: !typed.agenda || typed.agenda.every((point) => note.questions?.some((q) => q.toLowerCase() === point.toLowerCase())),
   };
   for (const [key, is] of Object.entries(carried)) if (is) keep(`meeting.${key}`, "", folder);
   return Object.values(carried).includes(false);

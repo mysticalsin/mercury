@@ -18,6 +18,7 @@ import {
   type VaultOverview,
 } from "../api/client";
 import { offered } from "../../place";
+import { keepOpen } from "../agenda";
 import { listen, type Listening } from "../audio";
 import { locate, takeMark } from "../../mark";
 import { useKept } from "../kept";
@@ -27,8 +28,11 @@ import { EnterprisePushModal } from "./EnterprisePushModal";
 import { hasDepartmentServer } from "../department";
 import { SendToCompany } from "../components/SendToCompany";
 import { MeetingEdit } from "./MeetingEdit";
+import { AfterCall, SharedLeft } from "./AfterCall";
+import { BeforeCall } from "./BeforeCall";
 import { filtered, MeetingFilters, NO_FILTERS, Promises, Series } from "./MeetingLists";
 import { DeleteMeeting, KeepSettings, LockedMeetings, LockMeeting, Spoken } from "./MeetingKeep";
+import type { Host } from "../Section";
 import { Minutes } from "./Minutes";
 import { ReadAloud } from "./ReadAloud";
 import { Recorder } from "./Recorder";
@@ -48,6 +52,7 @@ interface MeetingsViewProps {
   onAsk?: (id: string) => void;
   /** Opens where the model of the second brain is chosen. */
   onModels?: () => void;
+  host?: Host;
 }
 
 const SAMPLE_TRANSCRIPT = `Attendees: Alex, Sam, Robin
@@ -80,7 +85,7 @@ function formatTimer(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = null, onOpen, onRefresh, say, onAsk, onModels }: MeetingsViewProps) {
+export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = null, onOpen, onRefresh, say, onAsk, onModels, host }: MeetingsViewProps) {
   const [filters, setFilters] = useState(NO_FILTERS);
   const [deleting, setDeleting] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(openId ?? overview.meetings[0]?.id ?? null);
@@ -89,6 +94,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
   const [attendeesText, setAttendeesText] = useKept("meeting.attendees");
   const [transcript, setTranscript] = useKept("meeting.transcript");
   const [form, setForm] = useKept("meeting.form");
+  const [agenda, setAgenda] = useKept("meeting.agenda");
   const creating = form === "open" || overview.meetings.length === 0;
   const setCreating = (on: boolean) => setForm(on ? "open" : "");
   const [recording, setRecording] = useState(false);
@@ -270,6 +276,11 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
           .filter(Boolean),
         durationMinutes: dictated.current ? Math.max(1, Math.round(dictated.current / 60)) : undefined,
       });
+      // The note is saved already. An agenda that could not be added to it stays here.
+      await keepOpen(res.meeting, agenda).then(
+        () => setAgenda(""),
+        () => {},
+      );
       setTitle("");
       setDepartment("");
       setAttendeesText("");
@@ -386,6 +397,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
             ))}
           </div>
         )}
+        <SharedLeft key={overview.meetings.length} host={host} say={say} />
       </aside>
 
       {/* Right pane: Composer OR Structured Intelligence Detail */}
@@ -425,6 +437,19 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 )}
               </div>
             </div>
+
+            <BeforeCall
+              title={title}
+              people={attendeesText.split(",").map((s) => s.trim()).filter(Boolean)}
+              onTitle={setTitle}
+              onPerson={(name) => setAttendeesText((now) => (now.trim() ? `${now.replace(/,\s*$/, "")}, ${name}` : name))}
+              onMeeting={(id) => {
+                setCreating(false);
+                choose(id);
+              }}
+              host={host}
+              say={say}
+            />
 
             <div className="fields">
               <label className="field">
@@ -591,6 +616,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
             {deleting === active.id ? (
               <DeleteMeeting
                 meeting={active}
+                host={host}
                 say={say}
                 onCancel={() => setDeleting("")}
                 onDone={(gone) => {
@@ -602,6 +628,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
             ) : null}
 
             <Minutes key={active.id} meeting={active} say={say} onSaved={onRefresh} onModels={onModels} />
+            <AfterCall key={`after ${active.id}`} meeting={active} host={host} say={say} />
 
             {active.summary ? (
               <div className="item-row" style={{ flexDirection: "column", gap: 6, padding: "12px 14px" }}>

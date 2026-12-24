@@ -230,6 +230,26 @@ describe("recording", () => {
     expect(JSON.parse(sent("POST", "meetings/abc/details")[1].body as string)).toEqual({ title: "" });
   });
 
+  it("gives the recording only the agenda points still open", async () => {
+    page();
+    await record();
+    fireEvent.change(screen.getByLabelText("Agenda, one point per line"), { target: { value: "[x] Budget\nDates" } });
+    await waitFor(() => expect(sent("POST", "meetings/abc/details")).toHaveLength(1), { timeout: 3000 });
+    expect(JSON.parse(sent("POST", "meetings/abc/details")[0].body as string)).toEqual({ agenda: ["Dates"] });
+    fireEvent.change(screen.getByLabelText("Agenda, one point per line"), { target: { value: "[x] Budget\n[x] Dates" } });
+    await waitFor(() => expect(sent("POST", "meetings/abc/details")).toHaveLength(2), { timeout: 3000 });
+    expect(JSON.parse(sent("POST", "meetings/abc/details")[1].body as string)).toEqual({ agenda: [] });
+  });
+
+  it("cuts an agenda point that is too long, and says so", async () => {
+    page();
+    await record();
+    fireEvent.change(screen.getByLabelText("Agenda, one point per line"), { target: { value: "é".repeat(600) } });
+    await waitFor(() => expect(sent("POST", "meetings/abc/details")).toHaveLength(1), { timeout: 3000 });
+    expect(JSON.parse(sent("POST", "meetings/abc/details")[0].body as string)).toEqual({ agenda: ["é".repeat(500)] });
+    expect(screen.getByText(/Only its first 500 characters/)).toBeInTheDocument();
+  });
+
   it("keeps what was typed when the note does not carry it", async () => {
     page();
     await record();

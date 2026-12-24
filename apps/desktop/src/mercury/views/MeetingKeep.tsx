@@ -5,7 +5,10 @@ import { Lock } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { client, type LockedMeeting, type MeetingPlaces, type MeetingRecord } from "../api/client";
 import { offered } from "../../place";
+import { SentToCompanies } from "../components/SendToCompany";
+import type { Host } from "../Section";
 import { count } from "../words";
+import { SharedHere } from "./AfterCall";
 
 type Say = (message: string) => void;
 const reason = (ex: unknown, otherwise: string) => (ex instanceof Error ? ex.message : otherwise);
@@ -220,7 +223,15 @@ export function LockedMeetings({ revision, say, onChanged }: { revision: unknown
 }
 
 /** Lists every place the meeting is in, and does what is ticked. */
-export function DeleteMeeting({ meeting, say, onDone, onCancel }: { meeting: MeetingRecord; say: Say; onDone: (gone: boolean) => void; onCancel: () => void }) {
+interface Deleting {
+  meeting: MeetingRecord;
+  host?: Host;
+  say: Say;
+  onDone: (gone: boolean) => void;
+  onCancel: () => void;
+}
+
+export function DeleteMeeting({ meeting, host, say, onDone, onCancel }: Deleting) {
   const [places, setPlaces] = useState<MeetingPlaces | null>(null);
   const [ticked, setTicked] = useState({ note: true, transcript: false, sound: true, tasks: false });
   const [busy, setBusy] = useState(false);
@@ -267,6 +278,8 @@ export function DeleteMeeting({ meeting, say, onDone, onCancel }: { meeting: Mee
         : null}
       {places.tasks.length ? box("tasks", `${count(places.tasks.length, "task")} made from it: ${places.tasks.map((t) => t.title).join(", ")}`) : null}
       {places.sentTo ? <p className="mind-note">It was also sent to {places.sentTo}. Deleting here does not take that back.</p> : null}
+      <SentToCompanies kind="meeting" id={meeting.id} />
+      <SharedHere id={meeting.id} host={host} say={say} />
       <div style={{ display: "flex", gap: 8 }}>
         <button type="submit" className="btn sm danger" disabled={busy || !(chosen.note || chosen.transcript || chosen.sound || chosen.tasks)}>
           Delete what is ticked
