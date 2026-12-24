@@ -175,4 +175,7 @@ it("offers no restore with a link for somebody else", async () => {
   await open(joinPage, "join", "#s3cret");
   await screen.findByRole("heading", { name: "Choose your password" });
   expect(screen.queryByRole("button", { name: "Restore from a backup" })).toBeNull();
+  // It joins nothing, and does not say that it does.
+  expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Set password" })).toBeEnabled();
 });

@@ -33,6 +33,13 @@ impl Fault {
     }
 }
 
+/// What was asked for a setting, as its route takes it. A field it does not know is refused and said,
+/// never dropped, so that nobody believes something was saved that was not.
+pub fn settings<T: serde::de::DeserializeOwned>(asked: Value) -> Result<T, Fault> {
+    serde_json::from_value(asked)
+        .map_err(|e| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, format!("Those settings could not be read: {e}")))
+}
+
 impl IntoResponse for Fault {
     fn into_response(self) -> Response {
         let mut body = self.more;

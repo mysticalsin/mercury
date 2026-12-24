@@ -304,3 +304,24 @@ fn an_effort_that_is_named_must_be_a_real_one() {
     denied(422, case.try_act("agent.change", OWNER, edit(&case.lead, change)));
     assert_eq!(case.get(&case.lead.id).text("effort"), "Auto");
 }
+
+#[test]
+fn an_invitation_is_worth_what_its_maker_may_do_when_it_is_accepted() {
+    let case = Case::new();
+    let config = &case.store.config;
+    let accept = |who: &str| case.store.write(|db| workspaces::answer_invite(db, config, who, &case.wid, true));
+    case.join(ADMIN, "admin");
+    case.act_as(ADMIN, "people.invite", json!({"address": OTHER}));
+    case.act("people.role", json!({"address": ADMIN, "role": "member"}));
+    // Nor is it offered to them any longer, or listed as open.
+    let session = case.store.read(|db| workspaces::session(db, OTHER)).unwrap();
+    assert_eq!(session["invitations"], json!([]));
+    assert!(case.open(OWNER, workspaces::invitations).unwrap().is_empty());
+    assert!(denied(404, accept(OTHER)).contains("may have been withdrawn"));
+    // An owner who handed the workspace over is an admin, who may invite members only.
+    case.act("people.invite", json!({"address": OTHER, "role": "admin"}));
+    case.act("people.role", json!({"address": ADMIN, "role": "owner"}));
+    accept(OTHER).unwrap();
+    let sql = "SELECT count(*) FROM members WHERE address='member@example.invalid' AND role='member'";
+    assert_eq!(case.count(sql), 1);
+}

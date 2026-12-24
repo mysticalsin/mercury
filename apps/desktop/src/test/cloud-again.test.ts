@@ -39,7 +39,7 @@ it.each([
   expect(box()).toHaveTextContent("nothing is sent");
   expect(sent).toEqual([]);
   fireEvent.click(within(box()).getByRole("button", { name, hidden: true }));
-  await waitFor(() => expect(sent).toMatchObject([{ modelMode, mcpSafeAppendOnly: true }]));
+  await waitFor(() => expect(sent).toEqual([{ modelMode }]));
   await waitFor(() => expect(box().open).toBeFalsy());
   await ask();
   expect(box().open).toBeFalsy();

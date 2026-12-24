@@ -80,6 +80,8 @@ pub struct Config {
     pub mac: std::sync::OnceLock<crate::mac_tools::Hands>,
     /// The words each running reply has so far, and when they were last written down.
     pub partial: Mutex<HashMap<String, (String, i64)>>,
+    /// Tokens set aside for requests to the company's models that have not reported yet.
+    pub under_way: crate::company_limits::UnderWay,
 }
 
 pub type Notebook = Arc<RwLock<workspace_core::WorkspaceVault>>;

@@ -3,7 +3,7 @@
 use axum::{Extension, Json, Router};
 use axum::extract::State;
 use axum::routing::get;
-use crew_core::company_limits::{self, Limits};
+use crew_core::company_limits::{self, Change};
 use crew_core::Error;
 
 use super::{Body, CrewState, Refusal, Reply};
@@ -27,11 +27,11 @@ async fn shown(State(state): State<CrewState>, visit: Option<Extension<Visit>>) 
     Ok(Json(state.read(|db, s| company_limits::report(db, &s.store.config)).await?))
 }
 
-/// The whole choice at once, so that nothing is left to a guess.
-async fn save(State(state): State<CrewState>, visit: Option<Extension<Visit>>, Body(chosen): Body<Limits>) -> Reply {
+/// Only what is named changes, and only when the page that asks showed the limits as they are now.
+async fn save(State(state): State<CrewState>, visit: Option<Extension<Visit>>, Body(asked): Body<Change>) -> Reply {
     owner(visit)?;
     let saved = state.write(move |db, s| {
-        company_limits::save(db, &s.store.config, &s.actor, chosen)?;
+        company_limits::change(db, &s.store.config, &s.actor, asked)?;
         company_limits::report(db, &s.store.config)
     });
     Ok(Json(saved.await?))

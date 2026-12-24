@@ -232,6 +232,10 @@ impl Post {
 }
 
 fn post() -> Post {
+    post_with(|_| crew_core::Host::default())
+}
+
+fn post_with(host: impl Fn(&std::path::Path) -> crew_core::Host) -> Post {
     let runtime = Runtime::new().unwrap();
     let service = Shared::default();
     let base = runtime.block_on(async {
@@ -246,7 +250,7 @@ fn post() -> Post {
     settings.catalog = catalog(&base);
     settings.limits = Limits::new(20, 200_000);
     let hub = Hub::open(settings).unwrap();
-    let config = Config { user: OWNER.into(), ..Config::default() };
+    let config = Config { user: OWNER.into(), host: host(root.path()), ..Config::default() };
     config.apps.set(hub.clone()).unwrap();
     let c = Crew::with(config);
     let mut post = Post { c, service, hub, gmail: String::new(), runtime, root };
@@ -598,4 +602,67 @@ fn a_record_that_cannot_be_read_for_a_moment_does_not_switch_anything_off() {
     }
     std::fs::write(&record, whole).unwrap();
     assert_eq!(p.looks().len(), 1);
+}
+
+/// The scripted model, counted as a server counts its own.
+struct Counted(jobs_base::Scripted, Arc<dyn agent_engine::meter::Meter>);
+
+impl crew_core::Models for Counted {
+    fn provider(&self, label: &str) -> Result<Arc<dyn agent_engine::Provider>, agent_engine::EngineError> {
+        Ok(agent_engine::meter::metered(self.0.provider(label)?, self.1.clone()))
+    }
+}
+
+#[derive(Debug)]
+struct NoNotes(std::path::PathBuf);
+
+impl crew_core::Homes for NoNotes {
+    fn company(&self) -> std::path::PathBuf {
+        self.0.clone()
+    }
+
+    fn notes(&self, _: &str) -> Option<workspace_core::WorkspaceVault> {
+        None
+    }
+}
+
+/// The inbox of a person on a server, whose model is counted.
+fn counted_post() -> Post {
+    let mut p = post_with(|root| crew_core::Host::Shared { homes: Arc::new(NoNotes(root.to_path_buf())) });
+    p.c.change(&p.c.lead, json!({"model": FIXTURE}));
+    p.c.worker.stop();
+    let meter = Arc::new(crew_core::company_limits::Meter::new(p.c.store.clone()));
+    let counted = Counted(jobs_base::Scripted(p.c.script.clone()), meter);
+    p.c.worker = crew_core::Worker::new(p.c.store.clone(), Arc::new(counted));
+    p.service.lock().unwrap().mails = vec![mail("a1", "ann@client.example", "Lunch?")];
+    p
+}
+
+#[test]
+fn a_model_that_sorts_a_persons_mail_counts_for_them_and_obeys_their_limit() {
+    let used = |p: &Post| -> i64 {
+        let sql = "SELECT COALESCE(SUM(u.tokens),0) FROM model_use u JOIN accounts a ON a.instance=u.account \
+                   WHERE a.address=?";
+        p.c.store.read(|db| Ok(db.query_row(sql, [OWNER], |r| r.get(0))?)).unwrap()
+    };
+    let p = counted_post();
+    p.c.script.replies.lock().unwrap().push_back(Reply::Text("{\"drop\": []}"));
+    p.watch(&p.gmail);
+    p.look(now());
+    assert_eq!(p.c.script.requests.lock().unwrap().len(), 1);
+    assert_eq!(used(&p), 15, "what the sorting used is theirs");
+
+    let p = counted_post();
+    let limits = crew_core::company_limits::Limits { person_tokens: 15, ..Default::default() };
+    p.c.store
+        .write(|db| {
+            crew_core::company_limits::save(db, &p.c.store.config, OWNER, limits)?;
+            db.execute("INSERT INTO model_use SELECT instance,?,0,15 FROM accounts WHERE address=?", (now(), OWNER))?;
+            Ok(())
+        })
+        .unwrap();
+    p.watch(&p.gmail);
+    p.look(now());
+    assert!(p.c.script.requests.lock().unwrap().is_empty(), "over the limit, and a model was asked");
+    assert_eq!(p.titles(), ["Lunch?"], "the mail is listed all the same");
 }

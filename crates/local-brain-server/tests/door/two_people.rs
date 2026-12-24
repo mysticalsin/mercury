@@ -171,3 +171,34 @@ async fn people_are_the_owners_to_see_and_switch() {
     owner.post("/api/door/confirm", json!({"password": PASSWORD})).await;
     refused(owner.try_post("/api/account/removal", json!({})).await, 422).await;
 }
+
+#[tokio::test]
+async fn a_link_accepts_only_what_it_was_made_for() {
+    let case = Case::new().await;
+    let (owner, member, studio) = case.two().await;
+    let new = "new@example.invalid";
+    let link = |address: &str, workspace: &str| json!({"address": address, "workspace": workspace});
+    let names = |found: &Value, field: &str| -> Vec<String> {
+        found[field].as_array().unwrap().iter().map(|w| w["name"].as_str().unwrap().into()).collect()
+    };
+    owner.act(&studio, "people.invite", json!({"address": new})).await;
+    let made = owner.post("/api/door/people/link", link(new, &studio)).await;
+    // Invited to another workspace after the link was made.
+    let lab = member.post("/api/workspaces", json!({"name": "Lab"})).await["id"].as_str().unwrap().to_string();
+    member.act(&lab, "people.invite", json!({"address": new})).await;
+    let mut joining = case.browser();
+    joining.join(code(made["link"].as_str().unwrap()), "", "New").await;
+    let session = joining.get("/api/session").await;
+    assert_eq!(names(&session, "workspaces").len(), 1, "{session}");
+    assert_eq!(names(&session, "invitations"), ["Lab"], "{session}");
+
+    // A link for a new password accepts nothing: the invitation is answered in the app.
+    let annex = owner.post("/api/workspaces", json!({"name": "Annex"})).await["id"].as_str().unwrap().to_string();
+    owner.act(&annex, "people.invite", json!({"address": MEMBER})).await;
+    let made = owner.post("/api/door/people/link", link(MEMBER, &annex)).await;
+    let mut back = case.browser();
+    back.join(code(made["link"].as_str().unwrap()), "", "Back").await;
+    let session = back.get("/api/session").await;
+    assert_eq!(names(&session, "invitations"), ["Annex"], "{session}");
+    assert!(!names(&session, "workspaces").contains(&"Annex".to_string()), "{session}");
+}

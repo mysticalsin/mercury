@@ -1,5 +1,6 @@
 import {serverRow} from './server-line.js'
 import {ValidationError} from './validation.js'
+import {api} from './api.js'
 import {s,action,all,get,afterDraw,switchWorkspace} from './state.js'
 import {icon} from './icons.js'
 import {$,$$,h,on,fire,button,ib,row,menu,dialog,dismiss,field,area,select,checkbox,footer,confirmAction,toast,guard,fail,rev,disabled,date} from './ui.js'
@@ -68,19 +69,29 @@ document.addEventListener('change',guard(async e=>{
 // The invitation is stored by now, so "nothing was changed" would not be true of it.
 const noLink=error=>toast('The invitation is saved, but no link was made. '+
   (error.message===refused?'':error.message+' ')+'Choose New link beside the invitation.',true)
+// Makes the link somebody joins with and says so. Somebody who has a password here gets none: it would
+// only set a new password, and they answer the invitation in their app.
+async function joinLink(address){
+  const written=address.trim().toLowerCase()
+  if((await api('door/people')).some(p=>p.joined&&p.address===written))
+    return void toast('Invitation saved. They already have a password here, so it waits in their app.')
+  await newLink(address)
+  return true
+}
 on('invite',address=>{
   const item=s.ws.invitations.find(i=>i.address===address)
   dialog(item?'Change invitation':'Invite people',field('address','Email address',item?.address,'type="email" required autofocus maxlength="200" '+(item?'readonly':''))+
     select('role','Role',s.ws.role==='owner'?[['member','Member'],['admin','Admin']]:[['member','Member']],item?.role)+
-    `<p class="dialog-hint">${makesLinks()?'Next you get a one-time link to send them. No email is sent.':
+    `<p class="dialog-hint">${makesLinks()?'Somebody new here gets a one-time link from you to join with. Somebody who has a password here answers in their app. No email is sent.':
       onServer()?'No email is sent. Somebody without an account here needs a sign-in link, which the owner of the server makes.':
       'This creates an invitation in the local database. No email is sent. Only the matching server identity can see and accept it.'}</p>`+footer(item?'Save':'Invite'),{
       submit:async values=>{
         await action('people.invite',values)
         if(!onServer())return toast('Local invitation saved')
         if(!makesLinks())return toast('Invitation saved')
-        try{await newLink(values.address)}
-        catch(error){
+        try{
+          if(!await joinLink(values.address))return
+        }catch(error){
           dismiss()
           return noLink(error)
         }
@@ -92,7 +103,7 @@ on('invite',address=>{
 on('renew-invite',async address=>{
   const item=s.ws.invitations.find(i=>i.address===address)
   await action('people.invite',{address,role:item.role})
-  if(makesLinks())return newLink(address).catch(noLink)
+  if(makesLinks())return joinLink(address).catch(noLink)
   toast('Invitation renewed for seven days')
 })
 on('revoke',address=>confirmAction('Cancel invitation?',address+' will lose this pending invitation.','Cancel invitation',()=>action('people.revoke',{address}),true))

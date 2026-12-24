@@ -32,7 +32,7 @@ const people = [
   { address: "di@example.com", name: "Di", owner: false, joined: true, disabled: true, sessions: 0 },
 ];
 
-const limits = { stopped: false, personAtOnce: 0, allAtOnce: 2, personPerDay: 0, allPerDay: 0, personTokens: 50000, allTokens: 0 };
+const limits = { version: 4, stopped: false, personAtOnce: 0, allAtOnce: 2, personPerDay: 0, allPerDay: 0, personTokens: 50000, allTokens: 0 };
 const used = { limits, runsToday: 3, tokensMonth: 1200,
   people: [{ address: "cy@example.com", name: "Cy", runsToday: 1, tokensMonth: 200 }] };
 
@@ -220,6 +220,27 @@ it("gives a one-time link to copy after inviting, and never speaks of a local da
   expect(box.getByLabelText<HTMLInputElement>("One-time link").value).toBe("https://mercury.example.com/join#abc");
   press("Copy", modal());
   await waitFor(() => expect(written).toHaveBeenCalledWith("https://mercury.example.com/join#abc"));
+});
+
+it("makes no link for somebody who has a password here, and says their invitation waits in their app", async () => {
+  const { refresh } = await import("../shell/state.js" as string);
+  workspace.invitations = [{ address: "cy@example.com", role: "member", expired: true, expires: 1_700_000_000_000 }];
+  workspace.revision += 1;
+  await refresh(true);
+  await go("settings/workspace");
+  press(/Invite/);
+  const box = await shown();
+  expect(modal()).toHaveTextContent("Somebody who has a password here answers in their app");
+  fireEvent.input(box.getByLabelText("Email address"), { target: { value: "Cy@Example.com" } });
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(q("#alerts")).toHaveTextContent("it waits in their app"));
+  await waitFor(() => expect(modal().open).toBe(false));
+  q("#alerts").innerHTML = "";
+  press("Renew");
+  await waitFor(() => expect(q("#alerts")).toHaveTextContent("it waits in their app"));
+  expect(modal().open).toBe(false);
+  expect(posted("door/people/link")).toEqual([]);
+  workspace.invitations = [];
 });
 
 it("gives the owner the people of the server, to switch off and on, sign out and send a new link", async () => {
@@ -462,20 +483,21 @@ it("shows the owner what was used, saves the limits and stops every agent", asyn
   expect(sectionText()).toContain("3 runs today · 1,200 tokens this month");
   expect(sectionText()).toContain("Cy1 run today · 200 tokens this month");
 
-  // A save answers with what the page shows next.
-  answers.limits = { ...used, limits: { ...limits, personPerDay: 20 } };
+  // A save answers with what the page shows next. It names the version the page showed, and not the switch.
+  const numbers = { personAtOnce: 0, allAtOnce: 2, personPerDay: 20, allPerDay: 0, personTokens: 50000, allTokens: 0 };
+  answers.limits = { ...used, limits: { ...limits, version: 5, personPerDay: 20 } };
   press("Change limits");
   let box = await shown();
   fireEvent.input(box.getByLabelText("Runs per day, for each person"), { target: { value: "20" } });
   fireEvent.submit(q("#dialog form"));
-  await waitFor(() => expect(posted("limits")).toEqual([{ ...limits, personPerDay: 20 }]));
+  await waitFor(() => expect(posted("limits")).toEqual([{ version: 4, ...numbers }]));
 
   await waitFor(() => expect(modal().open).toBe(false));
   press("Stop all agents");
   box = await shown();
   answers.limits = { ...used, limits: { ...limits, stopped: true } };
   fireEvent.submit(q("#dialog form"));
-  await waitFor(() => expect(posted("limits").at(-1)).toEqual({ ...limits, personPerDay: 20, stopped: true }));
+  await waitFor(() => expect(posted("limits").at(-1)).toEqual({ stopped: true }));
   await waitFor(() => expect(sectionText()).toContain("All agents are stopped"));
 });
 

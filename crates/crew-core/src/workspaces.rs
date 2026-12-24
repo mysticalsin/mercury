@@ -39,6 +39,13 @@ pub fn introduce(db: &Connection, actor: &str) -> Result<()> {
     Ok(())
 }
 
+/// What the invitation `i` is worth now, as SQL: what its maker may still do. An owner's is what it
+/// says, an admin's is for a member, and nobody else's is worth anything, also not that of somebody
+/// who is switched off.
+const WORTH: &str = "(SELECT CASE m.role WHEN 'owner' THEN i.role WHEN 'admin' THEN 'member' END FROM members m \
+    WHERE m.workspace=i.workspace AND m.address=i.inviter AND NOT EXISTS(SELECT 1 FROM accounts a JOIN credentials c \
+    ON c.account=a.instance WHERE a.address=m.address AND c.disabled=1))";
+
 /// The profile, workspaces and open invitations of one account.
 pub fn session(db: &Connection, actor: &str) -> Result<Map<String, Value>> {
     let user = db.query_row("SELECT address,name,prefs,revision,instance FROM accounts WHERE address=?", [actor], |r| {
@@ -66,10 +73,10 @@ pub fn session(db: &Connection, actor: &str) -> Result<Map<String, Value>> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let invitations = db
-        .prepare_cached(
-            "SELECT w.id,w.name,i.role,i.created,i.inviter FROM invitations i JOIN workspaces w ON w.id=i.workspace \
-             WHERE i.address=?",
-        )?
+        .prepare_cached(&format!(
+            "SELECT w.id,w.name,{WORTH} AS worth,i.created,i.inviter FROM invitations i JOIN workspaces w \
+             ON w.id=i.workspace WHERE i.address=? AND worth IS NOT NULL",
+        ))?
         .query_map([actor], |r| {
             let created: i64 = r.get(3)?;
             Ok(json!({
@@ -98,12 +105,10 @@ pub fn create_workspace(db: &Connection, config: &Arc<Config>, actor: &str, name
 }
 
 pub fn answer_invite(db: &Connection, config: &Arc<Config>, actor: &str, wid: &str, accept: bool) -> Result<()> {
-    let found: Option<(String, i64)> = db
-        .query_row("SELECT role,created FROM invitations WHERE workspace=? AND address=?", params![wid, actor], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .optional()?;
-    let Some((role, created)) = found else {
+    let sql = format!("SELECT {WORTH},i.created FROM invitations i WHERE i.workspace=? AND i.address=?");
+    let found: Option<(Option<String>, i64)> =
+        db.query_row(&sql, params![wid, actor], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let Some((Some(role), created)) = found else {
         // Never whose other invitations there are.
         return Err(Error::new(404, "There is no invitation here for your address. It may have been withdrawn."));
     };
@@ -411,7 +416,10 @@ pub fn invitations(ctx: &Ctx) -> Result<Vec<Value>> {
     }
     let invitations = ctx
         .db
-        .prepare_cached("SELECT address,role,created,inviter FROM invitations WHERE workspace=?")?
+        .prepare_cached(&format!(
+            "SELECT i.address,{WORTH} AS worth,i.created,i.inviter FROM invitations i \
+             WHERE i.workspace=? AND worth IS NOT NULL",
+        ))?
         .query_map([&ctx.wid], |r| {
             let created: i64 = r.get(2)?;
             Ok(json!({

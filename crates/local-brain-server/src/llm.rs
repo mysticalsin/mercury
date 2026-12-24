@@ -24,6 +24,7 @@ pub struct LlmProviderProbe {
 
 /// It holds a key as typed, so it cannot be printed.
 #[derive(Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct LlmConfig {
     pub provider: Option<String>, // rust-local | ollama | lmstudio | anthropic | custom
     pub endpoint: Option<String>,
@@ -87,7 +88,8 @@ pub fn key_change(registry: &Registry, cfg: &LlmConfig) -> Option<&'static str> 
 
 /// Saves the provider and makes the model the one that answers.
 pub async fn configure(registry: &Registry, root: &Path, cfg: LlmConfig) -> Result<(), String> {
-    let name = cfg.provider.as_deref().unwrap_or("rust-local");
+    // Without a provider nothing is named, so nothing changes.
+    let Some(name) = cfg.provider.as_deref() else { return Ok(()) };
     if matches!(name, "" | "auto" | "rust-local") {
         return choose(root, None);
     }

@@ -4,8 +4,9 @@ use crate::jobs_base;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
-use agent_engine::{EngineError, Provider, ProviderInput, Registry, meter};
+use agent_engine::{ChatRequest, Effort, EngineError, Provider, ProviderInput, Registry, meter};
 use crew_core::brain;
 use crew_core::company_limits::{self, Limits, Meter, STOPPED};
 use crew_core::library::{self, Audience};
@@ -13,6 +14,7 @@ use crew_core::model_status::Offer;
 use crew_core::{Config, Entry, Homes, Host, Models, Store, Worker, now, settings};
 use jobs_base::{Crew, FIXTURE, OTHER, OWNER, Reply, Scripted, status};
 use serde_json::json;
+use tokio_util::sync::CancellationToken;
 use workspace_core::WorkspaceVault;
 
 #[derive(Debug)]
@@ -33,7 +35,7 @@ struct Counted(Scripted, Arc<Store>);
 
 impl Models for Counted {
     fn provider(&self, label: &str) -> Result<Arc<dyn Provider>, EngineError> {
-        Ok(meter::metered(self.0.provider(label)?, Arc::new(Meter(self.1.clone()))))
+        Ok(meter::metered(self.0.provider(label)?, Arc::new(Meter::new(self.1.clone()))))
     }
 }
 
@@ -307,4 +309,94 @@ fn a_limit_reached_just_before_a_picture_is_sent_is_not_a_failed_try() {
     ticks(&s);
     assert_eq!(s.c.load(&item.id).text("text"), "Test fixture answer");
     assert_eq!(s.c.load(item.text("source")).int("describeTries"), 0);
+}
+
+/// Asks the model `n` times at once for `person`. The script answers none until they are stopped, so
+/// every request that was let through is under way together. Returns the refusals.
+fn at_once(s: &Server, provider: &Arc<dyn Provider>, person: &str, n: usize) -> Vec<String> {
+    s.c.script.replies.lock().unwrap().extend((0..n).map(|_| Reply::Hang));
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let cancel = CancellationToken::new();
+    let refused = runtime.block_on(async {
+        let asks: Vec<_> = (0..n)
+            .map(|_| {
+                let (provider, cancel, person) = (provider.clone(), cancel.clone(), person.to_string());
+                tokio::spawn(meter::for_person(person, async move {
+                    let request = ChatRequest {
+                        model: "fixture".into(),
+                        system: "Answer.".into(),
+                        messages: vec![],
+                        tools: vec![],
+                        effort: Effort::Low,
+                        max_tokens: 100,
+                    };
+                    provider.stream(&request, &|_| {}, &cancel).await
+                }))
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        cancel.cancel();
+        let mut refused = Vec::new();
+        for ask in asks {
+            if let Err(EngineError::Limit { message }) = ask.await.unwrap() {
+                refused.push(message);
+            }
+        }
+        refused
+    });
+    s.c.script.replies.lock().unwrap().clear();
+    refused
+}
+
+#[test]
+fn work_that_is_under_way_counts_against_the_month() {
+    let s = server();
+    let counted = Counted(Scripted(s.c.script.clone()), s.c.store.clone());
+    let provider = counted.provider(FIXTURE).unwrap();
+    // With room to spare nobody waits for anybody.
+    s.limit(Limits { person_tokens: 1_000_000, ..Limits::default() });
+    assert_eq!(at_once(&s, &provider, OWNER, 8), Vec::<String>::new());
+    let used = s.report()["tokensMonth"].as_i64().unwrap();
+    let before = s.requests();
+    s.limit(Limits { person_tokens: used + 1, ..Limits::default() });
+    let refused = at_once(&s, &provider, OWNER, 8);
+    assert_eq!(s.requests() - before, 1, "eight at once passed the limit: {refused:?}");
+    assert_eq!(refused.len(), 7);
+    assert!(refused[0].contains("still under way"), "{}", refused[0]);
+    // The same for all of the server's.
+    let used = s.report()["tokensMonth"].as_i64().unwrap();
+    let before = s.requests();
+    s.limit(Limits { all_tokens: used + 1, ..Limits::default() });
+    let refused = at_once(&s, &provider, OTHER, 8);
+    assert_eq!(s.requests() - before, 1, "{refused:?}");
+    assert!(refused[0].contains("this server's tokens"), "{}", refused[0]);
+}
+
+/// The scripted model behind one meter for every provider, as the door sets it.
+struct OneMeter(Scripted, Arc<Meter>);
+
+impl Models for OneMeter {
+    fn provider(&self, label: &str) -> Result<Arc<dyn Provider>, EngineError> {
+        Ok(meter::metered(self.0.provider(label)?, self.1.clone()))
+    }
+}
+
+#[test]
+fn a_picture_waits_quietly_while_work_under_way_holds_the_rest_of_the_month() {
+    use agent_engine::meter::Meter as _;
+    let mut s = server();
+    s.limit(Limits { person_tokens: 1000, ..Limits::default() });
+    let one = Arc::new(Meter::new(s.c.store.clone()));
+    s.c.worker.stop();
+    s.c.worker = Worker::new(s.c.store.clone(), Arc::new(OneMeter(Scripted(s.c.script.clone()), one.clone())));
+    // Something of the owner's that is still under way may take the whole limit.
+    let held = one.allow(Some(OWNER), 5000).expect("room");
+    let item = picture(&s);
+    for _ in 0..4 {
+        ticks(&s);
+    }
+    assert_eq!(s.requests(), 0);
+    let recorded = sends(&s);
+    drop(held);
+    assert_eq!(recorded, 0, "nothing was sent, and nothing says it was ({})", s.c.load(item.text("source")).int("describeTries"));
 }
