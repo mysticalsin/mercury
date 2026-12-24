@@ -10,6 +10,7 @@ import {waitingToGo} from './computer.js'
 import {displayChoice} from './screens.js'
 import {testCard} from '../native.ts'
 import {paced} from './pace.js'
+import {offered} from '../place.ts'
 
 function illustration(p){
   const screens=['A Mac with a notch','A Mac without one'].map((text,i)=>`<div>
@@ -182,7 +183,7 @@ function restingLabel(pending,work,recent){
 export function notch(){
   clearTimeout(expiry)
   const p=s.ws.personal
-  if(!p.notch||!here()){clearCard();return ''}
+  if(!p.notch||!here()||!offered('notch')){clearCard();return ''}
   const removed=[], pending=[]
   const hiddenIDs=new Set(s.ws.notch.dismissed)
   for(const item of waiting())(hiddenIDs.has(item.id)?removed:pending).push(item)
@@ -237,7 +238,7 @@ on('notch',()=>{
   ;(back||$('.notch-trigger'))?.focus({preventScroll:true})
 })
 document.addEventListener('keydown',e=>{
-  if(e.defaultPrevented||$('#dialog[open]')||!here()||!s.ws?.personal.notch)return
+  if(e.defaultPrevented||$('#dialog[open]')||!here()||!s.ws?.personal.notch||!offered('notch'))return
   if(matchesNotch(e,s.ws.personal)||(e.key==='Escape'&&s.notch)){
     e.preventDefault()
     guard(fire)('notch')

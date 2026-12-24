@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use macos_bridge::{Access, App, Display, Permission, Rect, Sound, SystemAudio};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Manager, State, Url, WebviewWindow};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
@@ -13,7 +14,7 @@ use uuid::Uuid;
 
 use crate::instance::Apart;
 use crate::shell::{Desk, KeepAwake, MAIN, NOTCH, Shell, Signal, on_main, signal};
-use crate::{browser, links, look, notices, shortcuts, tray, windows};
+use crate::{browser, links, look, notices, shortcuts, tray, try_server, windows};
 
 type Reply<T = ()> = Result<T, String>;
 
@@ -327,4 +328,25 @@ pub async fn stop_hearing(listening: State<'_, Listening>) -> Reply {
 #[tauri::command]
 pub async fn quit(app: AppHandle) -> Reply {
     on_main(&app, tray::quit)
+}
+
+/// Starts or stops "Try a server on this Mac" when `start` says so, and says what listens now.
+#[tauri::command]
+pub async fn try_server(app: AppHandle, start: Option<bool>) -> Reply<Option<try_server::Listening>> {
+    let handle = app.clone();
+    patiently(move || {
+        let trial = app.state::<try_server::Trial>();
+        match start {
+            Some(true) => {
+                let ui = app.path().resolve("ui", BaseDirectory::Resource).map_err(text)?;
+                let test_copy = app.try_state::<Apart>().is_some();
+                trial.start(|| try_server::plan(ui, test_copy))?;
+            }
+            Some(false) => trial.stop(),
+            None => {}
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(handle.state::<try_server::Trial>().look().await)
 }

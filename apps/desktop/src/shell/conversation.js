@@ -17,6 +17,7 @@ import {dayKey} from './time.js'
 import {chatLink} from './reader.js'
 import {listen} from '../mercury/audio.ts'
 import {speechSetup} from './speech.js'
+import {offered} from '../place.ts'
 import {signalDraft} from './companion.js'
 import {workCards} from './workflows.js'
 import {suggestion} from './discovery-view.js'
@@ -427,6 +428,7 @@ on('copy-reply',async id=>{await navigator.clipboard.writeText(get(id).result);t
 // One microphone at a time. Its words go into the draft of the chat that started it.
 let ear=null
 function voiceButton(id){
+  if(!offered('dictation'))return ''
   const live=ear?.thread===id
   return ib(live?'Square':'Mic',live?'Stop dictation':'Dictate','voice',id,'voice'+(live?' listening':''),16,`aria-pressed="${live}" data-focus="voice-${id}"`)
 }

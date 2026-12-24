@@ -5,10 +5,12 @@ import {$,button,empty,h,on,segment,selected,toast} from './ui.js'
 import {icon} from './icons.js'
 import {speechSetup} from './speech.js'
 import {frame,mindViews} from './shell.js'
+import {runsTheCompany} from '../place.ts'
 
 const view=()=>Object.hasOwn(mindViews,s.id)?s.id:'notes'
 export function mindPage() {
-  const current=view(), {label,tabs}=mindViews[current]
+  const current=view(), {label}=mindViews[current]
+  const tabs=mindViews[current].tabs?.filter(([key])=>key!=='sign-in'||runsTheCompany())
   const list=`<nav class="brain-nav" aria-label="Mercury mind" data-scroll="mind-nav">${Object.entries(mindViews).map(([id,v])=>
     button(`${icon(v.icon)}<span class="clip">${h(v.label)}</span>${id==='automations'&&unread?`<small aria-label="${unread} alerts">${unread}</small>`:''}`,
       'go','mind/'+id,'brain-nav-link'+selected(id===current),id===current?'aria-current="page"':'')).join('')}</nav>`

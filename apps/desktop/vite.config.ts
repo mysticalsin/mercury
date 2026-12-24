@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react()],
   build: {
     modulePreload: { polyfill: false },
-    rollupOptions: { input: ["index.html", "signed-out.html", "closed.html"] },
+    rollupOptions: { input: ["index.html", "signed-out.html", "closed.html", "sign-in.html", "join.html"] },
   },
   worker: { format: "es" },
   server: {

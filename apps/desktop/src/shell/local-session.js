@@ -3,6 +3,7 @@ import {s,afterDraw,draw} from './state.js'
 import {pruneDrafts} from './session-drafts.js'
 import {$,button,clock,date,dialog,field,footer,h,on,toast} from './ui.js'
 import {block,setting,open} from './settings-ui.js'
+import {onServer} from '../place.ts'
 
 const tabs=window.BroadcastChannel?new BroadcastChannel('mercury.account'):null
 export function closeLocalSession(signedOut=false,broadcast=true){
@@ -18,7 +19,8 @@ export function closeLocalSession(signedOut=false,broadcast=true){
   }catch{}
   s.drafts.clear()
   if(window.mercuryCompanion)return window.mercuryCompanion.close()
-  location.replace(signedOut?'/signed-out.html':'/closed.html')
+  // A server has a sign-in page. A Mac has nothing to sign in to again.
+  location.replace(onServer()?'/sign-in':signedOut?'/signed-out.html':'/closed.html')
 }
 window.addEventListener('account-closed',event=>closeLocalSession(event.detail))
 tabs?.addEventListener('message',({data})=>{
@@ -43,7 +45,7 @@ const label=item=>item.port?'Mercury · port '+item.port:'Mercury'
 const seen=item=>item.active?'Last contact '+date(item.active)+' at '+clock(item.active):'Local session'
 const here=()=>s.session.local
 function pageActive(){
-  return s.page==='settings'&&s.id==='devices'&&s.ws&&!s.closed
+  return !onServer()&&s.page==='settings'&&s.id==='devices'&&s.ws&&!s.closed
 }
 async function check(redraw=true){
   if(!pageActive()||s.filters.sessions?.loading)return
@@ -74,6 +76,14 @@ export function signedIn(){
     'local only',button(loading?'Checking…':error?'Retry':'Refresh','check-sessions','','quiet',loading?'disabled':''),'server-sessions',intro)
 }
 on('end-here',()=>{
+  if(onServer())return dialog('Sign out?',`<p>This browser will be signed out of ${h(onServer().name)}. Unsent chat drafts in this tab are cleared. Your work stays on the server.</p>
+    ${footer('Sign out')}`,{submit:async()=>{
+    s.ending=true
+    try{
+      await api('door/sign-out',{})
+      closeLocalSession(true)
+    }finally{s.ending=false}
+  }})
   const current=here().id
   dialog('Sign out of this copy?',`<p>All its tabs will lose access. Unsent chat drafts in those tabs will be cleared. Your account, saved work and settings stay on this computer.</p>
     <p class="dialog-hint">Other copies can keep working. To use this one again, quit it and open it again.</p>

@@ -7,6 +7,7 @@ import {s,lead,mainThread,afterDraw,draw,navigate} from './state.js'
 import {$,on,fire,guard,h,button,dialog,dismiss,announce} from './ui.js'
 import {block,setting,open,muted,toggle,range,choicesPref,selectPref} from './settings-ui.js'
 import {askKeySetting} from './shortcuts.js'
+import {offered} from '../place.ts'
 
 /** The notch window shows a conversation in the Mac app, the workspace itself anywhere else. */
 const shows=view==='notch'||(!outside&&!floats)
@@ -129,7 +130,7 @@ window.addEventListener('workspace-changing',()=>{
 // A window that appears during a conversation asks where it stands, once.
 let asked=view!=='notch'
 afterDraw(guard(async()=>{
-  if(asked||!s.ws)return
+  if(asked||!s.ws||!offered('talk'))return
   asked=true
   const found=await api('talk?workspace='+s.ws.id).catch(()=>null)
   if(found?.state)apply(found.state)
@@ -148,6 +149,7 @@ afterDraw(guard(async()=>{
 on('talk-sample',()=>post('sample',{workspace:s.ws.id}))
 
 export function talkSettings() {
+  if(!offered('talk'))return ''
   if(!can('ask'))return block('Talking',setting('Talk to Mercury','Speaking and listening use this Mac’s own speech.',muted('Needs the Mac app')))
   const p=s.ws.personal
   const keys=askKeySetting(p)+

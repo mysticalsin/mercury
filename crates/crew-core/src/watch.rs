@@ -44,7 +44,7 @@ pub(crate) fn check(ctx: &Ctx, sources: &[Source], in_room: bool) -> Result<()> 
             Source::File { id } => drop(ctx.get(id, "artifact")?),
             Source::Knowledge => {}
             Source::Notes => {
-                let own = !in_room && ctx.actor == ctx.config.user && ctx.config.open_vault().is_some();
+                let own = !in_room && ctx.config.notes_of(&ctx.actor).is_some();
                 valid(own, "Your notes can only be looked at for your own schedules.")?;
             }
         }
@@ -97,8 +97,8 @@ struct Task {
     known: Vec<Option<String>>,
 }
 
-fn notes(config: &Config) -> Option<String> {
-    let vault = config.open_vault()?.for_assistants();
+fn notes(config: &Config, person: &str) -> Option<String> {
+    let vault = config.notes_of(person)?.for_assistants();
     let mut notes: Vec<String> =
         vault.load_notes().into_iter().map(|note| print(&[note.id, note.title, note.body])).collect();
     notes.sort();
@@ -119,8 +119,8 @@ async fn gather(store: Arc<Store>, actor: String, sources: Vec<Source>, known: V
                 page.map(|page| print(&[page.title, page.text]))
             }
             Source::Notes => {
-                let config = store.config.clone();
-                tokio::task::spawn_blocking(move || notes(&config)).await.ok().flatten()
+                let (config, person) = (store.config.clone(), actor.clone());
+                tokio::task::spawn_blocking(move || notes(&config, &person)).await.ok().flatten()
             }
             _ => known,
         };

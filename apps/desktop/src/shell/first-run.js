@@ -11,6 +11,7 @@ import {appMeta} from './apps.js'
 import {enabledSite} from './websites.js'
 import {companyProfile,readCompany,keepShown,saveTyped,typed,restoreTyped,facts} from './company.js'
 import {$,$$,button,h,on,dialog,dismiss,field,area,checkbox,checked,guard,announce,searchField} from './ui.js'
+import {offered,onServer,runsTheCompany} from '../place.ts'
 
 const stages={
   you:['About you',aboutYou,'I am Mercury. First, who am I working for?'],
@@ -122,7 +123,8 @@ function modelChoices(){
     <span>${h(name)}<small data-about="${h(name)}">${h(about(name))}</small></span><small class="first-state">Ready</small></label>`
   return `<p>Mercury and your first agents use this. You can change it for each agent later.</p>
     <div class="first-scroll" role="radiogroup" aria-label="How agents think">${models.map(choice).join('')}</div>
-    ${models.length>1?'':'<small>For an AI model on this computer, open Ollama or LM Studio, add a model and press Check again. You can add your own API key later in Settings, Models and keys.</small>'}
+    ${models.length>1?'':offered('localModels')?'<small>For an AI model on this computer, open Ollama or LM Studio, add a model and press Check again. You can add your own API key later in Settings, Models and keys.</small>':
+      runsTheCompany()?'<small>You add AI models for everybody in Settings, Models and keys.</small>':'<small>The owner of the server adds the AI models.</small>'}
     ${visit.readWith===null?'':'<small>If you pick another model, I read your website pages again with it.</small>'}
     <div class="line"><small role="status" class="fill">Checking downloads nothing.</small>${button('Check again','setup-check-models','','quiet')}</div>`
 }
@@ -136,7 +138,11 @@ function aboutYou(){
   return `${field('name','Your name',you.name??givenName(),'autofocus maxlength="80" autocomplete="name"')}
     ${field('nickname','What should your agents call you?',you.nickname??nickname,'maxlength="60" autocomplete="nickname"')}
     ${field('title','Your role',you.title??title,'maxlength="80" autocomplete="organization-title" placeholder="Founder, sales lead, designer"')}
-    <details class="first-private"><summary>What stays on this Mac</summary>${thisComputer()}</details>`
+    <details class="first-private"><summary>${onServer()?'What stays private':'What stays on this Mac'}</summary>${onServer()?onTheServer():thisComputer()}</details>`
+}
+function onTheServer(){
+  return `<p>Your notes, chats and agents are kept on the server of ${h(onServer().name)}. Whoever runs that machine can read what is on it, except locked notes.</p>
+    <p>Mercury has no analytics. Words leave the server only for the AI model, the apps you connect and the websites you have read.</p>`
 }
 function thisComputer(){
   const off=(name,why)=>`<div class="first-choice" data-off="${h(name)}"><span>${h(name)}<small>${h(why)}</small></span>
@@ -316,7 +322,7 @@ function bind(box,key){
     }
   }
   if(key==='you'||key==='website'||key==='model')box.oninput=box.onchange=()=>keep(key,box)
-  if(key==='agents')findCodingChats(box)
+  if(key==='agents'&&offered('codingChats'))findCodingChats(box)
   if(key==='you')describe(box)
   if(key==='device')watchAccess(box)
   if(key==='model'&&!s.session.capabilities.onDevice)findModels().then(()=>{
@@ -357,7 +363,7 @@ async function describe(box){
         'A page you open yourself asks you first. You can switch it off after setup, under Mind, Connections, Models.')
     out.hidden=false
   }).catch(()=>{})
-  const hover=await api('hover').catch(()=>null)
+  const hover=offered('hover')?await api('hover').catch(()=>null):null
   if(hover?.enabled)$('[data-off="Hover"] .first-state',box).textContent='On'
 }
 let checkAccess

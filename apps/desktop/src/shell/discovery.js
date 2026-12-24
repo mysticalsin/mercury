@@ -2,6 +2,7 @@ import {s,action,draw,afterDraw} from './state.js'
 import {$,$$,button,dialog,h,on,select,toast,rev,confirmAction} from './ui.js'
 import {editor} from './editor.js'
 import {details,results,specFor,report,available,bulkRows} from './discovery-view.js'
+import {offered} from '../place.ts'
 
 let task
 function release(state){
@@ -58,7 +59,7 @@ function choose(){
     <p class="dialog-hint">Mercury does not read your chat history by itself. Choose a ChatGPT or Claude export to look for recurring work locally.</p>
     <label class="field">Upload an export<input type="file" accept=".json,.zip"></label>
     <small>Choose conversations.json or an export ZIP up to 50 MB. This tab checks the chat count first. Choose Read my chats to start matching.</small>
-    <div class="line"><span>Or use the chats of coding assistants kept on this Mac.</span>${button('Look on this Mac','coding-chats','','btn')}</div>
+    ${offered('codingChats')?`<div class="line"><span>Or use the chats of coding assistants kept on this Mac.</span>${button('Look on this Mac','coding-chats','','btn')}</div>`:''}
     ${report()?button('Back to suggestions','find-agents','','quiet'):''}`
 }
 function populate(box,fresh=false){

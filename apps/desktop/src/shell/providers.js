@@ -5,6 +5,7 @@ import {limitLines} from './model-card.js'
 import {$,h,button,on,dialog,footer,toast,guard,confirmAction} from './ui.js'
 import {icon} from './icons.js'
 import {block,setting,open,muted} from './settings-ui.js'
+import {offered} from '../place.ts'
 
 // What the server last said. Asked once per visit to the workspace, and again after a change or
 // Check again, because asking about a program starts it.
@@ -16,7 +17,7 @@ export async function load(){
     try{keep(await api(path))}catch(error){failed=error.message}
     draw()
   }
-  await Promise.all([got('model-setup',v=>setup=v),got('model-setup/programs',v=>programs=v.programs)])
+  await Promise.all([got('model-setup',v=>setup=v),offered('localModels')&&got('model-setup/programs',v=>programs=v.programs)])
 }
 window.addEventListener('workspace-changing',()=>{setup=programs=null;asked=false})
 // A key can be refused in a chat, so the saved rows are read again. This starts no program.
@@ -63,13 +64,13 @@ export function plans(){
   const lock=setup?.onDeviceOnly?line('“Only use models on this computer” is on. Programs and keys that send to another computer are not used while it is.'):''
   const models=(s.session.capabilities.models||[]).filter(m=>m!=='Local tools')
   return failure+lock+
-    block('Your plans',programs?programs.map(programRow).join(''):waiting('Looking for programs on this Mac…'),
-      'their own programs on this Mac',open('Check again','check-programs'),'provider-list')+
+    (offered('localModels')?block('Your plans',programs?programs.map(programRow).join(''):waiting('Looking for programs on this Mac…'),
+      'their own programs on this Mac',open('Check again','check-programs'),'provider-list'):'')+
     block('Your API keys',setup?setup.keys.map(k=>keyRow(k.name,k.kind,k.saved,'No key saved')).join('')+
       setup.others.map(o=>keyRow(o.name,'custom',o,'')).join('')+
       keyRow('Another server','custom',null,'Any server that works like OpenAI, at an address you enter.'):waiting('Reading your keys…'),
       'your provider bills you')+
-    block('Models',setting('Ready to choose',models.length?models.join(', '):'No model found. Start Ollama or LM Studio, add a key or use a plan, then check again.',
+    block('Models',setting('Ready to choose',models.length?models.join(', '):offered('localModels')?'No model found. Start Ollama or LM Studio, add a key or use a plan, then check again.':'No model found. Add a key, then check again.',
       open('Check again','check-programs')))+
     block('When a model cannot run',setting('Mercury stops and asks','The chat says what happened and offers to try again or choose another model. It never moves by itself.',muted('Always')))
 }

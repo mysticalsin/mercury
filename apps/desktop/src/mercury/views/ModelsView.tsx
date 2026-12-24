@@ -1,5 +1,6 @@
 import { Cpu } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { offered, runsTheCompany } from "../../place";
 import { client, type ConnectStatus, type PrivacySettings } from "../api/client";
 
 interface ModelsViewProps {
@@ -34,7 +35,7 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
     }
   }, [say]);
   useEffect(() => {
-    void load();
+    if (runsTheCompany()) void load();
   }, [load]);
 
   const local = status?.localLlms.find((server) => server.id === provider);
@@ -72,6 +73,18 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
     }
   };
 
+  if (!runsTheCompany())
+    return (
+      <div className="lb-page" data-testid="lb-models-view">
+        <section className="panel-card">
+          <p>
+            The owner of the server chooses the models and whether text may leave it.
+            {privacy.modelMode === "on_device_only" ? " At the moment nothing is sent to another computer." : ""}
+          </p>
+        </section>
+      </div>
+    );
+
   return (
     <div className="lb-page" data-testid="lb-models-view">
       <section className="panel-card">
@@ -104,7 +117,7 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
         <h2 className="panel-title">
           <Cpu size={15} /> Model for questions about your vault
         </h2>
-        {status?.localLlms.length ? (
+        {offered("localModels") && status?.localLlms.length ? (
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             {status.localLlms.map((server) => (
               <span key={server.id} className={`chip ${server.online ? "pousse" : ""}`}>
@@ -118,8 +131,12 @@ export function ModelsView({ privacy, onToggleLock, say }: ModelsViewProps) {
             <span className="field-label">Runs on</span>
             <select className="select" value={provider} onChange={(event) => choose(event.target.value)}>
               <option value="rust-local">Built-in search answers, no model</option>
-              <option value="ollama">Ollama</option>
-              <option value="lmstudio">LM Studio</option>
+              {offered("localModels") ? (
+                <>
+                  <option value="ollama">Ollama</option>
+                  <option value="lmstudio">LM Studio</option>
+                </>
+              ) : null}
               <option value="anthropic">Anthropic</option>
               <option value="custom">Another server that works like OpenAI</option>
             </select>

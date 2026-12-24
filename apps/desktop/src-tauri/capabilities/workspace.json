@@ -32,6 +32,7 @@
     "allow-hear-computer",
     "allow-stop-hearing",
     "allow-quit",
-    "allow-reopen"
+    "allow-reopen",
+    "allow-try-server"
   ]
 }

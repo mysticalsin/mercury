@@ -8,6 +8,7 @@ import {
   type ProactiveAlertsPayload,
   type VaultOverview,
 } from "./api/client";
+import { runsTheCompany } from "../place";
 import { openFolder } from "./kept";
 import { type BrainMotionMode, type Place, places } from "./places";
 import { AlertsView } from "./views/AlertsView";
@@ -255,7 +256,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
           <ModelsView privacy={privacy} onToggleLock={toggleLock} say={say} />
         );
       case "connections/sign-in":
-        return <SignInView say={say} />;
+        return runsTheCompany() ? <SignInView say={say} /> : <p className="mind-note">The owner of the server sets up sign-ins for everybody.</p>;
       case "connections":
       case "connections/mac":
       case "connections/mcp":

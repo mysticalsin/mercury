@@ -1,5 +1,6 @@
 import { Download, FolderOpen, RefreshCw, Upload } from "lucide-react";
 import { type ChangeEvent, type MouseEvent, useState } from "react";
+import { offered, onServer } from "../../place";
 import { client, type VaultOverview } from "../api/client";
 
 interface VaultViewProps {
@@ -71,37 +72,41 @@ export function VaultView({ overview, onRefresh, say }: VaultViewProps) {
           <FolderOpen size={15} /> Vault folder
         </h2>
         <p style={{ margin: 0, color: "var(--ink-muted)" }}>
-          Your notes, meetings and tasks are plain Markdown files in this folder on{" "}
-          {overview.device_name || "this computer"}. It holds {count(overview.notes.length, "note")},{" "}
+          Your notes, meetings and tasks are plain Markdown files{" "}
+          {offered("folders") ? `in this folder on ${overview.device_name || "this computer"}` : `kept on ${onServer()?.name ?? "the server"}`}. It holds {count(overview.notes.length, "note")},{" "}
           {count(overview.meetings.length, "meeting")} and {count(overview.tasks.length, "task")}.
         </p>
-        <form
-          style={{ display: "flex", gap: 8, alignItems: "end" }}
-          onSubmit={(event) => {
-            event.preventDefault();
-            void switchFolder();
-          }}
-        >
-          <label className="field" style={{ flex: 1 }}>
-            <span className="field-label">Folder</span>
-            <input
-              type="text"
-              className="input"
-              spellCheck={false}
-              required
-              value={folder}
-              onChange={(event) => setFolder(event.target.value)}
-            />
-          </label>
-          <button type="submit" className="btn primary" disabled={busy || !folder.trim()}>
-            Use this folder
-          </button>
-        </form>
-        <div>
-          <button type="button" className="btn sm" disabled={busy} onClick={() => void readAgain()}>
-            <RefreshCw size={13} /> Read the folder again
-          </button>
-        </div>
+        {offered("folders") ? (
+          <>
+            <form
+              style={{ display: "flex", gap: 8, alignItems: "end" }}
+              onSubmit={(event) => {
+                event.preventDefault();
+                void switchFolder();
+              }}
+            >
+              <label className="field" style={{ flex: 1 }}>
+                <span className="field-label">Folder</span>
+                <input
+                  type="text"
+                  className="input"
+                  spellCheck={false}
+                  required
+                  value={folder}
+                  onChange={(event) => setFolder(event.target.value)}
+                />
+              </label>
+              <button type="submit" className="btn primary" disabled={busy || !folder.trim()}>
+                Use this folder
+              </button>
+            </form>
+            <div>
+              <button type="button" className="btn sm" disabled={busy} onClick={() => void readAgain()}>
+                <RefreshCw size={13} /> Read the folder again
+              </button>
+            </div>
+          </>
+        ) : null}
       </section>
       <section className="panel-card">
         <h2 className="panel-title">Import and export</h2>

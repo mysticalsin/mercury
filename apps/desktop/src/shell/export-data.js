@@ -2,6 +2,7 @@ import {s,draw,path} from './state.js'
 import {api,download} from './api.js'
 import {$,button,clock,confirmAction,date,dialog,h,on,toast} from './ui.js'
 import {setting} from './settings-ui.js'
+import {onServer} from '../place.ts'
 
 const active=item=>['queued','preparing'].includes(item?.state)
 const size=bytes=>bytes>1048576?(bytes/1048576).toFixed(1)+' MiB':Math.max(1,Math.ceil(bytes/1024))+' KiB'
@@ -12,7 +13,7 @@ export function exportSetting(){
   const label=item?.state==='ready'?'Download':active(item)?'View progress':
     item?.state==='failed'?'Retry':'Request export'
   const hint=item?.state==='ready'?`Your private ZIP is ready. Download by ${when(item.expires)}.`:
-    active(item)?'Preparing your local archive…':'Your chats, notes, pages and uploaded files in one local ZIP. Available for seven days.'
+    active(item)?'Preparing your local archive…':'Your chats, notes, pages and uploaded files in one ZIP. Available for seven days.'
   return setting('Export everything',hint,button(label,'export-data','','btn'))
 }
 function show(){
@@ -21,15 +22,15 @@ function show(){
   const message=ready?`<strong>Your export is ready</strong><p>${count(item.records,'record')} · ${count(item.files,'file')} · ${size(item.size)}</p>
     <small>Available until ${when(item.expires)}</small>`:
     pending?`<strong>${item.state==='queued'?'Queued':'Preparing your ZIP'}…</strong>
-      <p>You can close this window. This computer needs to be running to finish the export.</p>`:
+      <p>You can close this window. ${onServer()?'The server':'This computer'} needs to be running to finish the export.</p>`:
     item.state==='failed'?`<strong>Export failed</strong><p>${h(item.error)}</p>`:
     item.state==='expired'?'<strong>The last export has expired.</strong>':''
   const left=ready&&item.leftOut?`<p>${count(item.leftOut,'file')} left out. The list inside, left-out.md, says which and why.</p>`:''
   const submit=ready?button('Download ZIP','export-download',item.id,'primary'):
     pending?'':button(item.state==='failed'?'Retry export':'Request export','export-request',item.id||'','primary')
   dialog('Export everything',`
-    <p>Get the current records you own in your local workspaces. Your ZIP includes JSON, Markdown and original files.</p>
-    <p class="dialog-hint">This archive can contain private information. It is stored locally without encryption for seven days. Keep downloaded copies private. No email will be sent.</p>
+    <p>Get the current records you own in your ${onServer()?'':'local '}workspaces. Your ZIP includes JSON, Markdown and original files.</p>
+    <p class="dialog-hint">This archive can contain private information. It is stored ${onServer()?'on the server':'locally'} without encryption for seven days. Keep downloaded copies private. No email will be sent.</p>
     <div class="stack" role="status">${message}${left}</div>
     <div class="line"><small>Only this workspace, without files</small>${button('Download JSON','export-current','','quiet')}</div>
     <footer class="flex wrap">

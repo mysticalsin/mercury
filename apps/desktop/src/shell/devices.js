@@ -1,4 +1,5 @@
 import {signedIn} from './local-session.js'
+import {serverDevices} from './server-devices.js'
 import {api} from './api.js'
 import {s,all,path,afterDraw,draw,refresh} from './state.js'
 import {on,h,button,clock,date,toast,confirmAction} from './ui.js'
@@ -9,6 +10,7 @@ import {outside} from './native-host.js'
 import {macPermissions,thisComputer} from './native-settings.js'
 import {computerFolders} from './computer-folders.js'
 import {tidySetting} from './tidy.js'
+import {offered,onServer} from '../place.ts'
 
 const groups={
   uploads:'Original uploads',library:'Pages, drafts and file details',chats:'Conversations and runs',
@@ -30,15 +32,15 @@ function storage(){
   const control=button(busy?'Measuring…':error?'Try again':'Measure again','measure','','btn',busy?'disabled':'')
   const lines=data?Object.entries(groups).map(([key,label])=>
     `<div class="line"><span>${label}</span><span>${bytes(data.sizes[key])}</span></div>`).join(''):''
-  return block('Storage on this computer',
+  return block(onServer()?'Storage':'Storage on this computer',
     `<div class="setting-row" aria-live="polite" aria-busy="${!!busy}"><div class="fill">
       <h4>Here in ${h(s.ws.name)} · ${summary}</h4><p class="${error?'danger':''}">${h(hint)}</p></div>${control}</div>`+
-    (data?`<div class="storage-list">${lines}<div class="line"><b>Free on this device</b>${bytes(data.free)}</div>
+    (data?`<div class="storage-list">${lines}<div class="line"><b>${onServer()?'Free on the server':'Free on this device'}</b>${bytes(data.free)}</div>
     <p>Sizes include your visible records in this workspace. Database overhead, account exports and the original files outside this app are excluded.</p></div>`:'')+
     tidySetting()+
-    setting('Old copies of Claude Code and Codex','Mercury does not install or remove them.',
+    (offered('openAtLogin')?setting('Old copies of Claude Code and Codex','Mercury does not install or remove them.',
       muted('Nothing to clear'))+
-    setting('Logs and caches',logHint(),s.filters.logs?.size?button('Clear logs','logs-clear','','btn'):muted('Nothing to clear')))
+    setting('Logs and caches',logHint(),s.filters.logs?.size?button('Clear logs','logs-clear','','btn'):muted('Nothing to clear')):''))
 }
 // Mercury keeps no cache of pages or previews, so the logs are all there is to clear.
 const logHint=()=>s.filters.logs?.size?`${bytes(s.filters.logs.size)} of logs. They hold no words of yours.`:'No logs to clear, and Mercury keeps no page or preview caches.'
@@ -71,7 +73,7 @@ async function measure(redraw=true){
 afterDraw(()=>{
   if(s.page==='settings'&&s.id==='devices'&&s.ws){
     if(!s.filters.measurement)measure(false)
-    if(!s.filters.logs)measureLogs()
+    if(!s.filters.logs&&offered('openAtLogin'))measureLogs()
   }else{
     delete s.filters.measurement
     delete s.filters.logs
@@ -95,7 +97,16 @@ function folders(){
     'Only files you add are available here.'+(outside?'':' To sync a private folder, add it under Folders and local tools below. Every file save needs your approval.')
   return setting('Use files outside uploads',intro,label,'','HardDrive')
 }
+// In a browser on a server nothing belongs to a computer of Mercury's own.
+function onThisBrowser(){
+  return block('This browser',
+    setting('Ask before quitting','Warn before leaving this page while jobs are active.',toggle('quitWarning','Ask before quitting'))+
+    setting('Notifications','For notices outside this window.',`<div class="flex">${muted(bannerStatus())}${open('Preferences','go','settings/notifications')}</div>`,'','Bell')+
+    setting('Connection','Check the connection and notification access again.',open('Check again','check-service')))+
+    storage()+(onServer()?serverDevices():signedIn())
+}
 export function devices(){
+  if(!offered('openAtLogin'))return onThisBrowser()
   return block('This computer',
     (outside?thisComputer():setting('Open when you log in','Only the Mac app can do this.',muted('Unavailable'))+
     setting('Keep this computer awake','Only the Mac app can do this. Work stops while your computer sleeps.',

@@ -24,7 +24,8 @@ export type Ability =
   | "haptics"
   | "glass"
   | "reopen"
-  | "quit";
+  | "quit"
+  | "tryServer";
 
 export type View = "main" | "dock" | "notch" | "ask" | "browser";
 export type Permission = "microphone" | "screenRecording" | "accessibility" | "fullDiskAccess" | "notifications";
@@ -237,3 +238,11 @@ export const tap = () => call<null>(floating && can("haptics"), "tap");
 export const keepOpen = (keep: boolean) => call<null>(view === "ask", "keep_open", { keep });
 /** Closes Mercury and opens it again. */
 export const reopen = () => call<null>(can("reopen"), "reopen");
+
+export interface TriedServer {
+  address: string;
+  /** The one-time link of the first owner, until there is one. */
+  link: string | null;
+}
+/** A server on this Mac only, to try one out. `start` starts or stops it; without it, only asks. */
+export const tryServer = (start?: boolean) => call<TriedServer | null>(can("tryServer"), "try_server", { start });
