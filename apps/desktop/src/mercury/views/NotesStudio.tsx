@@ -34,6 +34,7 @@ import {
   type NoteItem,
   type NoteMentionsView,
   type VaultOverview,
+  type Renamed,
 } from "../api/client";
 import { tabKeys } from "../tabs";
 import { Modal } from "../components/Modal";
@@ -77,7 +78,7 @@ interface Draft {
 const NEW = "";
 
 /** What a new title did to the links that led to the note. */
-function renamedWords({ links, locked, failed }: { links: number; locked: string[]; failed: string[] }): string {
+function renamedWords({ links, locked, failed }: Renamed): string {
   const rewritten = `. ${links} ${links === 1 ? "link" : "links"} rewritten`;
   const closed = locked.length ? `. Not looked into, because they are locked: ${locked.join(", ")}. Links in them still work` : "";
   const stuck = failed.length ? `. Could not be changed: ${failed.join(", ")}. Links in them still work` : "";
@@ -562,6 +563,7 @@ export function NotesStudio({
           version: isNew ? undefined : version,
         });
       }
+      const renamed = "renamed" in res ? (res.renamed as Renamed | null | undefined) : null;
       setConflict(null);
       // A note that is not locked is saved without passwords and keys. The person is told.
       const marked = (text: string) => text.split("[REDACTED:").length;
@@ -571,7 +573,7 @@ export function NotesStudio({
           ? "Saved. The note stays locked on this computer."
           : removed
             ? "Saved, but a password or key in the text was replaced with [REDACTED] and was not kept."
-            : `Saved "${res.note.title}" in ${res.note.folder}${"renamed" in res && res.renamed ? renamedWords(res.renamed) : ""}`,
+            : `Saved "${res.note.title}" in ${res.note.folder}${renamed ? renamedWords(renamed) : ""}`,
       );
       await onRefresh();
       const typed = store.get(draftKey);

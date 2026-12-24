@@ -52,7 +52,7 @@ impl WorkspaceVault {
             if used && !hidden.aliases.iter().any(|a| a.eq_ignore_ascii_case(&hidden.title)) {
                 hidden.aliases.push(hidden.title.clone());
             }
-            hidden.stem = safe_filename(&title, "Untitled");
+            hidden.stem = crate::places::note_stem(&title);
             hidden.title = title;
         }
         hidden.tags = edit.tags.into_iter().filter(|t| !inline.iter().any(|i| i.eq_ignore_ascii_case(t))).collect();

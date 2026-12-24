@@ -337,6 +337,11 @@ impl WorkspaceVault {
         files
     }
 
+    /// The number `look` last arrived at, without looking again.
+    pub fn revision(&self) -> u64 {
+        self.shared.files.lock().expect("vault files").revision
+    }
+
     /// Looks at the names, times and sizes of the files, reads what another program changed and
     /// brings search up to date. The number is another one whenever something was found.
     pub fn look(&self) -> u64 {

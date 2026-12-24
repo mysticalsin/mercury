@@ -76,6 +76,8 @@ pub struct AppState {
     pub(crate) chosen_day: Arc<OnceLock<ChosenDay>>,
     /// The workspace whose Brain outside tools reach, once one is open.
     pub(crate) company: Arc<OnceLock<shared_tools::Shared>>,
+    /// When a window last asked what changed in the folder.
+    pub(crate) asked: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
 }
 
 pub(crate) type ChosenDay = Box<dyn Fn() -> Option<chrono::NaiveDate> + Send + Sync>;
@@ -93,6 +95,7 @@ impl AppState {
             voice: voice::Voice::open(voice_routes::folder()),
             note_locks: Arc::default(),
             chosen_day: Arc::default(),
+            asked: Arc::default(),
             company: Arc::default(),
         }
     }

@@ -1,7 +1,7 @@
 //! The folder as it is now: what another program changed in it, and a way to open a large one
 //! without sending every text to the window.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::{Query, State};
 use axum::routing::get;
@@ -17,24 +17,32 @@ use crate::reply::Answer;
 const MOST_WHOLE: usize = 2_000;
 const MOST_TEXT: usize = 4_000_000;
 const BEGINNING: usize = 300;
-/// How often the folder is looked at, so that a change made elsewhere is seen within two seconds.
-const LOOK: Duration = Duration::from_secs(1);
+/// How often the folder is looked at. The window asks every second what was found, so a change
+/// made elsewhere is on the screen within two seconds.
+const LOOK: Duration = Duration::from_millis(750);
+/// A window that has not asked for this long is hidden or closed, and the folder is left alone.
+/// Whatever reads it then reads it as it is.
+const ASKED: Duration = Duration::from_secs(5);
 
 pub(crate) fn router() -> Router<AppState> {
-    Router::new().route("/api/changes", get(changes)).route("/api/notes/matching", get(matching))
+    Router::new().route("/api/changes", get(changes)).route("/api/matching-notes", get(matching))
 }
 
-/// Looks at the folder for as long as Mercury runs.
+/// Looks at the folder for as long as a window asks what was found.
 pub(crate) async fn watch(app: AppState) {
     loop {
         tokio::time::sleep(LOOK).await;
+        if app.asked.lock().expect("last asked").is_none_or(|at| at.elapsed() > ASKED) {
+            continue;
+        }
         let vault = app.current_vault();
         let _ = tokio::task::spawn_blocking(move || vault.look()).await;
     }
 }
 
 async fn changes(State(app): State<AppState>) -> Answer {
-    app.work(|v| Ok(Json(json!({ "revision": v.look() })))).await
+    *app.asked.lock().expect("last asked") = Some(Instant::now());
+    app.work(|v| Ok(Json(json!({ "revision": v.revision() })))).await
 }
 
 /// The overview as the window gets it. A note whose text was cut short says so with `partial`,
@@ -87,6 +95,10 @@ mod tests {
             std::fs::write(folder.join(format!("Note {n}.md")), format!("{}\nsentinel-at-the-end-{n}\n", "word ".repeat(100))).unwrap();
         }
         let vault = WorkspaceVault::open_or_init(dir.path(), "Large").unwrap();
+        vault.look();
+        let asked = std::time::Instant::now();
+        vault.look();
+        println!("an idle look at 20000 notes: {:?}", asked.elapsed());
         let sent = light(vault.overview(false));
         let notes = sent["notes"].as_array().unwrap();
         assert_eq!(notes.len(), 20_000);

@@ -261,7 +261,7 @@ impl WorkspaceVault {
         // The record of an earlier version also has a `stem` for a lock: it is not read for one.
         let to = match (record.unlock, &record.stem) {
             (false, _) if !is_neutral(&note.path, &note.id) => Some(neutral(&note.id)),
-            (true, Some(wanted)) if note.path == record.from => Some(safe_filename(wanted, "Untitled")).filter(|wanted| wanted != stem(&note.path)),
+            (true, Some(wanted)) if note.path == record.from => Some(crate::places::note_stem(wanted)).filter(|wanted| wanted != stem(&note.path)),
             _ => None,
         };
         if let Some(to) = to {

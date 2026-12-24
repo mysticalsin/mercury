@@ -541,6 +541,13 @@ export interface BatchPushOutcome {
   error?: string | null;
 }
 
+/** What a new title did to the links that led to a note. */
+export interface Renamed {
+  links: number;
+  locked: string[];
+  failed: string[];
+}
+
 export class ApiError extends Error {
   /** The other folder, when two folders carry one identity and the person has to say which is the copy. */
   twin?: string;
@@ -601,7 +608,7 @@ export const client = {
   changes: () => apiReq<{ revision: number }>("/api/changes"),
   note: (id: string) => apiReq<{ note: NoteItem }>(`/api/notes/${encodeURIComponent(id)}`),
   matchingNotes: (words: string, checklist = false) =>
-    apiReq<{ ids: string[] }>(`/api/notes/matching?words=${encodeURIComponent(words)}&checklist=${checklist}`),
+    apiReq<{ ids: string[] }>(`/api/matching-notes?words=${encodeURIComponent(words)}&checklist=${checklist}`),
   switchVault: (path: string, name?: string, copy?: "this" | "other") =>
     apiReq<{ ok: boolean; overview: VaultOverview }>("/api/vault/switch", {
       method: "POST",
@@ -629,7 +636,7 @@ export const client = {
     pinned?: boolean;
     version?: number;
   }) =>
-    apiReq<{ ok: boolean; note: NoteItem; renamed?: { links: number; locked: string[]; failed: string[] } | null }>("/api/notes", {
+    apiReq<{ ok: boolean; note: NoteItem; renamed?: Renamed | null }>("/api/notes", {
       method: "POST",
       body: JSON.stringify(body),
     }),

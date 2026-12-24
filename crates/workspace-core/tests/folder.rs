@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use workspace_core::privacy::{PrivacySettings, asks_again, remember_cloud_yes, save_privacy_settings};
 use workspace_core::{NoteEdit, NoteItem, WorkspaceVault};
 
 const PASS: &str = "a long passphrase";
@@ -167,11 +168,14 @@ fn a_moved_folder_keeps_its_state_and_a_copy_has_to_be_named() {
     let vault = WorkspaceVault::open_or_init(&before, "Mine").unwrap();
     let state = vault.state_dir().to_path_buf();
     fs::write(state.join("approved_addresses.txt"), "https://kept.example\n").unwrap();
+    allow_cloud(&before);
     drop(vault);
     fs::rename(&before, &after).unwrap();
     let vault = WorkspaceVault::open_or_init(&after, "Mine").unwrap();
     assert_eq!(vault.state_dir(), state);
     assert_eq!(text(&state, "approved_addresses.txt"), "https://kept.example\n");
+    // It may as well be a copy, opened while the first folder is on an unplugged drive.
+    assert!(asks_again(&after), "cloud models are asked about again at another place");
 
     fs::create_dir_all(copy.join(".noura")).unwrap();
     fs::copy(after.join(".noura/workspace.yaml"), copy.join(".noura/workspace.yaml")).unwrap();
@@ -182,6 +186,11 @@ fn a_moved_folder_keeps_its_state_and_a_copy_has_to_be_named() {
     assert_eq!(WorkspaceVault::open_or_init(&after, "Mine").unwrap().state_dir(), state);
 }
 
+fn allow_cloud(root: &Path) {
+    save_privacy_settings(root, PrivacySettings { model_mode: "cloud_enabled".into(), ..Default::default() }).unwrap();
+    remember_cloud_yes(root, true).unwrap();
+}
+
 #[test]
 fn state_as_the_version_before_left_it_keeps_its_locks() {
     let disk = tempfile::tempdir().unwrap();
@@ -189,6 +198,7 @@ fn state_as_the_version_before_left_it_keeps_its_locks() {
     let vault = WorkspaceVault::open_or_init(&root, "Mine").unwrap();
     let note = vault.upsert_note(None, "Secret", "quinceplum", None, None, vec![]).unwrap();
     vault.lock_note(&note.id, PASS).unwrap();
+    allow_cloud(&root);
     let id_dir = vault.state_dir().to_path_buf();
     drop(vault);
     // Today's version keeps all of it under a name made from the path, and knows no list of paths.
@@ -204,6 +214,7 @@ fn state_as_the_version_before_left_it_keeps_its_locks() {
     assert!(kept.iter().all(|name| id_dir.join(name).exists()), "{kept:?}");
     let name = old.file_name().unwrap().to_string_lossy().into_owned();
     assert!(workspace_core::state::former_names(&root).contains(&name));
+    assert!(!asks_again(&root), "the update asks nothing again");
     assert!(vault.note(&note.id).unwrap().locked);
     assert!(vault.unlock_note(&note.id, PASS, false).unwrap().body.contains("quinceplum"));
 }
@@ -220,4 +231,98 @@ fn what_another_editor_writes_is_found_at_the_next_look() {
     fs::remove_file(dir.path().join("Projects/Added.md")).unwrap();
     vault.look();
     assert!(vault.search("tamarillo", 5).is_empty());
+}
+
+#[test]
+fn an_export_holds_the_notes_wherever_they_are_kept() {
+    let dir = obsidian();
+    let vault = WorkspaceVault::open_or_init(dir.path(), "Mine").unwrap();
+    let zip = vault.export_zip().unwrap().content;
+    let other = tempfile::tempdir().unwrap();
+    let second = WorkspaceVault::open_or_init(other.path().join("new"), "New").unwrap();
+    second.import_zip(&zip).unwrap();
+    for rel in ["Home.md", "Projects/Deep/er/Log.md", "Boards/Map.canvas"] {
+        assert!(other.path().join("new").join(rel).is_file(), "{rel}");
+    }
+}
+
+fn retitle(vault: &WorkspaceVault, path: &str, title: &str) -> (NoteItem, workspace_core::Renamed) {
+    let edit = NoteEdit { id: Some(note_at(vault, path).id), title: Some(title.into()), ..Default::default() };
+    let (saved, renamed) = vault.save_note_renaming(edit).unwrap();
+    (saved, renamed.unwrap())
+}
+
+#[test]
+fn a_title_that_no_link_can_hold_still_leaves_every_link_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    put(root, "Old.md", "x\n");
+    put(root, "A.md", "[[Old]] [[Old#Top]] [x](Old.md)\n");
+    let vault = WorkspaceVault::open_or_init(root, "Mine").unwrap();
+    let (saved, _) = retitle(&vault, "Old.md", "C# [draft] ^1");
+    assert_eq!(saved.title, "C# [draft] ^1");
+    assert_eq!(saved.path, "C draft 1.md");
+    assert_eq!(text(root, "A.md"), "[[C draft 1|C# draft ^1]] [[C draft 1#Top|C# draft ^1]] [x](C%20draft%201.md)\n");
+    assert_eq!(vault.note_mentions(&saved.id).unwrap().backlinks.len(), 1);
+}
+
+#[test]
+fn a_link_in_a_file_that_cannot_be_read_keeps_the_old_name_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    put(root, "Old.md", "x\n");
+    put(root, "Away.md", "[[Old]]\n");
+    let vault = WorkspaceVault::open_or_init(root, "Mine").unwrap();
+    vault.load_notes();
+    // The cloud service took the content away and left its marker.
+    fs::rename(root.join("Away.md"), root.join(".Away.md.icloud")).unwrap();
+    let (saved, renamed) = retitle(&vault, "Old.md", "New");
+    assert_eq!(renamed.failed, ["Away.md"]);
+    assert_eq!(saved.aliases, ["Old"]);
+
+    // One that could never be read is not known to hold a link, so the old name is kept too.
+    fs::remove_file(root.join(".Away.md.icloud")).unwrap();
+    fs::write(root.join("Broken.md"), [0xff, 0xfe, 0x00]).unwrap();
+    let (saved, _) = retitle(&vault, "New.md", "Newer");
+    assert!(saved.aliases.iter().any(|a| a == "New"), "{:?}", saved.aliases);
+}
+
+#[test]
+fn a_new_title_changes_only_the_header_of_a_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    put(root, "Old.md", "x\n");
+    put(root, "Tasks/Call.md", "---\r\nid: t1\r\ntitle: Call\r\nsource: Old\r\n---\r\nsource: the call with Ann, page 3\r\n");
+    let vault = WorkspaceVault::open_or_init(root, "Mine").unwrap();
+    retitle(&vault, "Old.md", "New");
+    assert_eq!(
+        text(root, "Tasks/Call.md"),
+        "---\r\nid: t1\r\ntitle: Call\r\nsource: \"New\"\r\n---\r\nsource: the call with Ann, page 3\r\n"
+    );
+}
+
+#[test]
+fn a_new_title_is_followed_by_the_cards_of_a_canvas() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    put(root, "Projects/Plan.md", "x\n");
+    let canvas = "{\n\t\"nodes\":[\n\t\t{\"type\":\"file\",\"file\":\"Projects/Plan.md\"},\n\t\t{\"type\":\"text\",\"text\":\"see [[Plan]]\"},\n\t\t{\"type\":\"file\",\"file\":\"Projects/Plan.png\"}\n\t],\n\t\"edges\":[{\"label\":\"Projects/Plan.md\"}]\n}";
+    put(root, "Map.canvas", canvas);
+    let vault = WorkspaceVault::open_or_init(root, "Mine").unwrap();
+    let (_, renamed) = retitle(&vault, "Projects/Plan.md", "Route");
+    let expected = canvas.replacen("\"Projects/Plan.md\"", "\"Projects/Route.md\"", 1).replace("[[Plan]]", "[[Route]]");
+    assert_eq!(text(root, "Map.canvas"), expected);
+    assert_eq!(renamed.links, 2);
+}
+
+#[test]
+fn only_the_letter_case_of_a_folder_at_the_top_can_change() {
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), "Projects/Plan.md", "x\n");
+    let vault = WorkspaceVault::open_or_init(dir.path(), "Mine").unwrap();
+    let folders = vault.rename_folder("Projects", "projects").unwrap();
+    assert!(folders.iter().any(|f| f == "projects") && !folders.iter().any(|f| f == "Projects"), "{folders:?}");
+    let names: Vec<_> = fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(names.iter().any(|n| n == "projects"), "{names:?}");
+    assert_eq!(note_at(&vault, "projects/Plan.md").folder, "projects");
 }

@@ -74,12 +74,20 @@ pub fn remember_cloud_yes(vault_root: &Path, yes: bool) -> Result<(), String> {
     }
 }
 
+/// Drops the yes kept in the state folder `dir`.
+pub(crate) fn forget_yes(dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(dir.join(YES)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// What the folder itself says, whether or not this Mac has a yes for it.
 pub fn in_folder(vault_root: &Path) -> PrivacySettings {
     settings::<PrivacySettings>(&vault_root.join(PATH)).ok().flatten().unwrap_or_default().known()
 }
 
-/// Named by the folder's real path.
+/// Kept in the folder's state, and dropped when the folder is found at another place.
 fn yes_file(vault_root: &Path) -> PathBuf {
     state::dir_for(vault_root).join(YES)
 }

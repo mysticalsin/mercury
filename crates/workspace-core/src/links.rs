@@ -563,10 +563,11 @@ fn new_address(rest: &str, markdown: impl Fn(&str) -> Option<String>) -> Option<
     }
     let (file, part) = address.find('#').map_or((address, ""), |at| address.split_at(at));
     let new = markdown(&unescaped(file)).filter(|_| !file.is_empty())?;
+    // A `#` in the name of a file or folder would be read as the start of a part.
     let new = if angled {
-        format!("<{new}{part}>")
+        format!("<{}{part}>", new.replace('#', "%23"))
     } else {
-        format!("{}{part}", new.replace('%', "%25").replace(' ', "%20").replace('(', "%28").replace(')', "%29"))
+        format!("{}{part}", new.replace('%', "%25").replace('#', "%23").replace(' ', "%20").replace('(', "%28").replace(')', "%29"))
     };
     Some((length, new))
 }

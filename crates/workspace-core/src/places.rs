@@ -188,9 +188,17 @@ pub(crate) fn free(root: &Path, dir: &str, stem: &str, claimed: &HashSet<String>
 
 /// Where a new note goes. When its folder cannot hold it, it goes into `Notes`, where the line
 /// in the file keeps the folder.
+pub(crate) fn note_stem(title: &str) -> String {
+    safe_filename(&title.replace(LINK_BREAKERS, " "), "Untitled")
+}
+
+/// What ends or breaks a link, so that the name of a note's file has none of it.
+pub(crate) const LINK_BREAKERS: [char; 4] = ['#', '^', '[', ']'];
+
+/// Where a new note goes, under the file name `note_stem` gives it.
 pub(crate) fn new_note(root: &Path, folder_name: &str, title: &str) -> String {
     let dir = directory(root, folder_name).unwrap_or_else(|| ROOT.into());
-    free(root, &dir, &safe_filename(title, "Untitled"), &HashSet::new())
+    free(root, &dir, &note_stem(title), &HashSet::new())
 }
 
 /// True when the content is in a cloud service and not on this computer.

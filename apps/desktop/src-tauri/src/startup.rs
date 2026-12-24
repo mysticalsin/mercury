@@ -71,6 +71,9 @@ fn settle(app: &AppHandle) -> Result<(PathBuf, bool), String> {
     loop {
         state::keep_apart(&vault)?;
         if !missing(&vault, remembered) {
+            if let Some(other) = state::twin_of(&vault) {
+                which_is_the_copy(app, &vault, &other)?;
+            }
             return Ok((vault, chosen));
         }
         let standard = standard_vault();
@@ -113,6 +116,31 @@ fn settle(app: &AppHandle) -> Result<(PathBuf, bool), String> {
             _ => {}
         }
     }
+}
+
+/// Two folders carry one identity. Only the person knows which of them is the copy.
+fn which_is_the_copy(app: &AppHandle, vault: &Path, other: &Path) -> Result<(), String> {
+    const FIRST: &str = "The first is the copy";
+    const SECOND: &str = "The second is the copy";
+    let text = format!(
+        "One of these folders is a copy of the other:\n\nFirst: {}\nSecond: {}\n\nThe copy gets an identity of its \
+         own. The other keeps your Brain, sign-ins and locks.",
+        vault.display(),
+        other.display()
+    );
+    let pressed = app
+        .dialog()
+        .message(text)
+        .title("Which folder is the copy?")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::YesNoCancelCustom(FIRST.into(), SECOND.into(), QUIT.into()))
+        .blocking_show_with_result();
+    let first = match pressed {
+        MessageDialogResult::Custom(label) if label == FIRST => true,
+        MessageDialogResult::Custom(label) if label == SECOND => false,
+        _ => std::process::exit(0),
+    };
+    state::settle_twin(vault, first).map_err(|error| format!("The identity of the copy could not be changed: {error}"))
 }
 
 /// Which button was pressed.

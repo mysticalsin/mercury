@@ -50,11 +50,11 @@ impl WorkspaceVault {
         // A Mac takes `work` and `Work` for one directory, so only its spelling changes.
         if same
             && let Some(dir) = places::directory(&self.root, from.trim())
-            && let Some((above, old)) = dir.rsplit_once('/')
         {
+            let (above, old) = dir.rsplit_once('/').unwrap_or(("", &dir));
             let new = safe_filename(to.rsplit('/').next().unwrap_or(&to), "Folder");
             if new != old && self.root.join(&dir).is_dir() {
-                fs::rename(self.root.join(&dir), self.root.join(format!("{above}/{new}")))?;
+                fs::rename(self.root.join(&dir), self.root.join(places::join(above, &new)))?;
             }
         }
         self.move_folder(from, |rest| format!("{to}{rest}"), true)

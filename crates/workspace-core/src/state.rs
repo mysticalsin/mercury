@@ -214,6 +214,16 @@ pub fn formerly(vault: &Path) -> Vec<PathBuf> {
     fs::read_to_string(dir_for(vault).join(PATHS)).unwrap_or_default().lines().map(PathBuf::from).collect()
 }
 
+/// Whether another vault on this computer has been at `path` too.
+pub fn others_had(vault: &Path, path: &Path) -> bool {
+    let own = dir_for(vault);
+    let dirs = fs::read_dir(base_dir().join("Vaults")).into_iter().flatten().flatten().map(|entry| entry.path());
+    dirs.filter(|dir| *dir != own).any(|dir| {
+        let listed = fs::read_to_string(dir.join(PATHS)).unwrap_or_default();
+        listed.lines().map(PathBuf::from).chain(recorded(&dir)).any(|at| at == path)
+    })
+}
+
 /// The names this vault's state has had when they went by its path.
 pub fn former_names(vault: &Path) -> Vec<String> {
     formerly(vault).iter().map(|path| mark(path)).collect()
@@ -299,6 +309,9 @@ fn take_over(base: &Path, vault: &Path) -> std::io::Result<PathBuf> {
     if !belongs(&dir, &here) {
         if let Some(before) = recorded(&dir) {
             remember_path(&dir, &before)?;
+            // Found at another place, which may be a copy while the first folder is away. What
+            // may leave this Mac is asked again.
+            crate::privacy::forget_yes(&dir)?;
         }
         crate::format::atomic_write(&dir.join(LABEL), vault.to_string_lossy().as_bytes()).map_err(std::io::Error::other)?;
     }
@@ -467,6 +480,21 @@ mod tests {
         assert_eq!(take_over(base.path(), &after).unwrap(), dir);
         assert!(fs::read_to_string(dir.join(PATHS)).unwrap().contains("Before"));
         assert!(only_in(base.path(), &after));
+    }
+
+    #[test]
+    fn a_folder_without_an_id_gets_one_in_its_settings_and_no_note_changes() {
+        let (base, disk) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        fs::create_dir_all(disk.path().join(".noura")).unwrap();
+        fs::write(disk.path().join(MANIFEST), "name: \"Mine\"\n").unwrap();
+        fs::write(disk.path().join("Plan.md"), "kept\n").unwrap();
+        let old = base.path().join("Vaults").join(mark(disk.path()));
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("approved_addresses.txt"), "https://kept.example\n").unwrap();
+        let dir = take_over(base.path(), disk.path()).unwrap();
+        assert_eq!(dir, base.path().join("Vaults").join(folder_id(disk.path()).unwrap()));
+        assert_eq!(fs::read_to_string(dir.join("approved_addresses.txt")).unwrap(), "https://kept.example\n");
+        assert_eq!(fs::read_to_string(disk.path().join("Plan.md")).unwrap(), "kept\n");
     }
 
     #[test]

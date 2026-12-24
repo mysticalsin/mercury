@@ -198,7 +198,8 @@ impl WorkspaceVault {
         let saved = self.put_note(&note)?;
         let mut renamed = self.relink(&before, &was, &old_title, &saved);
         // A link that could not be written anew, or not be looked at, still finds the note.
-        let saved = if (locked.is_empty() && renamed.failed.is_empty()) || saved.aliases.iter().any(|a| a.eq_ignore_ascii_case(&old_title)) {
+        let unseen = !self.shared.files.lock().expect("vault files").problems.is_empty();
+        let saved = if (locked.is_empty() && renamed.failed.is_empty() && !unseen) || saved.aliases.iter().any(|a| a.eq_ignore_ascii_case(&old_title)) {
             self.reread(&saved.path)?
         } else {
             let mut saved = self.reread(&saved.path)?;
@@ -213,7 +214,7 @@ impl WorkspaceVault {
     /// Gives the file of a note the name of its title. The caller holds the lock.
     fn rename_to_title(&self, note: &mut NoteItem) -> Result<()> {
         let (dir, name) = note.path.rsplit_once('/').unwrap_or(("", &note.path));
-        let (old, stem) = (name.rsplit_once('.').map_or(name, |p| p.0), safe_filename(&note.title, "Untitled"));
+        let (old, stem) = (name.rsplit_once('.').map_or(name, |p| p.0), places::note_stem(&note.title));
         if old == stem {
             return Ok(());
         }
@@ -244,7 +245,7 @@ impl WorkspaceVault {
             let files = self.shared.files.lock().expect("vault files");
             let held = files.items.iter().filter_map(|(rel, (_, item))| match item {
                 Item::Note(n) if !n.locked => Some((rel.clone(), n.folder.clone())),
-                Item::Task(_) | Item::Meeting(_) => Some((rel.clone(), String::new())),
+                Item::Task(_) | Item::Meeting(_) | Item::Canvas(_) => Some((rel.clone(), String::new())),
                 _ => None,
             });
             held.collect()
@@ -253,6 +254,7 @@ impl WorkspaceVault {
         let mut renamed = Renamed::default();
         for (rel, folder) in paths {
             let Ok(raw) = self.read_text(&rel) else {
+                renamed.failed.push(rel);
                 continue;
             };
             let folder = if rel == note.path { note.folder.as_str() } else { &folder };
@@ -264,22 +266,31 @@ impl WorkspaceVault {
                     return None;
                 }
                 let ending = if name.to_lowercase().ends_with(".md") { ".md" } else { "" };
-                Some(if name.contains('/') {
+                Some(if name.contains('/') && !new_path.contains(places::LINK_BREAKERS) {
                     (format!("{new_path}{ending}"), None)
                 } else {
-                    (format!("{stem}{ending}"), Some(note.title.clone()).filter(|title| title != stem))
+                    (format!("{stem}{ending}"), Some(note.title.replace(['[', ']', '|'], "")).filter(|title| title != stem))
                 })
             };
             let address = |address: &str| new_target(address, if rel == note.path { was } else { &rel }, was, &note.path, &old_names);
-            let (text, mut count) = rename_links(&raw, wiki, address);
+            let (text, mut count) = if rel.ends_with(".canvas") {
+                canvas::rename(&raw, &wiki, |file| (file == was).then(|| note.path.clone()), &address)
+            } else {
+                rename_links(&raw, wiki, address)
+            };
             // A task may name its note in its settings without brackets.
             let mut text = text;
             if rel.starts_with("Tasks/") {
                 let (settings, _) = split_frontmatter(&text);
                 if fm_str(&settings, "source").is_some_and(|source| source.eq_ignore_ascii_case(old_title)) {
-                    let lines = text.split_inclusive('\n').map(|line| match line.starts_with("source:") {
-                        true => format!("source: {}\n", serde_json::Value::from(note.title.as_str())),
-                        false => line.to_string(),
+                    // Only the line between the two marks. The text below them is the person's.
+                    let mut marks = 0;
+                    let lines = text.split_inclusive('\n').map(|line| {
+                        marks += usize::from(line.trim_end() == "---");
+                        match marks == 1 && line.starts_with("source:") {
+                            true => format!("source: {}{}", serde_json::Value::from(note.title.as_str()), &line[line.trim_end_matches(['\r', '\n']).len()..]),
+                            false => line.to_string(),
+                        }
                     });
                     text = lines.collect();
                     count += 1;
