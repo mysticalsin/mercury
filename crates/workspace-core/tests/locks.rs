@@ -581,3 +581,45 @@ fn an_attachment_that_is_a_link_is_not_read_or_exported() {
     std::os::unix::fs::symlink(dir.path(), folder).unwrap();
     assert!(vault.read_attachment(&id, &note.attachments[0].id, None).is_err());
 }
+
+#[test]
+fn a_locked_title_is_recognised_however_it_is_written() {
+    let (_dir, vault) = vault();
+    for title in ["Project Orion Buyout", "Éviction Müller"] {
+        let id = note(&vault, title);
+        vault.lock_note(&id, P1).unwrap();
+    }
+    for written in [
+        "ÉVICTION MÜLLER",
+        "éviction müller",
+        "E\u{301}viction Mu\u{308}ller",
+        "Éviction\u{a0}Müller",
+        "Project  Orion Buyout",
+        "**Project Orion** Buyout",
+        "[deal](Project%20Orion%20Buyout.md)",
+        "Project_Orion_Buyout_v2.pdf",
+        "project-orion-buyout.md",
+        "Project Orion\nBuyout",
+        "Project Or\u{ad}ion Buyout",
+    ] {
+        let shown = vault.without_locked_titles(&format!("See {written} today"));
+        assert!(shown.contains("a locked note") && shown.starts_with("See ") && shown.ends_with(" today"), "{written:?} became {shown:?}");
+    }
+    for words in ["The projector in Orion", "Projects Orion Buyouts", "Müller was not evicted"] {
+        assert_eq!(vault.without_locked_titles(words), words);
+    }
+}
+
+#[test]
+fn a_mark_made_by_an_earlier_version_still_finds_the_exact_title() {
+    let (_dir, vault) = vault();
+    let id = note(&vault, "Éviction Müller");
+    let locked = vault.lock_note(&id, P1).unwrap();
+    // As the version before wrote it: ASCII small letters only, spacing as typed.
+    let old = "Éviction Müller".to_ascii_lowercase();
+    let digest = ring::digest::digest(&ring::digest::SHA256, format!("salt{old}").as_bytes());
+    let digest: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    let known = serde_json::json!({ locked.id.as_str(): { "titles": [format!("salt:{}:{digest}", old.chars().count())] } });
+    fs::write(vault.state_dir().join("locked.json"), known.to_string()).unwrap();
+    assert_eq!(vault.without_locked_titles("See Éviction Müller today"), "See a locked note today");
+}

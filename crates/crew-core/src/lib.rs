@@ -88,6 +88,7 @@ pub mod plans;
 pub mod pictures;
 pub mod previews;
 pub mod proof;
+pub mod outbound;
 pub mod public_links;
 pub mod queueing;
 pub mod read_markers;

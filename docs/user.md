@@ -321,6 +321,21 @@ another app.
   replacing or removing a stored key, the Mac app asks for Touch ID or your Mac's password if you last passed
   more than ten minutes ago. The owner can switch this off under Settings, Privacy.
 
+## Sending to your company
+
+- **Send to** (beside a note, a meeting, a Brain item or a file) shows what will leave before it leaves. Untick a
+  line to leave it out. A line that looks like it gives a password away starts unticked. Keys that Mercury knows by
+  their form are cut; a password written in words of your own is not recognized, so read what you send.
+- **A file that goes whole**, such as a Word file, cannot be cut. It is refused if a key or the name of a locked
+  note is anywhere in its text, comments or properties. Pictures and objects placed inside
+  it, PDF files and other kinds that Mercury cannot open are not checked, and the page says so.
+- **From a locked note:** if an agent wrote a page or a record from a note that is locked now, sending it takes a
+  tick of its own, and moving the workspace leaves it on the Mac and names it.
+- **Sent again,** it starts where it went last time. A Brain item keeps its area there; notes and meetings go
+  under Learnings. When both sides changed, the older version is kept and marked.
+- **Moving a workspace** copies what the list says. The saved conversations of runs never go. What you typed in
+  chats and schedules goes as you typed it, also names of notes you have locked since.
+
 ## Your data
 
 "Export everything" (Settings, Privacy) makes one zip. Its README explains every part. A file that is too large or

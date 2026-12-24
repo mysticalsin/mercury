@@ -114,6 +114,13 @@ fn mark(title: &str) -> Option<String> {
     (!title.is_empty()).then(|| format!("{salt}:{}:{}", title.chars().count(), digest(salt, &title)))
 }
 
+/// A mark of a title in the one spelling of [`crate::fold`], so that it is found however the title
+/// is written. Marks made before are of the title as it was typed, and both are looked for.
+fn title_mark(title: &str) -> Option<String> {
+    let folded = crate::fold::fold(title).0;
+    mark(if folded.trim().is_empty() { title } else { &folded })
+}
+
 pub(crate) fn digest(salt: &str, text: &str) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, format!("{salt}{text}").as_bytes());
     digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()

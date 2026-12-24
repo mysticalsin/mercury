@@ -67,6 +67,9 @@ AES-256-GCM, the key derived with PBKDF2-SHA256 in 600,000 rounds. There is no r
 - Older backups, copies made elsewhere (sync services, Finder copies) and text already copied into other files can
   still hold what was readable. Mercury names the files it finds and changes none of them.
 - Locked text is left out of search and is not given to agents or outside AI apps.
+- Before something is sent to a company server, the titles of locked notes are replaced, and a file that goes whole
+  and holds one is refused. This is a check of names: it does not find a locked note's text that you retyped
+  elsewhere, and formats that Mercury cannot open are not checked.
 - Locking a note is the only lock. Mercury itself does not ask for a password or Touch ID when it opens. Lock the
   screen of the Mac. (Some changes ask for it: see "Proof of identity".)
 

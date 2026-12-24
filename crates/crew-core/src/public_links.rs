@@ -298,14 +298,46 @@ pub(crate) fn writers(page: &Entry) -> Vec<String> {
 
 /// Whether a run behind this page read a note that is locked now, or can't be checked any more.
 fn hidden(ctx: &Ctx, page: &Entry) -> Result<bool> {
-    let locks = agent_tools::Locks::new(ctx.config);
-    let (mut runs, mut seen) = (writers(page), HashSet::new());
+    behind(ctx, &agent_tools::Locks::new(ctx.config), writers(page), true)
+}
+
+/// Whether a run behind these words is known to have read a note that is locked now. A run that is
+/// gone, or cannot be checked, does not count: nothing is held back on a guess.
+pub fn used_locked(ctx: &Ctx, item: &Entry) -> Result<bool> {
+    used_locked_with(ctx, &agent_tools::Locks::new(ctx.config), item)
+}
+
+/// [`used_locked`] for many items, with the notes read once.
+pub(crate) fn used_locked_with(ctx: &Ctx, locks: &agent_tools::Locks, item: &Entry) -> Result<bool> {
+    let mut runs = writers(item);
+    // A record of the Brain holds what its source was written from, and a source what the page or
+    // file it was made from says.
+    let mut made_from = item.text("artifact").to_string();
+    if item.kind == "knowledge"
+        && let Some(source) = ctx.load(item.text("source"))?
+    {
+        runs.extend(writers(&source));
+        made_from = source.text("artifact").into();
+    }
+    if let Some(file) = ctx.load(&made_from)? {
+        runs.extend(writers(&file));
+    }
+    behind(ctx, locks, runs, false)
+}
+
+fn behind(ctx: &Ctx, locks: &agent_tools::Locks, mut runs: Vec<String>, unsure: bool) -> Result<bool> {
+    let mut seen = HashSet::new();
     while let Some(id) = runs.pop() {
         if !seen.insert(id.clone()) {
             continue;
         }
-        let Some(job) = ctx.load(&id)? else { return Ok(true) };
-        if locks.hidden(&job.owner, &job.data).is_some() {
+        let Some(job) = ctx.load(&id)? else {
+            if unsure {
+                return Ok(true);
+            }
+            continue;
+        };
+        if locks.hidden(&job.owner, &job.data).is_some_and(|why| unsure || why == agent_tools::WITHHELD) {
             return Ok(true);
         }
         // A run that read another page may repeat what that page's runs had read.

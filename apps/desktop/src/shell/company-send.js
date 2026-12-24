@@ -19,7 +19,8 @@ const words=line=>line.segments.map(part=>part.what?`<mark title="${MARK[part.wh
 function lineRow(line,off,whole) {
   if(line.cut)return `<p class="send-line"><s>${words(line)}</s> <small>Cut: ${h(line.cut)}</small></p>`
   if(whole)return `<p class="send-line">${words(line)}</p>`
-  return `<label class="send-line check"><input type="checkbox" data-line="${line.n}" ${off.has(line.n)?'':'checked'}> <span>${words(line)||'&nbsp;'}</span></label>`
+  const why=line.why?` <small>${h(line.why)}, so it starts unticked.</small>`:''
+  return `<label class="send-line check"><input type="checkbox" data-line="${line.n}" ${off.has(line.n)?'':'checked'}> <span>${words(line)||'&nbsp;'}${why}</span></label>`
 }
 
 /** `asked` is `{kind,id,workspace}`, and for a new version also where it went before. */
@@ -30,16 +31,27 @@ export async function send(asked) {
     return
   }
   let company=known.find(c=>c.id===asked.company)||known[0]
-  let places=(await api(at(company.id)+'/places')).places
   let parts=asked.parts||null, preview
-  let place=asked.place, share=asked.share||'workspace'
+  let places, place=asked.place, share=asked.share||'workspace', anyway=false
   const off=new Set()
   const item={kind:asked.kind,id:asked.id,workspace:asked.workspace||''}
   // Lines left out the last time start unticked.
   const look=async()=>{
     preview=await api('company/preview',{...item,parts})
+    // What is sent is what was looked at, also when the parts are those of last time.
+    if(preview.parts.length)parts=preview.parts.filter(p=>p.on).map(p=>p.key)
     for(const line of preview.lines)if(line.left)off.add(line.n)
   }
+  // Sent before: it starts with the place and the audience of last time.
+  const before=()=>preview.before||[]
+  const lastTime=()=>{
+    const last=before().find(b=>b.address===company.address)
+    if(last){place=last.place;share=last.share}
+  }
+  const already=()=>before().map(b=>{
+    const name=known.find(c=>c.address===b.address)?.name||b.address
+    return `<p class="dialog-hint">Sent already to ${h(b.placeName||'a workspace')} at ${h(name)}, ${b.share==='private'?'only you':'everyone there'}.</p>`
+  }).join('')
 
   const show=()=>{
     if(!places.some(p=>p.id===place))place=places[0]?.id
@@ -54,8 +66,12 @@ export async function send(asked) {
         '<p class="dialog-hint">An admin there says yes before everyone sees it.</p>':''}
       ${preview.parts.length?`<fieldset><legend>Parts of the meeting</legend>${preview.parts.map(p=>
         `<label class="check"><input type="checkbox" data-part="${h(p.key)}" ${p.on?'checked':''}> ${h(p.label)}</label>`).join('')}</fieldset>`:''}
-      <p class="dialog-hint">This is exactly what leaves this Mac${whole?'':'. Untick a line to leave it out'}.</p>
-      ${preview.keys.length?'<p class="dialog-hint">Keys and passwords were cut.</p>':''}
+      ${already()}
+      ${preview.locked?`<p class="danger">An agent wrote this from a note that is locked now.</p>
+        <label class="check"><input type="checkbox" name="anyway" required ${anyway?'checked':''}> Send it all the same</label>`:''}
+      <p class="dialog-hint">${whole?'The whole file goes, exactly as it is on this Mac. The text below is what Mercury could read in it.':
+        'This is exactly what leaves this Mac. Untick a line to leave it out.'}</p>
+      ${preview.keys.length?'<p class="dialog-hint">Keys that Mercury knows by their form were cut.</p>':''}
       ${preview.notes.map(note=>`<p class="dialog-hint">${h(note)}</p>`).join('')}
       <p><strong>${h(preview.title)}</strong></p>
       ${whole?`<p>The file ${h(whole.name)} goes whole, ${Math.ceil(whole.size/1000)} KB.</p>`:''}
@@ -70,11 +86,16 @@ export async function send(asked) {
             el.checked?off.delete(n):off.add(n)
             return
           }
+          if(el.name==='anyway'){
+            anyway=el.checked
+            return
+          }
           if(el.name==='share')share=el.value
           if(el.name==='place')place=el.value
           if(el.name==='company'){
             company=known.find(c=>c.id===el.value)
             places=(await api(at(company.id)+'/places')).places
+            lastTime()
           }
           if(el.dataset.part){
             parts=[...box.querySelectorAll('[data-part]')].filter(p=>p.checked).map(p=>p.dataset.part)
@@ -86,7 +107,7 @@ export async function send(asked) {
       },
       submit:async()=>{
         const sent=await api(at(company.id)+'/send',{...item,parts,cut:[...off],digest:preview.digest,
-          place,place_name:places.find(p=>p.id===place)?.name||'',share})
+          place,place_name:places.find(p=>p.id===place)?.name||'',share,...(preview.locked?{anyway}:{})})
         toast(sent.outcome==='same'?'It is there already, unchanged':
           sent.outcome==='both'?'Sent. It was changed there too, so both are kept':
           sent.waits?'Sent. An admin there says yes before everyone sees it':'Sent to '+company.name)
@@ -96,6 +117,11 @@ export async function send(asked) {
     })
   }
   await look()
+  if(!asked.place){
+    company=known.find(c=>c.address===before()[0]?.address)||company
+    lastTime()
+  }
+  places=(await api(at(company.id)+'/places')).places
   show()
 }
 window.addEventListener('mercury:send-to-company',guard(event=>send(event.detail)))
@@ -157,7 +183,7 @@ on('take-back',key=>{
   const item=find(key)
   if(!item)return
   confirmAction('Take it back from '+item.name+'?',
-    'It is removed from that server. What Mercury cannot reach: copies people made of it, files they downloaded or exported, the server’s backups, and answers that already quoted it.',
+    'It is removed from that server, with earlier versions kept there, also ones that were edited there. What Mercury cannot reach: copies people made of it, files they downloaded or exported, the server’s backups, and answers that already quoted it.',
     'Take back',async()=>{
       const {removed}=await api(at(item.company)+'/take-back',{from:item.from,place:item.place})
       await load()

@@ -2,7 +2,7 @@
 //! those of this one workspace. What belongs to the Mac stays. There the workspace can only be read
 //! from then on, until the person takes that back.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek};
 
@@ -112,6 +112,12 @@ fn tame(kind: &str, data: &mut Map<String, Value>) -> bool {
     let mut value = Value::Object(std::mem::take(data));
     let mut changed = content::unseal(&mut value);
     let Value::Object(mut fields) = value else { return changed };
+    if kind == "job" {
+        // A saved run holds the model's whole conversation, with every note and file it read.
+        for key in ["run", "claim"] {
+            changed |= fields.shift_remove(key).is_some();
+        }
+    }
     match kind {
         "schedule" if fields.get("enabled") == Some(&Value::Bool(true)) => {
             fields.insert("enabled".into(), false.into());
@@ -150,6 +156,35 @@ fn label(kind: &str) -> &'static str {
     }
 }
 
+/// The versions kept of runs lose the same as the runs do, see [`tame`].
+const EARLIER_RUNS: &str = "UPDATE revisions SET data=json_remove(data,'$.run','$.claim') \
+     WHERE entry IN (SELECT id FROM entries WHERE kind='job' AND workspace=?)";
+
+/// What an agent wrote from a note that is locked now, and the names to show for it. It stays.
+fn from_locked(store: &Store, workspace: &str, person: &str) -> Result<(HashSet<String>, BTreeSet<String>)> {
+    let (ids, names) = store.view(workspace, person, |ctx: &Ctx| {
+        let (mut ids, mut names) = (HashSet::new(), BTreeSet::new());
+        let locks = crate::agent_tools::Locks::new(ctx.config);
+        for (kind, name) in [("artifact", "name"), ("knowledge", "title"), ("source", "title")] {
+            for item in ctx.all(kind)? {
+                if !crate::public_links::used_locked_with(ctx, &locks, &item)? {
+                    continue;
+                }
+                // With a record goes what it was learned from, which holds the same words.
+                if kind == "knowledge" {
+                    ids.insert(item.text("source").to_string());
+                }
+                names.insert(item.text(name).to_string());
+                ids.insert(item.id.clone());
+            }
+        }
+        Ok((ids, names))
+    })?;
+    let vault = store.config.run_vault(person);
+    let shown = |name: String| vault.as_ref().map_or_else(|| name.clone(), |vault| vault.without_locked_titles(&name));
+    Ok((ids, names.into_iter().map(shown).collect()))
+}
+
 /// A copy of the database at `to` that holds only what goes along, and what stays.
 fn cut(store: &Store, workspace: &str, person: &str, to: &std::path::Path) -> Result<Plan> {
     content::database(store.path(), to, &store.config, true)?;
@@ -165,10 +200,15 @@ fn cut(store: &Store, workspace: &str, person: &str, to: &std::path::Path) -> Re
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut left = BTreeMap::<&'static str, usize>::new();
+    let (locked, named) = from_locked(store, workspace, person)?;
     let mut gone = HashSet::new();
     let mut kept = Vec::new();
     for (id, kind, data, owner) in rows {
         let data: Map<String, Value> = serde_json::from_str(&data)?;
+        if locked.contains(&id) {
+            gone.insert(id);
+            continue;
+        }
         // Somebody else's: there are no other people here, so only what was left of a deleted account.
         match stays_behind(&kind, &data).or((owner != person).then_some("Records of deleted accounts")) {
             Some(why) => {
@@ -192,15 +232,24 @@ fn cut(store: &Store, workspace: &str, person: &str, to: &std::path::Path) -> Re
     for id in &gone {
         db.execute("DELETE FROM entries WHERE id=?", [id])?;
     }
+    db.execute(EARLIER_RUNS, [workspace])?;
     db.execute_batch(
         "DELETE FROM revisions WHERE entry NOT IN (SELECT id FROM entries); \
          DELETE FROM binaries WHERE entry NOT IN (SELECT id FROM entries); VACUUM",
     )?;
     let name = db.query_row("SELECT name FROM workspaces WHERE id=?", [workspace], |r| r.get(0))?;
     let mut stays: Vec<String> = left.into_iter().map(|(why, count)| format!("{why} ({count})")).collect();
+    if !named.is_empty() {
+        const SHOWN: usize = 10;
+        let mut list: Vec<String> = named.iter().take(SHOWN).map(|name| format!("“{}”", crate::entry::clip(name, 60))).collect();
+        if named.len() > SHOWN {
+            list.push(format!("{} more", named.len() - SHOWN));
+        }
+        stays.push(format!("What an agent wrote from a note that is locked now: {}", list.join(", ")));
+    }
     stays.extend(
         [
-            "Notes, tasks and meetings in your notes folder: send them one by one",
+            "Notes and meetings in your notes folder: send them one by one. Tasks there stay here",
             "Sign-ins of connected apps and every key: connect the apps again there",
             "Model plans of programs on this Mac: the server has its own models",
             "What Hover remembers, meeting recordings and website sign-ins of the agents’ browser",
@@ -384,13 +433,17 @@ pub fn take_in(store: &Store, person: &str, data: &[u8]) -> Result<Counts> {
         }
         let mut sent = Counts::default();
         let mut here = Counts::default();
-        let write = "INSERT INTO entries VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,\
-                     scope=excluded.scope,data=excluded.data,created=excluded.created,updated=excluded.updated,\
-                     version=excluded.version WHERE entries.workspace=excluded.workspace";
+        // Two statements and no upsert: the conflict rule of an upsert takes the place of the one in
+        // the chart's trigger, which then fails on the second agent.
+        let change = "UPDATE entries SET kind=?3,scope=?5,data=?6,created=?7,updated=?8,version=?9 WHERE id=?1 AND workspace=?2";
+        let add = "INSERT INTO entries(id,workspace,kind,owner,scope,data,created,updated,version) \
+                   SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9 WHERE NOT EXISTS (SELECT 1 FROM entries WHERE id=?1)";
         for r in &records {
             sent.records += 1;
-            db.prepare_cached(write)?
-                .execute(params![r.id, id, r.kind, person, r.scope, r.data, r.created, r.updated, r.version])?;
+            let values = params![r.id, id, r.kind, person, r.scope, r.data, r.created, r.updated, r.version];
+            if db.prepare_cached(change)?.execute(values)? == 0 {
+                db.prepare_cached(add)?.execute(values)?;
+            }
             // An id that another workspace holds is not counted as arrived.
             here.records += usize::from(exists(db, "SELECT 1 FROM entries WHERE id=? AND workspace=?", [&r.id, &id])?);
         }
@@ -411,6 +464,7 @@ pub fn take_in(store: &Store, person: &str, data: &[u8]) -> Result<Counts> {
             ])?;
             here.versions += 1;
         }
+        db.execute(EARLIER_RUNS, [&id])?;
         let mut files = from.prepare("SELECT entry,content FROM binaries")?;
         let mut rows = files.query([])?;
         while let Some(row) = rows.next()? {

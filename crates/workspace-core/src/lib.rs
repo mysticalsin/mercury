@@ -13,6 +13,7 @@ pub mod defense;
 pub mod embed;
 pub mod files;
 pub mod forget;
+mod fold;
 pub mod format;
 pub mod gateway;
 pub mod genui;

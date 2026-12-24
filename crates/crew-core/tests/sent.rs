@@ -11,7 +11,7 @@ use crate::jobs_base::{Crew, OTHER, OWNER, rev};
 const FROM: &str = "0123456789abcdef";
 
 fn send(crew: &Crew, who: &str, text: &str) -> Value {
-    let item = Item { from: FROM.into(), title: "Offer".into(), text: text.into(), share: Share::Workspace, file: None };
+    let item = Item { from: FROM.into(), title: "Offer".into(), text: text.into(), share: Share::Workspace, area: String::new(), slot: String::new(), file: None };
     crew.store.edit(&crew.wid, who, |ctx: &Ctx| put(ctx, item)).unwrap()
 }
 
@@ -75,7 +75,7 @@ fn what_a_member_sends_to_everyone_waits_for_a_yes_like_any_suggestion() {
 }
 
 fn send_to(crew: &Crew, who: &str, text: &str, share: Share) -> Value {
-    let item = Item { from: FROM.into(), title: "Offer".into(), text: text.into(), share, file: None };
+    let item = Item { from: FROM.into(), title: "Offer".into(), text: text.into(), share, area: String::new(), slot: String::new(), file: None };
     crew.store.edit(&crew.wid, who, |ctx: &Ctx| put(ctx, item)).unwrap()
 }
 
@@ -114,4 +114,30 @@ fn a_member_who_then_shares_it_with_everyone_waits_for_a_yes() {
     assert_eq!(brain(&crew)[0].scope, "workspace");
     let narrowed = send_to(&crew, OTHER, "Mine", Share::Private);
     assert_eq!(narrowed["waits"], false);
+}
+
+#[test]
+fn the_two_kept_versions_can_be_told_apart() {
+    let crew = Crew::new();
+    send(&crew, OWNER, "Version one");
+    let item = brain(&crew)[0].clone();
+    crew.act("brain.edit", rev(&item, json!({"text": "Changed here", "title": "Offer"}))).unwrap();
+    send(&crew, OWNER, "Changed on the Mac");
+    let mut titles: Vec<String> = brain(&crew).iter().map(|item| item.text("title").to_string()).collect();
+    titles.sort();
+    assert_eq!(titles, ["Offer", "Offer (edited here)"]);
+}
+
+#[test]
+fn versions_kept_one_after_another_keep_names_of_their_own() {
+    let crew = Crew::new();
+    send(&crew, OWNER, "Version one");
+    for next in ["Version two", "Version three"] {
+        let current = brain(&crew).into_iter().find(|item| item.text("title") == "Offer").unwrap();
+        crew.act("brain.edit", rev(&current, json!({"text": format!("Changed here before {next}"), "title": "Offer"}))).unwrap();
+        send(&crew, OWNER, next);
+    }
+    let mut titles: Vec<String> = brain(&crew).iter().map(|item| item.text("title").to_string()).collect();
+    titles.sort();
+    assert_eq!(titles, ["Offer", "Offer (edited here 2)", "Offer (edited here)"]);
 }

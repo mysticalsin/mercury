@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{LOCK_ID, digest, mark};
+use super::{LOCK_ID, digest, mark, title_mark};
 use crate::files::Reader;
 use crate::format::*;
 use crate::vault::WorkspaceVault;
@@ -53,7 +53,7 @@ impl WorkspaceVault {
     pub(super) fn remember_locked<'a>(&self, id: &str, titles: impl Iterator<Item = &'a String>, was: &str) -> Result<(), FormatError> {
         let mut known = self.locked_here();
         let entry = known.entry(id.into()).or_default();
-        entry.titles = titles.filter_map(|title| mark(title)).collect();
+        entry.titles = titles.filter_map(|title| title_mark(title)).collect();
         if was != id && !entry.was.iter().any(|marked| matches(marked, was)) {
             entry.was.extend(mark(was));
         }

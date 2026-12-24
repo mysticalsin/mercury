@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::brain::{self, Add, SourceType};
+use crate::catalog::AREAS;
 use crate::extract::{Details, TEXT_LIMIT};
 use crate::fields::parse;
 use crate::library::{self, Audience, Share};
@@ -24,6 +25,9 @@ pub struct Item {
     pub title: String,
     pub text: String,
     pub share: Share,
+    /// Where a record goes in the Brain: that of the sender's record, else what was found out.
+    pub area: String,
+    pub slot: String,
     /// A file that goes as it is, with what was read from it. Without one, this is text.
     pub file: Option<(String, Vec<u8>, Details)>,
 }
@@ -57,6 +61,26 @@ fn held(ctx: &Ctx, item: &Entry) -> Result<String> {
         "artifact" => hash(&[&library::content(ctx, &item.id)?]),
         _ => hash(&[item.text("title").as_bytes(), item.text("text").as_bytes()]),
     })
+}
+
+/// Marks the name of an earlier version that is kept, so that it can be told from the new one and
+/// from those in `kept` before it.
+fn set_apart(item: &mut Entry, changed: bool, kept: &[Entry]) {
+    let word = if changed { "edited here" } else { "earlier version" };
+    let key = if item.kind == "artifact" { "name" } else { "title" };
+    let name = item.text(key).to_string();
+    // The ending of a file stays last.
+    let ending = name.rfind('.').filter(|at| item.kind == "artifact" && *at > 0 && name.len() - at <= 9);
+    let (stem, ending) = name.split_at(ending.unwrap_or(name.len()));
+    let marked = |n: usize| {
+        let mark = if n == 1 { format!(" ({word})") } else { format!(" ({word} {n})") };
+        let stem: String = stem.chars().take(180 - mark.len() - ending.chars().count()).collect();
+        format!("{stem}{mark}{ending}")
+    };
+    let free = (1..=kept.len() + 1).map(marked).find(|name| kept.iter().all(|other| other.text(key) != name));
+    if let Some(free) = free {
+        item.set(key, free);
+    }
 }
 
 /// Shows an item to whom the sender says now, so that a choice of "Only you" is never dropped.
@@ -146,7 +170,8 @@ pub fn put(ctx: &Ctx, sent: Item) -> Result<Value> {
             // Changed here, or a file, which is never written over: both are kept.
             let changed = held(ctx, &item)? != item.text(HASH);
             item.set(KEPT, true);
-            ctx.save(&mut item)?;
+            set_apart(&mut item, changed, &found);
+            ctx.save_with_history(&mut item)?;
             if changed { "both" } else { "updated" }
         }
     };
@@ -158,7 +183,8 @@ pub fn put(ctx: &Ctx, sent: Item) -> Result<Value> {
         None => {
             let input = Add {
                 scope: sent.share.name().into(),
-                area: "Business".into(),
+                area: if AREAS.contains(&sent.area.as_str()) { sent.area } else { "Learnings".into() },
+                slot: sent.slot.chars().take(100).collect(),
                 title,
                 text: sent.text,
                 kind: SourceType::Memory,

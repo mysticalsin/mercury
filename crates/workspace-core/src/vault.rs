@@ -1339,9 +1339,10 @@ pub(crate) fn due_date(due: &str) -> Option<chrono::NaiveDate> {
 /// The titles of locked notes, looked for as whole words. A note locked by an earlier version
 /// still has its title to read. Of the others there are only marks, see [`crate::lock`].
 struct Titles {
-    readable: Option<aho_corasick::AhoCorasick>,
+    /// As typed, and in the one spelling of [`crate::fold`].
+    readable: [Option<aho_corasick::AhoCorasick>; 2],
     /// Those of notes that agents may not read.
-    closed: Option<aho_corasick::AhoCorasick>,
+    closed: [Option<aho_corasick::AhoCorasick>; 2],
     /// `(salt, length in characters, digest)`.
     marks: Vec<(String, usize, String)>,
 }
@@ -1364,23 +1365,38 @@ impl Titles {
                 Some((parts.next()?.to_string(), parts.next()?.parse().ok().filter(|n| *n > 0)?, parts.next()?.to_string()))
             }));
         }
-        let search = |titles: Vec<&str>| {
+        let build = |titles: Vec<String>| {
             (!titles.is_empty())
                 .then(|| aho_corasick::AhoCorasick::builder().ascii_case_insensitive(true).match_kind(aho_corasick::MatchKind::LeftmostLongest).build(titles).ok())
                 .flatten()
         };
+        let search = |titles: Vec<&str>| {
+            let folded = titles.iter().map(|title| crate::fold::fold(title).0.trim().to_string()).filter(|title| !title.is_empty());
+            let folded = folded.collect();
+            [build(titles.into_iter().map(String::from).collect()), build(folded)]
+        };
         let (readable, closed) = (search(titles), search(closed.flat_map(|note| names(note)).collect::<Vec<_>>()));
-        (readable.is_some() || closed.is_some() || !marks.is_empty()).then_some(Self { readable, closed, marks })
+        let any = readable.iter().chain(&closed).any(Option::is_some);
+        (any || !marks.is_empty()).then_some(Self { readable, closed, marks })
     }
 
-    /// Where the titles are in a text, and what to say there.
+    /// Where the titles are in a text, and what to say there: looked for as it is typed, and in the
+    /// one spelling, which finds capitals, accents and what stands between the words.
     fn found(&self, text: &str) -> Vec<(usize, usize, &'static str)> {
+        let mut found = self.within(text, &text.to_ascii_lowercase(), 0);
+        let (folded, from) = crate::fold::fold(text);
+        found.extend(self.within(&folded, &folded, 1).into_iter().map(|(start, end, word)| (from[start].0, from[end - 1].1, word)));
+        found.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+        found
+    }
+
+    /// `lower` is what marks are compared with, `spelling` which of the two searches is used.
+    fn within(&self, text: &str, lower: &str, spelling: usize) -> Vec<(usize, usize, &'static str)> {
         let whole = |start: usize, end: usize| !text[..start].ends_with(char::is_alphanumeric) && !text[end..].starts_with(char::is_alphanumeric);
-        let by_name = [(&self.readable, "a locked note"), (&self.closed, "a closed note")].into_iter();
+        let by_name = [(&self.readable[spelling], "a locked note"), (&self.closed[spelling], "a closed note")].into_iter();
         let by_name = by_name.flat_map(|(search, word)| search.iter().flat_map(|a| a.find_iter(text)).map(move |m| (m.start(), m.end(), word)));
         let mut found: Vec<(usize, usize, &'static str)> = by_name.filter(|&(s, e, _)| whole(s, e)).collect();
         if !self.marks.is_empty() {
-            let lower = text.to_ascii_lowercase();
             for (start, _) in text.char_indices().filter(|&(at, _)| !text[..at].ends_with(char::is_alphanumeric)) {
                 for (salt, length, digest) in &self.marks {
                     let mut ends = lower[start..].char_indices().map(|(at, c)| start + at + c.len_utf8());
@@ -1393,7 +1409,6 @@ impl Titles {
                 }
             }
         }
-        found.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
         found
     }
 
@@ -1401,6 +1416,8 @@ impl Titles {
         let (mut out, mut from) = (String::new(), 0);
         for (start, end, word) in self.found(text) {
             if start < from {
+                // Of two that lie over each other nothing of the second is left readable.
+                from = from.max(end);
                 continue;
             }
             out += &text[from..start];
