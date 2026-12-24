@@ -99,3 +99,40 @@ it("names what goes and what stays before a workspace moves, and lets it be take
   fireEvent.submit(q("#dialog form"));
   await waitFor(() => expect(posted().at(-1)).toEqual({ path: "company/moved/studio/back", body: {} }));
 });
+
+it("wants a tick of its own for what an agent wrote from a locked note", async () => {
+  answers["POST company/preview"] = { ...preview, locked: true };
+  answers["POST company/a1/send"] = { outcome: "new", waits: false };
+  window.dispatchEvent(new CustomEvent("mercury:send-to-company", { detail: { kind: "file", id: "f9", workspace: "w1" } }));
+  await waitFor(() => expect(q("#dialog")).toHaveTextContent("a note that is locked now"));
+  const tick = q<HTMLInputElement>("#dialog [name='anyway']");
+  expect(tick.checked).toBe(false);
+  expect(tick.required).toBe(true);
+  fireEvent.click(tick);
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(posted().at(-1)).toMatchObject({ path: "company/a1/send", body: { anyway: true } }));
+});
+
+it("starts where it went last time, says so, and says why a line starts unticked", async () => {
+  answers["company/a1/places"] = { places: [{ id: "w9", name: "Studio", role: "member" }, { id: "w2", name: "Lab", role: "member" }] };
+  const lines = preview.lines.map((line) => ({ ...line, left: line.n === 3, why: line.n === 3 ? "Looks like a password or key" : null }));
+  const before = [{ address: acme.address, place: "w2", placeName: "Lab", share: "private", parts: null, at: 5 }];
+  answers["POST company/preview"] = { ...preview, lines, before };
+  answers["POST company/a1/send"] = { outcome: "same", waits: false };
+  window.dispatchEvent(new CustomEvent("mercury:send-to-company", { detail: { kind: "note", id: "n1" } }));
+  await waitFor(() => expect(q("#dialog")).toHaveTextContent("Sent already to Lab at mercury.acme.example, only you"));
+  expect(q("#dialog")).toHaveTextContent("Looks like a password or key");
+  expect(q<HTMLSelectElement>("#dialog [name='place']").value).toBe("w2");
+  expect(q<HTMLSelectElement>("#dialog [name='share']").value).toBe("private");
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(posted().at(-1)).toMatchObject({ body: { place: "w2", place_name: "Lab", share: "private", cut: [3] } }));
+});
+
+it("does not call a whole file exactly what was shown", async () => {
+  answers["POST company/preview"] = { ...preview, whole: { name: "memo.docx", size: 2000 },
+    notes: ["Comments, hidden text and properties of this file go too, and were not checked."] };
+  window.dispatchEvent(new CustomEvent("mercury:send-to-company", { detail: { kind: "file", id: "f9", workspace: "w1" } }));
+  await waitFor(() => expect(q("#dialog")).toHaveTextContent("The whole file goes"));
+  expect(q("#dialog")).not.toHaveTextContent("exactly what leaves");
+  expect(q("#dialog")).toHaveTextContent("were not checked");
+});

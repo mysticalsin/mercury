@@ -11,7 +11,8 @@ use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use crew_core::actions::{self, Act};
-use crew_core::library;
+use crew_core::outbound::{self, Inside};
+use crew_core::{library, public_links};
 use reqwest::Method;
 use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
@@ -75,8 +76,10 @@ pub struct Line {
     pub segments: Vec<Segment>,
     /// Why Mercury cut it. Such a line is never sent.
     pub cut: Option<&'static str>,
-    /// The person left this line out the last time, so it starts unticked.
+    /// The line starts unticked: the person left it out the last time, or for the reason in `why`.
     pub left: bool,
+    /// It looks as if it gives a password away.
+    pub why: Option<&'static str>,
     #[serde(skip)]
     text: String,
 }
@@ -99,8 +102,21 @@ pub struct Preview {
     pub whole: Option<Whole>,
     /// What does not go along.
     pub notes: Vec<String>,
+    /// An agent wrote this from a note that is locked now: sending it takes a tick of its own.
+    pub locked: bool,
+    /// Where it went before, newest first.
+    pub before: Vec<Before>,
     /// Compared when it is sent, so that only what was shown goes.
     pub digest: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Before {
+    pub address: String,
+    pub place: String,
+    pub place_name: String,
+    pub share: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -150,7 +166,8 @@ fn lines(text: &str) -> (Vec<Line>, Vec<String>) {
         .map(|(at, line)| {
             let line = line.strip_suffix('\r').unwrap_or(line);
             let cut = found.excluded_segments.iter().find(|cut| cut.line == at + 1).map(|cut| reason(&cut.category));
-            Line { n: at + 1, segments: segments(line), cut, left: false, text: line.to_string() }
+            let why = (cut.is_none() && outbound::looks_secret(line)).then_some("Looks like a password or key");
+            Line { n: at + 1, segments: segments(line), cut, left: why.is_some(), why, text: line.to_string() }
         })
         .collect();
     (lines, found.redacted_secrets)
@@ -177,6 +194,11 @@ struct Raw {
     notes: Vec<String>,
     /// Sets apart the ids of one folder or workspace from those of another.
     scope: String,
+    /// Where it goes in the Brain there, and its section.
+    area: String,
+    slot: String,
+    /// An agent wrote it from a note that is locked now.
+    locked: bool,
 }
 
 fn gone() -> Fault {
@@ -184,7 +206,18 @@ fn gone() -> Fault {
 }
 
 fn from_vault(vault: &WorkspaceVault, chosen: &Chosen) -> Result<Raw> {
-    let mut raw = Raw { title: String::new(), text: String::new(), file: None, parts: Vec::new(), notes: Vec::new(), scope: vault.load_manifest().id };
+    let mut raw = Raw {
+        title: String::new(),
+        text: String::new(),
+        file: None,
+        parts: Vec::new(),
+        notes: Vec::new(),
+        scope: vault.load_manifest().id,
+        // Notes and meetings hold what was found out and decided, not what the company sells.
+        area: "Learnings".into(),
+        slot: String::new(),
+        locked: false,
+    };
     if chosen.kind == Kind::Note {
         // As programs outside Mercury see the vault: a locked note is not there, not even its title.
         let note = vault.for_assistants().note(&chosen.id).map_err(|_| gone())?;
@@ -233,7 +266,17 @@ fn from_store(app: &AppState, chosen: &Chosen) -> Result<Raw> {
     let kind = if chosen.kind == Kind::Brain { "knowledge" } else { "artifact" };
     let raw = store.view(&chosen.workspace, person, |ctx| {
         let item = ctx.get(&chosen.id, kind)?;
-        let mut raw = Raw { title: String::new(), text: item.text("text").into(), file: None, parts: Vec::new(), notes: Vec::new(), scope: chosen.workspace.clone() };
+        let mut raw = Raw {
+            title: String::new(),
+            text: item.text("text").into(),
+            file: None,
+            parts: Vec::new(),
+            notes: Vec::new(),
+            scope: chosen.workspace.clone(),
+            area: item.text("area").into(),
+            slot: item.text("slot").into(),
+            locked: public_links::used_locked(ctx, &item)?,
+        };
         if chosen.kind == Kind::Brain {
             raw.title = item.text("title").into();
             return Ok(raw);
@@ -260,15 +303,24 @@ fn from_store(app: &AppState, chosen: &Chosen) -> Result<Raw> {
 }
 
 /// Exactly what would leave this Mac.
-pub fn preview(app: &AppState, vault: &WorkspaceVault, chosen: &Chosen) -> Result<(Preview, String)> {
+pub fn preview(app: &AppState, vault: &WorkspaceVault, chosen: &Chosen) -> Result<(Preview, Filed)> {
+    shown_of(app, vault, chosen, true)
+}
+
+/// [`preview`]. Without `inside`, a file that goes whole is not looked into: that changes nothing of
+/// what is shown of it, and what refuses it there says nothing about whether it is still here.
+fn shown_of(app: &AppState, vault: &WorkspaceVault, chosen: &Chosen, inside: bool) -> Result<(Preview, Filed)> {
     let mut raw = match chosen.kind {
         Kind::Note | Kind::Meeting => from_vault(vault, chosen)?,
         Kind::Brain | Kind::File => from_store(app, chosen)?,
     };
     raw.title = vault.without_locked_titles(&raw.title);
-    raw.text = vault.without_locked_titles(&raw.text);
+    let text = vault.without_locked_titles(&raw.text);
+    // Said of a file that goes whole, in which no name can be replaced.
+    let named_a_locked_note = text != raw.text;
+    raw.text = text;
     let (title, mut keys) = lines(&raw.title);
-    let title = if title.iter().any(|line| line.cut.is_some()) {
+    let title = if title.iter().any(|line| line.cut.is_some() || line.why.is_some()) {
         raw.notes.push("The title was cut, because it looks private.".into());
         "Sent from my Mac".to_string()
     } else {
@@ -294,13 +346,12 @@ pub fn preview(app: &AppState, vault: &WorkspaceVault, chosen: &Chosen) -> Resul
             if data.len() > LARGEST {
                 return Err(refuse("This file is larger than 25 MB, so it cannot be sent."));
             }
-            let inside = defense::scrub_secrets(&String::from_utf8_lossy(&data));
-            if !keys.is_empty() || !inside.clean {
-                return Err(refuse("This file holds what looks like a key or password, and a key cannot be cut out of it. It was not sent."));
+            if inside {
+                look_into(vault, &data, !keys.is_empty(), named_a_locked_note, &mut raw.notes)?;
             }
-            if shown.iter().any(|line| line.cut.is_some()) {
-                raw.notes.push("Some lines of this file look private. No line can be cut from it, so send it only if that is fine.".into());
-                shown.iter_mut().for_each(|line| line.cut = None);
+            if shown.iter().any(|line| line.cut.is_some() || line.why.is_some()) {
+                raw.notes.push("Some lines of this file look private or like a password. No line can be cut from it, so send it only if that is fine.".into());
+                shown.iter_mut().for_each(|line| (line.cut, line.why, line.left) = (None, None, false));
             }
             whole = Some(Whole { name: named, size: data.len(), data });
         }
@@ -308,19 +359,65 @@ pub fn preview(app: &AppState, vault: &WorkspaceVault, chosen: &Chosen) -> Resul
     let seen: Vec<(&str, bool)> = shown.iter().map(|line| (line.text.as_str(), line.cut.is_some())).collect();
     let data = whole.as_ref().map(|file| hex(&file.data));
     let digest = hex(json!([title, seen, data, file]).to_string().as_bytes());
-    let preview = Preview { title, lines: shown, keys, parts: raw.parts, whole, notes: raw.notes, digest };
-    Ok((preview, raw.scope))
+    // A file goes to the files there. Everything else becomes a record of the Brain.
+    if matches!(chosen.kind, Kind::Note | Kind::Meeting | Kind::Brain) {
+        raw.notes.push(format!("It goes to the Brain there, under {}.", raw.area));
+    }
+    let preview = Preview { title, lines: shown, keys, parts: raw.parts, whole, notes: raw.notes, locked: raw.locked, before: Vec::new(), digest };
+    Ok((preview, Filed { scope: raw.scope, area: raw.area, slot: raw.slot }))
+}
+
+/// What [`preview`] knows of an item besides what it shows.
+#[derive(Debug)]
+pub struct Filed {
+    scope: String,
+    area: String,
+    slot: String,
+}
+
+/// Refuses a file that goes whole with a key or the name of a locked note anywhere in it, and says
+/// what of it could not be looked at.
+fn look_into(vault: &WorkspaceVault, data: &[u8], key_seen: bool, named: bool, notes: &mut Vec<String>) -> Result<()> {
+    let Inside { text, packed, unread } = outbound::inside(data);
+    let clean = |text: &str| defense::scrub_secrets(text).clean;
+    if key_seen || !clean(&String::from_utf8_lossy(data)) || !clean(&text) {
+        return Err(refuse("This file holds what looks like a key or password, and it cannot be cut out of the file. It was not sent. Remove it in the program that made the file, from comments and properties too, add the new copy here, and send that one."));
+    }
+    if named || vault.without_locked_titles(&text) != text {
+        return Err(refuse("This file names a locked note in its text, comments or properties, and the name cannot be cut out of the file. It was not sent. Remove the name, add the new copy here and send that one, or unlock the note first."));
+    }
+    if unread && packed {
+        notes.push("Some parts inside this file, such as objects or macros placed in it, could not be looked into. They go too, and were not checked.".into());
+    } else if unread {
+        notes.push("Comments, hidden text and properties of this file go too, and were not checked.".into());
+    } else if packed {
+        notes.push("Mercury looked for keys and names of locked notes in the text, comments and properties inside this file. Pictures in it were not checked.".into());
+    }
+    if text.lines().any(outbound::looks_secret) {
+        notes.push("Something in this file looks like a password. Send it only if that is fine.".into());
+    }
+    Ok(())
 }
 
 /// The preview a person sees, with the lines they left out before unticked.
 pub fn previewed_for(app: &AppState, vault: &WorkspaceVault, companies: &Companies, chosen: &Chosen) -> Result<Preview> {
-    let (mut preview, scope) = preview(app, vault, chosen)?;
-    let from = from_id(chosen, &scope);
-    let left: HashSet<String> = companies.sent()?.into_iter().filter(|sent| sent.from == from).flat_map(|sent| sent.cut).collect();
-    for line in &mut preview.lines {
-        line.left = line.cut.is_none() && left.contains(&hex(line.text.as_bytes()));
+    let (mut shown, filed) = preview(app, vault, chosen)?;
+    let from = from_id(chosen, &filed.scope);
+    let mut earlier: Vec<Sent> = companies.sent()?.into_iter().filter(|sent| sent.from == from).collect();
+    earlier.sort_by_key(|sent| std::cmp::Reverse(sent.at));
+    // A meeting sent again starts with the parts of last time.
+    if chosen.parts.is_none()
+        && let Some(parts) = earlier.first().and_then(|sent| sent.chosen.parts.clone())
+    {
+        shown = preview(app, vault, &Chosen { parts: Some(parts), ..chosen.clone() })?.0;
     }
-    Ok(preview)
+    let left: HashSet<&String> = earlier.iter().flat_map(|sent| &sent.cut).collect();
+    for line in &mut shown.lines {
+        line.left |= line.cut.is_none() && left.contains(&hex(line.text.as_bytes()));
+    }
+    let went = |sent: Sent| Before { address: sent.address, place: sent.place, place_name: sent.place_name, share: sent.share };
+    shown.before = earlier.into_iter().map(went).collect();
+    Ok(shown)
 }
 
 /// What the item is called on a server, however often it is sent.
@@ -414,6 +511,9 @@ pub struct Asked {
     pub place_name: String,
     #[serde(default)]
     pub share: String,
+    /// The tick for what an agent wrote from a note that is locked now.
+    #[serde(default)]
+    pub anyway: bool,
 }
 
 fn asked_yes(root: &std::path::Path, address: &str, what: &str) -> Result<()> {
@@ -427,7 +527,7 @@ pub async fn deliver(app: &AppState, companies: &Companies, id: &str, asked: Ask
     let company = companies.find(id)?;
     let place = plain(&asked.place)?.to_string();
     let vault = app.current_vault();
-    let (shown, scope) = {
+    let (shown, filed) = {
         let (app, chosen, vault) = (app.clone(), asked.chosen.clone(), vault.clone());
         let done = tokio::task::spawn_blocking(move || preview(&app, &vault, &chosen)).await;
         done.map_err(|_| refuse("It could not be read."))??
@@ -435,13 +535,16 @@ pub async fn deliver(app: &AppState, companies: &Companies, id: &str, asked: Ask
     if shown.digest != asked.digest {
         return Err(Fault::new(axum::http::StatusCode::CONFLICT, "It has changed since you looked. Look at it again before you send it."));
     }
+    if shown.locked && !asked.anyway {
+        return Err(refuse("An agent wrote this from a note that is locked now. Tick the box that says to send it all the same, or keep it on this Mac."));
+    }
     let text: Vec<&str> = shown.lines.iter().filter(|line| line.cut.is_none() && !asked.cut.contains(&line.n)).map(|line| line.text.as_str()).collect();
     let text = text.join("\n");
     let left_out = shown.lines.iter().filter(|line| asked.cut.contains(&line.n) && !line.text.trim().is_empty());
     let left_out: Vec<String> = left_out.map(|line| hex(line.text.as_bytes())).collect();
-    let from = from_id(&asked.chosen, &scope);
+    let from = from_id(&asked.chosen, &filed.scope);
     let share = if asked.share == "private" { "private" } else { "workspace" };
-    let mut payload = json!({"from": from, "title": shown.title, "text": text, "share": share});
+    let mut payload = json!({"from": from, "title": shown.title, "text": text, "share": share, "area": filed.area, "slot": filed.slot});
     if let Some(whole) = &shown.whole {
         if !asked.cut.is_empty() {
             return Err(refuse("No line can be cut from this file."));
@@ -495,9 +598,9 @@ pub fn listed(app: &AppState, vault: &WorkspaceVault, companies: &Companies) -> 
     Ok(all
         .into_iter()
         .map(|sent| {
-            let now = preview(app, vault, &sent.chosen).ok().map(|(preview, _)| preview.digest);
+            let now = shown_of(app, vault, &sent.chosen, false).ok().map(|(preview, _)| preview.digest);
             // Nothing of a note that is locked now is shown, not even the title it had when it was sent.
-            let title = if now.is_none() { "Locked or deleted here".to_string() } else { sent.title };
+            let title = if now.is_none() { "Locked or deleted here".to_string() } else { vault.without_locked_titles(&sent.title) };
             let company = connected.iter().find(|company| company.address == sent.address);
             json!({"from": sent.from, "company": company.map(|c| &c.id), "name": name(&sent.address), "kind": sent.chosen.kind,
                 "id": sent.chosen.id, "workspace": sent.chosen.workspace, "parts": sent.chosen.parts, "title": title,

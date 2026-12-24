@@ -96,6 +96,8 @@ pub fn findings(text: &str) -> Findings {
 /// Prefix, class and shortest length. Longer prefixes come first.
 const TOKENS: &[(&str, &str, usize)] = &[
     ("sec_pat_", "secondary_pat", 16),
+    ("npm_", "npm_token", 30),
+    ("SG.", "sendgrid_key", 30),
     ("github_pat_", "github_pat", 18),
     ("ghp_", "github_token", 14),
     ("gho_", "github_token", 14),
@@ -190,6 +192,10 @@ pub fn scrub_secrets(input: &str) -> DefenseResult {
             let random = prefix.len() > 4 || token.bytes().any(|b| b.is_ascii_digit());
             let real = match prefix {
                 "eyJ" => token.split('.').filter(|part| part.len() > 9).count() > 2,
+                // Settings of npm begin the same way and have more than one part.
+                "npm_" => whole && random && token[prefix.len()..].bytes().all(|b| b.is_ascii_alphanumeric()),
+                // The two parts of such a key have their own lengths. A file's name may begin the same way.
+                "SG." => whole && token[prefix.len()..].split_once('.').is_some_and(|(id, secret)| id.len() == 22 && secret.len() >= 40),
                 _ => whole && random,
             };
             if token.len() < min_len || !real {
@@ -206,8 +212,11 @@ pub fn scrub_secrets(input: &str) -> DefenseResult {
         }
     }
 
-    // 3. Database connection URIs with embedded password (`scheme://user:pass@host`)
-    for scheme in ["postgres://", "postgresql://", "mysql://", "mongodb://", "redis://"] {
+    // 3. Database and queue addresses with a password (`scheme://user:pass@host`), and webhook
+    //    addresses, which are a key as a whole.
+    const HOOK: &str = "hooks.slack.com/services/";
+    for scheme in ["postgres://", "postgresql://", "mysql://", "mongodb://", "mongodb+srv://", "redis://", "rediss://", "amqp://", "amqps://", HOOK] {
+        let (class, mark) = if scheme == HOOK { ("slack_webhook", "[REDACTED:SLACK_WEBHOOK]") } else { ("db_uri", "[REDACTED:DB_URI]") };
         let mut cursor = 0usize;
         while let Some(rel) = out[cursor..].find(scheme) {
             let start = cursor + rel;
@@ -217,14 +226,17 @@ pub fn scrub_secrets(input: &str) -> DefenseResult {
                 end += 1;
             }
             let slice = &out[start..end];
-            if slice.contains('@') && slice[scheme.len()..].contains(':') {
-                let replacement = "[REDACTED:DB_URI]";
-                out.replace_range(start..end, replacement);
+            let secret = match scheme {
+                HOOK => slice.len() >= HOOK.len() + 20,
+                _ => slice.contains('@') && slice[scheme.len()..].contains(':'),
+            };
+            if secret {
+                out.replace_range(start..end, mark);
                 redacted_count += 1;
-                if !classes.iter().any(|c| c == "db_uri") {
-                    classes.push("db_uri".into());
+                if !classes.iter().any(|c| c == class) {
+                    classes.push(class.into());
                 }
-                cursor = start + replacement.len();
+                cursor = start + mark.len();
             } else {
                 cursor = end;
             }
@@ -350,7 +362,12 @@ mod tests {
     fn removes_every_known_key_and_leaves_words_alone() {
         let tail = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4";
         for (prefix, _, _) in TOKENS {
-            let key = if *prefix == "eyJ" { format!("eyJ{tail}.eyJ{tail}.{tail}") } else { format!("{prefix}{tail}") };
+            let key = match *prefix {
+                "eyJ" => format!("eyJ{tail}.eyJ{tail}.{tail}"),
+                // Such a key is only one in its own shape.
+                "SG." => format!("SG.{}.{tail}{tail}", &tail[..22]),
+                _ => format!("{prefix}{tail}"),
+            };
             for text in [format!("key={key}"), format!("({key})"), format!("Bearer {key}\nnext line")] {
                 let found = scrub_secrets(&text);
                 assert!(!found.clean && !found.redacted_text.contains(tail), "{prefix}: {}", found.redacted_text);
@@ -362,6 +379,33 @@ mod tests {
             "sk-learn-pipelines-and-other-words",
             "Open chf_2026_forecast_for_the_board.xlsx.",
             "eyJ is how signed tokens begin.",
+        ] {
+            assert_eq!(scrub_secrets(words).redacted_text, words);
+        }
+    }
+
+    #[test]
+    fn removes_keys_of_databases_queues_packages_mail_and_webhooks() {
+        for (text, secret) in [
+            ("mongodb+srv://admin:hunter2@cluster0.example.net/app", "hunter2"),
+            ("amqp://admin:hunter2@queue.example.net", "hunter2"),
+            ("amqps://admin:hunter2@queue.example.net", "hunter2"),
+            ("rediss://admin:hunter2@cache.example.net:6380", "hunter2"),
+            ("npm_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8", "a1B2c3D4"),
+            ("SG.a1B2c3D4e5F6g7H8i9J0k1.L2m3N4o5P6q7R8s9T0u1V2w3X4y5Z6a7B8c9D0e1F2", "a1B2c3D4"),
+            ("https://hooks.slack.com/services/T0000000/B0000000/a1B2c3D4e5F6g7H8", "a1B2c3D4"),
+        ] {
+            let found = scrub_secrets(&format!("Use {text} for it."));
+            assert!(!found.clean && !found.redacted_text.contains(secret), "{}", found.redacted_text);
+        }
+        // What a person typed about a password is theirs, and stays as it is when saved.
+        for words in [
+            "password = see the vault",
+            "npm_config_registry_url_of_the_2nd_mirror",
+            "Post to hooks.slack.com/services/ addresses only from the server.",
+            "Our SG.office has 2 rooms.",
+            "Open SG.2024-headcount-by-department-and-site first.",
+            "SG.quarterly-headcount-report.final-version-for-the-board-meeting-2024",
         ] {
             assert_eq!(scrub_secrets(words).redacted_text, words);
         }

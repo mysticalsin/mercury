@@ -31,6 +31,11 @@ pub(super) struct Sent {
     text: String,
     #[serde(default)]
     share: Share,
+    /// Where a record of the Brain goes. A Mac of an earlier version names none.
+    #[serde(default)]
+    area: String,
+    #[serde(default)]
+    slot: String,
     #[serde(default)]
     file: Option<File>,
 }
@@ -38,6 +43,7 @@ pub(super) struct Sent {
 pub(super) async fn sent(State(state): State<CrewState>, Path(wid): Path<String>, Body(p): Body<Sent>) -> Reply {
     // Only a member may make this computer read a file.
     state.view(wid.clone(), |_| Ok(())).await?;
+    let (area, slot) = (p.area, p.slot);
     let file = state
         .run(move |_| {
             let Some(file) = p.file else { return Ok((None, p.from, p.title, p.text, p.share)) };
@@ -47,7 +53,7 @@ pub(super) async fn sent(State(state): State<CrewState>, Path(wid): Path<String>
         })
         .await?;
     let (file, from, title, text, share) = file;
-    let item = Item { from, title, text, share, file };
+    let item = Item { from, title, text, share, area, slot, file };
     Ok(Json(state.edit(wid, move |ctx| put(ctx, item)).await?))
 }
 

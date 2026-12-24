@@ -300,7 +300,7 @@ async fn remember(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
 type NoteWork = fn(&WorkspaceVault, &Value) -> Result<(String, Vec<String>)>;
 
 pub(crate) const GONE: &str = "A note this run has read was locked, closed to agents or removed. Start again without it.";
-const WITHHELD: &str = "This used a note that is locked now. Unlock the note to see it again.";
+pub(crate) const WITHHELD: &str = "This used a note that is locked now. Unlock the note to see it again.";
 
 const UNCHECKED: &str = "This came back from a backup, and Mercury can’t check the notes it read. \
     Open the vault they are in to see it again.";

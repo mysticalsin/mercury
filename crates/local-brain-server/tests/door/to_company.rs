@@ -36,7 +36,8 @@ async fn connected() -> (Case, Browser, String, Mac) {
     let folders = tempfile::tempdir().unwrap();
     let vault = WorkspaceVault::open_or_init(folders.path().join("vault"), "Mine").unwrap();
     let database = folders.path().join("mac.sqlite");
-    let store = Store::open(&database, Arc::new(Config { user: DESK.into(), ..Config::default() })).unwrap();
+    let notebook = Some(Arc::new(std::sync::RwLock::new(vault.clone())));
+    let store = Store::open(&database, Arc::new(Config { user: DESK.into(), notebook, ..Config::default() })).unwrap();
     let workspace = store
         .write(|db| {
             workspaces::introduce(db, DESK)?;
@@ -270,4 +271,221 @@ async fn a_file_that_goes_whole_is_not_called_by_a_locked_title_or_a_private_one
         let sent_as = preview.whole.unwrap().name;
         assert!(!sent_as.contains("merger") && !sent_as.contains("blood") && sent_as.ends_with(".bin"), "{sent_as}");
     }
+}
+
+impl Mac {
+    fn upload(&self, name: &str, data: &[u8]) -> String {
+        self.store
+            .edit(&self.workspace, DESK, |ctx| {
+                let details = extract::inspect(name, data, extract::Purpose::Library)?;
+                let audience = library::Audience { scope: "private".into(), ..Default::default() };
+                Ok(library::store_upload(ctx, &audience, name, data, &details, Value::Null)?.id)
+            })
+            .unwrap()
+    }
+
+    fn look(&self, kind: &str, id: &str) -> Result<Value, String> {
+        let chosen: Chosen = serde_json::from_value(json!({"kind": kind, "id": id, "workspace": self.workspace})).unwrap();
+        let looked = sending::previewed_for(&self.app, &self.vault, &self.companies, &chosen);
+        looked.map(|preview| serde_json::to_value(preview).unwrap()).map_err(|fault| fault.message)
+    }
+
+    async fn send(&self, mut asked: Value, place: &str) -> Result<Value, String> {
+        let chosen: Chosen = serde_json::from_value(asked.clone()).unwrap();
+        let (preview, _) = sending::preview(&self.app, &self.vault, &chosen).map_err(|fault| fault.message)?;
+        asked["digest"] = preview.digest.into();
+        asked["place"] = place.into();
+        let asked: Asked = serde_json::from_value(asked).unwrap();
+        sending::deliver(&self.app, &self.companies, &self.company, asked).await.map_err(|fault| fault.message)
+    }
+}
+
+/// A zip such as an Office file is, with each part as given.
+fn office(parts: &[(&str, &str)]) -> Vec<u8> {
+    zipped(&parts.iter().map(|(name, content)| (*name, content.as_bytes())).collect::<Vec<_>>())
+}
+
+fn zipped(parts: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, content) in parts {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut zip, content).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+const TYPES: &str = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>"#;
+
+fn word(body: &str, comment: &str) -> Vec<u8> {
+    let space = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let body = format!("<w:document {space}><w:body><w:p><w:r><w:t>{body}</w:t></w:r></w:p></w:body></w:document>");
+    let comment = format!("<w:comments {space}><w:comment><w:p><w:r><w:t>{comment}</w:t></w:r></w:p></w:comment></w:comments>");
+    office(&[("[Content_Types].xml", TYPES), ("word/document.xml", &body), ("word/comments.xml", &comment)])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_whole_file_with_a_locked_title_or_a_key_inside_is_refused_with_what_to_do() {
+    let (case, _owner, there, mac) = connected().await;
+    let secret = mac.note("Project Orion Buyout", "The numbers");
+    mac.vault.lock_note(&secret, "a long passphrase here").unwrap();
+    for (name, data, why) in [
+        ("body.docx", word("Memo about Project Orion Buyout", "fine"), "locked note"),
+        // Word splits a word into runs as it likes.
+        ("runs.docx", word("Memo", "Project Or</w:t></w:r><w:r><w:t>ion Buyout"), "locked note"),
+        ("comment-key.docx", word("Memo", KEY), "key or password"),
+        ("split-key.docx", word("Memo", "ghp_1234567890</w:t></w:r><w:r><w:t>abcdefghijklmnop"), "key or password"),
+        ("nested.docx", office(&[("[Content_Types].xml", TYPES), ("word/embeddings/a.docx", KEY)]), "key or password"),
+    ] {
+        let file = mac.upload(name, &data);
+        let refused = mac.send(json!({"kind": "file", "id": file, "workspace": mac.workspace}), &there).await.unwrap_err();
+        assert!(refused.contains(why) && refused.contains("send"), "{name}: {refused}");
+        assert!(!refused.contains("Orion") && !refused.contains(KEY), "{refused}");
+    }
+    assert!(case.store().view(&there, OWNER, |ctx| ctx.all("artifact")).unwrap().is_empty());
+
+    // A clean one goes, and the page says what was looked at.
+    let clean = mac.upload("clean.docx", &word("Memo", "Nothing here"));
+    let notes = mac.look("file", &clean).unwrap()["notes"].to_string();
+    assert!(notes.contains("comments and properties"), "{notes}");
+    mac.send(json!({"kind": "file", "id": clean, "workspace": mac.workspace}), &there).await.unwrap();
+    // A kind that cannot be looked into says so.
+    let other = mac.upload("photo.bin", &[0, 159, 146, 150]);
+    let notes = mac.look("file", &other).unwrap()["notes"].to_string();
+    assert!(notes.contains("were not checked"), "{notes}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_agent_wrote_from_a_locked_note_wants_a_tick_of_its_own() {
+    let (case, _owner, there, mac) = connected().await;
+    let note = mac.note("Falcon Layoff Plan", "SECRETBODY");
+    let page = mac
+        .store
+        .edit(&mac.workspace, DESK, |ctx| {
+            let job = ctx.create("job", json!({"status": "completed", "notes": [note]}), "private")?;
+            let text = "Forty people leave on 3 May.";
+            let page = ctx.create("artifact", json!({"name": "Headcount", "text": text, "type": "Pages", "size": text.len(),
+                "room": "", "agent": "", "uploaded": false, "maker": "", "job": job.id}), "private")?;
+            Ok(page.id)
+        })
+        .unwrap();
+    assert_ne!(mac.look("file", &page).unwrap()["locked"], true);
+    mac.vault.lock_note(&note, "a long passphrase here").unwrap();
+    assert_eq!(mac.look("file", &page).unwrap()["locked"], true);
+
+    let asked = json!({"kind": "file", "id": page, "workspace": mac.workspace});
+    let refused = mac.send(asked.clone(), &there).await.unwrap_err();
+    assert!(refused.contains("locked now") && refused.contains("Tick"), "{refused}");
+    assert!(case.store().view(&there, OWNER, |ctx| ctx.all("artifact")).unwrap().is_empty());
+    let mut ticked = asked;
+    ticked["anyway"] = true.into();
+    mac.send(ticked, &there).await.unwrap();
+    assert_eq!(case.store().view(&there, OWNER, |ctx| ctx.all("artifact")).unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_sent_is_filed_by_its_kind_and_a_password_line_starts_unticked() {
+    let (case, _owner, there, mac) = connected().await;
+    let record = mac
+        .store
+        .edit(&mac.workspace, DESK, |ctx| {
+            let fields = json!({"title": "Banks", "text": "We target banks", "area": "Customers", "slot": "Who we target"});
+            Ok(ctx.create("knowledge", fields, "private")?.id)
+        })
+        .unwrap();
+    mac.send(json!({"kind": "brain", "id": record, "workspace": mac.workspace}), &there).await.unwrap();
+    let body = "Server notes\npassword = hunter22\nAuthorization: Bearer 0123456789abcdef0123456789abcdef\n\
+                aws_secret_access_key = wJalrXUtnFEMIK7MDENGbPxRfiCY\npassword: see the vault";
+    let note = mac.note("Access", body);
+    let preview = mac.look("note", &note).unwrap();
+    let left: Vec<u64> = preview["lines"].as_array().unwrap().iter().filter(|line| line["left"] == true)
+        .map(|line| line["n"].as_u64().unwrap()).collect();
+    assert_eq!(left, [2, 3, 4], "{preview}");
+    assert!(preview["notes"].to_string().contains("Learnings"), "{preview}");
+    mac.send(json!({"kind": "note", "id": note, "cut": left}), &there).await.unwrap();
+
+    let all = case.store().view(&there, OWNER, |ctx| ctx.all("knowledge")).unwrap();
+    let mut filed: Vec<(String, String, String)> =
+        all.iter().map(|item| (item.text("title").into(), item.text("area").into(), item.text("slot").into())).collect();
+    filed.sort();
+    let owned = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+    assert_eq!(filed, [owned("Access", "Learnings", ""), owned("Banks", "Customers", "Who we target")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_again_starts_where_it_went_last_time() {
+    let (_case, _owner, there, mac) = connected().await;
+    let meeting = serde_json::from_value(json!({"title": "Kick off", "transcript": "Robin: we start Monday",
+        "attendees": ["Robin"]}))
+    .unwrap();
+    let meeting = mac.vault.create_meeting(meeting).unwrap().id;
+    let asked = json!({"kind": "meeting", "id": meeting, "parts": ["transcript"], "share": "private", "place_name": "Lab"});
+    mac.send(asked, &there).await.unwrap();
+    let preview = mac.look("meeting", &meeting).unwrap();
+    let last = &preview["before"][0];
+    assert_eq!((last["place"].as_str(), last["placeName"].as_str(), last["share"].as_str()), (Some(there.as_str()), Some("Lab"), Some("private")), "{preview}");
+    let on: Vec<&str> = preview["parts"].as_array().unwrap().iter().filter(|part| part["on"] == true)
+        .map(|part| part["key"].as_str().unwrap()).collect();
+    assert_eq!(on, ["transcript"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_whole_file_is_looked_into_however_its_parts_are_written() {
+    let (case, _owner, there, mac) = connected().await;
+    let secret = mac.note("R&D Falcon", "The numbers");
+    mac.vault.lock_note(&secret, "a long passphrase here").unwrap();
+    // As programs write them: a mark at the start, two bytes to a letter, a name kept inside a tag.
+    let marked = "\u{feff}<w:p><w:r><w:t>ghp_12</w:t></w:r><w:r><w:t>34567890abcdefghijklmnop</w:t></w:r></w:p>";
+    let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain(format!("<p>{KEY}</p>").encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    let sheets = r#"<workbook><sheets><sheet name="R&amp;D Falcon"/></sheets></workbook>"#;
+    // Every case is looked at before the test says which of them went wrong.
+    let mut wrong = Vec::new();
+    for (name, data, why) in [
+        ("marked.docx", zipped(&[("customXml/item2.xml", marked.as_bytes())]), "key or password"),
+        ("wide.docx", zipped(&[("customXml/item1.xml", &wide)]), "key or password"),
+        ("wide.bin", wide.clone(), "key or password"),
+        ("sheet.docx", zipped(&[("xl/workbook.xml", sheets.as_bytes())]), "locked note"),
+    ] {
+        let file = mac.upload(name, &data);
+        let sent = mac.send(json!({"kind": "file", "id": file, "workspace": mac.workspace}), &there).await;
+        if !sent.is_err_and(|refused| refused.contains(why)) {
+            wrong.push(format!("{name} was not refused"));
+        }
+    }
+
+    // What was not read is said to be so.
+    let object: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0, 0, 0, 1, 2];
+    for (name, data) in [
+        ("object.docx", zipped(&[("word/comments.xml", b"<w:p/>"), ("word/embeddings/oleObject1.bin", object)])),
+        ("plain.pdf", b"%PDF-1.7\n1 0 obj << /Filter /ASCII85Decode >> stream\n9jqo^ endstream".to_vec()),
+    ] {
+        let file = mac.upload(name, &data);
+        let notes = mac.look("file", &file).unwrap()["notes"].to_string();
+        // "go too": the sentence about pictures alone does not cover words.
+        if !notes.contains("go too, and were not checked") {
+            wrong.push(format!("{name}: {notes}"));
+        }
+    }
+    // A picture alone does not say that of words.
+    let picture: &[u8] = &[137, 80, 78, 71, 0, 1];
+    let file = mac.upload("pictured.docx", &zipped(&[("word/comments.xml", b"<w:p/>"), ("word/media/image1.png", picture)]));
+    let notes = mac.look("file", &file).unwrap()["notes"].to_string();
+    assert!(notes.contains("comments and properties"), "{notes}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(case.store().view(&there, OWNER, |ctx| ctx.all("artifact")).unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_sent_before_a_note_was_locked_is_still_listed_as_a_file_that_is_here() {
+    let (_case, _owner, there, mac) = connected().await;
+    let note = mac.note("Falcon", "The numbers");
+    for name in ["memo.docx", "Falcon figures.docx"] {
+        let file = mac.upload(name, &word("Memo", "Ask about Falcon"));
+        mac.send(json!({"kind": "file", "id": file, "workspace": mac.workspace}), &there).await.unwrap();
+    }
+    mac.vault.lock_note(&note, "a long passphrase here").unwrap();
+    let listed = sending::listed(&mac.app, &mac.vault, &mac.companies).unwrap();
+    assert!(listed.iter().all(|item| item["gone"] == false), "{listed:?}");
+    let mut titles: Vec<&str> = listed.iter().filter_map(|item| item["title"].as_str()).collect();
+    titles.sort();
+    assert_eq!(titles, ["a locked note figures.docx", "memo.docx"]);
 }

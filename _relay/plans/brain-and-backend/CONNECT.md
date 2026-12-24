@@ -6,7 +6,7 @@ Once a server runs (see [SERVER.md](SERVER.md)), these make it useful from every
 
 1. On the Mac: the workspace switcher shows "This Mac" and "Connect to a company". You enter the address and a short code from the server's page. That is all.
 2. The company workspace opens in a window of its own. It is the same Mercury, delivered by the server, so window and server always fit together.
-3. Beside a note, a meeting or a Brain item on your Mac there is "Send to <company>". It shows the exact text that will leave, and you can cut lines.
+3. Beside a note, a meeting or a Brain item on your Mac there is "Send to <company>". It shows the exact text that will leave, and you can cut lines. A file that goes whole (such as a Word file) cannot be cut: it shows what could be read in it and says what was not checked.
 4. On the phone you open the same address in the browser and add it to the home screen.
 5. Without network your Mac works as before. The company window says "Offline" and takes nothing, so nothing gets lost in between.
 
@@ -19,8 +19,8 @@ Once a server runs (see [SERVER.md](SERVER.md)), these make it useful from every
 - **Needs:** S3, S4, S7. **Lane:** `connect`.
 
 ### C2 Send to the company (M)
-- **Do:** note, meeting (parts can be chosen, transcript off at first), Brain item, file. Preview, then send. Sent twice is one item. When it changes later, "Send the new version"; when the other side changed too, both are kept. "Take back" removes it from the server. The list of what left is in the record. The old "department server" screens lead here.
-- **Tests:** locked notes are never sent; private lines and keys are cut and shown as cut; no network: said at once, nothing is waiting in secret.
+- **Do:** note, meeting (parts can be chosen, transcript off at first), Brain item, file. Preview, then send. Sent twice is one item. When it changes later, "Send the new version"; when the other side changed too, both are kept. "Take back" removes it from the server. The list of what left is in the record. The old "department server" screens lead here. Sent again, it starts with the place, the audience and the parts of last time and says where it is already. A Brain record keeps its area there; a note or meeting goes under Learnings. A whole file with a key or the name of a locked note anywhere inside (zip parts are unpacked) is refused. What an agent wrote from a note that is locked now takes a tick of its own.
+- **Tests:** locked notes are never sent; private lines and keys are cut and shown as cut; a line that looks like it gives a password away starts unticked; no network: said at once, nothing is waiting in secret.
 - **Needs:** C1, S5. **Lane:** `connect`.
 
 ### C3 Your Mac keeps the server's backup (S)
@@ -33,7 +33,7 @@ Once a server runs (see [SERVER.md](SERVER.md)), these make it useful from every
 - **Tests:** each of these flows at phone size, by touch, light and dark. **Needs:** S3, S5. **Lane:** `phone`.
 
 ### C5 Move a workspace to the server (M)
-- **Do:** choose a workspace on this Mac, see what goes along and what cannot (folders, own programs, plans, connections must be made again), copy it, compare the counts, then the old one becomes read-only here. Schedules arrive paused.
+- **Do:** choose a workspace on this Mac, see what goes along and what cannot (folders, own programs, plans, connections must be made again), copy it, compare the counts, then the old one becomes read-only here. Schedules arrive paused. The saved conversations of runs never go. What an agent wrote from a note that is locked now stays on the Mac and is named. What the person typed in chats and schedules goes as it is.
 - **Tests:** broken off in the middle and started again gives no doubles; private items of agents stay private. **Needs:** S5, B4. **Lane:** `connect`.
 
 ### C6 Notes in step (L)
