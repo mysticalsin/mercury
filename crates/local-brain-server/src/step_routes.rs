@@ -12,7 +12,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
 use workspace_core::WorkspaceVault;
-use workspace_core::sync::folder::{Folder, MOST_BYTES, can_be_chosen, carried, folders};
+use workspace_core::sync::folder::{Folder, MOST_BYTES, MOST_PATH, TOO_LONG, can_be_chosen, carried, folders};
 use workspace_core::sync::{Cut, Side};
 
 use crate::AppState;
@@ -112,6 +112,10 @@ async fn locked(State(app): App, Json(of): Json<Of>) -> Answer {
 async fn make(State(app): App, Json(of): Json<Of>) -> Answer {
     if !can_be_chosen(&of.folder) {
         return Err(no("This folder is not kept in step."));
+    }
+    // Said before the folder's own refusal, which would read as "try again".
+    if of.folder.len() > MOST_PATH {
+        return Err(no(TOO_LONG));
     }
     work(&app, move |side| side.make(&of.folder)).await?;
     Ok(Json(json!({})))

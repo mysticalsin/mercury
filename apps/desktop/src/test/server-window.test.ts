@@ -329,6 +329,15 @@ it("says on the removal card that the person's own notes folder stays on the ser
   expect(modal()).not.toHaveTextContent("this Mac");
 });
 
+it("says before deleting an account that its notes folder on the server goes with it", async () => {
+  answers["account/removal"] = { instance: session.user.instance, email: "you@example.com", blocked: false, spaces: [] };
+  await go("settings/privacy");
+  press("Delete account…");
+  await waitFor(() => expect(modal()).toHaveTextContent("your notes folder on it included"));
+  expect(modal()).not.toHaveTextContent("this local database");
+  expect(modal()).not.toHaveTextContent("existing files on disk");
+});
+
 it("lists what can be reached from outside, each with Stop", async () => {
   answers["w/studio/action/links.list"] = {
     allowed: { hooks: true, pages: true }, admin: true,

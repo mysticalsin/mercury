@@ -19,7 +19,7 @@ use crate::account_removal::DELETED;
 use crate::actions::{self, Act};
 use crate::error::{Error, Result, require, valid};
 use crate::module::Module;
-use crate::store::{Store, exists, uid};
+use crate::store::{Config, Store, exists, uid};
 use crate::{handover, workspaces};
 
 pub static MODULE: Module = Module {
@@ -74,6 +74,10 @@ const LONGEST_WAIT: i64 = 5 * 60_000;
 
 const WRONG: &str = "That email and password don’t match.";
 const NO_LINK: &str = "This link has been used or has run out. Ask for a new one.";
+const CLAIMED: &str = "Somebody became the owner of this server while the file was on its way, so nothing was restored. \
+    To replace what is here, run local-brain restore on the server.";
+const LINK_OVER: &str = "The link ran out or was replaced while the file was on its way, so nothing was restored. \
+    Run local-brain admin owner on the server for a new link and try again, or run local-brain restore there.";
 const SIGNED_OUT: &str = "Sign in to continue.";
 const SWITCHED_OFF: &str = "This person is switched off.";
 const UNKNOWN: &str = "No account with that email.";
@@ -219,6 +223,19 @@ fn account(db: &Connection, address: &str) -> Result<Option<(String, bool)>> {
     let sql = "SELECT a.instance,coalesce(c.disabled,0) FROM accounts a \
                LEFT JOIN credentials c ON c.account=a.instance WHERE a.address=?";
     Ok(db.query_row(sql, [address], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+}
+
+/// What switching somebody off does, by hand and again after a restore of an older backup.
+pub(crate) fn switch_off(db: &Connection, config: &Arc<Config>, account: &str, address: &str, at: i64) -> Result<()> {
+    db.execute(
+        "INSERT INTO credentials(account,disabled,keys_ended) VALUES(?,1,?) \
+         ON CONFLICT(account) DO UPDATE SET disabled=1,keys_ended=excluded.keys_ended",
+        params![account, at],
+    )?;
+    db.execute("DELETE FROM sessions WHERE account=?", [account])?;
+    db.execute("DELETE FROM join_codes WHERE account=?", [account])?;
+    handover::switched_off(db, config, address, at)?;
+    record(db, address, "account", "Switched off", at)
 }
 
 fn owner(db: &Connection) -> Result<Option<String>> {
@@ -375,6 +392,19 @@ impl Accounts {
             let (id, _) = link_of(db, code, now)?;
             let joins: String = db.query_row("SELECT joins FROM join_codes WHERE id=?", [id], |r| r.get(0))?;
             Ok(serde_json::from_str(&joins)?)
+        })
+    }
+
+    /// The last step of a restore that came over the link for a new server's first owner: `take`
+    /// puts it into effect and the link is used up, in one step that nobody can claim the server in
+    /// between. Somebody who claimed it while the file arrived keeps it.
+    pub fn use_for_restore(&self, code: &str, now: i64, take: impl FnOnce() -> Result<()>) -> Result<()> {
+        self.store.write(|db| {
+            require(owner(db)?.is_none(), 409, CLAIMED)?;
+            let (id, account) = link_of(db, code, now).map_err(|_| Error::new(409, LINK_OVER))?;
+            require(account.is_empty(), 409, LINK_OVER)?;
+            db.execute("DELETE FROM join_codes WHERE id=?", [id])?;
+            take()
         })
     }
 
@@ -726,15 +756,7 @@ impl Accounts {
         self.store.write(|db| {
             let (account_id, _) = account(db, &address)?.ok_or_else(|| Error::new(404, UNKNOWN))?;
             require(owner(db)?.as_ref() != Some(&account_id), 422, "The server’s owner can’t be switched off.")?;
-            db.execute(
-                "INSERT INTO credentials(account,disabled,keys_ended) VALUES(?,1,?) \
-                 ON CONFLICT(account) DO UPDATE SET disabled=1,keys_ended=excluded.keys_ended",
-                params![account_id, now],
-            )?;
-            db.execute("DELETE FROM sessions WHERE account=?", [&account_id])?;
-            db.execute("DELETE FROM join_codes WHERE account=?", [&account_id])?;
-            handover::switched_off(db, &self.store.config, &address, now)?;
-            record(db, &address, "account", "Switched off", now)
+            switch_off(db, &self.store.config, &account_id, &address, now)
         })
     }
 

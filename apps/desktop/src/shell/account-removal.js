@@ -2,6 +2,7 @@ import {api} from './api.js'
 import {s,navigate,switchWorkspace} from './state.js'
 import {$,button,dialog,dismiss,field,footer,h,on} from './ui.js'
 import {finishSession} from './local-session.js'
+import {onServer} from '../place.ts'
 
 function spaces(list){
   return list.map(w=>`<div class="line"><strong class="fill">${h(w.name)}</strong>
@@ -26,9 +27,9 @@ on('delete-account',async()=>{
       <footer class="form-end">${button('Cancel','dismiss','','quiet')}</footer>`,{form:false,width:486})
   }
   dialog('Delete your local account?',`
-    <p>Deleting this account permanently removes your profile, private chats, notes, files, agents and invitations from this local database. This can’t be undone.</p>
+    <p>Deleting this account permanently removes your profile, private chats, notes, files, agents and invitations from ${onServer()?'this server, your notes folder on it included':'this local database'}. This can’t be undone.</p>
     <div class="stack">${spaces(review.spaces)}</div>
-    <p class="dialog-hint">${review.spaces.some(w=>w.action==='leave')?`Shared work stays with its audience. Your shared schedules pass to the workspace or room owner, paused. Private schedules are deleted. `:''}Downloaded copies, existing files on disk and external accounts are unaffected. Requests already sent may finish.</p>
+    <p class="dialog-hint">${review.spaces.some(w=>w.action==='leave')?`Shared work stays with its audience. Your shared schedules pass to the workspace or room owner, paused. Private schedules are deleted. `:''}${onServer()?'Downloaded copies, folders on your own computer, older backups of the server and external accounts are unaffected.':'Downloaded copies, existing files on disk and external accounts are unaffected.'} Requests already sent may finish.</p>
     ${field('email','Type '+review.email+' to confirm','','autocomplete="off" required autofocus spellcheck="false"')}
     ${footer('Delete local account','Cancel','disabled')}`,{
     width:520,cls:'account-removal',

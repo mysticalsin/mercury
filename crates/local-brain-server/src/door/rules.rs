@@ -158,10 +158,11 @@ pub const RULES: &[Rule] = &[
     // Privacy and what was set for Mercury as a whole.
     set_by_owner("/api/privacy"),
     shown("/api/policy"),
-    // Backups put back every workspace.
-    owner("/api/backups"),
-    owner_does("/api/backups/restore").fresh(),
-    owner_does("/api/backups/cancel").fresh(),
+    // The copies of the database beside it are for Mercury on a person's own computer. Putting one
+    // back would bring back every password, key and session of its day. A server has its own backups.
+    never("/api/backups"),
+    never("/api/backups/restore"),
+    never("/api/backups/cancel"),
     // A full copy goes into a folder of the person's own computer.
     // A Mac's connections to companies: the keys lie in that person's own Keychain.
     never("/api/company"),

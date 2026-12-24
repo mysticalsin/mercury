@@ -224,6 +224,10 @@ impl Door {
         }
         // What a restore made ready takes its place before anything is opened.
         crew_core::keep::server::apply(data)?;
+        // What a backup that was cut off left unsealed. Not a reason to stay closed.
+        if let Err(error) = crew_core::keep::server::tidy(data) {
+            tracing::error!("what a cut-off backup left: {}", error.message);
+        }
         // Before anything is opened: no programs, folders, speech or addresses inside a network,
         // for as long as this process runs.
         guard::policy::server_floor();
@@ -250,6 +254,10 @@ impl Door {
         let store = opened.store.clone();
         // A start that fails from here on leaves the database as the older version knows it.
         let undo = Undo(Some(store.clone()));
+        // A stop between an account deletion and the removal of its folder leaves the folder.
+        if let Err(error) = crew_core::keep::server::drop_deleted(data) {
+            tracing::error!("folders of deleted accounts: {}", error.message);
+        }
         // People's browsers are somewhere else, so every sign-in to an app comes back to one address.
         if let Some(hub) = store.config.apps.get() {
             hub.return_to(format!("{address}{RETURN_PATH}"));

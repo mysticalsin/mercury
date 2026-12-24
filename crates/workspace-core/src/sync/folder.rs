@@ -19,6 +19,10 @@ use crate::vault::{WorkspaceVault, parse_note};
 /// A larger file is not carried, and is said so.
 pub const MOST_BYTES: u64 = 25 * 1024 * 1024;
 const TOO_LARGE: &str = "This file is larger than 25 MB, so it is not kept in step.";
+/// The longest path inside a notes folder, in bytes, that a new file or folder may have. A disk takes
+/// longer ones only until the folder is copied to a deeper place, as a backup of a server does.
+pub const MOST_PATH: usize = 600;
+pub const TOO_LONG: &str = "This path is too long to be kept: use shorter names, or fewer folders inside one another.";
 const ATTACHMENTS: &str = "Attachments";
 
 impl WorkspaceVault {
@@ -307,6 +311,9 @@ impl Side for Folder {
         if content.len() as u64 > MOST_BYTES {
             return Ok(refused(TOO_LARGE));
         }
+        if path.len() > MOST_PATH {
+            return Ok(refused(TOO_LONG));
+        }
         let _lock = self.vault.lock().map_err(|error| Cut(error.to_string()))?;
         let Some(path) = self.spelled(path) else { return Ok(refused(IN_THE_WAY)) };
         let found = self.current(&path)?;
@@ -340,6 +347,7 @@ impl Side for Folder {
         // Emptied by us, the folder is still there for the next round.
         if let Some(dir) = self.spelled_folder(&self.chosen)
             && !self.chosen.is_empty()
+            && self.chosen.len() <= MOST_PATH
         {
             fs::create_dir_all(self.vault.root().join(dir)).map_err(|error| Cut(error.to_string()))?;
         }
@@ -386,6 +394,9 @@ impl Side for Folder {
     }
 
     fn make(&mut self, folder: &str) -> Result<(), Cut> {
+        if folder.len() > MOST_PATH {
+            return Err(Cut(TOO_LONG.into()));
+        }
         self.vault.present().map_err(|error| Cut(error.to_string()))?;
         let dir = self.spelled_folder(folder).ok_or_else(|| Cut(IN_THE_WAY.into()))?;
         fs::create_dir_all(self.vault.root().join(dir)).map_err(|error| Cut(error.to_string()))

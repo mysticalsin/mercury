@@ -20,6 +20,8 @@ Did an AI tool on it, such as Claude Code, have a key for Mercury? Remove that k
 
 The owner opens Settings, This server, and presses **Switch off** next to their name. They are signed out at once, their runs and schedules stop, and their apps are disconnected. Their private things are deleted after 30 days. Their notes folder stays on the server until you delete it. Take them out of the workspace too: Settings, Workspace, the menu next to their name.
 
+Somebody who deletes their own account (Settings, Privacy) takes their notes folder on the server with it. Backups made before still hold it until they are removed.
+
 ## An agent does something I do not want
 
 Press Stop in its chat. For all of them at once, the owner opens Settings, Models and keys, and presses **Stop all agents**. Settings, Privacy shows what Mercury did.

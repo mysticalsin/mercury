@@ -73,14 +73,15 @@ fn what_touches_the_machine_is_never_and_company_settings_are_the_owners() {
         "/api/vault/switch", "/api/computer", "/api/w/{wid}/folder-files", "/api/w/{wid}/local-tools",
         "/api/connections/program", "/api/model-setup/program", "/api/model-setup/programs", "/api/hover/ask",
         "/api/talk/start", "/api/voice/transcribe", "/api/coding-chats/read", "/api/connect/install",
-        "/api/connectors/{id}/sync", "/api/diagnostics", "/api/identity",
+        "/api/connectors/{id}/sync", "/api/diagnostics", "/api/identity", "/api/backups", "/api/backups/restore",
+        "/api/backups/cancel",
     ];
     for path in machine {
         assert_eq!((rule(path).read, rule(path).write), (Who::Never, Who::Never), "{path}");
     }
     let company = [
         "/api/model-setup/key", "/api/model-setup/remove", "/api/connect/llm", "/api/privacy",
-        "/api/oauth/apps", "/api/backups/restore", "/api/onboarding/complete",
+        "/api/oauth/apps", "/api/onboarding/complete",
     ];
     for path in company {
         assert_eq!(rule(path).write, Who::Owner, "{path}");

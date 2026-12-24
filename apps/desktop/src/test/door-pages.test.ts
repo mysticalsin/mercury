@@ -170,6 +170,24 @@ it("offers a restore from a backup to the first owner of a new server, and says 
   expect(upload.headers.get("X-Backup-Key")).toBe("ABCD-EFGH");
 });
 
+it("says after a restore which passwords work and what was not brought back", async () => {
+  answers["door/link"] = ok({ for: "owner" });
+  const left = "Something in the notes of cy@example.com: A path in it is too long to be kept.";
+  const counts = { people: 2, notes: 1, chats: 0, files: 0 };
+  answers["door/restore"] = ok({ counts, deleted: 0, missing: [left], olderPasswords: true });
+  await open(joinPage, "join", "#owner-code");
+  await screen.findByRole("heading", { name: "Set up this server" });
+  press("Restore from a backup");
+  fireEvent.change(input("Backup file"), { target: { files: [new File(["sealed"], "mercury-a.mercurybackup")] } });
+  fill("Backup key", "ABCD-EFGH");
+  fireEvent.submit(document.querySelector("form")!);
+  await screen.findByRole("heading", { name: "Your backup is back" });
+  expect(document.body).toHaveTextContent("Not brought back:");
+  expect(document.body).toHaveTextContent(left);
+  expect(document.body).toHaveTextContent("as it was on the day of the backup");
+  expect(document.body).not.toHaveTextContent("Sign in with your own password");
+});
+
 it("offers no restore with a link for somebody else", async () => {
   answers["door/link"] = ok({ for: "person", address: "cy@example.com", name: "Cy", workspaces: [] });
   await open(joinPage, "join", "#s3cret");
