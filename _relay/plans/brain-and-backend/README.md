@@ -111,13 +111,13 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | M12 | A visible helper that joins calls | L | Tony | last | |
 | M13 | Help during the call | L | M1, B2 | `call-help` | |
 | L1 | "Are we ready?" | M | B6, B8, L7 | fifth wave | |
-| L2 | Screens on request | L | B2 | `screens` | runs |
+| L2 | Screens on request | L | B2 | `screens` | joined |
 | L3 | Who decides what | M | `rooms`, `schedules` | `decide` | joined |
 | L4 | The same for all of them | M | `rooms`, `mail` | `decide` | joined |
 | L5 | Threads side by side | S | `rooms` | `decide` | joined |
 | L6 | Seats | M | S5 | `server-apps` | |
 | L7 | Board, proof and checking | L | `rooms` | `board` | joined |
-| L8 | One decision, well put | S | L3, L7 | `decide` | runs |
+| L8 | One decision, well put | S | L3, L7 | `decide` | joined |
 | S1 | "At this computer" apart from "this person" | M | | `host` | joined |
 | S2 | Accounts, passwords, sessions, links | M | | `accounts` | joined |
 | S3 | The door, two people in two browsers | L | S1, S2 | `door` | joined |
