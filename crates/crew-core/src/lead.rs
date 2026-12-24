@@ -1134,7 +1134,9 @@ fn apply(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     }
     // Connections keep their own file and their own record, so they are set once the rest is saved.
     let hub = ctx.config.apps.get().cloned().ok_or_else(|| Error::new(422, APPS))?;
-    let (owner, apps) = (ctx.actor.clone(), built.apps);
+    let owner = ctx.actor.clone();
+    let apps = built.apps.into_iter().map(|(id, agent, on)| Ok((id, ctx.find(&agent)?, on)));
+    let apps = apps.collect::<Result<Vec<_>>>()?;
     Ok(Next::Spawn(Box::pin(async move {
         let set = move || apps.iter().try_for_each(|(id, agent, on)| hub.set_agent(&owner, id, agent, *on).map(|_| ()));
         let set = tokio::task::spawn_blocking(set).await;

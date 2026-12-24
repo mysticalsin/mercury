@@ -196,7 +196,8 @@ on('own-server',()=>dialog('Add your own MCP server',`
     ${field('header','Header for the token (optional)','','maxlength="100" autocomplete="off" spellcheck="false" placeholder="X-API-Key"')}
     <small>Without one, the token is sent as a bearer token.</small>
     ${field('clientId','OAuth client ID (optional)','','maxlength="512" autocomplete="off" spellcheck="false"')}
-    <small>Only when the server’s team gave you one. Use it instead of a token.</small></div></details>
+    <small>Only when the server’s team gave you one. Use it instead of a token.</small>
+    ${connected?.redirect?`<small>If they ask for a redirect address, give them <code>${h(connected.redirect)}</code></small>`:''}</div></details>
   <p class="dialog-hint">Without a token Mercury connects directly, or opens your browser if the server asks you to sign in. Only add a server you trust: it names and describes its own tools.</p>
   ${footer('Connect')}`,{submit:async({name,url,token,header,clientId})=>{
     await began(await api('connections/server',{name,url,token,...(header&&{header}),...(clientId&&{clientId})}),name)

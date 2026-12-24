@@ -74,14 +74,18 @@ function newFiles(){
     button('Open','go','artifacts','quiet'))
 }
 // The record lives on the server, so it is read when the widget is first drawn and then each minute.
-let recorded=null, reading=false
+let recorded=null, reading=false, stale=false
 function readRecord(){
   if(reading)return
   reading=true
   api('actions?limit=8').then(page=>{recorded=page.entries},()=>{recorded=false}).finally(()=>{reading=false;draw()})
 }
 function record(){
-  if(recorded===null)readRecord()
+  // The rows on screen stay while newer ones are read.
+  if(recorded===null||stale){
+    stale=false
+    readRecord()
+  }
   const rows=(recorded||[]).map(entry=>`<div class="line"><span class="fill">${h(entry.kind)}
     <small>${h([entry.destination,entry.agent,entry.outcome].filter(Boolean).join(' · '))}</small></span>
     <small>${relative(entry.at)}</small></div>`).join('')
@@ -190,8 +194,8 @@ document.addEventListener('drop',e=>{
   }
 })
 setInterval(()=>{
-  if(s.page==='canvas' && s.ws && !editing() && !$('#dialog[open]')){
-    recorded=null
+  if(s.page==='canvas' && s.ws && !document.hidden && !editing() && !$('#dialog[open]')){
+    stale=true
     draw()
   }
 },60000)

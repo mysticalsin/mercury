@@ -380,9 +380,14 @@ pub fn change(ctx: &Ctx, id: &str, version: i64, changes: Map<String, Value>) ->
         (agent.text("permission").to_string(), agent.get("tools").clone(), agent.items("apps").to_vec())
     };
     let before = protected(&agent);
+    let was = agent.clone();
     agent.update(data);
     agent.scope = spec.scope.name().into();
     ctx.save_with_history(&mut agent)?;
+    // How far it may go in a connection is kept there, and only a stricter choice here moves it.
+    if let Some(hub) = ctx.config.apps.get() {
+        hub.settle(&ctx.actor, &was, &agent)?;
+    }
     let after = protected(&agent);
     if before != after {
         let act = actions::Act {

@@ -55,7 +55,8 @@ const posted = () => server.api.mock.calls.filter(([, body]) => body !== undefin
 
 function answer(path: string, body?: unknown) {
   if (path === "apps") return directory;
-  if (path === "connections" && body === undefined) return { connections, pending, onDeviceOnly: directory.onDeviceOnly };
+  if (path === "connections" && body === undefined)
+    return { connections, pending, onDeviceOnly: directory.onDeviceOnly, redirect: "http://127.0.0.1:47219/callback" };
   if (path === "connections") {
     connections = [connection];
     return { connection };
@@ -270,6 +271,8 @@ it("takes a header name and a client ID for an own server", async () => {
   await opened();
   fireEvent.click(screen.getByRole("button", { name: "Add server" }));
   await waitFor(() => dialog().getByLabelText("Header for the token (optional)"));
+  // What the server's team has to register, before anyone signs in with their client ID.
+  expect(dialog().getByText("http://127.0.0.1:47219/callback")).toBeTruthy();
   const fill = (label: string, value: string) => fireEvent.change(dialog().getByLabelText(label), { target: { value } });
   fill("Name", "Mine");
   fill("Server address", "https://mine.example/mcp");

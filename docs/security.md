@@ -81,6 +81,9 @@ In a connected app or an own server, each agent also has a level for that connec
 Send, or Everything, with or without a yes for every change. It is checked when tools are offered and again when
 one is called. It only narrows the table above. Deleting and paying always ask. A key or OAuth client ID for an
 own server is kept in the Keychain. A change of level or of default account is written to the record of actions.
+An own server's "read only" mark is not believed: such a tool needs Create and change at least, so there is no
+Read level there. Mercury's own request tools for a directory app stay reviewed when an update only rewords them
+with the same risk and input.
 
 ## Proof of identity
 

@@ -291,7 +291,7 @@ export function ConnectionsView({
       const res = await client.moveCustomMcp(server.id);
       say(
         res.signIn
-          ? `${server.name} is in Settings, Connections, waiting for you to sign in there.`
+          ? `${server.name} is in Settings, Connections, waiting for you to sign in there. Remove it here once that is done.`
           : `${server.name} is now in Settings, Connections. Choose there which agents may use it.`,
       );
       await load();

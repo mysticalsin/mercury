@@ -53,7 +53,7 @@ fn setup_with(seconds: u64) -> Setup {
         let done = hub.finish(OWNER, started["signIn"]["id"].as_str().unwrap()).await.unwrap();
         done["connection"]["id"].as_str().unwrap().to_string()
     });
-    hub.set_agent(OWNER, &id, &c.lead.id, true).unwrap();
+    hub.set_agent(OWNER, &id, &c.lead, true).unwrap();
     Setup { runtime, vendor, hub, c, id, root, strict }
 }
 
@@ -120,15 +120,15 @@ fn only_the_allowed_agent_of_the_owner_outside_rooms_is_offered_the_tools() {
 
     // In a room others read the answers, so even an allowed agent gets nothing there.
     let (shared, private) = s.c.hire("Helper", json!({"model": FIXTURE, "shared": true}));
-    s.hub.set_agent(OWNER, &s.id, &shared.id, true).unwrap();
+    s.hub.set_agent(OWNER, &s.id, &shared, true).unwrap();
     s.c.settle(&s.c.send_with("Hello", json!({"thread": private.id})));
     assert!(!s.offered().is_empty(), "in the owner's private chat it is offered");
     let (_, room) = s.c.room(&[&shared]);
     s.c.settle(&s.c.send_with("Hello", json!({"thread": room.id})));
     assert_eq!(s.offered(), Vec::<String>::new());
 
-    s.hub.set_agent(OWNER, &s.id, &s.c.lead.id, false).unwrap();
-    s.hub.set_agent(OWNER, &s.id, &other.id, true).unwrap();
+    s.hub.set_agent(OWNER, &s.id, &s.c.lead, false).unwrap();
+    s.hub.set_agent(OWNER, &s.id, &other, true).unwrap();
     s.c.settle(&s.c.send("Hello"));
     assert_eq!(s.offered(), Vec::<String>::new());
 }
@@ -140,7 +140,7 @@ fn another_member_cannot_see_or_use_the_connection() {
     assert_eq!(s.runtime.block_on(s.hub.detail(OTHER, &s.id)).unwrap_err().status, 404);
     assert_eq!(s.runtime.block_on(s.hub.check(OTHER, &s.id)).unwrap_err().status, 404);
     assert_eq!(s.runtime.block_on(s.hub.disconnect(OTHER, &s.id)).unwrap_err().status, 404);
-    assert_eq!(s.hub.set_agent(OTHER, &s.id, "any", true).unwrap_err().status, 404);
+    assert_eq!(s.hub.set_agent(OTHER, &s.id, &s.c.lead, true).unwrap_err().status, 404);
     assert_eq!(s.hub.set_tool(OTHER, &s.id, "acme_desk__look", false, None).unwrap_err().status, 404);
 
     let theirs = s.c.join();
@@ -314,7 +314,7 @@ fn a_tool_or_agent_switched_off_while_waiting_runs_nothing() {
     let tool = page["tools"].as_array().unwrap().iter().find(|t| t["tool"] == "delete_all").cloned().unwrap();
     s.hub.set_tool(OWNER, &s.id, "acme_desk__delete_all", true, tool["pin"].as_str()).unwrap();
     let asked = s.ask("delete_all", json!({}));
-    s.hub.set_agent(OWNER, &s.id, &s.c.lead.id, false).unwrap();
+    s.hub.set_agent(OWNER, &s.id, &s.c.lead, false).unwrap();
     s.c.respond(&asked, "approve", json!({})).unwrap();
     s.c.settle(&asked);
     assert!(s.calls().is_empty());
@@ -410,7 +410,7 @@ impl Setup {
         let url = format!("{}/mcp", self.vendor.base);
         let added = self.runtime.block_on(self.hub.add_server(OWNER, "Mine", &url, "")).unwrap();
         let id = added["connection"]["id"].as_str().unwrap().to_string();
-        self.hub.set_agent(OWNER, &id, &self.c.lead.id, true).unwrap();
+        self.hub.set_agent(OWNER, &id, &self.c.lead, true).unwrap();
         id
     }
 
@@ -437,7 +437,7 @@ impl Setup {
         let values = [("token".to_string(), vendor::KEY.to_string())].into();
         let made = self.runtime.block_on(self.hub.connect(OWNER, "Acme Desk", "key", &values)).unwrap();
         let id = made["connection"]["id"].as_str().unwrap().to_string();
-        self.hub.set_agent(OWNER, &id, &self.c.lead.id, true).unwrap();
+        self.hub.set_agent(OWNER, &id, &self.c.lead, true).unwrap();
         id
     }
 }
@@ -494,7 +494,7 @@ fn a_switch_off_while_a_change_runs_says_that_its_outcome_is_unknown() {
     let args = [script.to_string(), s.root.path().join("pid").display().to_string(), calls.display().to_string()];
     let added = s.runtime.block_on(s.hub.add_program(OWNER, "Files", "/bin/sh", &args, &Default::default())).unwrap();
     let id = added["connection"]["id"].as_str().unwrap().to_string();
-    s.hub.set_agent(OWNER, &id, &s.c.lead.id, true).unwrap();
+    s.hub.set_agent(OWNER, &id, &s.c.lead, true).unwrap();
     let asked = s.waiting("files__post");
     s.c.respond(&asked, "approve", json!({})).unwrap();
     let started = Instant::now();
@@ -503,7 +503,7 @@ fn a_switch_off_while_a_change_runs_says_that_its_outcome_is_unknown() {
         assert!(started.elapsed() < Duration::from_secs(8), "the call never left");
         std::thread::sleep(Duration::from_millis(10));
     }
-    s.hub.set_agent(OWNER, &id, &s.c.lead.id, false).unwrap();
+    s.hub.set_agent(OWNER, &id, &s.c.lead, false).unwrap();
     s.c.settle(&asked);
     let (content, error) = s.result();
     assert!(error && content.contains("outcome is unknown"), "{content}");
@@ -523,6 +523,12 @@ fn asking_cannot_connect_an_app_to_a_teammates_agent() {
     assert!(result.contains("You can connect apps only to your own agents."), "{result}");
 }
 
+/// Writes what was chosen at hiring. The test's app is in no listed job, so the editor refuses it.
+fn chosen(c: &Crew, access: &str) {
+    let lead = c.get(&c.lead);
+    c.change(&lead, json!({"apps": [{"name": "Acme Desk", "access": access}]}));
+}
+
 #[test]
 fn what_the_person_chose_for_an_app_narrows_what_the_agent_gets() {
     let s = setup();
@@ -534,15 +540,95 @@ fn what_the_person_chose_for_an_app_narrows_what_the_agent_gets() {
         tools.map(|tool| tool.name.clone()).filter(|name| name.starts_with("acme_desk__")).collect()
     };
     let everything = offered();
-    let choose = |access: &str| {
+    let choose = |access: &str| chosen(&s.c, access);
+    // Allows it anew, which is when the choice made at hiring counts.
+    let again = |access: &str| {
+        s.hub.set_agent(OWNER, &s.id, &s.c.lead, false).unwrap();
+        choose(access);
         let lead = s.c.get(&s.c.lead);
-        s.c.change(&lead, json!({"apps": [{"name": "Acme Desk", "access": access}]}));
+        s.hub.set_agent(OWNER, &s.id, &lead, true).map(|_| ())
     };
     choose("read");
     let reading = offered();
-    assert!(!reading.is_empty() && reading.len() < everything.len(), "{reading:?} of {everything:?}");
+    assert!(!reading.is_empty() && reading.len() < everything.len(), "a stricter choice lowers: {reading:?}");
+    choose("ask");
+    assert_eq!(offered(), reading, "a looser choice raises nothing");
+    again("read").unwrap();
+    assert_eq!(offered(), reading);
     choose("none");
     assert!(offered().is_empty());
+    let page = s.runtime.block_on(s.hub.detail(OWNER, &s.id)).unwrap();
+    assert_eq!((&page["agents"], &page["levels"]), (&json!([]), &json!({})));
+    assert_eq!(again("none").unwrap_err().status, 422);
+}
+
+#[test]
+fn asking_first_chosen_later_lowers_a_level_and_never_widens_it() {
+    let s = setup();
+    for (held, left) in [(Level::All, "ask"), (Level::Send, "read"), (Level::Read, "read")] {
+        let lead = s.c.get(&s.c.lead);
+        s.c.change(&lead, json!({"apps": []}));
+        s.hub.set_level(OWNER, &s.id, &s.c.lead.id, Some(held)).unwrap();
+        chosen(&s.c, "ask");
+        let page = s.runtime.block_on(s.hub.detail(OWNER, &s.id)).unwrap();
+        assert_eq!(page["levels"][&s.c.lead.id], left, "{held:?}");
+    }
+}
+
+#[test]
+fn read_alone_is_not_offered_for_a_server_whose_word_cannot_be_checked() {
+    let s = setup();
+    let id = s.server();
+    let refused = s.hub.set_level(OWNER, &id, &s.c.lead.id, Some(Level::Read)).unwrap_err();
+    assert_eq!(refused.status, 422);
+    let offered = || -> Vec<String> {
+        s.c.script.replies.lock().unwrap().push_back(Reply::Text("Done."));
+        s.c.settle(&s.c.send("Look around"));
+        let requests = s.c.script.requests.lock().unwrap();
+        let tools = requests.last().unwrap().tools.iter();
+        tools.map(|tool| tool.name.clone()).filter(|name| name.starts_with("mine__")).collect()
+    };
+    s.hub.set_level(OWNER, &id, &s.c.lead.id, Some(Level::Change)).unwrap();
+    assert!(offered().contains(&"mine__look".to_string()), "{:?}", offered());
+    // A choice of reading only, made later, takes the server away rather than trusting its word.
+    s.c.change(&s.c.get(&s.c.lead), json!({"apps": [{"name": "Mine", "access": "read"}]}));
+    assert!(offered().is_empty(), "{:?}", offered());
+}
+
+#[test]
+fn an_agent_allowed_before_levels_were_kept_stays_where_it_was_when_its_choice_is_edited() {
+    for (before, kept) in [("read", json!("read")), ("none", Value::Null)] {
+        let runtime = Runtime::new().unwrap();
+        let vendor = runtime.block_on(Vendor::start(Era::Modern));
+        let root = tempfile::tempdir().unwrap();
+        let strict = Arc::new(AtomicBool::new(false));
+        let c = Crew::with(Config { user: OWNER.into(), ..Config::default() });
+        c.change(&c.lead, json!({"model": FIXTURE}));
+        chosen(&c, before);
+        let first = open_hub(&vendor, root.path(), &strict, 3);
+        let id = runtime.block_on(async {
+            let started = first.connect(OWNER, "Acme Desk", "mcp", &Default::default()).await.unwrap();
+            browse(started["signIn"]["url"].as_str().unwrap()).await;
+            let done = first.finish(OWNER, started["signIn"]["id"].as_str().unwrap()).await.unwrap();
+            done["connection"]["id"].as_str().unwrap().to_string()
+        });
+        drop(first);
+        // As an earlier version left it: the agent is on the connection and no level is written.
+        let file = root.path().join(".rain/connection-access.json");
+        let mut stored: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        stored[&id]["agents"] = json!([c.lead.id]);
+        stored[&id].as_object_mut().unwrap().remove("levels");
+        std::fs::write(&file, stored.to_string()).unwrap();
+        let hub = open_hub(&vendor, root.path(), &strict, 3);
+        c.store.config.apps.set(hub.clone()).unwrap();
+        // Without the app in the list, the old rule would have given it everything.
+        let lead = c.get(&c.lead);
+        let changes = json!({"apps": []});
+        c.act("agent.change", json!({"id": lead.id, "version": lead.version, "changes": changes})).unwrap();
+        let page = runtime.block_on(hub.detail(OWNER, &id)).unwrap();
+        assert_eq!(page["levels"][&c.lead.id], kept, "{before}");
+        assert_eq!(page["agents"], if before == "none" { json!([]) } else { json!([c.lead.id]) });
+    }
 }
 
 impl Setup {
@@ -788,10 +874,36 @@ fn a_call_above_the_level_is_refused_and_nothing_is_sent() {
 }
 
 #[test]
+fn a_level_lowered_while_a_call_waits_stops_it() {
+    let s = setup();
+    let asked = s.waiting("acme_desk__draft");
+    s.hub.set_level(OWNER, &s.id, &s.c.lead.id, Some(Level::Read)).unwrap();
+    s.approve(&asked);
+    assert!(s.calls().is_empty(), "{:?}", s.calls());
+}
+
+#[test]
+fn an_agent_that_may_only_send_is_refused_any_other_request_before_the_person_is_asked() {
+    let s = setup();
+    let id = s.with_key();
+    s.hub.set_level(OWNER, &id, &s.c.lead.id, Some(Level::Send)).unwrap();
+    s.c.script.replies.lock().unwrap().clear();
+    let input = json!({"method": "DELETE", "path": "/things/1"});
+    s.c.script.replies.lock().unwrap().extend([uses("acme_desk_2_change", input), Reply::Text("Done.")]);
+    let job = s.c.settle(&s.c.send("Tidy up"));
+    assert_eq!(job.text("status"), "completed", "nobody is asked about what would not be done");
+    let (content, error) = s.result();
+    assert!(error && content.contains("has not let this agent"), "{content}");
+    assert!(!s.vendor.mock().seen.iter().any(|(at, ..)| at.ends_with("/things/1")));
+}
+
+#[test]
 fn what_was_chosen_at_hiring_is_where_the_level_starts_and_the_page_can_change_it() {
     let s = setup();
+    s.hub.set_agent(OWNER, &s.id, &s.c.lead, false).unwrap();
     let lead = s.c.get(&s.c.lead);
     s.c.change(&lead, json!({"permission": "Just do it", "apps": [{"name": "Acme Desk", "access": "ask"}]}));
+    s.hub.set_agent(OWNER, &s.id, &s.c.get(&s.c.lead), true).unwrap();
     let asked = s.ask("draft", json!({}));
     assert_eq!(asked.text("status"), "waiting", "chosen to ask, so it asks on Just do it");
     s.c.respond(&asked, "deny", json!({})).unwrap();
@@ -809,16 +921,24 @@ fn agents_use_the_default_account_and_the_next_oldest_takes_over() {
     std::thread::sleep(Duration::from_millis(1100));
     let second = s.with_key();
     let page = |id: &str| s.runtime.block_on(s.hub.detail(OWNER, id)).unwrap()["connection"]["isDefault"] == true;
-    // The account whose tools carry the plain name of the app.
-    let plain = |tool: &str| {
+    // Which account the model is told to use, by the start of its tool names.
+    let told = || -> Vec<bool> {
         s.c.settle(&s.c.send("Hello"));
-        s.offered().contains(&format!("acme_desk__{tool}"))
+        let requests = s.c.script.requests.lock().unwrap();
+        let tools = &requests.last().unwrap().tools;
+        let named = tools.iter().filter(|t| t.description.starts_with("Use this Acme Desk account"));
+        let mut found: Vec<bool> = named.map(|t| t.name.starts_with("acme_desk_2_")).collect();
+        found.dedup();
+        found
     };
-    assert!(page(&s.id) && !page(&second) && plain("look"), "the oldest until the person chooses");
+    assert!(page(&s.id) && !page(&second), "the oldest until the person chooses");
+    assert_eq!(told(), [false]);
     s.hub.make_default(OWNER, &second).unwrap();
-    assert!(page(&second) && !page(&s.id) && plain("read") && !plain("look"));
+    assert!(page(&second) && !page(&s.id));
+    assert_eq!(told(), [true]);
     s.runtime.block_on(s.hub.disconnect(OWNER, &second)).unwrap();
-    assert!(page(&s.id) && plain("look"));
+    assert!(page(&s.id));
+    assert_eq!(told(), Vec::<bool>::new(), "one account needs no telling");
 }
 
 #[test]

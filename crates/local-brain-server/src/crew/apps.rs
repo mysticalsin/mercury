@@ -168,19 +168,21 @@ async fn set_agent(State(state): State<CrewState>, Path(id): Path<String>, Body(
     let hub = hub(&state).await?;
     let (agent, allowed) = (p.agent.clone(), p.allowed || p.level.is_some());
     // Switching an agent off works even after the agent is gone.
-    if allowed {
-        state
-            .view(p.workspace, move |ctx| {
-                let agent = ctx.get(&agent, "agent")?;
-                require(agent.owner == ctx.actor, 403, "You can connect apps only to your own agents.")
-            })
-            .await?;
-    }
+    let found = if allowed {
+        let own = state.view(p.workspace, move |ctx| {
+            let agent = ctx.get(&agent, "agent")?;
+            require(agent.owner == ctx.actor, 403, "You can connect apps only to your own agents.")?;
+            Ok(agent)
+        });
+        Some(own.await?)
+    } else {
+        None
+    };
     state
         .run(move |s| {
-            let set = match p.level {
-                Some(level) => hub.set_level(&s.actor, &id, &p.agent, Some(level)),
-                None => hub.set_agent(&s.actor, &id, &p.agent, p.allowed),
+            let set = match (p.level, found) {
+                (None, Some(agent)) => hub.set_agent(&s.actor, &id, &agent, true),
+                (level, _) => hub.set_level(&s.actor, &id, &p.agent, level),
             };
             set.map(Json)
         })

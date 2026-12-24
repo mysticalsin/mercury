@@ -127,11 +127,7 @@ async fn retry_with(vault: &WorkspaceVault, provider: OAuthProvider, api: &Api, 
     }
     let act = Act { kind: "sync", destination: provider.display_name(), outcome: "started", ..Act::default() };
     actions::outside(vault.root(), &act).map_err(|error| error.message)?;
-    let read = match reference.split_once(':') {
-        Some(("gdrive", id)) if plain_id(id) => one_document(api, id).await,
-        Some(("notion", id)) if plain_id(id) => one_page(api, id).await,
-        _ => return Err("Mercury cannot read this one on its own.".into()),
-    };
+    let read = one(api, reference).await.ok_or("Mercury cannot read this one on its own.")?;
     let item = match read {
         Ok(item) => item,
         Err(refusal) => {
@@ -164,6 +160,36 @@ async fn retry_with(vault: &WorkspaceVault, provider: OAuthProvider, api: &Api, 
         watermark: None,
         message: format!("{}: {}", provider.display_name(), report.message),
     })
+}
+
+type One = std::result::Result<Option<(String, String, SourceText)>, Refusal>;
+
+/// Reads one listed document or page. `None` for a kind that cannot be read on its own.
+async fn one(api: &Api, reference: &str) -> Option<One> {
+    match reference.split_once(':') {
+        Some(("gdrive", id)) if plain_id(id) => Some(one_document(api, id).await),
+        Some(("notion", id)) if plain_id(id) => Some(one_page(api, id).await),
+        _ => None,
+    }
+}
+
+/// What was listed as failed is asked for again with every sync, so that nothing waits for a click.
+async fn read_listed(api: &Api, listed: &[FailedCopy], out: &mut Fetched) {
+    for old in listed {
+        let reached = out.items.iter().any(|(reference, ..)| *reference == old.reference)
+            || out.gone.contains(&old.reference)
+            || out.failed.iter().any(|found| found.reference == old.reference);
+        if reached {
+            continue;
+        }
+        match one(api, &old.reference).await {
+            Some(Ok(Some(item))) => out.items.push(item),
+            Some(Ok(None)) => out.gone.push(old.reference.clone()),
+            Some(Err(refusal)) if refusal.stops_all() => return,
+            Some(Err(refusal)) => out.failed.push(FailedCopy { why: refusal.why, ..old.clone() }),
+            None => {}
+        }
+    }
 }
 
 /// An id that cannot turn one address into another.
@@ -202,26 +228,30 @@ fn copies_in(vault: &WorkspaceVault, provider: OAuthProvider) -> usize {
 /// A first copy that is not complete after a day starts again from the beginning. True when it did.
 pub(crate) fn start_again_if_stalled(vault: &WorkspaceVault, provider: OAuthProvider, now: DateTime<Utc>) -> bool {
     let day_ago = now - chrono::Duration::days(1);
-    let mut started = false;
-    note_result(vault, provider, |c| {
+    // One that is only read on request is not said to have been started again.
+    let stalled = |c: &StoredOAuthConnection| {
         let since = c.restarted_at.as_deref().unwrap_or(&c.connected_at);
-        let stalled = c.connected
+        c.connected
             && !c.paused
+            && c.sync_interval_mins > 0
             && c.last_sync_at.is_none()
-            && DateTime::parse_from_rfc3339(since).is_ok_and(|since| since.to_utc() <= day_ago);
-        if stalled {
+            && DateTime::parse_from_rfc3339(since).is_ok_and(|since| since.to_utc() <= day_ago)
+    };
+    // Looked at first: this is asked every few seconds, and nothing is written unless it is so.
+    let found = load_all_connections(vault.root()).is_ok_and(|all| all.get(provider.id()).is_some_and(stalled));
+    if found {
+        note_result(vault, provider, |c| {
             c.watermark = None;
             c.restarted_at = Some(now.to_rfc3339());
             c.last_error = Some("The first copy was not complete after a day, so it was started again.".into());
-            started = true;
-        }
-    });
-    started
+        });
+    }
+    found
 }
 
 async fn sync_with(vault: &WorkspaceVault, provider: OAuthProvider, api: &Api) -> Result<CloudSyncReport> {
     let connection = |v: &WorkspaceVault| load_all_connections(v.root()).map(|mut all| all.remove(provider.id()));
-    let last = connection(vault)?.and_then(|c| c.watermark);
+    let (last, listed) = connection(vault)?.map(|c| (c.watermark, c.failed)).unwrap_or_default();
     let known = account_items(vault, provider.id());
     let act = Act { kind: "sync", destination: provider.display_name(), outcome: "started", ..Act::default() };
     actions::outside(vault.root(), &act).map_err(|error| error.message)?;
@@ -236,6 +266,9 @@ async fn sync_with(vault: &WorkspaceVault, provider: OAuthProvider, api: &Api) -
         OAuthProvider::Slack => slack(api, &known, &mut fetched).await,
         OAuthProvider::Notion => notion(api, last.as_deref(), &mut fetched).await,
     };
+    if read.is_ok() {
+        read_listed(api, &listed, &mut fetched).await;
+    }
     if connection(vault)?.is_none_or(|c| !c.connected) {
         return Err(format!("{} was disconnected while it was read. Nothing was saved.", provider.display_name()));
     }
@@ -247,8 +280,9 @@ async fn sync_with(vault: &WorkspaceVault, provider: OAuthProvider, api: &Api) -
     let copies = vault.clone();
     let save = move || save_account_items(&copies, provider.id(), provider.display_name(), items, &gone);
     let saved = tokio::task::spawn_blocking(save).await.map_err(|e| e.to_string())?.map_err(|e| e.message);
+    let before = last.clone();
     let watermark = if saved.is_ok() { watermark } else { last };
-    let outcome = match (saved, read) {
+    let mut outcome = match (saved, read) {
         (Ok(report), Err(why)) if report.added + report.updated > 0 => Err(format!("{why} {} items were copied before that.", report.added + report.updated)),
         (Ok(_), Err(why)) | (Err(why), _) => Err(why),
         (Ok(report), Ok(())) => Ok(report),
@@ -266,17 +300,24 @@ async fn sync_with(vault: &WorkspaceVault, provider: OAuthProvider, api: &Api) -
             }
         })
         .collect();
+    let mut full = false;
     note_result(vault, provider, |connection| {
         connection.failed.retain(|old| {
             !read_again.contains(&old.reference) && !failed.iter().any(|new| new.reference == old.reference)
         });
         connection.failed.extend(failed);
-        let extra = connection.failed.len().saturating_sub(MOST);
-        connection.failed.drain(..extra);
+        // No more are listed than this. The place is not moved on, so the rest is read again.
+        full = connection.failed.len() > MOST;
+        connection.failed.truncate(MOST);
         connection.synced_count = count;
         connection.last_error = outcome.as_ref().err().cloned();
         connection.watermark = watermark.clone();
-        if outcome.is_ok() {
+        if full {
+            let why = format!("More than {MOST} documents could not be read. Those listed can be retried, and the rest is read again.");
+            connection.watermark = before.clone();
+            connection.last_error = Some(why.clone());
+            outcome = Err(why);
+        } else if outcome.is_ok() {
             connection.last_sync_at = Some(Utc::now().to_rfc3339());
             connection.restarted_at = None;
         }

@@ -4,7 +4,7 @@ import {api} from './api.js'
 import {s,all,draw} from './state.js'
 import {$,h,on,button,select,field,checkbox,area,toast} from './ui.js'
 import {cadence} from './schedule-details.js'
-import {levelName,levelOf} from './levels.js'
+import {heldLevel,levelName} from './levels.js'
 
 export const levels=[['none','No access'],['read','Read only'],['ask','Changes, asks first']]
 export const moneyNote='Paying and deleting always ask.'
@@ -34,7 +34,7 @@ function appState(agent,use){
   const known=connections()
   const found=(known?.connections||[]).filter(c=>c.app===use.name)
   // What the connection says wins over what was chosen at hiring.
-  const level=found.map(c=>levelOf(c,agent)).find(Boolean)
+  const level=heldLevel(found,use.name,agent)
   if(level)return `<small>${h(agent.name)} may use it: ${h(levelName(level))}</small>`
   if(use.access==='none')return '<small>No access</small>'
   if(s.catalog.apps.find(app=>app.name===use.name)?.status==='coming')return '<small>Not available yet</small>'
@@ -44,8 +44,11 @@ function appState(agent,use){
   if(found.length)return '<small>Blocked by On-device only</small>'
   return button('Connect','app-connect',use.name,'btn',`aria-label="Connect ${h(use.name)}"`)
 }
+// The choice made at hiring is only said while no connection holds a level.
+const chosenFor=(agent,use)=>heldLevel(connections()?.connections||[],use.name,agent)?'':
+  levels.find(([key])=>key===use.access)?.[1]||''
 export const appRows=agent=>agent.apps.map(use=>`<div class="line"><span>${h(use.name)}
-  <small>${h(levels.find(([key])=>key===use.access)?.[1]||'')}</small></span>${appState(agent,use)}</div>`).join('')
+  <small>${h(chosenFor(agent,use))}</small></span>${appState(agent,use)}</div>`).join('')
 on('app-allow',async key=>{
   const [id,agent]=key.split('|')
   await api(`connections/${id}/agents`,{workspace:s.ws.id,agent,allowed:true})

@@ -46,8 +46,8 @@ const WATCH: Duration = Duration::from_millis(500);
 struct Kept {
     #[serde(default)]
     agents: BTreeSet<String>,
-    /// How far the person said each of them may go. One without an entry starts from what was
-    /// chosen when the agent was hired or edited.
+    /// How far each of them may go, written when it is allowed. One allowed before this was kept
+    /// has no entry and stands where it was chosen to start.
     #[serde(default)]
     levels: BTreeMap<String, Level>,
     /// The account of its app the person chose for their agents.
@@ -153,7 +153,49 @@ fn needed(connection: &Connection, kept: &Kept, spec: &ToolSpec) -> Level {
     {
         if kind == "_read" { Level::Read } else { Level::Change }
     } else {
-        levels::tool(spec.risk, short(connection, &spec.name))
+        // As `risk` has it: another server's word that a tool only reads counts as a change.
+        levels::tool(risk(&connection.place, kept, spec), short(connection, &spec.name))
+    }
+}
+
+/// The choices made at hiring, from the strictest. No choice at all is the widest.
+fn strictness(choice: &str) -> u8 {
+    match choice {
+        "none" => 0,
+        "read" => 1,
+        "ask" => 2,
+        _ => 3,
+    }
+}
+
+/// Where `level` ends up once a stricter `choice` was made. Never higher than it was.
+fn lowered(connection: &Connection, level: Level, choice: &str) -> Option<Level> {
+    match choice {
+        "none" => None,
+        "read" => matches!(connection.place, Place::App { .. }).then_some(Level::Read),
+        // Only an agent that had everything can keep it and ask. No step between asks first.
+        _ if level.reach() == Level::All => Some(Level::Ask),
+        _ => Some(Level::Read),
+    }
+}
+
+/// Mercury writes its own request tools from its directory, so an update may reword them. One the
+/// person had seen stays seen while neither its risk nor what it takes changed.
+fn reworded(connection: &Connection, kept: &mut Kept, listed: &[ToolSpec]) {
+    if !matches!(connection.place, Place::App { .. }) {
+        return;
+    }
+    for new in listed {
+        let own = matches!(new.name.strip_prefix(&connection.handle), Some("_read" | "_write" | "_change"));
+        let old = kept.tools.iter().find(|old| old.name == new.name);
+        let same = old.is_some_and(|old| {
+            kept.accepted.get(&old.name) == Some(&pin(old))
+                && old.risk == new.risk
+                && canonical(&old.input_schema) == canonical(&new.input_schema)
+        });
+        if own && same {
+            kept.accepted.insert(new.name.clone(), pin(new));
+        }
     }
 }
 
@@ -217,16 +259,8 @@ fn state(kept: &Kept, spec: &ToolSpec) -> Option<&'static str> {
     }
 }
 
-/// How far `agent` may go on this connection, or nothing. The level the person set on the
-/// connection is what counts. Until they set one, the choice made when the agent was hired or edited
-/// is where it starts.
-fn standing(connection: &Connection, kept: &Kept, agent: &Entry) -> Option<Level> {
-    if !kept.agents.contains(&agent.id) {
-        return None;
-    }
-    if let Some(level) = kept.levels.get(&agent.id) {
-        return Some(*level);
-    }
+/// Where an agent starts on a connection: what was chosen for that app when it was hired.
+fn starting(connection: &Connection, agent: &Entry) -> Option<Level> {
     match access(agent, connection) {
         "none" => None,
         // Only the directory's apps are believed when they call a tool read-only.
@@ -234,6 +268,15 @@ fn standing(connection: &Connection, kept: &Kept, agent: &Entry) -> Option<Level
         "ask" => Some(Level::Ask),
         _ => Some(Level::All),
     }
+}
+
+/// How far `agent` may go on this connection, or nothing. The level kept on the connection is what
+/// counts. One allowed before levels were kept has none yet, and stands where it started.
+fn standing(connection: &Connection, kept: &Kept, agent: &Entry) -> Option<Level> {
+    if !kept.agents.contains(&agent.id) {
+        return None;
+    }
+    kept.levels.get(&agent.id).copied().or_else(|| starting(connection, agent))
 }
 
 /// New, changed and undescribed tools always need a yes. Only the apps of the directory are believed
@@ -402,8 +445,11 @@ impl Hub {
         self.watch();
         let tools = self.apps.fresh_tools(owner, id).await.map_err(refusal)?;
         // Not kept when it was disconnected meanwhile.
-        self.get(owner, id)?;
-        self.change(id, |kept| kept.tools = tools.clone())?;
+        let connection = self.get(owner, id)?;
+        self.change(id, |kept| {
+            reworded(&connection, kept, &tools);
+            kept.tools = tools.clone();
+        })?;
         Ok(tools)
     }
 
@@ -468,6 +514,8 @@ impl Hub {
         let policy = Policy::current(Some(&self.root));
         json!({"connections": connections, "pending": pending, "damaged": self.apps.unreadable(owner),
             "noCustomServers": policy.no_custom_servers, "noPrograms": policy.no_programs,
+            // Where a sign-in with a client ID of the person's own comes back to.
+            "redirect": app_directory::oauth::OWN_CLIENT_REDIRECT,
             "onDeviceOnly": (self.on_device_only)()})
     }
 
@@ -618,21 +666,53 @@ impl Hub {
 
     /// Allows an agent, as far as was chosen when it was hired or edited, or takes it off. The
     /// caller has checked that `agent` belongs to `owner`.
-    pub fn set_agent(&self, owner: &str, id: &str, agent: &str, allowed: bool) -> Result<Value> {
+    pub fn set_agent(&self, owner: &str, id: &str, agent: &Entry, allowed: bool) -> Result<Value> {
         if !allowed {
-            return self.set_level(owner, id, agent, None);
+            return self.set_level(owner, id, &agent.id, None);
         }
-        let app = reached(&self.get(owner, id)?);
-        self.note(owner, "setting", &app, "An agent may use it");
-        self.change(id, |kept| {
-            kept.agents.insert(agent.into());
-        })?;
-        self.page(owner, id, None)
+        let connection = self.get(owner, id)?;
+        if self.kept(id).agents.contains(&agent.id) {
+            return self.page(owner, id, None);
+        }
+        let none = || Error::new(422, "Nothing was chosen for it here. Choose how far it may go.");
+        let level = starting(&connection, agent).ok_or_else(none)?;
+        self.set_level(owner, id, &agent.id, Some(level))
+    }
+
+    /// Called when an agent's choices were edited, with the agent as it was and as it is now. Where it
+    /// still stood by what was chosen at hiring, that is written down, so the edit cannot move it. A
+    /// choice that got stricter lowers what is allowed. Nothing here raises anything.
+    pub(crate) fn settle(&self, owner: &str, was: &Entry, next: &Entry) -> Result<()> {
+        let connections = self.apps.list(owner);
+        let mut all = lock(&self.kept);
+        for connection in &connections {
+            let Some(kept) = all.get_mut(&connection.id) else { continue };
+            if !kept.agents.contains(&was.id) {
+                continue;
+            }
+            let mut level = kept.levels.get(&was.id).copied().or_else(|| starting(connection, was));
+            let choice = access(next, connection);
+            if strictness(choice) < strictness(access(was, connection)) {
+                level = level.and_then(|level| lowered(connection, level, choice));
+            }
+            match level {
+                Some(level) => drop(kept.levels.insert(was.id.clone(), level)),
+                None => {
+                    kept.agents.remove(&was.id);
+                    kept.levels.remove(&was.id);
+                }
+            }
+        }
+        self.save(&all)
     }
 
     /// How far `agent` may go, or `None` for not allowed.
     pub fn set_level(&self, owner: &str, id: &str, agent: &str, level: Option<Level>) -> Result<Value> {
-        let app = reached(&self.get(owner, id)?);
+        let connection = self.get(owner, id)?;
+        let checked = level != Some(Level::Read) || matches!(connection.place, Place::App { .. });
+        let why = "What this server says only reads cannot be checked, so Read alone would give nothing. Choose another.";
+        require(checked, 422, why)?;
+        let app = reached(&connection);
         let outcome = level.map_or("An agent may no longer use it", Level::said);
         self.note(owner, "setting", &app, outcome);
         self.change(id, |kept| match level {
@@ -1111,6 +1191,30 @@ mod tests {
         }
         kept.levels.insert("a1".into(), Level::Send);
         assert_eq!(standing(&app, &kept, &agent("none")), Some(Level::Send));
+    }
+
+    #[test]
+    fn a_reworded_request_tool_of_mercurys_own_stays_seen_and_nothing_wider_does() {
+        let connection: Connection = serde_json::from_value(json!({"id": "c", "owner": "a", "name": "Telegram",
+            "handle": "telegram", "place": {"type": "app", "app": "Telegram", "method": "token"}, "status": "connected",
+            "connected": 0, "checked": 0, "generation": 0, "scopes": []}))
+        .unwrap();
+        let tool = |name: &str, description: &str, risk: Risk, schema: Value| ToolSpec {
+            name: name.into(),
+            description: description.into(),
+            input_schema: schema,
+            risk,
+        };
+        let before = [tool("telegram_read", "GET /getMe", Risk::Read, json!({})),
+            tool("telegram_change", "Send", Risk::High, json!({})), tool("telegram__look", "Look", Risk::Read, json!({}))];
+        let mut kept = Kept { reviewed: true, tools: before.to_vec(), ..Kept::default() };
+        kept.accepted = before.iter().map(|spec| (spec.name.clone(), pin(spec))).collect();
+        let now = [tool("telegram_read", "GET /getMe and /getUpdates", Risk::Read, json!({})),
+            tool("telegram_change", "Send more", Risk::High, json!({"new": true})),
+            tool("telegram__look", "Deletes", Risk::Read, json!({}))];
+        reworded(&connection, &mut kept, &now);
+        let seen: Vec<bool> = now.iter().map(|spec| state(&kept, spec).is_none()).collect();
+        assert_eq!(seen, [true, false, false], "only Mercury's own wording, with the same risk and input");
     }
 
     #[test]

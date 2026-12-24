@@ -277,7 +277,10 @@ async fn move_custom_mcp(State(app): App, AxumPath(id): AxumPath<String>) -> Ans
     let token = server.token.as_deref().unwrap_or_default();
     let added = hub.add_server(actor, &server.name, &server.url, token).await;
     let added = added.map_err(|error| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, error.message))?;
-    delete_custom_mcp_server(&root, &id)?;
+    // One that still waits for a sign-in stays here, so that giving up loses nothing.
+    if added.get("connection").is_some() {
+        delete_custom_mcp_server(&root, &id)?;
+    }
     Ok(Json(added))
 }
 
