@@ -238,6 +238,7 @@ impl WorkspaceVault {
         let names = crate::NoteNames::of(before.iter().map(|n| &**n));
         let stem = note.path.rsplit('/').next().and_then(|name| name.rsplit_once('.')).map_or(note.title.as_str(), |p| p.0);
         let new_path = note.path.strip_suffix(".md").unwrap_or(&note.path);
+        let old_stem = was.rsplit('/').next().and_then(|name| name.rsplit_once('.')).map_or(was, |p| p.0);
         // The files that hold text a person links from. Locked notes are not among them.
         let paths: Vec<(String, String)> = {
             let files = self.shared.files.lock().expect("vault files");
@@ -257,7 +258,9 @@ impl WorkspaceVault {
             let folder = if rel == note.path { note.folder.as_str() } else { &folder };
             let wiki = |name: &str| {
                 let target = names.find(name, folder).filter(|n| n.id == note.id || n.path == was)?;
-                if name.eq_ignore_ascii_case(&target.id) {
+                // A link by the id still works. In a file without a header the id is made from
+                // the name, and there the link is by name.
+                if name.eq_ignore_ascii_case(&target.id) && !name.eq_ignore_ascii_case(old_title) && !name.eq_ignore_ascii_case(old_stem) {
                     return None;
                 }
                 let ending = if name.to_lowercase().ends_with(".md") { ".md" } else { "" };
