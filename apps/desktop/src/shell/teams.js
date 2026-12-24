@@ -6,7 +6,7 @@ import {appMeta} from './apps.js'
 import {scheduleEditor} from './schedules.js'
 import {firstJobCard,offerFirstJob} from './first-job.js'
 import {appRows,levels,moneyNote,zoneNow} from './briefing.js'
-import {cadence} from './schedule-details.js'
+import {cadence} from './schedule-language.js'
 
 const tools=['Brain','Attachments','Artifacts','Drafts','Memory','Delegation']
 export const existing=template=>agents().find(a=>a.template===template)

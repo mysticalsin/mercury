@@ -6,7 +6,8 @@ const propose = async (sentence: string) => {
   const { propose } = await import("../shell/schedule-language.js" as string);
   const agent = { id: "a1", name: "Mercury", lead: true, permission: "Ask first" };
   const found = propose(sentence, { agent, agents: [agent], models: [], folders: [], zone: "America/Bahia" });
-  return { ...found.values, time: found.why.find((row: string[]) => row[0] === "Time")[2] };
+  const [, runs, time] = found.why.find((row: string[]) => row[0] === "Time");
+  return { ...found.values, runs, time };
 };
 
 it("reads the zone a sentence names", async () => {
@@ -22,6 +23,12 @@ it("says that it could not read a time or a zone, and never that none was named"
   expect((await propose("tous les lundis à 8h30 prépare ma semaine")).time).toContain("I could not read the time");
   expect((await propose("every Monday at 9 Eastern time review the pipeline")).time).toContain("I could not read the time zone");
   expect((await propose("sort my inbox")).time).toContain("You named no time");
+});
+
+it("says on which days it would run", async () => {
+  expect((await propose("every Monday at 9 review the pipeline")).runs).toBe("Mon · 09:00 · America/Bahia");
+  expect((await propose("every 2 hours check the mail")).runs).toBe("Every 2 hours · 08:00–20:00 · America/Bahia");
+  expect((await propose("sort my inbox")).runs).toBe("Daily · 07:00 · America/Bahia");
 });
 
 it("names the two things a schedule does about a missed time by what they do", async () => {

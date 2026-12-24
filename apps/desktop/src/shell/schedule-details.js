@@ -1,4 +1,4 @@
-import {days,awayWords} from './schedule-language.js'
+import {awayWords,cadence} from './schedule-language.js'
 import {hookLine} from './outside-links.js'
 import {api} from './api.js'
 import {observeRequests,requestCard} from './decisions.js'
@@ -37,15 +37,6 @@ export function scheduleWord(item){
   return item.next?'On':'Finished'
 }
 
-export function cadence(item) {
-  let label=item.frequency
-  if(label==='Once')label=item.onDate
-  if(label==='Monthly')label='Monthly on day '+item.monthDay
-  if(label==='Weekdays')label=item.days.map(day=>days[day].slice(0,3)).join(', ')
-  if(label==='Hourly')label=item.interval===1?'Every hour':'Every '+item.interval+' hours'
-  const until=item.frequency==='Hourly'?'–'+String(item.endHour).padStart(2,'0')+item.at.slice(2):''
-  return label+' · '+item.at+until+' · '+item.zone+(item.skipWeekends?' · Skip weekends':'')
-}
 function toggle(label,id,cmd,enabled){
   return button('<i></i>',cmd,id,'switch',`role="switch" aria-checked="${enabled}" aria-label="${h(label)}" data-focus="${cmd}-${id}"`)
 }

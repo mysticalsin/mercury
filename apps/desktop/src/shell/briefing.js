@@ -3,7 +3,7 @@
 import {api} from './api.js'
 import {s,all,draw} from './state.js'
 import {$,h,on,button,select,field,checkbox,area,toast} from './ui.js'
-import {cadence} from './schedule-details.js'
+import {cadence} from './schedule-language.js'
 import {heldLevel,levelName} from './levels.js'
 
 export const levels=[['none','No access'],['read','Read only'],['ask','Changes, asks first']]

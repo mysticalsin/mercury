@@ -3,6 +3,16 @@
 export const days=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday']
 // The two things a schedule can do about a time it missed.
 export const awayWords=away=>away==='Skip'?'Wait until the next time is due':'Run it once when Mercury is back'
+/** When a schedule runs, in a few words. */
+export function cadence(item) {
+  let label=item.frequency
+  if(label==='Once')label=item.onDate
+  if(label==='Monthly')label='Monthly on day '+item.monthDay
+  if(label==='Weekdays')label=item.days.map(day=>days[day].slice(0,3)).join(', ')
+  if(label==='Hourly')label=item.interval===1?'Every hour':'Every '+item.interval+' hours'
+  const until=item.frequency==='Hourly'?'–'+String(item.endHour).padStart(2,'0')+item.at.slice(2):''
+  return label+' · '+item.at+until+' · '+item.zone+(item.skipWeekends?' · Skip weekends':'')
+}
 const timing=/^at\s+(\d{1,2})(?::(\d{2}))?(?:\s*(am|pm)\b)?(?=$|[,\s])/i
 function readTime(input){
   const found=input.match(timing)
@@ -122,7 +132,7 @@ export function propose(sentence,{agent,agents,models,folders,zone}){
   const why=[
     ['Name',values.name,'The first words of the task.'],
     ['Instructions',task,found?'Your sentence without the time.':'Your sentence as written.'],
-    ['Time',timing.frequency+' at '+timing.at+', '+values.zone,when],
+    ['Time',cadence(values),when],
     ['Agent',worker.name,named?'You named it.':'The agent you are setting this up with.'],
     ['Model',used,model?'You named it.':'The agent’s own, as you named no other.'],
     ['Look first',look?'On':'Off',look?'You asked about what is new, and named where to look.':

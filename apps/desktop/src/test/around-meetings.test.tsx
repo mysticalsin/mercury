@@ -55,6 +55,18 @@ describe("before a meeting", () => {
     expect(screen.queryByRole("button", { name: /^Word it with/ })).not.toBeInTheDocument();
   });
 
+  it("says how many notes the brief left out, and why", async () => {
+    const brief = { earlier: [], mine: [], theirs: [], decisions: [], notes: [] };
+    before({ ...brief, leftOut: { closed: 1, locked: 2 } });
+    click("Prepare the brief");
+    await screen.findByText("Left out: 1 note closed to agents and 2 notes that are locked.");
+    cleanup();
+    before({ ...brief, leftOut: { closed: 0, locked: 0 } });
+    click("Prepare the brief");
+    await screen.findByRole("region", { name: "Brief" });
+    expect(screen.queryByText(/Left out/)).not.toBeInTheDocument();
+  });
+
   it("takes the title of an event, and an invited person only when added by hand", async () => {
     events = [{ title: "Tide talk", start: 0, allDay: false, invited: ["Omar Reef"], from: "Apple Calendar" }];
     const { onTitle, onPerson } = before();

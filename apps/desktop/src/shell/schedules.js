@@ -3,8 +3,7 @@ import {s,action,get,lead,mine,all,agents,draft,draw,afterDraw} from './state.js
 import {focusComposer,targetAgent} from './conversation.js'
 import {showThread} from './panes.js'
 import {$,$$,on,h,button,dialog,field,area,footer,rev,toast,checkbox,select,choices,fields} from './ui.js'
-import {changeRequest,parseSchedule,propose,days,awayWords} from './schedule-language.js'
-import {cadence} from './schedule-details.js'
+import {changeRequest,parseSchedule,propose,days,awayWords,cadence} from './schedule-language.js'
 import {here} from '../place.ts'
 export {scheduleState,when} from './schedule-details.js'
 
