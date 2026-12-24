@@ -46,6 +46,9 @@ pub struct SavedView {
     pub prompt: String,
     pub lens: String,
     pub created: String,
+    /// For a brief: the chat that holds its newest answer.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thread: String,
 }
 
 pub struct VaultSnapshot<'a> {
@@ -67,9 +70,9 @@ fn lens_of(prompt: &str) -> &'static str {
     let has = |words: &[&str]| prompt.split(|c: char| !c.is_alphanumeric()).any(|w| words.contains(&w.trim_end_matches('s')));
     if prompt.is_empty() || has(&["overview", "everything", "entire", "summary", "vault"]) {
         "executive_overview"
-    } else if has(&["graph", "link", "mention", "orphan"]) {
+    } else if has(&["graph", "link", "mention", "orphan", "lien"]) {
         "graph_and_links"
-    } else if has(&["task", "blocker", "todo", "overdue", "deadline"]) {
+    } else if has(&["task", "blocker", "todo", "overdue", "deadline", "tâche", "tache", "retard", "échéance", "echeance"]) {
         "commitments"
     } else if has(&["orb", "agent", "skill", "automation"]) {
         "orbs_and_skills"
@@ -109,7 +112,21 @@ pub fn compile_genui(prompt: &str, snap: &VaultSnapshot<'_>, planner: &str, summ
     let mut blocks = vec![block("numbers", "kpi_strip", "full", "At a glance", snap.workspace_name.into(), numbers(snap, &open))];
     match lens {
         "graph_and_links" => blocks.extend([graph("full", vec![]), mentions(), health()]),
-        "commitments" => blocks.extend([tasks("full"), orbs(), health()]),
+        "commitments" => {
+            let asked = prompt.to_lowercase();
+            if asked.contains("overdue") || asked.contains("retard") {
+                let today = snap.today.format("%Y-%m-%d").to_string();
+                let late: Vec<&TaskItem> = open.iter().filter(|t| t.due.as_deref().and_then(|due| due.get(..10)).is_some_and(|due| due < today.as_str())).copied().collect();
+                blocks.push(if late.is_empty() {
+                    block("answer", "callout", "full", prompt, String::new(), json!({ "body": "No task is overdue.", "recommendations": [] }))
+                } else {
+                    block("tasks", "task_board", "full", "Tasks", format!("{} overdue", late.len()), json!({ "tasks": late }))
+                });
+                blocks.extend([orbs(), health()]);
+            } else {
+                blocks.extend([tasks("full"), orbs(), health()]);
+            }
+        }
         "orbs_and_skills" => blocks.extend([orbs(), skills(), block("coverage", "matrix_table", "full", "Notes by department or category", String::new(), coverage(snap.notes, snap.tasks))]),
         "executive_overview" => blocks.extend([graph("half", vec![]), health(), tasks("half"), mentions(), orbs(), skills()]),
         _ => {

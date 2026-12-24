@@ -109,7 +109,7 @@ pub struct HindsightMentalModel {
     pub status: String, // fresh | attention
     pub entities: Vec<String>,
     /// Open risks recorded in meetings that name it.
-    pub contradictions: Vec<String>,
+    pub open_risks: Vec<String>,
     pub based_on: Vec<HindsightEvidenceRef>,
     pub refreshed_at: String,
 }
@@ -277,7 +277,7 @@ const OPENERS: &[&str] = &[
     "Action", "Add", "All", "April", "Ask", "Attendees", "August", "Book", "Build", "Call", "Check", "Confirm", "Connect", "Contact", "Create", "Current", "Dear", "December", "Decision", "Draft",
     "Email", "Export", "February", "Final", "First", "Follow", "Friday", "Hello", "Hi", "Import", "Invite", "January", "July", "June", "Keep", "Last", "March", "May", "Meet", "Meeting", "Monday", "New", "Next", "Note", "Notes", "November", "October", "Open", "Prepare", "Remind", "Review",
     "Risk", "Run", "Saturday", "Schedule", "Second", "Send", "September", "Summary", "Sunday", "Tell", "Thank", "That", "The", "These", "This", "Those", "Thursday", "Today", "Tomorrow", "Tuesday", "Update", "Use", "Verify", "Visit",
-    "Wednesday", "What", "When", "Where",
+    "Wednesday", "What", "When", "Where", "Comité", "Point", "Suivi", "Weekly",
 ];
 const ACCOUNT_WORDS: &[&str] = &["bank", "capital", "corp", "group", "holdings", "labs", "partners", "systems", "technologies", "ventures"];
 const PROJECT_WORDS: &[&str] = &["launch", "migration", "program", "programme", "project", "proposal", "rfp", "roadmap", "rollout", "sprint"];
@@ -359,7 +359,14 @@ impl Source<'_> {
 fn sources<'a>(notes: &'a [NoteItem], meetings: &'a [MeetingRecord], tasks: &'a [TaskItem], orbs: &'a [OrbItem], skills: &'a [SkillItem]) -> Vec<Source<'a>> {
     let mut out = Vec::new();
     for n in notes.iter().filter(|n| !n.locked) {
-        let given = n.department.iter().map(|d| (d.as_str(), "Department")).collect();
+        let mut given: Vec<(&str, &str)> = n.department.iter().map(|d| (d.as_str(), "Department")).collect();
+        // A note tagged as a person or a company gives its title that kind of name.
+        let tagged = |words: &[&str]| n.tags.iter().any(|tag| words.iter().any(|w| tag.eq_ignore_ascii_case(w)));
+        if tagged(&["person", "people"]) {
+            given.push((n.title.as_str(), "Person"));
+        } else if tagged(&["client", "company"]) {
+            given.push((n.title.as_str(), "Account"));
+        }
         let experience = n.source_app.is_some() || matches!(n.category.as_str(), "email" | "calendar" | "messages" | "meeting" | "audio" | "voice" | "capture");
         out.push(Source {
             kind: "note",
@@ -626,7 +633,7 @@ pub fn build_hindsight_graph(
     let derived = observations
         .iter()
         .map(|o| (&o.id, &o.title, &o.text, &o.cluster_key, "observation", None, &o.entities, &o.tags, o.proof_count, &o.based_on, &o.updated_at))
-        .chain(mental_models.iter().map(|m| (&m.id, &m.name, &m.summary, &m.name, "mental_model", Some(&m.domain), &m.entities, &m.contradictions, m.based_on.len(), &m.based_on, &m.refreshed_at)));
+        .chain(mental_models.iter().map(|m| (&m.id, &m.name, &m.summary, &m.name, "mental_model", Some(&m.domain), &m.entities, &m.open_risks, m.based_on.len(), &m.based_on, &m.refreshed_at)));
     for (id, label, text, cluster, kind, entity_type, names, tags, proofs, based_on, when) in derived {
         for proof in based_on {
             edge(id, &format!("{}:{}", proof.source_kind, proof.source_id), "causal", 1.0, None, Some("based on".into()));
@@ -855,7 +862,7 @@ fn model(ranked: &[&HindsightEntity], sources: &[Source], named: &[Vec<usize>], 
             summary,
             status: if risks.is_empty() { "fresh" } else { "attention" }.into(),
             entities: std::iter::once(&entity.canonical_name).chain(entity.co_occurring.iter().take(4)).cloned().collect(),
-            contradictions: risks,
+            open_risks: risks,
             based_on: entity.memories.iter().take(6).cloned().collect(),
             refreshed_at: entity.last_seen.clone(),
         });
@@ -926,6 +933,16 @@ mod tests {
     }
 
     #[test]
+    fn a_note_tagged_person_names_a_person() {
+        let dir = tempdir().unwrap();
+        let mut one = note("a", "Priya Raman", "Leads the warehouse work.");
+        one.tags = vec!["person".into()];
+        let out = graph(dir.path(), &[one], &[], &[]);
+        let found = out.entities.iter().find(|e| e.canonical_name == "Priya Raman").expect("named");
+        assert_eq!(found.entity_type, "Person");
+    }
+
+    #[test]
     fn every_statement_has_its_source() {
         let dir = tempdir().unwrap();
         let mut review = meeting("m", "Review", "Harbour Bank asked for a new date.\nRisk: The harbour date may slip\n");
@@ -948,7 +965,7 @@ mod tests {
         let risks = out.observations.iter().find(|o| o.id == "obs:open_risks").unwrap();
         assert_eq!((risks.text.as_str(), risks.proof_count), ("1 risk recorded in meetings and 1 overdue task.", 2));
         let model = out.mental_models.iter().find(|m| m.name == "Harbour Bank").unwrap();
-        assert_eq!(model.contradictions, ["Open risk: The harbour date may slip"]);
+        assert_eq!(model.open_risks, ["Open risk: The harbour date may slip"]);
         assert!(model.summary.contains("1 task is still open."), "{}", model.summary);
 
         let has = |from: &str, to: &str, kind: &str| out.edges.iter().any(|e| e.from == from && e.to == to && e.link_type == kind);
