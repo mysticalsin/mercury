@@ -121,6 +121,11 @@ pub(crate) async fn tick(app: &AppState, from: DateTime<Local>, to: DateTime<Loc
             tried(key(vault.root(), &account.id), worked, now);
         }
     }
+    if !guard::policy::on_server() {
+        // On its own, so that a large file on a slow line holds nothing else up.
+        let app = app.clone();
+        tokio::spawn(async move { crate::company_link::step::tick(&app).await });
+    }
 }
 
 fn is_due(last: Option<&str>, minutes: i64, now: DateTime<Utc>) -> bool {

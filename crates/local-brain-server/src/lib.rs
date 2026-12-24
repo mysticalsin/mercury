@@ -26,6 +26,7 @@ mod policy_tests;
 pub mod reply;
 pub mod routes_gateway;
 mod search_model;
+mod step_routes;
 pub mod shared_tools;
 #[cfg(test)]
 mod secret_tests;

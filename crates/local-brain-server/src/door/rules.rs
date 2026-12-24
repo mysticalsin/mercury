@@ -163,6 +163,10 @@ pub const RULES: &[Rule] = &[
     never("/api/company/connect"),
     never("/api/company/{id}/open"),
     never("/api/company/{id}/disconnect"),
+    never("/api/company/{id}/step"),
+    never("/api/company/{id}/step/keep"),
+    never("/api/company/{id}/step/answer"),
+    never("/api/company/{id}/step/now"),
     never("/api/keep"),
     never("/api/keep/list"),
     never("/api/keep/on"),
@@ -170,6 +174,13 @@ pub const RULES: &[Rule] = &[
     never("/api/keep/now"),
     never("/api/keep/everything"),
     never("/api/keep/bring"),
+    // A Mac keeping folders of the person's own notes in step with the ones here.
+    shown("/api/step/folders"),
+    shown("/api/step/list"),
+    member("/api/step/file"),
+    done("/api/step/trash"),
+    done("/api/step/folder"),
+    done("/api/step/settle"),
     // Read by calendar apps on the same computer.
     never("/calendar/{file}"),
     // Connected apps. A connection is the person's own. A program is run on this machine.

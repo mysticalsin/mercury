@@ -2,6 +2,8 @@
 //! signed in there and a key that is sealed for that address and no other. The company's own window
 //! is opened by the Mac app, which takes the key from here once for each time it opens.
 
+pub mod step;
+
 use std::collections::HashMap;
 use std::error::Error as _;
 use std::path::{Path, PathBuf};
@@ -386,7 +388,9 @@ async fn open(State(app): State<AppState>, Part(id): Part<String>) -> Answer {
 }
 
 async fn disconnect(State(app): State<AppState>, Part(id): Part<String>) -> Result<Json<Value>> {
-    Ok(Json(json!({"told": Companies::here().disconnect(&root(&app), &id).await?})))
+    let told = Companies::here().disconnect(&root(&app), &id).await?;
+    Companies::here().forget_in_step(&app.current_vault(), &id)?;
+    Ok(Json(json!({"told": told})))
 }
 
 pub(crate) fn router() -> Router<AppState> {
@@ -395,6 +399,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/company/connect", post(connect))
         .route("/api/company/{id}/open", post(open))
         .route("/api/company/{id}/disconnect", post(disconnect))
+        .merge(step::router())
 }
 
 #[cfg(test)]

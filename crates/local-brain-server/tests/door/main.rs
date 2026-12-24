@@ -7,6 +7,7 @@ mod vendor;
 
 mod checks;
 mod company;
+mod in_step;
 mod isolation;
 mod load;
 mod notes;
