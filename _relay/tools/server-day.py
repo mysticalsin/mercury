@@ -196,12 +196,15 @@ try:
     for person in people:
         person.here.set()
         for part in (person.look, person.work): threading.Thread(target=part, daemon=True).start()
-    asked_away, long_run = None, None
+    asked_away, long_run, told = None, None, began
     plan = [(.25, "ana goes"), (.40, "nobody"), (.40 + min(.05, 600 / LENGTH), "ben back"), (.50, "deploy"), (.62, "crash"), (.75, "ana back"), (1, "end")]
     while plan:
         share, what = plan[0]
         if time.time() < at(share):
             sizes.append((time.time() - began, server.size()))
+            if time.time() - told > max(LENGTH / 10, 60):
+                told = time.time()
+                say(f"{(told - began) / 3600:.1f} h: {len(ledger)} things confirmed, {ana.asked + ben.asked} requests, {sizes[-1][1]:.0f} MB, {len(set(faults))} faults", *sorted(set(faults))[:3])
             time.sleep(min(20, max(.2, at(share) - time.time())))
             if server.process.poll() is not None: faults.append(f"the server ended by itself with {server.process.returncode}"); break
             continue

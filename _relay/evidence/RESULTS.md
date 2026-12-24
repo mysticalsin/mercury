@@ -130,3 +130,35 @@ Not tried: a rented server. Half a core there is two to three times weaker than 
 ## Notes in step, at random (24 Dec 2026, 12:08 to 14:46 Toronto)
 
 `in_step_random` in release mode with `c21c08c`: 67,200,000 rounds of made-up edits, renames, deletions, cut connections and restarts on two sides. No round lost words or left the two sides different. Locked notes are not part of that test.
+
+## The first owner of an empty server (24 Dec 2026, `a2886e7`)
+
+A server without data was started the way a host starts it, and a made-up first person used only what the log and the pages said.
+
+| Step | What happened |
+| --- | --- |
+| Start without `MERCURY_SECRET_KEY` | refused, with the sentence that says how to make one |
+| The link in the log | opens "join", works once |
+| Create a workspace, the seven steps of the setup | all worked |
+| The backup key, an invitation, limits for people | all worked |
+| Backups | the server made and checked its first one by itself |
+
+## Every page, at a desk and on a phone (24 Dec 2026, `466acca`)
+
+`_relay/tools/look.mjs` opened 63 pages at 1280x860, 900x700 and 390x844 and looked for words cut off, controls over each other, controls that are too small, and errors of the page. One fault was found and repaired. Four phone sizes had none. The main actions were also done with a finger in a real Chrome with touch. Not tried: a real iPhone.
+
+## From a microphone to a note (24 Dec 2026, browser copy)
+
+Whisper Tiny on this Mac; the browser's microphone got a recording of an invented meeting with ten sentences.
+
+| Tried | Seen |
+| --- | --- |
+| The first recording | Mercury asks for the consent of everybody first |
+| Ten sentences | written while they were spoken, and in the note; "Contoso" was twice heard as "Contazou" |
+| Silence | "Nothing heard from your microphone for 30 seconds.", then "No words were heard, so no note was made." |
+
+Not tried: a real microphone, two sides of a real call, a headset that is taken off.
+
+## The guide, read by somebody who has nothing else (24 Dec 2026, `fe29200`)
+
+Two testers got only `docs/hosting` and a computer. The first hour: 11 steps went well, 6 partly, 4 were not possible on this Mac. Getting everything back from a backup: 13 went well, 2 partly, 2 failed, 2 were not possible. The restore itself worked. The 26 gaps they found are listed in `../plans/open-repairs/use/` until they are closed.
