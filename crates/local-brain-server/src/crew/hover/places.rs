@@ -22,8 +22,13 @@ static PRIVATE_BUNDLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^com\.apple\.(?:passwords|keychainaccess|notes)$|1password|onepassword|bitwarden|lastpass|dashlane|nordpass|nordsec|enpass|keeper|keepass|strongbox|proton\.?pass|roboform|macpass|authy|authenticator|com\.outercorner\.secrets")
         .expect("pattern")
 });
-static TERMINAL_BUNDLE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^com\.apple\.(?:terminal|scripteditor2)$|iterm|^dev\.warp\.|kitty|alacritty|wezterm|ghostty|^co\.zeit\.hyper$|^org\.tabby$|termius|^com\.raphaelamorim\.rio$|^com\.microsoft\.vscode|^com\.visualstudio\.code|^com\.todesktop\.230313mzl4w4u92$|^com\.exafunction\.windsurf|^dev\.zed\.|^com\.apple\.dt\.xcode$|^com\.jetbrains\.|^com\.google\.(?:android\.studio|antigravity)|^com\.trae\.|^com\.sublimetext\.|^com\.panic\.nova$|^org\.vim\.macvim$|^org\.gnu\.emacs|^com\.qvacua\.vimr$|^com\.neovide\.")
+static SHELL_BUNDLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^com\.apple\.(?:terminal|scripteditor2)$|iterm|^dev\.warp\.|kitty|alacritty|wezterm|ghostty|^co\.zeit\.hyper$|^org\.tabby$|termius|^com\.raphaelamorim\.rio$")
+        .expect("pattern")
+});
+/// Code editors, which have a terminal in them.
+static EDITOR_BUNDLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^com\.microsoft\.vscode|^com\.visualstudio\.code|^com\.todesktop\.230313mzl4w4u92$|^com\.exafunction\.windsurf|^dev\.zed\.|^com\.apple\.dt\.xcode$|^com\.jetbrains\.|^com\.google\.(?:android\.studio|antigravity)|^com\.trae\.|^com\.sublimetext\.|^com\.panic\.nova$|^org\.vim\.macvim$|^org\.gnu\.emacs|^com\.qvacua\.vimr$|^com\.neovide\.")
         .expect("pattern")
 });
 const SETTINGS: &str = "com.apple.systempreferences";
@@ -220,7 +225,7 @@ fn under(host: &str, sites: &[&str]) -> bool {
 pub fn admit(app: &AppIdentity, title: &str) -> Result<()> {
     ensure!(!is_mercury(app), PRIVATE);
     ensure!(!app.bundle.is_empty(), UNKNOWN);
-    ensure!(!TERMINAL_BUNDLE.is_match(&app.bundle), TERMINAL);
+    ensure!(!SHELL_BUNDLE.is_match(&app.bundle) && !EDITOR_BUNDLE.is_match(&app.bundle), TERMINAL);
     let window = WindowInfo { pid: app.pid, app: app.app.clone(), title: title.into(), ..Default::default() };
     ensure!(
         !PRIVATE_BUNDLE.is_match(&app.bundle)
@@ -296,9 +301,20 @@ pub fn admit_page(address: &str) -> Result<()> {
 
 /// Apps Hover does not start, whatever was approved.
 pub fn may_open(app: &str) -> Result<()> {
-    let name = app.trim().trim_end_matches(".app");
+    let lower = app.trim().to_lowercase();
+    // A path would start any program there is, a shell among them.
+    ensure!(!lower.contains('/') && !lower.starts_with('.'), "Hover opens apps by their name only.");
+    let name = lower.trim_end_matches(".app");
     ensure!(!TERMINAL_NAME.is_match(name), TERMINAL);
     ensure!(!PRIVATE_NAME.is_match(name), "Hover does not open password managers.");
+    Ok(())
+}
+
+/// The same for the app a name leads to, whatever language that name is in.
+pub fn may_open_bundle(bundle: &str) -> Result<()> {
+    ensure!(!SHELL_BUNDLE.is_match(bundle), TERMINAL);
+    ensure!(!SECURITY_BUNDLE.is_match(bundle), SECURITY);
+    ensure!(!PRIVATE_BUNDLE.is_match(bundle) && !bundle.eq_ignore_ascii_case(MERCURY), "Hover does not open password managers.");
     Ok(())
 }
 

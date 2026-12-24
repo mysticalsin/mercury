@@ -311,8 +311,9 @@ impl Hover {
             live.shared.enabled.store(false, Ordering::SeqCst);
         }
         self.stop();
-        if let Some(live) = &live {
-            live.engine.device.unmonitor();
+        // Also the listener that a step from a chat added, with no request of Hover's own page.
+        if let Some(host) = self.host.get() {
+            host.device.unmonitor();
         }
         self.live.lock().expect("live").take();
     }

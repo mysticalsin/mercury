@@ -84,6 +84,7 @@ fn rd_pointer(x: *mut f64, y: *mut f64) -> bool;
     fn rd_key(code: i32, command: bool, value: *const u16, length: i32) -> bool;
     fn rd_open_url(url: *const c_char, app: *const c_char, background: bool) -> bool;
     fn rd_open_app(app: *const c_char) -> bool;
+    fn rd_app_id(app: *const c_char) -> *mut c_char;
     fn rd_hide_app(app: *const c_char) -> bool;
     fn rd_set_volume(mode: i32, value: i32) -> i32;
     fn rd_window_action(pid: i32, wid: u32, action: i32, target_display: u32) -> bool;
@@ -950,6 +951,11 @@ impl DesktopDriver for Native {
         ensure!(status.success(), "Could not find or open {app}");
         Ok(())
     }
+    fn app_id(&self, name: &str) -> Option<String> {
+        let name = CString::new(name).ok()?;
+        let found = decode::<[String; 1]>(unsafe { rd_app_id(name.as_ptr()) });
+        found.map(|[bundle]| bundle)
+    }
     fn hide_app(&self, app: &str) -> Result<bool> {
         let c_app = CString::new(app)?;
         Ok(unsafe { rd_hide_app(c_app.as_ptr()) })
@@ -1338,6 +1344,14 @@ mod mercury_tests {
         );
         assert!(stolen.is_err());
         assert_eq!(sent, 16);
+    }
+
+    #[test]
+    fn an_app_is_told_by_what_it_is_however_it_is_named() {
+        for name in ["Terminal", "terminal.APP"] {
+            assert_eq!(Native.app_id(name).as_deref(), Some("com.apple.Terminal"), "{name}");
+        }
+        assert_eq!(Native.app_id("No such app 5f3a"), None);
     }
 
     #[test]

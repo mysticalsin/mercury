@@ -32,6 +32,8 @@ fn window() -> Arc<Seen> {
             control("Subject", "textfield", true),
             control("Delete Draft", "button", false),
             control("Empty Trash", "button", false),
+            control("Font", "popupbutton", false),
+            control("Paste", "button", false),
         ],
         pointed: Some(3),
         words: vec!["To: ana@example.com".into()],
@@ -107,7 +109,7 @@ fn last(c: &Crew) -> (String, bool) {
         Block::ToolResult { content, is_error, .. } => Some((content.clone(), *is_error)),
         _ => None,
     };
-    blocks.filter_map(result).last().expect("a result")
+    blocks.filter_map(result).next_back().expect("a result")
 }
 
 fn plan() -> Reply {
@@ -209,6 +211,12 @@ fn the_trash_is_never_emptied_apps_never_quit_and_secrets_never_typed_even_with_
         uses("mac_press", json!({"step": 1, "number": 4})),
         uses("mac_menu", json!({"step": 1, "path": ["Mail", "Quit Mail"]})),
         uses("mac_menu", json!({"step": 1, "path": ["Finder", "Empty Trash…"]})),
+        uses("mac_menu", json!({"step": 1, "path": ["Apple", "Shut Down…"]})),
+        uses("mac_menu", json!({"step": 1, "path": ["apple", "Restart…"]})),
+        uses("mac_menu", json!({"step": 1, "path": ["APPLE", "Log Out Sam…"]})),
+        uses("mac_menu", json!({"step": 1, "path": ["File", "Close"]})),
+        uses("mac_menu", json!({"step": 1, "path": ["File", "Close Tab"]})),
+        uses("mac_menu", json!({"step": 1, "path": ["Fichier", "Fermer l’onglet"]})),
         uses("mac_type", json!({"step": 1, "number": 2, "text": "4242 4242 4242 4242"})),
     ] {
         let fake = Arc::new(Fake::default());
@@ -246,4 +254,54 @@ fn showing_where_presses_nothing_and_asks_nothing() {
     assert_eq!(*fake.pointed.lock().unwrap(), [(1, "Send is here".to_string())]);
     assert!(fake.done.lock().unwrap().is_empty());
     assert_eq!(job.get("readPrivate"), &json!(true));
+}
+
+/// The result of one refused call: no card, nothing done.
+fn refused(call: Reply) -> String {
+    let fake = Arc::new(Fake::default());
+    let c = crew(&fake, json!({"permission": "Just do it"}));
+    let job = yes(&c, &run(&c, vec![plan(), call]));
+    assert_eq!(job.text("status"), "completed", "no card was made: {}", job.get("proposal"));
+    assert!(fake.done.lock().unwrap().is_empty());
+    let (text, failed) = last(&c);
+    assert!(failed, "{text}");
+    text
+}
+
+#[test]
+fn choosing_is_only_for_a_pop_up_list() {
+    let why = refused(uses("mac_choose", json!({"step": 2, "number": 1, "option": "x"})));
+    assert!(why.contains("not a pop-up list"), "{why}");
+    let fake = Arc::new(Fake::default());
+    let c = crew(&fake, json!({}));
+    let asked = run(&c, vec![plan(), uses("mac_choose", json!({"step": 2, "number": 5, "option": "Delete All"}))]);
+    let shown = card(&yes(&c, &asked));
+    assert!(shown.contains("In the list: Font") && shown.contains("Not in the plan: “Delete All” deletes."), "{shown}");
+}
+
+#[test]
+fn nothing_is_pasted_from_a_chat_because_no_card_can_show_the_clipboard() {
+    for call in [
+        uses("mac_menu", json!({"step": 1, "path": ["Edit", "Paste"]})),
+        uses("mac_menu", json!({"step": 1, "path": ["Édition", "Coller et adapter le style"]})),
+        uses("mac_press", json!({"step": 2, "number": 6})),
+    ] {
+        let why = refused(call);
+        assert!(why.contains("does not paste"), "{why}");
+    }
+}
+
+#[test]
+fn typed_text_has_no_tab_and_a_new_line_is_said_on_the_card() {
+    for text in ["a\tb", "ok\r", "ok\u{1b}"] {
+        let why = refused(uses("mac_type", json!({"step": 1, "number": 2, "text": text})));
+        assert!(why.contains("plain text"), "{why}");
+    }
+    for text in ["ok\n", "one\u{2028}two"] {
+        let fake = Arc::new(Fake::default());
+        let c = crew(&fake, json!({}));
+        let asked = run(&c, vec![plan(), uses("mac_type", json!({"step": 1, "number": 2, "text": text}))]);
+        let shown = card(&yes(&c, &asked));
+        assert!(shown.contains("Includes Return, which may send"), "{shown}");
+    }
 }

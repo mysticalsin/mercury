@@ -396,28 +396,19 @@ async fn run_command(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     })
     .await?;
     let (done, ended) = oneshot::channel();
-    let id = entry.clone();
+    let (id, job) = (entry.clone(), ctx.job.clone());
     tokio::spawn(async move {
         let end = process::watch(&mut started, &slot, process::LIMIT).await;
         let output = process::tail(&started.output);
         record(&store, &workspace, &actor, &id, end.status(), end.code(), output.clone()).await;
+        // A command that failed, or whose end was not seen, leaves no standing yes behind.
+        if matches!(end, process::End::Exit(Some(0))) && !chosen.is_null() {
+            keep_yes(&store, &workspace, &actor, job, asked, chosen).await;
+        }
         let _ = done.send((end, output));
     });
     let ended = tokio::time::timeout(SOON, ended).await;
     guard.disarm();
-    // A command that failed, or whose end was not seen, leaves no standing yes behind.
-    if ended.is_ok() || ended.is_err() {
-        ctx.edit(move |ctx, job, _| {
-            // A command that already changed what it was allowed for leaves nothing behind.
-            if let Ok(command) = look::command(ctx, job, &asked)
-                && chosen["pin"] == command.pin.as_str()
-            {
-                allow::grant(ctx, job, &command, chosen["lasts"].as_str().unwrap_or(""))?;
-            }
-            Ok(())
-        })
-        .await?;
-    }
     let text = match ended {
         Ok(Ok((end, output))) => format!("{}\n{output}", end.told()),
         Ok(Err(_)) => return Err(Error::new(500, "The command could not be followed.")),
@@ -426,6 +417,26 @@ async fn run_command(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
             .into(),
     };
     Ok(ToolOutput { text, ..ToolOutput::default() })
+}
+
+/// Keeps the standing yes for a command that worked, unless it changed what it was allowed for.
+async fn keep_yes(store: &Arc<Store>, workspace: &str, actor: &str, job: String, asked: Value, chosen: Value) {
+    let (store, workspace, actor) = (store.clone(), workspace.to_string(), actor.to_string());
+    let kept = tokio::task::spawn_blocking(move || {
+        store.edit(&workspace, &actor, |ctx| {
+            let job = ctx.own(&job, "job")?;
+            if let Ok(command) = look::command(ctx, &job, &asked)
+                && chosen["pin"] == command.pin.as_str()
+            {
+                allow::grant(ctx, &job, &command, chosen["lasts"].as_str().unwrap_or(""))?;
+            }
+            Ok(())
+        })
+    })
+    .await;
+    if !matches!(kept, Ok(Ok(()))) {
+        tracing::warn!("a standing yes was not kept");
+    }
 }
 
 async fn record(

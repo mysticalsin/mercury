@@ -140,8 +140,13 @@ public name that leads inside the local network before the page is closed unread
 ## Hover
 
 Hover controls other apps. It is off until the person turns it on, asks before every click and keystroke, and
-refuses password managers, private browser windows and banking pages it knows. No such list is complete. See
-[HOVER.md](rebuild/HOVER.md).
+refuses password managers, private browser windows and banking pages it knows. No such list is complete.
+
+An agent can use the same from a chat only when it is the person's own private agent, in their private chat, with
+"Use other apps on this Mac" ticked and Hover on. Every step goes through the same rules and record as above after
+its own yes. Emptying the trash, erasing, quitting apps, closing windows or tabs from a menu, pasting, the Apple menu,
+password fields and card or bank numbers, security settings and login windows are refused whatever was said yes to. The words of the window go to the
+agent's model, after the check for instructions hidden in text. See [HOVER.md](rebuild/HOVER.md).
 
 ## The app itself
 

@@ -488,6 +488,10 @@ pub trait DesktopDriver: Send + Sync + 'static {
     fn menu(&self, _window: &WindowInfo, _path: &[String]) -> Result<()> {
         anyhow::bail!("Using menus is unavailable")
     }
+    /// The bundle id of the app that [`Self::open_app`] would open under this name, where it can be told.
+    fn app_id(&self, _name: &str) -> Option<String> {
+        None
+    }
     /// Shows a pointer of our own at this place, with a short caption, letting clicks through.
     fn point(&self, _at: Rect, _caption: &str) -> Result<()> {
         anyhow::bail!("Pointing at a control is unavailable")

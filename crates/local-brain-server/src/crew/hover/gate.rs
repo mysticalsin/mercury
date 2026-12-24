@@ -19,7 +19,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crew_core::mac_tools::{NEVER, never};
+use crew_core::mac_tools::{NEVER, NOT_A_LIST, PASTES, apple_menu, closes, never, pastes};
 
 use super::places::{self, PRIVATE};
 
@@ -31,9 +31,6 @@ const ELSEWHERE: &str = "The browser's focused window is not the one on top, so 
 const PASTE_HELD: &str = "The clipboard is marked as private or holds no text, so Hover does not press a Paste control.";
 /// A control that pastes, in English, French, Portuguese, Spanish, German, Italian and Vietnamese.
 /// The second spellings are the same letters written with separate accents.
-static PASTE_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new("(?i)\\b(?:paste|coller|colar|pegar|einfügen|einfu\u{308}gen|incolla|dán|da\u{301}n)\\b").expect("pattern")
-});
 
 /// How long an approval stays open, and how long Hover waits for the person to bring the window it
 /// should work in to the front.
@@ -590,10 +587,21 @@ impl Gate {
         Ok(held)
     }
 
+    /// Refuses to start a shell or a password app, by the name asked for and by the app that name
+    /// leads to. Says whether that app could be told.
+    fn may_start(&self, app: &str) -> Result<bool> {
+        places::may_open(app)?;
+        let bundle = self.inner.app_id(app);
+        if let Some(bundle) = &bundle {
+            places::may_open_bundle(bundle)?;
+        }
+        Ok(bundle.is_some())
+    }
+
     /// Refuses a press on a Paste control while the clipboard gives no text: marked as concealed,
     /// which is how the driver hands it over, or holding only something else.
     fn may_press(&self, name: &str) -> Result<()> {
-        if PASTE_NAME.is_match(name) {
+        if pastes(name) {
             let held = self.inner.clipboard()?;
             ensure!(held.chars > 0 || !held.other, PASTE_HELD);
         }
@@ -608,7 +616,9 @@ impl Gate {
         ensure!(!target.protected, places::SECRET);
         match &action.gesture {
             Gesture::OpenUrl { .. } => bail!(NO_WEB),
-            Gesture::OpenApp { app } => places::may_open(app)?,
+            Gesture::OpenApp { app } => {
+                self.may_start(app)?;
+            }
             _ => {}
         }
         // Scrolling only moves what is shown.
@@ -662,8 +672,11 @@ impl Gate {
         }
         .to_string();
         // Also for Enter and Space on the control that has the keyboard.
-        let named = if matches!(action.gesture, Gesture::Click | Gesture::Double) { target.label.as_str() } else { "" };
-        let _ = named;
+        ensure!(!never(&pressed), NEVER);
+        if let Some(Way::Choose(option)) = &*self.shared.way.lock().expect("way") {
+            ensure!(matches!(target.role.as_str(), "AXPopUpButton" | "AXMenuButton"), NOT_A_LIST);
+            ensure!(!never(option) && !pastes(option), NEVER);
+        }
         self.may_press(&pressed)?;
         let clipboard = if paste { Some(self.plain_clipboard()?) } else { None };
         let shown = match granted {
@@ -719,10 +732,13 @@ impl Gate {
     /// An item of the menu bar, after a yes on a card of a chat, in the window that card showed.
     pub fn menu_step(&self, shown: &Shown, path: &[String], lock: &Interlock, ticket: u64) -> Result<()> {
         self.on()?;
-        ensure!(!path.iter().any(|name| never(name)), NEVER);
+        ensure!(!apple_menu(path) && !path.iter().any(|name| never(name)), NEVER);
+        ensure!(!path.last().is_some_and(|item| closes(item)), NEVER);
+        ensure!(!path.iter().any(|name| pastes(name)), PASTES);
         let app = self.admit_window(&shown.window)?;
+        // Bringing its window to the front is part of the yes, also when it was given elsewhere.
+        self.shared.allowed.lock().expect("allowed").insert(("front", shown.window.pid));
         ensure!(shown.same_window(&self.steady(&shown.window, lock, ticket)?), OUTDATED);
-        self.may_press(path.last().map_or("", String::as_str))?;
         self.acted(&app.app, "menu", &path.join(" > "))?;
         ensure!(lock.live(ticket), STOPPED);
         self.inner.menu(&shown.window, path)
@@ -731,8 +747,9 @@ impl Gate {
     /// Opens an app after a yes on a card of a chat.
     pub fn open_step(&self, app: &str, lock: &Interlock, ticket: u64) -> Result<()> {
         self.on()?;
-        places::may_open(app)?;
         ensure!(!never(app), NEVER);
+        // Judged by what it is, not only by its name. An app that cannot be told is not opened.
+        ensure!(self.may_start(app)?, "Mercury cannot tell which app that is, so it did not open it.");
         self.acted(app, "open app", app)?;
         ensure!(lock.live(ticket), STOPPED);
         self.inner.open_app(app)
@@ -874,7 +891,7 @@ impl DesktopDriver for Gate {
     }
     fn open_app(&self, app: &str) -> Result<()> {
         self.on()?;
-        places::may_open(app)?;
+        self.may_start(app)?;
         let mark = self.mark();
         self.approve(&format!("Open {app}"), &format!("Open the app {app}"))?;
         self.acted(app, "open app", app)?;

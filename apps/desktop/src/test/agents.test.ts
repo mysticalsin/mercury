@@ -896,3 +896,37 @@ it("a skill from another program is shown in full before it is saved, and can be
   press("Dismiss", box);
   await waitFor(() => expect(sent("received.dismiss")).toMatchObject([{ id: "c3", version: 1 }]));
 });
+
+it("says an agent may not use other apps until ticked, and lists what was done there", async () => {
+  await fresh(job("mac1", "completed", { ended: Date.now(), steps: [{ at: made.created, tool: "Mac", text: "✓ Step 1: Press Send Message" }] }));
+  await rail("Computer");
+  expect(panel()).toHaveTextContent("May not use other apps");
+  expect(within(panel()).getByRole("list", { name: "Steps on this Mac" })).toHaveTextContent("✓ Step 1: Press Send Message");
+});
+
+it("offers other apps only to a private agent, and says so for a shared one", async () => {
+  await fresh(agent("nadia", "Nadia", { scope: "workspace", tools: ["Brain", "Mac"] }), thread("nt", "nadia"));
+  location.hash = "#agents/nadia";
+  await waitFor(() => expect($(".tool-rail")).not.toBeNull());
+  await rail("Computer");
+  await waitFor(() => expect(panel()).toHaveTextContent("Only a private agent can use other apps"));
+  expect(panel()).not.toHaveTextContent("May use other apps");
+});
+
+it("takes the box for other apps out of the form once the agent is shared", async () => {
+  const members = [{ ...base.workspace.members[0], role: "owner" }];
+  await fresh(agent("nadia", "Nadia", { tools: ["Brain", "Mac"] }), thread("nt", "nadia"));
+  s.ws.members = members;
+  location.hash = "#agents/nadia";
+  await waitFor(() => expect($(".tool-rail")).not.toBeNull());
+  await rail("Agent");
+  press("Change look", panel());
+  const form = await opened();
+  const other = () => within(form).queryByRole("checkbox", { name: /Use other apps on this Mac/ });
+  expect(other()).toBeChecked();
+  const scope = within(form).getByRole("combobox", { name: "Who can use it" });
+  fireEvent.change(scope, { target: { value: "workspace" } });
+  expect(other()).toBeNull();
+  fireEvent.change(scope, { target: { value: "private" } });
+  expect(other()).toBeChecked();
+});

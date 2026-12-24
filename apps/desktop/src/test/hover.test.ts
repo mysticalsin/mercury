@@ -137,3 +137,8 @@ it("redraws when the server says Hover has something new, and turns off", async 
   fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
   await waitFor(() => expect(screen.getByText("Hover is off")).toBeInTheDocument());
 });
+
+it("does not claim that an agent can change the Mac's settings", async () => {
+  const about = await screen.findByText(/never reads password managers/);
+  expect(about.textContent?.split("private agent you tick")[1]).toMatch(/press, type, choose, use menus, scroll and open apps/);
+});

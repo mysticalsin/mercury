@@ -110,13 +110,14 @@ function panelBody(target,t,a){
       ${room?row('UsersRound','Room members','room-details',room):row('Pin','Agent dock','dock-menu',a.id)}</div>`
     case 'Browser': return browser(target)
     case 'Computer': {
-      const done=all('job').filter(j=>j.thread===thread.id).flatMap(j=>j.steps.filter(step=>step.tool==='Mac'))
-      const allowed=a.tools.includes('Mac')
+      const done=all('job').filter(j=>j.thread===t.id).flatMap(j=>j.steps.filter(step=>step.tool==='Mac'))
+      const own=a.scope==='private',allowed=own&&a.tools.includes('Mac')
       return (done.length?`<ol aria-label="Steps on this Mac">${done.map(step=>`<li class="prewrap">${h(step.text)}</li>`).join('')}</ol>`:
         empty('Monitor',a.name+' hasn’t used an app from this chat','Each step on this Mac would be listed here.'))+
       `<div class="control-row"><span class="symbol">${icon('MousePointerClick')}</span><span class="fill">${allowed?'May use other apps':'May not use other apps'}<small>${allowed?
         'On a Mac where Hover is on, it can work in other apps from your private chat with it. It shows its plan and asks before each step.':
-        'To let it, turn on Hover under Settings, then tick “Use other apps on this Mac” for this agent.'}</small></span></div>`
+        own?'To let it, turn on Hover under Settings, then tick “Use other apps on this Mac” for this agent.':
+        'Only a private agent can use other apps. This one is shared with the workspace.'}</small></span></div>`
     }
     case 'Files': {
       const files=items('artifact').filter(i=>i.type!=='Drafts')

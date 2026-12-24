@@ -100,10 +100,18 @@ function agentForm(spec,edit,schedule) {
     ${schedule?proposal(schedule):''}
     ${footer(edit?'Save':'Hire')}`
 }
+/** Only a private agent can use other apps, so the box goes while the form says shared. */
+function privateOnly(form) {
+  const scope=form.elements.scope,box=form.querySelector('input[name="tools"][value="Mac"]')
+  if(!scope)return
+  const follow=()=>{box.disabled=box.closest('label').hidden=scope.value==='workspace'}
+  scope.addEventListener('change',follow)
+  follow()
+}
 export function editor(spec={},template='',schedule) {
   const edit=!!spec.id
   dialog(edit?'Edit '+spec.name:'Hire an agent',agentForm(spec,edit,schedule),{
-    width:576,cls:'side-sheet',
+    width:576,cls:'side-sheet',init:privateOnly,
     submit:async(values,form)=>{
       values.tools=new FormData(form).getAll('tools')
       const review=values.schedule&&schedule

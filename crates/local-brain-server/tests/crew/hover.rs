@@ -61,6 +61,8 @@ struct Desk {
     presses: AtomicBool,
     /// What Mercury's own pointer showed, and `gone` when it left.
     pointed: Mutex<Vec<String>>,
+    /// Which app a name would open.
+    opens: Mutex<String>,
 }
 
 impl Desk {
@@ -94,6 +96,7 @@ impl Desk {
             moves_to: Mutex::default(),
             presses: AtomicBool::new(false),
             pointed: Mutex::default(),
+            opens: Mutex::new("com.apple.TextEdit".into()),
         })
     }
     fn done(&self) -> Vec<String> {
@@ -246,6 +249,17 @@ impl DesktopDriver for Device {
     fn dispatch(&self, _: &WindowInfo, action: &Action, lock: &Interlock, ticket: u64) -> anyhow::Result<()> {
         anyhow::ensure!(lock.live(ticket), "stopped");
         self.0.record(action.description());
+        Ok(())
+    }
+    fn app_id(&self, _: &str) -> Option<String> {
+        Some(self.0.opens.lock().unwrap().clone()).filter(|bundle| !bundle.is_empty())
+    }
+    fn menu(&self, _: &WindowInfo, path: &[String]) -> anyhow::Result<()> {
+        self.0.record(format!("Menu {}", path.join(" > ")));
+        Ok(())
+    }
+    fn choose(&self, _: &WindowInfo, target: &Target, option: &str) -> anyhow::Result<()> {
+        self.0.record(format!("Choose {option} in {}", target.label));
         Ok(())
     }
     fn open_app(&self, app: &str) -> anyhow::Result<()> {
@@ -1226,4 +1240,88 @@ async fn showing_where_from_a_chat_touches_nothing() {
     mac.show("job", 2, "Send is here").unwrap();
     assert_eq!(*desk.pointed.lock().unwrap(), ["Send is here"]);
     assert!(desk.done().is_empty());
+}
+
+#[tokio::test]
+async fn typing_is_confirmed_only_when_the_words_stand_in_a_field() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    let mac = hands(&me, "job").await;
+    // The window changes, but no field holds the words.
+    let typed = Move::Type { number: 1, text: "Friday".into() };
+    assert_eq!(mac.act("job", typed, who(true)).await, Ok(Done::Unconfirmed));
+    assert_eq!(desk.done().len(), 1);
+}
+
+#[tokio::test]
+async fn turning_hover_off_removes_the_input_listener_a_step_from_a_chat_added() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    let mac = hands(&me, "job").await;
+    mac.act("job", Move::Scroll { down: true }, who(true)).await.unwrap();
+    assert!(!desk.listening.lock().unwrap().is_empty(), "it pauses on the person's mouse");
+    me.post("/api/hover/off", json!({})).await;
+    assert!(desk.listening.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_host_refuses_the_apple_menu_paste_and_closing_in_any_spelling() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    *desk.paste.lock().unwrap() = "hidden words".into();
+    let mac = hands(&me, "job").await;
+    for (path, why) in [
+        (["apple", "Shut Down…"], "Mercury never"),
+        (["APPLE", "Restart…"], "Mercury never"),
+        (["File", "Close"], "Mercury never"),
+        (["File", "Close Tab"], "Mercury never"),
+        (["Edit", "Paste"], "does not paste"),
+    ] {
+        let step = Move::Menu(path.map(String::from).to_vec());
+        let refused = mac.act("job", step, who(true)).await.unwrap_err();
+        assert!(refused.contains(why), "{path:?}: {refused}");
+        mac.look("job").await.unwrap();
+    }
+    assert!(desk.done().is_empty(), "{:?}", desk.done());
+}
+
+#[tokio::test]
+async fn a_button_is_not_chosen_from() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    let mac = hands(&me, "job").await;
+    let step = Move::Choose { number: 2, option: "x".into() };
+    let refused = mac.act("job", step, who(true)).await.unwrap_err();
+    assert!(refused.contains("not a pop-up list"), "{refused}");
+    assert!(desk.done().is_empty(), "{:?}", desk.done());
+}
+
+#[tokio::test]
+async fn a_shell_or_password_app_is_not_opened_by_a_path_or_another_name() {
+    let (case, desk, model) = (Case::new(), Desk::new(), Script::new(true, &[]));
+    let me = server(&case, OWNER, &desk, &model, QUICK).await;
+    let mac = hands(&me, "job").await;
+    let open = |app: &str| mac.act("job", Move::Open(app.into()), who(true));
+    for app in [
+        "Utilities/Terminal",
+        "/System/Applications/Utilities/Terminal.app",
+        "/System/Applications/Passwords.app",
+        "/Users/someone/Downloads/Thing.app",
+        ".hidden",
+        "Terminal.APP",
+    ] {
+        assert!(open(app).await.is_err(), "{app}");
+    }
+    // A name in another language still leads to the same app.
+    for (name, bundle) in [("Terminale", "com.apple.Terminal"), ("Passwörter", "com.apple.Passwords")] {
+        *desk.opens.lock().unwrap() = bundle.into();
+        assert!(open(name).await.is_err(), "{name}");
+    }
+    // Nothing is opened that cannot be told.
+    desk.opens.lock().unwrap().clear();
+    assert!(open("Unheard Of").await.is_err());
+    assert!(desk.done().is_empty(), "{:?}", desk.done());
+    *desk.opens.lock().unwrap() = "com.apple.Preview".into();
+    open("Preview").await.unwrap();
+    assert_eq!(desk.done(), ["open Preview"]);
 }

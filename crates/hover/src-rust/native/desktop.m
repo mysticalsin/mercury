@@ -2418,6 +2418,20 @@ bool rd_open_url(const char *urlStr, const char *appName, bool background) {
         return ok;
     }
 }
+// The bundle id of what rd_open_app would open under this name.
+char *rd_app_id(const char *appName) {
+    @autoreleasepool {
+        NSString *name = [NSString stringWithUTF8String:appName];
+        for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+            if (app.localizedName && [app.localizedName caseInsensitiveCompare:name] == NSOrderedSame &&
+                app.activationPolicy == NSApplicationActivationPolicyRegular && app.bundleIdentifier)
+                return encoded(@[ app.bundleIdentifier ]);
+        }
+        NSURL *appURL = findAppURL(name);
+        NSString *bundle = appURL ? [NSBundle bundleWithURL:appURL].bundleIdentifier : nil;
+        return bundle ? encoded(@[ bundle ]) : NULL;
+    }
+}
 bool rd_open_app(const char *appName) {
     @autoreleasepool {
         NSString *name = [NSString stringWithUTF8String:appName];
@@ -2736,7 +2750,10 @@ bool rd_choose(int pid, double x, double y, double w, double h, const char *opti
     @autoreleasepool {
         id list = controlAt(pid, x, y, w, h);
         NSString *wanted = [NSString stringWithUTF8String:option];
-        if (!wanted || !pressed(list))
+        // Anything else would be pressed for what it is, a button among them.
+        id role = list ? attribute((__bridge AXUIElementRef)list, @"AXRole") : nil;
+        BOOL listed = [role isEqual:@"AXPopUpButton"] || [role isEqual:@"AXMenuButton"];
+        if (!wanted || !listed || !pressed(list))
             return false;
         id menu = nil;
         for (int wait = 0; wait < 10 && !menu; wait++) {
@@ -2757,10 +2774,14 @@ bool rd_menu(int pid, const char *path) {
         AXUIElementSetMessagingTimeout(app, .3);
         id at = attribute(app, @"AXMenuBar");
         CFRelease(app);
+        // The first menu of every bar is the Apple menu, which is never used, however it is asked for.
+        id apple = at ? [attribute((__bridge AXUIElementRef)at, @"AXChildren") firstObject] : nil;
         NSArray *parts = [[NSString stringWithUTF8String:path] componentsSeparatedByString:@"\n"];
         for (NSUInteger i = 0; at && i < parts.count; i++) {
             id holder = i == 0 ? at : menuOf(at);
             at = holder ? titled(holder, parts[i]) : nil;
+            if (i == 0 && at && [at isEqual:apple])
+                return false;
         }
         return pressed(at);
     }
@@ -2826,6 +2847,8 @@ void rd_point(double x, double y, const char *caption) {
             pointerPanel.backgroundColor = NSColor.clearColor;
             pointerPanel.hasShadow = NO;
             pointerPanel.ignoresMouseEvents = YES;
+            // It is another app that is in front while this is shown.
+            pointerPanel.hidesOnDeactivate = NO;
             pointerPanel.level = NSStatusWindowLevel;
             pointerPanel.sharingType = NSWindowSharingNone;
             pointerPanel.collectionBehavior =

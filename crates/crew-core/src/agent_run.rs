@@ -329,7 +329,7 @@ impl Host {
         let input = call.input.clone();
         // The last look before the effect: what was allowed, by a yes or a rule, and what the
         // call reads from elsewhere.
-        let (pin, weight) = self
+        let (pin, weight, lasts) = self
             .with_job(move |ctx, job, _| {
                 let exact = look(ctx, job, &shown, &input)?;
                 let now = promise(&shown, exact.as_ref());
@@ -341,7 +341,7 @@ impl Host {
                     require(allowed, 409, "This changed since it was allowed. Call it again to ask the person.")?;
                 }
                 let pin = exact.map(|exact| exact.pin);
-                let mut kind = None;
+                let (mut kind, mut lasts) = (None, None);
                 if approval::app(&shown) {
                     let level = verdict(job.text("permission"), weight);
                     let judged = approval::judge(ctx, job, &shown, &input, level)?;
@@ -352,8 +352,7 @@ impl Host {
                     let allowed = seen.is_some() || judged == Verdict::Run;
                     require(allowed, 409, "This changed since it was allowed. Call it again to ask the person.")?;
                     if seen.is_some() && job.get("grant")["pin"] == approval::kind_key(&shown).as_str() {
-                        let lasts = job.remove("grant");
-                        approval::remember(ctx, job, &shown, &input, lasts["lasts"].as_str().unwrap_or(""))?;
+                        lasts = job.remove("grant")["lasts"].as_str().map(str::to_owned);
                     }
                     kind = Some(approval::kind_key(&shown));
                 }
@@ -366,7 +365,7 @@ impl Host {
                     job.set("about", shown.label.as_str());
                 }
                 ctx.save(job)?;
-                Ok((pin, weight))
+                Ok((pin, weight, lasts))
             })
             .await?;
         let agent = self.with_job(|_, _, scope| Ok(scope.agent.id.clone())).await?;
@@ -382,6 +381,17 @@ impl Host {
         };
         let started = now();
         let ToolOutput { text, citations, artifacts } = (tool.run)(context, call.input.clone()).await?;
+        // A standing yes is kept only for a change that went through.
+        if let Some(lasts) = lasts {
+            let (tool, input) = (tool.clone(), call.input.clone());
+            self.with_job(move |ctx, job, _| {
+                if approval::may_remember(ctx, job, &tool, &input) {
+                    approval::remember(ctx, job, &tool, &input, &lasts)?;
+                }
+                Ok(())
+            })
+            .await?;
+        }
         let took = now() - started;
         // Words from files, apps or the computer. A browser notes the websites it reads itself.
         let private = tool.outside && tool.weigh.is_none();

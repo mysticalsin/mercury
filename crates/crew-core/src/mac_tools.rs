@@ -15,7 +15,11 @@ use crate::{Ctx, Entry, Error, Result, require, valid};
 
 pub static MODULE: Module = Module { name: "mac_tools", tools: Some(tools), ..Module::NONE };
 
-pub const NEVER: &str = "Mercury never empties the trash, erases anything, or closes or quits apps.";
+pub const NEVER: &str = "Mercury never empties the trash, erases anything, closes windows or quits apps.";
+pub const PASTES: &str = "Mercury does not paste from a chat, because no card can show what is on the clipboard.";
+pub const NOT_A_LIST: &str = "That control is not a pop-up list, so nothing is chosen from it.";
+const PLAIN: &str = "Type plain text. Tabs and other control keys are not sent.";
+const RETURN: [char; 3] = ['\n', '\u{2028}', '\u{2029}'];
 const SECRET: &str = "Mercury never types passwords, codes, card or bank numbers.";
 const NO_PLAN: &str = "Show the person the plan with mac_plan before the first step.";
 const LOOK: &str = "Look at the window with mac_look first.";
@@ -112,6 +116,31 @@ pub fn never(name: &str) -> bool {
     NEVER_PRESSED.is_match(name)
 }
 
+/// The Apple menu: everything in it that acts ends apps or the whole session.
+pub fn apple_menu(path: &[String]) -> bool {
+    let apple = |menu: &str| menu.eq_ignore_ascii_case("Apple") || menu == "\u{f8ff}";
+    path.first().is_some_and(|menu| apple(menu.trim()))
+}
+
+/// Whether a menu item closes a window or a tab. By its whole name: "Close Account" is asked about.
+pub fn closes(item: &str) -> bool {
+    static CLOSES: LazyLock<Regex> = LazyLock::new(|| {
+        words(concat!(
+            r"(?i)^\s*(?:close(?: other)?(?: tabs?| windows?)?|fermer(?: l[’']onglet| la fen[eê]tre)?|",
+            r"fechar(?: (?:a )?(?:aba|guia|janela)| (?:o )?separador)?|cerrar(?: (?:la )?(?:pesta[nñ]a|ventana))?|",
+            r"(?:tab |fenster )?schlie(?:ß|ss)en|chiudi(?: (?:pannello|scheda|finestra))?)\s*(?:…|\.\.\.)?\s*$",
+        ))
+    });
+    CLOSES.is_match(item)
+}
+
+/// Whether a control or menu item puts the clipboard somewhere.
+pub fn pastes(name: &str) -> bool {
+    static PASTE_NAME: LazyLock<Regex> =
+        LazyLock::new(|| words("(?i)\\b(?:paste|coller|colar|pegar|einfügen|einfu\u{308}gen|incolla|dán|da\u{301}n)\\b"));
+    PASTE_NAME.is_match(name)
+}
+
 /// What a step does to something, by its words.
 fn marks(text: &str) -> Vec<&'static str> {
     static KINDS: LazyLock<[(&str, Regex); 4]> = LazyLock::new(|| {
@@ -175,7 +204,7 @@ fn number(input: &Value, key: &str) -> Option<usize> {
     usize::try_from(value.as_u64().or_else(|| value.as_str()?.trim().parse().ok())?).ok()
 }
 
-fn control<'a>(seen: &'a Seen, number: usize) -> Result<&'a Control> {
+fn control(seen: &Seen, number: usize) -> Result<&Control> {
     let found = number.checked_sub(1).and_then(|at| seen.controls.get(at));
     found.ok_or_else(|| Error::new(422, "There is no control with this number. Look at the window again."))
 }
@@ -205,6 +234,7 @@ fn asked(step: Step, input: &Value) -> Result<Move> {
         Step::Type => {
             let text = input["text"].as_str().unwrap_or("");
             valid((1..=2000).contains(&text.chars().count()), "Type 1 to 2,000 characters.")?;
+            valid(!text.chars().any(|c| c.is_control() && c != '\n'), PLAIN)?;
             Move::Type { number: control()?, text: text.into() }
         }
         Step::Choose => Move::Choose { number: control()?, option: needed("option")? },
@@ -245,7 +275,7 @@ fn exact(ctx: &Ctx, job: &Entry, step: Step, input: &Value) -> Result<Exact> {
         return Ok(Exact { pin: card.clone(), card, chat: false, always: None, script: String::new() });
     }
     let plan = job.items("macPlan");
-    
+    require(!plan.is_empty(), 422, NO_PLAN)?;
     let at = number(input, "step").filter(|at| (1..=plan.len()).contains(at));
     let at = at.ok_or_else(|| Error::new(422, format!("step must be a number from 1 to {}.", plan.len())))?;
     let asked = asked(step, input)?;
@@ -267,23 +297,34 @@ fn exact(ctx: &Ctx, job: &Entry, step: Step, input: &Value) -> Result<Exact> {
             let control = control(seen.as_deref().ok_or_else(|| Error::new(422, LOOK))?, *number)?;
             require(control.editable, 422, "That control takes no text.")?;
             require(!secret_text(text), 403, SECRET)?;
-            (vec![], format!("Type into: {}\n{text}", line(&control.name)), true)
+            let mut detail = format!("Type into: {}\n{text}", line(&control.name));
+            if text.contains(RETURN) {
+                detail += "\nIncludes Return, which may send or submit what is there.";
+            }
+            (vec![], detail, true)
         }
         Move::Choose { number, option } => {
             let control = control(seen.as_deref().ok_or_else(|| Error::new(422, LOOK))?, *number)?;
-            (vec![option.clone()], format!("Choose: {option}\nIn the list: {}", line(&control.name)), false)
+            require(matches!(control.role.as_str(), "popupbutton" | "menubutton"), 422, NOT_A_LIST)?;
+            let names = vec![line(&control.name), option.clone()];
+            (names, format!("Choose: {option}\nIn the list: {}", line(&control.name)), false)
         }
         Move::Menu(path) => (path.clone(), format!("Menu: {}", path.join(" > ")), false),
         Move::Scroll { .. } => (vec![], said(seen.as_deref(), &asked), false),
         Move::Open(app) => (vec![app.clone()], format!("Open the app: {app}"), false),
     };
-    
+    require(!names.iter().any(|name| never(name)), 403, NEVER)?;
+    // The whole Apple menu shuts down, restarts, logs out and force quits.
+    let ends = |path: &[String]| apple_menu(path) || path.last().is_some_and(|item| closes(item));
+    require(!matches!(&asked, Move::Menu(path) if ends(path)), 403, NEVER)?;
+    // An app may be named for pasting; a control or a menu item that says so pastes.
+    require(matches!(asked, Move::Open(_)) || !names.iter().any(|name| pastes(name)), 403, PASTES)?;
     let mut card = format!("Step {at} of {}: {}\n{detail}{window}", plan.len(), plan[at - 1]["text"].as_str().unwrap_or(""));
     for name in &names {
         let does = marks(name);
         let lower = name.to_lowercase();
         let listed = plan.iter().any(|one| one["text"].as_str().is_some_and(|text| text.to_lowercase().contains(&lower)));
-        if false && !does.is_empty() && !listed {
+        if !does.is_empty() && !listed {
             card += &format!("\nNot in the plan: “{name}” {}.", does.join(" and "));
         }
     }

@@ -126,7 +126,7 @@ impl Inner {
         // yes to moving the pointer.
         if let (Move::Press { number, pointer: false }, Some(looked)) = (&step, &looked) {
             let target = Self::target(looked, *number)?;
-            if false && !self.device.pressable(looked.shown.window(), &target) {
+            if !self.device.pressable(looked.shown.window(), &target) {
                 return Ok(Done::NoPress);
             }
         }
@@ -245,18 +245,22 @@ impl Inner {
                 continue;
             }
             let shows = match step {
-                Move::Type { text, .. } => {
-                    let start: String = text.chars().take(80).collect();
-                    now.shown.typed().iter().any(|value| value.contains(&start))
-                }
-                _ => true,
+                // Only the words in a field say that they arrived.
+                Move::Type { text, .. } => times(&now.shown, text) > times(&before.shown, text),
+                _ => before.shown.differs(&now.shown),
             };
-            if shows || before.shown.differs(&now.shown) {
+            if shows {
                 return true;
             }
         }
         false
     }
+}
+
+/// How often the start of `text` stands in the fields of a window.
+fn times(shown: &Shown, text: &str) -> usize {
+    let start: String = text.chars().take(80).collect();
+    shown.typed().iter().map(|value| value.matches(&start).count()).sum()
 }
 
 /// A control's name, short enough to stand beside the pointer.

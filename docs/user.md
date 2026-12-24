@@ -137,11 +137,30 @@ knows. Under Mercury mind, Connections, AI apps, press "Add a tool".
 | The department server | Mercury mind, Enterprise |
 | Hover, which clicks and types in other apps | Settings, Hover |
 | Changing files on this Mac, with your approval each time | Tick "Change files on this Mac" for that agent |
+| An agent using other apps, with your approval for each step | Turn on Hover, then tick "Use other apps on this Mac" for that agent |
 | Speech models for dictation and meetings | Downloaded only after you agree |
 | Notch and notification banners | Settings, Notch and Notifications |
 | Opening Mercury at login | Settings, Devices |
 
 The agent dock at the edge of the screen is on from the start. Turn it off under Settings, Agent dock.
+
+## An agent in other apps
+
+Once Hover is on and an agent has "Use other apps on this Mac", you can ask it in your private chat to do a task in
+another app.
+
+- It first shows a numbered plan. Steps that send, delete, buy or change something are marked.
+- Each step then asks, in the chat and in the notch, with "One time" and "No". A risky control that was not in the
+  plan is named on its card.
+- While it works, a small Mercury pointer with a few words shows where it is. You can also ask it to show you where
+  something is, and it points without pressing.
+- It presses controls directly where it can, so your own pointer stays put. Typing moves it, and the card says so.
+  The app it works in comes to the front.
+- A step is ticked only after the window shows the change. Otherwise it says it could not confirm it.
+- With or without a yes, it never empties the trash, erases, quits apps, closes windows or tabs from a menu, pastes,
+  uses the Apple menu, or touches passwords, password managers, the Keychain, security settings, terminals or login
+  windows. If typed text includes Return, its card says so, since that may send it.
+- Stop, Escape twice or using your mouse ends or holds the step.
 
 ## Working with others
 
