@@ -223,7 +223,7 @@ function progress(j){
 }
 // What a plan or another agent asked for was not typed by the person, and is not drawn as if it were.
 function asked(j){
-  const by=j.handedBy||(j.planJob?get(get(j.planJob)?.agent)?.name||'A plan':'')
+  const by=j.handedBy||(j.boardRun?'The board':j.planJob?get(get(j.planJob)?.agent)?.name||'A plan':'')
   if(!by)return `${j.room?`<small class="sender">${h(mine(j)?'You':j.owner)}</small>`:''}
     ${j.written?'':`<div class="bubble sent" title="${h(clock(j.created))}">${h(j.prompt)}</div>`}`
   return `<small class="sender">${h(by===j.agentName?'From '+by+'’s plan':by+' asked '+j.agentName)}</small>

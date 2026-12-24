@@ -16,6 +16,7 @@ export function advice(item){
     stuck:'Open the run, then stop it or leave it working.',stopped:'Fix what stopped it, then resume the schedule.'}[item.about]
   if(item.kind==='todo')return item.type==='todo'?'Do it, or move it to another day.':'Keep the promise, or say where it stands.'
   if(item.kind==='roomTask')return 'Update the task.'
+  if(item.kind==='boardCard')return 'Decide about the card.'
   if(item.kind==='noteCheck')return 'Check which value is right.'
   if(item.kind==='workflowProposal')return 'Decide on the workflow.'
   if(item.kind==='received')return 'Read it, then keep or dismiss it.'
@@ -41,7 +42,7 @@ on('needs-open',id=>{
   const item=get(id)
   if(!item)return
   if(item.kind==='notice')return item.about==='stopped'?fire('schedule',item.schedule):fire('job',item.job)
-  const where={todo:['task-chat',id],roomTask:['room-task',id],noteCheck:['knowledge',item.note],
+  const where={boardCard:['board',item.room],todo:['task-chat',id],roomTask:['room-task',id],noteCheck:['knowledge',item.note],
     workflowProposal:['flow-plan',id],received:['received',id]}[item.kind]||['job',id]
   return fire(...where)
 })

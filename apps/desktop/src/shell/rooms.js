@@ -27,7 +27,7 @@ function status(r){
     `<small>${h(j.agentName)} · ${h(j.wait||j.status)}</small>`)
   return `<div class="line"><h3>${h(r.name)}</h3>${mine(r)?button('Edit goal','room-form',id,'quiet'):''}</div>
     <div class="prewrap">${h(r.goal||'The first message sets this room’s goal.')}</div>
-    <div class="line"><h3>Tasks</h3>${button('Assign task','room-assign',id,'btn')}</div>
+    <div class="line"><h3>Tasks</h3>${button('Open board','board',id,'btn')}${button('Assign task','room-assign',id,'btn')}</div>
     <div>${assigned.filter(unfinished).map(roomTaskTicket).join('')+tasks.filter(active).map(task).join('')||'<p class="muted">No active tasks.</p>'}</div>
     <h3>How its work lands</h3>
     <div class="field-row">${score(decisions,7)}${score(decisions,28)}</div>

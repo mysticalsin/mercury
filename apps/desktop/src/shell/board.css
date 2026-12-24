@@ -1,0 +1,9 @@
+.room-board {display:flex;flex-direction:column;gap:12px;align-items:flex-start}
+.board-counts {margin:0;color:var(--soft)}
+.board-columns {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;width:100%}
+.board-columns section {display:flex;flex-direction:column;gap:8px;min-width:0}
+.board-columns h3 {margin:0}
+.board-card {border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;gap:5px;padding:10px;overflow-wrap:anywhere}
+.board-card p {margin:0;color:var(--soft)}
+.board-card .board-wait {color:var(--text)}
+@media (width<900px) {.board-columns {grid-template-columns:minmax(0,1fr)}}
