@@ -5,7 +5,7 @@ import {api} from './api.js'
 import {$,on,fire,h,button,empty,dialog,footer,segment,toast} from './ui.js'
 import {frame} from './shell.js'
 import {ticket} from './attention.js'
-import {date} from './time.js'
+import {dayWords} from './time.js'
 import {here} from '../place.ts'
 
 let held=null, asked=''
@@ -38,9 +38,10 @@ const lines=new Map()
 const named=line=>{lines.set(line.key,line);return line.key}
 const act=(label,cmd,line,cls='quiet',about=label)=>button(label,cmd,named(line),cls,`aria-label="${h(about+': '+(line.text||line.title))}"`)
 const source=line=>button(h(line.sourceTitle||line.source),'today-open',named(line),'link',`aria-label="${h('Open the source: '+(line.text||line.title))}"`)
-const section=(title,body,none)=>`<section class="brain-slot"><h3>${title}</h3>${body?`<ul class="first-facts">${body}</ul>`:`<p class="upkeep-empty">${none}</p>`}</section>`
-const plain=(line,extra='')=>`<li class="stack"><span>${h(line.text)}</span>
-  <div class="flex wrap">${source(line)}${line.date?`<small>${h(line.date)}</small>`:''}${extra}</div></li>`
+const section=(title,body,none)=>`<section class="brain-slot"><h3>${title}</h3>${body?`<ul class="day-lines">${body}</ul>`:`<p class="upkeep-empty">${none}</p>`}</section>`
+const from=line=>`<div class="flex wrap">${source(line)}${line.date?`<small>${h(dayWords(line.date))}</small>`:''}</div>`
+const row=(said,does='')=>`<li><div class="said">${said}</div>${does?`<div class="flex wrap">${does}</div>`:''}</li>`
+const plain=(line,does='')=>row(`<span>${h(line.text)}</span>${from(line)}`,does)
 
 function step(line){
   if(line.step==='decide'){
@@ -51,13 +52,10 @@ function step(line){
   if(line.step==='add')return act('Add a task','today-add',line,'btn')
   return line.store==='todo'?act('Open the to-do','today-open',line,'btn'):act('Mark done','today-done',line,'btn')
 }
-const first=line=>`<li class="stack"><strong>${h(line.text)}</strong>
-  <div class="flex wrap">${line.step==='decide'?'':source(line)}${line.date?`<small>${h(line.date)}</small>`:''}</div>
-  <div class="flex wrap">${step(line)}${act('Not today','today-aside',line)}</div></li>`
-const task=t=>`<li class="stack"><span>${h(t.title)}</span>
-  <div class="flex wrap">${act('Mark done','today-done',t,'btn')}
-    <input type="date" data-today-due="${h(named(t))}" value="${h(t.due)}" aria-label="${h('Due day: '+t.title)}">
-    ${source(t)}</div></li>`
+const first=line=>row(`<strong>${h(line.text)}</strong>${line.step==='decide'?'':from(line)}`,step(line)+act('Not today','today-aside',line))
+const task=t=>row(`<span>${h(t.title)}</span>${from(t)}`,`<label><small>Due</small>
+    <input type="date" data-today-due="${h(named(t))}" value="${h(t.due)}" aria-label="${h('Due day: '+t.title)}"></label>
+  ${act('Mark done','today-done',t,'btn')}`)
 const theirs=line=>plain(line,`<label><small>Ask again</small>
     <input type="date" data-today-ask="${h(named(line))}" value="${h(line.askOn)}" aria-label="${h('Ask again: '+line.text)}"></label>
   ${act('Write to them','today-draft',line)}`)
@@ -82,7 +80,7 @@ const habits=({on:learning})=>`<section class="brain-slot"><h3>Learning</h3>
     ${button('Clear history','today-clear','','quiet')}</div></section>`
 function weekly(page){
   const part=(title,list,none)=>section(title,list.map(line=>plain(line)).join(''),none)
-  return `<p><small>${h(page.from)} to ${h(page.to)}</small></p>
+  return `<p><small>${h(dayWords(page.from))} to today</small></p>
     ${part('Decided',page.decided,'No decision is written down this week.')}
     ${part('Promised by you',page.byYou,'No open promise of yours is written down.')}
     ${part('Promised to you',page.toYou,'Nobody owes you anything that is written down.')}
@@ -97,7 +95,7 @@ export function todayPage(){
     week()?weekly(now.page):today(now.page)
   return frame('',`<header class="page-title"><h4>Today</h4><span class="fill"></span>
     ${segment([['today','Day'],['today/week','Week']],week()?'today/week':'today','go','Today or the week')}</header>
-    <div class="canvas-body brain-directory" data-scroll="today">${body}</div>`,'today-page')
+    <div class="canvas-body" data-scroll="today"><div class="brain-directory">${body}</div></div>`,'today-page')
 }
 
 // Read again although nothing in the workspace moved: a file changed, or the person asked.

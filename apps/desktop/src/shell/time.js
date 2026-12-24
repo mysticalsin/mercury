@@ -35,4 +35,12 @@ export function tomorrowAtNine(){
   return result
 }
 export const date=(stamp,opts={month:'long',day:'numeric'})=>new Date(stamp).toLocaleDateString('en-US',{timeZone:zone,...opts})
+// A calendar day such as 2026-12-25 in words, seen from today.
+export function dayWords(day,today=dayKey()){
+  const at=Date.parse(day)
+  if(!Number.isFinite(at))return day
+  const year=new Date(at).getUTCFullYear()===new Date(today).getUTCFullYear()?{}:{year:'numeric'}
+  return {'-1':'Yesterday',0:'Today',1:'Tomorrow'}[(at-today)/864e5]||
+    date(at,{weekday:'short',month:'short',day:'numeric',timeZone:'UTC',...year})
+}
 export const clock=stamp=>new Date(stamp).toLocaleTimeString('en-US',{timeZone:zone,hour:'numeric',minute:'2-digit'}).toLowerCase()
