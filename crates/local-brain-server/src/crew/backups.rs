@@ -2,7 +2,7 @@
 
 use axum::extract::State;
 use axum::routing::{get, post};
-use axum::{Extension, Json, Router};
+use axum::{Json, Router};
 use crew_core::backup::{self, Known};
 use crew_core::{Error, Result, require};
 #[cfg(feature = "desk")]
@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 use super::{Body, CrewState, Inner, Reply};
-use crate::door::Visit;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -81,16 +80,8 @@ async fn show(State(state): State<CrewState>) -> Reply {
     state.run(|s| listing(s).map(Json)).await
 }
 
-/// The owner of a server may, whatever became of the workspaces. Otherwise the workspaces decide.
-async fn may_put_back(state: &CrewState, visit: Option<Extension<Visit>>) -> Reply<()> {
-    match visit {
-        Some(visit) if visit.owner => Ok(()),
-        _ => owns_everything(state).await,
-    }
-}
-
-async fn restore(State(state): State<CrewState>, visit: Option<Extension<Visit>>, Body(choice): Body<Choice>) -> Reply {
-    may_put_back(&state, visit).await?;
+async fn restore(State(state): State<CrewState>, Body(choice): Body<Choice>) -> Reply {
+    owns_everything(&state).await?;
     state
         .run(move |s| {
             let file = choice.file.as_str();
@@ -117,11 +108,7 @@ async fn restore(State(state): State<CrewState>, visit: Option<Extension<Visit>>
         .await
 }
 
-async fn cancel(
-    State(state): State<CrewState>,
-    visit: Option<Extension<Visit>>,
-    Body(Nothing {}): Body<Nothing>,
-) -> Reply {
-    may_put_back(&state, visit).await?;
+async fn cancel(State(state): State<CrewState>, Body(Nothing {}): Body<Nothing>) -> Reply {
+    owns_everything(&state).await?;
     state.run(|s| backup::cancel(s.store.path()).map(|()| Json(json!({})))).await
 }

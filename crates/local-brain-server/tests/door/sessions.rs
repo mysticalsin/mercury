@@ -86,12 +86,10 @@ async fn a_tab_from_before_gets_410() {
 }
 
 #[tokio::test]
-async fn the_owner_of_the_server_keeps_restore_after_handing_a_workspace_over() {
+async fn the_owner_of_the_server_keeps_its_backups_after_handing_a_workspace_over() {
     let case = Case::with(Start { real_rules: true, ..Start::default() }).await;
-    let (owner, _, studio) = case.two().await;
+    let (owner, member, studio) = case.two().await;
     owner.act(&studio, "people.role", json!({"address": MEMBER, "role": "owner"})).await;
-    let gone = json!({"database": "workspace", "file": "nope"});
-    // Past the check of who asks: that file is simply not there.
-    refused(owner.try_post("/api/backups/restore", gone).await, 422).await;
-    owner.post("/api/backups/cancel", json!({})).await;
+    assert!(owner.get("/api/admin/status").await["backup"].is_object());
+    refused(member.try_get("/api/admin/status").await, 403).await;
 }
