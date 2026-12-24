@@ -10,6 +10,7 @@ import {$,$$,h,ib,on,button,fire,field,checkbox,area,rev,date,clock,row,menu,dia
 import {hasPreview,activateDocument} from './document-view.js'
 import {newPage,tableSource,documentSource} from './page-tools.js'
 import {editable} from './page-view.js'
+import {publicButton} from './outside-links.js'
 import {readTable,parseCsv,exportRows,writeCsv} from './sheet.js'
 import {renderPage,activatePage,pageHelp} from './pages.js'
 
@@ -54,6 +55,7 @@ export function toolbar(f,here=false){
     ${edit&&documentSource(f)?button('Make an editable page','make-document',f.id,'btn'):''}
     ${edit&&f.type==='Drafts'?button(f.mail?'Copy body to a page':'Save as page','file-promote',f.id,'btn'):''}
     ${edit?button('Earlier versions','history',f.id,'quiet'):''}
+    ${edit&&page?publicButton(f):''}
     <div class="fill"></div>${page?button('Export'+icon('ChevronDown',14),'file-export',f.id,'btn'):saveLink(f,'original',f.mail?'Download .eml':'Download')}
     ${edit?ib('Copy','Make a copy','file-copy',f.id):''}
     ${edit&&!f.folderId?ib('Trash2',page?'Delete page':'Delete file','delete-file',f.id):''}</div>`

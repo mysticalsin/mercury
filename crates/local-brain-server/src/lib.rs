@@ -18,6 +18,7 @@ pub mod enterprise;
 mod hand;
 pub mod llm;
 pub mod oauth;
+mod public;
 #[cfg(test)]
 mod policy_tests;
 pub mod reply;

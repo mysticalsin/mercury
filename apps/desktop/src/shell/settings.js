@@ -9,6 +9,7 @@ import {backupSetting} from './backups.js'
 import {recordSetting} from './actions.js'
 import {s,lead,get,all,agents,path,mine} from './state.js'
 import {serverPeople} from './server-people.js'
+import {outsideSettings} from './outside-links.js'
 import {working,frame,settingsMap,shownSettings,accents,appIcons} from './shell.js'
 import {supported as canDetach} from './companion.js'
 import {pins} from './dock.js'
@@ -206,7 +207,7 @@ on('licences',async()=>{
   dialog('Licences',`<pre class="licences" tabindex="0">${h(await reply.text())}</pre>
     <footer class="form-end">${button('Close','dismiss','','quiet')}</footer>`,{form:false,width:680,showClose:false})
 })
-const pages={profile,appearance,notifications:notificationSettings,privacy,run:runDefaults,devices,mercury,hover:hoverSettings,notch:notchSettings,dock:dockSettings,workspace:workspaceSettings,plans,connected,connections,about,server:serverPeople}
+const pages={profile,appearance,notifications:notificationSettings,privacy,run:runDefaults,devices,mercury,hover:hoverSettings,notch:notchSettings,dock:dockSettings,workspace:()=>workspaceSettings()+outsideSettings(),plans,connected,connections,about,server:serverPeople}
 registerSettings(pages)
 export function settingsPage(){
   const shown=Object.values(shownSettings())

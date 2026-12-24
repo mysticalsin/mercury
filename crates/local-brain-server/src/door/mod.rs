@@ -42,7 +42,7 @@ use crate::crew::models::Providers;
 use crate::crew::{self, Background, Opened};
 use crate::llm::open_registry;
 
-pub(crate) use self::checks::Visit;
+pub(crate) use self::checks::{Visit, peer, refused};
 
 /// The port when neither `--port` nor the address names one.
 const PORT: u16 = 47_300;
@@ -126,15 +126,21 @@ pub(crate) struct Inner {
     providers: Arc<Providers>,
     members: Members,
     streams: Streams,
+    /// Requests to the addresses that need no sign-in.
+    pub(crate) public: crate::public::Counts,
 }
 
 impl Inner {
-    fn now(&self) -> i64 {
+    pub(crate) fn store(&self) -> &Arc<Store> {
+        &self.store
+    }
+
+    pub(crate) fn now(&self) -> i64 {
         (self.options.clock)()
     }
 
     /// Database work never runs on the threads that serve requests.
-    async fn run<T: Send + 'static>(self: &Arc<Self>, f: impl FnOnce(&Inner) -> Result<T> + Send + 'static) -> Result<T> {
+    pub(crate) async fn run<T: Send + 'static>(self: &Arc<Self>, f: impl FnOnce(&Inner) -> Result<T> + Send + 'static) -> Result<T> {
         let door = self.clone();
         let done = tokio::task::spawn_blocking(move || f(&door)).await;
         done.unwrap_or_else(|error| {
@@ -227,6 +233,7 @@ impl Door {
         let inner = Arc::new(Inner {
             members: Members::new(options.open_apps),
             streams: Streams::default(),
+            public: Default::default(),
             secure: url.scheme() == "https",
             opened,
             store: store.clone(),

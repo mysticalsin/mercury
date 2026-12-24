@@ -22,6 +22,7 @@ use super::rules::{Rule, Who};
 use super::{Inner, accounts, streams};
 use crate::crew::guard::harden;
 use crate::crew::identity::{self, ProofDue};
+use crate::public::{self, Policy};
 
 pub(super) const FRESH_FOR: i64 = 10 * 60_000;
 
@@ -35,7 +36,7 @@ pub(crate) struct Visit {
 }
 
 /// `{"detail": "..."}`, the only shape the interface reads.
-pub(super) fn refused(status: u16, detail: &str) -> Response {
+pub(crate) fn refused(status: u16, detail: &str) -> Response {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (status, Json(json!({"detail": detail}))).into_response()
 }
@@ -119,7 +120,7 @@ impl Inner {
     }
 
     /// Where the request came from, as far as it can be told.
-    pub(super) fn source(&self, headers: &HeaderMap, peer: Option<SocketAddr>) -> Option<String> {
+    pub(crate) fn source(&self, headers: &HeaderMap, peer: Option<SocketAddr>) -> Option<String> {
         // A proxy adds the address it saw at the end. What stands before it, the visitor wrote.
         let forwarded = self.options.visitor_header.as_ref().and_then(|name| {
             let value = headers.get_all(name).iter().next_back()?.to_str().ok()?;
@@ -163,7 +164,11 @@ async fn outside(State(door): State<Arc<Inner>>, request: Request, next: Next) -
     } else {
         next.run(request).await
     };
+    let closed = response.extensions().get::<Policy>().map(|policy| policy.0.clone());
     harden(&mut response);
+    if let Some(policy) = closed {
+        response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, policy);
+    }
     if door.secure {
         let always = HeaderValue::from_static("max-age=31536000");
         response.headers_mut().insert(header::STRICT_TRANSPORT_SECURITY, always);
@@ -269,19 +274,20 @@ async fn forward(door: Arc<Inner>, rule: &'static Rule, mut request: Request) ->
     streams::bound_to(&door, &session.id, response)
 }
 
-pub(super) fn peer(request: &Request) -> Option<SocketAddr> {
+pub(crate) fn peer(request: &Request) -> Option<SocketAddr> {
     request.extensions().get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(peer)| *peer)
 }
 
 /// Paths the door answers itself, whatever a table says about them.
 fn own(path: &str) -> bool {
-    matches!(path, "/" | "/sign-in" | "/join" | "/healthz" | "/api" | "/api/server" | "/api/{*rest}")
+    matches!(path, "/" | "/sign-in" | "/join" | "/healthz" | "/api" | "/api/server" | "/api/{*rest}" | "/api/hooks/{id}" | "/p/{token}")
         || path.starts_with("/api/door/")
 }
 
 pub(super) fn router(door: Arc<Inner>) -> Router {
     let mut router: Router<Arc<Inner>> = accounts::routes()
         .layer(DefaultBodyLimit::max(64 * 1024))
+        .merge(public::routes())
         .route("/healthz", get(|| async { "ok" }))
         .route("/api", any(|| async { not_found() }))
         .route("/api/{*rest}", any(|| async { not_found() }));

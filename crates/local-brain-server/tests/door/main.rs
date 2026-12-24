@@ -9,6 +9,7 @@ mod company;
 mod isolation;
 mod load;
 mod program;
+mod public;
 mod quiet;
 mod sessions;
 mod settings;

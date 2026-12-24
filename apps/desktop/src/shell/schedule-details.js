@@ -1,4 +1,5 @@
 import {days} from './schedule-language.js'
+import {hookLine} from './outside-links.js'
 import {api} from './api.js'
 import {observeRequests,requestCard} from './decisions.js'
 import {action,get,mine,all,afterDraw,path,needsAction,asleep} from './state.js'
@@ -85,6 +86,7 @@ function attributes(item,agent){
     ${detail('Daily credit limit','Mercury uses no credits')}
     ${options?`<div class="line">Notify me ${toggle('Notify me',item.id,'schedule-notify',item.notify!==false)}</div>
       <div class="line">Share with workspace members ${toggle('Share with workspace members',item.id,'share-schedule',item.scope==='workspace')}</div>`:''}
+    ${mine(item)?hookLine(item):''}
   </div>`
 }
 function controls(item,runs){

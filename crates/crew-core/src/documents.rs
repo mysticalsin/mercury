@@ -11,6 +11,8 @@ use crate::error::{Error, Result};
 mod formula;
 pub(crate) mod make;
 mod markdown;
+mod web;
+pub use web::{style_source, web_page};
 mod sheet;
 mod slides;
 mod word;
