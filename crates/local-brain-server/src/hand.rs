@@ -3,14 +3,21 @@
 
 use axum::Json;
 use axum::body::{Body, to_bytes};
-use axum::extract::{Request, State};
-use axum::http::{Method, StatusCode, header};
+use axum::extract::Request;
+#[cfg(feature = "desk")]
+use axum::extract::State;
+use axum::http::{StatusCode, header};
+#[cfg(feature = "desk")]
+use axum::http::Method;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use guard::policy::{Policy, Refused};
+use guard::policy::Refused;
+#[cfg(feature = "desk")]
+use guard::policy::Policy;
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 
+#[cfg(feature = "desk")]
 use crate::AppState;
 
 /// The address the person allowed for this one request, percent encoded.
@@ -53,6 +60,7 @@ fn worded(refused: &Refused, both: bool) -> Response {
 }
 
 /// Speech needs no vault and knows nothing of the organisation, so both are asked here.
+#[cfg(feature = "desk")]
 pub(crate) async fn speech_rules(State(app): State<AppState>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
     // Ending or pausing a recording is always possible.

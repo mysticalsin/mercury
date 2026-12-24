@@ -19,7 +19,7 @@ use serde_json::json;
 use tower_http::services::{ServeDir, ServeFile};
 
 use super::rules::{Rule, Who};
-use super::{Inner, accounts, streams};
+use super::{Inner, accounts, backup, streams};
 use crate::crew::guard::harden;
 use crate::crew::identity::{self, ProofDue};
 use crate::public::{self, Policy};
@@ -282,11 +282,13 @@ pub(crate) fn peer(request: &Request) -> Option<SocketAddr> {
 fn own(path: &str) -> bool {
     matches!(path, "/" | "/sign-in" | "/join" | "/healthz" | "/api" | "/api/server" | "/api/{*rest}" | "/api/hooks/{id}" | "/p/{token}")
         || path.starts_with("/api/door/")
+        || path.starts_with("/api/admin/")
 }
 
 pub(super) fn router(door: Arc<Inner>) -> Router {
     let mut router: Router<Arc<Inner>> = accounts::routes()
         .layer(DefaultBodyLimit::max(64 * 1024))
+        .merge(backup::routes())
         .merge(public::routes())
         .route("/healthz", get(|| async { "ok" }))
         .route("/api", any(|| async { not_found() }))

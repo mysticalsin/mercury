@@ -221,6 +221,8 @@ pub struct Store {
     session: RwLock<Option<i64>>,
     /// What happened to a restore that was asked for before this start.
     pub restored: Option<Result<()>>,
+    /// Set when this start changed the database for a newer version.
+    pub updated: Option<Updated>,
     pool: Mutex<Vec<Connection>>,
 }
 
@@ -258,8 +260,10 @@ impl Store {
             tracing::error!("restore: {error}");
         }
         prepare_file(&path).map_err(|e| Error::new(500, format!("Can’t open the workspace file: {e}")))?;
+        let updated = update(&path)?;
         let store = Self {
             restored,
+            updated,
             path,
             config,
             events: broadcast::channel(1024).0,
@@ -312,27 +316,12 @@ impl Store {
         let run = || -> Result<()> {
             let version: usize = db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
             require(version <= BASE.len(), 500, "This workspace was opened by a newer version of Mercury.")?;
+            // Only when another Mercury has the file open, so that no copy could take its place.
             if outdated(&db, version)? {
                 // This transaction keeps others from writing while the copy is read.
-                backup::copy(&self.path, backup::Kind::Upgrade).map_err(|why| {
-                    let kept = "Mercury could not make a safety copy of your workspace before updating it, \
-                        so the workspace was not changed.";
-                    Error::new(500, format!("{kept} {why}"))
-                })?;
+                backup::copy(&self.path, backup::Kind::Upgrade).map_err(|why| not_kept(&why))?;
             }
-            for script in &BASE[version..] {
-                db.execute_batch(script)?;
-            }
-            db.execute_batch(&format!("PRAGMA user_version={}", BASE.len()))?;
-            db.execute_batch("CREATE TABLE IF NOT EXISTS module_migrations(name TEXT PRIMARY KEY, applied INTEGER NOT NULL)")?;
-            for (name, script) in module::all().flat_map(|m| m.migrations) {
-                let known = db.query_row("SELECT 1 FROM module_migrations WHERE name=?", [name], |_| Ok(())).optional()?;
-                if known.is_none() {
-                    db.execute_batch(script)?;
-                    db.execute("INSERT INTO module_migrations VALUES(?,?)", params![name, now()])?;
-                }
-            }
-            Ok(())
+            scripts(&db, version)
         };
         match run() {
             Ok(()) => db.execute_batch("COMMIT")?,
@@ -343,6 +332,14 @@ impl Store {
         }
         self.pool.lock().expect("pool").push(db);
         Ok(())
+    }
+
+    /// Puts the file back as it was before this start updated it, so that the older version of
+    /// Mercury still opens it. For a start that fails before anybody was let in.
+    pub fn take_back_update(&self) -> Result<()> {
+        let Some(updated) = &self.updated else { return Ok(()) };
+        self.release();
+        updated.undo()
     }
 
     fn check_session(&self, db: &Connection) -> Result<()> {
@@ -477,6 +474,135 @@ impl Stand {
         }
         Ok(told.into_iter().collect())
     }
+}
+
+/// The file as it was before an update, and where the new one is.
+#[derive(Debug)]
+pub struct Updated {
+    path: PathBuf,
+    old: PathBuf,
+}
+
+impl Updated {
+    fn undo(&self) -> Result<()> {
+        let failed = |why: std::io::Error| Error::new(500, format!("The workspace could not be put back: {why}"));
+        for suffix in ["-wal", "-shm"] {
+            let _ = fs::remove_file(suffixed(&self.path, suffix));
+        }
+        let next = suffixed(&self.path, UPDATING);
+        let _ = fs::remove_file(&next);
+        // A copy, never a second name of the kept file, which would change with every write from now on.
+        fs::copy(&self.old, &next).map_err(failed)?;
+        fs::rename(&next, &self.path).map_err(failed)
+    }
+}
+
+const UPDATING: &str = ".updating";
+
+fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+fn not_kept(why: &Error) -> Error {
+    let kept = "Mercury could not make a safety copy of your workspace before updating it, so the workspace \
+        was not changed.";
+    Error::new(500, format!("{kept} {why}"))
+}
+
+/// Most changes of a newer version are named scripts, which leave the version number as it is.
+fn refuse_newer(db: &Connection) -> Result<()> {
+    let listed = "SELECT 1 FROM sqlite_schema WHERE name='module_migrations'";
+    if db.query_row(listed, [], |_| Ok(())).optional()?.is_none() {
+        return Ok(());
+    }
+    let known: std::collections::HashSet<&str> =
+        module::all().flat_map(|m| m.migrations).map(|(name, _)| *name).collect();
+    let mut statement = db.prepare("SELECT name FROM module_migrations")?;
+    for name in statement.query_map([], |r| r.get::<_, String>(0))? {
+        require(known.contains(name?.as_str()), 500, "This workspace was opened by a newer version of Mercury.")?;
+    }
+    Ok(())
+}
+
+/// Every script the database does not have yet.
+fn scripts(db: &Connection, version: usize) -> Result<()> {
+    refuse_newer(db)?;
+    for script in &BASE[version..] {
+        db.execute_batch(script)?;
+    }
+    db.execute_batch(&format!("PRAGMA user_version={}", BASE.len()))?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS module_migrations(name TEXT PRIMARY KEY, applied INTEGER NOT NULL)")?;
+    for (name, script) in module::all().flat_map(|m| m.migrations) {
+        let known = db.query_row("SELECT 1 FROM module_migrations WHERE name=?", [name], |_| Ok(())).optional()?;
+        if known.is_none() {
+            db.execute_batch(script)?;
+            db.execute("INSERT INTO module_migrations VALUES(?,?)", params![name, now()])?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether opening the database at `path` would change it.
+pub fn needs_update(path: &Path) -> Result<bool> {
+    if fs::metadata(path).map_or(0, |found| found.len()) == 0 {
+        return Ok(false);
+    }
+    let db = Connection::open(path)?;
+    db.busy_timeout(WAIT)?;
+    let version = db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
+    Ok(version <= BASE.len() && outdated(&db, version)?)
+}
+
+/// Changes a copy of the database for this version, and takes it into use only when all of it
+/// worked. The file as it was stays as the copy from before the update, without being copied again.
+/// Nothing is done while another process has the file open: the change is then made in place, in one
+/// transaction.
+fn update(path: &Path) -> Result<Option<Updated>> {
+    if !needs_update(path)? {
+        return Ok(None);
+    }
+    let Some(old) = backup::alone(path)? else { return Ok(None) };
+    let version = old.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
+    if !outdated(&old, version)? {
+        return Ok(None);
+    }
+    // Everything in the one file, which is what is kept.
+    old.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))?;
+    let next = suffixed(path, UPDATING);
+    let failed = |why: &dyn std::fmt::Display| {
+        Error::new(500, format!("The workspace could not be updated, so it was not changed: {why}"))
+    };
+    // What an update that was cut off left.
+    match fs::remove_file(&next) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(failed(&error)),
+        _ => {}
+    }
+    let done = (|| -> Result<Updated> {
+        let text = next.to_str().ok_or_else(|| failed(&"the folder name is not plain text"))?;
+        old.execute("VACUUM INTO ?", [text]).map_err(|why| not_kept(&why.into()))?;
+        prepare_file(&next).map_err(|why| failed(&why))?;
+        let new = Connection::open(&next)?;
+        new.execute_batch("BEGIN IMMEDIATE")?;
+        if let Err(why) = scripts(&new, version) {
+            drop(new);
+            // The copy from before the update is kept also when the update fails: the new file, rolled back.
+            backup::set_aside(path, &next).map_err(|why| not_kept(&why))?;
+            return Err(failed(&why));
+        }
+        new.execute_batch("COMMIT")?;
+        let sound: String = new.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+        require(sound == "ok", 500, "The updated copy of the workspace is damaged, so nothing was changed.")?;
+        drop(new);
+        let kept = backup::set_aside(path, path).map_err(|why| not_kept(&why))?;
+        fs::rename(&next, path).map_err(|why| failed(&why))?;
+        Ok(Updated { path: path.into(), old: kept })
+    })();
+    if done.is_err() {
+        let _ = fs::remove_file(&next);
+    }
+    done.map(Some)
 }
 
 /// Whether an existing database is about to get a schema script.

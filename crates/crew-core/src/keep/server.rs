@@ -1,0 +1,872 @@
+//! The backup of a server: one sealed file a night with the database, every notes folder and the
+//! company's settings, kept beside them in `backups/`. It is the same archive as the full backup on
+//! a Mac, of the kind `server`.
+//!
+//! Saved keys and connected apps go in sealed with the backup key alone, and are sealed again with
+//! the new server's own key when they come out, so that another server can take everything over.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{Read, Seek};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use chrono::{DateTime, Local, Timelike};
+use guard::secrets::{MASTER_LETTERS, open_under, seal_under};
+use ring::digest::{Context, SHA256};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use workspace_core::WorkspaceVault;
+use zip::ZipArchive;
+
+use super::content::{self, Contents, DATABASE, Pack};
+use super::{ENDING, archives, disk, new_file, prune, restore, seal, stamp, whole};
+use crate::account_removal::DELETED;
+use crate::actions::{self, Act};
+use crate::error::{Error, Result, require, valid};
+use crate::module::Module;
+use crate::store::{Config, Ctx, Store, exists, uid};
+use crate::workspaces::LOCAL;
+
+pub static MODULE: Module = Module {
+    name: "deletions",
+    migrations: &[("deletions", include_str!("../../migrations/deletions.sql"))],
+    ..Module::NONE
+};
+
+/// The kind of the archive, in its list.
+const KIND: &str = "server";
+const HOUR: i64 = 60 * 60 * 1000;
+const DAY: i64 = 24 * HOUR;
+/// Left free on the disk besides the backup itself.
+const SPARE: u64 = 100 * 1024 * 1024;
+/// What a restore has made ready, inside the data folder.
+const NEXT: &str = "restore.next";
+const READY: &str = "ready";
+const BEFORE: &str = "before-restore";
+const COMPANY: &str = "company";
+const PEOPLE: &str = "people";
+const RAIN: &str = ".rain";
+
+/// How much is in a server, to compare with what came back.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Counts {
+    pub people: u64,
+    pub notes: u64,
+    pub chats: u64,
+    pub files: u64,
+}
+
+/// One backup in the folder.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Made {
+    pub name: String,
+    pub size: u64,
+    pub made: i64,
+    pub sha256: String,
+    pub counts: Counts,
+    /// What it could not take. See [`missing`].
+    #[serde(default)]
+    pub missing: Vec<String>,
+}
+
+/// What the check of a backup found.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Checked {
+    pub name: String,
+    pub at: i64,
+    pub ok: bool,
+    pub counts: Counts,
+    pub problem: String,
+    pub missing: Vec<String>,
+}
+
+/// Kept in the backup folder.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct State {
+    /// In the names of this server's backups. Only those are ever removed.
+    id: String,
+    /// The backup key, sealed with the server's own key.
+    key: String,
+    /// The owner has been shown the key.
+    shown: bool,
+    newest: Option<Made>,
+    tried: i64,
+    problem: String,
+    checked: Option<Checked>,
+    /// The newest backup that passed its check. It is never removed.
+    good: String,
+}
+
+/// What was deleted, so that an older backup does not bring it back.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Gone {
+    /// Kind, key, who, when. See `deletions.sql`.
+    rows: BTreeSet<(String, String, String, i64)>,
+    /// Deleted notes, by the account they belonged to.
+    notes: BTreeMap<String, BTreeSet<String>>,
+}
+
+fn folder(data: &Path) -> PathBuf {
+    data.join("backups")
+}
+
+fn database(data: &Path) -> PathBuf {
+    data.join(DATABASE)
+}
+
+fn private(folder: &Path) -> Result<()> {
+    let mut maker = fs::DirBuilder::new();
+    maker.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut maker, 0o700);
+    maker.create(folder).map_err(disk)
+}
+
+fn master_is_long_enough(master: &str) -> Result<()> {
+    valid(
+        master.len() >= MASTER_LETTERS,
+        "The server’s secret key (MERCURY_SECRET_KEY) is missing or has fewer than 32 characters.",
+    )
+}
+
+/// One backup, one check or one restore at a time, also between the server and its console.
+fn lock(data: &Path) -> Result<File> {
+    require(data.is_dir(), 422, "The data folder does not exist. Check --data.")?;
+    private(&folder(data))?;
+    let file = fs::File::options().create(true).truncate(false).write(true).open(folder(data).join(".lock"));
+    let file = file.map_err(disk)?;
+    file.lock().map_err(disk)?;
+    Ok(file)
+}
+
+fn state(data: &Path) -> Result<State> {
+    match fs::read(folder(data).join("state.json")) {
+        Ok(text) => serde_json::from_slice(&text)
+            .map_err(|_| Error::new(500, "The backup settings are damaged: backups/state.json.")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+        Err(error) => Err(disk(error)),
+    }
+}
+
+fn save(data: &Path, state: &State) -> Result<()> {
+    let text = serde_json::to_vec(state)?;
+    written(&folder(data).join("state.json"), &text)
+}
+
+fn backup_key(data: &Path, master: &str, state: &State) -> Result<String> {
+    require(!state.key.is_empty(), 409, "There is no backup key yet. Make a backup first.")?;
+    open_under(data, master, &state.key).map_err(|_| {
+        Error::new(500, "The backup key cannot be opened with this MERCURY_SECRET_KEY. Is it the same as before?")
+    })
+}
+
+/// A file only the owner can read, written whole.
+fn written(path: &Path, content: &[u8]) -> Result<()> {
+    workspace_core::write_private(path, content)
+        .map_err(|why| Error::new(500, format!("The backup settings could not be saved: {why}")))
+}
+
+/// Makes the backup key, when there is none yet.
+fn with_key(data: &Path, master: &str, state: &mut State) -> Result<String> {
+    if !state.key.is_empty() {
+        return backup_key(data, master, state);
+    }
+    let key = seal::new_key()?;
+    state.key = seal_under(master, &key).map_err(|why| Error::new(500, why))?;
+    // The name stays when only the key changes, so that the older backups still go when their time is over.
+    if state.id.is_empty() {
+        state.id = uid().chars().filter(char::is_ascii_hexdigit).take(8).collect();
+    }
+    state.shown = false;
+    save(data, state)?;
+    Ok(key)
+}
+
+/// The backup key, for the owner to write down. It is shown once. `again` makes a new one, which the
+/// backups from now on are locked with, and a backup with it at once.
+pub fn show_key(data: &Path, master: &str, again: bool, now: i64) -> Result<String> {
+    master_is_long_enough(master)?;
+    let held = lock(data)?;
+    let mut state = state(data)?;
+    if again {
+        state.key.clear();
+        // The new key does not open the one there is, so it is not handed out as the newest.
+        state.newest = None;
+    }
+    let key = with_key(data, master, &mut state)?;
+    require(
+        !state.shown,
+        409,
+        "The backup key was shown once already. If it is lost, make a new one and then a new backup.",
+    )?;
+    state.shown = true;
+    save(data, &state)?;
+    drop(held);
+    // The key is shown only once, so a backup that fails must not keep it back. The page says what
+    // went wrong, and the night tries again.
+    if again && let Err(error) = make(data, master, now) {
+        tracing::warn!("backup with the new key: {}", error.message);
+    }
+    Ok(key)
+}
+
+fn file_sha(path: &Path) -> Result<String> {
+    let mut from = File::open(path).map_err(disk)?;
+    let (mut hash, mut part) = (Context::new(&SHA256), vec![0u8; 1 << 16]);
+    loop {
+        let read = from.read(&mut part).map_err(disk)?;
+        if read == 0 {
+            return Ok(hash.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect());
+        }
+        hash.update(&part[..read]);
+    }
+}
+
+fn size_of(path: &Path) -> u64 {
+    let Ok(found) = fs::symlink_metadata(path) else { return 0 };
+    if !found.is_dir() {
+        return found.len();
+    }
+    fs::read_dir(path).into_iter().flatten().flatten().map(|entry| size_of(&entry.path())).sum()
+}
+
+/// A backup is packed, sealed and read back before the older ones go, so it needs its own size
+/// several times over.
+fn room(data: &Path, free: Option<u64>) -> Result<()> {
+    let holds: u64 = [DATABASE, COMPANY, PEOPLE, RAIN].iter().map(|name| size_of(&data.join(name))).sum();
+    let needed = holds.saturating_mul(3).saturating_add(SPARE);
+    let gigabytes = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1e9);
+    match free {
+        Some(free) if free < needed => Err(Error::new(
+            507,
+            format!(
+                "There is not enough free room on the disk for a backup: {} are free and about {} are needed. \
+                 Make the disk larger.",
+                gigabytes(free),
+                gigabytes(needed)
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the file at this place in a notes folder is a note.
+fn is_note(rel: &str) -> bool {
+    rel.ends_with(".md") && !rel.split('/').any(|part| part.starts_with('.'))
+}
+
+fn count_rows(database: &Path, notes: u64) -> Result<Counts> {
+    let db = Connection::open(database)?;
+    let count = |sql: &str| -> Result<u64> { Ok(db.query_row(sql, [], |r| r.get::<_, i64>(0))?.max(0) as u64) };
+    let people = format!("SELECT COUNT(*) FROM accounts WHERE address NOT IN ('{LOCAL}','{DELETED}')");
+    Ok(Counts {
+        people: count(&people)?,
+        notes,
+        chats: count("SELECT COUNT(*) FROM entries WHERE kind='thread'")?,
+        files: count("SELECT COUNT(*) FROM binaries")?,
+    })
+}
+
+/// The accounts that have a folder, by the name of the folder.
+fn people_folders(data: &Path) -> Vec<(String, PathBuf)> {
+    let mut found: Vec<_> = fs::read_dir(data.join(PEOPLE))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let id = entry.file_name().to_str()?.to_string();
+            let notes = entry.path().join("notes");
+            notes.is_dir().then_some((id, notes))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+fn pack(data: &Path, work: &Path, master: &str, key: &str, now: i64) -> Result<(File, Contents)> {
+    require(database(data).is_file(), 422, "There is no workspace in the data folder. Check --data.")?;
+    let locked = seal::normalized(key)?;
+    // From the server's key to the backup key. Words are never written down.
+    let under = |root: &Path, stored: &str| -> std::result::Result<String, String> {
+        seal_under(&locked, &open_under(root, master, stored)?)
+    };
+    let company = data.join(COMPANY);
+    let copy = work.join(DATABASE);
+    let in_database = |stored: &str| under(&company, stored);
+    let unopened = Cell::new(0);
+    let counted = |stored: &str| in_database(stored).inspect_err(|_| unopened.set(unopened.get() + 1));
+    content::database_as(&database(data), &copy, &Config::default(), false, Some(&counted))?;
+
+    let mut pack = Pack::new(File::options().read(true).write(true).create_new(true).open(work.join("zip")).map_err(disk)?, KIND, now);
+    pack.add_file(DATABASE, &copy)?;
+    if unopened.get() > 0 {
+        let why = "A saved key or sign-in in it could not be opened. Enter it again after a restore.";
+        (0..unopened.get()).for_each(|_| pack.lose("The database", why));
+    }
+    let mut folders = vec![(company.clone(), format!("{COMPANY}/"), None), (data.join(RAIN), format!("{RAIN}/"), None)];
+    folders.extend(people_folders(data).into_iter().map(|(id, notes)| (notes, format!("{PEOPLE}/{id}/notes/"), Some(id))));
+    let db = Connection::open(&copy)?;
+    for (root, name, account) in folders.into_iter().filter(|(root, ..)| root.is_dir()) {
+        let in_folder = |stored: &str| under(&root, stored);
+        let before = pack.contents.not_included.len();
+        content::folder_as(&mut pack, &root, &name, &[], false, Some(&in_folder))?;
+        let Some(account) = account else { continue };
+        let sql = "SELECT address FROM accounts WHERE instance=?";
+        let address: Option<String> = db.query_row(sql, [account], |r| r.get(0)).optional()?;
+        // The owner reads this list, and the name of somebody's file can say what is in it.
+        for left in &mut pack.contents.not_included[before..] {
+            left.what = format!("Something in the notes of {}", address.as_deref().unwrap_or("somebody who left"));
+        }
+    }
+    drop(db);
+    let notes = pack.contents.files.iter().filter_map(|file| file.path.strip_prefix(&format!("{PEOPLE}/")));
+    let notes = notes.filter_map(|rest| rest.split_once("/notes/")).filter(|(_, rel)| is_note(rel)).count();
+    pack.contents.counts = Some(count_rows(&copy, notes as u64)?);
+    pack.finish()
+}
+
+/// What a backup could not take, a line for each thing and reason.
+fn missing(contents: &Contents) -> Vec<String> {
+    let mut found = BTreeMap::<String, u64>::new();
+    for left in contents.not_included.iter().filter(|left| left.lost) {
+        *found.entry(format!("{}: {}", left.what, left.why)).or_default() += 1;
+    }
+    let line = |(line, times): (String, u64)| if times > 1 { format!("{line} ({times} times)") } else { line };
+    found.into_iter().map(line).collect()
+}
+
+/// Opens a backup into a file of its own in `work`, and checks it against its own list.
+fn open_archive(file: &Path, key: &str, work: &Path) -> Result<(ZipArchive<File>, Contents)> {
+    let gone = |_| Error::new(422, "That file is not there or cannot be read.");
+    let mut source = File::open(file).map_err(gone)?;
+    let mut start = [0u8; 8];
+    let sealed = source.read_exact(&mut start).is_ok() && seal::is_sealed(&start);
+    require(sealed, 422, "This file is not a backup of a Mercury server, or it was cut off.")?;
+    source.rewind().map_err(gone)?;
+    let mut plain = tempfile::tempfile_in(work).map_err(disk)?;
+    seal::open(key, &mut source, &mut plain)?;
+    plain.rewind().map_err(disk)?;
+    let mut zip = ZipArchive::new(plain).map_err(|_| Error::new(422, seal::DAMAGED))?;
+    let contents = content::check(&mut zip)?;
+    require(contents.kind == KIND, 422, "This is a backup of Mercury on a Mac, not of a server.")?;
+    Ok((zip, contents))
+}
+
+/// Writes what is in the archive into the empty folder `into`.
+fn extract(zip: &mut ZipArchive<File>, contents: &Contents, into: &Path) -> Result<()> {
+    let allowed = |path: &str| {
+        path == DATABASE || [COMPANY, PEOPLE, RAIN].iter().any(|top| path.starts_with(&format!("{top}/")))
+    };
+    let folders = contents.folders.iter().map(String::as_str);
+    let mut paths = contents.files.iter().map(|file| file.path.as_str());
+    require(paths.clone().chain(folders).all(restore::inside), 422, seal::DAMAGED)?;
+    require(paths.all(allowed), 422, seal::DAMAGED)?;
+    private(into)?;
+    for listed in &contents.files {
+        let target = into.join(&listed.path);
+        private(target.parent().unwrap_or(into))?;
+        let mut from = zip.by_name(&listed.path).map_err(|_| Error::new(422, seal::DAMAGED))?;
+        std::io::copy(&mut from, &mut new_file(&target)?).map_err(disk)?;
+    }
+    for name in &contents.folders {
+        private(&into.join(name))?;
+    }
+    Ok(())
+}
+
+/// What the unpacked folder holds, counted in the same way as when the backup was made.
+fn counted(stage: &Path) -> Result<Counts> {
+    fn notes(folder: &Path, rel: &str) -> u64 {
+        let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+        entries
+            .map(|entry| {
+                let rel = format!("{rel}{}", entry.file_name().to_string_lossy());
+                match entry.path().is_dir() {
+                    true => notes(&entry.path(), &format!("{rel}/")),
+                    false => u64::from(is_note(&rel)),
+                }
+            })
+            .sum()
+    }
+    let found = people_folders(stage).iter().map(|(_, folder)| notes(folder, "")).sum();
+    let db = Connection::open(stage.join(DATABASE))?;
+    let sound: String = db.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    require(sound == "ok", 422, "The database in this backup is damaged.")?;
+    drop(db);
+    count_rows(&stage.join(DATABASE), found)
+}
+
+/// Unpacks a backup into `into`, counts it against what its list says, and says what it never held.
+fn unpack(file: &Path, key: &str, work: &Path, into: &Path) -> Result<(Counts, Vec<String>)> {
+    let (mut zip, contents) = open_archive(file, key, work)?;
+    extract(&mut zip, &contents, into)?;
+    let counts = counted(into)?;
+    let missing = missing(&contents);
+    let said = contents.counts.unwrap_or_default();
+    require(
+        counts == said,
+        422,
+        "The backup does not give back what its own list says, so nothing was taken from it.",
+    )?;
+    Ok((counts, missing))
+}
+
+/// One backup, now. Older ones beyond seven days and four weeks go, never the last one that passed
+/// its check.
+pub fn make(data: &Path, master: &str, now: i64) -> Result<Made> {
+    make_with_room(data, master, now, crate::storage::free_space(data))
+}
+
+/// [`make`] on a disk with `free` bytes free.
+pub fn make_with_room(data: &Path, master: &str, now: i64, free: Option<u64>) -> Result<Made> {
+    master_is_long_enough(master)?;
+    let _lock = lock(data)?;
+    let mut state = state(data)?;
+    state.tried = now;
+    let done = write(data, master, &mut state, now, free);
+    match &done {
+        Ok(made) => {
+            state.newest = Some(made.clone());
+            state.problem.clear();
+            remember(data, &gone(data)?)?;
+            let good = std::ffi::OsString::from(&state.good);
+            prune(&folder(data), &state.id, (!state.good.is_empty()).then_some(good.as_os_str()));
+        }
+        Err(error) => state.problem = error.message.clone(),
+    }
+    save(data, &state)?;
+    done
+}
+
+fn write(data: &Path, master: &str, state: &mut State, now: i64, free: Option<u64>) -> Result<Made> {
+    room(data, free)?;
+    let key = with_key(data, master, state)?;
+    let work = tempfile::Builder::new().prefix("work-").tempdir_in(folder(data)).map_err(disk)?;
+    let (mut packed, contents) = pack(data, work.path(), master, &key, now)?;
+    let name = format!("mercury-{}-{}{ENDING}", state.id, stamp(now));
+    let target = folder(data).join(&name);
+    whole(&target, |part| {
+        let mut file = new_file(part)?;
+        seal::seal(&key, &mut packed, &mut file)?;
+        file.sync_all().map_err(disk)?;
+        // Read back from the disk and checked against its own list.
+        open_archive(part, &key, work.path()).map(drop)
+    })?;
+    let size = fs::metadata(&target).map_err(disk)?.len();
+    let missing = missing(&contents);
+    let counts = contents.counts.unwrap_or_default();
+    Ok(Made { name, size, made: now, sha256: file_sha(&target)?, counts, missing })
+}
+
+/// The backup of the night, when one is owed: the first as soon as somebody has an account, then one
+/// after two in the morning, and at the latest thirty hours after the last. A failed one is tried
+/// again after an hour.
+pub fn nightly(data: &Path, master: &str, now: i64) -> Result<bool> {
+    let state = state(data)?;
+    let since = state.newest.as_ref().map(|newest| now - newest.made);
+    let night = DateTime::from_timestamp_millis(now).is_some_and(|at| (2..7).contains(&at.with_timezone(&Local).hour()));
+    let due = match since {
+        None => true,
+        Some(since) => since >= 30 * HOUR || (night && since >= 20 * HOUR),
+    };
+    if !due || (state.tried > 0 && (0..HOUR).contains(&(now - state.tried))) || !anybody(data)? {
+        return Ok(false);
+    }
+    make(data, master, now).map(|_| true)
+}
+
+/// The check of the week, when one is owed.
+pub fn weekly(data: &Path, master: &str, now: i64) -> Result<bool> {
+    let state = state(data)?;
+    let owed = state.checked.as_ref().is_none_or(|checked| now - checked.at >= 7 * DAY);
+    if state.newest.is_none() || !owed {
+        return Ok(false);
+    }
+    verify(data, master, None, now).map(|_| true)
+}
+
+fn anybody(data: &Path) -> Result<bool> {
+    if !database(data).is_file() {
+        return Ok(false);
+    }
+    let db = Connection::open_with_flags(database(data), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(std::time::Duration::from_secs(8))?;
+    exists(&db, "SELECT 1 FROM accounts WHERE address NOT IN (?,?)", [LOCAL, DELETED])
+}
+
+/// The file of a backup of this folder, by its name. Nothing else can be asked for.
+pub fn file_of(data: &Path, name: &str) -> Result<PathBuf> {
+    let found = archives(&folder(data)).into_iter().find(|a| a.file.file_name().is_some_and(|n| n == name));
+    found.map(|archive| archive.file).ok_or_else(|| Error::new(404, "There is no backup with this name."))
+}
+
+/// The newest backup: what a Mac that keeps a copy asks for.
+pub fn newest(data: &Path) -> Result<Option<Made>> {
+    let newest = state(data)?.newest;
+    Ok(newest.filter(|made| file_of(data, &made.name).is_ok()))
+}
+
+/// Restores a backup into an empty folder, opens it and counts. A backup counts as good only then.
+pub fn verify(data: &Path, master: &str, name: Option<&str>, now: i64) -> Result<Counts> {
+    master_is_long_enough(master)?;
+    let _lock = lock(data)?;
+    let mut state = state(data)?;
+    let name = match name.map(str::to_string).or_else(|| state.newest.as_ref().map(|n| n.name.clone())) {
+        Some(name) => name,
+        None => return Err(Error::new(404, "There is no backup yet.")),
+    };
+    let done = (|| {
+        let file = file_of(data, &name)?;
+        room(data, crate::storage::free_space(data))?;
+        let key = backup_key(data, master, &state)?;
+        let work = tempfile::Builder::new().prefix("check-").tempdir_in(folder(data)).map_err(disk)?;
+        unpack(&file, &key, work.path(), &work.path().join("opened"))
+    })();
+    let checked = Checked {
+        name: name.clone(),
+        at: now,
+        ok: done.is_ok(),
+        counts: done.as_ref().ok().map(|(counts, _)| counts.clone()).unwrap_or_default(),
+        missing: done.as_ref().ok().map(|(_, missing)| missing.clone()).unwrap_or_default(),
+        problem: done.as_ref().err().map(|error| error.message.clone()).unwrap_or_default(),
+    };
+    if checked.ok {
+        state.good = name;
+    }
+    state.checked = Some(checked);
+    save(data, &state)?;
+    done.map(|(counts, _)| counts)
+}
+
+/// What the owner's page and the console show.
+pub fn status(data: &Path) -> Result<Value> {
+    let state = state(data)?;
+    let listed: Vec<_> = archives(&folder(data))
+        .into_iter()
+        .filter_map(|a| Some(json!({"name": a.file.file_name()?.to_str()?, "made": a.made, "size": a.size})))
+        .collect();
+    Ok(json!({
+        "newest": state.newest, "checked": state.checked, "problem": state.problem, "keyShown": state.shown,
+        "backups": listed,
+    }))
+}
+
+// ---- What stays deleted ----
+
+/// The list of deletions as it was last written down.
+fn remembered(data: &Path) -> Result<Gone> {
+    match fs::read(folder(data).join("deletions.json")) {
+        Ok(text) => serde_json::from_slice(&text)
+            .map_err(|_| Error::new(500, "The list of deletions is damaged: backups/deletions.json.")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Gone::default()),
+        Err(error) => Err(disk(error)),
+    }
+}
+
+/// Whether the server holds again what was once written down as taken away: a person switched on or
+/// invited back.
+fn back(db: &Connection, kind: &str, key: &str, who: &str) -> rusqlite::Result<bool> {
+    match kind {
+        "off" => db.prepare_cached("SELECT 1 FROM credentials WHERE account=? AND disabled=0")?.exists([key]),
+        "member" => {
+            let sql = "SELECT 1 FROM members m JOIN accounts a ON a.address=m.address \
+                       WHERE m.workspace=? AND a.instance=?";
+            db.prepare_cached(sql)?.exists([key, who])
+        }
+        _ => Ok(false),
+    }
+}
+
+/// What the server in this folder knows to be deleted, with what was written down before. What has
+/// been taken back since is no longer on the list.
+fn gone(data: &Path) -> Result<Gone> {
+    let mut gone = remembered(data)?;
+    if database(data).is_file() {
+        // A database that is damaged is what a restore is for, so it does not stop one.
+        let read = (|| -> Result<()> {
+            let db = Connection::open_with_flags(database(data), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            db.busy_timeout(std::time::Duration::from_secs(8))?;
+            let mut taken_back = Vec::new();
+            for row in &gone.rows {
+                if back(&db, &row.0, &row.1, &row.2)? {
+                    taken_back.push(row.clone());
+                }
+            }
+            taken_back.iter().for_each(|row| _ = gone.rows.remove(row));
+            let mut statement = db.prepare("SELECT kind,key,who,at FROM deletions")?;
+            let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            for row in rows {
+                gone.rows.insert(row?);
+            }
+            Ok(())
+        })();
+        if let Err(error) = read {
+            tracing::warn!("list of deletions: {error}");
+        }
+    }
+    for (account, notes) in people_folders(data) {
+        let vault = match WorkspaceVault::open_or_init(&notes, "Notes") {
+            Ok(vault) => vault,
+            Err(error) => {
+                tracing::warn!("list of deletions: {error}");
+                continue;
+            }
+        };
+        let mut ids = gone.notes.remove(&account).unwrap_or_default();
+        ids.extend(vault.deleted_notes());
+        // A note taken back from the trash is there again.
+        if !ids.is_empty() {
+            vault.load_notes().iter().for_each(|note| _ = ids.remove(&note.id));
+        }
+        if !ids.is_empty() {
+            gone.notes.insert(account, ids);
+        }
+    }
+    Ok(gone)
+}
+
+fn remember(data: &Path, gone: &Gone) -> Result<()> {
+    written(&folder(data).join("deletions.json"), &serde_json::to_vec(gone)?)
+}
+
+/// Makes somebody else owner of a workspace whose owner is to go, so that the others keep it: of
+/// every workspace of that person, or of `only` this one.
+fn hand_over(db: &Connection, address: &str, only: Option<&str>) -> Result<()> {
+    let owned = db
+        .prepare("SELECT workspace FROM members WHERE address=?1 AND role='owner' AND (?2 IS NULL OR workspace=?2)")?
+        .query_map(params![address, only], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for workspace in owned {
+        let other: Option<String> = db
+            .query_row(
+                "SELECT address FROM members WHERE workspace=? AND address!=? ORDER BY role!='admin',rowid LIMIT 1",
+                params![workspace, address],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(other) = other {
+            db.execute("UPDATE members SET role='member' WHERE workspace=? AND address=?", params![workspace, address])?;
+            db.execute("UPDATE members SET role='owner' WHERE workspace=? AND address=?", params![workspace, other])?;
+        }
+    }
+    Ok(())
+}
+
+/// Takes out of the restored database what was deleted after the backup was made.
+fn delete_again(db: &Connection, config: &Arc<Config>, gone: &Gone) -> Result<()> {
+    let address = |instance: &str| -> Result<Option<String>> {
+        let sql = "SELECT address FROM accounts WHERE instance=?";
+        Ok(db.query_row(sql, [instance], |r| r.get(0)).optional()?)
+    };
+    for (kind, key, who, at) in &gone.rows {
+        match kind.as_str() {
+            "workspace" if exists(db, "SELECT 1 FROM workspaces WHERE id=?", [key])? => {
+                crate::outside::forget_all(db, "workspace", key)?;
+                db.execute("DELETE FROM workspaces WHERE id=?", [key])?;
+            }
+            "account" => {
+                let Some(person) = address(key)? else { continue };
+                hand_over(db, &person, None)?;
+                let review = crate::account_removal::preview(db, &person)?;
+                let confirmed = serde_json::from_value(json!({"email": person, "review": review}))?;
+                crate::account_removal::remove(db, config, &person, &confirmed)?;
+            }
+            "member" => {
+                let Some(person) = address(who)? else { continue };
+                let sql = "SELECT 1 FROM members WHERE workspace=? AND address=?";
+                if !exists(db, sql, [key, &person])? {
+                    continue;
+                }
+                hand_over(db, &person, Some(key))?;
+                let owner = "SELECT address FROM members WHERE workspace=? AND role='owner' AND address!=?";
+                let owner: Option<String> = db.query_row(owner, [key, &person], |r| r.get(0)).optional()?;
+                if let Some(owner) = owner {
+                    crate::workspaces::remove_member(&Ctx::new(db, key, &owner, config)?, &person)?;
+                }
+            }
+            "off" => {
+                db.execute("UPDATE credentials SET disabled=1 WHERE account=?", [key])?;
+            }
+            _ => {}
+        }
+        db.execute("INSERT OR IGNORE INTO deletions VALUES(?,?,?,?)", params![kind, key, who, at])?;
+    }
+    Ok(())
+}
+
+// ---- Putting one back ----
+
+/// How a restore went.
+#[derive(Debug, Serialize)]
+pub struct Restored {
+    /// What came back.
+    pub counts: Counts,
+    /// What is in the backup but was deleted since, and stays deleted.
+    pub deleted: u64,
+}
+
+/// Makes everything in the backup ready inside the data folder. Nothing that is there changes until
+/// [`apply`], which the next start of the server does.
+pub fn prepare(data: &Path, master: &str, file: &Path, key: &str, now: i64) -> Result<Restored> {
+    master_is_long_enough(master)?;
+    let _lock = lock(data)?;
+    let stage = data.join(NEXT);
+    clear(&stage)?;
+    let work = tempfile::Builder::new().prefix("restore-").tempdir_in(folder(data)).map_err(disk)?;
+    let done = ready(data, master, file, key, work.path(), &stage, now);
+    if done.is_err() {
+        let _ = clear(&stage);
+    }
+    done
+}
+
+/// Removes a folder this module makes, by its exact name.
+fn clear(folder: &Path) -> Result<()> {
+    match fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(disk(error)),
+        _ => Ok(()),
+    }
+}
+
+fn ready(data: &Path, master: &str, file: &Path, key: &str, work: &Path, stage: &Path, now: i64) -> Result<Restored> {
+    let (before, _) = unpack(file, key, work, stage)?;
+    let locked = seal::normalized(key)?;
+    // From the backup key to this server's own.
+    let under = |stored: &str| -> std::result::Result<String, String> {
+        seal_under(master, &open_under(stage, &locked, stored)?)
+    };
+    let mut folders = vec![stage.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).map_err(disk)? {
+            let path = entry.map_err(disk)?.path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let rel = path.strip_prefix(stage).ok().and_then(Path::to_str).unwrap_or_default();
+            if content::settings_file(rel)
+                && let Ok(mut value) = serde_json::from_slice::<Value>(&fs::read(&path).map_err(disk)?)
+                && content::reseal(&mut value, &under).0
+            {
+                fs::write(&path, serde_json::to_vec_pretty(&value)?).map_err(disk)?;
+            }
+        }
+    }
+    let database = stage.join(DATABASE);
+    let db = Connection::open(&database)?;
+    let triggers = content::drop_triggers(&db)?;
+    content::change_sealed(&db, Some(&under))?;
+    for trigger in triggers {
+        db.execute_batch(&trigger)?;
+    }
+    drop(db);
+
+    let gone = gone(data)?;
+    remember(data, &gone)?;
+    let config = Arc::new(Config::default());
+    // Opening it brings an older backup up to this version.
+    let store = Store::open(database.clone(), config.clone())?;
+    store.write(|db| {
+        delete_again(db, &config, &gone)?;
+        // Everybody signs in again, and no link or code that was out still works.
+        db.execute_batch(
+            "DELETE FROM sessions; DELETE FROM session_proofs; DELETE FROM join_codes; DELETE FROM device_codes; \
+             DELETE FROM sign_in_waits",
+        )?;
+        let owner = "SELECT a.address FROM accounts a JOIN server_settings s ON s.value=a.instance WHERE s.key='owner'";
+        if let Some(owner) = db.query_row(owner, [], |r| r.get::<_, String>(0)).optional()? {
+            let act = Act { kind: "restore", decision: "approved", outcome: "a backup was restored", ..Act::default() };
+            actions::append(db, &owner, &act)?;
+        }
+        Ok(())
+    })?;
+    // As after a restore on a Mac: no run goes on by itself, and no public page or web address that
+    // was stopped since is open again.
+    crate::jobs::stop_restored(&store)?;
+    store.release();
+    drop(store);
+    Connection::open(&database)?.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))?;
+
+    // The folders of those who are gone.
+    let db = Connection::open(&database)?;
+    for (account, _) in people_folders(stage) {
+        if !exists(&db, "SELECT 1 FROM accounts WHERE instance=?", [&account])? {
+            clear(&stage.join(PEOPLE).join(&account))?;
+        }
+    }
+    drop(db);
+    let counts = counted(stage)?;
+    let deleted = (before.people + before.notes + before.chats + before.files)
+        .saturating_sub(counts.people + counts.notes + counts.chats + counts.files);
+    fs::write(stage.join(READY), stamp(now)).map_err(disk)?;
+    Ok(Restored { counts, deleted })
+}
+
+/// Takes into use what [`prepare`] made ready. What was there is moved into `before-restore/`.
+/// Nothing may have the data folder open. A call that was cut off is finished by the next one.
+pub fn apply(data: &Path) -> Result<bool> {
+    let stage = data.join(NEXT);
+    let Ok(when) = fs::read_to_string(stage.join(READY)) else {
+        // One that was never finished.
+        clear(&stage)?;
+        return Ok(false);
+    };
+    valid(!when.is_empty() && when.bytes().all(|b| b.is_ascii_digit() || b == b'-'), "The prepared restore is damaged.")?;
+    let aside = data.join(BEFORE).join(&when);
+    private(&aside)?;
+    let keep = |name: &str| -> Result<()> {
+        let (now, to) = (data.join(name), aside.join(name));
+        match fs::symlink_metadata(&to).is_err() && fs::symlink_metadata(&now).is_ok() {
+            true => fs::rename(&now, &to).map_err(disk),
+            false => Ok(()),
+        }
+    };
+    if stage.join(DATABASE).exists() {
+        // The files SQLite keeps beside a database belong to the old one.
+        for name in ["-wal", "-shm"] {
+            keep(&format!("{DATABASE}{name}"))?;
+        }
+    }
+    for name in [DATABASE, COMPANY, PEOPLE, RAIN] {
+        if stage.join(name).exists() {
+            keep(name)?;
+            fs::rename(stage.join(name), data.join(name)).map_err(disk)?;
+        }
+    }
+    for (_, notes) in people_folders(data) {
+        if let Err(error) = workspace_core::state::settle_twin(&notes, true) {
+            tracing::warn!("A restored notes folder keeps the name of another: {error}");
+        }
+    }
+    // Here and not earlier: two folders of one identity cannot both be opened. The list is the one
+    // that was written down before: what the folders hold now is the backup, not the server as it was.
+    let gone = remembered(data)?;
+    for (account, notes) in people_folders(data) {
+        delete_notes_again(&notes, gone.notes.get(&account))?;
+    }
+    clear(&stage)?;
+    // Only what the last restore moved aside is kept.
+    for entry in fs::read_dir(data.join(BEFORE)).map_err(disk)?.flatten() {
+        if entry.path() != aside {
+            clear(&entry.path())?;
+        }
+    }
+    Ok(true)
+}
+
+/// To the trash, from where a note can still be taken back.
+fn delete_notes_again(folder: &Path, ids: Option<&BTreeSet<String>>) -> Result<()> {
+    let Some(ids) = ids else { return Ok(()) };
+    let failed = |why: &dyn std::fmt::Display| Error::new(500, format!("A deleted note could not be taken out: {why}"));
+    let vault = WorkspaceVault::open_or_init(folder, "Notes").map_err(|why| failed(&why))?;
+    for id in ids {
+        vault.delete_note(id).map_err(|why| failed(&why))?;
+    }
+    Ok(())
+}

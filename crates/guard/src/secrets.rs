@@ -250,9 +250,42 @@ fn open_from_file(home: &Path, vault_root: &Path, stored: &str) -> Result<String
     Err(problem.unwrap_or_else(|| "The key that locked this secret is not on this computer. Enter it again.".into()))
 }
 
+/// The key of a server, given at its start and written nowhere. Once it is set, everything is sealed
+/// with it and nothing goes to a Keychain.
+static MASTER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The shortest key a server takes.
+pub const MASTER_LETTERS: usize = 32;
+
+/// Seals with `key` from here on, for as long as this process runs. Only the first call counts.
+pub fn use_master_key(key: &str) {
+    let _ = MASTER.set(key.to_string());
+}
+
+/// The words inside `stored`, to seal them again under another key: for the backup of a server.
+/// `master` is the key of the server that sealed it.
+pub fn open_under(vault_root: &Path, master: &str, stored: &str) -> Result<String, String> {
+    if stored.starts_with("rain-lock-v1:")
+        && let Ok(secret) = decrypt_note_body(stored, master)
+    {
+        return Ok(secret);
+    }
+    // Sealed before the server had a key: its own key file, or the Keychain of a tried server.
+    let account = stored.strip_prefix("keychain:").unwrap_or_default();
+    open_stored(vault_root, account, stored)
+}
+
+/// Seals `secret` with `key` and nothing else.
+pub fn seal_under(key: &str, secret: &str) -> Result<String, String> {
+    encrypt_note_body(secret, key)
+}
+
 /// Seals a secret token before persistence. Uses macOS Keychain when available
 /// (returning `"keychain:<account>"`), or AES-256-GCM file encryption otherwise.
 pub fn seal_secret(vault_root: &Path, account: &str, secret: &str) -> Result<String, String> {
+    if let Some(key) = MASTER.get() {
+        return seal_under(key, secret);
+    }
     #[cfg(target_os = "macos")]
     {
         if keychain_on() && macos_keychain_set(account, secret).is_ok() {
@@ -306,6 +339,9 @@ fn open_stored(vault_root: &Path, field: &str, stored: &str) -> Result<String, S
         return macos_keychain_get(account);
     }
     if stored.starts_with("rain-lock-v1:") {
+        if let Some(Ok(secret)) = MASTER.get().map(|key| decrypt_note_body(stored, key)) {
+            return Ok(secret);
+        }
         return open_from_file(&workspace_core::state::base_dir(), vault_root, stored);
     }
     // Backward-compatibility read for pre-hardening plaintext tokens

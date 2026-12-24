@@ -1,0 +1,25 @@
+# Fly: run ./deploy/fly.sh from the root of the source. It names the app and the region.
+primary_region = "yyz"
+
+[env]
+  # Fly's front door writes the visitor's address here and replaces what a visitor put there.
+  MERCURY_VISITOR_HEADER = "fly-client-ip"
+
+[mounts]
+  source = "mercury_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # One copy that never sleeps, so that schedules and backups run.
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "30s"

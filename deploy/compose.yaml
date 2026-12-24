@@ -1,0 +1,45 @@
+# Mercury on a machine of your own, with Caddy in front for https.
+#   cd deploy
+#   printf 'MERCURY_DOMAIN=mercury.example.com\nMERCURY_SECRET_KEY=%s\n' "$(openssl rand -hex 32)" > .env
+#   docker compose up -d --build
+#   docker compose logs mercury      (the link that makes you the owner)
+# Keep .env: without MERCURY_SECRET_KEY the saved keys cannot be opened.
+name: mercury
+services:
+  mercury:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    # Only for the first moment, to hand /data to the ordinary user.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      MERCURY_SECRET_KEY: ${MERCURY_SECRET_KEY:?Put MERCURY_SECRET_KEY in deploy/.env}
+      MERCURY_PUBLIC_URL: https://${MERCURY_DOMAIN:?Put MERCURY_DOMAIN in deploy/.env}
+      # Caddy writes the address it saw there and drops what a visitor put there.
+      MERCURY_VISITOR_HEADER: x-forwarded-for
+      MERCURY_INSIDE: ${MERCURY_INSIDE:-}
+    volumes:
+      - data:/data
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      MERCURY_DOMAIN: ${MERCURY_DOMAIN:?Put MERCURY_DOMAIN in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+volumes:
+  data:
+  caddy_data:
+  caddy_config:

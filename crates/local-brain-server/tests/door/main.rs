@@ -1,6 +1,7 @@
 //! The door of a server over real loopback connections. All identities are synthetic.
 
 mod case;
+mod backup;
 #[path = "../../../app-directory/tests/common/mod.rs"]
 mod vendor;
 

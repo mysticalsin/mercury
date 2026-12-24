@@ -51,6 +51,17 @@ jobs:
       - name: Build release CLI binary
         run: cargo build --release --bin local-brain
 
+  image:
+    name: Server image, two people, restart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The server without speech, Hover and Mac parts
+        run: cargo test --locked -p local-brain-server --no-default-features
+      - name: Build the image, start it behind Caddy and run two people in it
+        run: python3 deploy/check.py
+
   desktop-ui:
     name: Desktop UI Typecheck, Vitest & Vite Build
     runs-on: ubuntu-latest

@@ -59,6 +59,29 @@ pub struct Contents {
     /// What has to be signed in to or chosen again, by name.
     pub sign_ins: Vec<String>,
     pub not_included: Vec<Left>,
+    /// Of a server's backup: how much is in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<super::server::Counts>,
+}
+
+/// Turns one sealed value into the form it has under another key.
+pub type Reseal<'a> = &'a dyn Fn(&str) -> std::result::Result<String, String>;
+
+/// Seals every sealed value again. Whether there was one, and whether each could be opened.
+pub fn reseal(value: &mut Value, to: Reseal) -> (bool, bool) {
+    let both = |done: (bool, bool), next: (bool, bool)| (done.0 || next.0, done.1 && next.1);
+    match value {
+        Value::String(text) if sealed(text) => match to(text) {
+            Ok(new) => {
+                *text = new;
+                (true, true)
+            }
+            Err(_) => (false, false),
+        },
+        Value::Array(items) => items.iter_mut().fold((false, true), |done, item| both(done, reseal(item, to))),
+        Value::Object(fields) => fields.values_mut().fold((false, true), |done, item| both(done, reseal(item, to))),
+        _ => (false, true),
+    }
 }
 
 fn disk(error: std::io::Error) -> Error {
@@ -94,6 +117,7 @@ impl Pack {
             folders: Vec::new(),
             sign_ins: Vec::new(),
             not_included: Vec::new(),
+            counts: None,
         };
         Self { zip: ZipWriter::new(to), contents }
     }
@@ -113,6 +137,24 @@ impl Pack {
 
     pub fn leave(&mut self, what: impl Into<String>, why: impl Into<String>) {
         self.contents.not_included.push(Left { what: what.into(), why: why.into(), lost: false });
+    }
+
+    /// [`Self::add`] for a file of any size.
+    pub fn add_file(&mut self, path: &str, file: &Path) -> Result<()> {
+        self.start(path)?;
+        let mut from = File::open(file).map_err(disk)?;
+        let (mut hash, mut size, mut part) = (Context::new(&SHA256), 0u64, vec![0u8; 1 << 16]);
+        loop {
+            let read = from.read(&mut part).map_err(disk)?;
+            if read == 0 {
+                break;
+            }
+            hash.update(&part[..read]);
+            self.zip.write_all(&part[..read]).map_err(disk)?;
+            size += read as u64;
+        }
+        self.contents.files.push(Listed { path: path.into(), size, sha256: hex(hash.finish().as_ref()) });
+        Ok(())
     }
 
     /// As [`Self::leave`], for what the person has to be told about.
@@ -264,6 +306,12 @@ pub fn sign_ins(state: &Path, notes: Option<&Path>) -> Vec<String> {
 /// whatever starts with a path in `own`. `plain` takes key-looking text out of notes, for an archive
 /// that is not sealed. `add` is given each file.
 pub fn notes(pack: &mut Pack, root: &Path, own: &[PathBuf], plain: bool) -> Result<()> {
+    folder_as(pack, root, NOTES, own, plain, None)
+}
+
+/// [`notes`] under any name in the archive. With `seal`, saved keys and sign-ins are taken along,
+/// sealed again, as the backup of a server does.
+pub fn folder_as(pack: &mut Pack, root: &Path, under: &str, own: &[PathBuf], plain: bool, seal: Option<Reseal>) -> Result<()> {
     require(root.is_dir(), 503, "The notes folder is not there right now, so nothing was saved.")?;
     let mut reader = Reader::with(Duration::from_secs(120), |path| fs::read(path));
     let mut open = vec![String::new()];
@@ -279,7 +327,9 @@ pub fn notes(pack: &mut Pack, root: &Path, own: &[PathBuf], plain: bool) -> Resu
         };
         entries.sort_by_key(|entry| entry.file_name());
         if entries.is_empty() && !folder.is_empty() {
-            pack.contents.folders.push(folder.trim_end_matches('/').to_string());
+            // In a server's archive the folder is named whole, under the folder it came from.
+            let above = if under == NOTES { "" } else { under };
+            pack.contents.folders.push(format!("{above}{}", folder.trim_end_matches('/')));
         }
         for entry in entries {
             let name = entry.file_name();
@@ -296,7 +346,8 @@ pub fn notes(pack: &mut Pack, root: &Path, own: &[PathBuf], plain: bool) -> Resu
                 pack.lose(format!("{folder}{away}"), "It was still in the cloud, not on this computer.");
                 continue;
             }
-            if holds_keys(&rel) {
+            // With `seal`, only a key file itself stays behind: it opens what lies beside it.
+            if holds_keys(&rel) && (seal.is_none() || rel.to_lowercase().ends_with(".key")) {
                 pack.leave(rel, "Keys and sign-ins are never saved.");
                 continue;
             }
@@ -311,7 +362,7 @@ pub fn notes(pack: &mut Pack, root: &Path, own: &[PathBuf], plain: bool) -> Resu
                 }
             } else {
                 match reader.read(&path) {
-                    Ok(content) => note(pack, &rel, content, plain)?,
+                    Ok(content) => note(pack, under, &rel, content, plain, seal)?,
                     Err(workspace_core::files::ReadError::Gone) => {}
                     Err(workspace_core::files::ReadError::Skipped(why)) => pack.lose(rel, why),
                 }
@@ -321,9 +372,26 @@ pub fn notes(pack: &mut Pack, root: &Path, own: &[PathBuf], plain: bool) -> Resu
     Ok(())
 }
 
-fn note(pack: &mut Pack, rel: &str, mut content: Vec<u8>, plain: bool) -> Result<()> {
+/// Whether this file of a folder is one of Mercury's own settings, which may hold sealed values.
+pub fn settings_file(path: &str) -> bool {
+    let lower = format!("/{}", path.to_lowercase());
+    (lower.contains("/.rain/") || lower.contains("/.noura/")) && lower.ends_with(".json")
+}
+
+fn note(pack: &mut Pack, under: &str, rel: &str, mut content: Vec<u8>, plain: bool, seal: Option<Reseal>) -> Result<()> {
     let lower = rel.to_lowercase();
-    if (lower.starts_with(".rain/") || lower.starts_with(".noura/")) && lower.ends_with(".json") {
+    let full = format!("{under}{rel}");
+    if let Some(seal) = seal.filter(|_| settings_file(&full)) {
+        if let Ok(mut value) = serde_json::from_slice::<Value>(&content) {
+            let (found, whole) = reseal(&mut value, seal);
+            if !whole {
+                pack.lose(&full, "A saved key or sign-in in it could not be opened. Enter it again after a restore.");
+            }
+            if found {
+                content = serde_json::to_vec_pretty(&value)?;
+            }
+        }
+    } else if (lower.starts_with(".rain/") || lower.starts_with(".noura/")) && lower.ends_with(".json") {
         if let Ok(mut value) = serde_json::from_slice::<Value>(&content)
             && unseal(&mut value)
         {
@@ -338,7 +406,7 @@ fn note(pack: &mut Pack, rel: &str, mut content: Vec<u8>, plain: bool) -> Result
         content = clean;
         pack.lose(rel, "Something in it looked like a key or password and was taken out of this copy.");
     }
-    pack.add(&format!("{NOTES}{rel}"), &content)
+    pack.add(&full, &content)
 }
 
 // ---- The database ----
@@ -347,6 +415,11 @@ fn note(pack: &mut Pack, rel: &str, mut content: Vec<u8>, plain: bool) -> Result
 /// that is not sealed, also takes out the words of runs that read a note that is locked now, and
 /// answers how many those were. A sealed copy keeps them, so that unlocking brings them back.
 pub fn database(from: &Path, to: &Path, config: &Config, plain: bool) -> Result<usize> {
+    database_as(from, to, config, plain, None)
+}
+
+/// [`database`]. With `seal`, sealed values are kept and sealed again.
+pub fn database_as(from: &Path, to: &Path, config: &Config, plain: bool, seal: Option<Reseal>) -> Result<usize> {
     let text = to.to_str().ok_or_else(|| Error::new(500, "The folder name is not plain text."))?;
     let source = Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     source.busy_timeout(Duration::from_secs(8))?;
@@ -379,8 +452,19 @@ pub fn database(from: &Path, to: &Path, config: &Config, plain: bool) -> Result<
             }
         }
     }
-    for table in tables(&db)? {
-        for column in columns(&db, &table)? {
+    change_sealed(&db, seal)?;
+    for trigger in triggers {
+        db.execute_batch(&trigger)?;
+    }
+    db.execute_batch("VACUUM")?;
+    Ok(held.len())
+}
+
+/// Every sealed value of the database: sealed again with `seal`, or else taken out. Triggers must be
+/// dropped by the caller.
+pub fn change_sealed(db: &Connection, seal: Option<Reseal>) -> Result<()> {
+    for table in tables(db)? {
+        for column in columns(db, &table)? {
             let sql = format!(
                 "SELECT DISTINCT \"{column}\" FROM \"{table}\" WHERE typeof(\"{column}\")='text' AND \
                  (\"{column}\" LIKE '%keychain:%' OR \"{column}\" LIKE '%rain-lock-v1:%')"
@@ -392,12 +476,22 @@ pub fn database(from: &Path, to: &Path, config: &Config, plain: bool) -> Result<
             for old in found {
                 let new = match serde_json::from_str::<Value>(&old) {
                     Ok(mut value) if value.is_object() || value.is_array() => {
-                        if !unseal(&mut value) {
+                        let found = match seal {
+                            Some(seal) => reseal(&mut value, seal).0,
+                            None => unseal(&mut value),
+                        };
+                        if !found {
                             continue;
                         }
                         value.to_string()
                     }
-                    _ if sealed(&old) => String::new(),
+                    _ if sealed(&old) => match seal {
+                        Some(seal) => match seal(&old) {
+                            Ok(new) => new,
+                            Err(_) => continue,
+                        },
+                        None => String::new(),
+                    },
                     _ => continue,
                 };
                 let update = format!("UPDATE \"{table}\" SET \"{column}\"=?1 WHERE \"{column}\"=?2");
@@ -405,11 +499,7 @@ pub fn database(from: &Path, to: &Path, config: &Config, plain: bool) -> Result<
             }
         }
     }
-    for trigger in triggers {
-        db.execute_batch(&trigger)?;
-    }
-    db.execute_batch("VACUUM")?;
-    Ok(held.len())
+    Ok(())
 }
 
 /// The notes folder has another path on this computer, so the runs that read it are told its new name.

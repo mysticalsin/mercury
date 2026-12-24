@@ -4,6 +4,7 @@ pub mod coding_chats;
 mod company_limits;
 mod events;
 pub(crate) mod guard;
+#[cfg(feature = "desk")]
 pub mod hover;
 pub(crate) mod meetings;
 pub(crate) mod minutes;
@@ -67,6 +68,7 @@ pub struct Inner {
     /// What the worker asks, also for a draft of a new agent.
     models: OnceLock<Arc<dyn Models>>,
     /// Control of this Mac, for this identity alone.
+    #[cfg(feature = "desk")]
     pub hover: hover::Hover,
     /// The spoken conversation, when the app around this server has a microphone and a voice.
     pub talk: Arc<talk::Talk>,
@@ -127,9 +129,11 @@ impl CrewState {
     /// has no local session and no launch token, and nothing here starts or clears any work.
     pub(crate) fn of_person(opened: &Opened, actor: String, instance: String) -> Result<Self> {
         let store = opened.store.clone();
+        #[cfg(feature = "desk")]
         let data = store.path().parent().map(PathBuf::from).unwrap_or_default();
         // Nothing ever compares with it: the door lets people in by their own sessions.
         let unused = crew_core::uid();
+        #[cfg(feature = "desk")]
         let hover = hover::Hover::new(&data.join("state"), &actor, store.clone());
         Ok(Self(Arc::new(Inner {
             chosen: Default::default(),
@@ -140,6 +144,7 @@ impl CrewState {
             contact: Contact::default(),
             providers: OnceLock::new(),
             models: OnceLock::new(),
+            #[cfg(feature = "desk")]
             hover,
             talk: Arc::default(),
             closing: CancellationToken::new(),
@@ -162,6 +167,7 @@ impl CrewState {
         crew_core::computer::guard_port(port);
         let mut config = Config { user: actor.clone(), ..config };
         let chosen = computer::apply(&db, &actor, &mut config);
+        #[cfg(feature = "desk")]
         let data = db.parent().map(PathBuf::from).unwrap_or_default();
         let Opened { store, unsaved } = open_database(db, config)?;
         let (instance, client) = store.write(|db| {
@@ -177,6 +183,7 @@ impl CrewState {
         if let Some(vault) = vault.or_else(|| store.config.vault.clone()) {
             crew_core::actions::follow(&vault, store.path(), &actor);
         }
+        #[cfg(feature = "desk")]
         let hover = hover::Hover::new(&data, &actor, store.clone());
         Ok(Self(Arc::new(Inner {
             store,
@@ -188,6 +195,7 @@ impl CrewState {
             contact: Contact::default(),
             providers: OnceLock::new(),
             models: OnceLock::new(),
+            #[cfg(feature = "desk")]
             hover,
             talk: Arc::default(),
             closing: CancellationToken::new(),
@@ -258,6 +266,7 @@ impl CrewState {
 
     /// Work that continues between requests.
     pub fn start(&self, models: Arc<dyn Models>) -> Background {
+        #[cfg(feature = "desk")]
         self.hover.connect(models.clone());
         let _ = self.models.set(models.clone());
         work_on(&self.store, models)
@@ -266,6 +275,7 @@ impl CrewState {
     /// Ends open streams and this local session.
     pub fn close(&self) {
         self.closing.cancel();
+        #[cfg(feature = "desk")]
         self.hover.shutdown();
         if let Err(error) = local_sessions::stop(&self.store, &self.client) {
             tracing::error!("closing the session: {error}");
@@ -317,6 +327,7 @@ fn workspace_routes() -> Router<CrewState> {
     let features = [
         coding_chats::routes(),
         skill_drafts::routes(),
+        #[cfg(feature = "desk")]
         hover::routes(),
         talk::routes(),
         events::routes(),

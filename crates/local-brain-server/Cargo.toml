@@ -5,6 +5,12 @@ edition.workspace = true
 license.workspace = true
 autotests = false
 
+[features]
+default = ["desk"]
+# What needs the person's own computer: speech and Hover. A server is built without it, which needs
+# no CMake and makes a smaller program.
+desk = ["dep:hover-core", "dep:voice"]
+
 [[bin]]
 name = "local-brain"
 path = "src/main.rs"
@@ -15,6 +21,7 @@ name = "all"
 [[test]]
 name = "crew"
 path = "tests/crew/main.rs"
+required-features = ["desk"]
 
 [[test]]
 name = "door"
@@ -23,6 +30,7 @@ path = "tests/door/main.rs"
 [[test]]
 name = "floor"
 path = "tests/floor.rs"
+required-features = ["desk"]
 
 [dependencies]
 agent-engine.workspace = true
@@ -37,7 +45,7 @@ crew-core.workspace = true
 directories.workspace = true
 futures.workspace = true
 guard.workspace = true
-hover-core = { path = "../hover/src-rust" }
+hover-core = { path = "../hover/src-rust", optional = true }
 mcp-server = { path = "../mcp-server" }
 orbs-runtime = { path = "../orbs-runtime" }
 percent-encoding.workspace = true
@@ -54,7 +62,7 @@ tracing = { workspace = true }
 tracing-subscriber.workspace = true
 url.workspace = true
 uuid.workspace = true
-voice.workspace = true
+voice = { workspace = true, optional = true }
 workspace-core = { path = "../workspace-core" }
 zip.workspace = true
 

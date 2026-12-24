@@ -271,6 +271,29 @@ fn copy_from(source: &Connection, path: &Path, kind: Kind) -> Result<String> {
     Ok(file)
 }
 
+/// Keeps the file as it is now under the name of a copy from before an update, without reading it.
+/// Only for a file that nothing writes to any more. Older copies beyond [`KEEP`] go.
+pub(crate) fn set_aside(path: &Path, from: &Path) -> Result<PathBuf> {
+    let to = folder(path);
+    private_folder(&to).map_err(|error| not_made(&error))?;
+    clear_cut_off(&to);
+    let target = loop {
+        let target = to.join(format!("{}-{}.sqlite", Utc::now().format(STAMP), Kind::Upgrade.name()));
+        if !target.exists() {
+            break target;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    // A volume without hard links gets a copy.
+    fs::hard_link(from, &target)
+        .or_else(|_| fs::copy(from, &target).map(drop))
+        .map_err(|error| not_made(&error))?;
+    for old in list(path).iter().filter(|c| c.kind == Kind::Upgrade.name()).skip(KEEP) {
+        let _ = fs::remove_file(to.join(&old.file));
+    }
+    Ok(target)
+}
+
 /// Everything in the database, apart from who is signed in, which changes with every start.
 fn fingerprint(path: &Path) -> rusqlite::Result<Vec<u8>> {
     let db = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
@@ -409,7 +432,7 @@ pub(crate) fn runs_stopped(path: &Path) -> Result<()> {
 }
 
 /// A connection that has the database to itself, or `None` while another one has it open.
-fn alone(path: &Path) -> Result<Option<Connection>> {
+pub(crate) fn alone(path: &Path) -> Result<Option<Connection>> {
     let until = Instant::now() + Duration::from_secs(2);
     loop {
         let db = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;

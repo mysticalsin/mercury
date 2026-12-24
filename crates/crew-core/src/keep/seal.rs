@@ -29,6 +29,11 @@ pub fn new_key() -> Result<String> {
     Ok(letters.chunks(4).map(|group| group.iter().collect::<String>()).collect::<Vec<_>>().join("-"))
 }
 
+/// The key as it is used to seal single values inside a backup.
+pub fn normalized(key: &str) -> Result<String> {
+    typed(key)
+}
+
 /// The key however it was typed in: any case, with or without the dashes.
 fn typed(key: &str) -> Result<String> {
     let mut plain = String::new();

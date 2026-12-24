@@ -49,7 +49,7 @@ pub fn unsealed(file: &Path, key: Option<&str>) -> Result<ZipArchive<File>> {
 }
 
 /// Only plain names, so that nothing is written outside the folder.
-fn inside(rel: &str) -> bool {
+pub(super) fn inside(rel: &str) -> bool {
     !rel.is_empty()
         && !rel.ends_with('/')
         && Path::new(rel).components().all(|part| matches!(part, Component::Normal(_)))
@@ -86,6 +86,7 @@ pub fn bring_back(
     empty_folder(store, notes)?;
     let mut zip = unsealed(file, key)?;
     let contents = content::check(&mut zip)?;
+    require(contents.kind != "server", 422, "This is the backup of a server. Restore it on a server.")?;
     let files: Vec<&str> = contents.files.iter().filter_map(|f| f.path.strip_prefix(NOTES)).collect();
     let folders = contents.folders.iter().map(String::as_str);
     require(files.iter().copied().chain(folders).all(inside), 422, seal::DAMAGED)?;

@@ -14,7 +14,9 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use crew_core::brain_mcp::BrainServer;
 use local_brain_server::{admin, door};
-use local_brain_server::crew::launch::{self, Mercury};
+use local_brain_server::crew::launch;
+#[cfg(feature = "desk")]
+use local_brain_server::crew::launch::Mercury;
 use mcp_server::connect::{detect_clients, install_client_config};
 use workspace_core::WorkspaceVault;
 
@@ -79,6 +81,10 @@ enum Commands {
     Server(door::Flags),
     /// Accounts of a server you run: first owner, links, people and sessions
     Admin(admin::Admin),
+    /// Backups of a server you run: make one, list them, check the newest
+    Backup(admin::Backup),
+    /// Put a backup of a server back, with the server stopped
+    Restore(admin::Restore),
 }
 
 fn current_binary_path() -> String {
@@ -88,6 +94,7 @@ fn current_binary_path() -> String {
 }
 
 /// Standard output belongs to the address line and to the stdio MCP protocol.
+#[cfg(feature = "desk")]
 fn log_to_stderr() {
     local_brain_server::diagnostics::start(std::io::stderr);
 }
@@ -95,6 +102,7 @@ fn log_to_stderr() {
 #[tokio::main]
 async fn main() -> launch::Outcome {
     let cli = Cli::parse();
+    #[cfg_attr(not(feature = "desk"), allow(unused_variables))]
     let vault = cli.vault.clone();
     let vault_dir = cli.vault.unwrap_or_else(launch::default_vault);
     let bin = current_binary_path();
@@ -110,11 +118,30 @@ async fn main() -> launch::Outcome {
         port: 47200,
         ui_dir: None,
     }) {
+        // Built for a server: there is no desk here to start Mercury at.
+        #[cfg(not(feature = "desk"))]
+        Commands::Serve { .. } | Commands::Crew(_) => {
+            eprintln!("This build of Mercury runs a server only. Use `local-brain server`.");
+            std::process::exit(2);
+        }
+        #[cfg(feature = "desk")]
         Commands::Crew(flags) => {
             log_to_stderr();
             launch::run(flags, vault).await?;
         }
         Commands::Server(flags) => door::run(flags).await?,
+        Commands::Backup(task) => {
+            if let Err(why) = admin::backup(task) {
+                eprintln!("{why}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Restore(task) => {
+            if let Err(why) = admin::restore(task) {
+                eprintln!("{why}");
+                std::process::exit(1);
+            }
+        }
         Commands::Admin(task) => {
             if let Err(why) = admin::run(task) {
                 eprintln!("{why}");
@@ -189,6 +216,7 @@ async fn main() -> launch::Outcome {
                 );
             }
         }
+        #[cfg(feature = "desk")]
         Commands::Serve { host, port, ui_dir } => {
             // This door asks for no account, so only this computer may reach it. `server` is for others.
             let here = host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|at| at.is_loopback());

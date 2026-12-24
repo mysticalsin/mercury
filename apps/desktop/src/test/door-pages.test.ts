@@ -36,7 +36,7 @@ beforeEach(() => {
     const path = url.replace("/api/", "");
     if (init?.method === "POST") {
       expect(new Headers(init.headers).get("X-Mercury")).toBe("local");
-      sent.push([path, JSON.parse(String(init.body))]);
+      sent.push([path, typeof init.body === "string" ? JSON.parse(init.body) : { file: init.body, headers: new Headers(init.headers) }]);
     }
     return (answers[path] ?? no(404, "Not here."))();
   });
@@ -146,4 +146,33 @@ it("follows the system between light and dark", async () => {
   scheme.matches = false;
   listeners.forEach((run) => run());
   expect(document.documentElement.dataset.look).toBe("Graphite");
+});
+
+it("offers a restore from a backup to the first owner of a new server, and says what came back", async () => {
+  answers["door/link"] = ok({ for: "owner" });
+  answers["door/restore"] = ok({ counts: { people: 3, notes: 12, chats: 1, files: 0 }, deleted: 1 });
+  await open(joinPage, "join", "#owner-code");
+  await screen.findByRole("heading", { name: "Set up this server" });
+  press("Restore from a backup");
+  const file = new File(["sealed"], "mercury-a.mercurybackup");
+  fireEvent.change(input("Backup file"), { target: { files: [file] } });
+  fill("Backup key", " ABCD-EFGH ");
+  // A file set by a test does not count as filled in, so the form is submitted as it is.
+  fireEvent.submit(document.querySelector("form")!);
+  await screen.findByRole("heading", { name: "Your backup is back" });
+  expect(document.body).toHaveTextContent("3 people");
+  expect(document.body).toHaveTextContent("12 notes");
+  expect(document.body).toHaveTextContent("stays deleted");
+  expect(document.body).toHaveTextContent("Public pages and web addresses for schedules do not come back.");
+  const [upload] = posted("door/restore");
+  expect(upload.file).toBe(file);
+  expect(upload.headers.get("X-Owner-Code")).toBe("owner-code");
+  expect(upload.headers.get("X-Backup-Key")).toBe("ABCD-EFGH");
+});
+
+it("offers no restore with a link for somebody else", async () => {
+  answers["door/link"] = ok({ for: "person", address: "cy@example.com", name: "Cy", workspaces: [] });
+  await open(joinPage, "join", "#s3cret");
+  await screen.findByRole("heading", { name: "Choose your password" });
+  expect(screen.queryByRole("button", { name: "Restore from a backup" })).toBeNull();
 });
