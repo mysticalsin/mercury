@@ -215,6 +215,10 @@ pub(crate) fn check_spoken(engine: &dyn Engine, model: &str, language: &str) -> 
     Ok(())
 }
 
+/// Words that turn a sentence into its opposite. The window keeps the same list.
+const NOT: [&str; 14] =
+    ["not", "no", "never", "nor", "neither", "cannot", "t", "pas", "jamais", "non", "não", "nunca", "nicht", "kein"];
+
 /// What the computer plays can reach the microphone too. That copy of a sentence is left out. A copy
 /// is heard at the same time and in the same order, so an answer that borrows the words stays.
 fn echo(line: &Line, lines: &[Line]) -> bool {
@@ -224,14 +228,18 @@ fn echo(line: &Line, lines: &[Line]) -> bool {
     if line.speaker != Speaker::You {
         return false;
     }
+    let nots = |words: &[String]| words.iter().filter(|w| NOT.contains(&w.as_str())).count();
     let mine = words(&line.span.text);
     // Two people can well say "yes" at once.
     mine.len() >= 3
         && lines.iter().any(|other| {
             let together = line.span.end.min(other.span.end).saturating_sub(line.span.start.max(other.span.start));
+            let theirs = words(&other.span.text);
+            // A recogniser may miss one word in ten of a copy. A short line has to match in every word.
             other.speaker == Speaker::Others
                 && together * 2 >= line.span.end.saturating_sub(line.span.start)
-                && in_order(&mine, &words(&other.span.text)) * 5 >= mine.len() * 4
+                && mine.len() - in_order(&mine, &theirs) <= mine.len() / 10
+                && nots(&mine) == nots(&theirs)
         })
 }
 

@@ -112,15 +112,16 @@ interface Session {
   silent: number;
   /** The last word about it from the server. */
   last?: Meeting;
-  /** What was filled in on the page has gone to the recording. */
-  told: boolean;
+  /** What of the page the recording has, as JSON. */
+  told: string;
+  telling: Promise<void>;
   poll?: ReturnType<typeof setTimeout>;
   over: boolean;
 }
 let session: Session | null = null;
 
 function open(here: boolean): Session {
-  session = { id: "", here, folder: openedFolder(), ended: false, recording: null, abort: new AbortController(), silent: 0, told: false, over: false };
+  session = { id: "", here, folder: openedFolder(), ended: false, recording: null, abort: new AbortController(), silent: 0, told: "{}", telling: Promise.resolve(), over: false };
   set({ ...IDLE, files: state.files, phase: "starting" });
   return session;
 }
@@ -160,20 +161,32 @@ function filled(folder: string) {
   };
 }
 
-/** The program writes the note, so what was filled in goes to it before it does. */
-async function tell(mine: Session) {
-  if (mine.told || !mine.here || !mine.id) return;
-  mine.told = true;
-  const details = filled(mine.folder);
-  if (Object.keys(details).length) await speech.describe(mine.id, details).catch(() => {});
+async function send(mine: Session) {
+  if (!mine.here || !mine.id) return;
+  const now = filled(mine.folder);
+  const next = JSON.stringify(now);
+  const had = mine.told;
+  if (next === had) return;
+  const emptied = Object.keys(JSON.parse(had))
+    .filter((key) => !(key in now))
+    .map((key) => [key, key === "attendees" ? [] : ""]);
+  mine.told = next;
+  // Sent again with the next look if it did not arrive.
+  await speech.describe(mine.id, { ...Object.fromEntries(emptied), ...now }).catch(() => (mine.told = had));
 }
+
+/**
+ * The program writes the note, and can do so before this window sees the end, so what is filled in goes
+ * to the recording as it changes. One request at a time, so that an older one never overtakes.
+ */
+const tell = (mine: Session) => (mine.telling = mine.telling.then(() => send(mine)));
 
 function follow(mine: Session, meeting: Meeting) {
   if (mine.over) return;
   mine.last = meeting;
   set({ drafts: meeting.drafts ?? ["", ""] });
   if (meeting.lowDisk) warn("Less than 2 GB is free on this computer. Make room, or the recording may stop.");
-  if (meeting.crashed) warn("Mercury stopped unexpectedly during this recording. It is being finished now.");
+  if (meeting.crashed) warn("Mercury closed during this recording. It is being finished now.");
   if (!mine.id) {
     mine.id = meeting.id;
     poll(mine);
@@ -194,6 +207,8 @@ function follow(mine: Session, meeting: Meeting) {
 function poll(mine: Session) {
   clearTimeout(mine.poll);
   mine.poll = setTimeout(async () => {
+    // Typed since the last look.
+    if (!mine.ended) void tell(mine);
     try {
       const had = state.lines.length;
       const answer = await speech.meeting(mine.id, had);
@@ -231,18 +246,23 @@ function sharedInOrder(a: string[], b: string[]): number {
   return row[b.length];
 }
 
+/** Words that turn a sentence into its opposite. The same list as in the note. */
+const NOT = new Set(["not", "no", "never", "nor", "neither", "cannot", "t", "pas", "jamais", "non", "não", "nunca", "nicht", "kein"]);
+const nots = (words: string[]) => words.filter((word) => NOT.has(word)).length;
+
 /** What the computer plays can reach the microphone too. That copy of a sentence is left out, as in the note. */
 function echo(line: MeetingLine, lines: MeetingLine[]): boolean {
   if (line.speaker !== "you") return false;
   const mine = wordsOf(line.text);
   return (
     mine.length >= 3 &&
-    lines.some(
-      (other) =>
-        other.speaker === "others" &&
-        2 * (Math.min(line.end, other.end) - Math.max(line.start, other.start)) >= line.end - line.start &&
-        5 * sharedInOrder(mine, wordsOf(other.text)) >= 4 * mine.length,
-    )
+    lines.some((other) => {
+      if (other.speaker !== "others") return false;
+      if (2 * (Math.min(line.end, other.end) - Math.max(line.start, other.start)) < line.end - line.start) return false;
+      const theirs = wordsOf(other.text);
+      // A recogniser may miss one word in ten of a copy. A short line has to match in every word.
+      return mine.length - sharedInOrder(mine, theirs) <= Math.floor(mine.length / 10) && nots(mine) === nots(theirs);
+    })
   );
 }
 
@@ -250,6 +270,19 @@ function echo(line: MeetingLine, lines: MeetingLine[]): boolean {
 export const inOrder = (lines: MeetingLine[]) =>
   lines.filter((line) => !echo(line, lines)).sort((a, b) => a.start - b.start || a.seq - b.seq);
 export const speaker = (line: MeetingLine) => (line.speaker === "you" ? "You" : "Others");
+
+/** Empties the fields whose words are on the note. True when something typed is not. */
+function clearForm(folder: string, note: { title: string; department?: string | null; attendees?: string[] }): boolean {
+  const typed = filled(folder);
+  const there = new Set(note.attendees?.map((name) => name.toLowerCase()));
+  const carried = {
+    title: !typed.title || typed.title === note.title,
+    department: !typed.department || typed.department === note.department,
+    attendees: !typed.attendees || typed.attendees.every((name) => there.has(name.toLowerCase())),
+  };
+  for (const [key, is] of Object.entries(carried)) if (is) keep(`meeting.${key}`, "", folder);
+  return Object.values(carried).includes(false);
+}
 
 /** Shows the note the program made of the recording. It is made with or without this window. */
 async function finish(mine: Session, meeting: Meeting) {
@@ -273,10 +306,11 @@ async function finish(mine: Session, meeting: Meeting) {
     }
     const { meeting: note } = await client.noteOfRecording(mine.id);
     if (!note) return close(mine, { problem: state.problem || "No words were heard, so no note was made.", warnings: [] });
-    if (mine.here) for (const key of ["title", "department", "attendees"]) keep(`meeting.${key}`, "", mine.folder);
+    const left = mine.here ? clearForm(mine.folder, note) : false;
     const message = `Saved “${note.title}” (${note.decisions.length} decisions, ${note.actionItems.length} actions, ${note.risks.length} risks)`;
     const silence = meeting.endedBy === "silence" ? "Recording stopped by itself after a long silence." : "";
-    const problem = meeting.error ?? (state.problem || silence);
+    const unsent = left ? "Some of what you typed is not on the note. It is still in the form." : "";
+    const problem = [meeting.error ?? (state.problem || silence), unsent].filter(Boolean).join(" ");
     close(mine, { saved: { id: note.id, message }, lines: [], warnings: [], problem });
   } catch (error) {
     // A note that belongs to another folder: nothing of it stays on this page.
@@ -304,10 +338,12 @@ export const recorder = {
       }
       const computer = computerSound();
       set({ computer: !!computer });
+      const given = filled(mine.folder);
+      mine.told = JSON.stringify(given);
       const recording = await recordMeeting(
         {
           title: "",
-          ...filled(mine.folder),
+          ...given,
           keepAudio: false,
           consent: true,
           ...(language && language !== "auto" ? { language } : {}),
@@ -406,7 +442,10 @@ async function work() {
     change(key, { status: "working" });
     try {
       const language = keptText("meeting.language", folder);
-      const model = keptText("meeting.model", folder);
+      const chosen = keptText("meeting.model", folder);
+      // The chosen model may have been deleted since.
+      const models = chosen ? await speech.models().catch(() => []) : [];
+      const model = models.find((one) => one.id === chosen && one.status === "installed")?.id;
       const words = await transcribeFile(file, {
         signal: abort.signal,
         progress: (done) => change(key, { done }),

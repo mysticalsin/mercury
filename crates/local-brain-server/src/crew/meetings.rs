@@ -8,6 +8,7 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::routing::post;
 use axum::{Json, Router};
+use guard::policy::Policy;
 use chrono::{DateTime, Local, SecondsFormat};
 use serde_json::json;
 use tokio::sync::broadcast::Receiver;
@@ -110,7 +111,8 @@ fn write(vault: &WorkspaceVault, state: &voice::State, lines: &[Line]) -> Result
     let remark = |at: u64, text: String| Said { start: Some(at as f64 / 1000.0), end: Some(at as f64 / 1000.0), speaker: None, text };
     let mut remarks: Vec<Said> = state.gaps.iter().map(|gap| remark(gap.at, gap_words(gap.why, gap.seconds))).collect();
     if state.crashed {
-        let words = "(Mercury stopped unexpectedly during this recording. It was finished at the next start.)";
+        // A quit the person chose and a crash leave the same trace.
+        let words = "(Mercury closed during this recording. It was finished at the next start.)";
         remarks.push(remark(state.recorded, words.into()));
     }
     for remark in remarks {
@@ -201,14 +203,18 @@ async fn finish(app: &AppState, id: String) {
 async fn sweep(app: &AppState) {
     let (voice, vault) = (app.voice.clone(), app.vault.clone());
     let ended = tokio::task::spawn_blocking(move || {
-        let here = vault.read().expect("vault lock").load_manifest().id;
+        let (here, may_listen) = {
+            let vault = vault.read().expect("vault lock");
+            // No request comes in here, so the rule the speech routes follow is asked for itself.
+            (vault.load_manifest().id, Policy::current(Some(vault.root())).dictation().is_ok())
+        };
         let mine = voice.meetings.list().into_iter().filter(|m| m.note.is_none() && m.folder.as_deref() == Some(&*here));
         let mut ended = Vec::new();
         for state in mine {
             match state.status {
                 Status::Done => ended.push(state.id),
                 // Cut off when Mercury ended. Once only, in case the recording is what ended it.
-                Status::Interrupted if !state.crashed && state.audio_bytes > 0 => {
+                Status::Interrupted if may_listen && !state.crashed && state.audio_bytes > 0 => {
                     if let Err(why) = voice.meetings.recover(&state.id) {
                         tracing::warn!("a recording could not be finished: {why}");
                     }

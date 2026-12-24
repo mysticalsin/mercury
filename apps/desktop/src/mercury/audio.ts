@@ -350,7 +350,7 @@ async function connect<T extends { id: string }>(
   onAnswer: (state: T) => void,
   onLost: (error: Error, path: string) => void,
   signal?: AbortSignal,
-  watch?: MicrophoneWatch & { gap(path: string, seconds: number): void },
+  watch?: MicrophoneWatch & { gap(path: string, seconds: number): Promise<unknown> },
 ): Promise<Connection<T>> {
   let path = "";
   let live = true;
@@ -370,6 +370,10 @@ async function connect<T extends { id: string }>(
     outbox.add(pcm);
   };
   let away = false;
+  /** Milliseconds without a microphone, up to `since`. */
+  let without = 0;
+  let since = 0;
+  const missing = () => Math.round((without + (muted ? 0 : Date.now() - since)) / 1000);
   // A meeting takes the next microphone. Dictation ends.
   const lost = () => (watch ? void replace() : lose(new Error("The microphone was disconnected.")));
   let microphone = await openMicrophone(deliver, lost);
@@ -379,8 +383,8 @@ async function connect<T extends { id: string }>(
     const { rate } = microphone;
     microphone.close();
     watch!.away();
-    let without = 0;
-    for (let since = Date.now(); live; since = Date.now()) {
+    without = 0;
+    for (since = Date.now(); live; since = Date.now()) {
       const next = await openMicrophone(deliver, lost, rate).catch(() => null);
       if (!live) return next?.close();
       if (next) {
@@ -392,13 +396,21 @@ async function connect<T extends { id: string }>(
         if (muted) await next.mute(true);
         const seconds = Math.round(without / 1000);
         watch!.back(seconds);
-        if (path && seconds) watch!.gap(path, seconds);
+        if (path && seconds) void watch!.gap(path, seconds);
         return;
       }
       await new Promise((resolve) => setTimeout(resolve, AGAIN_MS));
       if (!muted) without += Date.now() - since;
-      if (without >= WITHOUT_MS) return lose(new Error("There was no microphone for two minutes, so the recording ended."));
+      if (without >= WITHOUT_MS && live) {
+        // The server takes a gap only while the recording runs.
+        await report(Math.round(without / 1000));
+        return lose(new Error("There was no microphone for two minutes, so the recording ended."));
+      }
     }
+  };
+  const report = async (seconds: number) => {
+    away = false;
+    if (path && seconds) await watch!.gap(path, seconds);
   };
   const end = () => {
     live = false;
@@ -443,7 +455,10 @@ async function connect<T extends { id: string }>(
     check();
   };
   const finish = async () => {
+    const lost = away ? missing() : 0;
     await mute(true);
+    // No microphone came back, so this is the last chance to say how long there was none.
+    if (away) await report(lost);
     end();
   };
   return {
@@ -576,7 +591,7 @@ export async function recordMeeting(
     {
       away: () => microphone?.away(),
       back: (seconds) => microphone?.back(seconds),
-      gap: (path, seconds) => void call("POST", `${path}/gap`, { seconds }).catch(() => {}),
+      gap: (path, seconds) => call("POST", `${path}/gap`, { seconds }).catch(() => {}),
     },
   );
   const state = (meeting: Meeting) => {

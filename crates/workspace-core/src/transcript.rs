@@ -125,10 +125,12 @@ fn untag(text: &str) -> (Option<String>, String) {
     (who, out.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-/// The two times of `00:00:01.000 --> 00:00:04.000 align:start`.
+/// The two times of `00:00:01.000 --> 00:00:04.000 align:start`. Every tool writes parts of a
+/// second, a person who types "10:00 --> 11:00" does not.
 fn timing(line: &str) -> Option<(f64, f64)> {
     let (from, to) = line.split_once("-->")?;
-    Some((seconds(from)?, seconds(to.split_whitespace().next()?)?))
+    let time = |text: &str| text.contains(['.', ',']).then(|| seconds(text)).flatten();
+    Some((time(from)?, time(to.split_whitespace().next()?)?))
 }
 
 /// WebVTT, SRT and the older Teams text, which all give each stretch a line with two times.
@@ -141,6 +143,12 @@ fn cues(lines: &[&str]) -> Option<Vec<Said>> {
     let mut at = 0;
     while at < lines.len() {
         let Some((start, end)) = timing(lines[at]) else {
+            // Only WebVTT has other things between its cues. Elsewhere they are somebody's words,
+            // and the text is kept as it is.
+            let cue_number = number(lines[at]) && lines.get(at + 1).is_some_and(|next| timing(next).is_some());
+            if !web && !lines[at].is_empty() && !cue_number {
+                return None;
+            }
             at += 1;
             continue;
         };
@@ -171,6 +179,10 @@ fn cues(lines: &[&str]) -> Option<Vec<Said>> {
 /// `[Jane Doe] 00:00:05` as Zoom writes it, or `Jane Doe   0:05` as Teams does, above the words.
 fn heading(line: &str) -> Option<(&str, f64)> {
     let (name, time) = line.rsplit_once([' ', '\t'])?;
+    // Both tools set the time well apart from the name, or the name in brackets. "Lunch 12:00" is neither.
+    if !name.ends_with([' ', '\t', ']']) && !line[name.len()..].starts_with('\t') {
+        return None;
+    }
     let name = name.trim();
     let name = name.strip_prefix('[').and_then(|n| n.strip_suffix(']')).unwrap_or(name);
     // "Lunch at" is no name: every word of one starts with a capital, save the small ones.
@@ -184,17 +196,19 @@ fn headed(lines: &[&str]) -> Option<Vec<Said>> {
     for line in lines.iter().filter(|l| !l.is_empty()) {
         if let Some((name, at)) = heading(line) {
             out.push(Said { start: Some(at), end: Some(at), speaker: Some(name.to_string()), text: String::new() });
-        } else if let Some(said) = out.last_mut() {
+        } else if let Some(said) = out.last_mut().filter(|said| said.start.is_some()) {
             said.text = format!("{} {line}", said.text).trim().to_string();
+        } else {
+            // What stands above the first speaker stays, without a time.
+            out.push(Said { text: line.to_string(), ..Said::default() });
         }
     }
-    out.retain(|said| !said.text.is_empty());
-    // One line that happens to end in a time is not a transcript.
-    if out.len() < 2 {
+    // One line that happens to end in a time is not a transcript, and neither is a list of times.
+    if out.iter().filter(|said| said.start.is_some()).count() < 2 || out.iter().any(|said| said.text.is_empty()) {
         return None;
     }
     // The time of day, not the time into the meeting.
-    let first = out[0].start.unwrap_or_default();
+    let first = out.iter().find_map(|said| said.start).unwrap_or_default();
     if first >= 4.0 * 3600.0 {
         for said in &mut out {
             said.start = said.start.map(|at| (at - first).max(0.0));
@@ -208,20 +222,27 @@ fn headed(lines: &[&str]) -> Option<Vec<Said>> {
 fn timed_blocks(lines: &[&str]) -> Option<Read> {
     let lone = |line: &str| (line.matches(':').count() == 2 && !line.contains(' ')).then(|| seconds(line)).flatten();
     let first = lines.iter().position(|l| lone(l).is_some())?;
-    let (mut attendees, mut out, mut at) = (Vec::new(), Vec::new(), None);
-    let listed = lines[..first].iter().position(|l| l.eq_ignore_ascii_case("Attendees"));
-    if let Some(listed) = listed {
-        let names = lines[listed + 1..first].iter().flat_map(|l| l.split(','));
-        attendees.extend(names.map(str::trim).filter(|n| is_name(n)).map(String::from));
+    // Only under the heading Meet writes: a title, "Attendees", their names and "Transcript".
+    let header: Vec<&str> = lines[..first].iter().copied().filter(|l| !l.is_empty()).collect();
+    let listed = header.iter().position(|l| l.eq_ignore_ascii_case("Attendees")).filter(|at| *at <= 1)?;
+    let (last, names) = header[listed + 1..].split_last()?;
+    let names = names.iter().flat_map(|l| l.split(',')).map(str::trim).filter(|n| !n.is_empty());
+    let attendees: Vec<String> = names.map(String::from).collect();
+    if !last.eq_ignore_ascii_case("Transcript") || !attendees.iter().all(|n| is_name(n)) {
+        return None;
     }
+    let (mut out, mut at) = (Vec::new(), None);
     let mut named = 0;
     for line in lines[first..].iter().filter(|l| !l.is_empty()) {
         if let Some(time) = lone(line) {
             at = Some(time);
             continue;
         }
-        if line.starts_with("Meeting ended") || line.starts_with("Transcription ended") {
-            break;
+        // The closing line is left out. What follows it stays, without a time.
+        let ended = line.strip_prefix("Meeting ended after ").or_else(|| line.strip_prefix("Transcription ended after "));
+        if ended.and_then(|rest| rest.split_whitespace().next()).and_then(seconds).is_some() {
+            at = None;
+            continue;
         }
         let (speaker, text) = speaker_of(line);
         named += usize::from(speaker.is_some());
@@ -331,6 +352,10 @@ impl Spoken {
             let found = before.iter().position(|old| same(old) && old.speaker == speaker).or_else(|| before.iter().position(same));
             let (start, end) = found.map(|i| before.remove(i)).map_or((at as f64, at as f64), |old| (old.start, old.end));
             self.lines.push(Line { start, end, speaker, text: text.to_string() });
+        }
+        // A transcript without times names nobody line by line, so no name of before is kept.
+        if !Self::timed(transcript) {
+            self.meta.speakers.clear();
         }
     }
 

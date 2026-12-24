@@ -219,6 +219,37 @@ describe("recording", () => {
     expect(JSON.parse(sent("POST", "meetings/abc/details")[0].body as string)).toEqual({ title: "Late title", attendees: ["Alex", "Sam"] });
   });
 
+  it("gives the recording what is typed as it is typed, without waiting for the end", async () => {
+    page();
+    await record();
+    fireEvent.change(screen.getByTestId("lb-meeting-title-input"), { target: { value: "Late title" } });
+    await waitFor(() => expect(sent("POST", "meetings/abc/details")).toHaveLength(1), { timeout: 3000 });
+    fireEvent.change(screen.getByTestId("lb-meeting-title-input"), { target: { value: "" } });
+    await waitFor(() => expect(sent("POST", "meetings/abc/details")).toHaveLength(2), { timeout: 3000 });
+    expect(JSON.parse(sent("POST", "meetings/abc/details")[1].body as string)).toEqual({ title: "" });
+  });
+
+  it("keeps what was typed when the note does not carry it", async () => {
+    page();
+    await record();
+    fireEvent.change(screen.getByTestId("lb-meeting-title-input"), { target: { value: "Too late" } });
+    server.status = "done";
+    await waitFor(() => expect(snapshot().phase).toBe("idle"), { timeout: 3000 });
+    expect(keptText("meeting.title")).toBe("Too late");
+    expect(screen.getByRole("alert")).toHaveTextContent("is not on the note");
+  });
+
+  it("keeps a disagreement said at the same time as the words it denies", async () => {
+    server.lines = [
+      { seq: 0, speaker: "others", start: 0, end: 2000, text: "We will ship on Monday." },
+      { seq: 1, speaker: "you", start: 100, end: 2100, text: "We will not ship on Monday." },
+    ];
+    page();
+    await record();
+    const log = screen.getByRole("log", { name: "Live transcript" });
+    await waitFor(() => expect(within(log).getAllByRole("listitem")).toHaveLength(2), { timeout: 3000 });
+  });
+
   it("shows the sentence being said until its final words arrive", async () => {
     const real = fetch;
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
@@ -419,6 +450,15 @@ describe("files", () => {
     expect(Math.max(...sizes)).toBeLessThanOrEqual(30);
     expect(sizes[0]).toBeGreaterThan(25);
     expect(sizes[0]).toBeLessThan(26);
+  });
+
+  it("does not ask for a speech model that was deleted", async () => {
+    keep("meeting.model", "gone");
+    page();
+    await choose(file("call.wav", "audio/wav"));
+    await screen.findByText("Added to the transcript below");
+    expect(sent("POST", "transcribe")[0].query.get("model")).toBeNull();
+    keep("meeting.model", "");
   });
 
   it("shows progress and can be cancelled", async () => {

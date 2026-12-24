@@ -334,7 +334,7 @@ pub fn transcript_text(data: &[u8], limit: usize) -> Result<String> {
                 match node.name() {
                     "t" => text.push_str(node.text()),
                     "br" | "cr" => text.push('\n'),
-                    "tab" => text.push(' '),
+                    "tab" => text.push('\t'),
                     _ => {}
                 }
             }

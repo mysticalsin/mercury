@@ -141,3 +141,16 @@ fn a_sentence_heard_by_the_microphone_from_the_loudspeaker_appears_once() {
     assert_eq!(said.matches("Agreed.").count(), 2, "{said}");
     assert!(said.contains("Ask what you can do for your country.") && said.contains("On Monday we ship"), "{said}");
 }
+
+#[test]
+fn a_disagreement_said_at_the_same_time_is_no_echo() {
+    let line = |seq, speaker, start, text: &str| Line { seq, speaker, span: Span { start, end: start + 2_000, text: text.into() } };
+    for (others, mine) in [
+        ("We will ship on Monday.", "We will not ship on Monday."),
+        ("We will not ship on Monday.", "We will ship on Monday."),
+        ("We will ship on Monday.", "We will ship on Friday."),
+    ] {
+        let said = voice::transcript(&[line(0, Speaker::Others, 1_000, others), line(1, Speaker::You, 1_100, mine)]);
+        assert!(said.contains(mine) && said.contains(others), "{said}");
+    }
+}

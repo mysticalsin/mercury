@@ -124,3 +124,42 @@ fn a_meeting_from_before_opens_as_before() {
     assert_eq!((meeting.summary.as_str(), meeting.decisions.len(), meeting.transcript.as_str()), ("We met.", 1, "You: Shall we keep it?"));
     assert!(meeting.questions.is_empty() && vault.spoken("mtg_old").is_none());
 }
+
+#[test]
+fn typed_notes_with_times_in_them_are_kept_whole() {
+    for notes in [
+        "Decision: ship Friday\nReview 10:00\nCheck numbers\nLunch 12:00\nBack at it",
+        "Review 10:00\nCheck numbers\nLunch 12:00\nBack at it",
+        "Decision: ship Friday\n10:00 --> 11:00\nReview\nBack at it",
+        "Decision: ship Friday\n10:00:00\nSam: check numbers\nMeeting ended\nBack at it",
+        "Review   10:00\nLunch   12:00",
+    ] {
+        let (_dir, vault) = vault();
+        let meeting = add(&vault, "2026-12-21", notes);
+        assert_eq!(meeting.transcript, notes);
+        assert!(!meeting.attendees.iter().any(|a| a == "Review" || a == "Lunch"), "{notes}: {:?}", meeting.attendees);
+    }
+}
+
+#[test]
+fn what_stands_around_a_transcript_is_kept_without_a_time() {
+    let (_dir, vault) = vault();
+    let meeting = add(&vault, "2026-12-21", "Weekly sync\nMarc Dupont   0:01\nHello.\nSarah Cole   3:12\nHi.\n");
+    assert_eq!(meeting.transcript, "Weekly sync\n[00:01] Marc Dupont: Hello.\n[03:12] Sarah Cole: Hi.");
+    let meeting = add(&vault, "2026-12-21", &format!("{MEET}Remember the budget\n"));
+    assert!(meeting.transcript.ends_with("Remember the budget"), "{}", meeting.transcript);
+}
+
+#[test]
+fn words_taken_out_of_a_transcript_with_its_times_leave_the_file_beside_it() {
+    let (dir, vault) = vault();
+    let meeting = add(&vault, "2026-12-21", VTT);
+    let meeting = vault.meeting(&meeting.id).unwrap();
+    let edit = serde_json::json!({ "transcript": "Nothing more to say.", "version": meeting.version });
+    vault.update_meeting(&meeting.id, serde_json::from_value::<MeetingEdit>(edit).unwrap()).unwrap();
+    let beside = std::fs::read_to_string(dir.path().join(format!(".rain/meetings/{}.jsonl", meeting.id))).unwrap();
+    for gone in ["in May", "send the plan", "Sarah Cole"] {
+        assert!(!beside.contains(gone), "{gone}: {beside}");
+    }
+    assert!(beside.contains("Nothing more to say."), "{beside}");
+}

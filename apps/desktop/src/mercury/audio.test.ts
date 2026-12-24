@@ -278,6 +278,33 @@ describe("meetings", () => {
     expect(sent("meetings/abc/stop")).toHaveLength(1);
   });
 
+  it("writes down the time without a microphone when the recording ends before one is back", async () => {
+    vi.useFakeTimers();
+    const recording = await recordMeeting({}, () => {}, () => {});
+    sound();
+    await vi.advanceTimersByTimeAsync(10);
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValue(new Error("none"));
+    track.onended?.();
+    await vi.advanceTimersByTimeAsync(90_000);
+    const stopped = recording.stop();
+    await vi.advanceTimersByTimeAsync(10);
+    await stopped;
+    expect(JSON.parse(sent("meetings/abc/gap")[0].body as string)).toEqual({ seconds: 90 });
+    const paths = requests.map((r) => r.path);
+    expect(paths.indexOf("meetings/abc/gap")).toBeLessThan(paths.indexOf("meetings/abc/stop"));
+  });
+
+  it("writes down the two minutes without a microphone before it ends the recording for them", async () => {
+    vi.useFakeTimers();
+    await recordMeeting({}, () => {}, () => {});
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValue(new Error("none"));
+    track.onended?.();
+    await vi.advanceTimersByTimeAsync(125_000);
+    expect(sent("meetings/abc/gap").map((r) => JSON.parse(r.body as string))).toEqual([{ seconds: 120 }]);
+    const paths = requests.map((r) => r.path);
+    expect(paths.indexOf("meetings/abc/gap")).toBeLessThan(paths.indexOf("meetings/abc/stop"));
+  });
+
   it("ends a dictation when its microphone is unplugged", async () => {
     const lost = vi.fn();
     await dictate({}, () => {}, lost);

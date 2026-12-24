@@ -10,6 +10,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use common::{SPEECH, eventually, tone};
+use guard::policy::{Policy, set_for_test};
 use local_brain_server::{AppState, build_router};
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -134,9 +135,28 @@ async fn a_recording_cut_off_by_the_end_of_mercury_is_finished_at_the_next_start
     let server = serve(dir.path().into()).await;
     eventually("the note", || !server.notes().is_empty() && server.recordings() == 0);
     let note = server.notes().remove(0);
-    assert!(note.transcript.contains("Mercury stopped unexpectedly"), "{}", note.transcript);
+    assert!(note.transcript.contains("Mercury closed during this recording"), "{}", note.transcript);
+    assert!(!note.transcript.contains("unexpectedly"), "a quit the person chose looks the same: {}", note.transcript);
     assert!(note.transcript.contains("We ship on Monday."), "no words are lost: {}", note.transcript);
     assert_eq!(server.vault.read().unwrap().meeting_of_recording(&id).unwrap().id, note.id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_recording_is_written_out_at_the_start_when_the_organisation_has_turned_speech_off() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let server = serve(dir.path().into()).await;
+        server.record(Options::default());
+        server.voice.close();
+        eventually("the recording to be let go", || !server.voice.meetings.recording());
+    }
+    let vault = WorkspaceVault::open_or_init(dir.path().join("vault"), "Test").unwrap();
+    set_for_test(vault.root(), Policy { no_dictation: true, ..Policy::default() });
+    let server = serve(dir.path().into()).await;
+    a_moment().await;
+    assert!(server.notes().is_empty(), "{:?}", server.notes());
+    let left = server.voice.meetings.list();
+    assert_eq!((left.len(), left[0].status), (1, voice::meeting::Status::Interrupted), "it waits under Unfinished recordings");
 }
 
 #[tokio::test(flavor = "multi_thread")]

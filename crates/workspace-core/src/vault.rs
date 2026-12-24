@@ -973,7 +973,7 @@ impl WorkspaceVault {
 
     /// The caller holds the lock.
     fn put_spoken(&self, meeting: &MeetingRecord, mut spoken: Spoken) -> Result<()> {
-        let Some(rel) = transcript::file_of(&meeting.id).filter(|_| Spoken::timed(&meeting.transcript)) else { return Ok(()) };
+        let Some(rel) = transcript::file_of(&meeting.id) else { return Ok(()) };
         spoken.follow(&meeting.transcript);
         atomic_write(&self.inside(&rel)?, spoken.render().as_bytes())?;
         Ok(())
@@ -988,7 +988,7 @@ impl WorkspaceVault {
         if let Some(recording) = recording {
             if let Some(made) = self.meeting_of_recording(&recording) {
                 // A crash can have come between the note and the file beside it.
-                if self.spoken(&made.id).is_none() {
+                if self.spoken(&made.id).is_none() && Spoken::timed(&made.transcript) {
                     self.put_spoken(&made, spoken)?;
                 }
                 return Ok(made);
@@ -997,7 +997,10 @@ impl WorkspaceVault {
         }
         meeting.path = self.free_path("Meetings", &format!("{} {}", meeting.date, meeting.title), "Meeting");
         let saved = self.put_meeting(&meeting)?;
-        self.put_spoken(&saved, spoken)?;
+        // Without a single time there is nothing to keep beside the note.
+        if Spoken::timed(&saved.transcript) {
+            self.put_spoken(&saved, spoken)?;
+        }
         Ok(saved)
     }
 
