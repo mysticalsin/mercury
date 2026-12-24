@@ -21,7 +21,7 @@ mod import_routes;
 pub mod llm;
 pub mod oauth;
 mod public;
-#[cfg(test)]
+#[cfg(all(test, feature = "desk"))]
 mod policy_tests;
 pub mod reply;
 pub mod routes_gateway;
@@ -32,11 +32,13 @@ mod secret_tests;
 pub mod security;
 mod note_routes;
 mod vault_routes;
+#[cfg(feature = "desk")]
 pub mod voice_routes;
 
 pub use crew_core::proof::Identity;
 pub use guard::secrets as keychain;
 pub use crew_core::retrieval::{self, Source, Weights};
+#[cfg(feature = "desk")]
 pub use voice::recorder;
 pub use workspace_core::privacy;
 
@@ -78,6 +80,7 @@ pub struct AppState {
     company_settings: Arc<OnceLock<PathBuf>>,
     pub pending_oauth: PendingOAuthStore,
     clock: Arc<Once>,
+    #[cfg(feature = "desk")]
     pub voice: Arc<voice::Voice>,
     /// What else has to happen after a note was locked or unlocked.
     pub(crate) note_locks: Arc<OnceLock<NoteLocks>>,
@@ -104,6 +107,7 @@ impl AppState {
             company_settings: Arc::default(),
             pending_oauth: new_pending_oauth_store(),
             clock: Arc::new(Once::new()),
+            #[cfg(feature = "desk")]
             voice: voice::Voice::open(voice_routes::folder()),
             note_locks: Arc::default(),
             chosen_day: Arc::default(),
@@ -239,8 +243,11 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         let app = state.clone();
         state.clock.call_once(|| {
             drop(runtime.spawn(folder_routes::watch(app.clone())));
-            crew::meetings::connect(&app);
-            drop(runtime.spawn(crew::meetings::watch(app.clone(), app.voice.events.subscribe())));
+            #[cfg(feature = "desk")]
+            {
+                crew::meetings::connect(&app);
+                drop(runtime.spawn(crew::meetings::watch(app.clone(), app.voice.events.subscribe())));
+            }
             drop(runtime.spawn(background::run(app)));
         });
     }
@@ -257,7 +264,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
 
 /// The routes alone: no clock, and nothing yet that asks who is calling.
 pub(crate) fn api_router(state: AppState) -> Router {
-    Router::new()
+    let router = Router::new()
         .route("/api/health", get(api_health))
         .route("/api/overview", get(api_overview))
         .route("/api/vault/switch", post(api_switch_vault))
@@ -276,14 +283,16 @@ pub(crate) fn api_router(state: AppState) -> Router {
         .merge(company_link::router())
         .merge(routes_gateway::gateway_router())
         .merge(import_routes::router())
-        .layer(middleware::from_fn_with_state(state.clone(), only_with_the_vault))
-        // Speech needs no vault, so it stays outside the check above.
-        .merge(
-            voice_routes::routes()
-                .route_layer(middleware::from_fn_with_state(state.clone(), hand::speech_rules))
-                // Outermost, so that only the app is ever asked a question.
-                .route_layer(middleware::from_fn(voice_routes::only_from_the_app)),
-        )
+        .layer(middleware::from_fn_with_state(state.clone(), only_with_the_vault));
+    // Speech needs no vault, so it stays outside the check above.
+    #[cfg(feature = "desk")]
+    let router = router.merge(
+        voice_routes::routes()
+            .route_layer(middleware::from_fn_with_state(state.clone(), hand::speech_rules))
+            // Outermost, so that only the app is ever asked a question.
+            .route_layer(middleware::from_fn(voice_routes::only_from_the_app)),
+    );
+    router
         .with_state(state)
 }
 

@@ -4,7 +4,9 @@ use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use crew_core::backup::{self, Known};
-use crew_core::{Error, Result, require, valid};
+use crew_core::{Error, Result, require};
+#[cfg(feature = "desk")]
+use crew_core::valid;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -49,10 +51,14 @@ fn listing(s: &Inner) -> Result<Value> {
     let note = [restored, s.unsaved.as_ref().map(|why| why.message.clone())];
     let note: Vec<String> = note.into_iter().flatten().collect();
     let note = (!note.is_empty()).then(|| note.join(" "));
+    #[cfg_attr(not(feature = "desk"), allow(unused_mut))]
     let mut databases = vec![one("workspace", "Workspace", s.store.path(), &backup::workspace(), note)];
-    let hover = s.hover.database();
-    if hover.exists() || !backup::list(&hover).is_empty() {
-        databases.push(one("hover", "Hover memory", &hover, &super::hover::Hover::known(), None));
+    #[cfg(feature = "desk")]
+    {
+        let hover = s.hover.database();
+        if hover.exists() || !backup::list(&hover).is_empty() {
+            databases.push(one("hover", "Hover memory", &hover, &super::hover::Hover::known(), None));
+        }
     }
     Ok(json!({ "databases": databases }))
 }
@@ -84,15 +90,20 @@ async fn restore(State(state): State<CrewState>, Body(choice): Body<Choice>) -> 
                 backup::plan(s.store.path(), &backup::workspace(), file)?;
                 return Ok(Json(json!({ "restartNeeded": true })));
             }
-            valid(choice.database == "hover", "That database is not one of Mercury’s.")?;
-            let (db, known) = (s.hover.database(), super::hover::Hover::known());
-            s.hover.shutdown();
-            if backup::trouble(&db, &known)?.is_some() {
-                backup::recover(&db, &known, Some(file))?;
-            } else {
-                backup::restore(&db, &known, file)?;
+            #[cfg(feature = "desk")]
+            {
+                valid(choice.database == "hover", "That database is not one of Mercury’s.")?;
+                let (db, known) = (s.hover.database(), super::hover::Hover::known());
+                s.hover.shutdown();
+                if backup::trouble(&db, &known)?.is_some() {
+                    backup::recover(&db, &known, Some(file))?;
+                } else {
+                    backup::restore(&db, &known, file)?;
+                }
+                Ok::<_, Error>(Json(json!({ "restartNeeded": false })))
             }
-            Ok::<_, Error>(Json(json!({ "restartNeeded": false })))
+            #[cfg(not(feature = "desk"))]
+            Err(Error::new(422, "That database is not one of Mercury’s."))
         })
         .await
 }

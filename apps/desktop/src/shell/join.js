@@ -24,7 +24,9 @@ function form(link){
       <small id="rule">At least 12 characters.</small>
       <label class="check"><input type="checkbox" data-reveal> Show password</label>
       <button type="submit" class="primary">Join</button>
-    </form>`)
+    </form>`+(owner?'<p><button type="button" data-restore>Restore from a backup</button></p>':''))
+  const restore=main.querySelector('[data-restore]')
+  if(restore)restore.onclick=restoreForm
   const box=main.querySelector('form')
   box.querySelector('[data-reveal]').onchange=event=>{box.elements.password.type=event.target.checked?'text':'password'}
   send(box,async({address,name,password})=>{
@@ -32,6 +34,43 @@ function form(link){
     code=''
     enter()
   })
+}
+
+// Only on a new server, with the link for its first owner.
+function restoreForm(){
+  const main=show(`<h1>Restore from a backup</h1>
+    <p>Pick the newest backup file and paste the backup key. Everything comes back as it was then, and everybody signs in again.</p>
+    <form>${failure}
+      <label class="field">Backup file<input name="file" type="file" accept=".mercurybackup" required autofocus></label>
+      ${field('Backup key','key','required autocomplete="off" spellcheck="false"')}
+      <button type="submit" class="primary">Restore</button>
+    </form>
+    <p role="status" data-wait></p>`)
+  const box=main.querySelector('form')
+  send(box,async({key})=>{
+    const file=box.elements.file.files[0]
+    const wait=main.querySelector('[data-wait]')
+    wait.textContent='Restoring. This can take a few minutes. Keep this page open.'
+    try{restored(await upload(file,key.trim()))}
+    finally{wait.textContent=''}
+  })
+}
+async function upload(file,key){
+  let answer
+  try{answer=await fetch('/api/door/restore',{method:'POST',headers:{'X-Mercury':'local','X-Owner-Code':code,'X-Backup-Key':key},body:file})}
+  catch{throw new Error('The server cannot be reached. Check your connection and try again.')}
+  const said=await answer.json().catch(()=>({}))
+  if(!answer.ok)throw new Error(said.detail||'That did not work. Try again.')
+  return said
+}
+function restored({counts,deleted}){
+  code=''
+  const n=(number,one,many)=>`<li>${Number(number)} ${number===1?one:many}</li>`
+  show(`<h1>Your backup is back</h1>
+    <ul>${n(counts.people,'person','people')}${n(counts.notes,'note','notes')}${n(counts.chats,'chat','chats')}${n(counts.files,'file','files')}</ul>
+    ${deleted?'<p>What was deleted after this backup was made stays deleted.</p>':''}
+    <p>The server is starting again. Sign in with your own password.</p>
+    <p><a href="/sign-in">Sign in</a></p>`)
 }
 
 async function open(){

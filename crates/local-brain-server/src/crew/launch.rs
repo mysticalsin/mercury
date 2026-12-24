@@ -190,6 +190,7 @@ pub struct Mercury {
     state: Option<CrewState>,
     providers: Arc<Providers>,
     /// Speech comes with the vault.
+    #[cfg(feature = "desk")]
     voice: Option<Arc<voice::Voice>>,
     /// The open notes folder, which a switch changes.
     notes: Option<Arc<RwLock<WorkspaceVault>>>,
@@ -234,15 +235,32 @@ impl Mercury {
             let vault = vault.clone();
             move || vault.opened_registry().map(|(open, registry)| (Some(vault_id(open.root())), registry))
         });
+        #[cfg(feature = "desk")]
         let voice = Some(vault.voice.clone());
         let notes = Some(vault.vault.clone());
         let app = behind_sign_in(&state, build_router(vault, None)).merge(router(state.clone(), ui));
-        Ok(Self { app, state: Some(state), providers, voice, notes, token })
+        Ok(Self {
+            app,
+            state: Some(state),
+            providers,
+            #[cfg(feature = "desk")]
+            voice,
+            notes,
+            token,
+        })
     }
 
     fn damaged(app: Router, token: String) -> Self {
         let providers = Providers::new(|| Err("The workspace is not open.".into()));
-        Self { app, state: None, providers, voice: None, notes: None, token }
+        Self {
+            app,
+            state: None,
+            providers,
+            #[cfg(feature = "desk")]
+            voice: None,
+            notes: None,
+            token,
+        }
     }
 
     /// The open notes folder, for whoever serves this and has to follow a switch. `None` when only
@@ -260,6 +278,7 @@ impl Mercury {
     }
 
     /// Speech, so that the app can tell whether a meeting is being recorded.
+    #[cfg(feature = "desk")]
     pub fn voice(&self) -> Option<Arc<voice::Voice>> {
         self.voice.clone()
     }
@@ -280,7 +299,9 @@ impl Mercury {
 
     /// Serves until `stop` resolves, then lets the background work end.
     pub async fn serve(self, listener: TcpListener, stop: impl Future<Output = ()> + Send + 'static) -> Outcome {
-        let Self { app, state, providers, voice, .. } = self;
+        #[cfg(feature = "desk")]
+        let voice = self.voice.clone();
+        let Self { app, state, providers, .. } = self;
         let background = state.as_ref().map(|state| {
             let background = state.start(providers.clone());
             let store = state.store.clone();
@@ -292,7 +313,11 @@ impl Mercury {
         let stop = async move {
             stop.await;
             // First, because an answer still being heard would keep the server open.
-            let _ = silent.send(tokio::task::spawn_blocking(move || voice.inspect(|voice| voice.close())));
+            #[cfg(feature = "desk")]
+            let closing = tokio::task::spawn_blocking(move || voice.inspect(|voice| voice.close()));
+            #[cfg(not(feature = "desk"))]
+            let closing = tokio::task::spawn_blocking(|| ());
+            let _ = silent.send(closing);
             // Streams end here, so the server does not wait for them.
             if let Some(state) = state {
                 state.close();
@@ -337,7 +362,17 @@ pub async fn run(flags: Flags, vault: Option<PathBuf>) -> Outcome {
         super::coding_chats::look_in(state.store.path(), home);
     }
     let app = router(state.clone(), flags.ui_dir);
-    Mercury { app, state: Some(state), providers, voice: None, notes: None, token }.serve_process(listener).await
+    Mercury {
+        app,
+        state: Some(state),
+        providers,
+        #[cfg(feature = "desk")]
+        voice: None,
+        notes: None,
+        token,
+    }
+    .serve_process(listener)
+    .await
 }
 
 pub(crate) async fn stopped() {
@@ -357,7 +392,7 @@ pub(crate) async fn stopped() {
     interrupt.await;
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desk"))]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 

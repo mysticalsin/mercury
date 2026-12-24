@@ -352,6 +352,8 @@ pub static MODULES: &[&Module] = &[
     &crate::model_status::MODULE,
     &crate::company_limits::MODULE,
     &crate::public_links::MODULE,
+    // After the sign-in: its triggers watch those tables too.
+    &crate::keep::server::MODULE,
 ];
 
 pub fn all() -> impl Iterator<Item = &'static Module> {

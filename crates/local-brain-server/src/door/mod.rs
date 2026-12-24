@@ -6,11 +6,14 @@
 //! them.
 
 mod accounts;
+mod backup;
 mod checks;
 mod clock;
 mod layout;
 mod members;
 pub mod rules;
+pub(crate) mod start;
+pub(crate) use start::secret;
 mod streams;
 
 use std::collections::HashSet;
@@ -61,7 +64,7 @@ pub struct Flags {
     #[arg(long, value_name = "URL", env = "MERCURY_PUBLIC_URL")]
     pub public_url: Option<String>,
     /// Port to listen on [default: the port of the address, else 47300]
-    #[arg(long)]
+    #[arg(long, env = "PORT")]
     pub port: Option<u16>,
     /// Address to listen on. A container uses 0.0.0.0
     #[arg(long, default_value_t = IpAddr::V4(Ipv4Addr::LOCALHOST))]
@@ -102,6 +105,8 @@ pub struct Options {
     pub apps: Option<Arc<Hub>>,
     /// How often the automations in people's notes are looked at. Shorter only in tests.
     pub tick: Duration,
+    /// The server's secret key, `MERCURY_SECRET_KEY`. Backups need it.
+    pub secret: Option<String>,
 }
 
 impl Default for Options {
@@ -117,6 +122,7 @@ impl Default for Options {
             providers: None,
             apps: None,
             tick: Duration::from_secs(20),
+            secret: None,
         }
     }
 }
@@ -136,6 +142,11 @@ pub(crate) struct Inner {
     streams: Streams,
     /// Requests to the addresses that need no sign-in.
     pub(crate) public: crate::public::Counts,
+    data: PathBuf,
+    /// One restore at a time.
+    restoring: tokio::sync::Mutex<()>,
+    /// Set when the server has to be opened again, after a restore.
+    again: CancellationToken,
 }
 
 impl Inner {
@@ -206,6 +217,8 @@ impl Door {
         for folder in [company.clone(), data.join("people"), data.join("state")] {
             private_folder(&folder)?;
         }
+        // What a restore made ready takes its place before anything is opened.
+        crew_core::keep::server::apply(data)?;
         // Before anything is opened: no programs, folders, speech or addresses inside a network,
         // for as long as this process runs.
         guard::policy::server_floor();
@@ -222,8 +235,16 @@ impl Door {
         if let Some(apps) = &options.apps {
             let _ = config.apps.set(apps.clone());
         }
+        // An update makes a backup first.
+        if let Some(secret) = &options.secret
+            && crew_core::store::needs_update(&database)?
+        {
+            crew_core::keep::server::make(data, secret, (options.clock)())?;
+        }
         let opened = crew::open_database(database, config)?;
         let store = opened.store.clone();
+        // A start that fails from here on leaves the database as the older version knows it.
+        let undo = Undo(Some(store.clone()));
         // Once, before anybody is let in. Signing somebody in clears nothing.
         store.write(crew_core::company::interrupted)?;
         let providers = match &options.providers {
@@ -243,6 +264,9 @@ impl Door {
             members: Members::new(options.open_apps),
             streams: Streams::default(),
             public: Default::default(),
+            data: data.into(),
+            restoring: Default::default(),
+            again: CancellationToken::new(),
             secure: url.scheme() == "https",
             opened,
             store: store.clone(),
@@ -269,6 +293,7 @@ impl Door {
         });
         tokio::spawn(clock::run(Arc::downgrade(&inner), notes));
         tokio::spawn(async move { providers.refresh(&store.config).await });
+        undo.keep();
         Ok(Self { inner, background })
     }
 
@@ -292,6 +317,11 @@ impl Door {
         move || closing.cancel()
     }
 
+    /// Asked for after a restore: the server is to be closed and opened again.
+    pub fn again(&self) -> CancellationToken {
+        self.inner.again.clone()
+    }
+
     /// Lets the background work end.
     pub async fn close(mut self) {
         self.inner.streams.closed().cancel();
@@ -299,6 +329,25 @@ impl Door {
             && let Err(error) = tokio::task::spawn_blocking(move || background.stop()).await
         {
             tracing::error!("stopping: {error}");
+        }
+    }
+}
+
+/// Takes a database update back unless the start got to its end.
+struct Undo(Option<Arc<Store>>);
+
+impl Undo {
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Undo {
+    fn drop(&mut self) {
+        if let Some(store) = self.0.take()
+            && let Err(error) = store.take_back_update()
+        {
+            tracing::error!("{}", error.message);
         }
     }
 }
@@ -324,7 +373,7 @@ pub fn flags(arguments: impl IntoIterator<Item = OsString>) -> std::result::Resu
 }
 
 /// Takes the data folder for this process. The lock ends with the returned file.
-fn hold(data: &Path) -> Result<fs::File> {
+pub(crate) fn hold(data: &Path) -> Result<fs::File> {
     valid(data.is_dir(), "The data folder does not exist. Make it first, or check --data.")?;
     let file = OpenOptions::new().create(true).append(true).open(data.join("server.lock"));
     let file = file.map_err(|_| Error::new(500, "The data folder can’t be written to."))?;
@@ -334,8 +383,10 @@ fn hold(data: &Path) -> Result<fs::File> {
 
 /// The address given now, or else the one remembered in the data folder.
 fn public_address(data: &Path, given: Option<&str>) -> Result<String> {
-    if let Some(given) = given {
-        return server_address(given);
+    let named = given.map(str::to_string).filter(|given| !given.is_empty());
+    let named = named.or_else(|| start::host_address(|name| std::env::var(name).ok()));
+    if let Some(given) = named {
+        return server_address(&given);
     }
     let missing = "Say the server’s address with --public-url https://mercury.example.com.";
     valid(data.join("workspace.sqlite").is_file(), missing)?;
@@ -345,10 +396,17 @@ fn public_address(data: &Path, given: Option<&str>) -> Result<String> {
 
 /// Everything that can refuse a start, before a word is printed.
 async fn open(flags: &Flags) -> Result<(Door, TcpListener, fs::File)> {
-    for address in &flags.inside {
+    // A host file leaves an unused setting empty.
+    for address in flags.inside.iter().filter(|address| !address.is_empty()) {
         guard::policy::allow_inside(address).map_err(|why| Error::new(422, why))?;
     }
+    let secret = start::secret(std::env::var("MERCURY_SECRET_KEY").ok())?;
+    start::writable(&flags.data)?;
+    let data = flags.data.canonicalize().map_err(|_| Error::new(500, "The data folder can’t be read."))?;
+    start::Surroundings::here().check(&data)?;
     let lock = hold(&flags.data)?;
+    // From here on every saved key is sealed with the server's own.
+    guard::secrets::use_master_key(&secret);
     // Search indexes and logs stay in the data folder.
     workspace_core::state::use_dir(flags.data.join("state"));
     if !tracing::dispatcher::has_been_set() {
@@ -367,15 +425,38 @@ async fn open(flags: &Flags) -> Result<(Door, TcpListener, fs::File)> {
     if header.is_none() && address.starts_with("https:") {
         tracing::warn!("Set --visitor-header to the header your proxy puts the visitor's address in.");
     }
-    let options = Options { ui_dir: flags.ui_dir.clone(), visitor_header: header, ..Options::default() };
+    let secret = Some(secret);
+    let options = Options { ui_dir: flags.ui_dir.clone(), visitor_header: header, secret, ..Options::default() };
     let door = Door::start(&flags.data, &address, port, options)?;
     Ok((door, listener, lock))
 }
 
 /// `local-brain server`. Prints one line with the address and, while there is no owner, the link that
 /// makes one. A refusal is printed as one line too and ends the program with status 2.
-pub async fn run(flags: Flags) -> Outcome {
-    let opened = open(&flags).await.and_then(|(door, listener, lock)| {
+pub async fn run(mut flags: Flags) -> Outcome {
+    let parent = CancellationToken::new();
+    if flags.with_parent {
+        let gone = parent.clone();
+        std::thread::spawn(move || {
+            let mut input = std::io::stdin().lock();
+            let mut read = [0; 256];
+            while matches!(input.read(&mut read), Ok(1..)) {}
+            gone.cancel();
+        });
+    }
+    // Once more for every restore from the first page.
+    while let Some(port) = serve(&flags, &parent).await? {
+        flags.port = Some(port);
+    }
+    Ok(())
+}
+
+/// Opens the data folder and serves it until the server is stopped. A port: open it again there.
+async fn serve(
+    flags: &Flags,
+    parent: &CancellationToken,
+) -> std::result::Result<Option<u16>, Box<dyn std::error::Error + Send + Sync>> {
+    let opened = open(flags).await.and_then(|(door, listener, lock)| {
         let link = door.owner_link()?;
         Ok((door, listener, lock, link))
     });
@@ -387,28 +468,21 @@ pub async fn run(flags: Flags) -> Outcome {
         }
     };
     let address = door.inner.address.clone();
+    let port = listener.local_addr()?.port();
     println!("{}", json!({"address": address, "link": link}));
     // On a real server the log is the only place where whoever runs it can read the link.
     if let Some(link) = link.filter(|_| door.inner.secure) {
         tracing::info!("Open this link within one hour to become the owner of this server: {link}");
     }
-    let (app, hang_up) = (door.router(), door.hang_up());
-    let parent = CancellationToken::new();
-    if flags.with_parent {
-        let gone = parent.clone();
-        std::thread::spawn(move || {
-            let mut input = std::io::stdin().lock();
-            let mut read = [0; 256];
-            while matches!(input.read(&mut read), Ok(1..)) {}
-            gone.cancel();
-        });
-    }
+    let (app, hang_up, again) = (door.router(), door.hang_up(), door.again());
+    let (gone, asked) = (parent.clone(), again.clone());
     let stop = async move {
-        tokio::select! { () = launch::stopped() => {}, () = parent.cancelled() => {} }
+        tokio::select! { () = launch::stopped() => {}, () = gone.cancelled() => {}, () = asked.cancelled() => {} }
         hang_up();
     };
     let app = app.into_make_service_with_connect_info::<SocketAddr>();
     let served = axum::serve(listener, app).with_graceful_shutdown(stop).await;
     door.close().await;
-    Ok(served?)
+    served?;
+    Ok((again.is_cancelled() && !parent.is_cancelled()).then_some(port))
 }

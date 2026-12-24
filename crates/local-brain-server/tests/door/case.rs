@@ -82,6 +82,8 @@ pub struct Start {
     pub apps: Option<Arc<Hub>>,
     /// The company's models. Without them there are none.
     pub providers: Option<Arc<Providers>>,
+    /// The server's secret key. Only with one does it make backups.
+    pub secret: Option<&'static str>,
 }
 
 impl Case {
@@ -133,6 +135,7 @@ impl Case {
             providers: start.providers.or_else(|| Some(Providers::new(|| Err("No models in this test.".into())))),
             apps: start.apps.clone(),
             tick: Duration::from_millis(200),
+            secret: start.secret.map(str::to_string),
             ..Options::default()
         };
         options.open_apps = start.open_apps.unwrap_or(options.open_apps);

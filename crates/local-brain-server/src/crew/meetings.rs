@@ -2,20 +2,31 @@
 //! is made when the recording ends, with no window open, and at start for recordings that have none.
 //! The recording goes only after its note is stored.
 
+#[cfg(feature = "desk")]
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::DefaultBodyLimit;
+#[cfg(feature = "desk")]
+use axum::extract::{Path, State};
 use axum::routing::post;
 use axum::{Json, Router};
+#[cfg(feature = "desk")]
 use guard::policy::Policy;
+#[cfg(feature = "desk")]
 use chrono::{DateTime, Local, SecondsFormat};
 use serde_json::json;
+#[cfg(feature = "desk")]
 use tokio::sync::broadcast::Receiver;
+#[cfg(feature = "desk")]
 use tokio::sync::broadcast::error::RecvError;
+#[cfg(feature = "desk")]
 use voice::meeting::Status;
+#[cfg(feature = "desk")]
 use voice::{Event, Line, Silenced, Speaker, Voice};
+#[cfg(feature = "desk")]
 use workspace_core::transcript::{self, Meta, Said, Spoken};
+#[cfg(feature = "desk")]
 use workspace_core::{CreateMeetingInput, MeetingRecord, WorkspaceVault};
 
 use crate::AppState;
@@ -26,12 +37,15 @@ const DOCUMENT: usize = 15 * 1024 * 1024;
 const WORDS: usize = 2_000_000;
 
 pub(crate) fn router() -> Router<AppState> {
-    Router::new()
-        .route("/api/meetings/from-recording/{id}", post(from_recording))
+    let router = Router::new();
+    #[cfg(feature = "desk")]
+    let router = router.route("/api/meetings/from-recording/{id}", post(from_recording));
+    router
         .route("/api/meetings/words", post(words).layer(DefaultBodyLimit::max(DOCUMENT)))
         .merge(super::minutes::router())
 }
 
+#[cfg(feature = "desk")]
 /// The note of a recording, made now if the program has not made it yet. Null when nothing was said.
 async fn from_recording(State(app): State<AppState>, Path(id): Path<String>) -> Answer {
     let (meeting, new) = make(&app, id, true).await?;
@@ -51,11 +65,13 @@ async fn words(data: Bytes) -> Answer {
     Ok(Json(json!({ "text": text })))
 }
 
+#[cfg(feature = "desk")]
 async fn make(app: &AppState, id: String, asked: bool) -> Result<(Option<MeetingRecord>, bool), Fault> {
     let voice = app.voice.clone();
     app.work(move |vault| note_of(vault, &voice, &id, asked)).await
 }
 
+#[cfg(feature = "desk")]
 /// Returns the note and whether it is new. `asked` is a person's press: only then does a
 /// recording of an earlier version, which names no folder, go into the open one.
 fn note_of(vault: &WorkspaceVault, voice: &Voice, id: &str, asked: bool) -> Result<(Option<MeetingRecord>, bool), Fault> {
@@ -98,6 +114,7 @@ fn note_of(vault: &WorkspaceVault, voice: &Voice, id: &str, asked: bool) -> Resu
     Ok((note, new))
 }
 
+#[cfg(feature = "desk")]
 fn write(vault: &WorkspaceVault, state: &voice::State, lines: &[Line]) -> Result<MeetingRecord, Fault> {
     let at = |millis: u64| DateTime::from_timestamp_millis(millis as i64).unwrap_or_default();
     let started = at(state.started).with_timezone(&Local);
@@ -149,6 +166,7 @@ fn write(vault: &WorkspaceVault, state: &voice::State, lines: &[Line]) -> Result
     Ok(vault.create_recorded_meeting(input, spoken)?)
 }
 
+#[cfg(feature = "desk")]
 fn gap_words(why: Silenced, seconds: u64) -> String {
     let long = match seconds {
         ..120 => format!("{seconds} seconds"),
@@ -160,15 +178,18 @@ fn gap_words(why: Silenced, seconds: u64) -> String {
     }
 }
 
+#[cfg(feature = "desk")]
 fn conflict(why: &str) -> Fault {
     Fault::new(axum::http::StatusCode::CONFLICT, why)
 }
 
+#[cfg(feature = "desk")]
 fn fault(error: voice::Error) -> Fault {
     let status = axum::http::StatusCode::from_u16(error.status()).unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
     Fault::new(status, error.to_string())
 }
 
+#[cfg(feature = "desk")]
 /// Tells the recorder which folder is open and how much room the disk has.
 pub(crate) fn connect(app: &AppState) {
     let vault = app.vault.clone();
@@ -185,6 +206,7 @@ pub(crate) fn connect(app: &AppState) {
     }));
 }
 
+#[cfg(feature = "desk")]
 /// Makes the note of every recording that ends, and at the start of those that have none.
 /// `ended` is taken before this runs, so that no recording can end unheard.
 pub(crate) async fn watch(app: AppState, mut ended: Receiver<Event>) {
@@ -199,6 +221,7 @@ pub(crate) async fn watch(app: AppState, mut ended: Receiver<Event>) {
     }
 }
 
+#[cfg(feature = "desk")]
 async fn finish(app: &AppState, id: String) {
     match make(app, id, false).await {
         Ok((Some(meeting), true)) => {
@@ -211,6 +234,7 @@ async fn finish(app: &AppState, id: String) {
     }
 }
 
+#[cfg(feature = "desk")]
 /// Right after a meeting a model on this computer writes the minutes, for the person to look over.
 /// Words go to another computer only on their press.
 fn write_up(app: AppState, id: String) {
@@ -221,6 +245,7 @@ fn write_up(app: AppState, id: String) {
     });
 }
 
+#[cfg(feature = "desk")]
 async fn sweep(app: &AppState) {
     let (voice, vault) = (app.voice.clone(), app.vault.clone());
     let ended = tokio::task::spawn_blocking(move || {

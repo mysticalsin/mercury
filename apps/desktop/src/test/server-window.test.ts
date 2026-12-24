@@ -243,6 +243,31 @@ it("gives the owner the people of the server, to switch off and on, sign out and
   await waitFor(() => expect(modal()).toHaveTextContent("Send this link to cy@example.com"));
 });
 
+const counts = { people: 3, notes: 12, chats: 4, files: 1 };
+const newest = { name: "mercury-a.mercurybackup", size: 2_500_000, made: 1_800_000_000_000, sha256: "0", counts };
+const overview = (more: object) => ({
+  version: "1", address: "https://mercury.example.com", free: 5e9, people: 3,
+  backup: { newest, checked: { name: newest.name, at: newest.made, ok: true, counts, problem: "" }, problem: "",
+    keyShown: false, backups: [], ...more },
+});
+
+it("shows the owner the last backup, its size and its last check, and the backup key once", async () => {
+  answers["admin/status"] = overview({});
+  await go("settings/profile");
+  await go("settings/server");
+  await waitFor(() => expect(sectionText()).toContain("3 people, 12 notes, 4 chats, 1 file"));
+  expect(sectionText()).toContain("2.5 MB");
+  expect(sectionText()).toContain("restored and counted");
+  answers["admin/backup"] = overview({ problem: "There is not enough free room on the disk for a backup." });
+  press("Back up now");
+  await waitFor(() => expect(sectionText()).toContain("not enough free room"));
+  expect(posted("admin/backup")).toEqual([{}]);
+  answers["admin/backup/key"] = { key: "ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789" };
+  press("Show the key once");
+  await waitFor(() => expect(modal()).toHaveTextContent("ABCD-EFGH-JKMN-PQRS"));
+  expect(posted("admin/backup/key")).toEqual([{ again: false }]);
+});
+
 it("says on the removal card that the person's own notes folder stays on the server", async () => {
   const none = { count: 0, names: [] };
   const keys = ["rooms", "agents", "pages", "schedules", "files", "other", "theirs"];

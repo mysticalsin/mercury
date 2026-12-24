@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::{Args, Subcommand};
+use crew_core::keep::server;
 use crew_core::sign_in::{Accounts, link_address, server_address};
+use crate::door;
 use crew_core::{Config, Error, Result, Store, now, require, valid};
 
 #[derive(Args, Debug)]
@@ -135,6 +137,111 @@ fn answer(task: Task) -> Result<String> {
             }
         }
     })
+}
+
+// ---- Backups ----
+
+#[derive(Args, Debug)]
+pub struct Backup {
+    #[command(subcommand)]
+    task: BackupTask,
+}
+
+#[derive(Subcommand, Debug)]
+enum BackupTask {
+    /// Make a backup now. The server may be running
+    Now(Data),
+    /// List the backups in the data folder
+    List(Data),
+    /// Restore the newest backup into an empty folder, open it and count
+    Verify(Data),
+}
+
+#[derive(Args, Debug)]
+pub struct Restore {
+    /// The backup file
+    file: PathBuf,
+    /// The server's data folder
+    #[arg(long, value_name = "DIR")]
+    data: PathBuf,
+}
+
+fn secret() -> Result<String> {
+    door::secret(std::env::var("MERCURY_SECRET_KEY").ok())
+}
+
+fn count_line(counts: &server::Counts) -> String {
+    format!(
+        "People: {}, notes: {}, chats: {}, files: {}",
+        counts.people, counts.notes, counts.chats, counts.files
+    )
+}
+
+fn day(at: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(at).unwrap_or_default().format("%Y-%m-%d %H:%M UTC").to_string()
+}
+
+fn backed_up(task: BackupTask) -> Result<String> {
+    Ok(match task {
+        BackupTask::Now(data) => {
+            let made = server::make(&data.data, &secret()?, now())?;
+            format!("Made backups/{} ({} bytes). {}", made.name, made.size, count_line(&made.counts))
+        }
+        BackupTask::List(data) => {
+            valid(data.data.is_dir(), "The data folder does not exist. Check --data.")?;
+            let status = server::status(&data.data)?;
+            let listed = status["backups"].as_array().cloned().unwrap_or_default();
+            let lines: Vec<_> = listed
+                .iter()
+                .map(|b| {
+                    let made = day(b["made"].as_i64().unwrap_or(0));
+                    format!("{made}\t{} bytes\t{}", b["size"], b["name"].as_str().unwrap_or(""))
+                })
+                .collect();
+            if lines.is_empty() { "There is no backup yet.".into() } else { lines.join("\n") }
+        }
+        BackupTask::Verify(data) => {
+            let counts = server::verify(&data.data, &secret()?, None, now())?;
+            format!("The newest backup was restored into an empty folder and opened. {}", count_line(&counts))
+        }
+    })
+}
+
+/// The backup key is typed, or comes from `MERCURY_BACKUP_KEY`: never from the command line, which
+/// others on the machine can read.
+fn backup_key() -> Result<String> {
+    if let Ok(key) = std::env::var("MERCURY_BACKUP_KEY") {
+        return Ok(key);
+    }
+    eprintln!("Type the backup key and press Return:");
+    let mut key = String::new();
+    std::io::stdin().read_line(&mut key).map_err(|_| Error::new(422, "The backup key could not be read."))?;
+    Ok(key)
+}
+
+fn put_back(restore: Restore) -> Result<String> {
+    let secret = secret()?;
+    // Refused while a server has the folder.
+    let _held = door::hold(&restore.data)?;
+    workspace_core::state::use_dir(restore.data.join("state"));
+    let restored = server::prepare(&restore.data, &secret, &restore.file, &backup_key()?, now())?;
+    server::apply(&restore.data)?;
+    Ok(format!(
+        "Restored. {}. Left out because it was deleted since: {}.\nEverybody signs in again. What was there \
+         before is in before-restore/.",
+        count_line(&restored.counts),
+        restored.deleted
+    ))
+}
+
+pub fn backup(backup: Backup) -> std::result::Result<(), String> {
+    println!("{}", backed_up(backup.task).map_err(|error| error.message)?);
+    Ok(())
+}
+
+pub fn restore(restore: Restore) -> std::result::Result<(), String> {
+    println!("{}", put_back(restore).map_err(|error| error.message)?);
+    Ok(())
 }
 
 pub fn run(admin: Admin) -> std::result::Result<(), String> {

@@ -107,6 +107,7 @@ async fn remove_account(State(state): State<CrewState>, Body(request): Body<Conf
             let removed = account_removal::remove(db, &s.store.config, &s.actor, &request)?;
             // Noted before the commit, so that a quit can't leave copies of what is being deleted.
             backup::forget_later(s.store.path(), &s.instance)?;
+            #[cfg(feature = "desk")]
             s.hover.erase()?;
             // The folders and tool addresses chosen for agents are kept by address too.
             computer::forget(s.store.path(), &s.actor)?;

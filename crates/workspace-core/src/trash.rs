@@ -15,6 +15,8 @@ use crate::lock::sha;
 use crate::vault::{WorkspaceVault, new_id, now, taken};
 
 const TRASH: &str = ".rain/trash";
+/// The ids of notes that were deleted for good.
+const PURGED: &str = ".rain/purged";
 
 type Result<T> = std::result::Result<T, FormatError>;
 
@@ -175,6 +177,13 @@ impl WorkspaceVault {
             bound: None,
             problem: None,
         }
+    }
+
+    /// The ids of the notes that are deleted: in the trash, or removed from it for good.
+    pub fn deleted_notes(&self) -> Vec<String> {
+        let purged = fs::read_to_string(self.root().join(PURGED)).unwrap_or_default();
+        let trashed = self.list_trash().into_iter().filter(|item| item.kind == "note").filter_map(|item| item.note);
+        purged.lines().map(str::to_string).chain(trashed).collect()
     }
 
     pub fn delete_note(&self, id: &str) -> Result<bool> {
@@ -522,6 +531,14 @@ impl WorkspaceVault {
             return Err(FormatError::Unavailable("This item is still in the cloud, not on this computer, so it was not deleted.".into()));
         }
         fs::remove_dir_all(self.root().join(TRASH).join(&item.id))?;
+        if let Some(note) = &item.note {
+            // Kept, so that putting back an older backup does not bring the note back.
+            let list = self.root().join(PURGED);
+            let mut lines = fs::read_to_string(&list).unwrap_or_default();
+            lines.push_str(note);
+            lines.push('\n');
+            atomic_write(&list, lines.as_bytes())?;
+        }
         // Its older versions go too, unless the note is also somewhere else.
         if let Some(note) = item.note
             && self.note(&note).is_err()

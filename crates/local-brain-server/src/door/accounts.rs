@@ -41,7 +41,7 @@ pub(super) fn routes() -> Router<Arc<Inner>> {
         .route("/api/door/people/sign-out", post(sign_out_all))
 }
 
-fn said(error: Error) -> Response {
+pub(super) fn said(error: Error) -> Response {
     refused(error.status, &error.message)
 }
 
@@ -63,7 +63,7 @@ async fn anyone<T: DeserializeOwned>(request: Request) -> std::result::Result<(T
 }
 
 /// A request of somebody who is signed in, with their token.
-async fn member<T: DeserializeOwned>(
+pub(super) async fn member<T: DeserializeOwned>(
     door: &Arc<Inner>,
     request: Request,
 ) -> std::result::Result<(Session, String, T, HeaderMap, Option<SocketAddr>), Response> {
@@ -73,7 +73,7 @@ async fn member<T: DeserializeOwned>(
 }
 
 /// The same, for a step that needs a sign-in of the last ten minutes.
-async fn fresh<T: DeserializeOwned>(
+pub(super) async fn fresh<T: DeserializeOwned>(
     door: &Arc<Inner>,
     request: Request,
     reason: &str,
@@ -85,7 +85,7 @@ async fn fresh<T: DeserializeOwned>(
     Ok((session, token, value))
 }
 
-fn owner(session: &Session) -> std::result::Result<(), Response> {
+pub(super) fn owner(session: &Session) -> std::result::Result<(), Response> {
     match session.person.owner {
         true => Ok(()),
         false => Err(refused(403, "Only the owner of this server can do this.")),
