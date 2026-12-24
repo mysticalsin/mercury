@@ -95,6 +95,24 @@ fn a_mail_in_a_screen_waits_on_the_mail_card_and_is_never_sent_by_the_screen() {
 }
 
 #[test]
+fn the_run_that_only_lists_items_puts_no_mail_card() {
+    let c = crew();
+    let done = ask(&c, "Draft the renewal note for Zed", vec![]);
+    let mail = json!([{"type": "mail", "to": ["ana@example.invalid"], "subject": "Friday", "text": "Does Friday work?"}]);
+    let mut replies = c.script.replies.lock().unwrap();
+    replies.clear();
+    replies.push_back(call("show_screen", json!({"title": "Found", "blocks": mail})));
+    replies.push_back(call("list_items", json!({"items": [{"title": "Acme"}]})));
+    replies.push_back(Reply::Text("Found one."));
+    drop(replies);
+    let job = c.entry(c.act("every.begin", json!({"job": done.id, "what": "renewal"})));
+    let job = c.settle(&job);
+    assert_eq!(job.items("batch").len(), 1, "{}", told(&c));
+    assert!(!job.has("screen"), "{}", told(&c));
+    assert!(c.items("job").iter().all(|j| j.get("proposal")["tool"] != "email"), "{}", told(&c));
+}
+
+#[test]
 fn a_screen_is_kept_on_the_canvas_only_by_its_own_person() {
     let c = crew();
     c.join();

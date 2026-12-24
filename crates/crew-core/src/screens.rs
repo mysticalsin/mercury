@@ -171,8 +171,15 @@ fn walk(value: &Value, depth: usize, most: usize) -> Result<()> {
         Value::String(text) => {
             valid(text.chars().count() <= most, "A text in the screen is too long.")?;
             let lower = text.to_lowercase();
-            let address = ["://", "www.", "javascript:", "data:", "vbscript:", "file:"];
-            valid(!address.iter().any(|mark| lower.contains(mark)), "A screen holds no addresses or code.")?;
+            let address = ["://", "www.", "javascript:", "vbscript:"].iter().any(|mark| lower.contains(mark));
+            // "Profile: Acme" and "Data: Q3" are words. An address starts a word and runs on.
+            let scheme = ["data:", "file:"].iter().any(|mark| {
+                lower.match_indices(mark).any(|(at, _)| {
+                    !lower[..at].ends_with(char::is_alphanumeric)
+                        && lower[at + mark.len()..].starts_with(|c: char| !c.is_whitespace())
+                })
+            });
+            valid(!address && !scheme, "A screen holds no addresses or code.")?;
             let hidden = |c: char| {
                 c.is_control() && !matches!(c, '\n' | '\t') || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
             };
@@ -330,7 +337,9 @@ async fn show(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
         let mut said = "The screen is shown.".to_string();
         for block in &mut screen.blocks {
             if let Block::Mail { to, cc, subject, text, card } = block {
-                let may = scope.agent.contains("tools", "Drafts") && job.text("permission") != "Read only";
+                // The run that only lists what there is changes nothing.
+                let reads = job.text("permission") == "Read only" || job.has("batchFind");
+                let may = scope.agent.contains("tools", "Drafts") && !reads;
                 valid(may, "You may not write mail. Leave the mail block out.")?;
                 let letter = json!({"to": to, "cc": cc, "subject": subject, "text": text});
                 *card = mail::card(ctx, job, &scope.agent.id, &letter)?.id;
@@ -405,6 +414,16 @@ mod tests {
         }
         assert!(refused(json!({"title": "T", "blocks": [{"type": "list",
             "items": vec![json!({"text": "y".repeat(500)}); 50]}]})).contains("too large"));
+    }
+
+    #[test]
+    fn ordinary_words_are_not_taken_for_addresses() {
+        for text in ["Customer profile: Acme", "Metadata: 3 fields", "Data: Q3", "The file: see below"] {
+            checked(&one(json!({"type": "list", "items": [{"text": text}]})), 0).map(drop).expect(text);
+        }
+        for text in ["file:/etc/hosts", "(data:text/plain,x)", "see FILE:notes"] {
+            refused(one(json!({"type": "list", "items": [{"text": text}]})));
+        }
     }
 
     #[test]

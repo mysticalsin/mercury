@@ -6,7 +6,7 @@ use crate::vendor;
 
 use std::time::{Duration, Instant};
 
-use agent_engine::{Block, Stop, Turn, Usage};
+use agent_engine::{Block, EngineError, Stop, Turn, Usage};
 use app_directory::Settings;
 use app_directory::http::Limits;
 use crew_core::apps::Hub;
@@ -402,6 +402,56 @@ fn a_colleague_who_decides_asks_their_own_agents() {
     assert_eq!(runs.iter().map(|run| run.owner.as_str()).collect::<Vec<_>>(), [OTHER]);
     assert_eq!(s.weigh(OTHER, &asked)["suggestion"], "Mercury would say yes.");
     assert_eq!(s.weigh(OWNER, &asked)["views"], json!([]), "what Ana was told is hers");
+}
+
+#[test]
+fn a_locked_note_takes_the_words_off_the_decision_card() {
+    let s = shop();
+    s.rule(refunds_are_anas());
+    s.c.hire("Writer", json!({"model": FIXTURE}));
+    let call = Block::ToolUse {
+        id: crew_core::uid(),
+        name: "acme_desk__create_refund".into(),
+        input: json!({"amount": 900, "currency": "eur"}),
+    };
+    let words = Block::Text { text: "The note says the vault code is 4711.".into() };
+    let turn = Turn { blocks: vec![words, call], stop: Stop::ToolUse, usage: Usage::default() };
+    s.c.script.replies.lock().unwrap().clear();
+    s.c.script.replies.lock().unwrap().push_back(Reply::Turn(turn));
+    let asked = s.c.settle(&s.c.send("Please do it"));
+    s.c.act("decision.ask", json!({"id": asked.id, "version": asked.version})).unwrap();
+    s.answer_views(&["FOR: the code 4711 fits.", "FOR: fine."]);
+    assert!(s.weigh(OWNER, &asked).to_string().contains("4711"));
+
+    // As the run is stored once a note it read is locked, before the sweep has ended it.
+    s.c.sql("UPDATE entries SET data=json_set(data,'$.locked',json('true')) WHERE id=?", [&asked.id]);
+    let card = s.weigh(OWNER, &asked);
+    assert!(!card.to_string().contains("4711"), "{card}");
+    assert_eq!((&card["words"], &card["views"], &card["ask"]), (&json!(""), &json!([]), &json!([])));
+}
+
+#[test]
+fn a_view_that_failed_is_asked_for_from_the_card_and_never_by_a_retry() {
+    let s = shop();
+    s.rule(refunds_are_anas());
+    s.c.hire("Writer", json!({"model": FIXTURE}));
+    let asked = s.refund(900);
+    let data = json!({"id": asked.id, "version": asked.version});
+    s.c.act("decision.ask", data.clone()).unwrap();
+    s.c.script.replies.lock().unwrap().clear();
+    let fail = || EngineError::Provider { provider: "Ollama".into(), message: "down".into(), retryable: false };
+    let runs: Vec<Entry> = s.c.items_of_everyone("job").into_iter().filter(|j| j.has("opinionOn")).collect();
+    for run in &runs {
+        s.c.script.replies.lock().unwrap().push_back(Reply::Fail(fail()));
+        assert_eq!(s.c.settle(run).text("status"), "failed");
+    }
+    let refused = s.c.act("job.retry", json!({"id": runs[0].id})).unwrap_err();
+    assert_eq!(refused.message, "This was a view on a decision. Ask again from its card.");
+    assert!(!s.weigh(OWNER, &asked)["ask"].as_array().unwrap().is_empty());
+    s.c.act("decision.ask", data).unwrap();
+    let card = s.weigh(OWNER, &asked);
+    assert_eq!(card["views"], json!([]), "the failed ones are gone: {card}");
+    assert_eq!(card["waiting"].as_array().unwrap().len(), runs.len());
 }
 
 #[test]

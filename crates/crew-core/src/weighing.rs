@@ -8,6 +8,7 @@ use agent_engine::{Block, Role, Transcript};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::agent_tools::Locks;
 use crate::entry::clip;
 use crate::jobs::{self, LOCAL, Send, Submit, submit};
 use crate::module::{Action, Module};
@@ -62,11 +63,21 @@ fn opinions(ctx: &Ctx, job: &Entry) -> Result<Vec<Entry>> {
     )
 }
 
-/// `for`, `against` or `unclear`, and the words after it.
+/// A view that was asked for and never came.
+fn failed(run: &Entry) -> bool {
+    !jobs::is_active(run) && run.text("status") != "completed"
+}
+
+/// `for`, `against` or `unclear`, and the words after it. "For now I would not" is a sentence, not a
+/// yes: the first word counts in capitals, or when it stands by itself.
 fn stance(reply: &str) -> (&'static str, &str) {
     let reply = reply.trim().trim_start_matches(['*', '#', ' ']);
     let end = reply.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(reply.len());
     let (first, rest) = reply.split_at(end);
+    let alone = rest.is_empty() || rest.starts_with([':', '.', ',', ';', '!', '*', '\n', '\r']) || rest.starts_with(" -");
+    if !alone && first != first.to_ascii_uppercase() {
+        return ("unclear", reply);
+    }
     let rest = rest.trim_start_matches(['*', ':', '.', ',', '-', ' ', '\n']);
     match first.to_ascii_uppercase().as_str() {
         "FOR" => ("for", rest),
@@ -130,6 +141,7 @@ fn may(ctx: &Ctx, job: &Entry) -> Result<Value> {
 
 /// Adds what there is to weigh to the person's own waiting cards and to those a rule gave them.
 fn present(ctx: &Ctx, items: &mut [Value]) -> Result<()> {
+    let locks = Locks::new(ctx.config);
     for item in items.iter_mut() {
         let colleague = item["kind"] == "decision";
         let own = item["kind"] == "job"
@@ -145,22 +157,26 @@ fn present(ctx: &Ctx, items: &mut [Value]) -> Result<()> {
         // A card that shows no request came from something its owner keeps private.
         let private = colleague && (item["hidden"] == true || item["asked"] == "");
         let (mut views, mut waiting) = (Vec::new(), Vec::new());
-        let asked = opinions(ctx, &job)?;
+        // This reads the stored runs, so what a locked note keeps off a card is kept off here too.
+        let kept = locks.hidden(&job.owner, &job.data).is_some();
+        let asked = if kept { Vec::new() } else { opinions(ctx, &job)? };
         for run in &asked {
             let who = run.text("agentName");
             if jobs::is_active(run) {
                 waiting.push(who.to_string());
                 continue;
             }
-            let (stance, words) = if run.text("status") == "completed" {
-                stance(run.text("result"))
-            } else {
+            let (stance, words) = if let Some(why) = locks.hidden(&run.owner, &run.data) {
+                ("unclear", why)
+            } else if failed(run) {
                 ("unclear", "Did not answer.")
+            } else {
+                stance(run.text("result"))
             };
             views.push(json!({"who": who, "stance": stance, "text": clip(words, 600), "job": run.id}));
         }
         let secret = item["secret"] == true || item["proposal"]["secret"] == true;
-        let can = asked.is_empty() && !secret && item["hidden"] != true;
+        let can = asked.iter().all(failed) && !kept && !secret && item["hidden"] != true;
         let ask: Vec<String> = if can {
             others(ctx, &job)?.iter().map(|agent| agent.text("name").to_string()).collect()
         } else {
@@ -168,7 +184,7 @@ fn present(ctx: &Ctx, items: &mut [Value]) -> Result<()> {
         };
         let suggestion = agreed(&views, waiting.len());
         item["weigh"] = json!({
-            "words": if private { String::new() } else { said(&job) }, "views": views, "waiting": waiting,
+            "words": if private || kept { String::new() } else { said(&job) }, "views": views, "waiting": waiting,
             "suggestion": suggestion, "ask": ask, "may": may(ctx, &job)?,
         });
     }
@@ -193,9 +209,10 @@ fn ask(ctx: &Ctx, p: Ask) -> Result<Value> {
     if job.version != p.version {
         return stale();
     }
-    valid(opinions(ctx, &job)?.is_empty(), "They were already asked.")?;
+    let earlier = opinions(ctx, &job)?;
+    valid(earlier.iter().all(failed), "They were already asked.")?;
     let proposal = job.get("proposal");
-    let hidden = crate::agent_tools::Locks::new(ctx.config).hidden(&job.owner, &job.data).is_some();
+    let hidden = Locks::new(ctx.config).hidden(&job.owner, &job.data).is_some();
     valid(!hidden && proposal["secret"] != true, "What this would do is hidden, so nobody else can be asked.")?;
     let others = others(ctx, &job)?;
     valid(!others.is_empty(), "There is no other agent with a connected model to ask.")?;
@@ -206,6 +223,11 @@ fn ask(ctx: &Ctx, p: Ask) -> Result<Value> {
     );
     let text = proposal["text"].as_str().unwrap_or("");
     let given = format!("What would be done, by {}:\n{}", job.text("agentName"), clip(text, 6000));
+    // Views that never came leave the card when they are asked for again.
+    for mut run in earlier {
+        run.set("opinionCall", "");
+        ctx.save(&mut run)?;
+    }
     for agent in others {
         let thread = agents::main(ctx, &agent)?.id;
         let send = Send { thread, delegate: agent.id.clone(), prompt: prompt.clone(), ..Send::default() };
@@ -230,6 +252,11 @@ mod tests {
         assert_eq!(stance("FOR: it is small."), ("for", "it is small."));
         assert_eq!(stance("**Against** - too much"), ("against", "too much"));
         assert_eq!(stance("Format is fine"), ("unclear", "Format is fine"));
+        assert_eq!(stance("for, it is small."), ("for", "it is small."));
+        assert_eq!(stance("**For**\nIt is small."), ("for", "It is small."));
+        for sentence in ["For now I would not approve this.", "For safety, reject it.", "Against my advice, do it."] {
+            assert_eq!(stance(sentence), ("unclear", sentence));
+        }
         let view = |who: &str, stance: &str| json!({"who": who, "stance": stance});
         assert_eq!(agreed(&[view("A", "for"), view("B", "for")], 0), "A and B would say yes.");
         assert_eq!(agreed(&[view("A", "against")], 0), "A would say no.");

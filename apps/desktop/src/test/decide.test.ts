@@ -139,3 +139,9 @@ it("finished work can be done for every one, and a request shows a line for each
   fireEvent.submit(q("#dialog form"));
   await waitFor(() => expect(posted).toContainEqual(["every.begin", { job: "done", what: "renewal" }]));
 });
+
+it("a view on a decision that failed has no Retry of its own", async () => {
+  await go([run("view", "failed", { opinionOn: "x" }), run("other", "failed")]);
+  expect(q('[data-job="other"] [data-cmd="retry-job"]')).not.toBeNull();
+  expect(q('[data-job="view"] [data-cmd="retry-job"]')).toBeNull();
+});
