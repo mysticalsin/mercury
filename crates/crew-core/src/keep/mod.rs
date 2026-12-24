@@ -116,7 +116,7 @@ pub fn alone(store: &Store) -> Result<()> {
 }
 
 /// Folders of iCloud Drive, OneDrive and the like, which send what is written into them.
-fn in_cloud(folder: &Path) -> bool {
+pub fn in_cloud(folder: &Path) -> bool {
     let parts: Vec<_> = folder.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
     parts.windows(2).any(|pair| pair[0] == "Library" && (pair[1] == "CloudStorage" || pair[1] == "Mobile Documents"))
         || folder.ancestors().any(synced_by_icloud)
@@ -397,6 +397,11 @@ fn named(name: &str) -> Option<(&str, NaiveDateTime)> {
     let ours = id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit());
     let made = NaiveDateTime::parse_from_str(stamp, STAMP).ok()?;
     (ours && stamp.len() == 18).then_some((id, made))
+}
+
+/// Whether a name is exactly one a backup is given, so that it can be used as a file name.
+pub fn is_backup_name(name: &str) -> bool {
+    named(name).is_some()
 }
 
 /// The backups in a folder, of every computer, newest first.

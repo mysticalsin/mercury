@@ -244,6 +244,15 @@ it("gives the owner the people of the server, to switch off and on, sign out and
   await waitFor(() => expect(modal()).toHaveTextContent("Send this link to cy@example.com"));
 });
 
+it("says which device copies the backups by itself and takes that right back", async () => {
+  answers["door/devices"] = [devices[0], { ...devices[1], name: "My Mac", copies: true }];
+  await go("settings/profile");
+  await go("settings/devices");
+  await waitFor(() => expect(sectionText()).toContain("copies the backups by itself"));
+  press("Stop copies to My Mac");
+  await waitFor(() => expect(posted("door/devices/d2/stop-copies")).toEqual([{}]));
+});
+
 const counts = { people: 3, notes: 12, chats: 4, files: 1 };
 const newest = { name: "mercury-a.mercurybackup", size: 2_500_000, made: 1_800_000_000_000, sha256: "0", counts };
 const overview = (more: object) => ({

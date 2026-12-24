@@ -216,7 +216,8 @@ pub fn show_key(data: &Path, master: &str, again: bool, now: i64) -> Result<Stri
     Ok(key)
 }
 
-fn file_sha(path: &Path) -> Result<String> {
+/// The SHA-256 of a file, as a backup's list states it.
+pub fn checksum(path: &Path) -> Result<String> {
     let mut from = File::open(path).map_err(disk)?;
     let (mut hash, mut part) = (Context::new(&SHA256), vec![0u8; 1 << 16]);
     loop {
@@ -358,6 +359,13 @@ fn open_archive(file: &Path, key: &str, work: &Path) -> Result<(ZipArchive<File>
     Ok((zip, contents))
 }
 
+/// Opens a backup of a server with its key and checks every file in it against its own list, as a
+/// Mac does with the copy it keeps. Nothing is kept of what was read.
+pub fn check_copy(file: &Path, key: &str) -> Result<()> {
+    let work = tempfile::tempdir().map_err(disk)?;
+    open_archive(file, key, work.path()).map(drop)
+}
+
 /// Writes what is in the archive into the empty folder `into`.
 fn extract(zip: &mut ZipArchive<File>, contents: &Contents, into: &Path) -> Result<()> {
     let allowed = |path: &str| {
@@ -461,7 +469,7 @@ fn write(data: &Path, master: &str, state: &mut State, now: i64, free: Option<u6
     let size = fs::metadata(&target).map_err(disk)?.len();
     let missing = missing(&contents);
     let counts = contents.counts.unwrap_or_default();
-    Ok(Made { name, size, made: now, sha256: file_sha(&target)?, counts, missing })
+    Ok(Made { name, size, made: now, sha256: checksum(&target)?, counts, missing })
 }
 
 /// The backup of the night, when one is owed: the first as soon as somebody has an account, then one

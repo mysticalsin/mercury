@@ -33,6 +33,7 @@ pub(super) fn routes() -> Router<Arc<Inner>> {
         .route("/api/door/password", post(password))
         .route("/api/door/devices", get(devices))
         .route("/api/door/devices/{id}/end", post(end_device))
+        .route("/api/door/devices/{id}/stop-copies", post(stop_copies))
         .route("/api/door/device-code", post(device_code))
         .route("/api/door/people/link", post(people_link))
         .route("/api/door/people", get(people))
@@ -256,7 +257,7 @@ async fn devices(State(door): Door, headers: HeaderMap) -> Answer {
         let devices = door.accounts.sessions(&session.person.account, door.now())?;
         let shown = |d: crew_core::sign_in::Device| {
             let here = d.id == session.id;
-            json!({"id": d.id, "name": d.name, "since": d.since, "used": d.used, "here": here})
+            json!({"id": d.id, "name": d.name, "since": d.since, "used": d.used, "here": here, "copies": d.copies})
         };
         Ok(Value::from(devices.into_iter().map(shown).collect::<Vec<_>>()))
     });
@@ -268,6 +269,17 @@ async fn end_device(State(door): Door, Path(id): Path<String>, request: Request)
     let ended = door.run(move |door| door.accounts.end_session(&session.person, &id, door.now()));
     ended.await.map_err(said)?;
     door.sweep().await;
+    Ok(done(json!({})))
+}
+
+/// Takes back that a device fetches the backups by itself. `here` is the device that asks.
+async fn stop_copies(State(door): Door, Path(id): Path<String>, request: Request) -> Answer {
+    let (session, _, Nothing {}, ..) = member(&door, request).await?;
+    let stopped = door.run(move |door| {
+        let id = if id == "here" { &session.id } else { &id };
+        door.accounts.stop_copies(&session.person, id, door.now())
+    });
+    stopped.await.map_err(said)?;
     Ok(done(json!({})))
 }
 

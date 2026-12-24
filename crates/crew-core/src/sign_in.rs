@@ -27,6 +27,7 @@ pub static MODULE: Module = Module {
     migrations: &[
         ("sign_in", include_str!("../migrations/sign_in.sql")),
         ("sign_in_proofs", include_str!("../migrations/sign_in_proofs.sql")),
+        ("sign_in_copies", include_str!("../migrations/sign_in_copies.sql")),
     ],
     ..Module::NONE
 };
@@ -105,6 +106,8 @@ pub struct Device {
     pub name: String,
     pub since: i64,
     pub used: i64,
+    /// May fetch the newest backup by itself.
+    pub copies: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -604,16 +607,41 @@ impl Accounts {
     /// The live sessions of one account, the latest used first.
     pub fn sessions(&self, account: &str, now: i64) -> Result<Vec<Device>> {
         self.store.read(|db| {
-            let sql = "SELECT id,device,created,used FROM sessions WHERE account=? AND created>? AND used>? \
-                       ORDER BY used DESC,created DESC";
+            let sql = "SELECT id,device,created,used,EXISTS(SELECT 1 FROM session_copies c WHERE c.session=sessions.id) \
+                       FROM sessions WHERE account=? AND created>? AND used>? ORDER BY used DESC,created DESC";
             let devices = db
                 .prepare(sql)?
                 .query_map(params![account, now - SESSION_FOR, now - UNUSED_FOR], |r| {
-                    Ok(Device { id: r.get(0)?, name: r.get(1)?, since: r.get(2)?, used: r.get(3)? })
+                    Ok(Device { id: r.get(0)?, name: r.get(1)?, since: r.get(2)?, used: r.get(3)?, copies: r.get(4)? })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(devices)
         })
+    }
+
+    /// Lets this session fetch the newest backup from now on, also when nobody is there to prove who
+    /// they are. That the person may, and that they have just proven it, is the caller's rule.
+    pub fn allow_copies(&self, session: &Session, now: i64) -> Result<()> {
+        self.store.write(|db| {
+            require(exists(db, "SELECT 1 FROM sessions WHERE id=?", [&session.id])?, 401, SIGNED_OUT)?;
+            db.execute("INSERT OR REPLACE INTO session_copies VALUES(?,?)", params![session.id, now])?;
+            record(db, &session.person.address, "setting", "A device may fetch the backups by itself", now)
+        })
+    }
+
+    /// Takes that right away from one session of this person. The session itself stays.
+    pub fn stop_copies(&self, person: &Person, id: &str, now: i64) -> Result<()> {
+        self.store.write(|db| {
+            let sql = "DELETE FROM session_copies WHERE session IN (SELECT id FROM sessions WHERE id=? AND account=?)";
+            if db.execute(sql, params![id, person.account])? == 0 {
+                return Ok(());
+            }
+            record(db, &person.address, "setting", "A device may no longer fetch the backups by itself", now)
+        })
+    }
+
+    pub fn keeps_copies(&self, id: &str) -> Result<bool> {
+        self.store.read(|db| exists(db, "SELECT 1 FROM session_copies WHERE session=?", [id]))
     }
 
     /// Ends one session of this person, which may be the one that asks.

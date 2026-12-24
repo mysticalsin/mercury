@@ -180,6 +180,10 @@ pub const RULES: &[Rule] = &[
     // Making a workspace is the owner's, so moving one in is too.
     done("/api/w/{wid}/sent/upload"),
     owner_does("/api/moves/upload"),
+    // The copy of a company's backups that a Mac keeps in a folder of its own.
+    never("/api/company/{id}/copy"),
+    never("/api/company/{id}/copy/now"),
+    never("/api/company/{id}/copy/off"),
     never("/api/keep"),
     never("/api/keep/list"),
     never("/api/keep/on"),

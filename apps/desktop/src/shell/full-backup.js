@@ -10,7 +10,7 @@ const WARNING='Nothing can be brought back without this key. Mercury does not sh
 export const fullBackupSetting=()=>setting('Full backup','Notes, Brain, chats, files, tasks, meetings and settings in one locked file, every day, in a folder you choose.',open('Set up or restore','full-backup'))
 
 // A folder is typed, or picked in the Mac app.
-const folderField=(name,label,value='')=>field(name,label,value,'spellcheck="false" required')+
+export const folderField=(name,label,value='')=>field(name,label,value,'spellcheck="false" required')+
   (can('pickFolder')?button('Choose…','full-pick',name,'btn'):'')
 on('full-pick',async(name,el)=>{
   const form=el.closest('.dialog-body')
