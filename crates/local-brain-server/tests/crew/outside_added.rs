@@ -80,6 +80,16 @@ async fn a_yes_shows_what_it_says_and_its_key_goes_only_to_it() {
     let stored = case.open(&wid, crate::case::OWNER, |ctx| ctx.all("outside"));
     assert!(!stored[0].text("key").is_empty() && !stored[0].view().to_string().contains("secret-fixture-key"));
 
+    let download = me.get(&format!("/api/w/{wid}/export")).await.to_string();
+    for hidden in ["secret-fixture-key", "keychain:", "\"key\":", "keyField"] {
+        assert!(download.contains("Echo") && !download.contains(hidden), "{hidden}: {download}");
+    }
+
+    // Each read of its description has one row when it leaves and one for how it ended.
+    let reads = me.get("/api/actions?kind=web%20read").await["entries"].as_array().unwrap().clone();
+    let ended = |how: &str| reads.iter().filter(|row| row["outcome"] == how).count();
+    assert_eq!((ended("started"), ended("done"), reads.len()), (3, 3, 6), "{reads:?}");
+
     let endpoint = format!("{url}/{}", agent["id"].as_str().unwrap());
     assert_eq!(me.post(&endpoint, json!({"prompt": "Review"})).await["result"], "Fixture reply");
     let requests = seen.lock().unwrap().clone();
@@ -125,6 +135,9 @@ async fn on_device_only_asks_before_anything_goes_to_another_computer() {
         let asked: Value = reply.json().await.unwrap();
         assert_eq!(asked["ask"], "https://agent.example.com/card.json", "{asked}");
     }
+    // Nothing left this computer, so the record says nothing was read.
+    let reads = me.get("/api/actions?kind=web%20read").await["entries"].clone();
+    assert_eq!(reads, json!([]));
 }
 
 #[tokio::test]
@@ -135,4 +148,15 @@ async fn a_sign_in_that_is_not_built_is_not_offered() {
     let ask = json!({"url": format!("{origin}/card.json"), "allow": true});
     let message = refused(me.try_post(&format!("/api/w/{wid}/outside-look"), ask).await, 422).await;
     assert_eq!(message, "This agent asks for a way to sign in that Mercury does not have.");
+}
+
+#[tokio::test]
+async fn a_sign_in_the_agent_does_not_ask_for_is_refused() {
+    let case = Case::new();
+    let (me, wid) = case.studio().await;
+    let (origin, _) = server(bearer(), None);
+    let url = format!("/api/w/{wid}/outside");
+    let add = json!({"url": format!("{origin}/card.json"), "allow": true, "method": "apiKey", "key": "k-1"});
+    let message = refused(me.try_post(&url, add).await, 422).await;
+    assert_eq!(message, "This agent asks for a bearer token. Choose that under How it signs you in.");
 }

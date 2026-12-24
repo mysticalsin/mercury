@@ -78,3 +78,20 @@ it("asks before contacting the address, shows its description, then adds it", as
     url: "https://echo.invalid/.well-known/agent-card.json", operator: "", allow: true, method: "bearer", key: "fixture-key",
   }]));
 });
+
+it("does not offer to add an agent with a sign-in it does not ask for", async () => {
+  fireEvent.click(q('[data-cmd="outside-form"]'));
+  await waitFor(() => expect(q('#dialog [name="url"]')).not.toBeNull());
+  fireEvent.input(q('#dialog [name="url"]'), { target: { value: "https://echo.invalid/card.json" } });
+  press(/None/);
+  await waitFor(() => expect(document.querySelector('[role="menuitemradio"]')).not.toBeNull());
+  fireEvent.click(within(document.body).getByRole("menuitemradio", { name: "An API key" }));
+  await waitFor(() => expect(q('#dialog [name="key"]')).not.toBeNull());
+  fireEvent.input(q('#dialog [name="key"]'), { target: { value: "fixture-key" } });
+  press("Continue");
+  await waitFor(() => expect(dialog().getByRole("button", { name: "Yes, ask it" })).toBeInTheDocument());
+  press("Yes, ask it");
+  await waitFor(() => expect(dialog().getByRole("heading", { name: "Add Echo?" })).toBeInTheDocument());
+  expect(dialog().getByRole("button", { name: "Add agent" })).toBeDisabled();
+  expect(q("#dialog")).toHaveTextContent("It asks for a bearer token. Cancel, then choose that under How it signs you in.");
+});

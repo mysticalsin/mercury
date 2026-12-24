@@ -213,8 +213,16 @@ pub fn seal(folder: &Path, key: &str, endpoint: &str) -> Result<(String, String)
     Ok((field, sealed))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests run without the Keychain, so they note which keys were given up.
+    static FORGOTTEN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
+}
+
 /// Forgets a sealed key.
 pub fn forget(field: &str, sealed: &str) {
+    #[cfg(test)]
+    FORGOTTEN.with_borrow_mut(|all| all.push(field.into()));
     secrets::delete_sealed(field, sealed);
 }
 
@@ -289,3 +297,85 @@ pub static MODULE: Module = Module {
     actions: &[Action { name: "outside.remove", run: |ctx, data| disconnect(ctx, parse(data)?) }],
     ..Module::NONE
 };
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::account_removal::{self, Confirmation};
+    use crate::module::execute;
+    use crate::{Store, workspaces};
+
+    const OWNER: &str = "owner@example.invalid";
+    const OTHER: &str = "other@example.invalid";
+
+    /// A workspace of the owner's with one outside agent of theirs and one of a former member's.
+    fn studio(store: &Store, name: &str, keys: [&str; 2]) -> String {
+        let wid = store.write(|db| workspaces::create_workspace(db, &store.config, OWNER, name)).unwrap();
+        for (actor, field) in [OWNER, OTHER].into_iter().zip(keys) {
+            let data = json!({"name": "Echo", "keyField": field, "key": format!("sealed-{field}")});
+            let add = |db: &rusqlite::Connection| {
+                Ctx::new(db, &wid, actor, &store.config)?.create("outside", data, "private").map(drop)
+            };
+            let member = "INSERT OR IGNORE INTO members(workspace,address,role) VALUES(?,?,'member')";
+            store.write(|db| {
+                db.execute(member, [wid.as_str(), actor])?;
+                add(db)
+            })
+            .unwrap();
+        }
+        wid
+    }
+
+    fn store() -> (tempfile::TempDir, Arc<Store>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("workspace.sqlite"), Arc::new(Config::default())).unwrap();
+        store
+            .write(|db| {
+                workspaces::introduce(db, OWNER)?;
+                workspaces::introduce(db, OTHER)
+            })
+            .unwrap();
+        (dir, store)
+    }
+
+    fn forgotten() -> Vec<String> {
+        let mut all = FORGOTTEN.with_borrow_mut(std::mem::take);
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn deleting_a_workspace_forgets_every_key_kept_for_it() {
+        let (_dir, store) = store();
+        let wid = studio(&store, "Studio", ["outside_a", "outside_b"]);
+        studio(&store, "Kept", ["outside_c", "outside_d"]);
+        store
+            .edit(&wid, OWNER, |ctx| {
+                execute(ctx, "workspace.delete", json!({"name": "Studio", "revision": ctx.revision}))
+            })
+            .unwrap();
+        assert_eq!(forgotten(), ["outside_a", "outside_b"]);
+    }
+
+    #[test]
+    fn deleting_an_account_forgets_the_keys_that_go_with_it() {
+        let (_dir, store) = store();
+        let joined = studio(&store, "Theirs", ["outside_a", "outside_b"]);
+        // The other person owns it, so only the leaver's own agent goes.
+        let swap = "UPDATE members SET role=CASE address WHEN ?2 THEN 'owner' ELSE 'member' END WHERE workspace=?1";
+        store.write(|db| Ok(db.execute(swap, [joined.as_str(), OTHER]).map(drop)?)).unwrap();
+        studio(&store, "Mine", ["outside_c", "outside_d"]);
+        store.write(|db| Ok(db.execute("DELETE FROM members WHERE role='member' AND address=?", [OTHER]).map(drop)?)).unwrap();
+        store
+            .write(|db| {
+                let review = account_removal::preview(db, OWNER)?.as_object().cloned().unwrap_or_default();
+                let email = serde_json::from_value(json!(OWNER))?;
+                account_removal::remove(db, &store.config, OWNER, &Confirmation { email, review })
+            })
+            .unwrap();
+        // "Mine" goes whole, with the former member's key. In "Theirs" only the leaver's own goes.
+        assert_eq!(forgotten(), ["outside_a", "outside_c", "outside_d"]);
+    }
+}
