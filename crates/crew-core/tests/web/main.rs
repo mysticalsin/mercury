@@ -7,3 +7,4 @@ mod browsing;
 mod imports;
 mod sites;
 mod updates;
+mod watching;

@@ -101,7 +101,7 @@ fn today(ctx: &Ctx, job: &mut Entry) -> Result<String> {
     let mut done = Vec::new();
     for item in ctx.all("job")?.into_iter().filter(here) {
         match item.text("status") {
-            "waiting" => open.push(item),
+            "waiting" if item.text("wait") != "sleep" => open.push(item),
             "completed" if date(item.int("ended")) == Some(day) => done.push(item),
             _ => {}
         }

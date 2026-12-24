@@ -87,7 +87,7 @@ export function propose(sentence,{agent,agents,models,folders,zone}){
   const look=news&&!!sources.length&&timing.frequency!=='Once'
   const ask=/\b(ask( me)? (first|before)|check with me|my (approval|yes))\b/i.test(text)
   const values={...timing,name:task.split(/\s+/).slice(0,7).join(' ').replace(/[.,;:!?]+$/,'').slice(0,80),prompt:task,
-    agent:worker.id,model,look,sources,ask,perDay:runsADay(timing),zone}
+    agent:worker.id,model,look,sources,ask,perDay:0,zone}
   const used=model||worker.model
   const why=[
     ['Name',values.name,'The first words of the task.'],
@@ -98,7 +98,8 @@ export function propose(sentence,{agent,agents,models,folders,zone}){
     ['Look first',look?'On':'Off',look?'You asked about what is new, and named where to look.':
       news?'Name a page, a folder, notes or knowledge to look at.':'Every time runs.'],
     ['Asks first',ask?'Always':worker.permission,ask?'You asked to be asked.':'No looser than the agent.'],
-    ['Runs a day',String(values.perDay),'As many as the time asks for, and no more.'],
+    // Saving a number here would hold back a faster time chosen later.
+    ['Runs a day',String(runsADay(timing)),'What the time asks for. No separate limit is saved.'],
     ['Cost',used==='Local tools'?'No model charge':'Cost not known',
       used==='Local tools'?'Local tools ask no model.':'Mercury has no price list for this model.'],
   ]

@@ -259,7 +259,7 @@ fn save(ctx: &Ctx, p: Save) -> Result<Entry> {
         "frequency": p.frequency, "at": p.at, "onDate": p.on_date, "interval": p.interval, "endHour": p.end_hour.0,
         "days": days, "monthDay": p.month_day.0, "enabled": p.enabled, "away": p.away,
         "notify": p.notify && room.is_none(), "skipWeekends": p.skip_weekends, "leadJob": p.lead_job, "ask": p.ask,
-        "look": look, "sources": p.sources, "fullDaily": p.full_daily, "perDay": p.per_day,
+        "look": look, "sources": p.sources, "fullDaily": p.full_daily, "perDay": p.per_day, "stopped": false,
     });
     let next = data.as_object().map_or(0, |spec| upcoming(spec, now()));
     valid(next != 0 || !p.enabled, "Choose a future date.")?;
@@ -327,7 +327,7 @@ pub(crate) fn start_suggested(ctx: &Ctx, agent: &str, zone: &str) -> Result<()> 
         check_target(ctx, &item)?;
         let next = upcoming(&item.data, now());
         valid(next != 0, "Choose a future date.")?;
-        item.set("next", next).set("enabled", true).set("reason", "");
+        item.set("next", next).set("enabled", true).set("reason", "").set("stopped", false);
         ctx.save(&mut item)?;
     }
     Ok(())
@@ -506,7 +506,7 @@ fn enable(ctx: &Ctx, p: Pause) -> Result<Entry> {
         check_target(ctx, &item)?;
         let next = upcoming(&item.data, now());
         valid(next != 0, "Choose a future date before resuming.")?;
-        item.set("next", next).set("reason", "");
+        item.set("next", next).set("reason", "").set("stopped", false);
     }
     item.set("enabled", p.enabled);
     ctx.save(&mut item)?;
@@ -571,7 +571,7 @@ fn remove(ctx: &Ctx, p: Edit) -> Result<()> {
 /// Switches a schedule off and keeps why.
 pub(crate) fn stop_with(db: &Connection, workspace: &str, id: &str, why: &str) -> Result<()> {
     db.execute(
-        "UPDATE entries SET data=json_set(data,'$.enabled',json('false'),'$.reason',?,'$.looking',0), updated=?, \
+        "UPDATE entries SET data=json_set(data,'$.enabled',json('false'),'$.reason',?,'$.stopped',json('true'),'$.looking',0), updated=?, \
          version=version+1 WHERE workspace=? AND id=? AND kind='schedule'",
         params![why, now(), workspace, id],
     )?;

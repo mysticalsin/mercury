@@ -1,7 +1,7 @@
 // What can be done with an entry of Needs you besides deciding it, and the entries Mercury works
 // out itself: failed runs, schedules that stopped and work that is stuck.
 import {s,action,get,agents,lead,active} from './state.js'
-import {$,on,fire,h,button,ib,menu,row,dialog,select,area,footer,rev,announce} from './ui.js'
+import {$,on,fire,h,button,ib,menu,row,dialog,select,area,footer,rev,announce,confirmAction} from './ui.js'
 import {icon} from './icons.js'
 
 const zone=()=>s.ws.personal.zone==='Automatic'?Intl.DateTimeFormat().resolvedOptions().timeZone:s.ws.personal.zone
@@ -30,6 +30,8 @@ export const noticeTicket=item=>button(`${icon(item.about==='stopped'?'Repeat':'
 export const moreButton=item=>item.kind==='todo'||item.wait==='draft'?'':
   ib('Ellipsis','Options for this entry','needs-menu',item.id,'',15,'aria-haspopup="menu"')
 
+/** Refusing a request from its menu. A run in the browser is ended with Stop instead. */
+export const refuseRow=item=>item.kind==='job'&&item.wait!=='browser'?row('CircleX','Say no…','needs-refuse',item.id):''
 /** The rows every entry can offer: put it off and pin it. */
 export const laterRows=item=>row('Clock3','Tomorrow','needs-mark',item.id+'|tomorrow')+
   row('CalendarDays','Next week','needs-mark',item.id+'|week')+
@@ -51,8 +53,16 @@ on('needs-menu',(id,el)=>{
     (notice&&item.about==='stuck'?row('Square','Stop the run','stop',item.job):'')+
     (closable(item)?row('Check','Done','needs-mark',id+'|done')+row('X','Dismiss','needs-mark',id+'|dismiss')+
       row('Bot','Hand to an agent…','needs-hand',id):'')+
-    laterRows(item)+row('MessageCircle','Open where it came from','needs-open',id),
+    refuseRow(item)+laterRows(item)+row('MessageCircle','Open where it came from','needs-open',id),
     {align:'end',label:'Entry options',width:256})
+})
+
+on('needs-refuse',id=>{
+  const item=get(id)
+  if(!item)return
+  const version=item.version
+  confirmAction('Say no to this request?',(item.question||item.prompt)+' Nothing is done. This cannot be undone.','Say no',
+    ()=>action('job.respond',{id,version,choice:'deny'}))
 })
 
 const undos=new Map()

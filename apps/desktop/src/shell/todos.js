@@ -12,7 +12,7 @@ export const canClear=()=>!!clearable().length
 export const hiddenTasks=()=>all('todo').filter(t=>!t.available||t.state!=='open').sort((a,b)=>b.updated-a.updated)
 const keyFor=(item,choice)=>stamp(item)+'|'+choice
 const decide=(item,choice,label,cls='quiet')=>button(label,'decide-task',keyFor(item,choice),cls)
-const options=item=>ib('Ellipsis','To-do options','task-options',stamp(item),'',15,'aria-haspopup="menu"')
+const options=item=>ib('Ellipsis',item.type==='todo'?'To-do options':'Promise options','task-options',stamp(item),'',15,'aria-haspopup="menu"')
 const label=item=>item.type==='todo'?'To-do':item.state==='open'?overdue(item):item.type==='mine'?'My promise':'Promise to me'
 const stateName=item=>!item.available?'Source changed':({
   open:'Needs you',upcoming:'Upcoming',snoozed:'Snoozed until '+date(item.wake)+' at '+clock(item.wake),
@@ -32,7 +32,7 @@ export function taskTicket(item,archived=false){
       <span class="clip">${h(archived?stateName(item):label(item))} · ${relative(item.updated)}</span></span>`,
       'task-chat',item.id,'task-open')}
     ${archived&&resume(item)?decide(item,'restore','Restore'):''}
-    ${!archived&&item.type==='todo'?options(item):''}
+    ${archived?'':options(item)}
   </div>`
 }
 export function taskCard(item,kind){
@@ -117,12 +117,14 @@ on('task-options',(key,el)=>{
   const item=latest(key)
   if(!item)return
   const choice=(glyph,title,action)=>row(glyph,title,'decide-task',keyFor(item,action))
-  menu(el,choice('Check','Mark done','done')+choice('Clock3','Remind me tomorrow','tomorrow')+
+  // A promise made to you is followed up, not done, and only a to-do can be handed over.
+  const todo=item.type==='todo'
+  menu(el,(item.type!=='theirs'?choice('Check','Mark done','done'):'')+choice('Clock3','Remind me tomorrow','tomorrow')+
     choice('CalendarDays','Next week','week')+choice('X','Dismiss','dismiss')+
-    (item.state==='open'?row('Bot','Delegate with instructions','delegate-task',key):'')+
+    (todo&&item.state==='open'?row('Bot','Delegate with instructions','delegate-task',key):'')+
     (item.state==='open'?row('Pin',pinned(item.id)?'Unpin':'Pin to the top','needs-mark',item.id+'|'+(pinned(item.id)?'unpin':'pin')):'')+
-    '<hr>'+row('Pencil','Edit to-do','edit-task',key)+row('MessageCircle','Open in chat','task-chat',item.id),
-    {align:'end',label:'To-do options',width:256})
+    '<hr>'+row('Pencil',todo?'Edit to-do':'Edit promise','edit-task',key)+row('MessageCircle','Open in chat','task-chat',item.id),
+    {align:'end',label:todo?'To-do options':'Promise options',width:256})
 })
 on('decide-task',async key=>{
   const item=latest(key)

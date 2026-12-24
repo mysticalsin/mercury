@@ -222,7 +222,8 @@ fn notices(ctx: &Ctx, entries: &[Entry]) -> Result<Vec<Entry>> {
     }
     let mut found = Vec::new();
     for item in entries.iter().filter(mine).filter(|item| item.kind == "schedule") {
-        if !item.has("enabled") && item.has("reason") {
+        // Only what Mercury switched off. A paused schedule may still carry why a time was skipped.
+        if !item.has("enabled") && item.has("stopped") {
             let data = json!({"about": "stopped", "schedule": item.id, "agent": item.text("agent"),
                 "title": format!("{} stopped", item.text("name")), "detail": item.text("reason")});
             found.push(notice(ctx, format!("stopped:{}", item.id), item.version, item.updated, data));

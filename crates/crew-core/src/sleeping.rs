@@ -96,6 +96,9 @@ fn plan(ctx: &Ctx, job: &Entry, input: &Value) -> Result<(Value, String)> {
                 word.trim_matches(|c: char| "\"'()<>[],;".contains(c)).trim_end_matches(['.', '!', '?', ':']) == target
             });
             valid(written, "Only a page whose address the person wrote in the request can be watched.")?;
+            if let Err(refused) = guard::policy::outbound(ctx.config.root().as_deref(), target, false) {
+                return Err(crate::Error::new(403, refused.message));
+            }
             format!("Sleeps until this page changes: {target}")
         }
         "folder" => {
@@ -173,7 +176,16 @@ fn reason(ctx: &Ctx, job: &Entry, at: i64) -> Result<Option<String>> {
     let sleep = job.get("sleep");
     let on = sleep["on"].as_str().unwrap_or("");
     if sleep["until"].as_i64().unwrap_or(0) <= at {
-        let why = if on == "date" { "The time has come." } else { "Time is up and nothing changed." };
+        let why = match on {
+            "date" => "The time has come.",
+            "page" if sleep["seen"].as_str().unwrap_or("").is_empty() => {
+                "Time is up. The page could never be read, so it is not known whether it changed."
+            }
+            "page" if sleep["unread"] == true => {
+                "Time is up. The page could not be read at the last look, so it may have changed."
+            }
+            _ => "Time is up and nothing changed.",
+        };
         return Ok(Some(why.into()));
     }
     let target = sleep["target"].as_str().unwrap_or("").to_string();
@@ -203,6 +215,7 @@ pub(crate) fn page(ctx: &Ctx, id: &str, found: Option<String>, stamp: i64) -> Re
     }
     let mut sleep = job.get("sleep").clone();
     sleep["checked"] = stamp.into();
+    sleep["unread"] = found.is_none().into();
     if seen.is_empty() {
         sleep["seen"] = found.unwrap_or_default().into();
     }

@@ -3,7 +3,7 @@ import {taskTicket,hiddenTasks,canClear} from './todos.js'
 import {movable} from './priority.js'
 import {noteTicket} from './note-checks.js'
 import {receivedTicket} from './received.js'
-import {noticeTicket,moreButton,laterRows,advice,urgent,putAside,undoable} from './needs.js'
+import {noticeTicket,moreButton,laterRows,refuseRow,advice,urgent,putAside,undoable} from './needs.js'
 import {s,waiting,get,runs,afterDraw,action,refresh,active,deferred} from './state.js'
 import {$,on,h,button,ib,row,empty,menu,dialog,clock,segment,toast,announce} from './ui.js'
 import {face,icon} from './icons.js'
@@ -30,7 +30,7 @@ export function ticket(j,stamp) {
 on('draft-options',(id,el)=>{
   const item=get(id)
   if(!item||item.wait!=='draft')return
-  menu(el,row('Clock3','Not now','draft-later',id+'|'+item.version)+laterRows(item)+row('MessageCircle','Open chat','job',id),
+  menu(el,row('Clock3','Not now','draft-later',id+'|'+item.version)+refuseRow(item)+laterRows(item)+row('MessageCircle','Open chat','job',id),
     {align:'end',label:'Draft options'})
 })
 on('draft-later',async key=>{

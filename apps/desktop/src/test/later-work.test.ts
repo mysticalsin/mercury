@@ -35,20 +35,24 @@ workspace.entries.push(
     title: "Rounds failed", detail: "/today" }),
   entry("todo", "call", { title: "Call the bank", type: "todo", state: "open", available: true, agent: "mercury",
     thread: "main", text: "", note: "", work: "", due: "" }),
+  entry("todo", "owed", { title: "Send the offer", type: "mine", state: "open", available: true, agent: "mercury",
+    thread: "main", text: "", note: "", work: "", due: "2026-01-01" }),
   run("napping", { status: "waiting", wait: "sleep", question: "Sleeps until you write in this chat",
     sleep: { on: "reply", until: Date.now() + 86_400_000 } }),
   run("r1", { status: "failed", schedule: "broken" }),
+  run("asking", { status: "waiting", wait: "question", question: "Which list?" }),
   plan("broken", "Rounds", { last: "r1" }),
   plan("gone", "Digest", { reason: "Mercury was closed." }),
   plan("off", "Weekly", { enabled: false }),
 );
-workspace.inbox = { ids: ["failed:r1", "call"], version: 0, expires: 0, learned: false, marks: { hidden: [], pinned: [] } };
+workspace.inbox = { ids: ["failed:r1", "asking", "owed", "call"], version: 0, expires: 0, learned: false, marks: { hidden: [], pinned: [] } };
 workspace.member.layout = [{ name: "Needs you", width: 6, height: 2 }, { name: "Ask", width: 6, height: 2 }];
 
 const sent: [string, any][] = [];
 function answer(path: string): unknown {
   if (path === "session") return fixture.session;
   if (path === "w/studio") return workspace;
+  if (path === "w/studio/org") return { past: [] };
   if (path === "w/studio/revision") {
     return { workspace: workspace.revision, user: workspace.userRevision, archive: { state: "none" }, listener: 1 };
   }
@@ -115,6 +119,29 @@ it("an entry is put off from its menu and can be taken back", async () => {
   await waitFor(() => expect(action("attention.set")[1]).toMatchObject({ id: "failed:r1", choice: "restore" }));
 });
 
+it("an overdue promise can be put off, dismissed, pinned and opened from its menu", async () => {
+  const button = () => $('.attention-tickets [data-cmd="task-options"][data-key^="owed|"]');
+  await waitFor(() => expect(button()).not.toBeNull());
+  fireEvent.click(button());
+  await waitFor(() => expect($("#popover")).not.toBeNull());
+  for (const name of [/Mark done/, /Next week/, /Dismiss/, /Pin to the top/, /Open in chat/]) {
+    within($("#popover")).getByRole("menuitem", { name });
+  }
+  expect($("#popover")).not.toHaveTextContent("Delegate");
+  fireEvent.click(within($("#popover")).getByRole("menuitem", { name: /Remind me tomorrow/ }));
+  await waitFor(() => expect(action("todo.decide")[0]).toMatchObject({ id: "owed", choice: "tomorrow" }));
+});
+
+it("a request can be refused from its menu, after a yes", async () => {
+  fireEvent.click($('[data-cmd="needs-menu"][data-key="asking"]'));
+  await waitFor(() => expect($("#popover")).not.toBeNull());
+  fireEvent.click(within($("#popover")).getByRole("menuitem", { name: /Say no/ }));
+  await waitFor(() => expect(dialog()).toHaveTextContent("Which list?"));
+  expect(action("job.respond")).toEqual([]);
+  press("Say no", dialog());
+  await waitFor(() => expect(action("job.respond")[0]).toEqual({ id: "asking", version: 1, choice: "deny" }));
+});
+
 it("a question on the Canvas goes through the chat and is answered in place", async () => {
   const widget = () => $('[data-widget="Ask"]');
   fireEvent.input(within(widget()).getByRole("textbox", { name: "Ask Mercury" }), { target: { value: "What is due?" } });
@@ -135,6 +162,11 @@ it("a sleeping run says until when and can be woken or stopped", async () => {
   // Opening the chat draws it again, so the button is taken from the page as it is now.
   press("Wake now", $("[data-sleep]"));
   await waitFor(() => expect(action("job.wake")[0]).toEqual({ id: "napping", version: 1 }));
+});
+
+it("a sleeping run is not counted as waiting for its person", async () => {
+  await go("#brain/org");
+  await waitFor(() => expect($(".org-card .pill")).toHaveTextContent("1 waiting"));
 });
 
 it("a schedule's state reads the same in every place", async () => {
@@ -166,7 +198,7 @@ it("one sentence proposes a schedule with a reason for each part, and all of it 
   fireEvent.input(field("at"), { target: { value: "09:30" } });
   press("Create schedule", dialog());
   await waitFor(() => expect(action("schedule.save")[0]).toMatchObject({
-    at: "09:30", frequency: "Weekdays", ask: true, look: true, fullDaily: false, perDay: 1, model: "",
+    at: "09:30", frequency: "Weekdays", ask: true, look: true, fullDaily: false, perDay: 0, model: "",
     sources: [{ kind: "page", address: "https://site.invalid/news" }],
   }));
   for (const key of ["describe", "lookPage", "lookKnowledge"]) expect(action("schedule.save")[0]).not.toHaveProperty(key);

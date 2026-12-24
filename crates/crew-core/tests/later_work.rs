@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use agent_engine::{Block, Stop, Turn, Usage};
 use chrono::{SecondsFormat, Utc};
-use crew_core::{Entry, now};
+use crew_core::{Config, Entry, now};
 use jobs_base::{Crew, FIXTURE, OWNER, Reply, rev};
 use serde_json::{Value, json};
 
@@ -106,7 +106,9 @@ fn a_run_sleeps_over_a_restart_and_goes_on_with_what_it_knew() {
     assert_eq!(c.inbox(OWNER)["ids"], json!([]), "sleeping is not something to answer");
     assert!(c.script.requests.lock().unwrap()[0].tools.iter().any(|tool| tool.name == "sleep"));
     // It holds no place: another request in the same chat runs.
-    assert_eq!(c.settle(&c.send("/today")).text("status"), "completed");
+    let today = c.settle(&c.send("/today"));
+    assert_eq!(today.text("status"), "completed");
+    assert!(today.text("result").contains("0 waiting for a decision."), "{}", today.text("result"));
     c.restart();
     c.worker.tick(until - HOUR).unwrap();
     assert_eq!(c.get(&job).text("status"), "waiting");
@@ -163,6 +165,34 @@ fn a_run_only_watches_a_page_whose_address_the_person_wrote() {
     assert!(told.contains("You did not sleep. Only a page whose address the person wrote"), "{told}");
 }
 
+#[test]
+fn a_page_is_not_slept_on_when_this_mac_may_not_read_it() {
+    let vault = tempfile::tempdir().unwrap();
+    guard::policy::set_for_test(vault.path(), guard::policy::Policy { on_device_only: true, ..Default::default() });
+    let c = Crew::with(Config { vault: Some(vault.path().to_path_buf()), ..Config::default() });
+    c.change(&c.lead, json!({"model": FIXTURE}));
+    let input = json!({"on": "page", "target": "https://site.invalid/news"});
+    c.script.replies.lock().unwrap().extend([sleeps(input), Reply::Text("I could not wait for it.")]);
+    let job = c.settle(&c.send("Tell me when https://site.invalid/news changes"));
+    let done = if job.text("status") == "completed" { job } else { wakes(&c, &job, now() + 2000) };
+    assert_eq!(done.text("status"), "completed");
+    let told = format!("{:?}", c.script.requests.lock().unwrap().last().unwrap().messages);
+    assert!(told.contains("You did not sleep.") && told.contains("on-device only"), "{told}");
+}
+
+#[test]
+fn a_page_that_was_never_read_is_not_called_unchanged() {
+    for (seen, unread, told) in [("", true, "could never be read"), ("abc", true, "at the last look")] {
+        let (c, job) = asleep(json!({"on": "date", "until": date(now() + DAY)}));
+        let sleep = json!({"on": "page", "until": now() - 1, "since": now() - DAY, "seen": seen, "unread": unread,
+            "target": "https://site.invalid/news", "checked": now()});
+        let job = c.change(&job, json!({"sleep": sleep}));
+        wakes(&c, &job, now() + 2000);
+        let asked = format!("{:?}", c.script.requests.lock().unwrap().last().unwrap().messages);
+        assert!(asked.contains(told) && !asked.contains("nothing changed"), "{asked}");
+    }
+}
+
 fn ids(c: &Crew) -> Vec<String> {
     let inbox = c.inbox(OWNER);
     inbox["ids"].as_array().unwrap().iter().map(|id| id.as_str().unwrap().to_string()).collect()
@@ -186,16 +216,33 @@ fn failed(c: &Crew) -> (Entry, String) {
 #[test]
 fn failed_stopped_and_stuck_work_is_listed() {
     let c = Crew::new();
-    let (item, lost) = failed(&c);
-    assert_eq!(ids(&c), [lost.clone()]);
+    let (_, lost) = failed(&c);
+    assert_eq!(ids(&c), std::slice::from_ref(&lost));
     let job = c.send("/today");
     c.change(&job, json!({"status": "running", "steps": [{"at": now() - HOUR, "text": "Thinking", "tool": ""}]}));
     assert!(ids(&c).contains(&format!("stuck:{}", job.id)));
-    c.change(&c.load(&item.id), json!({"enabled": false, "reason": "This agent is archived."}));
+    // A time that cannot be run switches the schedule off by itself.
+    let item = schedule(&c, json!({"name": "Sweep"}));
+    let item = c.change(&item, json!({"agent": "gone"}));
+    c.worker.tick(item.int("next")).unwrap();
     assert!(ids(&c).contains(&format!("stopped:{}", item.id)));
+    // Resumed and then paused by the person, it did not stop by itself.
+    let item = c.change(&c.load(&item.id), json!({"agent": c.lead.id}));
+    c.act("schedule.enable", rev(&item, json!({"enabled": true}))).unwrap();
+    c.act("schedule.enable", rev(&c.load(&item.id), json!({"enabled": false}))).unwrap();
+    assert!(!ids(&c).contains(&format!("stopped:{}", item.id)));
     // Three days later the failed run is old news.
     c.sql("UPDATE entries SET data=json_set(data,'$.ended',?) WHERE id=?", (now() - 4 * DAY, &lost[7..]));
     assert!(!ids(&c).contains(&lost));
+}
+
+#[test]
+fn a_schedule_the_person_paused_is_not_listed_as_stopped() {
+    let c = Crew::new();
+    // Any skipped time leaves its reason on the schedule.
+    let item = c.change(&c.schedule("/today"), json!({"reason": "Its one run for today is used."}));
+    c.act("schedule.enable", rev(&item, json!({"enabled": false}))).unwrap();
+    assert_eq!(ids(&c), Vec::<String>::new());
 }
 
 #[test]
@@ -211,7 +258,7 @@ fn an_entry_is_put_off_pinned_closed_and_brought_back() {
         set(&c, &lost, choice);
         assert!(ids(&c).is_empty(), "{choice}");
         set(&c, &lost, "restore");
-        assert_eq!(ids(&c), [lost.clone()], "{choice}");
+        assert_eq!(ids(&c), std::slice::from_ref(&lost), "{choice}");
     }
     let job = c.advance(&c.send("/draft Note | Text"));
     assert_eq!(ids(&c)[0], job.id);
