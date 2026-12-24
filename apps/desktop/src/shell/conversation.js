@@ -12,6 +12,7 @@ import {showThread} from './panes.js'
 import {requestCard} from './decisions.js'
 import {repeatable,everyProgress,threadLines} from './for-every.js'
 import {mailDone,mailHeld} from './mail-card.js'
+import {screenCard} from './screen-card.js'
 import {outcomeLines,heldLine,hasStanding} from './appcall.js'
 import {tray} from './tray.js'
 import {waitingToGo,commandCards} from './computer.js'
@@ -260,6 +261,7 @@ function runCard(j,kind) {
     ${browseProgress(j)}
     ${waitingToGo(j)}${commandCards(j)}
     ${j.status==='waiting'?(asleep(j)?sleepCard(j):requestCard(j)):''}
+    ${screenCard(j)}
     ${j.blocked?stopCard(j):response}
     ${failed&&!j.blocked&&mine(j)?connectButton():''}
     ${outcomeLines(j)}

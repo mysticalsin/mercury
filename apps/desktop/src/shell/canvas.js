@@ -8,6 +8,7 @@ import {scheduleState} from './schedules.js'
 import {working,frame} from './shell.js'
 import {face,icon} from './icons.js'
 import {askWidget} from './canvas-ask.js'
+import {keptScreens} from './screen-card.js'
 import {$,on,guard,h,button,ib,row,empty,menu,dialog,disabled,relative} from './ui.js'
 
 const defaults=[
@@ -137,6 +138,7 @@ export function canvasPage(){
       ${greetings()}${editing()?customize():''}
       <div class="dash-grid">${layout().map(widget).join('')}</div>
       ${!layout().length?empty('LayoutDashboard','No widgets','Customize your Canvas to add widgets.'):''}
+      ${keptScreens()}
     </div>`,'canvas')
 }
 on('canvas-focus',name=>{

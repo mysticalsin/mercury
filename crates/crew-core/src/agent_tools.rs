@@ -373,6 +373,8 @@ impl<'a> Locks<'a> {
             job.insert("batch".into(), Value::Array(Vec::new()));
         }
         job.shift_remove("batchItem");
+        // A screen is the model's words and figures too.
+        job.shift_remove("screen");
         // What went to a connected app may quote the note too.
         job.shift_remove("sent");
         job.shift_remove("plan");

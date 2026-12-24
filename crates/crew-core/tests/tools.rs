@@ -160,7 +160,7 @@ fn read_only_agents_are_never_offered_a_write_and_cannot_force_one() {
     assert_eq!(job.text("status"), "completed");
     assert_eq!(
         offered(&requests(&c)[0]),
-        ["search_brain", "list_files", "read_file", "look_around", "start_helpers", "start_threads", "ask_user", "sleep"]
+        ["search_brain", "list_files", "read_file", "show_screen", "look_around", "start_helpers", "start_threads", "ask_user", "sleep"]
     );
     assert!(results(&c)[0].1);
     assert!(c.items("artifact").is_empty());

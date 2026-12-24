@@ -297,6 +297,7 @@ pub static MODULES: &[&Module] = &[
     &crate::plans::MODULE,
     &crate::agent_run::MODULE,
     &crate::agent_tools::MODULE,
+    &crate::screens::MODULE,
     &crate::lead::MODULE,
     &crate::apps::MODULE,
     &crate::agents::MODULE,
