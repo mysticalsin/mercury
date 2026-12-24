@@ -1087,7 +1087,7 @@ export function NotesStudio({
                 type="text"
                 className="input"
                 style={{
-                  flex: "1 1 160px",
+                  flex: "1 1 320px",
                   fontFamily: "var(--font-display)",
                   fontWeight: 600,
                   fontSize: 16,

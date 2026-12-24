@@ -51,6 +51,7 @@ label.first-choice:has(input:checked),.first-choice:has(input:enabled):hover {ba
 .first-facts li+li {border-top:1px solid var(--line)}
 .first-facts .first-fact,.first-facts input {flex:1;min-width:200px;overflow-wrap:anywhere;color:var(--text)}
 .first-fact small {display:block;color:var(--muted)}
+.first-company details[open]>*+* {margin-top:10px}
 .first-company textarea {width:100%;margin-block:8px}
 .first-company pre {white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
 @media(max-width:520px){.first-run .dialog-body {padding:10px 15px 14px}.first-run .dialog-body>footer .fill{display:none}}

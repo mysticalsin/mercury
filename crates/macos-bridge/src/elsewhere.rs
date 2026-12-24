@@ -36,6 +36,9 @@ pub fn can_confirm() -> bool {
 pub fn confirm(_: &str) -> Result<bool> {
     Err(Error::Unsupported)
 }
+pub fn stay_at_work(_: &str) -> Result<()> {
+    Err(Error::Unsupported)
+}
 pub fn on_battery() -> Result<bool> {
     Err(Error::Unsupported)
 }
