@@ -534,7 +534,7 @@ fn folders_give_the_text_of_each_kind_of_file() {
     update_connector(&s.vault, "local_folders", setup).unwrap();
     let report = sync_connector(&s.vault, "local_folders", None).unwrap();
     assert_eq!((report.added, report.skipped), (6, 1), "{report:?}");
-    assert_eq!(report.problems[0].reason, "The text of this PDF could not be read. It may be protected or damaged.");
+    assert_eq!(report.problems[0].reason, crate::reading::Why::Damaged.sentence());
     let body = |title: &str| s.copy("local_folders", title).body.trim().to_string();
     assert_eq!(body("wide"), "Hi");
     assert_eq!(body("doc"), "Café €5\nsecond bold", "of the RTF file, the PDF is a second note");

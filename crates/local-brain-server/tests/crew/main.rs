@@ -1,6 +1,8 @@
 //! The workspace server over real loopback connections.
 
 mod case;
+#[path = "../outside/mod.rs"]
+mod outside;
 
 mod account_removal;
 mod actions;
@@ -19,6 +21,7 @@ mod folders;
 #[path = "../door/free_port.rs"]
 mod free_port;
 mod full_backup;
+mod hostile;
 mod hover;
 mod http;
 mod identity;

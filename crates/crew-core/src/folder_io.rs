@@ -164,6 +164,8 @@ mod os {
     use rustix::io::Errno;
 
     use super::*;
+    use workspace_core::reading::Why;
+
     use crate::extract::{Purpose, inspect};
     use crate::valid;
 
@@ -335,11 +337,14 @@ mod os {
             };
             self.listing.read += raw.len() as u64;
             match inspect(name, &raw, Purpose::Brain) {
+                // Nothing is known about the file: it is tried again the next time.
+                Ok(details) if details.unreadable == Some(Why::Unavailable) => self.skip(relative, &details.notice),
                 // Keep an older readable copy until the new file can be indexed.
                 Ok(details)
                     if details.kind == "Documents" && details.text.is_empty() && !self.previous[&relative].is_null() =>
                 {
-                    self.fail(relative, &meta.signature, "Cannot read the replacement document.");
+                    let why = details.unreadable.map_or("Cannot read the replacement document.", Why::sentence);
+                    self.fail(relative, &meta.signature, why);
                 }
                 Ok(details) => {
                     self.listing.changes.insert(relative, (details, raw));

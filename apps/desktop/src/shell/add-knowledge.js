@@ -154,7 +154,7 @@ on('brain-new',key=>{
       }else{
         const list=pending[tab]
         if(!list.length) throw new ValidationError('Select at least one file.')
-        const refused=[]
+        const refused=[],unread=[]
         let added=0
         try{
           for(const file of [...list]){
@@ -163,7 +163,8 @@ on('brain-new',key=>{
             if(why){refused.push(why);continue}
             $('.upload-progress',form).textContent='Adding '+file.name+'…'
             try{
-              await upload(wid,file,{...opts,purpose:'brain',text:tab==='Image'?opts.description:''})
+              const made=await upload(wid,file,{...opts,purpose:'brain',text:tab==='Image'?opts.description:''})
+              if(made?.unread) unread.push(file.name+': '+made.unread)
               added++
               list.splice(list.indexOf(file),1)
               selectedFiles(form,tab,list)
@@ -176,13 +177,14 @@ on('brain-new',key=>{
           if(s.ws?.id===wid) await refresh()
         }
         if(!form.isConnected) return
-        if(!refused.length) return navigate('brain/review')
+        if(!refused.length && !unread.length) return navigate('brain/review')
         if(!added) throw new ValidationError(refused.join(' '))
-        // The others are in. What was refused stays on screen until the person has read it.
+        // The others are in. What was refused or not read stays on screen until the person has read it.
         list.length=0
         $(`.add-drop[data-type="${tab}"] .pending-files`,form).innerHTML=
-          `<div class="refused-files" role="alert"><b>${added} added. ${refused.length} refused:</b>
-            <ul>${refused.map(why=>`<li>${h(why)}</li>`).join('')}</ul>${button('To review','go','brain/review','btn')}</div>`
+          `<div class="refused-files" role="alert">${[[refused,'refused'],[unread,'kept without their words']].filter(([list])=>list.length)
+            .map(([list,what],i)=>`<b>${i?'':added+' added. '}${list.length} ${what}:</b><ul>${list.map(why=>`<li>${h(why)}</li>`).join('')}</ul>`)
+            .join('')}${button('To review','go','brain/review','btn')}</div>`
         $('[type=submit]',form).disabled=true
         return false
       }

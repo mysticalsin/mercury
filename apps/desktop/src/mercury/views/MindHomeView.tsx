@@ -266,8 +266,8 @@ export function MindHomeView({
       const buf = new Uint8Array(await file.arrayBuffer());
       let bin = "";
       for (const b of buf) bin += String.fromCharCode(b);
-      await client.addAttachment(created.note.id, file.name, file.type || "application/octet-stream", btoa(bin));
-      say(`Saved "${file.name}" in the Store folder`);
+      const res = await client.addAttachment(created.note.id, file.name, file.type || "application/octet-stream", btoa(bin));
+      say(res?.notice ? `Saved "${file.name}" in the Store folder. ${res.notice}` : `Saved "${file.name}" in the Store folder`);
       onRefresh();
     } catch (ex) {
       say(ex instanceof Error ? ex.message : "Could not save the file");

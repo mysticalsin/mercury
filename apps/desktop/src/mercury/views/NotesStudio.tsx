@@ -645,7 +645,9 @@ export function NotesStudio({
       const b64 = btoa(bin);
       const res = await client.addAttachment(active.id, file.name, file.type || "application/octet-stream", b64);
       carry(store, active, res.note);
-      say(`Attached "${res.attachment.name}" (${Math.max(1, Math.round(res.attachment.size_bytes / 1024))} KB)`);
+      say(res.notice
+        ? `Attached "${res.attachment.name}". ${res.notice}`
+        : `Attached "${res.attachment.name}" (${Math.max(1, Math.round(res.attachment.size_bytes / 1024))} KB)`);
       onRefresh();
     } catch (ex) {
       if (ex instanceof ApiError && ex.status === 413) return say(TOO_LARGE);

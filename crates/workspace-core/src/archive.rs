@@ -134,14 +134,15 @@ impl WorkspaceVault {
                 skip("This path is not allowed.");
                 continue;
             }
-            let most = if is_text(&name) { MOST_TEXT } else { left };
+            // Each file is held in memory, so a small ZIP may not make one larger than a ZIP may be.
+            let most = if is_text(&name) { MOST_TEXT } else { MOST_BYTES as u64 };
             let mut content = Vec::new();
             (&mut entry).take(most.min(left) + 1).read_to_end(&mut content).map_err(broken)?;
             if content.len() as u64 > left {
                 return Err(FormatError::Validation("This zip file unpacks to more than 1 GB. The files before this point were imported.".into()));
             }
             if content.len() as u64 > most {
-                skip("This text file is larger than 5 MB.");
+                skip(if is_text(&name) { "This text file is larger than 5 MB." } else { "This file is larger than 200 MB." });
                 continue;
             }
             left -= content.len() as u64;
@@ -353,6 +354,27 @@ mod tests {
         }
         zip.finish().unwrap();
         out.into_inner()
+    }
+
+    #[test]
+    fn one_file_of_an_archive_is_not_unpacked_past_the_size_an_archive_may_have() {
+        let (dir, vault) = vault();
+        let mut out = Cursor::new(Vec::new());
+        let mut zip = ZipWriter::new(&mut out);
+        let quick = SimpleFileOptions::default().compression_level(Some(1));
+        zip.start_file("Attachments/flat.bin", quick).unwrap();
+        let nothing = vec![0; 1024 * 1024];
+        (0..=MOST_BYTES / nothing.len()).for_each(|_| zip.write_all(&nothing).unwrap());
+        zip.start_file("Notes/Plan.md", quick).unwrap();
+        zip.write_all(b"the plan").unwrap();
+        zip.finish().unwrap();
+        let archive = out.into_inner();
+        assert!(archive.len() < MOST_BYTES / 50);
+
+        let report = vault.import_zip(&archive).unwrap();
+        assert_eq!(report.paths, ["Notes/Plan.md"]);
+        assert_eq!(report.problems[0].reason, "This file is larger than 200 MB.");
+        assert!(!dir.path().join("Attachments/flat.bin").exists());
     }
 
     #[test]

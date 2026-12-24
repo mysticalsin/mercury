@@ -330,6 +330,7 @@ fn copy(ctx: &Ctx, p: Copy) -> Result<Entry> {
             mime: item.text("mime").into(),
             size: usize::try_from(item.int("size")).unwrap_or(0),
             kind: item.text("type").into(),
+            ..Details::default()
         };
         let more = if item.has("folderCopy") { json!({"folderCopy": true}) } else { Value::Null };
         return store_upload(ctx, &audience, &p.name, &content(ctx, &item.id)?, &details, more);

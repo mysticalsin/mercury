@@ -10,6 +10,7 @@ mod brain_mcp;
 #[cfg(feature = "desk")]
 mod call_help;
 mod hosting;
+mod hostile_files;
 mod meeting_ask;
 #[cfg(feature = "desk")]
 mod meeting_keep;
@@ -18,7 +19,10 @@ mod meeting_minutes;
 #[cfg(feature = "desk")]
 mod meeting_notes;
 mod models;
+#[path = "outside/mod.rs"]
+mod outside;
 mod outside_tools;
+mod reading_limits;
 mod rules;
 #[cfg(feature = "desk")]
 mod voice_http;

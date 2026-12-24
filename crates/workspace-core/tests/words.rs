@@ -91,7 +91,7 @@ fn office_words_arrive_once_a_reader_is_there() {
     with_file(&vault, "Manifest", "crates.docx", b"gunwale");
     vault.sync_index().unwrap();
     assert_eq!(found(&vault, "gunwale"), 0);
-    words::set_office(|data, _| String::from_utf8(data.to_vec()).ok());
+    words::set_office(|data, _| String::from_utf8(data.to_vec()).map_err(|_| workspace_core::reading::Why::Damaged));
     vault.sync_index().unwrap();
     assert_eq!(found(&vault, "gunwale"), 1);
 }
@@ -111,4 +111,34 @@ fn the_words_of_a_locked_notes_file_leave_the_index_files() {
     vault.lock_note(&id, "a long passphrase for tests").unwrap();
     vault.sync_index().unwrap();
     assert!(!kept().contains("binnacl"));
+}
+
+#[test]
+fn an_update_of_mercury_reads_again_only_what_could_not_be_read() {
+    words::set_eye(eye);
+    let (_dir, vault) = vault();
+    vault.sync_index().unwrap();
+    with_file(&vault, "Photo", "photo.png", b"SEEN:halyard");
+    with_file(&vault, "Broken", "broken.pdf", b"%PDF-1.5 cut off here");
+    vault.sync_index().unwrap();
+    assert_eq!(looked("halyard"), 1);
+
+    // As the index is found after an update: what names this version names an older one.
+    let version = env!("CARGO_PKG_VERSION");
+    let index = rusqlite::Connection::open(vault.state_dir().join("search.db")).unwrap();
+    index.execute("UPDATE attached SET stamp = replace(stamp, ?1, '0.0.0 ')", [format!("{version} ")]).unwrap();
+    index.execute("UPDATE docs SET version = 'older'", []).unwrap();
+    vault.sync_index().unwrap();
+
+    assert_eq!((looked("halyard"), found(&vault, "halyard")), (1, 1), "words read before are kept");
+    let old: i64 = index.query_row("SELECT count(*) FROM attached WHERE stamp LIKE '0.0.0 %'", [], |r| r.get(0)).unwrap();
+    assert_eq!(old, 0, "the file that could not be read is tried again");
+}
+
+#[test]
+fn nothing_is_said_against_a_pdf_that_the_mac_can_still_read() {
+    words::set_eye(eye);
+    assert_eq!(words::problem(b"SEEN:sextant", "odd.pdf"), None);
+    let why = words::problem(b"nothing to see", "odd.pdf");
+    assert!(why.is_some_and(|why| why.contains("damaged")), "{why:?}");
 }

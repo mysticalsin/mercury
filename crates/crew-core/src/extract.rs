@@ -7,6 +7,7 @@ use image::{ImageFormat, ImageReader};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use workspace_core::connectors::documents;
+use workspace_core::reading::Why;
 
 use crate::entry::clip;
 use crate::{Error, Result, office, valid};
@@ -34,6 +35,8 @@ pub enum Purpose {
 pub struct Details {
     pub text: String,
     pub notice: String,
+    /// Why the words of a document could not be read. The notice says it.
+    pub unreadable: Option<Why>,
     pub format: String,
     pub mime: String,
     pub size: usize,
@@ -126,11 +129,11 @@ fn read_image(data: &[u8]) -> Result<&'static str> {
     Ok(mime)
 }
 
-fn document(data: &[u8], extension: &str) -> Result<String> {
-    let pdf = |data: &[u8]| documents::pdf_start(data, 150, TEXT_LIMIT * 4).map_err(|e| Error::new(422, e.to_string()));
+fn document(data: &[u8], extension: &str) -> std::result::Result<String, Why> {
+    let pdf = |data: &[u8]| documents::pdf_start(data, 150, TEXT_LIMIT * 4);
     match extension {
-        "pdf" if data.starts_with(b"%PDF-") => pdf(data),
-        "docx" | "xlsx" | "pptx" | "odt" => office::text(data, extension, TEXT_LIMIT),
+        "pdf" => pdf(data),
+        "docx" | "xlsx" | "pptx" | "odt" => office::read(data, extension, TEXT_LIMIT),
         "pages" => office::quick_look(data)?.map_or_else(|| Ok(String::new()), |preview| pdf(&preview)),
         "rtf" => Ok(documents::strip_rtf(&String::from_utf8_lossy(data))),
         _ => Ok(String::new()),
@@ -183,7 +186,7 @@ pub fn inspect(name: &str, data: &[u8], purpose: Purpose) -> Result<Details> {
         }
         match document(data, &format) {
             Ok(text) => found.text = text.trim().into(),
-            Err(_) => found.notice = "Unable to extract text. Check the format or add a note.".into(),
+            Err(why) => (found.notice, found.unreadable) = (why.sentence().into(), Some(why)),
         }
     } else if purpose == Purpose::Library && !readable(&format, data) {
         // Kept and downloaded, and never opened, run or read.
@@ -203,7 +206,7 @@ pub fn inspect(name: &str, data: &[u8], purpose: Purpose) -> Result<Details> {
         found.text = clip(&found.text, TEXT_LIMIT);
         found.notice = "Only the first 250,000 characters are searchable.".into();
     }
-    if found.kind == "Documents" && found.text.is_empty() {
+    if found.kind == "Documents" && found.text.is_empty() && found.unreadable.is_none() {
         found.notice = "No readable text. Download the file or add a note.".into();
     }
     Ok(found)

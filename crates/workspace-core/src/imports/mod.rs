@@ -8,12 +8,12 @@ mod pages;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Cursor, Read};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::format::FormatError;
+use crate::reading::Why;
 use crate::{NoteEdit, WorkspaceVault};
 
 type Result<T> = std::result::Result<T, FormatError>;
@@ -105,33 +105,29 @@ fn ending(path: &str) -> String {
 
 /// The files of a ZIP. A path that could lead elsewhere refuses the whole of it.
 fn unzip(data: &[u8], total: &mut u64) -> Result<Vec<File>> {
-    let unreadable = |_| FormatError::Validation("This ZIP could not be opened.".into());
-    let mut archive = zip::ZipArchive::new(Cursor::new(data)).map_err(unreadable)?;
-    if archive.len() > MOST_ENTRIES {
-        return invalid("This ZIP holds more than 10,000 files.");
-    }
+    // Unpacked in a second process. The size a ZIP claims is not believed.
+    let left = MOST_UNPACKED - *total;
+    let inside = crate::reading::unzip(data, MOST_ENTRIES, left, left).map_err(|why| {
+        FormatError::Validation(match why {
+            Why::Damaged => "This ZIP could not be opened.",
+            Why::Password => "A file in this ZIP is damaged or locked with a password.",
+            Why::TooMany => "This ZIP holds more than 10,000 files.",
+            Why::TooLarge => "Unzipped, this is larger than 400 MB.",
+            why => why.sentence(),
+        }
+        .into())
+    })?;
     let mut files = Vec::new();
-    for index in 0..archive.len() {
-        let entry = archive.by_index(index).map_err(unreadable)?;
-        let path = entry.name().to_string();
+    for (path, data) in inside {
         let odd = path.starts_with('/') || path.contains('\\') || path.contains('\0') || path.split('/').any(|p| p == ".." || p.ends_with(':'));
         if odd {
             return invalid("This ZIP holds a path that leads outside it, so none of it was read.");
         }
-        if entry.is_dir() || path.split('/').any(|p| p.starts_with('.') || p == "__MACOSX") {
+        if crate::reading::hidden_in_zip(&path) {
             continue;
         }
-        let mut bytes = Vec::new();
-        // The size a ZIP claims is not believed.
-        entry
-            .take(MOST_UNPACKED - *total + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| FormatError::Validation("A file in this ZIP is damaged or locked with a password.".into()))?;
-        *total += bytes.len() as u64;
-        if *total > MOST_UNPACKED {
-            return invalid("Unzipped, this is larger than 400 MB.");
-        }
-        files.push(File { path, data: bytes });
+        *total += data.len() as u64;
+        files.push(File { path, data });
     }
     Ok(files)
 }

@@ -99,8 +99,14 @@ fn log_to_stderr() {
     local_brain_server::diagnostics::start(std::io::stderr);
 }
 
+fn main() -> launch::Outcome {
+    // Before anything else: as a reading process it does nothing but read files.
+    local_brain_server::answer_if_reading_files();
+    program()
+}
+
 #[tokio::main]
-async fn main() -> launch::Outcome {
+async fn program() -> launch::Outcome {
     let cli = Cli::parse();
     #[cfg_attr(not(feature = "desk"), allow(unused_variables))]
     let vault = cli.vault.clone();

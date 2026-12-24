@@ -814,7 +814,7 @@ export const client = {
       body: JSON.stringify({ index }),
     }),
   addAttachment: (id: string, filename: string, mime: string, contentBase64: string) =>
-    apiReq<{ ok: boolean; note: NoteItem; attachment: NoteAttachment }>(
+    apiReq<{ ok: boolean; note: NoteItem; attachment: NoteAttachment; notice?: string | null }>(
       `/api/notes/${encodeURIComponent(id)}/attachments`,
       {
         method: "POST",

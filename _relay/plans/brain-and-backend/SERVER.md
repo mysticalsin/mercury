@@ -141,6 +141,7 @@ The screen, the pointer, the notch, the dock, quick ask, talking, recording, spe
 | --- | --- |
 | A stranger claims a new server | Only the one-time link from the log makes the first owner |
 | A colleague sends you a link that connects their attempt with your mail account | Each attempt to connect an app has its own short-lived cookie. The answer counts only in the browser where it was started |
+| A member uploads a file built to crash or fill the reader of documents | Only the second process that reads it ends. The file says why it was not read |
 | A hostile page is open beside Mercury | It can open pages of Mercury, but call nothing and read nothing |
 | Somebody guesses passwords | Long passwords, growing waits, sign-ins are in the record |
 | A stolen laptop | List of devices with Sign out. It ends the session at once, also an open page |

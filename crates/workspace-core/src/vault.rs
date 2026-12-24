@@ -49,6 +49,11 @@ enum Item {
     Mercurys,
 }
 
+/// `state` as this version of Mercury saw it. What it stands for is looked at again after an update.
+fn unread(state: &str) -> String {
+    format!("{} {state}", env!("CARGO_PKG_VERSION"))
+}
+
 #[derive(Default)]
 pub(crate) struct Files {
     items: BTreeMap<String, (Stamp, Item)>,
@@ -756,7 +761,9 @@ impl WorkspaceVault {
             .map(|file| {
                 let ending = file.name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
                 let stamp = format!("{:?}", Stamp::at(&self.root.join(&file.path)));
-                let kept = index.attached(&file.path, &stamp);
+                // Words that were read stay. A file that could not be read is tried again by a new
+                // version of Mercury.
+                let kept = [stamp.clone(), unread(&stamp)].into_iter().find_map(|at| index.attached(&file.path, &at).map(|(words, seen_with)| (words, seen_with, at)));
                 let known = kept.is_some() || crate::words::can_read(&ending);
                 (file, ending, stamp, kept, known)
             })
@@ -764,7 +771,7 @@ impl WorkspaceVault {
         // The state says which files have been read, so a reader that arrives later changes it.
         let version = |known: &[bool]| {
             let state: String = files.iter().zip(known).map(|((file, _, stamp, ..), known)| format!("{}:{stamp}:{known};", file.path)).collect();
-            format!("{}+{}", doc.version, version_of(state.as_bytes()))
+            format!("{}+{}", doc.version, version_of(unread(&state).as_bytes()))
         };
         let mut known: Vec<bool> = files.iter().map(|f| f.4).collect();
         if lazy {
@@ -778,9 +785,9 @@ impl WorkspaceVault {
         let mut body = String::new();
         for ((file, ending, stamp, kept, _), known) in files.iter().zip(&mut known) {
             let words = match kept {
-                Some((words, seen_with)) => {
+                Some((words, seen_with, at)) => {
                     if *seen_with != doc.path {
-                        let _ = index.keep_attached(&file.path, stamp, &doc.path, words);
+                        let _ = index.keep_attached(&file.path, at, &doc.path, words);
                     }
                     words.clone()
                 }
@@ -789,12 +796,19 @@ impl WorkspaceVault {
                         *known = false;
                         continue;
                     };
-                    let words = crate::words::of(&data, ending);
-                    if words.is_none() && !crate::words::can_read(ending) {
-                        continue;
-                    }
-                    let words = words.map(|words| crate::defense::scrub_secrets(&words).redacted_text).unwrap_or_default();
-                    *known |= index.keep_attached(&file.path, stamp, &doc.path, &words).is_ok();
+                    let words = match crate::words::read(&data, ending) {
+                        // No reader here, now. A program that has one reads it later.
+                        Ok(None) | Err(crate::reading::Why::Damaged) if !crate::words::can_read(ending) => continue,
+                        Err(crate::reading::Why::Unavailable) => {
+                            *known = false;
+                            continue;
+                        }
+                        read => read,
+                    };
+                    // A file that cannot be read is kept as such, so that no search tries it again.
+                    let stamp = if words.is_err() { unread(stamp) } else { stamp.clone() };
+                    let words = words.ok().flatten().map(|words| crate::defense::scrub_secrets(&words).redacted_text).unwrap_or_default();
+                    *known |= index.keep_attached(&file.path, &stamp, &doc.path, &words).is_ok();
                     words
                 }
             };
