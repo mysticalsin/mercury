@@ -1,4 +1,4 @@
-//! Export to a zip file and import from one. The archive holds the vault's own folders, so it
+//! Export to a zip file and import from one. The archive holds every file of the folder, so it
 //! also opens in Rain Enterprise and in any text editor.
 
 use std::collections::HashMap;
@@ -16,7 +16,16 @@ use crate::places;
 use crate::transcript;
 use crate::vault::{WorkspaceVault, parse_note};
 
-/// Settings, tokens and rules are not in here: an archive must never change them.
+/// The choices a person made about their folder. They travel with it, and an import only ever adds
+/// to them. Settings, tokens and rules never travel: an archive must never change them.
+const CHOICES: [&str; 3] = [".rain/closed.json", ".rain/smart_folders.json", ".rain/folders.json"];
+/// What an export says about itself, which an import leaves alone.
+const LEFT_OUT: &str = "What is not in this export.txt";
+const UNREADABLE: &str = "Not exported.txt";
+const STAYS: &str = "An export of the vault holds every file of the folder, your smart folders and which folders and notes \
+are closed to agents.\n\nNot in it: settings, API keys and connected apps, the Trash, earlier versions of notes, the list of who \
+read what, hidden files, and your agents with their chats and Brain. A full backup, under Settings, keeps those.\n";
+/// Mercury's own folders, where a header may say which folder a note is in.
 const FOLDERS: &[&str] = &["Notes", "Memory", "Tasks", "Meetings", "Orbs", "Skills", "Views", "Templates", "Attachments"];
 const TEXT: &[&str] = &[".md", ".yaml", ".yml", ".json", ".canvas"];
 const MOST_BYTES: usize = 200 * 1024 * 1024;
@@ -47,12 +56,6 @@ pub struct Export {
 
 fn broken(error: impl std::fmt::Display) -> FormatError {
     FormatError::Validation(format!("This zip file could not be read: {error}"))
-}
-
-/// Mercury's own folders, and notes and canvases wherever a person keeps them.
-fn in_archive(path: &str) -> bool {
-    let lower = path.to_lowercase();
-    FOLDERS.contains(&path.split('/').next().unwrap_or_default()) || lower.ends_with(".md") || lower.ends_with(".canvas")
 }
 
 fn is_text(path: &str) -> bool {
@@ -107,6 +110,8 @@ impl WorkspaceVault {
         let mut left = MOST_UNPACKED;
         let mut reader = Reader::default();
         let lock = self.lock()?;
+        // Before any file arrives, so that nothing is open to agents meanwhile.
+        let chosen = self.take_choices(&mut zip, &mut report)?;
         // What is here already, wherever it has been moved since.
         let here: HashMap<String, (String, serde_json::Value)> = self.load_notes().into_iter().map(|n| (n.id.clone(), (n.path.clone(), content_of(&n)))).collect();
         for i in 0..zip.len() {
@@ -117,11 +122,11 @@ impl WorkspaceVault {
             }
             let mut skip = |reason: &str| report.problems.push(Problem { path: name.clone(), reason: reason.into() });
             let hidden = name.split('/').any(|part| part.starts_with('.'));
-            if name == ".noura/workspace.yaml" {
+            if name == ".noura/workspace.yaml" || [LEFT_OUT, UNREADABLE].contains(&name.as_str()) || CHOICES.contains(&name.as_str()) {
                 continue;
             }
             let of_a_meeting = beside.contains(&name);
-            if !of_a_meeting && (hidden || !in_archive(&name) || !(is_text(&name) || name.starts_with("Attachments/"))) {
+            if !of_a_meeting && hidden {
                 skip("Not a vault file.");
                 continue;
             }
@@ -190,17 +195,39 @@ impl WorkspaceVault {
             report.paths.push(free);
             report.imported_files += 1;
         }
+        // Once more, now that the folders are here to be told apart on the disk.
+        if let Some(closed) = chosen {
+            self.merge_closed(&closed)?;
+        }
         report.skipped_files = report.problems.iter().filter(|p| !report.paths.iter().any(|path| p.reason.contains(path.as_str()))).count();
         drop(lock);
         self.sync_index()?;
         Ok(report)
     }
 
+    /// Adds the choices of an archive to those made here. Returns its list of what is closed.
+    fn take_choices(&self, zip: &mut ZipArchive<Cursor<&[u8]>>, report: &mut ZipImportReport) -> Result<Option<Vec<u8>>, FormatError> {
+        let mut closed = None;
+        for name in CHOICES {
+            let Ok(entry) = zip.by_name(name) else { continue };
+            let mut content = Vec::new();
+            entry.take(MOST_TEXT).read_to_end(&mut content).map_err(broken)?;
+            let taken = match name {
+                ".rain/closed.json" => self.merge_closed(&content).map(|()| closed = Some(content.clone())),
+                ".rain/smart_folders.json" => crate::gateway::merge_smart_folders(self.root(), &content).map_err(FormatError::Validation),
+                _ => self.merge_folders(&content),
+            };
+            if let Err(why) = taken {
+                report.problems.push(Problem { path: name.into(), reason: format!("This list was not taken over. Make the choices again. {why}") });
+            }
+        }
+        Ok(closed)
+    }
+
     /// The whole vault as a zip file. Files that cannot be read are listed, not written empty.
     pub fn export_zip(&self) -> Result<Export, FormatError> {
         let mut reader = Reader::default();
-        let mut listing = list(self.root(), &[""], &[""], &mut reader);
-        listing.files.retain(|(path, _)| in_archive(path));
+        let listing = list(self.root(), &[""], &[""], &mut reader);
         let mut problems = listing.problems;
         let mut out = Cursor::new(Vec::new());
         let mut zip = ZipWriter::new(&mut out);
@@ -210,7 +237,8 @@ impl WorkspaceVault {
         let sealed = self.locked_meetings().into_iter().filter_map(|m| crate::meetings::lock::file_of(&m.id));
         let beside = beside.chain(sealed);
         let beside: Vec<String> = beside.filter(|path| self.inside(path).is_ok_and(|file| file.is_file())).collect();
-        let paths = listing.files.into_iter().map(|(path, _)| path).chain(beside).chain([".noura/workspace.yaml".to_string()]);
+        let own = CHOICES.iter().chain([&".noura/workspace.yaml"]).map(|path| path.to_string());
+        let paths = listing.files.into_iter().map(|(path, _)| path).chain(beside).chain(own);
         for path in paths {
             let mut content = match reader.read(&self.root().join(&path)) {
                 Ok(content) => content,
@@ -234,9 +262,11 @@ impl WorkspaceVault {
         }
         if !problems.is_empty() {
             let list: Vec<String> = problems.iter().map(|p| format!("{}: {}", p.path, p.reason)).collect();
-            zip.start_file("Not exported.txt", options).map_err(failed)?;
+            zip.start_file(UNREADABLE, options).map_err(failed)?;
             zip.write_all(list.join("\n").as_bytes())?;
         }
+        zip.start_file(LEFT_OUT, options).map_err(failed)?;
+        zip.write_all(STAYS.as_bytes())?;
         zip.finish().map_err(failed)?;
         Ok(Export { filename: "mercury-vault.zip".into(), mime: "application/zip", content: out.into_inner(), problems })
     }
@@ -375,8 +405,8 @@ mod tests {
             ("Notes/New.md", b"new text"),
         ]);
         let report = vault.import_zip(&zip).unwrap();
-        assert_eq!(report.paths, ["Meetings/Here.md", ".rain/meetings/mtg_here.jsonl", "Notes/Welcome to Mercury 2.md", "Notes/New.md"]);
-        assert_eq!((report.imported_files, report.skipped_files), (4, 7), "{report:?}");
+        assert_eq!(report.paths, ["script.sh", "Meetings/Here.md", ".rain/meetings/mtg_here.jsonl", "Notes/Welcome to Mercury 2.md", "Notes/New.md"]);
+        assert_eq!((report.imported_files, report.skipped_files), (5, 6), "{report:?}");
         assert_eq!(fs::read(dir.path().join("Notes/Welcome to Mercury.md")).unwrap(), before);
         assert_eq!(fs::read(dir.path().join(".noura/workspace.yaml")).unwrap(), manifest);
         assert!(!dir.path().join(".rain/privacy.json").exists() && !dir.path().parent().unwrap().join("out.md").exists());

@@ -30,6 +30,14 @@ impl WorkspaceVault {
         atomic_write(&self.root.join(".rain/folders.json"), &text)
     }
 
+    /// Adds the folders an archive says a person made, so that the empty ones are there too.
+    pub(crate) fn merge_folders(&self, found: &[u8]) -> Result<()> {
+        let theirs: Vec<String> = serde_json::from_slice(found).map_err(|e| FormatError::Validation(e.to_string()))?;
+        let mut folders = self.extra_folders()?;
+        folders.extend(theirs.iter().filter_map(|name| folder_name(name).ok()));
+        self.save_folders(&folders)
+    }
+
     pub fn create_folder(&self, name: &str) -> Result<Vec<String>> {
         let name = folder_name(name)?;
         let _lock = self.lock()?;
@@ -60,7 +68,48 @@ impl WorkspaceVault {
                 fs::rename(self.root.join(&dir), self.root.join(places::join(above, &new)))?;
             }
         }
-        self.move_folder(from, |rest| format!("{to}{rest}"), true)
+        let before = self.load_notes();
+        let left = self.move_folder(from, |rest| format!("{to}{rest}"), true)?;
+        self.relink_moved(&before);
+        crate::gateway::move_smart_folders(&self.root, from.trim(), &to).map_err(FormatError::Unavailable)?;
+        Ok(left)
+    }
+
+    /// Deletes a folder and the folders inside it: their notes go to the Trash, and every other file
+    /// stays where it is. A note that only its folder closed to agents stays closed. Says how many
+    /// notes went.
+    pub fn trash_folder(&self, name: &str) -> Result<usize> {
+        let name = name.trim();
+        if name.eq_ignore_ascii_case("Notes") {
+            return invalid("The Notes folder cannot be renamed or deleted.");
+        }
+        let inside = |folder: &str| {
+            folder.split_at_checked(name.len()).is_some_and(|(head, rest)| head.eq_ignore_ascii_case(name) && (rest.is_empty() || rest.starts_with('/')))
+        };
+        let going: Vec<NoteItem> = {
+            let _lock = self.lock()?;
+            if !self.list_folders().iter().any(|f| inside(f)) {
+                return Err(missing("folder"));
+            }
+            self.check_movable(name)?;
+            let going: Vec<NoteItem> = self.load_notes().into_iter().filter(|n| inside(&n.folder)).collect();
+            // Closed one by one before the folder is forgotten, so a restored note stays closed.
+            let closed = self.closed_before_move(name, |_| "Notes".into(), false, &going)?;
+            self.closed_after_move(&closed)?;
+            going
+        };
+        for note in &going {
+            self.delete_note(&note.id)?;
+        }
+        let _lock = self.lock()?;
+        let mut folders = self.extra_folders()?;
+        folders.retain(|f| !inside(f));
+        self.save_folders(&folders)?;
+        let mut left: Vec<String> = going.iter().filter_map(|n| n.path.rsplit_once('/').map(|p| p.0.to_string())).collect();
+        left.extend(places::directory(&self.root, name));
+        left.sort_by_key(|dir| std::cmp::Reverse(dir.len()));
+        left.iter().for_each(|dir| places::prune(&self.root, dir));
+        Ok(going.len())
     }
 
     /// Deletes a folder. Its notes, and those of the folders inside it, move to Notes.

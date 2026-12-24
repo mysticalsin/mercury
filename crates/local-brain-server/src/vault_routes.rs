@@ -14,10 +14,11 @@ use serde_json::{Value, json};
 use workspace_core::{CreateMeetingInput, FormatError, MeetingEdit, NoteEdit, SmartFolder, TaskEdit, TidyMove, delete_smart_folder, load_smart_folders, save_smart_folder};
 
 use crate::agent::{hide_locked, hide_now_locked};
+use crate::company_link::step::free_to_move;
 use crate::reply::{Answer, Fault, Reply, file};
 use crate::{AppState, search_model};
 
-/// Room for 10 MB in base64.
+/// Room for a file of 11 MB in base64, the largest the interface sends.
 const ATTACHMENT_BODY: usize = 15 * 1024 * 1024;
 /// A little more than an import takes, so that its own message explains the limit.
 const ARCHIVE_BODY: usize = 210 * 1024 * 1024;
@@ -380,12 +381,20 @@ struct Rename {
 }
 
 async fn rename_folder(State(app): App, Json(folder): Json<Rename>) -> Answer {
-    app.work(move |v| Ok(Json(json!({ "ok": true, "folders": v.rename_folder(&folder.from, &folder.to)? })))).await
+    app.work(move |v| {
+        free_to_move(v, &folder.from)?;
+        Ok(Json(json!({ "ok": true, "folders": v.rename_folder(&folder.from, &folder.to)? })))
+    })
+    .await
 }
 
-/// The notes inside move up. Nothing is deleted with the folder.
+/// The notes inside go to the Trash, where they can be restored.
 async fn delete_folder(State(app): App, Query(folder): Query<Folder>) -> Answer {
-    app.work(move |v| Ok(Json(json!({ "ok": true, "folders": v.delete_folder(&folder.name)? })))).await
+    app.work(move |v| {
+        free_to_move(v, &folder.name)?;
+        Ok(Json(json!({ "ok": true, "trashed": v.trash_folder(&folder.name)?, "folders": v.list_folders() })))
+    })
+    .await
 }
 
 async fn smart_folders(State(app): App) -> Answer {

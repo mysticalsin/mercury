@@ -174,7 +174,12 @@ async fn folders_change_without_losing_notes() {
     let (status, left) = mercury.ask(Method::DELETE, "/api/folders?name=Ship%2FHull", Value::Null).await;
     assert_eq!(status, 200, "{left}");
     assert!(!left["folders"].as_array().unwrap().contains(&json!("Ship/Hull")));
-    assert_eq!(mercury.get(&path).await["note"]["title"], "Keel");
+    // Its notes wait in the Trash, and one that is restored is back where it was.
+    assert_eq!(left["trashed"], 1);
+    assert_eq!(mercury.ask(Method::GET, &path, Value::Null).await.0, 404);
+    let trashed = mercury.get("/api/trash").await["items"][0].clone();
+    mercury.post(&format!("/api/trash/{}/restore", id(&trashed)), Value::Null).await;
+    assert_eq!(mercury.get(&path).await["note"]["folder"], "Ship/Hull");
 
     mercury.post("/api/smart-folders", json!({ "id": "sf_1", "name": "Pinned", "icon": "pin", "pinnedOnly": true })).await;
     assert_eq!(mercury.ask(Method::DELETE, "/api/smart-folders/sf_1", Value::Null).await.0, 200);
