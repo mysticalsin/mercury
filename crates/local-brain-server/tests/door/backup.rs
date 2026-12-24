@@ -13,7 +13,7 @@ async fn server(secret: &'static str) -> Case {
 }
 
 /// "Restore from a backup", as the first page sends it.
-async fn restore(browser: &Browser, owner_code: &str, key: &str, file: Vec<u8>) -> reqwest::Response {
+pub(crate) async fn restore(browser: &Browser, owner_code: &str, key: &str, file: Vec<u8>) -> reqwest::Response {
     browser
         .request(Method::POST, "/api/door/restore")
         .header("x-owner-code", owner_code)

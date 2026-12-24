@@ -163,6 +163,10 @@ pub const RULES: &[Rule] = &[
     never("/api/company/connect"),
     never("/api/company/{id}/open"),
     never("/api/company/{id}/disconnect"),
+    // The copy of a company's backups that a Mac keeps in a folder of its own.
+    never("/api/company/{id}/copy"),
+    never("/api/company/{id}/copy/now"),
+    never("/api/company/{id}/copy/off"),
     never("/api/keep"),
     never("/api/keep/list"),
     never("/api/keep/on"),

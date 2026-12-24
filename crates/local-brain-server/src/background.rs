@@ -57,6 +57,8 @@ pub(crate) async fn run(app: AppState) {
         tokio::time::sleep(TICK).await;
         let now = Local::now();
         tick(&app, before, now).await;
+        // Beside the rest: a large copy must not hold up the automations.
+        drop(tokio::spawn(crate::company_link::copy_backups(app.clone())));
         before = now;
     }
 }

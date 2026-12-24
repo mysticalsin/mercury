@@ -22,6 +22,10 @@ use crate::keychain::{delete_sealed, open_bound, same_origin, seal_bound};
 use crate::reply::{Answer, Fault};
 use crate::security::validate_outbound_url_ssrf;
 
+mod copies;
+pub use copies::due as copy_backups;
+pub use copies::BackupCopy;
+
 /// The handshake between the Mac app and a server: short code, key, window. It goes up when one side
 /// could no longer use the other. A server says its own at `/api/server`.
 pub const CONNECT: u64 = 1;
@@ -233,6 +237,8 @@ async fn sign_out(address: &str, key: &str) -> Result<()> {
 /// The connections of this Mac, kept in `home`.
 pub struct Companies {
     home: PathBuf,
+    /// The free room of a folder's disk. Tests name their own.
+    free: fn(&Path) -> Option<u64>,
 }
 
 impl Companies {
@@ -241,7 +247,11 @@ impl Companies {
     }
 
     pub fn at(home: PathBuf) -> Self {
-        Self { home }
+        Self { home, free: crew_core::storage::free_space }
+    }
+
+    pub fn with_free(self, free: fn(&Path) -> Option<u64>) -> Self {
+        Self { free, ..self }
     }
 
     fn load(&self) -> Result<Vec<Stored>> {
@@ -355,6 +365,8 @@ impl Companies {
             _ => false,
         };
         self.drop_here(&company)?;
+        // The copies of its backups stay in their folder. Nothing more is fetched.
+        self.forget_copies(&company.address)?;
         Ok(told)
     }
 }
@@ -373,7 +385,8 @@ fn root(app: &AppState) -> PathBuf {
 }
 
 async fn list() -> Answer {
-    Ok(Json(json!({"companies": Companies::here().list()?})))
+    let companies = Companies::here();
+    Ok(Json(json!({"companies": companies.list()?, "copies": companies.copies(crew_core::now())?})))
 }
 
 async fn connect(State(app): State<AppState>, Json(asked): Json<Connect>) -> Answer {
@@ -395,6 +408,9 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/company/connect", post(connect))
         .route("/api/company/{id}/open", post(open))
         .route("/api/company/{id}/disconnect", post(disconnect))
+        .route("/api/company/{id}/copy", get(copies::show).post(copies::on))
+        .route("/api/company/{id}/copy/now", post(copies::now))
+        .route("/api/company/{id}/copy/off", post(copies::off))
 }
 
 #[cfg(test)]
@@ -642,6 +658,17 @@ mod tests {
         guard::policy::set_for_test(root.path(), named);
         let why = companies.connect(root.path(), "https://company.invalid", "K7QM2HXP", "").await.unwrap_err();
         assert!(why.message.contains("organisation"), "{}", why.message);
+    }
+
+    #[tokio::test]
+    async fn a_server_the_organisation_left_out_is_not_asked_who_owns_it() {
+        let server = fake(json!(CONNECT), true).await;
+        let (_home, companies, root) = folders();
+        let (company, _) = companies.connect(root.path(), &server.address, "K7QM2HXP", "").await.unwrap();
+        let named = guard::policy::Policy { enterprise_server: Some("https://ours.invalid".into()), ..Default::default() };
+        guard::policy::set_for_test(root.path(), named);
+        assert_eq!(companies.owns(root.path(), &companies.find(&company.id).unwrap()).await, None);
+        assert!(server.asked.lock().unwrap().iter().all(|(path, _)| path != "session"));
     }
 
     #[tokio::test]

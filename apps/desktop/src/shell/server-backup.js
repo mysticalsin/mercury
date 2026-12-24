@@ -22,7 +22,7 @@ afterDraw(()=>{
 })
 
 const when=at=>new Date(at).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})
-const size=bytes=>bytes<1e6?Math.max(1,Math.round(bytes/1e3))+' KB':bytes<1e9?(bytes/1e6).toFixed(1)+' MB':(bytes/1e9).toFixed(1)+' GB'
+export const size=bytes=>bytes<1e6?Math.max(1,Math.round(bytes/1e3))+' KB':bytes<1e9?(bytes/1e6).toFixed(1)+' MB':(bytes/1e9).toFixed(1)+' GB'
 const held=c=>[[c.people,'person','people'],[c.notes,'note','notes'],[c.chats,'chat','chats'],[c.files,'file','files']]
   .map(([n,one,many])=>n+' '+(n===1?one:many)).join(', ')
 

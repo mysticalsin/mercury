@@ -5,13 +5,16 @@ import {api} from './api.js'
 import {s,afterDraw,draw} from './state.js'
 import {button,confirmAction,dialog,field,footer,guard,h,on,row,toast} from './ui.js'
 import {block,setting} from './settings-ui.js'
+import {copyRows} from './company-copies.js'
 
-let known=null,problem=''
+let known=null,copies=[],problem=''
 
 async function list() {
   if(!can('companies'))return []
   try{
-    known=(await api('company')).companies
+    const answer=await api('company')
+    known=answer.companies
+    copies=answer.copies||[]
     problem=''
   }catch(error){
     known=[]
@@ -75,12 +78,18 @@ afterDraw(guard(async()=>{
   draw()
 }))
 
+// A copy of a company's backups was switched on, off or run.
+window.addEventListener('mercury:companies',guard(async()=>{
+  await list()
+  draw()
+}))
+
 export function companySettings() {
   if(!can('companies'))return ''
   const rows=(known||[]).map(c=>setting(c.name,'Signed in as '+c.person,
     `<div class="flex">${button('Open','open-company',c.id,'btn',`aria-label="Open ${h(c.name)}"`)}
     ${button('Disconnect','disconnect-company',c.id,'quiet',`aria-label="Disconnect ${h(c.name)}"`)}</div>`)).join('')
-  return block('Companies',rows+setting('Connect to a company',
+  return block('Companies',rows+copyRows(known||[],copies)+setting('Connect to a company',
     'Its Mercury opens in a window of its own. What is on this Mac stays on this Mac.',button('Connect…','connect-company','','btn'))+
     (problem?`<p role="alert" class="danger">${h(problem)}</p>`:''))
 }
@@ -89,7 +98,8 @@ on('disconnect-company',id=>{
   const company=known?.find(c=>c.id===id)
   if(!company)return
   confirmAction('Disconnect '+company.name+'?',
-    'This Mac is signed out, and its key and everything that window stored are removed. Your work stays on the company’s server.',
+    'This Mac is signed out, and its key and everything that window stored are removed. Your work stays on the company’s server. '+
+    'Backups already copied stay in their folder, and no more are copied.',
     'Disconnect',async()=>{
       const {told}=await api('company/'+encodeURIComponent(id)+'/disconnect',{})
       await companyForget(id)

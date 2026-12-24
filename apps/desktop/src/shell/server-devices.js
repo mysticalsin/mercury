@@ -26,8 +26,9 @@ afterDraw(()=>{
 export function serverDevices(){
   const {items=[],loading,error}=s.filters.devices||{}
   const rows=items.map(d=>setting(d.name+(d.here?' (this one)':''),
-    'Signed in '+when(d.since)+' · last used '+when(d.used),
-    d.here?open('Sign out','end-here'):button('Sign out','end-device',String(d.id),'quiet',`aria-label="Sign out ${h(d.name)}"`))).join('')
+    'Signed in '+when(d.since)+' · last used '+when(d.used)+(d.copies?' · copies the backups by itself':''),
+    (d.copies?button('Stop copies','stop-copies',String(d.id),'quiet',`aria-label="Stop copies to ${h(d.name)}"`):'')+
+    (d.here?open('Sign out','end-here'):button('Sign out','end-device',String(d.id),'quiet',`aria-label="Sign out ${h(d.name)}"`)))).join('')
   return block('Signed in on',rows+(error?`<p role="alert" class="danger">${h(error)}</p>`:''),
     onServer().name,button(loading?'Checking…':error?'Retry':'Refresh','check-devices','','quiet',loading?'disabled':''))+
     block('This account',
@@ -43,6 +44,11 @@ on('end-device',key=>{
     toast('Signed out '+device.name)
     await load()
   })
+})
+on('stop-copies',async key=>{
+  await api('door/devices/'+encodeURIComponent(key)+'/stop-copies',{})
+  toast('That device no longer copies the backups')
+  await load()
 })
 on('new-password',()=>{
   dialog('Change password',`<p class="dialog-hint">Every other device is signed out. This one stays signed in.</p>

@@ -20,7 +20,7 @@ use tower_http::services::ServeFile;
 
 use super::Inner;
 use super::accounts::{fresh, member, owner, said};
-use super::checks::{changes, refused};
+use super::checks::{changes, needs_proof, refused};
 
 type Door = State<Arc<Inner>>;
 type Answer = std::result::Result<Response, Response>;
@@ -34,6 +34,7 @@ pub(super) fn routes() -> Router<Arc<Inner>> {
         .route("/api/admin/backup", post(make))
         .route("/api/admin/backup/check", post(check))
         .route("/api/admin/backup/key", post(key))
+        .route("/api/admin/backup/copies", post(copies))
         .route("/api/admin/backup/newest", get(newest))
         .route("/api/admin/backup/newest/file", get(file))
         .layer(DefaultBodyLimit::max(64 * 1024));
@@ -137,22 +138,45 @@ async fn key(State(door): Door, request: Request) -> Answer {
     done.await.map(|value| Json(value).into_response()).map_err(said)
 }
 
-/// The newest backup: its name, size, time and checksum.
+/// Lets the device that asks fetch the newest backup by itself from now on. It takes a password of
+/// the last ten minutes, once. "Sign out" of that device ends it.
+async fn copies(State(door): Door, request: Request) -> Answer {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Nothing {}
+    let (session, _, Nothing {}) = fresh(&door, request, "let this device keep a copy of the backups").await?;
+    owner(&session)?;
+    let allowed = door.run(move |door| door.accounts.allow_copies(&session, door.now()));
+    allowed.await.map_err(said)?;
+    Ok(Json(json!({})).into_response())
+}
+
+/// The newest backup: its name, size, time and checksum, and whether the device that asks may fetch
+/// it by itself.
 async fn newest(State(door): Door, request: Request) -> Answer {
-    owned(&door, request, None).await?;
-    let found = door.run(|door| {
-        let newest = server::newest(&door.data)?;
-        newest.ok_or_else(|| Error::new(404, "There is no backup yet."))
+    let (session, ..) = door.visitor(request.method(), request.headers()).await?;
+    owner(&session)?;
+    let found = door.run(move |door| {
+        let newest = server::newest(&door.data)?.ok_or_else(|| Error::new(404, "There is no backup yet."))?;
+        let copies = door.accounts.keeps_copies(&session.id)?;
+        Ok(json!({"name": newest.name, "size": newest.size, "made": newest.made, "sha256": newest.sha256, "copies": copies}))
     });
-    let newest = found.await.map_err(said)?;
-    let answer = json!({"name": newest.name, "size": newest.size, "made": newest.made, "sha256": newest.sha256});
-    Ok(Json(answer).into_response())
+    found.await.map(|value| Json(value).into_response()).map_err(said)
 }
 
 /// Its bytes. A `Range` header goes on where a broken download stopped.
 async fn file(State(door): Door, request: Request) -> Answer {
     let asked = request.headers().clone();
-    let (person, _) = owned(&door, request, Some("download a backup")).await?;
+    let (session, ..) = door.visitor(request.method(), request.headers()).await?;
+    owner(&session)?;
+    // A recent password, or the right this device was given with one.
+    if !door.fresh(&session) {
+        let id = session.id.clone();
+        if !door.run(move |door| door.accounts.keeps_copies(&id)).await.map_err(said)? {
+            return Err(needs_proof("download a backup"));
+        }
+    }
+    let person = session.person.address;
     let found = door.run(move |door| {
         let newest = server::newest(&door.data)?.ok_or_else(|| Error::new(404, "There is no backup yet."))?;
         note_down(door, &person, "sync", "a backup was downloaded")?;
