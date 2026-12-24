@@ -132,7 +132,7 @@ fn deleted_shared_knowledge_can_be_restored_for_thirty_days() {
     }
     let listed = |c: &Crew| {
         let mut items = Vec::new();
-        c.store.view(&c.wid, OWNER, |ctx| (crew_core::keeping::MODULE.present.unwrap())(ctx, &mut items)).unwrap();
+        c.store.view(&c.wid, OWNER, |ctx| (crew_core::brain_keeping::MODULE.present.unwrap())(ctx, &mut items)).unwrap();
         items
     };
     let list = listed(&c);

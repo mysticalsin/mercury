@@ -133,6 +133,16 @@ pub const RULES: &[Rule] = &[
     owner("/api/backups"),
     owner_does("/api/backups/restore").fresh(),
     owner_does("/api/backups/cancel").fresh(),
+    // A full copy goes into a folder of the person's own computer.
+    never("/api/keep"),
+    never("/api/keep/list"),
+    never("/api/keep/on"),
+    never("/api/keep/off"),
+    never("/api/keep/now"),
+    never("/api/keep/everything"),
+    never("/api/keep/bring"),
+    // Read by calendar apps on the same computer.
+    never("/calendar/{file}"),
     // Connected apps. A connection is the person's own. A program is run on this machine.
     shown("/api/catalog"),
     shown("/api/apps"),

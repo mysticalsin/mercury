@@ -359,17 +359,19 @@ pub fn database(from: &Path, to: &Path, config: &Config, plain: bool) -> Result<
     let mut held = BTreeSet::new();
     for (table, key) in [("entries", "id"), ("revisions", "entry")].into_iter().filter(|_| plain) {
         let sql = format!(
-            "SELECT t.rowid,t.data,e.id FROM {table} t JOIN entries e ON e.id=t.{key} \
+            "SELECT t.rowid,t.data,e.id,e.owner FROM {table} t JOIN entries e ON e.id=t.{key} \
              WHERE e.kind='job' AND json_extract(t.data,'$.notes') IS NOT NULL"
         );
         let rows = db
             .prepare(&sql)?
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+            .query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (row, data, id) in rows {
+        for (row, data, id, owner) in rows {
             let mut job = serde_json::from_str(&data)?;
             let before = Value::Object(Clone::clone(&job));
-            locks.withhold(&mut job);
+            locks.withhold(&owner, &mut job);
             let after = Value::Object(job);
             if after != before {
                 held.insert(id);
