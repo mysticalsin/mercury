@@ -44,6 +44,11 @@ const UNSUPPORTED: i64 = -32022;
 
 /// The company Brain, for keys that cover it. The program that holds the workspace provides it.
 pub trait Company: Send + Sync {
+    /// For `search_notes` and `ask_mind`: what this key may find in the company Brain, and how much
+    /// its person wants each thing to count.
+    fn known(&self, _client: &Client) -> (Vec<crew_core::retrieval::Source>, crew_core::retrieval::Weights) {
+        Default::default()
+    }
     /// The tools this key may use now. Empty when its person cannot reach the workspace.
     fn definitions(&self, client: &Client) -> Vec<Value>;
     /// `None` when there is no such tool for anyone.
@@ -176,7 +181,11 @@ fn answer(vault: &WorkspaceVault, company: Option<&dyn Company>, client: &Client
             let (done, kind) = match theirs {
                 Some((company, kind)) => (company.call(client, name, &params["arguments"]), kind),
                 None if tools::known(name) && !client.notes => (Some(Err(format!("{} does not cover My notes. A person can change that in Mercury under Settings > Connections.", client.name))), ""),
-                None => (tools::call(vault, client, name, &params["arguments"]), tools::counts_as(name)),
+                None => {
+                    let search = matches!(name, "search_notes" | "ask_mind");
+                    let known = company.filter(|_| search).map(|c| c.known(client)).unwrap_or_default();
+                    (tools::call(vault, client, name, &params["arguments"], known), tools::counts_as(name))
+                }
             };
             if matches!(done, Some(Ok(_))) && !kind.is_empty() {
                 clients::note_read(vault, &client.id, kind);

@@ -33,7 +33,8 @@ pub mod voice_routes;
 
 pub use crew_core::proof::Identity;
 pub use guard::secrets as keychain;
-pub use workspace_core::privacy;
+pub use crew_core::retrieval::{self, Source, Weights};
+use workspace_core::privacy;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once, OnceLock, RwLock};
@@ -80,6 +81,8 @@ pub struct AppState {
     pub(crate) chosen_day: Arc<OnceLock<ChosenDay>>,
     /// The workspace whose Brain outside tools reach, once one is open.
     pub(crate) company: Arc<OnceLock<shared_tools::Shared>>,
+    /// The workspaces and the person that search and Ask answer for, beside the files of the vault.
+    person: Arc<OnceLock<(Arc<crew_core::Store>, String)>>,
     /// When a window last asked what changed in the folder.
     pub(crate) asked: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
 }
@@ -102,6 +105,7 @@ impl AppState {
             chosen_day: Arc::default(),
             asked: Arc::default(),
             company: Arc::default(),
+            person: Arc::default(),
         }
     }
 
@@ -123,7 +127,22 @@ impl AppState {
 
     /// Lets keys that cover the company Brain reach this workspace, as `actor`.
     pub fn share_workspace(&self, store: Arc<crew_core::Store>, actor: &str) {
+        self.answer_for(store.clone(), actor);
         let _ = self.company.set(shared_tools::Shared::App(store, actor.into()));
+    }
+
+    /// Lets search and Ask find what `person` may know in the Brain of their workspaces.
+    pub(crate) fn answer_for(&self, store: Arc<crew_core::Store>, person: &str) {
+        let _ = self.person.set((store, person.into()));
+    }
+
+    /// What the one search reads for a question: the person's records in all of their workspaces, the
+    /// files of `vault`, and how much each thing counts. Locked notes are not among them.
+    pub(crate) fn sources(&self, vault: Option<&WorkspaceVault>, query: &str) -> (Vec<Source>, Weights) {
+        let theirs = self.person.get().and_then(|(store, person)| {
+            retrieval::gather(store, person, None, vault, query).map_err(|why| tracing::warn!("search: {why}")).ok()
+        });
+        theirs.unwrap_or_else(|| (vault.map(|vault| retrieval::notes(vault, query)).unwrap_or_default(), Weights::default()))
     }
 
     pub(crate) fn note_locks_changed(&self) -> Result<(), String> {

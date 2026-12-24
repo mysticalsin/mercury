@@ -47,6 +47,24 @@ pub fn search(ctx: &Ctx, query: &str, agent: &str, room: Option<&Entry>, limit: 
 pub struct Worker;  impl Worker { pub fn new(store: Arc<Store>, models: Arc<dyn Models>) -> Arc<Self>; pub fn tick(&self, now: i64) -> Result<bool>; pub fn start(self: &Arc<Self>); pub fn stop(&self); }
 ```
 
+## One search (`crew_core::retrieval`)
+
+Every question about what a person knows goes through this module: Ask, the search field, `/search`, the agents' `search_brain` and `search_notes`, and the MCP tools. Do not build a second ranking.
+
+```rust
+/// Records of one workspace of theirs (`None`: all of them) and the files of their own notebook.
+pub fn find(store: &Store, person: &str, workspace: Option<&str>, query: &str, limit: usize) -> Result<Answered>; // Answered { hits, meaning }
+pub struct Hit { store, id, version, title, passage, start, end, stated_on, audience, origin, path, score }
+```
+
+- No hit means `NOT_FOUND` ("I did not find this."). `start` and `end` count characters of the source's text.
+- To add a store or to search inside a run, make `Source`s and call `rank(sources, model, query, weights, typing, limit)`. `knowledge(ctx, agent, room, folders)` and `notes(vault, query)` make them. Drop what the reader may not use before `rank`: it ranks and counts all it is given. `notes` never reads a locked note, and reads files, so call it outside a transaction where you can.
+- A run that quotes notes records their ids on the job, so that a later lock hides it.
+- A run that reads a record of the Brain keeps it in the job's citations, whichever tool found it. Who may get the answer later is decided by them.
+- A question of common words alone is good enough only in a heading, or in a search field.
+- `Weights` are the person's settings `searchWords`, `searchMeaning`, `searchAge`, `searchOrigin`.
+- `mark_unsourced(answer, count)` marks each sentence of a model that names none of the passages.
+
 ## HTTP
 
 - Routes and payloads are those of the interface: `/api/session`, `/api/w/{wid}`, `/api/w/{wid}/action/{op}` and the rest. Errors are `{"detail": "..."}`.

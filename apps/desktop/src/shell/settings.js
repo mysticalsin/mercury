@@ -153,11 +153,20 @@ function runDefaults(){
       (w.parallel<3?setting('Earlier workspace limit','This workspace uses at most '+w.parallel+' of those slots.',
         admin?button('Restore default','pref','workspace|parallel|3','btn'):ownersOnly(w.parallel)):''),
       '','','','Chats, schedules and work cards share these slots. Each local chat answers one message at a time. The oldest ready task starts when a slot opens.')+
+    searchSettings()+
     block('In chats',setting('Send with',s.ws.personal.send==='Enter'?'Shift-Return starts a new line.':'Return starts a new line.',choicesPref('send','Send with',[['Enter','Enter','↵'],['Mod+Enter','⌘ Enter','⌘↵']]))+
       setting('Show steps','Open each answer’s steps by default.',toggle('steps','Show steps'))+
       setting('Open links in','The agent’s reader beside the chat, or your browser.',choicesPref('links','Open links in',['Mercury','Your browser'])))+
     block('Schedules',setting('In your calendar','Download a read-only copy of the next 60 days.',
       `<a class="quiet" href="/api/${path()}/schedules.ics" download>Export .ics</a>`,'','Clock3')+(offered('calendar')?calendarLinkSetting():''))
+}
+function searchSettings(){
+  const steps=[[0,'Off'],[50,'Less'],[100,'Usual'],[200,'More']]
+  const weight=(key,label,about)=>setting(label,about,choicesPref(key,label,steps))
+  return block('Search and answers',weight('searchWords','Words','Sources that use the words you asked with.')+
+    weight('searchMeaning','Meaning','Sources that say it in other words. It needs the search model.')+
+    weight('searchAge','Newer first','What was said lately goes before what was said long ago.')+
+    weight('searchOrigin','Where it comes from','Your website first, then your own words, then copies.'))
 }
 function browserSettings(){
   return [...agents(),...all('room')].map(item=>{

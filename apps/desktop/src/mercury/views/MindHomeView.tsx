@@ -25,6 +25,7 @@ import {
 } from "../api/client";
 import { tabKeys } from "../tabs";
 import { SourceChip } from "../components/SourceChip";
+import { markNext } from "../../mark";
 import { useKept } from "../kept";
 import type { Place } from "../places";
 import { count, plain } from "../words";
@@ -131,6 +132,16 @@ export function MindHomeView({
     bubbles[bubbles.length - 1]?.scrollIntoView?.({ block: "nearest" });
     asked[asked.length - 1]?.scrollIntoView?.({ block: "nearest" });
   }, [activeThread?.id, activeThread?.messages.length]);
+
+  /** A note named after the question, for the person to write the answer into. */
+  const addMissing = async (question: string) => {
+    try {
+      const made = await client.upsertNote({ title: question.slice(0, 90), body: "" });
+      onOpenNote(made.note.id);
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "The note could not be made.");
+    }
+  };
 
   const submitAsk = async (textOverride?: string) => {
     const q = (textOverride ?? prompt).trim();
@@ -509,7 +520,7 @@ export function MindHomeView({
             </div>
           ) : (
             <>
-              {activeThread.messages.map((m) => (
+              {activeThread.messages.map((m, at) => (
                 <div
                   key={m.id}
                   className={`mind-bubble ${m.role === "user" ? "user" : "assistant"}`}
@@ -580,6 +591,17 @@ export function MindHomeView({
                     </div>
                   ) : null}
 
+                  {m.toolCalls?.some((t) => t.tool === "not_found") ? (
+                    <button
+                      type="button"
+                      className="btn sm pousse"
+                      style={{ marginTop: 8 }}
+                      onClick={() => void addMissing(activeThread?.messages[at - 1]?.text ?? "")}
+                    >
+                      Add it to your notes
+                    </button>
+                  ) : null}
+
                   {m.citations && m.citations.length > 0 ? (
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
                       {m.citations.map((c) => (
@@ -588,6 +610,7 @@ export function MindHomeView({
                           kind={c.kind}
                           id={c.id}
                           go={go}
+                          opening={() => markNext(c.id, c.passage ?? "")}
                           tone={c.kind === "enterprise" ? "eclaircie" : "pousse"}
                           title={`${c.title}. ${c.source}: ${c.excerpt}`}
                           style={{

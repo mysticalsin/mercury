@@ -434,6 +434,11 @@ pub fn search(
     limit: usize,
     folders: bool,
 ) -> Result<Vec<Value>> {
+    recall::search(ctx, &allowed(ctx, agent, room, folders)?, query, limit)
+}
+
+/// The records this reader may use. `folders` includes files from connected folders.
+pub(crate) fn allowed(ctx: &Ctx, agent: &str, room: Option<&Entry>, folders: bool) -> Result<Vec<Entry>> {
     let mut allowed = vec![];
     for item in ctx.all("knowledge")? {
         if permitted(ctx, &item, agent, room)?
@@ -442,7 +447,7 @@ pub fn search(
             allowed.push(item);
         }
     }
-    recall::search(ctx, &allowed, query, limit)
+    Ok(allowed)
 }
 
 /// Sentences and lines, in order, without blank ones.

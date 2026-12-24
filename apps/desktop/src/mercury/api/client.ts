@@ -349,6 +349,8 @@ export interface AgentCitation {
   title: string;
   source: string;
   excerpt: string;
+  /** The passage as it stands in the source. */
+  passage?: string;
 }
 
 export interface AgentToolTrace {
@@ -615,6 +617,10 @@ export const client = {
   /** Goes up when another program changed something in the folder. */
   changes: () => apiReq<{ revision: number }>("/api/changes"),
   note: (id: string) => apiReq<{ note: NoteItem }>(`/api/notes/${encodeURIComponent(id)}`),
+  related: (id: string) =>
+    apiReq<{ related: { kind: string; id: string; title: string; passage: string }[] }>(
+      `/api/notes/${encodeURIComponent(id)}/related`,
+    ),
   matchingNotes: (words: string, checklist = false) =>
     apiReq<{ ids: string[] }>(`/api/matching-notes?words=${encodeURIComponent(words)}&checklist=${checklist}`),
   switchVault: (path: string, name?: string, copy?: "this" | "other") =>

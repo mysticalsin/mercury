@@ -111,7 +111,7 @@ beforeAll(async () => {
   vi.stubGlobal("fetch", async (url: string) => {
     const path = url.replace("/api/", "");
     asked(path);
-    if (path.endsWith("=late")) await new Promise<void>((resolve) => slow.push(resolve));
+    if (path.endsWith("late")) await new Promise<void>((resolve) => slow.push(resolve));
     const body = answer(path);
     return body ? Response.json(body) : Response.json({ detail: "Not here." }, { status: 404 });
   });
@@ -237,6 +237,19 @@ it("shows what the last search found when an earlier one answers late", async ()
   slow.splice(0).forEach((send) => send());
   await new Promise((resolve) => setTimeout(resolve));
   expect(vaultHits("dora")).toHaveLength(2);
+});
+
+it("says that nothing was found only once the search has answered", async () => {
+  location.hash = "#agents";
+  fireEvent.click(await screen.findByRole("button", { name: /Search or ask Mercury/ }));
+  const box = await screen.findByRole("searchbox", { name: "Search or ask Mercury" });
+  fireEvent.input(box, { target: { value: "zzqlate" } });
+  await waitFor(() => expect(asked).toHaveBeenCalledWith("search?q=zzqlate"));
+  const nothing = () => screen.queryByRole("button", { name: /I did not find this/ });
+  expect(nothing()).toBeNull();
+  slow.splice(0).forEach((send) => send());
+  await waitFor(() => expect(nothing()).not.toBeNull());
+  fireEvent.keyDown(box, { key: "Escape" });
 });
 
 it("opens Notes for a mistyped address", async () => {

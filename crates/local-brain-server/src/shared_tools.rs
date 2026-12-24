@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crew_core::brain_tools::{self, Level};
+use crew_core::retrieval::{Source, Weights};
 use crew_core::{Config, Ctx, Result, Store, brain_mcp, shared_brain, workspaces};
 use mcp_server::clients::{Access, Client};
 use mcp_server::{Company, TOKEN_VARIABLE};
@@ -72,6 +73,18 @@ impl Shared {
 }
 
 impl Company for Shared {
+    fn known(&self, client: &Client) -> (Vec<Source>, Weights) {
+        let found = self.with(client, false, |ctx, _| Ok((shared_brain::sources(ctx)?, Weights::mine(ctx))));
+        // A key without a company Brain still searches the way the person of this app chose.
+        found.and_then(Result::ok).unwrap_or_else(|| {
+            let weights = match self {
+                Self::App(store, actor) => store.read(|db| Ok(Weights::stored(db, actor))).unwrap_or_default(),
+                Self::File(_) => Weights::default(),
+            };
+            (Vec::new(), weights)
+        })
+    }
+
     fn definitions(&self, client: &Client) -> Vec<Value> {
         let listed = self.with(client, false, |ctx, level| Ok(brain_tools::definitions(ctx, level)));
         let mut tools = listed.and_then(Result::ok).unwrap_or_default();

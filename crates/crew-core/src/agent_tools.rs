@@ -12,6 +12,7 @@ use workspace_core::{NoteEdit, TaskEdit, WorkspaceVault};
 use crate::entry::clip;
 use crate::module::{Module, Tool, ToolContext, ToolOutput};
 use crate::store::{Config, Store, is_vault};
+use crate::retrieval::{self, Weights};
 use crate::{Ctx, Entry, Error, Result, brain, documents, history, jobs, library, recall, valid};
 
 pub static MODULE: Module = Module { name: "agent_tools", tools: Some(tools), ..Module::NONE };
@@ -110,31 +111,84 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
         found.push(suggest);
     }
     // Notes belong to the person at this computer. Rooms and other people's requests never see them.
-    let own = agent.owner == ctx.actor && job.owner == ctx.actor && !job.has("room") && job.scope == "private";
-    if let Some(vault) = ctx.config.vault_of(job).filter(|_| own && ctx.config.notes_of(&ctx.actor).is_some()) {
+    if let Some(vault) = retrieval::own_notes(ctx, job, agent) {
         found.extend(notes(&vault.for_assistants(), can("Brain"), can("Artifacts")));
     }
     Ok(found)
 }
 
+/// What a search of the person's own files adds to a result, one block for each passage.
+fn own_lines(hits: &[retrieval::Hit]) -> Vec<String> {
+    hits.iter().map(|hit| format!("{} · {} · {}\n{}", hit.store, hit.id, hit.title, hit.passage)).collect()
+}
+
+/// Records of the Brain as a model reads them, each kept on the run as a citation. What a run has
+/// read decides who may get its answer later, so no record reaches a model another way.
+fn cited(job: &mut Entry, found: Vec<Value>) -> Vec<String> {
+    let line = |mut hit: Value| {
+        let excerpt = hit.as_object_mut().and_then(|h| h.shift_remove("excerpt")).unwrap_or_default();
+        let known = job.items("citations").iter().position(|c| c["id"] == hit["id"]);
+        let number = known.unwrap_or_else(|| {
+            job.push("citations", hit.clone());
+            job.items("citations").len() - 1
+        });
+        format!("{}\n{}", recall::heading(number + 1, &hit), excerpt.as_str().unwrap_or(""))
+    };
+    found.into_iter().map(line).collect()
+}
+
 async fn search_brain(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     let query = text(&input, "query")?;
+    let (notes, seen) = own_hits(&ctx, &query, 8).await?;
     ctx.edit(move |ctx, job, scope| {
         let folders = !job.has("folderEvent");
-        let mut found = brain::search(ctx, &query, &scope.agent.id, scope.room.as_ref(), 8, folders)?;
-        let mut lines = Vec::new();
-        for hit in &mut found {
-            let excerpt = hit.as_object_mut().and_then(|h| h.shift_remove("excerpt")).unwrap_or_default();
-            let known = job.items("citations").iter().position(|c| c["id"] == hit["id"]);
-            let number = known.unwrap_or_else(|| {
-                job.push("citations", hit.clone());
-                job.items("citations").len() - 1
-            });
-            lines.push(format!("{}\n{}", recall::heading(number + 1, hit), excerpt.as_str().unwrap_or("")));
-        }
+        let found = brain::search(ctx, &query, &scope.agent.id, scope.room.as_ref(), 8, folders)?;
+        let mut lines = cited(job, found);
+        lines.extend(own_lines(&notes));
+        note_read(job, seen);
         // Saved here, so that two searches at once never use the same number.
         ctx.save(job)?;
-        Ok(said(if lines.is_empty() { "No matching approved knowledge.".into() } else { lines.join("\n\n") }))
+        Ok(said(if lines.is_empty() { retrieval::NOT_FOUND.into() } else { lines.join("\n\n") }))
+    })
+    .await
+}
+
+/// The passages of the person's own files that this run may quote, and the notes among them.
+async fn own_hits(ctx: &ToolContext, query: &str, limit: usize) -> Result<(Vec<retrieval::Hit>, Vec<String>)> {
+    let (vault, weights, model) = ctx
+        .edit(|ctx, job, scope| {
+            let may = scope.room.is_none() && scope.agent.contains("tools", "Brain");
+            let vault = retrieval::own_notes(ctx, job, &scope.agent).filter(|_| may);
+            Ok((vault, Weights::mine(ctx), recall::model(ctx.config)))
+        })
+        .await?;
+    let Some(vault) = vault else { return Ok((Vec::new(), Vec::new())) };
+    let query = query.to_string();
+    let found = tokio::task::spawn_blocking(move || {
+        retrieval::rank(&retrieval::notes(&vault, &query), model.as_deref(), &query, weights, false, limit)
+    });
+    let hits = found.await.map_err(|_| Error::new(500, "The notes could not be read."))?;
+    let seen = hits.iter().filter(|hit| hit.store == "note").map(|hit| hit.id.clone()).collect();
+    Ok((hits, seen))
+}
+
+/// `search_notes`: the person's files first, then what the Brain holds about the same words.
+async fn search_notes(ctx: ToolContext, vault: WorkspaceVault, input: Value) -> Result<ToolOutput> {
+    let query = text(&input, "query")?;
+    // A first search may index the whole vault. Nobody else waits for it here.
+    let (weights, model) = ctx.edit(|ctx, _, _| Ok((Weights::mine(ctx), recall::model(ctx.config)))).await?;
+    let asked = query.clone();
+    let files = tokio::task::spawn_blocking(move || {
+        retrieval::rank(&retrieval::notes(&vault, &asked), model.as_deref(), &asked, weights, true, 12)
+    });
+    let files = files.await.map_err(|_| Error::new(500, "The notes could not be read."))?;
+    ctx.edit(move |ctx, job, scope| {
+        let mut lines = own_lines(&files);
+        let folders = !job.has("folderEvent");
+        lines.extend(cited(job, brain::search(ctx, &query, &scope.agent.id, scope.room.as_ref(), 6, folders)?));
+        note_read(job, files.iter().filter(|hit| hit.store == "note").map(|hit| hit.id.clone()).collect());
+        ctx.save(job)?;
+        Ok(said(if lines.is_empty() { "Nothing found.".into() } else { lines.join("\n\n") }))
     })
     .await
 }
@@ -399,6 +453,14 @@ fn wrong(error: workspace_core::FormatError) -> Error {
 /// `vault` hides locked notes.
 fn notes(vault: &WorkspaceVault, read: bool, write: bool) -> Vec<Tool> {
     let mut found = Vec::new();
+    if read {
+        let vault = vault.clone();
+        let about = "Search the person's own notes, tasks and meetings, and the Brain.";
+        let fields = schema(&[("query", "Words to look for", true)]);
+        found.push(Tool::new("search_notes", "Search notes", Risk::Read, about, fields, move |ctx: ToolContext, input: Value| {
+            search_notes(ctx, vault.clone(), input)
+        }));
+    }
     let mut offer = |allowed: bool, name: &str, label: &str, risk, about: &str, fields: Value, f: NoteWork| {
         let vault = vault.clone();
         if allowed {
@@ -423,23 +485,6 @@ fn notes(vault: &WorkspaceVault, read: bool, write: bool) -> Vec<Tool> {
             }));
         }
     };
-    offer(
-        read,
-        "search_notes",
-        "Search notes",
-        Risk::Read,
-        "Search the person's own notes, tasks and meetings.",
-        schema(&[("query", "Words to look for", true)]),
-        |vault, input| {
-            let hits = vault.search_all(&text(input, "query")?, 12).results;
-            let line = |hit: &workspace_core::SearchHit| {
-                format!("{} · {} · {}\n{}", hit.kind, hit.id, hit.title, hit.snippet)
-            };
-            let lines: Vec<String> = hits.iter().map(line).collect();
-            let seen = hits.iter().filter(|hit| hit.kind == "note").map(|hit| hit.id.clone()).collect();
-            Ok((if lines.is_empty() { "Nothing found.".into() } else { lines.join("\n\n") }, seen))
-        },
-    );
     offer(
         read,
         "read_note",

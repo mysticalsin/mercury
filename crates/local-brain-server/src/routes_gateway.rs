@@ -20,7 +20,7 @@ use workspace_core::{
 };
 
 use crate::AppState;
-use crate::agent::{AskMindRequest, ask_mind, delete_thread, hide_now_locked, list_threads, resolve_draft};
+use crate::agent::{AskMindRequest, ask_mind_with, delete_thread, hide_now_locked, list_threads, resolve_draft};
 use crate::cloud_sync::{purge_oauth_synced_notes, retry_copy, sync_oauth_provider};
 use crate::custom_mcp::{AddCustomMcpRequest, add_custom_mcp_server, delete_custom_mcp_server, list_custom_mcp_servers, open_server};
 use crate::door::Visit;
@@ -142,8 +142,12 @@ async fn threads(State(app): App) -> Answer {
 }
 
 async fn api_ask_mind(State(st): App, Json(req): Json<AskMindRequest>) -> Response {
+    let (state, question) = (st.clone(), req.prompt.clone());
+    // The files are read by the answer itself; these are the records of the Brain.
+    let known = tokio::task::spawn_blocking(move || state.sources(None, &question)).await;
+    let (known, weights) = known.unwrap_or_default();
     let answered = match st.opened().await {
-        Ok((vault, registry)) => ask_mind(&vault, &registry, req).await,
+        Ok((vault, registry)) => ask_mind_with(&vault, &registry, req, known, weights).await,
         Err(error) => Err(error),
     };
     match answered {

@@ -36,6 +36,7 @@ mod outside_tools;
 mod processes;
 mod queueing;
 mod races;
+mod retrieval;
 mod runs;
 mod sign_in;
 mod skills_in_runs;

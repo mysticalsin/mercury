@@ -2,9 +2,10 @@
 
 use std::collections::BTreeSet;
 
+use crew_core::retrieval::{self, Source, Weights};
 use orbs_runtime::{RunOrbRequest, run_event, run_orb};
 use serde_json::{Map, Value, json};
-use workspace_core::{MeetingRecord, NoteEdit, NoteItem, SearchHit, TaskEdit, WorkspaceVault, scan_prompt_threats};
+use workspace_core::{MeetingRecord, NoteEdit, NoteItem, TaskEdit, WorkspaceVault, scan_prompt_threats};
 
 use crate::clients::{Access, Client};
 
@@ -163,9 +164,9 @@ pub(crate) fn counts_as(name: &str) -> &'static str {
 }
 
 /// `None` when there is no such tool.
-pub fn call(vault: &WorkspaceVault, client: &Client, name: &str, args: &Value) -> Option<Result<Value, String>> {
+pub fn call(vault: &WorkspaceVault, client: &Client, name: &str, args: &Value, known: (Vec<Source>, Weights)) -> Option<Result<Value, String>> {
     let tool = TOOLS.iter().find(|t| t.name == name)?;
-    Some(checked(tool, client, args).and_then(|()| run(vault, client, name, args)))
+    Some(checked(tool, client, args).and_then(|()| run(vault, client, name, args, known)))
 }
 
 fn denied(client: &Client) -> String {
@@ -216,7 +217,7 @@ fn marked_as_outside(given: Option<Vec<String>>, key: &str) -> Vec<String> {
     tags
 }
 
-fn run(vault: &WorkspaceVault, client: &Client, name: &str, args: &Value) -> Result<Value, String> {
+fn run(vault: &WorkspaceVault, client: &Client, name: &str, args: &Value, known: (Vec<Source>, Weights)) -> Result<Value, String> {
     let text = |key: &str| args[key].as_str().map(str::to_string);
     let need = |key: &str| text(key).unwrap_or_default();
     let limit = |usual: u64| args["limit"].as_u64().unwrap_or(usual).clamp(1, 30) as usize;
@@ -235,12 +236,12 @@ fn run(vault: &WorkspaceVault, client: &Client, name: &str, args: &Value) -> Res
             })
         }
         "search_notes" => {
-            let found = vault.search_all(&need("query"), limit(12));
-            json!({ "query": need("query"), "engine": found.engine, "results": marked(vault, &found.results) })
+            let (engine, results) = found(vault, &need("query"), limit(12), true, known);
+            json!({ "query": need("query"), "engine": engine, "results": results })
         }
         "ask_mind" => {
-            let found = vault.search_all(&need("query"), limit(8));
-            json!({ "query": need("query"), "engine": found.engine, "citations": marked(vault, &found.results) })
+            let (engine, citations) = found(vault, &need("query"), limit(8), false, known);
+            json!({ "query": need("query"), "engine": engine, "citations": citations })
         }
         "read_note" => {
             let key = need("idOrTitle");
@@ -387,13 +388,23 @@ fn note_view(note: &NoteItem) -> Value {
     })
 }
 
-fn marked(vault: &WorkspaceVault, hits: &[SearchHit]) -> Vec<Value> {
-    let mark = |hit: &SearchHit| {
-        let mut view = json!(hit);
-        if let Some(warning) = (hit.kind == "note").then(|| vault.note(&hit.id).ok()).flatten().as_ref().and_then(warning) {
+/// The one search over the notes and what this key may find in the company Brain.
+fn found(vault: &WorkspaceVault, query: &str, limit: usize, typing: bool, (known, weights): (Vec<Source>, Weights)) -> (String, Vec<Value>) {
+    let files = vault.search_all(query, 40);
+    let mut sources = retrieval::notes(vault, query);
+    sources.extend(known);
+    let model = workspace_core::embed::installed();
+    let hits = retrieval::rank(&sources, model.as_deref(), query, weights, typing, limit);
+    let results = retrieval::listed(&hits, &files.results);
+    let results = results.into_iter().map(|mut view| {
+        let note = (view["kind"] == "note").then(|| view["id"].as_str().and_then(|id| vault.note(id).ok())).flatten();
+        if let Some(warning) = note.as_ref().and_then(warning) {
             view["warning"] = warning.into();
+        } else if view["kind"] == "knowledge" {
+            let texts = [view["title"].as_str().unwrap_or("").to_string(), view["passage"].as_str().unwrap_or("").to_string()];
+            view = screened(view, &[&texts[0], &texts[1]]);
         }
         view
-    };
-    hits.iter().map(mark).collect()
+    });
+    (files.engine, results.collect())
 }

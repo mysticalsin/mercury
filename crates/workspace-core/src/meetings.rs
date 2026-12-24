@@ -86,6 +86,16 @@ pub struct MeetingRecord {
     pub other: String,
 }
 
+impl MeetingRecord {
+    /// Everything said or written in this meeting, as searches read it.
+    pub fn search_text(&self) -> String {
+        let actions: Vec<&str> = self.action_items.iter().map(|a| a.text.as_str()).collect();
+        let lists = [self.decisions.join("\n"), self.risks.join("\n"), actions.join("\n")];
+        let parts = [&self.intro, &self.summary].into_iter().chain(&lists).chain([&self.other, &self.transcript]);
+        parts.filter(|part| !part.is_empty()).map(String::as_str).collect::<Vec<_>>().join("\n\n")
+    }
+}
+
 /// Changes to a meeting. A field that is `None` stays as it is.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

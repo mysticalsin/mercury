@@ -110,6 +110,11 @@ const PERSONAL: Fields = &[
     ("notchDisplay", Text(0, 200), S("")),
     ("dockDisplay", Text(0, 200), S("")),
     ("notchEvery", Flag, B(false)),
+    // How much words, meaning, age and origin count in search and in answers, in percent.
+    ("searchWords", Number(&[0, 50, 100, 200]), N(100)),
+    ("searchMeaning", Number(&[0, 50, 100, 200]), N(100)),
+    ("searchAge", Number(&[0, 50, 100, 200]), N(100)),
+    ("searchOrigin", Number(&[0, 50, 100, 200]), N(100)),
 ];
 
 const WORKSPACE: Fields = &[

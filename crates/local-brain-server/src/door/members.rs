@@ -72,6 +72,7 @@ impl Inner {
         state.answer_with(self.providers.clone());
         let program = std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_default();
         let app = AppState::new(vault, program, self.address.clone());
+        app.answer_for(self.store.clone(), &address);
         // The company's models and privacy setting, not ones kept beside somebody's notes.
         if let Some(company) = self.store.config.settings_root() {
             app.use_settings(company);

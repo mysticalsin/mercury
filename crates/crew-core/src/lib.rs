@@ -76,6 +76,7 @@ pub mod proof;
 pub mod queueing;
 pub mod read_markers;
 pub mod recall;
+pub mod retrieval;
 pub mod received;
 pub mod revenue;
 pub mod room_changes;

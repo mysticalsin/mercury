@@ -5,7 +5,7 @@ import './report.js'
 import {atPosition} from './roster.js'
 import {offered,onServer,runsTheCompany} from '../place.ts'
 import {settingEntries} from './settings-search.js'
-import {searchVault,vaultHits} from './mind.js'
+import {searchVault,vaultHits,vaultSearched} from './mind.js'
 import {api,download} from './api.js'
 import {s,action,all,runs,waiting,afterDraw,agents,lead,get,mainThread,navigate,switchWorkspace,draw} from './state.js'
 import {$,$$,dialog,dismiss,footer,h,button,ib,field,area,row,menu,guard,on,fire,searchField,selected,empty} from './ui.js'
@@ -181,10 +181,12 @@ on('search',()=>{
     // Matches on a name come before matches on contents.
     const found=targets.filter(([name,,,,context])=>(name+' '+(context||'')).toLocaleLowerCase().includes(q))
     const inName=([name])=>name.toLocaleLowerCase().includes(q)
-    const matches=[...found.filter(inName),...found.filter(t=>!inName(t)),...vaultHits(q)]
+    const known=new Set(found.map(([,cmd,id])=>cmd+'|'+id))
+    const matches=[...found.filter(inName),...found.filter(t=>!inName(t)),...vaultHits(q).filter(([,cmd,id])=>!known.has(cmd+'|'+id))]
     // The first match leads, so Enter opens it. Asking is the last row and stays in view.
     const html=matches.slice(0,40).map(([label,cmd,id,glyph,,hint])=>row(glyph,label,cmd,id,hint?'<small>'+h(hint)+'</small>':'')).join('')+
-      (q?row('Sparkles','Ask Mercury about “'+input.value.slice(0,100)+'”','ask-search','<small>⌘↵</small>'):'')
+      (q?row('Sparkles','Ask Mercury about “'+input.value.slice(0,100)+'”','ask-search','<small>⌘↵</small>'):'')+
+      (q&&!matches.length&&vaultSearched(q)?row('Brain','I did not find this. Add it to the Brain','brain-new',''):'')
     const status=$('#match-count',box)
     const message=(matches.length>40?'First 40 of ':'')+matches.length+(matches.length===1?' result':' results')+
       (q?(matches.length?'. Enter opens the first. Command Enter asks Mercury.':'. Enter asks Mercury.'):'. Use arrow keys to select an action.')

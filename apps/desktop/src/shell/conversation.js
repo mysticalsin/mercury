@@ -194,7 +194,7 @@ function outputLink(j) {
 }
 function links(j) {
   return j.citations.map((c,index)=>get(c.id)?
-    button(`[${index+1}] ${h(c.title)}${get(c.id).version===c.version?'':' · updated'}`,'knowledge',c.id,'link source-link')
+    button(`[${index+1}] ${h(c.title)}${get(c.id).version===c.version?'':' · updated'}`,'knowledge',c.id,'link source-link',`data-span="${h([c.version,c.start,c.end].join(':'))}"`)
     :`<small>[${index+1}] Source unavailable</small>`).join('')
 }
 function responseText(j){
