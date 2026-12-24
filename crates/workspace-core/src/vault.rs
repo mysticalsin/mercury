@@ -745,6 +745,18 @@ impl WorkspaceVault {
         }
     }
 
+    /// The words that were read out of a note's files, each under the name of its file.
+    pub fn attached_words(&self, note: &NoteItem) -> String {
+        let mut out = String::new();
+        for file in note.attachments.iter().filter(|_| !note.locked) {
+            let stamp = format!("{:?}", Stamp::at(&self.root.join(&file.path)));
+            if let Some((words, _)) = self.shared.index.attached(&file.path, &stamp).filter(|(words, _)| !words.is_empty()) {
+                out += &format!("\n\n{}\n{words}", crate::defense::scrub_secrets(&file.name).redacted_text);
+            }
+        }
+        out
+    }
+
     /// Adds the words of a note's attachments to what search knows about it. Each state of a file is
     /// read once: what was read is kept beside the index, where a program without a reader finds it
     /// too. With `lazy` nothing is read when the index already has this state of the note.
@@ -881,6 +893,11 @@ impl WorkspaceVault {
     /// A page of cards for a request. `summary` is what a model wrote about it, if one did.
     pub fn generate_genui(&self, prompt: &str, planner: &str, summary: Option<String>) -> crate::GenUiDocument {
         let hits = if prompt.trim().is_empty() { Vec::new() } else { self.search(prompt, crate::genui::MOST_HITS) };
+        self.genui_from(prompt, planner, summary, hits)
+    }
+
+    /// The same page for a caller that has searched itself.
+    pub fn genui_from(&self, prompt: &str, planner: &str, summary: Option<String>, hits: Vec<crate::search::SearchHit>) -> crate::GenUiDocument {
         let name = self.load_manifest().name;
         let (notes, tasks, skills, (orbs, runs)) = {
             let files = self.files();
@@ -1307,6 +1324,11 @@ impl WorkspaceVault {
     // ---- Views and skills ----
 
     pub fn save_view(&self, title: &str, prompt: &str, lens: &str) -> Result<SavedView> {
+        self.keep_view(title, prompt, lens, "")
+    }
+
+    /// Saving the same question again renews its view. `thread` is the chat a brief reads.
+    pub fn keep_view(&self, title: &str, prompt: &str, lens: &str, thread: &str) -> Result<SavedView> {
         let title = title.trim();
         if title.is_empty() {
             return invalid("Give the view a title.");
@@ -1314,9 +1336,12 @@ impl WorkspaceVault {
         let _lock = self.lock()?;
         let base = Some(crate::slugify(title)).filter(|s| !s.is_empty()).unwrap_or_else(|| "view".into());
         let free = |slug: &String| !self.root.join(format!("Views/{slug}.yaml")).exists();
-        let slug = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))).find(free).expect("an endless range");
+        let same = self.load_saved_views().into_iter().find(|v| v.prompt == prompt.trim() && (v.lens == "brief") == (lens == "brief"));
+        let next = || std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))).find(free).expect("an endless range");
+        let slug = same.as_ref().map_or_else(next, |v| v.slug.clone());
         let view = SavedView {
-            id: new_id("view"),
+            id: same.map_or_else(|| new_id("view"), |v| v.id),
+            thread: thread.to_string(),
             slug: slug.clone(),
             title: title.to_string(),
             prompt: prompt.trim().to_string(),

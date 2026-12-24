@@ -437,6 +437,13 @@ struct GenUiReq {
     prompt: String,
 }
 
+/// What a typed question on the Canvas lists: what Ask and the search box would list.
+fn canvas_hits(vault: &WorkspaceVault, prompt: &str) -> Vec<workspace_core::search::SearchHit> {
+    let sources = retrieval::notes(vault, prompt);
+    let hits = if prompt.trim().is_empty() { Vec::new() } else { retrieval::rank(&sources, workspace_core::embed::installed().as_deref(), prompt, Weights::default(), false, 12) };
+    hits.into_iter().map(|h| workspace_core::search::SearchHit { kind: h.store, id: h.id, path: h.path, title: h.title, snippet: h.passage, score: h.score, tags: Vec::new() }).collect()
+}
+
 async fn api_genui(State(st): State<AppState>, Json(req): Json<GenUiReq>) -> Answer {
     let settings = st.clone();
     let (brief, chosen) = st
@@ -462,10 +469,12 @@ async fn api_genui(State(st): State<AppState>, Json(req): Json<GenUiReq>) -> Ans
             Err(error) => (st.current_vault(), Some(Err(error))),
         },
     };
+    let asked = req.prompt.clone();
+    let hits = st.work(move |v| Ok(canvas_hits(v, &asked))).await?;
     let doc = tokio::task::spawn_blocking(move || match summary {
-        Some(Ok(text)) => vault.generate_genui(&req.prompt, chosen.as_deref().unwrap_or_default(), Some(text)),
+        Some(Ok(text)) => vault.genui_from(&req.prompt, chosen.as_deref().unwrap_or_default(), Some(text), hits),
         other => {
-            let mut doc = vault.generate_genui(&req.prompt, "rust-local", None);
+            let mut doc = vault.genui_from(&req.prompt, "rust-local", None, hits);
             if let Some(Err(error)) = other {
                 doc.summary = format!("{error} This summary was made without a model. {}", doc.summary);
             }

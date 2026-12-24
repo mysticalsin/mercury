@@ -504,8 +504,8 @@ pub fn compute_brain_health(notes: &[NoteItem], tasks: &[TaskItem], orbs: &[OrbI
     let done = tasks.iter().filter(|t| t.status == "done").count();
     let open = tasks.iter().filter(|t| t.status == "todo" || t.status == "in-progress").count();
     let task_completion_pct = share(done, done + open);
-    let shares: Vec<u32> = [link_density_pct, task_completion_pct].into_iter().flatten().map(u32::from).collect();
-    let score = (!shares.is_empty()).then(|| (shares.iter().sum::<u32>() / shares.len() as u32) as u8);
+    // The card says how connected the notes are. Tasks are shown beside it and not mixed in.
+    let score = link_density_pct;
     let status = match score {
         None => "empty",
         Some(70..) => "healthy",
@@ -541,6 +541,13 @@ pub fn compute_brain_health(notes: &[NoteItem], tasks: &[TaskItem], orbs: &[OrbI
 mod tests {
     use super::*;
     use crate::vault::tests::{note, task};
+
+    #[test]
+    fn an_open_task_does_not_change_how_connected_the_notes_are() {
+        let notes = [note("a", "Harbour", "See [[Log]]."), note("b", "Log", "See [[Harbour]].")];
+        let health = compute_brain_health(&notes, &[task("t", "todo", None)], &[], &[]);
+        assert_eq!((health.score, health.status.as_str()), (Some(100), "healthy"));
+    }
 
     #[test]
     fn a_record_is_drawn_beside_the_notes_that_speak_of_it() {

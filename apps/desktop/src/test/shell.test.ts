@@ -68,6 +68,7 @@ function answer(path: string): unknown {
   if (path === "voice/models") {
     return { models: [{ id: "base", name: "Base", bytes: 148e6, status: "available", downloaded: 0, englishOnly: false }] };
   }
+  if (path === "search?q=badger") return { results: [{ kind: "canvas", id: "Boards/Plan.canvas", title: "Plan", passage: "Canvas idea: dragonfruitbadger" }] };
   if (path.startsWith("search?q=")) return { results: path.endsWith("=dora") ? hits : [] };
 }
 
@@ -237,6 +238,13 @@ it("shows what the last search found when an earlier one answers late", async ()
   slow.splice(0).forEach((send) => send());
   await new Promise((resolve) => setTimeout(resolve));
   expect(vaultHits("dora")).toHaveLength(2);
+});
+
+it("lists words that are on a canvas file", async () => {
+  const { searchVault, vaultHits } = await import("../shell/mind.js");
+  searchVault("badger");
+  await waitFor(() => expect(vaultHits("badger")).toHaveLength(1));
+  expect(vaultHits("badger")[0][1]).toBe("canvas-read");
 });
 
 it("says that nothing was found only once the search has answered", async () => {

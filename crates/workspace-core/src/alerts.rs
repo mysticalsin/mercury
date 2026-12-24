@@ -420,14 +420,23 @@ pub fn evaluate_proactive_alerts_on(today: NaiveDate, vault_root: &Path, ctx: &A
     }
 
     if prefs.enabled && prefs.ontology_drift_alerts {
-        for model in ctx.mental_models.iter().filter(|m| !m.contradictions.is_empty()) {
+        // Each risk once: many names stand beside one risk, and a meeting's alert may say it already.
+        let mut said: std::collections::HashSet<String> = alerts.iter().filter(|a| a.category == "meeting_risk")
+            .filter_map(|a| a.detail.strip_prefix("Risk: ")).map(str::to_string).collect();
+        for model in ctx.mental_models {
+            let new = model.open_risks.iter().find(|risk| {
+                let risk = risk.trim_start_matches("Open risk: ");
+                !said.iter().any(|told| told.starts_with(risk))
+            });
+            let Some(risk) = new else { continue };
+            said.insert(risk.trim_start_matches("Open risk: ").to_string());
             alerts.push(ProactiveAlert {
                 id: format!("hs:drift:{}", model.id),
                 severity: "attention".into(),
                 category: "ontology_drift".into(),
                 source_app: "mercury".into(),
-                title: format!("Your notes disagree about {}", model.name),
-                detail: model.contradictions[0].clone(),
+                title: format!("Open risk that names {}", model.name),
+                detail: risk.clone(),
                 action_label: "Show in graph".into(),
                 action_kind: "open_graph".into(),
                 target_id: Some(model.id.clone()),
@@ -523,6 +532,22 @@ mod tests {
             ("mtg:risk:new", "attention", "Risk: Late. 1 open action", "mercury"),
         ]);
         assert_eq!((found.unread_count, found.critical_count, found.attention_count), (3, 1, 2));
+    }
+
+    #[test]
+    fn one_open_risk_is_one_alert_and_nothing_disagrees() {
+        let dir = tempdir().unwrap();
+        let mut review = meeting("m", "Review", "Camille Roy and Alpine Bank met.\nRisk: Two consultants are not available\n");
+        review.date = "2026-03-01".into();
+        review.attendees = vec!["Camille Roy".into(), "Jonas".into()];
+        let notes = [note("a", "Plan", "Camille Roy and Alpine Bank. Jonas is busy."), note("b", "Log", "Camille Roy called Alpine Bank. Ask @Jonas.")];
+        let models = crate::build_hindsight_graph(dir.path(), dir.path(), &notes, std::slice::from_ref(&review), &[], &[], &[], "2026-03-09".parse().unwrap()).mental_models;
+        assert!(models.len() > 1, "{}", models.len());
+        let ctx = AlertEvalContext { notes: &[], tasks: &[], meetings: std::slice::from_ref(&review), unlinked_mentions: &[], mental_models: &models, connected_oauth_count: 1, connected_mac_count: 1, oauth_errors: &[], old_key_file: false, unfinished: &[] };
+        let found = evaluate_proactive_alerts_on("2026-03-09".parse().unwrap(), dir.path(), &ctx).alerts;
+        let said: Vec<_> = found.iter().filter(|a| a.detail.contains("consultants")).collect();
+        assert_eq!(said.len(), 1, "{found:?}");
+        assert!(found.iter().all(|a| !a.title.contains("disagree")), "{found:?}");
     }
 
     #[test]

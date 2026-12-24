@@ -481,10 +481,12 @@ struct View {
     title: String,
     prompt: String,
     lens: String,
+    #[serde(default)]
+    thread: String,
 }
 
 async fn save_view(State(app): App, Json(view): Json<View>) -> Reply {
-    created(true, json!({ "ok": true, "view": app.work(move |v| Ok(v.save_view(&view.title, &view.prompt, &view.lens)?)).await? }))
+    created(true, json!({ "ok": true, "view": app.work(move |v| Ok(v.keep_view(&view.title, &view.prompt, &view.lens, &view.thread)?)).await? }))
 }
 
 async fn delete_view(State(app): App, Path(id): Path<String>) -> Answer {

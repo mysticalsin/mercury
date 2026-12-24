@@ -474,7 +474,7 @@ fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, record
 
     // A task: "Remind me to ...", "Add task ..."
     if let Some(title) = after(prompt, &["remind me", "add task", "create task"]) {
-        let title = after(title, &["to "]).unwrap_or(title);
+        let title = &task_title(title);
         tool_calls.push(AgentToolTrace { tool: "draft_task".into(), summary: format!("Drafted the task \"{title}\""), ok: true });
         drafts.push(Draft {
             priority: mentions(&words, &["urgent", "asap"]).then(|| "urgent".into()),
@@ -489,6 +489,10 @@ fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, record
     let model = workspace_core::embed::installed();
     let mut sources = retrieval::notes(&outside, prompt);
     sources.extend(records);
+    // An answer that was saved as a note is no source for the question it answered, or asking
+    // again would read the old answer back instead of what has changed since.
+    let again: String = prompt.chars().take(90).collect();
+    sources.retain(|s| s.title != again.trim() || !s.labels.split(' ').any(|label| label == "saved-answer"));
     let hits = retrieval::rank(&sources, model.as_deref(), prompt, weights, false, 8);
     let all_notes = outside.load_notes();
     tool_calls.push(AgentToolTrace {
@@ -566,8 +570,13 @@ fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, record
                 summary: format!("Read {}", counted(meetings.len(), "meeting", "meetings")),
                 ok: true,
             });
+            // The meetings the search found answer the question. The newest ones stand in when it
+            // found none, or when the newest are what is asked for.
+            let found: Vec<&workspace_core::MeetingRecord> = citations.iter().filter(|c| c.kind == "meeting").filter_map(|c| meetings.iter().find(|m| m.id == c.id)).take(2).collect();
+            let newest = found.is_empty() || mentions(&words, &["recent", "last", "latest"]);
+            let shown = if newest { meetings.iter().take(2).collect() } else { found };
             let mut mtg_lines = Vec::new();
-            for m in meetings.iter().take(2) {
+            for m in shown {
                 let idx = if let Some(existing) = citations.iter().find(|c| c.kind == "meeting" && c.id == m.id) {
                     existing.index
                 } else {
@@ -591,12 +600,14 @@ fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, record
                         m.decisions.join("; ")
                     ));
                 } else {
-                    mtg_lines.push(format!("- **{}** ({}): {} [{idx}]", m.title, m.date, m.summary));
+                    let said = citations.iter().find(|c| c.index == idx).map_or(m.summary.as_str(), |c| if newest { &m.summary } else { &c.excerpt });
+                    mtg_lines.push(format!("- **{}** ({}): {said} [{idx}]", m.title, m.date));
                 }
             }
             if !mtg_lines.is_empty() {
                 answer_blocks.push(format!(
-                    "From your last meetings:\n{}",
+                    "From your {}meetings:\n{}",
+                    if newest { "last " } else { "" },
                     mtg_lines.join("\n")
                 ));
             }
@@ -926,6 +937,45 @@ pub async fn ask_mind_with(
 
     let vault = vault.clone();
     blocking(move || keep(&vault, thread, existed, [asked, reply], &all_notes)).await
+}
+
+/// The task in what follows "remind me": the day words before "to" say when and not what.
+fn task_title(said: &str) -> String {
+    const WHEN: &[&str] = &["on", "next", "this", "today", "tonight", "tomorrow", "morning", "afternoon", "evening", "week", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "at", "am", "pm"];
+    let said = said.trim();
+    let is_when = |word: &str| {
+        let word = word.trim_matches(',').to_ascii_lowercase();
+        WHEN.contains(&word.as_str()) || word.starts_with(|c: char| c.is_ascii_digit())
+    };
+    // Where the task begins: after a leading "to ", or after the first " to " that follows day words.
+    let found = match after(said, &["to "]) {
+        Some(rest) => Some(("", rest)),
+        None => said.to_ascii_lowercase().find(" to ").map(|at| (&said[..at], &said[at + 4..])),
+    };
+    let split = found.and_then(|(before, rest)| {
+        let words: Vec<&str> = before.split_whitespace().collect();
+        words.iter().all(|w| is_when(w)).then_some((words, rest))
+    });
+    let (before, mut title) = match split {
+        Some((words, rest)) => (words, rest.trim().to_string()),
+        None => (Vec::new(), said.to_string()),
+    };
+    for end in [", it is urgent", ", it's urgent", ", urgent", ", asap"] {
+        let cut = title.trim_end_matches(['.', '!']).len().saturating_sub(end.len());
+        if title.to_ascii_lowercase().trim_end_matches(['.', '!']).ends_with(end) {
+            title.truncate(cut);
+        }
+    }
+    // A time of day has no field of its own, so it stays in the title.
+    if let Some(at) = before.iter().position(|w| w.eq_ignore_ascii_case("at")) {
+        title = format!("{title} {}", before[at..].join(" "));
+    }
+    // Where day words were cut, what is left starts the title.
+    if before.is_empty() {
+        return title;
+    }
+    let mut letters = title.chars();
+    letters.next().map_or_else(String::new, |first| first.to_uppercase().collect::<String>() + letters.as_str())
 }
 
 #[cfg(test)]

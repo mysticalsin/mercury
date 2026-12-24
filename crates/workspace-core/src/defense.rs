@@ -161,6 +161,23 @@ fn private_key(text: &str) -> Option<usize> {
     Some(end)
 }
 
+/// Where the next password stands that is written after its label, from `from` on. Only a value of
+/// six characters or more with a letter and a digit counts, so that "password: see the vault" stays.
+fn labelled_password(text: &str, from: usize) -> Option<(usize, usize)> {
+    const LABELS: [&str; 4] = ["password", "passwd", "pwd", "mot de passe"];
+    let lower = text.to_ascii_lowercase();
+    let mut labels: Vec<usize> = LABELS.iter().flat_map(|label| lower[from..].match_indices(label).map(move |(at, _)| from + at + label.len())).collect();
+    labels.sort_unstable();
+    labels.into_iter().find_map(|after| {
+        let rest = text[after..].trim_start_matches([' ', '\u{a0}', '*']);
+        let rest = rest.strip_prefix([':', '='])?.trim_start_matches([' ', '\u{a0}', '*', '`', '"']);
+        let start = text.len() - rest.len();
+        let value = &rest[..rest.find(|c: char| c.is_whitespace() || matches!(c, '`' | '"' | ',' | ';')).unwrap_or(rest.len())];
+        let real = value.len() >= 6 && !value.starts_with('[') && value.contains(|c: char| c.is_alphabetic()) && value.contains(|c: char| c.is_ascii_digit());
+        real.then_some((start, start + value.len()))
+    })
+}
+
 /// Scrubs sensitive credentials and private keys from text before persistence or export.
 pub fn scrub_secrets(input: &str) -> DefenseResult {
     let mut out = input.to_string();
@@ -180,7 +197,18 @@ pub fn scrub_secrets(input: &str) -> DefenseResult {
         }
     }
 
-    // 2. Tokens that start with a known prefix
+    // 2. A password written after its label: "password: ..." or "mot de passe = ..."
+    let mut from = 0;
+    while let Some((start, end)) = labelled_password(&out, from) {
+        out.replace_range(start..end, "[REDACTED:PASSWORD]");
+        from = start;
+        redacted_count += 1;
+        if !classes.iter().any(|c| c == "password") {
+            classes.push("password".into());
+        }
+    }
+
+    // 3. Tokens that start with a known prefix
     for &(prefix, label, min_len) in TOKENS {
         let mut cursor = 0usize;
         while let Some(rel) = out[cursor..].find(prefix) {
@@ -357,6 +385,18 @@ pub fn preview_privacy_firewall(title: &str, raw_text: &str) -> LocalFirewallPre
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_password_written_after_its_label_is_found_and_hidden() {
+        for text in ["Admin login for the demo box. password: Tr0ub4dor-demo-123", "mot de passe : Abc12345", "PWD=s3cretvalue"] {
+            let found = scrub_secrets(text);
+            assert!(!found.clean && found.redacted_text.contains("[REDACTED:PASSWORD]"), "{}", found.redacted_text);
+            assert!(!scrub_secrets(&found.redacted_text).redacted_text.contains("Abc12345"));
+        }
+        for text in ["Les mots de passe sont changés tous les six mois.", "password: see the vault", "The password policy asks for 12 characters.", "password: [REDACTED:PASSWORD]"] {
+            assert!(scrub_secrets(text).clean, "{text}");
+        }
+    }
 
     #[test]
     fn removes_every_known_key_and_leaves_words_alone() {

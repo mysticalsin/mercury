@@ -153,15 +153,17 @@ struct Term {
 /// A word without its most usual endings, so that "prices" finds "price" and "companies" "company".
 fn stem(word: &str) -> String {
     let mut out = word.to_string();
+    // The plural goes first, so that "promises", "promised" and "promise" end up alike.
+    if out.len() > 3 && out.ends_with(['s', 'x']) && !out.ends_with("ss") {
+        out.pop();
+    }
     for end in ["ing", "ed", "al"] {
         if out.len() > end.len() + 3 && out.ends_with(end) {
             out.truncate(out.len() - end.len());
         }
     }
-    for end in ['s', 'x', 'e'] {
-        if out.len() > 3 && out.ends_with(end) {
-            out.pop();
-        }
+    if out.len() > 3 && out.ends_with('e') {
+        out.pop();
     }
     if out.len() > 3 && out.ends_with('y') {
         out.pop();
@@ -351,7 +353,12 @@ pub fn rank(sources: &[Source], model: Option<&Model>, query: &str, weights: Wei
     let all: f64 = rare.iter().sum();
     let wanted = model.and_then(|model| Some((model, model.encode(query)?)));
     let mut found = Vec::new();
-    for (source, (head, _)) in sources.iter().zip(&read) {
+    let named = terms.iter().any(|term| term.name);
+    for (source, (head, body)) in sources.iter().zip(&read) {
+        // What answers a question that names someone or something holds one of those names itself.
+        if named && !terms.iter().any(|term| term.name && (holds(body, term, typing) || names(head, term, typing))) {
+            continue;
+        }
         let text = source.text.as_str();
         let pieces = pieces(text);
         let weight = |span: (usize, usize)| -> Vec<bool> {
@@ -488,7 +495,11 @@ pub fn notes(vault: &WorkspaceVault, query: &str) -> Vec<Source> {
     let mut out = Vec::new();
     for hit in hits {
         let found = match hit.kind.as_str() {
-            "note" => vault.note(&hit.id).ok().map(|n| (n.title, n.body, millis(&n.updated), json!(n.updated))),
+            // The words of its files belong to what a note says.
+            "note" => vault.note(&hit.id).ok().map(|n| {
+                let text = n.body.clone() + &vault.attached_words(&n);
+                (n.title, text, millis(&n.updated), json!(n.updated))
+            }),
             "task" => vault.task(&hit.id).ok().map(|t| (t.title, t.body, millis(&t.updated), json!(t.version))),
             "meeting" => vault.meeting(&hit.id).ok().map(|m| {
                 let text = m.search_text();

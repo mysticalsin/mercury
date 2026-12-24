@@ -317,6 +317,8 @@ export interface SkillItem {
 }
 
 export interface SavedView {
+  /** For a brief: the chat that holds its newest answer. */
+  thread?: string;
   id: string;
   slug: string;
   title: string;
@@ -765,10 +767,11 @@ export const client = {
       method: "POST",
       body: JSON.stringify({ prompt }),
     }),
-  saveView: (title: string, prompt: string, lens: string) =>
+  deleteView: (id: string) => apiReq<{ ok: boolean }>(`/api/views/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  saveView: (title: string, prompt: string, lens: string, thread?: string) =>
     apiReq<{ ok: boolean; view: SavedView }>("/api/views", {
       method: "POST",
-      body: JSON.stringify({ title, prompt, lens }),
+      body: JSON.stringify({ title, prompt, lens, thread }),
     }),
   // Apple Notes Studio API
   upsertNote: (body: {
@@ -1363,7 +1366,7 @@ export interface HindsightMentalModel {
   confidence: number;
   status: string;
   entities: string[];
-  contradictions: string[];
+  openRisks: string[];
   basedOn: HindsightEvidenceRef[];
   refreshedAt: string;
 }

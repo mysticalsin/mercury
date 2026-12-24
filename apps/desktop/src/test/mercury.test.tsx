@@ -352,7 +352,7 @@ const MOCK_HINDSIGHT: HindsightGraphPayload = {
       confidence: 0.89,
       status: "fresh",
       entities: ["Frankfurt Bank"],
-      contradictions: [],
+      openRisks: [],
       basedOn: [],
       refreshedAt: "2026-12-20T00:00:00Z",
     },
@@ -2150,6 +2150,62 @@ describe("Mercury section", () => {
       await act(async () => late.forEach((send) => send()));
       expect(screen.getByText(/Text for Legal/)).toBeInTheDocument();
       expect(screen.queryByText(/Text for Bid/)).not.toBeInTheDocument();
+    });
+  });
+
+  describe("what a person keeps and finds again", () => {
+    const reply = { id: "m2", role: "assistant", text: "The fee is 40 euros [1].", createdAt: "2026-12-20T09:00:00Z", toolCalls: [], citations: [{ index: 1, kind: "note", id: "note-rfp", title: "Frankfurt Bank RFP Strategy", source: "Notes", excerpt: "" }] };
+    const thread = { id: "chat_1", title: "What is the fee?", messages: [{ id: "m1", role: "user", text: "What is the fee?", createdAt: reply.createdAt, citations: [], toolCalls: [] }, reply] };
+
+    it("keeps an answer as a note with its sources, or as a brief that asks again only on Update", async () => {
+      answer({
+        "GET /api/agent/threads": () => ({ threads: [thread] }),
+        "GET /api/overview": () => ({ ...MOCK_OVERVIEW, saved_views: [{ id: "view-9", slug: "fee", title: "What is the fee?", prompt: "What is the fee?", lens: "brief", created: reply.createdAt, thread: "chat_1" }] }),
+        "POST /api/notes": () => ({ ok: true, note: { id: "n9", title: "What is the fee?" } }),
+        "POST /api/views": () => ({ ok: true }),
+        "POST /api/agent/ask": () => ({ ok: true, thread: { ...thread, id: "chat_2" }, reply }),
+        "DELETE /api/agent/threads/chat_1": () => ({ ok: true }),
+      });
+      open("graph/ask");
+      fireEvent.click(await screen.findByRole("button", { name: "Save as note" }));
+      await waitFor(() => expect(sent("/api/notes")).toHaveLength(1));
+      expect(sent("/api/notes")[0].body).toContain("[[Frankfurt Bank RFP Strategy]]");
+      expect(sent("/api/notes")[0].body).toContain("The fee is 40 euros");
+      fireEvent.click(screen.getByRole("button", { name: "Keep as brief" }));
+      await waitFor(() => expect(sent("/api/views")).toHaveLength(1));
+      expect(sent("/api/views")[0]).toMatchObject({ lens: "brief", prompt: "What is the fee?", thread: "chat_1" });
+      const brief = screen.getByRole("article", { name: "What is the fee?" });
+      expect(brief).toHaveTextContent("Answered December 20, 2026");
+      expect(sent("/api/agent/ask")).toHaveLength(0);
+      fireEvent.click(within(brief).getByRole("button", { name: "Update" }));
+      await waitFor(() => expect(sent("/api/views")).toHaveLength(2));
+      expect(sent("/api/agent/ask")).toHaveLength(1);
+      expect(sent("/api/views")[1].thread).toBe("chat_2");
+    });
+
+    it("writes no note for a file that is refused", async () => {
+      open("graph/ask");
+      fireEvent.click(await screen.findByRole("tab", { name: /File/ }));
+      const input = document.querySelector("input[type=file]") as HTMLInputElement;
+      fireEvent.change(input, { target: { files: [new File([], "empty.txt")] } });
+      await act(async () => {});
+      expect(sent("/api/notes")).toHaveLength(0);
+    });
+
+    it("shows the same kinds in Orbit as in the other views of the brain", async () => {
+      open("graph/brain");
+      await screen.findByTestId("lb-brain-studio");
+      fireEvent.click(screen.getByRole("tab", { name: /Orbit/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Patterns" }));
+      const cards = document.querySelectorAll("button.brain-orbit-card");
+      expect(cards.length).toBeGreaterThan(0);
+      cards.forEach((card) => expect(card.textContent).toContain("Convergence Pattern"));
+    });
+
+    it("leads from a task alert to the task", async () => {
+      const host = open("automations/alerts");
+      fireEvent.click(await screen.findByRole("button", { name: "Open task" }));
+      await waitFor(() => expect(host.go).toHaveBeenCalledWith("tasks"));
     });
   });
 });

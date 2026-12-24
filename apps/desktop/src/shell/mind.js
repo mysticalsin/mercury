@@ -1,7 +1,7 @@
 // The Mercury section. The shell draws its frame, list and tabs. React draws the body.
 import {api} from './api.js'
 import {s,all,get,action,afterDraw,draw,navigate,openJob} from './state.js'
-import {$,button,empty,fire,h,on,segment,selected,toast} from './ui.js'
+import {$,button,dialog,empty,fire,h,on,segment,selected,toast} from './ui.js'
 import {scheduleEditor} from './schedules.js'
 import {taskForm} from './task-form.js'
 import {scheduleWord} from './schedule-details.js'
@@ -104,11 +104,15 @@ function showAlerts({alerts,preferences,unreadCount}) {
 
 // Notes, meetings and tasks in the search box, found by the vault's own index.
 const kinds={note:['notes','FileText','Note'],meeting:['meetings','AudioLines','Meeting'],task:['tasks','ListChecks','Task'],
-  orb:['automations','Repeat','Automation'],view:['graph/canvas','Network','Canvas'],knowledge:['','Brain','Brain']}
+  orb:['automations','Repeat','Automation'],view:['graph/canvas','Network','Canvas'],canvas:['','Network','Canvas file'],knowledge:['','Brain','Brain']}
 let hits={query:'',found:[]}, wanted='', finding=0, missing=false
 export const vaultHits=query=>hits.query===query?hits.found:[]
 // Whether the answer for exactly these words has come.
 export const vaultSearched=query=>hits.query===query
+on('canvas-read',id=>{
+  const [title,,,,text]=hits.found.find(row=>row[1]==='canvas-read'&&row[2]===id)||[]
+  if(title)dialog(title,`<p class="muted">Read only. This canvas is a file in your notes folder.</p><p style="white-space:pre-wrap;overflow-wrap:anywhere">${h(text)}</p>`,{form:false})
+})
 export function searchVault(query) {
   clearTimeout(finding)
   wanted=query
@@ -120,6 +124,8 @@ export function searchVault(query) {
       // A record of another workspace cannot be opened from here.
       hits={query,found:results.filter(r=>kinds[r.kind]&&(r.kind!=='knowledge'||get(r.id))).map(({kind,id,title,passage})=>{
         const [page,glyph,label]=kinds[kind]
+        // A canvas drawn elsewhere has no page here: its words are shown to read.
+        if(kind==='canvas')return [title,'canvas-read',id,glyph,passage||'',label]
         if(kind==='knowledge')return [title,'knowledge',id,glyph,passage||'',label]
         return [title,'go','mind/'+page+(['note','meeting'].includes(kind)?'/open:'+encodeURIComponent(id):''),glyph,'',label]
       })}

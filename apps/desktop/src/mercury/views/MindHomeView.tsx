@@ -18,6 +18,7 @@ import {
 import { type ChangeEvent, useEffect, useRef, useState } from "react";
 import {
   client,
+  type ChatMessage,
   type ChatThread,
   type EnterpriseStatus,
   type PrivacySettings,
@@ -25,6 +26,7 @@ import {
 } from "../api/client";
 import { tabKeys } from "../tabs";
 import { SourceChip } from "../components/SourceChip";
+import { Briefs } from "./Briefs";
 import { markNext } from "../../mark";
 import { useKept } from "../kept";
 import { here } from "../../place";
@@ -174,6 +176,33 @@ export function MindHomeView({
     }
   };
 
+  /** The answer as a note of the person's own, with what it was answered from. */
+  const saveAnswer = async (question: string, answer: ChatMessage) => {
+    const sources = (answer.citations ?? []).map((c) => (c.kind === "note" ? `- [${c.index}] [[${c.title}]]` : `- [${c.index}] ${c.title} (${c.source})`));
+    try {
+      const made = await client.upsertNote({
+        title: question.slice(0, 90),
+        body: [question, answer.text, sources.length ? `Sources:\n${sources.join("\n")}` : ""].filter(Boolean).join("\n\n"),
+        folder: "Quick Notes",
+        tags: ["saved-answer"],
+      });
+      say(`Saved "${made.note.title}" in Quick Notes`);
+      onRefresh();
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "The answer could not be saved. Try again.");
+    }
+  };
+
+  const keepBrief = async (question: string, thread: string) => {
+    try {
+      await client.saveView(question.slice(0, 90), question, "brief", thread);
+      say("Kept. It is under Briefs, with an Update button.");
+      onRefresh();
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "The brief could not be kept. Try again.");
+    }
+  };
+
   const [resolving, setResolving] = useState(false);
   const resolveDraft = async (message: string, index: number, save: boolean) => {
     if (!activeThread || resolving) return;
@@ -254,6 +283,12 @@ export function MindHomeView({
   const quickCaptureFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const refusal = !file.size ? `${file.name} is empty, so nothing was saved.` : file.size > 10 * 1024 * 1024 ? `${file.name} is larger than 10 MB, which is the most a note can hold.` : "";
+    if (refusal) {
+      say(refusal);
+      e.target.value = "";
+      return;
+    }
     setCapturing(true);
     try {
       const created = await client.upsertNote({
@@ -266,7 +301,12 @@ export function MindHomeView({
       const buf = new Uint8Array(await file.arrayBuffer());
       let bin = "";
       for (const b of buf) bin += String.fromCharCode(b);
-      const res = await client.addAttachment(created.note.id, file.name, file.type || "application/octet-stream", btoa(bin));
+      const type = file.type || "application/octet-stream";
+      const res = await client.addAttachment(created.note.id, file.name, type, btoa(bin)).catch(async (ex: unknown) => {
+        // A note that says a file was added must not stay without it.
+        await client.deleteNote(created.note.id).catch(() => {});
+        throw ex;
+      });
       say(res?.notice ? `Saved "${file.name}" in the Store folder. ${res.notice}` : `Saved "${file.name}" in the Store folder`);
       onRefresh();
     } catch (ex) {
@@ -293,7 +333,7 @@ export function MindHomeView({
   ).length;
 
   // A question is offered only when the vault holds something to answer it with.
-  const latestNote = overview.notes.find((n) => !n.locked);
+  const latestNote = overview.notes.find((n) => !n.locked && !n.tags?.includes("saved-answer"));
   const starters = [
     openTasksCount ? { icon: "tasks", text: "What is due this week across my tasks?" } : null,
     latestNote ? { icon: "notes", text: `What do my notes say about ${latestNote.title}?` } : null,
@@ -621,6 +661,19 @@ export function MindHomeView({
                     </button>
                   ) : null}
 
+                  {m.role !== "user" && m.citations?.length && !m.drafts?.length ? (
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+                      <button type="button" className="btn sm" onClick={() => void saveAnswer(activeThread.messages[at - 1]?.text ?? activeThread.title, m)}>
+                        Save as note
+                      </button>
+                      {activeThread.meeting ? null : (
+                        <button type="button" className="btn sm" onClick={() => void keepBrief(activeThread.messages[at - 1]?.text ?? activeThread.title, activeThread.id)}>
+                          Keep as brief
+                        </button>
+                      )}
+                    </div>
+                  ) : null}
+
                   {m.citations && m.citations.length > 0 ? (
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
                       {m.citations.map((c) => (
@@ -719,6 +772,15 @@ export function MindHomeView({
 
       {/* Right Rail: Mind Pulse, Daily Brief & Sovereignty */}
       <aside className="mind-rail" aria-label="Daily brief and privacy">
+        <Briefs
+          briefs={(overview.saved_views ?? []).filter((v) => v.lens === "brief")}
+          threads={threads}
+          locked={new Set(overview.notes.filter((n) => n.locked).map((n) => n.id))}
+          includeEnterprise={includeEnterprise && Boolean(enterprise?.connected)}
+          onThreads={setThreads}
+          onRefresh={onRefresh}
+          say={say}
+        />
         <section className="panel-card" style={{ padding: 14, gap: 10 }}>
           <div className="pulse-grid">
             <button type="button" className="pulse-stat" onClick={() => onNavigate("notes")}>

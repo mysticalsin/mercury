@@ -46,6 +46,56 @@ async fn a_question_about_the_middle_of_a_long_meeting_is_answered_with_its_minu
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_question_about_what_was_decided_is_answered_from_the_meeting_that_decided_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, vault) = serve(dir.path()).await;
+    for (title, date, decision) in [("Status", "2026-11-02", "We decided to move the go-live from 1 February to 15 February."), ("Promise", "2026-12-20", "We decided on dark mode."), ("Interview", "2026-12-21", "We decided on a French pilot.")] {
+        let input = json!({ "title": title, "date": date, "transcript": format!("[00:01] Ada Moreau: {decision}") });
+        vault.create_meeting(serde_json::from_value(input).unwrap()).unwrap();
+    }
+    let (status, answer) = ask(&base, json!({ "prompt": "What did we decide about the go-live?" })).await;
+    assert_eq!(status, 200, "{answer}");
+    assert!(answer["reply"]["text"].as_str().unwrap().contains("15 February"), "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reminder_is_titled_by_what_to_do_and_the_canvas_lists_what_search_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, vault) = serve(dir.path()).await;
+    for (said, title) in [("Remind me on Friday to send Priya the revised plan, it is urgent", "Send Priya the revised plan"), ("Remind me tomorrow to call Maria at 3", "Call Maria at 3"), ("Remind me tomorrow to plan my week", "Plan my week"), ("Remind me to reply to Sam", "reply to Sam")] {
+        let (_, answer) = ask(&base, json!({ "prompt": said })).await;
+        assert_eq!(answer["reply"]["drafts"][0]["title"], title, "{said}");
+    }
+    for (title, body) in [("Proposal", "Harbour Bank is waiting for a proposal."), ("Training", "GDPR training for all clients.")] {
+        let edit = workspace_core::NoteEdit { title: Some(title.into()), body: Some(body.into()), ..Default::default() };
+        vault.save_note(edit).unwrap();
+    }
+    let page = |prompt: &str| reqwest::Client::new().post(format!("{base}/api/genui")).header("X-Mercury", "local").json(&json!({ "prompt": prompt })).send();
+    let found = page("Which clients are waiting for a proposal?").await.unwrap().text().await.unwrap();
+    assert!(found.contains("Proposal") && !found.contains("GDPR training"), "{found}");
+    let due = json!({ "title": "Ship the deck", "due": "2999-01-01" });
+    vault.save_task(serde_json::from_value(due).unwrap()).unwrap();
+    for prompt in ["Which tasks are overdue?", "Mes tâches en retard"] {
+        let late = page(prompt).await.unwrap().text().await.unwrap();
+        assert!(late.contains("No task is overdue.") && !late.contains("Ship the deck"), "{prompt}: {late}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_answer_is_no_source_for_its_own_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, vault) = serve(dir.path()).await;
+    let question = "What is the harbour fee?";
+    for (title, body, tags) in [("Harbour", "The harbour fee is 60 euros.", None), (question, "What is the harbour fee?\n\nThe harbour fee is 40 euros.", Some(vec!["saved-answer".to_string()]))] {
+        let edit = workspace_core::NoteEdit { title: Some(title.into()), body: Some(body.into()), tags, ..Default::default() };
+        vault.save_note(edit).unwrap();
+    }
+    let (_, answer) = ask(&base, json!({ "prompt": question })).await;
+    let cited: Vec<&str> = answer["reply"]["citations"].as_array().unwrap().iter().filter_map(|c| c["title"].as_str()).collect();
+    assert_eq!(cited, ["Harbour"], "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_conversation_about_one_meeting_stays_in_it() {
     let dir = tempfile::tempdir().unwrap();
     let (base, vault) = serve(dir.path()).await;
