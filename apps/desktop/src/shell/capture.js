@@ -39,6 +39,17 @@ function hold() {
 }
 const link=text=>/^https?:\/\/\S+$/i.test(text)
 
+/** Keeps words, or the link they are. Answers what Mercury says it did. */
+export async function keepText(text,folder) {
+  if(!link(text))return (await api('capture',{text,folder})).message
+  const saved=await api('capture/link',{url:text,folder})
+  if(saved.page.read)return saved.message
+  if(!saved.page.ask)return saved.message+' '+saved.page.why
+  // The link is kept already. Saying yes to the question reads its page too.
+  const page=await api('capture/page',{id:saved.note.id}).catch(error=>({why:error.message}))
+  return page.read?saved.message:saved.message+' '+page.why
+}
+
 async function keep(work) {
   if(busy)return
   busy=true
@@ -53,18 +64,10 @@ async function save() {
   const text=words.trim()
   if(!text){said='There is nothing to save yet.';return draw()}
   await keep(async()=>{
-    if(!link(text)){
-      const saved=await api('capture',{text,folder})
-      words=''
-      return saved.message
-    }
-    const saved=await api('capture/link',{url:text,folder})
-    words=''
-    if(saved.page.read)return saved.message
-    if(!saved.page.ask)return saved.message+' '+saved.page.why
-    // The link is kept already. Saying yes to the question reads its page too.
-    const page=await api('capture/page',{id:saved.note.id}).catch(error=>({why:error.message}))
-    return page.read?saved.message:saved.message+' '+page.why
+    const message=await keepText(text,folder)
+    // Reading a link's page takes a moment. What was written meanwhile stays.
+    if(words.trim()===text)words=''
+    return message
   })
 }
 
@@ -75,16 +78,23 @@ const base64=file=>new Promise((done,failed)=>{
   reader.readAsDataURL(file)
 })
 
+/** Keeps one file or picture. Answers what became of it, as the server tells it. */
+export async function sendFile(file,folder) {
+  if(file.size>25*1024*1024) {
+    const why=file.name+' is larger than 25 MB and was not saved.'
+    return {message:why,notes:[],already:0,refused:[why]}
+  }
+  const name=file.name||'Pasted picture.png'
+  return api('capture',{name,contentBase64:await base64(file),folder})
+}
+/** Keeps one file or picture. Answers what Mercury says it did. */
+export const keepFile=async(file,folder)=>(await sendFile(file,folder)).message
+
 async function saveFiles(files) {
   if(!files.length)return
   await keep(async()=>{
     const messages=[]
-    for(const file of files){
-      if(file.size>25*1024*1024){messages.push(file.name+' is larger than 25 MB and was not saved.');continue}
-      const name=file.name||'Pasted picture.png'
-      const saved=await api('capture',{name,contentBase64:await base64(file),folder})
-      messages.push(saved.message)
-    }
+    for(const file of files)messages.push(await keepFile(file,folder))
     return [...new Set(messages)].join(' ')
   })
 }

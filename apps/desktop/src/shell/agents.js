@@ -1,4 +1,5 @@
 import {suggestion} from './discovery-view.js'
+import {PHONE} from './phone.js'
 import {visibleAgents,underTeam,shows,heading} from './roster.js'
 import './room-editor.js'
 import {paneThread} from './panes.js'
@@ -103,7 +104,7 @@ afterDraw(()=>{
   }
 })
 on('panel-agent',id=>id===current().id?fire('panel','Agent'):fire('agent',id))
-on('toggle-list',()=>window.matchMedia?.('(max-width:640px)').matches?fire('narrow-list'):
+on('toggle-list',()=>window.matchMedia?.(PHONE).matches?fire('narrow-list'):
   preference('member',{collapsed:!s.ws.member.collapsed}))
 on('agent-filter',(_,el)=>menu(el,['All','Mine','Workspace','A–Z'].map(k=>row('',k,'agent-order',k,(s.filters.agents||'All')===k?icon('Check'):'')).join('')+
   '<hr><small class="menu-heading">Show</small>'+shows.map(([key,label])=>row('',label,'agent-show',key,(s.filters.show||'list')===key?icon('Check'):'')).join(''),{width:188}))

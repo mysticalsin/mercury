@@ -1,3 +1,4 @@
+import './phone.js'
 import {reading,discoveryStatus} from './discovery.js'
 import {codingReading,codingStatus} from './coding-chats.js'
 import './invitations.js'
@@ -62,9 +63,16 @@ function workspaceButton() {
   return button(`${logo?`<img src="${h(logo)}" class="logo" alt="">`:mark()}<span class="clip">${h(s.ws.name)}</span>${icon('ChevronDown',13)}`,'switcher','','workspace','aria-haspopup="menu"')
 }
 // Only a narrow window shows this button. There the list beside the page stays away until asked for.
-const listButton=()=>ib('PanelLeft','Show the list','narrow-list','','narrow-list',16,`aria-expanded="${!!s.narrowList}"`)
+// On a phone the rail stays away too, so there a page without a list has the button as well.
+const listButton=listed=>ib('PanelLeft',listed?'Show the list':'Show the menu','narrow-list','',listed?'narrow-list':'phone-only',16,`aria-expanded="${!!s.narrowList}"`)
+// A phone has no status bar and no command key, so these two stand in the header there and nowhere else.
+function phoneButtons() {
+  const count=waiting().length
+  return button(icon('Inbox',18)+(count?`<small>${count}</small>`:''),'attention-list','all','ib phone-only phone-needs',`aria-label="${count?count+' need you':'Needs you'}"`)+
+    ib('Camera','Quick capture','phone-capture','','phone-only',18)
+}
 function top(listed) {
-  return `<header class="top" data-tauri-drag-region="deep">${listed?listButton():''}${workspaceButton()}${button(`${icon('Search',14)}<span>Search or ask Mercury</span><kbd>⌘K</kbd>`,'search','','omni','aria-keyshortcuts="Meta+k Control+k"')}${s.offline?button(icon('WifiOff')+' Offline · Retry','retry','','btn danger'):''}</header>`
+  return `<header class="top" data-tauri-drag-region="deep">${listButton(listed)}${workspaceButton()}${button(`${icon('Search',14)}<span>Search or ask Mercury</span><kbd>⌘K</kbd>`,'search','','omni','aria-keyshortcuts="Meta+k Control+k"')}${s.offline?button(icon('WifiOff')+' Offline · Retry','retry','','btn danger'):''}${phoneButtons()}</header>`
 }
 function navigation() {
   return `<nav class="nav-rail" aria-label="Main">
