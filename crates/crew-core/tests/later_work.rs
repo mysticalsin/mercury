@@ -1,6 +1,6 @@
 //! Work that waits: a look before a run, a run that sleeps, and what Needs you does with an entry.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use std::time::{Duration, Instant};
 

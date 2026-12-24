@@ -1,6 +1,6 @@
 //! A recording model lets us check exactly which text would leave a chat.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use agent_engine::Role;
 use crew_core::{Entry, history, now};

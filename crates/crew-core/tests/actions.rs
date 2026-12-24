@@ -1,6 +1,6 @@
 //! The record of actions: what goes in, what never does, and how changes to it are noticed.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use std::fs;
 use std::path::{Path, PathBuf};

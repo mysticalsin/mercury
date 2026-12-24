@@ -1,7 +1,7 @@
 //! The company profile: what is learned from the company's own pages, what the person makes of it,
 //! and what every agent is told.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

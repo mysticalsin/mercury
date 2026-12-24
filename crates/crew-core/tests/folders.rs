@@ -1,6 +1,6 @@
 //! Connected folders, with synthetic temporary directories only.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use std::fs;
 use std::os::unix::fs::symlink;

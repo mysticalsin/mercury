@@ -1,7 +1,7 @@
 //! "Make me a file of this": what an agent makes, read back with the app's own reader and checked
 //! against the rules of the file formats.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};

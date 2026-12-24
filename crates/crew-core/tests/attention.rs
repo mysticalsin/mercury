@@ -1,6 +1,6 @@
 //! A person can rank only their own outstanding decisions, without deciding them.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use crew_core::{Entry, now};
 use jobs_base::{Crew, OTHER, OWNER, rev, status};

@@ -1,6 +1,6 @@
 //! Several windows act at random while jobs run and the dispatcher restarts.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

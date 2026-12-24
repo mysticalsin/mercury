@@ -1,6 +1,6 @@
 //! Two real processes share one database. Killing one during a call neither loses nor repeats work.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -48,7 +48,7 @@ fn a_killed_process_hands_over_without_repeating_its_call() {
     let c = Crew::new();
     let (_, thread) = c.hire("Reader", json!({"model": FIXTURE}));
     let mut other = Command::new(std::env::current_exe().unwrap());
-    other.args(["--exact", "dispatch_until_killed", "--ignored"]).env(DATABASE, c.store.path());
+    other.args(["--exact", "processes::dispatch_until_killed", "--ignored"]).env(DATABASE, c.store.path());
     let mut other = Process(other.stdout(Stdio::null()).spawn().unwrap());
     let ended = |job: &Entry| c.get(job).has("ended");
     let first = c.send("/today");

@@ -1,6 +1,6 @@
 //! The local limit belongs to the person running the work on this database.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use crew_core::{Entry, jobs, queueing};
 use jobs_base::{Crew, OTHER, OWNER, rev};

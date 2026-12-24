@@ -1,7 +1,7 @@
 //! An agent in other apps: the plan first, a yes for every step, a tick only for what the window
 //! showed, and what is never done. The Mac is a fake, so nothing real is read or pressed.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use std::sync::{Arc, Mutex};
 

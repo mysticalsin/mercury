@@ -3,6 +3,7 @@ name = "crew-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+autotests = false
 
 # Parts of examples/oracle.rs that need modules built beside it.
 [features]
@@ -13,6 +14,37 @@ oracle-search = []
 [[example]]
 name = "oracle"
 test = true
+
+[[test]]
+name = "all"
+
+[[test]]
+name = "computer"
+path = "tests/computer.rs"
+
+[[test]]
+name = "floor"
+path = "tests/floor.rs"
+
+[[test]]
+name = "hosts"
+path = "tests/hosts.rs"
+
+[[test]]
+name = "money"
+path = "tests/money/main.rs"
+
+[[test]]
+name = "people"
+path = "tests/people/main.rs"
+
+[[test]]
+name = "rooms"
+path = "tests/rooms/main.rs"
+
+[[test]]
+name = "web"
+path = "tests/web/main.rs"
 
 [dependencies]
 agent-engine.workspace = true

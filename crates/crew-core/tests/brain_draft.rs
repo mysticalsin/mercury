@@ -1,6 +1,6 @@
 //! "Draft it with Mercury": a real run, and only a draft that names its sources is offered.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use jobs_base::{Crew, FIXTURE, Reply, status};
 use serde_json::json;

@@ -1,6 +1,6 @@
 //! Connected apps in an agent's hands, against a vendor on this computer.
 
-mod jobs_base;
+use crate::jobs_base;
 #[path = "../../app-directory/tests/common/mod.rs"]
 mod vendor;
 

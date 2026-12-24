@@ -1,0 +1,41 @@
+//! The test files of this crate as one program. A program for each would take over 100 MB and a
+//! link of its own. A file that is missing here fails tests/programs.rs in workspace-core.
+
+mod jobs_base;
+
+mod actions;
+mod apps;
+mod attention;
+mod backups;
+mod brain_draft;
+mod brain_mcp;
+mod browser_tools;
+mod company;
+mod decisions;
+mod delegation;
+mod first_job;
+mod first_model;
+mod folder_output;
+mod folders;
+mod hiring_model;
+mod history;
+mod keep;
+mod knowledge;
+mod later_work;
+mod lead;
+mod mac_tools;
+mod models;
+mod notch;
+mod note_checks;
+mod note_requests;
+mod office_files;
+mod ollama;
+mod outside_tools;
+mod processes;
+mod queueing;
+mod races;
+mod runs;
+mod sign_in;
+mod skills_in_runs;
+mod store;
+mod tools;

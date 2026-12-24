@@ -1,6 +1,6 @@
 //! The workspace file survives updates and damage.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -149,7 +149,7 @@ fn a_crash_in_the_middle_of_an_update_loses_nothing() {
     let path = dir.path().join("workspace.sqlite");
     old(&path);
     let died = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["crash_helper", "--exact"])
+        .args(["backups::crash_helper", "--exact"])
         .env("MERCURY_CRASH_DB", &path)
         .output()
         .unwrap();
@@ -228,7 +228,7 @@ fn a_workspace_from_a_newer_mercury_is_left_untouched() {
 /// Runs `full_disk_helper` where no file can grow past a small size, as on a full disk.
 #[cfg(unix)]
 fn on_a_full_disk(path: &Path, what: &str) -> String {
-    let script = "trap '' XFSZ; ulimit -f 200; exec \"$0\" full_disk_helper --exact --nocapture";
+    let script = "trap '' XFSZ; ulimit -f 200; exec \"$0\" backups::full_disk_helper --exact --nocapture";
     let out = std::process::Command::new("/bin/sh")
         .args(["-c", script])
         .arg(std::env::current_exe().unwrap())

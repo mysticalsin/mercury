@@ -1,6 +1,6 @@
 //! Correcting or forgetting one personal note from chat.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use crew_core::Entry;
 use jobs_base::{Crew, OTHER, rev, status};

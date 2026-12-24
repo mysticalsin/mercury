@@ -1,7 +1,7 @@
 //! An agent's own browser: what runs alone, what waits for the person and what never happens.
 //! The windows are a fake, so nothing here reaches a website.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

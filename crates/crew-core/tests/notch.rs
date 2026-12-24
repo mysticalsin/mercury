@@ -1,6 +1,6 @@
 //! A notification can change visibility without authorizing or changing the work.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use jobs_base::{Crew, OTHER, OWNER, rev, status};
 use serde_json::{Value, json};

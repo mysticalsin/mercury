@@ -1,6 +1,6 @@
 //! The read-only server for a local Brain client.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use std::io::Cursor;
 

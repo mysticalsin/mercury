@@ -1,7 +1,7 @@
 //! One real reply from a local model through the whole job machine.
 //! Needs Ollama with qwen2.5:1.5b: `cargo test -p crew-core --test ollama -- --ignored --nocapture`
 
-mod jobs_base;
+use crate::jobs_base;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

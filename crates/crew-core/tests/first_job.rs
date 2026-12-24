@@ -1,6 +1,6 @@
 //! A new agent's suggested first task is an offer. Only an accepted message uses it up.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use jobs_base::{Crew, status};
 use serde_json::json;

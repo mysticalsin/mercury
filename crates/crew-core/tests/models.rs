@@ -1,6 +1,6 @@
 //! Replies from a connected model: streaming, usage, honest failure, stop and restart.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

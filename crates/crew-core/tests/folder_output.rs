@@ -1,6 +1,6 @@
 //! Saving one approved new file into a connected folder.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use std::fs;
 use std::io::Read;

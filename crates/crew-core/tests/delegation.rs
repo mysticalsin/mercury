@@ -1,7 +1,7 @@
 //! A room where the lead passes work on, plans larger jobs and keeps the room's rules. The model is
 //! scripted and everything is in a temporary folder.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use agent_engine::{Block, ChatRequest, Stop, Turn, Usage};
 use crew_core::Entry;

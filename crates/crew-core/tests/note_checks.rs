@@ -1,6 +1,6 @@
 //! Daily checks of personal notes against newer account facts.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use crew_core::{Entry, execute, note_checks};
 use jobs_base::{Crew, OTHER, OWNER, rev, status};

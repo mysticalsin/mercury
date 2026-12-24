@@ -1,6 +1,6 @@
 //! What a model is told about an agent's skills and missing apps, and opening a skill by itself.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use agent_engine::{Block, ChatRequest, Stop, Turn, Usage};
 use crew_core::catalog;

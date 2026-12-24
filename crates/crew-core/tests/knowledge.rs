@@ -1,7 +1,7 @@
 //! What the company knows: finding it by words and meaning, where it came from, what is kept after it
 //! is deleted, lines of the brief drawn from documents, and pictures described by a model.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use std::sync::{Arc, LazyLock};
 

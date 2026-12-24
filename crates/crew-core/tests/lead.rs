@@ -1,6 +1,6 @@
 //! What can be asked of Mercury in a private chat: one card per request, nothing before a yes.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use agent_engine::{Block, Stop, Turn, Usage};
 use crew_core::{Entry, now};

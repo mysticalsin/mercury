@@ -1,6 +1,6 @@
 //! Review cards: edits, redirects and the replacement or expiry of scheduled requests.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use crew_core::now;
 use jobs_base::{Crew, rev, status};

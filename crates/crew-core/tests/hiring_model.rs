@@ -1,6 +1,6 @@
 //! What a model is told about a hired agent: the moments it stops at and the pages it reads first.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use jobs_base::{Crew, FIXTURE, Reply};
 use serde_json::json;

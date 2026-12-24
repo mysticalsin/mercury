@@ -1,6 +1,6 @@
 //! The life of a request: queue, question, approval, receipt, retry and refusal.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use crew_core::{Entry, now};
 use jobs_base::{Crew, OTHER, OWNER, rev, status};

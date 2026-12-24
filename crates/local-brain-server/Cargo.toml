@@ -3,10 +3,26 @@ name = "local-brain-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+autotests = false
 
 [[bin]]
 name = "local-brain"
 path = "src/main.rs"
+
+[[test]]
+name = "all"
+
+[[test]]
+name = "crew"
+path = "tests/crew/main.rs"
+
+[[test]]
+name = "door"
+path = "tests/door/main.rs"
+
+[[test]]
+name = "floor"
+path = "tests/floor.rs"
 
 [dependencies]
 agent-engine.workspace = true

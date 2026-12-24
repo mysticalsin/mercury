@@ -1,6 +1,6 @@
 //! A model that uses tools: what it may do alone, what waits for the person, and what never happens.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use std::io::Read;
 use std::sync::atomic::AtomicBool;

@@ -1,6 +1,6 @@
 //! The first connected model: offered once to the agents that are still on Local tools.
 
-mod jobs_base;
+use crate::jobs_base;
 
 use jobs_base::{Crew, FIXTURE, OTHER, OWNER, status};
 use serde_json::{Value, json};
