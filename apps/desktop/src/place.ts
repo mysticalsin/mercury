@@ -31,6 +31,7 @@ export const DESK = {
   folderBackups: "Backups kept as files on the computer, and everything saved into a folder",
   calendar: "The private address that calendar apps on the computer read",
   openAtLogin: "Opening at login, staying awake, permissions, logs and updates of the computer",
+  appLock: "Asking for Touch ID when Mercury opens and after a pause",
 } as const;
 
 let server: Server | null = null;

@@ -15,7 +15,7 @@ use crate::jobs::{self, LOCAL, Send, Submit, finish, is_active, step, validate_j
 use crate::model_run::{self, screened};
 use crate::module::{Action, Hook, Module, Next};
 use crate::records::{self, Doc};
-use crate::{Ctx, Entry, Result, agent_tools, brain, brain_draft, retrieval};
+use crate::{Ctx, Entry, Result, agent_tools, brain, brain_draft, readers, retrieval};
 
 const SOURCES: usize = 12;
 /// Characters of one reading, under what a model request takes of its material.
@@ -143,6 +143,7 @@ fn prepare(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
         match doc.store {
             "knowledge" => {
                 let item = ctx.get(&doc.id, "knowledge")?;
+                readers::seen(ctx, job, "item", std::slice::from_ref(&doc.id))?;
                 job.push("citations", model_run::cite(&item));
             }
             "note" => notes.push(doc.id.clone()),
@@ -152,6 +153,7 @@ fn prepare(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     job.set("readSources", listed);
     job.set("readMore", more || partly > 0);
     // Locking one of these notes ends the run and drops what it saw.
+    readers::seen(ctx, job, "note", &notes)?;
     agent_tools::note_read(job, notes);
     let part = if partly == 0 { String::new() } else { format!(", {partly} in part") };
     step(job, &format!("Read {} sources{part}", new.len()), "Brain");

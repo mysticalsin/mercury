@@ -13,6 +13,9 @@ impl WorkspaceVault {
         let mut out = self.extra_folders().unwrap_or_default();
         out.insert("Notes".into());
         out.extend(notes.iter().map(|n| n.folder.clone()));
+        if let Some(closed) = self.closed_here() {
+            out.retain(|folder| !closed.folder(folder));
+        }
         out.into_iter().collect()
     }
 
@@ -115,6 +118,7 @@ impl WorkspaceVault {
         // One may still fail, when something changes while this runs. The others go on, and the
         // list of folders is saved either way.
         let mut failed = Vec::new();
+        let closed_before = self.closed_before_move(from, |rest| target(rest), keep, &moving)?;
         for note in moving {
             let path = note.path.clone();
             let done = self.note(&note.id).and_then(|note| match inside(&note.folder) {
@@ -124,6 +128,9 @@ impl WorkspaceVault {
             if let Err(e) = done {
                 failed.push(format!("{path} ({e})"));
             }
+        }
+        if failed.is_empty() {
+            self.closed_after_move(&closed_before)?;
         }
         let mut left: BTreeSet<String> = folders.iter().filter(|f| !failed.is_empty() || inside(f).is_none()).cloned().collect();
         if keep {
@@ -138,7 +145,7 @@ impl WorkspaceVault {
     }
 }
 
-pub(super) fn folder_name(name: &str) -> Result<String> {
+pub(crate) fn folder_name(name: &str) -> Result<String> {
     let parts: Vec<&str> = name.split('/').map(str::trim).filter(|p| !p.is_empty()).collect();
     let clean = parts.join("/");
     if clean.is_empty() || clean.len() > 120 || parts.iter().any(|p| p.starts_with('.')) || clean.contains(['\\', '\n', '\r', '\t']) {

@@ -411,7 +411,7 @@ pub(crate) fn millis(date: &str) -> i64 {
 /// What the person's own files hold about these words. Locked notes are never among them. It reads
 /// files and may index them first, so call it outside a transaction where that can be done.
 pub fn notes(vault: &WorkspaceVault, query: &str) -> Vec<Source> {
-    let vault = vault.for_assistants();
+    let vault = vault.without_locked();
     let (wanted, _) = asked(query);
     if wanted.is_empty() {
         return Vec::new();
@@ -468,7 +468,9 @@ pub fn knowledge(ctx: &Ctx, agent: &str, room: Option<&Entry>, folders: bool) ->
 /// The notebook a run may quote: the person's own, in their private chat with their own agent.
 pub(crate) fn own_notes(ctx: &Ctx, job: &Entry, agent: &Entry) -> Option<WorkspaceVault> {
     let own = agent.owner == ctx.actor && job.owner == ctx.actor && !job.has("room") && job.scope == "private";
-    ctx.config.vault_of(job).filter(|_| own && ctx.config.notes_of(&ctx.actor).is_some())
+    let vault = ctx.config.vault_of(job).filter(|_| own && ctx.config.notes_of(&ctx.actor).is_some());
+    // What may not be read by agents does not exist from here on, whatever is done with the vault.
+    vault.map(|vault| vault.for_assistants())
 }
 
 #[derive(Debug)]

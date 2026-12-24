@@ -405,6 +405,40 @@ async fn a_conversation_does_not_keep_the_text_of_a_locked_note() {
 }
 
 #[tokio::test]
+async fn a_folder_closed_to_agents_is_left_out_of_answers_and_stays_for_the_person() {
+    let mercury = Mercury::open().await;
+    // As a workspace of the app does, so that there is a record of actions to write into.
+    let db = mercury.dir.path().join("mercury.db");
+    let store = crew_core::Store::open(&db, std::sync::Arc::new(crew_core::Config::default())).unwrap();
+    store.write(|db| Ok(db.execute("INSERT INTO accounts(address,name) VALUES('you@example.com','You')", [])?)).unwrap();
+    crew_core::actions::follow(mercury.vault().root(), &db, "you@example.com");
+    let saved = mercury.post("/api/notes", json!({ "title": "Harbour gate", "body": "It opens with zephyr-9988", "folder": "Private" })).await;
+    let note = id(&saved["note"]).to_string();
+    let question = json!({ "prompt": "What opens the harbour gate?" });
+    assert!(mercury.post("/api/agent/ask", question.clone()).await["reply"].to_string().contains("zephyr-9988"));
+
+    mercury.post("/api/folders/closed", json!({ "name": "Private", "closed": true })).await;
+    assert_eq!(mercury.get("/api/folders/closed").await["folders"], json!(["Private"]));
+    let answer = mercury.post("/api/agent/ask", question.clone()).await["reply"].to_string();
+    assert!(!answer.contains("zephyr-9988") && !answer.contains("Harbour gate**"), "{answer}");
+    // The person still opens it, finds it and sees it beside other notes.
+    assert_eq!(mercury.get(&format!("/api/notes/{note}")).await["note"]["title"], "Harbour gate");
+    assert!(mercury.get("/api/search?q=zephyr-9988").await.to_string().contains(&note));
+    mercury.get(&format!("/api/notes/{note}/related")).await;
+    let told = mercury.get(&format!("/api/notes/{note}/readers")).await;
+    assert_eq!((told["closedFolder"].as_str(), told["closed"].as_bool()), (Some("Private"), Some(false)));
+    assert!(told["since"].as_i64().unwrap() > 0 && told["readers"] == json!([]), "{told}");
+
+    mercury.post("/api/folders/closed", json!({ "name": "Private", "closed": false })).await;
+    let told = mercury.post(&format!("/api/notes/{note}/closed"), json!({ "closed": true })).await;
+    assert_eq!((told["closedFolder"].as_str(), told["closed"].as_bool()), (None, Some(true)));
+    assert!(!mercury.post("/api/agent/ask", question).await["reply"].to_string().contains("zephyr-9988"));
+    // Each change of who may read is in the record.
+    let rows: i64 = rusqlite::Connection::open(&db).unwrap().query_row("SELECT count(*) FROM action_record WHERE kind='setting'", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 3);
+}
+
+#[tokio::test]
 async fn a_lock_that_reports_a_readable_file_names_the_readable_copies_too() {
     let mercury = Mercury::open().await;
     let note = mercury.note("Quinceplum", "first").await;

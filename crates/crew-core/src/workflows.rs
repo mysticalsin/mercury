@@ -396,7 +396,14 @@ fn run_card(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     let local = job.text("model") == LOCAL;
     if job.text("cardRole") == "work" {
         if scope.agent.contains("tools", "Brain") {
-            let mut hits = brain::search(ctx, &topic, "", scope.room.as_ref(), 5, true)?;
+            let mut hits = Vec::new();
+            for hit in brain::search(ctx, &topic, "", scope.room.as_ref(), 5, true)? {
+                // What was written from a note that is closed to agents now is not read again.
+                if !crate::readers::from_closed(ctx, &brain::written_by(ctx, hit["id"].as_str().unwrap_or(""))?)? {
+                    hits.push(hit);
+                }
+            }
+            crate::readers::seen_items(ctx, job, &hits)?;
             for hit in &mut hits {
                 let excerpt = hit.as_object_mut().and_then(|h| h.shift_remove("excerpt")).unwrap_or_default();
                 material.push(excerpt.as_str().unwrap_or("").into());

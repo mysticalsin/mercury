@@ -61,9 +61,10 @@ pub struct Running {
 }
 
 impl Running {
-    /// The person just passed Touch ID or the Mac's password, in this app's own prompt.
-    pub fn proved(&self) {
-        if let Some(identity) = &self.identity {
+    /// What this app's own prompt for Touch ID or the Mac's password answered. A pass is a proof
+    /// for sensitive changes, except when the person only agreed to open Mercury.
+    pub fn answered(&self, passed: bool, opening: bool) {
+        if passed && !opening && let Some(identity) = &self.identity {
             identity.proved();
         }
     }
@@ -221,6 +222,17 @@ mod tests {
         running.stop();
         assert!(TcpStream::connect(&host).is_err(), "nothing is left running");
         running.stop();
+    }
+
+    #[test]
+    fn opening_mercury_is_no_proof_for_a_sensitive_change() {
+        let identity = Arc::new(Identity::default());
+        let running = Running { identity: Some(identity.clone()), ..Running::default() };
+        running.answered(true, true);
+        running.answered(false, false);
+        assert!(!identity.fresh(std::time::SystemTime::now()));
+        running.answered(true, false);
+        assert!(identity.fresh(std::time::SystemTime::now()));
     }
 
     #[test]

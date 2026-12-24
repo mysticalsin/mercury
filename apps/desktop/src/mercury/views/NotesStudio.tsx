@@ -5,6 +5,7 @@ import {
   Code,
   Columns2,
   Eye,
+  EyeOff,
   FileText,
   Folder,
   FolderPlus,
@@ -39,6 +40,7 @@ import {
 import { tabKeys } from "../tabs";
 import { Modal } from "../components/Modal";
 import { CHECKBOX, NoteText } from "../components/NoteText";
+import { closedBy, FolderAccess, NoteAccess } from "../components/AgentsAccess";
 import { SmartFolderModal } from "../components/SmartFolderModal";
 import { TemplatesModal } from "../components/TemplatesModal";
 import { TrashModal } from "../components/TrashModal";
@@ -229,6 +231,14 @@ export function NotesStudio({
   // Notes opened with their passphrase, which is kept to save them locked. Both go when this page is left.
   const [unlockedCache, setUnlockedCache] = useState<Record<string, { note: NoteItem; passphrase: string }>>({});
   const [panel, setPanel] = useState<"trash" | "templates" | "versions" | "smart" | null>(null);
+
+  const [closedFolders, setClosedFolders] = useState<string[]>([]);
+  useEffect(() => {
+    void client
+      .closedFolders()
+      .then((found) => setClosedFolders(found.folders ?? []))
+      .catch(() => {});
+  }, [overview.folders]);
 
   // Enterprise push modal state
   const [enterprise, setEnterprise] = useState<EnterpriseStatus | null>(null);
@@ -793,12 +803,18 @@ export function NotesStudio({
               aria-current={(filter.kind === "folder" && filter.name === f) || undefined}
               onClick={() => setFilter({ kind: "folder", name: f })}
             >
-              <span><Folder size={13} /> {f}</span>
+              <span>
+                <Folder size={13} /> {f}
+                {closedBy(f, closedFolders) ? <EyeOff size={11} aria-label="closed to agents" /> : null}
+              </span>
               <span className="folder-count">{overview.notes.filter((n) => n.folder === f).length}</span>
             </button>
           ))}
         </div>
 
+        {filter.kind === "folder" ? (
+          <FolderAccess folder={filter.name} chosen={closedFolders} onChange={setClosedFolders} say={say} />
+        ) : null}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingRight: 4 }}>
           <div className="folder-section-title">Smart folders</div>
           <button
@@ -1213,6 +1229,7 @@ export function NotesStudio({
               </div>
             </div>
 
+            {!isNew && active && !isLockedView ? <NoteAccess id={active.id} changed={active.folder} say={say} /> : null}
             <details className="note-props">
               <summary>{[folder, department, tagsText].filter((part) => part.trim()).join(" · ") || "Folder and tags"}</summary>
               <div className="fields">

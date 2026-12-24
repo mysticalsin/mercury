@@ -533,11 +533,13 @@ fn pack(lines: impl IntoIterator<Item = String>, mut room: usize) -> Vec<String>
 /// What `agent` is told, in two parts: the facts, or the person's own wording of them, and the tone
 /// notes approved for the whole workspace that the agent may read. The notes are read each time, so
 /// saved wording never holds on to one. Private notes never enter it.
-fn parts(ctx: &Ctx, agent: &Entry) -> Result<(String, Vec<String>)> {
+fn parts(ctx: &Ctx, agent: &Entry) -> Result<(String, Vec<String>, Vec<String>)> {
     let entry = profile(ctx)?;
     let room = LIMIT - HEADING.chars().count();
     let own = entry.as_ref().filter(|entry| entry.has("own")).map(|entry| entry.text("brief").to_string());
     let mut notes = Vec::new();
+    // Which item each tone note is, for the list of who read it.
+    let mut sources = Vec::new();
     if agent.contains("tools", "Brain") {
         for item in ctx.all("knowledge")? {
             if item.scope == "workspace"
@@ -546,11 +548,13 @@ fn parts(ctx: &Ctx, agent: &Entry) -> Result<(String, Vec<String>)> {
                 && brain::permitted(ctx, &item, &agent.id, None)?
             {
                 notes.push(one_line(&format!("Tone of voice: {}", clip(item.text("text"), EACH))));
+                sources.push((item.id.clone(), notes.last().cloned().unwrap_or_default()));
             }
         }
     }
     let taken = own.as_ref().map_or(0, |own| own.chars().count() + 1);
     let notes = pack(notes, room.saturating_sub(taken));
+    let sources = sources.into_iter().filter(|(_, line)| notes.contains(line)).map(|(id, _)| id).collect();
     let said = match own {
         Some(own) => own,
         None => {
@@ -573,7 +577,7 @@ fn parts(ctx: &Ctx, agent: &Entry) -> Result<(String, Vec<String>)> {
     };
     let mut removed = 0;
     let notes = notes.iter().map(|note| screened(note, &mut removed)).collect();
-    Ok((screened(&said, &mut removed), notes))
+    Ok((screened(&said, &mut removed), notes, sources))
 }
 
 fn told(said: &str, notes: &[String]) -> String {
@@ -587,8 +591,13 @@ fn told(said: &str, notes: &[String]) -> String {
 
 /// What `agent` is told about the company, or an empty string.
 pub fn brief(ctx: &Ctx, agent: &Entry) -> Result<String> {
-    let (said, notes) = parts(ctx, agent)?;
-    Ok(told(&said, &notes))
+    Ok(brief_with_sources(ctx, agent)?.0)
+}
+
+/// The same, with the Brain items whose words are in it.
+pub(crate) fn brief_with_sources(ctx: &Ctx, agent: &Entry) -> Result<(String, Vec<String>)> {
+    let (said, notes, sources) = parts(ctx, agent)?;
+    Ok((told(&said, &notes), sources))
 }
 
 /// A reading ends with the program that was doing it. Called when the workspace is opened.
@@ -612,7 +621,7 @@ pub static MODULE: Module = Module {
     ],
     // The interface shows the very words agents are told, and which lines are left out.
     present: Some(|ctx, items| {
-        let (said, notes) = parts(ctx, &agents::lead(ctx)?)?;
+        let (said, notes, _) = parts(ctx, &agents::lead(ctx)?)?;
         let told = told(&said, &notes);
         match items.iter_mut().find(|item| item["kind"] == "company") {
             Some(item) => {

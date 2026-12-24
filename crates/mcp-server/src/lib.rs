@@ -9,6 +9,7 @@ pub mod connect;
 mod limit;
 pub mod tools;
 
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, Write};
 
 use base64::Engine;
@@ -187,8 +188,14 @@ fn answer(vault: &WorkspaceVault, company: Option<&dyn Company>, client: &Client
                     (tools::call(vault, client, name, &params["arguments"], known), tools::counts_as(name))
                 }
             };
-            if matches!(done, Some(Ok(_))) && !kind.is_empty() {
-                clients::note_read(vault, &client.id, kind);
+            if let Some(Ok(value)) = &done {
+                // Before the answer leaves, so that the list of readers misses nothing that was given.
+                if !matches!(name, "write_note" | "link_mention") {
+                    given(vault, client, value)?;
+                }
+                if !kind.is_empty() {
+                    clients::note_read(vault, &client.id, kind);
+                }
             }
             match done {
                 None => return Err(failure(PARAMS, 200, format!("There is no tool called {name}."))),
@@ -224,6 +231,7 @@ fn answer(vault: &WorkspaceVault, company: Option<&dyn Company>, client: &Client
             let id = uri.strip_prefix(NOTE_URI).or_else(|| uri.strip_prefix("localbrain://note/"));
             recorded(vault, client, "read a note", &params["uri"])?;
             let note = id.filter(|_| client.notes).and_then(|id| vault.note(id).ok()).inspect(|_| clients::note_read(vault, &client.id, "notes")).ok_or_else(|| failure(if current { PARAMS } else { -32002 }, 200, format!("There is no note at {uri}.")))?;
+            listed(vault, client, "note", std::slice::from_ref(&note.id))?;
             let text = tools::warning(&note).map_or_else(String::new, |w| format!("{w}\n\n")) + &note.raw_markdown;
             json!({ "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": text }] })
         }
@@ -251,6 +259,41 @@ fn recorded(vault: &WorkspaceVault, client: &Client, what: &str, arguments: &Val
         ..Act::default()
     };
     actions::outside(vault.root(), &act).map_err(|error| failure(ACCESS, 500, error.message))
+}
+
+/// Writes down which notes and Brain items an answer holds words of.
+fn given(vault: &WorkspaceVault, client: &Client, value: &Value) -> Result<(), Failure> {
+    fn walk(value: &Value, notes: &mut BTreeSet<String>, items: &mut BTreeSet<String>) {
+        let text = |key: &str| value[key].as_str().map(String::from);
+        match value["kind"].as_str() {
+            Some("note") => notes.extend(text("id")),
+            Some("knowledge") => items.extend(text("id")),
+            _ => {}
+        }
+        items.extend(text("itemId"));
+        // A card of a drawn page holds a note's title and first line.
+        if value["component"] == "note_grid" {
+            let cards = value["data"]["notes"].as_array().into_iter().flatten();
+            notes.extend(cards.filter_map(|card| card["id"].as_str().map(String::from)));
+        }
+        // A link or a mention quotes a line of the note it is in.
+        notes.extend(text("note_id"));
+        notes.extend(text("source_note_id"));
+        notes.extend(value["note"]["id"].as_str().map(String::from));
+        match value {
+            Value::Array(list) => list.iter().for_each(|one| walk(one, notes, items)),
+            Value::Object(fields) => fields.values().for_each(|one| walk(one, notes, items)),
+            _ => {}
+        }
+    }
+    let (mut notes, mut items) = (BTreeSet::new(), BTreeSet::new());
+    walk(value, &mut notes, &mut items);
+    listed(vault, client, "note", &notes.into_iter().collect::<Vec<_>>())?;
+    listed(vault, client, "item", &items.into_iter().collect::<Vec<_>>())
+}
+
+fn listed(vault: &WorkspaceVault, client: &Client, kind: &str, ids: &[String]) -> Result<(), Failure> {
+    vault.record_reads(&client.name, "tool", None, kind, ids).map_err(|why| failure(ACCESS, 500, why))
 }
 
 /// Answers one HTTP POST. `header` looks up a request header by name.

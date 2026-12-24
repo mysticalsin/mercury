@@ -195,7 +195,8 @@ function privacy(){
     'local writes in private chats')+
     cookieSites()+
     block(can('browser')||!offered('agentBrowser')?'Pages read':'Agent browsers',browserSettings(),'each agent and room has separate history here, with no sign-ins')+
-    block('Your data',(onServer()?'':proofSetting())+exportSetting()+(offered('folderBackups')?backupSetting():'')+recordSetting()+
+    block('Your data',(offered('appLock')&&can('confirm')?setting('Ask for Touch ID to open Mercury','When Mercury opens and after five minutes without you. A Mac without Touch ID asks for its password. The dock and notch windows stay open.',toggle('appLock','Ask for Touch ID to open Mercury')):'')+
+      (onServer()?'':proofSetting())+exportSetting()+(offered('folderBackups')?backupSetting():'')+recordSetting()+
       setting('Analytics cookies','Mercury sets no tracking cookies.',muted('None'))+
       setting('Usage analytics',`Mercury has no analytics service. Your records and activity stay ${onServer()?'on the server':'on this computer'}.`,muted('Off')))+
     block('AI and your data',

@@ -326,6 +326,56 @@ fn locked_notes_do_not_exist_for_an_agent() {
 }
 
 #[test]
+fn a_closed_folder_does_not_exist_for_an_agent_and_each_reading_is_listed() {
+    let (c, vault) = with_notes(OWNER);
+    let garden = vault.load_notes().remove(0);
+    let calls = [("search_notes", json!({"query": "magnolia"})), ("read_note", json!({"id": garden.id}))];
+    run_with(&c, "Plan the garden", json!({}), vec![uses(&calls), Reply::Text("Read.")]);
+    let readers = vault.readers("note", &garden.id).unwrap().readers;
+    // One line for the run, however often it read the note.
+    assert_eq!(readers.len(), 1, "{readers:?}");
+    assert_eq!((readers[0].reader.as_str(), readers[0].via.as_str()), (c.lead.text("name"), "agent"));
+
+    vault.set_folder_closed("Notes", true).unwrap();
+    run_with(&c, "Plan it again", json!({}), vec![uses(&calls), Reply::Text("Nothing.")]);
+    let found = results(&c);
+    let last = &found[found.len() - 2..];
+    assert_eq!(last[0].0, "Nothing found.");
+    assert!(last[1].1 && !last[1].0.contains("Garden"), "{found:?}");
+    let history = json!(requests(&c).last().unwrap().messages).to_string();
+    assert!(!history.contains("magnolia in March") && !history.contains("Read."), "{history}");
+    assert_eq!(vault.readers("note", &garden.id).unwrap().readers.len(), 1);
+}
+
+#[test]
+fn what_a_run_wrote_from_a_note_is_not_read_again_once_the_note_is_closed() {
+    let (c, vault) = with_notes(OWNER);
+    let garden = vault.load_notes().remove(0);
+    let calls = [("read_note", json!({"id": garden.id})), ("save_page", json!({"name": "Spring.md", "text": "Magnolia in March."}))];
+    let asked = run_with(&c, "Write it up", json!({}), vec![uses(&calls), Reply::Text("Saved.")]);
+    c.respond(&asked, "approve", json!({})).unwrap();
+    c.settle(&asked);
+    let list = [("list_files", json!({"query": "spring"}))];
+    let looked = |c: &Crew| {
+        run_with(c, "What is saved?", json!({}), vec![uses(&list), Reply::Text("Done.")]);
+        results(c).last().unwrap().0.clone()
+    };
+    assert!(looked(&c).contains("Spring.md"));
+    vault.set_note_closed(&garden.id, true).unwrap();
+    assert_eq!(looked(&c), "No files.");
+}
+
+#[test]
+fn a_tone_note_told_to_an_agent_is_listed_as_read() {
+    let (c, vault) = with_notes(OWNER);
+    let id = c.entry(c.act("brain.add", json!({"area": "Voice", "scope": "workspace", "text": "Keep it short and warm."}))).id;
+    run_with(&c, "Hello", json!({}), vec![Reply::Text("Hello.")]);
+    assert!(json!(requests(&c).last().unwrap().system).to_string().contains("Keep it short and warm."));
+    let readers = vault.readers("item", &id).unwrap().readers;
+    assert_eq!(readers.len(), 1, "{readers:?}");
+}
+
+#[test]
 fn notes_stay_out_of_rooms_and_other_accounts() {
     let has = |c: &Crew| offered(&requests(c)[0]).iter().any(|name| name.contains("note"));
     let (c, _) = with_notes(OWNER);
@@ -353,7 +403,7 @@ fn a_note_locked_while_the_run_waits_is_not_sent_again() {
     c.respond(&asked, "approve", json!({})).unwrap();
     let ended = c.settle(&asked);
     assert_eq!(ended.text("status"), "failed");
-    assert_eq!(ended.text("result"), "A note this run has read was locked or removed. Start again without it.");
+    assert_eq!(ended.text("result"), "A note this run has read was locked, closed to agents or removed. Start again without it.");
     assert_eq!(requests(&c).len(), sent);
     assert!(vault.load_tasks().is_empty() && !ended.has("run"));
 }

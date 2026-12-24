@@ -1,4 +1,5 @@
 import {locate,takeMark} from '../mark.ts'
+import {showReaders} from './readers.js'
 import {promiseStatus} from './todos.js'
 import {readingButton,byline} from './transcription.js'
 import {ValidationError} from './validation.js'
@@ -130,10 +131,12 @@ on('knowledge',(key,el)=>{
     ${get(k.drawnFrom)?line(sourceIcons[get(k.drawnFrom).type],get(k.drawnFrom).title,'This line was drawn from it','source',k.drawnFrom,icon('ChevronRight')):''}
     ${src?line(sourceIcons[src.type],src.title,'Source · '+src.type,'source',src.id,icon('ChevronRight')):''}
     ${reviewButtons(k)}
+    <div data-readers="${h(k.id)}"></div>
     ${mine(k)||mayManage(k)?`<div class="line">
       ${mine(k)?button('Earlier versions','history',k.id,'quiet')+teamButton(k,'quiet'):''}
       ${mayManage(k)?button(k.area==='People'?'Forget':'Delete','knowledge-delete',k.id,'quiet danger'):''}</div>`:''}`,
     {form:false,cls:'side-sheet knowledge-record',width:576})
+  return showReaders(k.id)
 })
 on('knowledge-review',async key=>{
   const [id,version,decision]=key.split('|')

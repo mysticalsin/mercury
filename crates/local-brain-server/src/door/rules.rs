@@ -113,6 +113,11 @@ pub const RULES: &[Rule] = &[
     shown("/api/w/{wid}/export").fresh_read(),
     shown("/api/export/noura").fresh_read(),
     done("/api/exports/{key}/remove"),
+    // What agents may not read, and who read what. Each person's own, in their own folder.
+    shown("/api/notes/{id}/readers"),
+    done("/api/notes/{id}/closed"),
+    shown("/api/items/{id}/readers"),
+    member("/api/folders/closed"),
     // Files, pages of the web and drafts, all inside a workspace and checked by it. Addresses
     // inside a network are refused below, by the floor.
     done("/api/w/{wid}/library-search"),

@@ -84,10 +84,12 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
     let label = job.text("model").to_string();
     valid(ctx.config.may_run(&label), "The configured model is unavailable.")?;
     let (agent, room) = (&scope.agent, scope.room.as_ref());
+    let (company, tone_notes) = company::brief_with_sources(ctx, agent)?;
+    crate::readers::seen(ctx, job, "item", &tone_notes)?;
     let system: Vec<String> = [
         format!("You are {}, {}.", agent.text("name"), agent.text("title")),
         person(ctx, job, room)?,
-        company::brief(ctx, agent)?,
+        company,
         agent.text("purpose").into(),
         agent.text("instructions").into(),
         agent.text("rules").into(),
@@ -111,6 +113,7 @@ pub fn request(ctx: &Ctx, job: &mut Entry, scope: &Scope, material: &str, skill:
             for item in &lessons {
                 prompt = format!("{prompt}\n{}", screened(&clip(item.text("text"), 500), &mut removed));
                 if !job.items("citations").iter().any(|c| c["id"] == item.id.as_str()) {
+                    crate::readers::seen(ctx, job, "item", std::slice::from_ref(&item.id))?;
                     job.push("citations", cite(item));
                 }
             }

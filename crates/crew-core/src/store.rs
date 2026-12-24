@@ -679,6 +679,8 @@ pub struct Ctx<'a> {
     pub revision: i64,
     pub options: Map<String, Value>,
     pub prefs: Map<String, Value>,
+    /// The notes closed to agents, by person, once asked for. `None` when all of them are.
+    pub(crate) closed: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<Option<std::collections::HashSet<String>>>>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -706,6 +708,7 @@ impl<'a> Ctx<'a> {
             revision,
             options: serde_json::from_str(&options)?,
             prefs: serde_json::from_str(&prefs)?,
+            closed: Default::default(),
         })
     }
 

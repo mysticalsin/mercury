@@ -122,7 +122,7 @@ pub(crate) fn knowledge(entry: &Entry) -> Doc {
 
 /// The person's own notes and meetings. A locked note is not among them.
 pub(crate) fn files(vault: &WorkspaceVault, person: &str) -> Vec<Doc> {
-    let vault = vault.for_assistants();
+    let vault = vault.without_locked();
     let doc = |store, id, version, title, text, date| Doc {
         store,
         id,

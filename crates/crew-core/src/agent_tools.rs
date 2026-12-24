@@ -13,7 +13,7 @@ use crate::entry::clip;
 use crate::module::{Module, Tool, ToolContext, ToolOutput};
 use crate::store::{Config, Store, is_vault};
 use crate::retrieval::{self, Weights};
-use crate::{Ctx, Entry, Error, Result, brain, documents, history, jobs, library, recall, valid};
+use crate::{Ctx, Entry, Error, Result, brain, documents, history, jobs, library, readers, recall, valid};
 
 pub static MODULE: Module = Module { name: "agent_tools", tools: Some(tools), ..Module::NONE };
 
@@ -143,6 +143,8 @@ async fn search_brain(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
     ctx.edit(move |ctx, job, scope| {
         let folders = !job.has("folderEvent");
         let found = brain::search(ctx, &query, &scope.agent.id, scope.room.as_ref(), 8, folders)?;
+        readers::seen_items(ctx, job, &found)?;
+        readers::seen(ctx, job, "note", &seen)?;
         let mut lines = cited(job, found);
         lines.extend(own_lines(&notes));
         note_read(job, seen);
@@ -185,8 +187,12 @@ async fn search_notes(ctx: ToolContext, vault: WorkspaceVault, input: Value) -> 
     ctx.edit(move |ctx, job, scope| {
         let mut lines = own_lines(&files);
         let folders = !job.has("folderEvent");
-        lines.extend(cited(job, brain::search(ctx, &query, &scope.agent.id, scope.room.as_ref(), 6, folders)?));
-        note_read(job, files.iter().filter(|hit| hit.store == "note").map(|hit| hit.id.clone()).collect());
+        let found = brain::search(ctx, &query, &scope.agent.id, scope.room.as_ref(), 6, folders)?;
+        readers::seen_items(ctx, job, &found)?;
+        lines.extend(cited(job, found));
+        let seen: Vec<String> = files.iter().filter(|hit| hit.store == "note").map(|hit| hit.id.clone()).collect();
+        readers::seen(ctx, job, "note", &seen)?;
+        note_read(job, seen);
         ctx.save(job)?;
         Ok(said(if lines.is_empty() { "Nothing found.".into() } else { lines.join("\n\n") }))
     })
@@ -285,7 +291,7 @@ async fn remember(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
 /// The text of a result, and the ids of the notes it shows.
 type NoteWork = fn(&WorkspaceVault, &Value) -> Result<(String, Vec<String>)>;
 
-pub(crate) const GONE: &str = "A note this run has read was locked or removed. Start again without it.";
+pub(crate) const GONE: &str = "A note this run has read was locked, closed to agents or removed. Start again without it.";
 const WITHHELD: &str = "This used a note that is locked now. Unlock the note to see it again.";
 
 const UNCHECKED: &str = "This came back from a backup, and Mercury can’t check the notes it read. \
@@ -484,6 +490,7 @@ fn notes(vault: &WorkspaceVault, read: bool, write: bool) -> Vec<Tool> {
                     let read = tokio::task::spawn_blocking(move || f(&vault, &input)).await;
                     let (text, seen) = read.map_err(|_| Error::new(500, "The notes could not be read."))??;
                     ctx.edit(move |ctx, job, _| {
+                        readers::seen(ctx, job, "note", &seen)?;
                         note_read(job, seen);
                         ctx.save(job)
                     })

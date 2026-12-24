@@ -228,8 +228,8 @@ export const browserSites = (agent: string) => call<string[]>(can("browser"), "b
 /** Removes the cookies, storage and history of one agent's browser. */
 export const clearBrowser = (agent: string) => call<null>(can("browser"), "clear_browser", { agent });
 
-/** Asks for Touch ID or the login password. */
-export const confirm = (reason: string) => call<boolean>(can("confirm"), "confirm", { reason });
+/** Asks for Touch ID or the login password. With `opening`, a pass is no proof for a sensitive change. */
+export const confirm = (reason: string, opening?: boolean) => call<boolean>(can("confirm"), "confirm", { reason, opening });
 export const frontApp = () => call<FrontApp>(can("frontApp"), "front_app");
 export const displays = () => call<Display[]>(can("displays"), "displays");
 

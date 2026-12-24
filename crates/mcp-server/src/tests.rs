@@ -172,6 +172,41 @@ fn locked_notes_do_not_exist_for_a_client() {
 }
 
 #[test]
+fn a_closed_folder_does_not_exist_for_a_client_and_readers_match_the_calls() {
+    let (_dir, vault) = vault();
+    let edit = workspace_core::NoteEdit { title: Some("Quiet cove".into()), body: Some("The word is quinceplum".into()), folder: Some("Private".into()), ..Default::default() };
+    let secret = vault.save_note(edit).unwrap();
+    let open = note(&vault, "Map", "quinceplum grows north");
+    vault.set_folder_closed("Private", true).unwrap();
+    for definition in tools::definitions(Access::Full) {
+        let name = definition["name"].as_str().unwrap();
+        for args in [json!({}), json!({ "query": "the word is quinceplum" }), json!({ "prompt": "quinceplum" }), json!({ "idOrTitle": secret.id }), json!({ "idOrTitle": "Quiet cove" }), json!({ "noteId": secret.id })] {
+            let text = ask(&vault, Access::Full, "tools/call", json!({ "name": name, "arguments": args })).to_string();
+            // What the client itself asked for may be said back to it.
+            assert!(!text.contains("The word is") && !text.contains(&secret.id) && !text.contains("Private"), "{name} {args}: {text}");
+        }
+    }
+    let write = json!({ "title": "x", "body": "x", "folder": "Private" });
+    assert!(tool(&vault, Access::Full, "write_note", write).is_err());
+    assert!(!ask(&vault, Access::Full, "resources/list", json!({})).to_string().contains("Quiet cove"));
+    let read = ask(&vault, Access::Full, "resources/read", json!({ "uri": format!("{NOTE_URI}{}", secret.id) }));
+    assert_eq!(read["error"]["code"], -32002);
+
+    // The person reads it, which is not written down. The client's calls on the open note are.
+    assert_eq!(vault.note(&secret.id).unwrap().title, "Quiet cove");
+    assert!(vault.readers("note", &secret.id).unwrap().readers.is_empty());
+    let before = vault.readers("note", &open.id).unwrap().readers.len();
+    tool(&vault, Access::Read, "read_note", json!({ "idOrTitle": open.id })).unwrap();
+    ask(&vault, Access::Read, "resources/read", json!({ "uri": format!("{NOTE_URI}{}", open.id) }));
+    let readers = vault.readers("note", &open.id).unwrap().readers;
+    assert_eq!(readers.len(), before + 2);
+    assert!(readers.iter().all(|read| read.reader == "Test client" && read.via == "tool"));
+    // A drawn page holds a note's title and first line.
+    tool(&vault, Access::Full, "genui_visualize", json!({ "prompt": "quinceplum" })).unwrap();
+    assert_eq!(vault.readers("note", &open.id).unwrap().readers.len(), before + 3);
+}
+
+#[test]
 fn planted_instructions_in_meetings_tasks_and_skills_carry_a_warning() {
     let dir = tempfile::tempdir().unwrap();
     let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();

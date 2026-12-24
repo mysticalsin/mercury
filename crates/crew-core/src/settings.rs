@@ -120,6 +120,7 @@ const PERSONAL: Fields = &[
     ("searchMeaning", Number(&[0, 50, 100, 200]), N(100)),
     ("searchAge", Number(&[0, 50, 100, 200]), N(100)),
     ("searchOrigin", Number(&[0, 50, 100, 200]), N(100)),
+    ("appLock", Flag, B(false)),
 ];
 
 const WORKSPACE: Fields = &[

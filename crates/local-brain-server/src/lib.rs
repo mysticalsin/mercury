@@ -9,6 +9,7 @@ mod background;
 mod body;
 pub mod cloud_sync;
 pub mod crew;
+mod closed_routes;
 pub mod company_link;
 mod connect_routes;
 mod folder_routes;
@@ -280,7 +281,7 @@ pub(crate) fn api_router(state: AppState) -> Router {
         .route("/api/enterprise/push", post(api_enterprise_push))
         .route("/api/connect/status", get(api_connect_status))
         .route("/api/connect/llm", get(api_llm_choice).post(api_set_llm_config))
-        .merge(vault_routes::router()) .merge(note_routes::router()) .merge(folder_routes::router()) .merge(crew::meetings::router())
+        .merge(vault_routes::router()) .merge(closed_routes::router()) .merge(note_routes::router()) .merge(folder_routes::router()) .merge(crew::meetings::router())
         .merge(connect_routes::router())
         .merge(company_link::router())
         .merge(routes_gateway::gateway_router())

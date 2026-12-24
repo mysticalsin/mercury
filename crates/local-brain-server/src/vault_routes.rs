@@ -101,7 +101,7 @@ async fn search(State(app): App, Query(query): Query<Search>) -> Answer {
 async fn related(State(app): App, Path(id): Path<String>) -> Answer {
     let state = app.clone();
     app.work(move |v| {
-        let note = v.for_assistants().note(&id)?;
+        let note = v.without_locked().note(&id)?;
         let query = retrieval::related_query(&note.title, &note.tags);
         let (sources, weights) = state.sources(Some(v), &query);
         let model = workspace_core::embed::installed();

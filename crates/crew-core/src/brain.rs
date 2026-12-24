@@ -413,7 +413,17 @@ pub fn permitted(ctx: &Ctx, item: &Entry, agent: &str, room: Option<&Entry>) -> 
         return Ok(false);
     }
     let source = ctx.get(item.text("source"), "source")?;
+    if !agent.is_empty() && crate::readers::from_closed(ctx, source.text("job"))? {
+        return Ok(false);
+    }
     Ok(!(room.is_some() && source.has("folder")) && source.has("enabled") && item.has("text"))
+}
+
+/// The run that wrote a record, or nothing when a person did.
+pub(crate) fn written_by(ctx: &Ctx, id: &str) -> Result<String> {
+    let Some(item) = ctx.load(id)? else { return Ok(String::new()) };
+    let source = ctx.load(item.text("source"))?;
+    Ok(source.map_or_else(String::new, |source| source.text("job").to_string()))
 }
 
 const STOP: &str = "to do a an for on that of the is are or this please find it in my i and how who we our me about \

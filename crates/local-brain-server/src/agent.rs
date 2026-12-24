@@ -245,6 +245,15 @@ pub fn delete_thread(vault_root: &Path, id: &str) -> Result<bool, String> {
     }
 }
 
+/// The notes that are there for the person and not for agents, apart from the locked ones.
+fn closed_notes(vault: &WorkspaceVault) -> Vec<NoteItem> {
+    let closed = vault.closed();
+    if !closed.any() {
+        return Vec::new();
+    }
+    vault.load_notes().into_iter().filter(|note| !note.locked && closed.note(note)).collect()
+}
+
 /// The words of a text, without the marks around them.
 fn words(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_alphanumeric() && c != '-').filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
@@ -393,7 +402,14 @@ fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, record
             messages: Vec::new(),
         });
 
-    let prior_history: Vec<(String, String)> = thread
+    // What a model is told, now or as history, and what the answer is made from: as agents see the
+    // vault. An earlier answer that used a note closed to them since is not told again.
+    let outside = vault.for_assistants();
+    let mut told = thread.clone();
+    for note in &closed_notes(vault) {
+        redact(&mut told, note, &|_| false, false);
+    }
+    let prior_history: Vec<(String, String)> = told
         .messages
         .iter()
         .map(|m| (m.role.clone(), m.text.clone()))
@@ -437,15 +453,13 @@ fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, record
     }
     answer_blocks.extend(drafts.iter().map(Draft::waiting));
 
-    // Tasks as an assistant sees them: the answer goes to a model, now or as history.
-    let outside = vault.for_assistants();
-    // A locked note is in none of the sources.
+    // A locked note is in none of the sources, nor is one that agents may not read.
     let began = std::time::Instant::now();
     let model = workspace_core::embed::installed();
-    let mut sources = retrieval::notes(vault, prompt);
+    let mut sources = retrieval::notes(&outside, prompt);
     sources.extend(records);
     let hits = retrieval::rank(&sources, model.as_deref(), prompt, weights, false, 8);
-    let all_notes = vault.load_notes();
+    let all_notes = outside.load_notes();
     tool_calls.push(AgentToolTrace {
         tool: "search_local_mind".into(),
         summary: format!(
@@ -595,7 +609,7 @@ fn gather(vault: &WorkspaceVault, chosen_in: &Path, req: &AskMindRequest, record
     }
 
     // A line built from a flagged record is not shown as written, or it would be sent again later.
-    let mut flagged = flagged(vault, &all_notes, &citations);
+    let mut flagged = flagged(&outside, &all_notes, &citations);
     let records = sources.iter().filter(|s| s.store == "knowledge" && threatening(&[&s.title, &s.text]));
     let cited = records.filter(|s| citations.iter().any(|c| c.id == s.id));
     flagged.extend(cited.map(|s| ("knowledge".to_string(), s.id.clone())));
@@ -810,6 +824,11 @@ pub async fn ask_mind_with(
     let answer = match &chosen {
         // A model is not asked about a command: it could claim that something was saved.
         Some(label) if drafts.is_empty() && !citations.is_empty() => {
+            // Before anything is sent, so that the list of readers misses nothing.
+            for (kind, read) in [("note", "note"), ("knowledge", "item")] {
+                let ids: Vec<&str> = citations.iter().filter(|c| c.kind == kind && !held_back(c)).map(|c| c.id.as_str()).collect();
+                vault.record_reads("Ask", "agent", None, read, &ids)?;
+            }
             Some(llm::answer(models, label, &prompt, &context_brief, &history).await)
         }
         _ => None,
@@ -999,6 +1018,22 @@ mod tests {
             drafts: found.drafts,
         };
         keep(vault, found.thread, found.existed, [found.asked, reply], &found.all_notes).unwrap().0
+    }
+
+    #[tokio::test]
+    async fn an_earlier_answer_from_a_note_closed_since_is_not_told_to_a_model_again() {
+        let dir = tempdir().unwrap();
+        let vault = WorkspaceVault::open_or_init(dir.path(), "Test").unwrap();
+        let note = vault.upsert_note(None, "Harbour gate", "It opens with zephyr-9988", None, None, vec![]).unwrap();
+        let models = llm::open_registry(dir.path()).unwrap();
+        let (thread, _) = ask_mind(&vault, &models, question("What opens the harbour gate?", None)).await.unwrap();
+        let next = question("And then?", Some(thread.id.clone()));
+        let told = |vault: &WorkspaceVault| gather(vault, vault.root(), &next, Vec::new(), Weights::default()).unwrap().prior_history;
+        assert!(told(&vault).iter().any(|(_, text)| text.contains("zephyr-9988")));
+        vault.set_note_closed(&note.id, true).unwrap();
+        assert!(!told(&vault).iter().any(|(_, text)| text.contains("zephyr-9988")), "{:?}", told(&vault));
+        // The conversation itself stays as it was for the person.
+        assert!(list_threads(vault.root())[0].messages.iter().any(|m| m.text.contains("zephyr-9988")));
     }
 
     #[test]
