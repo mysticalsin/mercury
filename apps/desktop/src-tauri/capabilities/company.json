@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "company",
+  "description": "A company's window, delivered by its own server. The app binds a copy of this to the one address and the one window of each connection.",
+  "windows": ["company-*"],
+  "local": false,
+  "remote": { "urls": ["https://company.invalid"] },
+  "permissions": [
+    "allow-notify",
+    "allow-withdraw",
+    "allow-open-link",
+    "allow-badge"
+  ]
+}

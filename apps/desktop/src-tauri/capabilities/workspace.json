@@ -33,6 +33,8 @@
     "allow-stop-hearing",
     "allow-quit",
     "allow-reopen",
-    "allow-try-server"
+    "allow-try-server",
+    "allow-company-window",
+    "allow-company-forget"
   ]
 }

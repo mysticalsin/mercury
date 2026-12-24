@@ -143,6 +143,11 @@ pub const RULES: &[Rule] = &[
     owner_does("/api/backups/restore").fresh(),
     owner_does("/api/backups/cancel").fresh(),
     // A full copy goes into a folder of the person's own computer.
+    // A Mac's connections to companies: the keys lie in that person's own Keychain.
+    never("/api/company"),
+    never("/api/company/connect"),
+    never("/api/company/{id}/open"),
+    never("/api/company/{id}/disconnect"),
     never("/api/keep"),
     never("/api/keep/list"),
     never("/api/keep/on"),

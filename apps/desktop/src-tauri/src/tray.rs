@@ -111,12 +111,13 @@ pub fn update(app: &AppHandle, desk: &Desk) -> tauri::Result<()> {
     if let Some(item) = app.try_state::<NotchItem>() {
         item.0.set_checked(desk.notch_shown)?;
     }
+    let badge = desk.badge.saturating_add(crate::company::waiting(app));
     if let Some(tray) = app.tray_by_id(TRAY) {
         tray.set_menu(Some(menu(app, desk)?))?;
-        tray.set_title(Some(if desk.badge == 0 { String::new() } else { desk.badge.to_string() }))?;
+        tray.set_title(Some(if badge == 0 { String::new() } else { badge.to_string() }))?;
     }
     if let Some(main) = app.get_webview_window(MAIN).filter(|_| cfg!(target_os = "macos")) {
-        main.set_badge_count((desk.badge > 0).then_some(i64::from(desk.badge)))?;
+        main.set_badge_count((badge > 0).then_some(i64::from(badge)))?;
     }
     Ok(())
 }

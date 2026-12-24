@@ -14,7 +14,7 @@ interface Call {
 }
 
 const everything = ["dock", "notch", "ask", "menuBar", "shortcuts", "notifications", "permissions", "openAtLogin", "keepAwake",
-  "links", "reveal", "pickFolder", "browser", "confirm", "frontApp", "displays", "computerSound", "glass", "reopen", "quit", "tryServer"];
+  "links", "reveal", "pickFolder", "browser", "confirm", "frontApp", "displays", "computerSound", "glass", "reopen", "quit", "tryServer", "companies"];
 
 export const { workspace, session } = structuredClone(fixture);
 export const entries = workspace.entries as Record<string, unknown>[];
@@ -51,6 +51,7 @@ function answer(path: string): unknown {
   if (path === "catalog")
     return { discoveryRules: [], agents: [], teams: [], skills: [], apps: [], areas: {}, kinds: [], faces: [] };
   if (path === "session") return session;
+  if (path === "company") return answers.company ?? { companies: [] };
   if (path === "alerts") return answers.alerts;
   if (path === "diagnostics") return answers.diagnostics;
   if (path === "w/studio") return structuredClone(workspace);
@@ -120,7 +121,8 @@ export async function open(view: "main" | "dock" | "notch" | "ask") {
     if (init?.method === "POST") {
       // An upload is a form, not text.
       actions.push({ path, body: init.body instanceof FormData ? {} : JSON.parse(String(init.body)) });
-      return Response.json({ previous: {}, saved: {} });
+      const made = answers["POST " + path] ?? { previous: {}, saved: {} };
+      return made instanceof Response ? made.clone() : Response.json(made);
     }
     const body = answer(path);
     return body ? Response.json(body) : Response.json({ detail: "Not here." }, { status: 404 });

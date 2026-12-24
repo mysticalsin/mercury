@@ -20,7 +20,9 @@ async fn nothing_is_answered_without_a_sign_in() {
 
     let server = stranger.get("/api/server").await;
     assert_eq!((&server["owned"], &server["features"]), (&json!(false), &json!([])));
-    assert_eq!(server.as_object().unwrap().len(), 4);
+    // What the Mac app asks before it connects: which handshake this server speaks.
+    assert_eq!(server["connect"], json!(local_brain_server::company_link::CONNECT));
+    assert_eq!(server.as_object().unwrap().len(), 5);
     let link = case.door.owner_link().unwrap().unwrap();
     assert!(link.starts_with(&format!("{}/join#", case.public)), "{link}");
     assert_eq!(stranger.post("/api/door/link", json!({"code": code(&link)})).await, json!({"for": "owner"}));

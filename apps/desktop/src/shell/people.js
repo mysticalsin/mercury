@@ -6,6 +6,7 @@ import {$,$$,h,on,fire,button,ib,row,menu,dialog,dismiss,field,area,select,check
 import './remove-person.js'
 import {newLink} from './server-link.js'
 import {tryServerSetting} from './try-server.js'
+import {companySettings} from './company-connect.js'
 import {onServer} from '../place.ts'
 import {refused} from '../proof.ts'
 import {block,setting,open,muted,imageInput,ownersOnly} from './settings-ui.js'
@@ -35,7 +36,7 @@ export function workspaceSettings(){
     (onServer()?'':block('',serverRow('Invite and join')))+
     (w.invitations.length?block('Invitations',w.invitations.map(i=>setting(i.address,invited(i),
       w.role==='owner'||i.role==='member'?`<div class="flex">${!onServer()?'':(makesLinks()?open('New link','new-link',i.address):'')+(i.expired?open('Renew','renew-invite',i.address):open('Change','invite',i.address))}${open('Cancel','revoke',i.address)}</div>`:'')).join('')):'')+
-    tryServerSetting()+
+    companySettings()+tryServerSetting()+
     block('Danger zone',setting('Delete workspace','Permanently remove agents, chats, files, schedules and Brain records.',
       w.role==='owner'?button('Delete workspace…','delete-workspace','','quiet danger'):muted('Owner only')))
 }

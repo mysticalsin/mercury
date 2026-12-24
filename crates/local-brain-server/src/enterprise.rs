@@ -2,7 +2,6 @@
 //! and sends chosen notes and meetings through its privacy check. Mercury talks to one
 //! server only, and only over the routes under `/bridge/v1`.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -190,7 +189,8 @@ fn config_path(root: &Path) -> PathBuf {
 /// What the saved token is sealed under, followed by a mark of the vault.
 const FIELD: &str = "enterprise_pat";
 
-/// `None` when nobody is signed in. A damaged file is an error and is left as it is.
+/// `None` when no address was ever used. A damaged file is an error and is left as it is.
+/// After a sign-out the file holds the address and no token.
 fn load(root: &Path) -> Result<Option<Stored>> {
     Ok(workspace_core::files::settings(&config_path(root))?)
 }
@@ -215,15 +215,19 @@ fn token_of(root: &Path, config: &Stored) -> std::result::Result<String, String>
 }
 
 fn signed_in(root: &Path) -> Result<(Stored, String)> {
-    let config = load(root)?.ok_or_else(|| refuse("You are not signed in to a department server."))?;
+    let config = load(root)?.filter(|c| !c.token.is_empty()).ok_or_else(|| refuse("You are not signed in to a department server."))?;
     let token = token_of(root, &config).map_err(refuse)?;
     Ok((config, token))
 }
 
 pub fn load_enterprise_status(root: &Path) -> EnterpriseStatus {
     let config = match load(root) {
-        Ok(Some(config)) => config,
-        Ok(None) => return EnterpriseStatus::default(),
+        Ok(Some(config)) if !config.token.is_empty() => config,
+        // Nobody is signed in. The organisation may name the address, or one was used before.
+        Ok(config) => {
+            let named = guard::policy::Policy::current(Some(root)).enterprise_server;
+            return EnterpriseStatus { server_url: named.or(config.map(|c| c.server_url)), ..Default::default() };
+        }
         Err(why) => return EnterpriseStatus { problem: Some(why.message), ..Default::default() },
     };
     let problem = token_of(root, &config).err();
@@ -239,17 +243,23 @@ pub fn load_enterprise_status(root: &Path) -> EnterpriseStatus {
     }
 }
 
+/// Removes the token and who it belonged to. The address stays, so that the person can sign in again.
 pub fn disconnect_enterprise(root: &Path) -> Result<()> {
-    if let Some(config) = load(root)? {
-        let act = Act { kind: "disconnect", destination: &config.server_url, outcome: "disconnected", ..Act::default() };
-        actions::noted(root, &act);
-        delete_sealed(&vault_field(root, FIELD, &config.token), &config.token);
-        delete_of_vault(root, FIELD);
-    }
-    match fs::remove_file(config_path(root)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("The sign-in could not be removed: {e}").into()),
-        _ => Ok(()),
-    }
+    let Some(config) = load(root)?.filter(|c| !c.token.is_empty()) else { return Ok(()) };
+    let act = Act { kind: "disconnect", destination: &config.server_url, outcome: "disconnected", ..Act::default() };
+    actions::noted(root, &act);
+    delete_sealed(&vault_field(root, FIELD, &config.token), &config.token);
+    delete_of_vault(root, FIELD);
+    let kept = Stored {
+        server_url: config.server_url,
+        token: String::new(),
+        token_hint: None,
+        email: String::new(),
+        tenant_id: String::new(),
+        targets: Vec::new(),
+        recent_pushes: Vec::new(),
+    };
+    save(root, &kept).map_err(|why| format!("The sign-in could not be removed: {}", why.message).into())
 }
 
 // ---- Requests ----

@@ -29,6 +29,7 @@ import {
 import { type BrainMotionMode, type Place, sourceRoute } from "../places";
 import { count, linkName, plain } from "../words";
 import { EnterprisePushModal } from "./EnterprisePushModal";
+import { hasDepartmentServer } from "../department";
 
 type BrainViewMode = "neural" | "orbit" | "matrix";
 type KindFilter = "all" | "note" | "meeting" | "task" | "observation" | "mental_model" | "skill";
@@ -442,7 +443,7 @@ export function BrainStudioView({
                   <Bot size={12} /> Ask about this
                 </button>
 
-                {selectedFullNote && !selectedFullNote.locked ? (
+                {selectedFullNote && !selectedFullNote.locked && hasDepartmentServer(enterprise) ? (
                   <button
                     type="button"
                     className="btn sm"

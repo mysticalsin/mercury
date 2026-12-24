@@ -24,6 +24,7 @@ import {
   type RoutingSuggestion,
   type VaultOverview,
 } from "../api/client";
+import { canConnectCompany, connectCompany, hasDepartmentServer } from "../department";
 import { count, plain } from "../words";
 
 interface EnterpriseGatewayViewProps {
@@ -50,6 +51,7 @@ export function EnterpriseGatewayView({
   const [entUrl, setEntUrl] = useState(enterprise?.serverUrl || "");
   // The one server the organisation allows, when it names one.
   const [managedUrl, setManagedUrl] = useState<string | null>(null);
+  const [policyRead, setPolicyRead] = useState(false);
   const [entToken, setEntToken] = useState("");
   const [entBusy, setEntBusy] = useState(false);
 
@@ -125,7 +127,8 @@ export function EnterpriseGatewayView({
         setManagedUrl(set.enterpriseServer);
         setEntUrl(set.enterpriseServer);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setPolicyRead(true));
     void loadGateway();
     void runFirewallSim(SAMPLE_FIREWALL_NOTE);
   }, []);
@@ -169,7 +172,7 @@ export function EnterpriseGatewayView({
     setEntBusy(true);
     try {
       await client.enterpriseDisconnect();
-      onEnterpriseChange({ connected: false, targets: [], recentPushes: [] });
+      onEnterpriseChange({ connected: false, serverUrl: enterprise?.serverUrl, targets: [], recentPushes: [] });
       setOntologies([]);
       setSuggestions([]);
       say("Signed out of Enterprise Brain. Your notes stay on this computer.");
@@ -262,6 +265,31 @@ export function EnterpriseGatewayView({
 
   const syncedEnterpriseSkills = overview.skills.filter((s) => s.status === "enterprise-synced");
   const deviceLabel = overview.device_name || "This Mac";
+
+  // Without an address there is no department server to show: a company is connected to instead.
+  if (!hasDepartmentServer(enterprise) && !managedUrl) {
+    if (!policyRead) return null;
+    return (
+      <div className="lb-page" data-testid="lb-gateway-view">
+        <header className="view-header">
+          <div>
+            <h1>Connect to a company</h1>
+            <p className="view-header-sub">
+              No department server is set up here. A company runs Mercury itself: you connect to it with its
+              address and a short code.
+            </p>
+          </div>
+          {canConnectCompany() ? (
+            <button type="button" className="btn pousse sm" onClick={connectCompany}>
+              <Building2 size={13} /> Connect to a company
+            </button>
+          ) : (
+            <span className="chip">Done in Mercury on a Mac, in the list of workspaces</span>
+          )}
+        </header>
+      </div>
+    );
+  }
 
   return (
     <div className="lb-page" data-testid="lb-gateway-view">

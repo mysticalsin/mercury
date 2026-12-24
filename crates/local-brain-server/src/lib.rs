@@ -9,6 +9,7 @@ mod background;
 mod body;
 pub mod cloud_sync;
 pub mod crew;
+pub mod company_link;
 mod connect_routes;
 mod folder_routes;
 pub mod custom_mcp;
@@ -233,6 +234,7 @@ pub(crate) fn api_router(state: AppState) -> Router {
         .route("/api/connect/llm", post(api_set_llm_config))
         .merge(vault_routes::router()) .merge(note_routes::router()) .merge(folder_routes::router()) .merge(crew::meetings::router())
         .merge(connect_routes::router())
+        .merge(company_link::router())
         .merge(routes_gateway::gateway_router())
         .layer(middleware::from_fn_with_state(state.clone(), only_with_the_vault))
         // Speech needs no vault, so it stays outside the check above.

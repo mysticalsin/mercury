@@ -99,7 +99,8 @@ struct Nothing {}
 async fn server(State(door): Door) -> Answer {
     let owned = door.run(|door| door.accounts.has_owner()).await.map_err(said)?;
     let version = env!("CARGO_PKG_VERSION");
-    Ok(done(json!({"name": door.host, "version": version, "features": [], "owned": owned})))
+    let connect = crate::company_link::CONNECT;
+    Ok(done(json!({"name": door.host, "version": version, "features": [], "owned": owned, "connect": connect})))
 }
 
 /// The invitations of an address that can still be accepted: workspace id and name.
