@@ -15,7 +15,7 @@ use crate::extract::{Details, TEXT_LIMIT};
 use crate::fields::{Edit, Id, Line, List, Text, Version, parse};
 use crate::library::{Audience, Share, check_audience};
 use crate::team;
-use crate::{Action, Ctx, Entry, Error, Module, Result, allow, brain_keeping, folders, now, recall, require, sites, stale, valid};
+use crate::{Action, Ctx, Entry, Error, Module, Result, allow, brain_keeping, folders, forgetting, now, recall, require, sites, stale, valid};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 pub enum SourceType {
@@ -347,6 +347,7 @@ fn edit(ctx: &Ctx, p: Update) -> Result<Entry> {
         back_to_review(&mut item);
     }
     ctx.save_with_history(&mut item)?;
+    forgetting::by_hand(ctx, &item.id)?;
     Ok(item)
 }
 
@@ -369,7 +370,7 @@ fn enable(ctx: &Ctx, p: Switch) -> Result<Entry> {
 }
 
 /// A deleted copy must not come back with the next check of its folder or website.
-fn delete_source(ctx: &Ctx, source: &Entry) -> Result<()> {
+pub(crate) fn delete_source(ctx: &Ctx, source: &Entry) -> Result<()> {
     folders::forget(ctx, source)?;
     sites::forget_page(ctx, source)?;
     ctx.delete(source)?;

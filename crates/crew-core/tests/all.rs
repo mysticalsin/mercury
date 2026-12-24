@@ -56,6 +56,7 @@ mod sent;
 mod server_backup;
 mod sign_in;
 mod skills_in_runs;
+mod staying;
 mod store;
 mod today;
 mod tools;

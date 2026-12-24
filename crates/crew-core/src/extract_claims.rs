@@ -255,6 +255,31 @@ pub fn amounts(line: &str) -> Vec<String> {
     AMOUNT.captures_iter(line).filter_map(|found| amount(&found)).collect()
 }
 
+/// Words that do not change what a line speaks of.
+const SMALL: &str = "a an the per each is are was were will be of for at to now currently it its \
+    le la les un une du de des par est sont au aux";
+
+/// What a line speaks of apart from its values, and the values themselves, each with its kind: money,
+/// dates, plain numbers and the role it gives. Two lines with the same first part and other values
+/// disagree. Compared here in code, never by a model.
+pub fn frame(line: &str, role: &str) -> (String, Vec<String>) {
+    static DIGITS: LazyLock<Regex> = LazyLock::new(|| Regex::new(NUMBER).expect("number"));
+    let mut values: Vec<String> = amounts(line).into_iter().map(|v| format!("amount:{v}")).collect();
+    values.extend(dates(line).into_iter().filter(|day| !day.is_empty()).map(|v| format!("date:{v}")));
+    let rest = DATE.replace_all(line, " ");
+    let rest = AMOUNT.replace_all(&rest, " ");
+    values.extend(DIGITS.find_iter(&rest).filter_map(|n| plain_number(n.as_str())).map(|n| format!("number:{n}")));
+    let mut rest = fold(&DIGITS.replace_all(&rest, " "));
+    if !role.is_empty() {
+        values.push(format!("role:{}", fold(role)));
+        rest = rest.replace(&fold(role), " ");
+    }
+    values.sort();
+    let small: Vec<&str> = SMALL.split_whitespace().collect();
+    let words = rest.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty() && !small.contains(w));
+    (words.collect::<Vec<_>>().join(" "), values)
+}
+
 static CHECKBOX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:[-*+][ ]?)?\[([ xX])\][ ]*\S").expect("checkbox"));
 static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"https?://[^\s)\]>]+").expect("link"));
 static DECIDED: LazyLock<Regex> = LazyLock::new(|| {

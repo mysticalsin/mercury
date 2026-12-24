@@ -116,7 +116,7 @@ export function shouldNotify(job){
   }
   return job.status==='failed'||(job.status==='completed' && level==='Everything')
 }
-export const noticeTarget=job=>job.kind==='roomTask'?'room-task':job.kind==='todo'?'task-chat':job.kind==='workflowProposal'?'flow-plan':job.kind==='noteCheck'?'note-check':job.kind==='received'?'received':job.kind==='decision'?'decision':'job'
+export const noticeTarget=job=>job.kind==='roomTask'?'room-task':job.kind==='todo'?'task-chat':job.kind==='workflowProposal'?'flow-plan':job.kind==='noteCheck'?'note-check':job.kind==='stillTrue'?'still-true':job.kind==='received'?'received':job.kind==='decision'?'decision':'job'
 const notices=new Map()
 function closeNotice(id){
   const entry=notices.get(id)

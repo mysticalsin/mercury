@@ -326,6 +326,9 @@ pub static MODULES: &[&Module] = &[
     &crate::recall::MODULE,
     &crate::records::MODULE,
     &crate::record_reading::MODULE,
+    // After records, so that what was just read is judged.
+    &crate::staying::MODULE,
+    &crate::forgetting::MODULE,
     &crate::brain_keeping::MODULE,
     &crate::pictures::MODULE,
     &crate::exports::MODULE,
