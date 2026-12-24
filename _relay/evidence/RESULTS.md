@@ -162,3 +162,12 @@ Not tried: a real microphone, two sides of a real call, a headset that is taken 
 ## The guide, read by somebody who has nothing else (24 Dec 2026, `fe29200`)
 
 Two testers got only `docs/hosting` and a computer. The first hour: 11 steps went well, 6 partly, 4 were not possible on this Mac. Getting everything back from a backup: 13 went well, 2 partly, 2 failed, 2 were not possible. The restore itself worked. The 26 gaps they found are listed in `../plans/open-repairs/use/` until they are closed.
+
+## Sources on this Mac (24 Dec 2026, acceptance rows I04, I05, I06, I09 and J03)
+
+| Row | What was done | What happened |
+| --- | --- | --- |
+| I04 | A folder of 1,000 notes is connected and read, one file is changed, all others are made unreadable, and the folder is read again (program of `fe29200`) | "0 added, 1 updated, 0 removed", 999 unchanged, no problem reported, in 0.2 s (the first reading took 20 s on a busy Mac). So only the changed file was opened. Its new word is found at once |
+| I05, I06 | Invented databases of Apple Notes, Messages, Reminders, Things, WhatsApp and Podcasts, and a folder of an Obsidian vault, are read while the app that owns them has them open | everything arrives, and every file of the source is the same afterwards, byte for byte (38 tests; each reading checks it). Not tried: Tony's own databases, on purpose |
+| I09 | The folder is left connected, a new file is added, nobody presses anything | it arrived by itself after 15.3 minutes (Mercury looks every 15). Paused: a second new file did not arrive in 25 minutes |
+| J03 | The brain on a 60 Hz and a 120 Hz screen | a test runs both for the same time and finds the same position (`brain-motion.test.ts`). Not watched on two real screens |
