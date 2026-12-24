@@ -232,21 +232,54 @@ fn may_set(visit: Option<&Extension<Visit>>) -> Result<(), Fault> {
     }
 }
 
+/// What a page may ask to change. What it leaves out stays as it is.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AskedPrivacy {
+    storage_mode: Option<String>,
+    model_mode: Option<String>,
+    mcp_safe_append_only: Option<bool>,
+    /// What [`privacy_in_force`] says about the settings comes back with them, and is not a setting.
+    #[serde(rename = "managed")]
+    _managed: Option<bool>,
+    #[serde(rename = "askAgain")]
+    _ask_again: Option<bool>,
+}
+
+/// One of the two words a setting has.
+fn either(asked: Option<&str>, words: [&str; 2]) -> Result<(), Fault> {
+    match asked.is_none_or(|word| words.contains(&word)) {
+        true => Ok(()),
+        false => {
+            let why = format!("Choose {} or {}.", words[0], words[1]);
+            Err(Fault::new(StatusCode::UNPROCESSABLE_ENTITY, why))
+        }
+    }
+}
+
+const WHERE_MODELS_RUN: [&str; 2] = ["on_device_only", "cloud_enabled"];
+
 /// Without `modelMode` nothing is said about where models may run: the folder's own value and the
 /// yes on this Mac both stay as they are.
 async fn set_privacy(State(app): App, visit: Option<Extension<Visit>>, Json(asked): Json<Value>) -> Answer {
     may_set(visit.as_ref())?;
-    let says_where = asked.get("modelMode").is_some();
-    let mut settings: PrivacySettings = serde_json::from_value(asked)
-        .map_err(|e| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, format!("Those settings could not be read: {e}")))?;
+    let asked: AskedPrivacy = crate::reply::settings(asked)?;
+    either(asked.storage_mode.as_deref(), ["this_mac", "enterprise_connected"])?;
+    either(asked.model_mode.as_deref(), WHERE_MODELS_RUN)?;
     let held = app.clone();
     app.work(move |v| {
         let root = held.settings_root(v);
+        let says_where = asked.model_mode.is_some();
+        let before = in_folder(&root);
+        let settings = PrivacySettings {
+            storage_mode: asked.storage_mode.unwrap_or(before.storage_mode),
+            model_mode: asked.model_mode.unwrap_or(before.model_mode),
+            mcp_safe_append_only: asked.mcp_safe_append_only.unwrap_or(before.mcp_safe_append_only),
+        };
         if says_where {
             may_choose(&root, &settings.model_mode)?;
             choose(&root, v.root(), settings)?;
         } else {
-            settings.model_mode = in_folder(&root).model_mode;
             save_privacy_settings(&root, settings)?;
             privacy_recorded(&root, v.root());
         }
@@ -784,15 +817,16 @@ async fn onboarding(State(app): App) -> Answer {
 }
 
 #[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 struct Finished {
     skipped: bool,
     /// Where models may run: "on_device_only" or "cloud_enabled".
     selected_posture: Option<String>,
 }
 
-async fn complete_onboarding(State(app): App, visit: Option<Extension<Visit>>, body: Option<Json<Finished>>) -> Answer {
-    let done = body.map(|b| b.0).unwrap_or_default();
+async fn complete_onboarding(State(app): App, visit: Option<Extension<Visit>>, body: Option<Json<Value>>) -> Answer {
+    let done: Finished = body.map(|b| crate::reply::settings(b.0)).transpose()?.unwrap_or_default();
+    either(done.selected_posture.as_deref(), WHERE_MODELS_RUN)?;
     // Anybody finishes setup. Saying where models run is the part that may be somebody else's.
     if done.selected_posture.is_some() {
         may_set(visit.as_ref())?;
@@ -800,7 +834,7 @@ async fn complete_onboarding(State(app): App, visit: Option<Extension<Visit>>, b
     let held = app.clone();
     app.work(move |v| {
         let mode = done.selected_posture.as_deref();
-        if let Some(mode) = mode.filter(|m| matches!(*m, "on_device_only" | "cloud_enabled")) {
+        if let Some(mode) = mode {
             let root = held.settings_root(v);
             may_choose(&root, mode)?;
             let settings = PrivacySettings { model_mode: mode.into(), ..load_privacy_settings(&root) };

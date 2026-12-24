@@ -9,7 +9,7 @@ use crew_core::now;
 use crew_core::sign_in::Accounts;
 use serde_json::json;
 
-use crate::case::{Browser, Case, Feed, MEMBER, PASSWORD, refused};
+use crate::case::{Browser, Case, Feed, MEMBER, PASSWORD, Start, refused};
 
 /// Writes without a pause, so that every open stream of the workspace is busy.
 fn keep_busy(owner: &Browser, workspace: &str) -> Arc<AtomicBool> {
@@ -83,4 +83,15 @@ async fn a_tab_from_before_gets_410() {
     let response = request.send().await.unwrap();
     assert_eq!(response.headers()["x-session-ended"], "signed-out");
     refused(response, 410).await;
+}
+
+#[tokio::test]
+async fn the_owner_of_the_server_keeps_restore_after_handing_a_workspace_over() {
+    let case = Case::with(Start { real_rules: true, ..Start::default() }).await;
+    let (owner, _, studio) = case.two().await;
+    owner.act(&studio, "people.role", json!({"address": MEMBER, "role": "owner"})).await;
+    let gone = json!({"database": "workspace", "file": "nope"});
+    // Past the check of who asks: that file is simply not there.
+    refused(owner.try_post("/api/backups/restore", gone).await, 422).await;
+    owner.post("/api/backups/cancel", json!({})).await;
 }

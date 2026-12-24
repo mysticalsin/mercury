@@ -508,7 +508,7 @@ fn a_database_from_before_accounts_opens_with_everything_in_it() {
                  INSERT INTO members(workspace,address,role) VALUES('w','pat@example.invalid','owner'); \
                  INSERT INTO entries VALUES('n','w','note','pat@example.invalid','private','{\"title\":\"Kept\"}',1,1,1); \
                  DROP TRIGGER sign_in_forgets; DROP TABLE credentials; DROP TABLE sessions; DROP TABLE join_codes; DROP TABLE device_codes; \
-                 DROP TABLE server_settings; DROP TABLE sign_in_waits; DELETE FROM module_migrations WHERE name='sign_in';",
+                 DROP TABLE server_settings; DROP TABLE sign_in_waits; DELETE FROM module_migrations WHERE name IN ('sign_in','sign_in_joins');",
             )?;
             Ok(())
         })

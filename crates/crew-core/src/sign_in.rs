@@ -30,6 +30,7 @@ pub static MODULE: Module = Module {
         ("sign_in_copies", include_str!("../migrations/sign_in_copies.sql")),
         ("keys_ended", include_str!("../migrations/keys_ended.sql")),
         ("quiet", include_str!("../migrations/quiet.sql")),
+        ("sign_in_joins", include_str!("../migrations/sign_in_joins.sql")),
     ],
     ..Module::NONE
 };
@@ -253,7 +254,12 @@ fn open_session(db: &Connection, account: &str, device: &str, now: i64) -> Resul
 fn new_code(db: &Connection, account: &str, ends: i64) -> Result<String> {
     let (code, id, hash) = mint("link")?;
     db.execute("DELETE FROM join_codes WHERE account=?", [account])?;
-    db.execute("INSERT INTO join_codes VALUES(?,?,?,?)", params![id, hash, account, ends])?;
+    // Somebody who has no password yet joins with the link, and it is for the invitations open now. For
+    // somebody who has one it sets a new password and accepts nothing: they answer in the app.
+    let sql = "INSERT INTO join_codes(id,hash,account,ends,joins) SELECT ?1,?2,?3,?4,json_group_array(i.workspace) \
+               FROM invitations i JOIN accounts a ON a.address=i.address WHERE a.instance=?3 \
+               AND NOT EXISTS(SELECT 1 FROM credentials c WHERE c.account=?3 AND c.hash IS NOT NULL)";
+    db.execute(sql, params![id, hash, account, ends])?;
     Ok(code)
 }
 
@@ -360,6 +366,15 @@ impl Accounts {
                 return Ok(None);
             }
             person(db, &account).map(Some)
+        })
+    }
+
+    /// The workspaces a link was made to join.
+    pub fn link_joins(&self, code: &str, now: i64) -> Result<Vec<String>> {
+        self.store.read(|db| {
+            let (id, _) = link_of(db, code, now)?;
+            let joins: String = db.query_row("SELECT joins FROM join_codes WHERE id=?", [id], |r| r.get(0))?;
+            Ok(serde_json::from_str(&joins)?)
         })
     }
 

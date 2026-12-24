@@ -129,6 +129,7 @@ impl Flags {
             mac: Default::default(),
             commands: false,
             partial: Default::default(),
+            under_way: Default::default(),
         })
     }
 }

@@ -87,7 +87,8 @@ function record(page){
   return `${page.joined.length?`<div class="flex wrap"><small>Also:</small>${page.joined.map(j=>`<span class="flex">${h(j.key)}${button('Take apart','records-unjoin',j.key,'quiet',`aria-label="Take apart: ${h(j.key)}"`)}</span>`).join('')}</div>`:''}
     <div class="flex wrap"><label class="flex">As known on <input type="date" data-known-on value="${h(page.on||'')}"></label>
       ${page.on?button('Back to today','records-today','','quiet'):''}</div>
-    ${page.on?`<p><strong>As known on ${h(date(Date.parse(page.on+'T12:00:00')))}</strong></p>`:''}
+    ${page.on?`<p><strong>As known on ${h(date(Date.parse(page.on+'T12:00:00')))}</strong></p>
+      <p class="dialog-hint">A line that was later taken out of its source is shown only to whoever wrote it.</p>`:''}
     <ul class="day-lines">${page.claims.map(item=>line(item)).join('')}</ul>
     ${replaced(page.replaced)}`
 }

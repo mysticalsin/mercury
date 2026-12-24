@@ -282,7 +282,7 @@ async fn a_vault_that_is_away_is_not_started_again() {
     for (path, body) in [
         ("/api/notes", json!({ "title": "New", "body": "x" })),
         ("/api/agent/ask", json!({ "prompt": "What is due today?" })),
-        ("/api/privacy", json!({ "model_mode": "on_device_only" })),
+        ("/api/privacy", json!({ "modelMode": "on_device_only" })),
         ("/api/onboarding/complete", json!({})),
     ] {
         let (status, refusal) = mercury.ask(Method::POST, path, body).await;

@@ -502,7 +502,11 @@ async fn api_llm_choice(State(st): State<AppState>) -> Response {
     Json(json!({ "activeLlm": llm::active(&registry, &st.settings_root(&vault)), "localLlms": [] })).into_response()
 }
 
-async fn api_set_llm_config(State(st): State<AppState>, due: Due, Json(cfg): Json<LlmConfig>) -> Response {
+async fn api_set_llm_config(State(st): State<AppState>, due: Due, Json(asked): Json<Value>) -> Response {
+    let cfg: LlmConfig = match reply::settings(asked) {
+        Ok(cfg) => cfg,
+        Err(refused) => return refused.into_response(),
+    };
     if due.is_some()
         && let Ok((_, registry)) = st.opened().await
         && let Some(reason) = llm::key_change(&registry, &cfg)

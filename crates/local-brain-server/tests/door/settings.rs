@@ -51,3 +51,21 @@ async fn how_long_a_members_transcripts_stay_is_obeyed() {
     }
     panic!("the old transcript of a member is still there");
 }
+
+#[tokio::test]
+async fn a_misspelt_setting_is_refused_and_one_left_out_stays() {
+    let case = Case::with(Start { real_rules: true, ..Start::default() }).await;
+    let owner = case.owner().await;
+    owner.post("/api/privacy", json!({"mcpSafeAppendOnly": false})).await;
+    for body in [json!({"modelMode": "on_device_only", "bogus": true}), json!({"modelMode": "nonsense"})] {
+        refused(owner.try_post("/api/privacy", body).await, 422).await;
+    }
+    owner.post("/api/privacy", json!({})).await;
+    owner.post("/api/privacy", json!({"modelMode": "on_device_only"})).await;
+    assert_eq!(owner.get("/api/privacy").await["mcpSafeAppendOnly"], false);
+    let llm = json!({"provider": "rust-local", "bogus": 1});
+    refused(owner.try_post("/api/connect/llm", llm).await, 422).await;
+    for body in [json!({"skipped": true, "bogus": 1}), json!({"selectedPosture": "nonsense"})] {
+        refused(owner.try_post("/api/onboarding/complete", body).await, 422).await;
+    }
+}

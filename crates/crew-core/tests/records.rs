@@ -361,3 +361,54 @@ fn a_long_source_is_read_to_its_end_over_as_many_presses_as_it_takes() {
     let third = press();
     assert!(third.text("result").contains("nothing new to read"), "all of it has been read: {}", third.text("result"));
 }
+
+#[test]
+fn a_line_taken_out_of_a_source_is_shown_only_to_whoever_wrote_it() {
+    let (c, _) = with_notes();
+    c.join();
+    let text = "Anna Rivers is the CFO of Contoso Ltd and XSECRET is 250000 EUR.\nContoso Ltd signs on 3 April 2026.";
+    let item = add(&c, json!({"title": "Contoso", "text": text}));
+    list(&c);
+    // As lines that are a few days old are.
+    c.sql("UPDATE claims SET stated_on=stated_on-?1, confirmed_on=confirmed_on-?1", [3 * 86_400_000_i64]);
+    let version = c.load(&item).version;
+    let edit = json!({"id": item, "version": version, "text": "Contoso Ltd signs on 3 April 2026."});
+    c.act("brain.edit", edit).unwrap();
+    list(&c);
+    // Then shared.
+    let source = c.load(&item).text("source").to_string();
+    c.sql("UPDATE entries SET scope='workspace' WHERE id IN (?1,?2)", [&item, &source]);
+    let day = (chrono::Utc::now() - chrono::Duration::days(2)).format("%Y-%m-%d").to_string();
+    let contoso = id(&list_as(&c, OTHER), "Contoso Ltd");
+    let then = |who: &str| c.act_as(who, "records.page", json!({"id": contoso, "on": day})).unwrap().to_string();
+    let theirs = then(OTHER);
+    assert!(!theirs.contains("XSECRET"), "{theirs}");
+    let mine = then(OWNER);
+    assert!(mine.contains("XSECRET"), "its writer still sees it: {mine}");
+}
+
+#[test]
+fn a_line_taken_out_is_not_kept_for_a_colleague_who_had_a_model_read_it() {
+    let (c, _) = with_notes();
+    let theirs = c.join();
+    c.change(&theirs, json!({"model": FIXTURE}));
+    let text = "Anna Rivers is the CFO of Contoso Ltd and XSECRET is 250000 EUR.\nContoso Ltd signs on 3 April 2026.";
+    let item = add(&c, json!({"title": "Contoso", "text": text, "scope": "workspace"}));
+    list(&c);
+    let reply = r#"[{"source":1,"quote":"XSECRET is 250000 EUR","type":"mention","about":"Contoso Ltd","kind":"company"}]"#;
+    c.script.replies.lock().unwrap().push_back(Reply::Text(reply));
+    let job = c.act_as(OTHER, "records.read", json!({})).unwrap();
+    let run = job["id"].as_str().unwrap().to_string();
+    let job = c.settle(&c.store.view(&c.wid, OTHER, |ctx| ctx.find(&run)).unwrap());
+    assert_eq!(job.text("status"), "completed", "{}", job.text("result"));
+    c.sql("UPDATE claims SET stated_on=stated_on-?1, confirmed_on=confirmed_on-?1", [3 * 86_400_000_i64]);
+    // The writer takes the line out.
+    let version = c.load(&item).version;
+    let edit = json!({"id": item, "version": version, "text": "Contoso Ltd signs on 3 April 2026."});
+    c.act("brain.edit", edit).unwrap();
+    list(&c);
+    let day = (chrono::Utc::now() - chrono::Duration::days(2)).format("%Y-%m-%d").to_string();
+    let contoso = id(&list_as(&c, OTHER), "Contoso Ltd");
+    let then = c.act_as(OTHER, "records.page", json!({"id": contoso, "on": day})).unwrap().to_string();
+    assert!(!then.contains("XSECRET"), "{then}");
+}

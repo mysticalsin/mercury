@@ -124,7 +124,9 @@ async fn link(State(door): Door, request: Request) -> Answer {
         Ok(match door.accounts.link_for(&p.code, door.now())? {
             None => json!({"for": "owner"}),
             Some(person) => {
-                let names: Vec<_> = invitations(door, &person.address)?.into_iter().map(|(_, name)| name).collect();
+                let joins = door.accounts.link_joins(&p.code, door.now())?;
+                let open = invitations(door, &person.address)?.into_iter();
+                let names: Vec<_> = open.filter(|(id, _)| joins.contains(id)).map(|(_, name)| name).collect();
                 json!({"for": "person", "address": person.address, "name": person.name, "workspaces": names})
             }
         })
@@ -171,9 +173,11 @@ async fn join(State(door): Door, request: Request) -> Answer {
     let (p, ..) = anyone::<Join>(request).await?;
     let joined = door.run(move |door| {
         let joining = Joining { address: &p.address, name: &p.name, password: &p.password };
+        // Read first: using the link up takes it away.
+        let joins = door.accounts.link_joins(&p.code, door.now())?;
         let signed = door.accounts.use_code(&p.code, joining, &p.device, door.now())?;
         let address = &signed.person.address;
-        for (workspace, _) in invitations(door, address)? {
+        for (workspace, _) in invitations(door, address)?.into_iter().filter(|(id, _)| joins.contains(id)) {
             let config = &door.store.config;
             door.store.write(|db| workspaces::answer_invite(db, config, address, &workspace, true))?;
         }

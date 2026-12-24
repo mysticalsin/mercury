@@ -23,7 +23,7 @@ function form(link){
       ${field('New password','password','type="password" required minlength="12" maxlength="200" autocomplete="new-password" aria-describedby="rule"'+(owner?'':' autofocus'))}
       <small id="rule">At least 12 characters.</small>
       <label class="check"><input type="checkbox" data-reveal> Show password</label>
-      <button type="submit" class="primary">Join</button>
+      <button type="submit" class="primary">${owner||rooms?'Join':'Set password'}</button>
     </form>`+(owner?'<p><button type="button" data-restore>Restore from a backup</button></p>':''))
   const restore=main.querySelector('[data-restore]')
   if(restore)restore.onclick=restoreForm

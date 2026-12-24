@@ -453,3 +453,43 @@ fn a_replaced_line_without_a_record_is_listed_and_can_be_put_back() {
     assert_eq!(len(&back["replaced"]), 0);
     assert_eq!(len(&back["disagreements"]), 1);
 }
+
+/// A room of the owner's that the other person, an admin of the workspace, is not in.
+fn closed_room(c: &Crew) -> String {
+    let (room, _) = c.room(&[&c.lead]);
+    c.sql("UPDATE entries SET data=json_set(data,'$.members',json('[]')) WHERE id=?", [&room.id]);
+    c.sql("UPDATE members SET role='admin' WHERE address=?", [jobs_base::OTHER]);
+    room.id
+}
+
+#[test]
+fn forgetting_never_looks_into_a_room_the_person_is_not_in() {
+    use jobs_base::OTHER;
+    let c = Crew::new();
+    c.join();
+    let room = closed_room(&c);
+    let item = c.act("brain.add", json!({"scope": "room", "room": room, "title": "ZSECRET Heron",
+        "text": "Heron: 40 people leave in March."})).unwrap();
+    c.act("brain.delete", json!({"id": item["id"], "version": item["version"]})).unwrap();
+    let (keys, found) = keys_of(&c, OTHER, "40 people leave");
+    assert!(keys.is_empty() && !found.to_string().contains("ZSECRET"), "{found}");
+    assert!(found["cannot"].to_string().contains("1 room you are not in was not looked into"), "{found}");
+    let data = json!({"about": "40 people leave", "keys": [format!("deleted:{}", item["id"].as_str().unwrap())]});
+    assert_eq!(c.act_as(OTHER, "forget.remove", data).unwrap_err().status, 409);
+    c.act("brain.restore", json!({"id": item["id"]})).unwrap();
+}
+
+#[test]
+fn forgetting_leaves_what_the_person_wrote_in_a_room_they_have_left() {
+    use jobs_base::OTHER;
+    let c = Crew::new();
+    c.join();
+    let (room, _) = c.room(&[&c.lead]);
+    let item = c.act_as(OTHER, "brain.add", json!({"scope": "room", "room": room.id, "title": "Rates",
+        "text": "Acme Ltd charges 500 euros."})).unwrap();
+    c.act_as(OTHER, "records.list", json!({})).unwrap();
+    c.sql("UPDATE entries SET data=json_set(data,'$.members',json('[]')) WHERE id=?", [&room.id]);
+    let (keys, found) = keys_of(&c, OTHER, "Acme");
+    assert!(keys.is_empty(), "{found}");
+    assert_eq!(c.load(item["id"].as_str().unwrap()).text("text"), "Acme Ltd charges 500 euros.");
+}

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::actions::{self, Act};
 use crate::module::{Errand, Memory, Module};
-use crate::{Config, Ctx, Entry, Result, Store, brain, schedules, sleeping, valid, web};
+use crate::{Config, Ctx, Entry, Result, Store, brain, require, schedules, sleeping, valid, web};
 
 pub static MODULE: Module = Module { name: "watch", errand: Some(errand), ..Module::NONE };
 
@@ -64,9 +64,11 @@ pub(crate) fn stored(ctx: &Ctx, source: &Source, agent: &str, room: Option<&Entr
             .load(id)?
             .filter(|folder| folder.kind == "folder" && !folder.has("paused") && !folder.has("issue"))
             .map(|folder| print(&[folder.get("manifest").to_string()])),
-        Source::File { id } => {
-            ctx.load(id)?.filter(|file| file.kind == "artifact").map(|file| format!("{id}:{}", file.version))
-        }
+        Source::File { id } => match ctx.load(id)? {
+            // What the person may no longer open tells them nothing, not even that it changed.
+            Some(file) if file.kind == "artifact" && ctx.visible(&file)? => Some(format!("{id}:{}", file.version)),
+            _ => None,
+        },
         Source::Knowledge => {
             let mut known = Vec::new();
             for item in ctx.all("knowledge")? {
@@ -165,6 +167,21 @@ fn select(db: &Connection, config: &Arc<Config>, stamp: i64) -> Result<Option<Ta
     Ok(Some(Task { workspace, actor, id, waiting: Waiting::Sleeper, sources, known }))
 }
 
+/// A schedule that watches a file its owner may no longer open is stopped with this, not run.
+fn may_still_see(ctx: &Ctx, schedule: &Entry) -> Result<()> {
+    let sources: Vec<Source> = serde_json::from_value(schedule.get("sources").clone())?;
+    for source in sources {
+        if let Source::File { id } = source
+            && let Some(file) = ctx.load(&id)?
+        {
+            let why = "This watched a file that you can no longer open, so it stopped. Choose what it looks \
+                       at, then switch it on again.";
+            require(ctx.visible(&file)?, 403, why)?;
+        }
+    }
+    Ok(())
+}
+
 fn apply(ctx: &Ctx, id: &str, waiting: &Waiting, found: Option<String>, stamp: i64) -> Result<()> {
     match waiting {
         Waiting::Schedule(looking) => {
@@ -175,6 +192,7 @@ fn apply(ctx: &Ctx, id: &str, waiting: &Waiting, found: Option<String>, stamp: i
             item.set("looking", 0);
             // Paused while the look was under way.
             if item.has("enabled") {
+                may_still_see(ctx, &item)?;
                 schedules::looked(ctx, &mut item, *looking, found)?;
             }
             ctx.save(&mut item)

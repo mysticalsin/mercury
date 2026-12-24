@@ -504,3 +504,20 @@ fn a_restored_agents_schedule_stays_off_and_says_how_to_turn_it_on() {
     assert!(!item.has("enabled"));
     assert_eq!(item.text("reason"), "Paused when the agent was archived. Turn it on again.");
 }
+
+#[test]
+fn a_card_names_no_file_that_the_person_may_no_longer_open() {
+    let c = crew();
+    c.join();
+    let file = c.file("Prices.md", "one");
+    // A colleague's, shared with everybody.
+    c.sql("UPDATE entries SET owner=?, scope='workspace' WHERE id=?", [jobs_base::OTHER, &file.id]);
+    c.entry(c.act("schedule.save", json!({"name": "Rounds", "prompt": "/today", "agent": c.lead.id,
+        "zone": "Europe/Paris", "at": "08:00", "look": true, "sources": [{"kind": "file", "id": file.id}]})));
+    // The share is taken back, and the file renamed.
+    let renamed = "UPDATE entries SET scope='private', data=json_set(data,'$.name','QSECRET plan') WHERE id=?";
+    c.sql(renamed, [&file.id]);
+    let job = asks(&c, &[("schedule", json!({"action": "change", "name": "Rounds", "enabled": "false"}))]);
+    let (_, text) = card(&job);
+    assert!(text.contains("Unavailable") && !text.contains("QSECRET"), "{text}");
+}

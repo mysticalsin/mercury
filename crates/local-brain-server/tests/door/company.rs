@@ -64,6 +64,10 @@ async fn chat_on_the_model(browser: &Browser, wid: &str) -> (String, String) {
 
 /// A server whose model is the pretend one. The folder keeps its settings.
 async fn office() -> (tempfile::TempDir, Case) {
+    office_with(Start::default()).await
+}
+
+async fn office_with(start: Start) -> (tempfile::TempDir, Case) {
     let folder = tempfile::tempdir().unwrap();
     let registry = Arc::new(Registry::open_with(folder.path(), Arc::new(|| false), vec![]).unwrap());
     let endpoint = provider().await;
@@ -77,7 +81,7 @@ async fn office() -> (tempfile::TempDir, Case) {
     registry.save(saved).await.unwrap();
     let kept = registry.clone();
     let providers = Providers::new(move || Ok((None, kept.clone())));
-    (folder, Case::with(Start { providers: Some(providers), ..Start::default() }).await)
+    (folder, Case::with(Start { providers: Some(providers), ..start }).await)
 }
 
 #[tokio::test]
@@ -138,10 +142,52 @@ async fn a_schedule_runs_with_nobody_connected_and_is_counted_until_a_limit_stop
     assert_eq!((&used["tokensMonth"], &used["runsToday"]), (&json!(15), &json!(1)), "{used}");
     assert_eq!(used["people"][0]["address"], OWNER, "{used}");
 
-    let saved = owner.post("/api/limits", json!({"personTokens": 15})).await;
+    let version = used["limits"]["version"].clone();
+    let saved = owner.post("/api/limits", json!({"version": version, "personTokens": 15})).await;
     assert_eq!(saved["limits"]["personTokens"], 15);
     let sent = owner.act(&wid, "job.send", json!({"thread": thread, "prompt": "And again."})).await;
     let job = ended(&case, "SELECT data FROM entries WHERE id=?", sent["id"].as_str().unwrap()).await;
     assert_eq!((job["status"].as_str(), job["model"].as_str()), (Some("failed"), Some(MODEL)), "{job}");
     assert!(job["result"].as_str().unwrap().contains("used all of your tokens"), "{job}");
+}
+
+#[tokio::test]
+async fn somebody_in_no_workspace_asks_no_model() {
+    let (_folder, case) = office_with(Start { real_rules: true, ..Start::default() }).await;
+    let (owner, member, wid) = case.two().await;
+    owner.post("/api/connect/llm", json!({"provider": "custom", "model": "m1"})).await;
+    let prompt = json!({"prompt": "Summarise the week."});
+    assert!(member.post("/api/genui", prompt.clone()).await.to_string().contains("Done."));
+    let used = owner.get("/api/limits").await["tokensMonth"].clone();
+    owner.act(&wid, "people.remove", json!({"address": MEMBER, "takeover": OWNER})).await;
+
+    // They keep their sign-in and their notes.
+    member.post("/api/notes", json!({"title": "Mine", "body": "Still here."})).await;
+    let said = member.post("/api/genui", prompt.clone()).await.to_string();
+    assert!(said.contains("You are in no workspace on this server"), "{said}");
+    assert_eq!(owner.get("/api/limits").await["tokensMonth"], used, "a model was asked for them");
+    // The owner of the server is nobody's member here and may still ask.
+    case.store().write(|db| Ok(db.execute("DELETE FROM members WHERE address=?", [OWNER])?)).unwrap();
+    assert!(owner.post("/api/genui", prompt).await.to_string().contains("Done."));
+}
+
+#[tokio::test]
+async fn a_window_that_shows_old_limits_changes_nothing() {
+    let case = Case::new().await;
+    let (owner, _, _) = case.two().await;
+    let seen = owner.get("/api/limits").await["limits"].clone();
+    // Another window stops all agents.
+    owner.post("/api/limits", json!({"stopped": true})).await;
+    let mut old = seen.clone();
+    old["personPerDay"] = 20.into();
+    refused(owner.try_post("/api/limits", old).await, 409).await;
+    refused(owner.try_post("/api/limits", json!({"personPerDay": 1})).await, 409).await;
+    refused(owner.try_post("/api/limits", json!({})).await, 409).await;
+    let now = owner.get("/api/limits").await["limits"].clone();
+    assert_eq!((&now["stopped"], &now["personPerDay"]), (&json!(true), &json!(0)), "{now}");
+    // What a change does not name stays as it is.
+    let change = json!({"version": now["version"], "allPerDay": 3});
+    let saved = owner.post("/api/limits", change).await["limits"].clone();
+    assert_eq!((&saved["stopped"], &saved["allPerDay"]), (&json!(true), &json!(3)), "{saved}");
+    refused(owner.try_post("/api/limits", json!({"version": saved["version"], "allToken": 1})).await, 422).await;
 }

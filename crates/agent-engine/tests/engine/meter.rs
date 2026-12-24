@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agent_engine::meter::{Meter, metered};
+use agent_engine::meter::{Held, Meter, metered};
 use agent_engine::*;
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
@@ -12,8 +12,8 @@ use tokio_util::sync::CancellationToken;
 struct Counted(Mutex<Vec<u64>>);
 
 impl Meter for Counted {
-    fn allow(&self, _: Option<&str>) -> Result<(), String> {
-        Ok(())
+    fn allow(&self, _: Option<&str>, _: u64) -> Result<Held, String> {
+        Ok(Box::new(()))
     }
     fn used(&self, _: Option<&str>, tokens: u64) {
         self.0.lock().unwrap().push(tokens);

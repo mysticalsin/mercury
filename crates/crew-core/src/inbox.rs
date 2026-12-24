@@ -25,7 +25,9 @@ use crate::jobs::{LOCAL, Send, Submit, submit};
 use crate::mail::Message as Mail;
 use crate::module::{Action, Errand, Module};
 use crate::store::vault_id;
-use crate::{Config, Ctx, Entry, Error, Models, Result, Store, agents, computer, mail_send, now, require, valid};
+use crate::{
+    Config, Ctx, Entry, Error, Models, Result, Store, agents, company_limits, computer, mail_send, now, require, valid,
+};
 
 pub const NAME: &str = "inbox";
 pub static MODULE: Module = Module {
@@ -531,7 +533,8 @@ pub(crate) fn errand(
     actions::append(db, &person, &Act { kind: "web read", destination: &app, outcome: "started", ..Act::default() })?;
     let mut statement = db.prepare_cached("SELECT key FROM inbox_item WHERE person=?")?;
     let known: HashSet<String> = statement.query_map([&person], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    let model = judge(&ctx, cloud)?;
+    // Over a limit, nothing is asked of a model, and what arrived is listed unsorted.
+    let model = if company_limits::holds(db, &store.config, &person)? { None } else { judge(&ctx, cloud)? };
     let mail = mail_send::mailbox(connection.clone()).look;
     let me = connection.account.clone().into_iter().collect();
     let mut statement = db.prepare_cached(&format!(
@@ -646,7 +649,9 @@ async fn sort(
         .enumerate()
         .map(|(n, f)| format!("{}. {} from {}: {} | {}", n + 1, f.about, f.name, f.title, f.excerpt))
         .collect();
-    for number in ask(&*provider, label, listed.join("\n")).await {
+    // Counted as this person's, and refused when they may ask nothing.
+    let asked = ask(&*provider, label, listed.join("\n"));
+    for number in agent_engine::meter::for_person(person.to_string(), asked).await {
         if let Some(found) = number.checked_sub(1).and_then(|n| new.get_mut(n)) {
             found.aside = true;
         }

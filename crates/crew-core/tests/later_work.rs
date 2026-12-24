@@ -305,3 +305,21 @@ fn a_folder_or_file_that_cannot_be_looked_at_any_more_is_not_called_unchanged() 
         assert!(told.contains(&format!("The {kind} could not be looked at")) && !told.contains("nothing changed"), "{told}");
     }
 }
+
+#[test]
+fn a_schedule_stops_when_its_owner_may_no_longer_see_what_it_watches() {
+    let c = Crew::new();
+    c.join();
+    let file = c.file("Prices.md", "one");
+    c.sql("UPDATE entries SET owner=?, scope='workspace' WHERE id=?", [jobs_base::OTHER, &file.id]);
+    let item = schedule(&c, json!({"look": true, "sources": [{"kind": "file", "id": file.id}]}));
+    due(&c, &item.id, None);
+    assert_eq!(c.items("job").len(), 1);
+    // The share is taken back, and the file then changes.
+    let changed = "UPDATE entries SET scope='private', version=version+1 WHERE id=?";
+    c.sql(changed, [&file.id]);
+    let item = due(&c, &item.id, None);
+    assert_eq!(c.items("job").len(), 1, "a change nobody may see started a run");
+    assert!(!item.has("enabled"), "{}", item.text("reason"));
+    assert!(item.text("reason").contains("you can no longer open"), "{}", item.text("reason"));
+}

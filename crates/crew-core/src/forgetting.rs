@@ -199,6 +199,12 @@ fn heading(item: &Entry) -> String {
     clip(named.unwrap_or(&item.kind).lines().next().unwrap_or(""), 90)
 }
 
+/// Whether the person may look at what this id stands for. One that stands for no item, such as a note
+/// or a source that is gone, is judged by whose the line is.
+fn open_to(ctx: &Ctx, id: &str) -> Result<bool> {
+    ctx.load(id)?.map_or(Ok(true), |item| ctx.visible(&item))
+}
+
 /// The lines of Records that hold the term: those this person may delete, and how many of other
 /// people they can see, which are only hidden from them.
 struct Lines {
@@ -211,16 +217,24 @@ fn lines_of(ctx: &Ctx, term: &Term) -> Result<Lines> {
     // The person's own, and for a manager what comes from the workspace's shared knowledge.
     let held = |table: &str, name: &str, from: &str| -> Result<Vec<(i64, String)>> {
         let sql = format!(
-            "SELECT c.rowid,c.text,ifnull({name},''),ifnull({id},'') FROM {table} c {from} WHERE c.owner=?2 AND c.workspace IN \
+            "SELECT c.rowid,c.text,ifnull({name},''),ifnull({id},''),c.source FROM {table} c {from} WHERE c.owner=?2 AND c.workspace IN \
              (?1,'') OR ?3 AND c.workspace=?1 AND c.store='knowledge' AND c.source IN (SELECT id FROM entries WHERE scope='workspace')",
             id = if table == "claims" { "c.id" } else { "''" }
         );
         let mut statement = ctx.db.prepare(&sql)?;
         let rows = statement.query_map(params![ctx.wid, ctx.actor, ctx.admin], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+            let text = |at| r.get::<_, String>(at);
+            Ok((r.get::<_, i64>(0)?, text(1)?, text(2)?, text(3)?, text(4)?))
         })?;
         let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows.into_iter().filter(|r| term.found_in(&r.1) || term.found_in(&r.2)).map(|r| (r.0, r.3)).collect())
+        let mut found = Vec::new();
+        // What came from a room the person is not in stays, also when they wrote it.
+        for (row, text, name, id, source) in rows {
+            if (term.found_in(&text) || term.found_in(&name)) && open_to(ctx, &source)? {
+                found.push((row, id));
+            }
+        }
+        Ok(found)
     };
     let claims = held("claims", "r.name", "LEFT JOIN records r ON r.id=c.record")?;
     let past = held("claim_past", "c.name", "")?;
@@ -238,6 +252,8 @@ struct Found {
     /// Entries that hold it and that this person may not change.
     others: usize,
     locked: usize,
+    /// Rooms of the workspace the person is not in.
+    rooms: usize,
     /// Items that also name it where Mercury writes nothing.
     by_hand: Vec<String>,
 }
@@ -248,7 +264,11 @@ fn place(key: String, kind: &str, title: &str, detail: &str) -> Value {
 
 fn search(ctx: &Ctx, term: &Term) -> Result<Found> {
     records::fresh(ctx)?;
-    let mut found = Found { places: Vec::new(), others: 0, locked: 0, by_hand: Vec::new() };
+    let all: i64 = ctx.db.query_row("SELECT COUNT(*) FROM entries WHERE workspace=? AND kind='room'", [&ctx.wid], |r| {
+        r.get(0)
+    })?;
+    let rooms = usize::try_from(all).unwrap_or(0).saturating_sub(ctx.all("room")?.len());
+    let mut found = Found { places: Vec::new(), others: 0, locked: 0, rooms, by_hand: Vec::new() };
     if let Some(vault) = ctx.config.notes_of(&ctx.actor).filter(|vault| vault.present().is_ok()) {
         let (places, locked) = vault.places_of(term);
         found.locked = locked;
@@ -308,12 +328,20 @@ fn search(ctx: &Ctx, term: &Term) -> Result<Found> {
     }
     let deleted = ctx
         .db
-        .prepare_cached("SELECT id,data FROM deleted_knowledge WHERE workspace=? AND (owner=? OR ?)")?
-        .query_map(params![ctx.wid, ctx.actor, ctx.admin], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .prepare_cached("SELECT id,data FROM deleted_knowledge WHERE workspace=?")?
+        .query_map([&ctx.wid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, data) in deleted {
         let data: Value = serde_json::from_str(&data)?;
-        if holds(&data, term) {
+        // What [`may_remove`] says of a live item, and a room's only while the person is in it.
+        let item = &data["item"];
+        let mine = item["owner"] == ctx.actor.as_str();
+        let may = match item["scope"].as_str() {
+            Some("room") => mine && open_to(ctx, item["data"]["room"].as_str().unwrap_or(""))?,
+            Some("workspace") => mine || ctx.admin,
+            _ => mine,
+        };
+        if may && holds(&data, term) {
             let title = data["item"]["data"]["title"].as_str().unwrap_or("Deleted knowledge").to_string();
             found.places.push(place(format!("deleted:{id}"), "trash", &title, "Can no longer be brought back."));
         }
@@ -333,6 +361,12 @@ fn search(ctx: &Ctx, term: &Term) -> Result<Found> {
 
 fn cannot_reach(found: &Found) -> Vec<String> {
     let mut out = Vec::new();
+    // Counted whatever they hold, so that the count tells nothing about them.
+    match found.rooms {
+        0 => {}
+        1 => out.push("1 room you are not in was not looked into. What is in it stays.".to_string()),
+        n => out.push(format!("{n} rooms you are not in were not looked into. What is in them stays.")),
+    }
     match found.locked {
         0 => {}
         1 => out.push("A locked note was not looked into. It stays closed.".to_string()),

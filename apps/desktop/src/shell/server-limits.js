@@ -56,21 +56,25 @@ export function companyLimits(){
     block('What was used',setting('Everybody',used(report.runsToday,report.tokensMonth))+
       people.map(p=>setting(p.name||p.address,used(p.runsToday,p.tokensMonth))).join(''),
       '',button('Refresh','limits-refresh','','quiet'),'',
-      'Days and months are counted in UTC. Tokens are what each model provider reports, so one that reports none is not counted. An answer that was stopped or broke off is counted as an estimate.')
+      'Days and months are counted in UTC. Tokens are what each model provider reports, so one that reports none is not counted. An answer that was stopped or broke off is counted as an estimate. A question asked directly counts toward tokens, not runs.')
 }
 
-async function save(limits,done){
-  report=await api('limits',limits)
+// The server refuses a change made from a page that shows old values. Then the new ones are read.
+async function save(change,done){
+  try{report=await api('limits',change)}
+  catch(error){await load();throw error}
   toast(done)
   draw()
 }
 on('limits-refresh',load)
 on('agents-stop',()=>confirmAction('Stop all agents?','Every run that is queued or under way ends, for everybody on this server. Scheduled times are skipped until you let agents work again.','Stop all agents',
-  ()=>save({...report.limits,stopped:true},'All agents are stopped'),true))
-on('agents-start',()=>save({...report.limits,stopped:false},'Agents work again'))
+  ()=>save({stopped:true},'All agents are stopped'),true))
+on('agents-start',()=>save({version:report.limits.version,stopped:false},'Agents work again'))
 on('limits-change',()=>{
+  // What the fields are filled from, so that a change made meanwhile is not undone.
+  const {version}=report.limits
   dialog('Limits for this server',`<p class="dialog-hint">Leave a field at 0 for no limit.</p>
     ${LIMITS.map(([key,label,hint])=>`<label class="field">${h(label)}<input name="${key}" type="number" min="0" step="1" value="${report.limits[key]}" required></label>${hint?`<p class="dialog-hint">${h(hint)}</p>`:''}`).join('')}
-    ${footer('Save')}`,{submit:values=>save({stopped:report.limits.stopped,
+    ${footer('Save')}`,{submit:values=>save({version,
       ...Object.fromEntries(LIMITS.map(([key])=>[key,Number(values[key])]))},'Limits saved')})
 })
