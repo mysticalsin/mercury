@@ -42,8 +42,12 @@ fn a_program_started_during_a_sync_does_not_hold_up_the_next_one() {
 }
 
 impl Setup {
+    /// Reads one source. What the other app wrote is the same afterwards, byte for byte.
     fn sync(&self, id: &str, path: &Path) -> SyncConnectorReport {
-        sync_connector(&self.vault, id, Some(path.to_str().unwrap())).unwrap()
+        let before = bytes_below(&self.data);
+        let report = sync_connector(&self.vault, id, Some(path.to_str().unwrap())).unwrap();
+        assert!(bytes_below(&self.data) == before, "reading {id} changed the original");
+        report
     }
 
     fn copies(&self, id: &str) -> Vec<NoteItem> {
@@ -55,6 +59,16 @@ impl Setup {
     fn copy(&self, id: &str, title: &str) -> NoteItem {
         self.copies(id).into_iter().find(|n| n.title == title).unwrap_or_else(|| panic!("no {title} in {:?}", self.copies(id).iter().map(|n| &n.title).collect::<Vec<_>>()))
     }
+}
+
+/// Every file below a folder with its bytes; `None` for one that may not be opened.
+fn bytes_below(folder: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut all = BTreeMap::new();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) { all.extend(bytes_below(&path)) } else { all.insert(path.clone(), fs::read(&path).ok()); }
+    }
+    all
 }
 
 /// `added, updated, unchanged, removed`
