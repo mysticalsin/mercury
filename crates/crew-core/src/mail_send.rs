@@ -96,7 +96,7 @@ fn mailbox(account: Account) -> Mailbox {
 
 /// The accounts of the person at this computer. Nobody else has any.
 pub(crate) fn accounts(ctx: &Ctx) -> Vec<Mailbox> {
-    let Some(hub) = ctx.config.apps.get().filter(|_| ctx.actor == ctx.config.user) else { return vec![] };
+    let Some(hub) = ctx.config.apps.get().filter(|_| ctx.config.at_desk(&ctx.actor)) else { return vec![] };
     hub.mail_accounts(&ctx.actor).into_iter().map(mailbox).collect()
 }
 
@@ -292,7 +292,7 @@ fn present(ctx: &Ctx, items: &mut [Value]) -> Result<()> {
     }
     let senders = json!(accounts(ctx));
     // A connected account that may not be used now is not one to connect.
-    let barred = ctx.config.apps.get().filter(|_| ctx.actor == ctx.config.user);
+    let barred = ctx.config.apps.get().filter(|_| ctx.config.at_desk(&ctx.actor));
     let barred = barred.and_then(|hub| hub.mail_barred(&ctx.actor));
     for item in items.iter_mut().filter(|item| waits(item)) {
         item["senders"] = senders.clone();
