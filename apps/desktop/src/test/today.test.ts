@@ -38,6 +38,7 @@ function answer(path: string): unknown {
   }
   if (path === "w/studio/action/today.read") return day;
   if (path === "w/studio/action/today.week") return week;
+  if (path === "tasks") return { ok: true, task: { version: "a2" } };
   if (path === "w/studio/action/tasks.list") return { tasks: day.tasks };
   if (path === "w/studio/action/records.list") {
     return { records: [], offers: [], waiting: [], concluded: [], decisions: [], promises: [], dates: [], disagreements: [], twice: [], replaced: [] };
@@ -127,4 +128,58 @@ it("waits for a whole year, and says what is still kept once learning is off", a
   }
   await new Promise((done) => setTimeout(done, 20));
   expect(sent.slice(before).filter(([to]) => /tasks\.set|today\.ask/.test(to))).toEqual([]);
+});
+
+it("saves a typed day once, when the field is left, and not after its first digit", async () => {
+  location.hash = "#today";
+  await waitFor(() => expect(q('[aria-label="Due day: Paint the hull"]')).not.toBeNull());
+  await new Promise((done) => setTimeout(done, 20));
+  const field = q('[aria-label="Due day: Paint the hull"]') as HTMLInputElement;
+  const before = sent.length;
+  const saves = () => sent.slice(before).filter(([to]) => to.endsWith("tasks.set"));
+  fireEvent.keyDown(field, { key: "2" });
+  fireEvent.change(field, { target: { value: "2026-02-02" } });
+  // Something else changing meanwhile does not paint over the half typed day.
+  field.focus();
+  const { draw } = await import("../shell/state.js" as string);
+  draw();
+  expect(field.isConnected).toBe(true);
+  fireEvent.keyDown(field, { key: "8" });
+  fireEvent.change(field, { target: { value: "2026-02-28" } });
+  expect(saves()).toEqual([]);
+  fireEvent.focusOut(field);
+  await waitFor(() => expect(saves()).toHaveLength(1));
+  expect(saves()[0][1]).toMatchObject({ due: "2026-02-28" });
+});
+
+it("shows what waits once, and opens a task in one small form that saves what is left", async () => {
+  const given = { key: "task:t9", from: "task", title: "Collect references", done: false, due: "2026-01-08", owner: "Priya",
+    priority: "medium", store: "task", source: "t9", sourceTitle: "Tasks", version: "a1" };
+  const asked = { id: "j1", kind: "job", status: "waiting", wait: "approval", owner: workspace.actor, agentName: "Mercury",
+    prompt: "Send the figures", updated: 1 };
+  workspace.entries.push(asked);
+  workspace.inbox.ids = ["j1"];
+  Object.assign(day, { given: [given], byYou: [] });
+  day.first = [line({ key: "needs:j1", source: "j1", store: "needs", step: "decide", text: "Approval · Mercury" })] as never;
+  workspace.revision += 1;
+  location.hash = "#today";
+  await waitFor(() => expect(button("Clear history")).toBeDefined());
+  // Any change reads the workspace and the day again.
+  fireEvent.click(button("Clear history"));
+  await waitFor(() => expect(q(".today-page").textContent).toContain("Given to others"));
+  const page = q(".today-page");
+  expect(page.textContent).toContain("Most pressing");
+  expect(page.textContent).not.toContain("Needs you");
+  expect(page.querySelectorAll(".ticket")).toHaveLength(1);
+  expect(page.textContent).toContain("Priya");
+
+  press("Edit: Collect references");
+  await waitFor(() => expect(q('#dialog [name="title"]')).not.toBeNull());
+  const title = q('#dialog [name="title"]') as HTMLInputElement;
+  fireEvent.input(title, { target: { value: "Collect two references" } });
+  expect(sent.filter(([to]) => to === "tasks")).toHaveLength(1);
+  fireEvent.focusOut(title);
+  await waitFor(() => expect(last("tasks")).toEqual({ id: "t9", version: "a1", title: "Collect two references" }));
+  fireEvent.click(button("Done"));
+  await waitFor(() => expect(q("#dialog").children).toHaveLength(0));
 });

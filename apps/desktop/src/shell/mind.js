@@ -3,6 +3,7 @@ import {api} from './api.js'
 import {s,all,get,action,afterDraw,draw,navigate,openJob} from './state.js'
 import {$,button,empty,fire,h,on,segment,selected,toast} from './ui.js'
 import {scheduleEditor} from './schedules.js'
+import {taskForm} from './task-form.js'
 import {scheduleWord} from './schedule-details.js'
 import {icon} from './icons.js'
 import {speechSetup} from './speech.js'
@@ -31,6 +32,7 @@ const host={
   tasks:async()=>(await action('tasks.list',{},{reload:false})).tasks,
   setTask:data=>action('tasks.set',{zone:Intl.DateTimeFormat().resolvedOptions().timeZone,...data}),
   openTodo:id=>openJob(get(id)),
+  editTask:taskForm,
   // Automations lists the agents' schedules too, and can hand one of its own to an agent.
   schedules:()=>all('schedule').map(item=>({id:item.id,name:item.name,who:get(item.agent)?.name||'Unavailable agent',state:scheduleWord(item)})),
   openSchedule:id=>fire('schedule',id),

@@ -7,6 +7,8 @@ import {frame} from './shell.js'
 import {ticket} from './attention.js'
 import {dayWords} from './time.js'
 import {here} from '../place.ts'
+import {dayTyped} from '../typed.ts'
+import {taskForm} from './task-form.js'
 
 let held=null, asked=''
 const SHOWN=6
@@ -37,7 +39,9 @@ window.addEventListener('workspace-changing',()=>{held=null;asked=''})
 const lines=new Map()
 const named=line=>{lines.set(line.key,line);return line.key}
 const act=(label,cmd,line,cls='quiet',about=label)=>button(label,cmd,named(line),cls,`aria-label="${h(about+': '+(line.text||line.title))}"`)
-const source=line=>button(h(line.sourceTitle||line.source),'today-open',named(line),'link',`aria-label="${h('Open the source: '+(line.text||line.title))}"`)
+// An event of the Mac's calendar has nothing to open here, so it is named and no more.
+const source=line=>line.store==='calendar'?`<small>${h(line.sourceTitle)}</small>`:
+  button(h(line.sourceTitle||line.source),'today-open',named(line),'link',`aria-label="${h('Open the source: '+(line.text||line.title))}"`)
 const section=(title,body,none)=>`<section class="brain-slot"><h3>${title}</h3>${body?`<ul class="day-lines">${body}</ul>`:`<p class="upkeep-empty">${none}</p>`}</section>`
 const from=line=>`<div class="flex wrap">${source(line)}${line.date?`<small>${h(dayWords(line.date))}</small>`:''}</div>`
 const row=(said,does='')=>`<li><div class="said">${said}</div>${does?`<div class="flex wrap">${does}</div>`:''}</li>`
@@ -50,32 +54,41 @@ function step(line){
   }
   if(line.step==='ask')return act('Write to them','today-draft',line,'btn')
   if(line.step==='add')return act('Add a task','today-add',line,'btn')
+  if(line.step==='open')return act('Open','today-open',line,'btn')
   return line.store==='todo'?act('Open the to-do','today-open',line,'btn'):act('Mark done','today-done',line,'btn')
 }
-const first=line=>row(`<strong>${h(line.text)}</strong>${line.step==='decide'?'':from(line)}`,step(line)+act('Not today','today-aside',line))
-const task=t=>row(`<span>${h(t.title)}</span>${from(t)}`,`<label><small>Due</small>
-    <input type="date" data-today-due="${h(named(t))}" value="${h(t.due)}" aria-label="${h('Due day: '+t.title)}"></label>
-  ${act('Mark done','today-done',t,'btn')}`)
+// What waits for an answer is its own card, over the whole width.
+const first=line=>line.step==='decide'?`<li><div class="said">${step(line)}</div><div class="flex wrap">${act('Not today','today-aside',line)}</div></li>`:
+  row(`<strong>${h(line.text)}</strong>${from(line)}`,step(line)+act('Not today','today-aside',line))
+const task=t=>row(`<span>${h(t.title)}</span>${t.owner?`<small> · ${h(t.owner)}</small>`:''}${from(t)}`,`<label><small>Due</small>
+    <input type="date" data-today-due="${h(named(t))}" data-focus="due:${h(t.key)}" value="${h(t.due)}" aria-label="${h('Due day: '+t.title)}"></label>
+  ${t.from==='task'?act('Edit','today-edit',t):''}${act('Mark done','today-done',t,'btn')}`)
+const tasked=list=>list.map(t=>task({...t,text:t.title})).join('')
 const theirs=line=>plain(line,`<label><small>Ask again</small>
-    <input type="date" data-today-ask="${h(named(line))}" value="${h(line.askOn)}" aria-label="${h('Ask again: '+line.text)}"></label>
+    <input type="date" data-today-ask="${h(named(line))}" data-focus="ask:${h(line.key)}" value="${h(line.askOn)}" aria-label="${h('Ask again: '+line.text)}"></label>
   ${act('Write to them','today-draft',line)}`)
 
 function today(page){
   const needs=waiting()
-  return `${section('First',page.first.map(first).join(''),'Nothing is pressing.')}
-    ${section('Needs you',needs.slice(0,SHOWN).map(item=>`<li>${ticket(item)}</li>`).join(''),'Nothing waits for your answer.')}
+  // What stands above is not listed a second time.
+  const above=new Set(page.first.filter(line=>line.store==='needs'||line.store==='todo').map(line=>line.source))
+  const rest=needs.filter(item=>!above.has(item.id))
+  return `${section('Most pressing',page.first.map(first).join(''),'Nothing is pressing.')}
+    ${needs.length&&!rest.length?'':section('Needs you',rest.slice(0,SHOWN).map(item=>`<li>${ticket(item)}</li>`).join(''),'Nothing waits for your answer.')}
     ${needs.length>SHOWN?`<p>${button(`All ${needs.length} on Canvas`,'go','canvas','link')}</p>`:''}
     ${section('Meetings today',page.meetings.map(line=>plain(line)).join(''),'No meeting is written down for today.')}
-    ${section('Tasks',page.tasks.map(t=>task({...t,key:t.key,text:t.title})).join(''),'No task is due today or without a day.')}
+    ${section('Tasks',tasked(page.tasks),'No task is due today or without a day.')}
     ${page.moreTasks?`<p>${button(`${page.moreTasks} more in Tasks`,'go','mind/tasks','link')}</p>`:''}
-    ${section('Promised to you',page.theirs.map(theirs).join(''),'Nobody owes you anything that is written down.')}
+    ${page.given?.length?section('Given to others',tasked(page.given),''):''}
+    ${page.byYou?.length?section('Promised by you',page.byYou.map(line=>plain(line)).join(''),''):''}
+    ${section('Promised to you',page.theirs.map(theirs).join(''),'No promise to you is written down.')}
     ${page.unattended.length?section('Dates nobody is on',page.unattended.map(line=>plain(line,act('Add a task','today-add',line,'btn'))).join(''),''):''}
     ${section('What changed',page.changed.map(line=>plain(line)).join(''),'Nothing changed in the last day.')}
     ${habits(page.learning)}`
 }
 const habits=({on:learning})=>`<section class="brain-slot"><h3>Learning</h3>
-  <p class="dialog-hint">${learning?`Mercury notes what you open and set aside here, to order the first things. The notes stay on ${h(here())}.`:
-    'Mercury learns nothing about what you open. A line you set aside is still kept until Clear history, so that it stays off the first things.'}</p>
+  <p class="dialog-hint">${learning?`Mercury notes what you open and set aside here, to order what is most pressing. The notes stay on ${h(here())}.`:
+    'Mercury learns nothing about what you open. A line you set aside is still kept until Clear history, so that it stays off what is most pressing.'}</p>
   <div class="flex wrap">${button(learning?'Stop learning':'Start learning','today-learning',learning?'':'on','btn')}
     ${button('Clear history','today-clear','','quiet')}</div></section>`
 // Two sources that disagree. Which one is right is chosen where all such pairs stand.
@@ -132,6 +145,10 @@ on('today-done',async key=>{
   await set(line,{status:'done'})
   toast('Done')
 })
+on('today-edit',key=>{
+  const t=lines.get(key)
+  if(t)taskForm({id:t.source,version:t.version,title:t.title,due:t.due,owner:t.owner,priority:t.priority},again)
+})
 on('today-aside',async key=>{
   const line=lines.get(key)
   if(line)await action('today.aside',{key:line.key,about:about(line),zone:zone()})
@@ -159,11 +176,12 @@ on('today-clear',async()=>{
   await action('today.clear',{})
   toast('History cleared')
 })
-document.addEventListener('change',e=>{
+for(const type of ['keydown','change','focusout'])document.addEventListener(type,e=>{
   const due=e.target.dataset?.todayDue, ask=e.target.dataset?.todayAsk
   const line=lines.get(due??ask)
-  // A date field reports years such as 0002 while a year is typed.
-  if(!line||e.target.value&&e.target.value<'1970')return
-  if(due!==undefined)set(line,{due:e.target.value}).catch(error=>toast(error.message,true))
-  else if(e.target.value)action('today.ask',{key:line.key,day:e.target.value}).catch(error=>toast(error.message,true))
+  if(!line)return
+  dayTyped(type,e.target,e.key,day=>{
+    if(due!==undefined)set(line,{due:day}).catch(error=>toast(error.message,true))
+    else if(day)action('today.ask',{key:line.key,day}).catch(error=>toast(error.message,true))
+  })
 })

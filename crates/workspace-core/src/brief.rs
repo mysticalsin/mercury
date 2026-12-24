@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::connectors::calendar_events;
 use crate::meetings::minutes::series;
 use crate::search::fold;
+use crate::format::NoteItem;
 use crate::vault::WorkspaceVault;
 
 /// How far ahead the list of what comes up reaches.
@@ -187,28 +188,42 @@ pub struct Related {
     pub title: String,
 }
 
+/// The words that make a note one about this meeting.
+fn about(title: &str, people: &[String]) -> HashSet<String> {
+    let mut words: HashSet<String> = people.iter().map(|p| fold(&written_name(p))).filter(|p| p.contains(' ')).collect();
+    let series = fold(&series(title));
+    if series.contains(' ') {
+        words.insert(series);
+    }
+    words
+}
+
+fn names(note: &NoteItem, words: &HashSet<String>) -> bool {
+    if matches!(note.category.as_str(), "calendar" | "event") {
+        return false;
+    }
+    let text = fold(&format!("{}\n{}", note.title, note.body));
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    words.iter().any(|word| text.contains(word.as_str()))
+}
+
 /// Notes that name one of these people in full, or are about the series. A first name alone names
 /// too many, and the copy of an event says nothing the calendar did not.
 pub fn related_notes(vault: &WorkspaceVault, title: &str, people: &[String]) -> Vec<Related> {
-    let mut words: HashSet<String> = people.iter().map(|p| fold(&written_name(p))).filter(|p| p.contains(' ')).collect();
-    let about = fold(&series(title));
-    if about.contains(' ') {
-        words.insert(about);
-    }
+    let words = about(title, people);
     if words.is_empty() {
         return Vec::new();
     }
-    let mut found: Vec<_> = vault
-        .for_assistants()
-        .load_notes()
-        .into_iter()
-        .filter(|note| !matches!(note.category.as_str(), "calendar" | "event"))
-        .filter(|note| {
-            let text = fold(&format!("{}\n{}", note.title, note.body));
-            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            words.iter().any(|word| text.contains(word.as_str()))
-        })
-        .collect();
+    let mut found: Vec<_> = vault.for_assistants().load_notes().into_iter().filter(|note| names(note, &words)).collect();
     found.sort_by(|a, b| b.updated.cmp(&a.updated));
     found.into_iter().take(NOTES).map(|note| Related { id: note.id, title: note.title }).collect()
+}
+
+/// The notes about this meeting that are closed to agents, by id. They are counted, never named.
+pub fn closed_notes(vault: &WorkspaceVault, title: &str, people: &[String]) -> Vec<String> {
+    let words = about(title, people);
+    let closed = vault.closed_ids();
+    let shut = |id: &str| closed.as_ref().is_none_or(|closed| closed.contains(id));
+    let notes = vault.load_notes().into_iter();
+    notes.filter(|note| !note.locked && shut(&note.id) && names(note, &words)).map(|note| note.id).collect()
 }

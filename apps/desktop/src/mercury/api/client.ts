@@ -158,6 +158,8 @@ export interface Brief {
   theirs: BriefLine[];
   decisions: BriefLine[];
   notes: { id: string; title: string }[];
+  /** Counted, never named. */
+  leftOut?: { closed: number; locked: number };
 }
 
 export interface MeetingPerson {
@@ -256,6 +258,7 @@ export interface TaskItem {
   created: string;
   updated: string;
   body: string;
+  version?: string;
 }
 
 export interface OrbToolCall {

@@ -16,7 +16,7 @@ use crate::extract::filename;
 use crate::jobs::{LOCAL, Scope, UNSUPPORTED, finish, proposed, step, validate_job, waiting};
 use crate::module::{self, Module, Phase, hooks};
 use crate::{
-    Ctx, Entry, Error, Next, Result, Store, agent_tools, attention, brain, library, model_run, now, readers, recall, retrieval,
+    Ctx, Entry, Error, Next, Result, Store, agent_tools, attention, brain, library, model_run, now, readers, recall, recap, retrieval,
     retrieval::Weights, settings, skills, valid,
 };
 
@@ -88,7 +88,7 @@ fn help() -> String {
     HELP.lines().filter(usable).collect::<Vec<_>>().join("\n")
 }
 
-fn today(ctx: &Ctx, job: &mut Entry) -> Result<String> {
+fn today(ctx: &Ctx, job: &mut Entry, agent: &Entry) -> Result<String> {
     let prefs = settings::personal(ctx)?;
     let zone = prefs.get("zone").and_then(Value::as_str).unwrap_or("Automatic");
     let tz: Option<Tz> = zone.parse().ok();
@@ -105,16 +105,28 @@ fn today(ctx: &Ctx, job: &mut Entry) -> Result<String> {
     let here = |item: &Entry| item.text("room") == job.text("room") && item.id != job.id && !item.has("parentJob");
     let mut open = Vec::new();
     let mut done = Vec::new();
+    // An earlier briefing is not something that was done today.
+    let briefing = |item: &Entry| parse(item.text("prompt"), agent).0 == "today";
     for item in ctx.all("job")?.into_iter().filter(here) {
         match item.text("status") {
             "waiting" if item.text("wait") != "sleep" => open.push(item),
-            "completed" if date(item.int("ended")) == Some(day) => done.push(item),
+            "completed" if date(item.int("ended")) == Some(day) && !briefing(&item) => done.push(item),
             _ => {}
         }
     }
     let mut planned = ctx.all("schedule")?;
     planned.retain(|s| here(s) && s.has("enabled") && s.has("next") && date(s.int("next")) == Some(day));
     let mut lines = vec![format!("Today · {day} {place}"), String::new()];
+    // What the Today page shows is the person's own: a room, and an agent without the Brain, get the
+    // counts alone.
+    let private = !job.has("room") && agent.owner == ctx.actor && (agent.has("lead") || agent.contains("tools", "Brain"));
+    if private {
+        let local = |at: i64| {
+            let at = DateTime::from_timestamp_millis(at).unwrap_or_default();
+            tz.map_or_else(|| at.with_timezone(&Local).naive_local(), |tz| at.with_timezone(&tz).naive_local())
+        };
+        lines.extend(recap::spoken(ctx, job, &local)?);
+    }
     let groups = [
         (format!("{} waiting for a decision.", open.len()), open),
         (format!("{} completed today.", done.len()), done),
@@ -309,7 +321,7 @@ fn prepare(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
             valid(private && !job.has("schedule"), "Ask Mercury in your private chat.")?;
             attention::brief(ctx, job)?
         }
-        "today" => today(ctx, job)?,
+        "today" => today(ctx, job, &scope.agent)?,
         "page" | "draft" | "file" | "remember" | "brief" => return propose(ctx, job, &scope, &tool, &arg, docs),
         "help" => help(),
         "chat" | "search" | "summary" | "actions" => {

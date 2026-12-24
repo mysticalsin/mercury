@@ -35,6 +35,9 @@ pub(crate) struct Task {
     pub due: String,
     /// Empty means the person's own.
     pub owner: String,
+    /// `low` to `urgent` for a task of the Tasks page, empty for a line written elsewhere.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub priority: String,
     /// Where it comes from: the store and id that open it, and its name.
     pub store: &'static str,
     pub source: String,
@@ -77,6 +80,7 @@ pub(crate) fn all(ctx: &Ctx) -> Result<Vec<Task>> {
             status: if done { "done" } else if state == "delegated" { "in-progress" } else { "todo" }.into(),
             due: item.text("due").into(),
             owner: if item.text("type") == "theirs" { "Somebody else".into() } else { String::new() },
+            priority: String::new(),
             store: "todo",
             source: item.id.clone(),
             source_title: match item.text("type") {
@@ -111,6 +115,7 @@ fn from_files(ctx: &Ctx, vault: &WorkspaceVault, out: &mut Vec<Task>) {
             status: task.status,
             due: task.due.unwrap_or_default(),
             owner: owner(task.assignee),
+            priority: task.priority,
             store: "task",
             source: task.id,
             source_title: task.source.unwrap_or_else(|| "Tasks".into()).replace(['[', ']'], ""),
@@ -129,6 +134,7 @@ fn from_files(ctx: &Ctx, vault: &WorkspaceVault, out: &mut Vec<Task>) {
             status: if found.done { "done" } else { "todo" }.into(),
             due: found.due.unwrap_or_default(),
             owner: String::new(),
+            priority: String::new(),
             store: "note",
             source: found.note,
             source_title: found.title,
@@ -147,6 +153,7 @@ fn from_files(ctx: &Ctx, vault: &WorkspaceVault, out: &mut Vec<Task>) {
             status: if found.done { "done" } else { "todo" }.into(),
             due: found.due.unwrap_or_default(),
             owner: owner(found.owner),
+            priority: String::new(),
             store: "meeting",
             source: found.meeting,
             source_title: found.title,

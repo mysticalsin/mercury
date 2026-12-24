@@ -43,7 +43,7 @@ export const draft=id=>{
   if (!s.drafts.has(id)) s.drafts.set(id,{text:'',attachments:[],delegate:'',skill:'',handoff:''})
   return s.drafts.get(id)
 }
-let renderer, settingUp=false, epoch=0, checking=false, writing=0, pushed=false, nextPoll=0, lastUser=0, nextWelcomeCheck=0
+let renderer, settingUp=false, epoch=0, checking=false, writing=0, pushed=false, nextPoll=0, lastUser=0, nextWelcomeCheck=0, held=0
 export function afterDraw(fn) {s.callbacks.push(fn)}
 // A React root lives in [data-live]. Its page is redrawn around it. Detaching the
 // root would lose its focus, scroll positions and half-typed text.
@@ -68,6 +68,9 @@ export function draw(reset=false) {
   if (!renderer) return
   const app=$('#app')
   const focus=app.contains(document.activeElement)?document.activeElement:null
+  clearTimeout(held)
+  // A date half typed is not painted over: the page follows once the field is left.
+  if(focus?.dataset.typing&&!reset){held=setTimeout(draw,500);return}
   const selector=focus?.dataset.focus
   const surface=focus?.closest('[data-scroll]')?.dataset.scroll
   const key=focus?.dataset.cmd

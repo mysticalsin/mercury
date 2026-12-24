@@ -28,6 +28,13 @@ const when = (event: Upcoming) =>
     ...(event.allDay ? {} : { hour: "2-digit", minute: "2-digit" }),
   });
 
+const notes = (count: number) => `${count} ${count === 1 ? "note" : "notes"}`;
+/** How many notes the brief did not use, and why. Which ones is not said. */
+const leftOut = ({ closed, locked }: NonNullable<Brief["leftOut"]>) => {
+  const parts = [closed ? `${notes(closed)} closed to agents` : "", locked ? `${notes(locked)} that are locked` : ""].filter(Boolean);
+  return parts.length ? <small>Left out: {parts.join(" and ")}.</small> : null;
+};
+
 export function BeforeCall({ title, people, onTitle, onPerson, onMeeting, host, say }: Props) {
   const [coming, setComing] = useState<Coming | null>(null);
   const [agenda, setAgenda] = useKept("meeting.agenda");
@@ -178,6 +185,7 @@ export function BeforeCall({ title, people, onTitle, onPerson, onMeeting, host, 
       {found ? (
         <div role="region" aria-label="Brief" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {lines.length ? <small>Found by Mercury's rules in your records.</small> : <p>Nothing is known about this meeting yet.</p>}
+          {found.leftOut ? leftOut(found.leftOut) : null}
           {found.earlier.length ? (
             <div>
               <strong style={{ fontSize: 12.5 }}>Earlier meetings</strong>

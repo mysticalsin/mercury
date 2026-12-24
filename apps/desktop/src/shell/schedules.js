@@ -3,7 +3,7 @@ import {s,action,get,lead,mine,all,agents,draft,draw,afterDraw} from './state.js
 import {focusComposer,targetAgent} from './conversation.js'
 import {showThread} from './panes.js'
 import {$,$$,on,h,button,dialog,field,area,footer,rev,toast,checkbox,select,choices,fields} from './ui.js'
-import {changeRequest,parseSchedule,propose,days} from './schedule-language.js'
+import {changeRequest,parseSchedule,propose,days,awayWords} from './schedule-language.js'
 import {cadence} from './schedule-details.js'
 import {here} from '../place.ts'
 export {scheduleState,when} from './schedule-details.js'
@@ -12,7 +12,7 @@ const options=['Once','Hourly','Daily','Weekdays','Monthly']
 function defaults(){
   const zone=s.ws.personal.zone
   return {frequency:'Daily',at:'07:00',zone:zone==='Automatic'?Intl.DateTimeFormat().resolvedOptions().timeZone:zone,
-    interval:1,endHour:20,monthDay:1,days:[0,1,2,3,4],enabled:true,notify:true,away:'Wait',skipWeekends:false,ask:false,
+    interval:1,endHour:20,monthDay:1,days:[0,1,2,3,4],enabled:true,notify:true,away:'Skip',skipWeekends:false,ask:false,
     look:false,sources:[],fullDaily:false,perDay:0}
 }
 function frequencyFields(item){
@@ -52,7 +52,7 @@ const cost=model=>model==='Local tools'?'Cost: no model charge. Local tools ask 
 function differences(before,after){
   const rows=[
     ['Name',before.name,after.name],['Instructions',before.prompt,after.prompt],['Model',before.model||'The agent’s model',after.model||'The agent’s model'],['When',cadence(before),cadence(after)],
-    ['While away',before.away||'Wait',after.away],['Status',before.enabled,after.enabled],
+    ['While away',awayWords(before.away),awayWords(after.away)],['Status',before.enabled,after.enabled],
     ['Look first',looks(before),looks(after)],['Runs a day',String(before.perDay||0),String(after.perDay)],
     ['Ask me first',!!before.ask,after.ask],['Job for the lead',!!before.leadJob,after.leadJob],
     ['Notify me',before.notify!==false,after.notify]
@@ -84,7 +84,7 @@ export function scheduleEditor({existing,thread,prompt,name,finish,parsed,why,ti
   const agent=existing?get(existing.agent):target?targetAgent(target):lead()
   if(!agent||agent.archived)return toast('Restore this agent before setting a schedule.',true)
   const sourceDraft=thread?draft(thread).text:''
-  const item={...defaults(),prompt:prompt||'',name:name||'',agent:agent.id,room:t?.room||'',...existing,...parsed}
+  const item={...defaults(),prompt:prompt||'',name:name||'',agent:agent.id,room:t?.room||'',...existing&&{away:'Wait'},...existing,...parsed}
   const roomOptions=all('room').filter(room=>existing?room.id===item.room:
     item.room?room.id===item.room:!thread||agent.lead||room.agents.includes(agent.id))
   const roomFixed=!!existing||!!item.room||!roomOptions.length
@@ -109,7 +109,7 @@ export function scheduleEditor({existing,thread,prompt,name,finish,parsed,why,ti
     ${frequencyFields(item)}
     ${lookFields(item)}
     ${field('perDay','Runs a day at most, 0 for no limit',item.perDay||0,'type="number" min="0" max="24"')}
-    ${select('away','While the server is away',[['Wait','Wait until the next time is due'],['Skip','Skip missed runs']],item.away)}
+    ${select('away','While the server is away',['Skip','Wait'].map(away=>[away,awayWords(away)]),item.away)}
     <div class="flex wrap">${checkbox('enabled','Enabled',item.enabled)}${checkbox('skipWeekends','Skip weekends',item.skipWeekends)}
       ${checkbox('notify','Notify me',item.notify!==false)}${checkbox('leadJob','Start a job for the room lead',item.leadJob)}</div>
     ${checkbox('ask','Always ask before saving, even with Just do it',item.ask)}
