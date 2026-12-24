@@ -109,3 +109,24 @@ Found and repaired: `localhost:47300` without `http://` was tried with a certifi
 Not tried: the company's window itself by hand (it opens from the workspace switcher), a real address with a certificate, two computers.
 
 Older data: the server of the two-person trial and the Mac's test copy both opened what earlier versions had written.
+
+## 25 people at work on one server (24 Dec 2026, 11:53 Toronto)
+
+`_relay/tools/server-load.py` with the small server program of `fe29200` on this Mac (10 cores): 25 invented people in 2 workspaces with 4,000 records, a window open for each, and a change by each about every 20 seconds, for two minutes. Run twice; the second run gave the same picture.
+
+| | first run of the day (`aaef4ad`) | `b4fcd38` | `fe29200` |
+| --- | --- | --- | --- |
+| The whole workspace, half / 95 % / slowest | 39 / 111 / 185 ms | 34 / 42 / 49 ms | 8 / 10 / 10 ms |
+| Processor | 27 % of one core | 19 % | 4 % |
+| Memory at most | 275 MB | 184 MB | 166 and 173 MB |
+| Database after the run | 17 MB | 13 MB | 18 MB |
+
+With `fe29200`, 95 % of the answers took at most: "is there news" 2 ms, saving a to-do 4 ms, saving a note 12 ms, search 7 ms, Today 33 ms, a file of 400 KB 13 ms (the plan allows 250 ms). Nothing was refused and nothing failed. The server started in 0.34 s with 27 MB.
+
+What changed the numbers: a look at a workspace no longer reads what the person may not see, and a private change wakes only its own person.
+
+Not tried: a rented server. Half a core there is two to three times weaker than a core of this Mac.
+
+## Notes in step, at random (24 Dec 2026, 12:08 to 14:46 Toronto)
+
+`in_step_random` in release mode with `c21c08c`: 67,200,000 rounds of made-up edits, renames, deletions, cut connections and restarts on two sides. No round lost words or left the two sides different. Locked notes are not part of that test.

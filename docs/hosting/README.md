@@ -28,6 +28,8 @@ It is kept apart from your own notes, agents and chats, and it stops when you qu
 
 What you need: an account at render.com with a way to pay, and access to the source of Mercury on GitHub. Only you can do these two; nobody should do them for you.
 
+The size in the file is enough for about 25 people. In a test with 25 people at work at the same time, on a Mac, the server used 173 MB of its 512 MB of memory and answered in a few hundredths of a second. For more people, or many large files, choose a larger plan in the settings of the service.
+
 1. In Render, press **New**, then **Blueprint**, and connect the repository of Mercury.
 2. In **Blueprint Path**, write `deploy/render.yaml`. Leave the field for `MERCURY_PUBLIC_URL` empty. Press **Deploy Blueprint** and wait until the service is live.
 3. Open the service, then **Environment**. Copy the value of `MERCURY_SECRET_KEY` into your password manager. Without it, saved keys and sign-ins cannot be opened again.

@@ -5,6 +5,7 @@ services:
     runtime: docker
     region: frankfurt
     # Half a processor and 512 MB of memory. Render also knows it by its older name, starter.
+    # Enough for about 25 people: the load run with 25 at work used 173 MB. Next larger: 1c-2g.
     plan: 0.5c-512mb
     # One copy: two would damage the database.
     numInstances: 1

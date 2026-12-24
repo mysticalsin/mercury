@@ -5,6 +5,12 @@ primary_region = "yyz"
   # Fly's front door writes the visitor's address here and replaces what a visitor put there.
   MERCURY_VISITOR_HEADER = "fly-client-ip"
 
+# In the load run with 25 people at work the server used 173 MB of memory at most and 4 % of one
+# core of a Mac. The rest is room for large files and for backups.
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"
+
 [mounts]
   source = "mercury_data"
   destination = "/data"
