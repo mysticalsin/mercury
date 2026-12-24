@@ -27,6 +27,7 @@ import { EnterprisePushModal } from "./EnterprisePushModal";
 import { hasDepartmentServer } from "../department";
 import { MeetingEdit } from "./MeetingEdit";
 import { Minutes } from "./Minutes";
+import { ReadAloud } from "./ReadAloud";
 import { Recorder } from "./Recorder";
 
 const TEXT_FILE = /\.(txt|md|vtt|srt|docx)$/i;
@@ -532,6 +533,11 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                     <CloudUpload size={13} /> Send to department
                   </button>
                 ) : null}
+                <ReadAloud
+                  key={active.id}
+                  say={say}
+                  text={[active.title, active.summary, ...active.decisions.map((d) => `Decision: ${d}`), ...active.actionItems.map((a) => `To do: ${a.text}`)].join("\n")}
+                />
                 <button
                   type="button"
                   className="btn ghost sm icon-only"

@@ -39,7 +39,7 @@ const WORDS: usize = 2_000_000;
 pub(crate) fn router() -> Router<AppState> {
     let router = Router::new();
     #[cfg(feature = "desk")]
-    let router = router.route("/api/meetings/from-recording/{id}", post(from_recording));
+    let router = router.route("/api/meetings/from-recording/{id}", post(from_recording)).merge(super::call_help::router());
     router
         .route("/api/meetings/words", post(words).layer(DefaultBodyLimit::max(DOCUMENT)))
         .merge(super::minutes::router())

@@ -5,6 +5,8 @@ mod company_limits;
 mod events;
 pub(crate) mod guard;
 #[cfg(feature = "desk")]
+mod call_help;
+#[cfg(feature = "desk")]
 pub mod hover;
 pub(crate) mod meetings;
 pub(crate) mod minutes;

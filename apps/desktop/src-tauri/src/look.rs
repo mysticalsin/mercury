@@ -10,7 +10,7 @@ use tauri::utils::config::WindowEffectsConfig;
 use tauri::window::{Effect, EffectState};
 use tauri::{AppHandle, Manager};
 
-use crate::shell::{MAIN, Signal, shell, signal};
+use crate::shell::{ASK, MAIN, Signal, shell, signal};
 use crate::windows;
 
 macro_rules! look {
@@ -98,13 +98,13 @@ pub fn glass(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Tells the workspace and the notches when the screen starts or stops being on show. Main thread only.
+/// Tells the workspace, the quick window and the notches when the screen starts or stops being on show. Main thread only.
 pub fn watch(app: &AppHandle) {
     crate::report("window material", glass(app));
     let Ok(now) = macos_bridge::presenting() else { return };
     let was = std::mem::replace(&mut *shell(app).presenting(), now);
     if was != now {
-        for label in windows::notches(app).iter().map(String::as_str).chain([MAIN]) {
+        for label in windows::notches(app).iter().map(String::as_str).chain([MAIN, ASK]) {
             tell(app, label, now);
         }
     }

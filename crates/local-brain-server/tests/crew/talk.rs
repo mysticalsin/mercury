@@ -1,5 +1,6 @@
 //! Talking, over the real routes, with a made-up microphone and voice.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,11 @@ struct Played {
     ears: Mutex<Option<Sink>>,
     said: Mutex<Vec<(String, String, u32)>>,
     missing: Mutex<Option<String>>,
+    /// What the voice was told to do, and whether it is going.
+    voice: Mutex<Vec<&'static str>>,
+    going: std::sync::atomic::AtomicBool,
+    /// Asked once since `say` and not speaking yet, as a voice of the Mac is for a moment.
+    warming: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Clone, Default)]
@@ -36,11 +42,23 @@ struct Voice(Arc<Played>);
 impl Mouth for Voice {
     fn say(&mut self, text: &str, voice: &str, speed: u32) {
         self.0.said.lock().unwrap().push((text.into(), voice.into(), speed));
+        self.0.going.store(true, Ordering::Relaxed);
+        self.0.warming.store(true, Ordering::Relaxed);
     }
     fn speaking(&mut self) -> bool {
-        false
+        // A conversation is not held up by its own voice here.
+        !self.0.warming.swap(false, Ordering::Relaxed) && self.0.going.load(Ordering::Relaxed) && self.0.ears.lock().unwrap().is_none()
     }
-    fn stop(&mut self) {}
+    fn pause(&mut self) {
+        self.0.voice.lock().unwrap().push("pause");
+    }
+    fn resume(&mut self) {
+        self.0.voice.lock().unwrap().push("resume");
+    }
+    fn stop(&mut self) {
+        self.0.voice.lock().unwrap().push("stop");
+        self.0.going.store(false, Ordering::Relaxed);
+    }
 }
 
 impl Device for Speech {
@@ -184,4 +202,38 @@ async fn the_talk_key_is_only_taken_when_there_is_something_to_send() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     me.post("/api/talk/end", json!({})).await;
+}
+
+#[tokio::test]
+async fn a_note_is_read_aloud_with_pause_and_stop_and_stop_is_silent_at_once() {
+    let case = Case::new();
+    let (me, wid) = case.studio().await;
+    assert_eq!(me.get("/api/talk/read").await["available"], false);
+    let speech = Speech::default();
+    me.state.talk.connect(Arc::new(speech.clone()));
+    me.act(&wid, "settings", json!({"group": "personal", "values": {"talkVoice": "test.voice", "talkSpeed": 120}})).await;
+
+    let read = |step: &str| me.post("/api/talk/read", json!({"step": step, "text": "## Plan\nSee [the list](https://example.invalid). Ship it."}));
+    let started = read("start").await;
+    assert_eq!((&started["reading"], &started["paused"]), (&json!(true), &json!(false)), "{started}");
+    assert_eq!(speech.0.said.lock().unwrap()[0], ("Plan See the list. Ship it.".into(), "test.voice".into(), 120));
+    assert_eq!(read("pause").await["paused"], true);
+    assert_eq!(read("resume").await["paused"], false);
+    let stopped = read("stop").await;
+    // Told to stop before the answer came back.
+    assert_eq!(*speech.0.voice.lock().unwrap(), ["pause", "resume", "stop"]);
+    assert_eq!(stopped["reading"], false);
+
+    // A voice that has said everything is let go.
+    read("start").await;
+    assert_eq!(me.get("/api/talk/read").await["reading"], true);
+    speech.0.going.store(false, Ordering::Relaxed);
+    assert_eq!(me.get("/api/talk/read").await["reading"], false);
+    // One that never starts is let go after about a second.
+    read("start").await;
+    speech.0.going.store(false, Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(me.get("/api/talk/read").await["reading"], false);
+    let empty = me.try_post("/api/talk/read", json!({"step": "start", "text": "```\ncode\n```"})).await;
+    assert_eq!(refused(empty, 422).await, "There is nothing here to read aloud.");
 }

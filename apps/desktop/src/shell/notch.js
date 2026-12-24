@@ -1,4 +1,4 @@
-import {s,lead,get,runs,waiting,draw,preference,needsAction,action,mine} from './state.js'
+import {s,lead,get,runs,waiting,draw,preference,needsAction,action,mine,afterDraw} from './state.js'
 import {icon,face,mark} from './icons.js'
 import {$,on,fire,guard,h,ib,button,disabled,announce} from './ui.js'
 import {block,setting,open,toggle,range,choicesPref,change,muted} from './settings-ui.js'
@@ -11,6 +11,7 @@ import {displayChoice} from './screens.js'
 import {testCard} from '../native.ts'
 import {paced} from './pace.js'
 import {offered,inLine} from '../place.ts'
+import {hintCard,lookForHint} from './call.js'
 
 function illustration(p){
   const screens=['A Mac with a notch','A Mac without one'].map((text,i)=>`<div>
@@ -51,6 +52,8 @@ document.addEventListener('input',event=>{
 
 /** This window draws the notch: it is the notch window, or the notch is kept inside the workspace. */
 const here=()=>hasNotch||(outside&&!floats&&s.ws?.personal.notchPlace==='Window')
+// Only the window that draws the notch looks for one, so that there is one at a time.
+afterDraw(()=>{if(here()&&s.ws?.personal.notch&&offered('notch'))lookForHint()})
 let hover, temporary=null, hideAt, returnFocus, showDismissed=false, expiry
 function clearCard(){
   clearTimeout(hideAt)
@@ -229,12 +232,14 @@ export function notch(){
   const content=hidden?`<p>${hidden}</p>`:
     (visible.length?visible.map(entry).join(''):left)+held+dismissedList(removed)
   const drop=!s.notch && temporary && (temporary==='preview'||!compact)
+  const suggestion=hintCard()
   const label=compact&&!s.recording?(work.length?'Working':icon('Ellipsis',18)):restingLabel(pending,live,summary)
-  return `<div class="notch ${s.notch||drop?'open':''}" style="--nw:${284*p.notchWidth/100}px;--nh:${33*p.notchHeight/100}px">
+  return `<div class="notch ${s.notch||drop||suggestion?'open':''}" style="--nw:${284*p.notchWidth/100}px;--nh:${33*p.notchHeight/100}px">
     ${button(`${!compact&&!pending.length&&atWork(live).length>1?atWork(live).slice(0,3).map(id=>face(get(id),18)).join(''):
       first&&!compact?face(get(first.agent||first.lead),18):resting}<span class="fill"></span>${label}`,'notch','','notch-trigger',`aria-label="Agent activity" aria-expanded="${s.notch}" ${p.notchShortcut?'aria-keyshortcuts="'+h(p.notchKey)+'"':''} ${!compact&&pending.length?'aria-description="'+pending.length+' waiting"':''}`)}
-    ${s.notch?`<div class="notch-content" data-scroll="notch">${content}<div class="line">${outside?button('Talk','talk-start','','quiet'):''}${outside&&offered('dictation')?button(s.recording?'Stop recording':'Record','record','toggle','quiet'):''}${button('Canvas','go','canvas','quiet')}${button('Notch settings','go','settings/notch','quiet')}</div></div>`:
-      drop?`<div class="notch-content" role="status">${card(temporary,true)}</div>`:''}</div>`
+    ${s.notch?`<div class="notch-content" data-scroll="notch">${suggestion}${content}<div class="line">${outside?button('Talk','talk-start','','quiet'):''}${outside&&offered('dictation')?button(s.recording?'Stop recording':'Record','record','toggle','quiet'):''}${button('Canvas','go','canvas','quiet')}${button('Notch settings','go','settings/notch','quiet')}</div></div>`:
+      drop?`<div class="notch-content" role="status">${card(temporary,true)}</div>`:
+      suggestion?`<div class="notch-content">${suggestion}</div>`:''}</div>`
 }
 on('dismiss-update',id=>preference('member',{dismissed:[...s.ws.member.dismissed,id].slice(-200)}))
 on('notch',()=>{

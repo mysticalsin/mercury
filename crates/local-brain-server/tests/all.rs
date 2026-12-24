@@ -7,6 +7,8 @@ mod speech;
 
 mod admin;
 mod brain_mcp;
+#[cfg(feature = "desk")]
+mod call_help;
 mod hosting;
 #[cfg(feature = "desk")]
 mod meeting_minutes;
