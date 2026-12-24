@@ -78,6 +78,7 @@ pub mod recall;
 pub mod received;
 pub mod revenue;
 pub mod room_changes;
+pub mod room_keys;
 pub mod room_requests;
 pub mod room_tasks;
 pub mod rooms;

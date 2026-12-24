@@ -37,6 +37,15 @@ pub struct Reach {
     pub person: String,
 }
 
+/// One room a key was given: whose it is and since when. It reads nothing older.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seat {
+    pub workspace: String,
+    pub person: String,
+    pub room: String,
+    pub since: i64,
+}
+
 /// What a key covers and may do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rights {
@@ -44,16 +53,17 @@ pub struct Rights {
     /// My notes: the vault.
     pub notes: bool,
     pub brain: Option<Reach>,
+    pub rooms: Vec<Seat>,
 }
 
 impl Rights {
     /// My notes alone.
     pub fn notes(access: Access) -> Self {
-        Self { access, notes: true, brain: None }
+        Self { access, notes: true, brain: None, rooms: Vec::new() }
     }
 
     fn checked(&self) -> Result<(), String> {
-        if self.notes || self.brain.is_some() { Ok(()) } else { Err("Choose what the tool may reach: My notes, the Company Brain, or both.".into()) }
+        if self.notes || self.brain.is_some() || !self.rooms.is_empty() { Ok(()) } else { Err("Choose what the tool may reach: My notes, the Company Brain or a room.".into()) }
     }
 }
 
@@ -75,6 +85,8 @@ pub struct Client {
     pub notes: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brain: Option<Reach>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rooms: Vec<Seat>,
     /// What it read lately: by day, then by kind, a count. Never any text.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reads: BTreeMap<String, BTreeMap<String, u32>>,
@@ -131,8 +143,8 @@ pub fn issue_with(vault: &WorkspaceVault, kind: &str, name: &str, rights: Rights
     rights.checked()?;
     let token = format!("mcy_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let id = format!("client_{}", &Uuid::new_v4().simple().to_string()[..12]);
-    let Rights { access, notes, brain } = rights;
-    let client = Client { id, kind: kind.into(), name: name.into(), access, notes, brain, reads: BTreeMap::new(), created: now(), last_used: None, token_hash: sha256_hex(token.as_bytes()) };
+    let Rights { access, notes, brain, rooms } = rights;
+    let client = Client { id, kind: kind.into(), name: name.into(), access, notes, brain, rooms, reads: BTreeMap::new(), created: now(), last_used: None, token_hash: sha256_hex(token.as_bytes()) };
     let stored = client.clone();
     change(vault, |all| {
         if all.iter().filter(|c| Some(c.id.as_str()) != replaces).count() >= MAX_KEYS {
@@ -159,7 +171,7 @@ pub fn set_access(vault: &WorkspaceVault, id: &str, access: Access) -> Result<Cl
 /// Changes what a key covers and may do. It counts from the key's next request.
 pub fn set_rights(vault: &WorkspaceVault, id: &str, rights: Rights) -> Result<Client, String> {
     rights.checked()?;
-    altered(vault, id, |client| (client.access, client.notes, client.brain) = (rights.access, rights.notes, rights.brain))
+    altered(vault, id, |client| (client.access, client.notes, client.brain, client.rooms) = (rights.access, rights.notes, rights.brain, rights.rooms))
 }
 
 /// Counts one read of one kind, and forgets days that are no longer shown.
@@ -248,7 +260,7 @@ mod tests {
         let ids: Vec<String> = (0..MAX_KEYS).map(|n| issue(&vault, "other", &format!("Tool {n}"), Access::Read).unwrap().0.id).collect();
         assert!(issue(&vault, "other", "One more", Access::Read).unwrap_err().contains("10 tools"));
         issue_with(&vault, "cursor", "Again", Rights::notes(Access::Read), Some(&ids[0])).expect("a program set up again keeps its place");
-        assert!(issue_with(&vault, "other", "Nothing", Rights { access: Access::Read, notes: false, brain: None }, None).unwrap_err().contains("Choose what"));
+        assert!(issue_with(&vault, "other", "Nothing", Rights { access: Access::Read, notes: false, brain: None, rooms: Vec::new() }, None).unwrap_err().contains("Choose what"));
     }
 
     #[test]

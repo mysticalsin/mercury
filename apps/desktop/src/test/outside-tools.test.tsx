@@ -47,7 +47,7 @@ describe("AI tools with a key", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Make the key" }));
 
     const connect = await screen.findByRole("dialog", { name: "Connect Claude Code" });
-    expect(sent[0]).toEqual({ method: "POST", path: "/api/connect/clients", body: { name: "Claude Code", program: "claude-code", access: "read", notes: true, brain: workspace } });
+    expect(sent[0]).toEqual({ method: "POST", path: "/api/connect/clients", body: { name: "Claude Code", program: "claude-code", access: "read", notes: true, brain: workspace, rooms: [] } });
     expect(within(connect).getByLabelText("Steps").textContent).toBe(
       'claude mcp add --scope user --transport http mercury http://127.0.0.1:47200/mcp --header "Authorization: Bearer mrc_secret"',
     );
@@ -83,6 +83,28 @@ describe("AI tools with a key", () => {
     expect(screen.getByRole("dialog").textContent).toContain("Claude Desktop can only read the Company Brain");
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
     expect(screen.getByRole("region", { name: "AI tools with a key" }).textContent).toContain("Claude Desktop cannot do this");
+  });
+
+  it("gives a key one room, says what it can do there and shows it in the list", async () => {
+    const rooms = [{ id: "r1", name: "Launch", workspace }];
+    vi.stubGlobal("fetch", (_: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method !== "POST") return answer({ clients: keys, rooms, workspaces: [], url: "", max: 10 });
+      sent.push({ method: "POST", path: "", body: JSON.parse(String(init.body)) });
+      keys = [{ id: "k1", name: "Claude Code", access: "read", notes: false, rooms: [{ room: "r1" }] }];
+      return answer({ client: keys[0], token: "mrc_secret", http: "", stdio: "{}" }, 201);
+    });
+    show();
+    await waitFor(() => expect((screen.getByRole("button", { name: /Add a tool/ }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /Add a tool/ }));
+    const dialog = screen.getByRole("dialog", { name: "Add a tool" });
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /My notes/ }));
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Launch/ }));
+    expect(dialog.textContent).toContain("It cannot write there.");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make the key" }));
+    await screen.findByRole("dialog", { name: "Connect Claude Code" });
+    expect(sent[0].body).toMatchObject({ notes: false, rooms: ["r1"] });
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.getByRole("list").textContent).toContain("1 room");
   });
 
   it("copies the request for a summary and says that web services cannot connect", async () => {

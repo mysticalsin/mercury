@@ -203,3 +203,73 @@ async fn a_server_added_under_mind_moves_into_the_one_list_and_no_agent_has_it_y
     assert!(started["signIn"]["url"].is_string(), "{started}");
     assert_eq!(listed().await.1["servers"].as_array().unwrap().len(), 1);
 }
+
+impl Mac {
+    /// A room led by Mercury, and its main chat.
+    fn room(&self, name: &str) -> (String, String) {
+        self.store
+            .edit(&self.wid, OWNER, |ctx| {
+                let lead = ctx.all("agent")?.remove(0).id;
+                let room = crew_core::execute(ctx, "room.save", json!({"name": name, "agents": [lead]}))?;
+                let thread = ctx.all("thread")?.into_iter().find(|t| t.text("room") == room["id"].as_str().unwrap());
+                Ok((room["id"].as_str().unwrap().into(), thread.unwrap().id))
+            })
+            .unwrap()
+    }
+
+    fn say(&self, thread: &str, words: &str) {
+        self.store.edit(&self.wid, OWNER, |ctx| crew_core::execute(ctx, "job.send", json!({"thread": thread, "prompt": words}))).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_room_key_sees_its_room_from_the_day_it_was_let_in_and_nothing_else() {
+    let mac = Mac::start().await;
+    let ((launch, chat), (payroll, other)) = (mac.room("Launch"), mac.room("Payroll"));
+    mac.say(&chat, "Said before the key.");
+    mac.say(&other, "Salaries are private.");
+    let (_, listed) = mac.window(Method::GET, "/api/connect/clients", Value::Null).await;
+    assert_eq!(listed["rooms"].as_array().unwrap().len(), 2, "{listed}");
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+    let (id, token) = mac.add(json!({"name": "Codex", "notes": false, "rooms": [launch], "access": "append"})).await;
+    assert_eq!(mac.tools(&token).await, ["room_list", "room_read", "room_write"]);
+    let rooms = mac.call(&token, "room_list", json!({})).await;
+    assert_eq!(rooms["structuredContent"]["rooms"], json!([{"id": launch, "name": "Launch"}]), "{rooms}");
+    mac.say(&chat, "Ship on Friday.");
+    let read = mac.call(&token, "room_read", json!({"room": launch})).await.to_string();
+    assert!(read.contains("Ship on Friday.") && !read.contains("before the key"), "{read}");
+
+    for refused in [
+        mac.call(&token, "room_read", json!({"room": payroll})).await,
+        mac.call(&token, "room_write", json!({"room": payroll, "text": "Hello"})).await,
+        mac.call(&token, "search_notes", json!({"query": "salaries"})).await,
+        mac.call(&token, "company_search", json!({"query": "salaries"})).await,
+    ] {
+        assert!(refused["isError"] == true && !refused.to_string().contains("Salaries are"), "{refused}");
+    }
+
+    let wrote = mac.call(&token, "room_write", json!({"room": launch, "text": "Friday works."})).await;
+    assert_eq!(wrote["structuredContent"]["ok"], true, "{wrote}");
+    let posts = mac.store.view(&mac.wid, OWNER, |ctx| ctx.all("roomPost")).unwrap();
+    assert_eq!((posts.len(), posts[0].text("name"), posts[0].text("text"), posts[0].text("thread")), (1, "Codex", "Friday works.", chat.as_str()));
+    assert_eq!(mac.store.view(&mac.wid, OWNER, |ctx| ctx.all("job")).unwrap().len(), 3, "it starts no run");
+    let read = mac.call(&token, "room_read", json!({"room": launch})).await.to_string();
+    assert!(read.contains("Codex (outside Mercury)") && read.contains("Friday works."), "{read}");
+
+    // Read only reads and does not write. The room it already had keeps its day.
+    let path = format!("/api/connect/clients/{id}");
+    let (status, _) = mac.window(Method::PATCH, &path, json!({"access": "read", "rooms": [launch, payroll]})).await;
+    assert_eq!(status, 200);
+    assert_eq!(mac.tools(&token).await, ["room_list", "room_read"]);
+    assert_eq!(mac.call(&token, "room_write", json!({"room": launch, "text": "No"})).await["isError"], true);
+    let added = mac.call(&token, "room_read", json!({"room": payroll})).await.to_string();
+    assert!(!added.contains("Salaries"), "{added}");
+    assert!(mac.call(&token, "room_read", json!({"room": launch})).await.to_string().contains("Ship on Friday."));
+
+    let (status, _) = mac.window(Method::DELETE, &path, Value::Null).await;
+    assert_eq!(status, 200);
+    assert_eq!(mac.send(&token, "tools/call", json!({"name": "room_read", "arguments": {"room": launch}})).await.status(), 401);
+    let (status, _) = mac.window(Method::POST, "/api/connect/clients", json!({"name": "x", "notes": false, "rooms": ["not-mine"]})).await;
+    assert_eq!(status, 422);
+}

@@ -439,6 +439,7 @@ export interface OutsideKey {
   access: "read" | "append" | "full";
   notes: boolean;
   brain?: { workspace: string } | null;
+  rooms?: { room: string }[];
   reads?: Record<string, Record<string, number>>;
   lastUsed?: string | null;
 }
@@ -446,6 +447,7 @@ export interface OutsideKey {
 export interface OutsideKeys {
   clients: OutsideKey[];
   workspaces: { id: string; name: string; role: string }[];
+  rooms?: { id: string; name: string; workspace: string }[];
   url: string;
   max: number;
 }
@@ -917,12 +919,12 @@ export const client = {
     }),
   // `/mcp` itself only answers assistants that have their own key.
   outsideKeys: () => apiReq<OutsideKeys>("/api/connect/clients"),
-  addOutsideKey: (body: { name: string; program: string; access: string; notes: boolean; brain: string }) =>
+  addOutsideKey: (body: { name: string; program: string; access: string; notes: boolean; brain: string; rooms: string[] }) =>
     apiReq<{ client: OutsideKey; token: string; stdio: string }>("/api/connect/clients", {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  changeOutsideKey: (id: string, body: { access: string; notes: boolean; brain: string }) =>
+  changeOutsideKey: (id: string, body: { access: string; notes: boolean; brain: string; rooms: string[] }) =>
     apiReq<{ ok: boolean }>(`/api/connect/clients/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(body),
