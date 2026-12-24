@@ -126,8 +126,8 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | S6 | Company models, limits, work with every Mac off | M | S4 | `server-brain` | joined |
 | S7 | Quiet events, devices, leaving | M | S3 | `server-brain` | joined |
 | S8 | Connected apps on the server, always on | M | S5, `apps`, `inbox` | `server-apps` | |
-| S9 | Container and start checks | M | S5 | `server-ship` | |
-| S10 | Backup, restore, update | M | S5 | `server-ship` | |
+| S9 | Container and start checks | M | S5 | `server-ship` | joined |
+| S10 | Backup, restore, update | M | S5 | `server-ship` | joined |
 | S11 | Claude, Cursor and other agents on the server | M | S5 | `server-apps` | |
 | S12 | Webhooks and public pages | M | S4, S6 | `server-apps` | joined |
 | S13 | Proof before real company data | M | S1 to S12 | `server-ship` | |
