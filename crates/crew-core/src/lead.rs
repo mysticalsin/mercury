@@ -399,6 +399,10 @@ impl Card<'_> {
         }
         if !text(spec, "model").is_empty() {
             fields["model"] = model(self.ctx, text(spec, "model"))?.into();
+        } else if agents::option(self.ctx, "model", jobs::LOCAL) == jobs::LOCAL {
+            // The workspace has no model for its agents. With the tools alone this one could not do
+            // its job, so it gets the model of the run that proposes it.
+            fields["model"] = self.job.get("model").clone();
         }
         if !text(spec, "permission").is_empty() {
             fields["permission"] = pick(text(spec, "permission"), settings::PERMISSIONS)?.into();

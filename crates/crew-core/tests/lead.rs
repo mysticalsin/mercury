@@ -86,6 +86,18 @@ fn an_agent_asked_for_in_chat_is_hired_only_after_the_yes() {
 }
 
 #[test]
+fn an_agent_hired_in_a_chat_gets_a_model_that_can_do_its_job() {
+    let c = crew();
+    let job = asks(&c, &[nora()]);
+    // The workspace has no model yet: only this chat has one.
+    assert!(card(&job).1.contains(&format!("Model · {}", job.text("model"))), "{}", card(&job).1);
+    yes(&c, &job);
+    let nora = named(&c, "agent", "Nora").unwrap();
+    assert_eq!(nora.text("model"), job.text("model"));
+    assert_ne!(nora.text("model"), "Local tools");
+}
+
+#[test]
 fn no_and_thirty_days_without_an_answer_change_nothing() {
     let c = crew();
     let job = asks(&c, &[nora()]);

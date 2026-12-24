@@ -246,7 +246,7 @@ fn check(ctx: &Ctx, spec: &Hire, lead: bool, previous: Option<&Entry>) -> Result
     Ok(())
 }
 
-fn option<'a>(ctx: &'a Ctx, key: &str, default: &'a str) -> &'a str {
+pub(crate) fn option<'a>(ctx: &'a Ctx, key: &str, default: &'a str) -> &'a str {
     ctx.options.get(key).and_then(Value::as_str).unwrap_or(default)
 }
 
