@@ -277,9 +277,6 @@ function usage(a){
 on('usage-group',ids=>dialog('Recent runs',ids.split(',').reverse().map(key=>row('ReceiptText',get(key).prompt.slice(0,100),'receipt',key)).join(''),{form:false}))
 
 function settings(a) {
-  if(s.pane==='Runs on') return `${back(s.pane)}<div class="stack runner-settings"><div class="card">Local</div>
-    <p>${onServer()?'Agents run on the server, with the models set up there.':'Local tools and models you configure here run on this computer. Agents cannot run in a cloud yet.'}</p>
-    <p>The composer can select a model for one conversation. Schedules use the main chat.</p></div>`
   if(s.pane==='Thinking') return `${back(s.pane)}<div class="stack runner-settings">
     ${segment(['Auto','Low','Medium','High'],a.effort,'thinking','Thinking')}
     <p>${a.effort==='Auto'?'Auto lets the local runner choose a limit.':'Limits passages in summaries and the length of local model replies.'} Applies from the next run.</p></div>`
@@ -291,7 +288,7 @@ function settings(a) {
     const body=`<span>${key}</span><span class="fill">${h(value)}</span>`
     return cmd?button(body+icon('ChevronRight',14),cmd,id,'agent-setting'):`<div class="agent-setting">${body}</div>`
   }
-  return `<div class="agent-settings">${setting('Runs on',a.location)}${setting('Model',a.model,'model','agent|'+a.id)}
+  return `<div class="agent-settings">${setting('Model',a.model,'model','agent|'+a.id)}
     ${setting('Thinking',a.effort)}${setting('Permission',a.permission)}
     ${setting('Tell me','Only when it needs me',null)}${setting('While it works','Queue my messages',null)}
     ${mine(a)&&!a.lead?`<div class="agent-setting share-line"><span>Share</span><span class="fill">Export a separate copy of this agent.</span>${button('Share…','agent-share',a.id,'btn round')}</div>`:''}

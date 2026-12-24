@@ -370,7 +370,7 @@ it("draws the Brain overview from sources through areas to agents, with counts",
   expect(q("#dialog-title").textContent).toBe("Add a source");
 });
 
-it("shows each Brain area with its sections, muted Mercury actions, saved items and users", async () => {
+it("shows each Brain area with its sections, saved items and who read them", async () => {
   const slots: Record<string, string[]> = {
     business: ["What we sell", "Why customers choose us"],
     customers: ["Accounts", "Who we target", "Who we compete with"],
@@ -383,10 +383,10 @@ it("shows each Brain area with its sections, muted Mercury actions, saved items 
   for (const [area, titles] of Object.entries(slots)) {
     await go("brain/" + area, [writer]);
     expect([...document.querySelectorAll(".brain-slot h3")].map(text)).toEqual(titles);
-    expect(main().getByRole("button", { name: /Edit with Mercury/ })).toBeDisabled();
-    for (const draft of main().getAllByRole("button", { name: /Draft it with Mercury/ })) expect(draft).toBeDisabled();
+    // Without a model there is nothing to draft with, so there are no such buttons.
+    expect(main().queryByRole("button", { name: /with Mercury/ })).toBeNull();
     expect(q(".area-content aside")).toHaveTextContent("Saved here");
-    expect(q(".area-users")).toHaveTextContent(/Who uses itSoon.*Writer/);
+    expect(q(".area-users")).toHaveTextContent("No run has read anything from here yet.");
     await click(main().getAllByRole("button", { name: "Add it" })[0]);
     expect(dialog().getByRole("heading", { name: "Add knowledge" })).toBeInTheDocument();
     expect(q("#dialog").className).toContain("side-sheet");

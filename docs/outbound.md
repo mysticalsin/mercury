@@ -86,6 +86,13 @@ built into Mercury: the person types their company's address, or the organisatio
 It must use `https`, or be a server on this Mac. Before a token goes to a server that the organisation did not name,
 Mercury shows the address and asks. The sign-in page is `/settings` at the same address.
 
+## Outside agents (Settings, Connected agents)
+
+Only an agent a person added, after a yes to its address on a card. Sent: a request for the description the address
+publishes, and the messages the person writes to it, each with the key pasted for that agent, if it asks for one.
+The key is stored sealed, goes to that address alone and follows no redirect. No history, files or Brain go with a
+message. On-device only asks before anything goes to another computer, and each request and message is in the record.
+
 ## Web pages
 
 | What | Triggered by | Sent | Hosts |

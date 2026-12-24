@@ -222,6 +222,10 @@ impl Archive<'_> {
         for mut item in ctx.select(owned, params![ctx.wid, ctx.actor])? {
             item.remove("claim");
             item.remove("run");
+            if item.kind == "outside" {
+                item.remove("key");
+                item.remove("keyField");
+            }
             if item.kind == "job" {
                 locks.withhold(&item.owner, &mut item.data);
             }

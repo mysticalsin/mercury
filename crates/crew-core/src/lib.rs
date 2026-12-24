@@ -14,6 +14,7 @@ pub mod attention;
 pub mod backup;
 pub mod calendar_link;
 pub mod brain;
+pub mod brain_draft;
 pub mod brain_keeping;
 pub mod brain_mcp;
 pub mod brain_tools;

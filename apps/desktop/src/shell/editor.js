@@ -86,7 +86,7 @@ function agentForm(spec,edit,schedule) {
     ${!lead?look+field('name','Name',spec.name,'required maxlength="64" autofocus'):''}
     ${field('title','Title',spec.title,'maxlength="90"')}
     ${area('purpose','Job',spec.purpose,'maxlength="1800" required rows="3"')}
-    <div class="field-row">${select('location','Runs on',['Local'],'Local')}${select('model','Model',s.session.capabilities.models,spec.model||s.ws.workspace.model)}</div>
+    <div class="field-row">${select('model','Model',s.session.capabilities.models,spec.model||s.ws.member.ownModel||s.ws.workspace.model)}</div>
     <div class="field-row">${select('effort','Thinking',efforts,spec.effort||s.ws.workspace.effort)}${select('permission','Permission',permissions,spec.permission)}</div>
     ${!lead&&canShare?select('scope','Who can use it',[['private','Just me'],['workspace','Workspace']],spec.scope):''}
     ${select('reports','Reports to',[['','No manager'],...s.ws.members.map(m=>[m.address,m.name])],spec.reports)}

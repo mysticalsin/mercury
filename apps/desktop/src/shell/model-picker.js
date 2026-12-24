@@ -14,7 +14,7 @@ const display=name=>{
   const at=name.indexOf(' · ')
   return at<0?name:name.slice(at+3)+' · '+name.slice(0,at)
 }
-function describe(label){
+export function describe(label){
   if(label===BUILT_IN)return 'No AI model. Searches your notes and runs commands that start with /.'
   const provider=label.split(' · ')[0], offer=offers()[label]
   const where={
@@ -49,7 +49,7 @@ on('model',key=>{
     <label class="search-field">${icon('Search',14)}<input autofocus placeholder="Search models" aria-label="Search models" type="search" aria-controls="model-choices"></label>
     <div class="models" id="model-choices" role="group" aria-label="Configured models"></div>
     <span role="status" class="sr"></span>
-    ${runsTheCompany()?`<div class="models-foot">${button('Models and keys','go','settings/plans','quiet')}</div>`:
+    ${runsTheCompany()?`<div class="models-foot">${button('Add a model','go','settings/plans','quiet')}</div>`:
       '<p class="dialog-hint">The owner of the server chooses which models there are.</p>'}
     ${footer('Save','Cancel','disabled')}`,{
       width:386,cls:'model-picker',showClose:false,

@@ -243,13 +243,10 @@ it("keeps the owner's page and the models from everybody else", async () => {
   expect(listed()).not.toContain("Models and keys");
 
   // No control that would lead to the page they do not have, and a word on who chooses.
-  await go("settings/billing");
-  expect(within(main()).queryByRole("button", { name: "Open" })).toBeNull();
-  expect(sectionText()).toContain("The owner of the server chooses them.");
   const { fire } = await import("../shell/ui.js" as string);
   fire("model", "agent|mercury");
   await shown();
-  expect(within(modal()).queryByRole("button", { name: "Models and keys" })).toBeNull();
+  expect(within(modal()).queryByRole("button", { name: "Add a model" })).toBeNull();
   expect(modal()).toHaveTextContent("The owner of the server chooses which models there are.");
   const { dismiss } = await import("../shell/ui.js" as string);
   dismiss();
@@ -271,7 +268,7 @@ it("says where things are on a server, not on this computer", async () => {
   await go("settings/devices");
   expect(sectionText()).not.toContain("starts, stays awake and updates");
   await go("settings/run");
-  expect(sectionText()).toContain("New agents run on the server.");
+  expect(sectionText()).toContain("On this server");
   expect(sectionText()).not.toContain("this computer");
 });
 

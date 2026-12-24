@@ -154,7 +154,7 @@ it("runs setup again from Settings and only adds what was chosen", async () => {
 
 it("finds settings by plain words and opens the first match with Enter", async () => {
   location.hash = "#agents";
-  for (const [term, label] of [["dark", "Look"], ["language", "Language"]]) {
+  for (const [term, label] of [["dark", "Look"], ["zoom", "Text size"]]) {
     const { box, rows } = await palette(term);
     expect(rows()[0]).toHaveTextContent(label);
     expect(rows()[0]).toHaveTextContent("Appearance");

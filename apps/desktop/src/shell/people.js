@@ -1,3 +1,4 @@
+import {serverRow} from './server-line.js'
 import {ValidationError} from './validation.js'
 import {s,action,all,get,afterDraw,switchWorkspace} from './state.js'
 import {icon} from './icons.js'
@@ -25,13 +26,13 @@ export function workspaceSettings(){
     setting('Logo','',`<div class="flex">${logo?`<img class="logo" src="${h(logo)}" alt="">`:''}
     ${admin?open('Choose logo','logo')+(logo?ib('X','Remove logo','setting','workspace|logo|'):''):''}</div>`)+
     setting('Name','',admin?`<input value="${h(w.name)}" aria-label="Workspace name" data-focus="workspace-name" data-rename maxlength="80" required>`:ownersOnly(w.name))+
-    setting('Company website',w.workspace.website||'No website yet',admin?open('Edit','site-url'):ownersOnly(''))+
-    setting('Plan','No paid plan is connected.',open('Billing','go','settings/billing',true)))+
+    setting('Company website',w.workspace.website||'No website yet',admin?open('Edit','site-url'):ownersOnly('')))+
     block('Teams',groups.length?groups.map(g=>setting(g.name,teamNames(g),admin?open('Manage','group',g.id):'')).join(''):
       setting('No teams yet','Organize people into groups without changing access.'),'',admin?open('New team','group'):'')+
-    block('People',w.members.map(person).join(''),'',admin?button(icon('UserPlus',14)+' Invite','invite','','btn'):'')+
+    block('People',w.members.map(person).join(''),'',admin&&onServer()?button(icon('UserPlus',14)+' Invite','invite','','btn'):'')+
+    (onServer()?'':block('',serverRow('Invite and join')))+
     (w.invitations.length?block('Invitations',w.invitations.map(i=>setting(i.address,invited(i),
-      w.role==='owner'||i.role==='member'?`<div class="flex">${onServer()?open('New link','new-link',i.address):''}${i.expired?open('Renew','renew-invite',i.address):open('Change','invite',i.address)}${open('Cancel','revoke',i.address)}</div>`:'')).join('')):'')+
+      w.role==='owner'||i.role==='member'?`<div class="flex">${!onServer()?'':open('New link','new-link',i.address)+(i.expired?open('Renew','renew-invite',i.address):open('Change','invite',i.address))}${open('Cancel','revoke',i.address)}</div>`:'')).join('')):'')+
     tryServerSetting()+
     block('Danger zone',setting('Delete workspace','Permanently remove agents, chats, files, schedules and Brain records.',
       w.role==='owner'?button('Delete workspace…','delete-workspace','','quiet danger'):muted('Owner only')))

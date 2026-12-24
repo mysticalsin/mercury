@@ -292,7 +292,7 @@ another app.
 
 ## Working with others
 
-- **Invitations** are open for seven days. Join, decline, or choose "Not now" to be asked again at the next start.
+- **Invitations** need a Mercury that runs on a server. On one, they are open for seven days. Join, decline, or choose "Not now" to be asked again at the next start.
   An invitation shows only when you are signed in with the address it was sent to.
 - **Touch ID:** before deleting a workspace or your account, exporting everything, changing roles, removing people,
   restoring a backup, making or changing a key for another program, signing in again to a connected account, and

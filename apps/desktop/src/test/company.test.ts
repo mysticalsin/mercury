@@ -56,6 +56,7 @@ async function manage(name: string, item: string) {
 
 beforeAll(async () => {
   Object.assign(session, {
+    server: { name: "Fern", owner: true },
     invitations: [{ id: "third", name: "Field", inviter: "ana", role: "member", expires: Date.now() + 3 * day, expired: false }],
   });
   await open("main");
@@ -146,6 +147,10 @@ it("shows what a person shares before removing them, and who takes it over", asy
 });
 
 it("asks for Touch ID when the server wants a proof, and changes nothing without it", async () => {
+  // From here on it is the person's own Mac, where macOS asks. A server asks for the password.
+  const { refresh } = await import("../shell/state.js" as string);
+  Object.assign(session, { server: null });
+  await refresh(true);
   await go("settings/workspace");
   asks = ["w/studio/action/people.role"];
   answers.confirm = false;

@@ -15,7 +15,6 @@ const words={
   'Look':'theme dark light mode night graphite harbor umber dusk',
   'Accent':'color colour highlight',
   'Text size':'font bigger smaller zoom',
-  'Language':'english french translation locale',
   'Time zone':'timezone clock',
   'Only models on this computer':'on-device private offline cloud',
   'What your AI tools can read':'assistants claude cursor mcp'

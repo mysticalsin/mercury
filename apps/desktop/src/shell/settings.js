@@ -21,7 +21,7 @@ import {can} from '../native.ts'
 import './help.js'
 import {workspaceSettings} from './people.js'
 import {plans} from './providers.js'
-import {connected,connections,billing} from './connections.js'
+import {connected,connections} from './connections.js'
 
 import {browserData} from './reader.js'
 import {cookieSites} from './agent-browser.js'
@@ -41,7 +41,7 @@ const onAServer={
   mercury:'Your chief of staff.',
   plans:'What your agents think with. Keys and models.'
 }
-const settingIcons={profile:'UserRound',appearance:'Palette',notifications:'Bell',devices:'Monitor',privacy:'Shield',mercury:'Mic',hover:'SlidersHorizontal',notch:'Monitor',plans:'Sparkles',run:'SlidersHorizontal',connected:'Plug',dock:'Laptop',workspace:'Building2',billing:'CreditCard',connections:'Plug',about:'CircleHelp',server:'Server'}
+const settingIcons={profile:'UserRound',appearance:'Palette',notifications:'Bell',devices:'Monitor',privacy:'Shield',mercury:'Mic',hover:'SlidersHorizontal',notch:'Monitor',plans:'Sparkles',run:'SlidersHorizontal',connected:'Plug',dock:'Laptop',workspace:'Building2',connections:'Plug',about:'CircleHelp',server:'Server'}
 const description={
   profile:'Your details on this computer.',
   appearance:'How Mercury looks to you.',
@@ -56,19 +56,18 @@ const description={
   connected:'Other companies’ agents and your own AI apps. They only read and post where you add them.',
   dock:'Your agents along the edge of the screen, one click away, with a floating chat.',
   workspace:'Manage this workspace, teams and people.',
-  billing:'Plans, usage, credits and invoices.',
   connections:'The apps your agents work in, and the AI tools that read your Brain.',
   about:'What Mercury is made of.',
   server:'Who has an account here. Only you see this page.'
 }
 const hints={
-  profile:'name timezone account photo title sign out tokens streak active days keyboard shortcuts', appearance:'look graphite harbor umber dusk light colour accent text icon language size',
+  profile:'name timezone account photo title sign out tokens streak active days keyboard shortcuts', appearance:'look graphite harbor umber dusk light colour accent text icon size',
   notifications:'sounds quiet pause banner count', devices:'permissions storage tidy folders accessibility microphone screen recording startup update',
   privacy:'cookies analytics export backup restore browser delete account touch id password identity', notch:'width height cards feedback', mercury:'voice chief',
   hover:'computer control mac click type open apps volume automation permissions',
   plans:'api key claude codex opencode ollama google grok', run:'concurrency thinking effort chat enter steps links schedules calendar models',
   dock:'edge pins strip reply above', connected:'outside access code AI', workspace:'invite roles team people member admin delete logo',
-  billing:'invoice plan payments',connections:'mcp custom server import tools brain apps connect sign in key program directory',
+  connections:'mcp custom server import tools brain apps connect sign in key program directory',
   about:'licences licenses open source third party components notices version',
   server:'people accounts switch off sign out new link lost password'
 }
@@ -92,12 +91,9 @@ function appearance(){
       setting('App icon','In the local app while it runs.',`<div class="swatches">${icons}</div>`,'app-icon-row')+
       setting('Agent colours','Each agent in its own colour, or tinted to the Look.',choicesPref('tinted','Agent colours',[[false,'Their own'],[true,'Tinted']]))+
       setting('Text size','Text and spacing across the app.',choicesPref('scale','Text size',[[90,'Smaller'],[100,'Default'],[110,'Larger'],[125,'Largest']]))+
-      setting('Language','Menus, buttons and what Mercury writes to you.',button('Automatic · English '+icon('ChevronDown',12),'language','','btn'),'last')+
       (can('glass')?setting('Translucent window','Lets the desktop show faintly behind the top bar, rail, lists and foot bar. Always solid in the Light look and with Reduce Transparency.',toggle('glass','Translucent window')):'')+
       '<div class="type-sample">This is how text looks at this size. 0123456789</div>','','','colours')
 }
-on('language',(_,el)=>menu(el,row('Check','Automatic · English','language-info'),{align:'end'}))
-on('language-info',()=>toast('English is the only installed interface language.'))
 function profile(){
   const p=s.ws.personal
   const name=p.name
@@ -151,11 +147,9 @@ function runDefaults(){
   const w=s.ws.workspace, admin=s.ws.admin
   return block('Every new agent',
     setting('Thinks with','New agents start with this model. Change it for an individual agent in its own settings, or choose one just for a chat.',admin?selectPref('model','Thinks with',s.session.capabilities.models,'workspace'):ownersOnly(w.model))+
-    setting('Works',onServer()?'New agents run on the server.':'New agents run on this computer. Cloud computers are not available.',muted(onServer()?'Server':'Local'))+
     setting('Effort','Auto uses the default limit. High considers more passages and allows longer local model replies.',admin?choicesPref('effort','Effort',['Auto','Low','Medium','High'],'workspace'):ownersOnly(w.effort)),
     'agents you have keep theirs')+
-    block('How many at once',setting('In Mercury’s cloud','Agents cannot run in a cloud yet.',muted('Disconnected'))+
-      setting(onServer()?'On this server':'On this computer',onServer()?'Three tasks per person across the workspaces on this server.':'Three local tasks per person across the workspaces on this computer.',muted('3'))+
+    block('How many at once',setting(onServer()?'On this server':'On this computer',onServer()?'Three tasks per person across the workspaces on this server.':'Three local tasks per person across the workspaces on this computer.',muted('3'))+
       (w.parallel<3?setting('Earlier workspace limit','This workspace uses at most '+w.parallel+' of those slots.',
         admin?button('Restore default','pref','workspace|parallel|3','btn'):ownersOnly(w.parallel)):''),
       '','','','Chats, schedules and work cards share these slots. Each local chat answers one message at a time. The oldest ready task starts when a slot opens.')+
@@ -212,7 +206,7 @@ on('licences',async()=>{
   dialog('Licences',`<pre class="licences" tabindex="0">${h(await reply.text())}</pre>
     <footer class="form-end">${button('Close','dismiss','','quiet')}</footer>`,{form:false,width:680,showClose:false})
 })
-const pages={profile,appearance,notifications:notificationSettings,privacy,run:runDefaults,devices,mercury,hover:hoverSettings,notch:notchSettings,dock:dockSettings,workspace:workspaceSettings,plans,connected,connections,billing,about,server:serverPeople}
+const pages={profile,appearance,notifications:notificationSettings,privacy,run:runDefaults,devices,mercury,hover:hoverSettings,notch:notchSettings,dock:dockSettings,workspace:workspaceSettings,plans,connected,connections,about,server:serverPeople}
 registerSettings(pages)
 export function settingsPage(){
   const shown=Object.values(shownSettings())

@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use crew_core::outside::{Card, Message, ask, load_card};
+use crew_core::outside::{Access, Card, Message, ask, load_card};
 use crew_core::{Config, Result};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -68,7 +68,7 @@ async fn a_card_is_read_without_credentials_and_kept_to_one_origin() {
     denied(403, load_card(&config, &card("https://example.invalid/card.json")).await);
     denied(403, load_card(&Config::default(), &card(&format!("{base}/card.json"))).await);
     let refused = [
-        (json!({"name": "A", "url": "BASE/a", "security": [{"key": []}]}), "This agent requires sign-in. Credential storage is unavailable."),
+        (json!({"name": "A", "url": "BASE/a", "security": [{"key": []}]}), "This agent asks for a key. Choose how to sign in and paste it."),
         (json!({"name": "A"}), "Missing agent endpoint."),
         (json!({"name": " ", "url": "BASE/a"}), "Missing agent name."),
         (json!({"name": "A", "url": "BASE/a", "preferredTransport": "GRPC"}), "Only JSON-RPC Agent Cards are supported."),
@@ -100,7 +100,7 @@ async fn a_message_needs_a_direct_text_reply_to_the_same_request() {
     let message: Message = serde_json::from_value(json!({"prompt": "Hello"})).unwrap();
     for (body, expected) in answers {
         let (config, base, seen) = agent(vec![(200, body)]).await;
-        let result = ask(&config, &format!("{base}/a2a"), &message, || Ok(())).await.map_err(|e| e.message);
+        let result = ask(&config, &format!("{base}/a2a"), &message, &Access::default(), || Ok(())).await.map_err(|e| e.message);
         assert_eq!(result.as_deref().map_err(String::as_str), expected);
         let request = seen.lock().unwrap()[0].clone();
         assert!(request.contains(r#""parts":[{"kind":"text","text":"Hello"}]"#), "{request}");

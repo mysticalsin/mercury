@@ -15,7 +15,7 @@ use crate::computer;
 use crate::error::{Result, require, valid};
 use crate::fields::Text;
 use crate::store::{Config, Ctx, exists, now};
-use crate::{agents, room_tasks, workspaces};
+use crate::{agents, outside, room_tasks, workspaces};
 
 /// Invalid as a host address or invitation. Retained work keeps an author without an email, and a
 /// new person with the same address gains no rights to it.
@@ -350,6 +350,7 @@ pub fn remove(db: &Connection, config: &Arc<Config>, actor: &str, p: &Confirmati
     for space in current["spaces"].as_array().into_iter().flatten() {
         let wid = space["id"].as_str().unwrap_or("");
         if space["action"] == "delete" {
+            outside::forget_all(db, "workspace", wid)?;
             db.execute("DELETE FROM workspaces WHERE id=?", [wid])?;
             continue;
         }
@@ -357,6 +358,7 @@ pub fn remove(db: &Connection, config: &Arc<Config>, actor: &str, p: &Confirmati
         pass_rooms(&Ctx::new(db, wid, actor, config)?, &owner)?;
         workspaces::remove_member(&Ctx::new(db, wid, &owner, config)?, actor)?;
     }
+    outside::forget_all(db, "owner", actor)?;
     for sql in [
         "UPDATE workspaces SET revision=revision+1 WHERE id IN \
          (SELECT workspace FROM invitations WHERE address=?1 OR inviter=?1)",

@@ -137,6 +137,13 @@ async function change(update: () => void) {
   await waitFor(() => expect(s.ws.revision).toBe(workspace.revision));
 }
 
+/** What a connected company will say: this Mercury runs on a server. */
+async function onServer(yes: boolean) {
+  session.server = yes ? { name: "Fern", owner: true } : null;
+  const { refresh } = await import("../shell/state.js" as string);
+  await refresh(true);
+}
+
 /** Waits until the switch or button shows the new value, so the next press cannot use a stale one. */
 const pressed = (name: string, value = "true") =>
   waitFor(() => expect(within(main()).getByRole("button", { name })).toHaveAttribute("aria-pressed", value));
@@ -198,7 +205,7 @@ it("opens help, hiring, settings and agents from the keyboard, with Command or C
   await go("settings/appearance");
   key({ key: "/", metaKey: true });
   await waitFor(() => expect(modal()).toHaveTextContent("Keyboard shortcuts"));
-  press("Close", modal());
+  fireEvent.click(inDialog().getAllByRole("button", { name: "Close" }).at(-1)!);
   await waitFor(() => expect(modal().open).toBe(false));
   key({ key: "n", ctrlKey: true });
   await waitFor(() => expect(modal().open).toBe(true));
@@ -267,9 +274,6 @@ it("applies each Look, accent, app icon, agent colour and text size at once, and
     expect(html.style.getPropertyValue("--scale")).toBe(scale);
   }
   expect(main()).toHaveTextContent("This is how text looks at this size.");
-  press(/Automatic · English/);
-  await waitFor(() => expect(document.querySelector("#popover")).not.toBeNull());
-  expect(q("#popover")).toHaveTextContent("Automatic · English");
 });
 
 it("searches settings by control name with slash and Enter, and lands on the control", async () => {
@@ -577,6 +581,14 @@ it("lists people and invitations, changes roles and removes, and lets an admin i
     workspace.invitations = [{ address: "bo@example.com", role: "member" }];
   });
   await go("settings/workspace");
+  // Without a server nobody can be invited: one line says so, and an old invitation can only be cancelled.
+  expect(row("Invite and join")).toHaveTextContent("For this Mercury has to run on a server.");
+  expect(within(main()).queryByRole("button", { name: /Invite|Change/ })).toBeNull();
+  press("How", row("Invite and join"));
+  await waitFor(() => expect(modal()).toHaveTextContent("It is being built."));
+  fireEvent.click(inDialog().getAllByRole("button", { name: "Close" }).at(-1)!);
+  await onServer(true);
+  await go("settings/workspace");
   expect(row("bo@example.com")).toHaveTextContent("Invited · member");
   press("Invite", main());
   await shown();
@@ -603,6 +615,8 @@ it("lists people and invitations, changes roles and removes, and lets an admin i
   press("Invite", main());
   await shown();
   expect(all("#dialog select[name=role] option").map((el) => el.textContent)).toEqual(["Member"]);
+  fireEvent.click(inDialog().getAllByRole("button", { name: "Close" }).at(-1)!);
+  await onServer(false);
 });
 
 it("creates, renames and removes teams, and follows the roster while the editor is open", async () => {
@@ -644,6 +658,7 @@ it("switches workspaces from the upper left and accepts an invitation", async ()
   await go("settings/profile");
   session.workspaces = [...start.session.workspaces, { id: "other", name: "Harbor", role: "member", revision: 1 }];
   session.invitations = [{ id: "third", name: "Field", inviter: "ana", role: "member" }];
+  await onServer(true);
   fireEvent.click(q("[data-cmd=switcher]"));
   await waitFor(() => expect(q("#popover")).toHaveTextContent("Harbor"));
   const menu = within(q("#popover"));
@@ -666,6 +681,7 @@ it("switches workspaces from the upper left and accepts an invitation", async ()
   await waitFor(() => expect(posted("invitations/third")).toEqual([{ accept: false }, { accept: true }]));
   session.workspaces = start.session.workspaces;
   session.invitations = [];
+  await onServer(false);
 });
 
 it("measures storage again and says there is nothing to clear", async () => {

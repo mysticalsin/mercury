@@ -24,7 +24,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{Body, CrewState, Reply, computer};
+use super::{Body, CrewState, Refusal, Reply, computer};
 use crate::door::Visit;
 
 pub fn routes() -> Router<CrewState> {
@@ -49,6 +49,7 @@ pub fn routes() -> Router<CrewState> {
         .route("/api/w/{wid}/storage", get(storage_usage))
         .route("/api/w/{wid}/export", get(export_workspace))
         .route("/api/w/{wid}/outside", post(add_outside))
+        .route("/api/w/{wid}/outside-look", post(look_outside))
         .route("/api/w/{wid}/outside/{key}", post(ask_outside))
 }
 
@@ -416,22 +417,82 @@ async fn export_workspace(State(state): State<CrewState>, Path(wid): Path<String
         let records: Vec<_> = mine
             .iter()
             .zip(present(ctx, &mine)?)
-            .map(|(entry, shown)| if entry.kind == "job" { shown } else { public(entry.view()) })
+            .map(|(entry, shown)| {
+                let mut record = if entry.kind == "job" { shown } else { public(entry.view()) };
+                outside::hide_key(&mut record);
+                record
+            })
             .collect();
         Ok(Json(json!({"workspace": ctx.name, "personal": settings::personal(ctx)?, "records": records})))
     };
     state.view(wid, export).await
 }
 
+/// What the server at an address says about itself, read after the person said yes to asking it.
+async fn look_outside(State(state): State<CrewState>, Path(wid): Path<String>, Body(p): Body<Card>) -> Reply {
+    state.view(wid, |_| Ok(())).await?;
+    let about = read_card(&state, &p).await?;
+    Ok(Json(json!({
+        "name": about.name, "description": about.description, "endpoint": about.endpoint, "wants": about.wants,
+    })))
+}
+
+/// Reads what a server says about itself. The record gets one row when the request leaves and one
+/// for how the read ended, and none when a check stopped it here.
+async fn read_card(state: &CrewState, p: &Card) -> std::result::Result<outside::About, Refusal> {
+    let url = json!(&*p.url);
+    let act = Act { kind: "web read", destination: &p.url, arguments: Some(&url), ..Act::default() };
+    let decision = if p.allow { "allowed by you" } else { "allowed when Mercury started" };
+    let note = |outcome| state.store.write(|db| actions::append(db, &state.actor, &Act { decision, outcome, ..act }));
+    let mut left = false;
+    let about = outside::look(&state.store.config, p, || {
+        note("started")?;
+        left = true;
+        Ok(())
+    })
+    .await;
+    if left && let Err(error) = note(if about.is_ok() { "done" } else { "failed" }) {
+        tracing::warn!("how a description was read was not recorded: {error}");
+    }
+    Ok(about?)
+}
+
 async fn add_outside(State(state): State<CrewState>, Path(wid): Path<String>, Body(p): Body<Card>) -> Reply {
-    state.view(wid.clone(), |_| Ok(())).await?;
-    let card = outside::load_card(&state.store.config, &p).await?;
+    let folder = state.view(wid.clone(), |ctx| Ok(data_folder(ctx))).await?;
+    let mut card = outside::entry(read_card(&state, &p).await?, &p)?;
+    let mut sealed = None;
+    if card.get("method").is_some() {
+        let (field, key) = outside::seal(&folder, &p.key, card["endpoint"].as_str().unwrap_or(""))?;
+        card["keyField"] = field.as_str().into();
+        card["key"] = key.as_str().into();
+        sealed = Some((field, key));
+    }
     let connect = move |ctx: &Ctx| {
         let known = ctx.all("outside")?.iter().any(|agent| agent.text("url") == &*p.url);
         valid(!known, "Already connected.")?;
-        Ok(Json(ctx.create("outside", card, "private")?.view()))
+        // The yes is recorded in the same write that makes it count.
+        let endpoint = card["endpoint"].as_str().unwrap_or("").to_string();
+        let name = card["name"].as_str().unwrap_or("").to_string();
+        let act = Act { kind: "setting", agent: &name, destination: &endpoint, ..Act::default() };
+        let act = Act { decision: "allowed by you", outcome: "may be sent messages", ..act };
+        actions::append(ctx.db, &ctx.actor, &act)?;
+        let mut view = ctx.create("outside", card, "private")?.view();
+        outside::hide_key(&mut view);
+        Ok(Json(view))
     };
-    state.edit(wid, connect).await
+    let added = state.edit(wid, connect).await;
+    if added.is_err()
+        && let Some((field, key)) = sealed
+    {
+        outside::forget(&field, &key);
+    }
+    added
+}
+
+/// Where the database is, which is where a sealed key belongs to.
+fn data_folder(ctx: &Ctx) -> std::path::PathBuf {
+    let database = std::path::Path::new(ctx.db.path().unwrap_or_default());
+    database.parent().map(std::path::Path::to_path_buf).unwrap_or_default()
 }
 
 async fn ask_outside(
@@ -440,14 +501,16 @@ async fn ask_outside(
     Body(p): Body<Message>,
 ) -> Reply {
     let id = key.clone();
-    let agent = state.view(wid.clone(), move |ctx| ctx.own(&id, "outside")).await?;
+    let (agent, folder) =
+        state.view(wid.clone(), move |ctx| Ok((ctx.own(&id, "outside")?, data_folder(ctx)))).await?;
+    let access = outside::access(&folder, &agent.view())?;
     let (store, actor) = (state.store.clone(), state.actor.clone());
     let (endpoint, name) = (agent.text("endpoint").to_string(), agent.text("name").to_string());
     let words = json!(&*p.prompt);
     let act = Act { kind: "send", agent: &name, destination: &endpoint, ..Act::default() };
     let note = |act: Act| store.write(|db| actions::append(db, &actor, &act));
     let mut left = false;
-    let result = outside::ask(&state.store.config, &endpoint, &p, || {
+    let result = outside::ask(&state.store.config, &endpoint, &p, &access, || {
         note(Act { arguments: Some(&words), decision: "asked by you", outcome: "started", ..act })?;
         left = true;
         Ok(())

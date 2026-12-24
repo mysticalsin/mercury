@@ -10,7 +10,7 @@ use crate::fields::{Edit, Line, List, Text, Whole, parse};
 use crate::module::{Action, Module};
 use crate::settings::{self, Group};
 use crate::store::Ctx;
-use crate::{agents, catalog, sites};
+use crate::{agents, catalog, model_status, sites};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default, rename_all = "camelCase")]
@@ -97,6 +97,8 @@ fn finish(ctx: &Ctx, p: Start) -> Result<Value> {
     if !site.is_empty() || !p.apps.0.is_empty() || !hired.is_empty() {
         ctx.create("welcome", json!({"site": site, "apps": p.apps, "agents": hired}), "private")?;
     }
+    // A model picked here is also what later hires think with.
+    model_status::settle(ctx, &p.model)?;
     settings::update(ctx, Group::Personal, one("setup", true), Some(one("setup", false)))?;
     Ok(json!({"agents": hired, "site": site}))
 }

@@ -1,6 +1,7 @@
 import {liveReply,replying} from './live.js'
 import {invoiceCard,invoiceReference,invoiceCanRetry} from './invoices.js'
 import {stopCard,ring,limitLines,usedUpNote} from './model-card.js'
+import {connectButton,modelOffer} from './model-offer.js'
 import {roomLink} from './room-review.js'
 import {assign,roomTaskCard} from './room-tasks.js'
 import {taskCard} from './todos.js'
@@ -257,6 +258,7 @@ function runCard(j,kind) {
     ${waitingToGo(j)}${commandCards(j)}
     ${j.status==='waiting'?(asleep(j)?sleepCard(j):requestCard(j)):''}
     ${j.blocked?stopCard(j):response}
+    ${failed&&!j.blocked&&mine(j)?connectButton():''}
     ${outcomeLines(j)}
     ${invoiceCard(j,compact)}${invoiceReference(j)}
     ${deferred(j)?button('Restore draft','restore-decision',j.id+'|'+j.version,'btn'):''}
@@ -295,7 +297,7 @@ export function messages(thread,kind='main',since=0) {
   const source=kind==='page'&&get(thread.fork?.[0])
   const first=source?`<div class="page-origin"><small>From your original request</small><p>${h(source.prompt)}</p>${button('Open original chat','job',source.id,'link')}</div>`:''
   return `<div class="transcript" role="log" aria-label="${h(target.name)} conversation" data-scroll="${kind}-${thread.id}" data-bottom>
-    <div class="history">${kind==='page'?first:partial?(history?'':`<div class="bubble">${h(kind==='side'?'What would you like to explore?':greeting(target))}</div>`):intro(target,thread)}${history}${!partial&&thread.type==='main'?(target.lead?firstCard()+suggestion(true):setupCard(target)):''}</div>
+    <div class="history">${kind==='page'?first:partial?(history?'':`<div class="bubble">${h(kind==='side'?'What would you like to explore?':greeting(target))}</div>`):intro(target,thread)}${history}${!history&&thread.type!=='page'?connectButton():''}${!partial&&thread.type==='main'?(target.lead?firstCard()+modelOffer()+suggestion(true):setupCard(target)):''}</div>
   </div>`
 }
 function commands(thread) {

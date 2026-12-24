@@ -129,6 +129,9 @@ const MEMBER: Fields = &[
     ("fileView", One(&["Grid", "List"]), S("Grid")),
     // The model last picked for a chat. A new chat starts with it.
     ("lastModel", Text(0, 200), S("")),
+    // The answer to the offer of a first model, and the model a member's new agents think with.
+    ("modelOffer", One(&["", "yes", "no"]), S("")),
+    ("ownModel", Text(0, 240), S("")),
     ("workingFiles", Flag, B(false)),
     ("collapsed", Flag, B(false)),
     ("read", Other(marks), J(|| json!({}))),

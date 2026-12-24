@@ -242,7 +242,7 @@ fn lessons(ctx: &Ctx, agent: &Entry, room: &Entry) -> Result<Vec<Entry>> {
     Ok(found.split_off(found.len().saturating_sub(8)))
 }
 
-fn cite(item: &Entry) -> Value {
+pub(crate) fn cite(item: &Entry) -> Value {
     serde_json::json!({"id": item.id, "version": item.version, "title": item.text("title"),
         "source": item.text("source")})
 }

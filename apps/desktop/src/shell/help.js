@@ -1,6 +1,7 @@
-// What is new and how to use Mercury, both shipped inside the app.
+// What is new, how to use Mercury and what a server is for, all shipped inside the app.
 import guide from '../../../../docs/user.md?raw'
 import news from '../../../../docs/whats-new.md?raw'
+import hosting from '../../../../docs/hosting/README.md?raw'
 import {prose} from './conversation.js'
 import {on,dialog,button} from './ui.js'
 
@@ -8,3 +9,4 @@ const show=(title,text)=>dialog(title,`<div class="help-text" data-scroll="help"
   <footer class="form-end">${button('Close','dismiss','','quiet')}</footer>`,{form:false,width:620})
 on('whats-new',()=>show('What’s new',news))
 on('guide',()=>show('Using Mercury',guide))
+on('hosting',()=>show('Mercury on a server',hosting))

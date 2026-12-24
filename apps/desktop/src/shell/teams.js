@@ -92,7 +92,6 @@ function permissionStep(team,state){
 function locationStep(team,state){
   const plans=team.schedules.filter(k=>state.choices[team.agents.findIndex(a=>a.name===k.role)]!=='skip')
   return `<div class="line">${icon('Laptop')}<b class="fill">This computer</b>${icon('Check')}</div>
-    <small>Cloud computers and hosted execution require a connected provider.</small>
     ${s.ws.admin?select('scope','Agent visibility',[['private','Just me'],['workspace','Workspace']],state.shared?'workspace':'private'):''}
     <small>Shared agents can join a room with other people. Only the people you add to the room see its conversation.</small>
     ${plans.length?`<h3>Schedules</h3>

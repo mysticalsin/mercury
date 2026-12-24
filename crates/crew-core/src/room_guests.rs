@@ -2,6 +2,7 @@
 //! said before it joined, and nothing it was not addressed in, ever reaches it. Each message leaves
 //! this computer, so it waits for the owner's yes on a card and is written into the record.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use regex::Regex;
@@ -105,6 +106,8 @@ fn send(store: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     let agent = guest(ctx, job)?;
     let prompt = job.get("proposal")["text"].as_str().unwrap_or("").to_string();
     message(&prompt)?;
+    // Its sign-in, for a server that asks for one.
+    let access = outside::access(store.path().parent().unwrap_or_else(|| Path::new("")), &agent.view())?;
     let (store, actor, config) = (store.clone(), ctx.actor.clone(), ctx.config.clone());
     let (endpoint, name) = (agent.text("endpoint").to_string(), agent.text("name").to_string());
     step(job, &format!("Sending to {name}"), "Outside agent");
@@ -115,7 +118,7 @@ fn send(store: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
         let note = |act: Act| store.write(|db| actions::append(db, &actor, &act));
         let mut left = false;
         let question = outside::Message { prompt: crate::fields::Text::new(&prompt) };
-        let result = outside::ask(&config, &endpoint, &question, || {
+        let result = outside::ask(&config, &endpoint, &question, &access, || {
             note(Act { arguments: Some(&words), decision: "approved by you", outcome: "started", ..act })?;
             left = true;
             Ok(())
