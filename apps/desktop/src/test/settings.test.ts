@@ -927,6 +927,15 @@ it("counts waiting work on the notch, dismisses a decision and keeps a failure l
   expect(q(".notch-trigger")).not.toHaveTextContent("Fine");
 });
 
+it("says on the notch that work waits for this Mac, not the stored status", async () => {
+  await change(() => {
+    Object.assign(workspace.personal, { notch: true, live: true });
+    workspace.inbox = { ids: [], version: 1, expires: 0, learned: false };
+    entries().push({ ...question("held", "", "held"), status: "queued", steps: [], ended: 0 });
+  });
+  await waitFor(() => expect(q(".notch-line")).toHaveTextContent("Waiting for this Mac"));
+});
+
 it("opens a chat from the dock and returns the focus to its face when it closes", async () => {
   await change(() => Object.assign(workspace.personal, { dock: true }));
   await go("settings/dock");

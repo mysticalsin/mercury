@@ -91,6 +91,10 @@ pub(super) fn own_page(headers: &HeaderMap) -> std::result::Result<(), Refusal> 
 fn admit(state: &CrewState, request: &Request, entering: bool) -> std::result::Result<(), Refusal> {
     let headers = request.headers();
     own_page(headers)?;
+    // A calendar app has no token. The secret part of the address is checked by the route.
+    if request.method() == Method::GET && request.uri().path().starts_with("/calendar/") {
+        return Ok(());
+    }
     let known = entering || signed_in(&state.token, state.client.port, headers);
     require(known, 401, "Open Mercury from the app, or from the address it shows when it starts.")?;
     let same_account = text(headers, "x-account-instance").is_none_or(|instance| instance == state.instance);

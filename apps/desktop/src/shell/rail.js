@@ -8,7 +8,8 @@ import {scheduleRow} from './schedule-details.js'
 import {draftRail} from './mail.js'
 import {toolRail} from './local-tools.js'
 import {skillRail} from './skills.js'
-import {s,all,get,mine,needsAction,active,who,agents,current,action,refresh,mainThread,draft,draw,navigate,path} from './state.js'
+import {sleepText} from './sleeping.js'
+import {s,all,get,mine,asleep,needsAction,active,who,agents,current,action,refresh,mainThread,draft,draw,navigate,path} from './state.js'
 import {api} from './api.js'
 import {$,$$,on,h,ib,button,menu,row,dialog,dismiss,field,area,footer,date,disabled,rev,guard,toast,relative,selected,empty,confirmAction,fields,segment} from './ui.js'
 import {icon,face} from './icons.js'
@@ -90,7 +91,9 @@ function rightNow(a){
   if(asks)return 'Waiting for you: '+(asks.question||asks.proposal?.name||asks.prompt)+' · since '+relative(asks.updated)
   const running=open.find(j=>j.status==='running')
   if(running)return running.steps?.at(-1)?.text||'Replying to: '+running.prompt
-  return open.length?'Waiting to start':'Nothing at the moment'
+  const sleeping=open.find(asleep)
+  if(sleeping)return sleepText(sleeping)
+  return open.length?'Waiting for this Mac':'Nothing at the moment'
 }
 function panelBody(target,t,a){
   if(s.panelCheck?.error)return empty('WifiOff','Couldn’t refresh '+s.rail,s.panelCheck.error,button('Retry','retry-panel','','btn'))

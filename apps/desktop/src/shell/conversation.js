@@ -12,6 +12,7 @@ import {requestCard} from './decisions.js'
 import {outcomeLines,heldLine,hasStanding} from './appcall.js'
 import {tray} from './tray.js'
 import {waitingToGo,commandCards} from './computer.js'
+import {sleepCard} from './sleeping.js'
 import {dayKey} from './time.js'
 import {chatLink} from './reader.js'
 import {listen} from '../mercury/audio.ts'
@@ -24,7 +25,7 @@ import {proposalCard,setupCard,roomIntro} from './teams.js'
 import {activeSkill,slug,selectedSkill} from './skills.js'
 import {installOptions,availableRecipients,localCommands} from './composer-options.js'
 import {icon,face} from './icons.js'
-import {s,all,action,get,mine,jobs,draft,draw,deferred,afterDraw,refresh} from './state.js'
+import {s,all,action,get,mine,jobs,draft,draw,deferred,afterDraw,refresh,asleep} from './state.js'
 import {api,upload} from './api.js'
 import {$,$$,on,fire,h,ib,button,menu,row,dialog,dismiss,field,date,clock,disabled,rev,guard,toast} from './ui.js'
 
@@ -211,7 +212,7 @@ function progress(j){
     chat:'Waiting for the previous reply in this chat.',
     room:'Waiting for the room to finish its current work.',
     capacity:'Waiting for a local task to finish.'
-  })[j.queuedFor]||'Queued…'
+  })[j.queuedFor]||'Waiting for this Mac.'
 }
 function runCard(j,kind) {
   const compact=kind!=='main'&&kind!=='page'
@@ -239,7 +240,7 @@ function runCard(j,kind) {
     ${workCards(j)}
     ${browseProgress(j)}
     ${waitingToGo(j)}${commandCards(j)}
-    ${j.status==='waiting'?requestCard(j):''}
+    ${j.status==='waiting'?(asleep(j)?sleepCard(j):requestCard(j)):''}
     ${j.blocked?stopCard(j):response}
     ${outcomeLines(j)}
     ${invoiceCard(j,compact)}${invoiceReference(j)}
@@ -251,7 +252,7 @@ function runCard(j,kind) {
       ${button(icon('ReceiptText',13)+' Receipt','receipt',j.id,'quiet')}
       ${canReply?button('Thread','job-thread',j.id,'quiet'):''}
       ${j.status==='completed' && canReply && !j.todo && !j.inboxReport && !j.roomRequest && !j.roomLink && !j.toolCall && !j.pageTarget && !j.folderTarget && !['remember','email','correct','forget'].includes(j.proposal?.tool)?button('Hand off','handoff',j.id,'quiet'):''}
-      ${j.status==='waiting' && mine(j)?button('Stop','stop',j.id,'quiet'):''}
+      ${j.status==='waiting' && !asleep(j) && mine(j)?button('Stop','stop',j.id,'quiet'):''}
       ${!j.blocked && !deferred(j) && !j.unconfirmed && !j.replacedBy && invoiceCanRetry(j) && ['failed','denied','cancelled'].includes(j.status) && mine(j)?
         (j.toolCall&&get(j.toolCall.id)?.version!==j.toolCall.version?button('Review connections','go','settings/connections','quiet'):
           button(icon('RefreshCw',13)+' Retry','retry-job',j.id,'btn')):''}

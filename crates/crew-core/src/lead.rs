@@ -167,7 +167,12 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
                     ("frequency", 's', "Once, Hourly, Daily, Weekdays or Monthly"), ("time", 's', "HH:MM, 24 hours"),
                     ("days", 'l', "For Weekdays"), ("date", 's', "YYYY-MM-DD for Once"), ("month_day", 'i', ""),
                     ("every_hours", 'i', ""), ("zone", 's', "Only if the person named one"),
-                    ("enabled", 'b', "false pauses"), ("ask", 'b', "Ask before saving")],
+                    ("enabled", 'b', "false pauses"), ("ask", 'b', "Ask before saving"),
+                    ("model", 's', "Only if the person named one"),
+                    ("look_in", 'l', "Look first and run only on news: page addresses, folder or file names, knowledge, notes. Empty turns it off."),
+                    ("full_daily", 'b', "Run at least once a day even without news"),
+                    ("per_day", 'i', "Runs per day, 0 for no limit"),
+                    ("why", 's', "One short reason for the time, agent, model and limit")],
                 &["action", "name"],
             ),
         );
@@ -762,10 +767,14 @@ impl Card<'_> {
         match &old {
             Some(item) => {
                 self.pin(item);
-                const SAVED: [&str; 15] = ["name", "prompt", "zone", "frequency", "at", "onDate", "interval",
-                    "endHour", "days", "monthDay", "enabled", "away", "notify", "skipWeekends", "ask"];
+                const SAVED: [&str; 20] = ["name", "prompt", "zone", "frequency", "at", "onDate", "interval",
+                    "endHour", "days", "monthDay", "enabled", "away", "notify", "skipWeekends", "ask", "model", "look",
+                    "sources", "fullDaily", "perDay"];
+                // A schedule saved before a setting existed has none of it.
                 for key in SAVED {
-                    data[key] = item.get(key).clone();
+                    if !item.get(key).is_null() {
+                        data[key] = item.get(key).clone();
+                    }
                 }
                 data["leadJob"] = item.has("leadJob").into();
                 // Another agent is another audience, which the schedule refuses for itself.
@@ -800,7 +809,18 @@ impl Card<'_> {
             };
             data["days"] = days.iter().map(day).collect::<Result<Vec<_>>>()?.into();
         }
-        for (key, field) in [("month_day", "monthDay"), ("every_hours", "interval")] {
+        if !text(input, "model").is_empty() {
+            data["model"] = text(input, "model").into();
+        }
+        if let Some(names) = list(input, "look_in") {
+            let sources = names.iter().map(|name| source(self.ctx, name)).collect::<Result<Vec<_>>>()?;
+            data["look"] = (!sources.is_empty()).into();
+            data["sources"] = sources.into();
+        }
+        if let Some(value) = flag(input, "full_daily") {
+            data["fullDaily"] = value.into();
+        }
+        for (key, field) in [("month_day", "monthDay"), ("every_hours", "interval"), ("per_day", "perDay")] {
             if let Some(value) = number(input, key) {
                 data[field] = value.into();
             }
@@ -849,13 +869,27 @@ impl Card<'_> {
                 any |= self.differ("Status", state(item), state(&next));
                 let asks = |s: &Entry| asks(s, &agent);
                 any |= self.differ("Asks first", asks(item), asks(&next));
+                any |= self.differ("Model", &model_of(item, &agent), &model_of(&next, &agent));
+                any |= self.differ("Look first", &looks(self.ctx, item), &looks(self.ctx, &next));
+                any |= self.differ("Runs per day", &limit(item), &limit(&next));
                 let touched = old.as_ref().is_some_and(|now| now.version != item.version);
                 valid(any || touched, "The schedule already has these settings.")?;
             }
         }
-        self.line("Agent and model", &format!("{} · {}", agent.text("name"), agent.text("model")));
+        let model = model_of(&next, &agent);
+        self.line("Agent and model", &format!("{} · {model}", agent.text("name")));
         self.line("Asks first", asks(&next, &agent));
-        self.line("Runs by itself", &format!("At most {} a day", daily(&next)));
+        self.line("Look first", &looks(self.ctx, &next));
+        let most = match next.int("perDay") {
+            0 => daily(&next),
+            most => most.min(daily(&next)),
+        };
+        self.line("Runs by itself", &format!("At most {most} a day"));
+        // No price list exists, so only work that asks no model has a known cost.
+        self.line("Cost", if model == jobs::LOCAL { "No model charge" } else { "Not known" });
+        if !text(input, "why").is_empty() {
+            self.line("Why", text(input, "why"));
+        }
         let mut shared = false;
         if let Some(room) = &room {
             shared = !room.strings("members").is_empty();
@@ -986,6 +1020,54 @@ fn fields(room: &Entry) -> Value {
         }
     }
     fields
+}
+
+fn model_of(schedule: &Entry, agent: &Entry) -> String {
+    let own = schedule.text("model");
+    if own.is_empty() { agent.text("model") } else { own }.into()
+}
+
+fn limit(schedule: &Entry) -> String {
+    match schedule.int("perDay") {
+        0 => "No limit".into(),
+        most => most.to_string(),
+    }
+}
+
+/// What a name in `look_in` points at.
+fn source(ctx: &Ctx, name: &str) -> Result<Value> {
+    Ok(match name.to_lowercase().as_str() {
+        "knowledge" => json!({"kind": "knowledge"}),
+        "notes" => json!({"kind": "notes"}),
+        _ if name.contains("://") => json!({"kind": "page", "address": name}),
+        _ => match one(ctx, "folder", name, "folder") {
+            Ok(folder) => json!({"kind": "folder", "id": folder.id}),
+            Err(_) => json!({"kind": "file", "id": one(ctx, "artifact", name, "folder or file")?.id}),
+        },
+    })
+}
+
+/// What a schedule looks at before it runs, in words.
+fn looks(ctx: &Ctx, schedule: &Entry) -> String {
+    if !schedule.has("look") {
+        return "No, every time runs".into();
+    }
+    let name = |id: &Value| {
+        let found = ctx.load(id.as_str().unwrap_or("")).ok().flatten();
+        found.map_or("Unavailable".to_string(), |item| item.text("name").into())
+    };
+    let seen: Vec<String> = schedule
+        .items("sources")
+        .iter()
+        .map(|source| match source["kind"].as_str() {
+            Some("page") => source["address"].as_str().unwrap_or("").into(),
+            Some("folder" | "file") => name(&source["id"]),
+            Some("knowledge") => "Saved knowledge".into(),
+            _ => "Your notes".into(),
+        })
+        .collect();
+    let daily = if schedule.has("fullDaily") { ". One full run a day anyway" } else { "" };
+    format!("At {}{daily}", seen.join(", "))
 }
 
 fn asks(schedule: &Entry, agent: &Entry) -> &'static str {

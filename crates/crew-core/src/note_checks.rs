@@ -1,4 +1,4 @@
-//! Compares account headlines with older notes, a few per viewer and week. The queue stores only
+//! Compares account headlines with older notes, a few per viewer and day. The queue stores only
 //! identities and versions; delivery and confirmation both recompute from current, visible records.
 //! No suggestion is agent knowledge.
 
@@ -15,8 +15,12 @@ use crate::fields::{Id, parse};
 use crate::headlines::{self, Difference, Fact};
 use crate::{Action, Config, Ctx, Entry, Error, Module, Result, require, uid, valid};
 
-pub const WEEK: i64 = 7 * 86_400_000;
+pub const DAY: i64 = 86_400_000;
+const WEEK: i64 = 7 * DAY;
+/// Questions one person gets in a day.
 const LIMIT: usize = 3;
+/// Two questions never come closer together than this.
+const APART: i64 = 2 * 3_600_000;
 
 type Companies = HashMap<String, (String, HashMap<&'static str, Fact>)>;
 
@@ -101,12 +105,16 @@ fn process(db: &Connection, workspace: &str, stamp: i64) -> Result<()> {
         .collect::<rusqlite::Result<_>>()?;
     let managers: Vec<&str> =
         roles.iter().filter(|(_, role)| matches!(role.as_str(), "owner" | "admin")).map(|(a, _)| a.as_str()).collect();
-    // How many each person got this week, and when the first of them arrived.
+    // How many each person got in the last day, and when the first of them arrived.
     let mut counts: HashMap<String, (usize, i64)> = db
         .prepare_cached(
             "SELECT actor,count(*),min(opened) FROM note_checks WHERE workspace=? AND opened>? GROUP BY actor",
         )?
-        .query_map(params![workspace, stamp - WEEK], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+        .query_map(params![workspace, stamp - DAY], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut latest: HashMap<String, i64> = db
+        .prepare_cached("SELECT actor,max(opened) FROM note_checks WHERE workspace=? GROUP BY actor")?
+        .query_map([workspace], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let (mut changed, mut resume) = (false, None::<i64>);
     for note in &facts.memory {
@@ -123,8 +131,9 @@ fn process(db: &Connection, workspace: &str, stamp: i64) -> Result<()> {
                 continue;
             }
             let budget = counts.entry(user.into()).or_insert((0, stamp));
-            if budget.0 >= LIMIT {
-                let deadline = budget.1 + WEEK;
+            let spaced = latest.get(user).map_or(0, |at| at + APART);
+            if budget.0 >= LIMIT || spaced > stamp {
+                let deadline = if budget.0 >= LIMIT { spaced.max(budget.1 + DAY) } else { spaced };
                 resume = Some(resume.map_or(deadline, |known| known.min(deadline)));
                 continue;
             }
@@ -134,6 +143,7 @@ fn process(db: &Connection, workspace: &str, stamp: i64) -> Result<()> {
                 params![uid(), workspace, user, note.id, note.version, account.id, account.version, stamp],
             )?;
             budget.0 += 1;
+            latest.insert(user.into(), stamp);
             changed = true;
         }
     }

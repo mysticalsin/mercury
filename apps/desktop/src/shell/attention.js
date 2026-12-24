@@ -3,11 +3,13 @@ import {taskTicket,hiddenTasks,canClear} from './todos.js'
 import {movable} from './priority.js'
 import {noteTicket} from './note-checks.js'
 import {receivedTicket} from './received.js'
+import {noticeTicket,moreButton,laterRows,refuseRow,advice,urgent,putAside,undoable} from './needs.js'
 import {s,waiting,get,runs,afterDraw,action,refresh,active,deferred} from './state.js'
 import {$,on,h,button,ib,row,empty,menu,dialog,clock,segment,toast,announce} from './ui.js'
 import {face,icon} from './icons.js'
 
 export function ticket(j,stamp) {
+  if(j.kind==='notice')return noticeTicket(j)
   if(j.kind==='roomTask')return roomTaskTicket(j)
   if(j.kind==='todo')return taskTicket(j)
   if(j.kind==='noteCheck')return noteTicket(j)
@@ -21,13 +23,14 @@ export function ticket(j,stamp) {
       ${ib('Ellipsis','Draft options','draft-options',j.id,'',15,'aria-haspopup="menu"')}</div>`
   }
   const review=!!j.schedule&&j.status==='waiting'
-  return button(`${face(get(j.agent),24)}<span class="fill"><strong class="clip">${h(j.agentName)} · ${h(j.wait||j.status)}</strong><span class="clip">${h(j.question&&j.status==='waiting'?j.question:j.prompt)}</span></span>
+  const state={queued:'Waiting for this Mac',running:'Working'}[j.status]||(j.wait==='sleep'?'Sleeping':j.wait||j.status)
+  return button(`${face(get(j.agent),24)}<span class="fill"><strong class="clip">${h(j.agentName)} · ${h(state)}</strong><span class="clip">${h(j.question&&j.status==='waiting'?j.question:j.prompt)}</span></span>
      <small>${review?'Review':clock(stamp??j.updated)}</small>${icon('ChevronRight',14)}`,review?'review-scheduled':active(j)?'job':'receipt',j.id,'ticket')
 }
 on('draft-options',(id,el)=>{
   const item=get(id)
   if(!item||item.wait!=='draft')return
-  menu(el,row('Clock3','Not now','draft-later',id+'|'+item.version)+row('MessageCircle','Open chat','job',id),
+  menu(el,row('Clock3','Not now','draft-later',id+'|'+item.version)+refuseRow(item)+laterRows(item)+row('MessageCircle','Open chat','job',id),
     {align:'end',label:'Draft options'})
 })
 on('draft-later',async key=>{
@@ -37,20 +40,31 @@ on('draft-later',async key=>{
   if($('#dialog[open] .attention-list'))show('later')
   else $('[data-cmd="show-later"]')?.focus()
   announce('Draft set aside. Not sent.')
+  const after=get(id)
+  if(after)undoable('Draft set aside',()=>action('mail.restore',{id,version:after.version}))
 })
 on('show-later',()=>show('later'))
 const deferredList=()=>runs().filter(deferred).sort((a,b)=>b.ended-a.ended)
 export function attention(title){
   const list=waiting()
   const hidden=deferredList().length
+  const aside=(s.ws.inbox.marks?.hidden||[]).length
+  const entry=([j,i])=>movable(j,ticket(j)+moreButton(j),i,list.length)
+  const ranked=list.map((j,i)=>[j,i])
+  const now=ranked.slice(1).filter(([j])=>urgent(j)), later=ranked.slice(1).filter(([j])=>!urgent(j))
   const extras=`<div class="flex attention-controls">
     ${hidden?button('Show '+hidden+' deferred','show-later','','quiet'):''}
+    ${aside?button(aside+' put aside','show-later','','quiet'):''}
     ${list.length?`<small>${list.length}</small>`:''}
     ${list.length>4?button('All','attention-list','all','quiet all-needs'):''}
     ${ib('Ellipsis','Needs you options','attention-menu','','needs-menu',16,'aria-haspopup="menu"')}
   </div>`
   return title('Needs you',extras)+(list.length?
-    `<div class="tickets attention-tickets" data-scroll="tickets-Needs you">${list.map((j,i)=>movable(j,ticket(j),i,list.length)).join('')}</div>`:
+    `<div class="tickets attention-tickets" data-scroll="tickets-Needs you">
+      <div class="needs-first"><small>First: ${h(advice(list[0]))}</small>${entry(ranked[0])}</div>
+      ${now.map(entry).join('')}
+      ${later.length?`<details class="needs-later" data-later ${s.filters.later?'open':''}><summary>Later · ${later.length}</summary>${later.map(entry).join('')}</details>`:''}
+    </div>`:
     hidden?empty('Mail','Drafts set aside','Restore a draft here or in Drafts to review it again.'):
       empty('Inbox','Nothing needs you yet','When an agent wants a yes from you, it lands here first.'))
 }
@@ -81,7 +95,8 @@ function body(mode){
   const list=mode==='later'?[...deferredList(),...hiddenTasks()]:
     mode==='handled'?runs().filter(j=>!active(j)&&!deferred(j)).sort((a,b)=>b.ended-a.ended).slice(0,60):pending
   if(mode==='reorder')return orderView(list)
-  if(!list.length)return `<p class="dialog-hint">${mode==='later'?'No drafts set aside.':mode==='handled'?'Nothing handled yet.':'Nothing needs you yet.'}</p>`
+  const marked=mode==='later'?putAside():''
+  if(!list.length&&!marked)return `<p class="dialog-hint">${mode==='later'?'No drafts set aside.':mode==='handled'?'Nothing handled yet.':'Nothing needs you yet.'}</p>`
   if(mode==='by-agent'){
     const groups=new Map()
     for(const item of list){
@@ -93,9 +108,10 @@ function body(mode){
       <h3 class="flex">${face(get(id),22)}${h(get(id)?.name||'Workspace')}<small>${jobs.length}</small></h3>
       ${jobs.map(j=>ticket(j)).join('')}</section>`).join('')
   }
-  if(mode==='later')return list.map(j=>j.kind==='todo'?taskTicket(j,true):`<div class="line">
+  if(mode==='later')return marked+list.map(j=>j.kind==='todo'?taskTicket(j,true):`<div class="line">
     <div class="fill">${button(face(get(j.agent),20)+h(j.proposal.name),'job',j.id,'ticket')}<small>${h(j.agentName)} · Not sent</small></div>${button('Restore','restore-decision',j.id+'|'+j.version,'quiet')}</div>`).join('')
-  return (mode==='handled'?'<small>Most recent runs · up to 60</small>':'')+list.map(j=>ticket(j)).join('')
+  return (mode==='handled'?'<small>Most recent runs · up to 60</small>':'')+
+    list.map(j=>mode==='all'?`<div class="ranked-row">${ticket(j)}${moreButton(j)}</div>`:ticket(j)).join('')
 }
 function orderView(list){
   const inbox=s.ws.inbox

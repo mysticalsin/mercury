@@ -430,7 +430,7 @@ pub fn stop_dependent(ctx: &Ctx, id: &str, reason: &str, room: bool, except_job:
                 origin.save(&mut item)?;
             }
             _ if item.has("enabled") => {
-                item.set("enabled", false).set("reason", reason);
+                item.set("enabled", false).set("reason", reason).set("stopped", true);
                 origin.save(&mut item)?;
             }
             _ => {}

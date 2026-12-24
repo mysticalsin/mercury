@@ -13,8 +13,9 @@ use serde_json::{Map, Value, json};
 use crate::fields::{Edit, Id, Line, Text, Version, Whole, parse};
 use crate::jobs::{Send, Submit, submit};
 use crate::settings::check_zone;
+use crate::watch::Source;
 use crate::{
-    Action, Config, Ctx, Entry, Module, Result, agents, now, schedule_log, schedule_review, stale, valid, workflows,
+    Action, Config, Ctx, Entry, Module, Result, agents, now, schedule_log, schedule_review, stale, valid, watch, workflows,
 };
 
 const HOUR: i64 = 3_600_000;
@@ -111,6 +112,17 @@ struct Save {
     lead_job: bool,
     #[serde(default)]
     ask: bool,
+    /// Before a run, compare `sources` with the last run and skip when nothing is new.
+    #[serde(default)]
+    look: bool,
+    #[serde(default)]
+    sources: Vec<Source>,
+    /// With `look`, the first time of each day runs whatever the look finds.
+    #[serde(default)]
+    full_daily: bool,
+    /// Runs on their own per day. 0 is no limit.
+    #[serde(default)]
+    per_day: i64,
 }
 
 /// The instant a clock in `zone` shows `local`. A time that daylight saving skips moves forward,
@@ -234,14 +246,20 @@ fn save(ctx: &Ctx, p: Save) -> Result<Entry> {
     let leads = room.as_ref().is_some_and(|room| room.text("lead") == agent.id);
     valid(!p.lead_job || leads, "The room lead changed. Review the current lead before setting up this job.")?;
     check_times(&p)?;
+    valid((0..=24).contains(&p.per_day), "Choose up to 24 runs a day.")?;
     let known = p.model.is_empty() || ctx.config.models().iter().any(|model| *model == *p.model);
     valid(known, "Choose a model that is available.")?;
+    let look = p.look && p.frequency != Frequency::Once;
+    if look {
+        watch::check(ctx, &p.sources, room.is_some())?;
+    }
     let days: BTreeSet<i64> = p.days.iter().copied().collect();
     let mut data = json!({
         "name": p.name, "prompt": p.prompt, "agent": p.agent, "model": p.model, "room": p.room, "zone": p.zone,
         "frequency": p.frequency, "at": p.at, "onDate": p.on_date, "interval": p.interval, "endHour": p.end_hour.0,
         "days": days, "monthDay": p.month_day.0, "enabled": p.enabled, "away": p.away,
         "notify": p.notify && room.is_none(), "skipWeekends": p.skip_weekends, "leadJob": p.lead_job, "ask": p.ask,
+        "look": look, "sources": p.sources, "fullDaily": p.full_daily, "perDay": p.per_day, "stopped": false,
     });
     let next = data.as_object().map_or(0, |spec| upcoming(spec, now()));
     valid(next != 0 || !p.enabled, "Choose a future date.")?;
@@ -261,6 +279,10 @@ fn save(ctx: &Ctx, p: Save) -> Result<Entry> {
         ["at", "onDate", "zone", "frequency", "days", "interval", "endHour", "monthDay", "skipWeekends"];
     if item.has("enabled") && p.enabled && TIMES.iter().all(|key| *item.get(key) == data[*key]) {
         data["next"] = item.get("next").clone();
+    }
+    // Other words or other sources have not been looked at yet.
+    if item.text("prompt") != &*p.prompt || *item.get("sources") != data["sources"] {
+        data["seen"] = "".into();
     }
     item.update(data).set("reason", "");
     ctx.save_with_history(&mut item)?;
@@ -305,7 +327,7 @@ pub(crate) fn start_suggested(ctx: &Ctx, agent: &str, zone: &str) -> Result<()> 
         check_target(ctx, &item)?;
         let next = upcoming(&item.data, now());
         valid(next != 0, "Choose a future date.")?;
-        item.set("next", next).set("enabled", true).set("reason", "");
+        item.set("next", next).set("enabled", true).set("reason", "").set("stopped", false);
         ctx.save(&mut item)?;
     }
     Ok(())
@@ -357,6 +379,9 @@ pub fn mark_job(
     if (replace.is_some() || item.has("ask")) && job.text("permission") == "Just do it" {
         job.set("permission", "Ask me first");
     }
+    if item.has("model") {
+        job.set("model", item.text("model"));
+    }
     ctx.save(job)?;
     item.set("last", job.id.as_str()).set("reason", "");
     Ok(())
@@ -389,20 +414,74 @@ fn automatic(ctx: &Ctx, item: &mut Entry, when: i64) -> Result<()> {
     if missed {
         return Ok(());
     }
-    if !check_target(ctx, item)? {
-        return schedule_log::skipped(ctx, item, "Standing work in this room was paused.", &[current]);
+    let Some(replace) = clear(ctx, item, current)? else { return Ok(()) };
+    if item.has("look") {
+        item.set("looking", current);
+        return Ok(());
     }
-    let pending = active(ctx, item)?;
-    let replace = match pending.as_slice() {
-        [] => None,
-        [only] if schedule_review::eligible(only, item) => Some(only),
-        _ => {
-            let waiting = pending.iter().any(|job| job.text("status") == "waiting");
-            let reason = if waiting { "A run is waiting for an answer." } else { "A run is still in progress." };
-            return schedule_log::skipped(ctx, item, reason, &[current]);
-        }
+    start(ctx, item, current, "Scheduled", replace.as_ref())
+}
+
+/// Whether a time that is due may start. `Some` holds the unanswered run a new one takes over. A
+/// time that may not start is logged.
+fn clear(ctx: &Ctx, item: &mut Entry, stamp: i64) -> Result<Option<Option<Entry>>> {
+    if !check_target(ctx, item)? {
+        schedule_log::skipped(ctx, item, "Standing work in this room was paused.", &[stamp])?;
+        return Ok(None);
+    }
+    let limit = item.int("perDay");
+    if limit > 0 && today(ctx, item, stamp)? >= limit {
+        let reason = match limit {
+            1 => "Its one run for today is used.".to_string(),
+            _ => format!("Its {limit} runs for today are used."),
+        };
+        schedule_log::skipped(ctx, item, &reason, &[stamp])?;
+        return Ok(None);
+    }
+    let mut pending = active(ctx, item)?;
+    let reason = match pending.as_slice() {
+        [] => return Ok(Some(None)),
+        [only] if schedule_review::eligible(only, item) => return Ok(Some(pending.pop())),
+        [only] if only.text("wait") == "sleep" => "A run is sleeping.",
+        _ if pending.iter().any(|job| job.text("status") == "waiting") => "A run is waiting for an answer.",
+        _ => "A run is still in progress.",
     };
-    start(ctx, item, current, "Scheduled", replace)
+    schedule_log::skipped(ctx, item, reason, &[stamp])?;
+    Ok(None)
+}
+
+/// The calendar day of `at` where the schedule's clock is.
+fn day(item: &Entry, at: i64) -> Option<NaiveDate> {
+    let zone = item.text("zone").parse::<Tz>().ok()?;
+    Some(DateTime::from_timestamp_millis(at)?.with_timezone(&zone).date_naive())
+}
+
+/// Runs that started on their own on the day of `at`.
+fn today(ctx: &Ctx, item: &Entry, at: i64) -> Result<i64> {
+    let jobs = ctx.select(
+        "workspace=? AND kind='job' AND json_extract(data,'$.schedule')=? AND json_extract(data,'$.trigger')='Scheduled'",
+        params![ctx.wid, item.id],
+    )?;
+    let wanted = day(item, at);
+    Ok(jobs.iter().filter(|job| day(item, job.int("scheduledFor")) == wanted).count() as i64)
+}
+
+/// The look for something new came back. `found` is `None` when it could not tell.
+pub(crate) fn looked(ctx: &Ctx, item: &mut Entry, stamp: i64, found: Option<String>) -> Result<()> {
+    let last = ctx.load(item.text("last"))?;
+    let unfinished = last.is_some_and(|job| matches!(job.text("status"), "failed" | "cancelled"));
+    let due = item.has("fullDaily") && day(item, item.int("seenAt")) != day(item, stamp);
+    if !due && !unfinished && found.as_deref() == Some(item.text("seen")) {
+        let zone = item.text("zone").parse::<Tz>().unwrap_or(Tz::UTC);
+        let since = DateTime::from_timestamp_millis(item.int("seenAt"))
+            .map(|at| at.with_timezone(&zone).format("%-d %b, %H:%M").to_string())
+            .unwrap_or_default();
+        return schedule_log::skipped(ctx, item, &format!("Nothing new since {since}."), &[stamp]);
+    }
+    let Some(replace) = clear(ctx, item, stamp)? else { return Ok(()) };
+    start(ctx, item, stamp, "Scheduled", replace.as_ref())?;
+    item.set("seen", found.unwrap_or_default()).set("seenAt", stamp);
+    Ok(())
 }
 
 fn run(ctx: &Ctx, p: Edit) -> Result<Entry> {
@@ -427,7 +506,7 @@ fn enable(ctx: &Ctx, p: Pause) -> Result<Entry> {
         check_target(ctx, &item)?;
         let next = upcoming(&item.data, now());
         valid(next != 0, "Choose a future date before resuming.")?;
-        item.set("next", next).set("reason", "");
+        item.set("next", next).set("reason", "").set("stopped", false);
     }
     item.set("enabled", p.enabled);
     ctx.save(&mut item)?;
@@ -489,6 +568,17 @@ fn remove(ctx: &Ctx, p: Edit) -> Result<()> {
     ctx.delete(&ctx.own_at(&p.id, "schedule", p.version.0)?)
 }
 
+/// Switches a schedule off and keeps why.
+pub(crate) fn stop_with(db: &Connection, workspace: &str, id: &str, why: &str) -> Result<()> {
+    db.execute(
+        "UPDATE entries SET data=json_set(data,'$.enabled',json('false'),'$.reason',?,'$.stopped',json('true'),'$.looking',0), updated=?, \
+         version=version+1 WHERE workspace=? AND id=? AND kind='schedule'",
+        params![why, now(), workspace, id],
+    )?;
+    db.execute("UPDATE workspaces SET revision=revision+1 WHERE id=?", [workspace])?;
+    Ok(())
+}
+
 /// Starts what is due in every workspace. One that cannot run is switched off with its reason, so
 /// it never blocks the others.
 fn due(db: &Connection, config: &Arc<Config>, when: i64) -> Result<()> {
@@ -509,12 +599,7 @@ fn due(db: &Connection, config: &Arc<Config>, when: i64) -> Result<()> {
         };
         if let Err(error) = fire() {
             db.execute_batch("ROLLBACK TO due_schedule")?;
-            db.execute(
-                "UPDATE entries SET data=json_set(data,'$.enabled',json('false'),'$.reason',?), updated=?, \
-                 version=version+1 WHERE workspace=? AND id=? AND kind='schedule'",
-                params![error.message, now(), workspace, id],
-            )?;
-            db.execute("UPDATE workspaces SET revision=revision+1 WHERE id=?", [&workspace])?;
+            stop_with(db, &workspace, &id, &error.message)?;
         }
         db.execute_batch("RELEASE due_schedule")?;
     }

@@ -145,7 +145,7 @@ fn layout_and_pins_are_checked_and_defaults_are_complete() {
     assert_eq!(denied(422, case.set("member", repeated)), "Each widget can appear once.");
     let member = case.open(OWNER, crew_core::settings::member).unwrap();
     assert_eq!(member["pins"], json!([hired.id]));
-    assert_eq!(member["layout"].as_array().unwrap().len(), 7);
+    assert_eq!(member["layout"].as_array().unwrap().len(), 8);
     assert_eq!(member["layout"][4], json!({"name": "Today", "width": 12, "height": 1}));
     assert_eq!(member["panelWidth"], 381);
     let message = denied(422, case.set("workspace", json!({"model": "Hosted"})));

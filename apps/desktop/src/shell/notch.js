@@ -82,6 +82,7 @@ on('notch-review',async id=>{
   draw()
   if(id==='preview')return fire('go','canvas')
   if(get(item?.roomLink))return fire('agent',item.roomLink)
+  if(item?.kind==='notice')return fire('needs-open',id)
   if(item?.kind==='roomTask')return fire('room-task',id)
   if(item?.kind==='todo')return fire('task-chat',id)
   if(item?.kind==='noteCheck')return fire('note-check',id)
@@ -97,14 +98,16 @@ function describeActivity(j){
     const body=j.proposal?.text?.trim()
     return [j.question||'Review request',body?.slice(0,64)].filter(Boolean).join(' · ')
   }
-  const state=j.wait==='room'?'Run once?':j.wait==='question'?'Question':j.wait||j.status
+  const state=j.wait==='room'?'Run once?':j.wait==='question'?'Question':j.wait||
+    ({queued:'Waiting for this Mac',running:'Working'})[j.status]||j.status
   return state+' · '+j.prompt.slice(0,56)
 }
 function card(job,automatic=false,restore=false){
   const preview=job==='preview',plan=job?.kind==='workflowProposal'
   const a=preview?lead():get(job.lead||job.agent)
-  const title=job?.kind==='roomTask'?'Room task · '+job.state:job?.kind==='todo'?'Needs you':job?.kind==='noteCheck'?'Out-of-date note':preview?'Test notification':plan?'Review workflow':job.agentName
-  const body=['todo','roomTask'].includes(job?.kind)?job.title:job?.kind==='noteCheck'?job.field:preview?'Review opens Canvas. No task has been created.':plan?job.spec.name:describeActivity(job)
+  const notice=job?.kind==='notice'
+  const title=notice?'Needs you':job?.kind==='roomTask'?'Room task · '+job.state:job?.kind==='todo'?'Needs you':job?.kind==='noteCheck'?'Out-of-date note':preview?'Test notification':plan?'Review workflow':job.agentName
+  const body=['todo','roomTask','notice'].includes(job?.kind)?job.title:job?.kind==='noteCheck'?job.field:preview?'Review opens Canvas. No task has been created.':plan?job.spec.name:describeActivity(job)
   const label=preview||needsAction(job)?'Review':get(job.roomLink)?'Open room':'Open'
   const option=dismissible(job)?
     button(restore?'Restore':'Dismiss',restore?'notch-restore':'notch-dismiss',job.id+'|'+job.version,'quiet',
@@ -169,6 +172,7 @@ function restingLabel(pending,work,recent){
     const agents=atWork(work),steps=work.flatMap(j=>j.steps.filter(step=>step.tool))
     if(agents.length>1)return `<span class="clip notch-line">${agents.length} agents · ${counted(steps.length,'step')}</span>`
     if(steps.length)return `<span class="clip notch-line">${h(paced(work[0].id,`${used(steps.at(-1))} · ${counted(steps.length,'step')}`,draw))}</span>`
+    else return '<span class="clip notch-line">'+(work.every(j=>j.status==='queued')?'Waiting for this Mac':'Working')+'</span>'
   }else if(recent){
     const message=recent.status==='failed'?recent.result:recent.status
     return `<span class="clip notch-line">${h(recent.agentName)} · ${h(message.slice(0,100))}</span>`

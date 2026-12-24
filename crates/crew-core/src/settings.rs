@@ -22,7 +22,7 @@ use crate::{updates, web};
 pub const PERMISSIONS: &[&str] = &["Read only", "Ask me first", "Just do it"];
 pub const EFFORTS: &[&str] = &["Auto", "Low", "Medium", "High"];
 const LEVELS: &[&str] = &["Everything", "Needs you", "Nothing"];
-const WIDGETS: &[&str] = &["Needs you", "Working now", "Handled", "Site health", "Today", "Schedules", "Brain"];
+const WIDGETS: &[&str] = &["Needs you", "Working now", "Handled", "Site health", "Today", "Schedules", "Brain", "Ask"];
 
 type Checked = std::result::Result<Value, String>;
 
@@ -139,7 +139,7 @@ static KEY: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 fn default_layout() -> Value {
-    const SIZES: [(i64, i64); 7] = [(5, 2), (4, 2), (3, 1), (3, 1), (12, 1), (5, 1), (7, 1)];
+    const SIZES: [(i64, i64); 8] = [(5, 2), (4, 2), (3, 1), (3, 1), (12, 1), (5, 1), (7, 1), (12, 1)];
     let widget = |(name, (width, height)): (&&str, (i64, i64))| json!({"name": name, "width": width, "height": height});
     WIDGETS.iter().zip(SIZES).map(widget).collect()
 }
@@ -187,7 +187,7 @@ fn marks(value: &Value) -> Checked {
 
 fn layout(value: &Value) -> Checked {
     let widgets = list(value)?;
-    size("List", widgets.len(), 0, 7)?;
+    size("List", widgets.len(), 0, 8)?;
     let widget = |item: &Value| -> Checked {
         let item = map(item)?;
         if item.len() != 3 {

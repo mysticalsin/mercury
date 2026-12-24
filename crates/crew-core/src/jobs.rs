@@ -150,7 +150,7 @@ pub fn interrupt(ctx: &Ctx, job: &mut Entry, why: &str) -> Result<()> {
 
 /// The decision a job asks of one person, as a line for the Needs you brief.
 fn needs(ctx: &Ctx, job: &Entry) -> Result<Option<String>> {
-    if job.kind != "job" || job.text("status") != "waiting" || job.has("parentJob") {
+    if job.kind != "job" || job.text("status") != "waiting" || job.has("parentJob") || job.text("wait") == "sleep" {
         return Ok(None);
     }
     let who = if job.text("wait") == "room" { job.text("roomApprover") } else { &job.owner };

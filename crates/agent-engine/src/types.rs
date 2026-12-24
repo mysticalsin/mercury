@@ -296,6 +296,8 @@ pub enum Outcome {
 
 /// Reserved tool. The engine turns it into [`Outcome::NeedsAnswer`].
 pub const ASK_USER: &str = "ask_user";
+/// Reserved tool. The run pauses like a question, and the host answers it when its wait is over.
+pub const SLEEP: &str = "sleep";
 
 impl fmt::Display for Effort {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

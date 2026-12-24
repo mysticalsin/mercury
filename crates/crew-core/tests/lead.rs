@@ -212,6 +212,25 @@ fn a_schedule_is_changed_and_paused_by_asking() {
 }
 
 #[test]
+fn a_card_shows_what_is_looked_at_and_the_cost_and_a_later_change_keeps_it() {
+    let c = crew();
+    let new = json!({"action": "create", "name": "News", "task": "/today", "time": "08:00", "zone": "Europe/Paris",
+        "look_in": ["knowledge"], "full_daily": true, "per_day": 1, "why": "Once each morning is enough."});
+    let job = asks(&c, &[("schedule", new)]);
+    let (_, text) = card(&job);
+    for wanted in ["Look first · At Saved knowledge. One full run a day anyway", "Runs by itself · At most 1 a day",
+        "Cost · Not known", "Why · Once each morning is enough."] {
+        assert!(text.contains(wanted), "no {wanted:?} in {text}");
+    }
+    yes(&c, &job);
+    let job = asks(&c, &[("schedule", json!({"action": "change", "name": "News", "time": "09:00"}))]);
+    yes(&c, &job);
+    let item = c.items("schedule").remove(0);
+    assert_eq!((item.text("at"), item.int("perDay")), ("09:00", 1));
+    assert!(item.has("look") && item.has("fullDaily"));
+}
+
+#[test]
 fn running_a_schedule_needs_no_card_only_when_the_person_asked() {
     let c = crew();
     let item = daily(&c);

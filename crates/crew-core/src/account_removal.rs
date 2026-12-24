@@ -176,6 +176,7 @@ pub(crate) fn pass_schedules(
             ("notify", json!(false)),
             ("ask", json!(true)),
             ("reason", json!(reason)),
+            ("stopped", json!(true)),
             ("last", json!("")),
             ("skipped", json!(0)),
         ] {

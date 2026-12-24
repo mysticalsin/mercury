@@ -1,4 +1,4 @@
-import {s,afterDraw,agents,all,get,mine,action,draw,path} from './state.js'
+import {s,afterDraw,agents,all,get,mine,action,draw,path,asleep} from './state.js'
 import {api} from './api.js'
 import {icon,face} from './icons.js'
 import {summary} from './brain-data.js'
@@ -65,7 +65,7 @@ export function organization(){
     const matched=!q||matches(m)||own.some(matches)
     const reports=chart.members.filter(p=>p.manager===m.address)
     const tools=s.ws.admin&&!chart.month?ib('Pencil','Change who '+m.name+' reports to','org-manager',m.address):''
-    const waiting=!chart.month&&all('job').filter(j=>j.owner===m.address&&j.status==='waiting').length
+    const waiting=!chart.month&&all('job').filter(j=>j.owner===m.address&&j.status==='waiting'&&!asleep(j)).length
     return `<li><article class="card org-card ${muted||!matched?'dim':''} ${picked?'chosen':''}">
       <div class="line">
         ${button(`<span class="avatar">${h(m.name[0]?.toUpperCase())}</span><span><b>${h(m.name)}</b>

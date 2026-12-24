@@ -47,6 +47,20 @@ they change anything.
   paste, drop or file. Technical details are listed first and each can be left out. You get one file to save and
   send yourself: Mercury sends nothing. "Save diagnostics" makes a zip of the log files for IT.
 
+## Work that repeats, and what needs you
+
+**Set up a schedule.** In New schedule, describe it in one sentence and press Fill in, or ask an agent in chat. Mercury proposes the name, instructions, time in your time zone, agent, model, whether to look first, whether to ask you first and how many runs a day, each with a short reason. Cost is shown only when a price is known. Change anything before you save.
+
+**Look first.** Name web pages, connected folders, files, saved knowledge or your notes. Before each run Mercury compares them with the last time. If nothing is new, the run is skipped and the log says so. You can also ask for at least one full run a day. The look asks no model and changes nothing.
+
+**Sleeping tasks.** A task can wait for a date, your reply in its chat, or a change in a page, folder or file, for at most 31 days. A page is only watched when you wrote its address in the request. It is not watched while On-device only keeps this Mac from reading it. The task keeps what it knew, survives a restart, holds no place in the queue and does not keep the Mac awake. Use Wake now or Stop.
+
+**How a schedule is doing.** Working, Waiting for you, Waiting for this Mac, Stuck (Retry), Missed while the Mac was off (Run now), Paused or Next run at.
+
+**Needs you.** The first entry says what to do. Less urgent ones are folded under Later. Failed runs from the last three days, schedules that stopped themselves and stuck work are listed too. A schedule you paused is not listed. Each entry's menu can put it off, pin it, open where it came from or, where it makes sense, mark it done, dismiss it or hand it to an agent with a note. You can undo. A request can also be refused from the menu, after you confirm; that cannot be undone.
+
+**Calendar.** In Settings you can create a private address for a calendar app on this Mac. It gives the names and times of the next 60 days. Only apps on this Mac can read it, while Mercury is open. You can reset it or turn it off.
+
 ## Talking to Mercury
 
 Press Command-Shift-Space in any app. The small window opens ready to type. Under Settings, Mercury you can make

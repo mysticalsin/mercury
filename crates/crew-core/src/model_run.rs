@@ -532,6 +532,10 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
             job.set("usage", usage).set("usageAt", now());
             return agent_run::ask_approval(ctx, job, &call, &system, transcript);
         }
+        Outcome::NeedsAnswer { call, .. } if call.name == agent_engine::SLEEP => {
+            job.set("usage", usage).set("usageAt", now());
+            return agent_run::sleep(ctx, job, &call.input, &system, transcript);
+        }
         Outcome::NeedsAnswer { question, .. } => {
             job.set("usage", usage).set("usageAt", now());
             return agent_run::ask_question(ctx, job, &question, &system, transcript);
