@@ -351,3 +351,105 @@ fn the_monitor_checks_due_folders_by_itself_until_stopped() {
     monitor.stop();
     assert_eq!(f.folder().text("status"), "Sync complete");
 }
+
+#[test]
+fn copying_pauses_when_this_mac_is_nearly_full_until_the_person_goes_on() {
+    let disk = tempfile::tempdir().unwrap();
+    let root = disk.path().join("reading");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("Costs.txt"), PRICE).unwrap();
+    let mut config = Config { keep_free: u64::MAX, user: OWNER.into(), ..Config::default() };
+    config.folders.insert("Board".into(), root.clone());
+    let f = Folders { crew: Crew::with(config), disk, root, epoch: now() };
+    f.all_files();
+    let folder = f.sync(0);
+    assert!(folder.has("paused") && folder.text("issue").contains("nearly full"), "{}", folder.text("issue"));
+    assert!(f.items("source").is_empty());
+    f.not_due(120_000);
+    f.mode("resume");
+    assert!(f.sync(240_000).has("paused"), "still full");
+    let room = f.store.view(&f.wid, OWNER, |ctx| crew_core::storage::room(ctx, f.dir.path())).unwrap();
+    assert_eq!(room["left"], 0);
+}
+
+#[test]
+fn a_folder_of_more_than_a_thousand_entries_is_listed_and_a_large_choice_is_copied_in_steps() {
+    let f = setup();
+    for n in 0..1100 {
+        fs::write(f.root.join(format!("spare-{n:04}.bin")), "x").unwrap();
+    }
+    for n in 0..250 {
+        fs::write(f.root.join(format!("note-{n:03}.txt")), format!("Entry {n}")).unwrap();
+    }
+    assert_eq!(folder_io::scan(&f.root, None).unwrap().paths().len(), 251);
+    f.all_files();
+    let copied = |folder: &Entry| folder.get("manifest").as_object().unwrap().len();
+    let folder = f.sync(0);
+    assert_eq!((folder.text("status"), copied(&folder)), ("Syncing", 100));
+    let shown = f.snapshot(&f.wid, OWNER);
+    let seen = shown["entries"].as_array().unwrap().iter().find(|e| e["kind"] == "folder").unwrap();
+    assert_eq!((seen["skipped"].as_object().unwrap().len(), seen["skippedMore"].as_i64()), (200, Some(900)));
+    assert_eq!((copied(&f.sync(1)), copied(&f.sync(2))), (200, 251));
+    f.not_due(3);
+
+    for n in 0..250 {
+        fs::write(f.root.join(format!("note-{n:03}.txt")), format!("Changed entry {n}")).unwrap();
+    }
+    f.mode("sync");
+    assert_eq!(f.sync(10).text("status"), "Syncing");
+    f.sync(11);
+    assert_eq!(f.sync(12).text("status"), "Synced with skips");
+    let stale = f.items("knowledge").iter().filter(|k| k.text("text").starts_with("Entry ")).count();
+    assert_eq!(stale, 0, "every changed file was read in the end");
+}
+
+#[test]
+fn a_choice_larger_than_the_interface_can_hold_is_refused_in_words() {
+    let f = setup();
+    for n in 0..2000 {
+        fs::write(f.root.join(format!("{n}.txt")), "x").unwrap();
+    }
+    f.all_files();
+    let folder = f.sync(0);
+    assert_eq!(folder.text("issue"), "Select at most 2,000 files, up to 500 MB in total.");
+}
+
+#[test]
+fn unreadable_files_ahead_of_good_ones_do_not_stall_the_copy() {
+    let f = setup();
+    // Not text in any encoding Mercury reads, and together more than one step may read.
+    let damaged = vec![0xffu8; 26_000_000];
+    for name in ["a1.csv", "a2.csv"] {
+        fs::write(f.root.join(name), &damaged).unwrap();
+    }
+    fs::write(f.root.join("notes.md"), "Opening hours").unwrap();
+    f.all_files();
+    f.sync(0);
+    let folder = f.sync(1);
+    let copied = folder.get("manifest").as_object().unwrap();
+    assert!(copied.contains_key("notes.md"), "{copied:?}");
+    assert_eq!(folder.text("status"), "Synced with skips");
+    f.not_due(2);
+    let skipped: Vec<_> = folder.get("skipped").as_object().unwrap().keys().cloned().collect();
+    assert_eq!(skipped, ["a1.csv", "a2.csv"], "still listed although not read again");
+    let shown = f.snapshot(&f.wid, OWNER);
+    let seen = shown["entries"].as_array().unwrap().iter().find(|e| e["kind"] == "folder").unwrap();
+    assert!(seen.get("unreadable").is_none(), "no signatures reach the interface");
+    // A file that was mended is read again.
+    fs::write(f.root.join("a1.csv"), "item,price").unwrap();
+    f.mode("sync");
+    assert!(f.sync(10).get("manifest").as_object().unwrap().contains_key("a1.csv"));
+}
+
+#[test]
+fn a_very_large_folder_is_checked_less_often_and_keeps_only_the_first_reasons() {
+    let f = setup();
+    for n in 0..6000 {
+        fs::write(f.root.join(format!("spare-{n:04}.bin")), "x").unwrap();
+    }
+    f.all_files();
+    let folder = f.sync(0);
+    assert_eq!((folder.get("skipped").as_object().unwrap().len(), folder.int("skippedMore")), (200, 5800));
+    f.not_due(60_000);
+    f.sync(120_000);
+}

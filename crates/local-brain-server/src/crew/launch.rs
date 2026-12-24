@@ -93,6 +93,8 @@ pub(super) fn named_models() -> Option<String> {
     std::env::var("MERCURY_OLLAMA_MODELS").ok()
 }
 
+const KEEP_FREE: u64 = 2_000_000_000;
+
 fn models() -> Vec<String> {
     model_status::labels(named_models().unwrap_or_default().split(','))
 }
@@ -107,6 +109,8 @@ impl Flags {
         save_folders.dedup();
         Ok(Config {
             models: RwLock::new(models()),
+            meaning: Some(workspace_core::embed::installed),
+            keep_free: KEEP_FREE,
             offers: Default::default(),
             stopped: Default::default(),
             sites: origins(&self.site_origin)?,
@@ -202,6 +206,8 @@ impl Mercury {
         let vault = AppState::new(vault, program, format!("http://127.0.0.1:{port}"));
         let config = Config {
             models: RwLock::new(models()),
+            meaning: Some(workspace_core::embed::installed),
+            keep_free: KEEP_FREE,
             user: workspaces::LOCAL.into(),
             vault: Some(root),
             // Shared, so a switch of vaults reaches the agents together with the privacy setting.

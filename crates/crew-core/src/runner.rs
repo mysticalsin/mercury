@@ -15,7 +15,7 @@ use crate::extract::filename;
 use crate::jobs::{LOCAL, Scope, UNSUPPORTED, finish, proposed, step, validate_job, waiting};
 use crate::module::{self, Module, Phase, hooks};
 use crate::{
-    Ctx, Entry, Error, Next, Result, Store, attention, brain, library, model_run, now, settings, skills, valid,
+    Ctx, Entry, Error, Next, Result, Store, attention, brain, library, model_run, now, recall, settings, skills, valid,
 };
 
 pub static MODULE: Module = Module {
@@ -180,8 +180,7 @@ fn lookup(ctx: &Ctx, job: &mut Entry, scope: &Scope, query: &str) -> Result<Vec<
     let mut texts = Vec::new();
     for (i, hit) in found.iter_mut().enumerate() {
         let excerpt = hit.as_object_mut().and_then(|h| h.shift_remove("excerpt")).unwrap_or_default();
-        let (title, excerpt) = (hit["title"].as_str().unwrap_or(""), excerpt.as_str().unwrap_or(""));
-        texts.push(format!("[{}] {title}\n{excerpt}", i + 1));
+        texts.push(format!("{}\n{}", recall::heading(i + 1, hit), excerpt.as_str().unwrap_or("")));
     }
     step(job, &format!("{} matching approved sources", found.len()), "Brain");
     job.set("citations", found);

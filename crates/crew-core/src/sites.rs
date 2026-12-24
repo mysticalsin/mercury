@@ -11,6 +11,8 @@ use crate::web::{self, Cadence, ImportPage, Page};
 use crate::{Action, Ctx, Entry, Module, brain, now, site_policy, uid, updates};
 
 pub const LIMIT: usize = 20;
+/// The most pages a person may ask one website read to take.
+const LIMITS: [usize; 3] = [LIMIT, 50, 200];
 /// Websites one person may connect.
 const OWNED: usize = 20;
 pub const ACTIVE: [&str; 2] = ["queued", "reading"];
@@ -78,12 +80,16 @@ pub struct Website {
     room: Line,
     #[serde(default)]
     agent: Line,
+    #[serde(default)]
+    pages: Option<usize>,
 }
 
 fn add(ctx: &Ctx, p: Website) -> Result<Entry> {
     let origin = web::checked_origin(ctx.config, &p.url)?;
     valid(site_policy::public_link(&origin, &p.url), "Choose a public HTML page without account actions.")?;
     valid(AREAS.contains(&&*p.area), "Choose a Brain area.")?;
+    let limit = p.pages.unwrap_or(LIMIT);
+    valid(LIMITS.contains(&limit), "Choose up to 20, 50 or 200 pages.")?;
     let scope = p.scope.name();
     audience(ctx, &Audience { scope: scope.into(), room: p.room.to_string(), agent: p.agent.to_string() })?;
     let bare = p.url.split_once("://").is_some_and(|(_, rest)| !rest.contains('/'));
@@ -100,7 +106,7 @@ fn add(ctx: &Ctx, p: Website) -> Result<Entry> {
     let title = if p.title.is_empty() { host } else { &p.title };
     let data = json!({"url": address, "title": title, "description": p.description, "area": p.area, "slot": p.slot,
         "cadence": p.cadence.name(), "room": p.room, "agent": p.agent, "addresses": [address], "checked": 0,
-        "excluded": [], "passes": 0});
+        "excluded": [], "passes": 0, "limit": limit});
     let Value::Object(data) = data else { unreachable!("an object") };
     let mut draft = Entry {
         id: String::new(),
@@ -137,6 +143,7 @@ pub fn add_website(ctx: &Ctx, address: &str) -> Result<String> {
         scope: Share::Workspace,
         room: Line::default(),
         agent: Line::default(),
+        pages: None,
     };
     Ok(add(ctx, website)?.id)
 }
@@ -321,11 +328,12 @@ pub fn save_page(ctx: &Ctx, record: &Entry, pin: &Pin, page: &Page, stamp: i64) 
 }
 
 pub fn discover(record: &mut Entry, origin: &str, page: &Page) {
+    let limit = usize::try_from(record.int("limit")).unwrap_or(0).max(LIMIT);
     for link in &page.links {
         if !site_policy::public_link(origin, link) || record.contains("addresses", link) {
             continue;
         }
-        if record.items("addresses").len() >= LIMIT {
+        if record.items("addresses").len() >= limit {
             record.set("capped", true);
             break;
         }

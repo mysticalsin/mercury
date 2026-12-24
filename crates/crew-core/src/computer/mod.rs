@@ -3,6 +3,7 @@
 //! that the person sees what, where and why, and a yes holds for exactly that.
 
 mod allow;
+mod folder;
 mod keep;
 mod look;
 mod place;
@@ -40,6 +41,7 @@ pub static MODULE: Module = Module {
         Action { name: "change.undo", run: undo_change },
         Action { name: "change.keep", run: keep::keep },
         Action { name: "allowance.remove", run: allow::remove },
+        Action { name: "agent.folder", run: folder_files },
     ],
     ..Module::NONE
 };
@@ -62,8 +64,9 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
         && !job.has("room")
         && !job.has("pageTarget")
         && job.scope == "private";
+    let mut offered: Vec<Tool> = folder::tool(ctx, agent, job)?.into_iter().collect();
     if !own || !agent.contains("tools", "Computer") {
-        return Ok(vec![]);
+        return Ok(offered);
     }
     let text = |about: &str| json!({"type": "string", "description": about});
     let command = json!({"type": "object", "required": ["command", "why"], "properties": {
@@ -116,7 +119,12 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
     // Only Mercury's own words come back.
     kept.outside = false;
     let commands = ctx.config.commands && Policy::current(ctx.config.root().as_deref()).command().is_ok();
-    Ok(if commands { vec![run, write, kept] } else { vec![write, kept] })
+    if commands {
+        offered.push(run);
+    }
+    offered.push(write);
+    offered.push(kept);
+    Ok(offered)
 }
 
 /// The organisation's rules for what an agent's hands may touch, read again right before the act.
@@ -455,6 +463,48 @@ fn database(ctx: &Ctx) -> Result<String> {
 /// The folder an agent's commands start in unless it names another.
 fn agent_folder(data: &Path, agent: &str) -> std::path::PathBuf {
     data.join("agent-folders").join(agent)
+}
+
+/// The files an agent saved in its own folder, for the person at this computer.
+fn folder_files(ctx: &Ctx, data: Value) -> Result<Value> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Asked {
+        agent: String,
+    }
+    let p: Asked = parse(data)?;
+    require(ctx.actor == ctx.config.user, 403, "This folder is on another person’s computer.")?;
+    let agent = ctx.get(&p.agent, "agent")?;
+    require(agent.owner == ctx.actor, 403, "Only the owner of this agent can see its folder.")?;
+    let folder = agent_folder(Path::new(&database(ctx)?).parent().unwrap_or(Path::new(".")), &agent.id);
+    let (mut files, mut waiting, mut seen, mut more) = (Vec::new(), vec![folder.clone()], 0, false);
+    while let Some(next) = waiting.pop() {
+        for entry in std::fs::read_dir(next).into_iter().flatten().flatten() {
+            seen += 1;
+            if seen > 1000 || files.len() >= 200 {
+                (more, waiting) = (true, vec![]);
+                break;
+            }
+            // A link is neither followed nor listed.
+            let Ok(kind) = entry.file_type() else { continue };
+            if crate::folder_io::hidden(&entry.file_name().to_string_lossy()) {
+                continue;
+            }
+            if kind.is_dir() {
+                waiting.push(entry.path());
+            } else if kind.is_file() {
+                let path = entry.path();
+                let name = path.strip_prefix(&folder).unwrap_or(&path).to_string_lossy().into_owned();
+                let meta = entry.metadata().ok();
+                let modified = meta.as_ref().and_then(|m| m.modified().ok());
+                let modified = modified.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+                files.push(json!({"name": name, "path": path, "size": meta.map_or(0, |m| m.len()),
+                    "updated": modified.map_or(0, |t| t.as_millis() as i64)}));
+            }
+        }
+    }
+    files.sort_by_key(|file| std::cmp::Reverse(file["updated"].as_i64()));
+    Ok(json!({"files": files, "more": more}))
 }
 
 fn mine(ctx: &Ctx, data: Value) -> Result<Entry> {

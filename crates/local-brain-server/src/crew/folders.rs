@@ -3,7 +3,7 @@
 use axum::extract::{Path, State};
 use axum::routing::post;
 use axum::{Json, Router};
-use crew_core::folder_io;
+use crew_core::{folder_io, storage};
 use crew_core::folders::Label;
 
 use super::{Body, CrewState, Reply};
@@ -17,6 +17,12 @@ async fn files(State(state): State<CrewState>, Path(wid): Path<String>, Body(p):
     let path = state.view(space, move |ctx| folder_io::location(ctx, &name)).await?;
     // The disk is read without holding the database, then access is checked again.
     let listing = state.run(move |_| folder_io::scan(&path, None)).await?;
-    state.view(wid, move |ctx| folder_io::location(ctx, &p.name)).await?;
-    Ok(Json(listing.choices()))
+    let database = state.store.path().to_path_buf();
+    let room = state.view(wid, move |ctx| {
+        folder_io::location(ctx, &p.name)?;
+        storage::room(ctx, &database)
+    });
+    let mut choices = listing.choices();
+    choices["room"] = room.await?;
+    Ok(Json(choices))
 }

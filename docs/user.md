@@ -60,6 +60,7 @@ they change anything.
 **Needs you.** The first entry says what to do. Less urgent ones are folded under Later. Failed runs from the last three days, schedules that stopped themselves and stuck work are listed too. A schedule you paused is not listed. Each entry's menu can put it off, pin it, open where it came from or, where it makes sense, mark it done, dismiss it or hand it to an agent with a note. You can undo. A request can also be refused from the menu, after you confirm; that cannot be undone.
 
 **Calendar.** In Settings you can create a private address for a calendar app on this Mac. It gives the names and times of the next 60 days. Only apps on this Mac can read it, while Mercury is open. You can reset it or turn it off.
+
 ## Mail an agent writes
 
 Ask an agent to write an email and it waits on a card: the account it goes from, To, Copy, Blind copy, Subject and
@@ -81,6 +82,26 @@ Locking a note also hides the cards written from it: they cannot be retried, res
 
 A reply stays in its thread when it goes from the account the mail was read in. From another account it goes as a new
 mail.
+
+## What Mercury knows
+
+- **Search by meaning.** Agents search saved knowledge by words and, when the on-device search model is installed,
+  by meaning. Brain, Sources says which of the two is in use. Only what the agent may read is searched. When your
+  company website and another source disagree, the website comes first and the answer says so.
+- **Websites.** For a whole site, choose up to 20, 50 or 200 pages. Pages are read one at a time and only from that
+  site. You can pause and resume, and the website's page lists what could not be read and why.
+- **Files.** Several files can be added at once. Each stands on its own, and the ones refused are named with the
+  reason. Old Word, Excel and PowerPoint files and ZIP files are not read: save as .docx, .xlsx or .pptx, or unzip.
+- **Pictures.** A model on this Mac that can see pictures writes a description by itself. A cloud model does so only
+  after you allow it under Brain, Sources, and only for pictures you add by hand after that yes. Pictures already
+  waiting and pictures from connected folders are not sent to it. The picture then waits in To review.
+- **Company brief.** An empty part of the brief may offer a line from one of your documents. It names the document and
+  is saved only when you press "Use this line".
+- **Contacts.** A person's entry can name the agent that handles contact. A contact you forget is not brought back by
+  an automatic source. Mercury keeps only a scrambled fingerprint for this. You can still add the person by hand.
+- **Deleted shared knowledge** can be restored from To review for 30 days.
+- **Connected apps** are listed under Sources as read live or copied. Disconnecting asks whether to keep the copies or
+  remove them, and keeping is the first choice.
 
 ## Talking to Mercury
 
@@ -153,6 +174,11 @@ knows. Under Mercury mind, Connections, AI apps, press "Add a tool".
 - **Slides that play.** An agent can also save a page that starts with "#!slides" or "#!play", with "---"
   between slides. A block fenced as "notes" holds what to say.
 - **Folders** put your pages in your own order. They change nobody's access. Deleting one moves what was inside up.
+- **Folders on this Mac.** A connected folder may hold up to 100,000 entries. You can choose up to 2,000 files and
+  500 MB from one folder; they are copied a hundred at a time. A folder with many thousand entries is checked less often; Sync now checks it at once. The picker shows how much Mercury holds and how much room is left, and names the
+  subfolders you left out. When the Mac is nearly full (less than 2 GB free), copying pauses until you choose Resume.
+  Ask an agent in plain words to save a file into a connected folder: a card shows the change first, and Undo puts
+  the old copy back. An agent's Files panel lists what it saved in its own folder, with "Show in Finder".
 - **What an agent writes.** When it changes a document on your Mac, press "Keep in Files" on that reply to keep a
   copy.
 

@@ -46,6 +46,45 @@ function formatPlatform(os: string): string {
   return os;
 }
 
+const lapsed = /sign[- ]?in|reconnect|connect it again/i;
+
+/** Disconnect, asking first what becomes of the copies. Keeping them is the first choice. */
+function Leave({ copies, title, onLeave }: { copies: number; title: string; onLeave: (purge: boolean) => void }) {
+  const [asking, setAsking] = useState(false);
+  const many = `${copies} ${copies === 1 ? "copy" : "copies"}`;
+  const answer = (purge: boolean) => {
+    setAsking(false);
+    onLeave(purge);
+  };
+  if (!asking) {
+    return (
+      <button
+        type="button"
+        className="btn ghost sm"
+        style={{ marginLeft: "auto" }}
+        onClick={() => (copies > 0 ? setAsking(true) : answer(false))}
+        title={title}
+      >
+        <Trash2 size={12} /> Disconnect
+      </button>
+    );
+  }
+  return (
+    <div role="group" aria-label="What becomes of the copies" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+      <span style={{ fontSize: 12, width: "100%" }}>Mercury holds {many} from here.</span>
+      <button type="button" className="btn pousse sm" autoFocus onClick={() => answer(false)}>
+        Keep the {many}
+      </button>
+      <button type="button" className="btn sm" onClick={() => answer(true)}>
+        Remove the {many}
+      </button>
+      <button type="button" className="btn ghost sm" onClick={() => setAsking(false)}>
+        Cancel
+      </button>
+    </div>
+  );
+}
+
 export function ConnectionsView({
   onRefresh,
   onOpenSettings,
@@ -564,15 +603,16 @@ export function ConnectionsView({
                           <button type="button" className="btn sm" onClick={() => void toggleOAuthPause(p)}>
                             {p.paused ? <Play size={12} /> : <Pause size={12} />} {p.paused ? "Resume" : "Pause"}
                           </button>
-                          <button
-                            type="button"
-                            className="btn ghost sm"
-                            style={{ marginLeft: "auto" }}
-                            onClick={() => void disconnectOAuthOne(p, true)}
-                            title="Removes the sign-in and the copies Mercury made. Your account is not changed."
-                          >
-                            <Trash2 size={12} /> Disconnect
-                          </button>
+                          {p.lastError && lapsed.test(p.lastError) ? (
+                            <button type="button" className="btn pousse sm" onClick={() => void startBrowserOAuth(p)}>
+                              <ExternalLink size={12} /> Reconnect
+                            </button>
+                          ) : null}
+                          <Leave
+                            copies={p.syncedCount}
+                            title="Removes the sign-in. Your account is not changed."
+                            onLeave={(purge) => void disconnectOAuthOne(p, purge)}
+                          />
                         </>
                       ) : (
                         <button
@@ -684,15 +724,11 @@ export function ConnectionsView({
                       {c.paused ? <Play size={12} /> : <Pause size={12} />} {c.paused ? "Resume" : "Pause"}
                     </button>
                     {c.syncedCount > 0 || c.enabled ? (
-                      <button
-                        type="button"
-                        className="btn ghost sm"
-                        style={{ marginLeft: "auto" }}
-                        onClick={() => void disconnectOne(c, true)}
-                        title="Removes the copies from Mercury. The original app is not changed."
-                      >
-                        <Trash2 size={12} /> Disconnect
-                      </button>
+                      <Leave
+                        copies={c.syncedCount}
+                        title="Stops reading this app. The original app is not changed."
+                        onLeave={(purge) => void disconnectOne(c, purge)}
+                      />
                     ) : null}
                   </div>
                 </div>

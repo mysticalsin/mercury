@@ -14,7 +14,7 @@ use crate::entry::clip;
 use crate::extract::{Details, TEXT_LIMIT};
 use crate::fields::{Edit, Id, Line, List, Text, Version, parse};
 use crate::library::{Audience, Share, check_audience};
-use crate::{Action, Ctx, Entry, Error, Module, Result, allow, folders, now, require, sites, stale, valid};
+use crate::{Action, Ctx, Entry, Error, Module, Result, allow, folders, keeping, now, recall, require, sites, stale, valid};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 pub enum SourceType {
@@ -96,6 +96,11 @@ pub fn add(ctx: &Ctx, input: Add, job: Option<&Entry>) -> Result<Entry> {
     valid(web != input.url.is_empty(), "Use the webpage importer for URLs.")?;
     if title.is_empty() {
         title = heading(&text);
+    }
+    if input.area == "People" {
+        let by_hand = job.is_none() && input.kind == SourceType::Memory;
+        let gone = keeping::forgotten(ctx, &audience.scope, &title, &text, by_hand)?;
+        valid(!gone, "This contact was forgotten. Only you can add them again, by hand.")?;
     }
     let source = json!({"title": title, "type": input.kind.name(), "url": input.url, "original": text,
         "artifact": input.artifact, "room": audience.room, "agent": audience.agent, "folder": input.folder,
@@ -231,6 +236,9 @@ pub fn import(
     for text in memories.iter().map(|text| text.trim()) {
         let folded = text.to_lowercase();
         if text.is_empty() || known.texts.contains(&folded) || !new.insert(folded) {
+            continue;
+        }
+        if area == "People" && keeping::forgotten(ctx, &audience.scope, &heading(text), text, false)? {
             continue;
         }
         let input = Add {
@@ -370,6 +378,8 @@ fn remove(ctx: &Ctx, p: Edit) -> Result<()> {
     let source = managed(ctx, &p.id, "source", Some(p.version.0))?;
     for item in ctx.all("knowledge")? {
         if item.text("source") == source.id {
+            keeping::keep(ctx, &item, &source)?;
+            keeping::forget(ctx, &item)?;
             ctx.delete(&item)?;
         }
     }
@@ -379,6 +389,8 @@ fn remove(ctx: &Ctx, p: Edit) -> Result<()> {
 fn delete(ctx: &Ctx, p: Edit) -> Result<()> {
     let item = managed(ctx, &p.id, "knowledge", Some(p.version.0))?;
     let source = managed(ctx, item.text("source"), "source", None)?;
+    keeping::keep(ctx, &item, &source)?;
+    keeping::forget(ctx, &item)?;
     ctx.delete(&item)?;
     if ctx.all("knowledge")?.iter().any(|other| other.text("source") == source.id) {
         return Ok(());
@@ -430,7 +442,7 @@ pub fn search(
             allowed.push(item);
         }
     }
-    Ok(passages(&allowed, query, limit).into_iter().map(|(_, hit)| hit).collect())
+    recall::search(ctx, &allowed, query, limit)
 }
 
 /// Sentences and lines, in order, without blank ones.
@@ -447,19 +459,25 @@ fn pieces(text: &str) -> Vec<&str> {
     found
 }
 
-/// Ranks records the caller is already allowed to use. Matches in headings count double.
+/// How well a text answers the words, matches in its heading counting double, with the sentences
+/// that hold them. `None` when nothing matches. No words match everything.
+pub(crate) fn scored(terms: &HashSet<String>, heading: &str, text: &str) -> Option<(usize, String)> {
+    let matching = |text: &str| terms.intersection(&words(text)).count();
+    let pieces = pieces(text);
+    let best = pieces.iter().enumerate().map(|(at, piece)| (matching(piece), Reverse(at))).max();
+    let (count, Reverse(at)) = best.unwrap_or((0, Reverse(0)));
+    let score = count + matching(heading) * 2;
+    let excerpt = || clip(&pieces[at.min(pieces.len())..pieces.len().min(at + 3)].join("\n"), 1200);
+    (terms.is_empty() || score > 0).then(|| (score, excerpt()))
+}
+
+/// Ranks records the caller is already allowed to use, by words.
 pub fn passages(allowed: &[Entry], query: &str, limit: usize) -> Vec<(usize, Value)> {
     let terms = words(query);
-    let matching = |text: &str| terms.intersection(&words(text)).count();
     let mut found = vec![];
     for item in allowed {
         let heading = ["title", "description", "area", "slot"].map(|key| item.text(key)).join(" ");
-        let pieces = pieces(item.text("text"));
-        let best = pieces.iter().enumerate().map(|(at, piece)| (matching(piece), Reverse(at))).max();
-        let (count, Reverse(at)) = best.unwrap_or((0, Reverse(0)));
-        let score = count + matching(&heading) * 2;
-        if terms.is_empty() || score > 0 {
-            let excerpt = clip(&pieces[at.min(pieces.len())..pieces.len().min(at + 3)].join("\n"), 1200);
+        if let Some((score, excerpt)) = scored(&terms, &heading, item.text("text")) {
             let hit = json!({"id": item.id, "version": item.version, "source": item.text("source"),
                 "title": item.text("title"), "excerpt": excerpt});
             found.push((score, item.updated, hit));

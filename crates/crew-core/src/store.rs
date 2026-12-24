@@ -68,6 +68,10 @@ pub struct Config {
     /// no setting, request, import, policy or environment variable reaches it. See
     /// docs/rebuild/CONTRACTS.md for what has to be true before it is switched on.
     pub commands: bool,
+    /// The on-device search model, once it is installed. `None` searches knowledge by words only.
+    pub meaning: Option<fn() -> Option<Arc<workspace_core::embed::Model>>>,
+    /// Bytes this Mac keeps free: copying a connected folder pauses before it would take them.
+    pub keep_free: u64,
     /// The agents' own browser windows. Set once by a host that has them.
     pub browser: std::sync::OnceLock<crate::browser_tools::Browser>,
     /// The words each running reply has so far, and when they were last written down.

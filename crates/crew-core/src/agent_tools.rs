@@ -12,7 +12,7 @@ use workspace_core::{NoteEdit, TaskEdit, WorkspaceVault};
 use crate::entry::clip;
 use crate::module::{Module, Tool, ToolContext, ToolOutput};
 use crate::store::{Config, Store, vault_id};
-use crate::{Ctx, Entry, Error, Result, brain, documents, history, jobs, library, valid};
+use crate::{Ctx, Entry, Error, Result, brain, documents, history, jobs, library, recall, valid};
 
 pub static MODULE: Module = Module { name: "agent_tools", tools: Some(tools), ..Module::NONE };
 
@@ -130,8 +130,7 @@ async fn search_brain(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
                 job.push("citations", hit.clone());
                 job.items("citations").len() - 1
             });
-            let title = hit["title"].as_str().unwrap_or("");
-            lines.push(format!("[{}] {title}\n{}", number + 1, excerpt.as_str().unwrap_or("")));
+            lines.push(format!("{}\n{}", recall::heading(number + 1, hit), excerpt.as_str().unwrap_or("")));
         }
         // Saved here, so that two searches at once never use the same number.
         ctx.save(job)?;

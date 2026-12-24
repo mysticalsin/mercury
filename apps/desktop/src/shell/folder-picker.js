@@ -13,20 +13,35 @@ function applies(rules,name){
   }
   return rules.get('/')||false
 }
-export function skipped({skipped,omitted}){
-  const entries=Object.entries(skipped)
+export function skipped({skipped,omitted,skippedMore=0}){
+  const found=Object.entries(skipped), entries=found.slice(0,200), more=skippedMore+found.length-entries.length
   if(!entries.length&&!omitted)return ''
-  return `<details class="folder-skips"><summary>View reasons · ${entries.length+omitted} skipped</summary>
+  return `<details class="folder-skips"><summary>View reasons · ${entries.length+more+omitted} skipped</summary>
     ${omitted?`<p>${omitted} hidden or potentially sensitive items omitted.</p>`:''}
-    ${entries.map(([name,why])=>`<div><span>${h(name)}</span><small>${h(why)}</small></div>`).join('')}</details>`
+    ${entries.map(([name,why])=>`<div><span>${h(name)}</span><small>${h(why)}</small></div>`).join('')}
+    ${more?`<p>${more} more are not listed here.</p>`:''}</details>`
+}
+const size=bytes=>bytes>=1e9?(bytes/1e9).toFixed(1)+' GB':(bytes/1e6).toFixed(1)+' MB'
+function room(found){
+  if(!found)return ''
+  return `<small class="folder-room">Mercury holds ${size(found.used)} for you on this Mac.${found.left==null?'':
+    ` ${size(found.left)} is left for copies. Copying pauses when it runs out.`}</small>`
 }
 function buildPicker(name,listing,plan){
   const rules=new Map(Object.entries(plan?.rules||{'/':true}))
   const files=listing.files
-  const keys=['/',...listing.directories,...files.map(f=>f.path)].sort((a,b)=>a==='/'?-1:b==='/'?1:a.localeCompare(b))
+  const collator=new Intl.Collator()
+  const keys=['/',...listing.directories,...files.map(f=>f.path)].sort((a,b)=>a==='/'?-1:b==='/'?1:collator.compare(a,b))
+  // Worked out once, so that a key press or a click stays quick in a folder of many thousand files.
+  const lower=keys.map(key=>key.toLowerCase())
+  const above=files.map(f=>f.path.slice(0,f.path.lastIndexOf('/')+1))
+  let mixed=new Set()
   const byKey=new Map(files.map(file=>[file.path,file.size]))
   const checked=key=>applies(rules,key)
-  const option=(key,i)=>{
+  // A large folder is drawn a screenful at a time; the search reaches the rest.
+  const DRAWN=500
+  const option=i=>{
+    const key=keys[i]
     const directory=key.endsWith('/')
     const detail=directory?'Include new files':Math.max(1,Math.round(byKey.get(key)/1000))+' KB'
     return `<label class="folder-choice"><input type="checkbox" value="${i}">
@@ -38,9 +53,12 @@ function buildPicker(name,listing,plan){
     <div class="flex wrap"><button type="button" class="quiet" name="all">Select all</button>
       <button type="button" class="quiet" name="none">Deselect all</button>
       <div class="fill"></div><small class="folder-total" role="status"></small></div>
-    <div class="folder-checks" role="group" aria-label="Folder contents">${keys.map(option).join('')}</div>
+    <div class="folder-checks" role="group" aria-label="Folder contents"></div>
+    <small class="folder-more" hidden></small>
     ${skipped(listing)}
-    <small>Choose up to 256 files and 100 MB in total. Use a dedicated folder with no private keys or passwords. Automatic filters can miss sensitive information.</small>
+    <small class="folder-left-out" hidden></small>
+    ${room(listing.room)}
+    <small>Choose up to 2,000 files and 500 MB in total; they are copied in steps. Use a dedicated folder with no private keys or passwords. Automatic filters can miss sensitive information.</small>
     ${footer(plan?'Save selection':'Connect folder') }`,{width:652,cls:'choose-folder',submit:async()=>{
       const wid=s.ws.id
       const data={rules:Object.fromEntries(rules)}
@@ -49,26 +67,63 @@ function buildPicker(name,listing,plan){
       if(wid===s.ws?.id&&form.isConnected)navigate('brain/folder/'+result.id)
     }})
   if(plan)form.dataset.plan=plan.id
-  const boxes=$$('.folder-choice input',form)
+  let boxes=[]
+  function list(query=''){
+    const found=[]
+    lower.forEach((key,i)=>{if(key.includes(query))found.push(i)})
+    $('.folder-checks',form).innerHTML=found.slice(0,DRAWN).map(option).join('')
+    const more=$('.folder-more',form)
+    more.hidden=found.length<=DRAWN
+    more.textContent=(found.length-DRAWN)+' more not shown. Search to find them.'
+    boxes=$$('.folder-choice input',form)
+  }
+  function paint(){
+    for(const box of boxes){
+      box.checked=checked(keys[+box.value])
+      box.indeterminate=mixed.has(keys[+box.value])
+    }
+  }
   function update(){
     let count=0,size=0
-    const mixed=new Set()
-    for(const f of files){
-      const value=checked(f.path)
+    // What a folder passes down is looked up once, not once for each of its files.
+    const passed=new Map([['',rules.get('/')||false]])
+    const under=folder=>{
+      let value=passed.get(folder)
+      if(value===undefined){
+        value=rules.has(folder)?rules.get(folder):under(folder.slice(0,folder.lastIndexOf('/',folder.length-2)+1))
+        passed.set(folder,value)
+      }
+      return value
+    }
+    // For each folder, whether files directly in it are taken (1), left (2) or both.
+    const holds=new Map()
+    files.forEach((f,i)=>{
+      const value=rules.has(f.path)?rules.get(f.path):under(above[i])
       if(value){count++;size+=f.size}
-      if(checked('/')!==value)mixed.add('/')
-      let path=f.path
-      while(path.includes('/')){
-        path=path.slice(0,path.lastIndexOf('/'))
-        if(checked(path+'/')!==value)mixed.add(path+'/')
+      holds.set(above[i],holds.get(above[i])|(value?1:2))
+    })
+    mixed=new Set()
+    for(const [folder,found] of holds){
+      for(let path=folder;;path=path.slice(0,path.lastIndexOf('/',path.length-2)+1)){
+        const key=path||'/'
+        if(found&(checked(key)?2:1))mixed.add(key)
+        if(!path)break
       }
     }
-    boxes.forEach((box,i)=>{
-      box.checked=checked(keys[i])
-      box.indeterminate=mixed.has(keys[i])
-    })
+    paint()
+    // The highest folders nothing is taken from.
+    const none=new Set(listing.directories.filter(d=>!checked(d)&&!mixed.has(d)))
+    const inside=d=>{
+      const parts=d.split('/').slice(0,-2)
+      return parts.some((_,i)=>none.has(parts.slice(0,i+1).join('/')+'/'))
+    }
+    const top=[...none].filter(d=>!inside(d))
+    const note=$('.folder-left-out',form)
+    note.hidden=!top.length
+    note.textContent=top.length?'Subfolders not taken: '+top.slice(0,20).join(', ')+
+      (top.length>20?' and '+(top.length-20)+' more':''):''
     const total=$('.folder-total',form)
-    const over=count>256||size>100000000
+    const over=count>2000||size>500000000
     total.textContent=count+' of '+files.length+' files · '+(size/1000000).toFixed(2)+' MB'
     total.classList.toggle('danger',over)
     $('[type=submit]',form).disabled=over||![...rules.values()].some(Boolean)
@@ -84,9 +139,10 @@ function buildPicker(name,listing,plan){
   form.elements.all.onclick=()=>reset(true)
   form.elements.none.onclick=()=>reset(false)
   $('input[type=search]',form).oninput=event=>{
-    const q=event.target.value.trim().toLowerCase()
-    boxes.forEach((box,i)=>box.closest('label').hidden=!keys[i].toLowerCase().includes(q))
+    list(event.target.value.trim().toLowerCase())
+    paint()
   }
+  list()
   update()
 }
 async function choose(name,plan){

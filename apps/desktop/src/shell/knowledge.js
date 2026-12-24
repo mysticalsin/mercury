@@ -1,10 +1,10 @@
 import {promiseStatus} from './todos.js'
 import {readingButton,byline} from './transcription.js'
 import {ValidationError} from './validation.js'
-import {s,get,mine,action,all,who,afterDraw} from './state.js'
+import {s,get,mine,action,all,who,agents,afterDraw} from './state.js'
 import {refreshControls} from './websites.js'
 import {icon,face} from './icons.js'
-import {$,h,button,ib,on,fire,dialog,dismiss,field,area,rev,date,clock,select,footer,confirmAction,disabled,toast,choices} from './ui.js'
+import {$,h,button,ib,on,fire,dialog,dismiss,field,area,rev,date,clock,select,footer,confirmAction,disabled,toast,choices,guard} from './ui.js'
 import {known,pending,knowledgeLine,mayManage,mayReview,sourceIcons,areas,summary,line} from './brain-data.js'
 import {audience,readAudience,wireAudience,scopeLabel,readRecord} from './records.js'
 
@@ -54,9 +54,36 @@ export function review(){
   return `<div class="brain-upkeep">${summary('To review','Things the Brain picked up but won’t use until you say so.')}
     ${items.length?items.slice(0,50).map(card).join(''):'<p class="upkeep-empty">All caught up. New things to check land here.</p>'}
     ${items.length>50?`<p>${items.length-50} more after this group.</p>`:''}
+    ${deleted()}
     ${rejected.length?`<details class="rejected"><summary>Not right · ${rejected.length}</summary>${rejected.map(knowledgeLine).join('')}</details>`:''}
     </div>`
 }
+function deleted(){
+  const gone=all('deletedKnowledge')
+  if(!gone.length)return ''
+  return `<details class="rejected"><summary>Deleted · ${gone.length}</summary>
+    <p class="muted">Deleted shared knowledge can be restored for 30 days.</p>
+    ${gone.map(k=>`<div class="line"><span class="fill"><b class="clip">${h(k.title)}</b><small>${h(k.area)} · until ${date(k.until)}</small></span>
+      ${button('Restore','knowledge-restore',k.id,'btn')}</div>`).join('')}</details>`
+}
+on('knowledge-restore',async id=>{
+  await action('brain.restore',{id})
+  toast('Restored')
+})
+function contact(k){
+  if(k.area!=='People')return ''
+  if(mayManage(k))return select('handler','Agent that handles contact',
+    [['','No one yet'],...agents().map(a=>[a.id,a.name])],k.handledBy||'')
+  const by=get(k.handledBy)
+  return by?`<p>${h(by.name)} handles contact with this person.</p>`:''
+}
+document.addEventListener('change',guard(async event=>{
+  if(!event.target.matches('#dialog select[name="handler"]'))return
+  const k=get($('#dialog [data-knowledge-id]')?.dataset.knowledgeId)
+  if(!k)return
+  await action('brain.handler',{...rev(k),agent:event.target.value})
+  await fire('knowledge',k.id)
+}))
 function reviewTag(k) {
   return k.reviewed?`<small>${h(k.state)} by ${h(who(k.reviewer))} · ${date(k.reviewed)} at ${clock(k.reviewed)}</small>`:''
 }
@@ -86,7 +113,9 @@ on('knowledge',key=>{
     <p class="knowledge-copy">${h(k.text)}</p>
     ${reason(k)}${reviewTag(k)}${src?byline(src):''}
     ${metadata(k)}
+    ${contact(k)}
     ${promiseStatus(k)}
+    ${get(k.drawnFrom)?line(sourceIcons[get(k.drawnFrom).type],get(k.drawnFrom).title,'This line was drawn from it','source',k.drawnFrom,icon('ChevronRight')):''}
     ${src?line(sourceIcons[src.type],src.title,'Source · '+src.type,'source',src.id,icon('ChevronRight')):''}
     ${reviewButtons(k)}
     ${mine(k)||mayManage(k)?`<div class="line">
@@ -112,7 +141,7 @@ on('retry-brain-file',async(key,el)=>{
 on('knowledge-delete',id=>{
   const k=get(id)
   if(k.area==='People')return confirmAction('Forget this person?','Remove this contact and its saved knowledge from the Brain.','Forget',()=>action('brain.delete',rev(k)),true)
-  confirmAction('Delete knowledge?','The saved text and any source used only by this item will be removed. Uploaded files remain in Artifacts.','Delete',()=>action('brain.delete',rev(k)),true)
+  confirmAction('Delete knowledge?','The saved text and any source used only by this item will be removed. Uploaded files remain in Artifacts.'+(k.scope==='private'?'':' It can be restored from To review for 30 days.'),'Delete',()=>action('brain.delete',rev(k)),true)
 })
 on('knowledge-edit',id=>{
   const k=get(id)

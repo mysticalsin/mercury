@@ -41,7 +41,8 @@ export function summary(title,detail='',cls='') {
 }
 export function knowledgeLine(k){
   const enabled=get(k.source)?.enabled
-  const stamp=enabled?k.state==='approved'?date(k.updated):k.state:'disabled'
+  const by=k.area==='People'&&get(k.handledBy)?.name
+  const stamp=(by?by+' · ':'')+(enabled?k.state==='approved'?date(k.updated):k.state:'disabled')
   return button(`${icon(areas[k.area].icon)}<span class="clip">${h(k.title)}</span><small>${h(stamp)}</small>`,'knowledge',k.id,'knowledge-line')
 }
 export function line(glyph,title,detail,cmd,key,tail=''){
