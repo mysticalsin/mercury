@@ -49,6 +49,7 @@ pub mod history;
 #[cfg(test)]
 mod hook_tests;
 pub mod imports;
+pub mod inbox;
 pub mod inbox_marks;
 pub mod invoices;
 pub mod jobs;

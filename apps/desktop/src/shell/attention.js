@@ -8,9 +8,11 @@ import {noticeTicket,moreButton,laterRows,refuseRow,advice,urgent,putAside,undoa
 import {s,waiting,get,runs,afterDraw,action,refresh,active,deferred} from './state.js'
 import {$,on,h,button,ib,row,empty,menu,dialog,clock,segment,toast,announce} from './ui.js'
 import {face,icon} from './icons.js'
+import {incomingTicket,staleLine,checkApps} from './inbox.js'
 
 export function ticket(j,stamp) {
   if(j.kind==='notice')return noticeTicket(j)
+  if(j.kind==='incoming')return incomingTicket(j)
   if(j.kind==='roomTask')return roomTaskTicket(j)
   if(j.kind==='todo')return taskTicket(j)
   if(j.kind==='boardCard')return button(icon('ClipboardCheck',20)+`<span class="fill"><strong class="clip">${h(j.title)}</strong>
@@ -63,7 +65,7 @@ export function attention(title){
     ${list.length>4?button('All','attention-list','all','quiet all-needs'):''}
     ${ib('Ellipsis','Needs you options','attention-menu','','needs-menu',16,'aria-haspopup="menu"')}
   </div>`
-  return title('Needs you',extras)+(list.length?
+  return title('Needs you',extras)+staleLine()+(list.length?
     `<div class="tickets attention-tickets" data-scroll="tickets-Needs you">
       <div class="needs-first"><small>First: ${h(advice(list[0]))}</small>${entry(ranked[0])}</div>
       ${now.map(entry).join('')}
@@ -75,6 +77,7 @@ export function attention(title){
 on('attention-menu',(_,el)=>menu(el,
   row('RefreshCw','Check now','check-attention')+
   row('Plus','Add a to-do','add-task')+
+  row('Mail','Look in connected apps…','inbox-setup')+
   (canClear()?row('ListChecks','Clear all','clear-tasks'):'')+
   row('Inbox','All','attention-list','all')+
   row('ArrowDown','Change order','attention-list','reorder')+
@@ -83,14 +86,14 @@ on('attention-menu',(_,el)=>menu(el,
   {label:'Needs you options',align:'end',width:255}))
 on('check-attention',async()=>{
   await refresh(true)
-  toast('Updated from this workspace.')
+  toast(await checkApps()?'Looking in your connected apps.':'Updated from this workspace.')
   $('[data-cmd="attention-menu"]')?.focus()
 })
 on('attention-rank',()=>dialog('How it ranks',`
   <p>Recent direct requests come first. Scheduled and older items follow. Drag a row or use Alt and the arrow keys to rearrange the list for a day. Moving a request up or down also adjusts its agent’s priority within each group. Newer items break ties.</p>
   ${button('Change order','attention-list','reorder','btn')}
   <p>Approvals stay until you decide or the request closes. Choosing Not now on a draft closes it unsent in all windows. Restore it to return it to review.</p>
-  <small>To-dos and past-due promises appear here too. Snoozed items return at 9 am. Clear all dismisses active to-dos only. Messages in your other apps do not show here.</small>
+  <small>To-dos and past-due promises appear here too. Snoozed items return at 9 am. Clear all dismisses active to-dos only. Messages in your other apps show here only for accounts you switch on.</small>
   ${button('Filtered, snoozed and handled'+icon('ChevronRight',15),'attention-list','later','btn')}`,{form:false}))
 
 const views=[['all','All'],['by-agent','By agent'],['later','Deferred'],['handled','Handled'],['reorder','Order']]

@@ -25,7 +25,7 @@ export function needsAction(item){
   if(item.kind==='todo')return item.available&&mine(item)&&item.state==='open'
   if(item.kind==='boardCard')return !['done','dropped'].includes(item.state)&&
     (item.state==='back'&&item.person===s.ws.actor||item.decide&&(mine(item)||mine(get(item.room))))
-  if(['noteCheck','notice','decision'].includes(item.kind))return mine(item)
+  if(['noteCheck','notice','decision','incoming'].includes(item.kind))return mine(item)
   if(item.decider&&item.decider.person!==s.ws.actor)return false
   if(item.kind==='workflowProposal')return item.state==='pending' && mine(get(item.room))
   return item.status==='waiting' && item.wait!=='sleep' && (item.wait==='room'?item.roomApprover===s.ws.actor:mine(item))

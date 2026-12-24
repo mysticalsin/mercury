@@ -20,7 +20,7 @@ use crate::brain::Known;
 use crate::model_run::{self, Ask, Models, Reply, Run};
 use crate::module::{Done, Memory};
 use crate::store::exists;
-use crate::{Ctx, Entry, Error, Next, Result, Store, backup, imports, jobs, module, now, pictures, queueing, uid};
+use crate::{Ctx, Entry, Error, Next, Result, Store, backup, imports, inbox, jobs, module, now, pictures, queueing, uid};
 
 /// What [`crate::Phase::done`] receives when Mercury stopped before the work reported back.
 pub const INTERRUPTED: &str = "The work was interrupted by restart. Review and retry.";
@@ -261,6 +261,14 @@ impl Worker {
                 isolated(db, pictures::NAME, || {
                     let errand = pictures::errand(&self.store, &self.models, db)?;
                     picked.extend(errand.map(|errand| (pictures::NAME, errand)));
+                    Ok(())
+                })?;
+            }
+            // Sorting what needs the person may ask a model, as reading pictures does.
+            if !state.errands.contains_key(inbox::NAME) {
+                isolated(db, inbox::NAME, || {
+                    let errand = inbox::errand(&self.store, &self.models, db, now)?;
+                    picked.extend(errand.map(|errand| (inbox::NAME, errand)));
                     Ok(())
                 })?;
             }

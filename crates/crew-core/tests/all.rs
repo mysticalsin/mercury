@@ -26,6 +26,7 @@ mod folders;
 mod for_every;
 mod hiring_model;
 mod history;
+mod inbox;
 mod keep;
 mod knowledge;
 mod later_work;

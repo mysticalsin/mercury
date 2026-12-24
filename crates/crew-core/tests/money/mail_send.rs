@@ -95,6 +95,9 @@ async fn serve(State(service): State<Shared>, method: Method, uri: Uri, body: By
             json!({"value": []})
         }),
         (false, "/gmail/v1/users/me/drafts") => ok(json!({"id": "r1", "message": {"id": "18dr"}})),
+        // Outlook starts a reply with the history of the answered mail quoted under it.
+        (false, _) if path.ends_with("/createReply") => ok(json!({"id": "AAMk=",
+            "body": {"contentType": "html", "content": "<html><body lang=\"en\"><hr>From: Ana<br>The plan</body></html>"}})),
         (false, _) if path.starts_with("/me/messages") => {
             ok(json!({"id": "AAMk=", "webLink": "https://outlook.example/draft"}))
         }
@@ -504,6 +507,8 @@ fn outlook_replies_to_exactly_who_the_card_shows_and_gives_the_sent_link() {
     assert_eq!(written["ccRecipients"], json!([]));
     assert_eq!(written["toRecipients"], json!([{"emailAddress": {"address": "ana@example.invalid"}}]));
     assert_eq!(written["internetMessageId"], done.get("delivery")["id"]);
+    // Only what the card shows goes: nothing of the earlier mail travels along unseen.
+    assert_eq!(written["body"], json!({"contentType": "Text", "content": "Yes."}));
     at("POST", "/me/messages/AAMk=/send");
 }
 

@@ -366,6 +366,11 @@ pub fn remove(db: &Connection, config: &Arc<Config>, actor: &str, p: &Confirmati
         "DELETE FROM submissions WHERE actor=?1",
         "DELETE FROM departures WHERE address=?1",
         "DELETE FROM proof_off WHERE address=?1",
+        "DELETE FROM inbox_watch WHERE person=?1",
+        "DELETE FROM inbox_item WHERE person=?1",
+        "DELETE FROM inbox_muted WHERE person=?1",
+        "DELETE FROM inbox_dismissed WHERE person=?1",
+        "DELETE FROM inbox_checks WHERE person=?1",
         "DELETE FROM entries WHERE scope='room' AND json_extract(data,'$.room') IN \
          (SELECT id FROM entries WHERE owner=?1 AND kind='room')",
         "DELETE FROM entries WHERE owner=?1 AND scope='private'",

@@ -3,6 +3,7 @@
 import {s,action,get,agents,lead,active} from './state.js'
 import {$,on,fire,h,button,ib,menu,row,dialog,select,area,footer,rev,announce,confirmAction} from './ui.js'
 import {icon} from './icons.js'
+import {incomingRows} from './inbox.js'
 
 const zone=()=>s.ws.personal.zone==='Automatic'?Intl.DateTimeFormat().resolvedOptions().timeZone:s.ws.personal.zone
 /** Entries that are closed here. A request is only closed on its own card. */
@@ -21,6 +22,7 @@ export function advice(item){
   if(item.kind==='decision')return 'Say yes or no for a colleague.'
   if(item.kind==='workflowProposal')return 'Decide on the workflow.'
   if(item.kind==='received')return 'Read it, then keep or dismiss it.'
+  if(item.kind==='incoming')return 'Answer it, or put it aside.'
   return {approval:'Check it and answer.',question:'Answer the question.',draft:'Review the draft.',
     room:'Allow or refuse one run.'}[item.wait]||'Open it.'
 }
@@ -43,6 +45,7 @@ on('needs-open',id=>{
   const item=get(id)
   if(!item)return
   if(item.kind==='notice')return item.about==='stopped'?fire('schedule',item.schedule):fire('job',item.job)
+  if(item.kind==='incoming')return fire('incoming-open',id)
   const where={boardCard:['board',item.room],todo:['task-chat',id],roomTask:['room-task',id],noteCheck:['knowledge',item.note],
     decision:['decision',id],workflowProposal:['flow-plan',id],received:['received',id]}[item.kind]||['job',id]
   return fire(...where)
@@ -55,6 +58,7 @@ on('needs-menu',(id,el)=>{
     (notice&&item.about==='stuck'?row('Square','Stop the run','stop',item.job):'')+
     (closable(item)?row('Check','Done','needs-mark',id+'|done')+row('X','Dismiss','needs-mark',id+'|dismiss')+
       row('Bot','Hand to an agent…','needs-hand',id):'')+
+    (item.kind==='incoming'?incomingRows(item):'')+
     refuseRow(item)+laterRows(item)+row('MessageCircle','Open where it came from','needs-open',id),
     {align:'end',label:'Entry options',width:256})
 })

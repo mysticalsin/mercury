@@ -106,7 +106,9 @@ Addresses typed by a person or built from them appear in the source as `{url}`, 
 
 ## Connected apps (Settings, Connections)
 
-Nothing is contacted until a person connects an app. Connecting, checking it and each approved tool call send the
+Nothing is contacted until a person connects an app.
+When the person also switches on "Look for things that need me" for an account, Mercury reads it at most once an hour
+and on "Check now", on the hosts of that app below. Connecting, checking it and each approved tool call send the
 credential and the arguments of the call to the hosts in "Contacted". "Help pages" are links that open in your
 browser when clicked, or are written down as the source of the connection. The person can also add their own tool
 server (any `https` address) or a program on this Mac, which can reach whatever it likes. Where a row shows a part in
