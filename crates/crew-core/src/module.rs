@@ -341,6 +341,8 @@ pub static MODULES: &[&Module] = &[
     &crate::held_secrets::MODULE,
     &crate::read_markers::MODULE,
     &crate::received::MODULE,
+    &crate::sent::MODULE,
+    &crate::keep::moving::MODULE,
     &crate::settings::MODULE,
     &crate::site_reader::MODULE,
     &crate::sites::MODULE,
@@ -384,6 +386,13 @@ pub fn input<T: DeserializeOwned>(value: Value) -> Result<T> {
 pub fn execute(ctx: &Ctx, name: &str, data: Value) -> Result<Value> {
     let action = all().flat_map(|m| m.actions).find(|a| a.name == name);
     let Some(action) = action else { return Err(Error::new(422, "Unknown operation.")) };
+    // A workspace that moved away is only read here. It can still be deleted, and what only reads or
+    // is the person's own way of looking at it goes on.
+    let reads = matches!(name, "workspace.delete" | "today.read" | "today.week" | "today.opened" | "dock.read")
+        || (name == "settings" && matches!(data["group"].as_str(), Some("personal" | "member")));
+    if !reads {
+        crate::keep::moving::writable(ctx.db, &ctx.wid)?;
+    }
     let result = (action.run)(ctx, data)?;
     Ok(if result.is_null() { serde_json::json!({}) } else { result })
 }

@@ -2,6 +2,9 @@
 //! signed in there and a key that is sealed for that address and no other. The company's own window
 //! is opened by the Mac app, which takes the key from here once for each time it opens.
 
+pub mod moving;
+pub mod sending;
+
 use std::collections::HashMap;
 use std::error::Error as _;
 use std::path::{Path, PathBuf};
@@ -395,6 +398,8 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/company/connect", post(connect))
         .route("/api/company/{id}/open", post(open))
         .route("/api/company/{id}/disconnect", post(disconnect))
+        .merge(sending::router())
+        .merge(moving::router())
 }
 
 #[cfg(test)]

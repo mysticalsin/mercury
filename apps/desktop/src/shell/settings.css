@@ -250,3 +250,7 @@ button.setting-row {width:100%;border-radius:0}
 .tidy-list li {padding:6px 0;border-bottom:1px solid var(--line);display:flex;flex-direction:column;overflow-wrap:anywhere}
 .tidy-list small {color:var(--soft)}
 .licences {max-height:55vh;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:.8rem;line-height:1.45}
+/* What leaves the Mac, line by line. */
+.send-text {max-height:38vh;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px 10px;overflow-wrap:anywhere;white-space:pre-wrap}
+.send-text .send-line {display:flex;gap:8px;align-items:baseline;margin:0;padding:1px 0}
+.send-text mark {background:color-mix(in srgb,var(--accent) 24%,transparent);color:inherit;border-radius:3px}

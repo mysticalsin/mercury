@@ -25,6 +25,7 @@ import { files, recorder, useRecorder } from "../recorder";
 import { count, plain } from "../words";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 import { hasDepartmentServer } from "../department";
+import { SendToCompany } from "../components/SendToCompany";
 import { MeetingEdit } from "./MeetingEdit";
 import { Minutes } from "./Minutes";
 import { Recorder } from "./Recorder";
@@ -517,21 +518,27 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 <button type="button" className="btn sm" onClick={() => setEditing(active.id)}>
                   Edit
                 </button>
-                {hasDepartmentServer(enterprise) ? (
-                  <button
-                    type="button"
-                    className="btn pousse sm"
-                    onClick={() => {
-                      if (!enterprise?.connected) {
-                        say("Connect Enterprise Brain first");
-                        return;
-                      }
-                      setPushTarget(active);
-                    }}
-                  >
-                    <CloudUpload size={13} /> Send to department
-                  </button>
-                ) : null}
+                <SendToCompany
+                  kind="meeting"
+                  id={active.id}
+                  old={
+                    hasDepartmentServer(enterprise) ? (
+                    <button
+                      type="button"
+                      className="btn pousse sm"
+                      onClick={() => {
+                        if (!enterprise?.connected) {
+                          say("Connect Enterprise Brain first");
+                          return;
+                        }
+                        setPushTarget(active);
+                      }}
+                    >
+                      <CloudUpload size={13} /> Send to department
+                    </button>
+                                      ) : null
+                  }
+                />
                 <button
                   type="button"
                   className="btn ghost sm icon-only"

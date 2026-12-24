@@ -1,6 +1,7 @@
 //! HTTP for the agent workspace. The local process that starts this server chooses the identity.
 
 pub mod coding_chats;
+mod sent;
 mod company_limits;
 mod events;
 pub(crate) mod guard;

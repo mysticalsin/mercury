@@ -5,6 +5,7 @@
 //! Nothing is deleted from that folder except backups this computer made itself, by their names.
 
 mod content;
+pub mod moving;
 mod records;
 mod restore;
 pub mod seal;

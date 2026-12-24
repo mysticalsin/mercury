@@ -431,7 +431,12 @@ impl Store {
     }
 
     pub fn edit<T>(&self, workspace: &str, actor: &str, f: impl FnOnce(&Ctx) -> Result<T>) -> Result<T> {
-        self.write(|db| f(&Ctx::new(db, workspace, actor, &self.config)?))
+        self.write(|db| {
+            let mut ctx = Ctx::new(db, workspace, actor, &self.config)?;
+            // What a person or their tools change. The worker's own steps go by `write`.
+            ctx.frozen = crate::keep::moving::moved(db, &ctx.wid)?;
+            f(&ctx)
+        })
     }
 }
 
@@ -679,6 +684,8 @@ pub struct Ctx<'a> {
     pub revision: i64,
     pub options: Map<String, Value>,
     pub prefs: Map<String, Value>,
+    /// The workspace moved away from this computer, so nothing in it changes.
+    pub frozen: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -706,6 +713,7 @@ impl<'a> Ctx<'a> {
             revision,
             options: serde_json::from_str(&options)?,
             prefs: serde_json::from_str(&prefs)?,
+            frozen: false,
         })
     }
 
@@ -827,6 +835,7 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn create(&self, kind: &str, data: Value, scope: &str) -> Result<Entry> {
+        self.changeable()?;
         let Value::Object(mut data) = data else { unreachable!("entry data is an object") };
         // A copy of an item does not take its team along.
         data.shift_remove(crate::team::FIELD);
@@ -843,6 +852,7 @@ impl<'a> Ctx<'a> {
 
     /// Caller checks operation-specific permission first. 409 when `entry` is out of date.
     pub fn save(&self, entry: &mut Entry) -> Result<()> {
+        self.changeable()?;
         let stored = self.at(&entry.id, &entry.kind, entry.version)?;
         self.keeps_team_item(&stored)?;
         // Shared with everybody, it needs no team, and made private again it names none.
@@ -871,7 +881,12 @@ impl<'a> Ctx<'a> {
         self.save(entry)
     }
 
+    fn changeable(&self) -> Result<()> {
+        if self.frozen { Err(crate::keep::moving::frozen()) } else { Ok(()) }
+    }
+
     pub fn delete(&self, entry: &Entry) -> Result<()> {
+        self.changeable()?;
         let stored = self.at(&entry.id, &entry.kind, entry.version)?;
         self.keeps_team_item(&stored)?;
         self.db.prepare_cached("DELETE FROM entries WHERE workspace=? AND id=?")?.execute(params![self.wid, entry.id])?;

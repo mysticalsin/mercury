@@ -163,6 +163,18 @@ pub const RULES: &[Rule] = &[
     never("/api/company/connect"),
     never("/api/company/{id}/open"),
     never("/api/company/{id}/disconnect"),
+    never("/api/company/preview"),
+    never("/api/company/sent"),
+    never("/api/company/{id}/places"),
+    never("/api/company/{id}/send"),
+    never("/api/company/{id}/take-back"),
+    never("/api/company/moved"),
+    never("/api/company/moved/{workspace}/back"),
+    never("/api/company/{id}/move/{workspace}"),
+    // What a person's Mac sends here: one item into a workspace of theirs, or a workspace that moves.
+    // Making a workspace is the owner's, so moving one in is too.
+    done("/api/w/{wid}/sent/upload"),
+    owner_does("/api/moves/upload"),
     never("/api/keep"),
     never("/api/keep/list"),
     never("/api/keep/on"),

@@ -26,6 +26,7 @@ mod places;
 pub mod privacy;
 pub mod search;
 pub mod seed;
+pub mod sensitive;
 pub mod state;
 mod templates;
 mod tidy;
