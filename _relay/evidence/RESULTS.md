@@ -54,3 +54,20 @@ Interface 162 of 162. Clippy and type check clean.
 
 Open: third round on locking (rare cases where a lock leaves words readable without saying so, or strands a deleted attachment).
 No way to lose the text of a note was found.
+
+## Third round, 23 December 2026 (build of `02e483e`: 17 more lanes and the fixes of an independent review)
+
+| What | Where | Result |
+|---|---|---|
+| Rust 1844 passed, 0 failed, 21 ignored (need a speech model, a real Mac session or a named model); Clippy clean | Automated | PASS |
+| Interface 533 of 533, types clean, real interface build | Automated | PASS |
+| Mac shell 51 and 2, Mac bridge 9, Clippy on both clean | Automated | PASS |
+| Assistants over MCP: read 40 and 39 checks, append 43 and 42, full access 43 and 42, revoked token refused in every mode | App (program), browser server (HTTP) | PASS |
+| Setup from an empty start to the first saved draft; every settings page opens | Browser | PASS |
+| The lead agent asks a question, saves a page, hires an agent, makes a room and a schedule; each only after a yes on its card | Browser, scripted model | PASS |
+| Window parked out of sight, two minutes, Mac load 150 to 190: priority 46 to 54 (before: 4), every look answered in under 5 ms (before: no answer in 20 s) | App | PASS |
+| A job that writes one word a second, 60 words, window out of sight: done after 62 s | App, scripted model | PASS |
+| Installed in `/Applications`, same bytes as the build, signature valid (ad hoc) | App | PASS |
+
+`tools/scripted_model.py` is the scripted model: it pretends to be LM Studio and answers what a message asks for, so
+agents can be tried without a real model. `tools/client.py` makes the same calls as the page.
