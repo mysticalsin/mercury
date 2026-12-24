@@ -405,7 +405,9 @@ fn save_personal(ctx: &Ctx, old: &Map<String, Value>, mut data: Map<String, Valu
     if !text("here").is_empty() {
         check_zone(text("here"))?;
     }
-    for key in [text("notchKey"), text("askKey"), text("recordKey"), text("captureKey")] {
+    // Only a key that changes is checked: one chosen before a command took it must not stop every other save.
+    let changed = ["notchKey", "askKey", "recordKey", "captureKey"].into_iter().filter(|name| prefs[*name] != old[*name]);
+    for key in changed.map(text) {
         let held = ["Control+", "Alt+", "Meta+"].iter().any(|modifier| key.starts_with(modifier));
         valid(held, "Hold Control, Option or Command.")?;
         let single = key.strip_prefix("Control+").or(key.strip_prefix("Meta+")).unwrap_or("");
