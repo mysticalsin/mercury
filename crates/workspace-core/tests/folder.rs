@@ -326,3 +326,28 @@ fn only_the_letter_case_of_a_folder_at_the_top_can_change() {
     assert!(names.iter().any(|n| n == "projects"), "{names:?}");
     assert_eq!(note_at(&vault, "projects/Plan.md").folder, "projects");
 }
+
+#[test]
+fn a_note_shows_the_pictures_it_names_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("vault");
+    put(&root, "Projects/Kiln/Plan.md", "![[kiln.png]]\n");
+    put(&root, "Projects/Kiln/near.png", "near");
+    put(&root, "Pictures/2026/kiln.PNG", "deep");
+    put(&root, "Pictures/kiln.png", "high");
+    put(&root, "Pictures/page.svg", "<svg/>");
+    put(&root, ".obsidian/icon.png", "hidden");
+    put(dir.path(), "outside.png", "outside");
+    std::os::unix::fs::symlink(dir.path().join("outside.png"), root.join("Pictures/link.png")).unwrap();
+    let vault = WorkspaceVault::open_or_init(&root, "Mine").unwrap();
+    let id = note_at(&vault, "Projects/Kiln/Plan.md").id;
+    let shown = |name: &str| vault.picture(&id, name).map(|(_, mime, content)| (mime, String::from_utf8(content).unwrap()));
+    // By its name alone it is the one closest to the top, as in Obsidian.
+    assert_eq!(shown("kiln.png").unwrap(), ("image/png", "high".into()));
+    assert_eq!(shown("near.png").unwrap().1, "near");
+    assert_eq!(shown("2026/kiln.png").unwrap().1, "deep");
+    assert_eq!(shown("../../Pictures/2026/kiln.png").unwrap().1, "deep");
+    for name in ["", "../../../outside.png", "/outside.png", "link.png", ".obsidian/icon.png", "icon.png", "page.svg", "Plan.md", "iln.png"] {
+        assert!(shown(name).is_err(), "{name}");
+    }
+}

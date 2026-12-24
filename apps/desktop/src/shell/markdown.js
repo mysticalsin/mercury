@@ -1,77 +1,8 @@
-// Markdown as blocks. Every block keeps its own source text, so a page that is opened and saved
-// without a change stays the same byte for byte, and only an edited block is written anew.
+// Markdown as HTML. The blocks come from ../blocks.ts, which notes use too.
 // Text from files and models is untrusted: everything shown goes through h().
 import {h} from './ui.js'
-
-const FENCE=/^ {0,3}(\x60{3,}|~{3,})/
-const HEADING=/^ {0,3}#{1,6}(?=[ \t]|$)/
-const DIVIDER=/^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/
-export const MARKER=/^([ \t]*)([-*+•]|\d{1,9}[.)])([ \t]+)(\[[ xX]\][ \t]+)?/
-const QUOTE=/^ {0,3}>/
-const PICTURE=/^!\[[^\]]*\]\([^)\s]*\)[ \t]*$/
-const RULE=/^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/
-const SHOW=/^#!(slides|play)[ \t]*$/
-const blank=line=>/^[ \t]*$/.test(line)
-
-export function kind(src) {
-  const [first='',second='']=src.split(/\r\n|\n|\r/)
-  if(FENCE.test(first))return 'code'
-  if(HEADING.test(first))return 'heading'
-  if(DIVIDER.test(first))return 'divider'
-  if(first.includes('|')&&second.includes('|')&&RULE.test(second))return 'table'
-  if(MARKER.test(first))return 'list'
-  if(QUOTE.test(first))return 'quote'
-  if(PICTURE.test(first))return 'picture'
-  if(SHOW.test(first))return 'mode'
-  return 'text'
-}
-export function split(text) {
-  const lines=(text.match(/[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+$/g)||[]).map(line=>{
-    const end=line.match(/(\r\n|\n|\r)$/)?.[0]||''
-    return {body:line.slice(0,line.length-end.length),end}
-  })
-  const body=i=>lines[i]?.body??''
-  // A leading byte order mark stays in front of the first block.
-  const clean=i=>i?body(i):body(0).replace(/^\uFEFF/,'')
-  let i=0,lead=''
-  if(body(0).startsWith('\uFEFF'))lead='\uFEFF'
-  while(i<lines.length&&blank(clean(i))){
-    lead+=(i?lines[i].body:clean(i))+lines[i].end
-    i++
-  }
-  const starts=n=>FENCE.test(body(n))||HEADING.test(body(n))||DIVIDER.test(body(n))||MARKER.test(body(n))
-    ||QUOTE.test(body(n))||PICTURE.test(body(n))||(body(n).includes('|')&&body(n+1).includes('|')&&RULE.test(body(n+1)))
-  const blocks=[]
-  while(i<lines.length){
-    const from=i,first=clean(i)
-    const type=kind(first+'\n'+body(i+1))
-    i++
-    if(type==='code'){
-      const mark=first.match(FENCE)[1]
-      const closes=new RegExp('^ {0,3}'+mark[0]+'{'+mark.length+',}[ \\t]*$')
-      while(i<lines.length&&!closes.test(body(i)))i++
-      if(i<lines.length)i++
-    }else if(type==='table'){
-      while(i<lines.length&&body(i).includes('|')&&!blank(body(i)))i++
-    }else if(type==='list'){
-      while(i<lines.length&&/^[ \t]+\S/.test(body(i))&&!MARKER.test(body(i))&&!FENCE.test(body(i)))i++
-    }else if(type==='quote'){
-      while(i<lines.length&&QUOTE.test(body(i)))i++
-    }else if(type==='text'){
-      while(i<lines.length&&!blank(body(i))&&!starts(i))i++
-    }
-    const part=lines.slice(from,i)
-    let src=part.map((line,n)=>(n||from?line.body:clean(from))+(n<part.length-1?line.end:'')).join('')
-    let gap=part.at(-1).end
-    while(i<lines.length&&blank(body(i))){
-      gap+=lines[i].body+lines[i].end
-      i++
-    }
-    blocks.push({src,gap})
-  }
-  return {lead,blocks}
-}
-export const join=doc=>doc.lead+doc.blocks.map(block=>block.src+block.gap).join('')
+import {MARKER,cells,code,kind,quoted,split} from '../blocks.ts'
+export {MARKER,join,kind,split} from '../blocks.ts'
 
 const INLINE=/\\([\\\x60*_[\]()#+\-.!~>|])|(\x60+)([^\x60]|[^\x60][\s\S]*?[^\x60])\2(?!\x60)|!\[([^\]\n]*)\]\(([^)\s]+)\)|\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*(?=\S)([\s\S]*?\S)\*\*|__(?=\S)([\s\S]*?\S)__(?![\p{L}\p{N}])|~~(?=\S)([\s\S]*?\S)~~|\*(?=[^\s*])([\s\S]*?[^\s*])\*|(?<![\p{L}\p{N}_])_(?=[^\s_])([\s\S]*?[^\s_])_(?![\p{L}\p{N}_])|(https?:\/\/[^\s<>"\x60]+)/gu
 
@@ -100,7 +31,6 @@ export function inline(text,hooks={}) {
   }
   return html+h(text.slice(at))
 }
-const rows=line=>line.trim().replace(/^\|/,'').replace(/(?<!\\)\|$/,'').split(/(?<!\\)\|/).map(cell=>cell.trim().replaceAll('\\|','|'))
 
 function item(src,hooks) {
   const [first,...rest]=src.split(/\r\n|\n|\r/)
@@ -115,9 +45,7 @@ function item(src,hooks) {
 export function renderBlock(src,hooks={}) {
   const lines=src.split(/\r\n|\n|\r/),type=kind(src)
   if(type==='code'){
-    const mark=lines[0].match(FENCE)[1]
-    const closed=lines.length>1&&lines.at(-1).trim().startsWith(mark)
-    const lang=lines[0].trim().slice(mark.length).trim(),body=lines.slice(1,closed?-1:undefined).join('\n')
+    const {lang,body}=code(src)
     return hooks.fenced?.(lang,body)??'<pre>'+h(body)+'</pre>'
   }
   if(type==='heading'){
@@ -128,15 +56,15 @@ export function renderBlock(src,hooks={}) {
   if(type==='divider')return '<hr>'
   if(type==='table'){
     const line=(row,tag,width)=>'<tr>'+Array.from({length:width},(_,n)=>`<${tag}>${inline(row[n]||'',hooks)}</${tag}>`).join('')+'</tr>'
-    const head=rows(lines[0])
+    const head=cells(lines[0])
     return '<div class="word-table" role="region" aria-label="Table" tabindex="0"><table><thead>'+line(head,'th',head.length)+
-      '</thead><tbody>'+lines.slice(2).map(row=>line(rows(row),'td',head.length)).join('')+'</tbody></table></div>'
+      '</thead><tbody>'+lines.slice(2).map(row=>line(cells(row),'td',head.length)).join('')+'</tbody></table></div>'
   }
   if(type==='list'){
     const tag=/^\s*\d/.test(lines[0])?`ol start="${parseInt(lines[0],10)}"`:'ul'
     return `<${tag}>${item(src,hooks)}</${tag.slice(0,2)}>`
   }
-  if(type==='quote')return '<blockquote><p>'+inline(lines.map(line=>line.replace(/^ {0,3}> ?/,'')).join('\n'),hooks)+'</p></blockquote>'
+  if(type==='quote')return '<blockquote><p>'+inline(quoted(src),hooks)+'</p></blockquote>'
   if(!src.trim())return '<p><br></p>'
   return '<p>'+inline(src,hooks)+'</p>'
 }

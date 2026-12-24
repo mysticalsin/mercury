@@ -204,6 +204,7 @@ pub const RULES: &[Rule] = &[
     done("/api/notes/{id}/checklist/toggle"),
     done("/api/notes/{id}/attachments"),
     member("/api/notes/{id}/attachments/{file}"),
+    shown("/api/notes/{id}/picture"),
     shown("/api/notes/{id}/versions"),
     shown("/api/notes/{id}/versions/{version}"),
     done("/api/notes/{id}/versions/{version}/restore"),

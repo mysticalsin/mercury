@@ -25,7 +25,7 @@ import {
   Unlock,
   X,
 } from "lucide-react";
-import { type ChangeEvent, type DragEvent, Fragment, type ReactNode, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { type ChangeEvent, type DragEvent, Fragment, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   ApiError,
   client,
@@ -38,6 +38,7 @@ import {
 } from "../api/client";
 import { tabKeys } from "../tabs";
 import { Modal } from "../components/Modal";
+import { CHECKBOX, NoteText } from "../components/NoteText";
 import { SmartFolderModal } from "../components/SmartFolderModal";
 import { TemplatesModal } from "../components/TemplatesModal";
 import { TrashModal } from "../components/TrashModal";
@@ -150,8 +151,6 @@ const carry = (drafts: Map<string, Draft>, before: NoteItem, after: NoteItem) =>
   else drafts.set(before.id, { ...draft, version: after.version });
 };
 
-const CHECKBOX = /^(\s*- \[)([ xX])(\] )/;
-
 function toggleLine(body: string, idx: number): string {
   let seen = -1;
   return body
@@ -162,196 +161,6 @@ function toggleLine(body: string, idx: number): string {
         : line,
     )
     .join("\n");
-}
-
-function renderInlineMarkdown(
-  text: string,
-  find: (name: string) => NoteItem | undefined,
-  onJumpNote: (id: string) => void,
-): ReactNode[] {
-  const parts = text.split(/(\[\[[^\]]+\]\]|\*\*[^*]+\*\*|`[^`]+`)/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith("[[") && part.endsWith("]]")) {
-      const inner = part.slice(2, -2);
-      const [targetName, alias] = inner.split("|");
-      const target = find(targetName);
-      return target ? (
-        <button
-          key={idx}
-          type="button"
-          className="wikilink-btn"
-          onClick={() => onJumpNote(target.id)}
-          title={`Open ${target.title}`}
-        >
-          {alias || targetName}
-        </button>
-      ) : (
-        <span key={idx} title={`No note is called ${targetName}`}>
-          {alias || targetName}
-        </span>
-      );
-    }
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      return <strong key={idx}>{part.slice(2, -2)}</strong>;
-    }
-    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-      return (
-        <code
-          key={idx}
-          style={{
-            padding: "1px 5px",
-            borderRadius: 4,
-            background: "var(--surface)",
-            border: "1px solid var(--border)",
-          }}
-        >
-          {part.slice(1, -1)}
-        </code>
-      );
-    }
-    return <span key={idx}>{part}</span>;
-  });
-}
-
-function RichMarkdownPreview({
-  body,
-  allNotes,
-  folder,
-  onToggleCheckbox,
-  onJumpNote,
-}: {
-  body: string;
-  allNotes: NoteItem[];
-  folder: string;
-  onToggleCheckbox: (idx: number) => void;
-  onJumpNote: (noteId: string) => void;
-}) {
-  const find = (name: string) => linked(allNotes, name, folder);
-  const lines = body.split("\n");
-  const blocks: ReactNode[] = [];
-  let checkboxCounter = 0;
-  let i = 0;
-
-  while (i < lines.length) {
-    const raw = lines[i];
-    const trimmed = raw.trim();
-
-    // Fenced code block
-    if (trimmed.startsWith("```")) {
-      const codeLines: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i].trim().startsWith("```")) {
-        // The vault counts these too when it ticks a box by its position.
-        if (CHECKBOX.test(lines[i])) checkboxCounter++;
-        codeLines.push(lines[i]);
-        i++;
-      }
-      blocks.push(
-        <pre key={`code-${i}`} className="code-block" style={{ margin: "8px 0" }}>
-          {codeLines.join("\n")}
-        </pre>,
-      );
-      i++;
-      continue;
-    }
-
-    // Markdown pipe table
-    if (
-      trimmed.startsWith("|") &&
-      trimmed.endsWith("|") &&
-      i + 1 < lines.length &&
-      lines[i + 1].trim().startsWith("|") &&
-      lines[i + 1].includes("---")
-    ) {
-      const parseRow = (r: string) =>
-        r
-          .trim()
-          .replace(/^\|/, "")
-          .replace(/\|$/, "")
-          .split("|")
-          .map((c) => c.trim());
-      const headers = parseRow(trimmed);
-      const rows: string[][] = [];
-      i += 2;
-      while (i < lines.length && lines[i].trim().startsWith("|")) {
-        rows.push(parseRow(lines[i]));
-        i++;
-      }
-      blocks.push(
-        <table key={`tbl-${i}`}>
-          <thead>
-            <tr>
-              {headers.map((h, hi) => (
-                <th key={hi}>{h}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r, ri) => (
-              <tr key={ri}>
-                {r.map((c, ci) => (
-                  <td key={ci}>{renderInlineMarkdown(c, find, onJumpNote)}</td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>,
-      );
-      continue;
-    }
-
-    // Interactive checklist item
-    if (trimmed.startsWith("- [ ] ") || trimmed.startsWith("- [x] ") || trimmed.startsWith("- [X] ")) {
-      const checked = !trimmed.startsWith("- [ ] ");
-      const label = trimmed.slice(6);
-      const thisIdx = checkboxCounter++;
-      blocks.push(
-        <label key={`chk-${i}`} className="apple-checklist-row">
-          <input
-            type="checkbox"
-            checked={checked}
-            onChange={() => onToggleCheckbox(thisIdx)}
-          />
-          <span
-            style={{
-              textDecoration: checked ? "line-through" : "none",
-              opacity: checked ? 0.6 : 1,
-            }}
-          >
-            {renderInlineMarkdown(label, find, onJumpNote)}
-          </span>
-        </label>,
-      );
-      i++;
-      continue;
-    }
-
-    if (trimmed.startsWith("# ")) {
-      blocks.push(<h1 key={`h1-${i}`} style={{ fontSize: 20 }}>{trimmed.slice(2)}</h1>);
-    } else if (trimmed.startsWith("## ")) {
-      blocks.push(<h2 key={`h2-${i}`} style={{ fontSize: 16.5 }}>{trimmed.slice(3)}</h2>);
-    } else if (trimmed.startsWith("### ")) {
-      blocks.push(<h3 key={`h3-${i}`} style={{ fontSize: 14.5 }}>{trimmed.slice(4)}</h3>);
-    } else if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
-      blocks.push(
-        <div key={`li-${i}`} style={{ display: "flex", gap: 8, padding: "2px 0 2px 6px" }}>
-          <span style={{ color: "var(--ink-muted)" }}>·</span>
-          <div>{renderInlineMarkdown(trimmed.slice(2), find, onJumpNote)}</div>
-        </div>,
-      );
-    } else if (!trimmed) {
-      blocks.push(<div key={`sp-${i}`} style={{ height: 8 }} />);
-    } else {
-      blocks.push(
-        <p key={`p-${i}`} style={{ margin: "4px 0" }}>
-          {renderInlineMarkdown(raw, find, onJumpNote)}
-        </p>,
-      );
-    }
-    i++;
-  }
-
-  return <>{blocks}</>;
 }
 
 export function NotesStudio({
@@ -1468,15 +1277,26 @@ export function NotesStudio({
 
               {viewMode !== "edit" ? (
                 <div className="apple-preview-pane" data-testid="lb-notes-interactive-preview">
-                  <RichMarkdownPreview
+                  <NoteText
                     body={body}
-                    allNotes={overview.notes}
-                    folder={folder}
-                    onToggleCheckbox={(idx) => void toggleChecklistLine(idx)}
-                    onJumpNote={(nid) => {
-                      setIsNew(false);
-                      onSelectNote(nid);
+                    open={(name) => {
+                      const target = linked(overview.notes, name, folder);
+                      return (
+                        target && {
+                          title: target.title,
+                          go: () => {
+                            setIsNew(false);
+                            onSelectNote(target.id);
+                          },
+                        }
+                      );
                     }}
+                    picture={(name) => {
+                      if (isNew || !active) return undefined;
+                      const own = active.attachments.find((a) => a.name === name);
+                      return own ? client.attachmentUrl(active.id, own.id) : client.pictureUrl(active.id, name);
+                    }}
+                    tick={(index) => void toggleChecklistLine(index)}
                   />
                 </div>
               ) : null}

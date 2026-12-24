@@ -71,6 +71,7 @@ mod folders;
 mod header;
 mod notes;
 mod parsing;
+mod pictures;
 
 struct Shared {
     dir: PathBuf,

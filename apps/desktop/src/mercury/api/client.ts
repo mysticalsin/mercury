@@ -1008,6 +1008,9 @@ export const client = {
     }),
   attachmentUrl: (noteId: string, attId: string) =>
     `/api/notes/${encodeURIComponent(noteId)}/attachments/${encodeURIComponent(attId)}`,
+  /** A picture of the folder that a note shows by its name. */
+  pictureUrl: (noteId: string, name: string) =>
+    `/api/notes/${encodeURIComponent(noteId)}/picture?name=${encodeURIComponent(name)}`,
   // Hindsight Cognitive Ontology & Knowledge Graph
   hindsightGraph: () => apiReq<HindsightGraphPayload>("/api/hindsight/graph"),
   hindsightReflect: () =>

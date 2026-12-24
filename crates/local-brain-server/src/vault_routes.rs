@@ -38,6 +38,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/notes/{id}/checklist/toggle", post(toggle_checkbox))
         .route("/api/notes/{id}/attachments", post(add_attachment).layer(DefaultBodyLimit::max(ATTACHMENT_BODY)))
         .route("/api/notes/{id}/attachments/{file}", get(open_attachment).post(open_locked_attachment).delete(delete_attachment))
+        .route("/api/notes/{id}/picture", get(picture))
         .route("/api/tidy", get(tidy_plan).post(tidy_move))
         .route("/api/tidy/undo", post(tidy_undo))
         .route("/api/folders", get(folders).post(create_folder).patch(rename_folder).delete(delete_folder))
@@ -314,6 +315,16 @@ async fn open_attachment(State(app): App, Path((id, name)): Path<(String, String
 
 async fn open_locked_attachment(State(app): App, Path((id, name)): Path<(String, String)>, Json(with): Json<Passphrase>) -> Reply {
     attachment(app, id, name, Some(with.passphrase)).await
+}
+
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
+async fn picture(State(app): App, Path(id): Path<String>, Query(of): Query<Named>) -> Reply {
+    let (name, mime, content) = app.work(move |v| Ok(v.picture(&id, &of.name)?)).await?;
+    Ok(file(&name, mime, true, content))
 }
 
 async fn delete_attachment(State(app): App, Path((id, name)): Path<(String, String)>) -> Answer {

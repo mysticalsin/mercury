@@ -1047,36 +1047,161 @@
   line-height: 1.65;
 }
 
-.mind .apple-preview-pane h1,
-.mind .apple-preview-pane h2,
-.mind .apple-preview-pane h3 {
-  font-family: var(--font-display);
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  margin: 14px 0 6px;
-}
-
-.mind .apple-preview-pane h1:first-child,
-.mind .apple-preview-pane h2:first-child,
-.mind .apple-preview-pane h3:first-child {
+.mind .note-text > :first-child {
   margin-top: 0;
 }
 
-.mind .apple-preview-pane table {
+.mind .note-text :is(h1, h2, h3, h4, h5, h6) {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin: 18px 0 6px;
+  font-size: 14px;
+}
+
+.mind .note-text h1 {
+  font-size: 20px;
+}
+
+.mind .note-text h2 {
+  font-size: 16.5px;
+}
+
+.mind .note-text h3 {
+  font-size: 14.5px;
+}
+
+.mind .note-text p,
+.mind .note-text blockquote,
+.mind .note-text .code-block,
+.mind .note-text .callout {
+  margin: 8px 0;
+}
+
+.mind .note-text p,
+.mind .note-text li {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mind .note-text :is(ul, ol) {
+  margin: 6px 0;
+  padding-left: 22px;
+}
+
+.mind .note-text li {
+  margin: 3px 0;
+}
+
+.mind .note-text li::marker {
+  color: var(--ink-muted);
+}
+
+.mind .note-text .task {
+  list-style: none;
+  margin-left: -20px;
+}
+
+.mind .note-text .task > :is(ul, ol) {
+  padding-left: 45px;
+}
+
+.mind .note-text .done {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+
+.mind .note-text a {
+  color: var(--pousse-muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.mind .note-text hr {
+  margin: 16px 0;
+  border: 0;
+  border-top: 1px solid var(--border-strong);
+}
+
+.mind .note-text mark {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: var(--eclaircie-border);
+  color: inherit;
+}
+
+.mind .note-text .note-tag {
+  color: var(--pousse-muted);
+}
+
+.mind .note-text :is(p, li, td, th, h1, h2, h3, h4, h5, h6, summary, strong) > code {
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+}
+
+.mind .note-text .note-picture {
+  display: block;
+  max-width: 100%;
+  margin: 8px 0;
+  border-radius: 9px;
+}
+
+.mind .note-text blockquote {
+  padding-left: 14px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--ink-muted);
+}
+
+.mind .note-text .callout {
+  --tone: var(--ink-muted);
+  padding: 10px 14px;
+  border-left: 3px solid var(--tone);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--tone) 10%, transparent);
+}
+
+.mind .note-text .callout.good {
+  --tone: var(--good);
+}
+
+.mind .note-text .callout.warn {
+  --tone: var(--eclaircie);
+}
+
+.mind .note-text .callout.bad {
+  --tone: var(--danger);
+}
+
+.mind .note-text .callout > summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mind .note-text .callout > :last-child {
+  margin-bottom: 0;
+}
+
+.mind .note-table {
+  overflow-x: auto;
+}
+
+.mind .note-text table {
   width: 100%;
   border-collapse: collapse;
   margin: 10px 0;
   font-size: 12.5px;
 }
 
-.mind .apple-preview-pane th,
-.mind .apple-preview-pane td {
+.mind .note-text th,
+.mind .note-text td {
   padding: 6px 10px;
   border: 1px solid var(--border-strong);
   text-align: left;
 }
 
-.mind .apple-preview-pane th {
+.mind .note-text th {
   background: var(--surface);
   font-weight: 600;
 }
@@ -1829,12 +1954,8 @@
   .mind .apple-preview-pane {
     overflow-wrap: anywhere;
   }
-  .mind .apple-preview-pane table {
-    display: block;
-    overflow-x: auto;
-  }
-  .mind .apple-preview-pane th,
-  .mind .apple-preview-pane td {
+  .mind .note-text th,
+  .mind .note-text td {
     white-space: nowrap;
   }
   .mind .brain-orbit-stage {
