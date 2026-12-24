@@ -170,7 +170,8 @@ fn one_copy(file: &Path, account: &str, sealed: &str, drop_item: fn(&str) -> boo
             _ => Ok(()),
         }
     } else {
-        fs::write(file, sealed).and_then(|()| {
+        let written = workspace_core::write_private(file, sealed.as_bytes()).map_err(std::io::Error::other);
+        written.and_then(|()| {
             // An item that stays would be read before the file, and it holds the older value.
             if drop_item(account) { Ok(()) } else { Err(std::io::ErrorKind::PermissionDenied.into()) }
         })
@@ -500,9 +501,7 @@ fn pointer(vault: &Path) -> PathBuf {
 }
 
 fn point(vault: &Path, home: &[u8]) {
-    let file = pointer(vault);
-    let written = fs::create_dir_all(folder(&file)).and_then(|()| fs::write(&file, home));
-    if let Err(error) = written {
+    if let Err(error) = workspace_core::atomic_write(&pointer(vault), home) {
         tracing::error!("record of actions: {error}");
     }
 }

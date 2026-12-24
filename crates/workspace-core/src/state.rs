@@ -250,7 +250,7 @@ fn remember_path(dir: &Path, path: &Path) -> std::io::Result<()> {
     if !list.lines().any(|line| line == path) {
         list.push_str(&path);
         list.push('\n');
-        fs::write(dir.join(PATHS), list)?;
+        crate::atomic_write(&dir.join(PATHS), list.as_bytes()).map_err(std::io::Error::other)?;
     }
     Ok(())
 }

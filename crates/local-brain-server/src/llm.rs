@@ -72,9 +72,7 @@ pub fn chosen(root: &Path) -> Option<String> {
 }
 
 pub fn choose(root: &Path, label: Option<&str>) -> Result<(), String> {
-    let path = root.join(CHOICE);
-    std::fs::create_dir_all(path.parent().expect("inside the workspace"))
-        .and_then(|()| std::fs::write(path, json!({ "model": label }).to_string()))
+    workspace_core::atomic_write(&root.join(CHOICE), json!({ "model": label }).to_string().as_bytes())
         .map_err(|error| format!("Your choice could not be saved: {error}"))
 }
 

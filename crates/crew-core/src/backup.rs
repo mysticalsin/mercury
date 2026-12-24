@@ -536,9 +536,7 @@ pub fn planned(path: &Path) -> Option<String> {
 pub fn plan(path: &Path, known: &Known, file: &str) -> Result<()> {
     usable(path, known, file)?;
     cancel(path)?;
-    let marker = beside(path, ".restore");
-    private_file(&marker)
-        .and_then(|()| fs::write(&marker, file))
+    workspace_core::write_private(&beside(path, ".restore"), file.as_bytes())
         .map_err(|error| Error::new(500, format!("The restore could not be noted down: {error}")))
 }
 

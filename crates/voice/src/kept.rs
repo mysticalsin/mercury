@@ -112,8 +112,11 @@ fn side(file: &mut Option<File>) -> Result<Vec<i16>> {
     Ok(bytes.chunks_exact(2).map(|pair| i16::from_le_bytes([pair[0], pair[1]])).collect())
 }
 
+/// The key is in this file, so it is replaced whole: half of it would lose the sound.
 fn save(path: &Path, sound: &Sound) -> Result<()> {
-    fs::write(path, serde_json::to_vec(sound).map_err(failed)?).map_err(failed)
+    let next = path.with_extension("next");
+    fs::write(&next, serde_json::to_vec(sound).map_err(failed)?).map_err(failed)?;
+    fs::rename(&next, path).map_err(failed)
 }
 
 /// Keeps the sound of the recording in `recording` as the sound of `meeting` until `until`. When

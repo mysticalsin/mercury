@@ -268,8 +268,7 @@ fn secret(state: &Path) -> Result<String, String> {
     }
     let key = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
     let sealed = guard::secrets::seal_secret(state, KEY, &key)?;
-    std::fs::create_dir_all(state)
-        .and_then(|()| std::fs::write(&file, sealed))
+    workspace_core::write_private(&file, sealed.as_bytes())
         .map_err(|error| format!("Mercury can’t write {}: {error}", file.display()))?;
     Ok(key)
 }

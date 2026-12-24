@@ -263,18 +263,18 @@ pub(crate) fn temp_prefix(name: &str) -> String {
 
 /// Atomic disk write: writes to sibling temp file, flushes, and renames over target.
 pub fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), FormatError> {
-    write_beside(path, None, contents, |temp| fs::rename(temp, path))
+    write_beside(path, None, false, contents, |temp| fs::rename(temp, path))
 }
 
 /// `atomic_write` for a file that must not be there yet. One that arrived meanwhile stays.
 pub(crate) fn atomic_create(path: &Path, contents: &[u8]) -> Result<(), FormatError> {
-    write_beside(path, None, contents, |temp| crate::places::rename_new(temp, path))
+    write_beside(path, None, false, contents, |temp| crate::places::rename_new(temp, path))
 }
 
 /// The same through a temporary file whose name the caller chose beforehand with [`temp_beside`],
 /// so that it can be written down and found again. `new` refuses to replace a file.
 pub(crate) fn atomic_through(temp: &Path, path: &Path, contents: &[u8], new: bool) -> Result<(), FormatError> {
-    write_beside(path, Some(temp), contents, |temp| if new { crate::places::rename_new(temp, path) } else { fs::rename(temp, path) })
+    write_beside(path, Some(temp), false, contents, |temp| if new { crate::places::rename_new(temp, path) } else { fs::rename(temp, path) })
 }
 
 /// A name for the temporary file of a write to `rel` that nobody else will use.
@@ -314,14 +314,21 @@ pub(crate) mod power {
     }
 }
 
-fn write_beside(path: &Path, temp: Option<&Path>, contents: &[u8], place: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<(), FormatError> {
+/// `private` makes a file that is not there yet readable by its owner alone.
+fn write_beside(path: &Path, temp: Option<&Path>, private: bool, contents: &[u8], place: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<(), FormatError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
     let tmp_path = temp.map_or_else(|| path.with_file_name(temp_beside(name)), Path::to_path_buf);
     let write = || {
-        let mut f = fs::File::create_new(&tmp_path)?;
+        let mut options = fs::File::options();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if private {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        }
+        let mut f = options.open(&tmp_path)?;
         // A file only its owner may read must stay that way.
         if let Ok(old) = fs::metadata(path) {
             f.set_permissions(old.permissions())?;
@@ -350,14 +357,8 @@ pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), FormatError> {
         if mode & 0o077 != 0 {
             fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o700))?;
         }
-    } else {
-        use std::os::unix::fs::OpenOptionsExt;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::File::options().write(true).create(true).truncate(false).mode(0o600).open(path)?;
     }
-    atomic_write(path, contents)
+    write_beside(path, None, true, contents, |temp| fs::rename(temp, path))
 }
 
 /// Splits optional YAML front matter from the Markdown body. The one blank line that
@@ -625,6 +626,27 @@ mod tests {
         }
         assert_eq!((mode(&secret), mode(&open)), (0o600, 0o640));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "no temporary file stays");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_private_file_is_there_whole_or_not_at_all_and_never_open_to_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let whole = (0..6).filter(|steps| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("state.json");
+            power::cut_after(*steps);
+            let cut = std::panic::catch_unwind(|| write_private(&path, b"{}").unwrap()).is_err();
+            power::cut_after(usize::MAX);
+            let found = fs::read(&path).ok();
+            assert!(found.is_some() || cut, "no error, and yet not there");
+            assert!(found.as_deref().is_none_or(|text| text == b"{}"), "the power went out after {steps} steps: {found:?}");
+            for file in fs::read_dir(dir.path()).unwrap().flatten() {
+                assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0, "{:?}", file.path());
+            }
+            found.is_some()
+        });
+        assert!((1..6).contains(&whole.count()), "some cuts come before the end and some after it");
     }
 
     #[test]
