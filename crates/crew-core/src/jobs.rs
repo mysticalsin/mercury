@@ -87,6 +87,7 @@ pub(crate) fn stop_restored(store: &Store) -> Result<()> {
                          WHERE kind='job' AND json_array_length(data,'$.notes')>0";
         db.execute(unchecked, [])?;
         computer::forget_restored(db)?;
+        crate::public_links::stop_restored(db)?;
         let sql = "SELECT e.id,e.owner,e.workspace FROM entries e \
                    JOIN members m ON m.workspace=e.workspace AND m.address=e.owner WHERE e.kind='job'";
         let rows = db

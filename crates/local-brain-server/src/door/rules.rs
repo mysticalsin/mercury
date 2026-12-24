@@ -55,6 +55,17 @@ const fn owner_does(path: &'static str) -> Rule {
     Rule { path, read: Who::Never, write: Who::Owner, fresh: false, fresh_read: false }
 }
 
+/// Read by anybody at all, without a sign-in. The door answers it itself and says nothing about
+/// what exists.
+const fn anyone_reads(path: &'static str) -> Rule {
+    Rule { path, read: Who::Anyone, write: Who::Never, fresh: false, fresh_read: false }
+}
+
+/// Sent to by anybody at all, without a sign-in. The door checks a signature itself.
+const fn anyone_sends(path: &'static str) -> Rule {
+    Rule { path, read: Who::Never, write: Who::Anyone, fresh: false, fresh_read: false }
+}
+
 const fn never(path: &'static str) -> Rule {
     Rule { path, read: Who::Never, write: Who::Never, fresh: false, fresh_read: false }
 }
@@ -76,6 +87,10 @@ pub const RULES: &[Rule] = &[
     never("/api/account/sessions"),
     never("/api/account/sign-out"),
     member("/api/account/removal").fresh(),
+    // The two addresses that strangers may ask, both off until an admin allows them: a signed
+    // message that starts a schedule, and one published page. Their own limits are in public.rs.
+    anyone_sends("/api/hooks/{id}"),
+    anyone_reads("/p/{token}"),
     // Workspaces. Who may do what inside one is checked by the workspace itself. Making one is the
     // owner's: a restore is only for somebody who owns every workspace here.
     owner_does("/api/workspaces"),
@@ -369,7 +384,16 @@ pub const RULES: &[Rule] = &[
 ];
 
 /// Operations under `/api/w/{wid}/action/{op}` that need a fresh sign-in.
-pub const FRESH_ACTIONS: &[&str] = &["people.invite", "people.role", "people.remove", "workspace.delete"];
+pub const FRESH_ACTIONS: &[&str] = &[
+    "people.invite",
+    "people.role",
+    "people.remove",
+    "workspace.delete",
+    // What opens something to people without an account.
+    "links.allow",
+    "hook.make",
+    "page.publish",
+];
 
 pub fn find(path: &str) -> Option<&'static Rule> {
     RULES.iter().find(|rule| rule.path == path)

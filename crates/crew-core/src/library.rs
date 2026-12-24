@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use crate::extract::{Details, TEXT_LIMIT, filename};
 use crate::fields::{Edit, Id, Line, List, Raw, Text, Version, Whole, parse};
 use crate::store::exists;
-use crate::{Action, Ctx, Entry, Error, Module, Result, agents, allow, brain, documents, mail, stale, tables, valid};
+use crate::{Action, Ctx, Entry, Error, Module, Result, agents, allow, brain, documents, mail, public_links, stale, tables, valid};
 
 /// Who can see something new.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,7 +286,9 @@ fn promote(ctx: &Ctx, p: Edit) -> Result<Entry> {
             kind: "Pages".into(),
             ..Page::default()
         };
-        return author(ctx, page, None);
+        let mut made = author(ctx, page, None)?;
+        keep_writers(ctx, &item, &mut made)?;
+        return Ok(made);
     }
     item.set("type", "Pages");
     ctx.save_with_history(&mut item)?;
@@ -340,7 +342,18 @@ fn copy(ctx: &Ctx, p: Copy) -> Result<Entry> {
         copied.set("table", item.get("table").clone());
         ctx.save(&mut copied)?;
     }
+    keep_writers(ctx, &item, &mut copied)?;
     Ok(copied)
+}
+
+/// A copy quotes what its original quotes, so it keeps which runs wrote that.
+fn keep_writers(ctx: &Ctx, from: &Entry, to: &mut Entry) -> Result<()> {
+    let runs = public_links::writers(from);
+    if !runs.is_empty() {
+        to.set("writtenBy", runs);
+        ctx.save(to)?;
+    }
+    Ok(())
 }
 
 fn delete(ctx: &Ctx, p: Edit) -> Result<()> {
@@ -361,6 +374,7 @@ fn present(ctx: &Ctx, items: &mut [Value]) -> Result<()> {
         }
         fields.shift_remove("lastEdit");
         fields.shift_remove("sharingChanged");
+        fields.shift_remove("writtenBy");
         for key in ["job", "thread", "maker", "agent"] {
             let id = fields.get(key).and_then(Value::as_str).unwrap_or("");
             let known = !id.is_empty() && ctx.load(id)?.map_or(Ok(false), |entry| ctx.visible(&entry))?;

@@ -322,6 +322,8 @@ async fn nobody_reaches_what_is_somebody_elses() {
                         // A page of the interface folder, not a route.
                         _ if !rule.path.starts_with("/api/") && rule.path != "/mcp" => status == 404,
                         (Who::Never, _) => status == 404,
+                        // Open to anybody, and without the key it says nothing about what exists.
+                        (Who::Anyone, _) => status == 404,
                         (_, "stranger") => status == 401,
                         (Who::Owner, "member" | "admin") => status == 403,
                         _ => status != 401 && status < 500,

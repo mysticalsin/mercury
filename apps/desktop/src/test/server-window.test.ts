@@ -258,6 +258,26 @@ it("says on the removal card that the person's own notes folder stays on the ser
   expect(modal()).not.toHaveTextContent("this Mac");
 });
 
+it("lists what can be reached from outside, each with Stop", async () => {
+  answers["w/studio/action/links.list"] = {
+    allowed: { hooks: true, pages: true }, admin: true,
+    hooks: [{ schedule: "s9", name: "Morning", owner: "you@example.com", mine: true, made: 1_700_000_000_000, address: "a" }],
+    pages: [{ id: "l1", page: "p1", title: "Price list", owner: "cy@example.com", mine: false,
+      made: 1_700_000_000_000, until: 1_900_000_000_000, address: "https://mercury.example.com/p/abc" }],
+  };
+  await go("settings/profile");
+  await go("settings/workspace");
+  await waitFor(() => expect(sectionText()).toContain("Price list"));
+  press("Stop the web address of Morning");
+  await shown();
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(posted("w/studio/action/hook.stop")).toEqual([{ schedule: "s9" }]));
+  press("Stop the public link to Price list");
+  await shown();
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(posted("w/studio/action/page.unpublish")).toEqual([{ id: "l1" }]));
+});
+
 it("keeps the owner's page and the models from everybody else", async () => {
   const { refresh } = await import("../shell/state.js" as string);
   session.server.owner = false;

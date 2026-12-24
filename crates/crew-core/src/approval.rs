@@ -460,7 +460,7 @@ fn reaches(input: &Value) -> bool {
 /// always asked.
 pub fn may_remember(ctx: &Ctx, job: &Entry, tool: &Tool, input: &Value) -> bool {
     let other = ["room", "schedule", "delegatedBy", "parentJob", "planJob", "pageTarget", "handoff", "folderEvent",
-        "beside", "handedBy"]
+        "beside", "handedBy", "outsideWords"]
         .iter()
         .any(|key| job.has(key));
     app(tool)

@@ -389,14 +389,33 @@ pub fn mark_job(
 }
 
 fn start(ctx: &Ctx, item: &mut Entry, stamp: i64, source: &str, replace: Option<&Entry>) -> Result<()> {
+    let mut job = submitted(ctx, item)?;
+    mark_job(ctx, item, &mut job, stamp, source, replace)
+}
+
+/// A start asked for through the schedule's signed web address. It passes the same stop switch,
+/// limits and pause as a time of the clock, and `message` is only material. The caller saves the
+/// schedule. `false` when it may not run now.
+pub(crate) fn from_outside(ctx: &Ctx, item: &mut Entry, stamp: i64, message: &str) -> Result<bool> {
+    valid(item.has("enabled"), "This schedule is paused.")?;
+    let Some(replace) = clear(ctx, item, stamp, false)? else { return Ok(false) };
+    let mut job = submitted(ctx, item)?;
+    crate::public_links::mark(&mut job, message);
+    mark_job(ctx, item, &mut job, stamp, OUTSIDE, replace.as_ref())?;
+    Ok(true)
+}
+
+/// How a run says that it was asked for from outside.
+pub const OUTSIDE: &str = "From outside";
+
+fn submitted(ctx: &Ctx, item: &Entry) -> Result<Entry> {
     let send = Send {
         thread: item.text("thread").into(),
         prompt: item.text("prompt").into(),
         delegate: item.text("agent").into(),
         ..Send::default()
     };
-    let mut job = submit(ctx, send, Submit { schedule: item.id.clone(), ..Submit::default() })?;
-    mark_job(ctx, item, &mut job, stamp, source, replace)
+    submit(ctx, send, Submit { schedule: item.id.clone(), ..Submit::default() })
 }
 
 /// Runs only the latest time that is due. Earlier ones are recorded, never replayed as a burst.
@@ -415,7 +434,7 @@ fn automatic(ctx: &Ctx, item: &mut Entry, when: i64) -> Result<()> {
     if missed {
         return Ok(());
     }
-    let Some(replace) = clear(ctx, item, current)? else { return Ok(()) };
+    let Some(replace) = clear(ctx, item, current, true)? else { return Ok(()) };
     if item.has("look") {
         item.set("looking", current);
         return Ok(());
@@ -424,8 +443,9 @@ fn automatic(ctx: &Ctx, item: &mut Entry, when: i64) -> Result<()> {
 }
 
 /// Whether a time that is due may start. `Some` holds the unanswered run a new one takes over. A
-/// time that may not start is logged.
-fn clear(ctx: &Ctx, item: &mut Entry, stamp: i64) -> Result<Option<Option<Entry>>> {
+/// time that may not start is logged. A question that a message from outside led to holds back further
+/// messages, never the clock: a stranger can't stop a schedule that ran by itself.
+fn clear(ctx: &Ctx, item: &mut Entry, stamp: i64, clock: bool) -> Result<Option<Option<Entry>>> {
     if company_limits::read(ctx.db, ctx.config)?.stopped {
         schedule_log::skipped(ctx, item, company_limits::STOPPED, &[stamp])?;
         return Ok(None);
@@ -444,6 +464,11 @@ fn clear(ctx: &Ctx, item: &mut Entry, stamp: i64) -> Result<Option<Option<Entry>
         return Ok(None);
     }
     let mut pending = active(ctx, item)?;
+    if clock {
+        let asked_from_outside =
+            |job: &Entry| job.text("trigger") == OUTSIDE && job.text("status") == "waiting" && job.text("wait") != "sleep";
+        pending.retain(|job| !asked_from_outside(job));
+    }
     let reason = match pending.as_slice() {
         [] => return Ok(Some(None)),
         [only] if schedule_review::eligible(only, item) => return Ok(Some(pending.pop())),
@@ -464,7 +489,7 @@ fn day(item: &Entry, at: i64) -> Option<NaiveDate> {
 /// Runs that started on their own on the day of `at`.
 fn today(ctx: &Ctx, item: &Entry, at: i64) -> Result<i64> {
     let jobs = ctx.select(
-        "workspace=? AND kind='job' AND json_extract(data,'$.schedule')=? AND json_extract(data,'$.trigger')='Scheduled'",
+        "workspace=? AND kind='job' AND json_extract(data,'$.schedule')=? AND json_extract(data,'$.trigger') IN ('Scheduled','From outside')",
         params![ctx.wid, item.id],
     )?;
     let wanted = day(item, at);
@@ -483,7 +508,7 @@ pub(crate) fn looked(ctx: &Ctx, item: &mut Entry, stamp: i64, found: Option<Stri
             .unwrap_or_default();
         return schedule_log::skipped(ctx, item, &format!("Nothing new since {since}."), &[stamp]);
     }
-    let Some(replace) = clear(ctx, item, stamp)? else { return Ok(()) };
+    let Some(replace) = clear(ctx, item, stamp, true)? else { return Ok(()) };
     start(ctx, item, stamp, "Scheduled", replace.as_ref())?;
     item.set("seen", found.unwrap_or_default()).set("seenAt", stamp);
     Ok(())

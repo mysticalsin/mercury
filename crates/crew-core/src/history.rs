@@ -26,7 +26,7 @@ pub fn carry(job: &mut Entry, from: &Entry) {
     if !used.is_empty() {
         job.set("evidence", used);
     }
-    for flag in ["readPrivate", "readOutside"] {
+    for flag in ["readPrivate", "readOutside", "outsideWords"] {
         if from.has(flag) {
             job.set(flag, true);
         }

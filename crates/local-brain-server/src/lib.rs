@@ -20,6 +20,7 @@ mod hand;
 mod import_routes;
 pub mod llm;
 pub mod oauth;
+mod public;
 #[cfg(test)]
 mod policy_tests;
 pub mod reply;

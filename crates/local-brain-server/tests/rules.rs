@@ -85,13 +85,17 @@ fn what_touches_the_machine_is_never_and_company_settings_are_the_owners() {
     for path in company {
         assert_eq!(rule(path).write, Who::Owner, "{path}");
     }
-    assert!(RULES.iter().all(|rule| rule.read != Who::Anyone && rule.write != Who::Anyone), "the open calls are the door's own");
+    // Besides the door's own calls, only these two are asked without a sign-in.
+    let open = RULES.iter().filter(|rule| rule.read == Who::Anyone || rule.write == Who::Anyone);
+    let open: Vec<_> = open.map(|rule| (rule.path, rule.read, rule.write)).collect();
+    let expected = [("/api/hooks/{id}", Who::Never, Who::Anyone), ("/p/{token}", Who::Anyone, Who::Never)];
+    assert_eq!(open, expected);
 }
 
 #[test]
 fn the_steps_that_need_a_fresh_sign_in_are_real_actions() {
     let module = |file: &str| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
-    let workspaces = module("../crew-core/src/workspaces.rs");
+    let workspaces = module("../crew-core/src/workspaces.rs") + &module("../crew-core/src/public_links.rs");
     for op in FRESH_ACTIONS {
         assert!(workspaces.contains(&format!("name: \"{op}\"")), "{op}");
     }

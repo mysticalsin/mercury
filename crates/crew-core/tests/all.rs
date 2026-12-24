@@ -42,6 +42,7 @@ mod office_files;
 mod ollama;
 mod outside_tools;
 mod processes;
+mod public_links;
 mod queueing;
 mod races;
 mod retrieval;
