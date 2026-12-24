@@ -291,8 +291,21 @@ fn only_in(base: &Path, vault: &Path) -> bool {
     }
 }
 
+/// Tests open thousands of throwaway vaults, and a day of them fills gigabytes. Drops what was kept
+/// about those whose temporary folder, as the crate tempfile names it, is gone.
+#[cfg(debug_assertions)]
+fn sweep(base: &Path) {
+    let throwaway = |folder: &&Path| folder.file_name().is_some_and(|name| name.to_string_lossy().starts_with(".tmp"));
+    for dir in fs::read_dir(base.join("Vaults")).into_iter().flatten().flatten().map(|entry| entry.path()) {
+        let vault = recorded(&dir).unwrap_or_default();
+        if vault.ancestors().find(throwaway).is_some_and(|folder| !folder.exists()) {
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 /// Finds the state of a vault, creating it, taking over what an earlier version kept under the
-/// path, or following a folder that was moved. State is only ever renamed, never deleted.
+/// path, or following a folder that was moved. A release only ever renames state, and deletes none.
 fn take_over(base: &Path, vault: &Path) -> std::io::Result<PathBuf> {
     fs::create_dir_all(base.join("Vaults"))?;
     let lock = fs::File::create(base.join("vaults.lock"))?;
@@ -337,6 +350,11 @@ fn take_over(base: &Path, vault: &Path) -> std::io::Result<PathBuf> {
 
 /// Creates the folder and moves state that earlier versions kept inside the vault.
 pub fn prepare(vault: &Path) -> std::io::Result<PathBuf> {
+    #[cfg(debug_assertions)]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| sweep(&base_dir()));
+    }
     let dir = take_over(&base_dir(), vault)?;
     let lock = fs::File::create(dir.join("move.lock"))?;
     lock.lock()?;
@@ -371,6 +389,25 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_kept_about_a_finished_test_goes_and_nothing_else_does() {
+        let (base, running, over) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // Away for a moment in a test that still runs, and a drive that is not plugged in.
+        let (away, drive) = (running.path().join("notes"), PathBuf::from("/Volumes/Elsewhere/notes"));
+        let kept = |name: &str, vault: &Path| {
+            let dir = base.path().join("Vaults").join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(LABEL), vault.to_string_lossy().as_bytes()).unwrap();
+            dir
+        };
+        let (done, away, drive) = (kept("done", &over.path().join("notes")), kept("away", &away), kept("drive", &drive));
+        fs::create_dir(base.path().join("Vaults/unnamed")).unwrap();
+        drop(over);
+        sweep(base.path());
+        assert!(!done.exists());
+        assert!(away.exists() && drive.exists() && base.path().join("Vaults/unnamed").exists());
+    }
 
     /// Cargo names a folder for the tests. This one says something when its program is started by hand.
     #[test]
