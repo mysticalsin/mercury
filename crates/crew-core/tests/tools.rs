@@ -886,3 +886,55 @@ fn a_list_made_from_a_note_shows_none_of_it_once_locked() {
     crew_core::note_locks_changed(&c.store).unwrap();
     assert!(!everything(&c).contains("QUOTE"), "{}", everything(&c));
 }
+
+/// An hour and a half in which one sentence, in the middle, says what the kiln costs.
+fn long_meeting(vault: &WorkspaceVault) -> String {
+    let line = |at: u32| match at {
+        41 => "[41:10] Ben Ito: The kiln budget is nine thousand euros.".to_string(),
+        _ => format!("[{at:02}:00] Ada Moreau: We went over item {at} of the list once more and moved on."),
+    };
+    let transcript = (0..90).map(line).collect::<Vec<_>>().join("\n");
+    let input = json!({ "title": "Studio review", "date": "2026-12-21", "transcript": transcript });
+    vault.create_meeting(serde_json::from_value(input).unwrap()).unwrap().id
+}
+
+#[test]
+fn the_owners_agent_finds_the_minute_in_a_long_meeting_and_reads_it() {
+    let (c, vault) = with_notes(OWNER);
+    let id = long_meeting(&vault);
+    let replies = vec![
+        uses(&[("search_notes", json!({"query": "kiln budget"}))]),
+        uses(&[("list_meetings", json!({"speaker": "ben", "day": "2026-12"})), ("read_meeting", json!({"id": id}))]),
+        uses(&[("list_meetings", json!({"speaker": "nobody"}))]),
+        Reply::Text("Nine thousand, at 41:10."),
+    ];
+    run_with(&c, "What does the kiln cost?", json!({}), replies);
+    // What each turn of the model got back, in the order it asked.
+    let found: Vec<String> = requests(&c)
+        .last()
+        .unwrap()
+        .messages
+        .iter()
+        .flat_map(|message| &message.blocks)
+        .filter_map(|block| match block {
+            Block::ToolResult { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(found[0].contains(&format!("meeting · {id} · Studio review · at 41:10")), "{found:?}");
+    assert!(found[1].contains(&id) && found[1].contains("Studio review"), "{found:?}");
+    assert!(found[2].contains("[41:10] Ben Ito: The kiln budget"), "{found:?}");
+    assert_eq!(found[3], "No meetings.");
+}
+
+#[test]
+fn a_locked_meeting_does_not_exist_for_an_agent() {
+    let (c, vault) = with_notes(OWNER);
+    let id = long_meeting(&vault);
+    vault.lock_meeting(&id, "a long passphrase", None).unwrap();
+    let calls = [("search_notes", json!({"query": "kiln budget"})), ("list_meetings", json!({})), ("read_meeting", json!({"id": id}))];
+    run_with(&c, "What does the kiln cost?", json!({}), vec![uses(&calls), Reply::Text("Nothing.")]);
+    let found = results(&c);
+    assert_eq!((found[0].0.as_str(), found[1].0.as_str()), ("Nothing found.", "No meetings."));
+    assert!(found[2].1 && !found[2].0.contains("Studio"), "{found:?}");
+}

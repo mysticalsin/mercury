@@ -66,7 +66,11 @@ fn beside_meetings(zip: &mut ZipArchive<Cursor<&[u8]>>) -> Result<Vec<String>, F
         let entry = zip.by_index(i).map_err(broken)?;
         let name = entry.name().replace('\\', "/");
         let visible = !name.split('/').any(|part| part.starts_with('.'));
-        if visible && name.starts_with("Meetings/") && name.to_lowercase().ends_with(".md") {
+        // A sealed meeting goes along as it is.
+        let sealed = name.strip_prefix(crate::meetings::lock::FOLDER).and_then(|n| n.strip_prefix('/')?.strip_suffix(".lock"));
+        if sealed.is_some_and(|id| transcript::file_of(id).is_some()) {
+            files.push(name);
+        } else if visible && name.starts_with("Meetings/") && name.to_lowercase().ends_with(".md") {
             let mut text = Vec::new();
             entry.take(MOST_TEXT).read_to_end(&mut text).map_err(broken)?;
             let id = fm_str(&split_frontmatter(&String::from_utf8_lossy(&text)).0, "id");
@@ -203,6 +207,8 @@ impl WorkspaceVault {
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         let failed = |e: zip::result::ZipError| FormatError::Validation(format!("The export could not be written: {e}"));
         let beside = self.load_meetings().into_iter().filter_map(|m| transcript::file_of(&m.id));
+        let sealed = self.locked_meetings().into_iter().filter_map(|m| crate::meetings::lock::file_of(&m.id));
+        let beside = beside.chain(sealed);
         let beside: Vec<String> = beside.filter(|path| self.inside(path).is_ok_and(|file| file.is_file())).collect();
         let paths = listing.files.into_iter().map(|(path, _)| path).chain(beside).chain([".noura/workspace.yaml".to_string()]);
         for path in paths {

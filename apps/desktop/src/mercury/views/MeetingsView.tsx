@@ -26,6 +26,8 @@ import { count, plain } from "../words";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 import { hasDepartmentServer } from "../department";
 import { MeetingEdit } from "./MeetingEdit";
+import { filtered, MeetingFilters, NO_FILTERS, Promises, Series } from "./MeetingLists";
+import { DeleteMeeting, KeepSettings, LockedMeetings, LockMeeting, Spoken } from "./MeetingKeep";
 import { Minutes } from "./Minutes";
 import { ReadAloud } from "./ReadAloud";
 import { Recorder } from "./Recorder";
@@ -41,6 +43,10 @@ interface MeetingsViewProps {
   onOpen?: (id: string | null) => void;
   onRefresh: () => void;
   say: (msg: string) => void;
+  /** Opens a conversation about one meeting. */
+  onAsk?: (id: string) => void;
+  /** Opens where the model of the second brain is chosen. */
+  onModels?: () => void;
 }
 
 const SAMPLE_TRANSCRIPT = `Attendees: Alex, Sam, Robin
@@ -73,7 +79,9 @@ function formatTimer(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = null, onOpen, onRefresh, say }: MeetingsViewProps) {
+export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = null, onOpen, onRefresh, say, onAsk, onModels }: MeetingsViewProps) {
+  const [filters, setFilters] = useState(NO_FILTERS);
+  const [deleting, setDeleting] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(openId ?? overview.meetings[0]?.id ?? null);
   const [title, setTitle] = useKept("meeting.title");
   const [department, setDepartment] = useKept("meeting.department");
@@ -142,6 +150,20 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
     onRefresh();
   }, [saved]);
 
+  const listed = filtered(overview.meetings, filters);
+  const open = (id: string) => {
+    setCreating(false);
+    choose(id);
+  };
+  const correctSeries = async (of: MeetingRecord, series: string) => {
+    try {
+      await client.updateMeeting(of.id, { series, version: of.version });
+      onRefresh();
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not save the series");
+    }
+  };
+
   const active = overview.meetings.find((m) => m.id === selectedId) ?? overview.meetings[0] ?? null;
 
   // A citation that opened this meeting: its passage is marked wherever its lines stand.
@@ -151,6 +173,8 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
     if (active && passage) setCited({ id: active.id, passage });
   }, [active?.id]);
   const passage = cited?.id === active?.id ? (cited?.passage ?? "") : "";
+  // Decisions, actions and risks have their own lists above.
+  const also = active?.ontologyCandidates.filter((c) => !["decision", "action", "risk"].includes(c.typeId)) ?? [];
   const marked = (text: string) => <Marked text={text} passage={passage} />;
 
   const addWords = (words: string) =>
@@ -286,17 +310,6 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
     }
   };
 
-  const deleteMeeting = async (id: string) => {
-    try {
-      await client.deleteMeeting(id);
-      choose(null);
-      say("Moved the meeting to the trash");
-      onRefresh();
-    } catch (ex) {
-      say(ex instanceof Error ? ex.message : "Could not delete meeting");
-    }
-  };
-
   return (
     <div
       className="meetings-split"
@@ -307,7 +320,10 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
       {/* Left pane: Meetings Library */}
       <aside className="panel-card" style={{ padding: 12 }}>
         <div className="panel-head">
-          <h2 className="panel-title">Meetings ({overview.meetings.length})</h2>
+          <h2 className="panel-title">
+            Meetings ({listed.length < overview.meetings.length ? `${listed.length} of ` : ""}
+            {overview.meetings.length})
+          </h2>
           {!creating ? (
             <button
               type="button"
@@ -322,6 +338,8 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
           )}
         </div>
 
+        <LockedMeetings revision={overview} say={say} onChanged={onRefresh} />
+        <KeepSettings say={say} />
         {overview.meetings.length === 0 ? (
           <div className="empty-state" style={{ padding: "28px 12px" }}>
             <Mic size={22} />
@@ -338,18 +356,18 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 6, overflowY: "auto", flex: 1 }}>
-            {overview.meetings.map((m) => (
+            <MeetingFilters meetings={overview.meetings} filters={filters} onChange={setFilters} />
+            <Promises meetings={listed} onOpen={open} />
+            {listed.length === 0 ? <p className="mind-note">No meeting matches.</p> : null}
+            {listed.map((m) => (
               <button
                 key={m.id}
                 type="button"
                 className={`note-list-card ${!creating && active?.id === m.id ? "selected" : ""}`}
-                onClick={() => {
-                  setCreating(false);
-                  choose(m.id);
-                }}
+                onClick={() => open(m.id)}
               >
                 <span className="note-list-title">{m.title}</span>
-                <span className="note-list-excerpt">{m.summary}</span>
+                {m.summary ? <span className="note-list-excerpt">{m.summary}</span> : null}
                 <span className="note-list-meta">
                   <span>{m.date}</span>
                   <span>·</span>
@@ -515,6 +533,20 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                     <CheckSquare size={13} /> Add actions to Tasks
                   </button>
                 ) : null}
+                {onAsk ? (
+                  <button type="button" className="btn sm" onClick={() => onAsk(active.id)}>
+                    Ask this meeting
+                  </button>
+                ) : null}
+                <LockMeeting
+                  key={`lock-${active.id}`}
+                  meeting={active}
+                  say={say}
+                  onDone={() => {
+                    choose(null);
+                    onRefresh();
+                  }}
+                />
                 <button type="button" className="btn sm" onClick={() => setEditing(active.id)}>
                   Edit
                 </button>
@@ -541,7 +573,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 <button
                   type="button"
                   className="btn ghost sm icon-only"
-                  onClick={() => void deleteMeeting(active.id)}
+                  onClick={() => setDeleting(active.id)}
                   aria-label="Delete meeting"
                 >
                   <Trash2 size={13} />
@@ -549,14 +581,37 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
               </div>
             </div>
 
-            <Minutes key={active.id} meeting={active} say={say} onSaved={onRefresh} />
+            {deleting === active.id ? (
+              <DeleteMeeting
+                meeting={active}
+                say={say}
+                onCancel={() => setDeleting("")}
+                onDone={(gone) => {
+                  setDeleting("");
+                  if (gone) choose(null);
+                  onRefresh();
+                }}
+              />
+            ) : null}
 
-            <div className="item-row" style={{ flexDirection: "column", gap: 6, padding: "12px 14px" }}>
-              <span style={{ fontSize: 12, fontWeight: 600, color: "var(--ink-secondary)" }}>
-                Summary
-              </span>
-              <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55 }}>{marked(active.summary)}</p>
-            </div>
+            <Minutes key={active.id} meeting={active} say={say} onSaved={onRefresh} onModels={onModels} />
+
+            {active.summary ? (
+              <div className="item-row" style={{ flexDirection: "column", gap: 6, padding: "12px 14px" }}>
+                <span style={{ fontSize: 12, fontWeight: 600, color: "var(--ink-secondary)" }}>
+                  Summary
+                </span>
+                <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55 }}>{marked(active.summary)}</p>
+              </div>
+            ) : null}
+
+            <Series
+              key={`series-${active.id}-${active.series ?? ""}`}
+              meeting={active}
+              meetings={overview.meetings}
+              onOpen={open}
+              onCorrect={(series) => void correctSeries(active, series)}
+            />
 
             {active.attendees.length > 0 ? (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
@@ -641,12 +696,12 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
               </div>
             ))}
 
-            {active.ontologyCandidates.length > 0 ? (
+            {also.length > 0 ? (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                 <span style={{ fontSize: 12, fontWeight: 500, color: "var(--ink-muted)" }}>
                   Also found:
                 </span>
-                {active.ontologyCandidates.map((c, i) => (
+                {also.map((c, i) => (
                   <span
                     key={i}
                     className="chip pousse"
@@ -673,7 +728,11 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 </button>
               </div>
               {showTranscript ? (
-                <pre className="code-block" style={{ maxHeight: 220 }}>{marked(active.transcript)}</pre>
+                offered("dictation") ? (
+                  <Spoken meeting={active} passage={passage} say={say} plain={marked(active.transcript)} />
+                ) : (
+                  <pre className="code-block" style={{ maxHeight: 220 }}>{marked(active.transcript)}</pre>
+                )
               ) : null}
             </div>
           </div>

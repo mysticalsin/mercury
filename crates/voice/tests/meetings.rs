@@ -415,3 +415,42 @@ fn audio_can_be_deleted_and_the_transcript_stays() {
         assert!(matches!(meetings.delete(id), Err(Error::Missing(_))), "{id}");
     }
 }
+
+#[test]
+fn kept_sound_is_small_unreadable_and_opened_only_where_asked() {
+    use voice::kept;
+    let dir = tempfile::tempdir().unwrap();
+    let (recording, store, vault) = (dir.path().join("recording"), dir.path().join("kept"), dir.path().join("vault"));
+    std::fs::create_dir_all(&recording).unwrap();
+    std::fs::create_dir_all(&vault).unwrap();
+    // Thirty-five seconds of a tone on one side and silence on the other.
+    let loud = common::tone(16_000, 35.0, 0.3);
+    std::fs::write(recording.join("you.pcm"), &loud).unwrap();
+    std::fs::write(recording.join("others.pcm"), vec![0u8; loud.len() / 2]).unwrap();
+    kept::keep(&store, &vault, "mtg_1a", &recording, 10_000).unwrap();
+
+    let data = std::fs::read(store.join("mtg_1a.sound")).unwrap();
+    assert!(data.len() < loud.len() / 3, "{} of {}", data.len(), loud.len());
+    assert!(!data.windows(64).any(|part| loud.windows(64).next() == Some(part)), "readable sound");
+    assert_eq!(kept::about(&store, "mtg_1a", 1).unwrap().seconds, 35);
+
+    let part = kept::play(&store, &vault, "mtg_1a", 22, 3, 1).unwrap();
+    assert_eq!((&part[..4], part.len()), (&b"RIFF"[..], 44 + 3 * 32_000));
+    let peak = part[44..].chunks(2).map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs()).max().unwrap();
+    assert!((5_000..16_000).contains(&peak), "the tone comes back: {peak}");
+    // With another stretch damaged the same part still plays: it was not opened.
+    let mut damaged = data.clone();
+    damaged[10] ^= 1;
+    std::fs::write(store.join("mtg_1a.sound"), damaged).unwrap();
+    assert_eq!(kept::play(&store, &vault, "mtg_1a", 22, 3, 1).unwrap(), part);
+    assert!(kept::play(&store, &vault, "mtg_1a", 0, 3, 1).is_err());
+
+    // A lock takes the key; without it nothing plays.
+    let key = kept::take_key(&store, &vault, "mtg_1a").unwrap().unwrap();
+    assert!(kept::play(&store, &vault, "mtg_1a", 22, 3, 1).is_err());
+    kept::give_key(&store, &vault, "mtg_1a", &key).unwrap();
+    assert_eq!(kept::play(&store, &vault, "mtg_1a", 22, 3, 1).unwrap(), part);
+
+    kept::expire(&store, 10_000);
+    assert_eq!(std::fs::read_dir(&store).unwrap().count(), 0);
+}

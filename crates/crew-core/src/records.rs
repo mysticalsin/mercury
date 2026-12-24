@@ -327,7 +327,7 @@ fn forget_gone(db: &Connection, owner: &str, there: &[Doc]) -> Result<bool> {
 /// Call after a note was locked: what it said is removed at once.
 pub(crate) fn forget_closed(store: &Store) -> Result<()> {
     let owners = store.read(|db| {
-        let mut statement = db.prepare("SELECT DISTINCT owner FROM claims WHERE store='note'")?;
+        let mut statement = db.prepare("SELECT DISTINCT owner FROM claims WHERE store IN ('note','meeting')")?;
         let rows = statement.query_map([], |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     })?;

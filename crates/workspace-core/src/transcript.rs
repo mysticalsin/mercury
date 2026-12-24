@@ -58,6 +58,16 @@ pub fn stamp(seconds: f64) -> String {
     if hours > 0 { format!("[{hours}:{minutes:02}:{seconds:02}]") } else { format!("[{minutes:02}:{seconds:02}]") }
 }
 
+/// The minute of the line in which character `at` of `text` stands, or of the line before it that
+/// last gave one in the same paragraph.
+pub fn minute_at(text: &str, at: usize) -> Option<String> {
+    let byte = text.char_indices().nth(at).map_or(text.len(), |(byte, _)| byte);
+    let to = text[byte..].find('\n').map_or(text.len(), |end| byte + end);
+    let above = text[..to].lines().rev().take_while(|line| !line.trim().is_empty());
+    let (seconds, _) = above.into_iter().find_map(unstamp)?;
+    Some(stamp(seconds as f64).trim_matches(['[', ']']).to_string())
+}
+
 /// The time a line of a note starts with, and what follows it.
 pub fn unstamp(line: &str) -> Option<(u64, &str)> {
     let (time, rest) = line.strip_prefix('[')?.split_once(']')?;

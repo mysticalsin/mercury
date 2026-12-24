@@ -134,11 +134,26 @@ export interface MeetingOntologyCandidate {
   snippet: string;
 }
 
+export interface LockedMeeting {
+  id: string;
+  lockedAt: string;
+}
+
+/** Every place a meeting is in. */
+export interface MeetingPlaces {
+  transcript: boolean;
+  sound: { seconds: number; until: number } | null;
+  tasks: { id: string; title: string }[];
+  sentTo: string | null;
+}
+
 export interface MeetingRecord {
   id: string;
   path: string;
   title: string;
   date: string;
+  /** The meetings that repeat with this one, by name. */
+  series?: string | null;
   /** Null unless the meeting was recorded or the length was entered. */
   durationMinutes: number | null;
   department?: string | null;
@@ -427,6 +442,8 @@ export interface ChatThread {
   title: string;
   updatedAt: string;
   messages: ChatMessage[];
+  /** The one meeting this conversation is about. */
+  meeting?: string;
 }
 
 export interface PrivacySettings {
@@ -841,7 +858,24 @@ export const client = {
       },
     ),
   // Meetings
-  meetings: () => apiReq<{ meetings: MeetingRecord[] }>("/api/meetings"),
+  meetings: () => apiReq<{ meetings: MeetingRecord[]; locked?: LockedMeeting[] }>("/api/meetings"),
+  meetingKeep: () => apiReq<{ soundDays: number; transcriptDays: number }>("/api/meetings/keep"),
+  /** Answers `removes`, and saves nothing, when the limit takes transcripts away at once and that is not confirmed. */
+  setMeetingKeep: (keep: { soundDays: number; transcriptDays: number; confirmed?: boolean }) =>
+    apiReq<{ soundDays?: number; transcriptDays?: number; removes?: number }>("/api/meetings/keep", { method: "PUT", body: JSON.stringify(keep) }),
+  lockMeeting: (id: string, passphrase: string) =>
+    apiReq<{ ok: boolean }>(`/api/meetings/${encodeURIComponent(id)}/lock`, { method: "POST", body: JSON.stringify({ passphrase }) }),
+  unlockMeeting: (id: string, passphrase: string) =>
+    apiReq<{ ok: boolean }>(`/api/meetings/${encodeURIComponent(id)}/unlock`, { method: "POST", body: JSON.stringify({ passphrase }) }),
+  meetingPlaces: (id: string) => apiReq<MeetingPlaces>(`/api/meetings/${encodeURIComponent(id)}/places`),
+  deleteFromPlaces: (id: string, ticked: { note?: boolean; transcript?: boolean; sound?: boolean; tasks?: boolean }) =>
+    apiReq<{ ok: boolean }>(`/api/meetings/${encodeURIComponent(id)}/delete`, { method: "POST", body: JSON.stringify(ticked) }),
+  /** A stretch of the kept sound. Only what is asked for is opened. */
+  meetingSound: async (id: string, from: number, seconds: number) => {
+    const res = await fetch(`/api/meetings/${encodeURIComponent(id)}/sound?from=${from}&seconds=${seconds}`, { headers: { "X-Mercury": "local" } });
+    if (!res.ok) throw new Error(((await res.json().catch(() => null)) as { error?: string } | null)?.error ?? "This meeting has no kept sound.");
+    return res.blob();
+  },
   createMeeting: (body: {
     title: string;
     transcript: string;
@@ -859,6 +893,7 @@ export const client = {
     id: string,
     edit: {
       title?: string;
+      series?: string;
       date?: string;
       department?: string;
       attendees?: string[];
@@ -896,7 +931,7 @@ export const client = {
     ),
   // Questions about the vault
   agentThreads: () => apiReq<{ threads: ChatThread[] }>("/api/agent/threads"),
-  askMind: (body: { prompt: string; threadId?: string; includeEnterprise?: boolean }) =>
+  askMind: (body: { prompt: string; threadId?: string; includeEnterprise?: boolean; meeting?: string }) =>
     apiReq<{ ok: boolean; thread: ChatThread; reply: ChatMessage }>("/api/agent/ask", {
       method: "POST",
       body: JSON.stringify(body),

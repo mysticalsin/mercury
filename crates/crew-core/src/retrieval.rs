@@ -8,6 +8,8 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
+use workspace_core::transcript::minute_at;
+use workspace_core::MeetingRecord;
 use workspace_core::embed::{self, Model};
 use workspace_core::search::fold;
 use workspace_core::{SearchHit, WorkspaceVault};
@@ -85,6 +87,8 @@ pub struct Hit {
     pub origin: Origin,
     pub path: String,
     pub score: f64,
+    /// Where in a meeting the passage was said, as `41:10`.
+    pub minute: Option<String>,
 }
 
 impl Hit {
@@ -93,6 +97,9 @@ impl Hit {
         let mut out = json!({"store": self.store, "id": self.id, "version": self.version, "title": self.title,
             "excerpt": self.passage, "start": self.start, "end": self.end, "date": self.stated_on,
             "readers": self.audience});
+        if let Some(minute) = &self.minute {
+            out["minute"] = minute.clone().into();
+        }
         if self.origin == Origin::Website {
             out["from"] = "your website".into();
         }
@@ -393,6 +400,7 @@ pub fn rank(sources: &[Source], model: Option<&Model>, query: &str, weights: Wei
             origin: f.source.origin,
             path: f.source.path.clone(),
             score,
+            minute: (f.source.store == "meeting").then(|| minute_at(&f.source.text, start)).flatten(),
         }
     });
     hits.collect()
@@ -406,6 +414,30 @@ pub(crate) fn millis(date: &str) -> i64 {
             day.map(|day| day.and_time(chrono::NaiveTime::MIN).and_utc().timestamp_millis())
         })
         .unwrap_or(0)
+}
+
+/// One meeting in stretches, so that a question about it alone can name several minutes. The first
+/// holds what the note says about it, the others the transcript.
+pub fn meeting_parts(m: &MeetingRecord) -> Vec<Source> {
+    const STRETCH: usize = 900;
+    let actions: Vec<&str> = m.action_items.iter().map(|a| a.text.as_str()).collect();
+    let noted = [m.summary.clone(), m.decisions.join("\n"), actions.join("\n"), m.risks.join("\n")];
+    let mut texts = vec![noted.into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")];
+    let mut said = String::new();
+    for line in m.transcript.lines().filter(|line| !line.trim().is_empty()) {
+        if said.len() + line.len() > STRETCH && !said.is_empty() {
+            texts.push(std::mem::take(&mut said));
+        }
+        said += line;
+        said.push('\n');
+    }
+    texts.push(said);
+    let date = millis(&m.date);
+    let source = |text: String| {
+        let title = m.title.clone();
+        source_of_file("meeting", m.id.clone(), title, text.trim_end().into(), m.path.clone(), date, json!(m.version))
+    };
+    texts.into_iter().filter(|text| !text.is_empty()).map(source).collect()
 }
 
 /// What the person's own files hold about these words. Locked notes are never among them. It reads

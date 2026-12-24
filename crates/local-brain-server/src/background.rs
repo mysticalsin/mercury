@@ -52,6 +52,9 @@ fn key(vault: &Path, id: &str) -> String {
 
 /// Runs until the program ends.
 pub(crate) async fn run(app: AppState) {
+    // What came to its time while Mercury was closed goes now.
+    let runs = app.clone();
+    let _ = app.work(move |v| { crate::meeting_keep::expire(&runs, v); Ok(()) }).await;
     let mut before = Local::now();
     loop {
         tokio::time::sleep(TICK).await;
@@ -66,6 +69,7 @@ pub(crate) async fn tick(app: &AppState, from: DateTime<Local>, to: DateTime<Loc
     let runs = app.clone();
     let _ = app
         .work(move |v| {
+            crate::meeting_keep::expire(&runs, v);
             // A lock can arrive from another computer, with nobody here to tell.
             if let Err(why) = runs.note_locks_changed() {
                 tracing::warn!("Runs that read locked notes could not be checked: {why}");

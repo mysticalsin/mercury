@@ -231,7 +231,7 @@ async fn without_a_model_the_person_is_told_and_the_rules_stay() {
     let meeting = mercury.meeting("Plan", "2026-12-21", "Decision: Ship on Monday.").await;
     let path = format!("meetings/{}/minutes", meeting["id"].as_str().unwrap());
     let (status, refused) = mercury.call("POST", &path, json!({})).await;
-    assert!(status >= 400 && refused["detail"].as_str().unwrap().contains("Choose a model"), "{status} {refused}");
+    assert!(status >= 400 && refused["detail"].as_str().unwrap().contains("No model is chosen"), "{status} {refused}");
     assert_eq!(mercury.call("GET", &path, Value::Null).await.1["model"], "");
 }
 

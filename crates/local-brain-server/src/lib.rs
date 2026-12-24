@@ -5,6 +5,7 @@
 
 pub mod admin;
 pub mod agent;
+mod meeting_keep;
 mod background;
 mod body;
 pub mod cloud_sync;

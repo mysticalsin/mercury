@@ -39,6 +39,9 @@ interface MindHomeViewProps {
   onTogglePrivacy: () => void;
   pendingPrompt?: string | null;
   onConsumePendingPrompt?: () => void;
+  /** The meeting a new conversation is to be about. */
+  about?: string | null;
+  onLeaveAbout?: () => void;
   onRefresh: () => void;
   onOpenNote: (noteId: string) => void;
   onNavigate: (place: Place) => void;
@@ -84,6 +87,8 @@ export function MindHomeView({
   onTogglePrivacy,
   pendingPrompt,
   onConsumePendingPrompt,
+  about = null,
+  onLeaveAbout,
   onRefresh,
   onOpenNote,
   onNavigate,
@@ -112,7 +117,7 @@ export function MindHomeView({
       .agentThreads()
       .then((res) => {
         setThreads(res.threads);
-        if (res.threads.length > 0 && !activeThreadId) {
+        if (res.threads.length > 0 && !activeThreadId && !about) {
           setActiveThreadId(res.threads[0].id);
         }
       })
@@ -126,6 +131,8 @@ export function MindHomeView({
   }, [enterprise?.connected]);
 
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? null;
+  const aboutId = activeThread ? activeThread.meeting : about;
+  const aboutTitle = overview.meetings.find((m) => m.id === aboutId)?.title;
 
   // Only as far as needed: first the answer, then the question above it, which wins if both do not fit.
   useEffect(() => {
@@ -153,8 +160,10 @@ export function MindHomeView({
       const res = await client.askMind({
         prompt: q,
         threadId: activeThreadId ?? undefined,
-        includeEnterprise: includeEnterprise && Boolean(enterprise?.connected),
+        includeEnterprise: !aboutId && includeEnterprise && Boolean(enterprise?.connected),
+        meeting: activeThreadId ? undefined : (about ?? undefined),
       });
+      onLeaveAbout?.();
       setThreads((prev) => [res.thread, ...prev.filter((t) => t.id !== res.thread.id)]);
       setActiveThreadId(res.thread.id);
       setPrompt((now) => (now.trim() === q ? "" : now));
@@ -302,7 +311,7 @@ export function MindHomeView({
             <h2 className="panel-title">Ask your Mind</h2>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            {enterprise?.connected ? (
+            {enterprise?.connected && !aboutId ? (
               <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12, cursor: "pointer", color: "var(--ink-secondary)" }}>
                 <input
                   type="checkbox"
@@ -316,6 +325,7 @@ export function MindHomeView({
               type="button"
               className="btn sm"
               onClick={() => {
+                onLeaveAbout?.();
                 setActiveThreadId(null);
                 question.current?.focus();
               }}
@@ -336,7 +346,10 @@ export function MindHomeView({
               >
                 <button
                   type="button"
-                  onClick={() => setActiveThreadId(t.id)}
+                  onClick={() => {
+                    onLeaveAbout?.();
+                    setActiveThreadId(t.id);
+                  }}
                   aria-current={activeThread?.id === t.id || undefined}
                   style={{
                     background: "transparent",
@@ -628,6 +641,7 @@ export function MindHomeView({
                           }}
                         >
                           [{c.index}] {c.title}
+                          {c.kind === "meeting" && / at [\d:]+$/.test(c.source) ? ` · ${c.source.split(" at ")[1]}` : ""}
                         </SourceChip>
                       ))}
                     </div>
@@ -645,6 +659,11 @@ export function MindHomeView({
             void submitAsk();
           }}
         >
+          {aboutId ? (
+            <p className="mind-note" role="status">
+              About the meeting {aboutTitle ?? "that is no longer here"}. Answers come from it alone.
+            </p>
+          ) : null}
           <div className="mind-composer-row">
             <input
               ref={question}

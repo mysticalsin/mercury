@@ -259,6 +259,13 @@ pub const RULES: &[Rule] = &[
     done("/api/meetings/{id}"),
     done("/api/meetings/{id}/actions-to-tasks"),
     done("/api/meetings/words"),
+    member("/api/meetings/keep"),
+    done("/api/meetings/{id}/lock"),
+    done("/api/meetings/{id}/unlock"),
+    shown("/api/meetings/{id}/places"),
+    done("/api/meetings/{id}/delete"),
+    // A recording's sound stays on the computer that made it.
+    never("/api/meetings/{id}/sound"),
     // A recording is on the computer that made it.
     never("/api/meetings/from-recording/{id}"),
     member("/api/meetings/{id}/minutes"),

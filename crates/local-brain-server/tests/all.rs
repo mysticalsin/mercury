@@ -10,6 +10,9 @@ mod brain_mcp;
 #[cfg(feature = "desk")]
 mod call_help;
 mod hosting;
+mod meeting_ask;
+#[cfg(feature = "desk")]
+mod meeting_keep;
 #[cfg(feature = "desk")]
 mod meeting_minutes;
 #[cfg(feature = "desk")]

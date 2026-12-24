@@ -67,6 +67,8 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
   const [busyAlert, setBusyAlert] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<string | null>(null);
+  /** The meeting the next question is about. */
+  const [about, setAbout] = useState<string | null>(null);
   const [motion, setMotion] = useState(savedMotion);
 
   const page = PAGES.has(`${view}/${sub}`) ? `${view}/${sub}` : view;
@@ -226,6 +228,11 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
             onSetupSpeech={host.speechSetup}
             openId={item}
             onOpen={host.open}
+            onAsk={(id) => {
+              setAbout(id);
+              go("mind");
+            }}
+            onModels={() => go("models")}
           />
         );
       case "tasks":
@@ -257,6 +264,8 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
             onTogglePrivacy={toggleLock}
             pendingPrompt={prompt}
             onConsumePendingPrompt={() => setPrompt(null)}
+            about={about}
+            onLeaveAbout={() => setAbout(null)}
             onOpenNote={openNote}
             onNavigate={go}
             go={host.go}

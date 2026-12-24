@@ -97,7 +97,7 @@ describe("the review of minutes", () => {
     cleanup();
     look = { ...look, model: "", draft: null };
     show();
-    await screen.findByText(/Choose a model in Settings/);
+    await screen.findByText(/No model is chosen for your second brain.*under Connections, Models/);
     expect(screen.getByRole("button", { name: "Write the summary" })).toBeDisabled();
   });
 });
