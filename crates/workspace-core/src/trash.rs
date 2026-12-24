@@ -179,6 +179,13 @@ impl WorkspaceVault {
         }
     }
 
+    /// Moves one file that was deleted on another computer into the trash. The caller holds the
+    /// lock. It names no note, since the same note may live on under another file name.
+    pub(crate) fn trash_file(&self, rel: &str) -> Result<()> {
+        let title = Path::new(rel).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        self.discard(self.entry("file", &title, rel, "another of your computers"), &HashSet::new()).map(drop)
+    }
+
     /// The ids of the notes that are deleted: in the trash, or removed from it for good.
     pub fn deleted_notes(&self) -> Vec<String> {
         let purged = fs::read_to_string(self.root().join(PURGED)).unwrap_or_default();

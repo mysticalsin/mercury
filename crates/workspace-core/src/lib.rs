@@ -27,6 +27,7 @@ pub mod privacy;
 pub mod search;
 pub mod seed;
 pub mod state;
+pub mod sync;
 mod templates;
 mod tidy;
 pub mod transcript;
