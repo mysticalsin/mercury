@@ -1046,7 +1046,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 3px;
-  flex-shrink: 0;
+  max-width: 100%;
 }
 
 .mind .note-props {
@@ -2012,10 +2012,6 @@
   .mind input,
   .mind textarea {
     text-overflow: ellipsis;
-  }
-  .mind .apple-toolbar-group {
-    flex-shrink: 1;
-    max-width: 100%;
   }
   .mind .apple-editor-body.split,
   .mind .orbs-grid {
