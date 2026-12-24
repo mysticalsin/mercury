@@ -84,7 +84,7 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | N4 | Own AI apps in rooms | M | | `keys` | runs |
 | N5 | Rows without effect go | S | | `truth` | joined |
 | N6 | Automations that think | M | `schedules` | `keys` | runs |
-| N7 | Old department screens lead to the new connection | S | C1 | `connect` | |
+| N7 | Old department screens lead to the new connection | S | C1 | `connect` | runs |
 | N8 | Secrets an agent may use | M | | `keys` | runs |
 | B1 | Your folder, as it is | M | | `folder` | joined |
 | B2 | One search and an honest Ask | L | `brain` | `find` | runs |
@@ -121,19 +121,19 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | S1 | "At this computer" apart from "this person" | M | | `host` | joined |
 | S2 | Accounts, passwords, sessions, links | M | | `accounts` | joined |
 | S3 | The door, two people in two browsers | L | S1, S2 | `door` | joined |
-| S4 | Every route has a rule, attack tests | M | S3 | `door` | runs |
+| S4 | Every route has a rule, attack tests | M | S3 | `door` | joined |
 | S5 | A second brain for each person on the server | L | S3, S4, B2 | `server-brain` | |
-| S6 | Company models, limits, work with every Mac off | M | S4 | `server-brain` | runs |
-| S7 | Quiet events, devices, leaving | M | S3 | `server-brain` | runs |
+| S6 | Company models, limits, work with every Mac off | M | S4 | `server-brain` | joined |
+| S7 | Quiet events, devices, leaving | M | S3 | `server-brain` | joined |
 | S8 | Connected apps on the server, always on | M | S5, `apps`, `inbox` | `server-apps` | |
 | S9 | Container and start checks | M | S5 | `server-ship` | |
 | S10 | Backup, restore, update | M | S5 | `server-ship` | |
 | S11 | Claude, Cursor and other agents on the server | M | S5 | `server-apps` | |
-| S12 | Webhooks and public pages | M | S4, S6 | `server-apps` | |
+| S12 | Webhooks and public pages | M | S4, S6 | `server-apps` | runs |
 | S13 | Proof before real company data | M | S1 to S12 | `server-ship` | |
 | S14 | Company sign-in | M | S3, Tony's IT | later | |
 | S15 | Ask Mercury from Slack | M | S5, S12, D6 | later | |
-| C1 | The Mac opens the company workspace | M | S3, S4, S7 | `connect` | |
+| C1 | The Mac opens the company workspace | M | S3, S4, S7 | `connect` | runs |
 | C2 | Send to the company | M | C1, S5 | `connect` | |
 | C3 | Your Mac keeps the server's backup | S | S10, C1 | `connect` | |
 | C4 | On the phone, in the browser | M | S3, S5 | `phone` | |
