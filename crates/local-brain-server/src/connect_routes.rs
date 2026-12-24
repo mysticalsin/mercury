@@ -110,7 +110,13 @@ fn seats(company: Option<&Shared>, ids: &[String], earlier: &[Seat]) -> Result<V
         if seats.iter().any(|seat| seat.room == *id) {
             continue;
         }
-        let room = listed.iter().find(|room| room["id"] == id.as_str()).ok_or_else(unknown)?;
+        let Some(room) = listed.iter().find(|room| room["id"] == id.as_str()) else {
+            // Deleted or left since the key got it: it goes, and the rest can still be changed.
+            if earlier.iter().any(|seat| seat.room == *id) {
+                continue;
+            }
+            return Err(unknown());
+        };
         let person = company.and_then(Shared::person).ok_or_else(unknown)?;
         let seat = earlier.iter().find(|seat| seat.room == *id).cloned().unwrap_or_else(|| Seat {
             workspace: room["workspace"].as_str().unwrap_or_default().into(),
@@ -131,7 +137,10 @@ fn rooms(company: Option<&Shared>) -> Result<Vec<Value>, Fault> {
 async fn list(State(app): App) -> Answer {
     let (company, url) = (app.company.clone(), format!("{}/mcp", app.public_url));
     app.work(move |v| {
-        let listed = json!({ "clients": clients::list(v)?, "workspaces": workspaces(company.get())?, "rooms": rooms(company.get())?, "url": url, "max": clients::MAX_KEYS });
+        let (mut keys, rooms) = (clients::list(v)?, rooms(company.get())?);
+        // A room that was deleted or left is not counted.
+        keys.iter_mut().for_each(|key| key.rooms.retain(|seat| rooms.iter().any(|room| room["id"] == seat.room.as_str())));
+        let listed = json!({ "clients": keys, "workspaces": workspaces(company.get())?, "rooms": rooms, "url": url, "max": clients::MAX_KEYS });
         Ok(Json(listed))
     })
     .await

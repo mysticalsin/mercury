@@ -204,6 +204,29 @@ async fn a_server_added_under_mind_moves_into_the_one_list_and_no_agent_has_it_y
     assert_eq!(listed().await.1["servers"].as_array().unwrap().len(), 1);
 }
 
+#[tokio::test]
+async fn a_key_can_still_be_changed_after_one_of_its_rooms_is_deleted() {
+    let mac = Mac::start().await;
+    let ((launch, _), (payroll, _)) = (mac.room("Launch"), mac.room("Payroll"));
+    let (id, _) = mac.add(json!({"name": "Codex", "notes": false, "rooms": [launch, payroll]})).await;
+    mac.store
+        .edit(&mac.wid, OWNER, |ctx| {
+            let room = ctx.find(&payroll)?;
+            crew_core::execute(ctx, "room.delete", json!({"id": payroll, "version": room.version, "name": "Payroll"}))
+        })
+        .unwrap();
+    let (_, listed) = mac.window(Method::GET, "/api/connect/clients", Value::Null).await;
+    let seats = |listed: &Value| listed["clients"][0]["rooms"].as_array().unwrap().iter().map(|seat| seat["room"].clone()).collect::<Vec<_>>();
+    assert_eq!(seats(&listed), [json!(launch)], "a deleted room is not counted");
+
+    // A window opened before the room went still names it.
+    let path = format!("/api/connect/clients/{id}");
+    let (status, changed) = mac.window(Method::PATCH, &path, json!({"access": "append", "rooms": [launch, payroll]})).await;
+    assert_eq!(status, 200, "{changed}");
+    let (_, listed) = mac.window(Method::GET, "/api/connect/clients", Value::Null).await;
+    assert_eq!(seats(&listed), [json!(launch)]);
+}
+
 impl Mac {
     /// A room led by Mercury, and its main chat.
     fn room(&self, name: &str) -> (String, String) {

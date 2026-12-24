@@ -38,8 +38,8 @@ export interface Host {
   /** The agents' schedules, which Automations lists beside its own. */
   schedules?: () => { id: string; name: string; who: string; state: string }[];
   openSchedule?: (id: string) => void;
-  /** Opens a new schedule of an agent with these words. `done` runs once it is saved. */
-  handOver?: (plan: { name: string; prompt: string }, done: () => Promise<void>) => void;
+  /** Opens a new schedule of an agent with these words. `done` runs once it is saved and says whether it is on. */
+  handOver?: (plan: { name: string; prompt: string; timing: string }, done: (enabled: boolean) => Promise<void> | void) => void;
 }
 
 const FLUSH = ["notes", "meetings", "graph/brain", "graph/ask"];

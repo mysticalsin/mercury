@@ -71,7 +71,7 @@ function steps(made: Made, url: string): { how: string; text: string } {
 }
 
 const covers = (key: OutsideKey) =>
-  [key.notes && "My notes", key.brain && "Company Brain", key.rooms?.length && count(key.rooms.length, "room", "rooms")].filter(Boolean).join(" and ");
+  [key.notes && "My notes", key.brain && "Company Brain", key.rooms?.length && count(key.rooms.length, "room", "rooms")].filter(Boolean).join(" and ") || "Reaches nothing";
 
 /** "3 searches, 1 note" for the last seven days. Kinds and counts only. */
 function lately(key: OutsideKey): string {

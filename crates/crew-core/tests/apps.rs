@@ -1078,6 +1078,40 @@ fn a_secret_is_put_in_only_as_the_call_leaves_and_is_written_down_nowhere() {
 }
 
 #[test]
+fn a_secret_stored_in_an_app_is_taken_out_when_it_is_read_back() {
+    let s = setup();
+    s.secret(&s.vendor.base);
+    // One this call may not use: it is the owner's all the same, so it is taken out too.
+    let other = json!({"name": "Spare", "value": "sp4re-Zq81!key", "address": "https://api.example.com",
+        "agents": [], "apps": []});
+    s.c.act("secret.add", other).unwrap();
+    s.ask("look", json!({"text": "{{secret:Desk key}}"}));
+    assert_eq!(s.calls()[0]["arguments"], json!({"text": VALUE}), "the app holds the value now");
+
+    // The next call names no secret, and the app answers with what it was given before.
+    for (tool, kept) in [("look", VALUE), ("look", "sp4re-Zq81!key"), ("delete_all", VALUE)] {
+        s.c.script.replies.lock().unwrap().clear();
+        let job = s.ask(tool, json!({"text": kept}));
+        if tool == "delete_all" {
+            s.c.respond(&job, "approve", json!({})).unwrap();
+            s.c.settle(&job);
+        }
+        let (content, error) = s.result();
+        assert!(!error && content.contains("[secret]") && !content.contains(kept), "{content}");
+    }
+
+    // One that cannot be opened could not be taken out of a reply, so nothing is called.
+    let spare = s.c.items("secret").into_iter().find(|secret| secret.text("name") == "Spare").unwrap();
+    s.c.change(&spare, json!({"key": "rain-lock-v1:unreadable"}));
+    let calls = s.calls().len();
+    s.c.script.replies.lock().unwrap().clear();
+    s.ask("look", json!({"text": "hello"}));
+    let (content, error) = s.result();
+    assert!(error && content.starts_with("Spare: "), "{content}");
+    assert_eq!(s.calls().len(), calls);
+}
+
+#[test]
 fn the_wrong_address_or_app_or_agent_never_gets_a_secret() {
     let s = setup();
     s.secret("https://api.example.com");

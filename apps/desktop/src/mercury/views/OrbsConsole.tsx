@@ -26,8 +26,10 @@ export function OrbsConsole({ overview, onRefresh, say, host }: OrbsConsoleProps
   const state = (orb: OrbItem) =>
     orb.paused ? "Paused" : overview.runs.find((r) => r.orb_id === orb.id)?.status === "failed" ? "Stuck" : "On";
   const handOver = (orb: OrbItem) =>
-    host?.handOver?.({ name: orb.name, prompt: orb.instructions }, () =>
-      change(client.setOrbPaused(orb.id, true), `${orb.name} is paused. The agent's schedule does it now.`),
+    host?.handOver?.({ name: orb.name, prompt: orb.instructions, timing: orb.triggers.join(", ") }, (enabled) =>
+      enabled
+        ? change(client.setOrbPaused(orb.id, true), `${orb.name} is paused. The agent's schedule does it now.`)
+        : say(`${orb.name} keeps running, because the new schedule is switched off.`),
     );
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState("");
@@ -256,7 +258,7 @@ export function OrbsConsole({ overview, onRefresh, say, host }: OrbsConsoleProps
                 >
                   <Pause size={12} aria-hidden /> {orb.paused ? "Resume" : "Pause"}
                 </button>
-                {host?.handOver ? (
+                {host?.handOver && !orb.triggers.some((t) => t.startsWith("event ")) ? (
                   <button type="button" className="btn sm" onClick={() => handOver(orb)} title="Makes it a schedule of an agent, which asks its model. This automation is then paused.">
                     <Bot size={12} aria-hidden /> Give to an agent
                   </button>

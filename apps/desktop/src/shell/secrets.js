@@ -5,10 +5,15 @@ import {block,setting,open} from './settings-ui.js'
 
 // Settings, Secrets. The value goes to Mercury once and never comes back to this window.
 const names=(ids,list)=>ids.map(id=>list.find(one=>one.id===id)?.name).filter(Boolean)
-const line=secret=>{
+// A call needs an agent and an app that are both ticked.
+const used=secret=>{
   const who=names(secret.agents,agents())
+  if(!who.length)return 'No agent may use it.'
+  return secret.apps.length?'Used by '+who.join(', ')+'.':'No app may use it, so it cannot be used.'
+}
+const line=secret=>{
   const missing=secret.here?'':' The value is not on this computer. Enter it again.'
-  return setting(secret.name,`Only for ${secret.address}. ${who.length?'Used by '+who.join(', ')+'.':'No agent may use it.'}${missing}`,
+  return setting(secret.name,`Only for ${secret.address}. ${used(secret)}${missing}`,
     open('Edit','secret-form',secret.id))
 }
 
@@ -24,7 +29,8 @@ const boxes=(title,key,list,chosen,empty)=>`<fieldset><legend>${h(title)}</legen
 
 on('secret-form',async id=>{
   const secret=id?get(id):null
-  const {connections=[]}=await api('connections').catch(()=>({}))
+  // Without the list, saving would untick every app, so the dialog stays shut and says why.
+  const {connections=[]}=await api('connections')
   dialog(secret?secret.name:'Add a secret',`
     ${field('name','Name',secret?.name||'','required maxlength="60" autocomplete="off"')}
     ${field('value',secret?.here?'New value':'Value','',`type="password" autocomplete="new-password" maxlength="4096" minlength="8"${secret?.here?'':' required'}`)}

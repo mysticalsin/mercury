@@ -193,8 +193,7 @@ pub(crate) fn asked(input: &Value) -> Result<bool> {
     Ok(marked(input))
 }
 
-/// The values put into one call, to take out of whatever comes back.
-#[derive(Default)]
+/// Every value the owner keeps here, to take out of whatever comes back from an app.
 pub(crate) struct Hidden(Vec<String>);
 
 impl Hidden {
@@ -210,11 +209,26 @@ impl Hidden {
     }
 }
 
+/// All of them, not only those one call asks for: a value an earlier call stored outside can come back
+/// in any later reply. One that cannot be opened could not be taken out, so then nothing is called.
+fn every(folder: &Path, all: &[Entry]) -> Result<Hidden> {
+    let mut values = Vec::new();
+    for secret in all.iter().filter(|secret| !secret.text("key").is_empty()) {
+        let (field, sealed) = (secret.text("keyField"), secret.text("key"));
+        let value = secrets::open_bound(folder, field, sealed, secret.text("address"), &[])
+            .map_err(|why| Error::new(403, format!("{}: {why}", secret.text("name"))))?;
+        values.push(value);
+    }
+    // The longest first, so that a value holding a shorter one goes whole.
+    values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    Ok(Hidden(values))
+}
+
 /// The call as it leaves for `address`. A secret that may not go there stops the whole call.
 pub(crate) fn fill(ctx: &Ctx, agent: &str, app: &str, address: Option<&str>, input: &Value) -> Result<(Value, Hidden)> {
     let all = mine(ctx)?;
     let folder = folder(ctx);
-    let mut hidden = Hidden::default();
+    let hidden = every(&folder, &all)?;
     let mut open = |name: &str| -> Result<String> {
         let secret = all.iter().find(|secret| secret.text("name") == name);
         let secret = secret.ok_or_else(|| Error::new(422, format!("There is no secret named {name}.")))?;
@@ -226,7 +240,6 @@ pub(crate) fn fill(ctx: &Ctx, agent: &str, app: &str, address: Option<&str>, inp
         require(!secret.text("key").is_empty(), 422, &format!("The value of {name} is not saved on this computer."))?;
         let value = secrets::open_bound(&folder, secret.text("keyField"), secret.text("key"), address, &[])
             .map_err(|why| Error::new(403, format!("{name}: {why}")))?;
-        hidden.0.push(value.clone());
         Ok(value)
     };
     let filled = put(input, &mut open)?;

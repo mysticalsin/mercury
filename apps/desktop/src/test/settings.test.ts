@@ -991,3 +991,37 @@ it("saves a secret without ever showing its value again, and offers no access co
   await shown();
   expect(inDialog().getByLabelText("New value")).toHaveValue("");
 });
+
+it("says when no app may use a secret, and keeps its apps when they cannot be read", async () => {
+  links = [link];
+  entries().push({ kind: "secret", id: "s2", version: 1, owner: workspace.actor, name: "Ledger key",
+    address: "https://api.example.com", agents: ["mercury"], apps: [], here: true });
+  entries().push({ kind: "secret", id: "s3", version: 1, owner: workspace.actor, name: "Other key",
+    address: "https://api.example.com", agents: ["mercury"], apps: ["c1"], here: true });
+  touch();
+  await go("settings/secrets");
+  await waitFor(() => expect(row("Ledger key")).toHaveTextContent("No app may use it, so it cannot be used."));
+  expect(row("Ledger key")).not.toHaveTextContent("Used by");
+  expect(row("Other key")).toHaveTextContent("Used by Mercury.");
+
+  const fetched = globalThis.fetch;
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+    String(input).endsWith("/connections")
+      ? Promise.resolve(Response.json({ detail: "The list could not be read." }, { status: 500 }))
+      : fetched(input, init));
+  press("Edit", row("Other key"));
+  await waitFor(() => expect(document.body).toHaveTextContent("The list could not be read."));
+  expect(modal().open).toBe(false);
+});
+
+it("says that an automation's timing is not carried over, and tells whether the schedule is on", async () => {
+  await go("settings/secrets");
+  const { scheduleEditor } = await import("../shell/schedules.js" as string);
+  const finish = vi.fn();
+  scheduleEditor({ name: "Graph Weaver", prompt: "Look for links.", timing: "schedule */30 * * * *", finish });
+  await shown();
+  expect(modal()).toHaveTextContent("The automation ran on “schedule */30 * * * *”. That timing is not carried over.");
+  fireEvent.click(inDialog().getByLabelText("Enabled"));
+  await submit();
+  await waitFor(() => expect(finish).toHaveBeenCalledWith(false));
+});

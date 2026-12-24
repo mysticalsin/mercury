@@ -1257,7 +1257,7 @@ describe("Mercury section", () => {
       },
     });
     const openSchedule = vi.fn();
-    const handOver = vi.fn((_: { name: string; prompt: string }, done: () => void) => done());
+    const handOver = vi.fn((_: { name: string; prompt: string; timing: string }, done: (enabled: boolean) => void) => done(true));
     const schedules = () => [{ id: "s1", name: "Morning brief", who: "Scout", state: "Waiting" }];
     const host = { say: vi.fn(), alerts: vi.fn(), speechSetup: vi.fn(), open: vi.fn(), go: vi.fn(), schedules, openSchedule, handOver };
     render(<Section view="automations" sub="" host={host} />);
@@ -1267,9 +1267,23 @@ describe("Mercury section", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open Morning brief" }));
     expect(openSchedule).toHaveBeenCalledWith("s1");
     fireEvent.click(screen.getByRole("button", { name: /Give to an agent/ }));
-    expect(handOver.mock.calls[0][0]).toMatchObject({ name: "Graph Weaver", prompt: "Surface unlinked note mentions across the vault." });
+    expect(handOver.mock.calls[0][0]).toMatchObject({ name: "Graph Weaver", prompt: "Surface unlinked note mentions across the vault.", timing: "schedule */30 * * * *" });
     await waitFor(() => expect(sent("/api/orbs/orb-weaver")).toEqual([{ paused: true }]));
     expect(await screen.findByText("Paused")).toBeInTheDocument();
+  });
+
+  it("keeps an automation running when the schedule is switched off, and keeps event ones", async () => {
+    const orb = MOCK_OVERVIEW.orbs[0];
+    answer({ "GET /api/overview": () => ({ ...MOCK_OVERVIEW, orbs: [orb, { ...orb, id: "orb-event", name: "On new notes", triggers: ["event note.created"] }] }) });
+    const handOver = vi.fn((_: unknown, done: (enabled: boolean) => void) => done(false));
+    const host = { say: vi.fn(), alerts: vi.fn(), speechSetup: vi.fn(), open: vi.fn(), go: vi.fn(), schedules: () => [], openSchedule: vi.fn(), handOver };
+    render(<Section view="automations" sub="" host={host} />);
+    await screen.findByText("On new notes");
+    // A schedule runs by the clock, so one that waits for an event is not offered.
+    expect(screen.getAllByRole("button", { name: /Give to an agent/ })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: /Give to an agent/ }));
+    expect(host.say).toHaveBeenCalledWith("Graph Weaver keeps running, because the new schedule is switched off.");
+    expect(sent("/api/orbs/orb-weaver")).toEqual([]);
   });
 
   it("says why an automation could not be paused or removed", async () => {

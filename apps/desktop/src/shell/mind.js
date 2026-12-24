@@ -30,7 +30,7 @@ const host={
   // Automations lists the agents' schedules too, and can hand one of its own to an agent.
   schedules:()=>all('schedule').map(item=>({id:item.id,name:item.name,who:get(item.agent)?.name||'Unavailable agent',state:scheduleWord(item)})),
   openSchedule:id=>fire('schedule',id),
-  handOver:({name,prompt},done)=>scheduleEditor({name,prompt,finish:done}),
+  handOver:({name,prompt,timing},done)=>scheduleEditor({name,prompt,timing,finish:done}),
   go:route=>navigate('mind/'+route),
   open(id) {
     s.sub=id?'open:'+encodeURIComponent(id):''
