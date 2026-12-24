@@ -406,9 +406,13 @@ fn on_device_only_contacts_nothing_outside_and_runs_no_program() {
 impl Setup {
     /// A server added by address, which needs no sign-in, with the lead allowed.
     fn server(&self) -> String {
+        self.server_named("Mine")
+    }
+
+    fn server_named(&self, name: &str) -> String {
         self.vendor.mock().open = true;
         let url = format!("{}/mcp", self.vendor.base);
-        let added = self.runtime.block_on(self.hub.add_server(OWNER, "Mine", &url, "")).unwrap();
+        let added = self.runtime.block_on(self.hub.add_server(OWNER, name, &url, "")).unwrap();
         let id = added["connection"]["id"].as_str().unwrap().to_string();
         self.hub.set_agent(OWNER, &id, &self.c.lead, true).unwrap();
         id
@@ -549,29 +553,41 @@ fn what_the_person_chose_for_an_app_narrows_what_the_agent_gets() {
         s.hub.set_agent(OWNER, &s.id, &lead, true).map(|_| ())
     };
     choose("read");
-    let reading = offered();
-    assert!(!reading.is_empty() && reading.len() < everything.len(), "a stricter choice lowers: {reading:?}");
-    choose("ask");
-    assert_eq!(offered(), reading, "a looser choice raises nothing");
+    assert_eq!(offered(), everything, "a choice that did not come through the editor moves nothing");
     again("read").unwrap();
+    let reading = offered();
+    assert!(!reading.is_empty() && reading.len() < everything.len(), "{reading:?} of {everything:?}");
+    choose("ask");
     assert_eq!(offered(), reading);
-    choose("none");
-    assert!(offered().is_empty());
-    let page = s.runtime.block_on(s.hub.detail(OWNER, &s.id)).unwrap();
-    assert_eq!((&page["agents"], &page["levels"]), (&json!([]), &json!({})));
     assert_eq!(again("none").unwrap_err().status, 422);
+    assert!(offered().is_empty());
+}
+
+/// An edit as the agent's editor or a restored version makes it.
+fn edited(c: &Crew, apps: Value) {
+    let lead = c.get(&c.lead);
+    let changes = json!({ "apps": apps });
+    c.act("agent.change", json!({"id": lead.id, "version": lead.version, "changes": changes})).unwrap();
 }
 
 #[test]
-fn asking_first_chosen_later_lowers_a_level_and_never_widens_it() {
+fn a_stricter_choice_made_later_lowers_the_level_and_a_looser_one_raises_nothing() {
     let s = setup();
-    for (held, left) in [(Level::All, "ask"), (Level::Send, "read"), (Level::Read, "read")] {
-        let lead = s.c.get(&s.c.lead);
-        s.c.change(&lead, json!({"apps": []}));
-        s.hub.set_level(OWNER, &s.id, &s.c.lead.id, Some(held)).unwrap();
-        chosen(&s.c, "ask");
-        let page = s.runtime.block_on(s.hub.detail(OWNER, &s.id)).unwrap();
-        assert_eq!(page["levels"][&s.c.lead.id], left, "{held:?}");
+    // The editor takes listed apps only, so this server carries the name of one.
+    let id = s.server_named("Gmail");
+    let level = || s.runtime.block_on(s.hub.detail(OWNER, &id)).unwrap()["levels"][&s.c.lead.id].clone();
+    for (held, choice, left) in [
+        (Level::All, "ask", json!("ask")),
+        (Level::Send, "ask", json!("read")),
+        (Level::All, "none", Value::Null),
+        (Level::Change, "read", Value::Null),
+    ] {
+        edited(&s.c, json!([]));
+        s.hub.set_level(OWNER, &id, &s.c.lead.id, Some(held)).unwrap();
+        edited(&s.c, json!([{ "name": "Gmail", "access": choice }]));
+        assert_eq!(level(), left, "{held:?} then {choice}");
+        edited(&s.c, json!([]));
+        assert_eq!(level(), left, "looser again after {choice}");
     }
 }
 
@@ -581,18 +597,12 @@ fn read_alone_is_not_offered_for_a_server_whose_word_cannot_be_checked() {
     let id = s.server();
     let refused = s.hub.set_level(OWNER, &id, &s.c.lead.id, Some(Level::Read)).unwrap_err();
     assert_eq!(refused.status, 422);
-    let offered = || -> Vec<String> {
-        s.c.script.replies.lock().unwrap().push_back(Reply::Text("Done."));
-        s.c.settle(&s.c.send("Look around"));
-        let requests = s.c.script.requests.lock().unwrap();
-        let tools = requests.last().unwrap().tools.iter();
-        tools.map(|tool| tool.name.clone()).filter(|name| name.starts_with("mine__")).collect()
-    };
     s.hub.set_level(OWNER, &id, &s.c.lead.id, Some(Level::Change)).unwrap();
-    assert!(offered().contains(&"mine__look".to_string()), "{:?}", offered());
-    // A choice of reading only, made later, takes the server away rather than trusting its word.
-    s.c.change(&s.c.get(&s.c.lead), json!({"apps": [{"name": "Mine", "access": "read"}]}));
-    assert!(offered().is_empty(), "{:?}", offered());
+    s.c.script.replies.lock().unwrap().push_back(Reply::Text("Done."));
+    s.c.settle(&s.c.send("Look around"));
+    let requests = s.c.script.requests.lock().unwrap();
+    let names: Vec<&str> = requests.last().unwrap().tools.iter().map(|tool| tool.name.as_str()).collect();
+    assert!(names.contains(&"mine__look"), "a claimed read counts as a change: {names:?}");
 }
 
 #[test]

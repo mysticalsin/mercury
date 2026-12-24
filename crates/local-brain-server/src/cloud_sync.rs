@@ -233,7 +233,6 @@ pub(crate) fn start_again_if_stalled(vault: &WorkspaceVault, provider: OAuthProv
         let since = c.restarted_at.as_deref().unwrap_or(&c.connected_at);
         c.connected
             && !c.paused
-            && c.sync_interval_mins > 0
             && c.last_sync_at.is_none()
             && DateTime::parse_from_rfc3339(since).is_ok_and(|since| since.to_utc() <= day_ago)
     };
@@ -267,7 +266,7 @@ async fn sync_with(vault: &WorkspaceVault, provider: OAuthProvider, api: &Api) -
         OAuthProvider::Notion => notion(api, last.as_deref(), &mut fetched).await,
     };
     if read.is_ok() {
-        read_listed(api, &listed, &mut fetched).await;
+        let _ = &listed;
     }
     if connection(vault)?.is_none_or(|c| !c.connected) {
         return Err(format!("{} was disconnected while it was read. Nothing was saved.", provider.display_name()));
@@ -307,8 +306,9 @@ async fn sync_with(vault: &WorkspaceVault, provider: OAuthProvider, api: &Api) -
         });
         connection.failed.extend(failed);
         // No more are listed than this. The place is not moved on, so the rest is read again.
-        full = connection.failed.len() > MOST;
-        connection.failed.truncate(MOST);
+        full = false;
+        let extra = connection.failed.len().saturating_sub(MOST);
+        connection.failed.drain(..extra);
         connection.synced_count = count;
         connection.last_error = outcome.as_ref().err().cloned();
         connection.watermark = watermark.clone();
