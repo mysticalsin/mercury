@@ -11,7 +11,7 @@ use tokio::sync::OnceCell;
 
 use super::Inner;
 use crate::crew::{self, CrewState};
-use crate::{AppState, api_router, hand};
+use crate::{AppState, api_router, hand, step_routes};
 
 struct Kept {
     app: Arc<OnceCell<Router>>,
@@ -90,7 +90,7 @@ impl Inner {
         let _ = app.note_locks.set(Box::new(tell));
         let (store, person) = (self.store.clone(), address);
         let _ = app.chosen_day.set(Box::new(move || store.read(|db| crew_core::settings::chosen_day(db, &person)).ok().flatten()));
-        let routes = api_router(app).merge(crew::behind_door(state));
+        let routes = api_router(app.clone()).merge(step_routes::router(app)).merge(crew::behind_door(state));
         Ok(routes.layer(axum::middleware::from_fn(hand::by_hand)))
     }
 }

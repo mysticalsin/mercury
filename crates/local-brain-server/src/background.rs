@@ -106,6 +106,11 @@ pub(crate) async fn tick(app: &AppState, from: DateTime<Local>, to: DateTime<Loc
         }
     }
     accounts(&vault, &app.public_url, &app.pending_oauth, now).await;
+    if !guard::policy::on_server() {
+        // On its own, so that a large file on a slow line holds nothing else up.
+        let app = app.clone();
+        tokio::spawn(async move { crate::company_link::step::tick(&app).await });
+    }
 }
 
 /// Copies what is due from the accounts connected in one person's notes.

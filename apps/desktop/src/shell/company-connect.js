@@ -3,6 +3,7 @@
 import {can,companyForget,companyWindow} from '../native.ts'
 import {api} from './api.js'
 import {s,afterDraw,draw} from './state.js'
+import './in-step.js'
 import {button,confirmAction,dialog,field,footer,guard,h,on,row,toast} from './ui.js'
 import {block,setting} from './settings-ui.js'
 import {copyRows} from './company-copies.js'
@@ -88,6 +89,7 @@ export function companySettings() {
   if(!can('companies'))return ''
   const rows=(known||[]).map(c=>setting(c.name,'Signed in as '+c.person,
     `<div class="flex">${button('Open','open-company',c.id,'btn',`aria-label="Open ${h(c.name)}"`)}
+    ${button('Notes in step…','in-step',c.id,'quiet',`aria-label="Notes in step with ${h(c.name)}"`)}
     ${button('Disconnect','disconnect-company',c.id,'quiet',`aria-label="Disconnect ${h(c.name)}"`)}</div>`)).join('')
   return block('Companies',rows+copyRows(known||[],copies)+setting('Connect to a company',
     'Its Mercury opens in a window of its own. What is on this Mac stays on this Mac.',button('Connect…','connect-company','','btn'))+

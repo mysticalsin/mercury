@@ -29,6 +29,7 @@ pub mod reply;
 mod rest;
 pub mod routes_gateway;
 mod search_model;
+mod step_routes;
 pub mod shared_tools;
 #[cfg(test)]
 mod secret_tests;

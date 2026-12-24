@@ -4,6 +4,7 @@
 
 pub mod moving;
 pub mod sending;
+pub mod step;
 
 use std::collections::HashMap;
 use std::error::Error as _;
@@ -402,7 +403,9 @@ async fn open(State(app): State<AppState>, Part(id): Part<String>) -> Answer {
 }
 
 async fn disconnect(State(app): State<AppState>, Part(id): Part<String>) -> Result<Json<Value>> {
-    Ok(Json(json!({"told": Companies::here().disconnect(&root(&app), &id).await?})))
+    let told = Companies::here().disconnect(&root(&app), &id).await?;
+    Companies::here().forget_in_step(&app.current_vault(), &id)?;
+    Ok(Json(json!({"told": told})))
 }
 
 pub(crate) fn router() -> Router<AppState> {
@@ -416,6 +419,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/company/{id}/copy/off", post(copies::off))
         .merge(sending::router())
         .merge(moving::router())
+        .merge(step::router())
 }
 
 #[cfg(test)]

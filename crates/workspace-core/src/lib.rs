@@ -31,6 +31,7 @@ pub mod search;
 pub mod seed;
 pub mod sensitive;
 pub mod state;
+pub mod sync;
 mod templates;
 mod tidy;
 pub mod transcript;

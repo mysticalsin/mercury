@@ -61,6 +61,19 @@ impl WorkspaceVault {
         write_private(&self.state_dir().join(LOCKED_HERE), &text)
     }
 
+    /// Notes that the locked note `id` was the open note `was`, for a lock made on another
+    /// computer.
+    pub(crate) fn remember_was(&self, id: &str, was: &str) -> Result<(), FormatError> {
+        let mut known = self.locked_here();
+        let entry = known.entry(id.into()).or_default();
+        if entry.was.iter().any(|marked| matches(marked, was)) {
+            return Ok(());
+        }
+        entry.was.extend(mark(was));
+        let text = serde_json::to_vec(&known).map_err(|e| FormatError::Validation(e.to_string()))?;
+        write_private(&self.state_dir().join(LOCKED_HERE), &text)
+    }
+
     /// Whether the locked `note` had the id `id` before it was locked.
     pub fn was_locked_as(&self, note: &NoteItem, id: &str) -> bool {
         self.locked_here().get(lock_id(note)).is_some_and(|known| known.was.iter().any(|marked| matches(marked, id)))

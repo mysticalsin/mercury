@@ -9,6 +9,7 @@ mod vendor;
 mod checks;
 mod company;
 mod copies;
+mod in_step;
 mod isolation;
 mod keys;
 mod load;
