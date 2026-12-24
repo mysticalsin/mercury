@@ -129,7 +129,8 @@ pub(crate) fn errand(store: &Arc<Store>, models: &Arc<dyn Models>, db: &Connecti
     let (workspace, owner, label) = (picture.workspace.clone(), picture.owner.clone(), picture.label.clone());
     let here = picture.here;
     let work = Box::pin(async move {
-        let text = describe(&store, &*models, &workspace, &owner, &label, here, raw).await?;
+        let asked = describe(&store, &*models, &workspace, &owner, &label, here, raw);
+        let text = agent_engine::meter::for_person(owner.clone(), asked).await?;
         Ok(Value::String(text))
     });
     Ok(Some(Errand {

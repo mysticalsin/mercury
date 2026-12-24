@@ -57,6 +57,8 @@ const PERSONAL: Fields = &[
     ("title", Text(0, 80), S("")),
     ("photo", Text(0, 300_000), S("")),
     ("zone", Text(1, 120), S("Automatic")),
+    // On a server: the zone of the window the person last used, which "Automatic" then means.
+    ("here", Text(0, 120), S("")),
     ("look", One(&["Graphite", "Harbor", "Umber", "Dusk", "Light"]), S("Graphite")),
     ("accent", One(&["Default", "Iris", "Sky", "Lagoon", "Orchid", "Rose", "Steel"]), S("Default")),
     ("icon", One(&["Graphite", "Paper", "Harbor", "Umber", "Dusk", "Sage"]), S("Graphite")),
@@ -295,11 +297,17 @@ pub fn personal(ctx: &Ctx) -> Result<Map<String, Value>> {
     Ok(out)
 }
 
+/// The zone a person chose, or else the one of their window. `None` when this computer's own counts.
+pub(crate) fn own_zone<'a>(chosen: &'a Value, here: &'a Value) -> Option<&'a str> {
+    let named = |zone: &&str| !zone.is_empty() && *zone != "Automatic";
+    chosen.as_str().filter(named).or_else(|| here.as_str().filter(named))
+}
+
 /// The day it is in the time zone this person chose. `None` when they left it to the computer.
 pub fn chosen_day(db: &Connection, address: &str) -> Result<Option<NaiveDate>> {
     let prefs: String = db.query_row("SELECT prefs FROM accounts WHERE address=?", [address], |r| r.get(0))?;
     let prefs: Value = serde_json::from_str(&prefs)?;
-    let zone: Option<Tz> = prefs["zone"].as_str().and_then(|zone| zone.parse().ok());
+    let zone: Option<Tz> = own_zone(&prefs["zone"], &prefs["here"]).and_then(|zone| zone.parse().ok());
     Ok(zone.map(|zone| chrono::Utc::now().with_timezone(&zone).date_naive()))
 }
 
@@ -364,6 +372,9 @@ fn save_personal(ctx: &Ctx, old: &Map<String, Value>, mut data: Map<String, Valu
     let prefs = complete(PERSONAL, data)?;
     let text = |key: &str| prefs[key].as_str().unwrap_or("");
     check_zone(text("zone"))?;
+    if !text("here").is_empty() {
+        check_zone(text("here"))?;
+    }
     for key in [text("notchKey"), text("askKey")] {
         let held = ["Control+", "Alt+", "Meta+"].iter().any(|modifier| key.starts_with(modifier));
         valid(held, "Hold Control, Option or Command.")?;

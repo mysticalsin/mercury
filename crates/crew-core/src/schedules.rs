@@ -15,7 +15,8 @@ use crate::jobs::{Send, Submit, submit};
 use crate::settings::check_zone;
 use crate::watch::Source;
 use crate::{
-    Action, Config, Ctx, Entry, Module, Result, agents, now, schedule_log, schedule_review, stale, valid, watch, workflows,
+    Action, Config, Ctx, Entry, Module, Result, agents, company_limits, now, schedule_log, schedule_review, stale, valid,
+    watch, workflows,
 };
 
 const HOUR: i64 = 3_600_000;
@@ -425,6 +426,10 @@ fn automatic(ctx: &Ctx, item: &mut Entry, when: i64) -> Result<()> {
 /// Whether a time that is due may start. `Some` holds the unanswered run a new one takes over. A
 /// time that may not start is logged.
 fn clear(ctx: &Ctx, item: &mut Entry, stamp: i64) -> Result<Option<Option<Entry>>> {
+    if company_limits::read(ctx.db, ctx.config)?.stopped {
+        schedule_log::skipped(ctx, item, company_limits::STOPPED, &[stamp])?;
+        return Ok(None);
+    }
     if !check_target(ctx, item)? {
         schedule_log::skipped(ctx, item, "Standing work in this room was paused.", &[stamp])?;
         return Ok(None);

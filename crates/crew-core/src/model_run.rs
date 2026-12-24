@@ -420,7 +420,8 @@ impl Run {
         tokio::select! {
             biased;
             () = cancel.cancelled() => Err(EngineError::Cancelled),
-            reply = self.work() => reply,
+            // A server counts what the models were asked for this person.
+            reply = agent_engine::meter::for_person(self.owner.clone(), self.work()) => reply,
         }
     }
 

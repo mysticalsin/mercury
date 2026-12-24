@@ -1,0 +1,113 @@
+//! The company's models and limits over HTTP. The provider is a server on this computer.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use agent_engine::{Kind, ProviderInput, Registry};
+use local_brain_server::crew::models::Providers;
+use serde_json::{Value, json};
+
+use crate::case::{Browser, Case, OWNER, Start, refused};
+
+const MODEL: &str = "Office · m1";
+
+/// Answers every chat with one short line and says it used 15 tokens.
+async fn provider() -> String {
+    const ANSWER: &str = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Done.\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let app = axum::Router::new()
+        .route("/v1/models", axum::routing::get(|| async { r#"{"data":[{"id":"m1"}]}"# }))
+        .route("/v1/chat/completions", axum::routing::post(|| async {
+            ([("content-type", "text/event-stream")], ANSWER)
+        }));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
+
+/// The job once it has stopped running, read from the server's own database: nobody has to be there.
+async fn ended(case: &Case, sql: &str, value: &str) -> Value {
+    let store = case.store();
+    for _ in 0..600 {
+        let found: Option<String> = store
+            .read(|db| Ok(db.query_row(sql, [value], |r| r.get(0)).ok()))
+            .unwrap();
+        if let Some(job) = found.map(|data| serde_json::from_str::<Value>(&data).unwrap())
+            && !matches!(job["status"].as_str(), Some("queued" | "running"))
+        {
+            return job;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the run did not end");
+}
+
+async fn chat_on_the_model(browser: &Browser, wid: &str) -> (String, String) {
+    for _ in 0..200 {
+        if browser.get("/api/models").await.to_string().contains(MODEL) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let state = browser.get(&format!("/api/w/{wid}")).await;
+    let lead = state["entries"].as_array().unwrap().iter().find(|e| e["kind"] == "agent").unwrap()["id"].clone();
+    let thread = browser.act(wid, "thread.main", json!({"id": lead})).await;
+    let chosen = json!({"id": thread["id"], "version": thread["version"], "changes": {"model": MODEL}});
+    browser.act(wid, "thread.change", chosen).await;
+    (lead.as_str().unwrap().into(), thread["id"].as_str().unwrap().into())
+}
+
+#[tokio::test]
+async fn a_schedule_runs_with_nobody_connected_and_is_counted_until_a_limit_stops_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let registry = Arc::new(Registry::open_with(folder.path(), Arc::new(|| false), vec![]).unwrap());
+    let saved = ProviderInput {
+        kind: Some(Kind::Custom),
+        name: Some("Office".into()),
+        endpoint: Some(provider().await),
+        ..ProviderInput::default()
+    };
+    registry.save(saved).await.unwrap();
+    let kept = registry.clone();
+    let providers = Providers::new(move || Ok((None, kept.clone())));
+    let case = Case::with(Start { providers: Some(providers), ..Start::default() }).await;
+    let (owner, member, wid) = case.two().await;
+
+    // A member sees nothing of it and changes nothing.
+    let none = json!({"stopped": true});
+    refused(member.try_get("/api/limits").await, 403).await;
+    refused(member.try_post("/api/limits", none).await, 403).await;
+    assert_eq!(owner.get("/api/limits").await["limits"]["stopped"], false);
+
+    let (lead, thread) = chat_on_the_model(&owner, &wid).await;
+    let timed = json!({"name": "Morning", "prompt": "Say something.", "agent": lead, "zone": "Europe/Paris",
+        "frequency": "Daily", "at": "07:00"});
+    let schedule = owner.act(&wid, "schedule.save", timed).await;
+    let schedule = schedule["id"].as_str().unwrap().to_string();
+    drop((owner, member));
+    // Its time has come.
+    case.store()
+        .write(|db| Ok(db.execute("UPDATE entries SET data=json_set(data,'$.next',1) WHERE id=?", [&schedule])?))
+        .unwrap();
+    let sql = "SELECT data FROM entries WHERE kind='job' AND json_extract(data,'$.schedule')=?";
+    let job = ended(&case, sql, &schedule).await;
+    assert_eq!((job["status"].as_str(), job["result"].as_str()), (Some("completed"), Some("Done.")), "{job}");
+
+    let mut owner = case.browser();
+    owner.sign_in(OWNER, "Phone").await;
+    let used = owner.get("/api/limits").await;
+    assert_eq!((&used["tokensMonth"], &used["runsToday"]), (&json!(15), &json!(1)), "{used}");
+    assert_eq!(used["people"][0]["address"], OWNER, "{used}");
+
+    let saved = owner.post("/api/limits", json!({"personTokens": 15})).await;
+    assert_eq!(saved["limits"]["personTokens"], 15);
+    let sent = owner.act(&wid, "job.send", json!({"thread": thread, "prompt": "And again."})).await;
+    let job = ended(&case, "SELECT data FROM entries WHERE id=?", sent["id"].as_str().unwrap()).await;
+    assert_eq!((job["status"].as_str(), job["model"].as_str()), (Some("failed"), Some(MODEL)), "{job}");
+    assert!(job["result"].as_str().unwrap().contains("used all of your tokens"), "{job}");
+}

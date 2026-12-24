@@ -330,7 +330,9 @@ fn zone_or_own(ctx: &Ctx, zone: &str) -> Result<String> {
         return Ok(zone.into());
     }
     let own = settings::personal(ctx)?;
-    Ok(own["zone"].as_str().filter(|zone| *zone != "Automatic").unwrap_or("UTC").into())
+    let none = Value::Null;
+    let zone = settings::own_zone(own.get("zone").unwrap_or(&none), own.get("here").unwrap_or(&none));
+    Ok(zone.unwrap_or("UTC").into())
 }
 
 /// The next card of a new agent's setup that has something to show.

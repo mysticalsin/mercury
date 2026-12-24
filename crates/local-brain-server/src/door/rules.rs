@@ -126,6 +126,8 @@ pub const RULES: &[Rule] = &[
     owner_does("/api/model-setup/test"),
     owner_does("/api/model-setup/remove").fresh(),
     owner_does("/api/connect/llm").fresh(),
+    // What everybody may use, and the switch that stops all agents.
+    owner("/api/limits"),
     // Privacy and what was set for Mercury as a whole.
     set_by_owner("/api/privacy"),
     shown("/api/policy"),

@@ -1,0 +1,242 @@
+//! A server's models, limits and stop switch, for two people who share it.
+
+mod jobs_base;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use agent_engine::{EngineError, Provider, ProviderInput, Registry, meter};
+use crew_core::company_limits::{self, Limits, Meter, STOPPED};
+use crew_core::{Config, Entry, Homes, Host, Models, Store, Worker, now, settings};
+use jobs_base::{Crew, FIXTURE, OTHER, OWNER, Reply, Scripted, status};
+use serde_json::json;
+use workspace_core::WorkspaceVault;
+
+#[derive(Debug)]
+struct Company(PathBuf);
+
+impl Homes for Company {
+    fn company(&self) -> PathBuf {
+        self.0.clone()
+    }
+
+    fn notes(&self, _: &str) -> Option<WorkspaceVault> {
+        None
+    }
+}
+
+/// The scripted model, counted as a server counts its own.
+struct Counted(Scripted, Arc<Store>);
+
+impl Models for Counted {
+    fn provider(&self, label: &str) -> Result<Arc<dyn Provider>, EngineError> {
+        Ok(meter::metered(self.0.provider(label)?, Arc::new(Meter(self.1.clone()))))
+    }
+}
+
+struct Server {
+    c: Crew,
+    _company: tempfile::TempDir,
+    /// The other person's own private chat.
+    theirs: Entry,
+}
+
+fn server() -> Server {
+    let company = tempfile::tempdir().unwrap();
+    let homes = Arc::new(Company(company.path().to_path_buf()));
+    let mut c = Crew::with(Config { host: Host::Shared { homes }, ..Config::default() });
+    let theirs = c.join();
+    c.change(&c.lead, json!({"model": FIXTURE}));
+    let agents = c.store.view(&c.wid, OTHER, |ctx| ctx.all("agent")).unwrap();
+    let agent = agents.into_iter().find(|agent| agent.owner == OTHER).unwrap();
+    c.change(&agent, json!({"model": FIXTURE}));
+    c.worker.stop();
+    let counted = Counted(Scripted(c.script.clone()), c.store.clone());
+    c.worker = Worker::new(c.store.clone(), Arc::new(counted));
+    Server { c, _company: company, theirs }
+}
+
+impl Server {
+    fn limit(&self, limits: Limits) {
+        let saved = self.c.store.write(|db| company_limits::save(db, &self.c.store.config, OWNER, limits));
+        saved.unwrap();
+    }
+
+    fn send(&self, who: &str) -> Entry {
+        let chat = if who == OWNER { &self.c.main } else { &self.theirs };
+        let sent = self.c.act_as(who, "job.send", json!({"prompt": "Say something.", "thread": chat.id}));
+        let id = sent.unwrap()["id"].as_str().unwrap().to_string();
+        self.c.store.view(&self.c.wid, who, |ctx| ctx.find(&id)).unwrap()
+    }
+
+    fn run(&self, who: &str) -> Entry {
+        self.c.settle(&self.send(who))
+    }
+
+    fn requests(&self) -> usize {
+        self.c.script.requests.lock().unwrap().len()
+    }
+
+    fn report(&self) -> serde_json::Value {
+        self.c.store.read(|db| company_limits::report(db, &self.c.store.config)).unwrap()
+    }
+}
+
+fn ended(job: &Entry, why: &str) {
+    assert_eq!(job.text("status"), "failed", "{}", job.text("result"));
+    assert!(job.text("result").contains(why), "{}", job.text("result"));
+    assert_eq!(job.text("model"), FIXTURE, "a limit changes no model");
+}
+
+#[test]
+fn runs_per_day_end_with_their_reason_for_one_person_and_for_everybody() {
+    let s = server();
+    s.limit(Limits { person_per_day: 1, ..Limits::default() });
+    assert_eq!(s.run(OWNER).text("status"), "completed");
+    ended(&s.run(OWNER), "You have started all of your runs for today");
+    // The other person has a day of their own.
+    assert_eq!(s.run(OTHER).text("status"), "completed");
+    s.limit(Limits { all_per_day: 2, ..Limits::default() });
+    ended(&s.run(OTHER), "This server has started all of its runs for today");
+    assert_eq!(s.requests(), 2);
+    assert_eq!(s.report()["runsToday"], 2);
+}
+
+#[test]
+fn tokens_are_counted_and_a_limit_sends_nothing_more() {
+    let s = server();
+    // One answer of the script is 15 tokens.
+    s.limit(Limits { person_tokens: 15, ..Limits::default() });
+    assert_eq!(s.run(OWNER).text("status"), "completed");
+    ended(&s.run(OWNER), "You have used all of your tokens for this month");
+    assert_eq!(s.requests(), 1, "nothing was sent over the limit");
+    assert_eq!(s.run(OTHER).text("status"), "completed");
+    let report = s.report();
+    assert_eq!(report["tokensMonth"], 30, "{report}");
+    let people: Vec<_> = report["people"].as_array().unwrap().iter()
+        .map(|p| (p["address"].as_str().unwrap(), p["runsToday"].as_i64(), p["tokensMonth"].as_i64()))
+        .collect();
+    assert_eq!(people, [(OTHER, Some(1), Some(15)), (OWNER, Some(2), Some(15))]);
+    s.limit(Limits { all_tokens: 30, ..Limits::default() });
+    ended(&s.run(OTHER), "This server has used all of its tokens for this month");
+    assert_eq!(s.requests(), 2);
+}
+
+#[test]
+fn runs_at_once_wait_for_a_place() {
+    for (limits, waits) in [
+        (Limits { all_at_once: 1, ..Limits::default() }, "server"),
+        (Limits { person_at_once: 1, ..Limits::default() }, "capacity"),
+    ] {
+        let s = server();
+        s.limit(limits);
+        s.c.script.replies.lock().unwrap().push_back(Reply::Hang);
+        let first = s.c.asked(&s.send(OWNER));
+        // Another chat of the same person, or the other person's.
+        let second = if waits == "server" {
+            s.send(OTHER)
+        } else {
+            let (_, chat) = s.c.hire("Kim", json!({"model": FIXTURE}));
+            s.c.send_with("Say something.", json!({"thread": chat.id}))
+        };
+        assert_eq!(s.c.advance(&second).text("status"), "queued", "{waits}");
+        let view = s.c.snapshot(&s.c.wid, &second.owner).to_string();
+        assert!(view.contains(&format!(r#""queuedFor":"{waits}""#)), "{view}");
+        assert_eq!(s.c.get(&first).text("status"), "running");
+        assert_eq!(s.requests(), 1);
+    }
+}
+
+#[test]
+fn one_switch_stops_every_agent_and_nothing_starts_until_it_is_off() {
+    let s = server();
+    s.c.script.replies.lock().unwrap().push_back(Reply::Hang);
+    let under_way = s.c.asked(&s.send(OWNER));
+    let queued = s.send(OTHER);
+    let timed = s.c.schedule("Say something.");
+    s.limit(Limits { stopped: true, ..Limits::default() });
+    for job in [&under_way, &queued] {
+        let job = s.c.get(job);
+        assert_eq!(job.text("status"), "cancelled", "{}", job.text("result"));
+        assert!(job.text("result").contains(STOPPED), "{}", job.text("result"));
+    }
+    ended(&s.run(OTHER), STOPPED);
+    // A time that comes up is skipped, with the reason.
+    let before = s.c.items("job").len();
+    s.c.sql("UPDATE entries SET data=json_set(data,'$.next',1,'$.frequency','Once') WHERE id=?", [&timed.id]);
+    // Later than the once-a-second turn of the schedules.
+    s.c.worker.tick(now() + 5_000).unwrap();
+    assert_eq!(s.c.items("job").len(), before);
+    let sql = "SELECT reason FROM schedule_gaps WHERE schedule=?";
+    let why: String = s.c.store.read(|db| Ok(db.query_row(sql, [&timed.id], |r| r.get(0))?)).unwrap();
+    assert_eq!(why, STOPPED);
+    assert_eq!(s.requests(), 1);
+    s.limit(Limits::default());
+    assert_eq!(s.run(OTHER).text("status"), "completed");
+    let record: i64 = s.c.store.read(|db| {
+        let sql = "SELECT COUNT(*) FROM action_record WHERE person=?";
+        Ok(db.query_row(sql, [OWNER], |r| r.get(0))?)
+    }).unwrap();
+    assert!(record >= 2, "both turns of the switch are written down");
+}
+
+#[test]
+fn a_desk_has_no_limits() {
+    let c = Crew::new();
+    let asked = Limits { stopped: true, ..Limits::default() };
+    assert_eq!(status(c.store.write(|db| company_limits::save(db, &c.store.config, OWNER, asked))), 422);
+    assert_eq!(c.settle(&c.send("/today")).text("status"), "completed");
+}
+
+#[test]
+fn with_nothing_leaving_the_server_a_cloud_model_is_refused_for_everybody() {
+    struct Real(Arc<Registry>);
+    impl Models for Real {
+        fn provider(&self, label: &str) -> Result<Arc<dyn Provider>, EngineError> {
+            self.0.provider(label).map(|(provider, _)| provider)
+        }
+    }
+    const CLOUD: &str = "Elsewhere · m1";
+    let mut s = server();
+    let folder = s._company.path().to_path_buf();
+    let strict = folder.clone();
+    let only = Arc::new(move || ::guard::policy::on_device_only(Some(&strict)));
+    let registry = Arc::new(Registry::open_with(&folder, only, vec![]).unwrap());
+    let saved = ProviderInput {
+        kind: Some(agent_engine::Kind::Custom),
+        name: Some("Elsewhere".into()),
+        endpoint: Some("https://models.example.invalid/v1".into()),
+        ..ProviderInput::default()
+    };
+    tokio::runtime::Runtime::new().unwrap().block_on(registry.save(saved)).unwrap();
+    s.c.store.config.models.write().unwrap().push(CLOUD.into());
+    s.c.worker.stop();
+    s.c.worker = Worker::new(s.c.store.clone(), Arc::new(Real(registry)));
+    for (who, chat) in [(OWNER, s.c.main.clone()), (OTHER, s.theirs.clone())] {
+        let mine = s.c.store.view(&s.c.wid, who, |ctx| ctx.find(&chat.id)).unwrap();
+        s.c.store.edit(&s.c.wid, who, |ctx| {
+            let mut thread = ctx.find(&mine.id)?;
+            thread.set("model", CLOUD);
+            ctx.save(&mut thread)
+        }).unwrap();
+        let job = s.run(who);
+        assert_eq!(job.text("status"), "failed", "{who}: {}", job.text("result"));
+        assert!(job.text("result").contains("On-device only is on"), "{}", job.text("result"));
+        assert_eq!(job.text("model"), CLOUD);
+    }
+}
+
+#[test]
+fn a_time_offered_on_a_server_is_the_persons_own() {
+    let s = server();
+    s.c.act("settings", json!({"group": "personal", "values": {"here": "Asia/Tokyo"}})).unwrap();
+    s.c.act("catalog.hire", json!({"template": "Meeting prep", "zone": ""})).unwrap();
+    let zones: Vec<_> = s.c.items("schedule").iter().map(|item| item.text("zone").to_string()).collect();
+    assert_eq!(zones, ["Asia/Tokyo"]);
+    // A zone the person named wins over the window's.
+    let day = || s.c.store.read(|db| settings::chosen_day(db, OWNER)).unwrap().unwrap();
+    s.c.act("settings", json!({"group": "personal", "values": {"here": "Etc/GMT+12"}})).unwrap();
+    let behind = day();
+    s.c.act("settings", json!({"group": "personal", "values": {"zone": "Pacific/Kiritimati"}})).unwrap();
+    assert!(day() > behind);
+}

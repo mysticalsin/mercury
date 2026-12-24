@@ -22,6 +22,7 @@ pub mod browser_tools;
 pub mod browsing;
 pub mod catalog;
 pub mod company;
+pub mod company_limits;
 pub mod computer;
 pub mod discovery;
 pub mod documents;

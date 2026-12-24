@@ -3,6 +3,7 @@
 mod case;
 
 mod checks;
+mod company;
 mod program;
 mod sessions;
 mod settings;
