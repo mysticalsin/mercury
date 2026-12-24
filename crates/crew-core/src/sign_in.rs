@@ -1,0 +1,639 @@
+//! Accounts of a server: passwords, one-time links and sessions.
+//!
+//! This is the whole interface for whatever lets people in. It decides who somebody is, never what
+//! they may do: that who asks for a link or switches a person off is allowed to is the caller's rule.
+//! A Mac on its own calls none of it. Every call takes the time, so that tests can move it.
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ring::rand::{SecureRandom, SystemRandom};
+use ring::{digest, hmac, pbkdf2};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+use url::Url;
+
+use crate::account_removal::DELETED;
+use crate::actions::{self, Act};
+use crate::error::{Error, Result, require, valid};
+use crate::module::Module;
+use crate::store::{Store, exists, uid};
+use crate::workspaces;
+
+pub static MODULE: Module = Module {
+    name: "sign_in",
+    migrations: &[("sign_in", include_str!("../migrations/sign_in.sql"))],
+    ..Module::NONE
+};
+
+/// How often a new password is hashed. Each stored password keeps its own count.
+pub const ROUNDS: u32 = 600_000;
+const METHOD: &str = "pbkdf2-sha256";
+const SHORTEST: usize = 12;
+/// In bytes. Anything longer is not a password somebody typed.
+const LONGEST: usize = 1024;
+
+const HOUR: i64 = 3_600_000;
+const DAY: i64 = 24 * HOUR;
+/// How long the first owner's link works.
+pub const OWNER_LINK_FOR: i64 = HOUR;
+/// How long every other link works.
+pub const LINK_FOR: i64 = workspaces::INVITED_FOR;
+/// A session ends after this long without use.
+pub const UNUSED_FOR: i64 = 14 * DAY;
+/// And after this long in any case.
+pub const SESSION_FOR: i64 = 90 * DAY;
+/// How long a short code for connecting a Mac works, and how often it may be typed wrong.
+pub const DEVICE_CODE_FOR: i64 = 10 * 60_000;
+const DEVICE_TRIES: u32 = 5;
+/// The letters of such a code. 0, O, 1 and I are left out, so that nothing is misread.
+const LETTERS: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+/// Last use is written down at most this often.
+const NOTED_EVERY: i64 = 60_000;
+
+/// Wrong tries that cost nothing, for one account from one address requests come from, and for one
+/// such address whatever the account. Many people can share an address, so it gets more.
+const FREE_PER_ACCOUNT: u32 = 3;
+const FREE_PER_SOURCE: u32 = 10;
+/// And for one account from everywhere together. One address alone, waiting as it must, makes about
+/// 300 tries a day and stays below this.
+const FREE_PER_ACCOUNT_ANYWHERE: u32 = 1000;
+/// The longest wait. It does not rule out locking a person out: several addresses together can use up
+/// the account's own count, and so can anybody who tries from the person's own address, or from any
+/// address when the caller names none. The way in then is a new link.
+const LONGEST_WAIT: i64 = 5 * 60_000;
+
+const WRONG: &str = "That email and password don’t match.";
+const NO_LINK: &str = "This link has been used or has run out. Ask for a new one.";
+const SIGNED_OUT: &str = "Sign in to continue.";
+const SWITCHED_OFF: &str = "This person is switched off.";
+const UNKNOWN: &str = "No account with that email.";
+const NO_CODE: &str = "That code doesn’t work. Make a new one on a device that is signed in.";
+
+/// One lifetime of one account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Person {
+    pub account: String,
+    pub address: String,
+    pub name: String,
+    /// The owner of the server.
+    pub owner: bool,
+}
+
+/// What a browser or an app keeps. `token` is given out here once and cannot be read back.
+pub struct Signed {
+    pub token: String,
+    pub person: Person,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Session {
+    pub id: String,
+    pub person: Person,
+    /// When the person last proved who they are, for changes that need a fresh sign-in.
+    pub since: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub since: i64,
+    pub used: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Listed {
+    pub address: String,
+    pub name: String,
+    pub owner: bool,
+    /// Has chosen a password.
+    pub joined: bool,
+    pub disabled: bool,
+    pub sessions: i64,
+}
+
+/// What the person typed when they opened a link. `address` counts for the first owner's link only:
+/// every other link already belongs to somebody.
+#[derive(Default)]
+pub struct Joining<'a> {
+    pub address: &'a str,
+    pub name: &'a str,
+    pub password: &'a str,
+}
+
+pub struct Accounts {
+    store: Arc<Store>,
+    rounds: NonZeroU32,
+}
+
+fn random() -> Result<[u8; 32]> {
+    let mut bytes = [0; 32];
+    let filled = SystemRandom::new().fill(&mut bytes);
+    filled.map_err(|_| Error::new(500, "This computer can’t create a random key."))?;
+    Ok(bytes)
+}
+
+/// The key under which a secret of one purpose is hashed. A hash made for one purpose fits no other.
+fn key(purpose: &str) -> hmac::Key {
+    hmac::Key::new(hmac::HMAC_SHA256, purpose.as_bytes())
+}
+
+/// A new `id.secret`, its id and the hash to keep.
+fn mint(purpose: &str) -> Result<(String, String, Vec<u8>)> {
+    let (id, secret) = (uid(), URL_SAFE_NO_PAD.encode(random()?));
+    let hash = hmac::sign(&key(purpose), secret.as_bytes()).as_ref().to_vec();
+    Ok((format!("{id}.{secret}"), id, hash))
+}
+
+/// Compares in constant time.
+fn fits(purpose: &str, secret: &str, hash: &[u8]) -> bool {
+    hmac::verify(&key(purpose), secret.as_bytes(), hash).is_ok()
+}
+
+fn subject(kind: &str, value: &str) -> Vec<u8> {
+    digest::digest(&digest::SHA256, format!("{kind}:{value}").as_bytes()).as_ref().to_vec()
+}
+
+fn typed(address: &str) -> String {
+    workspaces::address(address).unwrap_or_else(|_| address.trim().to_lowercase())
+}
+
+fn wait_after(failures: u32, free: u32) -> i64 {
+    match failures.checked_sub(free) {
+        None => 0,
+        Some(over) => (1000i64 << over.min(20)).min(LONGEST_WAIT),
+    }
+}
+
+fn failures(db: &Connection, subject: &[u8]) -> Result<(u32, i64)> {
+    let sql = "SELECT failures,until FROM sign_in_waits WHERE subject=?";
+    let found = db.query_row(sql, [subject], |r| Ok((r.get(0)?, r.get(1)?)));
+    Ok(found.optional()?.unwrap_or_default())
+}
+
+/// Writes a count down. `at` stays when it began, so that it is forgotten a day later however many
+/// tries follow. `about` names the account, so that a new password can clear its waits.
+fn count(db: &Connection, subject: &[u8], about: &[u8], failures: u32, free: u32, now: i64) -> Result<()> {
+    let until = now + wait_after(failures, free);
+    db.execute(
+        "INSERT INTO sign_in_waits VALUES(?,?,?,?,?) \
+         ON CONFLICT(subject) DO UPDATE SET failures=excluded.failures, until=excluded.until",
+        params![subject, about, failures, until, now],
+    )?;
+    Ok(())
+}
+
+/// The waits a try counts towards: its subject, the account it is about and what is free.
+fn turns(address: &str, source: Option<&str>) -> Vec<(Vec<u8>, Vec<u8>, u32)> {
+    let account = subject("account", address);
+    let Some(source) = source else {
+        return vec![(account.clone(), account, FREE_PER_ACCOUNT)];
+    };
+    vec![
+        (subject("source", source), Vec::new(), FREE_PER_SOURCE),
+        (subject("pair", &format!("{address}\n{source}")), account.clone(), FREE_PER_ACCOUNT),
+        (account.clone(), account, FREE_PER_ACCOUNT_ANYWHERE),
+    ]
+}
+
+/// Sessions that have run out, of everybody.
+fn forget_ended(db: &Connection, now: i64) -> Result<()> {
+    db.execute("DELETE FROM sessions WHERE created<=? OR used<=?", params![now - SESSION_FOR, now - UNUSED_FOR])?;
+    Ok(())
+}
+
+/// The account at this address now: its id and whether it is switched off.
+fn account(db: &Connection, address: &str) -> Result<Option<(String, bool)>> {
+    let sql = "SELECT a.instance,coalesce(c.disabled,0) FROM accounts a \
+               LEFT JOIN credentials c ON c.account=a.instance WHERE a.address=?";
+    Ok(db.query_row(sql, [address], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+}
+
+fn owner(db: &Connection) -> Result<Option<String>> {
+    let sql = "SELECT value FROM server_settings WHERE key='owner'";
+    Ok(db.query_row(sql, [], |r| r.get(0)).optional()?)
+}
+
+fn person(db: &Connection, account: &str) -> Result<Person> {
+    let owner = owner(db)?.as_deref() == Some(account);
+    let sql = "SELECT address,name FROM accounts WHERE instance=?";
+    Ok(db.query_row(sql, [account], |r| {
+        Ok(Person { account: account.into(), address: r.get(0)?, name: r.get(1)?, owner })
+    })?)
+}
+
+/// A row in the person's own record, inside the transaction that makes the change.
+fn record(db: &Connection, address: &str, kind: &str, outcome: &str, now: i64) -> Result<()> {
+    actions::append(db, address, &Act { kind, outcome, at: now, ..Act::default() })
+}
+
+/// A new session of this account, and the ended ones of everybody gone.
+fn open_session(db: &Connection, account: &str, device: &str, now: i64) -> Result<Signed> {
+    forget_ended(db, now)?;
+    let (token, id, hash) = mint("session")?;
+    let device: String = device.chars().take(200).collect();
+    db.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?)", params![id, hash, account, device, now, now])?;
+    let person = person(db, account)?;
+    record(db, &person.address, "sign-in", "Signed in", now)?;
+    Ok(Signed { token, person })
+}
+
+/// Replaces every unused link of this account, or of the first owner when it is empty.
+fn new_code(db: &Connection, account: &str, ends: i64) -> Result<String> {
+    let (code, id, hash) = mint("link")?;
+    db.execute("DELETE FROM join_codes WHERE account=?", [account])?;
+    db.execute("INSERT INTO join_codes VALUES(?,?,?,?)", params![id, hash, account, ends])?;
+    Ok(code)
+}
+
+/// The id of a link that still works, and whose it is.
+fn link_of(db: &Connection, code: &str, now: i64) -> Result<(String, String)> {
+    let (id, secret) = code.split_once('.').unwrap_or_default();
+    let sql = "SELECT hash,account FROM join_codes WHERE id=? AND ends>?";
+    let found: Option<(Vec<u8>, String)> =
+        db.query_row(sql, params![id, now], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    match found.filter(|(hash, _)| fits("link", secret, hash)) {
+        Some((_, account)) => Ok((id.into(), account)),
+        None => Err(Error::new(404, NO_LINK)),
+    }
+}
+
+/// The address a one-time link opens. The code stands after `#`, which a browser sends to no server.
+pub fn link_address(server: &str, code: &str) -> Result<String> {
+    Ok(format!("{}/join#{code}", server_address(server)?))
+}
+
+/// An address people can reach this server at: `https`, or `http` on this computer only.
+pub fn server_address(address: &str) -> Result<String> {
+    let url = Url::parse(address.trim()).ok().filter(|url| {
+        let here = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        let safe = url.scheme() == "https" && url.host_str().is_some() || url.scheme() == "http" && here;
+        let bare = url.path() == "/" && url.query().is_none() && url.fragment().is_none();
+        safe && bare && url.username().is_empty() && url.password().is_none()
+    });
+    let url = url.ok_or_else(|| Error::new(422, "Give the server’s address, such as https://mercury.example.com."))?;
+    Ok(url.origin().ascii_serialization())
+}
+
+impl Accounts {
+    pub fn new(store: Arc<Store>) -> Self {
+        Self::with_rounds(store, NonZeroU32::new(ROUNDS).expect("rounds"))
+    }
+
+    /// For tests. Everything that ships uses [`Accounts::new`].
+    pub fn with_rounds(store: Arc<Store>, rounds: NonZeroU32) -> Self {
+        Self { store, rounds }
+    }
+
+    /// A transaction that wakes no window: a stranger guessing must not make every screen reload.
+    fn quietly<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.store.apart(|db| {
+            db.execute_batch("BEGIN IMMEDIATE")?;
+            let done = f(db).and_then(|value| {
+                db.execute_batch("COMMIT")?;
+                Ok(value)
+            });
+            if done.is_err() && !db.is_autocommit() {
+                db.execute_batch("ROLLBACK")?;
+            }
+            done
+        })
+    }
+
+    /// The server's address, as it was last given.
+    pub fn address(&self) -> Result<Option<String>> {
+        self.store.read(|db| {
+            let sql = "SELECT value FROM server_settings WHERE key='address'";
+            Ok(db.query_row(sql, [], |r| r.get(0)).optional()?)
+        })
+    }
+
+    pub fn set_address(&self, address: &str) -> Result<()> {
+        let address = server_address(address)?;
+        self.quietly(|db| {
+            db.execute("INSERT OR REPLACE INTO server_settings VALUES('address',?)", [&address])?;
+            Ok(())
+        })
+    }
+
+    pub fn has_owner(&self) -> Result<bool> {
+        self.store.read(|db| Ok(owner(db)?.is_some()))
+    }
+
+    /// The link for the first owner. Refused once there is one.
+    pub fn owner_code(&self, now: i64) -> Result<String> {
+        self.store.write(|db| {
+            require(owner(db)?.is_none(), 409, "This server already has an owner.")?;
+            new_code(db, "", now + OWNER_LINK_FOR)
+        })
+    }
+
+    /// A link with which the person at this address chooses a password: to join, or because they lost
+    /// theirs. Makes the account when there is none.
+    pub fn link_code(&self, address: &str, now: i64) -> Result<String> {
+        let address = workspaces::address(address)?;
+        self.store.write(|db| {
+            workspaces::introduce(db, &address)?;
+            let (account, disabled) = account(db, &address)?.ok_or_else(|| Error::new(404, UNKNOWN))?;
+            require(!disabled, 403, SWITCHED_OFF)?;
+            record(db, &address, "sign-in link", "Link made", now)?;
+            new_code(db, &account, now + LINK_FOR)
+        })
+    }
+
+    /// Uses a link once: sets the password, ends every earlier session of that person and signs in.
+    pub fn use_code(&self, code: &str, joining: Joining, device: &str, now: i64) -> Result<Signed> {
+        let (_, account_of_link) = self.store.read(|db| link_of(db, code, now))?;
+        // Everything that can be wrong is said before the link is used up.
+        let first = account_of_link.is_empty();
+        let address = if first { workspaces::address(joining.address)? } else { String::new() };
+        let password = joining.password;
+        let long = password.chars().count() >= SHORTEST && password.len() <= LONGEST;
+        valid(long, "Choose a password of 12 characters or more.")?;
+        let name = joining.name.trim();
+        valid(name.chars().count() <= 80, "Choose a name of up to 80 characters.")?;
+        let salt = random()?;
+        let mut hash = [0; 32];
+        pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, self.rounds, &salt, password.as_bytes(), &mut hash);
+
+        self.store.write(|db| {
+            // Again, because somebody may have used it while the password was hashed.
+            let (id, mut account_id) = link_of(db, code, now)?;
+            db.execute("DELETE FROM join_codes WHERE id=?", [id])?;
+            if first {
+                require(owner(db)?.is_none(), 409, "This server already has an owner.")?;
+                workspaces::introduce(db, &address)?;
+                account_id = account(db, &address)?.ok_or_else(|| Error::new(404, UNKNOWN))?.0;
+                db.execute("INSERT INTO server_settings VALUES('owner',?)", [&account_id])?;
+            }
+            let who = person(db, &account_id)?;
+            require(!account(db, &who.address)?.is_some_and(|(_, disabled)| disabled), 403, SWITCHED_OFF)?;
+            if !name.is_empty() {
+                let sql = "UPDATE accounts SET name=?,revision=revision+1 WHERE instance=?";
+                db.execute(sql, params![name, account_id])?;
+            }
+            db.execute(
+                "INSERT OR REPLACE INTO credentials VALUES(?,?,?,?,?,0)",
+                params![account_id, METHOD, self.rounds.get(), salt.as_slice(), hash.as_slice()],
+            )?;
+            db.execute("DELETE FROM sessions WHERE account=?", [&account_id])?;
+            db.execute("DELETE FROM sign_in_waits WHERE about=?", [subject("account", &who.address)])?;
+            record(db, &who.address, "password", "Password set", now)?;
+            open_session(db, &account_id, device, now)
+        })
+    }
+
+    /// Counts the try before the password is looked at, so that many at once get no further than one.
+    /// Returns what each subject of [`turns`] stood at before.
+    fn take_turn(&self, address: &str, source: Option<&str>, now: i64) -> Result<Vec<(u32, i64)>> {
+        self.quietly(|db| {
+            db.execute("DELETE FROM sign_in_waits WHERE at<=?", [now - DAY])?;
+            let mut before = Vec::new();
+            for (subject, about, free) in turns(address, source) {
+                let (failed, until) = failures(db, &subject)?;
+                if now < until {
+                    let seconds = (until - now + 999) / 1000;
+                    return Err(Error::new(429, format!("Too many tries. Try again in {seconds} s.")));
+                }
+                count(db, &subject, &about, failed.saturating_add(1), free, now)?;
+                before.push((failed, until));
+            }
+            Ok(before)
+        })
+    }
+
+    /// Signs in with a password. An unknown address, a wrong password and a person who is switched off
+    /// get the same answer after the same work. `source` is where the request came from, when the
+    /// caller can trust what it was told. Give it whenever it is known: without it, anybody who knows
+    /// an address can keep that person waiting.
+    pub fn sign_in(&self, address: &str, password: &str, source: Option<&str>, device: &str, now: i64) -> Result<Signed> {
+        let address = typed(address);
+        let before = self.take_turn(&address, source, now)?;
+        let found = self.store.read(|db| {
+            let sql = "SELECT c.account,c.rounds,c.salt,c.hash,c.disabled FROM accounts a \
+                       JOIN credentials c ON c.account=a.instance WHERE a.address=? AND c.method=?";
+            let row = db.query_row(sql, params![address, METHOD], |r| {
+                let secret: (Option<Vec<u8>>, Option<Vec<u8>>) = (r.get(2)?, r.get(3)?);
+                Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?, secret, r.get::<_, bool>(4)?))
+            });
+            Ok(row.optional()?)
+        })?;
+        let password = if password.len() <= LONGEST { password.as_bytes() } else { &[] };
+        let known = found.and_then(|(account, rounds, (salt, hash), disabled)| {
+            Some((account, NonZeroU32::new(rounds)?, salt?, hash?, disabled))
+        });
+        let Some((account_id, rounds, salt, hash, disabled)) = known else {
+            // The same work as for a real person, so that the time says nothing about who exists.
+            let _ = pbkdf2::verify(pbkdf2::PBKDF2_HMAC_SHA256, self.rounds, &[0; 32], password, &[0; 32]);
+            return Err(Error::new(401, WRONG));
+        };
+        let right = pbkdf2::verify(pbkdf2::PBKDF2_HMAC_SHA256, rounds, &salt, password, &hash).is_ok();
+        require(right && !disabled, 401, WRONG)?;
+        self.store.write(|db| {
+            // Switched off, removed or given a new password while the old one was checked.
+            let sql = "SELECT 1 FROM credentials WHERE account=? AND disabled=0 AND salt=?";
+            require(exists(db, sql, params![account_id, salt])?, 401, WRONG)?;
+            // The account's own counts start again. From a shared address only this try is taken back,
+            // or one account of their own would clear a guesser's count.
+            for ((subject, about, _), (failed_before, until_before)) in turns(&address, source).into_iter().zip(before) {
+                if !about.is_empty() {
+                    db.execute("DELETE FROM sign_in_waits WHERE subject=?", [subject])?;
+                    continue;
+                }
+                // As it was before this try, unless others have come from there since.
+                let (failed, until) = failures(db, &subject)?;
+                let (failed, until) = match failed == failed_before + 1 {
+                    true => (failed_before, until_before),
+                    false => (failed.saturating_sub(1), until),
+                };
+                let sql = "UPDATE sign_in_waits SET failures=?,until=? WHERE subject=?";
+                db.execute(sql, params![failed, until, subject])?;
+                db.execute("DELETE FROM sign_in_waits WHERE subject=? AND failures=0", [subject])?;
+            }
+            open_session(db, &account_id, device, now)
+        })
+    }
+
+    /// A short code, such as `K7QM-2HXP`, for somebody who is signed in to type on a Mac. It takes the
+    /// place of their earlier one and lasts no longer than the session that made it.
+    pub fn device_code(&self, token: &str, now: i64) -> Result<String> {
+        let session = self.session(token, now)?;
+        // 32 letters, so each random byte picks one of them evenly.
+        let code: String = random()?[..8].iter().map(|b| char::from(LETTERS[usize::from(b % 32)])).collect();
+        let (id, secret) = code.split_at(4);
+        let hash = hmac::sign(&key("device"), secret.as_bytes()).as_ref().to_vec();
+        self.store.write(|db| {
+            let sql = "DELETE FROM device_codes WHERE account=? OR ends<=?";
+            db.execute(sql, params![session.person.account, now])?;
+            let sql = "INSERT INTO device_codes VALUES(?,?,?,?,?,0)";
+            db.execute(sql, params![id, hash, session.person.account, session.id, now + DEVICE_CODE_FOR])?;
+            record(db, &session.person.address, "sign-in code", "Code made", now)
+        })?;
+        Ok(format!("{id}-{secret}"))
+    }
+
+    /// Signs a Mac in with such a code, once. The first half of a code finds it and the second half is
+    /// the secret: after five wrong ones the code is gone.
+    pub fn use_device_code(&self, code: &str, device: &str, now: i64) -> Result<Signed> {
+        let code: String = code.chars().filter(char::is_ascii_alphanumeric).take(9).collect();
+        let code = code.to_ascii_uppercase();
+        let (id, secret) = code.split_at_checked(4).unwrap_or_default();
+        // A wrong try has to stay written down, so refusing comes after the transaction.
+        let signed = self.store.write(|db| {
+            let sql = "SELECT d.hash,d.account FROM device_codes d JOIN sessions s ON s.id=d.session \
+                       WHERE d.id=? AND d.ends>?";
+            let found: Option<(Vec<u8>, String)> =
+                db.query_row(sql, params![id, now], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            let Some((hash, account_id)) = found else {
+                return Ok(None);
+            };
+            if !fits("device", secret, &hash) {
+                db.execute("UPDATE device_codes SET tries=tries+1 WHERE id=?", [id])?;
+                db.execute("DELETE FROM device_codes WHERE id=? AND tries>=?", params![id, DEVICE_TRIES])?;
+                return Ok(None);
+            }
+            db.execute("DELETE FROM device_codes WHERE id=?", [id])?;
+            open_session(db, &account_id, device, now).map(Some)
+        })?;
+        signed.ok_or_else(|| Error::new(404, NO_CODE))
+    }
+
+    /// Who holds this token, while the session lasts. Ask again for anything that stays open.
+    pub fn session(&self, token: &str, now: i64) -> Result<Session> {
+        let (id, secret) = token.split_once('.').unwrap_or_default();
+        let (session, used) = self.store.read(|db| {
+            let sql = "SELECT s.hash,s.account,s.created,s.used FROM sessions s \
+                       JOIN accounts a ON a.instance=s.account \
+                       LEFT JOIN credentials c ON c.account=s.account \
+                       WHERE s.id=? AND s.created>? AND s.used>? AND coalesce(c.disabled,0)=0";
+            let row = db
+                .query_row(sql, params![id, now - SESSION_FOR, now - UNUSED_FOR], |r| {
+                    Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+                })
+                .optional()?;
+            let found = row.filter(|(hash, ..)| fits("session", secret, hash));
+            let (_, account, since, used) = found.ok_or_else(|| Error::new(401, SIGNED_OUT))?;
+            Ok((Session { id: id.into(), person: person(db, &account)?, since }, used))
+        })?;
+        if now - used >= NOTED_EVERY {
+            self.quietly(|db| {
+                db.execute("UPDATE sessions SET used=? WHERE id=?", params![now, session.id])?;
+                Ok(())
+            })?;
+        }
+        Ok(session)
+    }
+
+    /// The live sessions of one account, the latest used first.
+    pub fn sessions(&self, account: &str, now: i64) -> Result<Vec<Device>> {
+        self.store.read(|db| {
+            let sql = "SELECT id,device,created,used FROM sessions WHERE account=? AND created>? AND used>? \
+                       ORDER BY used DESC,created DESC";
+            let devices = db
+                .prepare(sql)?
+                .query_map(params![account, now - SESSION_FOR, now - UNUSED_FOR], |r| {
+                    Ok(Device { id: r.get(0)?, name: r.get(1)?, since: r.get(2)?, used: r.get(3)? })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(devices)
+        })
+    }
+
+    /// Ends one session of this person, which may be the one that asks.
+    pub fn end_session(&self, person: &Person, id: &str, now: i64) -> Result<()> {
+        self.store.write(|db| {
+            let ended = db.execute("DELETE FROM sessions WHERE id=? AND account=?", params![id, person.account])?;
+            require(ended == 1, 404, "This device is already signed out.")?;
+            record(db, &person.address, "sign-out", "One device signed out", now)
+        })
+    }
+
+    /// Ends the sessions of one person, or of everybody, and says how many there were. For one person
+    /// this is "sign out everywhere", after a lost device: their unused links end too and their
+    /// password stops working, so they choose a new one with a new link.
+    pub fn end_sessions(&self, address: Option<&str>, now: i64) -> Result<usize> {
+        let address = address.map(typed);
+        self.store.write(|db| {
+            let of_one = match &address {
+                Some(address) => Some(account(db, address)?.ok_or_else(|| Error::new(404, UNKNOWN))?.0),
+                None => None,
+            };
+            // Those that had run out already are not ended by this, nor counted.
+            forget_ended(db, now)?;
+            let sql = "SELECT DISTINCT a.address FROM accounts a LEFT JOIN sessions s ON s.account=a.instance \
+                       WHERE CASE WHEN ?1 IS NULL THEN s.id IS NOT NULL ELSE a.instance=?1 END";
+            let people = db
+                .prepare(sql)?
+                .query_map([&of_one], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut ended = 0;
+            for who in people {
+                let sql = "DELETE FROM sessions WHERE account=(SELECT instance FROM accounts WHERE address=?)";
+                ended += db.execute(sql, [&who])?;
+                record(db, &who, "sign-out", "Signed out everywhere", now)?;
+            }
+            if let Some(account_id) = &of_one {
+                db.execute("DELETE FROM join_codes WHERE account=?", [account_id])?;
+                let sql = "UPDATE credentials SET method='',rounds=0,salt=NULL,hash=NULL WHERE account=?";
+                db.execute(sql, [account_id])?;
+            }
+            Ok(ended)
+        })
+    }
+
+    /// Switches a person off: no sign-in, no session, no link. Their work is not touched here.
+    pub fn disable(&self, address: &str, now: i64) -> Result<()> {
+        let address = typed(address);
+        self.store.write(|db| {
+            let (account_id, _) = account(db, &address)?.ok_or_else(|| Error::new(404, UNKNOWN))?;
+            require(owner(db)?.as_ref() != Some(&account_id), 422, "The server’s owner can’t be switched off.")?;
+            db.execute(
+                "INSERT INTO credentials(account,disabled) VALUES(?,1) ON CONFLICT(account) DO UPDATE SET disabled=1",
+                [&account_id],
+            )?;
+            db.execute("DELETE FROM sessions WHERE account=?", [&account_id])?;
+            db.execute("DELETE FROM join_codes WHERE account=?", [&account_id])?;
+            record(db, &address, "account", "Switched off", now)
+        })
+    }
+
+    /// Lets a person who was switched off in again, with the password they had. Their sessions and
+    /// links stay gone.
+    pub fn enable(&self, address: &str, now: i64) -> Result<()> {
+        let address = typed(address);
+        self.store.write(|db| {
+            let (account_id, disabled) = account(db, &address)?.ok_or_else(|| Error::new(404, UNKNOWN))?;
+            require(disabled, 409, "This person is not switched off.")?;
+            db.execute("UPDATE credentials SET disabled=0 WHERE account=?", [&account_id])?;
+            record(db, &address, "account", "Switched on", now)
+        })
+    }
+
+    /// Everybody with an account, in the order the accounts were made.
+    pub fn people(&self, now: i64) -> Result<Vec<Listed>> {
+        self.store.read(|db| {
+            let owner = owner(db)?;
+            let sql = "SELECT a.instance,a.address,a.name,c.hash IS NOT NULL,coalesce(c.disabled,0), \
+                       (SELECT COUNT(*) FROM sessions s WHERE s.account=a.instance AND s.created>?2 AND s.used>?3) \
+                       FROM accounts a LEFT JOIN credentials c ON c.account=a.instance \
+                       WHERE a.address!=?1 ORDER BY a.rowid";
+            let people = db
+                .prepare(sql)?
+                .query_map(params![DELETED, now - SESSION_FOR, now - UNUSED_FOR], |r| {
+                    Ok(Listed {
+                        owner: owner.as_ref() == Some(&r.get::<_, String>(0)?),
+                        address: r.get(1)?,
+                        name: r.get(2)?,
+                        joined: r.get(3)?,
+                        disabled: r.get(4)?,
+                        sessions: r.get(5)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(people)
+        })
+    }
+}
