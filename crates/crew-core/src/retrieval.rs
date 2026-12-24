@@ -172,7 +172,9 @@ fn split(text: &str) -> impl Iterator<Item = &str> {
 }
 
 fn stems(text: &str) -> HashSet<String> {
-    split(text).map(|word| stem(&fold(word))).collect()
+    // Each word is folded once, however often a long note says it.
+    let words: HashSet<&str> = split(text).collect();
+    words.into_iter().map(|word| stem(&fold(word))).collect()
 }
 
 /// The words of a question that say what it is about.
@@ -333,6 +335,10 @@ pub fn rank(sources: &[Source], model: Option<&Model>, query: &str, weights: Wei
             let score = sum(&weight(*piece));
             if score > best.0 {
                 best = (score, at);
+                // Nothing later can hold more than every word, and a long note has many lines.
+                if score >= all {
+                    break;
+                }
             }
         }
         let mut span = window(text, &pieces, best.1);
