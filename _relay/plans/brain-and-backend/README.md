@@ -109,8 +109,8 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | M10 | After the call | M | M4, `mail`, `office`, B6 | `before-calls` | |
 | M11 | Meetings Mercury did not hear | M | D6, `apps` | later | |
 | M12 | A visible helper that joins calls | L | Tony | last | |
-| M13 | Help during the call | L | M1, B2 | `call-help` | |
-| L1 | "Are we ready?" | M | B6, B8, L7 | fifth wave | |
+| M13 | Help during the call | L | M1, B2 | `call-help` | joined |
+| L1 | "Are we ready?" | M | B6, B8, L7 | fifth wave | runs |
 | L2 | Screens on request | L | B2 | `screens` | joined |
 | L3 | Who decides what | M | `rooms`, `schedules` | `decide` | joined |
 | L4 | The same for all of them | M | `rooms`, `mail` | `decide` | joined |
@@ -135,7 +135,7 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | S15 | Ask Mercury from Slack | M | S5, S12, D6 | later | |
 | C1 | The Mac opens the company workspace | M | S3, S4, S7 | `connect` | joined |
 | C2 | Send to the company | M | C1, S5 | `connect` | |
-| C3 | Your Mac keeps the server's backup | S | S10, C1 | `connect` | |
+| C3 | Your Mac keeps the server's backup | S | S10, C1 | `connect` | runs |
 | C4 | On the phone, in the browser | M | S3, S5 | `phone` | joined |
 | C5 | Move a workspace to the server | M | S5, B4 | `connect` | |
 | C6 | Notes in step | L | B1, S5, C1 | `in-step` | |

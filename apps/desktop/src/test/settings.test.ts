@@ -735,6 +735,23 @@ it("shows what is always allowed, offers the export and says there are no analyt
   press("Close", modal().querySelector("footer") as HTMLElement);
 });
 
+it("shows that the export began although Mercury looked for news meanwhile", async () => {
+  await go("settings/privacy");
+  const { s } = await import("../shell/state.js" as string);
+  const answered = fetch;
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    // What a new look at the session does: another object that says the same.
+    if (String(input).endsWith("/exports")) s.archive = { ...s.archive };
+    return answered(input, init);
+  });
+  press("Request export");
+  await shown();
+  press("Request export", modal());
+  await waitFor(() => expect(modal()).toHaveTextContent("Queued"));
+  vi.stubGlobal("fetch", answered);
+  s.archive = { state: "none" };
+});
+
 it("reviews account removal, blocks it until ownership moves and asks for the exact address", async () => {
   await go("settings/privacy");
   removal = {

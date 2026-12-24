@@ -5,6 +5,8 @@ import {setting} from './settings-ui.js'
 import {onServer} from '../place.ts'
 
 const active=item=>['queued','preparing'].includes(item?.state)
+// A new look at the session brings another object that may say the same.
+const same=(a,b)=>a?.id===b?.id&&a?.state===b?.state
 const size=bytes=>bytes>1048576?(bytes/1048576).toFixed(1)+' MiB':Math.max(1,Math.ceil(bytes/1024))+' KiB'
 const when=stamp=>date(stamp)+' · '+clock(stamp)
 const count=(value,label)=>value+' '+label+(value===1?'':'s')
@@ -63,7 +65,7 @@ on('export-request',async(previous,el)=>{
   const current=s.archive,actor=s.ws.actor
   try{
     const result=await api('exports',{previous})
-    if(s.ws?.actor===actor&&s.archive===current)update(result)
+    if(s.ws?.actor===actor&&same(s.archive,current))update(result)
   }finally{el.disabled=false}
 })
 on('export-remove',key=>{
