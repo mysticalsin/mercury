@@ -386,7 +386,8 @@ async function connect<T extends { id: string }>(
     without = 0;
     for (since = Date.now(); live; since = Date.now()) {
       const next = await openMicrophone(deliver, lost, rate).catch(() => null);
-      if (!live) return next?.close();
+      // Ended meanwhile, or the gap was already reported because the person stopped.
+      if (!live || !away) return next?.close();
       if (next) {
         // The lost time is silence, so that what follows keeps its time.
         for (let left = Math.round((without * rate) / 1000); left > 0; left -= REQUEST_BYTES / 2)
