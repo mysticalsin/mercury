@@ -2,6 +2,7 @@
 //! because every request to a model goes through a provider the registry handed out.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
@@ -11,7 +12,8 @@ use crate::types::*;
 pub trait Meter: Send + Sync {
     /// Refuses a request before it is sent, in words for the person.
     fn allow(&self, person: Option<&str>) -> Result<(), String>;
-    /// What one answer used, as the provider reported it.
+    /// What one answer used, as the provider reported it. A guess for one that was stopped or broke
+    /// off before the provider could say.
     fn used(&self, person: Option<&str>, tokens: u64);
 }
 
@@ -27,6 +29,32 @@ pub async fn for_person<F: Future>(person: String, work: F) -> F::Output {
 /// `inner`, asking `meter` before every request and telling it what the answer used.
 pub fn metered(inner: Arc<dyn Provider>, meter: Arc<dyn Meter>) -> Arc<dyn Provider> {
     Arc::new(Metered { inner, meter })
+}
+
+/// A request that was sent and has not reported. Dropped like that, as a stopped run drops it, a
+/// guess of what was read and written is counted.
+struct Owed<'a> {
+    meter: Arc<dyn Meter>,
+    person: Option<String>,
+    request: &'a ChatRequest,
+    /// Bytes of the answer so far.
+    written: &'a AtomicUsize,
+    settled: bool,
+}
+
+impl Drop for Owed<'_> {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        let tokens = crate::run::guess(self.request, &[]) + self.written.load(Ordering::Relaxed) as u64 / 4;
+        let (meter, person) = (self.meter.clone(), self.person.take());
+        let count = move || meter.used(person.as_deref(), tokens);
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(count)),
+            Err(_) => count(),
+        }
+    }
 }
 
 struct Metered {
@@ -72,7 +100,22 @@ impl Provider for Metered {
         let allowed = tokio::task::spawn_blocking(move || meter.allow(who.as_deref())).await;
         let allowed = allowed.unwrap_or_else(|_| Err("Mercury could not check the limits, so nothing was sent.".into()));
         allowed.map_err(|message| EngineError::Limit { message })?;
-        let turn = self.inner.stream(request, sink, cancel).await?;
+        let written = AtomicUsize::new(0);
+        let counting = |delta: Delta| {
+            let (Delta::Text(text) | Delta::Thinking(text)) = &delta;
+            written.fetch_add(text.len(), Ordering::Relaxed);
+            sink(delta);
+        };
+        let mut owed =
+            Owed { meter: self.meter.clone(), person: person.clone(), request, written: &written, settled: false };
+        let turn = self.inner.stream(request, &counting, cancel).await;
+        // A failure before any of the answer is a request that was refused or never arrived.
+        owed.settled = match &turn {
+            Ok(_) => true,
+            Err(EngineError::Cancelled) => false,
+            Err(_) => written.load(Ordering::Relaxed) == 0,
+        };
+        let turn = turn?;
         let tokens = turn.usage.input + turn.usage.output;
         if tokens > 0 {
             let meter = self.meter.clone();

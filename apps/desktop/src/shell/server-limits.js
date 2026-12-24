@@ -56,7 +56,7 @@ export function companyLimits(){
     block('What was used',setting('Everybody',used(report.runsToday,report.tokensMonth))+
       people.map(p=>setting(p.name||p.address,used(p.runsToday,p.tokensMonth))).join(''),
       '',button('Refresh','limits-refresh','','quiet'),'',
-      'Days and months are counted in UTC. Tokens are what each model provider reports, so one that reports none is not counted.')
+      'Days and months are counted in UTC. Tokens are what each model provider reports, so one that reports none is not counted. An answer that was stopped or broke off is counted as an estimate.')
 }
 
 async function save(limits,done){
