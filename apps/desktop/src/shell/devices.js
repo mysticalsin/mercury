@@ -1,3 +1,4 @@
+import {serverRow} from './server-line.js'
 import {signedIn} from './local-session.js'
 import {api} from './api.js'
 import {s,all,path,afterDraw,draw,refresh} from './state.js'
@@ -36,8 +37,6 @@ function storage(){
     (data?`<div class="storage-list">${lines}<div class="line"><b>Free on this device</b>${bytes(data.free)}</div>
     <p>Sizes include your visible records in this workspace. Database overhead, account exports and the original files outside this app are excluded.</p></div>`:'')+
     tidySetting()+
-    setting('Old copies of Claude Code and Codex','Mercury does not install or remove them.',
-      muted('Nothing to clear'))+
     setting('Logs and caches',logHint(),s.filters.logs?.size?button('Clear logs','logs-clear','','btn'):muted('Nothing to clear')))
 }
 // Mercury keeps no cache of pages or previews, so the logs are all there is to clear.
@@ -113,6 +112,6 @@ export function devices(){
     block('Updates',setting('Local build','Mercury does not update itself. Install a newer copy when you get one.',muted('No automatic downloads'))+
       setting(version?'Version '+version:'About this copy','What changed, and how to use Mercury.',`<div class="flex">${open('What’s new','whats-new')}${open('Guide','guide')}</div>`))+
     storage()+
-    block('Your phone',setting('Pair a device','Requires a connected service.',muted('Unavailable')))+
+    block('Your phone',serverRow('Pair a device'))+
     signedIn()
 }

@@ -60,9 +60,11 @@ it("asks before contacting the address, shows its description, then adds it", as
     fireEvent.input(q(`#dialog [name="${name}"]`), { target: { value } });
   type("url", "https://echo.invalid/.well-known/agent-card.json");
   press(/None/);
+  await waitFor(() => expect(document.querySelector('[role="menuitemradio"]')).not.toBeNull());
   expect([...document.querySelectorAll('[role="menuitemradio"]')].map((item) => item.textContent!.trim()))
     .toEqual(["None", "An API key", "A bearer token"]);
   fireEvent.click(within(document.body).getByRole("menuitemradio", { name: "A bearer token" }));
+  await waitFor(() => expect(q('#dialog [name="key"]')).not.toBeNull());
   type("key", "fixture-key");
   press("Continue");
   await waitFor(() => expect(dialog().getByRole("heading", { name: "Let Mercury talk to echo.invalid?" })).toBeInTheDocument());

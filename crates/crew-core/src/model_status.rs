@@ -8,7 +8,7 @@ use agent_engine::{ModelInfo, Window};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::error::{Result, valid};
+use crate::error::{self, valid};
 use crate::fields::{Text, parse};
 use crate::module::{Action, Module};
 use crate::settings::{self, Group};
@@ -124,7 +124,7 @@ fn available(ctx: &Ctx, model: &str) -> bool {
 }
 
 /// What a new agent thinks with when it names no model.
-pub(crate) fn for_new_agents(ctx: &Ctx) -> Result<String> {
+pub(crate) fn for_new_agents(ctx: &Ctx) -> error::Result<String> {
     let shared = ctx.options.get("model").and_then(Value::as_str).unwrap_or(LOCAL);
     if shared == LOCAL {
         // A member who cannot set the workspace's default keeps their own answer.
@@ -137,7 +137,7 @@ pub(crate) fn for_new_agents(ctx: &Ctx) -> Result<String> {
 }
 
 /// The person chose `model`: agents hired from now on think with it, and nothing asks again.
-pub(crate) fn settle(ctx: &Ctx, model: &str) -> Result<()> {
+pub(crate) fn settle(ctx: &Ctx, model: &str) -> error::Result<()> {
     if !available(ctx, model) {
         return Ok(());
     }
@@ -165,7 +165,7 @@ struct Offered {
 
 /// The answer to the one offer made when a first model is connected. A yes gives it to the person's
 /// agents that are still on Local tools. An agent with a model of its own is left alone.
-fn answer(ctx: &Ctx, p: Offered) -> Result<Value> {
+fn answer(ctx: &Ctx, p: Offered) -> error::Result<Value> {
     valid(available(ctx, &p.model), "Select a configured model.")?;
     if !p.yes {
         settings::update(ctx, Group::Member, one("modelOffer", "no"), None)?;

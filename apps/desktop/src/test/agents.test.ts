@@ -314,17 +314,13 @@ it("the model sheet searches, shows three then all, and saves only a change", as
   expect(sent("thread.change")).toEqual([]);
 });
 
-it("agent settings open where it runs, how hard it thinks and what it may do", async () => {
+it("agent settings open how hard it thinks and what it may do", async () => {
   await rail("Agent settings");
   await waitFor(() => expect(panel()).not.toBeNull());
-  for (const row of ["Runs on", "Model", "Thinking", "Permission"]) within(panel()).getByRole("button", { name: new RegExp("^" + row) });
+  for (const row of ["Model", "Thinking", "Permission"]) within(panel()).getByRole("button", { name: new RegExp("^" + row) });
   for (const row of ["Tell me", "While it works", "Plan"]) expect(panel()).toHaveTextContent(row);
-  press(/^Runs on/, panel());
-  await waitFor(() => expect(panel().querySelector(".runner-settings")).not.toBeNull());
-  expect(panel()).toHaveTextContent("Local");
-  expect(panel()).toHaveTextContent("select a model for one conversation. Schedules use the main chat.");
-  press("Runs on", panel());
-  await waitFor(() => within(panel()).getByRole("button", { name: /^Thinking/ }));
+  // There is one place to run, so there is no row about it.
+  expect(panel()).not.toHaveTextContent("Runs on");
   press(/^Thinking/, panel());
   await waitFor(() => within(panel()).getByRole("button", { name: "High" }));
   expect(within(panel()).getAllByRole("button").map((el) => el.textContent)).toEqual(expect.arrayContaining(["Auto", "Low", "Medium", "High"]));

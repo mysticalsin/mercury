@@ -266,7 +266,7 @@ fn disconnect(ctx: &Ctx, p: Edit) -> Result<Value> {
     }
     ctx.delete(&agent)?;
     let act = Act { kind: "disconnect", agent: agent.text("name"), destination: agent.text("endpoint"), ..Act::default() };
-    actions::append(ctx.db, ctx.actor, &Act { decision: "asked by you", outcome: "done", ..act })?;
+    actions::append(ctx.db, &ctx.actor, &Act { decision: "asked by you", outcome: "done", ..act })?;
     forget(agent.text("keyField"), agent.text("key"));
     Ok(Value::Null)
 }

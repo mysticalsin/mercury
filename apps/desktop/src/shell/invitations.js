@@ -1,6 +1,7 @@
 // Invitations for the person signed in here: accept, decline, or not now, which asks again at the next start.
 import {api} from './api.js'
 import {s,afterDraw,switchWorkspace} from './state.js'
+import {onServer} from './server-line.js'
 import {button,date,dialog,empty,fire,guard,h,on} from './ui.js'
 
 function card(i){
@@ -26,7 +27,7 @@ on('respond-invite',async key=>{
 // Once for each start of the window.
 let asked=false
 afterDraw(()=>{
-  if(asked||s.busy||!s.session||window.mercuryCompanion)return
+  if(asked||s.busy||!s.session||!onServer()||window.mercuryCompanion)return
   asked=true
   if(s.session.invitations.some(i=>i.expired===false))guard(fire)('invites')
 })

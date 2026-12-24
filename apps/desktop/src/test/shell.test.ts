@@ -291,7 +291,7 @@ it("keeps the stream of a hidden window open until the reply is finished, and ma
 
 it("renders no control that can never be used", async () => {
   const stuck: string[] = [];
-  for (const page of ["devices", "connected", "privacy", "dock", "billing", "plans"]) {
+  for (const page of ["devices", "connected", "privacy", "dock", "plans"]) {
     location.hash = "#settings/" + page;
     await waitFor(() => expect(document.querySelector('.setting-link[aria-current="page"]')).toHaveAttribute("data-key", "settings/" + page));
     for (const el of document.querySelectorAll("#app :disabled")) {
@@ -556,7 +556,7 @@ it("announces a request for a decision once", async () => {
 it("names every button, and shows no developer words or made up records in settings", async () => {
   const nameless: string[] = [];
   const words: string[] = [];
-  for (const page of ["profile", "appearance", "notifications", "devices", "privacy", "mercury", "notch", "plans", "run", "connected", "dock", "billing", "connections"]) {
+  for (const page of ["profile", "appearance", "notifications", "devices", "privacy", "mercury", "notch", "plans", "run", "connected", "dock", "connections"]) {
     location.hash = "#settings/" + page;
     await waitFor(() => expect(document.querySelector(".settings-page")).toHaveAttribute("data-section", page));
     for (const el of document.querySelectorAll("#app button"))

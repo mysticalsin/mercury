@@ -4,9 +4,10 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
+use crew_core::Config;
 use serde_json::{Value, json};
 
-use crate::case::{Case, refused};
+use crate::case::{Case, OWNER, config, refused};
 
 type Seen = Arc<Mutex<Vec<String>>>;
 
@@ -108,6 +109,22 @@ async fn a_redirect_to_another_address_is_refused_and_gets_nothing() {
     let message = refused(me.try_post(&endpoint, json!({"prompt": "Review"})).await, 422).await;
     assert_eq!(message, "Outside agent returned HTTP 307.");
     assert!(reached.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn on_device_only_asks_before_anything_goes_to_another_computer() {
+    let (case, vault) = (Case::new(), tempfile::tempdir().unwrap());
+    let config = Config { vault: Some(vault.path().into()), ..config(OWNER) };
+    let me = case.serve_with(config, 0, None).await;
+    let made = me.post("/api/workspaces", json!({"name": "Studio"})).await;
+    let wid = made["id"].as_str().unwrap();
+    let card = json!({"url": "https://agent.example.com/card.json", "allow": true});
+    for route in ["outside-look", "outside"] {
+        let reply = me.try_post(&format!("/api/w/{wid}/{route}"), card.clone()).await;
+        assert_eq!(reply.status(), 403, "{route}");
+        let asked: Value = reply.json().await.unwrap();
+        assert_eq!(asked["ask"], "https://agent.example.com/card.json", "{asked}");
+    }
 }
 
 #[tokio::test]

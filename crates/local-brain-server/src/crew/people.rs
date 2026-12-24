@@ -24,7 +24,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{Body, CrewState, Reply, computer};
+use super::{Body, CrewState, Refusal, Reply, computer};
 
 pub fn routes() -> Router<CrewState> {
     Router::new()
@@ -402,20 +402,27 @@ async fn export_workspace(State(state): State<CrewState>, Path(wid): Path<String
 /// What the server at an address says about itself, read after the person said yes to asking it.
 async fn look_outside(State(state): State<CrewState>, Path(wid): Path<String>, Body(p): Body<Card>) -> Reply {
     state.view(wid, |_| Ok(())).await?;
-    if p.allow {
-        let url = json!(&*p.url);
-        let act = Act { kind: "web read", destination: &p.url, arguments: Some(&url), ..Act::default() };
-        let act = Act { decision: "allowed by you", outcome: "started", ..act };
-        state.store.write(|db| actions::append(db, &state.actor, &act))?;
-    }
+    note_look(&state, &p)?;
     let about = outside::look(&state.store.config, &p).await?;
     Ok(Json(json!({
         "name": about.name, "description": about.description, "endpoint": about.endpoint, "wants": about.wants,
     })))
 }
 
+/// The record of a description about to be read, written before the request goes.
+fn note_look(state: &CrewState, p: &Card) -> std::result::Result<(), Refusal> {
+    if p.allow {
+        let url = json!(&*p.url);
+        let act = Act { kind: "web read", destination: &p.url, arguments: Some(&url), ..Act::default() };
+        let act = Act { decision: "allowed by you", outcome: "started", ..act };
+        state.store.write(|db| actions::append(db, &state.actor, &act))?;
+    }
+    Ok(())
+}
+
 async fn add_outside(State(state): State<CrewState>, Path(wid): Path<String>, Body(p): Body<Card>) -> Reply {
     let folder = state.view(wid.clone(), |ctx| Ok(data_folder(ctx))).await?;
+    note_look(&state, &p)?;
     let mut card = outside::load_card(&state.store.config, &p).await?;
     let mut sealed = None;
     if card.get("method").is_some() {
@@ -432,7 +439,7 @@ async fn add_outside(State(state): State<CrewState>, Path(wid): Path<String>, Bo
         let name = card["name"].as_str().unwrap_or("").to_string();
         let act = Act { kind: "setting", agent: &name, destination: &endpoint, ..Act::default() };
         let act = Act { decision: "allowed by you", outcome: "may be sent messages", ..act };
-        actions::append(ctx.db, ctx.actor, &act)?;
+        actions::append(ctx.db, &ctx.actor, &act)?;
         let mut view = ctx.create("outside", card, "private")?.view();
         if let Some(view) = view.as_object_mut() {
             view.shift_remove("key");

@@ -14,7 +14,7 @@ export function modelOffer(){
   // Setup asks about the model itself, so this waits until it is over.
   if(!found.length||!waiting.length||s.ws.member.modelOffer||!s.ws.personal.setup)return ''
   const model=found.includes(s.filters.offerModel)?s.filters.offerModel:found[0]
-  return `<section class="request setup-card model-offer" aria-label="A model for your agents">
+  return `<section class="card stack model-offer" aria-label="A model for your agents">
     <h3>${found.length>1?'Give your agents a model?':'Give your agents '+h(model)+'?'}</h3>
     <p>Still on Local tools: ${waiting.map(a=>h(a.name)).join(', ')}.</p>
     ${found.length>1?select('offer-model','Model',found,model):''}

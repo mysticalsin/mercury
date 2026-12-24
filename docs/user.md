@@ -145,7 +145,7 @@ The agent dock at the edge of the screen is on from the start. Turn it off under
 
 ## Working with others
 
-- **Invitations** are open for seven days. Join, decline, or choose "Not now" to be asked again at the next start.
+- **Invitations** need a Mercury that runs on a server. On one, they are open for seven days. Join, decline, or choose "Not now" to be asked again at the next start.
   An invitation shows only when you are signed in with the address it was sent to.
 - **Touch ID:** before deleting a workspace or your account, exporting everything, changing roles, removing people,
   and replacing or removing a stored key, the Mac app asks for Touch ID or your Mac's password if you last passed

@@ -30,7 +30,7 @@ notes folder handed out or synced with "cloud allowed" in it does not switch it 
 
 ## People
 
-- **Invite** under Settings, Workspace. An invitation is valid for seven days; the list shows until when, and
+- **Invite** under Settings, Workspace, on a Mercury that runs on a server. An invitation is valid for seven days; the list shows until when, and
   "Renew" starts seven new days. It can only be accepted by the address it names.
 - **Remove** a person from the same list. A card first shows what they share (rooms they own, shared agents, pages,
   schedules, files) and asks who takes it over: the owner or an admin. Their access and running work end at once,

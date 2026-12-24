@@ -9,12 +9,6 @@ import {appDirectory} from './directory.js'
 // Only the ways to sign in that are built.
 const methods={'None':'','An API key':'apiKey','A bearer token':'bearer'}
 
-export function billing(){
-  return block('Plan',setting('Local workspace','No billing account or subscription is linked.',muted('Disconnected'))+
-    setting('Usage',all('job').filter(j=>j.started).length+' visible runs. Local tools do not use hosted credits.'))+
-    block('Invoices',setting('No invoices','Billing history, payments and plan changes require an authorized billing provider.'))+
-    block('Models',setting('Models and keys','Review local capabilities.',open('Open','go','settings/plans',true)))
-}
 export function connected(){
   const outside=all('outside')
   return block('Outside agents',(outside.length?outside.map(a=>setting(a.name,a.operator||a.url,open('Open','outside',a.id))).join(''):

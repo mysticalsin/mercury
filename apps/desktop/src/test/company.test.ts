@@ -56,6 +56,7 @@ async function manage(name: string, item: string) {
 
 beforeAll(async () => {
   Object.assign(session, {
+    capabilities: { ...session.capabilities, server: true },
     invitations: [{ id: "third", name: "Field", inviter: "ana", role: "member", expires: Date.now() + 3 * day, expired: false }],
   });
   await open("main");
