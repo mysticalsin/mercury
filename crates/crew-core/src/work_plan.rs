@@ -13,7 +13,7 @@ use crate::entry::clip;
 use crate::jobs::{self, Respond, Send, Submit, finish, step, submit, validate_job, waiting};
 use crate::module::{Command, Hook, Module, Next, Phase, Tool, ToolContext, ToolOutput};
 use crate::store::Store;
-use crate::{Ctx, Entry, Error, Result, history, model_run, now, room_tasks, valid};
+use crate::{Ctx, Entry, Error, Result, board, history, model_run, now, room_tasks, valid};
 
 pub const PROPOSE: &str = "propose_plan";
 const MOST: usize = 8;
@@ -109,7 +109,7 @@ fn who(agents: &[Entry], people: &[String], name: &str) -> Result<(String, Strin
 }
 
 fn may_plan(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<bool> {
-    let elsewhere = ["parentJob", "planJob", "schedule", "folderEvent", "handedBy", "delegatedBy", "pageTarget"];
+    let elsewhere = ["parentJob", "planJob", "boardRun", "schedule", "folderEvent", "handedBy", "delegatedBy", "pageTarget"];
     if elsewhere.iter().any(|key| job.has(key)) || job.text("permission") == "Read only" {
         return Ok(false);
     }
@@ -218,8 +218,13 @@ fn begin(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     let mut tasks = Vec::new();
     for line in parse(&text)? {
         let (agent, person) = who(&agents, &people, &line.who)?;
+        // In a room every task is a card on its board, which takes the proof and has it checked.
+        let card = match job.has("room") {
+            true => board::plan_card(ctx, job, &line.what, &line.done, &agent, &person)?,
+            false => String::new(),
+        };
         tasks.push(json!({"name": line.who, "agent": agent, "person": person, "what": line.what,
-            "done": line.done, "after": line.after, "job": "", "check": "", "task": "", "late": false}));
+            "done": line.done, "after": line.after, "job": "", "check": "", "task": "", "card": card, "late": false}));
     }
     let count = tasks.len();
     job.set("plan", tasks).set("phase", "team").set("planStarted", now());
@@ -244,6 +249,17 @@ fn text_of<'a>(task: &'a Value, key: &str) -> &'a str {
 }
 
 fn state(ctx: &Ctx, task: &Value) -> Result<State> {
+    if !text_of(task, "card").is_empty() {
+        let card = ctx.get(text_of(task, "card"), "boardCard")?;
+        let given = !text_of(task, "job").is_empty() || !text_of(task, "task").is_empty();
+        return Ok(match card.text("state") {
+            "done" => State::Done,
+            "dropped" => State::Failed,
+            _ if card.has("decide") => State::Short,
+            _ if given => State::Running,
+            _ => State::Waiting,
+        });
+    }
     if !text_of(task, "task").is_empty() {
         let item = ctx.get(text_of(task, "task"), "roomTask")?;
         return Ok(match item.text("state") {
@@ -332,8 +348,23 @@ fn advance(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
     let lead = validate_job(ctx, job)?.agent;
     let mut tasks = job.items("plan").to_vec();
     let mut changed = false;
-    // Check what came back, each against its own line.
+    // A card that came back is done again by a new run, and the card knows which check agreed.
+    for task in tasks.iter_mut() {
+        if let Some(card) = ctx.load(text_of(task, "card"))? {
+            for key in ["job", "check"] {
+                let now = card.text(key);
+                if !now.is_empty() && now != text_of(task, key) {
+                    task[key] = now.into();
+                    changed = true;
+                }
+            }
+        }
+    }
+    // Check what came back, each against its own line. In a room the board does this.
     for (i, task) in tasks.iter_mut().enumerate() {
+        if !text_of(task, "card").is_empty() {
+            continue;
+        }
         if text_of(task, "job").is_empty() || !text_of(task, "check").is_empty() {
             continue;
         }
@@ -390,6 +421,7 @@ fn advance(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
             }
             let text = format!("It is done when: {}", text_of(&task, "done"));
             let item = room_tasks::give(ctx, job.text("room"), person, &clip(what, 180), &text)?;
+            board::given(ctx, text_of(&task, "card"), &item.id)?;
             tasks[i]["task"] = item.id.into();
         } else {
             if free == 0 {
@@ -399,6 +431,9 @@ fn advance(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
             let prompt = format!("Task {} of a plan: {what}\nIt is done when: {}", i + 1, text_of(&task, "done"));
             let mut next = child(ctx, job, agent, prompt, &earlier)?;
             ctx.save(&mut next)?;
+            if !text_of(&task, "card").is_empty() {
+                board::working(ctx, text_of(&task, "card"), &next)?;
+            }
             tasks[i]["job"] = next.id.into();
         }
         step(job, &format!("Task {} to {}", i + 1, text_of(&task, "name")), "Plan");
@@ -449,8 +484,11 @@ fn report(ctx: &Ctx, tasks: &[Value], states: &[State]) -> Result<String> {
         match state {
             State::Done => done.push(format!("{head}\n{result}")),
             State::Short => {
-                let why = ctx.get(text_of(task, "check"), "job")?;
-                missing.push(format!("{head}\nNot shown to meet: {}. {}", text_of(task, "done"), why.text("result")));
+                let why = match ctx.load(text_of(task, "card"))? {
+                    Some(card) => format!("{} {}", card.text("reason"), card.text("why")),
+                    None => ctx.get(text_of(task, "check"), "job")?.text("result").to_string(),
+                };
+                missing.push(format!("{head}\nNot shown to meet: {}. {}", text_of(task, "done"), why.trim()));
             }
             State::Failed => failed.push(format!("{head}\n{result}")),
             _ if !text_of(task, "person").is_empty() => missing.push(format!("{head}\nYours to do.")),
@@ -474,6 +512,7 @@ fn stop(ctx: &Ctx, job: &mut Entry) -> Result<()> {
             }
         }
         room_tasks::close(ctx, text_of(task, "task"))?;
+        board::drop_card(ctx, text_of(task, "card"), "The plan stopped.")?;
     }
     Ok(())
 }

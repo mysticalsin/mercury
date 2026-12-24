@@ -633,3 +633,39 @@ fn the_card_says_why_a_connected_account_may_not_be_used() {
     let why = shown["barred"].as_str().unwrap_or("");
     assert!(why.starts_with("On-device only is on."), "{shown}");
 }
+
+#[test]
+fn a_card_about_a_mail_is_done_only_once_it_is_found_in_sent() {
+    let p = post();
+    let drafted = p.write("Write to Ana about the plan", letter());
+    let fields = json!({"name": "Desk", "agents": [p.c.lead.id], "members": [], "lead": p.c.lead.id,
+        "shared": false, "location": "Local", "permission": "Just do it"});
+    let room = act(&p.c, "room.save", fields);
+    let add = json!({"title": "Send Ana the plan", "done": "the mail is in Sent", "who": OWNER, "proof": "mail"});
+    let card = act(&p.c, "card.add", at(&room, add));
+    let hand = |mail: &str| {
+        let card = p.c.load(&card.id);
+        p.c.act("card.hand-in", at(&card, json!({"note": "Sent it.", "mail": mail})))
+    };
+    assert!(hand(&drafted.id).is_err(), "not sent, so it cannot be handed in");
+
+    p.press(&drafted, &p.gmail, json!({}));
+    p.delivered(&drafted);
+    p.c.script.replies.lock().unwrap().push_back(Reply::Text("PASS it went to Ana."));
+    let looks = || p.calls().iter().filter(|(m, path, _)| m == "GET" && path.contains("rfc822msgid")).count();
+    let before = looks();
+    hand(&drafted.id).unwrap();
+    let limit = Instant::now() + Duration::from_secs(30);
+    let done = loop {
+        p.c.tick();
+        let card = p.c.load(&card.id);
+        if card.text("state") == "done" {
+            break card;
+        }
+        assert!(Instant::now() < limit && !card.has("decide"), "{:?}", card.data);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(done.get("proof")["name"], "Plan, found in Sent");
+    assert_eq!(looks(), before + 1, "looked again: {:?}", p.calls());
+    assert_eq!(p.deliveries(), 1);
+}

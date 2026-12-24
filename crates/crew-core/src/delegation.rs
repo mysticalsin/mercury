@@ -72,7 +72,7 @@ fn members(ctx: &Ctx, room: &Entry) -> Result<Vec<Entry>> {
 
 /// Who `job`, run by `agent`, may still hand its request to.
 fn open_to(ctx: &Ctx, job: &Entry, agent: &Entry) -> Result<Vec<Entry>> {
-    let elsewhere = ["parentJob", "planJob", "schedule", "folderEvent"];
+    let elsewhere = ["parentJob", "planJob", "boardRun", "schedule", "folderEvent"];
     if !job.has("room") || elsewhere.iter().any(|key| job.has(key)) || !agent.contains("tools", "Delegation") {
         return Ok(vec![]);
     }

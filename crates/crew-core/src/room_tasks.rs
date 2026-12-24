@@ -250,7 +250,14 @@ fn needs(ctx: &Ctx, item: &Entry) -> Result<Option<String>> {
 pub static MODULE: Module = Module {
     name: "room_tasks",
     actions: &[
-        Action { name: "room.assign", run: |c, v| Ok(assign(c, parse(v)?)?.view()) },
+        Action {
+            name: "room.assign",
+            run: |c, v| {
+                let task = assign(c, parse(v)?)?;
+                crate::board::for_task(c, &task)?;
+                Ok(task.view())
+            },
+        },
         Action { name: "room.task", run: |c, v| Ok(update(c, parse(v)?)?.view()) },
     ],
     tick: Some(due),

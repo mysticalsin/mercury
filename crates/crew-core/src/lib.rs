@@ -12,6 +12,7 @@ pub mod apps;
 mod approval;
 pub mod attention;
 pub mod backup;
+pub mod board;
 pub mod calendar_link;
 pub mod brain;
 pub mod brain_keeping;

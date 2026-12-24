@@ -73,7 +73,7 @@ fn line(item: &Entry) -> Option<&'static str> {
         "schedule" => Some("schedules"),
         "agent" => Some("agents"),
         "artifact" => Some(if item.text("type") == "Pages" { "pages" } else { "files" }),
-        "job" | "roomTask" | "thread" => None,
+        "job" | "roomTask" | "thread" | "boardCard" => None,
         _ => Some("other"),
     }
 }

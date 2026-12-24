@@ -307,6 +307,7 @@ pub static MODULES: &[&Module] = &[
     &crate::workflows::MODULE,
     &crate::delegation::MODULE,
     &crate::work_plan::MODULE,
+    &crate::board::MODULE,
     &crate::room_guests::MODULE,
     &crate::room_rules::MODULE,
     &crate::ways::MODULE,

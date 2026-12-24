@@ -133,7 +133,7 @@ pub fn finish(ctx: &Ctx, job: &mut Entry, status: &str, text: &str) -> Result<()
     // person's own words, it may carry words from elsewhere. What the model read along the way has
     // already ended what was allowed.
     let elsewhere = ["browser", "toolCall", "folderEvent", "handoff", "delegatedBy", "parentJob", "schedule",
-        "planJob"];
+        "planJob", "boardRun"];
     if !job.has("modelled") || elsewhere.iter().any(|key| job.has(key)) {
         computer::outside(ctx, job, None)?;
     }
@@ -440,6 +440,7 @@ fn retry(ctx: &Ctx, data: Value) -> Result<Value> {
     let mut job = ctx.own(&p.id, "job")?;
     valid(!job.has("parentJob"), "Retry the whole workflow from the lead’s receipt.")?;
     valid(!job.has("planJob"), "This was one task of a plan. Ask the lead again.")?;
+    valid(!job.has("boardRun"), "This was the work on a card. Send the card back on the board.")?;
     valid(!job.has("unconfirmed"), "Check the destination. This attempt cannot be retried.")?;
     valid(matches!(job.text("status"), "denied" | "cancelled" | "failed"), "Only unsuccessful runs can be retried.")?;
     // A retry sends the same words and files again, and another vault has its own privacy setting.

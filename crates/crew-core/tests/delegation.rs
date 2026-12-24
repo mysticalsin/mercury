@@ -189,13 +189,24 @@ fn a_plan_is_edited_started_checked_and_reported() {
         Reply::Text("PASS it names the date."),
         Reply::Text("I checked one fact."),
         Reply::Text("FAIL two facts are not checked."),
+        // It is done again twice, and the third time it goes to a person.
+        Reply::Text("I checked one fact again."),
+        Reply::Text("FAIL two facts are not checked."),
+        Reply::Text("Still one fact."),
+        Reply::Text("FAIL two facts are not checked."),
     ]);
     s.c.respond(&s.c.get(&job), "approve", json!({})).unwrap();
     s.c.tick();
     s.c.tick();
     s.c.restart();
-    let job = s.settle(&job);
-    assert_eq!(job.text("status"), "completed", "{}", job.text("result"));
+    // Each return of a card takes a few one second steps.
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    while s.c.get(&job).text("status") != "completed" {
+        assert!(std::time::Instant::now() < limit, "{:?}", s.c.items("boardCard"));
+        s.c.tick();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let job = s.c.get(&job);
     let report = job.text("result");
     let (done, rest) = report.split_once("## Missing").unwrap();
     assert!(done.contains("Draft the short note") && done.contains("dated 3 May"), "{report}");
@@ -249,6 +260,7 @@ fn a_persons_step_is_a_room_task_and_the_report_waits_for_it() {
     let task = s.c.items("roomTask").pop().unwrap();
     assert_eq!((task.text("assignee"), task.text("cadence")), (OTHER, "Daily"));
     assert_eq!(s.c.get(&job).text("status"), "running");
+    s.script(vec![Reply::Text("PASS they are read.")]);
     let done = rev(&task, json!({"operation": "complete", "note": "All read"}));
     s.c.act_as(OTHER, "room.task", done).unwrap();
     let job = s.settle(&job);
