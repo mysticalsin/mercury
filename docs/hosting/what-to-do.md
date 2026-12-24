@@ -14,6 +14,8 @@ The owner opens Settings, This server, and presses **New link** next to your nam
 
 Open Settings, Devices, and press **Sign out** next to it. If you are not sure which one it is, press **Change password**: that signs out every other device.
 
+Did an AI tool on it, such as Claude Code, have a key for Mercury? Remove that key too: Settings, Connections, next to "Manage AI tools".
+
 ## Somebody leaves the company
 
 The owner opens Settings, This server, and presses **Switch off** next to their name. They are signed out at once, their runs and schedules stop, and their apps are disconnected. Their private things are deleted after 30 days. Their notes folder stays on the server until you delete it. Take them out of the workspace too: Settings, Workspace, the menu next to their name.
