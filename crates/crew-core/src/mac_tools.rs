@@ -134,7 +134,8 @@ pub fn closes(item: &str) -> bool {
     CLOSES.is_match(item)
 }
 
-/// Whether a control or menu item puts the clipboard somewhere.
+/// Whether a control or menu item puts the clipboard somewhere, in English, French, Portuguese,
+/// Spanish, German, Italian and Vietnamese. The second spellings are written with separate accents.
 pub fn pastes(name: &str) -> bool {
     static PASTE_NAME: LazyLock<Regex> =
         LazyLock::new(|| words("(?i)\\b(?:paste|coller|colar|pegar|einfügen|einfu\u{308}gen|incolla|dán|da\u{301}n)\\b"));

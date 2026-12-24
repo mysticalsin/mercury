@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -15,7 +15,6 @@ use reflexdesk::model::{Action, Frame, Gesture, Permissions, Rect, Target, Windo
 use reflexdesk::platform::{
     AppIdentity, BrowserPage, Capabilities, ChromeClose, Clipboard, DesktopDriver, Display, LaunchInfo,
 };
-use regex::Regex;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -29,9 +28,6 @@ const NO_WEB: &str = "On-device only is on. Inside Mercury, Hover opens no web a
 const FRONT_ONLY: &str = "Hover reads only the window in front.";
 const ELSEWHERE: &str = "The browser's focused window is not the one on top, so nothing was read.";
 const PASTE_HELD: &str = "The clipboard is marked as private or holds no text, so Hover does not press a Paste control.";
-/// A control that pastes, in English, French, Portuguese, Spanish, German, Italian and Vietnamese.
-/// The second spellings are the same letters written with separate accents.
-
 /// How long an approval stays open, and how long Hover waits for the person to bring the window it
 /// should work in to the front.
 #[derive(Clone, Copy)]
