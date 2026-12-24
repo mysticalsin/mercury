@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { keep, keptText } from "../mercury/kept";
+import { keep, keptText, openFolder } from "../mercury/kept";
 import { files, recorder, reset, snapshot } from "../mercury/recorder";
 import { Section } from "../mercury/Section";
 import { MeetingsView } from "../mercury/views/MeetingsView";
@@ -11,7 +11,7 @@ const RATE = 48_000;
 const NOTE = { id: "mtg-9", title: "Weekly", decisions: ["a"], actionItems: [], risks: [] };
 
 let requests: { method: string; path: string; query: URLSearchParams; body: unknown; signal?: AbortSignal | null }[];
-let server: { status: string; lines: object[]; models: string; down: boolean; left: object[]; text: string; folder: string; title: string; hold?: Promise<void> };
+let server: { status: string; lines: object[]; models: string; down: boolean; left: object[]; text: string; folder: string; title: string; refuse?: string; hold?: Promise<void> };
 let port: { onmessage: ((event: { data: object }) => void) | null; postMessage: (message: object) => void };
 let track: { stop: ReturnType<typeof vi.fn>; onended: (() => void) | null };
 let getUserMedia: ReturnType<typeof vi.fn>;
@@ -45,6 +45,13 @@ beforeEach(() => {
     else if (path === "meetings" && method === "GET") body = { meetings: server.left };
     else if (path === "meetings" && method === "POST") body = meeting();
     else if (path === "meetings" ) body = { ok: true, meeting: NOTE };
+    else if (path === "meetings/from-recording/abc") {
+      // The program decides which folder a recording belongs to.
+      if (server.refuse) return new Response(JSON.stringify({ error: server.refuse }), { status: 409 });
+      body = { ok: true, meeting: NOTE };
+    } else if (path === "words") body = method === "PUT" ? JSON.parse(init.body as string) : { words: ["Amaris"], pairs: [] };
+    else if (path === "meetings/words") body = { text: "Marc Dupont   0:01\nWe decided to ship." };
+    else if (path === "meetings/mtg-1") body = { ok: true, meeting: NOTE };
     else if (path === "transcribe") {
       await server.hold;
       body = { text: server.text };
@@ -56,7 +63,7 @@ beforeEach(() => {
     else if (path === "meetings/abc/resume") server.status = "recording", (body = meeting());
     else if (path === "meetings/abc/stop") server.status = "transcribing", (body = meeting());
     // The note goes through the vault's route, which shares its name with the recordings.
-    if (url.startsWith("/api/meetings") && method === "POST") body = { ok: true, meeting: NOTE };
+    if (url === "/api/meetings" && method === "POST") body = { ok: true, meeting: NOTE };
     return new Response(JSON.stringify(body), { status: 200 });
   });
   getUserMedia = vi.fn(async () => ({ getTracks: () => [track], getAudioTracks: () => [track] }));
@@ -176,7 +183,7 @@ describe("recording", () => {
     expect(hear).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Microphone and computer sound")).toBeInTheDocument();
     expect(screen.getByLabelText("Elapsed time")).toHaveTextContent("00:00");
-    expect(JSON.parse(sent("POST", "meetings")[0].body as string)).toEqual({ title: "Weekly", keepAudio: false });
+    expect(JSON.parse(sent("POST", "meetings")[0].body as string)).toEqual({ title: "Weekly", keepAudio: false, consent: true });
     await sound();
     act(() => computer.hear(new Float32Array(4000).fill(0.5)));
     await waitFor(() => expect(sent("POST", "meetings/abc/audio").map((r) => r.query.get("speaker")).sort()).toEqual(["others", "you"]));
@@ -193,16 +200,50 @@ describe("recording", () => {
     expect(sent("DELETE", "meetings/abc")).toEqual([]);
     server.status = "done";
     await waitFor(() => expect(props.say).toHaveBeenCalledWith("Saved “Weekly” (1 decisions, 0 actions, 0 risks)"), { timeout: 3000 });
-    const note = requests.find((r) => r.method === "POST" && typeof r.body === "string" && r.body.includes("transcript"))!;
-    expect(JSON.parse(note.body as string)).toMatchObject({
-      title: expect.stringContaining("Meeting 2026-12-23"),
-      transcript: "You: Shall we ship?\nOthers: We agreed to ship.",
-      durationMinutes: 2,
-      // So that finishing the same recording again cannot make a second note.
-      recording: "abc",
-    });
-    expect(sent("DELETE", "meetings/abc")).toHaveLength(1);
+    // The program writes the note and removes the recording. The window does neither.
+    expect(sent("POST", "meetings/from-recording/abc")).toHaveLength(1);
+    expect(sent("POST", "meetings").filter((r) => String(r.body).includes("transcript"))).toEqual([]);
+    expect(sent("DELETE", "meetings/abc")).toEqual([]);
     expect(requests.some((r) => r.path.includes("actions-to-tasks"))).toBe(false);
+  });
+
+  it("gives the recording what is typed while it runs, before it ends", async () => {
+    page();
+    await record();
+    fireEvent.change(screen.getByTestId("lb-meeting-title-input"), { target: { value: "Late title" } });
+    fireEvent.change(screen.getByPlaceholderText("Names separated by commas"), { target: { value: "Alex, Sam" } });
+    click("Stop recording");
+    await screen.findByText(/Writing the transcript/);
+    const paths = requests.filter((r) => r.method === "POST").map((r) => r.path);
+    expect(paths.indexOf("meetings/abc/details")).toBeLessThan(paths.indexOf("meetings/abc/stop"));
+    expect(JSON.parse(sent("POST", "meetings/abc/details")[0].body as string)).toEqual({ title: "Late title", attendees: ["Alex", "Sam"] });
+  });
+
+  it("shows the sentence being said until its final words arrive", async () => {
+    const real = fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const answer = await real(url, init);
+      if (!url.includes("meetings/abc?")) return answer;
+      const body = await answer.json();
+      return new Response(JSON.stringify({ ...body, meeting: { ...body.meeting, drafts: ["we could ship", ""] } }));
+    });
+    page();
+    await record();
+    const log = screen.getByRole("log", { name: "Live transcript" });
+    await waitFor(() => expect(log).toHaveTextContent("You: we could ship…"), { timeout: 3000 });
+  });
+
+  it("leaves out the loudspeaker's copy of a sentence, and keeps an answer in the same words", async () => {
+    server.lines = [
+      { seq: 0, speaker: "others", start: 0, end: 2000, text: "We ship the plan on Monday." },
+      { seq: 1, speaker: "you", start: 300, end: 2300, text: "we ship the plan on monday" },
+      { seq: 2, speaker: "you", start: 2400, end: 4000, text: "Do we ship the plan on Monday?" },
+    ];
+    page();
+    await record();
+    const log = screen.getByRole("log", { name: "Live transcript" });
+    await waitFor(() => expect(within(log).getAllByRole("listitem")).toHaveLength(2), { timeout: 3000 });
+    expect(log).toHaveTextContent("Others: We ship the plan on Monday.You: Do we ship the plan on Monday?");
   });
 
   it("fills the time before the computer's sound starts with silence, so the sides line up", async () => {
@@ -247,18 +288,20 @@ describe("recording", () => {
     expect(screen.getByText("● Recording")).toBeInTheDocument();
   });
 
-  it("says a lost microphone ended the recording and keeps what was heard", async () => {
-    const { stopped } = mac();
+  it("says that the microphone is gone, goes on recording, and takes it up again", async () => {
     server.lines = lines;
     page();
     await record();
     await waitFor(() => expect(snapshot().lines).toHaveLength(2), { timeout: 3000 });
+    let back = () => {};
+    const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+    getUserMedia.mockImplementation(() => new Promise((resolve) => (back = () => resolve(stream))));
     act(() => track.onended!());
-    expect(await screen.findByRole("alert")).toHaveTextContent("The microphone was disconnected. What was heard is kept.");
-    expect(sent("POST", "meetings/abc/stop")).toHaveLength(1);
-    expect(stopped).toHaveBeenCalled();
-    expect(screen.getByRole("log")).toHaveTextContent("Shall we ship?");
-    expect(screen.queryByText("● Recording")).not.toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("No microphone.");
+    expect(screen.getByText("● Recording")).toBeInTheDocument();
+    expect(sent("POST", "meetings/abc/stop")).toEqual([]);
+    await act(async () => back());
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   });
 
   it("says when the server stops answering and keeps what was heard", async () => {
@@ -423,7 +466,6 @@ describe("after another vault folder is opened", () => {
   const title = () => screen.getByTestId("lb-meeting-title-input");
   const names = () => screen.getByPlaceholderText("Names separated by commas");
   const type = (box: HTMLElement, value: string) => fireEvent.change(box, { target: { value } });
-  const note = () => JSON.parse(String(sent("POST", "meetings").find((r) => String(r.body).includes("transcript"))?.body));
 
   beforeEach(() => {
     for (const folder of ["/a", "/b"])
@@ -447,39 +489,21 @@ describe("after another vault folder is opened", () => {
       await waitFor(() => expect(names()).toHaveValue(""));
     };
   }
-  async function stop() {
-    click("Stop recording");
-    await screen.findByText(/Writing the transcript/);
-    server.status = "done";
-    await waitFor(() => expect(sent("DELETE", "meetings/abc")).toHaveLength(1), { timeout: 5000 });
-  }
-
-  /** No note is made, and the recording stays on the server for its own folder. */
-  async function held() {
+  it("makes no note from a recording of another folder, and says why", async () => {
+    const openB = await startInA();
+    await openB();
+    type(names(), "Bob");
+    server.refuse = "This recording started in another vault folder, so no note was made.";
     click("Stop recording");
     await screen.findByText(/Writing the transcript/);
     server.status = "done";
     expect(await screen.findByText(/started in another vault folder, so no note was made/, {}, { timeout: 5000 })).toBeInTheDocument();
-    expect(sent("POST", "meetings").filter((r) => String(r.body).includes("transcript"))).toEqual([]);
     expect(sent("DELETE", "meetings/abc")).toEqual([]);
     expect(screen.queryByText("We agreed to ship.")).not.toBeInTheDocument();
-  }
-
-  it("makes no note in B from a recording that started in A", async () => {
-    const openB = await startInA();
-    await openB();
-    type(names(), "Bob");
-    await held();
     expect(names()).toHaveValue("Bob");
   });
 
-  it("makes no note in B from a recording of A when the page has not seen the switch", async () => {
-    await startInA();
-    server.folder = "/b";
-    await held();
-  });
-
-  it("files a recording made in B when the page still showed A at the start", async () => {
+  it("gives a recording made in B nothing that was typed in A", async () => {
     server.folder = "/a";
     const at = (view: string) => <Section view={view} sub="" host={host} />;
     const { rerender } = render(at("meetings"));
@@ -490,10 +514,10 @@ describe("after another vault folder is opened", () => {
     rerender(at("meetings"));
     await waitFor(() => expect(names()).toHaveValue(""));
     type(names(), "Bob");
-    server.lines = lines;
-    await stop();
+    click("Stop recording");
+    await screen.findByText(/Writing the transcript/);
     expect(sent("POST", "meetings")[0].body).not.toContain("Only A");
-    expect(note().attendees).toEqual(["Bob"]);
+    expect(sent("POST", "meetings/abc/details").map((r) => r.body).join()).not.toContain("Only A");
   });
 
   it("puts the words of a file into the folder where the file was added", async () => {
@@ -516,5 +540,126 @@ describe("after another vault folder is opened", () => {
     rerender(at("meetings"));
     await waitFor(() => expect(screen.getByTestId("lb-meeting-transcript-input")).toHaveValue("Hello there.\n"));
     expect(title()).toHaveValue("call");
+  });
+});
+
+describe("a meeting note", () => {
+  // What is typed belongs to the folder on screen, and the tests above leave another one open.
+  beforeEach(() => openFolder(""));
+  const saved = {
+    id: "mtg-1",
+    path: "Meetings/Sync.md",
+    title: "Sync",
+    date: "2026-12-21",
+    durationMinutes: 30,
+    attendees: ["Marc"],
+    summary: "We met.",
+    decisions: ["Ship in May."],
+    actionItems: [{ text: "Sarah will send the plan by Friday.", due: "by friday", dueDay: "2026-12-25", done: false }],
+    risks: [],
+    questions: ["Who pays?"],
+    ontologyCandidates: [],
+    transcript: "[00:01] Marc: We decided to ship in May.",
+    created: "",
+    updated: "",
+    version: "v1",
+  };
+  const open = () =>
+    render(
+      <MeetingsView overview={{ meetings: [saved] } as never} enterprise={null} onSetupSpeech={vi.fn()} onRefresh={vi.fn()} say={vi.fn()} />,
+    );
+  const edits = () => sent("PATCH", "meetings/mtg-1").map((r) => JSON.parse(r.body as string));
+
+  it("can be edited in every part, naming the version it was made from", async () => {
+    open();
+    expect(screen.getByText("Who pays?")).toBeInTheDocument();
+    click("Edit");
+    const form = screen.getByRole("form", { name: "Edit meeting" });
+    const type = (label: string | RegExp, value: string) => fireEvent.change(within(form).getByLabelText(label), { target: { value } });
+    type("Title", "Sync, corrected");
+    type("Day", "2026-12-22");
+    type(/People/, "Marc, Sarah");
+    type(/Actions/, "[x] Send the plan");
+    type(/Open questions/, "Who pays?\nWho signs?");
+    type("What was said", "[00:01] Marc: We decided to ship in June.");
+    click("Save changes");
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    expect(edits()[0]).toMatchObject({
+      title: "Sync, corrected",
+      date: "2026-12-22",
+      attendees: ["Marc", "Sarah"],
+      actionItems: [{ text: "Send the plan", done: true }],
+      questions: ["Who pays?", "Who signs?"],
+      transcript: "[00:01] Marc: We decided to ship in June.",
+      version: "v1",
+    });
+  });
+
+  it("writes down the day of \"by Friday\" only when the person confirms it", async () => {
+    open();
+    expect(edits()).toEqual([]);
+    click("Confirm 2026-12-25");
+    await waitFor(() => expect(edits()).toHaveLength(1));
+    expect(edits()[0]).toEqual({
+      actionItems: [{ text: "Sarah will send the plan by Friday. (due 2026-12-25)", done: false }],
+      version: "v1",
+    });
+  });
+
+  it("reads a Teams document through the program", async () => {
+    const { props } = page();
+    const input = document.querySelector<HTMLInputElement>('input[accept*=".docx"]')!;
+    await act(async () => void fireEvent.change(input, { target: { files: [new File(["zip"], "Call.docx")] } }));
+    await waitFor(() => expect(props.say).toHaveBeenCalled());
+    expect(props.say).toHaveBeenCalledWith("Loaded transcript from Call.docx");
+    await waitFor(() => expect(keptText("meeting.transcript")).toBe("Marc Dupont   0:01\nWe decided to ship."));
+  });
+
+  it("records and transcribes in the chosen language, and keeps the person's own words", async () => {
+    const said = vi.fn();
+    render(<MeetingsView overview={overview} enterprise={null} onSetupSpeech={vi.fn()} onRefresh={vi.fn()} say={said} />);
+    fireEvent.change(screen.getByRole("combobox", { name: "Language spoken" }), { target: { value: "fr" } });
+    await record();
+    expect(JSON.parse(sent("POST", "meetings")[0].body as string)).toMatchObject({ language: "fr" });
+    click("Stop recording");
+    await screen.findByText(/Writing the transcript/);
+    server.status = "done";
+    await waitFor(() => expect(snapshot().phase).toBe("idle"), { timeout: 3000 });
+
+    const summary = screen.getByText("Your words");
+    const details = summary.closest("details")!;
+    await act(async () => {
+      details.open = true;
+      fireEvent(details, new Event("toggle"));
+    });
+    await waitFor(() => expect(screen.getByLabelText(/Names and words/)).toHaveValue("Amaris"));
+    fireEvent.change(screen.getByLabelText(/Corrections/), { target: { value: "ama ris = Amaris" } });
+    click("Save words");
+    await waitFor(() => expect(sent("PUT", "words")).toHaveLength(1));
+    expect(JSON.parse(sent("PUT", "words")[0].body as string)).toEqual({ words: ["Amaris"], pairs: [{ heard: "ama ris", write: "Amaris" }] });
+  });
+
+  it("does not give a later meeting the length of an earlier dictation", async () => {
+    const real = fetch;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+      url.includes("/voice/dictation")
+        ? Promise.resolve(new Response(JSON.stringify({ id: "d1", status: "listening", text: "" })))
+        : real(url, init),
+    );
+    page();
+    const save = async (nth: number) => {
+      fireEvent.change(screen.getByTestId("lb-meeting-title-input"), { target: { value: "Typed" } });
+      fireEvent.change(screen.getByTestId("lb-meeting-transcript-input"), { target: { value: "Some words." } });
+      fireEvent.click(screen.getByTestId("lb-meeting-save-btn"));
+      await waitFor(() => expect(sent("POST", "meetings")).toHaveLength(nth));
+      return JSON.parse(sent("POST", "meetings")[nth - 1].body as string);
+    };
+    click("Live Dictate");
+    await screen.findByRole("button", { name: /^Stop \(00:01\)/ }, { timeout: 3000 });
+    click(/^Stop \(/);
+    await screen.findByRole("button", { name: "Live Dictate" });
+    expect((await save(1)).durationMinutes).toBe(1);
+    click("New");
+    expect(await save(2)).not.toHaveProperty("durationMinutes");
   });
 });

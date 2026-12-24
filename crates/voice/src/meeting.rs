@@ -196,14 +196,27 @@ pub struct Line {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum Event {
-    Meeting(State),
+    Meeting(Box<State>),
     Line { meeting: String, line: Line },
 }
 
 /// Runs while the recording is locked, so it must return at once and never call [`Meetings`].
 pub type Notify = Arc<dyn Fn(Event) + Send + Sync>;
 
-/// What the computer plays can reach the microphone too. That copy of a sentence is left out.
+/// A model that only knows English would write any other language as English nobody said.
+pub(crate) fn check_spoken(engine: &dyn Engine, model: &str, language: &str) -> Result<()> {
+    if language == "auto" && engine.english_only(model) {
+        return Err(Error::Conflict(
+            "Only an English speech model can be used, and it would write other languages as English nobody said. \
+             Say that this is in English, or download a model that knows more languages."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// What the computer plays can reach the microphone too. That copy of a sentence is left out. A copy
+/// is heard at the same time and in the same order, so an answer that borrows the words stays.
 fn echo(line: &Line, lines: &[Line]) -> bool {
     let words = |text: &str| -> Vec<String> {
         text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
@@ -215,19 +228,25 @@ fn echo(line: &Line, lines: &[Line]) -> bool {
     // Two people can well say "yes" at once.
     mine.len() >= 3
         && lines.iter().any(|other| {
-            if other.speaker != Speaker::Others
-                || other.span.start > line.span.end + 2_000
-                || line.span.start > other.span.end + 2_000
-            {
-                return false;
-            }
-            let mut theirs = words(&other.span.text);
-            let shared = mine
-                .iter()
-                .filter(|word| theirs.iter().position(|t| &t == word).map(|at| theirs.swap_remove(at)).is_some())
-                .count();
-            shared * 5 >= mine.len() * 4
+            let together = line.span.end.min(other.span.end).saturating_sub(line.span.start.max(other.span.start));
+            other.speaker == Speaker::Others
+                && together * 2 >= line.span.end.saturating_sub(line.span.start)
+                && in_order(&mine, &words(&other.span.text)) * 5 >= mine.len() * 4
         })
+}
+
+/// How many words both have, in the same order.
+fn in_order(a: &[String], b: &[String]) -> usize {
+    let mut row = vec![0; b.len() + 1];
+    for word in a {
+        let mut before = 0;
+        for (at, other) in b.iter().enumerate() {
+            let above = row[at + 1];
+            row[at + 1] = if word == other { before + 1 } else { above.max(row[at]) };
+            before = above;
+        }
+    }
+    row[b.len()]
 }
 
 /// Both sides in the order things were said.
@@ -411,7 +430,7 @@ impl Meeting {
             if let Err(error) = save(&self.dir, &inner.state) {
                 tracing::error!("meeting {}: {error}", inner.state.id);
             }
-            (self.notify)(Event::Meeting(inner.state.clone()));
+            (self.notify)(Event::Meeting(Box::new(inner.state.clone())));
         }
         inner.state.clone()
     }
@@ -509,7 +528,7 @@ impl Meeting {
         self.wake.notify_all();
         if inner.told.is_none_or(|t| t.elapsed() > Duration::from_millis(500)) {
             inner.told = Some(Instant::now());
-            (self.notify)(Event::Meeting(inner.state.clone()));
+            (self.notify)(Event::Meeting(Box::new(inner.state.clone())));
         }
         Ok(inner.state.clone())
     }
@@ -680,7 +699,7 @@ impl Meeting {
         let mut inner = self.lock();
         if inner.state.status == Status::Recording && !self.gone.is_cancelled() {
             inner.state.drafts[side] = crate::engine::join(&spans);
-            (self.notify)(Event::Meeting(inner.state.clone()));
+            (self.notify)(Event::Meeting(Box::new(inner.state.clone())));
         }
     }
 
@@ -946,13 +965,7 @@ impl Meetings {
         check_language(&options.language)?;
         check_details(Some(&options.title), Some(&options.attendees), options.department.as_deref())?;
         let model = self.engine.choose(options.model.as_deref(), &options.language)?;
-        if options.language == "auto" && self.engine.english_only(&model) {
-            return Err(Error::Conflict(
-                "Only an English speech model can be used, and it would write other languages as English nobody said. \
-                 Say that this meeting is in English, or download a model that knows more languages."
-                    .into(),
-            ));
-        }
+        check_spoken(&*self.engine, &model, &options.language)?;
         let mut live = self.live.lock().expect("meetings");
         if live.values().any(|m| matches!(m.lock().state.status, Status::Recording | Status::Paused)) {
             return Err(Error::Conflict("Another meeting is being recorded. Stop it first.".into()));
@@ -1050,7 +1063,7 @@ impl Meetings {
             let mut inner = meeting.lock();
             inner.refresh();
             save(&meeting.dir, &inner.state)?;
-            (self.notify)(Event::Meeting(inner.state.clone()));
+            (self.notify)(Event::Meeting(Box::new(inner.state.clone())));
             meeting.check_disk(&mut inner);
             inner.state.clone()
         };
@@ -1072,7 +1085,7 @@ impl Meetings {
             }
             drop(live);
             if let Some(state) = state {
-                (meeting.notify)(Event::Meeting(state));
+                (meeting.notify)(Event::Meeting(Box::new(state)));
             }
         })?;
         Ok(state)

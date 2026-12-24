@@ -82,6 +82,8 @@ export interface MeetingActionItem {
   owner?: string | null;
   due?: string | null;
   done: boolean;
+  /** The day `due` means, while the person has not confirmed it. */
+  dueDay?: string | null;
 }
 
 export interface MeetingOntologyCandidate {

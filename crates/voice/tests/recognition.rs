@@ -134,7 +134,7 @@ async fn a_meeting_becomes_a_transcript_with_both_sides_in_order() {
     let dir = tempfile::tempdir().unwrap();
     let engine: Arc<dyn Engine> = Whisper::new(models().await);
     let meetings = Meetings::new(dir.path(), engine, Arc::new(|_| {}));
-    let options = Options { title: "Address".into(), keep_audio: false, ..Options::default() };
+    let options = Options { title: "Address".into(), keep_audio: false, language: "en".into(), ..Options::default() };
     let id = meetings.start(options).unwrap().id;
     // One person says the first sentence, the other one answers, then the first continues.
     let silence = |seconds: f64| vec![0u8; (seconds * 16_000.0) as usize * 2];

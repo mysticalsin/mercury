@@ -952,8 +952,7 @@ impl WorkspaceVault {
     }
 
     pub fn create_meeting(&self, input: CreateMeetingInput) -> Result<MeetingRecord> {
-        let source = transcript::read(&input.transcript).map_or("import", |read| read.source);
-        self.keep_meeting(input, Spoken { meta: transcript::Meta { source: source.into(), ..Default::default() }, lines: vec![] })
+        self.keep_meeting(input.clone(), Spoken::of(&input.transcript))
     }
 
     /// The note of a recording, with what was said beside it. `spoken` brings the exact times.

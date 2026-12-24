@@ -53,6 +53,8 @@ pub struct Running {
     notes: Option<Arc<RwLock<WorkspaceVault>>>,
     talk: Option<Arc<Talk>>,
     identity: Option<Arc<Identity>>,
+    /// Answers whether a meeting is being recorded.
+    recording: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl Running {
@@ -67,6 +69,10 @@ impl Running {
     pub fn open_folder(&self) -> Option<PathBuf> {
         let notes = self.notes.as_ref()?;
         Some(notes.read().unwrap_or_else(PoisonError::into_inner).root().to_path_buf())
+    }
+
+    pub fn recording(&self) -> bool {
+        self.recording.as_ref().is_some_and(|recording| recording())
     }
 
     /// Nothing when the workspace file is damaged.
@@ -117,13 +123,14 @@ pub fn serve(
         let base = Url::parse(&format!("http://{address}/")).map_err(|error| error.to_string())?;
         let home = Home::new(base, mercury.token().into());
         let (notes, talk) = (mercury.notes(), mercury.talk());
+        let recording = mercury.voice().map(|voice| Box::new(move || voice.meetings.recording()) as Box<dyn Fn() -> bool + Send + Sync>);
         let (stop, stopped) = oneshot::channel::<()>();
         let served = tauri::async_runtime::spawn(async move {
             if let Err(error) = mercury.serve(listener, async { drop(stopped.await) }).await {
                 tracing::error!("the local server stopped: {error}");
             }
         });
-        Ok((home, Running { served: Mutex::new(Some((stop, served))), notes, talk, identity }))
+        Ok((home, Running { served: Mutex::new(Some((stop, served))), notes, talk, identity, recording }))
     })
 }
 

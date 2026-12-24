@@ -22,9 +22,10 @@ import { useKept } from "../kept";
 import { files, recorder, useRecorder } from "../recorder";
 import { count, plain } from "../words";
 import { EnterprisePushModal } from "./EnterprisePushModal";
+import { MeetingEdit } from "./MeetingEdit";
 import { Recorder } from "./Recorder";
 
-const TEXT_FILE = /\.(txt|md|vtt|srt)$/i;
+const TEXT_FILE = /\.(txt|md|vtt|srt|docx)$/i;
 
 interface MeetingsViewProps {
   overview: VaultOverview;
@@ -65,11 +66,14 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
   const [saving, setSaving] = useState(false);
   const [showTranscript, setShowTranscript] = useState(true);
   const [pushTarget, setPushTarget] = useState<MeetingRecord | null>(null);
+  const [editing, setEditing] = useState("");
 
   const dictation = useRef<Listening | null>(null);
   const starting = useRef(false);
   const alive = useRef(true);
   const timerRef = useRef<number | null>(null);
+  // Seconds dictated into the words now in the form. It is the length of the note they become.
+  const dictated = useRef(0);
   // A save that ends after the person left must not rewrite the address of another page.
   const address = (id: string | null) => {
     if (alive.current) onOpen?.(id);
@@ -141,7 +145,10 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
       dictation.current = next;
       setElapsedSec(0);
       setRecording(true);
-      timerRef.current = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
+      timerRef.current = window.setInterval(() => {
+        dictated.current += 1;
+        setElapsedSec((s) => s + 1);
+      }, 1000);
       say("Listening. Speech is turned into text on this computer.");
     } catch (ex) {
       say(ex instanceof Error ? ex.message : "Could not start dictation");
@@ -152,7 +159,10 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
 
   const loadTranscriptFile = async (file: File) => {
     try {
-      const text = await file.text();
+      const text = /\.docx$/i.test(file.name)
+        ? (await client.wordsOfDocument(new Uint8Array(await file.arrayBuffer()))).text
+        : await file.text();
+      dictated.current = 0;
       setTranscript(text);
       if (!title.trim()) setTitle(file.name.replace(/\.[^.]+$/, ""));
       say(`Loaded transcript from ${file.name}`);
@@ -182,6 +192,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
   };
 
   const loadSample = () => {
+    dictated.current = 0;
     setTitle("Sample: office move");
     setDepartment("Operations");
     setAttendeesText("Alex, Sam, Robin");
@@ -200,12 +211,13 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean),
-        durationMinutes: elapsedSec ? Math.max(1, Math.round(elapsedSec / 60)) : undefined,
+        durationMinutes: dictated.current ? Math.max(1, Math.round(dictated.current / 60)) : undefined,
       });
       setTitle("");
       setDepartment("");
       setAttendeesText("");
       setTranscript("");
+      dictated.current = 0;
       setCreating(false);
       choose(res.meeting.id);
       say(
@@ -226,6 +238,19 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
       onRefresh();
     } catch (ex) {
       say(ex instanceof Error ? ex.message : "Could not add the tasks");
+    }
+  };
+
+  /** The day a phrase such as "by Friday" means is written down only on the person's word. */
+  const confirmDay = async (of: MeetingRecord, at: number) => {
+    try {
+      await client.updateMeeting(of.id, {
+        actionItems: of.actionItems.map((a, i) => ({ text: i === at ? `${a.text} (due ${a.dueDay})` : a.text, done: a.done })),
+        version: of.version,
+      });
+      onRefresh();
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "Could not save the day");
     }
   };
 
@@ -338,7 +363,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 </button>
                 <label className="btn sm" style={{ cursor: "pointer" }}>
                   <Upload size={13} /> Add transcript file
-                  <input type="file" accept=".txt,.md,.vtt,.srt" onChange={uploadTranscriptFile} className="file-input" />
+                  <input type="file" accept=".txt,.md,.vtt,.srt,.docx" onChange={uploadTranscriptFile} className="file-input" />
                 </label>
                 {transcript.trim() ? null : (
                   <button type="button" className="btn sm" onClick={loadSample}>
@@ -391,7 +416,10 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                   "Paste a transcript or dictate your notes.\nLines like these are picked out:\nDecision: We start on Monday.\nAction: @alex will send the plan by Friday.\nRisk: The room may not be free."
                 }
                 value={transcript}
-                onChange={(e) => setTranscript(e.target.value)}
+                onChange={(e) => {
+                  if (!e.target.value.trim()) dictated.current = 0;
+                  setTranscript(e.target.value);
+                }}
                 data-testid="lb-meeting-transcript-input"
               />
             </label>
@@ -421,6 +449,17 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
               </button>
             </div>
           </div>
+        ) : editing === active.id ? (
+          <MeetingEdit
+            key={active.id}
+            meeting={active}
+            say={say}
+            onCancel={() => setEditing("")}
+            onSaved={() => {
+              setEditing("");
+              onRefresh();
+            }}
+          />
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             <div className="panel-head" style={{ alignItems: "flex-start" }}>
@@ -442,6 +481,9 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                     <CheckSquare size={13} /> Add actions to Tasks
                   </button>
                 ) : null}
+                <button type="button" className="btn sm" onClick={() => setEditing(active.id)}>
+                  Edit
+                </button>
                 <button
                   type="button"
                   className="btn pousse sm"
@@ -508,6 +550,11 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                         <div style={{ display: "flex", gap: 6 }}>
                           {a.owner ? <span className="chip pousse">@{a.owner}</span> : null}
                           {a.due ? <span className="chip">due {a.due}</span> : null}
+                          {a.dueDay ? (
+                            <button type="button" className="btn ghost sm" onClick={() => void confirmDay(active, i)}>
+                              Confirm {a.dueDay}
+                            </button>
+                          ) : null}
                         </div>
                       </li>
                     ))}
@@ -524,6 +571,17 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 <ul className="item-list">
                   {active.risks.map((r, i) => (
                     <li key={i} className="item-row" style={{ fontSize: 12.5 }}>{r}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            {active.questions?.length ? (
+              <div className="panel-card" style={{ padding: 12, gap: 8 }}>
+                <span style={{ fontSize: 13, fontWeight: 600 }}>Open questions ({active.questions.length})</span>
+                <ul className="item-list">
+                  {active.questions.map((q, i) => (
+                    <li key={i} className="item-row" style={{ fontSize: 12.5 }}>{q}</li>
                   ))}
                 </ul>
               </div>

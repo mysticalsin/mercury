@@ -217,18 +217,32 @@ function poll(mine: Session) {
 
 const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
+/** How many words both have, in the same order. */
+function sharedInOrder(a: string[], b: string[]): number {
+  const row = new Array<number>(b.length + 1).fill(0);
+  for (const word of a) {
+    let before = 0;
+    b.forEach((other, at) => {
+      const above = row[at + 1];
+      row[at + 1] = word === other ? before + 1 : Math.max(above, row[at]);
+      before = above;
+    });
+  }
+  return row[b.length];
+}
+
 /** What the computer plays can reach the microphone too. That copy of a sentence is left out, as in the note. */
 function echo(line: MeetingLine, lines: MeetingLine[]): boolean {
   if (line.speaker !== "you") return false;
   const mine = wordsOf(line.text);
   return (
     mine.length >= 3 &&
-    lines.some((other) => {
-      if (other.speaker !== "others" || other.start > line.end + 2000 || line.start > other.end + 2000) return false;
-      const theirs = wordsOf(other.text);
-      const shared = mine.filter((word) => theirs.includes(word) && theirs.splice(theirs.indexOf(word), 1)).length;
-      return shared * 5 >= mine.length * 4;
-    })
+    lines.some(
+      (other) =>
+        other.speaker === "others" &&
+        2 * (Math.min(line.end, other.end) - Math.max(line.start, other.start)) >= line.end - line.start &&
+        5 * sharedInOrder(mine, wordsOf(other.text)) >= 4 * mine.length,
+    )
   );
 }
 
@@ -392,10 +406,12 @@ async function work() {
     change(key, { status: "working" });
     try {
       const language = keptText("meeting.language", folder);
+      const model = keptText("meeting.model", folder);
       const words = await transcribeFile(file, {
         signal: abort.signal,
         progress: (done) => change(key, { done }),
         ...(language && language !== "auto" ? { language } : {}),
+        ...(model ? { model } : {}),
       });
       if (!words) throw new Error("No speech was found in this file.");
       const before = keptText("meeting.transcript", folder);

@@ -59,6 +59,7 @@ impl Voice {
     pub async fn transcribe(&self, model: Option<&str>, language: &str, audio: Vec<f32>) -> Result<Vec<Span>> {
         engine::check_language(language)?;
         let model = self.engine.choose(model, language)?;
+        meeting::check_spoken(&*self.engine, &model, language)?;
         engine::transcribe(self.engine.clone(), model, language.into(), audio).await
     }
 

@@ -292,6 +292,20 @@ impl Spoken {
         id
     }
 
+    /// What a transcript of another tool says, with the exact start and end it gives each line.
+    pub(crate) fn of(text: &str) -> Self {
+        let mut spoken = Self { meta: Meta { source: "import".into(), ..Default::default() }, lines: vec![] };
+        if let Some(read) = read(text) {
+            spoken.meta.source = read.source.into();
+            for said in read.lines {
+                let speaker = said.speaker.map(|name| spoken.id_of(&name)).unwrap_or_default();
+                let start = said.start.unwrap_or_default();
+                spoken.lines.push(Line { start, end: said.end.unwrap_or(start), speaker, text: said.text });
+            }
+        }
+        spoken
+    }
+
     /// Makes the lines those of the note's transcript. A line that keeps its time keeps the exact
     /// start and end it had.
     pub(crate) fn follow(&mut self, transcript: &str) {
