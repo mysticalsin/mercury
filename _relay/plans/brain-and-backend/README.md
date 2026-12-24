@@ -130,7 +130,7 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | S10 | Backup, restore, update | M | S5 | `server-ship` | joined |
 | S11 | Claude, Cursor and other agents on the server | M | S5 | `server-apps` | joined |
 | S12 | Webhooks and public pages | M | S4, S6 | `server-apps` | joined |
-| S13 | Proof before real company data | M | S1 to S12 | `server-ship` | |
+| S13 | Proof before real company data | M | S1 to S12 | proof | under way: load run and security review done; its repairs and the guide tested by somebody who has nothing else are left |
 | S14 | Company sign-in | M | S3, Tony's IT | later | |
 | S15 | Ask Mercury from Slack | M | S5, S12, D6 | later | |
 | C1 | The Mac opens the company workspace | M | S3, S4, S7 | `connect` | joined |
@@ -142,7 +142,7 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | R1 | Signed app | S | D7 | later | |
 | R2 | Updates from GitHub releases | M | R1 | later | |
 | R3 | Licence and notices | S | D11 | later | |
-| R4 | Proof pass: agents use the finished app as a person would, area by area | L | all | proof | |
+| R4 | Proof pass: agents use the finished app as a person would, area by area | L | all | proof | under way: first round done (15 areas), its repairs run, see `_relay/plans/open-repairs/` |
 
 ### R1 Signed app (S)
 Once Tony has the Apple Developer Program (D7): signing and notarising in the present release script, the certificate from the Keychain by its name, never in the repository. Test: a freshly downloaded app opens on another Mac without a warning, and permissions stay after an update.
