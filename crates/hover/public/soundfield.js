@@ -1,6 +1,6 @@
 import { SPEECH_BANDS } from './speech-spectrum.js'
 
-// Neon Jarvis-inspired luminous acoustic filament instrument for Hover's dual
+// Luminous acoustic filament instrument for Hover's dual
 // Voice channels (Mic Input in electric cyan, Hover Output in electric violet),
 // plus the ambient Session home ribbon and compact floating pill bars.
 const TAU = Math.PI * 2
@@ -148,7 +148,7 @@ function paintCompactBars(g, w, h, powers, speaking) {
   }
 }
 
-// Neon Jarvis-grade Luminous Acoustic Filament Instrument:
+// The luminous acoustic filament:
 // 1. Soft elliptical radial optical bloom (scales with live audio energy)
 // 2. Subtle obsidian-glass mirror floor sheen
 // 3. Fading luminous horizon axis line
@@ -224,7 +224,7 @@ function paintFilaments(g, w, h, heights, peaks, restHeights, powers, style, act
     const y = cy - bh / 2
 
     if (lift < 1.2) {
-      // Quiet resting filament dot along the horizon axis (Neon Jarvis idle look)
+      // Quiet resting filament dot along the horizon axis (at rest)
       const restAlpha = (active ? 0.42 : 0.32) - distance * 0.16
       g.fillStyle = rgb(pal.rest, Math.max(0.14, restAlpha))
       g.beginPath()
@@ -390,7 +390,7 @@ export function soundField(canvas, style, read) {
           peakHold[i] = 0
           peakVel[i] = 0
         } else {
-          // Neon Jarvis snappy attack (0.54) and smooth musical release (0.21)
+          // Snappy attack (0.54) and smooth musical release (0.21)
           const coeff = targetH > heights[i] ? 0.54 : 0.21
           const next = heights[i] + (targetH - heights[i]) * coeff
           heights[i] = Math.abs(next - restHeights[i]) < 0.35 && targetH <= restHeights[i]

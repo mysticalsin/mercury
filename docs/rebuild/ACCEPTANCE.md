@@ -43,7 +43,7 @@ Numbers marked † are targets set in this list. The others come from AGENTS.md,
 | B06 | Compare rail, list, chat and right strip sizes with the reference's measured geometry | Each is within 1 px | linux |
 | B07 | Record panel, menu, dialog, sheet and rail changes at 60 fps | Each falls in its range from DESIGN.md, and closing takes one frame | linux |
 | B08 | Turn on Reduce Motion | Transitions are instant and the brain shows a still image | linux |
-| B09 | Search the interface and bundle for "Agently", "Linus", "Jarvis", "Hover" and "superwhisper" | They appear only in licence notices, import options and connector names | linux |
+| B09 | Search the interface and bundle for "Agently", "Linus", "Jarvis" and "superwhisper" | They appear only in licence notices, import options and connector names. "Hover" is the name of one built-in feature, see [HOVER.md](HOVER.md) | linux |
 | B10 | Resize from the minimum size to full screen, at 90% and 130% text size | Nothing is cut off, overlapped or scrolls sideways | linux |
 
 ## C. Window, navigation and search
