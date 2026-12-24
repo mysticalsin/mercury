@@ -9,7 +9,7 @@ Every ticket of `_relay/plans/brain-and-backend/README.md` that does not wait fo
 ## Where the code is
 
 - Repository: GitHub `mysticalsin/mercury`, private. **Push only there, never to Azure** (a push lock refuses anything else: `scripts/pre-push`).
-- `tony/join-all` = the newest joined state (44 of 65 tickets, see the state column of the plan). `tony/join-seventh` = `b39420f` = fixed base of the running lanes, do not move it.
+- `tony/join-all` = the newest joined state (35 of 65 tickets; 21 are still to build, 9 wait for the owner or come at the end; see the state column of the plan). `tony/join-seventh` = `b39420f` = fixed base of the running lanes, do not move it.
 - `main` is merged by the owner only.
 
 ## Proven, with output
