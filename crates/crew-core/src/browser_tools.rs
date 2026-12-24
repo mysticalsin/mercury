@@ -228,7 +228,7 @@ fn tools(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Vec<Tool>> {
         tool.exact = Some(Arc::new(move |ctx: &Ctx, job: &Entry, input: &Value| {
             let mut exact = exact(ctx.config, &id_too, step, input)?;
             if step == Step::Press {
-                earlier(job, &mut exact)?;
+                earlier(job, &mut exact, press_risk(ctx.config, &id_too, input))?;
             }
             Ok(exact)
         }));
@@ -306,14 +306,22 @@ fn pressing(item: &Item, from: &str) -> Risk {
     }
 }
 
-/// What an earlier attempt pressed. A press that is known to have arrived is not repeated, and the
-/// card of any other says that something may have gone already.
-fn earlier(job: &Entry, exact: &mut Exact) -> Result<()> {
+/// The same for the page the agent has open now.
+fn press_risk(config: &Config, agent: &str, input: &Value) -> Risk {
+    let page = config.browser.get().and_then(|browser| browser.page(agent));
+    let found = page.as_deref().and_then(|page| Some(pressing(item(page, input).ok()?.1, &page.url)));
+    found.unwrap_or(Risk::High)
+}
+
+/// What an earlier attempt pressed. A press that sends, buys or deletes and is known to have arrived
+/// is not repeated. The card of a later one says that something may have gone already. Opening a tab
+/// or showing more is neither.
+fn earlier(job: &Entry, exact: &mut Exact, risk: Risk) -> Result<()> {
     let key = approval::sent_key(&json!(exact.pin));
     let pressed = || job.items("priorSent").iter().filter(|sent| sent["tool"] == "web_press");
     let arrived = pressed().any(|sent| sent["args"] == key.as_str() && sent["uncertain"] != true);
-    require(!arrived, 409, approval::ALREADY)?;
-    if let Some(last) = pressed().last() {
+    require(!arrived || risk != Risk::High, 409, approval::ALREADY)?;
+    if let Some(last) = pressed().rfind(|sent| sent["uncertain"] == true || sent["grave"] == true) {
         let said = |key: &str| last[key].as_str().unwrap_or("").to_string();
         exact.card += &format!(
             "\nAn earlier attempt already pressed on {}, so this may have gone already: {}",
@@ -368,11 +376,10 @@ fn weigh(ctx: &Ctx, job: &Entry, agent: &str, step: Step, input: &Value) -> Risk
             if private_material(job) || read_elsewhere(job, &site) { Risk::High } else { Risk::Write }
         }
         Step::Press => {
-            let found = page.as_deref().and_then(|page| Some((item(page, input).ok()?.1, page.url.as_str())));
-            let risk = found.map_or(Risk::High, |(item, from)| pressing(item, from));
-            // After a press in an earlier attempt, another one is never made without a yes.
-            let again = job.items("priorSent").iter().any(|sent| sent["tool"] == "web_press");
-            if risk != Risk::Read && again { Risk::High } else { risk }
+            let risk = press_risk(ctx.config, agent, input);
+            // Something an earlier attempt pressed may have gone, so nothing more is pressed without a yes.
+            let unsure = |sent: &Value| sent["tool"] == "web_press" && sent["uncertain"] == true;
+            if risk != Risk::Read && job.items("priorSent").iter().any(unsure) { Risk::High } else { risk }
         }
     }
 }
@@ -597,13 +604,13 @@ async fn record(ctx: &ToolContext, step: Step, address: String) -> Result<()> {
 
 /// Written before a press goes, in the shape a connected app's call has, so that the reply and a
 /// retry read it the same way. It stays "started", an unknown outcome, until the page was read.
-async fn leaving(ctx: &ToolContext, press: &Exact, site: String, shown: String) -> Result<()> {
+async fn leaving(ctx: &ToolContext, press: &Exact, site: String, shown: &str, grave: bool) -> Result<()> {
     let args = approval::sent_key(&json!(press.pin));
     let card = approval::masked_text(&press.card);
     let done = approval::masked_text(&format!("Pressed {shown}"));
     ctx.edit(move |ctx, job, _| {
         job.push("sent", json!({"tool": "web_press", "args": args, "to": site, "at": now(), "done": done,
-            "state": "started", "view": [["What was pressed", card]], "raw": card}));
+            "state": "started", "grave": grave, "view": [["What was pressed", card]], "raw": card}));
         ctx.save(job)
     })
     .await
@@ -730,9 +737,10 @@ async fn act(step: Step, ctx: ToolContext, input: Value) -> Result<ToolOutput> {
         let changes = before.as_deref().filter(|_| step == Step::Press).and_then(|page| {
             let (_, item) = item(page, &input).ok()?;
             let shown = if item.shown.is_empty() { &item.name } else { &item.shown };
-            (pressing(item, &page.url) != Risk::Read).then(|| shown.clone())
+            let risk = pressing(item, &page.url);
+            (risk != Risk::Read).then(|| (shown.clone(), risk == Risk::High))
         });
-        press = changes.map(|shown| (now, shown));
+        press = changes.map(|(shown, grave)| (now, shown, grave));
     }
     show(&ctx, doing(step, &site)).await?;
     // Held for as long as the run lasts, see `let_go`.
@@ -770,8 +778,8 @@ async fn act(step: Step, ctx: ToolContext, input: Value) -> Result<ToolOutput> {
         }
     };
     if let Some(request) = request {
-        if let Some((now, shown)) = &press {
-            leaving(&ctx, now, site.clone(), shown.clone()).await?;
+        if let Some((now, shown, grave)) = &press {
+            leaving(&ctx, now, site.clone(), shown, *grave).await?;
         }
         let done = match script(browser, &ctx.agent, request).await {
             Ok(done) => done,

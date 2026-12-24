@@ -406,6 +406,11 @@ pub fn save_all_connections(
     write_json(&vault_root.join(CONNECTIONS_FILE), map)
 }
 
+/// Whether a new sign-in would take the place of one that is stored. A damaged file may hold one.
+pub(crate) fn signed_in(vault_root: &Path, provider: OAuthProvider) -> bool {
+    load_all_connections(vault_root).map_or(true, |all| all.get(provider.id()).is_some_and(|stored| stored.connected))
+}
+
 /// Loads, changes and saves the connections as one step. Nothing is saved when `change` refuses.
 pub(crate) fn change_connections<T>(
     vault_root: &Path,
@@ -1290,8 +1295,8 @@ mod tests {
                     "access_token": "ya29.test_live_gmail_token_999",
                     "refresh_token": "1//0g_test_refresh_secret_777",
                     "expires_in": 3600,
-                    "email": "tony@mercury.local",
-                    "name": "Tony Walteur"
+                    "email": "person@example.com",
+                    "name": "A Person"
                 }))
             }),
         );
@@ -1329,6 +1334,8 @@ mod tests {
         assert!(started.authorize_url.contains("accounts.google.com/o/oauth2/v2/auth"));
         assert!(started.authorize_url.contains("code_challenge_method=S256"));
         assert!(started.authorize_url.contains("gmail.readonly"));
+        // Nothing is stored yet, so a first sign-in replaces nothing.
+        assert!(!signed_in(dir.path(), OAuthProvider::GoogleGmail));
 
         // Complete callback -> exchanges code & seals tokens off plaintext disk!
         let conn = complete_oauth_callback(
@@ -1341,7 +1348,8 @@ mod tests {
         .await
         .unwrap();
         assert!(conn.connected);
-        assert_eq!(conn.account_email.as_deref(), Some("tony@mercury.local"));
+        assert!(signed_in(dir.path(), OAuthProvider::GoogleGmail));
+        assert_eq!(conn.account_email.as_deref(), Some("person@example.com"));
 
         // Verify ZERO plaintext token leaked to disk JSON
         let raw_disk = fs::read_to_string(dir.path().join(CONNECTIONS_FILE)).unwrap();
@@ -1364,5 +1372,9 @@ mod tests {
         )
         .await;
         assert!(replay.is_err());
+
+        // A damaged file may hold a sign-in, so it counts as one.
+        fs::write(dir.path().join(CONNECTIONS_FILE), "{").unwrap();
+        assert!(signed_in(dir.path(), OAuthProvider::GoogleGmail));
     }
 }

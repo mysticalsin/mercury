@@ -695,7 +695,7 @@ export function createSheet(text,look,options={}) {
         changed()
       }else reshapeAt(name,axis)
     },
-    undo:()=>restore(past,future),redo:()=>restore(future,past),
+    undo:()=>restore(past,future),redo:()=>restore(future,past),can:name=>!!(name==='undo'?past:future).length,
     /** The page was drawn around the table again. */
     restore(){
       if(last&&root.contains(last)&&document.activeElement===document.body)last.focus({preventScroll:true})

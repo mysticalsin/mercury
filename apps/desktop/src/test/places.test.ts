@@ -301,13 +301,13 @@ it("says on the card, the item and the source that another program wrote them", 
     source("src", { outside: "Tool B" }),
     knowledge("Refunds", "Business", "What we sell", { state: "pending", inferred: true, outside: "Tool B" }),
   ]);
-  const said = "Written by Tool B, outside Mercury. Read all of it before you keep it.";
+  const said = "First written by Tool B, outside Mercury. Read all of it before you keep it.";
   expect(q(".review-card")).toHaveTextContent(said);
   await click(q('.review-card [data-cmd="knowledge"]'));
   expect(q("#dialog")).toHaveTextContent(said);
   await click(q('.review-card [data-cmd="source"]'));
   await waitFor(() => expect(q("#dialog")).toHaveTextContent("Original text"));
-  expect(q("#dialog")).toHaveTextContent("Written by Tool B, outside Mercury.");
+  expect(q("#dialog")).toHaveTextContent("First written by Tool B, outside Mercury.");
 });
 
 it("tells a new person in the guide about the steps setup really has", () => {

@@ -168,8 +168,10 @@ fn a_stopped_turn_returns_with_what_was_kept_and_a_failed_one_with_its_question(
         .map(|m| (m.role, format!("{:?}", m.blocks)))
         .collect();
     let roles: Vec<Role> = said.iter().map(|(role, _)| *role).collect();
-    assert_eq!(roles, [Role::User, Role::Assistant, Role::User, Role::User], "{said:?}");
+    // Some providers refuse two messages of the person in a row.
+    assert_eq!(roles, [Role::User, Role::Assistant, Role::User, Role::Assistant, Role::User], "{said:?}");
     assert!(said[0].1.contains("herons"), "{said:?}");
     assert!(said[1].1.contains("Partial") && said[1].1.contains("stopped this reply here"), "{said:?}");
-    assert!(said[2].1.contains("cranes") && said[3].1.contains("Shorten that"), "{said:?}");
+    assert!(said[2].1.contains("cranes") && said[3].1.contains("This reply failed"), "{said:?}");
+    assert!(said[4].1.contains("Shorten that"), "{said:?}");
 }

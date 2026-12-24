@@ -242,12 +242,17 @@ it("keeps the cursor, undo and scroll place when a page is saved or marked as a 
   await go("pages/long", [file("long", "Pages", { text: "one\n\ntwo\n", version: 2 })]);
   await waitFor(() => expect(document.querySelectorAll(".block-view")).toHaveLength(2));
   const editor = q(".block-editor"), paper = q(".page-paper");
+  const button = (name: string) => main().getByRole("button", { name });
+  // Nothing was changed yet, so there is nothing to undo or redo.
+  expect(button("Undo")).toBeDisabled();
+  expect(button("Redo")).toBeDisabled();
   let top = 300;
   Object.defineProperty(paper, "scrollTop", { get: () => top, set: (v) => { top = v; }, configurable: true });
   fireEvent.scroll(paper);
   fireEvent.click(document.querySelectorAll(".block-view")[1]);
   fireEvent(field(), new InputEvent("beforeinput", { bubbles: true }));
   fireEvent.input(field(), { target: { value: "new" } });
+  expect(button("Undo")).toBeEnabled();
   field().focus();
   top = 0;
   fireEvent.keyDown(field(), { key: "s", metaKey: true });
@@ -259,6 +264,7 @@ it("keeps the cursor, undo and scroll place when a page is saved or marked as a 
   fireEvent.keyDown(field(), { key: "z", metaKey: true });
   expect(field().value).toBe("two");
   expect(q(".page-state")).toHaveTextContent("Not saved");
+  expect(button("Redo")).toBeEnabled();
   // Marking it as a template is not somebody else's change.
   await press("Save as template");
   await waitFor(() => expect(main().getByRole("button", { name: "Remove from templates" })).toBeInTheDocument());

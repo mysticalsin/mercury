@@ -28,7 +28,8 @@ use crate::enterprise::{
 };
 use crate::oauth::{
     OAuthProvider, SaveOAuthAppRequest, complete_oauth_callback, disconnect_oauth_provider, get_oauth_apps_summary, launch_system_browser,
-    list_oauth_providers, render_callback_html, replaces_app_secret, save_oauth_app_config, start_oauth_flow, update_oauth_connection_settings,
+    list_oauth_providers, render_callback_html, replaces_app_secret, save_oauth_app_config, signed_in, start_oauth_flow,
+    update_oauth_connection_settings,
 };
 use crate::privacy::{PrivacySettings, asks_again, in_folder, load_privacy_settings, remember_cloud_yes, save_privacy_settings};
 use crate::reply::{Answer, Fault, Reply};
@@ -434,9 +435,18 @@ struct StartSignIn {
     open_browser: bool,
 }
 
-async fn oauth_start(State(app): App, AxumPath(id): AxumPath<String>, body: Option<Json<StartSignIn>>) -> Answer {
+async fn oauth_start(
+    State(app): App,
+    due: crate::Due,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<StartSignIn>>,
+) -> Reply {
+    let (vault, provider) = (app.current_vault(), provider(&id)?);
+    if due.is_some() && signed_in(vault.root(), provider) {
+        return Ok(crate::crew::identity::refusal("replace a stored key"));
+    }
     let open = body.is_none_or(|b| b.open_browser);
-    Ok(Json(json!(start_oauth_flow(app.current_vault().root(), &app.public_url, &app.pending_oauth, provider(&id)?, open, None)?)))
+    Ok(Json(json!(start_oauth_flow(vault.root(), &app.public_url, &app.pending_oauth, provider, open, None)?)).into_response())
 }
 
 #[derive(Deserialize)]

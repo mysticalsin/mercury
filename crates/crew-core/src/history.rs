@@ -59,19 +59,23 @@ fn here(ctx: &Ctx, job: &Entry) -> Result<Vec<Entry>> {
     Ok(found)
 }
 
-/// What the model reads as its own reply in an earlier turn. A failed turn has none.
-fn reply(turn: &Entry) -> Option<String> {
+/// What the model reads as its own reply in an earlier turn. There always is one, because some
+/// providers refuse two messages of the person in a row.
+fn reply(turn: &Entry) -> String {
     match turn.text("status") {
-        "failed" => None,
+        "failed" if turn.has("acted") => "[This reply failed, so the person did not get one. Changes it had already \
+            made stay. Do not make them again unless the person asks for that.]"
+            .into(),
+        "failed" => "[This reply failed, so the person did not get one.]".into(),
         "cancelled" => {
             let kept = turn.text("result").rsplit_once(STOPPED).map_or("", |(kept, _)| kept.trim_end());
-            Some(if kept.is_empty() {
+            if kept.is_empty() {
                 "[The person stopped this reply before any of it was written.]".into()
             } else {
                 format!("{}\n\n[The person stopped this reply here.]", clip(kept, 3000))
-            })
+            }
         }
-        _ => Some(clip(turn.text("result"), 3000)),
+        _ => clip(turn.text("result"), 3000),
     }
 }
 
@@ -202,9 +206,7 @@ pub fn turns(ctx: &Ctx, thread: &Entry, job: &mut Entry, agent: &Entry, room: Op
             messages.push(Message::text(Role::Assistant, clip(asked, 500)));
             messages.push(Message::text(Role::User, clip(item.text("answer"), 3000)));
         }
-        if let Some(said) = reply(item) {
-            messages.push(Message::text(Role::Assistant, said));
-        }
+        messages.push(Message::text(Role::Assistant, reply(item)));
     }
     job.set("historyIds", used);
     Ok(messages)

@@ -854,6 +854,10 @@
   gap: 8px;
 }
 
+.mind .apple-pane-editor {
+  overflow-y: auto;
+}
+
 .mind .apple-pane-folders > * {
   flex-shrink: 0;
 }
@@ -994,8 +998,8 @@
 }
 
 .mind .apple-editor-body {
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 240px;
+  min-height: 240px;
   display: grid;
   grid-template-columns: 1fr;
   gap: 12px;

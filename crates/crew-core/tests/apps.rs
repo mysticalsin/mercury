@@ -654,8 +654,13 @@ fn an_agent_is_no_longer_asked_for_one_kind_of_change_until_the_person_removes_i
 #[test]
 fn a_standing_yes_never_covers_a_call_that_names_people_or_changes_who_can_see() {
     let s = setup();
-    s.with_tools(&["create_issue"]);
+    s.with_tools(&["create_issue", "add_member"]);
     s.c.change(&s.c.lead, json!({"permission": "Ask me first"}));
+    // The name of a tool can say it too.
+    let person = s.ask("add_member", json!({"text": "x@outside.example"}));
+    assert_eq!(person.get("proposal")["stop"], json!(false), "{:?}", person.get("proposal"));
+    s.c.respond(&person, "deny", json!({})).unwrap();
+    s.c.script.replies.lock().unwrap().clear();
     let asked = s.ask("create_issue", json!({"text": "One"}));
     let note = asked.get("proposal")["note"].as_str().unwrap_or_default().to_string();
     assert!(note.contains("never one that names people"), "{note}");

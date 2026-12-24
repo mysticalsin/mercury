@@ -56,6 +56,9 @@ fn sensitive(method: &Method, parts: &[&str]) -> Option<&'static str> {
         (&Method::POST, ["", "api", "connectors", _, "disconnect"]) => "remove a stored key",
         (&Method::POST, ["", "api", "enterprise", "disconnect"]) => "remove a stored key",
         (&Method::POST, ["", "api", "oauth", _, "disconnect"]) => "remove a stored key",
+        (&Method::POST, ["", "api", "connect", "clients"]) => "make a key for another program",
+        (&Method::PATCH, ["", "api", "connect", "clients", _]) => "change what another program may do",
+        (&Method::POST, ["", "api", "connect", "install"]) => "let another program use Mercury",
         (&Method::POST, ["", "api", "backups", "restore"]) => "restore a backup",
         (&Method::POST, ["", "api", "backups", "cancel"]) => "cancel a restore",
         (&Method::POST, ["", "api", "identity"] | ["", "api", "identity", "check"]) => "confirm it is you",
@@ -68,7 +71,7 @@ fn may_replace(method: &Method, parts: &[&str]) -> bool {
     matches!(
         (method, parts),
         (&Method::POST, ["", "api", "connect", "llm"] | ["", "api", "enterprise", "connect"] | ["", "api", "oauth", "apps"])
-            | (&Method::POST, ["", "api", "model-setup", "key" | "remove"])
+            | (&Method::POST, ["", "api", "model-setup", "key" | "remove"] | ["", "api", "oauth", _, "start"])
     )
 }
 

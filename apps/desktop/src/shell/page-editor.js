@@ -390,7 +390,7 @@ export function createEditor(text,options={}) {
   document.addEventListener('pointerdown',outside)
   const api={
     element:root,value,choose,insertFile,
-    undo:()=>undo(past,future),redo:()=>undo(future,past),
+    undo:()=>undo(past,future),redo:()=>undo(future,past),can:name=>!!(name==='undo'?past:future).length,
     plain(){
       if(!plain)settle()
       plain=!plain

@@ -113,8 +113,9 @@ fn departed_private_history_and_profile_are_removed_but_shared_work_stays() {
     .unwrap();
     case.act("people.remove", json!({"address": OTHER}));
     case.act("people.invite", json!({"address": OTHER}));
+    // Only the new invitation is left. The one they had sent went when they were removed.
     let review = case.preview(OTHER);
-    assert_eq!((&review["spaces"], &review["invitations"]), (&json!([]), &json!(2)));
+    assert_eq!((&review["spaces"], &review["invitations"]), (&json!([]), &json!(1)));
     assert!(review["counts"]["private"].as_i64() > Some(0));
     case.retire(OTHER);
     case.missing(&format!("SELECT 1 FROM entries WHERE id='{}'", private.id));

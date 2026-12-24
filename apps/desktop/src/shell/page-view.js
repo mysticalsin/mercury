@@ -67,8 +67,8 @@ export function pageSurface(file) {
       <div class="fill"></div>
       <label class="check"><input type="checkbox" class="page-working" ${state.working?'checked':''}>Working file</label>
       ${file.table?'':'<button type="button" class="quiet" data-page="plain" aria-pressed="false">Plain text</button>'}
-      <button type="button" class="quiet" data-page="undo">Undo</button>
-      <button type="button" class="quiet" data-page="redo">Redo</button>
+      <button type="button" class="quiet" data-page="undo" disabled>Undo</button>
+      <button type="button" class="quiet" data-page="redo" disabled>Redo</button>
       <button type="button" class="primary" data-page="save">Save</button></div>
     ${conflict?`<div class="page-conflict" role="alert"><p>This page changed after you started. Your text is still here and nothing was overwritten.</p>
       <button type="button" class="btn" data-page="keep">Save mine as a copy</button>
@@ -81,6 +81,7 @@ export function pageSurface(file) {
     $('.page-state',root).textContent=dirty?'Not saved':''
     $('[data-page=save]',root).disabled=!dirty||conflict
   }
+  const steps=()=>['undo','redo'].forEach(name=>$(`[data-page=${name}]`,root).disabled=!body.can(name))
   let saving=false
   async function save() {
     if(saving||conflict||same(state,stored))return
@@ -108,6 +109,7 @@ export function pageSurface(file) {
   const options={hooks,files,save:guard(save),change:(text,table)=>{
     state={...state,text,...(table?{table}:{})}
     note()
+    steps()
   }}
   const body=file.table?createSheet(state.text,state.table,options):createEditor(state.text,options)
   // A table writes its own CSV, so what was stored is compared in the same form.

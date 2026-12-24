@@ -484,12 +484,13 @@ function show(){
     if(e.key!=='Escape')return
     e.preventDefault()
     e.stopPropagation()
-    // In a field with words in it, Escape empties the field and does nothing else.
+    // Escape empties a search. In another field with words in it, it only leaves the field.
     const x=e.target
-    if(x.value&&x.matches('textarea,input:not([type]),input[type=search],input[type=url]')){
+    if(x.value&&x.matches('input[type=search]')){
       x.value=''
       x.dispatchEvent(new Event('input',{bubbles:true}))
-    }else cancel()
+    }else if(x.value&&x.matches('textarea,input:not([type]),input[type=url]'))x.blur()
+    else cancel()
   }
   if(!$('[autofocus]',body))($('input:checked',body)||$('input:enabled',body)||$('[type=submit]',body))?.focus({preventScroll:true})
 }

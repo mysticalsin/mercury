@@ -44,6 +44,9 @@ async fn sensitive_changes_need_a_proof_no_older_than_ten_minutes() {
         ("/api/backups/cancel".to_string(), json!({})),
         ("/api/connections/abc/disconnect".to_string(), json!({})),
         ("/api/connectors/abc/disconnect".to_string(), json!({})),
+        // A key for another program is lasting access to the notes.
+        ("/api/connect/clients".to_string(), json!({"name": "Claude Code"})),
+        ("/api/connect/install".to_string(), json!({"client_id": "claude-desktop"})),
         ("/api/identity".to_string(), json!({"on": false})),
         ("/api/identity/check".to_string(), json!({})),
     ] {
@@ -56,6 +59,8 @@ async fn sensitive_changes_need_a_proof_no_older_than_ten_minutes() {
     // No request can claim a proof.
     let claimed = me.request(Method::POST, "/api/exports").header("x-mercury-proved", "1").json(&json!({"proved": true}));
     asked(async { claimed.send().await.unwrap() }).await;
+    let wider = me.request(Method::PATCH, "/api/connect/clients/abc").json(&json!({"access": "full"}));
+    asked(async { wider.send().await.unwrap() }).await;
     // Other work goes on.
     me.act(&wid, "people.report", json!({"address": OTHER})).await;
 

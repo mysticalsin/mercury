@@ -80,9 +80,9 @@ checked for instructions before a model sees it. That check can miss things, so 
 ## Proof of identity
 
 The Mac app asks for Touch ID or the Mac's password, if the last proof is older than ten minutes, before: deleting
-a workspace or an account, exporting everything (the notes vault too) or downloading an export, changing roles, removing people, and
-replacing or removing a stored key (connections, model keys, sign-in apps, the company server). The server holds
-the rule. The app runs the server in its own process and tells it directly that the prompt succeeded, so no page
+a workspace or an account, exporting everything (the notes vault too) or downloading an export, changing roles, removing people,
+restoring a backup, making or changing a key for another program, and replacing or removing a stored key
+(connections, connected accounts, model keys, sign-in apps, the company server). The server holds the rule. The app runs the server in its own process and tells it directly that the prompt succeeded, so no page
 or other program can claim it through a request. The owner can switch it off under Settings, Privacy, which needs
 the proof itself and is recorded. A Mac without a password, and the server run without the Mac app, keep only the
 usual confirmation cards, and Settings says so. This guards an unlocked, unattended screen. It does not guard
@@ -194,7 +194,8 @@ the open chat only if ticked). Nothing is sent.
 ## Backups
 
 Mercury copies its database when it starts, at most once a day, and before an update or a restore, and keeps 5 of
-each kind beside it. Restore under Settings, Privacy. These are on the same disk. Use Time Machine or your own backup
+each kind beside it. Restore under Settings, Privacy. A restore puts back every workspace in the database, so only a
+person who owns all of them can start or cancel one. These are on the same disk. Use Time Machine or your own backup
 for the two folders above. Keychain items are not in a copy of those folders.
 
 ## Deletion

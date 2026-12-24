@@ -414,20 +414,26 @@ pub fn kind_key(tool: &Tool) -> String {
     format!("app:{}", hash(&whole))
 }
 
+/// Whether the name of a tool or of an argument is about people, or about who can see something.
+fn peopled(name: &str) -> bool {
+    const WORDS: [&str; 25] = ["cc", "bcc", "guest", "guests", "member", "members", "share", "shares", "shared",
+        "sharing", "access", "role", "roles", "public", "notify", "email", "emails", "user", "users", "username",
+        "usernames", "assign", "unassign", "watcher", "watchers"];
+    // Also found inside a name written as one word.
+    const STEMS: [&str; 18] = ["recipient", "attendee", "participant", "invite", "invitation", "visibility",
+        "permission", "collaborator", "assignee", "reviewer", "follower", "webhook", "callback", "sendupdate",
+        "notification", "sharedwith", "sharewith", "ispublic"];
+    let flat = plain_key(name);
+    split(name).iter().any(|word| WORDS.contains(&word.as_str())) || STEMS.iter().any(|stem| flat.contains(stem))
+}
+
 /// Whether the arguments name people to reach, or change who can see something, at any depth.
 fn reaches(input: &Value) -> bool {
-    const WORDS: [&str; 16] = ["to", "cc", "bcc", "guest", "guests", "member", "members", "share", "shares",
-        "shared", "sharing", "access", "role", "roles", "public", "notify"];
-    // Also found inside a name written as one word.
-    const STEMS: [&str; 13] = ["recipient", "attendee", "participant", "invite", "visibility", "permission",
-        "webhook", "callback", "sendupdate", "notification", "sharedwith", "sharewith", "ispublic"];
     match input {
         Value::Array(items) => items.iter().any(reaches),
         Value::Object(fields) => fields.iter().any(|(name, value)| {
-            let flat = plain_key(name);
-            split(name).iter().any(|word| WORDS.contains(&word.as_str()))
-                || STEMS.iter().any(|stem| flat.contains(stem))
-                || reaches(value)
+            // Only an argument: a tool that adds to a list is called "add_to_list".
+            split(name).iter().any(|word| word == "to") || peopled(name) || reaches(value)
         }),
         _ => false,
     }
@@ -442,6 +448,7 @@ pub fn may_remember(ctx: &Ctx, job: &Entry, tool: &Tool, input: &Value) -> bool 
     app(tool)
         && tool.spec.risk == Risk::Write
         && harmless(&tool.spec.name, input)
+        && !peopled(tool.spec.name.rsplit("__").next().unwrap_or_default())
         && !reaches(input)
         && masked(input) == *input
         && !other
@@ -564,7 +571,7 @@ pub fn carry(job: &Entry, attempt: &mut Entry) {
         // A press on a website that was never seen to arrive may or may not have happened.
         let uncertain = sent["state"] == "failed" || sent["tool"] == "web_press" && sent["state"] != "done";
         before.push(json!({"tool": sent["tool"], "args": sent["args"], "done": sent["done"],
-            "to": sent["to"], "at": sent["at"], "uncertain": uncertain}));
+            "to": sent["to"], "at": sent["at"], "uncertain": uncertain, "grave": sent["grave"]}));
     }
     if !before.is_empty() {
         attempt.set("priorSent", before);
@@ -689,8 +696,14 @@ mod tests {
         for name in ["to", "cc", "BCC", "recipients", "toRecipients", "attendee_emails", "guestList", "participants",
             "invitees", "members", "share_with", "sharedWith", "visibility", "accessLevel", "permissions", "role",
             "isPublic", "ispublic", "notify", "sendUpdates", "send_updates", "sendNotifications", "webhookUrl",
-            "callback_url"] {
+            "callback_url", "email", "userIds", "username", "assigneeId", "requested_reviewers"] {
             assert!(reaches(&json!({"event": [{name: "x"}]})), "{name}");
+        }
+        for name in ["add_member", "addCollaborator", "update_permissions", "share_file", "assign_issue", "set_role"] {
+            assert!(peopled(name), "{name}");
+        }
+        for name in ["create_issue", "add_to_list", "append_row", "update_page", "remember_this"] {
+            assert!(!peopled(name), "{name}");
         }
         for name in ["title", "description", "text", "start", "total", "location", "priority", "accessory", "remember"] {
             assert!(!reaches(&json!({name: "x"})), "{name}");

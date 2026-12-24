@@ -454,8 +454,15 @@ async function reload(title: string) {
   await step(title);
 }
 
-it("empties a field with words in it on Escape and stays in setup", async () => {
+it("empties a search on Escape, keeps other words, and stays in setup", async () => {
   await firstVisit();
+  const name = "#dialog [name=name]";
+  type(name, "Ada Byron");
+  input(name).focus();
+  fireEvent.keyDown(input(name), { key: "Escape" });
+  expect(dialog().open).toBe(true);
+  expect(input(name).value).toBe("Ada Byron");
+  expect(input(name)).not.toHaveFocus();
   await skipTo("Apps");
   const search = '#dialog input[type="search"]';
   type(search, "slack");

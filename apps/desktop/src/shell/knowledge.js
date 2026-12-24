@@ -11,7 +11,7 @@ import {audience,readAudience,wireAudience,scopeLabel,readRecord} from './record
 // Words another program wrote or changed say so wherever they are judged.
 function origin(item){
   if(!item.outside) return ''
-  return `<p role="status" class="danger">Written by ${h(item.outside)}, outside Mercury.${
+  return `<p role="status" class="danger">First written by ${h(item.outside)}, outside Mercury.${
     item.state==='pending'?' Read all of it before you keep it.':''}</p>`
 }
 const status=k=>get(k.source)?.enabled?k.state:'Source disabled'

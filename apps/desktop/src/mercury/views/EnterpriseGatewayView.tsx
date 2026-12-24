@@ -14,7 +14,7 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   client,
   type BatchPushOutcome,
@@ -130,8 +130,13 @@ export function EnterpriseGatewayView({
     void runFirewallSim(SAMPLE_FIREWALL_NOTE);
   }, []);
 
+  const address = useRef<HTMLInputElement>(null);
   const openBrowserPairing = async () => {
-    if (!entUrl.trim()) return;
+    if (!entUrl.trim()) {
+      say("Enter the Enterprise Brain address first.");
+      address.current?.focus();
+      return;
+    }
     try {
       const res = await client.enterpriseBrowserStart(entUrl.trim(), true);
       if (!res.launchedBrowser) {
@@ -346,6 +351,7 @@ export function EnterpriseGatewayView({
               <label className="field">
                 <span className="field-label">Enterprise Brain address</span>
                 <input
+                  ref={address}
                   type="url"
                   className="input"
                   spellCheck={false}

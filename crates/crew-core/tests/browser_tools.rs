@@ -605,20 +605,40 @@ fn retried(c: &Crew, asked: &Entry, replies: Vec<Reply>) -> Entry {
 }
 
 #[test]
-fn a_press_that_arrived_is_listed_as_sent_and_a_retry_does_not_repeat_it() {
+fn a_press_that_arrived_is_listed_as_sent_and_a_retry_does_not_send_it_again() {
     let fake = shop();
     let c = crew(&fake, json!({"permission": "Just do it"}));
-    let asked = run(&c, vec![open(), uses("web_press", json!({"number": 5})), uses("web_press", json!({"number": 3}))]);
+    let place = || uses("web_press", json!({"number": 3}));
+    let more = || uses("web_press", json!({"number": 5}));
+    // Placing the order leads to another website, so the shop is opened again before the last card.
+    let first = run(&c, vec![open(), more(), place(), open(), uses("web_press", json!({"number": 6}))]);
+    c.respond(&first, "approve", json!({})).unwrap();
+    let asked = c.settle(&first);
     let sent = asked.items("sent");
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(
-        (sent[0]["done"].as_str(), sent[0]["to"].as_str(), sent[0]["state"].as_str()),
-        (Some("Pressed Show more"), Some("shop.example.com"), Some("done"))
-    );
-    let again = retried(&c, &asked, vec![open(), uses("web_press", json!({"number": 5})), Reply::Text("Done.")]);
-    assert_eq!(done(&fake, "press"), 1, "{:?}", results(&c));
+    let rows: Vec<_> = sent.iter().map(|row| (row["done"].as_str().unwrap(), row["state"].as_str().unwrap())).collect();
+    assert_eq!(rows, [("Pressed Show more", "done"), ("Pressed Place order", "done")]);
+    assert_eq!(sent[0]["to"], "shop.example.com");
+    // Showing more sends nothing, so it is pressed again without a word. The order is not placed twice.
+    let again = retried(&c, &asked, vec![open(), more(), place(), Reply::Text("Done.")]);
+    assert_eq!(again.text("status"), "completed", "{}", again.text("result"));
+    assert_eq!(done(&fake, "press"), 3, "{:?}", results(&c));
     assert!(last(&c).0.contains("already went out"), "{:?}", last(&c));
-    assert_eq!(again.items("undone")[0]["why"], "repeat");
+    let undone = again.items("undone");
+    assert_eq!((undone.len(), undone[0]["why"].as_str()), (1, Some("repeat")), "{undone:?}");
+}
+
+#[test]
+fn after_an_order_went_out_the_card_of_another_one_says_so() {
+    let fake = shop();
+    let c = crew(&fake, json!({"permission": "Just do it"}));
+    let place = || uses("web_press", json!({"number": 3}));
+    let first = run(&c, vec![open(), place(), open(), uses("web_press", json!({"number": 6}))]);
+    c.respond(&first, "approve", json!({})).unwrap();
+    let asked = c.settle(&first);
+    // The page is a little different now, so it is not known to be the same order.
+    fake.site.lock().unwrap().get_mut(SHOP).unwrap()["items"][2]["sig"] = "a new order".into();
+    let again = retried(&c, &asked, vec![open(), place()]);
+    assert!(card(&again).contains("may have gone already: Pressed Place order"), "{}", card(&again));
 }
 
 #[test]

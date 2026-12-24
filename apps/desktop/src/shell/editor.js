@@ -1,4 +1,5 @@
 import {api,download} from './api.js'
+import {can} from '../native.ts'
 import {briefingFields,readBriefing,levels} from './briefing.js'
 import {clean} from './import-reader.js'
 import {s,all,action,get,mine,agents,navigate,mainThread,path} from './state.js'
@@ -94,7 +95,7 @@ function agentForm(spec,edit,schedule) {
     <div class="stack"><strong>What it can use</strong><div class="field-row">${tools.map(t=>checkbox('tools',h(t),!spec.tools||spec.tools.includes(t),t)).join('')}
       ${checkbox('tools','Browser',!!spec.tools?.includes('Browser'),'Browser')}
       ${checkbox('tools','Change files on this Mac, with your approval',!!spec.tools?.includes('Computer'),'Computer')}</div>
-      <small>Browser reads public text from websites enabled on this server, only when you request it with /browse.</small></div>
+      <small>${can('browser')?'With Browser, this agent opens and uses allowed websites in a browser of its own when you ask it in your private chat, and asks you before it sends, buys or deletes. It stays off while only models on this computer are used.':'Browser reads public text from websites enabled on this server, only when you request it with /browse.'}</small></div>
     ${lead?'':briefingFields(spec)}
     ${schedule?proposal(schedule):''}
     ${footer(edit?'Save':'Hire')}`
