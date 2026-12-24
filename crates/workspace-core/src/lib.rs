@@ -65,7 +65,7 @@ pub use gateway::{
 };
 pub use genui::{GenUiBlock, GenUiDocument, SavedView, VaultSnapshot, compile_genui};
 pub use graph::{
-    BrainHealth, GraphEdge, GraphNode, KnowledgeGraph, MentionRecord, build_knowledge_graph, compute_brain_health,
+    BrainHealth, GraphEdge, GraphNode, KnowledgeGraph, MentionRecord, add_records, build_knowledge_graph, compute_brain_health,
     scan_all_unlinked_mentions,
 };
 pub use hindsight::{

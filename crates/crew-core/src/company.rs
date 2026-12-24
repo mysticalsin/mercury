@@ -6,7 +6,7 @@
 //! aside. That also wins over a later reading, as does a removal. A page is data: it is screened
 //! before a model sees it, and so is the brief.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -312,6 +312,7 @@ fn merge(entry: &mut Entry, found: &[Found], by: &str) {
             "you" => true,
             _ if fact["kept"] == true => true,
             "page" => by != "page" && !covered(of(fact, "field")),
+            "claim" => true,
             _ => by != "model",
         })
         .cloned()
@@ -332,6 +333,34 @@ fn merge(entry: &mut Entry, found: &[Found], by: &str) {
         facts.push(json!({"id": id, "field": field, "text": text, "page": page, "by": by, "asked": asked}));
     }
     entry.set("facts", facts);
+}
+
+/// Puts lines drawn from the Brain beside the other facts, as `(field, text, page)`, where the page
+/// is `brain:` and the record it came from. Agents are told one only after somebody keeps it.
+pub(crate) fn propose(ctx: &Ctx, found: &[(&str, String, String)]) -> Result<()> {
+    let held_already = profile(ctx)?;
+    if found.is_empty() && held_already.is_none() {
+        return Ok(());
+    }
+    let mut entry = held(ctx)?;
+    let old = entry.items("facts").to_vec();
+    let stands = |fact: &Value| found.iter().any(|(field, text, _)| of(fact, "field") == *field && of(fact, "text") == clip(text, EACH));
+    let drawn = |fact: &Value| of(fact, "by") == "claim" && fact["kept"] != true;
+    let mut facts: Vec<Value> = old.iter().filter(|fact| !drawn(fact) || stands(fact)).cloned().collect();
+    for (field, text, page) in found {
+        let text = clip(text, EACH);
+        let taken = facts.iter().any(|fact| trace(field, of(fact, "text")) == trace(field, &text) && of(fact, "field") == *field);
+        if taken || entry.contains("dropped", &trace(field, &text)) || facts.len() >= FACTS {
+            continue;
+        }
+        let asked = entry.contains("dropped", &format!("{field}@{page}"));
+        facts.push(json!({"id": uid(), "field": field, "text": text, "page": page, "by": "claim", "asked": asked}));
+    }
+    if facts != old {
+        entry.set("facts", facts);
+        ctx.save(&mut entry)?;
+    }
+    Ok(())
 }
 
 /// Marks a reading as under way and returns its number. A newer one takes over from an older one.
@@ -453,19 +482,35 @@ impl Reading {
     }
 }
 
-/// The pages that still stand: enabled, and not turned down in review.
-fn standing(ctx: &Ctx) -> Result<HashSet<String>> {
+/// The pages that still stand: enabled, and not turned down in review. A record of the Brain comes
+/// with its words, which a line drawn from it must still be among.
+fn standing(ctx: &Ctx) -> Result<HashMap<String, Option<String>>> {
     let knowledge = ctx.all("knowledge")?;
     let kept = knowledge.iter().filter(|item| item.text("state") != "rejected");
     let kept: HashSet<&str> = kept.map(|item| item.text("source")).collect();
     let mut sources = ctx.all("source")?;
     sources.retain(|source| source.scope == "workspace" && source.has("enabled") && kept.contains(&*source.id));
-    Ok(sources.iter().map(|source| source.text("url").to_string()).collect())
+    let mut pages: HashMap<String, Option<String>> =
+        sources.iter().map(|source| (source.text("url").to_string(), None)).collect();
+    // The records of the Brain that lines may be drawn from.
+    let enabled = ctx.all("source")?;
+    let enabled: HashSet<&str> = enabled.iter().filter(|s| s.scope == "workspace" && s.has("enabled")).map(|s| &*s.id).collect();
+    let approved = knowledge.iter().filter(|item| {
+        item.scope == "workspace" && item.text("state") == "approved" && enabled.contains(item.text("source"))
+    });
+    pages.extend(approved.map(|item| (format!("brain:{}", item.id), Some(item.text("text").to_string()))));
+    Ok(pages)
 }
 
-/// A line from a page that was deleted, disabled or turned down since.
-fn aside(fact: &Value, pages: &HashSet<String>) -> bool {
-    of(fact, "by") != "you" && !pages.contains(of(fact, "page"))
+/// A line from a page that was deleted, disabled or turned down since, or from a record that no
+/// longer says it or is no longer shared.
+fn aside(fact: &Value, pages: &HashMap<String, Option<String>>) -> bool {
+    let gone = || match pages.get(of(fact, "page")) {
+        Some(Some(words)) => !words.contains(of(fact, "text")),
+        Some(None) => false,
+        None => true,
+    };
+    of(fact, "by") != "you" && gone()
 }
 
 fn one_line(line: &str) -> String {

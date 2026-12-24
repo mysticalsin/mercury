@@ -419,6 +419,13 @@ it("says on the company page what is left out, and why reading again may change 
   workspace.revision += 1;
   await refresh();
   await waitFor(() => expect(q(".brain-directory .first-status")).toHaveTextContent("did not finish"));
+  // Lines drawn from the Brain are not the person's own words.
+  Object.assign(entries.find((e) => e.id === "profile1")!, { status: "", version: 11,
+    facts: [fact("f4", "Ledgers cost 40 euros", { by: "claim", page: "brain:k1" })] });
+  workspace.revision += 1;
+  await refresh();
+  await waitFor(() => expect(q(".brain-directory .first-status")).toHaveTextContent("taken from what you saved"));
+  expect(q(".brain-directory .first-status")).not.toHaveTextContent("your own words");
 });
 
 it("says nothing about coding chats where this Mac has none", async () => {

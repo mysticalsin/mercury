@@ -11,6 +11,7 @@ import {review} from './knowledge.js'
 import {briefLines} from './brief-lines.js'
 import {organization} from './organization.js'
 import {companyProfile} from './company.js'
+import {records} from './known-records.js'
 
 function nav(){
   const touch=(glyph,label,key,count=0)=>{
@@ -26,6 +27,7 @@ function nav(){
     ${Object.entries(areas).map(([name,a])=>touch(a.icon,name,name.toLowerCase(),known(name).length)).join('')}
     <h4>Upkeep</h4>
     ${touch('Inbox','To review','review',pending().length)}
+    ${touch('UsersRound','Records','records')}
     ${touch('Library','Sources','sources',sourceCount())}
   </nav>`
 }
@@ -133,7 +135,7 @@ function directory(){
 // Drafting is real work for a model, so it is offered only with one and with something to read.
 function drafting(name){
   const mercury=lead(),model=mercury&&(mainThread(mercury.id)?.model||mercury.model)
-  return Boolean(model&&model!=='Local tools'&&known(name).length)
+  return Boolean(model&&model!=='Local tools'&&(known(name).length||all('recordAreas')[0]?.areas.includes(name)))
 }
 const draftButton=(label,name,title='')=>
   drafting(name)?button(face('orbit',14)+label,'brain-draft',name+'|'+title,'btn'):''
@@ -178,7 +180,7 @@ on('import-control',key=>{
 })
 export function brainPage(){
   const name=Object.keys(areas).find(k=>k.toLowerCase()===s.id)
-  const views={company,people:directory,review,sources,website,org:organization,folders:folderList,folder:folderView}
+  const views={company,records,people:directory,review,sources,website,org:organization,folders:folderList,folder:folderView}
   const view=Object.hasOwn(views,s.id)?views[s.id]:null
   const body=typeof view==='function'?view():name?area(name):overview()
   return frame(nav(),`<div class="brain-scroll" data-scroll="brain-${h(s.id)}-${h(s.sub)}">${imports()}${body}</div>`,'brain')

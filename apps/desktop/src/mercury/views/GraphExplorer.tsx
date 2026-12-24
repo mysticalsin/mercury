@@ -407,6 +407,15 @@ export function GraphExplorer({
                       })}
                     </div>
                   ) : null}
+                  {selectedNode.sourceKind === "record" ? (
+                    <button
+                      type="button"
+                      className="btn primary sm"
+                      onClick={() => { window.location.hash = `brain/records/${selectedNode.sourceId}`; }}
+                    >
+                      <Users size={12} /> Open its page
+                    </button>
+                  ) : null}
                   {selectedNode.sourceKind === "note" ? (
                     <button
                       type="button"
