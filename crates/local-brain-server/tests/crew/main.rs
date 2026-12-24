@@ -16,6 +16,8 @@ mod events;
 mod exports;
 mod files;
 mod folders;
+#[path = "../door/free_port.rs"]
+mod free_port;
 mod full_backup;
 mod hover;
 mod http;

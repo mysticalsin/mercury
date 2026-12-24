@@ -6,6 +6,8 @@ use std::process::{Child, Command, Stdio};
 
 use serde_json::Value;
 
+use crate::free_port::free_port;
+
 const SECRET: &str = "a-server-secret-of-the-test-0123456789";
 
 /// A server with no models to look for, and what it printed first.
@@ -189,7 +191,7 @@ fn the_console_makes_and_checks_a_backup_while_the_server_runs_and_restores_only
 async fn a_command_on_the_console_seals_and_opens_with_the_key_of_the_server() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     let url = format!("http://localhost:{port}");
     let (mut server, said) = start(data, &["--port", &port.to_string(), "--public-url", &url]);
     let code = said["link"].as_str().unwrap().split_once('#').unwrap().1;
@@ -269,7 +271,7 @@ fn settings_that_a_host_file_leaves_empty_do_not_stop_the_start() {
 #[test]
 fn the_script_that_proves_the_image_runs_its_two_people_against_the_program() {
     let dir = tempfile::tempdir().unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = free_port();
     let url = format!("http://localhost:{port}");
     let child = Command::new(env!("CARGO_BIN_EXE_local-brain"))
         .args(["server", "--with-parent", "--port", &port.to_string(), "--public-url", &url, "--data"])

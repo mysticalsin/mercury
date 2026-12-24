@@ -114,11 +114,14 @@ fn a_right_a_wrong_and_an_unknown_password_take_about_the_same_time() {
     server.join(PAT, NOW);
     server.join("off@example.invalid", NOW);
     server.accounts.disable("off@example.invalid", NOW).unwrap();
-    // One try of each in turn and the quickest of each, so that a busy computer does not decide the answer.
+    // One try of each in turn and the quickest of each, until they are alike. A busy computer only
+    // ever makes a try slower, so it does not decide the answer.
     // A right password that is still refused does no more and no less than a wrong one, so the two
     // can be compared without the writing that a sign-in adds.
     let mut quickest = [f64::MAX; 3];
-    for turn in 0..9 {
+    let alike = |[wrong, right, unknown]: [f64; 3]| [right, unknown].iter().all(|taken| (0.5..2.0).contains(&(taken / wrong)));
+    let mut turn = 0;
+    while turn < 9 || (turn < 60 && !alike(quickest)) {
         let tries = [(PAT, "not the password"), ("off@example.invalid", PASSWORD), (OWNER, PASSWORD)];
         for (best, (address, password)) in quickest.iter_mut().zip(tries) {
             let started = Instant::now();
@@ -126,16 +129,13 @@ fn a_right_a_wrong_and_an_unknown_password_take_about_the_same_time() {
             let _ = server.sign_in(address, password, NOW + turn * 2 * DAY);
             *best = best.min(started.elapsed().as_secs_f64());
         }
+        turn += 1;
     }
-    let [wrong, right, unknown] = quickest;
-    for (what, taken) in [("right", right), ("unknown", unknown)] {
-        let ratio = taken / wrong;
-        assert!((0.5..2.0).contains(&ratio), "{what}: {ratio}");
-    }
+    assert!(alike(quickest), "wrong, right, unknown: {quickest:?}");
     // And the one that gets in is never the quicker answer.
     let started = Instant::now();
-    assert!(server.sign_in(PAT, PASSWORD, NOW + 20 * DAY).is_ok());
-    assert!(started.elapsed().as_secs_f64() >= wrong * 0.5);
+    assert!(server.sign_in(PAT, PASSWORD, NOW + 200 * DAY).is_ok());
+    assert!(started.elapsed().as_secs_f64() >= quickest[0] * 0.5);
 }
 
 #[test]

@@ -423,8 +423,12 @@ pub(crate) fn router() -> Router<AppState> {
 }
 
 #[cfg(test)]
+#[path = "../tests/door/free_port.rs"]
+mod free_port;
+
+#[cfg(test)]
 mod tests {
-    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::net::{Ipv4Addr, TcpStream};
     use std::process::{Child, Command, Stdio};
     use std::sync::Arc;
 
@@ -622,7 +626,7 @@ mod tests {
             .status()
             .unwrap();
         assert!(made.success());
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+        let port = free_port::free_port();
         let mut child = Command::new("openssl")
             .args(["s_server", "-quiet", "-www", "-accept", &port.to_string(), "-key"])
             .arg(&key)

@@ -1,11 +1,14 @@
 //! "Try a server on this Mac" runs this program itself, from the start to the first sign-in and the end.
 
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpStream};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use mercury_desktop::try_server::{Plan, Trial};
 use serde_json::{Value, json};
+
+#[path = "../../../../crates/local-brain-server/tests/door/free_port.rs"]
+mod free_port;
 
 const APP: &str = env!("CARGO_BIN_EXE_mercury-desktop");
 
@@ -15,7 +18,7 @@ fn the_app_itself_serves_until_its_first_owner_has_signed_in_and_it_is_stopped()
     let ui = folder.path().join("ui");
     std::fs::create_dir_all(&ui).unwrap();
     std::fs::write(ui.join("join.html"), "<!doctype html><title>join</title>").unwrap();
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+    let port = free_port::free_port();
     let trial = Trial::default();
     let plan = Plan {
         program: APP.into(),
@@ -71,7 +74,7 @@ fn a_mac_connects_with_a_short_code_and_is_out_at_once_when_it_is_ended() {
     let folder = tempfile::tempdir().unwrap();
     let ui = folder.path().join("ui");
     std::fs::create_dir_all(&ui).unwrap();
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+    let port = free_port::free_port();
     let trial = Trial::default();
     let plan = Plan { program: APP.into(), data: folder.path().join("data"), ui, port, secret: "k".repeat(64), wait: Duration::from_secs(60) };
     let listening = trial.start(|| Ok(plan)).unwrap();

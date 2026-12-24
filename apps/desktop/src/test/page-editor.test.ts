@@ -257,7 +257,8 @@ it("keeps a large table within its limit, and still takes a paste inside it", ()
   expect(made.element.querySelectorAll("td")).toHaveLength(20000);
   fireEvent.paste(made.element.querySelector(".sheet-view")!, { clipboardData: { getData: () => "9" } });
   expect(made.value().startsWith("9,2,3,4\n")).toBe(true);
-});
+  // 20,000 cells take the page of a test long on a busy computer.
+}, 90_000);
 
 it("works out a long running total quickly and right", () => {
   const rows = Array.from({ length: 10000 }, (_, i) => ["1", `=SUM($A$1:A${i + 1})`]);

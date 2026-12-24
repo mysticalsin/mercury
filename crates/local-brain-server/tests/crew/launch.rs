@@ -127,7 +127,7 @@ async fn crew_makes_a_new_token_every_time_and_keeps_its_data_at_home() {
 #[tokio::test]
 async fn a_model_program_started_after_mercury_is_found_when_asked() {
     let home = tempfile::tempdir().unwrap();
-    let place = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let place = std::net::SocketAddr::from(([127, 0, 0, 1], crate::free_port::free_port()));
     let row = |id: &str, name: &str, port: u16, order: u8| {
         json!({"id": id, "kind": id, "name": name, "endpoint": format!("http://127.0.0.1:{port}"), "enabled": true, "order": order})
     };
