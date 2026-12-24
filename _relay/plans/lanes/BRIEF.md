@@ -35,7 +35,9 @@ Mercury is a private Mac app: a Rust workspace (`crates/*`), a Tauri shell (`app
 `S=/private/tmp/claude-501/s/562919185423/scratchpad` and `<w>` is the name of your worktree folder.
 
 - Rust check: `$S/lane.sh <w> cargo check --offline -j 4 -p crew-core -p local-brain-server --tests`
-- Rust tests: `$S/lane.sh <w> cargo test --offline -j 4 -p crew-core --test people schedules` (one package, one test file, one filter)
+- Rust tests: most test files of `crew-core`, `workspace-core` and `local-brain-server` are one program now, `tests/all.rs`. Run one file with `$S/lane.sh <w> cargo test --offline -j 4 -p crew-core --test all keep::` (one package, the program, the file name with `::`). Programs of their own: `money`, `people`, `rooms`, `web`, `computer`, `floor`, `hosts` in `crew-core`, and `crew`, `door`, `floor` in `local-brain-server` (`--test people schedules`).
+- **A new test file** needs its line `mod name;` in `tests/all.rs` of that crate, else it never runs (a test in `workspace-core` fails then). It takes the helpers with `use crate::jobs_base;`. Only a test that changes the whole process (makes it a server, for example) gets a program of its own, with a `[[test]]` entry in the crate's `Cargo.toml`.
+- Run the files your change can touch while you work, and the whole test program of each crate you changed once at the end. The lead runs everything for all crates when your lane is joined.
 - Clippy, once at the end: `$S/lane.sh <w> cargo clippy --offline -j 4 -p <crates you changed> --all-targets -- -D warnings`
 - Interface: `$S/ui.sh <w>` runs the type check and all interface tests; `$S/ui.sh <w> src/test/notch.test.ts` runs one file.
 - Mac shell (only if you changed `apps/desktop/src-tauri`): `$S/lane-tauri.sh <w> cargo test --offline -j 4`
@@ -47,6 +49,7 @@ A hook rewrites shell commands; use `/usr/bin/grep` for raw output and quote glo
 ## Finishing
 
 - Commit in your worktree, on its branch, in a few logical commits. End each message with `Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>`. Never commit `apps/desktop/node_modules`. Never push, merge, rebase, stash or change git settings.
+- If `git add` or `git commit` fails with `index.lock: Operation not permitted`, leave the work uncommitted, say so in your report, and write the commit messages you wanted there. The lead commits. A reviewer or fixer who sees no commits reads the working tree instead (`git status`, `git diff`, and the untracked files).
 - If something you need is denied or blocked, stop that part and report it. Do not find another way around it.
 - Do not start other agents.
 - Your final answer is data for the lead, in the requested shape: per item the status and the proof (test name and file), what you left out and why, results exactly as printed, files you changed outside your area, risks you see.

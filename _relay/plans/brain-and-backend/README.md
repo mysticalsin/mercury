@@ -78,30 +78,30 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 
 | Ticket | What | Size | Needs | Lane | State |
 | --- | --- | --- | --- | --- | --- |
-| N1 | The first model reaches every agent | M | | `truth` | runs |
-| N2 | Drafting in the Brain is real | S | | `truth` | runs |
-| N3 | Outside agents can be added | M | | `truth` | runs |
-| N4 | Own AI apps in rooms | M | | `keys` | |
-| N5 | Rows without effect go | S | | `truth` | runs |
-| N6 | Automations that think | M | `schedules` | `keys` | |
+| N1 | The first model reaches every agent | M | | `truth` | joined |
+| N2 | Drafting in the Brain is real | S | | `truth` | joined |
+| N3 | Outside agents can be added | M | | `truth` | joined |
+| N4 | Own AI apps in rooms | M | | `keys` | runs |
+| N5 | Rows without effect go | S | | `truth` | joined |
+| N6 | Automations that think | M | `schedules` | `keys` | runs |
 | N7 | Old department screens lead to the new connection | S | C1 | `connect` | |
-| N8 | Secrets an agent may use | M | | `keys` | |
-| B1 | Your folder, as it is | M | | `folder` | runs |
-| B2 | One search and an honest Ask | L | `brain` | `find` | |
-| B3 | Anything goes in | M | | `capture` | |
+| N8 | Secrets an agent may use | M | | `keys` | runs |
+| B1 | Your folder, as it is | M | | `folder` | joined |
+| B2 | One search and an honest Ask | L | `brain` | `find` | runs |
+| B3 | Anything goes in | M | | `capture` | runs |
 | B4 | Full backup and full export | M | | `keep` | joined |
-| B5 | Bring your old brain along | M | B3 | `capture` | |
+| B5 | Bring your old brain along | M | B3 | `capture` | runs |
 | B6 | People, companies, decisions, promises, dates | L | B2 | `records` | |
 | B7 | Staying true | M | B6 | `records` | |
 | B8 | From knowing to doing | L | B6, `schedules` | `today` | |
 | B9 | Who may read what | M | B2 | `today` | |
 | B10 | The Brain as files | M | B1, B2 | `records` | |
-| B11 | Mac sources still missing (Mail, Calendar, Contacts, Safari, feeds, Health) | M | B1 | `capture` | |
-| M1 | The note makes itself | M | | `meetings` | runs |
-| M2 | Transcripts, languages, own words | M | | `meetings` | runs |
-| M3 | A recording that survives | S | | `meetings` | runs |
-| M4 | A summary you can trust | L | M1, M2 | `minutes` | |
-| M5 | One press, from anywhere | L | M1, M3 | `minutes` | |
+| B11 | Mac sources still missing (Mail, Calendar, Contacts, Safari, feeds, Health) | M | B1 | `capture` | runs |
+| M1 | The note makes itself | M | | `meetings` | joined |
+| M2 | Transcripts, languages, own words | M | | `meetings` | joined |
+| M3 | A recording that survives | S | | `meetings` | joined |
+| M4 | A summary you can trust | L | M1, M2 | `minutes` | runs |
+| M5 | One press, from anywhere | L | M1, M3 | `minutes` | runs |
 | M6 | Lock, keep, delete, play | M | M1 | `ask-meetings` | |
 | M7 | Ask your meetings | M | M1, B2 | `ask-meetings` | |
 | M8 | Who is speaking | L | M1, D5 | later | |
@@ -112,19 +112,19 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | M13 | Help during the call | L | M1, B2 | `call-help` | |
 | L1 | "Are we ready?" | M | B6, B8, L7 | fifth wave | |
 | L2 | Screens on request | L | B2 | `screens` | |
-| L3 | Who decides what | M | `rooms`, `schedules` | `decide` | |
-| L4 | The same for all of them | M | `rooms`, `mail` | `decide` | |
-| L5 | Threads side by side | S | `rooms` | `decide` | |
+| L3 | Who decides what | M | `rooms`, `schedules` | `decide` | runs |
+| L4 | The same for all of them | M | `rooms`, `mail` | `decide` | runs |
+| L5 | Threads side by side | S | `rooms` | `decide` | runs |
 | L6 | Seats | M | S5 | `server-apps` | |
-| L7 | Board, proof and checking | L | `rooms` | `board` | |
+| L7 | Board, proof and checking | L | `rooms` | `board` | runs |
 | L8 | One decision, well put | S | L3, L7 | `decide` | |
 | S1 | "At this computer" apart from "this person" | M | | `host` | joined |
 | S2 | Accounts, passwords, sessions, links | M | | `accounts` | joined |
-| S3 | The door, two people in two browsers | L | S1, S2 | `door` | runs |
+| S3 | The door, two people in two browsers | L | S1, S2 | `door` | joined |
 | S4 | Every route has a rule, attack tests | M | S3 | `door` | runs |
 | S5 | A second brain for each person on the server | L | S3, S4, B2 | `server-brain` | |
-| S6 | Company models, limits, work with every Mac off | M | S4 | `server-brain` | |
-| S7 | Quiet events, devices, leaving | M | S3 | `server-brain` | |
+| S6 | Company models, limits, work with every Mac off | M | S4 | `server-brain` | runs |
+| S7 | Quiet events, devices, leaving | M | S3 | `server-brain` | runs |
 | S8 | Connected apps on the server, always on | M | S5, `apps`, `inbox` | `server-apps` | |
 | S9 | Container and start checks | M | S5 | `server-ship` | |
 | S10 | Backup, restore, update | M | S5 | `server-ship` | |

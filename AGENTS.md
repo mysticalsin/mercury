@@ -35,6 +35,7 @@ This repository (`mysticalsin/mercury`) is the standalone, pure-Rust + Tauri v2 
     pnpm --dir apps/desktop test
     pnpm --dir apps/desktop build
     ```
+    A new Rust test file in `crew-core`, `workspace-core` or `local-brain-server` is listed in that crate's `tests/all.rs`, else it never runs.
 
 ## Relay Baton: shift handoff (MANDATORY)
 
