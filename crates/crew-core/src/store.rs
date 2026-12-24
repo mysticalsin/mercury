@@ -391,16 +391,23 @@ impl Store {
 
     /// One immediate write transaction. Any error rolls back everything.
     pub fn write<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let (value, touched) = self.transaction("BEGIN IMMEDIATE", |db| {
+        let (value, told) = self.transaction("BEGIN IMMEDIATE", |db| {
+            // A server has many people, so it says which workspaces changed. A desk tells its one person.
+            let stood = matches!(self.config.host, Host::Shared { .. }).then(|| Stand::of(db)).transpose()?;
             let before = db.total_changes();
             let value = f(db)?;
             for hook in module::all().filter_map(|m| m.before_commit) {
                 hook(db)?;
             }
-            Ok((value, db.total_changes() != before))
+            let told = match stood {
+                _ if db.total_changes() == before => Vec::new(),
+                Some(stood) => stood.changed(db)?,
+                None => vec![String::new()],
+            };
+            Ok((value, told))
         })?;
-        if touched {
-            let _ = self.events.send(Event::Revision { workspace: String::new() });
+        for workspace in told {
+            let _ = self.events.send(Event::Revision { workspace });
         }
         Ok(value)
     }
@@ -426,6 +433,47 @@ impl Store {
 
     pub fn edit<T>(&self, workspace: &str, actor: &str, f: impl FnOnce(&Ctx) -> Result<T>) -> Result<T> {
         self.write(|db| f(&Ctx::new(db, workspace, actor, &self.config)?))
+    }
+}
+
+/// The revisions that windows compare, as they stood before a write.
+struct Stand {
+    workspaces: HashMap<String, i64>,
+    accounts: HashMap<String, i64>,
+}
+
+impl Stand {
+    fn of(db: &Connection) -> Result<Self> {
+        let read = |sql: &str| -> Result<HashMap<String, i64>> {
+            let mut statement = db.prepare_cached(sql)?;
+            let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        };
+        Ok(Self {
+            workspaces: read("SELECT id,revision FROM workspaces")?,
+            accounts: read("SELECT address,revision FROM accounts")?,
+        })
+    }
+
+    /// The workspaces whose windows have something new to read. An empty name means everybody, when a
+    /// workspace is gone. A write that moved no revision has nothing for any window.
+    fn changed(self, db: &Connection) -> Result<Vec<String>> {
+        let now = Self::of(db)?;
+        if self.workspaces.keys().any(|id| !now.workspaces.contains_key(id)) {
+            return Ok(vec![String::new()]);
+        }
+        let moved = |(id, revision): &(&String, &i64)| self.workspaces.get(*id) != Some(*revision);
+        let mut told: BTreeSet<String> = now.workspaces.iter().filter(moved).map(|(id, _)| id.clone()).collect();
+        // A new name or preference shows in every workspace of that person.
+        for (address, revision) in &now.accounts {
+            if self.accounts.get(address).is_some_and(|before| before != revision) {
+                let mut mine = db.prepare_cached("SELECT workspace FROM members WHERE address=?")?;
+                for workspace in mine.query_map([address], |r| r.get(0))? {
+                    told.insert(workspace?);
+                }
+            }
+        }
+        Ok(told.into_iter().collect())
     }
 }
 

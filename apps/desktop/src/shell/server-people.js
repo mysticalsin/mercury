@@ -48,5 +48,5 @@ on('check-people',()=>load())
 on('person-on',address=>change('on',address,'Switched on'))
 on('person-out',address=>confirmAction('Sign out '+address+'?','Every device of theirs loses access. They can sign in again with their password.','Sign out',
   ()=>change('sign-out',address,'Signed out')))
-on('person-off',address=>confirmAction('Switch off '+address+'?','They are signed out and cannot sign in until you switch them on again.','Switch off',
+on('person-off',address=>confirmAction('Switch off '+address+'?','They are signed out, their runs and schedules stop and their connected apps are disconnected. Their private chats, agents and other items in workspaces are deleted after 30 days, unless you switch them on again first. The notes, meetings and tasks in their own folder stay on the server.','Switch off',
   ()=>change('off',address,'Switched off'),true))

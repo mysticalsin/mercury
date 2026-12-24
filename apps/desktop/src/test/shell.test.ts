@@ -184,6 +184,14 @@ it("reads the workspace again as soon as the server announces a change", async (
   expect(await screen.findByRole("article", { name: "Mercury · running" })).toHaveTextContent("Thinking…");
 });
 
+it("does not look again for a change in a workspace it is not showing", async () => {
+  stream().push("revision", { workspace: "elsewhere" });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(checks()).toBe(0);
+  stream().push("revision", { workspace: "" });
+  await waitFor(() => expect(checks()).toBe(1));
+});
+
 it("writes a reply into the open conversation as it arrives, without a redraw", async () => {
   const { s, draw } = await import("../shell/state.js");
   const turn = screen.getByRole("article", { name: "Mercury · running" });

@@ -1,9 +1,13 @@
 //! The door of a server over real loopback connections. All identities are synthetic.
 
 mod case;
+#[path = "../../../app-directory/tests/common/mod.rs"]
+mod vendor;
 
 mod checks;
+mod load;
 mod program;
+mod quiet;
 mod sessions;
 mod settings;
 mod two_people;

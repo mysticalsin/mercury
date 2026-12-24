@@ -61,7 +61,11 @@ function open() {
     timer=setTimeout(open,wait)
     wait=Math.min(wait*2,60000)
   }
-  source.addEventListener('revision',changed)
+  // A server names the workspace that changed. Nothing here shows another one.
+  source.addEventListener('revision',event=>{
+    const of=event?.data && JSON.parse(event.data).workspace
+    if(!of||!s.ws||of===s.ws.id)changed()
+  })
   source.addEventListener('delta',delta)
   source.addEventListener('talk',event=>window.dispatchEvent(new CustomEvent('talk-state',{detail:JSON.parse(event.data)})))
   source.addEventListener('hover',()=>window.dispatchEvent(new Event('hover-changed')))

@@ -7,6 +7,8 @@ use std::sync::{Arc, LazyLock};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
+use crew_core::apps::Hub;
+
 use crew_core::{Config, Store, now};
 use local_brain_server::crew::models::Providers;
 use local_brain_server::door::rules::{Rule, Who};
@@ -30,6 +32,7 @@ pub const TABLE: &[Rule] = &[
     rule("/api/workspaces", Who::Never, Who::Member),
     rule("/api/invitations/{wid}", Who::Never, Who::Member),
     rule("/api/w/{wid}", Who::Member, Who::Never),
+    rule("/api/w/{wid}/revision", Who::Member, Who::Never),
     rule("/api/w/{wid}/action/{op}", Who::Never, Who::Member),
     rule("/api/w/{wid}/item/{key}", Who::Member, Who::Never),
     rule("/api/w/{wid}/export", Who::Member, Who::Never),
@@ -68,6 +71,8 @@ pub struct Start {
     pub https: bool,
     pub visitor_header: bool,
     pub open_apps: Option<usize>,
+    /// Connected apps with a vendor of the test's own.
+    pub apps: Option<Arc<Hub>>,
 }
 
 impl Case {
@@ -99,6 +104,7 @@ impl Case {
             ui_dir: Some(ui),
             clock: Arc::new(move || now() + clock.load(Ordering::Relaxed)),
             providers: Some(Providers::new(|| Err("No models in this test.".into()))),
+            apps: start.apps.clone(),
             ..Options::default()
         };
         options.open_apps = start.open_apps.unwrap_or(options.open_apps);
@@ -282,6 +288,24 @@ impl Feed {
             let chunk = tokio::time::timeout(Duration::from_secs(10), self.response.chunk()).await;
             let chunk = chunk.expect("the stream is quiet");
             self.read += &String::from_utf8_lossy(&chunk.ok().flatten()?);
+        }
+    }
+
+    /// The workspace of the next change.
+    pub async fn woken(&mut self) -> String {
+        loop {
+            if let Some((frame, rest)) = self.read.split_once("\n\n") {
+                let data = frame.lines().find_map(|line| line.strip_prefix("data: ")).map(String::from);
+                let revision = frame.lines().any(|line| line == "event: revision");
+                self.read = rest.to_string();
+                if let Some(data) = data.filter(|_| revision) {
+                    let data: Value = serde_json::from_str(&data).unwrap();
+                    return data["workspace"].as_str().unwrap().to_string();
+                }
+                continue;
+            }
+            let chunk = tokio::time::timeout(Duration::from_secs(10), self.response.chunk()).await;
+            self.read += &String::from_utf8_lossy(&chunk.expect("the stream is quiet").unwrap().unwrap());
         }
     }
 

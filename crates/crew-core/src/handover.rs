@@ -3,6 +3,7 @@
 //! back.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use rusqlite::{Connection, params};
 use serde::Deserialize;
@@ -12,12 +13,15 @@ use crate::actions;
 use crate::error::{Result, allow, valid};
 use crate::fields::Line;
 use crate::module::Module;
-use crate::store::{Ctx, now};
-use crate::{Entry, account_removal, jobs, room_tasks, workspaces};
+use crate::store::{Config, Ctx, now};
+use crate::{Entry, account_removal, agents, jobs, room_tasks, schedules, workspaces};
 
 /// How long the private work of a removed person is kept, closed.
 pub const KEPT: i64 = 30 * 86_400_000;
 const SCHEDULE_REASON: &str = "The person who made it left the workspace. Check the schedule before resuming.";
+const OFF_REASON: &str = "The person who made it was switched off. Check the schedule before resuming.";
+/// A room that others are in, as [`shared_room`] tells it.
+const SHARED_ROOM: &str = "(coalesce(json_extract(data,'$.shared'),0)=1 OR coalesce(json_array_length(data,'$.members'),0)>0)";
 
 pub static MODULE: Module = Module {
     name: "handover",
@@ -227,16 +231,25 @@ pub fn remove(ctx: &Ctx, p: Removal) -> Result<()> {
     ctx.db.execute("DELETE FROM invitations WHERE workspace=? AND inviter=?", params![ctx.wid, address])?;
     account_removal::pass_schedules(ctx.db, ctx.config, &address, Some((&ctx.wid, &taker)), SCHEDULE_REASON)?;
     pass_entries(ctx, &address, &taker)?;
+    // The card promises thirty days from now, also for somebody who was switched off before.
     ctx.db.execute("INSERT OR REPLACE INTO departures VALUES(?,?,?)", params![ctx.wid, address, now()])?;
     ctx.touch()
 }
 
 /// What was private to a removed person goes. What they wrote into shared rooms stays there.
 fn erase(db: &Connection, wid: &str, address: &str) -> Result<()> {
-    for sql in [
+    // A removed person's shared rooms have a new owner by now. Those of one who is switched off stay.
+    let rooms = format!(
         "DELETE FROM entries WHERE workspace=?1 AND scope='room' AND json_extract(data,'$.room') IN \
-         (SELECT id FROM entries WHERE workspace=?1 AND owner=?2 AND kind='room')",
-        "DELETE FROM entries WHERE workspace=?1 AND owner=?2 AND scope='private'",
+         (SELECT id FROM entries WHERE workspace=?1 AND owner=?2 AND kind='room' AND NOT {SHARED_ROOM})"
+    );
+    let private = format!(
+        "DELETE FROM entries WHERE workspace=?1 AND owner=?2 AND scope='private' \
+         AND NOT (kind='room' AND {SHARED_ROOM})"
+    );
+    for sql in [
+        rooms.as_str(),
+        private.as_str(),
         "DELETE FROM submissions WHERE workspace=?1 AND actor=?2",
         "DELETE FROM departures WHERE workspace=?1 AND address=?2",
     ] {
@@ -259,6 +272,42 @@ pub fn purge(db: &Connection, at: i64) -> Result<()> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (wid, address) in due {
         erase(db, &wid, &address)?;
+    }
+    Ok(())
+}
+
+/// Where this person is a member.
+fn memberships(db: &Connection, address: &str) -> Result<Vec<String>> {
+    let mut mine = db.prepare_cached("SELECT workspace FROM members WHERE address=?")?;
+    Ok(mine.query_map([address], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+}
+
+/// A person of a server is switched off and stays a member: their runs and schedules stop at once, and
+/// what is private to them is deleted [`KEPT`] later unless they are switched on again.
+pub(crate) fn switched_off(db: &Connection, config: &Arc<Config>, address: &str, at: i64) -> Result<()> {
+    for wid in memberships(db, address)? {
+        stop_work(&Ctx::new(db, &wid, address, config)?)?;
+        let running = "SELECT id FROM entries WHERE workspace=? AND owner=? AND kind='schedule' \
+                       AND json_extract(data,'$.enabled')=1";
+        let schedules = db
+            .prepare_cached(running)?
+            .query_map(params![wid, address], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in schedules {
+            schedules::stop_with(db, &wid, &id, OFF_REASON)?;
+        }
+        db.execute("INSERT OR IGNORE INTO departures VALUES(?,?,?)", params![wid, address, at])?;
+    }
+    Ok(())
+}
+
+/// Switched on again. What has not reached its time is theirs as before; nothing starts by itself.
+pub(crate) fn switched_on(db: &Connection, config: &Arc<Config>, address: &str, at: i64) -> Result<()> {
+    purge(db, at)?;
+    for wid in memberships(db, address)? {
+        db.execute("DELETE FROM departures WHERE workspace=? AND address=?", params![wid, address])?;
+        // Their Mercury went with the rest if the time had passed, and a window needs one.
+        agents::lead(&Ctx::new(db, &wid, address, config)?)?;
     }
     Ok(())
 }
