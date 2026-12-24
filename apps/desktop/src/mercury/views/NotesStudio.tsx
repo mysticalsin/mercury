@@ -1019,7 +1019,7 @@ export function NotesStudio({
               {sealed ? null : (
                   <button
                     type="button"
-                    className="btn pousse sm"
+                    className="btn ghost sm"
                     disabled={!title.trim() || !body.trim()}
                     onClick={() => {
                       if (!enterprise?.connected) {
@@ -1133,35 +1133,37 @@ export function NotesStudio({
 
             {/* Single-Row Formatting & View Mode Toolbar */}
             <div className="apple-toolbar">
-              <div className="apple-toolbar-group">
-                <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("## Section\n")} title="Insert heading" aria-label="Insert heading">
-                  <Heading2 size={14} />
-                </button>
-                <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("- [ ] ")} title="Insert checklist item" aria-label="Insert checklist">
-                  <CheckSquare size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="btn ghost sm icon-only"
-                  onClick={() => appendSnippet("| Column A | Column B |\n| --- | --- |\n| Value 1 | Value 2 |\n")}
-                  title="Insert table"
-                  aria-label="Insert table"
-                >
-                  <Table size={14} />
-                </button>
-                <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("**bold text**")} title="Bold" aria-label="Bold">
-                  <Bold size={14} />
-                </button>
-                <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("```\ncode\n```\n")} title="Code block" aria-label="Code block">
-                  <Code size={14} />
-                </button>
-                {!isNew && active && !sealed ? (
-                  <label className="btn ghost sm icon-only" style={{ cursor: "pointer" }} title="Attach file or drop anywhere">
-                    <Paperclip size={14} />
-                    <input type="file" className="file-input" aria-label="Attach file" onChange={handleAttachFile} />
-                  </label>
-                ) : null}
-              </div>
+              {viewMode === "preview" ? null : (
+                <div className="apple-toolbar-group">
+                  <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("## Section\n")} title="Insert heading" aria-label="Insert heading">
+                    <Heading2 size={14} />
+                  </button>
+                  <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("- [ ] ")} title="Insert checklist item" aria-label="Insert checklist">
+                    <CheckSquare size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ghost sm icon-only"
+                    onClick={() => appendSnippet("| Column A | Column B |\n| --- | --- |\n| Value 1 | Value 2 |\n")}
+                    title="Insert table"
+                    aria-label="Insert table"
+                  >
+                    <Table size={14} />
+                  </button>
+                  <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("**bold text**")} title="Bold" aria-label="Bold">
+                    <Bold size={14} />
+                  </button>
+                  <button type="button" className="btn ghost sm icon-only" onClick={() => appendSnippet("```\ncode\n```\n")} title="Code block" aria-label="Code block">
+                    <Code size={14} />
+                  </button>
+                  {!isNew && active && !sealed ? (
+                    <label className="btn ghost sm icon-only" style={{ cursor: "pointer" }} title="Attach file or drop anywhere">
+                      <Paperclip size={14} />
+                      <input type="file" className="file-input" aria-label="Attach file" onChange={handleAttachFile} />
+                    </label>
+                  ) : null}
+                </div>
+              )}
 
               <div className="apple-toolbar-group">
                 <div className="seg-tabs" role="tablist" onKeyDown={tabKeys} aria-label="Editor view mode">
@@ -1208,48 +1210,50 @@ export function NotesStudio({
               </div>
             </div>
 
-            {/* Labeled Metadata Strip */}
-            <div className="fields" style={{ flexShrink: 0 }}>
-              <label className="field">
-                <span className="field-label">Folder</span>
-                <select
-                  className="select"
-                  style={{ height: 30, fontSize: 12.5 }}
-                  aria-label="Folder"
-                  value={folder}
-                  disabled={sealed}
-                  onChange={(e) => edit({ folder: e.target.value })}
-                >
-                  {overview.folders.map((f) => (
-                    <option key={f} value={f}>{f}</option>
-                  ))}
-                  {!overview.folders.includes(folder) && <option value={folder}>{folder}</option>}
-                </select>
-              </label>
-              <label className="field">
-                <span className="field-label">Department</span>
-                <input
-                  type="text"
-                  className="input"
-                  style={{ height: 30, fontSize: 12.5 }}
-                  placeholder="Optional department"
-                  value={department}
-                  readOnly={sealed}
-                  onChange={(e) => edit({ department: e.target.value })}
-                />
-              </label>
-              <label className="field">
-                <span className="field-label">Tags</span>
-                <input
-                  type="text"
-                  className="input"
-                  style={{ height: 30, fontSize: 12.5 }}
-                  placeholder="Comma separated tags"
-                  value={tagsText}
-                  onChange={(e) => edit({ tagsText: e.target.value })}
-                />
-              </label>
-            </div>
+            <details className="note-props">
+              <summary>{[folder, department, tagsText].filter((part) => part.trim()).join(" · ") || "Folder and tags"}</summary>
+              <div className="fields">
+                <label className="field">
+                  <span className="field-label">Folder</span>
+                  <select
+                    className="select"
+                    style={{ height: 30, fontSize: 12.5 }}
+                    aria-label="Folder"
+                    value={folder}
+                    disabled={sealed}
+                    onChange={(e) => edit({ folder: e.target.value })}
+                  >
+                    {overview.folders.map((f) => (
+                      <option key={f} value={f}>{f}</option>
+                    ))}
+                    {!overview.folders.includes(folder) && <option value={folder}>{folder}</option>}
+                  </select>
+                </label>
+                <label className="field">
+                  <span className="field-label">Department</span>
+                  <input
+                    type="text"
+                    className="input"
+                    style={{ height: 30, fontSize: 12.5 }}
+                    placeholder="Optional department"
+                    value={department}
+                    readOnly={sealed}
+                    onChange={(e) => edit({ department: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">Tags</span>
+                  <input
+                    type="text"
+                    className="input"
+                    style={{ height: 30, fontSize: 12.5 }}
+                    placeholder="Comma separated tags"
+                    value={tagsText}
+                    onChange={(e) => edit({ tagsText: e.target.value })}
+                  />
+                </label>
+              </div>
+            </details>
 
             {/* Attachments & Inline Image Previews */}
             {!isNew && active && active.attachments.length > 0 ? (

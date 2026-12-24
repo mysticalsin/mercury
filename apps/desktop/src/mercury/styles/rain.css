@@ -997,6 +997,24 @@
   flex-shrink: 0;
 }
 
+.mind .note-props {
+  flex-shrink: 0;
+}
+
+.mind .note-props > summary {
+  padding: 2px 4px;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mind .note-props[open] > summary {
+  margin-bottom: 8px;
+}
+
 .mind .apple-editor-body {
   flex: 1 0 240px;
   min-height: 240px;
