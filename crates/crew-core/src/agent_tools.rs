@@ -304,7 +304,10 @@ impl<'a> Locks<'a> {
     /// exported. The stored run keeps it, so unlocking the note brings it back.
     pub(crate) fn withhold(&self, owner: &str, job: &mut Map<String, Value>) {
         let Some(why) = self.hidden(owner, job) else { return };
-        for key in ["result", "asked", "question", "partial"] {
+        // A plan's lines, what a task is given and a task another agent wrote are a model's words too.
+        let written = job.contains_key("planJob") || job.contains_key("handedBy");
+        let prompt = written.then_some("prompt");
+        for key in ["result", "asked", "question", "partial", "given", "planTasks"].into_iter().chain(prompt) {
             if let Some(text) = job.get_mut(key).filter(|text| text.as_str().is_some_and(|t| !t.is_empty())) {
                 *text = why.into();
             }
@@ -314,6 +317,10 @@ impl<'a> Locks<'a> {
         }
         // What went to a connected app may quote the note too.
         job.shift_remove("sent");
+        job.shift_remove("plan");
+        if let Some(Value::Array(steps)) = job.get_mut("steps") {
+            steps.retain(|step| step["tool"] != "Plan");
+        }
     }
 }
 

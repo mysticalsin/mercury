@@ -401,6 +401,18 @@ pub fn change(ctx: &Ctx, id: &str, version: i64, changes: Map<String, Value>) ->
 /// Stop every run, schedule and website read that relies on an agent, or on a room when `room` is set.
 /// Work belongs to its own requester, so each item is changed as that member.
 pub fn stop_dependent(ctx: &Ctx, id: &str, reason: &str, room: bool, except_job: &str) -> Result<()> {
+    stop_where(ctx, id, reason, room, except_job, |_| true)
+}
+
+/// The same, for only the items `applies` picks.
+pub fn stop_where(
+    ctx: &Ctx,
+    id: &str,
+    reason: &str,
+    room: bool,
+    except_job: &str,
+    applies: impl Fn(&Entry) -> bool,
+) -> Result<()> {
     let link = if room {
         "json_extract(data,'$.room')=?2"
     } else {
@@ -420,7 +432,7 @@ pub fn stop_dependent(ctx: &Ctx, id: &str, reason: &str, room: bool, except_job:
         }
         let origin = ctx.as_member(&owner)?;
         let Some(mut item) = origin.load(&key)? else { continue };
-        if !origin.visible(&item)? {
+        if !origin.visible(&item)? || !applies(&item) {
             continue;
         }
         match item.kind.as_str() {

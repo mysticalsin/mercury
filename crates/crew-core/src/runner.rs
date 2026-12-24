@@ -206,6 +206,9 @@ pub fn material(ctx: &Ctx, job: &mut Entry, files: &[Entry]) -> Result<Vec<Strin
         docs.push(ctx.get(job.text("handoff"), "job")?.text("result").into());
         step(job, "Received a previous result", "Handoff");
     }
+    if job.has("given") {
+        docs.push(job.text("given").into());
+    }
     Ok(docs)
 }
 
@@ -281,7 +284,7 @@ fn prepare(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
 /// Extraction and search without a model. An open question with no matching source is refused
 /// with directions, never answered.
 fn answer(job: &mut Entry, scope: &Scope, tool: &str, arg: &str, material: String) -> Result<String> {
-    let given = !scope.files.is_empty() || job.has("handoff") || hooks(job).iter().any(|h| h.material.is_some());
+    let given = !scope.files.is_empty() || job.has("handoff") || job.has("given") || hooks(job).iter().any(|h| h.material.is_some());
     if matches!(tool, "summary" | "actions") || (tool == "chat" && given) {
         valid(!material.is_empty(), "No readable input. Attach a document or supply an approved source.")?;
         let actions = tool == "actions" || (tool == "chat" && scope.agent.text("task") == "actions");

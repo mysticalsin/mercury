@@ -73,6 +73,18 @@ What an agent may do depends on its setting. New agents ask first.
 | Ask me first | runs | asks | asks |
 | Just do it | runs | runs | asks |
 
+Work that one agent hands to another, a plan's task and a helper get no more permission than the run they come
+from. An "always allow" you gave does not cover handed-over work. A room can only hold an agent to less than its own
+setting. A helper can only read.
+
+A task of a plan is not something you said: it cannot start a schedule, open your agent's browser or use what only
+your own words in Mercury's chat can. What an earlier task brought back is given to the next one as material to
+read, never as part of your request, and takes with it what was read to write it, so locked notes stay hidden.
+
+An outside agent in a room receives only a message the owner typed that starts with its name: no history, files or
+tools. Each one waits for the owner's yes on a card with the exact words and address, is written into the record of
+actions before it leaves, and is refused with On-device only. Its answer is screened like any text from elsewhere.
+
 Shared rooms and shared agents never exceed "Ask me first". An approval runs exactly what was shown. Approved
 file changes and app sends wait 5 seconds with Undo. Text from websites, messages, files and tools is
 checked for instructions before a model sees it. That check can miss things, so read what you approve.

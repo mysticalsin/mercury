@@ -37,7 +37,7 @@ fn previous(ctx: &Ctx, job: &Entry) -> Result<Entry> {
             && p.owner == ctx.actor
             && p.text("agent") == job.text("agent")
             && p.int("ended") <= job.created
-            && !["delegatedBy", "handoff", "attachments", "schedule", "proposal"].iter().any(|key| p.has(key))
+            && !["delegatedBy", "planJob", "handoff", "attachments", "schedule", "proposal"].iter().any(|key| p.has(key))
             && p.items("citations").len() == 1
     });
     let Some(prior) = prior.filter(|p| ctx.visible(p).unwrap_or(false)) else {
@@ -92,7 +92,7 @@ fn target(ctx: &Ctx, job: &Entry) -> Result<Entry> {
 }
 
 fn plan(ctx: &Ctx, job: &mut Entry, agent: &Entry, tool: &str, arg: &str) -> Result<Next> {
-    let outside = ["schedule", "room", "delegatedBy", "handoff", "skill", "attachments"].iter().any(|k| job.has(k));
+    let outside = ["schedule", "room", "delegatedBy", "planJob", "handoff", "skill", "attachments"].iter().any(|k| job.has(k));
     let direct = agent.has("lead") && agent.owner == ctx.actor && job.scope == "private" && !outside;
     valid(direct, "Ask Mercury directly in your personal chat, without attachments or other tools.")?;
     valid(agent.contains("tools", "Memory") && agent.contains("tools", "Brain"), "Enable Memory and Brain for Mercury.")?;

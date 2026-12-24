@@ -18,6 +18,9 @@ function verdict(j) {
   const tool=j.proposal?.tool
   if(j.toolCall)return 'Allow once'
   if(tool==='remember')return 'Submit for review'
+  if(tool==='plan')return 'Start the plan'
+  if(tool==='rules')return 'Add to the rules'
+  if(tool==='guest')return 'Send'
   return tool==='brief'?'Save brief':'Save '+tool
 }
 const identity=j=>j.id+'|'+j.version

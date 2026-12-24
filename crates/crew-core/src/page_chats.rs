@@ -105,7 +105,7 @@ fn start(ctx: &Ctx, data: Value) -> Result<Value> {
 }
 
 fn bind(job: &mut Entry, page: &Entry, agent: &Entry) -> Result<()> {
-    let extras = ["schedule", "room", "delegatedBy", "handoff", "skill", "attachments"];
+    let extras = ["schedule", "room", "delegatedBy", "planJob", "handoff", "skill", "attachments"];
     let direct = job.scope == "private" && agent.id == job.text("agent") && !extras.iter().any(|k| job.has(k));
     valid(direct, "Ask the page’s agent directly, without attachments, schedules or delegation.")?;
     let able = agent.contains("tools", "Artifacts") && agent.contains("tools", "Attachments");

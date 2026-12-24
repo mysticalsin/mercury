@@ -27,7 +27,7 @@ fn check_name(name: &str) -> Result<()> {
 
 /// Only a person's own private agent in their own chat may write to their disk.
 fn allowed(ctx: &Ctx, job: &Entry, agent: &Entry) -> Result<()> {
-    let outside = ["room", "schedule", "delegatedBy", "handoff", "skill"].iter().any(|key| job.has(key));
+    let outside = ["room", "schedule", "delegatedBy", "planJob", "handoff", "skill"].iter().any(|key| job.has(key));
     let own = job.owner == ctx.actor && agent.owner == ctx.actor;
     let private = job.scope == "private" && agent.scope == "private";
     let may = own && private && !outside && agent.contains("tools", "Artifacts");

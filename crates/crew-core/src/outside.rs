@@ -131,6 +131,7 @@ fn disconnect(ctx: &Ctx, p: Edit) -> Result<Value> {
             ctx.delete(&turn)?;
         }
     }
+    crate::room_guests::removed(ctx, &agent.id)?;
     ctx.delete(&agent)?;
     Ok(Value::Null)
 }

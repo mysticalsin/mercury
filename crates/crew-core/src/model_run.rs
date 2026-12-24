@@ -438,6 +438,8 @@ impl Run {
         }
         let guidance = if tools.is_empty() { WITHOUT_TOOLS } else { WITH_TOOLS };
         let mut host = Host {
+            model: Some(crate::delegation::Model { provider: provider.clone(), model: model.clone(), effort }),
+            prefix: String::new(),
             store: self.store,
             workspace: self.workspace,
             owner: self.owner,
@@ -517,7 +519,11 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
     valid(agent_tools::notes_open(ctx, job, &scope.agent, scope.room.as_ref()), agent_tools::GONE)?;
     let Reply { outcome, transcript, system, last, without_tools, without_pictures } = result?;
     // A provider that reports nothing leaves zero. Never show that as a real count.
-    let counts = [("prompt_eval_count", transcript.usage.input), ("eval_count", transcript.usage.output)];
+    let helpers = |key: &str| u64::try_from(job.int(key)).unwrap_or(0);
+    let counts = [
+        ("prompt_eval_count", transcript.usage.input + helpers("helperInput")),
+        ("eval_count", transcript.usage.output + helpers("helperOutput")),
+    ];
     let usage: Map<String, Value> =
         counts.into_iter().filter(|(_, n)| *n > 0).map(|(key, n)| (key.into(), n.into())).collect();
     let tool = source(ctx.config, job.text("model")).to_string();
@@ -548,7 +554,8 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
             return Err(Error::new(422, "The model declined to answer this request."));
         }
         Outcome::Failed(EngineError::Provider { .. } | EngineError::Limit { .. })
-            if matches!(last, Some(Last { stop: Stop::End | Stop::MaxTokens, text: false, .. })) && !job.has("leadCalls") =>
+            if matches!(last, Some(Last { stop: Stop::End | Stop::MaxTokens, text: false, .. }))
+                && !["leadCalls", "planTasks", "handed"].iter().any(|key| job.has(key)) =>
         {
             return Err(Error::new(422, "The model returned an empty reply. Retry or choose another model."));
         }
@@ -581,9 +588,10 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
     // A completed run lets go of the browser window. Any other end does it through its hook.
     crate::browser_tools::let_go(ctx, job)?;
     match hooks(job).iter().find_map(|h| h.reply) {
+        _ if job.has("planTasks") => crate::work_plan::card(ctx, job, &reply)?,
         _ if job.has("leadCalls") => crate::lead::card(ctx, job, &reply)?,
         Some(used) => used(ctx, job, &reply)?,
-        None => jobs::finish(ctx, job, "completed", &reply)?,
+        None => jobs::finish(ctx, job, "completed", &crate::delegation::said(job, &reply))?,
     }
     Ok(Next::Rest)
 }

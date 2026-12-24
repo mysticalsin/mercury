@@ -7,11 +7,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::agents::Permission;
-use crate::catalog::{CATALOG, Specialist};
+use crate::catalog::{CATALOG, Specialist, TEAM_RELEASE};
 use crate::entry::clip;
 use crate::fields::{Edit, Line, List, Text, parse};
 use crate::jobs::{finish, step};
-use crate::{Action, Command, Ctx, Entry, Module, Next, Result, agents, allow, brain, require, room_tasks, schedules};
+use crate::{Action, Command, Ctx, Entry, Module, Next, Result, agents, allow, brain, require, room_guests, room_rules,
+    room_tasks, schedules};
 use crate::{stale, valid};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +51,12 @@ pub struct Room {
     pub location: Location,
     #[serde(default)]
     pub permission: Permission,
+    /// Agents held to less than their own permission in this room. Left out, it stays as it is.
+    #[serde(default)]
+    pub access: Option<BTreeMap<String, Permission>>,
+    /// Outside agents invited here. Left out, they stay as they are.
+    #[serde(default)]
+    pub guests: Option<List<Line, 0, 5>>,
     /// The planning run this room was made from.
     #[serde(default)]
     pub plan: Line,
@@ -75,7 +82,7 @@ pub fn save(ctx: &Ctx, p: Room, approved_job: &str) -> Result<Entry> {
     if let Some(room) = existing.as_ref().filter(|_| owner != ctx.actor) {
         allow(!approved_job.is_empty() && room.has("shared") && p.shared && p.share_agents.0.is_empty())?;
         let kept = |key: &str, next: &[String]| room.strings(key).iter().all(|item| next.contains(item));
-        allow(kept("members", &members) && kept("agents", &roster))?;
+        allow(kept("members", &members) && kept("agents", &roster) && p.access.is_none() && p.guests.is_none())?;
         let same = |key: &str, value: &Value| {
             room.get(key).as_str().unwrap_or("").trim() == value.as_str().unwrap_or("").trim()
         };
@@ -131,14 +138,32 @@ pub fn save(ctx: &Ctx, p: Room, approved_job: &str) -> Result<Entry> {
         valid(!ctx.all("roomSetup")?.iter().any(|item| item.text("job") == &*p.plan), "This plan was already used.")?;
     }
     let lead = if p.lead.is_empty() { roster.first().cloned().unwrap_or_default() } else { p.lead.to_string() };
-    let data = json!({
+    let access = p.access.map(|mut access| {
+        access.retain(|id, _| roster.contains(id));
+        access
+    });
+    let narrow = access.as_ref().is_none_or(|a| a.values().all(|level| *level != Permission::Free));
+    valid(narrow, "A room can only hold an agent to less than its own permission.")?;
+    let guests = match &p.guests {
+        Some(ids) => Some(room_guests::invited(ctx, &texts(ids), existing.as_ref(), &roster)?),
+        None => None,
+    };
+    let mut data = json!({
         "name": p.name, "agents": std::mem::take(&mut roster), "members": members, "lead": lead, "goal": p.goal,
         "rules": p.rules, "shared": shared, "reports": p.reports, "location": p.location,
         "permission": p.permission,
     });
+    if let Some(access) = access {
+        data["access"] = json!(access);
+    }
+    if let Some(guests) = guests {
+        data["guests"] = guests;
+    }
     if let Some(mut room) = existing {
         const POLICY: [&str; 7] = ["agents", "members", "lead", "shared", "rules", "location", "permission"];
-        if POLICY.iter().any(|key| *room.get(key) != data[*key]) {
+        let held = |value: &Value| value.as_object().cloned().unwrap_or_default();
+        let access = data.get("access").is_some_and(|access| held(room.get("access")) != held(access));
+        if access || POLICY.iter().any(|key| *room.get(key) != data[*key]) {
             agents::stop_dependent(ctx, &room.id, "Room participants or policy changed.", true, approved_job)?;
         }
         let leaving =
@@ -366,7 +391,7 @@ pub fn hire_team(ctx: &Ctx, p: Team) -> Result<Value> {
         ..Room::default()
     };
     let mut room = save(ctx, room, "")?;
-    room.set("template", &*p.template).set("roster", roster.clone());
+    room.set("template", &*p.template).set("roster", roster.clone()).set("teamVersion", TEAM_RELEASE);
     room.set("intro", introduction(ctx, &members, &lead)?);
     ctx.save(&mut room)?;
     let wanted = texts(&p.schedules);
@@ -376,9 +401,7 @@ pub fn hire_team(ctx: &Ctx, p: Team) -> Result<Value> {
         let Some(task) = team.schedules.iter().find(|s| s["name"] == name.as_str()) else { continue };
         let agent = task["role"].as_str().and_then(|role| roster.get(role)).and_then(Value::as_str);
         valid(agent.is_some(), "Include the specialist before adding this schedule.")?;
-        let agent = agents::available(ctx, agent.unwrap_or_default())?;
-        // Offered schedules start paused until the person says yes.
-        schedules::suggest(ctx, &agent, task, &p.zone)?;
+        offer(ctx, &room, agent.unwrap_or_default(), task, &p.zone)?;
     }
     for id in hired {
         let mut agent = agents::available(ctx, &id)?;
@@ -392,6 +415,54 @@ pub fn hire_team(ctx: &Ctx, p: Team) -> Result<Value> {
         ctx.create("hire", link, "private")?;
     }
     Ok(json!({"room": room.view(), "roster": roster}))
+}
+
+/// An offered schedule. It starts paused until the person says yes.
+fn offer(ctx: &Ctx, room: &Entry, agent: &str, task: &Value, zone: &str) -> Result<()> {
+    if task["review"] == true {
+        // Added by hand before, it is left as it is.
+        if !room_rules::has_standing(ctx, room, "review")? {
+            room_rules::offer_standing(ctx, room, zone, "review")?;
+        }
+        return Ok(());
+    }
+    let agent = agents::available(ctx, agent)?;
+    schedules::suggest(ctx, &agent, task, zone)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Newer {
+    id: Line,
+    version: i64,
+    zone: Line,
+}
+
+/// Takes a newer release of a hired team: the schedules it added arrive paused.
+fn team_update(ctx: &Ctx, p: Newer) -> Result<Entry> {
+    let mut room = ctx.own(&p.id, "room")?;
+    if room.version != p.version {
+        return stale();
+    }
+    let team = listed_team(room.text("template"));
+    let have = room.int("teamVersion").max(1);
+    let new: Vec<Value> = team
+        .and_then(|team| team["schedules"].as_array())
+        .into_iter()
+        .flatten()
+        .filter(|task| task["since"].as_i64().is_some_and(|since| since > have))
+        .cloned()
+        .collect();
+    valid(!new.is_empty(), "This team has nothing new.")?;
+    for task in &new {
+        let role = task["role"].as_str().unwrap_or("");
+        let agent = room.get("roster")[role].as_str().unwrap_or("").to_string();
+        valid(!agent.is_empty(), &format!("The room has no {role} to run {}.", task["name"].as_str().unwrap_or("")))?;
+        offer(ctx, &room, &agent, task, &p.zone)?;
+    }
+    room.set("teamVersion", TEAM_RELEASE);
+    ctx.save(&mut room)?;
+    Ok(room)
 }
 
 /// What the new room opens with: the lead and what each member does. The app writes these words,
@@ -475,6 +546,7 @@ pub static MODULE: Module = Module {
         },
         Action { name: "room.feedback", run: |c, v| Ok(feedback(c, parse(v)?)?.view()) },
         Action { name: "team.hire", run: |c, v| hire_team(c, parse(v)?) },
+        Action { name: "room.team-update", run: |c, v| Ok(team_update(c, parse(v)?)?.view()) },
     ],
     commands: &[Command { name: "team", run: propose_team }],
     ..Module::NONE

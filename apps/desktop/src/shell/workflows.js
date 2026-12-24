@@ -21,6 +21,29 @@ function outline(spec,leader){
   </ol>`
 }
 
+// Sorted by what starts them. Each one becomes a plan on a card before anything runs.
+const ways=[
+  ['Started when you ask',[
+    ['content','Content from idea to approval','Idea, draft, edit, then your yes to the final text.'],
+    ['client','Client project','Ask, your yes to the scope, draft, check, then your yes before it is sent.']]],
+  ['Started by a schedule or when you ask',[
+    ['money','Weekly money check','What came in and went out, what changed, then you decide.']]]]
+const otherWays=room=>ways.map(([trigger,list])=>`<h3>${trigger}</h3>${list.map(([key,name,steps])=>
+  `<div class="card stack"><h4>${name}</h4><small>${steps}</small>${button('Ask for it','way-ask',room+'|'+key,'btn')}</div>`).join('')}`).join('')
+on('way-ask',key=>{
+  const [room,way]=key.split('|'), t=mainThread(room), d=draft(t.id)
+  if(d.text.trim()||d.delegate||d.handoff||d.skill||d.sending){
+    navigate('agents/'+room)
+    toast('Finish or clear the current message first.')
+    return
+  }
+  d.nonce=null
+  d.text='/way '+way+' '
+  signalDraft(t.id)
+  navigate('agents/'+room)
+  requestAnimationFrame(()=>$('.conversation textarea')?.focus())
+})
+
 on('flows',roomId=>{
   const room=get(roomId), manager=mine(room)
   const active=flowOf(roomId), pending=openPlan(roomId)
@@ -47,6 +70,7 @@ on('flows',roomId=>{
     `<div class="card stack"><h3>Department</h3><p>Split an ask into cards, let specialists work on them and have a second agent check each response. The lead hands back a report.</p>
       <small>At least two agents are needed. Only the room owner can start this workflow.</small>
       ${canChange?(room.agents.length<2?button('Choose members','room-form',roomId,'btn'):open('Set up','edit',roomId)):''}</div>`}
+    ${otherWays(roomId)}
     <p class="dialog-hint">Local workflow steps are read-only. A final page always waits for review. No external actions, paid credits or spending budgets are available.</p>`,{width:520,cls:'side-sheet',form:false})
 })
 

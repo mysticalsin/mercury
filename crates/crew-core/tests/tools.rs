@@ -156,7 +156,10 @@ fn read_only_agents_are_never_offered_a_write_and_cannot_force_one() {
     script(&c, vec![uses(&[page("Plan")]), Reply::Text("I may only read.")]);
     let job = c.settle(&c.send("Write a plan"));
     assert_eq!(job.text("status"), "completed");
-    assert_eq!(offered(&requests(&c)[0]), ["search_brain", "list_files", "read_file", "look_around", "ask_user", "sleep"]);
+    assert_eq!(
+        offered(&requests(&c)[0]),
+        ["search_brain", "list_files", "read_file", "look_around", "start_helpers", "ask_user", "sleep"]
+    );
     assert!(results(&c)[0].1);
     assert!(c.items("artifact").is_empty());
 }
@@ -697,4 +700,23 @@ fn a_long_file_is_read_in_parts() {
     assert!(found[0].0.ends_with("Continue with start 10000.]"), "{}", found[0].0.len());
     assert_eq!(found[1], ("Long\n\nend".into(), false));
     assert!(found[2].1 && found[3].1);
+}
+
+#[test]
+fn a_locked_note_leaves_every_part_of_a_plan() {
+    let (c, vault) = with_notes(OWNER);
+    let garden = vault.load_notes().remove(0);
+    let tasks = json!({"tasks": [{"who": "Mercury", "what": "Read the note", "done_when": "it is read"},
+        {"who": "Mercury", "what": "Sum it up", "done_when": "there is a summary", "after": [1]}]});
+    let planned = run_with(&c, "/plan-first the garden", json!({}), vec![uses(&[("propose_plan", tasks)]), Reply::Text("Plan.")]);
+    script(&c, vec![uses(&[("read_note", json!({"id": garden.id}))]), Reply::Text("QUOTE magnolia in March."),
+        Reply::Text("PASS QUOTE is there."), Reply::Text("A summary."), Reply::Text("PASS done.")]);
+    c.respond(&planned, "approve", json!({})).unwrap();
+    let done = c.settle(&planned);
+    assert!(shown(&c, &done).contains("QUOTE"), "{}", shown(&c, &done));
+    vault.lock_note(&garden.id, "a long passphrase").unwrap();
+    crew_core::note_locks_changed(&c.store).unwrap();
+    for job in c.items("job") {
+        assert!(!shown(&c, &job).contains("QUOTE"), "{}", shown(&c, &job));
+    }
 }

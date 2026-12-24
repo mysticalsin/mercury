@@ -265,6 +265,9 @@ pub const DISCOVERY_RULES: &[(&str, &str)] = &[
     ("questions", "Ask for missing details before proceeding."),
 ];
 
+/// Goes up when a ready-made team gains something a hired copy should be offered.
+pub const TEAM_RELEASE: i64 = 2;
+
 const TEAMS: &[[&str; 5]] = &[
     [
         "Sales team",
@@ -326,7 +329,7 @@ fn team([name, purpose, roles, faces, apps]: &[&str; 5]) -> Value {
         })
     };
     let agents: Vec<_> = roles.split(',').zip(faces.split(',')).map(member).collect();
-    let schedules: Vec<Value> = agents
+    let mut schedules: Vec<Value> = agents
         .iter()
         .filter_map(|agent| {
             let time = agent.time.as_ref()?;
@@ -338,6 +341,11 @@ fn team([name, purpose, roles, faces, apps]: &[&str; 5]) -> Value {
             Some(plan)
         })
         .collect();
+    // Added in release 2, so a support team hired before is offered it.
+    if let Some(lead) = agents.first().filter(|_| *name == "Customer support") {
+        schedules.push(json!({"name": "Weekly room review", "role": lead.name, "at": "09:00", "days": [0],
+            "prompt": "/review-week", "review": true, "since": 2}));
+    }
     json!({"name": name, "purpose": purpose, "agents": agents, "apps": split(apps), "schedules": schedules})
 }
 

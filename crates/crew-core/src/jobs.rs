@@ -12,6 +12,7 @@ use crate::module::{self, Action, Module, hooks};
 use crate::store::vault_id;
 use crate::{Ctx, Entry, Error, Result, Store, agent_tools, agents, approval, brain, history, input, now, require, schedule_review};
 use crate::model_run;
+use crate::room_guests::addressed as guest_of;
 use crate::{schedules, skills, valid};
 
 pub const ACTIVE: [&str; 3] = ["queued", "running", "waiting"];
@@ -131,7 +132,8 @@ pub fn finish(ctx: &Ctx, job: &mut Entry, status: &str, text: &str) -> Result<()
     // The result becomes part of what the agent reads next. Unless the model wrote it here, on the
     // person's own words, it may carry words from elsewhere. What the model read along the way has
     // already ended what was allowed.
-    let elsewhere = ["browser", "toolCall", "folderEvent", "handoff", "delegatedBy", "parentJob", "schedule"];
+    let elsewhere = ["browser", "toolCall", "folderEvent", "handoff", "delegatedBy", "parentJob", "schedule",
+        "planJob"];
     if !job.has("modelled") || elsewhere.iter().any(|key| job.has(key)) {
         computer::outside(ctx, job, None)?;
     }
@@ -247,11 +249,19 @@ fn level(permission: &str) -> usize {
     LEVELS.iter().position(|level| *level == permission).unwrap_or(0)
 }
 
-/// The strictest permission of everyone involved.
+/// The stricter of two settings.
+pub(crate) fn narrower(one: &str, other: &str) -> &'static str {
+    LEVELS[level(one).min(level(other))]
+}
+
+/// The strictest permission of everyone involved. A room may hold one of its agents lower still.
 fn permission(original: &Entry, agent: &Entry, shared: bool, room: Option<&Entry>) -> &'static str {
-    let level = |entry: &Entry| level(entry.text("permission"));
-    let room = room.filter(|r| r.data.contains_key("permission")).map_or(2, level);
-    LEVELS[level(original).min(level(agent)).min(room).min(if shared { 1 } else { 2 })]
+    let own = |entry: &Entry| {
+        let here = room.and_then(|room| room.get("access")[&entry.id].as_str()).map_or(2, level);
+        level(entry.text("permission")).min(here)
+    };
+    let room = room.filter(|r| r.data.contains_key("permission")).map_or(2, |r| level(r.text("permission")));
+    LEVELS[own(original).min(own(agent)).min(room).min(if shared { 1 } else { 2 })]
 }
 
 fn addressed(text: &str, agent: &Entry) -> bool {
@@ -270,8 +280,12 @@ fn participants(ctx: &Ctx, thread: &Entry, send: &Send) -> Result<(Option<Entry>
                 && room.as_ref().is_none_or(|r| r.contains("agents", &a.id))
                 && addressed(&send.prompt, a)
         });
-        valid(named.len() == 1, "Choose a unique recipient with Delegate.")?;
-        target = named.remove(0).id;
+        // A guest of the room is not an agent here: the lead's run carries the message to it.
+        let guest = named.is_empty() && room.as_ref().is_some_and(|r| guest_of(r, &send.prompt).is_some());
+        if !guest {
+            valid(named.len() == 1, "Choose a unique recipient with Delegate.")?;
+            target = named.remove(0).id;
+        }
     }
     let agent = if target.is_empty() { sender.clone() } else { agents::available(ctx, &target)? };
     if sender.id != agent.id {
@@ -382,6 +396,14 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
     if !options.child_of.is_empty() {
         job.set("parentJob", options.child_of.as_str());
     }
+    // Only what a person typed goes to a guest, never words an agent or a plan wrote.
+    let typed = !options.aside && options.child_of.is_empty() && options.schedule.is_empty();
+    if let Some((id, name)) = room.as_ref().and_then(|room| guest_of(room, &send.prompt)).filter(|_| typed) {
+        let owner = room.as_ref().is_some_and(|room| room.owner == ctx.actor);
+        require(owner, 403, "Only the room's owner can send to an outside agent.")?;
+        valid(send.attachments.is_empty(), "An outside agent gets the message only, not files.")?;
+        job.set("guest", id).set("agentName", name);
+    }
     let files = attachments(ctx, &job, &agent)?;
     job.set("fileVersions", versions(&files));
     if let Some(room) = &mut room {
@@ -417,6 +439,7 @@ fn retry(ctx: &Ctx, data: Value) -> Result<Value> {
     let p: Target = input(data)?;
     let mut job = ctx.own(&p.id, "job")?;
     valid(!job.has("parentJob"), "Retry the whole workflow from the lead’s receipt.")?;
+    valid(!job.has("planJob"), "This was one task of a plan. Ask the lead again.")?;
     valid(!job.has("unconfirmed"), "Check the destination. This attempt cannot be retried.")?;
     valid(matches!(job.text("status"), "denied" | "cancelled" | "failed"), "Only unsuccessful runs can be retried.")?;
     // A retry sends the same words and files again, and another vault has its own privacy setting.
@@ -506,6 +529,10 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
     valid(job.text("wait") != "browser", "Use the browser controls or Stop.")?;
     if p.choice == "deny" {
         record(ctx, &job, "refusal", &p.choice)?;
+        // Putting a question aside says no to nothing that was proposed.
+        if matches!(job.text("wait"), "approval" | "draft") {
+            decided(&mut job, false);
+        }
         job.set("decision", "denied").set("feedback", p.text);
         if job.text("wait") == "approval" {
             approval::refused(&mut job, "You said no", "", "no");
@@ -532,6 +559,13 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
     job.set("wait", "").set("status", "queued");
     ctx.save(&mut job)?;
     Ok(job.view())
+}
+
+/// Keeps each yes and no on the run, the same way for both. A card and its decision are cleared once
+/// the call has run, so this is what a room counts.
+fn decided(job: &mut Entry, yes: bool) {
+    let edited = job.has("edited");
+    job.push("decisions", json!({"at": now(), "yes": yes, "edited": edited}));
 }
 
 /// Writes down who decided what. The arguments are those of the call that waits, or the proposal.
@@ -577,7 +611,7 @@ fn decide(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
             proposal.insert("name".into(), name.clone());
             proposal.insert("text".into(), p.text.as_str().into());
         }
-        if !matches!(tool.as_str(), "remember" | "correct" | "revise" | "save") {
+        if !matches!(tool.as_str(), "remember" | "correct" | "revise" | "save" | "plan" | "rules" | "guest") {
             job.set("question", format!("Save {}?", name.as_str().unwrap_or("")));
         }
         job.set("edited", true);
@@ -586,6 +620,7 @@ fn decide(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
     }
     valid(p.text.is_empty() && (p.name.is_empty() || job.has("confirmedDeletion")), "Save edits before approving.")?;
     record(ctx, job, "approval", &p.choice)?;
+    decided(job, true);
     job.set("decision", "approved").set("phase", "apply");
     step(job, "Approved by the requester", "");
     for after in hooks.iter().filter_map(|h| h.approved) {
@@ -612,13 +647,16 @@ fn redirect(ctx: &Ctx, data: Value) -> Result<Value> {
     validate_job(ctx, &mut job)?;
     // Sending can fail, for instance when the room changed. The entire
     // transaction rolls back, leaving the original card available.
-    let send = Send {
-        thread: job.text("thread").into(),
-        prompt: p.text,
-        delegate: job.text("agent").into(),
-        ..Send::default()
+    let text = p.text.trim().to_string();
+    valid(!text.is_empty(), "Write a message first.")?;
+    // A plan card is answered with another plan, made from the request and what was added to it.
+    let prompt = if job.has("planFirst") || job.has("planTasks") {
+        format!("/plan-first {}\n{text}", job.text("prompt").trim_start_matches("/plan-first").trim())
+    } else {
+        text.clone()
     };
-    let text = send.prompt.trim().to_string();
+    let send =
+        Send { thread: job.text("thread").into(), prompt, delegate: job.text("agent").into(), ..Send::default() };
     let mut follow = submit(ctx, send, Submit::default())?;
     follow.set("revises", job.id.as_str());
     if job.has("pageTarget") {

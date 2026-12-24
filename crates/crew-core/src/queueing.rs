@@ -34,7 +34,7 @@ fn entries(db: &Connection, status: &str) -> Result<Vec<Row>> {
     let mut statement = db.prepare_cached(
         "SELECT j.id, j.owner, j.workspace, COALESCE(json_extract(j.data,'$.thread'),''), \
          COALESCE(json_extract(j.data,'$.room'),''), COALESCE(json_extract(j.data,'$.phase'),''), \
-         COALESCE(json_extract(j.data,'$.parentJob'),''), \
+         COALESCE(json_extract(j.data,'$.parentJob'),json_extract(j.data,'$.planJob'),''), \
          CASE WHEN json_extract(r.data,'$.location')='Local' AND json_extract(r.data,'$.shared') \
          THEN r.owner ELSE j.owner END, COALESCE(json_extract(w.options,'$.parallel'),3) \
          FROM entries j JOIN members m ON m.workspace=j.workspace AND m.address=j.owner \
@@ -80,8 +80,11 @@ impl Slots {
         // A parent keeps its room while waiting for its cards. The child work
         // and review turns consume the slots, not the idle coordinator.
         let holder = if row.parent.is_empty() { &row.id } else { &row.parent };
-        self.conversations.insert(row.place.clone(), holder.clone());
-        if row.phase == "coordinate" {
+        // A plan may wait days for a person, so only its tasks hold the room.
+        if row.phase != "team" {
+            self.conversations.insert(row.place.clone(), holder.clone());
+        }
+        if row.phase == "coordinate" || row.phase == "team" {
             self.coordinators.insert(row.id.clone());
         } else {
             *self.people.entry(row.host.clone()).or_default() += 1;

@@ -139,7 +139,7 @@ fn disputed(reviews: &[Entry]) -> HashSet<String> {
 }
 
 fn collections(ctx: &Ctx, job: &mut Entry, agent: &Entry, arg: &str) -> Result<Next> {
-    let extras = ["room", "delegatedBy", "schedule", "handoff", "todo"];
+    let extras = ["room", "delegatedBy", "planJob", "schedule", "handoff", "todo"];
     let own = SPECIALISTS.contains(&agent.text("template"))
         && agent.owner == ctx.actor
         && !extras.iter().any(|key| job.has(key));

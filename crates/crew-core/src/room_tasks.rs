@@ -172,6 +172,24 @@ fn update(ctx: &Ctx, p: Update) -> Result<Entry> {
     Ok(item)
 }
 
+/// A task a plan gives a person. It is followed up once a day until it is done.
+pub(crate) fn give(ctx: &Ctx, room: &str, assignee: &str, title: &str, text: &str) -> Result<Entry> {
+    let version = ctx.get(room, "room")?.version;
+    let task = json!({"id": room, "version": version, "assignee": assignee, "title": title, "text": text,
+        "cadence": "Daily"});
+    assign(ctx, parse(task)?)
+}
+
+/// Closes one open task, because what it belonged to stopped.
+pub(crate) fn close(ctx: &Ctx, id: &str) -> Result<()> {
+    if let Some(mut task) = ctx.load(id)?.filter(active) {
+        task.set("state", "cancelled");
+        record(&mut task, "Cancelled", "", "The plan stopped.", now());
+        ctx.save(&mut task)?;
+    }
+    Ok(())
+}
+
 /// Closes open tasks that involve people who are leaving the room. Call it while the departing
 /// member can still read the room.
 pub fn retire(ctx: &Ctx, room: &Entry, leaving: &HashSet<String>) -> Result<()> {

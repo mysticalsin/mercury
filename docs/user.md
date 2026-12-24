@@ -190,6 +190,35 @@ knows. Under Mercury mind, Connections, AI apps, press "Add a tool".
 
 The agent dock at the edge of the screen is on from the start. Turn it off under Settings, Agent dock.
 
+## Rooms: who does the work
+
+- **Say it once.** A message in a room that names nobody goes to the lead, which answers or passes it to the member
+  who fits best. The room says so in one line, such as "Mercury asked Nora". A name you write always wins. A request
+  goes through at most three agents after the lead, is passed on at most six times and never goes back to someone who
+  had it. With a model that cannot use tools the lead answers itself.
+- **Plans.** For a larger job the lead can put a plan on a card: up to eight tasks, who does each, what comes first
+  and how you can tell it is done. Edit the lines, then start it. Nothing runs before that. Tasks run side by side up
+  to the room's limit, a person's task is a room task that is followed up daily, a late one is mentioned once, and each
+  agent's result is checked against its own line. One report ends it: done, missing, failed. A plan goes on after a
+  restart, and Stop ends all of it. "Plan first" (`/plan-first`) does the same in your own chat, where a task for you
+  stays yours.
+- **Helpers.** An agent allowed to delegate can start up to four temporary helpers for parts that stand alone. Each
+  sees only its part, can read but change nothing, takes at most 20 steps and 10 minutes, and cannot start helpers.
+  Their steps show under the reply.
+- **Ways of working.** Besides Department, ask the lead for `/way content`, `/way client` or `/way money`. Each puts
+  its steps on a plan card, with your yes as a step where one is needed. A weekly money check can be added as a
+  schedule, switched off until you switch it on.
+- **Rules.** Say "From now on ..." and the owner can make it a rule of the room; others can propose it. "Rules and
+  history" shows who changed what and when, and the owner can restore an older text. The owner can add a weekly
+  review: it reads the week's refusals and feedback and proposes rules on one card. With nothing to read it does
+  nothing.
+  A new rule stops replies that are being written. Schedules stay on, and a plan goes on with the new rules.
+- **Holding an agent lower.** In Members and settings the owner can give an agent a stricter setting for this room.
+  A room never gives an agent more than its own setting.
+- **Outside agents.** In Members and settings the owner can invite an outside agent that is already connected under
+  Connections. A message that starts with @ and its name is shown on a card; it is sent only after your yes. It sees
+  nothing else from the room.
+
 ## Working with others
 
 - **Invitations** are open for seven days. Join, decline, or choose "Not now" to be asked again at the next start.

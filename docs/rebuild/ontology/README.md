@@ -124,7 +124,7 @@ Size of the fix: S is hours, M is days, L is weeks. "Places" counts cited places
 | F25 | A run on such a model is recorded as "Local model" | `crates/crew-core/src/model_run.rs:45` | [S1](outside-services.md#s1-a-model-is-a-string-not-a-thing-with-a-provider-a-name-and-a-place-where-it-runs) |
 | F26 | The usage list puts cloud runs under "Your local model" | `apps/desktop/src/shell/rail.js:238` | [S1](outside-services.md#s1-a-model-is-a-string-not-a-thing-with-a-provider-a-name-and-a-place-where-it-runs) |
 | F27 | A remote Ollama or LM Studio server is contacted by a check meant only for this computer | `crates/local-brain-server/src/llm.rs:54` | [S1](outside-services.md#s1-a-model-is-a-string-not-a-thing-with-a-provider-a-name-and-a-place-where-it-runs) |
-| F28 | Rooms leave approved tool calls out of the decision count and keep refused ones | `apps/desktop/src/shell/rooms.js:17` | [W3](agent-work.md#w3-an-approval-is-not-a-thing) |
+| F28 | Fixed: rooms count every recorded yes and no, the same way for both | `apps/desktop/src/shell/rooms.js` | [W3](agent-work.md#w3-an-approval-is-not-a-thing) |
 | F29 | "Synced from this Mac" also lists web links and online accounts | `apps/desktop/src/mercury/smart.ts:12` | [I6](interface.md#i6-display-labels-are-the-identity-of-kinds) |
 | F30 | After choosing another meeting, the link to the first one does nothing | `apps/desktop/src/mercury/views/MeetingsView.tsx:276` | [I7](interface.md#i7-what-is-open-is-not-one-thing) |
 | F31 | Locked notes lower the health score | `crates/workspace-core/src/graph.rs:446-464` | [N7](notes.md#n7-a-locked-note-is-a-normal-note-with-fake-fields) |
