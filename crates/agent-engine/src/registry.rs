@@ -343,6 +343,9 @@ impl Provider for Gated {
 /// Whether a provider of this kind may be used at this address.
 fn permitted(policy: &Policy, kind: Kind, endpoint: &str) -> Result<(), guard::policy::Refused> {
     let name = kind_name(kind);
+    if kind.program().is_some() {
+        guard::policy::never_on_a_server("A plan program")?;
+    }
     policy.provider(&name)?;
     let usual = match kind {
         Kind::Ollama | Kind::LmStudio => is_loopback(endpoint),
@@ -557,6 +560,9 @@ impl Registry {
         }
 
         let endpoint = if kind.program().is_some() {
+            if on {
+                permitted(&Policy::current(Some(&self.root)), kind, "").map_err(|why| why.message)?;
+            }
             String::new()
         } else {
             let endpoint = text(&input.endpoint, before.as_ref().map(|entry| &entry.endpoint), default_endpoint);

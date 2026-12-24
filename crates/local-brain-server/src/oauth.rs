@@ -676,6 +676,10 @@ fn seal_access(vault_root: &Path, provider: OAuthProvider, token: &str) -> Resul
 
 /// Launches the user's real OS browser to complete OAuth consent (never blocks).
 pub fn launch_system_browser(url: &str) -> bool {
+    // A server opens nothing on its own machine.
+    if guard::policy::on_server() {
+        return false;
+    }
     if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1") && !url.starts_with("http://localhost") {
         return false;
     }

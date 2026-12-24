@@ -9,6 +9,8 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
 /// Returns true when an IP address is private, link-local, metadata, multicast, or unspecified.
 pub fn is_blocked_ssrf_ip(ip: IpAddr, allow_loopback: bool) -> bool {
+    // On a server its own machine is inside the network, whatever the caller expects.
+    let allow_loopback = allow_loopback && !crate::policy::on_server();
     match ip {
         IpAddr::V4(v4) => is_blocked_ipv4(v4, allow_loopback),
         IpAddr::V6(v6) => {

@@ -56,9 +56,9 @@ async fn request(
     guard::net::validate_outbound_url_ssrf(url, origin.starts_with("http://"))
         .await
         .map_err(|_| Error::new(422, "This address points to a private network."))?;
-    let client = reqwest::Client::builder()
+    // Checked again when the name is looked up, so its answer cannot change to a private address.
+    let client = guard::net::client_builder()
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|_| unreadable())?;

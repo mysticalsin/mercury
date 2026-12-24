@@ -156,6 +156,7 @@ impl Drop for Group {
 /// Runs the reading program on one PNG. Started directly, with no shell and none of Mercury's
 /// settings or keys.
 async fn recognize(reader: &Path, png: Vec<u8>, patience: Duration) -> Result<String> {
+    guard::policy::never_on_a_server("Reading text with a program").map_err(|why| Error::new(403, why.message))?;
     let mut command = tokio::process::Command::new(reader);
     command
         .args(["stdin", "stdout", "-l", "eng", "--psm", "6"])
