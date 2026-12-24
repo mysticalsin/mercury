@@ -11,6 +11,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::agent_tools::{self, Locks};
 use crate::entry::clip;
 use crate::fields::{Edit, Id, Line, List, Raw, Text, Version, parse};
 use crate::jobs::{self, LOCAL, Send, Submit, finish, step, submit, validate_job};
@@ -57,6 +58,8 @@ pub(crate) struct Message {
     pub reply_to: String,
     /// The connection the card was written for. The person may choose another.
     pub account: String,
+    /// The connection `reply_to` was read from, when the writer named it. Only it knows that id.
+    pub reply_account: String,
 }
 
 fn message(
@@ -98,7 +101,8 @@ fn proposal(m: &Message) -> Result<Value> {
     if !m.bcc.is_empty() {
         spec["bcc"] = json!(m.bcc);
     }
-    for (key, value) in [("replyTo", &m.reply_to), ("account", &m.account)] {
+    let told = [("replyTo", &m.reply_to), ("account", &m.account), ("replyAccount", &m.reply_account)];
+    for (key, value) in told {
         if !value.is_empty() {
             spec[key] = value.as_str().into();
         }
@@ -120,6 +124,7 @@ fn held(spec: &Value) -> Message {
         text: word("text"),
         reply_to: word("replyTo"),
         account: word("account"),
+        reply_account: word("replyAccount"),
     }
 }
 
@@ -164,11 +169,53 @@ fn prepare(ctx: &Ctx, data: Value) -> Result<Value> {
     Ok(begin(ctx, &p.thread, &m, "")?.view())
 }
 
+/// A card whose words are hidden now is not copied, changed, brought back or sent.
+pub(crate) fn readable(ctx: &Ctx, job: &Entry) -> Result<()> {
+    match Locks::new(ctx.config).hidden(&job.data) {
+        Some(why) => Err(Error::new(422, why)),
+        None => Ok(()),
+    }
+}
+
+/// A card an agent wrote. Its subject is the agent's, so the request line, which a lock does not
+/// hide, never holds it.
+fn by_agent(job: &mut Entry) {
+    job.set("prompt", "Email").set("written", true);
+}
+
+/// What the words of `from` were read from goes with them to `to`, so that a lock hides both.
+fn inherit(from: &Entry, to: &mut Entry) {
+    if from.has("notes") {
+        agent_tools::note_read(to, from.strings("notes"));
+    }
+    if let Some(read) = from.get("evidence").as_object() {
+        let mut all = to.get("evidence").as_object().cloned().unwrap_or_default();
+        all.extend(read.clone());
+        to.set("evidence", all);
+    }
+    for site in from.strings("sitesRead") {
+        if !to.contains("sitesRead", &site) {
+            to.push("sitesRead", site);
+        }
+    }
+    for key in ["readPrivate", "readOutside", "vault"] {
+        if from.has(key) {
+            to.set(key, from.get(key).clone());
+        }
+    }
+}
+
 /// A new draft with the same addresses and words.
 fn retry(ctx: &Ctx, job: &Entry) -> Result<Entry> {
     mail_send::again(job)?;
+    readable(ctx, job)?;
     let item = if job.has("followupFor") { Some(check_followup(ctx, job)?) } else { None };
     let mut next = begin(ctx, job.text("thread"), &held(job.get("proposal")), &job.id)?;
+    inherit(job, &mut next);
+    if job.has("written") {
+        by_agent(&mut next);
+    }
+    ctx.save(&mut next)?;
     if job.has("invoiceRequest") {
         crate::invoices::carry(ctx, job, &mut next)?;
     } else if let Some(mut item) = item {
@@ -183,6 +230,7 @@ fn pending(ctx: &Ctx, id: &str, version: i64) -> Result<Entry> {
     let open = job.text("status") == "waiting" && job.text("wait") == "draft";
     valid(open, "This draft has already been closed.")?;
     mail_send::held(&job)?;
+    readable(ctx, &job)?;
     validate_job(ctx, &mut job)?;
     Ok(job)
 }
@@ -212,7 +260,7 @@ fn revised(p: Change, old: &Value) -> Result<Message> {
     let given = p.bcc.is_some();
     let m = message(p.to, p.cc, p.bcc.unwrap_or_else(|| List(vec![])), p.subject, p.text)?;
     let bcc = if given { m.bcc } else { kept.bcc };
-    Ok(Message { bcc, reply_to: kept.reply_to, account, ..m })
+    Ok(Message { bcc, reply_to: kept.reply_to, reply_account: kept.reply_account, account, ..m })
 }
 
 fn change(ctx: &Ctx, data: Value) -> Result<Value> {
@@ -239,6 +287,10 @@ fn replace(ctx: &Ctx, data: Value) -> Result<Value> {
 /// Closes `old` as replaced by `new`, which takes over what it was for.
 fn supersede(ctx: &Ctx, old: &mut Entry, new: &mut Entry) -> Result<()> {
     new.set("revises", old.id.as_str());
+    inherit(old, new);
+    if old.has("written") {
+        by_agent(new);
+    }
     if old.has("invoiceRequest") {
         crate::invoices::carry(ctx, old, new)?;
     } else if old.has("followupFor") {
@@ -270,6 +322,7 @@ fn restore(ctx: &Ctx, data: Value) -> Result<Value> {
         && job.text("decision") == "deferred"
         && jobs::proposed(&job) == "email";
     valid(aside, "Only a draft set aside can be restored.")?;
+    readable(ctx, &job)?;
     // Explicitly bring this draft back for a new review. Never reuse an earlier approval or let a
     // change to the agent bypass its current policy.
     let thread = ctx.own(job.text("thread"), "thread")?;
@@ -436,7 +489,7 @@ pub(crate) fn message_file(head: &str, fields: &Value, text: &str) -> Vec<u8> {
 
 const ABOUT: &str = "Put an email on a card for the person. They read it, may change it, and only they can send it, \
     so never say it was sent. Do not send mail through a connected app's own tools. To answer a mail, give its id as \
-    the app gave it in reply_to. To reply to all, list everybody in to and cc. To write a new version of a card that \
+    the app gave it in reply_to, and in account the mail app you read it in. To reply to all, list everybody in to and cc. To write a new version of a card that \
     waits, start from the words on it and give its id in replaces.";
 
 /// Only in the person's own chat with this agent.
@@ -492,8 +545,10 @@ fn written(input: &Value, old: Option<&Entry>, accounts: &[mail_send::Mailbox]) 
     let chosen = accounts.iter().find(|a| {
         !wanted.is_empty() && [&a.id, &a.app, &a.address].iter().any(|name| name.to_lowercase() == wanted)
     });
-    let account = or(chosen.map(|a| a.id.clone()).unwrap_or_default(), kept.account);
-    Ok(Message { reply_to, account, ..m })
+    let named = chosen.map(|a| a.id.clone()).unwrap_or_default();
+    let reply_account = if reply_to.is_empty() { String::new() } else { or(named.clone(), kept.reply_account) };
+    let account = or(named, kept.account);
+    Ok(Message { reply_to, reply_account, account, ..m })
 }
 
 async fn write(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
@@ -521,13 +576,8 @@ async fn write(ctx: ToolContext, input: Value) -> Result<ToolOutput> {
         }
         let m = written(&input, old.as_ref(), &mail_send::accounts(ctx))?;
         let mut new = begin(ctx, job.text("thread"), &m, "")?;
-        new.set("prompt", format!("Email · {}", m.subject)).set("written", true);
-        // What the run had read goes with its words, so that a locked note hides the card too.
-        for key in ["notes", "evidence", "sitesRead", "readPrivate", "readOutside", "vault"] {
-            if job.has(key) {
-                new.set(key, job.get(key).clone());
-            }
-        }
+        inherit(job, &mut new);
+        by_agent(&mut new);
         match &mut old {
             Some(old) => supersede(ctx, old, &mut new)?,
             None => ctx.save(&mut new)?,
@@ -563,6 +613,7 @@ pub(crate) fn on_cards(ctx: &Ctx, job: &mut Entry, agent: &Entry, room: Option<&
             ("waiting", "") => "waiting for the person, not sent",
             ("waiting", _) => "on its way",
             ("completed", "sent") => "sent",
+            ("cancelled", "unsure") => "closed, not certain whether it was sent",
             _ => continue,
         };
         if !ctx.visible(&card)? || !history::carry(ctx, job, &card, agent, room)? {

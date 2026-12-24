@@ -31,6 +31,7 @@ pub static MODULE: Module = Module {
         Action { name: "mail.send", run: send },
         Action { name: "mail.check", run: check },
         Action { name: "mail.sent", run: mark_sent },
+        Action { name: "mail.close", run: close },
     ],
     errand: Some(next),
     present: Some(|ctx, items| present(ctx, items)),
@@ -43,6 +44,9 @@ const ON_ITS_WAY: &str = "This mail is on its way. Wait for the answer.";
 const UNSURE: &str = "It is not certain whether this mail went. Look in Sent, then choose It was sent or Send again.";
 const NOT_FOUND: &str = "Mercury did not find it in Sent yet. It can take a moment to appear there.";
 const CANNOT_LOOK: &str = "This connection can only send, so Mercury cannot look in Sent.";
+const GONE_LOOK: &str = "The mail account is not available, so Mercury could not look in Sent.";
+const CLOSED: &str = "Closed by you.";
+const DRAFT_LOST: &str = "The answer was lost, so a draft may be there already. Look in your drafts before saving again.";
 
 /// One of the person's mail accounts and what it may be asked to do.
 #[derive(Clone, Debug, Serialize)]
@@ -117,6 +121,8 @@ pub(crate) fn held(job: &Entry) -> Result<()> {
 
 /// A new attempt of a card starts without its history, so one that may have left has none.
 pub(crate) fn again(job: &Entry) -> Result<()> {
+    let closed = state(job) == "unsure" && !jobs::is_active(job);
+    require(!closed, 409, "It is not certain whether this mail went. Look in Sent, then ask for a new one if it did not.")?;
     held(job)?;
     valid(state(job) != "sent", "This mail was sent.")
 }
@@ -132,20 +138,37 @@ pub(crate) fn ended(_: &Ctx, job: &mut Entry) -> Result<()> {
     Ok(())
 }
 
+/// What a card may claim. A draft sends nothing, so a lost answer there is only a draft that may
+/// not have been saved. After an earlier try that may have gone, a later failure settles nothing.
+fn honest(delivery: &mut Value) {
+    let why = delivery["why"].as_str().unwrap_or("").to_string();
+    if delivery["mode"] == "draft" && delivery["state"] == "unsure" {
+        delivery["state"] = "failed".into();
+        delivery["why"] = DRAFT_LOST.into();
+    } else if delivery["maybe"] == true && delivery["state"] == "failed" {
+        delivery["state"] = "unsure".into();
+        delivery["why"] = format!("This try did not go. {why} An earlier one may have.").into();
+    }
+}
+
 fn set(job: &mut Entry, state: &str, why: &str) {
     let mut delivery = job.get("delivery").clone();
     delivery["state"] = state.into();
     delivery["why"] = why.into();
+    honest(&mut delivery);
     job.set("delivery", delivery);
 }
 
 fn record(ctx: &Ctx, job: &Entry, kind: &str, decision: &str, outcome: &str) -> Result<()> {
     let delivery = job.get("delivery");
+    let part = |key: &str| delivery[key].as_str().unwrap_or("");
+    // The service and the account, so that two accounts of one service are told apart.
+    let named = format!("{} {}", part("app"), part("from")).trim_end().to_string();
     let act = Act {
         kind,
         agent: job.text("agentName"),
         model: job.text("model"),
-        destination: delivery["app"].as_str().unwrap_or(""),
+        destination: &named,
         arguments: Some(job.get("proposal")),
         decision,
         outcome,
@@ -176,9 +199,12 @@ fn send(ctx: &Ctx, data: Value) -> Result<Value> {
     require(open, 409, "This card has already been answered.")?;
     match state(&job) {
         "queued" | "sending" | "checking" => return Err(Error::new(409, ON_ITS_WAY)),
-        "unsure" => require(p.again, 409, UNSURE)?,
+        // Saving a draft would close the card as not sent, which nobody knows.
+        "unsure" => require(p.again && !p.draft, 409, UNSURE)?,
         _ => {}
     }
+    let maybe = state(&job) == "unsure";
+    crate::mail::readable(ctx, &job)?;
     validate_job(ctx, &mut job)?;
     let found = accounts(ctx).into_iter().find(|a| a.id == p.account);
     let account = found.ok_or_else(|| Error::new(422, "This mail account is not connected or not allowed now."))?;
@@ -193,7 +219,7 @@ fn send(ctx: &Ctx, data: Value) -> Result<Value> {
     job.set(
         "delivery",
         json!({"state": "queued", "mode": mode, "account": account.id, "app": account.app,
-            "from": account.address, "id": message, "at": crate::now()}),
+            "from": account.address, "id": message, "at": crate::now(), "maybe": maybe}),
     );
     record(ctx, &job, "send", "approved", "started")?;
     let line = if p.draft { "You asked to save it as a draft there" } else { "You pressed Send" };
@@ -220,8 +246,9 @@ fn unsure(ctx: &Ctx, data: Value) -> Result<Entry> {
 fn check(ctx: &Ctx, data: Value) -> Result<Value> {
     let mut job = unsure(ctx, data)?;
     let account = job.get("delivery")["account"].clone();
-    let may = accounts(ctx).into_iter().any(|a| account == a.id.as_str() && a.look);
-    valid(may, "Mercury cannot look in Sent with this connection.")?;
+    let found = accounts(ctx).into_iter().find(|a| account == a.id.as_str());
+    let found = found.ok_or_else(|| Error::new(422, GONE_LOOK))?;
+    valid(found.look, CANNOT_LOOK)?;
     record(ctx, &job, "web read", "approved", "started")?;
     set(&mut job, "checking", "");
     ctx.save(&mut job)?;
@@ -237,8 +264,18 @@ fn mark_sent(ctx: &Ctx, data: Value) -> Result<Value> {
         step(&mut job, "You marked it as sent", "Drafts");
         finish(ctx, &mut job, "completed", "Sent. You confirmed it.")?;
     } else {
+        job.set("result", "Sent. You confirmed it.");
         ctx.save(&mut job)?;
     }
+    Ok(job.view())
+}
+
+/// Puts the card away while nobody knows whether its mail went. It claims neither.
+fn close(ctx: &Ctx, data: Value) -> Result<Value> {
+    let mut job = unsure(ctx, data)?;
+    require(jobs::is_active(&job), 409, "This card is already closed.")?;
+    step(&mut job, "You closed it without knowing whether it was sent", "Drafts");
+    finish(ctx, &mut job, "cancelled", CLOSED)?;
     Ok(job.view())
 }
 
@@ -254,8 +291,14 @@ fn present(ctx: &Ctx, items: &mut [Value]) -> Result<()> {
         return Ok(());
     }
     let senders = json!(accounts(ctx));
+    // A connected account that may not be used now is not one to connect.
+    let barred = ctx.config.apps.get().filter(|_| ctx.actor == ctx.config.user);
+    let barred = barred.and_then(|hub| hub.mail_barred(&ctx.actor));
     for item in items.iter_mut().filter(|item| waits(item)) {
         item["senders"] = senders.clone();
+        if let Some(why) = &barred {
+            item["barred"] = why.as_str().into();
+        }
     }
     Ok(())
 }
@@ -275,17 +318,23 @@ fn next(store: &Arc<Store>, db: &Connection, now: i64, _: &mut Memory) -> Result
     let late = now - delivery["at"].as_i64().unwrap_or(0) > STALE;
     let (Some(hub), Some(account)) = (hub, account) else {
         // Nothing has left for a card that was only queued.
-        let (next, why) = if queued { ("failed", "The mail account is not available.") } else { ("unsure", CANNOT_LOOK) };
+        let (next, why) = if queued { ("failed", "The mail account is not available.") } else { ("unsure", GONE_LOOK) };
         set(&mut job, next, why);
         ctx.save(&mut job)?;
         return Ok(None);
     };
     if queued && (late || job.text("status") != "waiting") {
-        set(&mut job, "failed", "Mercury closed before it left.");
+        set(&mut job, "failed", "It waited too long to leave, so Mercury did not send it.");
         ctx.save(&mut job)?;
         return Ok(None);
     }
-    // Found in the middle of a sending, so Mercury stopped before the answer. It only looks.
+    // Found in the middle of a sending, so Mercury stopped before the answer. It only looks, and a
+    // draft cut off this way is not in Sent.
+    if !queued && delivery["mode"] == "draft" {
+        set(&mut job, "unsure", "");
+        ctx.save(&mut job)?;
+        return Ok(None);
+    }
     let looking = !queued;
     set(&mut job, if looking { "checking" } else { "sending" }, "");
     ctx.save(&mut job)?;
@@ -317,6 +366,8 @@ fn settle(ctx: &Ctx, id: &str, message: &str, result: Value) -> Result<()> {
     for key in ["state", "why", "link"] {
         delivery[key] = result[key].clone();
     }
+    honest(&mut delivery);
+    let next = delivery["state"].as_str().unwrap_or("unsure").to_string();
     job.set("delivery", delivery.clone());
     let (app, from) = (delivery["app"].as_str().unwrap_or(""), delivery["from"].as_str().unwrap_or(""));
     record(ctx, &job, "send", "approved", &next)?;
@@ -391,7 +442,7 @@ impl Letter {
 
     /// The mail being answered, when this account can find it. Its ids mean nothing to another one.
     fn answered(&self) -> Option<&str> {
-        let same = matches!(self.text("account"), "") || self.text("account") == self.account.id;
+        let same = matches!(self.text("replyAccount"), "") || self.text("replyAccount") == self.account.id;
         Some(self.text("replyTo")).filter(|id| !id.is_empty() && message_id(id) && same && self.account.look)
     }
 
@@ -400,10 +451,7 @@ impl Letter {
         match done {
             Ok(done) => done,
             Err(Fail::No(why)) => outcome("failed", &why),
-            Err(Fail::Lost) if self.draft => outcome(
-                "failed",
-                "The answer was lost, so a draft may be there already. Look in your drafts before saving again.",
-            ),
+            Err(Fail::Lost) if self.draft => outcome("failed", DRAFT_LOST),
             // Nothing is sent again. One look in Sent may settle it.
             Err(Fail::Lost) => {
                 let looked = self.look().await;

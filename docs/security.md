@@ -83,6 +83,9 @@ A mail an agent writes with `write_email` sends nothing by itself. It is sent on
 from their own Gmail or Outlook connection, with the recipients, subject and text shown there. No tool, schedule or
 agent can press it. An agent can still call a connected mail app's own tools, which ask with their own card.
 
+A card keeps the notes its words were read from, and so does a new version or a retry of it. While one is locked the
+card's words are hidden and it cannot be retried, restored or sent. Its request line never holds the subject.
+
 Before anything leaves, a row goes into the record with the service and the account, never the text. Each card
 carries one message id of its own. If the answer is lost, or Mercury restarts while sending, it looks for that id in
 Sent and never sends again by itself. The text of a mail is not written to a log.

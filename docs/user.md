@@ -56,8 +56,13 @@ a change. A newer version from the agent closes the older card as replaced.
 
 The card then says what happened. "Sent" comes with a link where the service gives one. "Not sent" says why and
 offers "Try again". "Not certain whether it was sent" means the answer was lost: press "Check again", or look in Sent
-yourself, then choose "It was sent" or "Send again". A card is never sent a second time by pressing twice or by
-restarting Mercury.
+yourself, then choose "It was sent" or "Send again". "Close without knowing" puts the card away and claims neither. A
+card is never sent a second time by pressing twice or by restarting Mercury.
+
+Locking a note also hides the cards written from it: they cannot be retried, restored or sent while it is locked.
+
+A reply stays in its thread when it goes from the account the mail was read in. From another account it goes as a new
+mail.
 
 ## Talking to Mercury
 

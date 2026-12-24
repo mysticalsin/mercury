@@ -7,7 +7,7 @@ const gmail = { id: "c1", app: "Gmail", address: "lea@example.com", send: true, 
 const outlook = { ...gmail, id: "c2", app: "Outlook", address: "lea@work.example.com" };
 const spec = { tool: "email", name: "Plan", to: ["ana@example.com"], cc: ["bo@example.com"], bcc: ["dee@example.com"], text: "Hello Ana,\nhere it is." };
 const card = (more: object = {}) =>
-  job({ status: "waiting", wait: "draft", written: true, prompt: "Email · Plan", question: "Plan", proposal: spec, senders: [gmail, outlook], ...more });
+  job({ status: "waiting", wait: "draft", written: true, prompt: "Email", question: "Plan", proposal: spec, senders: [gmail, outlook], ...more });
 const delivery = (state: string, more: object = {}) =>
   ({ delivery: { state, mode: "send", account: "c1", app: "Gmail", from: "lea@example.com", why: "", ...more } });
 
@@ -84,7 +84,7 @@ it("holds a mail that may have gone until the person says, with no shortcut that
   await put(delivery("unsure", { why: "The answer was lost on the way back." }));
   expect(shown()).toHaveTextContent("Not certain whether it was sent.");
   expect(shown()).toHaveTextContent("Look in Sent before you send it again.");
-  expect(names()).toEqual(["Copy", "Check again", "It was sent", "Send again"]);
+  expect(names()).toEqual(["Copy", "Check again", "It was sent", "Send again", "Close without knowing"]);
   fireEvent.keyDown(shown().querySelector(".request")!, { key: "Enter", metaKey: true });
   fireEvent.keyDown(shown().querySelector(".request")!, { key: "Escape" });
   expect(posted()).toEqual([]);
@@ -99,4 +99,25 @@ it("shows where it went, with the service's link", async () => {
   await put({ status: "completed", wait: "", result: "Sent from lea@example.com.", ...delivery("sent", { link: "https://mail.google.com/mail/#all/1" }) });
   expect(shown()).toHaveTextContent("Sent from lea@example.com.");
   expect(within(shown()).getByRole("link", { name: "Open in Gmail" })).toHaveAttribute("href", "https://mail.google.com/mail/#all/1");
+});
+
+it("keeps naming the account a mail may have gone from once that account is gone", async () => {
+  await put({ senders: [outlook], ...delivery("unsure", { why: "The answer was lost on the way back." }) });
+  expect(shown()).toHaveTextContent("Fromlea@example.com · Gmail");
+  expect(names()).toEqual(["Copy", "It was sent", "Send again from lea@work.example.com", "Close without knowing"]);
+  press("Close without knowing");
+  await waitFor(() => expect(posted()).toEqual([["mail.close", { id: "a".repeat(32), version: 1 }]]));
+});
+
+it("says why a connected account may not be used, and does not ask to connect one", async () => {
+  await put({ senders: [], barred: "On-device only is on. Gmail would receive this request outside your computer." });
+  expect(shown()).toHaveTextContent("On-device only is on. Gmail would receive this request");
+  expect(shown()).not.toHaveTextContent("connect Gmail or Outlook");
+});
+
+it("says once that a closed card's mail may have gone, and offers no retry", async () => {
+  await put({ status: "cancelled", wait: "", result: "Closed by you.", ...delivery("unsure") });
+  expect(shown().textContent!.match(/Not certain whether it was sent/g)).toHaveLength(1);
+  expect(within(shown()).queryByRole("button", { name: "Retry" })).toBeNull();
+  within(shown()).getByRole("button", { name: "It was sent" });
 });

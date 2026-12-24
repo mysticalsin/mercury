@@ -574,10 +574,24 @@ impl Hub {
         }
     }
 
-    /// The person's mail accounts that may be used now.
-    pub(crate) fn mail_accounts(&self, owner: &str) -> Vec<Connection> {
+    /// The person's connected mail accounts.
+    fn mail_connected(&self, owner: &str) -> impl Iterator<Item = Connection> {
         let mail = |c: &Connection| matches!(&c.place, Place::App { app, .. } if app == "Gmail" || app == "Outlook");
-        self.apps.list(owner).into_iter().filter(|c| mail(c) && self.allowed_here(c)).collect()
+        self.apps.list(owner).into_iter().filter(mail)
+    }
+
+    /// Those that may be used now.
+    pub(crate) fn mail_accounts(&self, owner: &str) -> Vec<Connection> {
+        self.mail_connected(owner).filter(|c| self.allowed_here(c)).collect()
+    }
+
+    /// Why none of the connected ones may be used, when that is so.
+    pub(crate) fn mail_barred(&self, owner: &str) -> Option<String> {
+        if !self.mail_accounts(owner).is_empty() {
+            return None;
+        }
+        let why = self.mail_connected(owner).find_map(|c| self.open_to(&c).err());
+        why.map(|why| why.message)
     }
 
     /// One request to a mail account, under the same rules as every call. See `mail_send`.

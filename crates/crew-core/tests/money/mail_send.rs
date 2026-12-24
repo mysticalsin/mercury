@@ -2,6 +2,7 @@
 //! Microsoft. Nothing real is contacted.
 
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use agent_engine::{Block, Stop, Turn, Usage};
@@ -15,9 +16,10 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE;
 use crew_core::apps::Hub;
-use crew_core::{Config, Entry};
+use crew_core::{Config, Entry, Store};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
+use workspace_core::{NoteEdit, WorkspaceVault};
 
 use crate::jobs_base::{Crew, FIXTURE, OWNER, Reply};
 use crate::{act, at, refused};
@@ -61,6 +63,9 @@ async fn serve(State(service): State<Shared>, method: Method, uri: Uri, body: By
         return ok(json!({"name": "lea@example.invalid"}));
     }
     let delivering = !get && (path.ends_with("/send") || path.ends_with("/sendMail"));
+    if way == Way::Silent && path.ends_with("/drafts") {
+        std::future::pending::<()>().await;
+    }
     if delivering {
         match way {
             Way::Silent => std::future::pending().await,
@@ -102,9 +107,21 @@ struct Post {
     service: Shared,
     gmail: String,
     outlook: String,
+    hub: Arc<Hub>,
     /// Keep the server and the connections alive.
-    _runtime: Runtime,
-    _root: tempfile::TempDir,
+    runtime: Runtime,
+    root: tempfile::TempDir,
+}
+
+/// Gmail and Outlook as apps at `base`, connected with a key.
+fn catalog(base: &str) -> Catalog {
+    let app = |name: &str| {
+        json!({"name": name, "category": "Email", "methods": [{"id": "key", "label": "key", "kind": "api", "url": base,
+            "auth": {"type": "key", "headers": {"X-Key": "{token}"}}, "docs": "https://example.com/docs",
+            "fields": [{"id": "token", "label": "key", "kind": "secret"}],
+            "probe": {"path": "/me", "account": "/name"}}]})
+    };
+    serde_json::from_value(json!({"apps": [app("Gmail"), app("Outlook")]})).unwrap()
 }
 
 fn post() -> Post {
@@ -117,15 +134,9 @@ fn post() -> Post {
         tokio::spawn(async move { axum::serve(tcp, router).await.unwrap() });
         base
     });
-    let app = |name: &str| {
-        json!({"name": name, "category": "Email", "methods": [{"id": "key", "label": "key", "kind": "api", "url": base,
-            "auth": {"type": "key", "headers": {"X-Key": "{token}"}}, "docs": "https://example.com/docs",
-            "fields": [{"id": "token", "label": "key", "kind": "secret"}],
-            "probe": {"path": "/me", "account": "/name"}}]})
-    };
     let root = tempfile::tempdir().unwrap();
     let mut settings = Settings::new(root.path(), || false);
-    settings.catalog = serde_json::from_value::<Catalog>(json!({"apps": [app("Gmail"), app("Outlook")]})).unwrap();
+    settings.catalog = catalog(&base);
     settings.limits = Limits::new(20, 200_000);
     let hub = Hub::open(settings).unwrap();
     let config = Config { user: OWNER.into(), ..Config::default() };
@@ -139,7 +150,7 @@ fn post() -> Post {
     };
     let (gmail, outlook) = (connect("Gmail"), connect("Outlook"));
     service.lock().unwrap().calls.clear();
-    Post { c, service, gmail, outlook, _runtime: runtime, _root: root }
+    Post { c, service, gmail, outlook, hub, runtime, root }
 }
 
 fn uses(input: Value) -> Reply {
@@ -218,6 +229,46 @@ impl Post {
     }
 }
 
+/// The same, with a notes vault that holds one note, and the note's id.
+fn post_with_note() -> (Post, WorkspaceVault, String) {
+    let mut p = post();
+    let vault = WorkspaceVault::open_or_init(p.c.dir.path().join("vault"), "Notes").unwrap();
+    let edit = NoteEdit { title: Some("Merger".into()), body: Some("QUOTE merger with Falcon.".into()), ..NoteEdit::default() };
+    vault.save_note(edit).unwrap();
+    let notebook = Arc::new(std::sync::RwLock::new(vault.clone()));
+    let config = Config { user: OWNER.into(), notebook: Some(notebook), ..Config::default() };
+    *config.models.write().unwrap() = vec!["Local tools".into(), FIXTURE.into()];
+    config.apps.set(p.hub.clone()).unwrap();
+    p.c.store = Store::open(p.c.store.path(), Arc::new(config)).unwrap();
+    p.c.restart();
+    p.c.change(&p.c.lead, json!({"model": FIXTURE}));
+    let note = vault.load_notes().remove(0).id;
+    (p, vault, note)
+}
+
+/// A card the agent wrote from the note.
+fn from_note(p: &Post, note: &str) -> Entry {
+    let read = Reply::Turn(Turn {
+        blocks: vec![Block::ToolUse { id: "call-note".into(), name: "read_note".into(), input: json!({"id": note}) }],
+        stop: Stop::ToolUse,
+        usage: Usage { input: 1, output: 1, cached: 0 },
+    });
+    p.c.script.replies.lock().unwrap().push_back(read);
+    p.write("Write to Ana from my note", json!({"to": ["ana@example.invalid"], "subject": "QUOTE Falcon", "text": "QUOTE"}))
+}
+
+/// What a card looks like on screen.
+fn shown(p: &Post, card: &Entry) -> String {
+    let snapshot = p.c.snapshot(&p.c.wid, OWNER);
+    let found = snapshot["entries"].as_array().unwrap().iter().find(|e| e["id"] == card.id.as_str()).unwrap();
+    found.to_string()
+}
+
+fn lock(p: &Post, vault: &WorkspaceVault, note: &str) {
+    vault.lock_note(note, "a long passphrase").unwrap();
+    crew_core::note_locks_changed(&p.c.store).unwrap();
+}
+
 fn state(card: &Entry) -> String {
     card.get("delivery")["state"].as_str().unwrap_or("").into()
 }
@@ -249,7 +300,7 @@ fn an_agents_mail_waits_on_a_card_and_goes_once_after_the_press() {
     let queued = p.press(&card, &p.gmail, json!({}));
     assert_eq!(state(&queued), "queued");
     // On record before anything leaves.
-    assert_eq!(p.record().last().unwrap(), &("send".into(), "Gmail".into(), "started".into()));
+    assert_eq!(p.record().last().unwrap(), &("send".into(), "Gmail lea@example.invalid".into(), "started".into()));
     assert!(p.calls().is_empty());
     // A second press, on the card as it was and as it is now.
     for seen in [&card, &queued] {
@@ -271,7 +322,7 @@ fn an_agents_mail_waits_on_a_card_and_goes_once_after_the_press() {
     assert!(sent.ends_with("Hello Ana,\r\nthe plan is attached to nothing.\r\n"), "{sent}");
     assert!(!sent.contains("X-Unsent"));
     refused(409, p.c.act("mail.send", at(&done, json!({"account": p.gmail}))));
-    assert_eq!(p.record().last().unwrap(), &("send".into(), "Gmail".into(), "sent".into()));
+    assert_eq!(p.record().last().unwrap(), &("send".into(), "Gmail lea@example.invalid".into(), "sent".into()));
     assert!(!format!("{:?}", p.record()).contains("Hello Ana"));
 }
 
@@ -372,6 +423,56 @@ fn a_restart_in_the_middle_of_sending_only_looks() {
 }
 
 #[test]
+fn a_draft_cut_off_by_a_restart_is_not_a_mail_that_may_have_gone() {
+    let mut p = post();
+    let card = p.write("Write to Ana", letter());
+    p.way(Way::Silent);
+    let queued = p.press(&card, &p.gmail, json!({"draft": true}));
+    let limit = Instant::now() + Duration::from_secs(10);
+    while p.calls().is_empty() {
+        p.c.tick();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(Instant::now() < limit);
+    }
+    p.c.restart();
+    let after = p.delivered(&queued);
+    assert_eq!((after.text("status"), state(&after).as_str()), ("waiting", "failed"), "{}", after.get("delivery"));
+    let why = after.get("delivery")["why"].as_str().unwrap();
+    assert!(why.contains("Look in your drafts"), "{why}");
+    assert_eq!(p.calls().len(), 1, "nothing is looked for in Sent or saved twice: {:?}", p.calls());
+}
+
+#[test]
+fn a_refused_second_try_never_says_the_first_did_not_go() {
+    let p = post();
+    let card = p.write("Write to Ana", letter());
+    p.way(Way::AllLost);
+    let unsure = p.delivered(&p.press(&card, &p.gmail, json!({})));
+    p.way(Way::Refuses);
+    let still = p.delivered(&p.press(&unsure, &p.gmail, json!({"again": true})));
+    assert_eq!((still.text("status"), state(&still).as_str()), ("waiting", "unsure"), "{}", still.get("delivery"));
+    let why = still.get("delivery")["why"].as_str().unwrap();
+    assert!(why.contains("Daily limit reached"), "{why}");
+    // It still asks before another try, and a draft would not settle it.
+    refused(409, p.c.act("mail.send", at(&still, json!({"account": p.gmail}))));
+    refused(409, p.c.act("mail.send", at(&still, json!({"account": p.gmail, "draft": true, "again": true}))));
+}
+
+#[test]
+fn a_reply_sent_from_the_other_account_goes_as_a_new_mail() {
+    let p = post();
+    let mut reply = letter();
+    reply["reply_to"] = "1f00".into();
+    reply["account"] = "gmail".into();
+    let card = p.write("Answer Ana", reply);
+    let edit = json!({"to": ["ana@example.invalid"], "subject": "Plan", "text": "Yes.", "account": p.outlook});
+    let moved = act(&p.c, "mail.edit", at(&card, edit));
+    let done = p.delivered(&p.press(&moved, &p.outlook, json!({})));
+    assert_eq!(state(&done), "sent", "{}", done.get("delivery"));
+    assert!(!p.calls().iter().any(|(_, path, _)| path.contains("1f00")), "{:?}", p.calls());
+}
+
+#[test]
 fn a_reply_stays_in_its_thread() {
     let p = post();
     let mut reply = letter();
@@ -431,4 +532,104 @@ fn a_saved_file_keeps_the_hidden_copy_and_contacts_nobody() {
     let file = String::from_utf8(crew_core::mail::encode(&item)).unwrap();
     assert!(file.contains("Bcc: dee@example.invalid") && file.contains("X-Unsent: 1"), "{file}");
     assert!(p.calls().is_empty());
+}
+
+#[test]
+fn a_locked_notes_words_do_not_come_back_with_retry_or_show_in_the_request_line() {
+    let (p, vault, note) = post_with_note();
+    let card = from_note(&p, &note);
+    assert_eq!(card.text("prompt"), "Email", "the subject stays out of lists and exports");
+    lock(&p, &vault, &note);
+    let ended = p.c.get(&card);
+    assert!(!shown(&p, &ended).contains("QUOTE"), "{}", shown(&p, &ended));
+    refused(422, p.c.act("job.retry", json!({"id": ended.id})));
+    assert_eq!(p.cards().len(), 1);
+}
+
+#[test]
+fn a_replacement_or_a_retry_is_hidden_by_the_same_lock() {
+    let (p, vault, note) = post_with_note();
+    let card = from_note(&p, &note);
+    let edit = json!({"to": ["ana@example.invalid"], "subject": "QUOTE Falcon", "text": "QUOTE from me"});
+    let replaced = act(&p.c, "mail.replace", at(&card, edit));
+    assert_eq!(replaced.text("prompt"), "Email");
+    p.c.respond(&replaced, "deny", json!({})).unwrap();
+    let again = act(&p.c, "job.retry", json!({"id": replaced.id}));
+    assert_eq!(again.text("prompt"), "Email");
+    lock(&p, &vault, &note);
+    for card in [&card, &replaced, &again] {
+        let card = p.c.get(card);
+        assert!(!shown(&p, &card).contains("QUOTE"), "{}", shown(&p, &card));
+    }
+}
+
+#[test]
+fn a_draft_set_aside_is_not_restored_or_sent_once_its_note_is_locked() {
+    let (p, vault, note) = post_with_note();
+    let card = from_note(&p, &note);
+    let aside = act(&p.c, "mail.defer", at(&card, json!({})));
+    lock(&p, &vault, &note);
+    let aside = p.c.get(&aside);
+    refused(422, p.c.act("mail.restore", at(&aside, json!({}))));
+}
+
+#[test]
+fn an_account_that_went_away_is_not_called_send_only() {
+    let mut p = post();
+    let card = p.write("Write to Ana", letter());
+    p.way(Way::Silent);
+    let queued = p.press(&card, &p.gmail, json!({}));
+    let limit = Instant::now() + Duration::from_secs(10);
+    while p.deliveries() == 0 {
+        p.c.tick();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(Instant::now() < limit);
+    }
+    p.c.restart();
+    p.runtime.block_on(p.hub.disconnect(OWNER, &p.gmail)).unwrap();
+    let after = p.delivered(&queued);
+    assert_eq!(state(&after), "unsure");
+    let why = after.get("delivery")["why"].as_str().unwrap();
+    assert!(why.contains("not available") && !why.contains("only send"), "{why}");
+    let refusal = p.c.act("mail.check", at(&after, json!({}))).unwrap_err().message;
+    assert!(refusal.contains("not available"), "{refusal}");
+}
+
+#[test]
+fn not_certain_can_be_closed_without_saying_it_went() {
+    let p = post();
+    let card = p.write("Write to Ana", letter());
+    p.way(Way::AllLost);
+    let unsure = p.delivered(&p.press(&card, &p.gmail, json!({})));
+    let closed = act(&p.c, "mail.close", at(&unsure, json!({})));
+    assert_eq!((closed.text("status"), state(&closed).as_str()), ("cancelled", "unsure"));
+    assert_eq!(closed.text("result"), "Closed by you.");
+    assert_eq!(p.record().iter().filter(|row| row.2 == "sent").count(), 0);
+    let why = p.c.act("job.retry", json!({"id": closed.id})).unwrap_err().message;
+    assert!(!why.contains("Send again"), "{why}");
+    let marked = act(&p.c, "mail.sent", at(&closed, json!({})));
+    assert_eq!((state(&marked).as_str(), marked.text("result")), ("sent", "Sent. You confirmed it."));
+    assert_eq!(p.deliveries(), 1);
+}
+
+#[test]
+fn the_card_says_why_a_connected_account_may_not_be_used() {
+    let p = post();
+    let card = p.write("Write to Ana", letter());
+    assert!(shown(&p, &card).contains("lea@example.invalid") && !shown(&p, &card).contains("barred"));
+    // The same connections, at an address that is not on this computer, with On-device only on.
+    let strict = Arc::new(AtomicBool::new(true));
+    let read = strict.clone();
+    let mut settings = Settings::new(p.root.path(), move || read.load(Ordering::SeqCst));
+    settings.catalog = catalog("https://mail.example.invalid");
+    let config = Config { user: OWNER.into(), ..Config::default() };
+    config.apps.set(Hub::open(settings).unwrap()).unwrap();
+    let mut c = p.c;
+    c.store = Store::open(c.store.path(), Arc::new(config)).unwrap();
+    c.restart();
+    let snapshot = c.snapshot(&c.wid, OWNER);
+    let shown = snapshot["entries"].as_array().unwrap().iter().find(|e| e["id"] == card.id.as_str()).unwrap();
+    assert_eq!(shown["senders"], json!([]));
+    let why = shown["barred"].as_str().unwrap_or("");
+    assert!(why.starts_with("On-device only is on."), "{shown}");
 }
