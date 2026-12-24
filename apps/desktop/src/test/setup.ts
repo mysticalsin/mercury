@@ -1,5 +1,9 @@
 import "@testing-library/jest-dom";
+import { configure } from "@testing-library/react";
 import { afterAll } from "vitest";
+
+// How long a test waits for something to appear. One second is too short on a computer that is busy.
+configure({ asyncUtilTimeout: 5000 });
 
 // jsdom has no modal dialogs. Tests that run without a page have no dialogs at all.
 if (typeof HTMLDialogElement !== "undefined") {

@@ -76,7 +76,8 @@ pub fn recent(ctx: &Ctx, thread: &str, before: &str, cutoff: Option<i64>) -> Res
 fn here(ctx: &Ctx, job: &Entry) -> Result<Vec<Entry>> {
     let mut found = ctx.select(
         "workspace=?1 AND kind='job' AND json_extract(data,'$.thread')=?2 \
-         AND json_extract(data,'$.parentJob') IS NULL AND rowid<(SELECT rowid FROM entries WHERE workspace=?1 AND id=?3) \
+         AND json_extract(data,'$.parentJob') IS NULL AND json_extract(data,'$.planJob') IS NULL \
+         AND rowid<(SELECT rowid FROM entries WHERE workspace=?1 AND id=?3) \
          AND (json_extract(data,'$.status') IN ('completed','failed') OR (json_extract(data,'$.status')='cancelled' \
          AND json_extract(data,'$.started')>0 AND instr(json_extract(data,'$.result'),?4)>0)) \
          ORDER BY rowid DESC LIMIT ?5",
