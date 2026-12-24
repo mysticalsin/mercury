@@ -900,3 +900,19 @@ fn what_was_forgotten_does_not_come_back_with_the_next_copy() {
     assert_eq!(s.copies("obsidian").len(), 2, "{:?}", s.copies("obsidian"));
     assert!(s.vault.places_of(&term).0.is_empty());
 }
+
+#[test]
+fn a_copy_that_was_left_unticked_keeps_its_lines() {
+    let s = setup();
+    let root = s.data.join("Log");
+    put(root.join("One.md"), "Claire Dubois signs.\nRent is due.");
+    s.sync("obsidian", &root);
+    let term = crate::Term::new("claire dubois").unwrap();
+    let copy = s.copy("obsidian", "One");
+    let mut mark = term.mark();
+    mark.kept = vec![copy.id.clone()];
+    s.vault.keep_mark(&mark).unwrap();
+    put(root.join("One.md"), "Claire Dubois signs again.\nRent is paid.");
+    s.sync("obsidian", &root);
+    assert_eq!(s.copy("obsidian", "One").body.trim(), "Claire Dubois signs again.\nRent is paid.");
+}

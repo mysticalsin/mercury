@@ -302,3 +302,154 @@ fn a_large_folder_is_read_outside_the_write_lock_a_step_at_a_time() {
     assert_eq!(seen.last(), Some(&90), "{seen:?}");
     assert_eq!(seen[0], 0, "{seen:?}");
 }
+
+fn keys_of(c: &Crew, who: &str, about: &str) -> (Vec<String>, Value) {
+    let found = c.act_as(who, "forget.find", json!({"about": about})).unwrap();
+    (places(&found), found)
+}
+
+#[test]
+fn forgetting_leaves_the_lines_of_other_people_and_only_hides_them() {
+    use jobs_base::OTHER;
+    let (c, _vault) = with_notes();
+    c.join();
+    let add = |who: &str, scope: &str, title: &str, text: &str| {
+        c.act_as(who, "brain.add", json!({"scope": scope, "area": crew_core::catalog::AREAS[0], "title": title, "text": text})).unwrap()
+    };
+    add(OWNER, "private", "Mine", "Acme Ltd charges 500 euros.");
+    add(OWNER, "workspace", "Ours", "Acme Ltd signs on 3 April 2026.");
+    add(OTHER, "private", "Theirs", "Acme Ltd owes 70 euros.");
+    c.act("records.list", json!({})).unwrap();
+    let listed = c.act_as(OTHER, "records.list", json!({})).unwrap().to_string();
+    assert!(listed.contains("signs on 3 April"), "{listed}");
+    let (keys, _) = keys_of(&c, OTHER, "Acme");
+    c.act_as(OTHER, "forget.remove", json!({"about": "Acme", "keys": keys})).unwrap();
+    let after = c.act_as(OTHER, "records.list", json!({})).unwrap().to_string();
+    assert!(!after.contains("Acme"), "{after}");
+    let theirs = page(&c, "Acme Ltd", "").to_string();
+    assert!(theirs.contains("charges 500 euros") && theirs.contains("signs on 3 April"), "{theirs}");
+    assert_eq!(count(&c, "SELECT count(*) FROM forgotten_marks WHERE owner=''"), 0);
+}
+
+#[test]
+fn forgetting_a_name_leaves_who_is_in_a_room_and_says_so() {
+    use jobs_base::OTHER;
+    let (c, _vault) = with_notes();
+    c.join();
+    let (_, agent) = c.hire("Ada", json!({}));
+    let (room, _) = c.room(&[&agent]);
+    c.change(&room, json!({"members": [OTHER], "goal": "Plan the week.\nTell member@example.invalid first."}));
+    let (keys, found) = keys_of(&c, OWNER, OTHER);
+    assert!(found["cannot"].to_string().contains("Change these yourself"), "{found}");
+    c.act("forget.remove", json!({"about": OTHER, "keys": keys})).unwrap();
+    let room = c.get(&room);
+    assert_eq!(room.strings("members"), [OTHER]);
+    assert_eq!(room.text("goal"), "Plan the week.");
+}
+
+#[test]
+fn forgetting_reaches_what_a_person_wrote_around_a_meeting() {
+    let (c, vault) = with_notes();
+    let meeting = vault
+        .create_meeting(workspace_core::CreateMeetingInput {
+            title: "Weekly".into(),
+            transcript: "We talked about rent and the office for a while.".into(),
+            attendees: vec![],
+            department: None,
+            duration_minutes: None,
+            date: None,
+            recording: None,
+        })
+        .unwrap();
+    let path = vault.root().join(&meeting.path);
+    let raw = std::fs::read_to_string(&path).unwrap();
+    let raw = raw.replace("## Summary", "Claire Dubois is leaving.\n\n## Summary");
+    let raw = raw.replace("## Transcript", "## Aside\n- Ask Claire Dubois.\n- Book the room.\n\n## Transcript");
+    std::fs::write(&path, raw).unwrap();
+    let (keys, _) = keys_of(&c, OWNER, "Claire Dubois");
+    let done = c.act("forget.remove", json!({"about": "Claire Dubois", "keys": keys})).unwrap();
+    assert_eq!(done["failed"], json!([]));
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(!raw.contains("Claire"), "{raw}");
+    assert!(raw.contains("Book the room."), "{raw}");
+}
+
+#[test]
+fn forgetting_reaches_lines_a_source_no_longer_holds() {
+    let (c, vault) = with_notes();
+    let note = write(&vault, "Price", "Claire Dubois agreed 500 euros with Acme Ltd.");
+    list(&c);
+    rewrite(&vault, &note, "Acme Ltd called.");
+    list(&c);
+    assert!(everything_stored(&c).contains("Claire"));
+    let (keys, _) = keys_of(&c, OWNER, "Claire Dubois");
+    assert!(keys.contains(&"records:".to_string()), "{keys:?}");
+    c.act("forget.remove", json!({"about": "Claire Dubois", "keys": keys})).unwrap();
+    let stored = everything_stored(&c);
+    assert!(!stored.contains("Claire"), "{stored}");
+}
+
+#[test]
+fn what_was_left_unticked_is_not_changed_later() {
+    let (c, vault) = with_notes();
+    let first = write(&vault, "First", "Claire Dubois is the CFO of Acme.");
+    let second = write(&vault, "Second", "Claire Dubois signs for Globex Ltd.");
+    imported(&c, "Weekly", "Claire Dubois signs.\nRent is due.");
+    list(&c);
+    c.act("forget.remove", json!({"about": "Claire Dubois", "keys": [format!("vault:note:{first}")]})).unwrap();
+    // The note that stayed is read again, and its line is still there.
+    rewrite(&vault, &second, "Claire Dubois signs for Globex Ltd.\nA new line.");
+    assert!(list(&c).to_string().contains("Claire"));
+    // The source of the item that stayed is brought in again.
+    let paid = "Claire Dubois signs.\nRent is paid.";
+    c.sql("UPDATE entries SET data=json_set(data,'$.original',?) WHERE kind='source'", [paid]);
+    // Any change by Mercury runs what is run before a change is saved.
+    imported(&c, "Other", "Nothing about anybody.");
+    let stored = everything_stored(&c);
+    // Stored as JSON, where the line break is written out.
+    assert!(stored.contains("Claire Dubois signs.\\nRent is paid."), "{stored}");
+}
+
+#[test]
+fn what_a_person_writes_after_forgetting_is_theirs() {
+    let (c, _vault) = with_notes();
+    let item = imported(&c, "Weekly", "Acme Ltd signs.\nRent is due.");
+    let (keys, _) = keys_of(&c, OWNER, "Acme");
+    c.act("forget.remove", json!({"about": "Acme", "keys": keys})).unwrap();
+    let kept = c.load(&item);
+    assert_eq!(kept.text("text"), "Rent is due.");
+    c.act("brain.edit", json!({"id": item, "version": kept.version, "area": kept.text("area"), "title": "Weekly",
+        "text": "Rent is due.\nAcme Ltd is back."}))
+        .unwrap();
+    assert_eq!(c.load(&item).text("text"), "Rent is due.\nAcme Ltd is back.");
+    // Approving it changes no words, so none are taken out.
+    let version = c.load(&item).version;
+    c.act("brain.review", json!({"id": item, "version": version, "decision": "approved"})).unwrap();
+    assert_eq!(c.load(&item).text("text"), "Rent is due.\nAcme Ltd is back.");
+}
+
+#[test]
+fn a_name_over_two_lines_takes_out_those_lines_only() {
+    let (c, vault) = with_notes();
+    let note = write(&vault, "Long", "The first line.\nWe spoke with Claire\nDubois about rent.\nThe last line.");
+    let (keys, _) = keys_of(&c, OWNER, "Claire Dubois");
+    c.act("forget.remove", json!({"about": "Claire Dubois", "keys": keys})).unwrap();
+    assert_eq!(vault.note(&note).unwrap().body.trim(), "The first line.\nThe last line.");
+}
+
+#[test]
+fn a_replaced_line_without_a_record_is_listed_and_can_be_put_back() {
+    let (c, vault) = with_notes();
+    write(&vault, "First", "the monthly rent costs 40 euros.");
+    write(&vault, "Second", "the monthly rent costs 55 euros.");
+    let found = list(&c);
+    let pair = &found["disagreements"][0];
+    assert!(pair["a"]["record"].is_null(), "{pair}");
+    c.act("claims.choose", json!({"a": pair["a"]["id"], "b": pair["b"]["id"], "choice": "a"})).unwrap();
+    let after = list(&c);
+    assert_eq!(texts(&after["replaced"]), [pair["b"]["text"].as_str().unwrap()]);
+    c.act("claims.restore", json!({"id": after["replaced"][0]["id"]})).unwrap();
+    let back = list(&c);
+    assert_eq!(len(&back["replaced"]), 0);
+    assert_eq!(len(&back["disagreements"]), 1);
+}

@@ -871,6 +871,11 @@ fn save(vault: &WorkspaceVault, app: &str, reference: &str, text: Text, copy: Op
     let title = text.title.split_whitespace().collect::<Vec<_>>().join(" ");
     // What the person asked to forget does not come back with a copy.
     let forgotten = vault.forgotten();
+    // A copy the person left as it is stays whole.
+    let forgotten = match copy {
+        Some(note) => forgotten.for_ref(&note.id),
+        None => forgotten,
+    };
     if forgotten.found_in(&title) {
         return Ok(Change::None);
     }

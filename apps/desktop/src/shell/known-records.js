@@ -55,6 +55,9 @@ function line(item,extra=''){
 const section=(title,items,empty)=>`<section class="brain-slot"><div class="line"><h3>${title}</h3><small>${items.length}</small></div>
   ${items.length?`<ul class="first-facts">${items.map(item=>line(item)).join('')}</ul>`:`<p class="upkeep-empty">${empty}</p>`}</section>`
 
+const replaced=items=>items?.length?`<section class="brain-slot"><h3>Replaced</h3><ul class="first-facts">${items.map(item=>
+  line(item,button('Put it back','claims-restore',item.id,'quiet',`aria-label="Put it back: ${h(item.text)}"`))).join('')}</ul></section>`:''
+
 function canRead(){
   const mercury=lead(), model=mercury&&(mainThread(mercury.id)?.model||mercury.model)
   return Boolean(model&&model!=='Local tools')
@@ -76,7 +79,8 @@ function overview(list){
     ${records}
     ${section('Decisions',list.decisions,'No decision is written down yet.')}
     ${section('Promises',list.promises,'No promise is written down yet.')}
-    ${section('Dates',list.dates,'No date is written down yet.')}`
+    ${section('Dates',list.dates,'No date is written down yet.')}
+    ${replaced(list.replaced)}`
 }
 function record(page){
   return `<div class="line"><h2>${h(page.name)}</h2><small>${kinds[page.kind]}</small></div>
@@ -85,7 +89,7 @@ function record(page){
       ${page.on?button('Back to today','records-today','','quiet'):''}${forgetButton(page.name)}</div>
     ${page.on?`<p><strong>As known on ${h(date(Date.parse(page.on+'T12:00:00')))}</strong></p>`:''}
     <ul class="first-facts">${page.claims.map(item=>line(item)).join('')}</ul>
-    ${page.replaced?.length?`<section class="brain-slot"><h3>Replaced</h3><ul class="first-facts">${page.replaced.map(item=>line(item)).join('')}</ul></section>`:''}`
+    ${replaced(page.replaced)}`
 }
 export function records(){
   const here=held&&held.wid===s.ws.id&&held.sub===s.sub?held:null
@@ -125,6 +129,7 @@ on('claims-join',key=>{
   const [a,b,same]=key.split('|')
   return redo('claims.join',{a,b,same:!!same})
 })
+on('claims-restore',id=>redo('claims.restore',{id}))
 const setDay=value=>{
   day={sub:s.sub,on:value}
   draw()

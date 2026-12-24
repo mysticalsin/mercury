@@ -130,7 +130,11 @@ pub(crate) fn knowledge(entry: &Entry) -> Doc {
 pub(crate) fn files(vault: &WorkspaceVault, person: &str) -> Vec<Doc> {
     let forgotten = Arc::new(vault.forgotten());
     let vault = vault.for_assistants();
-    let doc = |store, id, version, title, text, date| Doc {
+    let doc = |store, id: String, version, title, text, date| Doc {
+        forgotten: match forgotten.0.iter().any(|mark| mark.kept.contains(&id)) {
+            true => Arc::new(forgotten.for_ref(&id)),
+            false => forgotten.clone(),
+        },
         store,
         id,
         workspace: String::new(),
@@ -143,7 +147,6 @@ pub(crate) fn files(vault: &WorkspaceVault, person: &str) -> Vec<Doc> {
         about: None,
         slot: None,
         meeting: None,
-        forgotten: forgotten.clone(),
     };
     let notes = vault.load_notes().into_iter();
     let mut out: Vec<Doc> = notes
@@ -321,7 +324,7 @@ pub(crate) fn insert(db: &Connection, doc: &Doc, reader: &str, claim: &Found, sa
 }
 
 /// Records nothing is said about any more are removed with their names.
-fn orphans(db: &Connection) -> Result<()> {
+pub(crate) fn orphans(db: &Connection) -> Result<()> {
     db.execute("DELETE FROM records WHERE id NOT IN (SELECT record FROM claims WHERE record IS NOT NULL)", [])?;
     Ok(())
 }
@@ -401,9 +404,9 @@ fn due_knowledge(db: &Connection, limit: usize) -> Result<Vec<Doc>> {
         )?;
         let (owner, scope, data, updated, version) = row;
         let data = serde_json::from_str(&data)?;
-        let holder = if scope == "private" { owner.clone() } else { String::new() };
-        let forgotten = Arc::new(forgetting::marks(db, &workspace, &holder)?);
+        let forgotten = forgetting::marks(db, &workspace, &owner)?.for_ref(&id);
         let entry = Entry { id, workspace, kind: "knowledge".into(), owner, scope, data, created: 0, updated, version };
+        let forgotten = Arc::new(forgotten.for_ref(entry.text("source")));
         out.push(Doc { forgotten, ..knowledge(&entry) });
     }
     Ok(out)
@@ -678,6 +681,8 @@ fn visible_at(ctx: &Ctx, until: Option<i64>) -> Result<Vec<Claim>> {
         None => format!("{now} ORDER BY c.stated_on DESC,c.start"),
     };
     let until = until.unwrap_or(i64::MAX);
+    // What the reader forgot is not shown to them in lines that stay because they are other people's.
+    let forgotten = forgetting::marks(ctx.db, &ctx.wid, &ctx.actor)?.for_ref("records");
     let mut statement = ctx.db.prepare_cached(&sql)?;
     let mut rows = statement.query(params![ctx.wid, ctx.actor, until])?;
     let mut out = Vec::new();
@@ -696,7 +701,7 @@ fn visible_at(ctx: &Ctx, until: Option<i64>) -> Result<Vec<Claim>> {
         };
         // A past line has no version of its own: it is shown while its source may still be read.
         let Some((_, title)) = standing.filter(|(now, _)| *now == version || version.is_empty()) else { continue };
-        let record = match r.get::<_, Option<String>>(16)? {
+        let record: Option<About> = match r.get::<_, Option<String>>(16)? {
             Some(id) => {
                 let key: String = r.get(19)?;
                 Some((id, r.get(17)?, r.get(18)?, resolve(&joins, &key)))
@@ -704,6 +709,12 @@ fn visible_at(ctx: &Ctx, until: Option<i64>) -> Result<Vec<Claim>> {
             None => None,
         };
         let text: String = r.get(2)?;
+        if !forgotten.is_empty() && r.get::<_, String>(15)? != ctx.actor {
+            let theirs = forgotten.for_ref(&source);
+            if theirs.found_in(&text) || record.as_ref().is_some_and(|about| theirs.found_in(&about.2)) {
+                continue;
+            }
+        }
         out.push(Claim {
             line: staying::line_key(&store, &source, &text),
             confirmed_on: r.get(20)?,
@@ -885,8 +896,20 @@ fn list(ctx: &Ctx) -> Result<Value> {
         .iter()
         .map(|r| json!({"id": r.id, "kind": r.kind, "name": r.name, "claims": r.claims.len()}))
         .collect();
-    Ok(json!({"records": listed, "decisions": of(&["decision"]), "promises": of(&["promise"]), "dates": dates,
+    let replaced = replaced(ctx, &claims, None);
+    Ok(json!({"replaced": replaced, "records": listed, "decisions": of(&["decision"]), "promises": of(&["promise"]), "dates": dates,
         "waiting": waiting, "concluded": concluded, "offers": offers, "disagreements": disagreements, "twice": twice}))
+}
+
+/// The lines the reader chose against: all of them, or those of one record. A line shows once.
+fn replaced(ctx: &Ctx, claims: &[Claim], under: Option<&str>) -> Vec<Value> {
+    let mut seen = HashSet::new();
+    claims
+        .iter()
+        .filter(|c| c.state == "replaced" && under.is_none_or(|key| c.record.as_ref().is_some_and(|r| r.3 == key)))
+        .filter(|c| seen.insert((&c.source, c.start)))
+        .map(|c| view(ctx, c))
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -933,13 +956,7 @@ fn page(ctx: &Ctx, p: Open) -> Result<Value> {
         .filter(|c| seen.insert((&c.source, c.start, &c.kind, &c.value, &c.says)))
         .map(|c| view(ctx, c))
         .collect();
-    let mut seen = HashSet::new();
-    let replaced: Vec<Value> = claims
-        .iter()
-        .filter(|c| c.state == "replaced" && c.record.as_ref().is_some_and(|r| r.3 == key_of))
-        .filter(|c| seen.insert((&c.source, c.start)))
-        .map(|c| view(ctx, c))
-        .collect();
+    let replaced = replaced(ctx, &claims, Some(&key_of));
     Ok(json!({"id": found.id, "kind": found.kind, "name": found.name, "claims": lines, "joined": also,
         "replaced": replaced, "on": p.on.to_string()}))
 }

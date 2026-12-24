@@ -31,6 +31,7 @@ const list = {
   records: [], decisions: [], promises: [], dates: [], waiting: [], concluded: [], offers: [],
   disagreements: [{ a: line({}), b: line({ id: "c2", text: "Falcon costs 55 euros", title: "Second", source: "n2" }) }],
   twice: [{ a: line({ id: "c3" }), b: line({ id: "c4", title: "Third", source: "n3" }) }],
+  replaced: [line({ id: "c5", text: "The rent costs 9 euros" })],
 };
 const found = {
   about: "Claire",
@@ -108,4 +109,10 @@ it("lists every place first and removes only what is ticked, after a second yes"
   expect(last("forget.remove")).toBeUndefined();
   fireEvent.submit(q("#dialog form"));
   await waitFor(() => expect(last("forget.remove")).toEqual({ about: "Claire", keys: ["entry:k1"] }));
+});
+
+it("shows what was replaced on the overview and takes the choice back", async () => {
+  expect(q(".records").textContent).toContain("The rent costs 9 euros");
+  press("Put it back", ".records");
+  await waitFor(() => expect(last("claims.restore")).toEqual({ id: "c5" }));
 });

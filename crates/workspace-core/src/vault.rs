@@ -1086,7 +1086,7 @@ impl WorkspaceVault {
 
     // ---- Meetings ----
 
-    fn put_meeting(&self, meeting: &MeetingRecord) -> Result<MeetingRecord> {
+    pub(crate) fn put_meeting(&self, meeting: &MeetingRecord) -> Result<MeetingRecord> {
         self.put(&meeting.path, &meetings::render_meeting_markdown(meeting))?;
         self.meeting(&meeting.id)
     }

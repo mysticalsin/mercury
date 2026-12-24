@@ -50,6 +50,7 @@ pub static MODULE: Module = Module {
     actions: &[
         Action { name: "claims.choose", run: |c, v| choose(c, parse(v)?) },
         Action { name: "claims.join", run: |c, v| join(c, parse(v)?) },
+        Action { name: "claims.restore", run: |c, v| restore(c, parse(v)?) },
         Action { name: "still.answer", run: |c, v| answer(c, parse(v)?) },
     ],
     tick: Some(tick),
@@ -248,6 +249,25 @@ fn choose(ctx: &Ctx, p: Choose) -> Result<Value> {
     }
     settle(ctx, &a.line)?;
     settle(ctx, &b.line)?;
+    Ok(Value::Null)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Restore {
+    id: Id,
+}
+
+/// Takes back a "No", or the choice against a line.
+fn restore(ctx: &Ctx, p: Restore) -> Result<Value> {
+    let claims = records::visible(ctx)?;
+    let line = claims.iter().find(|c| c.id == *p.id && c.state == "replaced").map(|c| &c.line);
+    let line = line.ok_or_else(|| crate::Error::new(409, "This line has changed. Look again."))?;
+    ctx.db.execute(
+        "DELETE FROM claim_verdicts WHERE workspace=? AND person=? AND line=? AND verdict='replaced'",
+        params![ctx.wid, ctx.actor, line],
+    )?;
+    ctx.touch()?;
     Ok(Value::Null)
 }
 

@@ -11,6 +11,7 @@ use workspace_core::{Mark, Marks, Term};
 
 use crate::entry::clip;
 use crate::fields::{Line, List, Text, parse};
+use crate::jobs::ACTIVE;
 use crate::{Action, Ctx, Entry, Module, Result, brain, brain_keeping, records, require, valid};
 
 /// What stands where an automatic source would have said nothing else.
@@ -22,15 +23,18 @@ pub static MODULE: Module = Module {
     name: "forgetting",
     migrations: &[(
         "forgetting",
-        // `owner` is empty for what holds for the whole workspace.
+        // `owner` is empty for what holds for the whole workspace. Only words that changed are looked at again.
         "CREATE TABLE forgotten_marks (workspace TEXT NOT NULL REFERENCES workspaces ON DELETE CASCADE, \
          owner TEXT NOT NULL, mark TEXT NOT NULL); \
-         CREATE TABLE forget_kept (id TEXT PRIMARY KEY); \
          CREATE TABLE forget_queue (id TEXT PRIMARY KEY); \
          CREATE TRIGGER forget_made AFTER INSERT ON entries WHEN new.kind IN ('knowledge','source') \
          AND EXISTS (SELECT 1 FROM forgotten_marks WHERE workspace=new.workspace) \
          BEGIN INSERT OR IGNORE INTO forget_queue VALUES(new.id); END; \
          CREATE TRIGGER forget_changed AFTER UPDATE ON entries WHEN new.kind IN ('knowledge','source') \
+         AND (json_extract(new.data,'$.title') IS NOT json_extract(old.data,'$.title') \
+         OR json_extract(new.data,'$.text') IS NOT json_extract(old.data,'$.text') \
+         OR json_extract(new.data,'$.original') IS NOT json_extract(old.data,'$.original') \
+         OR json_extract(new.data,'$.description') IS NOT json_extract(old.data,'$.description')) \
          AND EXISTS (SELECT 1 FROM forgotten_marks WHERE workspace=new.workspace) \
          BEGIN INSERT OR IGNORE INTO forget_queue VALUES(new.id); END;",
     )],
@@ -54,20 +58,25 @@ fn field<'a>(data: &'a Map<String, Value>, key: &str) -> &'a str {
     data.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
+/// What the person just wrote in an item themselves is left as they wrote it.
+pub(crate) fn by_hand(ctx: &Ctx, id: &str) -> Result<()> {
+    ctx.db.prepare_cached("DELETE FROM forget_queue WHERE id=?")?.execute([id])?;
+    Ok(())
+}
+
 /// What a source brings in again loses the lines that name something forgotten, before the write is
 /// saved. What a person types themselves is theirs to say.
 fn sweep(db: &Connection) -> Result<()> {
     let queued = db
         .prepare_cached(
-            "SELECT e.id,e.workspace,e.kind,e.owner,e.scope,e.data FROM forget_queue q JOIN entries e ON e.id=q.id \
-             WHERE q.id NOT IN (SELECT id FROM forget_kept)",
+            "SELECT e.id,e.workspace,e.kind,e.owner,e.data FROM forget_queue q JOIN entries e ON e.id=q.id",
         )?
         .query_map([], |r| {
             let part = |at| r.get::<_, String>(at);
-            Ok((part(0)?, part(1)?, part(2)?, part(3)?, part(4)?, part(5)?))
+            Ok((part(0)?, part(1)?, part(2)?, part(3)?, part(4)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (id, workspace, kind, owner, scope, data) in queued {
+    for (id, workspace, kind, owner, data) in queued {
         let mut data: Map<String, Value> = serde_json::from_str(&data)?;
         let typed = match kind.as_str() {
             "source" => field(&data, "type") == "Memory" && field(&data, "job").is_empty(),
@@ -84,7 +93,7 @@ fn sweep(db: &Connection) -> Result<()> {
         if typed {
             continue;
         }
-        let marks = marks(db, &workspace, if scope == "private" { &owner } else { "" })?;
+        let marks = marks(db, &workspace, &owner)?.for_ref(&id).for_ref(field(&data, "source"));
         let mut changed = false;
         for key in ["title", "text", "description", "original"] {
             let was = field(&data, key);
@@ -116,14 +125,30 @@ fn holds(value: &Value, term: &Term) -> bool {
     }
 }
 
-/// Takes the term out of every text of a value. A list loses the items that hold it.
+/// The fields of an item that are words a person reads. Only these are rewritten: who is in a room,
+/// an address, what a card will do and every rule stay, and the person is told to change them.
+fn free(item: &Entry) -> &'static [&'static str] {
+    match item.kind.as_str() {
+        "knowledge" | "source" => &["title", "text", "description", "original"],
+        "job" if !ACTIVE.contains(&item.text("status")) => &["prompt", "answer", "result", "output", "steps"],
+        "thread" => &["title", "name"],
+        "todo" => &["title", "text"],
+        "roomTask" => &["title", "text", "result"],
+        "boardCard" => &["title", "done", "reason", "why", "note"],
+        "roomPost" => &["text"],
+        "room" => &["goal"],
+        _ => &[],
+    }
+}
+
+/// Takes the term out of every text of a value.
 fn scrub(value: &mut Value, term: &Term) {
     match value {
         Value::String(text) if term.found_in(text) => {
             let left = term.strip(text);
             *text = if left.trim().is_empty() { TAKEN.into() } else { left };
         }
-        Value::Array(all) => all.retain(|v| !holds(v, term)),
+        Value::Array(all) => all.iter_mut().for_each(|v| scrub(v, term)),
         Value::Object(all) => all.values_mut().for_each(|v| scrub(v, term)),
         _ => {}
     }
@@ -131,6 +156,17 @@ fn scrub(value: &mut Value, term: &Term) {
 
 fn in_data(data: &Map<String, Value>, term: &Term) -> bool {
     data.values().any(|v| holds(v, term))
+}
+
+/// Whether the term stands where ticking takes it out, and whether it stands where it does not. A
+/// file is deleted as a whole.
+fn stands(item: &Entry, term: &Term) -> (bool, bool) {
+    if item.kind == "artifact" {
+        return (in_data(&item.data, term), false);
+    }
+    let fields = free(item);
+    let holding = |inside: bool| item.data.iter().any(|(key, v)| fields.contains(&key.as_str()) == inside && holds(v, term));
+    (holding(true), holding(false))
 }
 
 fn may_remove(ctx: &Ctx, item: &Entry) -> bool {
@@ -147,16 +183,54 @@ fn entry_kind(item: &Entry) -> &'static str {
     }
 }
 
+/// What a person calls this kind of item.
+fn entry_kind_of(item: &Entry) -> &str {
+    match item.kind.as_str() {
+        "knowledge" | "source" => "Brain",
+        "job" | "thread" => "chat",
+        "roomTask" | "todo" => "task",
+        "boardCard" => "board card",
+        other => other,
+    }
+}
+
 fn heading(item: &Entry) -> String {
     let named = ["title", "name", "prompt", "text", "goal", "field"].into_iter().map(|key| item.text(key)).find(|v| !v.is_empty());
     clip(named.unwrap_or(&item.kind).lines().next().unwrap_or(""), 90)
 }
 
-/// What the records say under a name or in a line that holds the term.
-fn said_in_records(ctx: &Ctx, term: &Term) -> Result<Vec<String>> {
-    let claims = records::visible(ctx)?;
-    let holds = claims.iter().filter(|c| term.found_in(&c.text) || c.record.as_ref().is_some_and(|r| term.found_in(&r.2)));
-    Ok(holds.map(|c| c.id.clone()).collect())
+/// The lines of Records that hold the term: those this person may delete, and how many of other
+/// people they can see, which are only hidden from them.
+struct Lines {
+    claims: Vec<i64>,
+    past: Vec<i64>,
+    theirs: usize,
+}
+
+fn lines_of(ctx: &Ctx, term: &Term) -> Result<Lines> {
+    // The person's own, and for a manager what comes from the workspace's shared knowledge.
+    let held = |table: &str, name: &str, from: &str| -> Result<Vec<(i64, String)>> {
+        let sql = format!(
+            "SELECT c.rowid,c.text,ifnull({name},''),ifnull({id},'') FROM {table} c {from} WHERE c.owner=?2 AND c.workspace IN \
+             (?1,'') OR ?3 AND c.workspace=?1 AND c.store='knowledge' AND c.source IN (SELECT id FROM entries WHERE scope='workspace')",
+            id = if table == "claims" { "c.id" } else { "''" }
+        );
+        let mut statement = ctx.db.prepare(&sql)?;
+        let rows = statement.query_map(params![ctx.wid, ctx.actor, ctx.admin], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+        })?;
+        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows.into_iter().filter(|r| term.found_in(&r.1) || term.found_in(&r.2)).map(|r| (r.0, r.3)).collect())
+    };
+    let claims = held("claims", "r.name", "LEFT JOIN records r ON r.id=c.record")?;
+    let past = held("claim_past", "c.name", "")?;
+    let mine: HashSet<&str> = claims.iter().map(|c| c.1.as_str()).collect();
+    let theirs = records::visible(ctx)?
+        .iter()
+        .filter(|c| c.owner != ctx.actor && !mine.contains(c.id.as_str()))
+        .filter(|c| term.found_in(&c.text) || c.record.as_ref().is_some_and(|r| term.found_in(&r.2)))
+        .count();
+    Ok(Lines { claims: claims.iter().map(|c| c.0).collect(), past: past.iter().map(|p| p.0).collect(), theirs })
 }
 
 struct Found {
@@ -164,6 +238,8 @@ struct Found {
     /// Entries that hold it and that this person may not change.
     others: usize,
     locked: usize,
+    /// Items that also name it where Mercury writes nothing.
+    by_hand: Vec<String>,
 }
 
 fn place(key: String, kind: &str, title: &str, detail: &str) -> Value {
@@ -172,7 +248,7 @@ fn place(key: String, kind: &str, title: &str, detail: &str) -> Value {
 
 fn search(ctx: &Ctx, term: &Term) -> Result<Found> {
     records::fresh(ctx)?;
-    let mut found = Found { places: Vec::new(), others: 0, locked: 0 };
+    let mut found = Found { places: Vec::new(), others: 0, locked: 0, by_hand: Vec::new() };
     if let Some(vault) = ctx.config.notes_of(&ctx.actor).filter(|vault| vault.present().is_ok()) {
         let (places, locked) = vault.places_of(term);
         found.locked = locked;
@@ -188,19 +264,28 @@ fn search(ctx: &Ctx, term: &Term) -> Result<Found> {
     }
     let mut earlier = ctx.db.prepare_cached("SELECT data FROM revisions WHERE entry=?")?;
     for item in ctx.everything()? {
-        let now = in_data(&item.data, term);
+        // A source goes with the knowledge made from it.
+        if item.kind == "source" && ctx.all("knowledge")?.iter().any(|k| k.text("source") == item.id) {
+            continue;
+        }
+        let (now, elsewhere) = stands(&item, term);
         let before = !now
             && earlier
                 .query_map([&item.id], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?
                 .iter()
                 .any(|data| serde_json::from_str::<Value>(data).is_ok_and(|v| holds(&v, term)));
-        // A source goes with the knowledge made from it.
-        if !(now || before) || item.kind == "source" && ctx.all("knowledge")?.iter().any(|k| k.text("source") == item.id) {
+        if !(now || before || elsewhere) {
             continue;
         }
         if !may_remove(ctx, &item) {
             found.others += 1;
+            continue;
+        }
+        if elsewhere && !(item.kind == "knowledge" && term.found_in(item.text("title"))) {
+            found.by_hand.push(format!("{} ({})", heading(&item), entry_kind_of(&item)));
+        }
+        if !(now || before) {
             continue;
         }
         let kind = if before { "versions" } else { entry_kind(&item) };
@@ -233,10 +318,15 @@ fn search(ctx: &Ctx, term: &Term) -> Result<Found> {
             found.places.push(place(format!("deleted:{id}"), "trash", &title, "Can no longer be brought back."));
         }
     }
-    let lines = said_in_records(ctx, term)?.len();
-    if lines > 0 {
-        let title = format!("{lines} {} in Records", if lines == 1 { "line" } else { "lines" });
-        found.places.push(place("records:".into(), "record", &title, "Records leave these out from now on."));
+    let lines = lines_of(ctx, term)?;
+    let count = lines.claims.len() + lines.past.len() + lines.theirs;
+    if count > 0 {
+        let title = format!("{count} {} in Records", if count == 1 { "line" } else { "lines" });
+        let detail = match lines.theirs {
+            0 => "Records leave these out from now on.",
+            _ => "Your lines are deleted. Lines from other people's items stay theirs and are hidden from you.",
+        };
+        found.places.push(place("records:".into(), "record", &title, detail));
     }
     Ok(found)
 }
@@ -250,6 +340,17 @@ fn cannot_reach(found: &Found) -> Vec<String> {
     }
     if found.others > 0 {
         out.push(format!("Items of other people that name it, which only they or a manager can change: {}.", found.others));
+    }
+    if !found.by_hand.is_empty() {
+        let more = found.by_hand.len().saturating_sub(10);
+        let mut names = found.by_hand.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+        if more > 0 {
+            names.push_str(&format!(" and {more} more"));
+        }
+        out.push(format!(
+            "It also stands where Mercury does not write, such as who is in a room or what a waiting card will do. \
+             Change these yourself: {names}."
+        ));
     }
     out.extend(
         [
@@ -295,27 +396,25 @@ fn remove(ctx: &Ctx, p: Remove) -> Result<Value> {
     let listed: Vec<&str> = found.places.iter().filter_map(|p| p["key"].as_str()).collect();
     require(ticked.iter().all(|key| listed.contains(key)), 409, "These places have changed. Look again.")?;
     valid(!ticked.is_empty(), "Tick what should be forgotten.")?;
-    // What was left unticked stays as it is, also when its source writes it again.
-    for key in listed.iter().filter(|key| !ticked.contains(**key)) {
-        if let Some(("entry" | "earlier", id)) = key.split_once(':') {
-            ctx.db.execute("INSERT OR IGNORE INTO forget_kept VALUES(?)", [id])?;
-        }
-    }
     let vault = ctx.config.notes_of(&ctx.actor);
-    let mark = term.mark();
+    let mut mark = term.mark();
+    // What was left unticked stays as it is, also when its source writes it again.
+    mark.kept = left(ctx, &listed, &ticked)?;
     // Said first, so that nothing that is removed comes back while the rest is still being done.
     if let Some(vault) = &vault {
         vault.keep_mark(&mark).map_err(|why| crate::Error::new(500, why.to_string()))?;
     }
-    let wide = ticked.iter().any(|key| {
-        let id = key.strip_prefix("entry:");
-        id.is_some_and(|id| ctx.load(id).ok().flatten().is_some_and(|item| item.scope == "workspace"))
-    });
+    // Only a manager forgets something for everybody.
+    let wide = ctx.admin
+        && ticked.iter().any(|key| {
+            let id = key.strip_prefix("entry:");
+            id.is_some_and(|id| ctx.load(id).ok().flatten().is_some_and(|item| item.scope == "workspace"))
+        });
     for owner in std::iter::once(ctx.actor.as_str()).chain(wide.then_some("")) {
         ctx.db.execute("INSERT INTO forgotten_marks VALUES(?,?,?)", params![ctx.wid, owner, mark.line()])?;
     }
-    // Claims are gathered before their sources change.
-    let claims = said_in_records(ctx, &term)?;
+    // Lines are gathered before their sources change.
+    let lines = lines_of(ctx, &term)?;
     let (mut done, mut failed) = (0, Vec::new());
     for listed in &found.places {
         let key = listed["key"].as_str().unwrap_or("");
@@ -333,7 +432,7 @@ fn remove(ctx: &Ctx, p: Remove) -> Result<Value> {
                 ctx.db.execute("DELETE FROM deleted_knowledge WHERE id=? AND workspace=?", [id, &ctx.wid])?;
                 Ok(())
             }
-            Some(("records", _)) => forget_records(ctx, &claims, &term),
+            Some(("records", _)) => forget_records(ctx, &lines),
             _ => Ok(()),
         };
         match result {
@@ -344,6 +443,35 @@ fn remove(ctx: &Ctx, p: Remove) -> Result<Value> {
     }
     ctx.touch()?;
     Ok(json!({"done": done, "failed": failed, "cannot": cannot_reach(&found)}))
+}
+
+/// The ids the new mark leaves alone: those of the places that were listed and not ticked, with the
+/// source of an item, unless something ticked is made from the same source.
+fn left(ctx: &Ctx, listed: &[&str], ticked: &HashSet<&str>) -> Result<Vec<String>> {
+    let refs = |key: &str| -> Result<Vec<String>> {
+        let Some((kind, id)) = key.split_once(':') else { return Ok(Vec::new()) };
+        Ok(match (kind, id.split_once(':')) {
+            ("records", _) => vec!["records".into()],
+            ("vault", Some((_, id))) => vec![id.split('/').next().unwrap_or(id).to_string()],
+            ("entry" | "earlier", _) => {
+                let source = ctx.load(id)?.map(|item| item.text("source").to_string()).filter(|s| !s.is_empty());
+                std::iter::once(id.to_string()).chain(source).collect()
+            }
+            _ => vec![id.to_string()],
+        })
+    };
+    let (mut kept, mut changed) = (Vec::new(), HashSet::new());
+    for key in listed {
+        if !ticked.contains(key) {
+            kept.extend(refs(key)?);
+        } else if ["vault:note:", "vault:meeting:", "entry:"].iter().any(|kind| key.starts_with(kind)) {
+            changed.extend(refs(key)?);
+        }
+    }
+    kept.retain(|id| !changed.contains(id));
+    kept.sort_unstable();
+    kept.dedup();
+    Ok(kept)
 }
 
 fn drop_revisions(ctx: &Ctx, id: &str, term: &Term) -> Result<()> {
@@ -361,7 +489,8 @@ fn drop_revisions(ctx: &Ctx, id: &str, term: &Term) -> Result<()> {
 }
 
 fn scrubbed(ctx: &Ctx, mut item: Entry, term: &Term) -> Result<()> {
-    item.data.values_mut().for_each(|value| scrub(value, term));
+    let fields = free(&item);
+    item.data.iter_mut().filter(|(key, _)| fields.contains(&key.as_str())).for_each(|(_, value)| scrub(value, term));
     ctx.save(&mut item)?;
     drop_revisions(ctx, &item.id, term)
 }
@@ -370,8 +499,7 @@ fn forget_entry(ctx: &Ctx, id: &str, term: &Term) -> Result<()> {
     // It may be gone already, with something ticked before it.
     let Some(item) = ctx.load(id)? else { return Ok(()) };
     require(may_remove(ctx, &item), 403, "Only its owner can change it.")?;
-    ctx.db.execute("DELETE FROM forget_kept WHERE id=?", [id])?;
-    valid(!matches!(item.text("status"), "running" | "queued"), "A run is still working on it.")?;
+    valid(!ACTIVE.contains(&item.text("status")) || item.kind != "job", "A run is still working on it.")?;
     match item.kind.as_str() {
         "artifact" => {
             ctx.db.execute("DELETE FROM binaries WHERE entry=?", [id])?;
@@ -402,30 +530,14 @@ fn forget_entry(ctx: &Ctx, id: &str, term: &Term) -> Result<()> {
     }
 }
 
-fn forget_records(ctx: &Ctx, claims: &[String], term: &Term) -> Result<()> {
+fn forget_records(ctx: &Ctx, lines: &Lines) -> Result<()> {
     ctx.db.execute_batch("PRAGMA secure_delete=ON")?;
-    for id in claims {
-        ctx.db.execute("DELETE FROM claims WHERE id=?", [id])?;
+    for row in &lines.claims {
+        ctx.db.execute("DELETE FROM claims WHERE rowid=?", [row])?;
     }
-    let past = ctx
-        .db
-        .prepare_cached("SELECT rowid,text,ifnull(name,'') FROM claim_past WHERE workspace=?1 OR owner=?2")?
-        .query_map([&ctx.wid, &ctx.actor], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (row, text, name) in past {
-        if term.found_in(&text) || term.found_in(&name) {
-            ctx.db.execute("DELETE FROM claim_past WHERE rowid=?", [row])?;
-        }
+    for row in &lines.past {
+        ctx.db.execute("DELETE FROM claim_past WHERE rowid=?", [row])?;
     }
-    let names = ctx
-        .db
-        .prepare_cached("SELECT id,name FROM records WHERE workspace=?1 OR workspace='' AND owner=?2")?
-        .query_map([&ctx.wid, &ctx.actor], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (id, name) in names {
-        if term.found_in(&name) {
-            ctx.db.execute("DELETE FROM records WHERE id=?", [id])?;
-        }
-    }
-    Ok(())
+    // A name nothing is said under any more goes too.
+    records::orphans(ctx.db)
 }

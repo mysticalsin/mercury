@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use crate::format::{FormatError, atomic_write};
 use crate::meetings::{ActionEdit, MeetingEdit};
+use crate::transcript;
 use crate::search::fold;
 use crate::vault::{NoteEdit, TaskEdit, WorkspaceVault};
 
@@ -39,23 +40,41 @@ impl Term {
     pub fn mark(&self) -> Mark {
         let salt = uuid::Uuid::new_v4().simple().to_string();
         let hash = hashed(&salt, &self.0.join(" "));
-        Mark { salt, words: self.0.len(), hash }
+        Mark { salt, words: self.0.len(), hash, kept: Vec::new() }
     }
 
     /// The text without the lines that hold the term.
     pub fn strip(&self, text: &str) -> String {
-        strip(text, |part| self.found_in(part))
+        strip(text, &[self.0.len()], |run| run == self.0)
     }
 }
 
-fn strip(text: &str, holds: impl Fn(&str) -> bool) -> String {
-    if !holds(text) {
-        return text.to_string();
+/// Takes out every line that a run of words which `holds` stands on, also a run that goes from one
+/// line into the next. The other lines stay as they are.
+fn strip(text: &str, lengths: &[usize], holds: impl Fn(&[String]) -> bool) -> String {
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    loop {
+        let (mut all, mut at) = (Vec::new(), Vec::new());
+        for (n, line) in lines.iter().enumerate() {
+            for word in words(line) {
+                all.push(word);
+                at.push(n);
+            }
+        }
+        let mut gone = vec![false; lines.len()];
+        for &length in lengths {
+            for (first, run) in all.windows(length).enumerate() {
+                if holds(run) {
+                    gone[at[first]..=at[first + length - 1]].fill(true);
+                }
+            }
+        }
+        if !gone.contains(&true) {
+            return lines.join("\n");
+        }
+        let mut gone = gone.into_iter();
+        lines.retain(|_| gone.next() != Some(true));
     }
-    let kept: Vec<&str> = text.split('\n').filter(|line| !holds(line)).collect();
-    let out = kept.join("\n");
-    // A name broken over two lines: nothing of such a text stays.
-    if holds(&out) { String::new() } else { out }
 }
 
 fn hashed(salt: &str, phrase: &str) -> String {
@@ -69,17 +88,29 @@ pub struct Mark {
     salt: String,
     words: usize,
     hash: String,
+    /// What the person left unticked: the ids of items and copies this mark never touches.
+    pub kept: Vec<String>,
 }
 
 impl Mark {
     pub fn line(&self) -> String {
-        format!("{} {} {}", self.salt, self.words, self.hash)
+        let mut line = format!("{} {} {}", self.salt, self.words, self.hash);
+        for id in &self.kept {
+            line.push(' ');
+            line.push_str(id);
+        }
+        line
     }
 
     pub fn parse(line: &str) -> Option<Self> {
         let mut parts = line.split_whitespace();
         let (salt, count, hash) = (parts.next()?, parts.next()?.parse().ok()?, parts.next()?);
-        (count > 0).then(|| Self { salt: salt.into(), words: count, hash: hash.into() })
+        let kept = parts.map(String::from).collect();
+        (count > 0).then(|| Self { salt: salt.into(), words: count, hash: hash.into(), kept })
+    }
+
+    fn is(&self, run: &[String]) -> bool {
+        run.len() == self.words && hashed(&self.salt, &run.join(" ")) == self.hash
     }
 }
 
@@ -91,16 +122,27 @@ impl Marks {
         self.0.is_empty()
     }
 
+    /// The marks that hold for one item: not those under which the person left it as it is.
+    pub fn for_ref(&self, id: &str) -> Self {
+        Self(self.0.iter().filter(|mark| !mark.kept.iter().any(|kept| kept == id)).cloned().collect())
+    }
+
     pub fn found_in(&self, text: &str) -> bool {
         if self.is_empty() {
             return false;
         }
         let words = words(text);
-        self.0.iter().any(|mark| words.windows(mark.words).any(|run| hashed(&mark.salt, &run.join(" ")) == mark.hash))
+        self.0.iter().any(|mark| words.windows(mark.words).any(|run| mark.is(run)))
     }
 
     pub fn strip(&self, text: &str) -> String {
-        strip(text, |part| self.found_in(part))
+        if !self.found_in(text) {
+            return text.to_string();
+        }
+        let mut lengths: Vec<usize> = self.0.iter().map(|mark| mark.words).collect();
+        lengths.sort_unstable();
+        lengths.dedup();
+        strip(text, &lengths, |run| self.0.iter().any(|mark| mark.is(run)))
     }
 }
 
@@ -286,6 +328,35 @@ impl WorkspaceVault {
             version: Some(meeting.version.clone()),
             ..Default::default()
         })?;
+        self.forget_around_meeting(id, term)
+    }
+
+    /// What no edit of a meeting reaches: the words above the first section, sections of other names,
+    /// and what is kept beside the note. Then it is read again, so that nothing is called forgotten
+    /// that is still there.
+    fn forget_around_meeting(&self, id: &str, term: &Term) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut meeting = self.meeting(id)?;
+        meeting.intro = term.strip(&meeting.intro);
+        meeting.other = term.strip(&meeting.other);
+        meeting.sections.retain(|title| !term.found_in(title));
+        let saved = self.put_meeting(&meeting)?;
+        let mut beside = String::new();
+        if let (Some(mut spoken), Some(rel)) = (self.spoken(id), transcript::file_of(id)) {
+            spoken.meta.draft = spoken.meta.draft.filter(|d| !serde_json::to_string(d).is_ok_and(|d| term.found_in(&d)));
+            spoken.meta.speakers.retain(|_, name| !term.found_in(name));
+            for line in &mut spoken.lines {
+                line.text = term.strip(&line.text);
+            }
+            spoken.lines.retain(|line| !line.text.trim().is_empty());
+            beside = spoken.render();
+            atomic_write(&self.inside(&rel)?, beside.as_bytes())?;
+        }
+        let parts = [saved.search_text(), saved.attendees.join("\n"), saved.sections.join("\n"), beside];
+        if parts.iter().any(|part| term.found_in(part)) {
+            let why = "It still stands in this meeting, in a place Mercury cannot rewrite. Open it and take it out.";
+            return Err(FormatError::Validation(why.into()));
+        }
         Ok(())
     }
 }
