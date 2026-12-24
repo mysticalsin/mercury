@@ -196,6 +196,8 @@ pub const RULES: &[Rule] = &[
     done("/api/notes/{id}/link-mention"),
     done("/api/notes/{id}/pin"),
     done("/api/notes/{id}/folder"),
+    shown("/api/changes"),
+    shown("/api/matching-notes"),
     done("/api/notes/{id}/lock"),
     done("/api/notes/{id}/unlock"),
     done("/api/notes/{id}/checklist/toggle"),

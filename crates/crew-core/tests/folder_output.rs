@@ -227,7 +227,12 @@ fn a_restart_during_the_write_is_never_replayed() {
     assert!(done.has("unconfirmed") && done.text("result").starts_with("The app stopped"));
     let retry = f.act("job.retry", json!({"id": done.id}));
     assert_eq!(status(retry), 422);
-    assert!(f.entries() <= 1);
+    // A real restart ends the writer. Here it goes on, and for a moment its file has two names.
+    let once = (0..200).any(|_| f.entries() <= 1 || {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        false
+    });
+    assert!(once);
 }
 
 #[test]
