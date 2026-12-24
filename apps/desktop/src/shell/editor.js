@@ -153,14 +153,20 @@ on('agent-details',id=>{
     ${[['Instructions',a.instructions],['Rules',a.rules],
       ['Stops and asks before',(a.stops||[]).filter(stop=>stop.on).map(stop=>stop.text).join('\n')],
       ['Apps',(a.apps||[]).map(use=>use.name+' · '+(levels.find(([key])=>key===use.access)?.[1]||use.access)).join('\n')],
-      ['Reads first',(a.references||[]).map(id=>get(id)?.name||'A removed or private page').join('\n')],['Tools',a.tools.map(t=>t==='Computer'?'Change files on this Mac':t==='Mac'?'Use other apps on this Mac':t).join(', ')],['Model',a.model],['Reports to',a.reports],['Owner',a.owner],['Sharing',a.scope==='workspace'?'Workspace':a.sharedTeam?'Team: '+teamName(a):'Just me']].filter(([,v])=>v).map(([label,v])=>`<div><small>${label}</small><p class="prewrap"${label==='Apps'?' data-agent-apps':''}>${h(v)}</p></div>`).join('')}
-    ${mine(a)?'<div class="stack" data-agent-connections></div>':''}
+      ['Reads first',(a.references||[]).map(id=>get(id)?.name||'A removed or private page').join('\n')],['Tools',a.tools.map(t=>t==='Computer'?'Change files on this Mac':t==='Mac'?'Use other apps on this Mac':t).join(', ')],['Model',a.model],['Reports to',a.seat?'':a.reports],['Sits under',a.seat],['Owner',a.owner],['Sharing',a.scope==='workspace'?'Workspace':a.sharedTeam?'Team: '+teamName(a):'Just me']].filter(([,v])=>v).map(([label,v])=>`<div><small>${label}</small><p class="prewrap"${label==='Apps'?' data-agent-apps':''}>${h(v)}</p></div>`).join('')}
+    ${a.seat&&(mine(a)||a.seat===s.ws.actor)?button('Take the seat away','agent-unseat',a.id,'btn'):''}
+    ${mine(a)||a.seat===s.ws.actor?'<div class="stack" data-agent-connections></div>':''}
     ${mine(a)&&!a.lead?button('Share a copy','agent-share',a.id,'btn'):''}
     ${imported?button('Import summary','import-summary',imported.id,'btn'):''}
     ${mine(a)?button('History','history',a.id,'btn'):''}
     ${!a.lead&&mine(a)?button(a.archived?'Restore':'Archive…','archive',a.id,'quiet'):''}`,{form:false,cls:'side-sheet',width:480})
-  if(mine(a))agentConnections(box?.querySelector('[data-agent-connections]'),a,box?.querySelector('[data-agent-apps]'),
+  if(mine(a)||a.seat===s.ws.actor)agentConnections(box?.querySelector('[data-agent-connections]'),a,box?.querySelector('[data-agent-apps]'),
     access=>levels.find(([key])=>key===access)?.[1]||access)
+})
+on('agent-unseat',async id=>{
+  await action('agent.seat',{...rev(get(id)),person:''})
+  toast('The seat was taken away.')
+  $('#dialog').close()
 })
 on('archive',id=>{
   const a=get(id)

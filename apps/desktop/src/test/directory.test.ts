@@ -35,6 +35,15 @@ const directory = {
         fields: [{ id: "client_id", label: "Client ID", kind: "text", optional: false }],
       })],
     },
+    {
+      name: "Zeta Mail",
+      category: "Email",
+      methods: [method({
+        id: "desk", signIn: "mac_only", redirect: null, get: null,
+        needs: "On a Mac only: Zeta Mail sends the sign-in back to an address on your own computer.",
+        fields: [{ id: "client_id", label: "Client ID", kind: "text", optional: false }],
+      })],
+    },
   ],
 };
 const connection = {
@@ -294,4 +303,12 @@ it("takes a header name and a client ID for an own server", async () => {
   fireEvent.submit(dialog().getByLabelText("Name").closest("form")!);
   await waitFor(() => expect(posted()).toContainEqual(
     ["connections/server", { name: "Mine", url: "https://mine.example/mcp", token: "k", header: "X-API-Key", clientId: "abc" }]));
+});
+
+it("shows a way that only a Mac can use as that, with nothing to press", async () => {
+  await opened();
+  fireEvent.click(screen.getAllByRole("button", { name: "Connect" })[2]);
+  await waitFor(() => expect(dialog().getByText(/On a Mac only/)).toBeInTheDocument());
+  expect(dialog().queryByRole("button", { name: "Connect" })).toBeNull();
+  expect(dialog().queryByLabelText("Client ID")).toBeNull();
 });

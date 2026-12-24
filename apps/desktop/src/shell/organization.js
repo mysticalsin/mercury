@@ -2,7 +2,7 @@ import {s,afterDraw,agents,all,get,mine,action,draw,path,asleep} from './state.j
 import {api} from './api.js'
 import {icon,face} from './icons.js'
 import {summary} from './brain-data.js'
-import {h,$,on,button,dialog,ib,footer,select,searchField,choices,rev} from './ui.js'
+import {h,$,on,button,dialog,ib,footer,select,searchField,choices,checkbox,confirmAction,rev} from './ui.js'
 
 const nameOf=period=>new Date(Math.floor(period/12),period%12,1).toLocaleDateString('en-US',{month:'long',year:'numeric'})
 const controls=()=>s.filters.org??={q:'',room:'',member:'',period:0,revision:0,busy:false,error:'',past:[]}
@@ -102,9 +102,13 @@ on('org-manager',address=>{
 })
 on('org-move',key=>{
   const a=get(key)
+  // While it has a seat it moves only by losing it.
+  if(a.seat)return confirmAction('Take the seat away?',a.name+' stops working for '+(s.ws.members.find(m=>m.address===a.seat)?.name||a.seat)+' at once.','Take the seat away',
+    ()=>action('agent.seat',{...rev(a),person:''}))
   const options=[['','Owner'],...s.ws.members.filter(m=>m.address!==a.owner).map(m=>[m.address,m.name])]
   dialog('Move '+a.name+' to someone else',select('reports','Reports to',options,a.reports)+
+    (a.lead?'':checkbox('seat','Give them its seat: it takes work only from them and sees only what they may',false))+
     '<p class="dialog-hint">Ownership and permissions stay the same.</p>'+footer('Move'),{
-    submit:({reports})=>action('agent.change',{...rev(a),changes:{reports}})
+    submit:({reports,seat})=>seat&&reports?action('agent.seat',{...rev(a),person:reports}):action('agent.change',{...rev(a),changes:{reports}})
   })
 })

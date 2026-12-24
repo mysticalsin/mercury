@@ -1,5 +1,6 @@
 import { Check, Copy, Plug, Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { onServer } from "../../place";
 import { client, type OutsideKey, type OutsideKeys } from "../api/client";
 import { Modal } from "../components/Modal";
 import { count } from "../words";
@@ -169,6 +170,8 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
     }
   };
 
+  // A Mac has one switch above this list. A server keeps each person's own here.
+  const addingOnly = onServer() ? (keys?.addingOnly ?? true) : appendOnly;
   const workspaceName = (id: string) => keys?.workspaces.find((w) => w.id === id)?.name;
   const shown = made && keys ? steps(made, keys.url) : null;
 
@@ -183,9 +186,21 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
         </button>
       </div>
       <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-secondary)" }}>
-        Each program on this Mac gets its own key, and you can take it back at once. Web services such as ChatGPT or Claude
-        in a browser cannot reach this Mac, so they cannot be connected.
+        {onServer()
+          ? "Each program gets its own key, and you can take it back at once. It has to be able to reach this server's address. Signing you out everywhere ends your keys."
+          : "Each program on this Mac gets its own key, and you can take it back at once. Web services such as ChatGPT or Claude in a browser cannot reach this Mac, so they cannot be connected."}
       </p>
+      {onServer() ? (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={addingOnly}
+            disabled={!keys || busy}
+            onChange={() => void attempt(async () => void (await client.setAddingOnly(!addingOnly)))}
+          />
+          Your tools can add notes and tasks but cannot change existing ones
+        </label>
+      ) : null}
       {failed ? (
         <p role="alert" style={{ margin: 0, fontSize: 12.5 }}>
           {failed}
@@ -254,11 +269,14 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
                 <label className="field">
                   <span className="field-label">Program</span>
                   <select className="select" value={draft.program} onChange={(e) => setDraft({ ...draft, program: e.target.value as Program })}>
-                    {Object.entries(PROGRAMS).map(([value, label]) => (
+                    {Object.entries(PROGRAMS)
+                      // Claude Desktop starts a program on its own computer, which a server cannot give it.
+                      .filter(([value]) => value !== "claude-desktop" || !onServer())
+                      .map(([value, label]) => (
                       <option key={value} value={value}>
                         {label}
                       </option>
-                    ))}
+                      ))}
                   </select>
                 </label>
                 <label className="field">
@@ -313,7 +331,7 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
                 ))}
               </select>
             </label>
-            {draft.access === "full" && appendOnly ? (
+            {draft.access === "full" && addingOnly ? (
               <p role="status" style={{ margin: 0, fontSize: 12 }}>
                 The switch above allows adding only, so this tool cannot change anything until you turn it off.
               </p>
@@ -363,9 +381,11 @@ export function OutsideTools({ say, appendOnly, reloadWhen }: OutsideToolsProps)
                 Done
               </button>
             </div>
-            <p style={{ margin: 0, fontSize: 11.5, color: "var(--ink-muted)" }}>
-              The address works while Mercury is open. If another program takes its port, the port can change.
-            </p>
+            {onServer() ? null : (
+              <p style={{ margin: 0, fontSize: 11.5, color: "var(--ink-muted)" }}>
+                The address works while Mercury is open. If another program takes its port, the port can change.
+              </p>
+            )}
           </div>
         </Modal>
       ) : null}

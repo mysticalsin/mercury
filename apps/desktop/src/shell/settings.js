@@ -200,7 +200,7 @@ function privacy(){
       setting('Usage analytics',`Mercury has no analytics service. Your records and activity stay ${onServer()?'on the server':'on this computer'}.`,muted('Off')))+
     block('AI and your data',
       (runsTheCompany()?setting(onServer()?'Only models on the server':'Only models on this computer','The switch that keeps your words away from cloud models is under Mind, Connections, Models.',open('Open','go','mind/connections/models',true)):'')+
-      (offered('assistants')?setting('What your AI tools can read','A tool with a key reads what that key covers, including your notes if you chose them. Locked notes are never read.',open('Open','go','mind/connections/mcp',true)):''))+
+      (offered('assistants')||onServer()?setting('What your AI tools can read','A tool with a key reads what that key covers, including your notes if you chose them. Locked notes are never read.',open('Open','go','mind/connections/mcp',true)):''))+
     block('Danger zone',setting('Delete your account',onServer()?'Delete your account on this server, its private work and workspaces where you’re the only member.':'Delete this local account, its private work and workspaces where you’re the only member.',button('Delete account…','delete-account','','quiet danger')))
 }
 window.addEventListener('beforeunload',e=>{

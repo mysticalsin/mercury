@@ -5,7 +5,7 @@ import {$,h,button,on,fire,field,area,footer,dialog,confirmAction,menu,guard,rev
 import {localTools} from './local-tools.js'
 import {block,setting,open,muted} from './settings-ui.js'
 import {appDirectory} from './directory.js'
-import {offered,runsTheCompany} from '../place.ts'
+import {offered,onServer,runsTheCompany} from '../place.ts'
 
 // Only the ways to sign in that are built.
 const methods={'None':'','An API key':'apiKey','A bearer token':'bearer'}
@@ -14,7 +14,8 @@ export function connected(){
   const outside=all('outside')
   return block('Outside agents',(outside.length?outside.map(a=>setting(a.name,a.operator||a.url,open('Open','outside',a.id))).join(''):
     setting('No outside agents yet','These agents run on other servers. Add one by its Agent Card address. Mercury asks before it talks to a new address.')),'',button(icon('Cloud',15)+' Connect your agents','outside-form','','quiet'))+
-    (offered('assistants')?block('Your AI apps',setting('Manage AI tools','Keys that let Claude, ChatGPT, Codex and other programs on this computer use Mercury, and what each one may read, rooms included.',open('Open','go','mind/connections/mcp',true))):'')
+    // A server answers AI tools at its address, with keys that are each person's own.
+    (offered('assistants')||onServer()?block('Your AI apps',setting('Manage AI tools',`Keys that let Claude, ChatGPT, Codex and other programs ${onServer()?'reach your Mercury on this server':'on this computer use Mercury'}, and what each one may read, rooms included.`,open('Open','go','mind/connections/mcp',true))):'')
 }
 export function connections(){
   return appDirectory()+
