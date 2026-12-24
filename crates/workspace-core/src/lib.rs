@@ -4,6 +4,7 @@
 
 pub mod alerts;
 pub mod archive;
+mod brain_folder;
 mod closed;
 pub mod connectors;
 pub mod crypto;
@@ -51,6 +52,7 @@ pub use connectors::{
     source_copies, source_copy_counts, sync_connector, trash_source_copies, update_connector,
 };
 pub use archive::{Export, ZipImportReport};
+pub use brain_folder::{BRAIN_KEYS, BRAIN_MARK, BrainFolder, brain_keep, stamp_text};
 pub use closed::{Closed, Read, Readers};
 pub use crypto::{decrypt_note_body, encrypt_note_body};
 pub use defense::{
@@ -79,6 +81,7 @@ pub use hindsight::{
     build_hindsight_graph, load_ontology_labels, run_hindsight_reflect, save_ontology_labels,
 };
 pub use names::NoteNames;
+pub use places::note_stem;
 pub use insights::{DailyBrief, ProactiveInsight, generate_proactive_insights};
 pub use links::{UnlinkedMention, extract_inline_tags, extract_wikilinks, find_unlinked_mentions, link_first_mention};
 pub use meetings::minutes::{Draft, Minutes, Point, Reviewed};

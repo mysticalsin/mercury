@@ -11,6 +11,7 @@ mod attention;
 mod backups;
 mod beside;
 mod board;
+mod brain_files;
 mod brain_draft;
 mod brain_mcp;
 mod browser_tools;

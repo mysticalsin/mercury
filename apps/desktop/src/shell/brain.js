@@ -12,6 +12,7 @@ import {briefLines} from './brief-lines.js'
 import {organization} from './organization.js'
 import {companyProfile} from './company.js'
 import {records} from './known-records.js'
+import {brainFilesBlock,goneFiles} from './brain-files.js'
 
 function nav(){
   const touch=(glyph,label,key,count=0)=>{
@@ -26,7 +27,7 @@ function nav(){
     ${touch('Network','Org chart','org',s.ws.members.length)}
     ${Object.entries(areas).map(([name,a])=>touch(a.icon,name,name.toLowerCase(),known(name).length)).join('')}
     <h4>Upkeep</h4>
-    ${touch('Inbox','To review','review',pending().length)}
+    ${touch('Inbox','To review','review',pending().length+goneFiles().length)}
     ${touch('UsersRound','Records','records')}
     ${touch('Library','Sources','sources',sourceCount())}
   </nav>`
@@ -45,7 +46,7 @@ function lines(n,reverse=false){
     }).join('')}</svg>`
 }
 function overview(){
-  const items=known(),people=readers(),count=pending().filter(mayReview).length
+  const items=known(),people=readers(),count=pending().filter(mayReview).length+goneFiles().length
   const sources=all('source').slice(-6).reverse()
   const total=sourceCount()
   const columns=Object.entries(areas).map(([key,area])=>{
@@ -71,7 +72,8 @@ function overview(){
       </div>
     </div>
     ${count?`<div class="line card review-line"><span class="flex">${icon('Inbox',17)}${count} ${count===1?'thing':'things'} to review</span>
-      ${button('Review','go','brain/review','btn')}</div>`:''}</div>`
+      ${button('Review','go','brain/review','btn')}</div>`:''}
+    ${brainFilesBlock()}</div>`
 }
 function accounts(items){
   const records=items.filter(k=>k.slot==='Accounts')

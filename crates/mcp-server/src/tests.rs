@@ -57,6 +57,20 @@ fn the_current_revision_needs_no_handshake() {
 }
 
 #[test]
+fn a_file_of_the_brain_is_not_a_note_to_any_tool() {
+    let (_dir, vault) = vault();
+    let file = "---\nmercury-brain: 1\nid: \"kept1\"\ntitle: \"Kept\"\n---\n\nOnly the file says saffron.\n";
+    vault.brain_write("Brain/Studio/Business/Kept.md", file.as_bytes(), true).unwrap();
+    for (name, args) in [("search_notes", json!({ "query": "saffron" })), ("ask_mind", json!({ "question": "saffron" })),
+        ("graph_explore", json!({})), ("brain_overview", json!({})), ("proactive_insights", json!({}))]
+    {
+        let said = format!("{:?}", tool(&vault, Access::Full, name, args));
+        assert!(!said.contains("Only the file") && !said.contains("Brain/") && !said.contains("kept1"), "{name}: {said}");
+    }
+    assert!(tool(&vault, Access::Full, "read_note", json!({ "noteId": "kept1" })).is_err());
+}
+
+#[test]
 fn earlier_revisions_open_with_a_handshake() {
     let (_dir, vault) = vault();
     let open = |version: &str| ask(&vault, Access::Read, "initialize", json!({ "protocolVersion": version, "capabilities": {}, "clientInfo": { "name": "x", "version": "1" } }));

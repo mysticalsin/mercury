@@ -68,7 +68,7 @@ const description={
 }
 const hints={
   profile:'name timezone account photo title sign out tokens streak active days keyboard shortcuts', appearance:'look graphite harbor umber dusk light colour accent text icon size',
-  notifications:'sounds quiet pause banner count', devices:'permissions storage tidy folders accessibility microphone screen recording startup update',
+  notifications:'sounds quiet pause banner count', devices:'permissions storage tidy folders brain files accessibility microphone screen recording startup update',
   privacy:'cookies analytics export backup restore browser delete account touch id password identity', notch:'width height cards feedback', mercury:'voice chief',
   hover:'computer control mac click type open apps volume automation permissions',
   plans:'api key claude codex opencode ollama google grok', run:'concurrency thinking effort chat enter steps links schedules calendar models',

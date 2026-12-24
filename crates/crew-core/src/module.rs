@@ -330,6 +330,8 @@ pub static MODULES: &[&Module] = &[
     &crate::staying::MODULE,
     &crate::forgetting::MODULE,
     &crate::brain_keeping::MODULE,
+    // After forgetting, so that the files are written from what is left.
+    &crate::brain_files::MODULE,
     &crate::pictures::MODULE,
     &crate::exports::MODULE,
     &crate::first_run::MODULE,

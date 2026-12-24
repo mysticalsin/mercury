@@ -102,6 +102,42 @@ fn says(raw: &str, path: &str) -> impl PartialEq + use<> {
     (n.title, n.folder, n.category, n.tags, n.aliases, n.pinned, (n.department, n.author, n.attachments.len(), n.body.trim().to_string()))
 }
 
+/// `rendered`, a file of the Brain as Mercury writes it, with every setting of `found` that is not
+/// one of `own` kept where it was. In a file that had no `mark` of Mercury's yet, a setting of the
+/// person's under one of those names is kept as `your-` and the name.
+pub(crate) fn keep_others(found: &str, rendered: &str, mark: &str, own: &[&str]) -> String {
+    let found = found.strip_prefix('\u{feff}').unwrap_or(found);
+    let (old, new) = (cut(found), cut(rendered));
+    if !old.header {
+        return rendered.to_string();
+    }
+    let has = |blocks: &[Block], key: &str| blocks.iter().any(|b| b.key == key);
+    let ours = has(&old.blocks, mark);
+    let owned = |key: &str| key == mark || own.contains(&key);
+    let mut header = String::new();
+    for block in &old.blocks {
+        header += &block.above;
+        if !owned(&block.key) {
+            header += &block.lines;
+        } else if ours {
+            header += new.blocks.iter().find(|b| b.key == block.key).map_or("", |b| b.lines.as_str());
+        } else {
+            let mut name = format!("your-{}", block.key);
+            while has(&old.blocks, &name) {
+                name = format!("your-{name}");
+            }
+            header += &block.lines.replacen(&block.key, &name, 1);
+        }
+    }
+    for block in &new.blocks {
+        if !ours || !has(&old.blocks, &block.key) {
+            header += &block.lines;
+        }
+    }
+    header += &old.below;
+    format!("---\n{header}---\n{}", new.rest)
+}
+
 /// `rendered`, the file as Mercury writes it, laid out like `found`, the file that is there.
 pub(super) fn keep(found: &[u8], rendered: String, note: &NoteItem) -> String {
     let Ok(found) = std::str::from_utf8(found) else { return rendered };
