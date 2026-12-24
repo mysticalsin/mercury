@@ -1120,6 +1120,17 @@
   flex-shrink: 0;
 }
 
+/* A long path ends in dots; when it was saved stays whole. */
+.mind .note-status-bar > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mind .note-status-bar > :last-child {
+  flex: none;
+}
+
 /* ---- Meetings Split Layout ---- */
 .mind .meetings-split {
   display: grid;

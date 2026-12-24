@@ -117,7 +117,7 @@ pre {font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-
 .popover {position:fixed;overflow:auto;z-index:70;max-width:calc(100vw - 16px);max-height:min(540px,calc(100vh - 16px));border-radius:12px;padding:5px;border:1px solid var(--border);background:var(--pop);box-shadow:0 8px 28px #0004,0 2px 6px #0003;animation:pop .11s ease-out}
 .popover small,.menu-caption {display:block;padding:6px 9px 5px;font-size:.86rem;color:var(--muted)}
 .menu-item {width:100%;min-height:31px;color:var(--text);padding:7px 9px;gap:9px;font-size:.93rem;justify-content:flex-start;text-align:left;word-break:break-word}
-.menu-item>span:first-of-type {flex:1}
+.menu-item>:nth-child(1 of span:not(.face,.ico,.mark,.symbol)) {flex:1}
 .menu-item:not(:disabled):hover,.menu-item:focus-visible {background:var(--selected);outline:none}
 .menu-item .ico {color:var(--soft)}
 .menu-item:focus:not(:focus-visible) {background-color:transparent}
