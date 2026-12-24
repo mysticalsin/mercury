@@ -787,6 +787,8 @@ fn ready(data: &Path, master: &str, file: &Path, key: &str, work: &Path, stage: 
             "DELETE FROM sessions; DELETE FROM session_proofs; DELETE FROM join_codes; DELETE FROM device_codes; \
              DELETE FROM sign_in_waits",
         )?;
+        // A key for an AI tool may have been taken away after the backup was made.
+        db.execute("UPDATE credentials SET keys_ended=?", [crate::now()])?;
         let owner = "SELECT a.address FROM accounts a JOIN server_settings s ON s.value=a.instance WHERE s.key='owner'";
         if let Some(owner) = db.query_row(owner, [], |r| r.get::<_, String>(0)).optional()? {
             let act = Act { kind: "restore", decision: "approved", outcome: "a backup was restored", ..Act::default() };

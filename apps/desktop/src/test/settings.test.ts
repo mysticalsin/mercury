@@ -585,7 +585,7 @@ it("lists people and invitations, changes roles and removes, and lets an admin i
   expect(row("Invite and join")).toHaveTextContent("For this Mercury has to run on a server.");
   expect(within(main()).queryByRole("button", { name: /Invite|Change/ })).toBeNull();
   press("How", row("Invite and join"));
-  await waitFor(() => expect(modal()).toHaveTextContent("It is being built."));
+  await waitFor(() => expect(modal()).toHaveTextContent("None of the hosts has been tried with Mercury yet."));
   fireEvent.click(inDialog().getAllByRole("button", { name: "Close" }).at(-1)!);
   await onServer(true);
   await go("settings/workspace");

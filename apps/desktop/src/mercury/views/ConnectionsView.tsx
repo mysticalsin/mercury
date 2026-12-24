@@ -24,7 +24,7 @@ import {
   type OAuthProviderView,
   type PrivacySettings,
 } from "../api/client";
-import { offered, runsTheCompany } from "../../place";
+import { offered, onServer, runsTheCompany } from "../../place";
 import { tabKeys } from "../tabs";
 import { AppBrandTile } from "../components/BrandIcons";
 import { count, plain } from "../words";
@@ -449,7 +449,7 @@ export function ConnectionsView({
                 className={`seg-tab ${section === "mcp" ? "active" : ""}`}
                 onClick={() => setSection("mcp")}
               >
-                {offered("assistants") ? "AI apps" : "Tool servers"}
+                {offered("assistants") || onServer() ? "AI apps" : "Tool servers"}
               </button>
             </div>
             {onOpenSettings && runsTheCompany() ? (

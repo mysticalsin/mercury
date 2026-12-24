@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crew_core::Homes;
+use crew_core::sign_in::Person;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use workspace_core::WorkspaceVault;
 
@@ -58,6 +59,22 @@ impl Layout {
         kept.filter_map(|(address, _)| self.notes(&address).map(|vault| (address, vault))).collect()
     }
 
+    /// The first person whose notes `holds` what is looked for.
+    pub(super) fn holder(&self, holds: impl Fn(&WorkspaceVault) -> bool) -> rusqlite::Result<Option<(Person, WorkspaceVault)>> {
+        let mut kept = self.listed()?.into_iter().filter(|(_, account)| self.data.join("people").join(account).join("notes").is_dir());
+        Ok(kept.find_map(|(address, account)| {
+            let vault = self.notes(&address).filter(|vault| holds(vault))?;
+            Some((Person { account, address, name: String::new(), owner: false }, vault))
+        }))
+    }
+
+    /// Keys this person made up to this moment have ended: they were signed out everywhere or switched
+    /// off, or the server was restored.
+    pub(super) fn keys_ended(&self, address: &str) -> rusqlite::Result<Option<i64>> {
+        let sql = "SELECT c.keys_ended FROM credentials c JOIN accounts a ON a.instance=c.account WHERE a.address=?";
+        self.with_reader(|db| db.query_row(sql, [address], |r| r.get(0)).optional())
+    }
+
     /// The address and account of everybody who is not switched off.
     fn listed(&self) -> rusqlite::Result<Vec<(String, String)>> {
         let sql = "SELECT a.address,a.instance FROM accounts a JOIN credentials c ON c.account=a.instance WHERE c.disabled=0";
@@ -94,6 +111,8 @@ impl Homes for Layout {
         let folder = self.data.join("people").join(&account).join("notes");
         match WorkspaceVault::open_or_init(folder, "Notes") {
             Ok(vault) => {
+                // Sign-ins and copies go by the company's settings, not by ones beside the notes.
+                crate::oauth::served_by(vault.root(), self.company());
                 open.insert(account, vault.clone());
                 Some(vault)
             }

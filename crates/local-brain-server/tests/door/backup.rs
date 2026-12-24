@@ -4,12 +4,13 @@ use reqwest::Method;
 use serde_json::{Value, json};
 
 use super::case::{Browser, Case, MEMBER, OWNER, Start, code, refused};
+use super::keys;
 
 const FIRST: &str = "first-server-secret-0123456789abcdef";
 const SECOND: &str = "second-server-secret-0123456789abcdef";
 
 async fn server(secret: &'static str) -> Case {
-    Case::with(Start { secret: Some(secret), ..Start::default() }).await
+    Case::with(Start { secret: Some(secret), real_rules: true, ..Start::default() }).await
 }
 
 /// "Restore from a backup", as the first page sends it.
@@ -64,7 +65,9 @@ async fn only_the_owner_sees_backups_and_fetching_one_or_the_key_needs_a_fresh_s
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_empty_server_takes_a_backup_of_another_one_and_people_sign_in_with_their_passwords() {
     let first = server(FIRST).await;
-    let (owner, ..) = first.two().await;
+    let (owner, member, _) = first.two().await;
+    let (tool, ..) = keys::key(&member, json!({"name": "Desk tool"})).await;
+    assert_eq!(keys::ask(&first, &tool, "tools/list", json!({})).await.0, 200);
     owner.post("/api/admin/backup", json!({})).await;
     let key = owner.post("/api/admin/backup/key", json!({})).await["key"].as_str().unwrap().to_string();
     let file = owner.try_get("/api/admin/backup/newest/file").await.bytes().await.unwrap().to_vec();
@@ -87,13 +90,15 @@ async fn a_new_empty_server_takes_a_backup_of_another_one_and_people_sign_in_wit
     assert_eq!(done["counts"]["people"], 2, "{done}");
     assert!(second.door.again().is_cancelled(), "the server has to be opened again");
 
-    let second = second.restart(Start { secret: Some(SECOND), ..Start::default() }).await;
+    let second = second.restart(Start { secret: Some(SECOND), real_rules: true, ..Start::default() }).await;
     assert_eq!(second.door.owner_link().unwrap(), None);
     for address in [OWNER, MEMBER] {
         let mut browser = second.browser();
         browser.sign_in(address, "Laptop").await;
         assert!(browser.cookie.is_some(), "{address}");
     }
+    // It may have been taken away after the backup was made, so a tool gets a new key too.
+    assert_eq!(keys::ask(&second, &tool, "tools/list", json!({})).await.0, 401);
 }
 
 #[tokio::test(flavor = "multi_thread")]

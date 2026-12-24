@@ -173,7 +173,7 @@ impl AppState {
     /// What reads a page here: the running workspace's own rules when there is one.
     pub(crate) fn web_config(&self, vault: &WorkspaceVault) -> Arc<crew_core::Config> {
         match self.company.get() {
-            Some(shared_tools::Shared::App(store, _)) => store.config.clone(),
+            Some(shared_tools::Shared::App(store, _)) if !guard::policy::on_server() => store.config.clone(),
             _ => Arc::new(crew_core::Config { vault: Some(self.settings_root(vault)), ..Default::default() }),
         }
     }

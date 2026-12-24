@@ -170,6 +170,8 @@ function input(f,keep=false){
 const values=(data,fields)=>Object.fromEntries(fields.map(f=>[f.id,data[f.id]||'']).filter(([,v])=>v!==''))
 const link=(label,url)=>webAddress(url)?button(h(label),'visit',url,'link'):''
 function way(m){
+  // Nothing to fill in or press for a way this server cannot use.
+  if(m.signIn==='mac_only')return `<p>${h(m.needs)}</p><div class="flex wrap">${link('Vendor instructions',m.docs)}</div>`
   return `<p>${h(m.needs)}</p>${m.redirect?`<p>Redirect address: <code>${h(m.redirect)}</code></p>`:''}
     ${m.note?`<p class="dialog-hint">${h(m.note)}</p>`:''}
     <div class="flex wrap">${link('Get it from the vendor',m.get)}${link('Vendor instructions',m.docs)}</div>
@@ -178,7 +180,7 @@ function way(m){
 on('app-page',name=>{
   const app=directory.apps.find(a=>a.name===name)
   if(!app)return
-  let method=app.methods[0]
+  let method=app.methods.find(m=>m.signIn!=='mac_only')||app.methods[0]
   const form=dialog(app.name,`<small>${h(app.category)}</small>
     ${app.methods.length>1?select('method','How to connect',app.methods.map(m=>[m.id,m.label]),method.id):''}
     <div class="way stack">${way(method)}</div>
@@ -187,10 +189,13 @@ on('app-page',name=>{
       await began(await api('connections',{app:app.name,method:method.id,values:values(data,method.fields)}),app.name)
       return false
     }})
+  const usable=()=>{$('[type=submit]',form).hidden=method.signIn==='mac_only'}
+  usable()
   form.onchange=event=>{
     if(event.target.name!=='method')return
     method=app.methods.find(m=>m.id===event.target.value)
     $('.way',form).innerHTML=way(method)
+    usable()
   }
 })
 

@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use crew_core::apps::{Hub, Level};
 use crew_core::{Error, require};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Body, CrewState, Part, Refusal, Reply};
+use crate::door::Attempt;
 
 pub fn routes() -> Router<CrewState> {
     Router::new()
@@ -66,8 +67,27 @@ struct Connect {
     values: BTreeMap<String, String>,
 }
 
-async fn connect(State(state): State<CrewState>, Body(p): Body<Connect>) -> Reply {
-    done(hub(&state).await?.connect(&state.actor, &p.app, &p.method, &p.values).await)
+/// An answer that may send the person to sign in somewhere else.
+type Began = std::result::Result<(Option<Extension<Attempt>>, Json<Value>), Refusal>;
+
+/// On a server the vendor's answer comes back to the door, which hands it to this.
+pub(crate) fn began(hub: Arc<Hub>, owner: &str, result: crew_core::Result<Value>) -> Began {
+    let answer = result?;
+    let attempt = answer["signIn"]["url"].as_str().and_then(|page| {
+        let (owner, id) = (owner.to_string(), answer["signIn"]["id"].as_str()?.to_string());
+        Attempt::new(page, move |query| async move {
+            let done = hub.answered(&owner, &id, query).await.map_err(|error| error.message)?;
+            let name = done["connection"]["name"].as_str().unwrap_or("The app");
+            Ok(format!("{name} is connected. You can close this tab and go back to Mercury."))
+        })
+    });
+    Ok((attempt.map(Extension), Json(answer)))
+}
+
+async fn connect(State(state): State<CrewState>, Body(p): Body<Connect>) -> Began {
+    let hub = hub(&state).await?;
+    let result = hub.connect(&state.actor, &p.app, &p.method, &p.values).await;
+    began(hub, &state.actor, result)
 }
 
 #[derive(Deserialize)]
@@ -84,9 +104,10 @@ struct Server {
     client_id: String,
 }
 
-async fn add_server(State(state): State<CrewState>, Body(p): Body<Server>) -> Reply {
+async fn add_server(State(state): State<CrewState>, Body(p): Body<Server>) -> Began {
     let hub = hub(&state).await?;
-    done(hub.add_server_with(&state.actor, &p.name, &p.url, &p.token, &p.header, &p.client_id).await)
+    let result = hub.add_server_with(&state.actor, &p.name, &p.url, &p.token, &p.header, &p.client_id).await;
+    began(hub, &state.actor, result)
 }
 
 #[derive(Deserialize)]
@@ -129,8 +150,10 @@ struct Again {
     values: BTreeMap<String, String>,
 }
 
-async fn reconnect(State(state): State<CrewState>, Path(id): Path<String>, Body(p): Body<Again>) -> Reply {
-    done(hub(&state).await?.reconnect(&state.actor, &id, &p.values).await)
+async fn reconnect(State(state): State<CrewState>, Path(id): Path<String>, Body(p): Body<Again>) -> Began {
+    let hub = hub(&state).await?;
+    let result = hub.reconnect(&state.actor, &id, &p.values).await;
+    began(hub, &state.actor, result)
 }
 
 async fn check(State(state): State<CrewState>, Path(id): Path<String>) -> Reply {
@@ -171,7 +194,8 @@ async fn set_agent(State(state): State<CrewState>, Path(id): Path<String>, Body(
     let found = if allowed {
         let own = state.view(p.workspace, move |ctx| {
             let agent = ctx.get(&agent, "agent")?;
-            require(agent.owner == ctx.actor, 403, "You can connect apps only to your own agents.")?;
+            let mine = agent.owner == ctx.actor || agent.text(crew_core::agents::SEAT) == ctx.actor;
+            require(mine, 403, "You can connect apps only to your own agents.")?;
             Ok(agent)
         });
         Some(own.await?)

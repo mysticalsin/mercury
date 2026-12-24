@@ -53,6 +53,7 @@ mod retrieval;
 mod room_keys;
 mod runs;
 mod screens;
+mod seats;
 mod sent;
 mod server_backup;
 mod sign_in;

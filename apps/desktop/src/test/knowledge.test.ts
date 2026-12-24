@@ -100,6 +100,20 @@ it("lists connected apps as read live or copied and asks what becomes of the cop
   expect(dialog().getByRole("radio", { name: "Keep the 3 copies" })).toBeChecked();
 });
 
+it("offers the sign-in page of a copied account where no browser could be opened", async () => {
+  const gmail = { id: "google", name: "Drive", connected: true, syncedCount: 3, lastError: "Please sign in again." };
+  extra = {
+    "oauth/providers": { providers: [gmail] }, connectors: { connectors: [] }, connections: { connections: [] },
+    "oauth/google/start": { authorizeUrl: "https://accounts.example.com/sign-in", launchedBrowser: false },
+  };
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+  await go("brain/sources");
+  await waitFor(() => expect(app().getByText("Drive")).toBeInTheDocument());
+  await click(app().getByRole("button", { name: "Reconnect" }));
+  await waitFor(() => expect(dialog().getByRole("link", { name: "Open sign-in page" })).toHaveAttribute("href", "https://accounts.example.com/sign-in"));
+  now.mockRestore();
+});
+
 it("signs a live app in again from Sources", async () => {
   const slack = { id: "c1", name: "Slack", status: "needs_sign_in", blocked: false, fields: [] };
   extra = {
@@ -107,7 +121,7 @@ it("signs a live app in again from Sources", async () => {
     "connections/c1": { connection: slack, tools: [], agents: [] },
   };
   // The list read by the test before is good for 15 seconds, so this one moves the clock on.
-  const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
   await go("brain/sources");
   await waitFor(() => expect(app().getByText("Slack")).toBeInTheDocument());
   await click(app().getByRole("button", { name: "Reconnect" }));

@@ -170,6 +170,12 @@ impl Case {
         Store::open(self.data().join("workspace.sqlite"), Arc::new(Config::default())).unwrap()
     }
 
+    /// The id of a person's account, which names their folder.
+    pub fn account(&self, address: &str) -> String {
+        let db = rusqlite::Connection::open(self.data().join("workspace.sqlite")).unwrap();
+        db.query_row("SELECT instance FROM accounts WHERE address=?", [address], |r| r.get(0)).unwrap()
+    }
+
     pub fn let_pass(&self, milliseconds: i64) {
         self.later.fetch_add(milliseconds, Ordering::Relaxed);
     }

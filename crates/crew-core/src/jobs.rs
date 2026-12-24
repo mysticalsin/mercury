@@ -358,7 +358,9 @@ pub fn submit(ctx: &Ctx, mut send: Send, options: Submit) -> Result<Entry> {
         prior = Some(job);
     }
     let delegated = agent.id != sender.id;
-    let ceiling = permission(&sender, &agent, shared || agent.owner != ctx.actor, room.as_ref());
+    // One with a seat hands its work back for a look: what it would change waits for a yes.
+    let looked = shared || agent.owner != ctx.actor || !agent.text(agents::SEAT).is_empty();
+    let ceiling = permission(&sender, &agent, looked, room.as_ref());
     let fields = json!({
         "thread": send.thread, "room": thread.text("room"), "agent": agent.id, "agentName": agent.text("name"),
         "prompt": send.prompt, "skill": skill, "skillRevision": pinned, "attachments": send.attachments,

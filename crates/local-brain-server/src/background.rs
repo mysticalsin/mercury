@@ -7,11 +7,11 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use chrono::{DateTime, Local, Utc};
-use workspace_core::{list_connectors, sync_connector};
+use workspace_core::{WorkspaceVault, list_connectors, sync_connector};
 
 use crate::AppState;
 use crate::cloud_sync::{start_again_if_stalled, sync_oauth_provider};
-use crate::oauth::{OAuthProvider, list_oauth_providers};
+use crate::oauth::{OAuthProvider, PendingOAuthStore, list_oauth_providers};
 
 const TICK: Duration = Duration::from_secs(20);
 const APPS_EVERY: i64 = 15;
@@ -105,12 +105,17 @@ pub(crate) async fn tick(app: &AppState, from: DateTime<Local>, to: DateTime<Loc
             tried(id, worked, now);
         }
     }
-    for mut account in list_oauth_providers(vault.root(), &app.public_url, &app.pending_oauth) {
+    accounts(&vault, &app.public_url, &app.pending_oauth, now).await;
+}
+
+/// Copies what is due from the accounts connected in one person's notes.
+pub(crate) async fn accounts(vault: &WorkspaceVault, public_url: &str, pending: &PendingOAuthStore, now: DateTime<Utc>) {
+    for mut account in list_oauth_providers(vault.root(), public_url, pending) {
         // A first copy stuck for a day is tried again now, whatever it had to wait.
         if account.connected
             && account.last_sync_at.is_none()
             && let Some(provider) = OAuthProvider::from_str_id(&account.id)
-            && start_again_if_stalled(&vault, provider, now)
+            && start_again_if_stalled(vault, provider, now)
         {
             tried(key(vault.root(), &account.id), true, now);
             account.last_sync_at = None;
@@ -123,7 +128,7 @@ pub(crate) async fn tick(app: &AppState, from: DateTime<Local>, to: DateTime<Loc
             && !waits(&key(vault.root(), &account.id), every, now)
             && let Some(provider) = OAuthProvider::from_str_id(&account.id)
         {
-            let worked = sync_oauth_provider(&vault, provider).await.is_ok();
+            let worked = sync_oauth_provider(vault, provider).await.is_ok();
             tried(key(vault.root(), &account.id), worked, now);
         }
     }

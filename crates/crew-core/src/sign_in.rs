@@ -28,6 +28,7 @@ pub static MODULE: Module = Module {
         ("sign_in", include_str!("../migrations/sign_in.sql")),
         ("sign_in_proofs", include_str!("../migrations/sign_in_proofs.sql")),
         ("sign_in_copies", include_str!("../migrations/sign_in_copies.sql")),
+        ("keys_ended", include_str!("../migrations/keys_ended.sql")),
     ],
     ..Module::NONE
 };
@@ -388,10 +389,7 @@ impl Accounts {
                 let sql = "UPDATE accounts SET name=?,revision=revision+1 WHERE instance=?";
                 db.execute(sql, params![name, account_id])?;
             }
-            db.execute(
-                "INSERT OR REPLACE INTO credentials VALUES(?,?,?,?,?,0)",
-                params![account_id, METHOD, self.rounds.get(), salt.as_slice(), hash.as_slice()],
-            )?;
+            self.keep_password(db, &account_id, &salt, &hash)?;
             db.execute("DELETE FROM sessions WHERE account=?", [&account_id])?;
             db.execute("DELETE FROM sign_in_waits WHERE about=?", [subject("account", &who.address)])?;
             record(db, &who.address, "password", "Password set", now)?;
@@ -446,16 +444,24 @@ impl Accounts {
         self.store.write(|db| {
             require(exists(db, "SELECT 1 FROM sessions WHERE id=?", [&session.id])?, 401, SIGNED_OUT)?;
             let account = &session.person.account;
-            db.execute(
-                "INSERT OR REPLACE INTO credentials VALUES(?,?,?,?,?,0)",
-                params![account, METHOD, self.rounds.get(), salt.as_slice(), hash.as_slice()],
-            )?;
+            self.keep_password(db, account, &salt, &hash)?;
             db.execute("DELETE FROM sessions WHERE account=? AND id!=?", params![account, session.id])?;
             db.execute("DELETE FROM join_codes WHERE account=?", [account])?;
             db.execute("DELETE FROM device_codes WHERE account=?", [account])?;
             db.execute("DELETE FROM sign_in_waits WHERE about=?", [subject("account", &session.person.address)])?;
             record(db, &session.person.address, "password", "Password changed", now)
         })
+    }
+
+    /// Everything else about the account's sign-in stays, such as when its keys ended.
+    fn keep_password(&self, db: &Connection, account: &str, salt: &[u8], hash: &[u8]) -> Result<()> {
+        db.execute(
+            "INSERT INTO credentials(account,method,rounds,salt,hash) VALUES(?,?,?,?,?) \
+             ON CONFLICT(account) DO UPDATE SET \
+             method=excluded.method,rounds=excluded.rounds,salt=excluded.salt,hash=excluded.hash",
+            params![account, METHOD, self.rounds.get(), salt, hash],
+        )?;
+        Ok(())
     }
 
     fn hashed(&self, password: &str) -> Result<([u8; 32], [u8; 32])> {
@@ -677,6 +683,17 @@ impl Accounts {
                 ended += db.execute(sql, [&who])?;
                 record(db, &who, "sign-out", "Signed out everywhere", now)?;
             }
+            // Keys for AI tools end with this too, also for those who have no session just now.
+            db.execute("UPDATE credentials SET keys_ended=?1 WHERE ?2 IS NULL OR account=?2", params![now, of_one])?;
+            if of_one.is_none() {
+                let everybody = db
+                    .prepare("SELECT address FROM accounts")?
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                for who in everybody {
+                    record(db, &who, "disconnect", "Keys for AI tools ended", now)?;
+                }
+            }
             if let Some(account_id) = &of_one {
                 db.execute("DELETE FROM join_codes WHERE account=?", [account_id])?;
                 let sql = "UPDATE credentials SET method='',rounds=0,salt=NULL,hash=NULL WHERE account=?";
@@ -694,8 +711,9 @@ impl Accounts {
             let (account_id, _) = account(db, &address)?.ok_or_else(|| Error::new(404, UNKNOWN))?;
             require(owner(db)?.as_ref() != Some(&account_id), 422, "The server’s owner can’t be switched off.")?;
             db.execute(
-                "INSERT INTO credentials(account,disabled) VALUES(?,1) ON CONFLICT(account) DO UPDATE SET disabled=1",
-                [&account_id],
+                "INSERT INTO credentials(account,disabled,keys_ended) VALUES(?,1,?) \
+                 ON CONFLICT(account) DO UPDATE SET disabled=1,keys_ended=excluded.keys_ended",
+                params![account_id, now],
             )?;
             db.execute("DELETE FROM sessions WHERE account=?", [&account_id])?;
             db.execute("DELETE FROM join_codes WHERE account=?", [&account_id])?;

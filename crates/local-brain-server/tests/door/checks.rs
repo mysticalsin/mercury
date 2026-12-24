@@ -44,11 +44,13 @@ async fn only_paths_of_the_table_exist_and_only_for_whom_it_says() {
     let case = Case::new().await;
     let (owner, member, _) = case.two().await;
     // Not in the table, or never: nothing is there, also for the owner.
-    for path in ["/api/overview", "/api/computer", "/api/hover", "/api/nothing", "/mcp"] {
+    for path in ["/api/overview", "/api/computer", "/api/hover", "/api/nothing"] {
         let response = owner.try_get(path).await;
         assert_eq!(response.status(), 404, "{path}");
     }
     refused(owner.try_get("/api/computer").await, 404).await;
+    // AI tools post here with a key of their own. There is no stream to open, whoever asks.
+    assert_eq!(owner.try_get("/mcp").await.status(), 405);
     refused(member.try_get("/api/model-setup").await, 403).await;
     // It gets through to the inner route, which has no models to offer here.
     let through = refused(owner.try_get("/api/model-setup").await, 422).await;

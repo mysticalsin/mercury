@@ -505,7 +505,8 @@ impl Hub {
         });
         let apps: Vec<Value> = found
             .map(|app| {
-                let methods: Vec<Value> = app.methods.iter().map(|m| way(&app.name, m)).collect();
+                let returns_to = self.apps.returns_to();
+                let methods: Vec<Value> = app.methods.iter().map(|m| way(&app.name, m, returns_to)).collect();
                 json!({"name": app.name, "category": app.category, "methods": methods})
             })
             .collect();
@@ -523,7 +524,7 @@ impl Hub {
         json!({"connections": connections, "pending": pending, "damaged": self.apps.unreadable(owner),
             "noCustomServers": policy.no_custom_servers, "noPrograms": policy.no_programs,
             // Where a sign-in with a client ID of the person's own comes back to.
-            "redirect": app_directory::oauth::OWN_CLIENT_REDIRECT,
+            "redirect": self.apps.returns_to().unwrap_or(app_directory::oauth::OWN_CLIENT_REDIRECT),
             "onDeviceOnly": (self.on_device_only)()})
     }
 
@@ -598,8 +599,28 @@ impl Hub {
     pub async fn finish(&self, owner: &str, sign_in: &str) -> Result<Value> {
         self.waited(owner, sign_in)?;
         let done = self.apps.finish(owner, sign_in).await;
-        lock(&self.pending).remove(sign_in);
+        self.ended(owner, sign_in, done).await
+    }
+
+    /// From now on browser sign-ins come back to this one address. For a server.
+    pub fn return_to(&self, address: String) {
+        self.apps.return_to(address);
+    }
+
+    /// Takes what a vendor sent back to a server for one of `owner`'s sign-ins.
+    pub async fn answered(&self, owner: &str, sign_in: &str, query: BTreeMap<String, String>) -> Result<Value> {
+        self.waited(owner, sign_in)?;
+        let done = self.apps.answer(owner, sign_in, query).await;
+        self.ended(owner, sign_in, done).await
+    }
+
+    /// Both a waiting window and a returning browser hear how a sign-in ended. It is recorded once.
+    async fn ended(&self, owner: &str, sign_in: &str, done: app_directory::Result<Connection>) -> Result<Value> {
+        let first = lock(&self.pending).remove(sign_in).is_some();
         let connection = done.map_err(refusal)?;
+        if !first {
+            return Ok(json!({"connection": self.view(&connection)}));
+        }
         self.started(owner, &connection.name.clone(), Started::Connected(Box::new(connection))).await
     }
 
@@ -712,6 +733,25 @@ impl Hub {
             }
         }
         self.save(&all)
+    }
+
+    /// Takes `agent` off every connection of `owner`, and names the apps it had. It writes no record
+    /// itself: the caller holds the transaction the record goes into.
+    pub(crate) fn forget_agent(&self, owner: &str, agent: &str) -> Result<Vec<String>> {
+        let connections = self.apps.list(owner);
+        let mut all = lock(&self.kept);
+        let mut had = Vec::new();
+        for connection in &connections {
+            let Some(kept) = all.get_mut(&connection.id) else { continue };
+            if kept.agents.remove(agent) {
+                kept.levels.remove(agent);
+                had.push(reached(connection));
+            }
+        }
+        if !had.is_empty() {
+            self.save(&all)?;
+        }
+        Ok(had)
     }
 
     /// How far `agent` may go, or `None` for not allowed.
@@ -907,8 +947,14 @@ fn forbidden(why: guard::policy::Refused) -> Error {
 }
 
 /// One way to connect, and what the person needs for it, in plain words.
-fn way(app: &str, method: &Method) -> Value {
+fn way(app: &str, method: &Method, returns_to: Option<&str>) -> Value {
     let (sign_in, needs, redirect) = match &method.auth {
+        // A server's people are somewhere else, so no address of this computer reaches them.
+        Auth::Oauth { redirect: Some(_), .. } if returns_to.is_some() => (
+            "mac_only",
+            format!("On a Mac only: {app} sends the sign-in back to an address on your own computer, which a server cannot give."),
+            None,
+        ),
         Auth::Oauth { own_client: false, .. } => {
             ("browser", format!("Press Connect and sign in to {app} in your browser."), None)
         }
@@ -917,7 +963,7 @@ fn way(app: &str, method: &Method) -> Value {
             format!(
                 "{app} needs an app or client that you register there yourself. Mercury cannot do that for you. Give it the redirect address below, then enter its details here and sign in."
             ),
-            Some(redirect.clone().unwrap_or_else(|| app_directory::oauth::OWN_CLIENT_REDIRECT.into())),
+            Some(redirect.clone().unwrap_or_else(|| returns_to.unwrap_or(app_directory::oauth::OWN_CLIENT_REDIRECT).into())),
         ),
         Auth::ClientCredentials { .. } => {
             ("credentials", format!("You need a client ID and secret that you create in {app}."), None)
@@ -931,9 +977,10 @@ fn way(app: &str, method: &Method) -> Value {
 
 /// Only the owner's own agent working for the owner, outside every room.
 fn own(ctx: &Ctx, agent: &Entry, job: &Entry) -> bool {
-    agent.owner == ctx.actor
+    // Connections are each person's own, on a server too: nothing here touches the machine.
+    // An agent with a seat under them is theirs to switch apps on for.
+    (agent.owner == ctx.actor || agent.text(crate::agents::SEAT) == ctx.actor)
         && job.owner == ctx.actor
-        && ctx.config.at_desk(&ctx.actor)
         && !job.has("room")
         && job.scope == "private"
 }

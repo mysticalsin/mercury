@@ -43,6 +43,9 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 use tower_http::services::ServeDir;
 
+/// A sign-in that another part of the server started comes back the same way.
+pub(crate) use apps::began;
+
 /// Each feature is a file here with `pub fn routes() -> Router<CrewState>`.
 macro_rules! features {
     ($($name:ident),* $(,)?) => {

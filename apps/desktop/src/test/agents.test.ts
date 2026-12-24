@@ -935,3 +935,25 @@ it("takes the box for other apps out of the form once the agent is shared", asyn
   fireEvent.change(scope, { target: { value: "private" } });
   expect(other()).toBeChecked();
 });
+
+it("gives an agent a seat under a person, and the person takes it away", async () => {
+  const sam = "sam@example.com";
+  base.workspace.members.push({ address: sam, name: "Sam", role: "member" } as (typeof base.workspace.members)[number]);
+  await fresh(agent("a-seat", "Scout", { scope: "workspace" }));
+  const ui = await import("../shell/ui.js");
+  ui.fire("org-move", "a-seat");
+  let box = await opened();
+  fireEvent.change(within(box).getByRole("combobox"), { target: { value: sam } });
+  fireEvent.click(within(box).getByRole("checkbox", { name: /takes work only from them/ }));
+  fireEvent.submit(box.querySelector("form")!);
+  await waitFor(() => expect(sent("agent.seat")).toEqual([{ id: "a-seat", version: 1, person: sam }]));
+  expect(sent("agent.change")).toEqual([]);
+
+  // Somebody else's agent with a seat under the person who looks.
+  await fresh(agent("a-mine", "Helper", { scope: "workspace", owner: sam, seat: base.workspace.actor }));
+  ui.fire("agent-details", "a-mine");
+  box = await opened();
+  expect(box).toHaveTextContent("Sits under");
+  press("Take the seat away", box);
+  await waitFor(() => expect(sent("agent.seat")).toEqual([{ id: "a-mine", version: 1, person: "" }]));
+});

@@ -12,6 +12,7 @@ pub(super) async fn run(door: Weak<Inner>, notes: Arc<Layout>) {
     let time = |door: &Inner| DateTime::from_timestamp_millis(door.now()).unwrap_or_default().with_timezone(&Local);
     let Some(mut before) = door.upgrade().map(|door| time(&door)) else { return };
     let mut keeping: Option<tokio::task::JoinHandle<()>> = None;
+    let mut copying: Option<tokio::task::JoinHandle<()>> = None;
     loop {
         let Some(open) = door.upgrade() else { return };
         let (tick, closed) = (open.options.tick, open.streams.closed());
@@ -22,6 +23,19 @@ pub(super) async fn run(door: Weak<Inner>, notes: Arc<Layout>) {
         }
         let Some(open) = door.upgrade() else { return };
         let (now, store, notes) = (time(&open), open.store.clone(), notes.clone());
+        // Connected accounts are copied with every browser closed, each into its own person's notes.
+        // A slow vendor holds up no automation.
+        if copying.as_ref().is_none_or(|done| done.is_finished()) {
+            let (notes, address) = (notes.clone(), open.address.clone());
+            copying = Some(tokio::spawn(async move {
+                let pending = crate::oauth::new_pending_oauth_store();
+                let people = tokio::task::spawn_blocking(move || notes.kept()).await.unwrap_or_default();
+                for (person, vault) in people {
+                    let copy = crate::background::accounts(&vault, &address, &pending, now.to_utc());
+                    agent_engine::meter::for_person(person, copy).await;
+                }
+            }));
+        }
         // On a thread of its own, one at a time, so that a long backup holds up no automation.
         if keeping.as_ref().is_none_or(|done| done.is_finished()) {
             keeping = Some(tokio::task::spawn_blocking(move || open.keep()));

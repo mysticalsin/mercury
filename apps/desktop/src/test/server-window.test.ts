@@ -122,12 +122,14 @@ it("leaves out every page and control that needs the person's own computer", asy
   expect(listed()).toContain("This server");
   expect(sectionText()).not.toMatch(/Talking|Speaking|notch/);
   await go("settings/privacy");
-  expect(sectionText()).not.toMatch(/Backups|Touch ID|AI tools can read|this computer\b(?! that)/);
+  expect(sectionText()).not.toMatch(/Backups|Touch ID|this computer\b(?! that)/);
   await go("settings/connections");
   await waitFor(() => expect(sectionText()).toContain("Add your own MCP server"));
   expect(sectionText()).not.toMatch(/Tools that read your Brain|Local tools|Run an MCP program/);
   await go("settings/connected");
-  expect(sectionText()).not.toContain("Your AI apps");
+  // A server gives each person keys for their AI tools, at its own address.
+  expect(sectionText()).toContain("Your AI apps");
+  expect(sectionText()).not.toContain("on this computer");
   await go("settings/plans");
   expect(sectionText()).not.toMatch(/Your plans|Ollama|this Mac/);
   await go("settings/devices");

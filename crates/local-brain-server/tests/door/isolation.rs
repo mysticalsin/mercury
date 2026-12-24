@@ -319,6 +319,8 @@ async fn nobody_reaches_what_is_somebody_elses() {
                 for (name, browser) in people {
                     let (status, said) = asked(browser, method.clone(), &path, &body).await;
                     let expected = match (who, name) {
+                        // AI tools post here with a key; a session is not one.
+                        _ if rule.path == "/mcp" => status == if method == Method::POST { 401 } else { 405 },
                         // A page of the interface folder, not a route.
                         _ if !rule.path.starts_with("/api/") && rule.path != "/mcp" => status == 404,
                         (Who::Never, _) => status == 404,

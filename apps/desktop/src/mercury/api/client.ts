@@ -556,6 +556,8 @@ export interface OutsideKeys {
   rooms?: { id: string; name: string; workspace: string }[];
   url: string;
   max: number;
+  /** Said by a server, where each person chooses whether their tools may change what exists. */
+  addingOnly?: boolean;
 }
 
 export interface ConnectStatus {
@@ -1085,6 +1087,8 @@ export const client = {
     }),
   // `/mcp` itself only answers assistants that have their own key.
   outsideKeys: () => apiReq<OutsideKeys>("/api/connect/clients"),
+  setAddingOnly: (on: boolean) =>
+    apiReq<{ addingOnly: boolean }>("/api/connect/adding-only", { method: "POST", body: JSON.stringify({ on }) }),
   addOutsideKey: (body: { name: string; program: string; access: string; notes: boolean; brain: string; rooms: string[] }) =>
     apiReq<{ client: OutsideKey; token: string; stdio: string }>("/api/connect/clients", {
       method: "POST",

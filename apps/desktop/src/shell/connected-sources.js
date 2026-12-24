@@ -3,6 +3,7 @@
 import {s,all,draw,action} from './state.js'
 import {api} from './api.js'
 import {icon} from './icons.js'
+import {onServer} from '../place.ts'
 import {h,button,dialog,footer,on,fire,toast,date,clock,confirmAction} from './ui.js'
 import {here,offered} from '../place.ts'
 
@@ -74,7 +75,11 @@ on('source-reconnect',async key=>{
   const item=found(key)
   if(!item)return
   if(item.kind==='account'){
-    await api(`oauth/${encodeURIComponent(item.id)}/start`,{openBrowser:true})
+    const started=await api(`oauth/${encodeURIComponent(item.id)}/start`,{openBrowser:true})
+    // A server opens no browser, so the person opens the vendor's page themselves.
+    if(!started?.launchedBrowser&&/^https?:/i.test(started?.authorizeUrl||''))return dialog('Sign in to '+item.name,
+      `<p class="dialog-hint">The sign-in opens in a new tab. Come back here when you are done.</p>
+      <footer class="form-end">${button('Close','dismiss','','quiet')}<a class="btn" href="${h(started.authorizeUrl)}" target="_blank" rel="noopener noreferrer">Open sign-in page</a></footer>`,{form:false})
     toast('Finish signing in to '+item.name+' in your browser.')
     return reload()
   }
@@ -84,12 +89,12 @@ on('source-reconnect',async key=>{
 on('source-unlink',key=>{
   const item=found(key)
   if(!item)return
-  if(item.gone)return confirmAction('Remove the copies from '+item.name+'?',`The ${count(item.copies)} on this Mac will be removed. The originals are not changed.`,
+  if(item.gone)return confirmAction('Remove the copies from '+item.name+'?',`The ${count(item.copies)} on ${onServer()?'the server':'this Mac'} will be removed. The originals are not changed.`,
     'Remove copies',async()=>{
       await api(`connectors/${encodeURIComponent(item.id)}/disconnect`,{removeSyncedCopies:true})
       reload()
     },true)
-  dialog('Disconnect '+item.name+'?',`<p class="dialog-hint">There ${item.copies===1?'is':'are'} ${count(item.copies)} of its content on this Mac. The account itself is not changed.</p>
+  dialog('Disconnect '+item.name+'?',`<p class="dialog-hint">There ${item.copies===1?'is':'are'} ${count(item.copies)} of its content on ${onServer()?'the server':'this Mac'}. The account itself is not changed.</p>
     <label class="check"><input type="radio" name="copies" value="keep" checked>Keep the ${count(item.copies)}</label>
     <label class="check"><input type="radio" name="copies" value="remove">Remove the ${count(item.copies)}</label>
     ${footer('Disconnect')}`,{submit:async ({copies})=>{
