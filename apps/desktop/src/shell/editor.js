@@ -9,6 +9,7 @@ import {cadence} from './schedule-details.js'
 import {scheduleEditor} from './schedules.js'
 import {face} from './icons.js'
 import {$,area,button,checkbox,checked,confirmAction,dialog,disabled,field,footer,h,on,rev,row,select,toast} from './ui.js'
+import {teamButton,teamName} from './team-share.js'
 import {offered} from '../place.ts'
 
 const presets=['Chase late invoices','Find leads in Toronto','Draft this week’s posts','Sort my inbox','Screen applicants','Answer support tickets']
@@ -87,7 +88,7 @@ function agentForm(spec,edit,schedule) {
     ${field('title','Title',spec.title,'maxlength="90"')}
     ${area('purpose','Job',spec.purpose,'maxlength="1800" required rows="3"')}
     <div class="field-row">${select('model','Model',s.session.capabilities.models,spec.model||s.ws.member.ownModel||s.ws.workspace.model)}</div>
-    <div class="field-row">${select('effort','Thinking',efforts,spec.effort||s.ws.workspace.effort)}${select('permission','Permission',permissions,spec.permission)}</div>
+    <div class="field-row">${select('effort','Thinking',efforts,spec.effort||s.ws.workspace.effort)}${select('permission','Permission',spec.sharedTeam?permissions.filter(p=>p!=='Just do it'):permissions,spec.permission)}</div>
     ${!lead&&canShare?select('scope','Who can use it',[['private','Just me'],['workspace','Workspace']],spec.scope):''}
     ${select('reports','Reports to',[['','No manager'],...s.ws.members.map(m=>[m.address,m.name])],spec.reports)}
     <small>Owner · ${h(spec.owner||s.ws.actor)}. Sharing exposes instructions and rules to workspace members. Conversations stay separate.</small>
@@ -147,12 +148,12 @@ on('agent-details',id=>{
   const a=get(id)
   const imported=all('agentImport').find(item=>item.roles.some(role=>role.agent===a.id))
   const box=dialog('How '+a.name+' works',`<div class="line"><div class="flex">${face(a,38)}<div><h3>${h(a.name)}</h3><small>${h(a.title)}</small></div></div>
-    ${mine(a)&&!a.archived?button('Edit','agent-edit',a.id,'btn'):''}</div>
+    ${mine(a)&&!a.archived?teamButton(a)+button('Edit','agent-edit',a.id,'btn'):''}</div>
     <p>${h(a.purpose)}</p>
     ${[['Instructions',a.instructions],['Rules',a.rules],
       ['Stops and asks before',(a.stops||[]).filter(stop=>stop.on).map(stop=>stop.text).join('\n')],
       ['Apps',(a.apps||[]).map(use=>use.name+' · '+(levels.find(([key])=>key===use.access)?.[1]||use.access)).join('\n')],
-      ['Reads first',(a.references||[]).map(id=>get(id)?.name||'A removed or private page').join('\n')],['Tools',a.tools.map(t=>t==='Computer'?'Change files on this Mac':t==='Mac'?'Use other apps on this Mac':t).join(', ')],['Model',a.model],['Reports to',a.reports],['Owner',a.owner],['Sharing',a.scope==='workspace'?'Workspace':'Just me']].filter(([,v])=>v).map(([label,v])=>`<div><small>${label}</small><p class="prewrap"${label==='Apps'?' data-agent-apps':''}>${h(v)}</p></div>`).join('')}
+      ['Reads first',(a.references||[]).map(id=>get(id)?.name||'A removed or private page').join('\n')],['Tools',a.tools.map(t=>t==='Computer'?'Change files on this Mac':t==='Mac'?'Use other apps on this Mac':t).join(', ')],['Model',a.model],['Reports to',a.reports],['Owner',a.owner],['Sharing',a.scope==='workspace'?'Workspace':a.sharedTeam?'Team: '+teamName(a):'Just me']].filter(([,v])=>v).map(([label,v])=>`<div><small>${label}</small><p class="prewrap"${label==='Apps'?' data-agent-apps':''}>${h(v)}</p></div>`).join('')}
     ${mine(a)?'<div class="stack" data-agent-connections></div>':''}
     ${mine(a)&&!a.lead?button('Share a copy','agent-share',a.id,'btn'):''}
     ${imported?button('Import summary','import-summary',imported.id,'btn'):''}

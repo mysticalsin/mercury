@@ -9,7 +9,7 @@ mod cron;
 use std::fs::File;
 use std::time::Instant;
 
-use chrono::{DateTime, Duration, Local, SecondsFormat, Utc};
+use chrono::{DateTime, Duration, Local, SecondsFormat, TimeZone, Utc};
 pub use cron::Cron;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -255,14 +255,17 @@ pub fn delete_orb(vault: &WorkspaceVault, id: &str) -> Result<bool> {
 
 /// Runs every automation whose schedule was due after `from`, once each. The key keeps a
 /// second window or a restart from running the same minute again.
-pub fn run_schedules(vault: &WorkspaceVault, from: DateTime<Local>, to: DateTime<Local>) -> Vec<Result<RunOrbResponse>> {
+pub fn run_schedules<Z: TimeZone>(vault: &WorkspaceVault, from: DateTime<Z>, to: DateTime<Z>) -> Vec<Result<RunOrbResponse>>
+where
+    Z::Offset: std::fmt::Display,
+{
     let mut out = Vec::new();
     for orb in vault.load_orbs().0.into_iter().filter(|o| !o.paused) {
         let due = orb.triggers.iter().filter_map(|t| {
-            let at = Cron::parse(t.strip_prefix("schedule ")?).ok()?.last_due(from, to)?;
+            let at = Cron::parse(t.strip_prefix("schedule ")?).ok()?.last_due(from.clone(), to.clone())?;
             Some((at, t))
         });
-        if let Some((at, trigger)) = due.max_by_key(|d| d.0) {
+        if let Some((at, trigger)) = due.max_by_key(|d| d.0.clone()) {
             let key = format!("{trigger} at {}", at.to_rfc3339_opts(SecondsFormat::Secs, false));
             out.push(run_orb(vault, &orb.id, RunOrbRequest { trigger: Some(trigger.clone()), trigger_key: Some(key), heartbeat: true, started_by: Some("schedule".into()), ..Default::default() }));
         }

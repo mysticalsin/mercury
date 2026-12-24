@@ -961,6 +961,8 @@ export const client = {
       { method: "POST", body: JSON.stringify(body) },
     ),
   connectStatus: () => apiReq<ConnectStatus>("/api/connect/status"),
+  // A server answers only this much about the model for questions.
+  llmChoice: () => apiReq<ConnectStatus>("/api/connect/llm"),
   installClient: (clientId: string) =>
     apiReq<{ ok: boolean; message: string; config_path: string }>("/api/connect/install", {
       method: "POST",

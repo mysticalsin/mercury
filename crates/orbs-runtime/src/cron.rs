@@ -1,6 +1,6 @@
 //! Five field schedules: minute, hour, day of the month, month and day of the week.
 
-use chrono::{DateTime, Datelike, Duration, Local, Timelike};
+use chrono::{DateTime, Datelike, Duration, TimeZone, Timelike};
 
 /// The shortest time between two runs, in minutes.
 const LEAST_MINUTES: u32 = 5;
@@ -41,17 +41,19 @@ impl Cron {
         }
     }
 
-    pub fn matches(&self, at: DateTime<Local>) -> bool {
+    pub fn matches<Z: TimeZone>(&self, at: &DateTime<Z>) -> bool {
         let (day, weekday) = (self.days.contains(&at.day()), self.weekdays.contains(&at.weekday().num_days_from_sunday()));
         let day = if self.either { day || weekday } else { day && weekday };
         day && self.minutes.contains(&at.minute()) && self.hours.contains(&at.hour()) && self.months.contains(&at.month())
     }
 
     /// The latest time it was due after `from`, up to and including `to`.
-    pub fn last_due(&self, from: DateTime<Local>, to: DateTime<Local>) -> Option<DateTime<Local>> {
-        let mut at = to - Duration::seconds(i64::from(to.second())) - Duration::nanoseconds(i64::from(to.nanosecond()));
+    /// Read in the zone of `from` and `to`.
+    pub fn last_due<Z: TimeZone>(&self, from: DateTime<Z>, to: DateTime<Z>) -> Option<DateTime<Z>> {
+        let past = Duration::seconds(i64::from(to.second())) + Duration::nanoseconds(i64::from(to.nanosecond()));
+        let mut at = to - past;
         while at > from {
-            if self.matches(at) {
+            if self.matches(&at) {
                 return Some(at);
             }
             at -= Duration::minutes(1);
@@ -85,7 +87,7 @@ fn values(field: &str, from: u32, to: u32) -> Option<Vec<u32>> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
+    use chrono::Local;
 
     use super::*;
 
@@ -97,11 +99,11 @@ mod tests {
     fn schedules_match_the_right_minutes() {
         // 1 June 2026 is a Monday.
         let monday = Cron::parse("0 9 * * 1").unwrap();
-        assert!(monday.matches(at(1, 9, 0)) && !monday.matches(at(2, 9, 0)) && !monday.matches(at(1, 9, 1)));
-        assert!(Cron::parse("*/15 8-10 * * 1-5").unwrap().matches(at(3, 10, 45)));
-        assert!(Cron::parse("0 9 * * 7").unwrap().matches(at(7, 9, 0)), "7 is Sunday too");
+        assert!(monday.matches(&at(1, 9, 0)) && !monday.matches(&at(2, 9, 0)) && !monday.matches(&at(1, 9, 1)));
+        assert!(Cron::parse("*/15 8-10 * * 1-5").unwrap().matches(&at(3, 10, 45)));
+        assert!(Cron::parse("0 9 * * 7").unwrap().matches(&at(7, 9, 0)), "7 is Sunday too");
         let either = Cron::parse("0 9 3 * 1").unwrap();
-        assert!(either.matches(at(1, 9, 0)) && either.matches(at(3, 9, 0)) && !either.matches(at(4, 9, 0)));
+        assert!(either.matches(&at(1, 9, 0)) && either.matches(&at(3, 9, 0)) && !either.matches(&at(4, 9, 0)));
         assert_eq!(monday.last_due(at(1, 8, 0), at(2, 8, 0)), Some(at(1, 9, 0)));
         assert_eq!(monday.last_due(at(1, 9, 0), at(1, 9, 30)), None);
     }

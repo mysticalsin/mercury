@@ -1,0 +1,48 @@
+//! The clock for the automations kept in people's notes. It runs whether or not anybody is signed in,
+//! and each automation works in the notes of its own person only.
+
+use std::sync::{Arc, Weak};
+
+use chrono::{DateTime, Local};
+
+use super::Inner;
+use super::layout::Layout;
+
+pub(super) async fn run(door: Weak<Inner>, notes: Arc<Layout>) {
+    let time = |door: &Inner| DateTime::from_timestamp_millis(door.now()).unwrap_or_default().with_timezone(&Local);
+    let Some(mut before) = door.upgrade().map(|door| time(&door)) else { return };
+    loop {
+        let Some(open) = door.upgrade() else { return };
+        let (tick, closed) = (open.options.tick, open.streams.closed());
+        drop(open);
+        tokio::select! {
+            () = closed.cancelled() => return,
+            () = tokio::time::sleep(tick) => {}
+        }
+        let Some(open) = door.upgrade() else { return };
+        let (now, store, notes) = (time(&open), open.store.clone(), notes.clone());
+        drop(open);
+        let looked = tokio::task::spawn_blocking(move || {
+            for (person, vault) in notes.kept() {
+                // Their own day, in the time zone they chose.
+                let day = store.read(|db| crew_core::settings::chosen_day(db, &person)).ok().flatten();
+                let zoned = |db: &_| crew_core::settings::chosen_span(db, &person, before.to_utc(), now.to_utc());
+                let vault = vault.on_day(day);
+                // "9 o'clock" is theirs, not the server's.
+                let ran = match store.read(zoned).ok().flatten() {
+                    Some((from, to)) => orbs_runtime::run_schedules(&vault, from, to),
+                    None => orbs_runtime::run_schedules(&vault, before, now),
+                };
+                for outcome in ran {
+                    if let Err(why) = outcome {
+                        tracing::warn!("An automation did not run on its schedule: {why}");
+                    }
+                }
+            }
+        });
+        if let Err(error) = looked.await {
+            tracing::error!("automations: {error}");
+        }
+        before = now;
+    }
+}

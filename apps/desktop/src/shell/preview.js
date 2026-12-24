@@ -2,6 +2,7 @@ import {signalDraft} from './companion.js'
 import {ValidationError} from './validation.js'
 import {s,all,get,mine,who,action,afterDraw,lead,mainThread,navigate,draft,path} from './state.js'
 import {scopeLabel,readRecord,readAudience,wireAudience,audience} from './records.js'
+import {teamRows} from './team-share.js'
 import {resource,api,download} from './api.js'
 import {icon} from './icons.js'
 import {makerName,fileIcons,libraryFiles} from './artifacts.js'
@@ -155,8 +156,10 @@ on('file-copy',key=>{
 })
 on('file-sharing',(key,el)=>{
   const f=get(key)
-  const opts=['private','workspace'].map(v=>row(v==='private'?'Lock':'UsersRound',v==='private'?'Just me':'Everyone in the workspace','file-share',key+'|'+v,v===f.scope?icon('Check'):''))
-  menu(el,opts.join(''),{width:275,label:'Who can see this page?'})
+  // With a team chosen, "Just me" takes the team away.
+  const opts=['private','workspace'].map(v=>row(v==='private'?'Lock':'UsersRound',v==='private'?'Just me':'Everyone in the workspace',
+    v==='private'&&f.sharedTeam?'team-share':'file-share',key+'|'+(v==='private'&&f.sharedTeam?'':v),v===f.scope&&!f.sharedTeam?icon('Check'):''))
+  menu(el,opts.join('')+teamRows(f),{width:275,label:'Who can see this page?'})
 })
 on('file-share',value=>{
   const [key,scope]=value.split('|'),f=get(key)

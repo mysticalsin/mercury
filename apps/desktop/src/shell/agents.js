@@ -5,6 +5,7 @@ import {paneThread} from './panes.js'
 import {icon,face} from './icons.js'
 import {s,all,lead,needsAction,waiting,current,action,get,mine,jobs,active,mainThread,draw,preference,navigate,afterDraw,who} from './state.js'
 import {$,$$,on,fire,h,ib,button,menu,row,dialog,field,footer,disabled,rev,guard,relative,selected,empty,confirmAction} from './ui.js'
+import {teamButton,teamName} from './team-share.js'
 import {frame} from './shell.js'
 import {messages,composer,targetAgent} from './conversation.js'
 import './rooms.js'
@@ -123,7 +124,9 @@ on('room-details',id=>{
     <small>${h(r.permission||'Ask me first')} · ${h(r.location)}</small>
     ${button('Status','room-status',id,'btn')+button('Workflows','flows',id,'btn')}
     ${roomExtras(r)}
-    ${mine(r)?button('Members and settings','room-form',id,'btn')+button('Delete room','room-delete',id,'quiet danger'):button('Leave room','room-leave',id,'quiet danger')}`,{form:false})
+    ${r.sharedTeam&&!mine(r)?`<small>You are here through the team ${h(teamName(r))}.</small>`:''}
+    ${teamButton(r)}
+    ${mine(r)?button('Members and settings','room-form',id,'btn')+button('Delete room','room-delete',id,'quiet danger'):r.sharedTeam?'':button('Leave room','room-leave',id,'quiet danger')}`,{form:false})
   watchRoom(box,r)
 })
 on('room-delete',id=>{

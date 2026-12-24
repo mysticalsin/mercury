@@ -261,7 +261,7 @@ pub(crate) fn api_router(state: AppState) -> Router {
         .route("/api/enterprise/disconnect", post(api_enterprise_disconnect))
         .route("/api/enterprise/push", post(api_enterprise_push))
         .route("/api/connect/status", get(api_connect_status))
-        .route("/api/connect/llm", post(api_set_llm_config))
+        .route("/api/connect/llm", get(api_llm_choice).post(api_set_llm_config))
         .merge(vault_routes::router()) .merge(note_routes::router()) .merge(folder_routes::router()) .merge(crew::meetings::router())
         .merge(connect_routes::router())
         .merge(company_link::router())
@@ -410,8 +410,9 @@ struct GenUiReq {
 }
 
 async fn api_genui(State(st): State<AppState>, Json(req): Json<GenUiReq>) -> Answer {
+    let settings = st.clone();
     let (brief, chosen) = st
-        .work(|v| {
+        .work(move |v| {
             let ov = overview(v);
             let brief = format!(
                 "{} notes, {} tasks, {} automations, {} skills",
@@ -420,7 +421,7 @@ async fn api_genui(State(st): State<AppState>, Json(req): Json<GenUiReq>) -> Ans
                 ov.orbs.len(),
                 ov.skills.len()
             );
-            Ok((brief, llm::chosen(v.root())))
+            Ok((brief, llm::chosen(&settings.settings_root(v))))
         })
         .await?;
     let (vault, summary) = match &chosen {
@@ -469,6 +470,15 @@ async fn api_connect_status(State(st): State<AppState>) -> Response {
     .into_response()
 }
 
+/// The model Ask uses, for a window that may not read the rest of this computer's setup.
+async fn api_llm_choice(State(st): State<AppState>) -> Response {
+    let (vault, registry) = match st.opened().await {
+        Ok(opened) => opened,
+        Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": error }))).into_response(),
+    };
+    Json(json!({ "activeLlm": llm::active(&registry, &st.settings_root(&vault)), "localLlms": [] })).into_response()
+}
+
 async fn api_set_llm_config(State(st): State<AppState>, due: Due, Json(cfg): Json<LlmConfig>) -> Response {
     if due.is_some()
         && let Ok((_, registry)) = st.opened().await
@@ -477,7 +487,7 @@ async fn api_set_llm_config(State(st): State<AppState>, due: Due, Json(cfg): Jso
         return crew::identity::refusal(reason);
     }
     let saved = match st.opened().await {
-        Ok((vault, registry)) => llm::configure(&registry, vault.root(), cfg).await,
+        Ok((vault, registry)) => llm::configure(&registry, &st.settings_root(&vault), cfg).await,
         Err(error) => Err(error),
     };
     match saved {

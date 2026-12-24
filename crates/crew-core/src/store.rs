@@ -12,7 +12,7 @@ use tokio::sync::broadcast;
 
 use crate::backup;
 use crate::entry::Entry;
-use crate::error::{Error, Result, allow, require, stale};
+use crate::error::{Error, Result, allow, require, stale, valid};
 use crate::module;
 
 pub fn now() -> i64 {
@@ -626,7 +626,24 @@ impl<'a> Ctx<'a> {
                 _ => Ok(false),
             };
         }
-        Ok(entry.scope == "workspace" || entry.owner == self.actor)
+        Ok(entry.scope == "workspace" || entry.owner == self.actor || self.in_team(entry)?)
+    }
+
+    /// A private item that names a team is for the people of that team as well. Asked on every read,
+    /// so that leaving the team, or deleting it, ends access at once.
+    fn in_team(&self, entry: &Entry) -> Result<bool> {
+        let team = entry.text(crate::team::FIELD);
+        if entry.scope != "private" || team.is_empty() {
+            return Ok(false);
+        }
+        Ok(self.load(team)?.is_some_and(|team| team.kind == "group" && team.contains("people", &self.actor)))
+    }
+
+    /// The people of a team see what was shared with it and change none of it. A room has its own
+    /// rules for what its members may do.
+    fn keeps_team_item(&self, stored: &Entry) -> Result<()> {
+        let theirs = stored.kind != "room" && stored.has(crate::team::FIELD) && stored.owner != self.actor;
+        require(!theirs, 403, "Only the person who shared this with a team can change it.")
     }
 
     /// A visible entry of any kind, or 404.
@@ -684,7 +701,9 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn create(&self, kind: &str, data: Value, scope: &str) -> Result<Entry> {
-        let Value::Object(data) = data else { unreachable!("entry data is an object") };
+        let Value::Object(mut data) = data else { unreachable!("entry data is an object") };
+        // A copy of an item does not take its team along.
+        data.shift_remove(crate::team::FIELD);
         if scope == "room" {
             self.get(data.get("room").and_then(Value::as_str).unwrap_or(""), "room")?;
         }
@@ -698,7 +717,15 @@ impl<'a> Ctx<'a> {
 
     /// Caller checks operation-specific permission first. 409 when `entry` is out of date.
     pub fn save(&self, entry: &mut Entry) -> Result<()> {
-        self.at(&entry.id, &entry.kind, entry.version)?;
+        let stored = self.at(&entry.id, &entry.kind, entry.version)?;
+        self.keeps_team_item(&stored)?;
+        // Shared with everybody, it needs no team, and made private again it names none.
+        if entry.scope != "private" {
+            entry.remove(crate::team::FIELD);
+        }
+        // Refused here, so that no edit and no earlier version gets around the rule for sharing.
+        let people = entry.kind == "knowledge" && entry.has(crate::team::FIELD) && entry.text("area") == "People";
+        valid(!people, "What you know about people stays yours. Stop sharing this with the team first.")?;
         let at = now();
         self.db
             .prepare_cached("UPDATE entries SET data=?,scope=?,updated=?,version=version+1 WHERE workspace=? AND id=?")?
@@ -719,7 +746,8 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn delete(&self, entry: &Entry) -> Result<()> {
-        self.at(&entry.id, &entry.kind, entry.version)?;
+        let stored = self.at(&entry.id, &entry.kind, entry.version)?;
+        self.keeps_team_item(&stored)?;
         self.db.prepare_cached("DELETE FROM entries WHERE workspace=? AND id=?")?.execute(params![self.wid, entry.id])?;
         self.touch()
     }

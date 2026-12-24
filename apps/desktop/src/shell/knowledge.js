@@ -6,6 +6,7 @@ import {s,get,mine,action,all,who,agents,afterDraw} from './state.js'
 import {refreshControls} from './websites.js'
 import {icon,face} from './icons.js'
 import {$,h,button,ib,on,fire,dialog,dismiss,field,area,rev,date,clock,select,footer,confirmAction,disabled,toast,choices,guard} from './ui.js'
+import {teamButton} from './team-share.js'
 import {known,pending,knowledgeLine,mayManage,mayReview,sourceIcons,areas,summary,line} from './brain-data.js'
 import {audience,readAudience,wireAudience,scopeLabel,readRecord} from './records.js'
 
@@ -130,7 +131,7 @@ on('knowledge',(key,el)=>{
     ${src?line(sourceIcons[src.type],src.title,'Source · '+src.type,'source',src.id,icon('ChevronRight')):''}
     ${reviewButtons(k)}
     ${mine(k)||mayManage(k)?`<div class="line">
-      ${mine(k)?button('Earlier versions','history',k.id,'quiet'):''}
+      ${mine(k)?button('Earlier versions','history',k.id,'quiet')+teamButton(k,'quiet'):''}
       ${mayManage(k)?button(k.area==='People'?'Forget':'Delete','knowledge-delete',k.id,'quiet danger'):''}</div>`:''}`,
     {form:false,cls:'side-sheet knowledge-record',width:576})
 })

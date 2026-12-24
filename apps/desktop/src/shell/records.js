@@ -28,7 +28,7 @@ export function readAudience({audience='private',agent=''}) {
   const room=get(audience)?.kind==='room'?audience:''
   return {agent,room,scope:room?'room':audience}
 }
-export const scopeLabel=item=>item.room?get(item.room)?.name||'Room':item.scope==='workspace'?'Everyone in the workspace':'Just me'
+export const scopeLabel=item=>item.room?get(item.room)?.name||'Room':item.scope==='workspace'?'Everyone in the workspace':item.sharedTeam?'Team: '+(get(item.sharedTeam)?.name||'a team'):'Just me'
 
 // Fill only the dialog that began a read. A dismissal or a workspace switch invalidates it.
 export async function readRecord(key, show, endpoint='item') {

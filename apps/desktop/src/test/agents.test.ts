@@ -356,6 +356,15 @@ it("a shared agent is never offered Just do it, and only its owner can change it
   expect(within(box().form!).getByRole("button", { name: /Ask me first/ })).toBeDisabled();
 });
 
+it("an agent shared with a team is never offered Just do it", async () => {
+  await fresh(agent("nadia", "Nadia", { sharedTeam: "t1" }), thread("nt", "nadia"));
+  location.hash = "#agents/nadia";
+  await waitFor(() => screen.getByRole("textbox", { name: "Message Nadia" }));
+  press(/Ask me first/, box().form!);
+  await waitFor(() => expect($("#popover")).not.toBeNull());
+  await waitFor(() => expect(menuItem(/Just do it/)).toBeDisabled());
+});
+
 it("up to eight chats open side by side, and each closes or opens alone", async () => {
   const names = ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"];
   await fresh(...names.flatMap((id) => [agent(id, "Agent " + id), thread("t" + id, id)]));

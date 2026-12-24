@@ -59,8 +59,8 @@ async fn said_in(vic: &Browser, workspace: &str, target: &str) -> (String, Strin
     let job = text(&job["id"]);
     for _ in 0..200 {
         let now = vic.get(&format!("/api/w/{workspace}/item/{job}")).await;
-        let state = now["state"].as_str().or(now["item"]["state"].as_str()).unwrap_or_default();
-        if !["queued", "running"].contains(&state) {
+        let status = now["status"].as_str().or(now["item"]["status"].as_str()).expect("a status");
+        if !["queued", "running"].contains(&status) {
             return (thread, job);
         }
         tokio::time::sleep(Duration::from_millis(50)).await;

@@ -109,7 +109,13 @@ pub fn save(ctx: &Ctx, p: Room, approved_job: &str) -> Result<Entry> {
     valid(here, "Choose teammates from this workspace.")?;
     valid(unique(&members), "Remove duplicate people.")?;
     valid(1 + roster.len() + members.len() <= 50, "Choose up to 50 people and agents, including yourself.")?;
-    let shared = p.shared || !members.is_empty();
+    if let Some(room) = existing.as_ref().filter(|room| room.has(crate::team::FIELD)) {
+        let kept = room.strings("members");
+        let same = kept.len() == members.len() && kept.iter().all(|person| members.contains(person));
+        valid(same, "This room follows its team. Change the team, or stop sharing the room with it.")?;
+    }
+    let teamed = existing.as_ref().is_some_and(|room| room.has(crate::team::FIELD));
+    let shared = p.shared || !members.is_empty() || teamed;
     valid(!shared || p.permission != Permission::Free, "Shared rooms require review before saving.")?;
     // Sharing a room never publishes a specialist on its own. The explicit selections carry the
     // version of the instructions reviewed in the form and commit together with the room.
@@ -188,6 +194,8 @@ fn members_of(data: &Value) -> Vec<String> {
 fn leave(ctx: &Ctx, p: Edit) -> Result<()> {
     let mut room = ctx.at(&p.id, "room", p.version.0)?;
     require(room.owner != ctx.actor, 403, "The room’s owner can delete it instead.")?;
+    let teamed = "You are in this room through a team. An administrator can take you out of the team.";
+    require(!room.has(crate::team::FIELD), 409, teamed)?;
     agents::stop_dependent(ctx, &room.id, "Room participants changed.", true, "")?;
     room_tasks::retire(ctx, &room, &HashSet::from([ctx.actor.clone()]))?;
     let members: Vec<_> = room.strings("members").into_iter().filter(|m| *m != ctx.actor).collect();

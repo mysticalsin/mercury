@@ -204,9 +204,10 @@ struct Change {
 fn check(ctx: &Ctx, spec: &Hire, lead: bool, previous: Option<&Entry>) -> Result<()> {
     let shared = spec.scope == Scope::Workspace;
     let was_shared = previous.is_some_and(|p| p.scope == "workspace");
+    let teamed = previous.is_some_and(|p| p.has(crate::team::FIELD));
     require(!shared || (ctx.admin && !lead), 403, "Only an administrator can share a specialist.")?;
     let free = spec.permission == Permission::Free;
-    valid(!(free && (shared || was_shared)), "Use a safer permission for a shared agent.")?;
+    valid(!(free && (shared || was_shared || teamed)), "Use a safer permission for a shared agent.")?;
     valid(catalog::FACES.contains(&&*spec.face), "Choose an available face.")?;
     if !spec.model.is_empty() && previous.is_none_or(|p| p.text("model") != &*spec.model) {
         let known = ctx.config.models().iter().any(|m| m == &*spec.model);
@@ -219,7 +220,7 @@ fn check(ctx: &Ctx, spec: &Hire, lead: bool, previous: Option<&Entry>) -> Result
         if previous.is_none_or(|p| !p.contains("skills", skill)) {
             skills::check_active(ctx, skill)?;
         }
-        valid(item["scope"] == "workspace" || !shared, "A shared agent can only use shared skills.")?;
+        valid(item["scope"] == "workspace" || !(shared || teamed), "A shared agent can only use shared skills.")?;
     }
     let apps: Vec<&str> = spec.apps.0.iter().map(|a| &*a.name).collect();
     let once = apps.iter().enumerate().all(|(i, a)| !apps[..i].contains(a));
