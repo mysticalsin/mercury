@@ -74,7 +74,7 @@ Not in this order because something of Tony's is needed first: M8 (names by voic
 
 ## All tickets
 
-State on 23 December 2026, 20:30 Toronto: "joined" means it is in the joined code with its tests, "runs" means a builder works on it.
+State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined code with its tests, "runs" means a builder works on it.
 
 | Ticket | What | Size | Needs | Lane | State |
 | --- | --- | --- | --- | --- | --- |
@@ -89,7 +89,7 @@ State on 23 December 2026, 20:30 Toronto: "joined" means it is in the joined cod
 | B1 | Your folder, as it is | M | | `folder` | runs |
 | B2 | One search and an honest Ask | L | `brain` | `find` | |
 | B3 | Anything goes in | M | | `capture` | |
-| B4 | Full backup and full export | M | | `keep` | runs |
+| B4 | Full backup and full export | M | | `keep` | joined |
 | B5 | Bring your old brain along | M | B3 | `capture` | |
 | B6 | People, companies, decisions, promises, dates | L | B2 | `records` | |
 | B7 | Staying true | M | B6 | `records` | |

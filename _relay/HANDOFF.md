@@ -2,9 +2,9 @@
 project: mercury
 shift: 6
 agent: claude-code
-updated: 2026-12-23 20:30 America/Toronto
+updated: 2026-12-23 21:18 America/Toronto
 status: working
-branch: tony/join-two (pushed: tested code, plan, this note)
+branch: tony/join-all (pushed: the join branch and this note), tony/join-two (pushed: tested code)
 ---
 
 # Handoff: Mercury
@@ -23,20 +23,20 @@ One lead at a time. Whoever takes over writes the name here first.
 - Lead now: Claude Code, session "Mercury" on Tony's Mac
 
 ## Current state
-- `tony/join-two` = 17 joined lanes, the fixes of an independent review and the App Nap fix. All tests passed (numbers in RESULTS.md, third round). `/Applications/Mercury.app` is this code (`02e483e`), not signed by Apple.
-- `tony/join-server` = the same base plus `host` (S1) and `accounts` (S2) and the contract of the server's door (`plans/brain-and-backend/DOOR-CONTRACT.md` on that branch). `tony/join-all` = `join-server` plus `join-two`: **the next join branch, not compiled as a whole yet.**
+- `tony/join-two` = 17 joined lanes, the fixes of an independent review and the App Nap fix. All tests passed (RESULTS.md, third round). `/Applications/Mercury.app` is this code (`02e483e`), not signed by Apple.
+- **`tony/join-all` is the join branch now.** It holds `join-two`, `host` (S1), `accounts` (S2), the door's contract, `schedules`, `mail`, `office`, `rooms`, `brain`, `keep` (B4), the server's `screens` and its `rules`. Complete check without `keep` and `rules`: 1,981 Rust tests passed, 1 failed (fixed since), Clippy clean, interface 600 of 601 (the last one is a test that waited one second; it waits five now). The check of everything was running when this was written: `target/joine.log`.
 
-## Being built, on Tony's Mac only
-Every branch holds a commit "Work in progress", newer work lies uncommitted in the worktree. Never delete `target/swarm`.
+## Being built, on Tony's Mac and on GitHub
+Every branch ends with a commit "Work in progress". Never delete `target/swarm`.
 
 | Worktree in target/swarm | Lane | Branch | Stage |
 | --- | --- | --- | --- |
-| vault, apps, folders, start, hover | mail, schedules, brain, office, apps | tony/z-mail, y-schedules, y-brain, z-office, y-apps | built and reviewed, findings being fixed |
-| rooms, ui | rooms, control | tony/z-rooms, z-control | being built |
-| words, meet, models, audit | folder (B1), meetings (M1 to M3), truth (N1 to N3, N5), keep (B4) | tony/z-folder, z-meetings, z-truth, z-keep | being built |
-| web, gaps, money | door in three parts: server (S3), rules (S4), screens | tony/w-door, w-rules, w-screens | being built, from `join-server` |
+| hover, ui, words | apps, control, folder (B1) | tony/y-apps, z-control, z-folder | reviewed, findings being fixed |
+| meet | meetings (M1 to M3) | tony/z-meetings | built, being reviewed |
+| models | truth (N1 to N3, N5) | tony/z-truth | being built |
+| web | door: the server itself (S3) | tony/w-door, from `join-server` | being built |
 
-The other lanes start from `9e5891d` (17 lanes joined).
+The first five start from `9e5891d` (17 lanes joined).
 
 ## Executed side effects: do NOT repeat blindly
 - Pushes of `tony/join-two`, `tony/integration` and older branches to GitHub. `/Applications/Mercury.app` replaced twice. No deploy, no message sent, no account made, nothing to Azure.
@@ -48,10 +48,11 @@ The other lanes start from `9e5891d` (17 lanes joined).
 - No Apple certificate; one-press sign-in for Google, Microsoft and others needs Tony to register Mercury there. Where the server is hosted (D1) and which model it uses (D2) are Tony's decisions.
 
 ## Next steps (in order)
-1. When a lane is settled: commit it in its worktree, join it into `tony/join-all`, run all tests (Rust, Clippy, Mac shell, types, interface tests, real interface build). `mail`, `schedules`, `brain`, `office`, `apps` come first.
-2. Join the three door lanes, connect the `server` command in `mercury-desktop`, write `tests/isolation.rs` (rest of S4), then try two people in two browsers.
-3. Third wave of the plan, then the next ones in its order.
-4. Build the app again, try every row of `_relay/plans/LIVE-TEST-PLAN.md`, write the results down.
+1. Read `target/joine.log`. Fix what fails on `tony/join-all`, then move `tony/join-two` to it and push.
+2. Finish the six lanes above, join them one at a time and run all tests: Rust, Clippy, Mac shell, types, interface tests, real interface build. New code must use `config.at_desk`, `notes_of` or `desk_person`, never `config.user`; every new address needs a line in `door/rules.rs`. Tests catch both.
+3. After `door`: put `local_brain_server::door::run` into `serve_command` (`apps/desktop/src-tauri/src/try_server.rs`), write `tests/isolation.rs` (rest of S4), reopen the export downloads on a server behind a fresh sign-in, then try two people in two browsers.
+4. Third wave of the plan, then the next ones in its order.
+5. Build the app again, try every row of `_relay/plans/LIVE-TEST-PLAN.md`, write the results down.
 In Claude's session the runs are `wf_63934d44-cc3`, `wf_7245c061-559`, `wf_acaaa3c0-ab5`. Others: read the lane's page and its last commit and go on from there.
 
 ## Decisions made (don't relitigate)
