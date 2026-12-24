@@ -12,9 +12,16 @@ use crate::extract::{Details, extension};
 use crate::{Ctx, Error, Result, require};
 
 pub const UNAVAILABLE: &str = "Folder unavailable or replaced";
-pub const MAX_ITEMS: usize = 1024;
-const MAX_FILES: usize = 256;
-const MAX_BYTES: u64 = 100_000_000;
+/// Entries a connected folder may hold. Only their names and sizes are kept while looking.
+pub const MAX_ITEMS: usize = 100_000;
+/// Files copied from one folder. Every copy is shown in the interface, which bounds this.
+const MAX_FILES: usize = 2_000;
+const MAX_BYTES: u64 = 500_000_000;
+/// Read in one pass, so that a large folder is copied in steps and never held in memory at once.
+const STEP_FILES: usize = 100;
+const STEP_BYTES: u64 = 50_000_000;
+/// Skip reasons kept and shown. A large folder can skip many thousands of files.
+pub const SHOWN: usize = 200;
 
 const EXTENSIONS: &[&str] = &[
     "pdf", "docx", "xlsx", "pptx", "csv", "tsv", "md", "txt", "json", "yaml", "yml", "html", "htm", "pages", "png",
@@ -73,8 +80,20 @@ pub struct Listing {
     pub omitted: usize,
     pub changes: BTreeMap<String, (Details, Vec<u8>)>,
     total: u64,
+    /// Bytes read in this pass.
+    read: u64,
+    /// Chosen files that have changed and were left for the next pass.
+    pub deferred: std::collections::BTreeSet<String>,
+    /// Chosen files that could not be indexed, as `[signature, why]`. Not read again until changed.
+    pub unreadable: Map<String, Value>,
     /// Files in the order a person reads them.
     order: Vec<String>,
+}
+
+/// The first reasons, and how many more there are.
+pub fn first_reasons(skipped: &Map<String, Value>) -> (Map<String, Value>, usize) {
+    let shown = skipped.iter().take(SHOWN).map(|(path, why)| (path.clone(), why.clone())).collect();
+    (shown, skipped.len().saturating_sub(SHOWN))
 }
 
 #[derive(Clone, Debug)]
@@ -89,9 +108,10 @@ impl Listing {
     pub fn choices(&self) -> Value {
         let files: Vec<_> =
             self.order.iter().map(|path| json!({"path": path, "size": self.files[path].size})).collect();
+        let (skipped, more) = first_reasons(&self.skipped);
         json!({
             "binding": self.binding, "directories": self.directories, "omitted": self.omitted, "files": files,
-            "skipped": self.skipped,
+            "skipped": skipped, "skippedMore": more,
         })
     }
 
@@ -210,9 +230,12 @@ mod os {
         same.then_some(data)
     }
 
+    const UNREADABLE: &str = "Unreadable or changed during sync.";
+
     struct Walk<'a> {
         rules: &'a Value,
         previous: &'a Value,
+        unreadable: &'a Value,
         /// Whether changed files are read. A preview lists names and sizes only.
         read: bool,
         device: u64,
@@ -232,7 +255,7 @@ mod os {
                 if raw == b"." || raw == b".." {
                     continue;
                 }
-                valid(self.remaining > 0, "Choose a folder with at most 1,024 entries.")?;
+                valid(self.remaining > 0, "Choose a folder with at most 100,000 entries.")?;
                 self.remaining -= 1;
                 match std::str::from_utf8(raw) {
                     Ok(name) if !hidden(name) => names.push(name.to_string()),
@@ -250,6 +273,11 @@ mod os {
 
         fn skip(&mut self, relative: String, why: &str) {
             self.listing.skipped.insert(relative, why.into());
+        }
+
+        fn fail(&mut self, relative: String, signature: &str, why: &str) {
+            self.listing.unreadable.insert(relative.clone(), json!([signature, why]));
+            self.skip(relative, why);
         }
 
         fn entry(&mut self, folder: &OwnedFd, name: &str, relative: String, depth: usize) -> Result<()> {
@@ -284,23 +312,39 @@ mod os {
             self.listing.total += meta.size;
             valid(
                 self.chosen <= MAX_FILES && self.listing.total <= MAX_BYTES,
-                "Select at most 256 files, up to 100 MB in total.",
+                "Select at most 2,000 files, up to 500 MB in total.",
             )?;
             if !self.read || self.previous[&relative]["signature"] == meta.signature.as_str() {
                 return Ok(());
             }
-            let read = read_entry(folder, name, &meta.signature);
-            match read.and_then(|raw| Some((inspect(name, &raw, Purpose::Brain).ok()?, raw))) {
+            // Reading it again would give the same answer, and would use up the step meant for others.
+            let failed = &self.unreadable[&relative];
+            if failed[0] == meta.signature.as_str() {
+                self.listing.unreadable.insert(relative.clone(), failed.clone());
+                self.skip(relative, failed[1].as_str().unwrap_or(""));
+                return Ok(());
+            }
+            if self.listing.changes.len() >= STEP_FILES || self.listing.read >= STEP_BYTES {
+                self.listing.deferred.insert(relative);
+                return Ok(());
+            }
+            // A read that fails costs nothing and may work next time, so it is not remembered.
+            let Some(raw) = read_entry(folder, name, &meta.signature) else {
+                self.skip(relative, UNREADABLE);
+                return Ok(());
+            };
+            self.listing.read += raw.len() as u64;
+            match inspect(name, &raw, Purpose::Brain) {
                 // Keep an older readable copy until the new file can be indexed.
-                Some((details, _))
+                Ok(details)
                     if details.kind == "Documents" && details.text.is_empty() && !self.previous[&relative].is_null() =>
                 {
-                    self.skip(relative, "Cannot read the replacement document.");
+                    self.fail(relative, &meta.signature, "Cannot read the replacement document.");
                 }
-                Some(change) => {
-                    self.listing.changes.insert(relative, change);
+                Ok(details) => {
+                    self.listing.changes.insert(relative, (details, raw));
                 }
-                None => self.skip(relative, "Unreadable or changed during sync."),
+                Err(_) => self.fail(relative, &meta.signature, UNREADABLE),
             }
             Ok(())
         }
@@ -316,6 +360,7 @@ mod os {
         let mut walk = Walk {
             rules: plan.map_or(&null, |plan| plan.get("rules")),
             previous: plan.map_or(&null, |plan| plan.get("manifest")),
+            unreadable: plan.map_or(&null, |plan| plan.get("unreadable")),
             read: plan.is_some(),
             device: info.device,
             remaining: MAX_ITEMS,

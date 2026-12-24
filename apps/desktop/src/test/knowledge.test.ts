@@ -29,6 +29,7 @@ function answer(path: string, body?: any): unknown {
   if (path === "session") return { ...fixture.session, capabilities: { ...(fixture.session as any).capabilities, ...capabilities } };
   if (path === "w/studio") return data;
   if (path === "w/studio/revision") return { workspace: data.revision, user: data.userRevision, listener: 1 };
+  if (path.endsWith("/reconnect")) return { connection: { id: "c1", name: "Slack", status: "connected" }, tools: [], agents: [] };
   if (body !== undefined) return { id: "made", state: "approved" };
 }
 
@@ -97,10 +98,26 @@ it("lists connected apps as read live or copied and asks what becomes of the cop
   expect(dialog().getByRole("radio", { name: "Keep the 3 copies" })).toBeChecked();
 });
 
+it("signs a live app in again from Sources", async () => {
+  const slack = { id: "c1", name: "Slack", status: "needs_sign_in", blocked: false, fields: [] };
+  extra = {
+    "oauth/providers": { providers: [] }, connectors: { connectors: [] }, connections: { connections: [slack] },
+    "connections/c1": { connection: slack, tools: [], agents: [] },
+  };
+  // The list read by the test before is good for 15 seconds, so this one moves the clock on.
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+  await go("brain/sources");
+  await waitFor(() => expect(app().getByText("Slack")).toBeInTheDocument());
+  await click(app().getByRole("button", { name: "Reconnect" }));
+  await waitFor(() => expect(sent("connections/c1/reconnect")).toEqual([{ values: {} }]));
+  now.mockRestore();
+});
+
 it("says when saved knowledge is searched by words only, and offers to let a cloud model see pictures", async () => {
   capabilities = { meaningSearch: false, pictureModels: { local: null, cloud: "Cloud · eyes" } };
   await go("brain/sources");
   expect(q("#app")).toHaveTextContent("by words only, because the on-device search model is not installed");
+  expect(q("#app")).toHaveTextContent("A yes covers only pictures you add by hand afterwards.");
   await click(app().getByRole("button", { name: "Allow it to describe my pictures" }));
   await waitFor(() => expect(sent("action/brain.pictures")).toEqual([{ cloud: true }]));
 });
@@ -173,6 +190,29 @@ it("shows the room left in the folder picker and names the subfolders it does no
   expect(q("#dialog .folder-room")).toHaveTextContent("5.0 GB is left");
   await click(dialog().getByRole("checkbox", { name: /Old\// }));
   expect(q("#dialog .folder-left-out")).toHaveTextContent("Subfolders not taken: Old/");
+});
+
+it("draws a large folder a screenful at a time and reaches the rest by searching", async () => {
+  capabilities = { folders: ["Board"] };
+  const files = Array.from({ length: 1500 }, (_, n) => ({ path: `f${String(n).padStart(4, "0")}.txt`, size: 10 }));
+  extra = { "w/studio/folder-files": { binding: "1:2", directories: [], files, skipped: {}, omitted: 0 } };
+  await go("brain/folders");
+  await click(app().getByRole("button", { name: /Connect folder/ }));
+  await click(q('#dialog [data-cmd="folder-preview"]'));
+  await waitFor(() => expect(q("#dialog .folder-total")).toHaveTextContent("1500 of 1500 files"));
+  expect(document.querySelectorAll("#dialog .folder-choice").length).toBe(500);
+  expect(q("#dialog .folder-more")).toHaveTextContent("1001 more not shown");
+  fireEvent.input(q('#dialog input[type="search"]'), { target: { value: "f1499" } });
+  expect(dialog().getByRole("checkbox", { name: /f1499/ })).toBeChecked();
+});
+
+it("lists a file an agent wrote when asked among those saved from chat", async () => {
+  capabilities = { folders: ["Board"] };
+  await go("brain/folder/f1", [record("folder", "f1", { name: "Board", status: "Sync complete", manifest: {}, checked: 1,
+    changes: 0, skipped: {}, omitted: 0, issue: "", saved: [{ job: "j1", path: "note.md", at: 1 }] }),
+  record("job", "j1", { agentName: "Mercury", status: "completed", prompt: "p" })]);
+  expect(q("#app")).toHaveTextContent("Saved from chat");
+  expect(q("#app")).toHaveTextContent("note.md");
 });
 
 it("lists what an agent saved in its own folder beside its other files", async () => {

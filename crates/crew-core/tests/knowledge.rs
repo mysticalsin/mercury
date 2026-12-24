@@ -240,7 +240,8 @@ fn a_model_elsewhere_describes_a_picture_only_after_the_person_allows_it() {
     assert!(c.script.requests.lock().unwrap().is_empty(), "nothing left this Mac");
     assert_eq!(c.load(&item.id).text("text"), "");
     c.act("brain.pictures", json!({"cloud": true})).unwrap();
-    assert_eq!(described(&c, &item).text("text"), "A red sign.");
+    let added = picture(&c);
+    assert_eq!(described(&c, &added).text("text"), "A red sign.");
     let sent = c.store.read(|db| {
         Ok(db.query_row("SELECT count(*) FROM action_record WHERE kind='send'", [], |r| r.get::<_, i64>(0))?)
     });
@@ -267,4 +268,49 @@ fn a_whole_site_read_takes_as_many_pages_as_the_person_chose() {
         assert_eq!(record.items("addresses").len(), kept, "up to {chosen}");
         assert_eq!(record.has("capped"), kept < 60);
     }
+}
+
+#[test]
+fn a_yes_for_a_model_elsewhere_covers_only_pictures_added_by_hand_afterwards() {
+    let c = Crew::new();
+    sees(&c, false);
+    says(&c, "A red sign.");
+    let waiting = picture(&c);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    c.act("brain.pictures", json!({"cloud": true})).unwrap();
+    // Copied from a connected folder, so nobody added it by hand.
+    let copied = picture(&c);
+    let source = c.load(copied.text("source"));
+    c.change(&source, json!({"folderId": "f1"}));
+    let added = picture(&c);
+    assert_eq!(described(&c, &added).text("text"), "A red sign.");
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        c.tick();
+    }
+    assert_eq!(c.script.requests.lock().unwrap().len(), 1, "only the one added by hand was sent");
+    assert_eq!((c.load(&waiting.id).text("text"), c.load(&copied.id).text("text")), ("", ""));
+}
+
+#[test]
+fn a_picture_is_tried_again_after_a_passing_error() {
+    let c = Crew::new();
+    sees(&c, true);
+    let busy = agent_engine::EngineError::Unreachable { provider: "Ollama".into() };
+    c.script.replies.lock().unwrap().push_back(Reply::Fail(busy));
+    says(&c, "A red sign.");
+    let item = picture(&c);
+    let tried = |c: &Crew| c.load(item.text("source"));
+    for _ in 0..200 {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        c.tick();
+        if !tried(&c).text("notice").is_empty() {
+            break;
+        }
+    }
+    let source = tried(&c);
+    assert!(source.text("notice").contains("tries again"), "{}", source.text("notice"));
+    // The wait is over.
+    c.change(&source, json!({"describeAfter": 0}));
+    assert_eq!(described(&c, &item).text("text"), "A red sign.");
 }

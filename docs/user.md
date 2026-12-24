@@ -52,7 +52,8 @@ they change anything.
 - **Files.** Several files can be added at once. Each stands on its own, and the ones refused are named with the
   reason. Old Word, Excel and PowerPoint files and ZIP files are not read: save as .docx, .xlsx or .pptx, or unzip.
 - **Pictures.** A model on this Mac that can see pictures writes a description by itself. A cloud model does so only
-  after you allow it under Brain, Sources. The picture then waits in To review.
+  after you allow it under Brain, Sources, and only for pictures you add by hand after that yes. Pictures already
+  waiting and pictures from connected folders are not sent to it. The picture then waits in To review.
 - **Company brief.** An empty part of the brief may offer a line from one of your documents. It names the document and
   is saved only when you press "Use this line".
 - **Contacts.** A person's entry can name the agent that handles contact. A contact you forget is not brought back by
@@ -125,7 +126,8 @@ knows. Under Mercury mind, Connections, AI apps, press "Add a tool".
 - **Any file** up to 100 MB can be kept and downloaded. A kind Mercury does not know is never opened, run or read
   by an agent.
 - **Folders** put your pages in your own order. They change nobody's access. Deleting one moves what was inside up.
-- **Folders on this Mac.** The picker shows how much Mercury holds and how much room is left, and names the
+- **Folders on this Mac.** A connected folder may hold up to 100,000 entries. You can choose up to 2,000 files and
+  500 MB from one folder; they are copied a hundred at a time. A folder with many thousand entries is checked less often; Sync now checks it at once. The picker shows how much Mercury holds and how much room is left, and names the
   subfolders you left out. When the Mac is nearly full (less than 2 GB free), copying pauses until you choose Resume.
   Ask an agent in plain words to save a file into a connected folder: a card shows the change first, and Undo puts
   the old copy back. An agent's Files panel lists what it saved in its own folder, with "Show in Finder".

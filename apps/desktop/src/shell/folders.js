@@ -47,9 +47,10 @@ export function folderView(){
   const files=Object.entries(plan.manifest)
   const schedule=get(plan.schedule)
   const last=get(plan.lastRun)
-  const saved=(plan.saved||[]).map(r=>get(r.job)).filter(Boolean).reverse()
+  // A file saved with /save has its receipt. One an agent wrote when asked is named by the folder.
+  const saved=(plan.saved||[]).map(r=>({record:r,job:get(r.job)})).filter(r=>r.job).reverse()
   const enabled=online(plan)
-  const entries=files.map(([path,{source,knowledge,artifact}])=>{
+  const entries=files.slice(0,300).map(([path,{source,knowledge,artifact}])=>{
     const item=get(knowledge),src=get(source)
     if(!item||!src)return ''
     return `<div class="line">
@@ -79,11 +80,13 @@ export function folderView(){
         ${enabled||plan.schedule?button(schedule?'Manage':'Choose schedule','folder-trigger',plan.id,'btn'):''}
       </div>
     </div>
-    ${saved.length?`<h3>Saved from chat</h3>${saved.map(j=>
-      line('ReceiptText',j.fileResult.name,time(j.fileResult.at)+' · '+j.agentName,'receipt',j.id,icon('ChevronRight'))).join('')}`:''}
+    ${saved.length?`<h3>Saved from chat</h3>${saved.map(({record,job:j})=>
+      line('ReceiptText',j.fileResult?.name||record.path,time(j.fileResult?.at||record.at)+' · '+j.agentName,
+        j.fileResult?'receipt':'job',j.id,icon('ChevronRight'))).join('')}`:''}
     <div class="line wrap"><h3>Synced files</h3>
       ${enabled?button('Choose files…','folder-choose',plan.id,'quiet'):''}</div>
     ${entries||'<p class="upkeep-empty">Files appear here after the next successful sync.</p>'}
+    ${files.length>300?`<p class="muted">300 of ${files.length} files are listed here. All of them are in the Brain.</p>`:''}
   </div>`
 }
 on('folder-menu',(key,anchor)=>{

@@ -18,6 +18,8 @@ use crate::folders::{self, MINUTE};
 use crate::library::{self, Audience};
 use crate::{Ctx, Entry, Error, Result, Store, require, storage};
 
+/// Entries above which a folder is checked less often: one more minute for each this many.
+const LARGE: usize = 5_000;
 const RECORDS: [&str; 3] = ["artifact", "source", "knowledge"];
 
 type Change = (Details, Vec<u8>);
@@ -82,7 +84,15 @@ pub fn commit(store: &Store, plan: Plan, found: Result<Listing>, stamp: i64) -> 
         let Some(original) = current else { return Ok(()) };
         let mut folder = original.clone();
         db.execute_batch("SAVEPOINT folder_scan")?;
-        let applied = found.and_then(|listing| apply(&ctx, &plan, &mut folder, listing, stamp));
+        let mut more = false;
+        let mut wait = MINUTE;
+        let applied = found.and_then(|listing| {
+            more = !listing.deferred.is_empty();
+            // Every check looks at every entry, so a very large folder is looked at less often.
+            let entries = listing.files.len() + listing.directories.len() + listing.skipped.len();
+            wait *= 1 + (entries / LARGE) as i64;
+            apply(&ctx, &plan, &mut folder, listing, stamp)
+        });
         let issue = match applied {
             Ok(()) => String::new(),
             Err(error) => {
@@ -97,9 +107,11 @@ pub fn commit(store: &Store, plan: Plan, found: Result<Listing>, stamp: i64) -> 
             }
         };
         db.execute_batch("RELEASE folder_scan")?;
-        let mut due = stamp + MINUTE;
+        let mut due = stamp + wait;
         if !issue.is_empty() {
             folder.update(json!({"status": "Needs attention", "issue": issue, "changes": 0}));
+        } else if more && !folder.has("paused") {
+            due = stamp;
         } else if folder.int("triggerDue") != 0 {
             due = due.min(folder.int("triggerDue"));
         }
@@ -131,6 +143,10 @@ fn apply(ctx: &Ctx, plan: &Plan, folder: &mut Entry, listing: Listing, stamp: i6
     let changes = update(ctx, folder, &listing)?;
     if changes > 0 && folder.has("schedule") && !folder.has("initial") {
         folder.set("triggerDue", 1.max(stamp).max(folder.int("triggerAt") + MINUTE));
+    }
+    // A schedule waits for the last step of a large copy.
+    if !listing.deferred.is_empty() {
+        return Ok(());
     }
     folder.set("initial", false);
     folders::run_if_due(ctx, folder, stamp)
@@ -172,7 +188,10 @@ fn update(ctx: &Ctx, folder: &mut Entry, listing: &Listing) -> Result<usize> {
             }
         };
         record["size"] = (*size).into();
-        record["signature"] = signature.as_str().into();
+        // A file left for the next pass keeps its old mark, so that it is still seen as changed.
+        if !listing.deferred.contains(path) {
+            record["signature"] = signature.as_str().into();
+        }
         record["identity"] = identity.as_str().into();
         if change.is_some() {
             link_receipt(ctx, folder, path, &record)?;
@@ -192,9 +211,14 @@ fn update(ctx: &Ctx, folder: &mut Entry, listing: &Listing) -> Result<usize> {
             changed += 1;
         }
     }
-    let status = if listing.skipped.is_empty() && listing.omitted == 0 { "Sync complete" } else { "Synced with skips" };
-    folder.update(json!({"manifest": kept, "changes": changed, "skipped": listing.skipped, "omitted": listing.omitted,
-        "issue": "", "status": status}));
+    let status = match () {
+        () if !listing.deferred.is_empty() => "Syncing",
+        () if listing.skipped.is_empty() && listing.omitted == 0 => "Sync complete",
+        () => "Synced with skips",
+    };
+    let (reasons, more) = folder_io::first_reasons(&listing.skipped);
+    folder.update(json!({"manifest": kept, "changes": changed, "skipped": reasons, "skippedMore": more,
+        "unreadable": listing.unreadable, "omitted": listing.omitted, "issue": "", "status": status}));
     Ok(changed)
 }
 

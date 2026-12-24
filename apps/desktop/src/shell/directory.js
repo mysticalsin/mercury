@@ -275,8 +275,9 @@ on('conn-tool',(name,el)=>switched(el,name,el.getAttribute('aria-checked')!=='tr
 on('conn-accept',(name,el)=>switched(el,name,true))
 on('conn-agent',(agent,el)=>change(el,'agents',{workspace:s.ws.id,agent,allowed:el.getAttribute('aria-checked')!=='true'}))
 on('conn-check',(_,el)=>change(el,'check',{}))
-on('conn-again',()=>{
-  const c=shown.connection
+/** Signs in again from the connection's own page, or from a list elsewhere that names it. */
+on('conn-again',async id=>{
+  const c=id?(await api('connections/'+id)).connection:shown.connection
   if(!c.fields?.length)return api(`connections/${c.id}/reconnect`,{values:{}}).then(data=>began(data,c.name))
   dialog('Sign in to '+c.name+' again',c.fields.map(f=>input(f,true)).join('')+footer('Connect'),{submit:async data=>{
     await began(await api(`connections/${c.id}/reconnect`,{values:values(data,c.fields)}),c.name)

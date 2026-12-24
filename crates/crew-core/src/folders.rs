@@ -248,10 +248,11 @@ fn present(items: &mut [Value]) {
             .map(|(path, record)| (path.clone(), only(record, &["artifact", "source", "knowledge"])))
             .collect();
         let saved = fields.get("saved").and_then(Value::as_array).into_iter().flatten();
-        let saved: Vec<_> = saved.map(|record| only(record, &["job", "path"])).collect();
+        let saved: Vec<_> = saved.map(|record| only(record, &["job", "path", "at"])).collect();
         fields.insert("manifest".into(), manifest.into());
         fields.insert("saved".into(), saved.into());
         fields.shift_remove("triggerChoice");
+        fields.shift_remove("unreadable");
     }
 }
 

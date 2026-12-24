@@ -132,8 +132,8 @@ export function pictureLine(){
   if(!found.cloud)return '<p class="muted meaning-line">No model that can see pictures is set up, so pictures wait in To review without a description.</p>'
   const allowed=all('pictureChoice').some(choice=>choice.cloud)
   return `<p class="muted meaning-line">${allowed?
-    `Pictures you add are sent to ${h(found.cloud)} to be described.`:
-    `Pictures wait in To review without a description. ${h(found.cloud)} can describe them, but it is not on this Mac.`}
+    `Pictures you add by hand from now on are sent to ${h(found.cloud)} to be described. Pictures from connected folders, and those already waiting, stay on this Mac.`:
+    `Pictures wait in To review without a description. ${h(found.cloud)} can describe them, but it is not on this Mac. A yes covers only pictures you add by hand afterwards.`}
     ${button(allowed?'Stop sending pictures':'Allow it to describe my pictures','picture-cloud',allowed?'':'yes','link')}</p>`
 }
 on('picture-cloud',key=>action('brain.pictures',{cloud:key==='yes'}))

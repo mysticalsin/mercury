@@ -1098,6 +1098,13 @@ fn a_plain_request_writes_into_a_connected_folder_after_a_card_and_can_be_undone
     let change = d.c.items("change").remove(0);
     d.c.act("change.undo", json!({"id": change.id})).unwrap();
     assert_eq!(fs::read_to_string(out.join("plan.md")).unwrap(), "Old plan");
+    assert!(d.c.items("folder")[0].items("saved").is_empty(), "a changed file was not made here");
+    let call = json!({"folder": "Board", "name": "note.md", "text": "Minutes", "why": "You asked"});
+    let job = d.ask(("save_in_folder", call));
+    d.approve(&job, "approve");
+    let saved = d.c.items("folder")[0].items("saved").to_vec();
+    assert_eq!((saved.len(), saved[0]["path"].as_str(), saved[0]["job"].as_str()),
+        (1, Some("note.md"), Some(job.id.as_str())));
 
     let listed = d.c.act("agent.folder", json!({"agent": d.c.lead.id})).unwrap();
     assert_eq!(listed["files"], json!([]));
@@ -1108,4 +1115,26 @@ fn a_plain_request_writes_into_a_connected_folder_after_a_card_and_can_be_undone
     let listed = d.c.act("agent.folder", json!({"agent": d.c.lead.id})).unwrap();
     assert_eq!(listed["files"].as_array().unwrap().len(), 1);
     assert_eq!(listed["files"][0]["name"], "sub/report.md");
+}
+
+#[test]
+fn writing_into_a_connected_folder_never_follows_a_link_out_of_it() {
+    let disk = tempfile::Builder::new().prefix("mercury-board-").tempdir().unwrap();
+    let disk = disk.path().canonicalize().unwrap();
+    let (out, elsewhere) = (disk.join("board"), disk.join("elsewhere"));
+    for folder in [&out, &elsewhere] {
+        fs::create_dir(folder).unwrap();
+    }
+    std::os::unix::fs::symlink(&elsewhere, out.join("out")).unwrap();
+    let mut config = Config { user: OWNER.into(), save_folders: vec!["Board".into()], ..Config::default() };
+    config.folders.insert("Board".into(), out.clone());
+    let d = Desk::with("Just do it", config);
+    let binding = crew_core::folder_io::binding(&out).unwrap();
+    d.c.act("folder.connect", json!({"name": "Board", "binding": binding, "rules": {"/": true}})).unwrap();
+    d.c.change(&d.c.get(&d.c.lead), json!({"tools": ["Artifacts"]}));
+    let call = json!({"folder": "Board", "name": "out/notes.md", "text": "Minutes", "why": "You asked"});
+    let job = d.ask(("save_in_folder", call));
+    assert!(!waits(&job), "a card was shown: {}", job.get("proposal")["text"]);
+    assert!(d.told().contains("link"), "{}", d.told());
+    assert!(!elsewhere.join("notes.md").exists());
 }

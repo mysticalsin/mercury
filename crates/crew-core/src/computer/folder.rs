@@ -1,6 +1,7 @@
 //! Writing into a connected folder when the person asks in plain words. It is the change of a file
 //! with the same card, the same record and the same Undo, held to the folders that may be written.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use agent_engine::Risk;
@@ -40,7 +41,12 @@ fn whole(ctx: &Ctx, job: &Entry, input: &Value) -> Result<Value> {
     valid(selected, "This file is not part of what the Brain syncs from that folder.")?;
     let root = folder_io::location(ctx, folder.text("name"))?;
     require(folder_io::binding(&root)? == folder.text("binding"), 409, folder_io::UNAVAILABLE)?;
-    let path = root.canonicalize().unwrap_or(root).join(name);
+    let mut path = root.canonicalize().unwrap_or(root);
+    // A link inside the folder would take the writing somewhere else.
+    for part in name.split('/') {
+        path.push(part);
+        valid(!path.is_symlink(), "That name goes through a link, which is not part of the folder.")?;
+    }
     Ok(json!({"path": path, "text": text("text"), "why": text("why")}))
 }
 
@@ -76,6 +82,27 @@ pub(super) fn tool(ctx: &Ctx, agent: &Entry, job: &Entry) -> Result<Option<Tool>
 }
 
 async fn save(ctx: ToolContext, input: Value) -> Result<crate::ToolOutput> {
-    let mapped = ctx.edit(move |ctx, job, _| whole(ctx, job, &input)).await?;
-    change_file(ctx, mapped).await
+    let asked = input.clone();
+    let mapped = ctx.edit(move |ctx, job, _| whole(ctx, job, &asked)).await?;
+    let new = !Path::new(mapped["path"].as_str().unwrap_or("")).exists();
+    let (store, workspace, actor, job) =
+        (ctx.store.clone(), ctx.workspace.clone(), ctx.actor.clone(), ctx.job.clone());
+    let done = change_file(ctx, mapped).await?;
+    if new {
+        tokio::task::spawn_blocking(move || store.edit(&workspace, &actor, |ctx| made(ctx, &job, &input)))
+            .await
+            .map_err(|_| crate::Error::new(500, "The file was saved but could not be listed."))??;
+    }
+    Ok(done)
+}
+
+/// Lists a new file among those saved from chat, and has the folder read again soon.
+fn made(ctx: &Ctx, job: &str, input: &Value) -> Result<()> {
+    let found = ctx.all("folder")?.into_iter().find(|f| f.owner == ctx.actor && input["folder"] == f.text("name"));
+    let Some(mut folder) = found else { return Ok(()) };
+    let mut saved = folder.items("saved").to_vec();
+    saved.push(json!({"job": job, "path": input["name"], "at": crate::now()}));
+    saved.drain(..saved.len().saturating_sub(100));
+    folder.set("saved", saved).set("next", 0);
+    ctx.save(&mut folder)
 }

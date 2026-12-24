@@ -9,7 +9,7 @@ use agent_engine::{Block, ChatRequest, Effort, Message, Role};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use image::ImageFormat;
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -33,6 +33,10 @@ pub static MODULE: Module = Module {
     ..Module::NONE
 };
 
+/// Times a picture is tried when what goes wrong may pass, and the first wait, which then grows.
+const TRIES: i64 = 3;
+const AGAIN: i64 = 5 * 60 * 1000;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Choice {
@@ -41,8 +45,15 @@ struct Choice {
 }
 
 fn choose(ctx: &Ctx, p: Choice) -> Result<Entry> {
+    // The yes covers what is added from now on, not what already waits.
+    let since = crate::now();
     let mine = ctx.all(CHOICE)?.into_iter().find(|choice| choice.owner == ctx.actor);
-    let Some(mut choice) = mine else { return ctx.create(CHOICE, json!({"cloud": p.cloud}), "private") };
+    let Some(mut choice) = mine else {
+        return ctx.create(CHOICE, json!({"cloud": p.cloud, "since": since}), "private");
+    };
+    if p.cloud && !choice.has("cloud") {
+        choice.set("since", since);
+    }
     choice.set("cloud", p.cloud);
     ctx.save(&mut choice)?;
     Ok(choice)
@@ -73,10 +84,16 @@ struct Picture {
     file: String,
 }
 
-/// The oldest unread picture that some model may describe.
+/// The oldest unread picture that some model may describe. A model elsewhere is only given pictures
+/// a person added by hand after they said yes to it, never those copied from a folder.
 fn due(db: &Connection, config: &Arc<Config>) -> Result<Option<Picture>> {
     let (local, cloud) = found(config);
-    if local.is_none() && cloud.is_none() {
+    let Some((label, here)) = local.map(|label| (label, true)).or(cloud.map(|label| (label, false))) else {
+        return Ok(None);
+    };
+    // Looked for first, so that waiting pictures cost nothing while nobody has said yes.
+    let allowed = "SELECT 1 FROM entries WHERE kind='pictureChoice' AND json_extract(data,'$.cloud')=1";
+    if !here && !db.prepare_cached(allowed)?.exists([])? {
         return Ok(None);
     }
     let mut statement = db.prepare_cached(
@@ -85,20 +102,19 @@ fn due(db: &Connection, config: &Arc<Config>) -> Result<Option<Picture>> {
          JOIN entries f ON f.id=json_extract(s.data,'$.artifact') \
          WHERE k.kind='knowledge' AND json_extract(k.data,'$.state')='pending' AND json_extract(k.data,'$.text')='' \
          AND json_extract(s.data,'$.enabled')=1 AND json_extract(s.data,'$.describeTried') IS NULL \
-         AND f.kind='artifact' AND json_extract(f.data,'$.type')='Images' ORDER BY k.created,k.rowid",
+         AND COALESCE(json_extract(s.data,'$.describeAfter'),0)<=?1 \
+         AND f.kind='artifact' AND json_extract(f.data,'$.type')='Images' \
+         AND (?2 OR (json_extract(s.data,'$.folderId') IS NULL AND EXISTS (SELECT 1 FROM entries c \
+            WHERE c.kind='pictureChoice' AND c.workspace=k.workspace AND c.owner=k.owner \
+            AND json_extract(c.data,'$.cloud')=1 AND k.created>=json_extract(c.data,'$.since')))) \
+         ORDER BY k.created,k.rowid",
     )?;
-    let mut rows = statement.query([])?;
+    let mut rows = statement.query(params![crate::now(), here])?;
     while let Some(row) = rows.next()? {
         let (workspace, owner): (String, String) = (row.get(0)?, row.get(1)?);
-        let Ok(ctx) = Ctx::new(db, &workspace, &owner, config) else { continue };
-        let label = match &local {
-            Some(label) => Some((label.clone(), true)),
-            None => {
-                let allowed = ctx.all(CHOICE)?.iter().any(|c| c.owner == owner && c.has("cloud"));
-                cloud.clone().filter(|_| allowed).map(|label| (label, false))
-            }
-        };
-        let Some((label, here)) = label else { continue };
+        if Ctx::new(db, &workspace, &owner, config).is_err() {
+            continue;
+        }
         let (knowledge, version, file) = (row.get(2)?, row.get(3)?, row.get(4)?);
         return Ok(Some(Picture { workspace, owner, knowledge, version, label, here, file }));
     }
@@ -173,25 +189,37 @@ async fn describe(
     Ok(clip(text.collect::<String>().trim(), 4000))
 }
 
-/// The description still waits in To review. One try for each picture.
+/// The description still waits in To review.
 fn save(ctx: &Ctx, picture: &Picture, result: Result<Value>) -> Result<()> {
     let Some(mut item) = ctx.load(&picture.knowledge)? else { return Ok(()) };
     if item.version != picture.version || !item.text("text").is_empty() {
         return Ok(());
     }
     let mut source = ctx.get(item.text("source"), "source")?;
-    source.set("describeTried", true);
     let answer = result.map(|value| value.as_str().unwrap_or("").to_string());
     match answer {
         Ok(text) if !text.is_empty() => {
+            source.set("describeTried", true);
             let notice = format!("Description written by {}. Check it against the picture.", picture.label);
             source.update(json!({"original": text, "notice": notice}));
             item.update(json!({"text": text, "inferred": true}));
             ctx.save_with_history(&mut item)?;
         }
         other => {
-            let why = other.err().map_or("The model said nothing.".into(), |error| error.message.to_string());
-            source.set("notice", format!("No description was written. {why}"));
+            let (status, why) = match other {
+                Ok(_) => (0, "The model said nothing.".into()),
+                Err(error) => (error.status, error.message.to_string()),
+            };
+            // A model that cannot see and a picture that cannot be read stay that way. The rest may pass.
+            let tries = source.int("describeTries") + 1;
+            source.set("describeTries", tries);
+            if status == 422 || tries >= TRIES {
+                source.set("describeTried", true);
+                source.set("notice", format!("No description was written. {why}"));
+            } else {
+                source.set("describeAfter", crate::now() + AGAIN * tries * tries);
+                source.set("notice", format!("No description yet. {why} Mercury tries again later."));
+            }
         }
     }
     ctx.save_with_history(&mut source)
