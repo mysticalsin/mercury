@@ -39,6 +39,7 @@ pub mod folder_output;
 pub mod folder_sync;
 pub mod folders;
 pub mod handover;
+pub mod held_secrets;
 pub mod headlines;
 pub mod history;
 #[cfg(test)]

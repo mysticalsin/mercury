@@ -65,7 +65,7 @@ const ROUTES = [
   "canvas", "mind/notes", "mind/meetings", "mind/tasks", "mind/graph", "mind/automations", "mind/connections",
   "mind/enterprise", "settings/profile", "settings/appearance", "settings/notifications", "settings/devices",
   "settings/privacy", "settings/mercury", "settings/hover", "settings/notch", "settings/plans", "settings/run",
-  "settings/connected", "settings/dock", "settings/workspace", "settings/connections", "settings/about",
+  "settings/connected", "settings/dock", "settings/workspace", "settings/connections", "settings/secrets", "settings/about",
 ];
 const CONTROLS = "button, [role=button], summary, a:not([href]), input[type=checkbox], input[type=radio]";
 // The choice that is already made has nothing left to do.

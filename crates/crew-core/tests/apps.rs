@@ -1006,3 +1006,95 @@ fn a_scheduled_run_leaves_out_a_tool_its_server_does_not_describe() {
     assert!(s.offered().contains(&"acme_desk__look".to_string()), "{:?}", s.offered());
     assert!(!s.offered().contains(&"acme_desk__in_region".to_string()), "{:?}", s.offered());
 }
+
+const VALUE: &str = "k3y-9QzVd!x7+pLm";
+
+/// Every piece of text the database holds, as a backup or an export would read it.
+fn database(s: &Setup) -> String {
+    s.c.store
+        .read(|db| {
+            let mut all = String::new();
+            let tables: Vec<String> = db
+                .prepare("SELECT name FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%'")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for table in tables {
+                let mut rows = db.prepare(&format!("SELECT * FROM \"{table}\""))?;
+                let columns = rows.column_count();
+                let mut found = rows.query([])?;
+                while let Some(row) = found.next()? {
+                    for at in 0..columns {
+                        if let rusqlite::types::ValueRef::Text(text) | rusqlite::types::ValueRef::Blob(text) =
+                            row.get_ref(at)?
+                        {
+                            all.push_str(&String::from_utf8_lossy(text));
+                        }
+                    }
+                }
+            }
+            Ok(all)
+        })
+        .unwrap()
+}
+
+impl Setup {
+    fn secret(&self, address: &str) {
+        let data = json!({"name": "Desk key", "value": VALUE, "address": address,
+            "agents": [self.c.lead.id], "apps": [self.id]});
+        self.c.act("secret.add", data).unwrap();
+    }
+
+    fn model_saw(&self) -> String {
+        format!("{:?}", self.c.script.requests.lock().unwrap())
+    }
+}
+
+#[test]
+fn a_secret_is_put_in_only_as_the_call_leaves_and_is_written_down_nowhere() {
+    let s = setup();
+    s.secret(&s.vendor.base);
+    let job = s.ask("look", json!({"text": "{{secret:Desk key}}"}));
+    assert_eq!(job.text("status"), "completed", "{:?}", s.result());
+    assert_eq!(s.calls()[0]["arguments"], json!({"text": VALUE}), "the app got the value");
+    let (content, error) = s.result();
+    assert!(!error && content.contains("[secret]"), "the app repeated it: {content}");
+    let saw = s.model_saw();
+    assert!(saw.contains("{{secret:Desk key}}") && !saw.contains(VALUE), "the model knows the name only");
+
+    // A change asks first, and the card and what is kept of it show the name.
+    s.c.script.replies.lock().unwrap().clear();
+    let asked = s.ask("delete_all", json!({"text": "{{secret:Desk key}}"}));
+    assert_eq!(asked.get("proposal")["text"], "text: {{secret:Desk key}}");
+    s.c.respond(&asked, "approve", json!({})).unwrap();
+    s.c.settle(&asked);
+    assert_eq!(s.calls().last().unwrap()["arguments"], json!({"text": VALUE}));
+    assert!(!database(&s).contains(VALUE), "the value is in the database");
+
+    let window = s.c.snapshot(&s.c.wid, OWNER).to_string();
+    assert!(window.contains("Desk key") && window.contains("\"here\":true"), "{window}");
+    assert!(!window.contains(VALUE) && !window.contains("keyField"), "{window}");
+    s.c.join();
+    assert!(!s.c.snapshot(&s.c.wid, OTHER).to_string().contains("Desk key"), "a secret is its owner's alone");
+}
+
+#[test]
+fn the_wrong_address_or_app_or_agent_never_gets_a_secret() {
+    let s = setup();
+    s.secret("https://api.example.com");
+    s.ask("look", json!({"text": "{{secret:Desk key}}"}));
+    let (content, error) = s.result();
+    assert!(error && content.contains("belongs to https://api.example.com"), "{content}");
+    assert!(s.calls().is_empty(), "nothing left");
+
+    // The right address, but no longer this agent's.
+    let secret = s.c.snapshot(&s.c.wid, OWNER);
+    let secret = secret["entries"].as_array().unwrap().iter().find(|item| item["kind"] == "secret").unwrap();
+    let change = json!({"id": secret["id"], "version": secret["version"], "name": "Desk key", "value": VALUE,
+        "address": s.vendor.base, "agents": [], "apps": [s.id]});
+    s.c.act("secret.change", change).unwrap();
+    s.c.script.replies.lock().unwrap().clear();
+    s.ask("look", json!({"text": "{{secret:Desk key}}"}));
+    let (content, error) = s.result();
+    assert!(error && content.contains("may not be used"), "{content}");
+    assert!(s.calls().is_empty());
+}

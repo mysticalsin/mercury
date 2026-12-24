@@ -327,6 +327,7 @@ pub static MODULES: &[&Module] = &[
     &crate::note_checks::MODULE,
     &crate::org::MODULE,
     &crate::outside::MODULE,
+    &crate::held_secrets::MODULE,
     &crate::read_markers::MODULE,
     &crate::received::MODULE,
     &crate::settings::MODULE,

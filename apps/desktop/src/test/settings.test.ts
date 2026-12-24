@@ -963,3 +963,31 @@ it("opens a chat from the dock and returns the focus to its face when it closes"
   await waitFor(() => expect(document.querySelector(".float-chat")).toBeNull());
   expect(face()).toHaveFocus();
 });
+
+it("saves a secret without ever showing its value again, and offers no access code", async () => {
+  await go("settings/connected");
+  expect(main()).not.toHaveTextContent("Access code");
+  await go("settings/secrets");
+  expect(main()).toHaveTextContent("No secrets yet");
+  press("Add a secret");
+  await shown();
+  fireEvent.input(inDialog().getByLabelText("Name"), { target: { value: "Desk key" } });
+  fireEvent.input(inDialog().getByLabelText("Value"), { target: { value: "k3y-9QzVd!x7" } });
+  fireEvent.input(inDialog().getByLabelText("Address it belongs to"), { target: { value: "https://api.example.com" } });
+  expect(inDialog().getByLabelText("Value")).toHaveAttribute("type", "password");
+  sent.length = 0;
+  await submit();
+  await waitFor(() =>
+    expect(posted("w/studio/action/secret.add")).toEqual([
+      { name: "Desk key", value: "k3y-9QzVd!x7", address: "https://api.example.com", agents: [], apps: [] },
+    ]),
+  );
+  await change(() => {
+    entries().push({ kind: "secret", id: "s1", version: 1, owner: workspace.actor, name: "Desk key",
+      address: "https://api.example.com", agents: [], apps: [], here: true });
+  });
+  await waitFor(() => expect(row("Desk key")).toHaveTextContent("Only for https://api.example.com. No agent may use it."));
+  press("Edit", row("Desk key"));
+  await shown();
+  expect(inDialog().getByLabelText("New value")).toHaveValue("");
+});
