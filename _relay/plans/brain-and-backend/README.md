@@ -100,8 +100,8 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | M1 | The note makes itself | M | | `meetings` | joined |
 | M2 | Transcripts, languages, own words | M | | `meetings` | joined |
 | M3 | A recording that survives | S | | `meetings` | joined |
-| M4 | A summary you can trust | L | M1, M2 | `minutes` | runs |
-| M5 | One press, from anywhere | L | M1, M3 | `minutes` | runs |
+| M4 | A summary you can trust | L | M1, M2 | `minutes` | joined |
+| M5 | One press, from anywhere | L | M1, M3 | `minutes` | joined |
 | M6 | Lock, keep, delete, play | M | M1 | `ask-meetings` | |
 | M7 | Ask your meetings | M | M1, B2 | `ask-meetings` | |
 | M8 | Who is speaking | L | M1, D5 | later | |
