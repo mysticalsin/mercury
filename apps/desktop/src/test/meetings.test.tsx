@@ -12,7 +12,7 @@ const RATE = 48_000;
 const NOTE = { id: "mtg-9", title: "Weekly", decisions: ["a"], actionItems: [], risks: [] };
 
 let requests: { method: string; path: string; query: URLSearchParams; body: unknown; signal?: AbortSignal | null }[];
-let server: { status: string; lines: object[]; models: string; down: boolean; left: object[]; text: string; folder: string; title: string; refuse?: string; hold?: Promise<void> };
+let server: { status: string; lines: object[]; models: string; english?: boolean; down: boolean; left: object[]; text: string; folder: string; title: string; refuse?: string; hold?: Promise<void> };
 let port: { onmessage: ((event: { data: object }) => void) | null; postMessage: (message: object) => void };
 let track: { stop: ReturnType<typeof vi.fn>; onended: (() => void) | null };
 let getUserMedia: ReturnType<typeof vi.fn>;
@@ -42,7 +42,7 @@ beforeEach(() => {
     requests.push({ method, path, query: searchParams, body: init.body, signal: init.signal });
     if (server.down) throw new TypeError("offline");
     let body: object = meeting();
-    if (path === "models") body = { models: [{ id: "base", status: server.models }] };
+    if (path === "models") body = { models: [{ id: "base", status: server.models, englishOnly: !!server.english }] };
     else if (path === "meetings" && method === "GET") body = { meetings: server.left };
     else if (path === "meetings" && method === "POST") body = meeting();
     else if (path === "meetings" ) body = { ok: true, meeting: NOTE };
@@ -269,6 +269,17 @@ describe("recording", () => {
     await record();
     const log = screen.getByRole("log", { name: "Live transcript" });
     await waitFor(() => expect(within(log).getAllByRole("listitem")).toHaveLength(2), { timeout: 3000 });
+  });
+
+  it("asks for the language when the only speech model knows English, instead of refusing", async () => {
+    server.english = true;
+    page();
+    const says = await screen.findByRole("button", { name: "We speak English" });
+    fireEvent.click(says);
+    expect(screen.queryByRole("button", { name: "We speak English" })).toBeNull();
+    await record();
+    const started = sent("POST", "meetings").map((r) => JSON.parse(r.body as string));
+    expect(started[0]).toMatchObject({ language: "en" });
   });
 
   it("shows the sentence being said until its final words arrive", async () => {
