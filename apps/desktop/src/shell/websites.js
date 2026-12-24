@@ -26,7 +26,7 @@ export async function sayOffline(box){
   if(privacy?.modelMode!=='on_device_only'||!box?.isConnected)return
   const textContent=privacy.managed?
     'Your organisation set on-device only, so Mercury reads no websites. Only your administrator can change it.':
-    '“Only use models on '+here()+'” is on, so agents and schedules cannot read websites. A page you read or refresh yourself asks you first. To change this, switch it off under Mind, Connections, Models.'
+    'On-device only is on, so agents and schedules cannot read websites. A page you read or refresh yourself asks you first. To change this, switch it off under Settings, Models and keys.'
   const note=Object.assign(document.createElement('p'),{className:'dialog-hint',textContent})
   const title=box.querySelector('.form-error')
   title?title.after(note):box.prepend(note)

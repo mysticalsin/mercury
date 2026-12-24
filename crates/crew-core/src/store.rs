@@ -42,6 +42,8 @@ pub enum Event {
 pub struct Config {
     /// Labels such as `Local tools` or `Ollama · qwen3`, refreshed when a provider changes.
     pub models: RwLock<Vec<String>>,
+    /// Labels in `models` that name a service and model already there under another name.
+    pub twins: RwLock<BTreeSet<String>>,
     /// Where each found model runs and who pays, by its label.
     pub offers: RwLock<BTreeMap<String, crate::model_status::Offer>>,
     /// Providers that stopped listing their models for a reason a stopped run can explain: signed
@@ -193,6 +195,12 @@ impl Config {
 
     pub fn models(&self) -> Vec<String> {
         self.models.read().expect("models").clone()
+    }
+
+    /// What a person chooses from: each service and model once. A twin chosen before still runs.
+    pub fn listed_models(&self) -> Vec<String> {
+        let twins = self.twins.read().expect("twins");
+        self.models().into_iter().filter(|label| !twins.contains(label)).collect()
     }
 }
 

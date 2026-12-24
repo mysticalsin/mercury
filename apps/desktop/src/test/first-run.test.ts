@@ -308,7 +308,7 @@ it("says on the website step that pages cannot be read, and how to change that",
   const url = q<HTMLInputElement>('#dialog input[name="website"]');
   const read = q<HTMLInputElement>('#dialog input[name="readSite"]');
   fireEvent.input(url, { target: { value: "https://example.org" } });
-  await waitFor(() => expect(q("#dialog .first-site")).toHaveTextContent("Mind, Connections, Models"));
+  await waitFor(() => expect(q("#dialog .first-site")).toHaveTextContent("Settings, Models and keys"));
   expect(read.disabled).toBe(true);
   session.capabilities.anySite = false;
 });

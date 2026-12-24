@@ -185,3 +185,36 @@ async fn a_blank_key_keeps_the_saved_one_for_its_own_address_only() {
     assert_eq!((kept.name.as_str(), kept.tail.as_deref()), ("Renamed", Some("77aa")));
     assert_eq!(kept.endpoint, address);
 }
+
+#[tokio::test]
+async fn words_that_are_no_address_are_refused_before_anything_is_asked() {
+    let (case, vault) = (Case::new(), tempfile::tempdir().unwrap());
+    let (me, _) = served(&case, vault.path(), true).await;
+    for address in ["not an address", "ftp://example.com", "localhost:1234"] {
+        let reply = me.try_post("/api/model-setup/key", json!({ "kind": "custom", "address": address })).await;
+        assert_eq!(reply.status(), 422, "{address}");
+        let said: Value = reply.json().await.unwrap();
+        assert!(said["detail"].as_str().unwrap().contains("That is not an address"), "{said}");
+    }
+}
+
+#[tokio::test]
+async fn one_service_under_two_names_is_listed_once() {
+    let (case, vault) = (Case::new(), tempfile::tempdir().unwrap());
+    let (me, registry) = served(&case, vault.path(), false).await;
+    for view in registry.list() {
+        registry.remove(&view.id).unwrap();
+    }
+    let address = provider(200, r#"{"data":[{"id":"m1"}]}"#).await;
+    for (name, endpoint) in [("First", address.clone()), ("Second", address.replace("127.0.0.1", "localhost"))] {
+        let input = agent_engine::ProviderInput {
+            kind: Some(agent_engine::registry::Kind::Custom),
+            name: Some(name.into()),
+            endpoint: Some(endpoint),
+            ..Default::default()
+        };
+        registry.save(input).await.unwrap();
+    }
+    let found = me.get("/api/models").await;
+    assert_eq!(found["models"], json!(["Local tools", "First · m1"]), "{found}");
+}

@@ -113,6 +113,7 @@ impl Flags {
             keep_free: KEEP_FREE,
             offers: Default::default(),
             stopped: Default::default(),
+            twins: Default::default(),
             sites: origins(&self.site_origin)?,
             agent_origins: origins(&self.agent_origin)?,
             tool_urls: self.tool_url.iter().map(|url| Ok(endpoint(url)?.into())).collect::<Result<_>>()?,

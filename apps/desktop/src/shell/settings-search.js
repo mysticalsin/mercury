@@ -16,7 +16,7 @@ const words={
   'Accent':'color colour highlight',
   'Text size':'font bigger smaller zoom',
   'Time zone':'timezone clock',
-  'Only models on this computer':'on-device private offline cloud',
+  'On-device only':'on-device private offline cloud',
   'What your AI tools can read':'assistants claude cursor mcp'
 }
 const labelsOf=(template,key)=>{
@@ -52,7 +52,7 @@ function search(text){
     template.innerHTML=renderers[key]()
     $$(targets,template.content).forEach((el,index)=>{
       const label=el.textContent.trim(),lower=label.toLowerCase()
-      if(!lower.includes(needle))return
+      if(!lower.includes(needle)&&!words[label]?.includes(needle))return
       matches.push({route:route+'/'+index,title:label,tag:title,priority:lower===needle?1:3})
     })
   }

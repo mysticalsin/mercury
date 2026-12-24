@@ -33,6 +33,10 @@
     & #app .statusbar, & #app .dock-assembly, & #app .resize-side, & #app .resize-panel {display:none}
     & #app .frame {border-radius:0;border-width:1px 0 0}
 
+    & #app .btn {height:auto;white-space:normal}
+    & #app.show-list .settings-list {padding-left:10px}
+    & #app.show-list .setting-link>.ico {display:inline-flex}
+
     /* The rail and the list of the page come over it and leave again. */
     & #app .nav-rail, & #app .side-list {display:none}
     & #app.show-list .nav-rail {display:flex;position:fixed;left:env(safe-area-inset-left);top:calc(52px + env(safe-area-inset-top));bottom:env(safe-area-inset-bottom);width:80px;overflow-y:auto;background:var(--chrome);z-index:31}

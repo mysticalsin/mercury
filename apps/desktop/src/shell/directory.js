@@ -47,7 +47,7 @@ window.addEventListener('workspace-changing',()=>{
 
 const statusText={connected:'Connected',needs_sign_in:'Needs sign in',unreachable:'Can’t reach'}
 const status=c=>c.forbidden?'Set by your organisation':c.blocked?'Blocked by On-device only':statusText[c.status]||c.status
-const offText=()=>'On-device only is on, so online apps, your own servers on other computers and connected programs are off. To use them, turn off “Only use models on '+here()+'” under Mind, Connections, Models.'
+const offText=()=>'On-device only is on, so online apps, your own servers on other computers and connected programs are off. To use them, turn it off under Settings, Models and keys.'
 
 /** Not working for a reason the person can put right from here. */
 const broken=c=>!c.forbidden&&!c.blocked&&c.status!=='connected'
@@ -92,7 +92,7 @@ export function appDirectory(){
   // Broken ones come first. The rest keep their order.
   const rows=[...connected.connections].sort((a,b)=>broken(b)-broken(a)).map(row).join('')+connected.pending.map(pendingRow).join('')+(connected.damaged||[]).map(damagedRow).join('')
   return block('Apps',
-    (connected.onDeviceOnly?setting('On-device only',offText(),open('Open','go','mind/connections/models',true),'','Shield'):'')+
+    (connected.onDeviceOnly?setting('On-device only',offText(),open('Open','go','settings/plans',true),'','Shield'):'')+
     (rows||setting('No app yet','Connect one below. No agent can use it until you allow that agent.'))+
     setting('Add your own MCP server',connected.noCustomServers?'Set by your organisation.':'Connect a server by its address.',connected.noCustomServers?button('Add server','own-server','','btn','disabled'):open('Add server','own-server'),'','Plus')+
     (offered('localTools')?setting('Run an MCP program',connected.noPrograms?'Set by your organisation.':'A server that runs as a program on this computer.',connected.noPrograms?button('Add program','own-program','','btn','disabled'):open('Add program','own-program'),'','Terminal'):''),

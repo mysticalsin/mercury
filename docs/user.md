@@ -26,7 +26,7 @@ they change anything.
    - **Your first task.** It waits in the chat until you press Send.
 
    For another model, open Settings, Models and keys after setup. There you can add your own API key, or use the
-   Claude Code or Codex plan you already sign in to on this Mac. Turn off "Only use models on this computer"
+   Claude Code or Codex plan you already sign in to on this Mac. Turn off On-device only
    under Mercury mind, Connections, Models for any model that does not run on your Mac.
 3. Add a file with the + in the chat and ask about it.
 

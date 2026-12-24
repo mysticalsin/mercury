@@ -68,7 +68,7 @@ async fn session(State(state): State<CrewState>, visit: Option<Extension<Visit>>
         let mut result = workspaces::session(db, &s.actor)?;
         result.insert("local".into(), serde_json::to_value(&s.client)?);
         let mut capabilities = json!({
-            "models": config.models(), "sites": config.sites, "anySite": config.sites.is_empty(),
+            "models": config.listed_models(), "sites": config.sites, "anySite": config.sites.is_empty(),
             "saveFolders": config.save_folders, "folders": config.folders.keys().collect::<Vec<_>>(),
             "localTools": !config.tool_urls.is_empty(),
             "meaningSearch": crew_core::recall::model(config).is_some(),
@@ -138,7 +138,7 @@ async fn models(State(state): State<CrewState>) -> Reply {
         Some(providers) => providers.refresh(config).await,
         None => false,
     };
-    let models = config.models();
+    let models = config.listed_models();
     let mut found = if searched {
         let available: Vec<_> = models.iter().filter(|label| *label != model_status::LOCAL).collect();
         let status = if available.is_empty() { "none" } else { "ready" };

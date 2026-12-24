@@ -206,7 +206,7 @@ it("on-device only says what is not used, and a blank key keeps the saved one fo
   await screen.findByRole("region", { name: "My box" });
   await new Promise((done) => setTimeout(done, 50));
   const box = screen.getByRole("region", { name: "My box" });
-  expect(document.body).toHaveTextContent("Programs and keys that send to another computer are not used while it is.");
+  expect(document.body).toHaveTextContent("Programs and keys that send there are not used.");
   press("Replace", box);
   await waitFor(() => expect(dialog()).not.toBeNull());
   const key = () => dialog().querySelector<HTMLInputElement>("input[name=key]")!;

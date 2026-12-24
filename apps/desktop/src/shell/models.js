@@ -9,6 +9,14 @@ export async function findModels(){
   s.session.capabilities.onDevice=found.onDevice||[]
   return found
 }
+// Once for each workspace: a page that lists the models asks, since the first answer may hold none.
+let looked=false
+window.addEventListener('workspace-changing',()=>{looked=false})
+export function lookOnce(){
+  if(looked)return
+  looked=true
+  findModels().then(draw).catch(()=>{})
+}
 // What plans last said about their limits. Cheap: no program is started and nothing is asked.
 export async function findLimits(){
   const found=await api('models/limits')

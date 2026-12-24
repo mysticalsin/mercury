@@ -25,6 +25,8 @@ const stored = () => ({
 });
 let peers = [{ id: 1, port: 47911, active: Date.now(), here: true }, { id: 2, port: 47912, active: Date.now(), here: false }];
 let removal: any;
+let found = ["Local tools"];
+let locked = true;
 
 const link = { id: "c1", name: "Ledger", kind: "server", status: "connected", where: "mcp.invalid", agents: 0, blocked: false };
 let links: (typeof link)[] = [];
@@ -85,7 +87,10 @@ function answer(path: string): unknown {
   if (path === "connections/server") return { connection: links[0] };
   if (path === "apps") return { apps: [], onDeviceOnly: false };
   if (path === "exports") return { id: "x1", state: "queued" };
-  if (path === "models") return { status: "none", available: [], missing: [], models: ["Local tools"] };
+  if (path === "models") return { status: "none", available: [], missing: [], models: found };
+  if (path === "model-setup") return { keys: [], others: [], onDeviceOnly: locked };
+  if (path === "model-setup/programs") return { programs: [] };
+  if (path === "privacy") return { modelMode: locked ? "on_device_only" : "cloud_enabled", managed: false };
 }
 
 const q = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
@@ -168,6 +173,7 @@ beforeAll(async () => {
     if (init?.method === "POST") {
       const body = JSON.parse(String(init.body));
       sent.push([path, body]);
+      if (path === "privacy") locked = body.modelMode === "on_device_only";
       if (path.startsWith("w/studio/action/")) return act(path.split("/").at(-1)!, body);
     }
     const body = answer(path);
@@ -774,9 +780,9 @@ it("reviews account removal, blocks it until ownership moves and asks for the ex
 
 it("leads from Privacy to the on-device switch and to what AI tools can read", async () => {
   await go("settings/privacy");
-  expect(row("Only models on this computer")).toHaveTextContent("under Mind, Connections, Models.");
-  press("Open", row("Only models on this computer"));
-  await waitFor(() => expect(location.hash).toBe("#mind/connections/models"));
+  expect(row("On-device only")).toHaveTextContent("under Models and keys.");
+  press("Open", row("On-device only"));
+  await waitFor(() => expect(location.hash).toBe("#settings/plans"));
   await go("settings/privacy");
   press("Open", row("What your AI tools can read"));
   await waitFor(() => expect(location.hash).toBe("#mind/connections/mcp"));
@@ -1041,4 +1047,44 @@ it("says that an automation's timing is not carried over, and tells whether the 
   fireEvent.click(inDialog().getByLabelText("Enabled"));
   await submit();
   await waitFor(() => expect(finish).toHaveBeenCalledWith(false));
+});
+
+it("finds Look by a plain word, as the command palette does", async () => {
+  await go("settings/profile");
+  const search = screen.getByRole("searchbox", { name: "Search settings" });
+  fireEvent.input(search, { target: { value: "dark" } });
+  expect(within(q(".setting-results")).getByRole("button", { name: /Look/ })).toBeInTheDocument();
+  fireEvent.input(search, { target: { value: "" } });
+});
+
+it("names a saved setting as its row does, and gives the focus back after a menu", async () => {
+  await go("settings/dock");
+  press("Undo", (await (async () => {
+    fireEvent.click(within(main()).getByRole("switch", { name: /Mark new replies/ }));
+    await waitFor(() => expect(q("#saved-toast")).not.toBeNull());
+    expect(q("#saved-toast")).toHaveTextContent("Mark new replies saved");
+    return q("#saved-toast");
+  })()));
+  await go("settings/notifications");
+  press(/Not paused|Paused|Until /, row("Pause notifications"));
+  await choose("For an hour");
+  await waitFor(() => expect(row("Pause notifications")).toHaveTextContent("Until "));
+  await waitFor(() => expect(within(row("Pause notifications")).getByRole("button")).toHaveFocus());
+});
+
+it("moves the on-device switch on Models and keys, and shows the version and build", async () => {
+  await go("settings/plans");
+  await switched("On-device only", false);
+  expect(posted("privacy")).toEqual([{ modelMode: "cloud_enabled" }]);
+  await go("settings/about");
+  expect(row("Version")).toHaveTextContent(/\d+\.\d+\.\d+/);
+});
+
+it("asks again which models answer when the page that lists them opens", async () => {
+  const { s } = await import("../shell/state.js" as string);
+  s.session.capabilities.models = ["Local tools"];
+  found = ["Local tools", "LM Studio · small"];
+  window.dispatchEvent(new Event("workspace-changing"));
+  await go("settings/plans");
+  await waitFor(() => expect(row("Ready to choose")).toHaveTextContent("LM Studio · small"));
 });
