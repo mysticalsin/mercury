@@ -274,7 +274,7 @@ impl WorkspaceVault {
             };
             let address = |address: &str| new_target(address, if rel == note.path { was } else { &rel }, was, &note.path, &old_names);
             let (text, mut count) = if rel.ends_with(".canvas") {
-                canvas::rename(&raw, &wiki, |file| (file == was).then(|| note.path.clone()), &address)
+                canvas::rename(&raw, wiki, |file| (file == was).then(|| note.path.clone()), address)
             } else {
                 rename_links(&raw, wiki, address)
             };

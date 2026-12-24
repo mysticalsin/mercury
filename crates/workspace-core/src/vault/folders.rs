@@ -101,7 +101,11 @@ impl WorkspaceVault {
         if from.eq_ignore_ascii_case("Notes") {
             return invalid("The Notes folder cannot be renamed or deleted.");
         }
-        let inside = |folder: &str| folder.strip_prefix(from).filter(|rest| rest.is_empty() || rest.starts_with('/')).map(&target);
+        // Without regard to case: after a change of spelling only, the disk already says the new one.
+        let inside = |folder: &str| {
+            let (head, rest) = folder.split_at_checked(from.len())?;
+            (head.eq_ignore_ascii_case(from) && (rest.is_empty() || rest.starts_with('/'))).then(|| target(rest))
+        };
         let folders = self.extra_folders()?;
         if !self.list_folders().iter().any(|f| inside(f).is_some()) {
             return Err(missing("folder"));
