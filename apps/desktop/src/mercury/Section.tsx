@@ -35,6 +35,11 @@ export interface Host {
   alerts: (payload: ProactiveAlertsPayload) => void;
   /** Offers to download a speech model, which dictation needs. */
   speechSetup: () => void;
+  /** The agents' schedules, which Automations lists beside its own. */
+  schedules?: () => { id: string; name: string; who: string; state: string }[];
+  openSchedule?: (id: string) => void;
+  /** Opens a new schedule of an agent with these words. `done` runs once it is saved. */
+  handOver?: (plan: { name: string; prompt: string }, done: () => Promise<void>) => void;
 }
 
 const FLUSH = ["notes", "meetings", "graph/brain", "graph/ask"];
@@ -256,7 +261,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
       case "graph/canvas":
         return <GenUiStudio {...shared} onOpenNote={openNote} go={host.go} />;
       case "automations":
-        return <OrbsConsole {...shared} />;
+        return <OrbsConsole {...shared} host={host} />;
       case "automations/alerts":
         return (
           <AlertsView

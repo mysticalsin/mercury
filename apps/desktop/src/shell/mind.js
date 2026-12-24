@@ -1,7 +1,9 @@
 // The Mercury section. The shell draws its frame, list and tabs. React draws the body.
 import {api} from './api.js'
-import {s,afterDraw,draw,navigate} from './state.js'
-import {$,button,empty,h,on,segment,selected,toast} from './ui.js'
+import {s,all,get,afterDraw,draw,navigate} from './state.js'
+import {$,button,empty,fire,h,on,segment,selected,toast} from './ui.js'
+import {scheduleEditor} from './schedules.js'
+import {scheduleWord} from './schedule-details.js'
 import {icon} from './icons.js'
 import {speechSetup} from './speech.js'
 import {frame,mindViews} from './shell.js'
@@ -25,6 +27,10 @@ const host={
   say:toast,
   alerts:showAlerts,
   speechSetup,
+  // Automations lists the agents' schedules too, and can hand one of its own to an agent.
+  schedules:()=>all('schedule').map(item=>({id:item.id,name:item.name,who:get(item.agent)?.name||'Unavailable agent',state:scheduleWord(item)})),
+  openSchedule:id=>fire('schedule',id),
+  handOver:({name,prompt},done)=>scheduleEditor({name,prompt,finish:done}),
   go:route=>navigate('mind/'+route),
   open(id) {
     s.sub=id?'open:'+encodeURIComponent(id):''

@@ -1247,6 +1247,31 @@ describe("Mercury section", () => {
     await waitFor(() => expect(files).not.toBeInTheDocument());
   });
 
+  it("lists schedules beside automations and hands one to an agent, which pauses it", async () => {
+    let orbs = MOCK_OVERVIEW.orbs;
+    answer({
+      "GET /api/overview": () => ({ ...MOCK_OVERVIEW, orbs }),
+      "PATCH /api/orbs/orb-weaver": () => {
+        orbs = [{ ...orbs[0], paused: true }];
+        return { ok: true };
+      },
+    });
+    const openSchedule = vi.fn();
+    const handOver = vi.fn((_: { name: string; prompt: string }, done: () => void) => done());
+    const schedules = () => [{ id: "s1", name: "Morning brief", who: "Scout", state: "Waiting" }];
+    const host = { say: vi.fn(), alerts: vi.fn(), speechSetup: vi.fn(), open: vi.fn(), go: vi.fn(), schedules, openSchedule, handOver };
+    render(<Section view="automations" sub="" host={host} />);
+    const row = await screen.findByRole("article", { name: "Schedule Morning brief" });
+    expect(row).toHaveTextContent("Waiting");
+    expect(row).toHaveTextContent("A schedule of Scout.");
+    fireEvent.click(screen.getByRole("button", { name: "Open Morning brief" }));
+    expect(openSchedule).toHaveBeenCalledWith("s1");
+    fireEvent.click(screen.getByRole("button", { name: /Give to an agent/ }));
+    expect(handOver.mock.calls[0][0]).toMatchObject({ name: "Graph Weaver", prompt: "Surface unlinked note mentions across the vault." });
+    await waitFor(() => expect(sent("/api/orbs/orb-weaver")).toEqual([{ paused: true }]));
+    expect(await screen.findByText("Paused")).toBeInTheDocument();
+  });
+
   it("says why an automation could not be paused or removed", async () => {
     const host = open("automations");
     const pause = await screen.findByRole("button", { name: "Pause" });
