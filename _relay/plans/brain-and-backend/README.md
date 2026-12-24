@@ -138,7 +138,7 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | C3 | Your Mac keeps the server's backup | S | S10, C1 | `connect` | joined |
 | C4 | On the phone, in the browser | M | S3, S5 | `phone` | joined |
 | C5 | Move a workspace to the server | M | S5, B4 | `connect` | joined |
-| C6 | Notes in step | L | B1, S5, C1 | `in-step` | |
+| C6 | Notes in step | L | B1, S5, C1 | `in-step` | joined |
 | R1 | Signed app | S | D7 | later | |
 | R2 | Updates from GitHub releases | M | R1 | later | |
 | R3 | Licence and notices | S | D11 | later | |
