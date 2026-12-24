@@ -129,7 +129,7 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | S9 | Container and start checks | M | S5 | `server-ship` | |
 | S10 | Backup, restore, update | M | S5 | `server-ship` | |
 | S11 | Claude, Cursor and other agents on the server | M | S5 | `server-apps` | |
-| S12 | Webhooks and public pages | M | S4, S6 | `server-apps` | runs |
+| S12 | Webhooks and public pages | M | S4, S6 | `server-apps` | joined |
 | S13 | Proof before real company data | M | S1 to S12 | `server-ship` | |
 | S14 | Company sign-in | M | S3, Tony's IT | later | |
 | S15 | Ask Mercury from Slack | M | S5, S12, D6 | later | |
