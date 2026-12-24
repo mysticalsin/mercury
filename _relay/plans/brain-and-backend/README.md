@@ -105,8 +105,8 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | M6 | Lock, keep, delete, play | M | M1 | `ask-meetings` | joined |
 | M7 | Ask your meetings | M | M1, B2 | `ask-meetings` | joined |
 | M8 | Who is speaking | L | M1, D5 | later | |
-| M9 | Before the call | L | M1, B6 | `before-calls` | |
-| M10 | After the call | M | M4, `mail`, `office`, B6 | `before-calls` | |
+| M9 | Before the call | L | M1, B6 | `before-calls` | joined |
+| M10 | After the call | M | M4, `mail`, `office`, B6 | `before-calls` | joined |
 | M11 | Meetings Mercury did not hear | M | D6, `apps` | later | |
 | M12 | A visible helper that joins calls | L | Tony | last | |
 | M13 | Help during the call | L | M1, B2 | `call-help` | joined |
