@@ -23,7 +23,7 @@ export function needsAction(item){
   if(item.kind==='roomTask')return ['open','blocked'].includes(item.state)&&
     (item.assignee===s.ws.actor||(item.state==='blocked'&&mine(item)))
   if(item.kind==='todo')return item.available&&mine(item)&&item.state==='open'
-  if(item.kind==='noteCheck'||item.kind==='notice')return mine(item)
+  if(['noteCheck','notice','incoming'].includes(item.kind))return mine(item)
   if(item.kind==='workflowProposal')return item.state==='pending' && mine(get(item.room))
   return item.status==='waiting' && item.wait!=='sleep' && (item.wait==='room'?item.roomApprover===s.ws.actor:mine(item))
 }

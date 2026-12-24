@@ -107,6 +107,16 @@ An own server's "read only" mark is not believed: such a tool needs Create and c
 Read level there. Mercury's own request tools for a directory app stay reviewed when an update only rewords them
 with the same risk and input.
 
+## Things in connected apps that need you
+
+Off for every account until you switch it on. While it is on, Mercury sends only read requests to that account: the
+headers and first lines of recent mail, mentions and direct messages, unanswered invitations, assigned issues and
+requested reviews. The requests follow your organisation's rules and "Only use models on this computer", and each look
+is a row in the record of actions. Mercury keeps the sender, a title, about 200 characters and a link, never the whole
+message. All of it is screened like any other text from outside, and the list your lead agent reads says only what kind
+of thing waits. A model sorts only on this computer, unless you allowed a cloud model for that account. The entries
+are removed when you switch the account off or disconnect it.
+
 ## Sending a mail card
 
 A mail an agent writes with `write_email` sends nothing by itself. It is sent only by the person's press on its card,

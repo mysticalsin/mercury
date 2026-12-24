@@ -59,6 +59,28 @@ they change anything.
 
 **Needs you.** The first entry says what to do. Less urgent ones are folded under Later. Failed runs from the last three days, schedules that stopped themselves and stuck work are listed too. A schedule you paused is not listed. Each entry's menu can put it off, pin it, open where it came from or, where it makes sense, mark it done, dismiss it or hand it to an agent with a note. You can undo. A request can also be refused from the menu, after you confirm; that cannot be undone.
 
+**Things in your connected apps.** In the menu of Needs you, "Look in connected apps" switches on "Look for things
+that need me" for one account at a time: Gmail, Outlook, Google Calendar, Slack, GitHub, GitLab or Jira Data Center.
+Nothing is read before that. Mercury then lists what is addressed to you and has no answer: a question in a mail, a
+mention or a direct message that asks something, an invitation you have not answered, an issue assigned to you or a
+review asked of you. Newsletters, notices and mail where you are only in copy are left out. It reads the newest of
+each kind, not everything: 20 conversations in Gmail, 40 mails in Outlook, 15 mentions and 20 direct messages in Slack,
+30 issues and 30 reviews, 50 calendar events. What is already listed stays until it is answered or gone there, or a mail
+or message is older than 14 days. So something older than the newest may not be found when you switch an account on.
+GitLab is read only when it is connected with a token. It looks at most once an
+hour while Mercury runs and your Mac is awake, and when you press "Check now" (once in two minutes, 30 times a day).
+If it could not look, the list says since when.
+
+A model on your Mac may set aside what does not need you. A cloud model does so only where you allow it for that
+account. Each entry can be opened where it came from, marked done, dismissed or muted. After two dismissals Mercury
+offers to mute the sender, after three the company's domain. Everything set aside or muted is listed on the same page,
+where you can bring it back.
+
+"Draft a reply" on a mail makes an ordinary mail card with your words, or asks your lead agent to write one. A reply to
+a message or an issue is written by the lead agent, which needs to be allowed to use that app, and waits on a card.
+Nothing is sent until you press. Microsoft Teams, Linear, Jira Cloud and CRM records are not read this way. Switching
+an account off, or disconnecting it, removes its entries.
+
 **Calendar.** In Settings you can create a private address for a calendar app on this Mac. It gives the names and times of the next 60 days. Only apps on this Mac can read it, while Mercury is open. You can reset it or turn it off.
 
 ## Mail an agent writes

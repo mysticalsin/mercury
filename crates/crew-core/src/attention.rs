@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::{Action, Config, Ctx, Entry, Module, Result, inbox_marks, input, module, now, stale, valid};
+use crate::{Action, Config, Ctx, Entry, Module, Result, inbox, inbox_marks, input, module, now, stale, valid};
 
 pub const DAY: i64 = 86_400_000;
 
@@ -101,12 +101,18 @@ fn order<'e>(ctx: &Ctx, entries: &'e [Entry], policy: &Policy, stamp: i64) -> Re
 pub fn summary(ctx: &Ctx, entries: &[Entry]) -> Result<Value> {
     let (policy, stamp) = (state(ctx)?, now());
     let ids: Vec<&str> = order(ctx, entries, &policy, stamp)?.iter().map(|(item, _)| item.id.as_str()).collect();
-    Ok(json!({
+    let mut summary = json!({
         "ids": ids, "version": policy.version,
         "expires": if policy.expires > stamp { policy.expires } else { 0 },
         "learned": !policy.weights.is_empty(),
         "marks": inbox_marks::read(ctx)?.view(entries, stamp),
-    }))
+    });
+    // Since when the list from connected apps stands, while the person has one looked at.
+    let apps = inbox::looked(ctx)?;
+    if !apps.is_null() {
+        summary["apps"] = apps;
+    }
+    Ok(summary)
 }
 
 fn save(ctx: &Ctx, policy: &Policy) -> Result<()> {

@@ -58,10 +58,10 @@ pub(crate) struct Mailbox {
     /// Can keep a draft there.
     draft: bool,
     /// Can read, so Sent can be looked in and a reply stays in its thread.
-    look: bool,
+    pub(crate) look: bool,
 }
 
-fn mailbox(account: Account) -> Mailbox {
+pub(crate) fn mailbox(account: Account) -> Mailbox {
     let app = match &account.place {
         Place::App { app, .. } => app.clone(),
         _ => String::new(),

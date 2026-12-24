@@ -42,6 +42,8 @@ pub struct Script {
     pub blind: AtomicBool,
     /// The provider is elsewhere, so what it is sent leaves this computer.
     pub remote: AtomicBool,
+    /// The provider runs here, but the model it is asked for runs elsewhere.
+    pub cloud_model: AtomicBool,
     /// Runs once when a stretch of work begins, before an approved call is made.
     pub meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -61,6 +63,9 @@ impl Provider for Script {
     }
     fn on_device(&self) -> bool {
         !self.remote.load(Ordering::Relaxed)
+    }
+    async fn model_on_device(&self, _: &str) -> std::result::Result<bool, EngineError> {
+        Ok(self.on_device() && !self.cloud_model.load(Ordering::Relaxed))
     }
     async fn can_see(&self, _: &str) -> std::result::Result<bool, EngineError> {
         Ok(!self.blind.load(Ordering::Relaxed))

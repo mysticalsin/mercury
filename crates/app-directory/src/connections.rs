@@ -257,6 +257,11 @@ impl Apps {
         Ok(self.record(owner, id)?.connection)
     }
 
+    /// Whether there is no record with this id any more. One that cannot be read is still there.
+    pub fn removed(&self, id: &str) -> bool {
+        matches!(self.file(id).try_exists(), Ok(false))
+    }
+
     /// The vendor allowed sending and nothing that reads, although Mercury asks for both.
     pub fn send_only(&self, connection: &Connection) -> bool {
         let Ok(Method { auth: Auth::Oauth { scopes, .. }, .. }) = self.method(connection) else {

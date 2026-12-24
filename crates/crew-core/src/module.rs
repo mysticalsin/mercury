@@ -276,6 +276,7 @@ pub static MODULES: &[&Module] = &[
     &crate::sleeping::MODULE,
     &crate::calendar_link::MODULE,
     &crate::inbox_marks::MODULE,
+    &crate::inbox::MODULE,
     &crate::attention::MODULE,
     &crate::notch::MODULE,
     // The unit tests stand in for the page feature, so theirs attaches first.

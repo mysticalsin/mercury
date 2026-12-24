@@ -233,6 +233,14 @@ fn titled(connection: &Connection, all: &[Connection]) -> String {
     format!("{} ({which})", connection.name)
 }
 
+/// The app of the directory a connection is to, if it is one.
+pub(crate) fn app_of(connection: &Connection) -> Option<String> {
+    match &connection.place {
+        Place::App { app, .. } => Some(app.clone()),
+        _ => None,
+    }
+}
+
 /// Where a call goes: the app, the server's host or the program.
 fn reached(connection: &Connection) -> String {
     match &connection.place {
@@ -779,6 +787,28 @@ impl Hub {
         }
     }
 
+    /// Every connection of `owner`.
+    pub(crate) fn connections(&self, owner: &str) -> Vec<Connection> {
+        self.apps.list(owner)
+    }
+
+    /// Whether it answers requests. A sign-in that only offers tools does not.
+    pub(crate) fn takes_requests(&self, connection: &Connection) -> bool {
+        let Place::App { app, method } = &connection.place else { return false };
+        let method = self.apps.catalog().method(app, method);
+        method.is_ok_and(|method| method.kind == app_directory::directory::Kind::Api)
+    }
+
+    /// Whether the record of this connection is no longer there. Asks only that, reading nothing.
+    pub(crate) fn removed(&self, id: &str) -> bool {
+        self.apps.removed(id)
+    }
+
+    /// Why this connection may not be used now, by the organisation or On-device only.
+    pub(crate) fn refused(&self, connection: &Connection) -> Option<String> {
+        self.open_to(connection).err().map(|error| error.message)
+    }
+
     /// The person's connected mail accounts.
     fn mail_connected(&self, owner: &str) -> impl Iterator<Item = Connection> {
         let mail = |c: &Connection| matches!(&c.place, Place::App { app, .. } if app == "Gmail" || app == "Outlook");
@@ -799,7 +829,7 @@ impl Hub {
         why.map(|why| why.message)
     }
 
-    /// One request to a mail account, under the same rules as every call. See `mail_send`.
+    /// One request to an account's API, under the same rules as every call. See `mail_send` and `inbox`.
     pub(crate) async fn mail_request(
         &self,
         owner: &str,
