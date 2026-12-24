@@ -69,6 +69,8 @@ fn accounts(data: &Path, may_start: bool) -> Result<Accounts> {
     let file = data.join("workspace.sqlite");
     valid(data.is_dir(), "The data folder does not exist. Check --data.")?;
     valid(may_start || file.is_file(), "There is no workspace in the data folder. Check --data.")?;
+    // Nothing here needs the key. Without it the check values of the record of actions stay unread.
+    let _ = secret();
     Ok(Accounts::new(Store::open(file, Arc::new(Config::default()))?))
 }
 
@@ -166,8 +168,12 @@ pub struct Restore {
     data: PathBuf,
 }
 
+/// The key of the server. From here on this command seals and opens with it, as the server does: not
+/// with the Keychain of whoever types it, nor with a key file of its own.
 fn secret() -> Result<String> {
-    door::secret(std::env::var("MERCURY_SECRET_KEY").ok())
+    let secret = door::secret(std::env::var("MERCURY_SECRET_KEY").ok())?;
+    guard::secrets::use_master_key(&secret);
+    Ok(secret)
 }
 
 fn count_line(counts: &server::Counts) -> String {

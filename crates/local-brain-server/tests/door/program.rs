@@ -15,8 +15,9 @@ fn start(data: &Path, more: &[&str]) -> (Child, Value) {
 
 fn started(data: &Path, more: &[&str], log: Stdio) -> (Child, Value) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_local-brain"))
-        .args(["server", "--with-parent", "--port", "0", "--data"])
+        .args(["server", "--with-parent", "--data"])
         .arg(data)
+        .args(if more.contains(&"--port") { &[][..] } else { &["--port", "0"] })
         .args(more)
         .env("HOME", data)
         .env("MERCURY_OLLAMA_MODELS", "")
@@ -180,6 +181,49 @@ fn the_console_makes_and_checks_a_backup_while_the_server_runs_and_restores_only
     let (worked, said) = console(&["restore", file], data, &key);
     assert!(worked && said.starts_with("Restored."), "{said}");
     assert!(data.join("before-restore").is_dir());
+}
+
+/// A command works on what the server sealed, so it needs the server's key: with a key of its own,
+/// or the Keychain of whoever types it, it could not read the check values of the record of actions.
+#[tokio::test]
+async fn a_command_on_the_console_seals_and_opens_with_the_key_of_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let url = format!("http://localhost:{port}");
+    let (mut server, said) = start(data, &["--port", &port.to_string(), "--public-url", &url]);
+    let code = said["link"].as_str().unwrap().split_once('#').unwrap().1;
+    let joining = serde_json::json!({"code": code, "address": "ana@example.invalid", "name": "Ana", "password": "a long made-up password", "device": "Browser"});
+    let asked = reqwest::Client::new().post(format!("{url}/api/door/join")).header("origin", &url).header("x-mercury", "local");
+    assert!(asked.json(&joining).send().await.unwrap().status().is_success());
+
+    for command in [&["admin", "people"][..], &["admin", "link", "ana@example.invalid"], &["backup", "now"]] {
+        let (worked, said) = console(command, data, "");
+        assert!(worked, "{command:?} {said}");
+    }
+    drop(server.stdin.take());
+    assert!(server.wait().unwrap().success());
+    let count = |table: &str| {
+        let db = rusqlite::Connection::open(data.join("workspace.sqlite")).unwrap();
+        db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get::<_, i64>(0)).unwrap()
+    };
+    assert!(count("action_record") > 0);
+    assert_eq!(count("action_record_uncompared"), 0, "a command could not read the check values");
+
+    let key = crew_core::keep::server::show_key(data, SECRET, false, crew_core::now()).unwrap();
+    let file = std::fs::read_dir(data.join("backups")).unwrap().map(|entry| entry.unwrap().path());
+    let file = file.into_iter().find(|path| path.extension().is_some_and(|e| e == "mercurybackup")).unwrap();
+    let (worked, said) = console(&["restore", file.to_str().unwrap()], data, &key);
+    assert!(worked, "{said}");
+    let mut folders = vec![data.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            assert_ne!(entry.file_name(), "vault_secret.key", "a key of its own: {}", entry.path().display());
+            if entry.file_type().unwrap().is_dir() {
+                folders.push(entry.path());
+            }
+        }
+    }
 }
 
 /// The build for a server has no desk, and says so.

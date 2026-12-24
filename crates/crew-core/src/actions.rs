@@ -376,9 +376,9 @@ const ELSEWHERE: &str = "This record came from another computer. How many entrie
 const UNCOUNTED: &str = " How many entries are missing cannot be told.";
 const OLDER: &str =
     "The file is older than the record on this Mac: a restore, a crash or a change by hand.";
-const NO_VALUE: &str = "The Keychain had no check value for this record: a crash, or someone removed it. \
+const NO_VALUE: &str = "There was no check value for this record: a crash, or someone removed it. \
     How many entries are missing cannot be told.";
-const UNREAD: &str = "Mercury could not read the Keychain for a while.";
+const UNREAD: &str = "Mercury could not read the check values of this record for a while.";
 const BROKEN: &str = "Entries were removed or changed before this one.";
 
 /// What the committed rows lack of what the Keychain remembers, as the kind and words of a row.
