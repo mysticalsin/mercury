@@ -49,9 +49,10 @@ impl From<Failure> for EngineError {
     }
 }
 
-/// True when the address names this computer.
+/// True when the address names this computer, or a model that whoever runs this server named.
 pub(crate) fn is_loopback(base: &str) -> bool {
     url::Url::parse(base).is_ok_and(|url| match url.host() {
+        _ if guard::policy::named_inside(&url) => true,
         Some(url::Host::Domain(name)) => name == "localhost",
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),

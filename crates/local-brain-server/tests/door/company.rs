@@ -66,10 +66,12 @@ async fn chat_on_the_model(browser: &Browser, wid: &str) -> (String, String) {
 async fn a_schedule_runs_with_nobody_connected_and_is_counted_until_a_limit_stops_it() {
     let folder = tempfile::tempdir().unwrap();
     let registry = Arc::new(Registry::open_with(folder.path(), Arc::new(|| false), vec![]).unwrap());
+    let endpoint = provider().await;
+    guard::policy::allow_inside(&endpoint).unwrap();
     let saved = ProviderInput {
         kind: Some(Kind::Custom),
         name: Some("Office".into()),
-        endpoint: Some(provider().await),
+        endpoint: Some(endpoint),
         ..ProviderInput::default()
     };
     registry.save(saved).await.unwrap();

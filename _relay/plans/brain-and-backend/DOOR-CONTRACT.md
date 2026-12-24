@@ -62,7 +62,7 @@ Times are milliseconds since 1970, as everywhere in Mercury.
 
 ## Starting it
 
-- Rust: `local_brain_server::door::run(flags: door::Flags)`, with `door::Flags` as `clap::Args`: `--data DIR`, `--public-url URL`, `--port N` (default: the port of the address, else 47300), `--host IP` (default 127.0.0.1; a container uses 0.0.0.0), `--ui-dir DIR`. Both `local-brain server` and `mercury-desktop server` call it.
+- Rust: `local_brain_server::door::run(flags: door::Flags)`, with `door::Flags` as `clap::Args`: `--data DIR`, `--public-url URL`, `--port N` (default: the port of the address, else 47300), `--host IP` (default 127.0.0.1; a container uses 0.0.0.0), `--ui-dir DIR`, `--inside URL` (can be repeated): an address inside the server's own network that Mercury may call, such as the company's own model. Only the start of the server can name one; nothing typed in the app can. Both `local-brain server` and `mercury-desktop server` call it.
 - When it listens it prints exactly one line on standard output: `{"address": "http://localhost:47300", "link": "http://localhost:47300/join#..."}`. `link` is `null` once there is an owner. The log goes to standard error and never holds a code, except the first owner's link on a real server, where the log is the only place to give it out.
 - When it refuses to start it prints `{"refused": "<one sentence>"}` and ends with status 2.
 - It ends on SIGTERM, and when standard input closes if it was started with `--with-parent` (so that the Mac app never leaves one behind).

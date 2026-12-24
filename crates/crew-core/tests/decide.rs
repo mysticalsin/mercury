@@ -2,8 +2,7 @@
 //! computer. The model is scripted and everything is in a temporary folder.
 
 use crate::jobs_base;
-#[path = "../../app-directory/tests/common/mod.rs"]
-mod vendor;
+use crate::vendor;
 
 use std::time::{Duration, Instant};
 

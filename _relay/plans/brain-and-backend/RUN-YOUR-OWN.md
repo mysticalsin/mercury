@@ -41,7 +41,7 @@ You do steps 1, 2, 6 and 7 yourself, because they are about your account, your m
 4. Wait until it says Live. The first build is slow (my guess: 10 to 20 minutes, measured in S9).
 5. Your own address, if you want one. Do this now, before you invite anybody: Settings of the service, Custom Domains, enter `mercury.yourcompany.com`, and add the line it shows where your domain is managed (your IT does this in a minute). The certificate comes by itself. Then open Environment, set `MERCURY_PUBLIC_URL` to `https://mercury.yourcompany.com`, save, and wait for Live again. Without this step Mercury uses the address that Render gives. If you change the address later, everybody signs in again and old links stop working.
 6. Open Logs. There is a line with a one-time link. Open it within an hour, choose your password, name the company. You are the owner. Is the link too old? Press Manual Deploy, Restart service, and open Logs again: as long as there is no owner, every start prints a new one.
-7. Go to Settings, Company, Models and paste the key of your AI provider. Set the monthly limit.
+7. Go to Settings, Company, Models and paste the key of your AI provider. Set the monthly limit. Or use a model of your own that runs beside the server, so that nothing leaves it: start the server with `--inside http://10.0.0.5:11434` (or `MERCURY_INSIDE`), then add it there as another server.
 8. Settings, Company, Backup: write down the backup key and keep it somewhere else, for example in your password manager. Without it a backup cannot be opened. Then switch on "Keep a copy on my Mac".
 9. Invite people: Settings, People, Invite, copy the link, send it to them. Make one colleague an admin, so that somebody can help when you cannot.
 

@@ -33,6 +33,13 @@ fn refusal(data: &Path, more: &[&str]) -> String {
 }
 
 #[test]
+fn an_address_that_hands_out_the_keys_of_the_machine_cannot_be_named() {
+    let data = tempfile::tempdir().unwrap();
+    let why = refusal(data.path(), &["--public-url", "http://localhost:0", "--inside", "http://169.254.169.254"]);
+    assert!(why.contains("keys of this machine"), "{why}");
+}
+
+#[test]
 fn it_prints_one_line_and_ends_with_its_parent() {
     let dir = tempfile::tempdir().unwrap();
     let address = ["--public-url", "http://localhost:47300"];

@@ -277,7 +277,9 @@ pub struct Feed {
 
 impl Feed {
     pub async fn open(browser: &Browser) -> Self {
-        let response = browser.try_get("/api/events").await;
+        // A stream stays open for as long as the test runs, so only its silence has a limit.
+        let asked = browser.request(Method::GET, "/api/events").timeout(Duration::from_secs(600));
+        let response = asked.send().await.unwrap();
         assert_eq!(response.status(), 200);
         let mut feed = Self { response, read: String::new() };
         // The first frame says that the stream is listening.

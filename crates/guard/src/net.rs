@@ -30,6 +30,22 @@ pub fn is_blocked_ssrf_ip(ip: IpAddr, allow_loopback: bool) -> bool {
     }
 }
 
+/// Where clouds hand out keys to their own machines. Nothing opens these.
+pub fn hands_out_keys(ip: IpAddr) -> bool {
+    let v4 = |ip: Ipv4Addr| ip.is_link_local() || ip == Ipv4Addr::new(100, 100, 100, 200);
+    match ip {
+        IpAddr::V4(ip) => v4(ip),
+        IpAddr::V6(ip) => {
+            inner_ipv4(ip).is_some_and(v4) || ip.is_unicast_link_local() || ip.segments()[..2] == [0xfd00, 0xec2]
+        }
+    }
+}
+
+/// Whether a client may not connect to what `host` was looked up as.
+pub fn refused_answer(host: &str, ip: IpAddr) -> bool {
+    is_blocked_ssrf_ip(ip, host == "localhost") && (hands_out_keys(ip) || !crate::policy::host_named_inside(host))
+}
+
 /// The IPv4 address a mapped, compatible, NAT64 or 6to4 address leads to.
 fn inner_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
     let (high, low) = match v6.segments() {
@@ -67,7 +83,7 @@ impl Resolve for GuardedDns {
             let host = name.as_str();
             let lookup = tokio::time::timeout(LOOKUP_LIMIT, tokio::net::lookup_host((host, 0)));
             let found: Vec<SocketAddr> = lookup.await??.collect();
-            if found.iter().any(|addr| is_blocked_ssrf_ip(addr.ip(), host == "localhost")) {
+            if found.iter().any(|addr| refused_answer(host, addr.ip())) {
                 return Err(format!("SSRF guard blocked host '{host}'").into());
             }
             Ok(Box::new(found.into_iter()) as Addrs)
@@ -98,6 +114,10 @@ pub async fn validate_outbound_url_ssrf(raw_url: &str, allow_http_loopback: bool
         return Err("Malformed URL authority (userinfo '@' is forbidden).".into());
     }
     let host = url.host().ok_or("Malformed URL authority (no host).")?;
+    // Where a local service may be asked, one that whoever runs this server named may be too.
+    if allow_http_loopback && crate::policy::named_inside(&url) {
+        return Ok(trimmed.to_string());
+    }
     let is_literal_loopback = match host {
         url::Host::Domain(name) => name == "localhost",
         url::Host::Ipv4(ip) => ip == Ipv4Addr::LOCALHOST,

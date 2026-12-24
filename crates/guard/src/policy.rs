@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::io::{Cursor, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use workspace_core::privacy::load_privacy_settings;
 
@@ -30,6 +30,39 @@ pub fn server_floor() {
 /// Whether the floor of a server is on.
 pub fn on_server() -> bool {
     SERVER.get().is_some()
+}
+
+/// Addresses inside the server's network that whoever started it named.
+static NAMED: RwLock<Vec<url::Url>> = RwLock::new(Vec::new());
+
+/// Lets a server call one address inside its own network, such as the company's own model. Only the
+/// start of the server comes here: nothing that is typed in the app does. The addresses where
+/// clouds hand out keys to their machines stay closed.
+pub fn allow_inside(address: &str) -> Result<(), String> {
+    let url = url::Url::parse(address).ok().filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
+    let url = url.ok_or_else(|| format!("{address} is not an address such as http://10.0.0.5:11434."))?;
+    let keys = match url.host() {
+        Some(url::Host::Ipv4(ip)) => crate::net::hands_out_keys(ip.into()),
+        Some(url::Host::Ipv6(ip)) => crate::net::hands_out_keys(ip.into()),
+        _ => false,
+    };
+    if keys {
+        return Err(format!("{address} can hand out the keys of this machine, so Mercury never calls it."));
+    }
+    NAMED.write().unwrap_or_else(|held| held.into_inner()).push(url);
+    Ok(())
+}
+
+/// Whether `url` is at an address that was named so.
+pub fn named_inside(url: &url::Url) -> bool {
+    let named = NAMED.read().unwrap_or_else(|held| held.into_inner());
+    on_server() && named.iter().any(|known| known.origin() == url.origin())
+}
+
+/// The same for the moment a name is looked up, when only the name is known.
+pub fn host_named_inside(host: &str) -> bool {
+    let named = NAMED.read().unwrap_or_else(|held| held.into_inner());
+    on_server() && named.iter().any(|known| known.host_str() == Some(host))
 }
 
 /// Refuses `what` on a server, for a place that no organisation's rule speaks about.
@@ -180,13 +213,16 @@ pub fn download(vault: Option<&Path>, address: &str) -> Result<(), Refused> {
 
 /// `question` is what a person who is there is asked. `None` when nobody started this by hand.
 fn rule(vault: Option<&Path>, address: &str, question: Option<&str>) -> Result<(), Refused> {
+    let url = url::Url::parse(address).ok();
+    if url.as_ref().is_some_and(named_inside) {
+        return Ok(());
+    }
     if on_server() && inside(address) {
         return Err(refused("A server calls no address inside its own network.", None));
     }
     if crate::approved::on_this_computer(address) || !on_device_only(vault) {
         return Ok(());
     }
-    let url = url::Url::parse(address).ok();
     let host = url.as_ref().and_then(url::Url::host_str).unwrap_or("another computer");
     let policy = Policy::current(vault);
     if policy.damaged {

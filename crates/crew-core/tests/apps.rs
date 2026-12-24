@@ -1,8 +1,7 @@
 //! Connected apps in an agent's hands, against a vendor on this computer.
 
 use crate::jobs_base;
-#[path = "../../app-directory/tests/common/mod.rs"]
-mod vendor;
+use crate::vendor;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

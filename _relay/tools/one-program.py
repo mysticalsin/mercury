@@ -2,6 +2,8 @@
 import os, re
 ROOT = os.getcwd() + "/crates/"
 OWN = {"local-brain-server": ["crew", "door", "floor"], "crew-core": ["computer", "floor", "hosts", "money", "people", "rooms", "web"]}       # Programs that keep their own root.
+# Helpers of another crate, loaded once for the whole program: {crate: {name: path}}.
+LENT = {"local-brain-server": {"speech": "../../voice/tests/common/mod.rs"}, "crew-core": {"vendor": "../../app-directory/tests/common/mod.rs"}}
 HEAD = """//! The test files of this crate as one program. A program for each would take over 100 MB and a
 //! link of its own. A file that is missing here fails tests/programs.rs in workspace-core.
 
@@ -12,7 +14,8 @@ for crate in ("crew-core", "workspace-core", "local-brain-server"):
     files = sorted(f[:-3] for f in os.listdir(t) if f.endswith(".rs") and f != "all.rs" and f[:-3] not in own)
     folders = sorted(d for d in os.listdir(t) if os.path.isfile(t + d + "/main.rs") and d not in own)
     shared = [d for d in sorted(os.listdir(t)) if os.path.isfile(t + d + "/mod.rs")]
-    text = HEAD + "".join(f"mod {d};\n" for d in shared) + ("\n" if shared else "")
+    lent = LENT.get(crate, {})
+    text = HEAD + "".join(f'#[path = "{p}"]\nmod {d};\n' for d, p in lent.items()) + "".join(f"mod {d};\n" for d in shared) + ("\n" if shared or lent else "")
     text += "".join(f"mod {f};\n" for f in files)
     text += "".join(f'#[path = "{d}/main.rs"]\nmod {d};\n' for d in folders)
     open(t + "all.rs", "w").write(text)
@@ -20,6 +23,8 @@ for crate in ("crew-core", "workspace-core", "local-brain-server"):
         s = open(path).read(); n = s
         for d in shared:
             n = re.sub(r'(#\[path = "\.\./%s/mod\.rs"\]\n)?(#\[allow\([a-z_, ]*\)\]\n)?^mod %s;' % (d, d), f"use crate::{d};", n, count=1, flags=re.M)
+        for d, p in lent.items():
+            n = re.sub(r'#\[path = "%s"\]\n(?:#\[allow\([a-z_, ]*\)\]\n)?mod (\w+);' % re.escape(p), lambda m: f"use crate::{d};" if m[1] == d else f"use crate::{d} as {m[1]};", n, count=1)
         if n != s: open(path, "w").write(n)
     c = ROOT + crate + "/Cargo.toml"; s = open(c).read()
     if "autotests" not in s:

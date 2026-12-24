@@ -41,6 +41,7 @@ async fn a_change_wakes_only_the_members_of_its_workspace() {
 #[tokio::test]
 async fn switching_a_person_off_ends_their_connected_apps_and_nobody_elses() {
     let vendor = Vendor::start(Era::Modern).await;
+    guard::policy::allow_inside(&vendor.base).unwrap();
     let folder = tempfile::tempdir().unwrap();
     let mut settings = Settings::new(folder.path(), || false);
     settings.catalog = vendor.catalog();

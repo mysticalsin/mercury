@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
-use guard::net::{is_blocked_ssrf_ip, validate_outbound_url_ssrf};
+use guard::net::{refused_answer, validate_outbound_url_ssrf};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{ACCEPT, HeaderMap, RETRY_AFTER, WWW_AUTHENTICATE};
 use reqwest::{Client, Method, Response};
@@ -71,10 +71,7 @@ impl Resolve for Resolver {
         Box::pin(async move {
             let found: Vec<SocketAddr> =
                 tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
-            if found
-                .iter()
-                .any(|a| is_blocked_ssrf_ip(a.ip(), name.as_str() == "localhost"))
-            {
+            if found.iter().any(|a| refused_answer(name.as_str(), a.ip())) {
                 return Err("private address".into());
             }
             Ok(Box::new(found.into_iter()) as Addrs)
@@ -219,8 +216,10 @@ pub(crate) async fn read(response: Response, limit: usize) -> Result<Vec<u8>> {
     Ok(body)
 }
 
+/// This computer, or a service that whoever runs this server named.
 pub fn is_loopback(url: &Url) -> bool {
     match url.host() {
+        _ if guard::policy::named_inside(url) => true,
         Some(Host::Domain(name)) => name == "localhost",
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
         Some(Host::Ipv6(ip)) => ip.is_loopback(),
@@ -234,7 +233,8 @@ pub async fn check(url: &Url, local: bool) -> Result<()> {
         return refuse("An address may not contain a user name or password.");
     }
     if is_loopback(url) {
-        return if local && !guard::policy::on_server() && matches!(url.scheme(), "http" | "https") {
+        let allowed = !guard::policy::on_server() || guard::policy::named_inside(url);
+        return if local && allowed && matches!(url.scheme(), "http" | "https") {
             Ok(())
         } else {
             refuse("A remote service may not send Mercury to an address on this computer.")
