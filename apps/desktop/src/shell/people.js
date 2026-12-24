@@ -15,6 +15,8 @@ function person(m) {
     <div class="fill"><h4>${h(m.name)}${m.address===s.ws.actor?' (you)':''}</h4><p>${h(m.address)}</p></div>
     <span class="pill">${h(m.role)}</span>${manage?ib('Ellipsis','Manage '+m.name,'manage-person',m.address):''}</div>`
 }
+// Whoever holds a link can sign in as that person, so only the owner of the server makes one.
+const makesLinks=()=>!!onServer()?.owner
 const invited=i=>i.expired?'Expired on '+date(i.expires)+' · '+i.role:
   'Invited · '+i.role+(i.expires?' · until '+date(i.expires):'')
 const firstName=address=>s.ws.members.find(m=>m.address===address)?.name.split(/\s+/)[0]
@@ -31,7 +33,7 @@ export function workspaceSettings(){
       setting('No teams yet','Organize people into groups without changing access.'),'',admin?open('New team','group'):'')+
     block('People',w.members.map(person).join(''),'',admin?button(icon('UserPlus',14)+' Invite','invite','','btn'):'')+
     (w.invitations.length?block('Invitations',w.invitations.map(i=>setting(i.address,invited(i),
-      w.role==='owner'||i.role==='member'?`<div class="flex">${onServer()?open('New link','new-link',i.address):''}${i.expired?open('Renew','renew-invite',i.address):open('Change','invite',i.address)}${open('Cancel','revoke',i.address)}</div>`:'')).join('')):'')+
+      w.role==='owner'||i.role==='member'?`<div class="flex">${makesLinks()?open('New link','new-link',i.address):''}${i.expired?open('Renew','renew-invite',i.address):open('Change','invite',i.address)}${open('Cancel','revoke',i.address)}</div>`:'')).join('')):'')+
     tryServerSetting()+
     block('Danger zone',setting('Delete workspace','Permanently remove agents, chats, files, schedules and Brain records.',
       w.role==='owner'?button('Delete workspace…','delete-workspace','','quiet danger'):muted('Owner only')))
@@ -67,11 +69,13 @@ on('invite',address=>{
   const item=s.ws.invitations.find(i=>i.address===address)
   dialog(item?'Change invitation':'Invite people',field('address','Email address',item?.address,'type="email" required autofocus maxlength="200" '+(item?'readonly':''))+
     select('role','Role',s.ws.role==='owner'?[['member','Member'],['admin','Admin']]:[['member','Member']],item?.role)+
-    `<p class="dialog-hint">${onServer()?'Next you get a one-time link to send them. No email is sent.':
+    `<p class="dialog-hint">${makesLinks()?'Next you get a one-time link to send them. No email is sent.':
+      onServer()?'No email is sent. Somebody without an account here needs a sign-in link, which the owner of the server makes.':
       'This creates an invitation in the local database. No email is sent. Only the matching server identity can see and accept it.'}</p>`+footer(item?'Save':'Invite'),{
       submit:async values=>{
         await action('people.invite',values)
         if(!onServer())return toast('Local invitation saved')
+        if(!makesLinks())return toast('Invitation saved')
         try{await newLink(values.address)}
         catch(error){
           dismiss()
@@ -85,7 +89,7 @@ on('invite',address=>{
 on('renew-invite',async address=>{
   const item=s.ws.invitations.find(i=>i.address===address)
   await action('people.invite',{address,role:item.role})
-  if(onServer())return newLink(address).catch(noLink)
+  if(makesLinks())return newLink(address).catch(noLink)
   toast('Invitation renewed for seven days')
 })
 on('revoke',address=>confirmAction('Cancel invitation?',address+' will lose this pending invitation.','Cancel invitation',()=>action('people.revoke',{address}),true))
@@ -93,7 +97,7 @@ on('manage-person',(address,el)=>{
   const member=s.ws.members.find(m=>m.address===address)
   const next=member.role==='admin'?'member':'admin'
   menu(el,(s.ws.role==='owner'?row('UserRoundCog','Make '+next,'change-role',next+'|'+address)+row('Star','Make owner','change-role','owner|'+address):'')+
-    (onServer()?row('Link','New sign-in link','new-link',address):'')+
+    (makesLinks()?row('Link','New sign-in link','new-link',address):'')+
     row('Trash2','Remove from workspace','remove-person',address),{align:'end',width:240})
 })
 on('change-role',key=>{
