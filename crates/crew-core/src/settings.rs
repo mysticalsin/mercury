@@ -146,6 +146,8 @@ const MEMBER: Fields = &[
     // The answer to the offer of a first model, and the model a member's new agents think with.
     ("modelOffer", One(&["", "yes", "no"]), S("")),
     ("ownModel", Text(0, 240), S("")),
+    // The apps chosen in setup, so a repeat starts with them.
+    ("apps", Other(|v| strings(v, 40)), J(|| json!([]))),
     ("workingFiles", Flag, B(false)),
     ("collapsed", Flag, B(false)),
     ("read", Other(marks), J(|| json!({}))),
@@ -407,7 +409,7 @@ fn save_personal(ctx: &Ctx, old: &Map<String, Value>, mut data: Map<String, Valu
         let held = ["Control+", "Alt+", "Meta+"].iter().any(|modifier| key.starts_with(modifier));
         valid(held, "Hold Control, Option or Command.")?;
         let single = key.strip_prefix("Control+").or(key.strip_prefix("Meta+")).unwrap_or("");
-        let taken = single.len() == 1 && "KN123456789".contains(single);
+        let taken = single.len() == 1 && "JKN123456789".contains(single);
         valid(!taken, "That key already opens a workspace command.")?;
     }
     valid(old["setup"] == false || prefs["setup"] == true, "This person has already finished setup.")?;

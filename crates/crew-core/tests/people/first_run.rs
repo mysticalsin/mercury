@@ -38,6 +38,12 @@ fn installs_in_order_once_per_person_and_consumes_one_card_at_a_time() {
         }),
     );
     assert_eq!(case.done(OWNER), true);
+    // The chosen apps are kept beyond the card, so a repeat of setup starts with them.
+    let chosen = |case: &Case| case.open(OWNER, |ctx| Ok(settings::member(ctx)?["apps"].clone())).unwrap();
+    assert_eq!(chosen(&case), json!(["Stripe", "Slack"]));
+    // Command J hires, so no other shortcut may take it.
+    let taken = json!({"group": "personal", "values": {"captureKey": "Meta+J"}});
+    denied(422, case.try_act("settings", OWNER, taken));
     denied(422, case.try_act("settings", OWNER, json!({"group": "personal", "values": {"setup": false}})));
     assert_eq!(case.done(OTHER), false);
     assert!(case.items_as(OTHER, "welcome").is_empty());
@@ -60,6 +66,7 @@ fn installs_in_order_once_per_person_and_consumes_one_card_at_a_time() {
         case.act("setup.next", rev(&plan));
     }
     assert!(case.items("welcome").is_empty());
+    assert_eq!(chosen(&case), json!(["Stripe", "Slack"]));
     assert_eq!(case.items("agent").len(), 3);
     let second = case.store.write(|db| workspaces::create_workspace(db, &case.store.config, OWNER, "Other")).unwrap();
     let again = case.store.edit(&second, OWNER, |ctx| {

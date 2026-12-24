@@ -99,6 +99,11 @@ fn finish(ctx: &Ctx, p: Start) -> Result<Value> {
     }
     // A model picked here is also what later hires think with.
     model_status::settle(ctx, &p.model)?;
+    // The apps are kept for a repeat of setup. Only this key: the model was just written beside it.
+    let chosen: Vec<&str> = p.apps.0.iter().map(|app| &**app).collect();
+    let set = "UPDATE members SET prefs=json_set(coalesce(nullif(prefs,''),'{}'),'$.apps',json(?1)) \
+               WHERE workspace=?2 AND address=?3";
+    ctx.db.execute(set, [serde_json::to_string(&chosen)?, ctx.wid.to_string(), ctx.actor.to_string()])?;
     settings::update(ctx, Group::Personal, one("setup", true), Some(one("setup", false)))?;
     Ok(json!({"agents": hired, "site": site}))
 }
