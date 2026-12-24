@@ -15,6 +15,7 @@ mod shortcuts;
 mod startup;
 mod talk;
 mod tray;
+pub mod try_server;
 mod windows;
 
 use std::time::{Duration, Instant};
@@ -39,6 +40,7 @@ fn abilities(label: &str, apart: bool) -> Vec<&'static str> {
     }
     let mut abilities = vec![
         "dock", "notch", "ask", "menuBar", "shortcuts", "openAtLogin", "links", "reveal", "pickFolder", "browser", "quit",
+        "tryServer",
     ];
     if mac || cfg!(target_os = "linux") {
         abilities.push("notifications");
@@ -94,6 +96,7 @@ pub fn run() {
         .plugin(script("after-dialog", "Object.assign(window, window.__own); delete window.__own"))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(commands::Listening::default())
+        .manage(try_server::Trial::default())
         .invoke_handler(tauri::generate_handler![
             commands::sync,
             commands::surface,
@@ -123,6 +126,7 @@ pub fn run() {
             commands::tap,
             commands::keep_open,
             commands::reopen,
+            commands::try_server,
         ])
         .setup(move |app| {
             if let Some(apart) = apart {
@@ -154,6 +158,9 @@ fn put_away<R: Runtime>(app: &AppHandle<R>) {
     }
     if let Some(server) = app.try_state::<server::Running>() {
         server.stop();
+    }
+    if let Some(trial) = app.try_state::<try_server::Trial>() {
+        trial.stop();
     }
 }
 

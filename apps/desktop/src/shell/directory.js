@@ -6,6 +6,7 @@ import {api} from './api.js'
 import {icon,face} from './icons.js'
 import {$,on,h,button,dialog,dismiss,field,area,select,footer,confirmAction,toast,fail,fire,searchField} from './ui.js'
 import {block,setting,open} from './settings-ui.js'
+import {offered} from '../place.ts'
 
 let connected=null, directory=null, loading=false, failure='', query='', wanted=''
 const waiting=new Set()
@@ -85,7 +86,7 @@ export function appDirectory(){
     (connected.onDeviceOnly?setting('On-device only',offText,open('Open','go','mind/connections/models',true),'','Shield'):'')+
     (rows||setting('No app yet','Connect one below. No agent can use it until you allow that agent.'))+
     setting('Add your own MCP server',connected.noCustomServers?'Set by your organisation.':'Connect a server by its address.',connected.noCustomServers?button('Add server','own-server','','btn','disabled'):open('Add server','own-server'),'','Plus')+
-    setting('Run an MCP program',connected.noPrograms?'Set by your organisation.':'A server that runs as a program on this computer.',connected.noPrograms?button('Add program','own-program','','btn','disabled'):open('Add program','own-program'),'','Terminal'),
+    (offered('localTools')?setting('Run an MCP program',connected.noPrograms?'Set by your organisation.':'A server that runs as a program on this computer.',connected.noPrograms?button('Add program','own-program','','btn','disabled'):open('Add program','own-program'),'','Terminal'):''),
     'each asks before it changes anything')+
     block('App directory',`<div class="setting-row">${searchField('Search apps',`data-focus="app-query" value="${h(query)}"`)}</div>${appRows()}`,
       directory.apps.length+' apps')

@@ -5,6 +5,7 @@ import {minutes,tomorrowAtNine,dayKey} from './time.js'
 import {icon} from './icons.js'
 import {on,h,ib,button,menu,row,guard,toast,choices,clock,date,fire} from './ui.js'
 import {block,setting,open,toggle,selectPref,choicesPref,change} from './settings-ui.js'
+import {offered} from '../place.ts'
 
 export const forever=9999999999999
 const levels=['Everything','Needs you','Nothing']
@@ -30,8 +31,8 @@ export function notificationSettings(){
   const p=s.ws.personal, overrides=s.ws.member.notifyAgents
   return block('',
     setting('Pause notifications','Work continues while notifications are paused.',button(pauseLabel(p.pause)+icon('ChevronDown',12),'pause','','btn'))+
-    setting('The notch','Cards and display preferences.',open('Open','go','settings/notch',true),'','Monitor'))+
-    block('Outside the notch',
+    (offered('notch')?setting('The notch','Cards and display preferences.',open('Open','go','settings/notch',true),'','Monitor'):''))+
+    block(offered('notch')?'Outside the notch':'Banners',
       setting('Mac banners',outside?'While Mercury is not in front, and never during quiet hours.':'Desktop notifications require existing browser permission. Keep using in-app notices when system delivery is unavailable.',bannerControl())+
       setting('Say what it’s about','Include a preview on a banner, including on the lock screen.',toggle('detailed','Say what it’s about'))+
       setting('Quiet hours','Keep the activity count visible.',selectPref('quiet','Quiet hours',[['Off','Off'],['22-08','10 pm to 8 am'],['19-09','7 pm to 9 am'],['Custom','Custom']]))+

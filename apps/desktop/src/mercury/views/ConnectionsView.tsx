@@ -24,6 +24,7 @@ import {
   type OAuthProviderView,
   type PrivacySettings,
 } from "../api/client";
+import { offered, runsTheCompany } from "../../place";
 import { tabKeys } from "../tabs";
 import { AppBrandTile } from "../components/BrandIcons";
 import { count, plain } from "../words";
@@ -51,9 +52,11 @@ export function ConnectionsView({
   initialSection = "oauth",
   say,
 }: ConnectionsViewProps) {
-  const [section, setSection] = useState<SectionTab>(initialSection);
+  // Apps of this computer have no tab where there is no computer of the person's own.
+  const reachable = (tab: SectionTab): SectionTab => (tab === "mac" && !offered("macApps") ? "oauth" : tab);
+  const [section, setSection] = useState<SectionTab>(reachable(initialSection));
   useEffect(() => {
-    setSection(initialSection);
+    setSection(reachable(initialSection));
   }, [initialSection]);
   const [oauthProviders, setOauthProviders] = useState<OAuthProviderView[]>([]);
   const [connectingProvider, setConnectingProvider] = useState<string | null>(null);
@@ -98,9 +101,9 @@ export function ConnectionsView({
     try {
       const [oauthRes, connRes, mcpRes, stRes] = await Promise.all([
         client.oauthProviders().catch(() => ({ providers: [], apps: { families: [] } })),
-        client.connectors(),
+        offered("macApps") ? client.connectors() : { connectors: [], platform: "server" },
         client.customMcpList(),
-        client.connectStatus(),
+        offered("assistants") ? client.connectStatus() : null,
       ]);
       setLoadError(null);
       setOauthProviders(oauthRes.providers);
@@ -133,6 +136,7 @@ export function ConnectionsView({
 
   const startBrowserOAuth = async (p: OAuthProviderView) => {
     if (!p.readyForOneClick) {
+      if (!runsTheCompany()) return say(`The owner of the server has to set up ${p.category} sign-in first.`);
       setSetupFamily({ family: p.family, label: p.category, redirectUri: p.redirectUri });
       return;
     }
@@ -373,8 +377,9 @@ export function ConnectionsView({
           <div>
             <h1>Connections</h1>
             <p className="view-header-sub">
-              Copy items from your online accounts and Mac apps into Mercury, and let AI apps on this
-              computer search them. Sign-ins are kept in the macOS Keychain.
+              {offered("macApps")
+                ? "Copy items from your online accounts and Mac apps into Mercury, and let AI apps on this computer search them. Sign-ins are kept in the macOS Keychain."
+                : "Copy items from your online accounts into Mercury. Sign-ins are kept sealed on the server."}
             </p>
           </div>
           <div className="view-header-actions">
@@ -389,16 +394,18 @@ export function ConnectionsView({
               >
                 Online accounts ({connectedOAuthCount}/{oauthProviders.length})
               </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={section === "mac"}
-                tabIndex={section === "mac" ? 0 : -1}
-                className={`seg-tab ${section === "mac" ? "active" : ""}`}
-                onClick={() => setSection("mac")}
-              >
-                On this Mac ({connectors.length})
-              </button>
+              {offered("macApps") ? (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={section === "mac"}
+                  tabIndex={section === "mac" ? 0 : -1}
+                  className={`seg-tab ${section === "mac" ? "active" : ""}`}
+                  onClick={() => setSection("mac")}
+                >
+                  On this Mac ({connectors.length})
+                </button>
+              ) : null}
               <button
                 type="button"
                 role="tab"
@@ -407,10 +414,10 @@ export function ConnectionsView({
                 className={`seg-tab ${section === "mcp" ? "active" : ""}`}
                 onClick={() => setSection("mcp")}
               >
-                AI apps
+                {offered("assistants") ? "AI apps" : "Tool servers"}
               </button>
             </div>
-            {onOpenSettings ? (
+            {onOpenSettings && runsTheCompany() ? (
               <button type="button" className="btn sm" onClick={onOpenSettings}>
                 <Settings size={13} /> Sign-in setup
               </button>
@@ -698,36 +705,40 @@ export function ConnectionsView({
       {/* SECTION 3: AI APPS AND OTHER TOOL SERVERS */}
       {section === "mcp" ? (
         <>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <button type="button" className="btn pousse sm" onClick={() => void showMcpTools()}>
-              <Zap size={13} /> Show tools for assistants
-            </button>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, cursor: "pointer", color: "var(--ink-secondary)" }}>
-              <input
-                type="checkbox"
-                checked={Boolean(privacy?.mcpSafeAppendOnly)}
-                disabled={!privacy}
-                onChange={() => void toggleSafeMcp()}
-              />
-              <Shield size={13} />
-              <span>Assistants can add notes and tasks but cannot change existing ones</span>
-            </label>
-          </div>
-          {privacy === null ? (
-            <p role="alert" style={{ margin: 0, fontSize: 12.5 }}>
-              The privacy settings could not be read, so this box may not show what is set. Nothing was changed.
-            </p>
-          ) : null}
-
-          {mcpToolNames ? (
-            <section className="panel-card" style={{ padding: 12 }}>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-                <span className="chip pousse">{mcpToolNames.length} tools for assistants</span>
-                {mcpToolNames.map((name) => (
-                  <span key={name} className="chip">{name}</span>
-                ))}
+          {offered("assistants") ? (
+            <>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <button type="button" className="btn pousse sm" onClick={() => void showMcpTools()}>
+                  <Zap size={13} /> Show tools for assistants
+                </button>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, cursor: "pointer", color: "var(--ink-secondary)" }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(privacy?.mcpSafeAppendOnly)}
+                    disabled={!privacy}
+                    onChange={() => void toggleSafeMcp()}
+                  />
+                  <Shield size={13} />
+                  <span>Assistants can add notes and tasks but cannot change existing ones</span>
+                </label>
               </div>
-            </section>
+              {privacy === null ? (
+                <p role="alert" style={{ margin: 0, fontSize: 12.5 }}>
+                  The privacy settings could not be read, so this box may not show what is set. Nothing was changed.
+                </p>
+              ) : null}
+
+              {mcpToolNames ? (
+                <section className="panel-card" style={{ padding: 12 }}>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                    <span className="chip pousse">{mcpToolNames.length} tools for assistants</span>
+                    {mcpToolNames.map((name) => (
+                      <span key={name} className="chip">{name}</span>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+            </>
           ) : null}
 
           <OutsideTools say={say} appendOnly={Boolean(privacy?.mcpSafeAppendOnly)} reloadWhen={status} />

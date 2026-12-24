@@ -3,6 +3,7 @@ import {codingReading,codingStatus} from './coding-chats.js'
 import './invitations.js'
 import './report.js'
 import {atPosition} from './roster.js'
+import {offered,onServer,runsTheCompany} from '../place.ts'
 import {settingEntries} from './settings-search.js'
 import {searchVault,vaultHits} from './mind.js'
 import {api,download} from './api.js'
@@ -27,9 +28,15 @@ export const mindViews={
 export const settingsMap={
   'You':{profile:'Profile',appearance:'Appearance',notifications:'Notifications',devices:'Devices',privacy:'Privacy'},
   'Agents':{mercury:'Mercury',hover:'Hover',notch:'Notch',plans:'Models and keys',run:'How agents run',connected:'Connected agents',dock:'Agent dock'},
-  'Workspace':{workspace:'Workspace',billing:'Billing',connections:'Connections'},
+  'Workspace':{workspace:'Workspace',server:'This server',billing:'Billing',connections:'Connections'},
   'Mercury':{about:'About'}
 }
+// What has no effect for this person here has no page.
+const pageShown={
+  hover:()=>offered('hover'),notch:()=>offered('notch'),plans:()=>runsTheCompany(),server:()=>!!onServer()?.owner
+}
+export const shownSettings=()=>Object.fromEntries(Object.entries(settingsMap).map(([group,items])=>
+  [group,Object.fromEntries(Object.entries(items).filter(([key])=>pageShown[key]?.()??true))]))
 const defaultAccent={Graphite:'#f5f5f4',Dusk:'#c0b7f2',Light:'#242424',Harbor:'#a4c2ec',Umber:'#ece0d0'}
 export function applyTheme(prefs) {
   const html=document.documentElement
@@ -40,7 +47,7 @@ export function applyTheme(prefs) {
   css.setProperty('--accent',prefs.accent==='Default'?defaultAccent[prefs.look]:accents[prefs.accent])
   css.setProperty('--on-accent',prefs.look==='Light'&&prefs.accent==='Default'?'white':'#171717')
   css.setProperty('--dock-space',prefs.dock && !prefs.hideDock?56*prefs.dockSize/100+'px':'0px')
-  css.setProperty('--notch-space',prefs.notch?33*prefs.notchHeight/100+'px':'0px')
+  css.setProperty('--notch-space',prefs.notch&&offered('notch')?33*prefs.notchHeight/100+'px':'0px')
   css.setProperty('--list',s.ws.member.listWidth+'px')
   css.setProperty('--icon-bg',appIcons[prefs.icon])
   css.setProperty('--icon-fg',prefs.icon==='Graphite'?'white':'#161616')
@@ -103,9 +110,9 @@ export function welcome() {
   if (s.error) return `<div class="load">${empty('WifiOff','Couldn’t open the workspace',s.error,button('Retry','retry','','btn'))}</div>`
   if (s.busy || !s.session) return '<div class="load" role="status">Opening your workspace…</div>'
   return `<main class="welcome"><section>${face('orbit',56)}<h1>Welcome to Mercury</h1>
-    <p>Start with Mercury in your own local workspace.</p>${button('Create a workspace','new-workspace','','primary')}
+    <p>${onServer()?'Start with Mercury in a workspace of your own on '+h(onServer().name)+'.':'Start with Mercury in your own local workspace.'}</p>${button('Create a workspace','new-workspace','','primary')}
     ${s.session.invitations.length?button('View invitations','invites','','btn'):''}
-    <small>This copy stores data on this computer.</small>
+    <small>${onServer()?'Your work is kept on the server.':'This copy stores data on this computer.'}</small>
     ${s.session.user.prefs.setup?button('Delete account…','delete-account','','quiet'):''}</section></main>`
 }
 on('new-workspace',()=>{
@@ -141,14 +148,14 @@ function searchable(q) {
   const targets=[
     ...destinations.map((v,i)=>[v,'go',v.toLowerCase(),nav[i][0]]),
     ...Object.entries(mindViews).map(([k,v])=>[v.label,'go','mind/'+k,v.icon,'Mercury mind','Mercury mind']),
-    ...Object.values(settingsMap).flatMap(group=>Object.entries(group).map(([k,v])=>[v,'go','settings/'+k,'Settings'])),
+    ...Object.values(shownSettings()).flatMap(group=>Object.entries(group).map(([k,v])=>[v,'go','settings/'+k,'Settings'])),
     ['New room','room-form','','Plus'],['New agent','hire','','Plus','Hire an agent'],
     ...(s.ws.admin?[['Invite people','invite','','UserPlus','Invite a teammate']]:[]),
-    ['Talk to Mercury','go','settings/mercury','Mic','Voice input'],
+    ...(offered('talk')?[['Talk to Mercury','go','settings/mercury','Mic','Voice input']]:[]),
     ['Add knowledge','brain-new','','Brain'],['New workspace','new-workspace','','Plus'],
     ['Keyboard shortcuts','shortcuts','','Command'],['Needs you','attention-list','all','Inbox'],
     // Settings are only listed for a typed word.
-    ...(q?settingEntries(Object.values(settingsMap).flatMap(Object.entries)):[]),
+    ...(q?settingEntries(Object.values(shownSettings()).flatMap(Object.entries)):[]),
     ...agents().map(a=>[a.name,'agent',a.id,'Bot',a.title]),
     ...all('room').map(r=>[r.name,'agent',r.id,'UsersRound']),
     ...all('thread').filter(t=>t.type!=='main').map(t=>[t.type==='page'?'Page chat · '+(get(t.page)?.name||t.name):t.name,'show-thread',t.id,'MessageCircle']),

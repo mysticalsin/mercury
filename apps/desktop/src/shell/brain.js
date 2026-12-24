@@ -5,6 +5,7 @@ import {frame} from './shell.js'
 import {areas,known,pending,folderCount,readers,sourceCount,summary,relations,knowledgeLine,sourceIcons,mayReview} from './brain-data.js'
 import {website} from './site-reader.js'
 import {folderList,folderView} from './folders.js'
+import {offered} from '../place.ts'
 import {sources} from './sources.js'
 import {review} from './knowledge.js'
 import {organization} from './organization.js'
@@ -54,7 +55,7 @@ function overview(){
     <small>${items.length} ${items.length===1?'thing':'things'} from ${total} ${total===1?'source':'sources'}</small>
     <div class="brain-map">
       <div><div class="map-title">Sources${button('All '+total+icon('ChevronRight',12),'go','brain/sources')}</div>
-        ${entry(symbol('Folder'),'Folders on this computer',folderCount(),'folder-source','')}
+        ${entry(symbol('Folder'),offered('folders')?'Folders on this computer':'Add a folder of files',folderCount(),'folder-source','')}
         ${sources.map(i=>entry(symbol(sourceIcons[i.type]),i.title,i.enabled?i.type:'Disabled','source',i.id)).join('')}
         ${entry(symbol('Plus'),'Add a source','','source-picker','','map-new')}
       </div>

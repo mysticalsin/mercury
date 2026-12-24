@@ -2,6 +2,7 @@ import {s} from './state.js'
 import {outside} from './native-host.js'
 import {$,on,h,dialog,footer,button} from './ui.js'
 import {block,setting,toggle,open,change} from './settings-ui.js'
+import {offered} from '../place.ts'
 
 const symbols={Control:'⌃',Alt:'⌥',Meta:'⌘',Shift:'⇧'}
 export const describeKey=key=>key.split('+').map(k=>symbols[k]||k).join(' ')
@@ -29,13 +30,13 @@ export function shortcutSettings(){
   const key=describeKey(p.notchKey)
   return block('Shortcuts',
     setting('Keyboard shortcuts','Get around without a mouse.',open('View','shortcuts'))+
-    setting('Open the notch',p.notch?outside&&p.notchPlace!=='Window'?'Works in every app.':'Works while this window has focus.':'Turn on the notch in Settings to use this shortcut.',
+    (offered('notch')?setting('Open the notch',p.notch?outside&&p.notchPlace!=='Window'?'Works in every app.':'Works while this window has focus.':'Turn on the notch in Settings to use this shortcut.',
       `<div class="flex key-settings">
         <kbd>${h(key)}</kbd>${notWorking(p.notchKey)}${changeKey('notchKey')}
         ${p.notchKey!==defaultKey?open('Use default','key-default','notchKey'):''}
-        ${toggle('notchShortcut','Notch shortcut')}</div>`)+
-    (outside?askKeySetting(p):
-      setting('Talk to Mercury','Global shortcuts and voice control require the Mac app.',open('Mercury','go','settings/mercury',true))))
+        ${toggle('notchShortcut','Notch shortcut')}</div>`):'')+
+    (outside?askKeySetting(p):offered('talk')?
+      setting('Talk to Mercury','Global shortcuts and voice control require the Mac app.',open('Mercury','go','settings/mercury',true)):''))
 }
 /** One key, shown with the shortcuts and with the settings for talking. */
 export const askKeySetting=p=>setting('Ask Mercury','Opens a small window over the app you are using, to type or to talk. During a conversation, press it again to send.',
@@ -75,7 +76,7 @@ on('shortcuts',()=>{
     ['Search or ask Mercury','⌘ K'],['Hire an agent','⌘ N'],['Mercury','⌘ 1'],['Specialists in sidebar order','⌘ 2 – 9'],
     ['Hide or show sidebar','⌘ \\'],['Settings','⌘ ,'],['Shortcuts','⌘ /'],
     ...(outside?[['Ask Mercury from any app',askKey(p)?describeKey(askKey(p)):'Off',askKey(p)]]:[]),
-    ['Notch',p.notchShortcut&&p.notch?describeKey(p.notchKey):'Off',p.notchShortcut&&p.notch?p.notchKey:''],
+    ...(offered('notch')?[['Notch',p.notchShortcut&&p.notch?describeKey(p.notchKey):'Off',p.notchShortcut&&p.notch?p.notchKey:'']]:[]),
     ['Send',p.send==='Enter'?'Enter':'⌘ Enter'],['New line','⇧ Enter'],['Confirm a focused proposal','⌘ Enter'],
     ['Decline a focused request','Esc'],['Conversation menu','⇧ F10'],['Close','Esc']
   ]

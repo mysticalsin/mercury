@@ -17,6 +17,7 @@ import {
   type MeetingRecord,
   type VaultOverview,
 } from "../api/client";
+import { offered } from "../../place";
 import { listen, type Listening } from "../audio";
 import { useKept } from "../kept";
 import { files, recorder, useRecorder } from "../recorder";
@@ -178,6 +179,8 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
       await loadTranscriptFile(text);
     }
     const media = dropped.filter((file) => !TEXT_FILE.test(file.name));
+    // Turning sound into text needs the computer Mercury runs on.
+    if (media.length && !offered("dictation")) return say("A server cannot turn sound into text. Add a transcript instead.");
     if (media.length && (await files.add(media)) === "no-model") onSetupSpeech();
   };
 
@@ -270,8 +273,8 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
             <Mic size={22} />
             <h3>No meetings saved yet</h3>
             <p>
-              Record a meeting, add a sound file or a transcript, or try the sample. Mercury picks out decisions,
-              actions and risks on this computer.
+              {offered("dictation") ? "Record a meeting, add a sound file or a transcript" : "Add a transcript"}, or try
+              the sample. Mercury picks out decisions, actions and risks.
             </p>
             {transcript.trim() ? null : (
               <button type="button" className="btn sm" onClick={loadSample}>
@@ -314,28 +317,30 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
 
       {/* Right pane: Composer OR Structured Intelligence Detail */}
       <section className="panel-card" style={{ padding: 18 }}>
-        <Recorder dictating={recording} onSetupSpeech={onSetupSpeech} say={say} />
+        {offered("dictation") ? <Recorder dictating={recording} onSetupSpeech={onSetupSpeech} say={say} /> : null}
         {creating || !active ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 14, flex: "1 0 auto" }}>
             <div className="panel-head">
               <div>
                 <h1 style={{ margin: 0, fontFamily: "var(--font-display)", fontSize: 19, fontWeight: 600 }}>
-                  Record or add a meeting
+                  {offered("dictation") ? "Record or add a meeting" : "Add a meeting"}
                 </h1>
                 <p style={{ margin: "3px 0 0", fontSize: 12.5, color: "var(--ink-muted)" }}>
-                  Decisions, actions and risks are found on this computer. Secrets are removed before saving.
+                  Decisions, actions and risks are found {offered("dictation") ? "on this computer" : "on the server"}. Secrets are removed before saving.
                 </p>
               </div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className={`btn sm ${recording ? "danger" : "pousse"}`}
-                  onClick={() => void toggleRecording()}
-                  disabled={meeting.phase !== "idle"}
-                >
-                  {recording ? <MicOff size={13} /> : <Mic size={13} />}
-                  {recording ? `Stop (${formatTimer(elapsedSec)})` : "Live Dictate"}
-                </button>
+                {offered("dictation") ? (
+                  <button
+                    type="button"
+                    className={`btn sm ${recording ? "danger" : "pousse"}`}
+                    onClick={() => void toggleRecording()}
+                    disabled={meeting.phase !== "idle"}
+                  >
+                    {recording ? <MicOff size={13} /> : <Mic size={13} />}
+                    {recording ? `Stop (${formatTimer(elapsedSec)})` : "Live Dictate"}
+                  </button>
+                ) : null}
                 <label className="btn sm" style={{ cursor: "pointer" }}>
                   <Upload size={13} /> Add transcript file
                   <input type="file" accept=".txt,.md,.vtt,.srt" onChange={uploadTranscriptFile} className="file-input" />

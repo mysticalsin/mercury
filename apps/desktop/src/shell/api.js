@@ -1,5 +1,6 @@
 import {askOnce,allowing} from '../mercury/ask.ts'
 import {prove,refused} from '../proof.ts'
+import {learn,toSignIn} from '../place.ts'
 let instance,sessionEpoch
 export class ApiError extends Error {
   constructor(message, status=0) { super(message); this.status = status }
@@ -20,6 +21,7 @@ export async function api(path, data, nonce, allowed, proved) {
   let result
   try { result=await response.json() }
   catch { throw new ApiError('Mercury sent an answer this window could not read.',response.status) }
+  if(response.status===401&&result.signIn)toSignIn()
   if(response.status===410)window.dispatchEvent(new CustomEvent('account-closed',{
     detail:response.headers.get('X-Session-Ended')==='signed-out'
   }))
@@ -30,6 +32,7 @@ export async function api(path, data, nonce, allowed, proved) {
   if(response.status===403&&result.ask&&!allowed&&await askOnce(result.detail))return api(path,data,nonce,result.ask,proved)
   if (!response.ok) throw new ApiError(result.detail || 'Couldn’t finish that action.',response.status)
   if(path==='session'){
+    learn(result)
     instance=result.user.instance
     sessionEpoch=result.local.epoch
   }

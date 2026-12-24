@@ -7,7 +7,8 @@ import {exportSetting} from './export-data.js'
 import {backupSetting} from './backups.js'
 import {recordSetting} from './actions.js'
 import {s,lead,get,all,agents,path,mine} from './state.js'
-import {working,frame,settingsMap,accents,appIcons} from './shell.js'
+import {serverPeople} from './server-people.js'
+import {working,frame,settingsMap,shownSettings,accents,appIcons} from './shell.js'
 import {supported as canDetach} from './companion.js'
 import {pins} from './dock.js'
 import {icon,face,mark} from './icons.js'
@@ -30,8 +31,16 @@ import {allowedScripts} from './computer.js'
 import {shortcutSettings} from './shortcuts.js'
 import {notchSettings} from './notch.js'
 import {hoverSettings} from './hover.js'
+import {offered,onServer,runsTheCompany} from '../place.ts'
 
-const settingIcons={profile:'UserRound',appearance:'Palette',notifications:'Bell',devices:'Monitor',privacy:'Shield',mercury:'Mic',hover:'SlidersHorizontal',notch:'Monitor',plans:'Sparkles',run:'SlidersHorizontal',connected:'Plug',dock:'Laptop',workspace:'Building2',billing:'CreditCard',connections:'Plug',about:'CircleHelp'}
+// The lines that would not be true of a server.
+const onAServer={
+  profile:'Your details on this server.',
+  devices:'Where you are signed in, your password and signing in on another device.',
+  mercury:'Your chief of staff.',
+  plans:'What your agents think with. Keys and models.'
+}
+const settingIcons={profile:'UserRound',appearance:'Palette',notifications:'Bell',devices:'Monitor',privacy:'Shield',mercury:'Mic',hover:'SlidersHorizontal',notch:'Monitor',plans:'Sparkles',run:'SlidersHorizontal',connected:'Plug',dock:'Laptop',workspace:'Building2',billing:'CreditCard',connections:'Plug',about:'CircleHelp',server:'Server'}
 const description={
   profile:'Your details on this computer.',
   appearance:'How Mercury looks to you.',
@@ -48,7 +57,8 @@ const description={
   workspace:'Manage this workspace, teams and people.',
   billing:'Plans, usage, credits and invoices.',
   connections:'The apps your agents work in, and the AI tools that read your Brain.',
-  about:'What Mercury is made of.'
+  about:'What Mercury is made of.',
+  server:'Who has an account here. Only you see this page.'
 }
 const hints={
   profile:'name timezone account photo title sign out tokens streak active days keyboard shortcuts', appearance:'look graphite harbor umber dusk light colour accent text icon language size',
@@ -58,12 +68,13 @@ const hints={
   plans:'api key claude codex opencode ollama google grok', run:'concurrency thinking effort chat enter steps links schedules calendar models',
   dock:'edge pins strip reply above', connected:'outside access code AI', workspace:'invite roles team people member admin delete logo',
   billing:'invoice plan payments',connections:'mcp custom server import tools brain apps connect sign in key program directory',
-  about:'licences licenses open source third party components notices version'
+  about:'licences licenses open source third party components notices version',
+  server:'people accounts switch off sign out new link lost password'
 }
 function sidebar(id) {
   return `<div class="settings-menu" data-scroll="settings-menu">
     <label class="search-field">${icon('Search',16)}<input type="search" aria-label="Search settings" placeholder="Search settings" data-focus="settings-search" value="${h(s.filters.settingQuery)}"><kbd>/</kbd></label>
-    ${Object.entries(settingsMap).map(([group,items])=>`<section><small>${group}</small>${Object.entries(items).map(([key,label])=>
+    ${Object.entries(shownSettings()).map(([group,items])=>`<section><small>${group}</small>${Object.entries(items).map(([key,label])=>
        button(icon(settingIcons[key],16)+h(label),'go','settings/'+key,'setting-link'+selected(key===id),`data-search="${h((label+' '+hints[key]).toLowerCase())}" ${key===id?'aria-current="page"':''}`)).join('')}</section>`).join('')}
     <div class="setting-results" hidden></div></div>`
 }
@@ -94,9 +105,10 @@ function profile(){
     setting('Name',name,open('Edit','profile-form'))+setting('What to call you',p.nickname||'Use your first name',open('Edit','profile-form'))+
     setting('Role',p.title||'Add a title',open('Edit','profile-form'))+setting('Time zone',p.zone,open('Edit','profile-form')))+
     activityBlock()+
-    block('Account',setting('Local identity',s.ws.actor,muted('Set by this computer'))+
-      setting('Access','Only you can use this session on this computer.',open('Privacy','go','settings/privacy',true))+
-      setting('Sign out','Sign out of Mercury on this computer.',open('Sign out','end-here')))+
+    block('Account',setting(onServer()?'Signed in as':'Local identity',s.ws.actor,muted(onServer()?onServer().name:'Set by this computer'))+
+      setting('Access',onServer()?'Your password and the devices that are signed in.':'Only you can use this session on this computer.',
+        open(onServer()?'Devices':'Privacy','go',onServer()?'settings/devices':'settings/privacy',true))+
+      setting('Sign out',onServer()?'Sign this browser out.':'Sign out of Mercury on this computer.',open('Sign out','end-here')))+
     shortcutSettings()
 }
 on('photo',()=>imageInput('photo'))
@@ -138,11 +150,11 @@ function runDefaults(){
   const w=s.ws.workspace, admin=s.ws.admin
   return block('Every new agent',
     setting('Thinks with','New agents start with this model. Change it for an individual agent in its own settings, or choose one just for a chat.',admin?selectPref('model','Thinks with',s.session.capabilities.models,'workspace'):ownersOnly(w.model))+
-    setting('Works','New agents run on this computer. Cloud computers are not available.',muted('Local'))+
+    setting('Works',onServer()?'New agents run on the server.':'New agents run on this computer. Cloud computers are not available.',muted(onServer()?'Server':'Local'))+
     setting('Effort','Auto uses the default limit. High considers more passages and allows longer local model replies.',admin?choicesPref('effort','Effort',['Auto','Low','Medium','High'],'workspace'):ownersOnly(w.effort)),
     'agents you have keep theirs')+
     block('How many at once',setting('In Mercury’s cloud','Agents cannot run in a cloud yet.',muted('Disconnected'))+
-      setting('On this computer','Three local tasks per person across the workspaces on this computer.',muted('3'))+
+      setting(onServer()?'On this server':'On this computer',onServer()?'Three tasks per person across the workspaces on this server.':'Three local tasks per person across the workspaces on this computer.',muted('3'))+
       (w.parallel<3?setting('Earlier workspace limit','This workspace uses at most '+w.parallel+' of those slots.',
         admin?button('Restore default','pref','workspace|parallel|3','btn'):ownersOnly(w.parallel)):''),
       '','','','Chats, schedules and work cards share these slots. Each local chat answers one message at a time. The oldest ready task starts when a slot opens.')+
@@ -170,14 +182,14 @@ function privacy(){
       setting('Nothing yet','No automatic local saves are enabled. Review each proposal to save a page, a file, a draft or a suggested memory. If you allow automatic saves for a private agent, you can return to Ask me first here. Local permission changes affect future runs. Connected tools require a separate review for each call. Website checks follow the settings you choose.')),
     'local writes in private chats')+
     cookieSites()+
-    block(can('browser')?'Pages read':'Agent browsers',browserSettings(),'each agent and room has separate history here, with no sign-ins')+
-    block('Your data',proofSetting()+exportSetting()+backupSetting()+recordSetting()+
+    block(can('browser')||!offered('agentBrowser')?'Pages read':'Agent browsers',browserSettings(),'each agent and room has separate history here, with no sign-ins')+
+    block('Your data',(onServer()?'':proofSetting())+exportSetting()+(offered('folderBackups')?backupSetting():'')+recordSetting()+
       setting('Analytics cookies','Mercury sets no tracking cookies.',muted('None'))+
-      setting('Usage analytics','Mercury has no analytics service. Your records and activity stay on this computer.',muted('Off')))+
+      setting('Usage analytics',`Mercury has no analytics service. Your records and activity stay ${onServer()?'on the server':'on this computer'}.`,muted('Off')))+
     block('AI and your data',
-      setting('Only models on this computer','The switch that keeps your words away from cloud models is under Mind, Connections, Models.',open('Open','go','mind/connections/models',true))+
-      setting('What your AI tools can read','A tool with a key reads what that key covers, including your notes if you chose them. Locked notes are never read.',open('Open','go','mind/connections/mcp',true)))+
-    block('Danger zone',setting('Delete your account','Delete this local account, its private work and workspaces where you’re the only member.',button('Delete account…','delete-account','','quiet danger')))
+      (runsTheCompany()?setting(onServer()?'Only models on the server':'Only models on this computer','The switch that keeps your words away from cloud models is under Mind, Connections, Models.',open('Open','go','mind/connections/models',true)):'')+
+      (offered('assistants')?setting('What your AI tools can read','A tool with a key reads what that key covers, including your notes if you chose them. Locked notes are never read.',open('Open','go','mind/connections/mcp',true)):''))+
+    block('Danger zone',setting('Delete your account',onServer()?'Delete your account on this server, its private work and workspaces where you’re the only member.':'Delete this local account, its private work and workspaces where you’re the only member.',button('Delete account…','delete-account','','quiet danger')))
 }
 window.addEventListener('beforeunload',e=>{
   if(!s.closed && s.ws?.personal.quitWarning && working().some(mine)){e.preventDefault();e.returnValue=true}
@@ -187,7 +199,7 @@ function mercury(){
     setting('How Mercury works','Instructions, rules, effort and permissions.',open('Edit','agent-edit',lead().id))+
     setting('Setup','Choose models, apps and agents again. Nothing you have is removed.',open('Run setup again','setup-again')))+talkSettings()+
     block('Quick access',setting('At the edge of your screen','Keep Mercury in reach.',open('Agent dock','go','settings/dock',true))+
-      setting('Work and decisions','See activity in the notch.',open('Notch','go','settings/notch',true)))
+      (offered('notch')?setting('Work and decisions','See activity in the notch.',open('Notch','go','settings/notch',true)):''))
 }
 function about(){
   return block('About',setting('Licences','The open source parts inside Mercury, and their licence texts.',open('Show','licences')))
@@ -199,11 +211,12 @@ on('licences',async()=>{
   dialog('Licences',`<pre class="licences" tabindex="0">${h(await reply.text())}</pre>
     <footer class="form-end">${button('Close','dismiss','','quiet')}</footer>`,{form:false,width:680,showClose:false})
 })
-const pages={profile,appearance,notifications:notificationSettings,privacy,run:runDefaults,devices,mercury,hover:hoverSettings,notch:notchSettings,dock:dockSettings,workspace:workspaceSettings,plans,connected,connections,billing,about}
+const pages={profile,appearance,notifications:notificationSettings,privacy,run:runDefaults,devices,mercury,hover:hoverSettings,notch:notchSettings,dock:dockSettings,workspace:workspaceSettings,plans,connected,connections,billing,about,server:serverPeople}
 registerSettings(pages)
 export function settingsPage(){
-  const id=Object.hasOwn(pages,s.id)?s.id:'profile'
-  const title=Object.values(settingsMap).find(group=>group[id])[id]
+  const shown=Object.values(shownSettings())
+  const id=shown.some(group=>Object.hasOwn(group,s.id))?s.id:'profile'
+  const title=shown.find(group=>group[id])[id]
   const content=pages[id]()
   const matches=[...content.matchAll(/<section class="setting-block [^"]*">(?:<div class="block-title"><h3>(.*?)<\/h3>)?/g)]
   const anchors=(matches.length>=4 && id!=='notch') || ['connected','connections'].includes(id)?
@@ -211,5 +224,5 @@ export function settingsPage(){
   const action=id==='connected'?button('Add an outside agent','outside-form','','primary'):
     id==='connections'?button('Add an app','find-app','','primary'):''
   return frame(sidebar(id),`<div class="setting-scroll" data-scroll="settings-${id}"><article class="settings-page" data-section="${id}">
-    <header><div class="line"><h1>${title}</h1>${action}</div><p>${h(description[id])}</p></header>${anchors}${content}</article></div>`,'settings')
+    <header><div class="line"><h1>${title}</h1>${action}</div><p>${h(onServer()&&onAServer[id]||description[id])}</p></header>${anchors}${content}</article></div>`,'settings')
 }

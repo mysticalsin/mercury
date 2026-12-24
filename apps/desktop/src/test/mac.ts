@@ -14,7 +14,7 @@ interface Call {
 }
 
 const everything = ["dock", "notch", "ask", "menuBar", "shortcuts", "notifications", "permissions", "openAtLogin", "keepAwake",
-  "links", "reveal", "pickFolder", "browser", "confirm", "frontApp", "displays", "computerSound", "glass", "reopen", "quit"];
+  "links", "reveal", "pickFolder", "browser", "confirm", "frontApp", "displays", "computerSound", "glass", "reopen", "quit", "tryServer"];
 
 export const { workspace, session } = structuredClone(fixture);
 export const entries = workspace.entries as Record<string, unknown>[];

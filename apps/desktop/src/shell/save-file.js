@@ -2,6 +2,7 @@ import {s,all,get,draft,mine} from './state.js'
 import {ValidationError} from './validation.js'
 import {h,on,row,select,dialog,field,area,footer} from './ui.js'
 import {focusComposer} from './conversation.js'
+import {offered} from '../place.ts'
 
 function available(id,agent){
   const item=get(id),pending=draft(id)
@@ -12,7 +13,7 @@ function available(id,agent){
   return all('folder').filter(f=>!f.paused&&labels.includes(f.name)&&mine(f))
 }
 export function saveChoice(id,agent){
-  return available(id,agent).length?row('Folder','Save to a folder…','prepare-save',id):''
+  return offered('folders')&&available(id,agent).length?row('Folder','Save to a folder…','prepare-save',id):''
 }
 on('prepare-save',id=>{
   const folders=available(id,get(get(id).target))

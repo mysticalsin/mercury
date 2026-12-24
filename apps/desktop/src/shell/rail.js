@@ -8,6 +8,7 @@ import {scheduleRow} from './schedule-details.js'
 import {draftRail} from './mail.js'
 import {toolRail} from './local-tools.js'
 import {skillRail} from './skills.js'
+import {offered,onServer,runsTheCompany} from '../place.ts'
 import {s,all,get,mine,needsAction,active,who,agents,current,action,refresh,mainThread,draft,draw,navigate,path} from './state.js'
 import {api} from './api.js'
 import {$,$$,on,h,ib,button,menu,row,dialog,dismiss,field,area,footer,date,disabled,rev,guard,toast,relative,selected,empty,confirmAction,fields,segment} from './ui.js'
@@ -21,6 +22,7 @@ const footTools={Usage:'Gauge','Agent settings':'SlidersHorizontal'}
 const glyphs={...topTools,...lowerTools,...footTools}
 let changed=0, checkSequence=0
 const dynamicPanels=new Set(['Side chat','Computer','Drafts','Memory','Skills','Apps','Files','Schedules','Usage'])
+const without=(list,name)=>Object.fromEntries(Object.entries(list).filter(([key])=>key!==name))
 function toolButtons(list){
   return Object.keys(list).map(label=>ib(glyphs[label],label,'panel',label,'tool'+selected(s.rail===label),20,
     `aria-pressed="${s.rail===label}"`)).join('')
@@ -35,7 +37,7 @@ export function rail(target,thread) {
     <div data-panel-target="${h(target.id)}" data-panel-thread="${h(thread.id)}" class="panel-body ${performance.now()-changed<150?'entering':''}" data-scroll="panel-${s.rail}-${s.pane||''}">${panelBody(target,thread,a)}</div></aside>`:''
   return body+`<nav class="tool-rail" aria-label="Agent tools">
     ${button(face(a,18),'panel','Agent','tool'+selected(s.rail==='Agent'),`data-tip="Agent" aria-label="Agent" aria-pressed="${s.rail==='Agent'}"`)}
-    <hr>${toolButtons(topTools)}<hr>${toolButtons(lowerTools)}
+    <hr>${toolButtons(offered('computer')?topTools:without(topTools,'Computer'))}<hr>${toolButtons(lowerTools)}
     <div class="fill"></div>${toolButtons(footTools)}</nav>`
 }
 export function openPanel(panel,sub=null,loading=false) {
@@ -261,7 +263,7 @@ on('usage-group',ids=>dialog('Recent runs',ids.split(',').reverse().map(key=>row
 
 function settings(a) {
   if(s.pane==='Runs on') return `${back(s.pane)}<div class="stack runner-settings"><div class="card">Local</div>
-    <p>Local tools and models you configure here run on this computer. Agents cannot run in a cloud yet.</p>
+    <p>${onServer()?'Agents run on the server, with the models set up there.':'Local tools and models you configure here run on this computer. Agents cannot run in a cloud yet.'}</p>
     <p>The composer can select a model for one conversation. Schedules use the main chat.</p></div>`
   if(s.pane==='Thinking') return `${back(s.pane)}<div class="stack runner-settings">
     ${segment(['Auto','Low','Medium','High'],a.effort,'thinking','Thinking')}
@@ -278,7 +280,7 @@ function settings(a) {
     ${setting('Thinking',a.effort)}${setting('Permission',a.permission)}
     ${setting('Tell me','Only when it needs me',null)}${setting('While it works','Queue my messages',null)}
     ${mine(a)&&!a.lead?`<div class="agent-setting share-line"><span>Share</span><span class="fill">Export a separate copy of this agent.</span>${button('Share…','agent-share',a.id,'btn round')}</div>`:''}
-    ${setting('Plan','The workspace’s plans','go','settings/plans')}
+    ${runsTheCompany()?setting('Plan','The workspace’s plans','go','settings/plans'):setting('Plan','Chosen by the server’s owner',null)}
     ${mine(a)&&!a.lead?button('Archive '+h(a.name)+'…','archive',a.id,'quiet archive-agent'):''}</div>`
 }
 on('permission',(id,el)=>{

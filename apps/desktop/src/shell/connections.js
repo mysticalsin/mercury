@@ -5,6 +5,7 @@ import {$,h,button,on,fire,field,area,footer,disabled,dialog,confirmAction,menu,
 import {localTools} from './local-tools.js'
 import {block,setting,open,muted} from './settings-ui.js'
 import {appDirectory} from './directory.js'
+import {offered,runsTheCompany} from '../place.ts'
 
 const methods=['None','An API key','A bearer token','OAuth client credentials']
 const disconnected='Only agents that need no sign-in can be added. Do not enter a secret.'
@@ -13,20 +14,21 @@ export function billing(){
   return block('Plan',setting('Local workspace','No billing account or subscription is linked.',muted('Disconnected'))+
     setting('Usage',all('job').filter(j=>j.started).length+' visible runs. Local tools do not use hosted credits.'))+
     block('Invoices',setting('No invoices','Billing history, payments and plan changes require an authorized billing provider.'))+
-    block('Models',setting('Models and keys','Review local capabilities.',open('Open','go','settings/plans',true)))
+    block('Models',runsTheCompany()?setting('Models and keys','Review local capabilities.',open('Open','go','settings/plans',true)):
+      setting('Models and keys','The owner of the server chooses them.'))
 }
 export function connected(){
   const outside=all('outside')
   return block('Outside agents',(outside.length?outside.map(a=>setting(a.name,a.operator||a.url,open('Open','outside',a.id))).join(''):
     setting('No outside agents yet','These agents run on other servers. Add one by its public Agent Card address. Only servers enabled for this copy of Mercury can be reached.')),'',button(icon('Cloud',15)+' Connect your agents','outside-form','','quiet'))+
     block('Access code',setting('Agent access code','Approving requests to join needs an online account, which Mercury does not have.',muted('Unavailable')))+
-    block('Your AI apps',setting('Manage AI tools','Keys that let Claude, ChatGPT, Codex and other programs on this computer use Mercury, and what each one may read.',open('Open','go','mind/connections/mcp',true)))
+    (offered('assistants')?block('Your AI apps',setting('Manage AI tools','Keys that let Claude, ChatGPT, Codex and other programs on this computer use Mercury, and what each one may read.',open('Open','go','mind/connections/mcp',true))):'')
 }
 export function connections(){
   return appDirectory()+
     block('Import',setting('Import from ChatGPT or Claude','Review memories you paste into the Brain.',open('Import','import-memories'),'','Download'))+
-    localTools()+
-    block('Tools that read your Brain',setting('Connect a tool','Tools you trust on this computer can read shared items.',s.ws.admin?open('Local setup','brain-client'):muted('Admin only'),'','Plus'),'on this computer')
+    (offered('localTools')?localTools():'')+
+    (offered('assistants')?block('Tools that read your Brain',setting('Connect a tool','Tools you trust on this computer can read shared items.',s.ws.admin?open('Local setup','brain-client'):muted('Admin only'),'','Plus'),'on this computer'):'')
 }
 on('brain-client',async(_,el)=>{
   const wid=s.ws.id

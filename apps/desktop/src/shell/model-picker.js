@@ -3,6 +3,7 @@ import {$,$$,on,h,dialog,footer,rev,disabled,button,segment} from './ui.js'
 import {icon} from './icons.js'
 import {findModels} from './models.js'
 import {offers,outUntil,limitLines,when} from './model-card.js'
+import {runsTheCompany} from '../place.ts'
 
 const BUILT_IN='Local tools'
 const GROUPS=[['mac','On this Mac'],['key','Your key'],['plan','Your plan'],['server','Another computer'],['other','Other models']]
@@ -48,7 +49,8 @@ on('model',key=>{
     <label class="search-field">${icon('Search',14)}<input autofocus placeholder="Search models" aria-label="Search models" type="search" aria-controls="model-choices"></label>
     <div class="models" id="model-choices" role="group" aria-label="Configured models"></div>
     <span role="status" class="sr"></span>
-    <div class="models-foot">${button('Models and keys','go','settings/plans','quiet')}</div>
+    ${runsTheCompany()?`<div class="models-foot">${button('Models and keys','go','settings/plans','quiet')}</div>`:
+      '<p class="dialog-hint">The owner of the server chooses which models there are.</p>'}
     ${footer('Save','Cancel','disabled')}`,{
       width:386,cls:'model-picker',showClose:false,
       submit:()=>action(type+'.change',{...rev(obj),changes:{model:value,...(thread&&effort!==(obj.effort||'')?{effort}:{})}})

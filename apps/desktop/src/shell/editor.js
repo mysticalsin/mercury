@@ -8,6 +8,7 @@ import {cadence} from './schedule-details.js'
 import {scheduleEditor} from './schedules.js'
 import {face} from './icons.js'
 import {$,area,button,checkbox,checked,confirmAction,dialog,disabled,field,footer,h,on,rev,row,select,toast} from './ui.js'
+import {offered} from '../place.ts'
 
 const presets=['Chase late invoices','Find leads in Toronto','Draft this week’s posts','Sort my inbox','Screen applicants','Answer support tickets']
 const presetTemplates=['Collections','Research partner','Social','Inbox triage','Recruiter','Customer success']
@@ -94,7 +95,7 @@ function agentForm(spec,edit,schedule) {
     <p class="dialog-hint">Instructions and rules are passed to a configured local chat model. Built-in local tools use their own fixed operations.</p>
     <div class="stack"><strong>What it can use</strong><div class="field-row">${tools.map(t=>checkbox('tools',h(t),!spec.tools||spec.tools.includes(t),t)).join('')}
       ${checkbox('tools','Browser',!!spec.tools?.includes('Browser'),'Browser')}
-      ${checkbox('tools','Change files on this Mac, with your approval',!!spec.tools?.includes('Computer'),'Computer')}</div>
+      ${offered('computer')?checkbox('tools','Change files on this Mac, with your approval',!!spec.tools?.includes('Computer'),'Computer'):''}</div>
       <small>${can('browser')?'With Browser, this agent opens and uses allowed websites in a browser of its own when you ask it in your private chat, and asks you before it sends, buys or deletes. It stays off while only models on this computer are used.':'Browser reads public text from websites enabled on this server, only when you request it with /browse.'}</small></div>
     ${lead?'':briefingFields(spec)}
     ${schedule?proposal(schedule):''}

@@ -1,0 +1,316 @@
+/// <reference types="vite/client" />
+// The real shell in a browser on a server, against made-up answers that follow the door's contract.
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import page from "../../index.html?raw";
+import fixture from "./workspace.json";
+
+class Stream extends EventTarget {
+  static CLOSED = 2;
+  readyState = 0;
+  close() {}
+}
+
+const { workspace, session } = structuredClone(fixture) as any;
+session.server = { name: "Acme server", owner: true };
+session.local = { id: "s1", epoch: "s1", port: null };
+session.capabilities.desk = false;
+
+const sent: [string, any][] = [];
+const posted = (path: string) => sent.filter(([to]) => to === path).map(([, body]) => body);
+const read: string[] = [];
+let answers: Record<string, unknown> = {};
+let refusals: Record<string, () => Response | undefined> = {};
+
+const devices = [
+  { id: "d1", name: "Safari on Mac", since: 1_700_000_000_000, used: 1_700_000_100_000, here: true },
+  { id: "d2", name: "Chrome on Android", since: 1_700_000_000_000, used: 1_700_000_100_000, here: false },
+];
+const people = [
+  { address: "you@example.com", name: "You", owner: true, joined: true, disabled: false, sessions: 1 },
+  { address: "cy@example.com", name: "Cy", owner: false, joined: true, disabled: false, sessions: 2 },
+  { address: "di@example.com", name: "Di", owner: false, joined: true, disabled: true, sessions: 0 },
+];
+
+function answer(path: string): unknown {
+  if (path in answers) return answers[path];
+  if (path === "catalog")
+    return { discoveryRules: [], agents: [], teams: [], skills: [], apps: [], areas: {}, kinds: [], faces: [] };
+  if (path === "session") return session;
+  if (path === "w/studio") return structuredClone(workspace);
+  if (path === "w/studio/revision")
+    return { workspace: workspace.revision, user: workspace.userRevision, archive: { state: "none" }, listener: "s1" };
+  if (path === "w/studio/storage")
+    return { count: 1, measured: Date.now(), revision: workspace.revision, total: 10, free: 10, sizes: {} };
+  if (path === "door/devices") return devices;
+  if (path === "door/people") return people;
+  if (path === "connections") return { connections: [], pending: [], onDeviceOnly: false };
+  if (path === "apps") return { apps: [], onDeviceOnly: false };
+  if (path === "model-setup") return { keys: [], others: [], onDeviceOnly: false };
+}
+
+const q = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+const main = () => q(".settings-page");
+const modal = () => q<HTMLDialogElement>("#dialog");
+const shown = async () => {
+  await waitFor(() => expect(modal().open).toBe(true));
+  return within(modal());
+};
+const press = (name: string | RegExp, box: Element = main()) =>
+  fireEvent.click(within(box as HTMLElement).getByRole("button", { name }));
+const sectionText = () => main().textContent!;
+const listed = () => [...document.querySelectorAll(".setting-link")].map((link) => link.textContent!.trim());
+
+async function go(route: string) {
+  const { navigate } = await import("../shell/state.js" as string);
+  navigate(route);
+  if (route.startsWith("settings/")) await waitFor(() => expect(main().dataset.section).toBe(route.split("/")[1]));
+}
+
+beforeAll(async () => {
+  document.body.innerHTML = page.split("<body>")[1].split("<script")[0];
+  vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal("ResizeObserver", class {
+    observe() {}
+    disconnect() {}
+  });
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {} }));
+  vi.stubGlobal("PointerEvent", MouseEvent);
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const path = url.replace("/api/", "");
+    const refused = refusals[path]?.();
+    if (init?.method === "POST") {
+      sent.push([path, JSON.parse(String(init.body))]);
+      if (refused) return refused;
+      return Response.json(answers[path] ?? {});
+    }
+    read.push(path);
+    if (refused) return refused;
+    const body = answer(path);
+    return body ? Response.json(body) : Response.json({ detail: "Not here." }, { status: 404 });
+  });
+  window.location.hash = "#settings/profile";
+  await import("../shell/main.js" as string);
+  await waitFor(() => expect(main()).not.toBeNull());
+}, 60_000);
+
+afterAll(async () => {
+  const { s } = await import("../shell/state.js" as string);
+  s.closed = true;
+});
+
+beforeEach(async () => {
+  const { dismiss } = await import("../shell/ui.js" as string);
+  dismiss();
+  document.querySelectorAll("body > dialog:not(#dialog)").forEach((box) => box.remove());
+  q("#alerts").replaceChildren();
+  answers = {};
+  refusals = {};
+  sent.length = 0;
+});
+
+it("leaves out every page and control that needs the person's own computer", async () => {
+  await go("settings/mercury");
+  expect(listed()).not.toContain("Hover");
+  expect(listed()).not.toContain("Notch");
+  expect(listed()).toContain("This server");
+  expect(sectionText()).not.toMatch(/Talking|Speaking|notch/);
+  await go("settings/privacy");
+  expect(sectionText()).not.toMatch(/Backups|Touch ID|AI tools can read|this computer\b(?! that)/);
+  await go("settings/connections");
+  await waitFor(() => expect(sectionText()).toContain("Add your own MCP server"));
+  expect(sectionText()).not.toMatch(/Tools that read your Brain|Local tools|Run an MCP program/);
+  await go("settings/connected");
+  expect(sectionText()).not.toContain("Your AI apps");
+  await go("settings/plans");
+  expect(sectionText()).not.toMatch(/Your plans|Ollama|this Mac/);
+  await go("settings/devices");
+  expect(sectionText()).not.toMatch(/Permissions|Open when you log in|Folders|Your phone|Updates|Logs/);
+  expect(read).not.toContain("hover");
+  expect(read.filter((path) => path.startsWith("talk"))).toEqual([]);
+  expect(read).not.toContain("model-setup/programs");
+
+  await go("agents");
+  await waitFor(() => expect(q(".composer")).not.toBeNull());
+  expect(screen.queryByRole("button", { name: "Dictate" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Computer" })).toBeNull();
+});
+
+it("lists the devices, ends one, and changes the password after asking for the old one", async () => {
+  await go("settings/devices");
+  await waitFor(() => expect(sectionText()).toContain("Chrome on Android"));
+  expect(sectionText()).toContain("Safari on Mac (this one)");
+
+  press("Sign out Chrome on Android");
+  let box = await shown();
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(posted("door/devices/d2/end")).toEqual([{}]));
+
+  // The server wants a fresh sign-in for this one, so the password is asked, then the step repeated.
+  let fresh = false;
+  refusals["door/password"] = () =>
+    fresh ? undefined : Response.json({ detail: "Confirm it is you.", proof: "change your password" }, { status: 403 });
+  let tries = 0;
+  refusals["door/confirm"] = () =>
+    tries++ ? ((fresh = true), undefined) : Response.json({ detail: "That is not your password." }, { status: 403 });
+  await waitFor(() => expect(modal().open).toBe(false));
+  press("Change password");
+  box = await shown();
+  const next = box.getByLabelText<HTMLInputElement>("New password");
+  expect(next).toHaveAttribute("autocomplete", "new-password");
+  fireEvent.input(next, { target: { value: "a long new password" } });
+  fireEvent.submit(q("#dialog form"));
+
+  const ask = await screen.findByRole("dialog", { name: "Confirm with your password" });
+  expect(ask).toHaveTextContent("Before this: change your password.");
+  const current = within(ask).getByLabelText<HTMLInputElement>("Password");
+  expect(current).toHaveAttribute("autocomplete", "current-password");
+  expect(ask.querySelector('[autocomplete="username"]')).toHaveValue(session.user.address);
+  fireEvent.input(current, { target: { value: "wrong" } });
+  fireEvent.submit(ask.querySelector("form")!);
+  await within(ask).findByText("That is not your password.");
+  fireEvent.input(current, { target: { value: "the old password" } });
+  fireEvent.submit(ask.querySelector("form")!);
+  await waitFor(() => expect(posted("door/password")).toHaveLength(2));
+  expect(posted("door/confirm")).toEqual([{ password: "wrong" }, { password: "the old password" }]);
+});
+
+it("changes nothing when the person does not confirm", async () => {
+  await go("settings/devices");
+  refusals["door/device-code"] = () =>
+    Response.json({ detail: "Confirm it is you.", proof: "make a code" }, { status: 403 });
+  press("Get a code");
+  const ask = await screen.findByRole("dialog", { name: "Confirm with your password" });
+  press("Cancel", ask);
+  await waitFor(() => expect(q("#alerts")).toHaveTextContent("Nothing was changed"));
+  expect(posted("door/confirm")).toEqual([]);
+  expect(posted("door/device-code")).toHaveLength(1);
+});
+
+it("shows a code for another device with how long it holds", async () => {
+  await go("settings/devices");
+  answers["door/device-code"] = { code: "4F7K99", until: Date.now() + 600_000 };
+  press("Get a code");
+  const box = await shown();
+  expect(box.getByLabelText<HTMLInputElement>("Code").value).toBe("4F7K99");
+  expect(modal()).toHaveTextContent("It works once, until");
+});
+
+it("gives a one-time link to copy after inviting, and never speaks of a local database", async () => {
+  await go("settings/workspace");
+  const written = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: written } });
+  answers["door/people/link"] = { link: "https://mercury.example.com/join#abc", until: Date.now() + 86_400_000 };
+  press(/Invite/);
+  let box = await shown();
+  expect(modal()).not.toHaveTextContent(/local database|this computer/);
+  fireEvent.input(box.getByLabelText("Email address"), { target: { value: "ed@example.com" } });
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(modal()).toHaveTextContent("Send this link to ed@example.com"));
+  expect(posted("door/people/link")).toEqual([{ address: "ed@example.com", workspace: "studio" }]);
+  box = await shown();
+  expect(box.getByLabelText<HTMLInputElement>("One-time link").value).toBe("https://mercury.example.com/join#abc");
+  press("Copy", modal());
+  await waitFor(() => expect(written).toHaveBeenCalledWith("https://mercury.example.com/join#abc"));
+});
+
+it("gives the owner the people of the server, to switch off and on, sign out and send a new link", async () => {
+  await go("settings/server");
+  await waitFor(() => expect(sectionText()).toContain("Cy"));
+  expect(sectionText()).toContain("Switched off");
+  press("Switch off cy@example.com");
+  await shown();
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(posted("door/people/off")).toEqual([{ address: "cy@example.com" }]));
+  await waitFor(() => expect(modal().open).toBe(false));
+  press("Sign out cy@example.com");
+  await shown();
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(posted("door/people/sign-out")).toEqual([{ address: "cy@example.com" }]));
+  press("Switch on di@example.com");
+  await waitFor(() => expect(posted("door/people/on")).toEqual([{ address: "di@example.com" }]));
+  answers["door/people/link"] = { link: "https://mercury.example.com/join#new", until: Date.now() + 1000 };
+  press("New link for cy@example.com");
+  await waitFor(() => expect(modal()).toHaveTextContent("Send this link to cy@example.com"));
+});
+
+it("keeps the owner's page and the models from everybody else", async () => {
+  const { refresh } = await import("../shell/state.js" as string);
+  session.server.owner = false;
+  await refresh(true);
+  await go("settings/appearance");
+  expect(listed()).not.toContain("This server");
+  expect(listed()).not.toContain("Models and keys");
+
+  // No control that would lead to the page they do not have, and a word on who chooses.
+  await go("settings/billing");
+  expect(within(main()).queryByRole("button", { name: "Open" })).toBeNull();
+  expect(sectionText()).toContain("The owner of the server chooses them.");
+  const { fire } = await import("../shell/ui.js" as string);
+  fire("model", "agent|mercury");
+  await shown();
+  expect(within(modal()).queryByRole("button", { name: "Models and keys" })).toBeNull();
+  expect(modal()).toHaveTextContent("The owner of the server chooses which models there are.");
+  const { dismiss } = await import("../shell/ui.js" as string);
+  dismiss();
+  await go("agents");
+  await waitFor(() => expect(q('.tool-rail [aria-label="Agent settings"]')).not.toBeNull());
+  fireEvent.click(q('.tool-rail [aria-label="Agent settings"]'));
+  await waitFor(() => expect(q(".agent-settings")).not.toBeNull());
+  expect(q(".agent-settings")).toHaveTextContent("Chosen by the server’s owner");
+  expect(q('.agent-settings [data-id="settings/plans"], .agent-settings [data-key="settings/plans"]')).toBeNull();
+  expect(within(q(".agent-settings")).queryByRole("button", { name: /^Plan/ })).toBeNull();
+  fire("panel", "Agent settings");
+  session.server.owner = true;
+  await refresh(true);
+});
+
+it("says where things are on a server, not on this computer", async () => {
+  await go("settings/profile");
+  expect(sectionText()).toContain("Your details on this server.");
+  await go("settings/devices");
+  expect(sectionText()).not.toContain("starts, stays awake and updates");
+  await go("settings/run");
+  expect(sectionText()).toContain("New agents run on the server.");
+  expect(sectionText()).not.toContain("this computer");
+});
+
+it("says the invitation is saved when the password question after Renew is cancelled", async () => {
+  const { refresh } = await import("../shell/state.js" as string);
+  workspace.invitations = [{ address: "ed@example.com", role: "member", expired: true, expires: 1_700_000_000_000 }];
+  workspace.revision += 1;
+  await refresh(true);
+  await go("settings/workspace");
+  refusals["door/people/link"] = () =>
+    Response.json({ detail: "Confirm it is you.", proof: "make a link" }, { status: 403 });
+  await waitFor(() => expect(sectionText()).toContain("Renew"));
+  press("Renew");
+  press("Cancel", await screen.findByRole("dialog", { name: "Confirm with your password" }));
+  await waitFor(() => expect(q("#alerts")).toHaveTextContent("The invitation is saved, but no link was made."));
+  expect(q("#alerts")).toHaveTextContent("Choose New link beside the invitation.");
+  expect(q("#alerts")).not.toHaveTextContent("Nothing was changed");
+});
+
+it("remembers where the person was and asks them to sign in when nobody is", async () => {
+  const replace = vi.fn();
+  await go("settings/devices");
+  const real = window.location;
+  vi.stubGlobal("location", { hash: "#settings/devices", origin: real.origin, replace });
+  refusals["door/devices"] = () => Response.json({ detail: "Sign in first.", signIn: true }, { status: 401 });
+  press("Refresh");
+  await waitFor(() => expect(replace).toHaveBeenCalledWith("/sign-in"));
+  expect(sessionStorage.getItem("mercury.back")).toBe("#settings/devices");
+  vi.stubGlobal("location", real);
+});
+
+it("signs out of this browser and goes to the sign-in page", async () => {
+  await go("settings/profile");
+  press("Sign out");
+  await shown();
+  expect(modal()).toHaveTextContent("Your work stays on the server.");
+  const replace = vi.fn();
+  vi.stubGlobal("location", { hash: "#settings/profile", origin: window.location.origin, replace });
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(replace).toHaveBeenCalledWith("/sign-in"));
+  expect(posted("door/sign-out")).toEqual([{}]);
+});

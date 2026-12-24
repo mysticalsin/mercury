@@ -28,6 +28,7 @@ const COMMANDS: &[&str] = &[
     "tap",
     "keep_open",
     "reopen",
+    "try_server",
 ];
 
 fn main() {

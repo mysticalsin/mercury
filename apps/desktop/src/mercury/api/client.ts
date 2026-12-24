@@ -2,6 +2,7 @@
 
 import { allowing, askOnce } from "../ask";
 import { prove, refused } from "../../proof";
+import { toSignIn } from "../../place";
 export interface WorkspaceManifest {
   id: string;
   name: string;
@@ -565,7 +566,8 @@ async function apiReq<T>(path: string, init: RequestInit = {}, allowed?: string,
     }
   }
   if (!res.ok) {
-    const { detail, error, ask, proof } = (data ?? {}) as { detail?: string; error?: string; ask?: string; proof?: string };
+    const { detail, error, ask, proof, signIn } = (data ?? {}) as { detail?: string; error?: string; ask?: string; proof?: string; signIn?: boolean };
+    if (res.status === 401 && signIn) toSignIn();
     if (res.status === 403 && proof && !proved) {
       if (await prove(proof)) return apiReq<T>(path, init, allowed, true);
       throw new ApiError(refused, res.status);

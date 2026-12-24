@@ -1,0 +1,66 @@
+// Settings, Devices on a server: where this account is signed in, a new password, another device.
+import {api} from './api.js'
+import {s,afterDraw,draw} from './state.js'
+import {$,button,clock,confirmAction,date,dialog,field,footer,h,on,toast} from './ui.js'
+import {block,setting,open} from './settings-ui.js'
+import {onServer,signedInAs} from '../place.ts'
+import {copyField,until} from './server-link.js'
+
+const here=()=>onServer()&&s.ws&&s.page==='settings'&&s.id==='devices'&&!s.closed
+const when=stamp=>date(stamp)+' at '+clock(stamp)
+
+async function load(redraw=true){
+  if(!here()||s.filters.devices?.loading)return
+  const pending=s.filters.devices={loading:true,items:s.filters.devices?.items}
+  if(redraw)draw()
+  try{pending.items=await api('door/devices')}
+  catch(error){pending.error=error.message}
+  pending.loading=false
+  if(s.filters.devices===pending&&here())draw()
+}
+afterDraw(()=>{
+  if(!here())delete s.filters.devices
+  else if(!s.filters.devices)load(false)
+})
+
+export function serverDevices(){
+  const {items=[],loading,error}=s.filters.devices||{}
+  const rows=items.map(d=>setting(d.name+(d.here?' (this one)':''),
+    'Signed in '+when(d.since)+' · last used '+when(d.used),
+    d.here?open('Sign out','end-here'):button('Sign out','end-device',String(d.id),'quiet',`aria-label="Sign out ${h(d.name)}"`))).join('')
+  return block('Signed in on',rows+(error?`<p role="alert" class="danger">${h(error)}</p>`:''),
+    onServer().name,button(loading?'Checking…':error?'Retry':'Refresh','check-devices','','quiet',loading?'disabled':''))+
+    block('This account',
+      setting('Another device','Get a code that signs in a phone or another computer as you.',open('Get a code','device-code'))+
+      setting('Password','A new password signs out every other device and ends links and codes made for you.',open('Change password','new-password')))
+}
+on('check-devices',()=>load())
+on('end-device',key=>{
+  const device=s.filters.devices?.items?.find(d=>String(d.id)===key)
+  if(!device)return load()
+  confirmAction('Sign out '+device.name+'?','It loses access at once. Your work stays on the server.','Sign out',async()=>{
+    await api('door/devices/'+encodeURIComponent(key)+'/end',{})
+    toast('Signed out '+device.name)
+    await load()
+  })
+})
+on('new-password',()=>{
+  dialog('Change password',`<p class="dialog-hint">Every other device is signed out. This one stays signed in.</p>
+    <input class="sr" name="username" autocomplete="username" value="${h(signedInAs())}" readonly tabindex="-1" aria-hidden="true">
+    ${field('password','New password','','type="password" required minlength="12" maxlength="200" autocomplete="new-password" autofocus')}
+    <small>At least 12 characters.</small>
+    ${footer('Change password')}`,{
+    submit:async({password})=>{
+      await api('door/password',{password})
+      toast('Password changed. Your other devices are signed out.')
+      await load()
+    }
+  })
+})
+on('device-code',async()=>{
+  const {code,until:end}=await api('door/device-code',{})
+  dialog('Sign in another device',`<p class="dialog-hint">On the other device, open ${h(location.origin)}/sign-in, choose to use a code and type this one. It works once, until ${h(until(end))}.</p>
+    <label class="field">Code<input readonly value="${h(code)}" data-code></label>
+    <div class="form-end">${button('Close','dismiss','','quiet')}${button('Copy','copy-code','','primary')}</div>`,{form:false,width:460})
+})
+on('copy-code',()=>copyField($('#dialog [data-code]')))

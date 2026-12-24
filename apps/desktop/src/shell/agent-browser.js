@@ -4,6 +4,7 @@ import {s,get,runs,active,action,agents,mine,needsAction,draw,afterDraw} from '.
 import {icon} from './icons.js'
 import {$,on,h,ib,button,disabled,fields,guard,confirmAction,toast} from './ui.js'
 import {block,setting} from './settings-ui.js'
+import {offered} from '../place.ts'
 import {can,browse,browserGo,browserSites,clearBrowser} from '../native.ts'
 
 const held=new Set(), asked=new Set(), addresses=new Map()
@@ -11,7 +12,7 @@ const held=new Set(), asked=new Set(), addresses=new Map()
 const cookies=new Map()
 let reading=false
 
-const own=a=>can('browser')&&a&&a.kind!=='room'&&mine(a)&&a.scope==='private'
+const own=a=>offered('agentBrowser')&&can('browser')&&a&&a.kind!=='room'&&mine(a)&&a.scope==='private'
 const working=id=>runs().find(j=>active(j)&&j.agentPage?.agent===id)
 const failed=error=>toast(String(error?.message||error),true)
 const tried=work=>async(...args)=>{try{await work(...args)}catch(error){failed(error)}}
@@ -57,7 +58,7 @@ export function signInCard(j){
 
 /** Privacy: the sites that keep cookies in each agent's own browser. */
 export function cookieSites(){
-  if(!can('browser'))return ''
+  if(!offered('agentBrowser')||!can('browser'))return ''
   const list=agents().filter(own)
   const signedIn=list.filter(a=>cookies.get(a.id)?.length)
   const rows=list.map(a=>{
