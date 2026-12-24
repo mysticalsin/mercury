@@ -1,7 +1,7 @@
 import {s,all,get,action,navigate,refresh,path} from './state.js'
 import {api} from './api.js'
 import {icon} from './icons.js'
-import {$,h,button,on,fire,field,area,footer,dialog,confirmAction,menu,row,guard,rev} from './ui.js'
+import {$,h,button,on,fire,field,area,footer,dialog,confirmAction,menu,guard,rev} from './ui.js'
 import {localTools} from './local-tools.js'
 import {block,setting,open,muted} from './settings-ui.js'
 import {appDirectory} from './directory.js'
@@ -46,11 +46,11 @@ on('brain-client',async(_,el)=>{
     </details>
   `,{form:false,width:490})
 })
-on('outside-menu',(_,el)=>menu(el,row('Plus','Add an outside agent','outside-setup'),{width:216}))
 on('outside-setup',()=>{
-  navigate('settings/connected')
   const show=()=>guard(fire)('outside-form')
+  if(location.hash==='#settings/connected')return show()
   window.addEventListener('hashchange',show,{once:true})
+  navigate('settings/connected')
 })
 on('outside-form',()=>{
   const form=dialog('Add an outside agent',`<p class="dialog-hint">Add an agent that runs on another server. Paste its Agent Card address. Nothing is contacted until you say yes.</p>

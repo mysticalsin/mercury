@@ -95,3 +95,19 @@ it("does not offer to add an agent with a sign-in it does not ask for", async ()
   expect(dialog().getByRole("button", { name: "Add agent" })).toBeDisabled();
   expect(q("#dialog")).toHaveTextContent("It asks for a bearer token. Cancel, then choose that under How it signs you in.");
 });
+
+it("opens the form at once from the list of agents, and also when its page is open already", async () => {
+  const close = async () => {
+    fireEvent.click(within(q("#dialog")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(q("#dialog[open]")).toBeNull());
+  };
+  location.hash = "#agents";
+  await waitFor(() => expect(q(".list-head.outside button")).not.toBeNull());
+  fireEvent.click(q(".list-head.outside button"));
+  await waitFor(() => expect(q("#dialog[open]")).toHaveTextContent("Add an outside agent"));
+  await close();
+  const { fire } = await import("../shell/ui.js" as string);
+  await fire("outside-setup");
+  await waitFor(() => expect(q("#dialog[open]")).toHaveTextContent("Add an outside agent"));
+  await close();
+});

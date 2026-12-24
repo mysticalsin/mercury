@@ -41,7 +41,7 @@ function roster(){
       const under=heading(a)
       return (under&&(!i||under!==heading(list[i-1]))?`<h4 class="list-group">${h(under)}</h4>`:'')+listRow(a)
     }).join('')}
-    <div class="list-head outside">Outside agents ${ib('Plus','Add an outside agent','outside-menu','','',14)}</div>
+    <div class="list-head outside">Outside agents ${ib('Plus','Add an outside agent','outside-setup','','',14)}</div>
     ${all('outside').map(a=>row('Globe',a.name,'outside',a.id)).join('')}
   </div><div class="resize-side" role="separator" aria-label="Resize sidebar" tabindex="0" aria-orientation="vertical" aria-valuemin="190" aria-valuemax="480" aria-valuenow="${s.ws.member.listWidth}" data-focus="resize-list" data-resize="listWidth"></div>`
 }
