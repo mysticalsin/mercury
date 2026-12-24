@@ -399,6 +399,24 @@ enum Fail {
     Lost,
 }
 
+/// Looks in Sent for the mail of a card, so that it can count as proof. It is on record before
+/// anything leaves. `None` when this connection cannot look.
+pub(crate) fn look_in_sent(ctx: &Ctx, job: &Entry) -> Result<Option<futures::future::BoxFuture<'static, Value>>> {
+    let delivery = job.get("delivery");
+    let account = accounts(ctx).into_iter().find(|a| delivery["account"] == a.id.as_str() && a.look);
+    let (Some(hub), Some(account)) = (ctx.config.apps.get().cloned(), account) else { return Ok(None) };
+    record(ctx, job, "web read", "approved", "started")?;
+    let letter = Letter {
+        hub,
+        owner: ctx.actor.clone(),
+        account,
+        id: delivery["id"].as_str().unwrap_or("").into(),
+        draft: false,
+        spec: job.get("proposal").clone(),
+    };
+    Ok(Some(Box::pin(async move { letter.look().await })))
+}
+
 /// One card on its way to one account.
 struct Letter {
     hub: Arc<Hub>,

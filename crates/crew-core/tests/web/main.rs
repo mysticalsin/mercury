@@ -3,6 +3,7 @@
 mod case;
 mod site;
 
+mod board;
 mod browsing;
 mod imports;
 mod sites;

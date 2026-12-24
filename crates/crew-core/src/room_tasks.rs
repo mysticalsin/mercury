@@ -180,11 +180,21 @@ pub(crate) fn give(ctx: &Ctx, room: &str, assignee: &str, title: &str, text: &st
     assign(ctx, parse(task)?)
 }
 
+/// The work of a task was shown to be done on its card.
+pub(crate) fn complete(ctx: &Ctx, id: &str, by: &str, note: &str) -> Result<()> {
+    if let Some(mut task) = ctx.load(id)?.filter(active) {
+        task.set("state", "completed");
+        record(&mut task, "Completed", by, note, now());
+        ctx.save(&mut task)?;
+    }
+    Ok(())
+}
+
 /// Closes one open task, because what it belonged to stopped.
-pub(crate) fn close(ctx: &Ctx, id: &str) -> Result<()> {
+pub(crate) fn close(ctx: &Ctx, id: &str, why: &str) -> Result<()> {
     if let Some(mut task) = ctx.load(id)?.filter(active) {
         task.set("state", "cancelled");
-        record(&mut task, "Cancelled", "", "The plan stopped.", now());
+        record(&mut task, "Cancelled", "", why, now());
         ctx.save(&mut task)?;
     }
     Ok(())
@@ -250,7 +260,14 @@ fn needs(ctx: &Ctx, item: &Entry) -> Result<Option<String>> {
 pub static MODULE: Module = Module {
     name: "room_tasks",
     actions: &[
-        Action { name: "room.assign", run: |c, v| Ok(assign(c, parse(v)?)?.view()) },
+        Action {
+            name: "room.assign",
+            run: |c, v| {
+                let task = assign(c, parse(v)?)?;
+                crate::board::for_task(c, &task)?;
+                Ok(task.view())
+            },
+        },
         Action { name: "room.task", run: |c, v| Ok(update(c, parse(v)?)?.view()) },
     ],
     tick: Some(due),

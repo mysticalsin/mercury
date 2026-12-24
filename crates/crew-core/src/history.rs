@@ -48,7 +48,7 @@ pub fn may_receive(ctx: &Ctx, from: &Entry, agent: &Entry, room: Option<&Entry>)
 pub fn previous(ctx: &Ctx, job: &Entry) -> Result<Option<Entry>> {
     let found = ctx.select(
         "workspace=?1 AND kind='job' AND json_extract(data,'$.thread')=?2 \
-         AND json_extract(data,'$.planJob') IS NULL \
+         AND json_extract(data,'$.planJob') IS NULL AND json_extract(data,'$.boardRun') IS NULL \
          AND rowid<(SELECT rowid FROM entries WHERE id=?3 AND workspace=?1) ORDER BY rowid DESC LIMIT 1",
         params![ctx.wid, job.text("thread"), job.id],
     )?;
@@ -62,7 +62,7 @@ pub fn recent(ctx: &Ctx, thread: &str, before: &str, cutoff: Option<i64>) -> Res
     let mut found = ctx.select(
         "workspace=?1 AND kind='job' AND json_extract(data,'$.thread')=?2 \
          AND json_extract(data,'$.status')='completed' AND json_extract(data,'$.parentJob') IS NULL \
-         AND json_extract(data,'$.planJob') IS NULL \
+         AND json_extract(data,'$.planJob') IS NULL AND json_extract(data,'$.boardRun') IS NULL \
          AND (?3='' OR rowid<(SELECT rowid FROM entries WHERE workspace=?1 AND id=?3)) \
          AND (?4 IS NULL OR json_extract(data,'$.ended')<=?4) ORDER BY rowid DESC LIMIT ?5",
         params![ctx.wid, thread, before, cutoff, MAX_TURNS],
@@ -76,7 +76,7 @@ pub fn recent(ctx: &Ctx, thread: &str, before: &str, cutoff: Option<i64>) -> Res
 fn here(ctx: &Ctx, job: &Entry) -> Result<Vec<Entry>> {
     let mut found = ctx.select(
         "workspace=?1 AND kind='job' AND json_extract(data,'$.thread')=?2 \
-         AND json_extract(data,'$.parentJob') IS NULL AND json_extract(data,'$.planJob') IS NULL \
+         AND json_extract(data,'$.parentJob') IS NULL AND json_extract(data,'$.planJob') IS NULL AND json_extract(data,'$.boardRun') IS NULL \
          AND rowid<(SELECT rowid FROM entries WHERE workspace=?1 AND id=?3) \
          AND (json_extract(data,'$.status') IN ('completed','failed') OR (json_extract(data,'$.status')='cancelled' \
          AND json_extract(data,'$.started')>0 AND instr(json_extract(data,'$.result'),?4)>0)) \
@@ -196,7 +196,7 @@ pub fn handoff(ctx: &Ctx, job: &mut Entry, prior: &Entry, agent: &Entry, room: O
 
 /// Earlier turns this agent may see, recorded in the job's `historyIds` and `evidence`.
 pub fn turns(ctx: &Ctx, thread: &Entry, job: &mut Entry, agent: &Entry, room: Option<&Entry>) -> Result<Vec<Message>> {
-    if ["parentJob", "planJob", "folderEvent", "delegatedBy", "handoff", "brainDraft"].iter().any(|key| job.has(key)) {
+    if ["parentJob", "planJob", "boardRun", "folderEvent", "delegatedBy", "handoff", "brainDraft"].iter().any(|key| job.has(key)) {
         // A delegate receives just this request and any explicitly chosen result. A Brain draft is
         // written from its numbered sources alone, or what was said in private could end up shared.
         return Ok(vec![]);

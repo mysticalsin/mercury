@@ -633,3 +633,114 @@ fn the_card_says_why_a_connected_account_may_not_be_used() {
     let why = shown["barred"].as_str().unwrap_or("");
     assert!(why.starts_with("On-device only is on."), "{shown}");
 }
+
+#[test]
+fn a_card_about_a_mail_is_done_only_once_it_is_found_in_sent() {
+    let p = post();
+    let drafted = p.write("Write to Ana about the plan", letter());
+    let fields = json!({"name": "Desk", "agents": [p.c.lead.id], "members": [], "lead": p.c.lead.id,
+        "shared": false, "location": "Local", "permission": "Just do it"});
+    let room = act(&p.c, "room.save", fields);
+    let add = json!({"title": "Send Ana the plan", "done": "the mail is in Sent", "who": OWNER, "proof": "mail"});
+    let card = act(&p.c, "card.add", at(&room, add));
+    let hand = |mail: &str| {
+        let card = p.c.load(&card.id);
+        p.c.act("card.hand-in", at(&card, json!({"note": "Sent it.", "mail": mail})))
+    };
+    assert!(hand(&drafted.id).is_err(), "not sent, so it cannot be handed in");
+
+    p.press(&drafted, &p.gmail, json!({}));
+    p.delivered(&drafted);
+    p.c.script.replies.lock().unwrap().push_back(Reply::Text("PASS it went to Ana."));
+    let looks = || p.calls().iter().filter(|(m, path, _)| m == "GET" && path.contains("rfc822msgid")).count();
+    let before = looks();
+    hand(&drafted.id).unwrap();
+    let limit = Instant::now() + Duration::from_secs(30);
+    let done = loop {
+        p.c.tick();
+        let card = p.c.load(&card.id);
+        if card.text("state") == "done" {
+            break card;
+        }
+        assert!(Instant::now() < limit && !card.has("decide"), "{:?}", card.data);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(done.get("proof")["name"], "Plan, found in Sent");
+    assert_eq!(looks(), before + 1, "looked again: {:?}", p.calls());
+    assert_eq!(p.deliveries(), 1);
+}
+
+/// A card on a room's board that waits for the person's sent mail, handed in.
+fn mail_on_a_board(p: &Post, sent: &Entry, agents: &[&Entry], shared: bool) -> Entry {
+    let (room, _) = p.c.room(agents);
+    let room = if shared { room } else { p.c.change(&room, json!({"members": [], "shared": false})) };
+    let fields = json!({"title": "Tell Ana", "done": "she has the plan", "who": OWNER, "proof": "mail"});
+    let card = p.c.entry(p.c.act("card.add", at(&room, fields)));
+    p.c.entry(p.c.act("card.hand-in", at(&card, json!({"note": "Sent.", "mail": sent.id}))))
+}
+
+/// Tick until a person is asked, then a few times more.
+fn asks_a_person(p: &Post, card: &Entry) -> Entry {
+    let limit = Instant::now() + Duration::from_secs(20);
+    while !p.c.get(card).has("decide") {
+        p.c.tick();
+        assert!(Instant::now() < limit, "{:?}", p.c.get(card).data);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    p.c.get(card)
+}
+
+fn sent_mail(p: &Post) -> Entry {
+    let card = p.write("Write to Ana about the plan", letter());
+    let done = p.delivered(&p.press(&card, &p.gmail, json!({})));
+    assert_eq!(state(&done), "sent");
+    p.service.lock().unwrap().calls.clear();
+    done
+}
+
+#[test]
+fn a_mail_of_a_shared_room_is_looked_for_in_sent_and_its_words_stay_private() {
+    let p = post();
+    let sent = sent_mail(&p);
+    let (ada, _) = p.c.hire("Ada", json!({"model": FIXTURE, "shared": true}));
+    let card = mail_on_a_board(&p, &sent, &[&ada], true);
+    let asked = p.c.script.requests.lock().unwrap().len();
+    let card = asks_a_person(&p, &card);
+    assert!(p.calls().iter().any(|(m, path, _)| m == "GET" && path.contains("messages")), "{:?}", p.calls());
+    assert_eq!(card.get("proof")["name"], "The mail, found in Sent", "{:?}", card.data);
+    assert_eq!(p.c.script.requests.lock().unwrap().len(), asked, "no agent reads a private mail");
+    // Nobody else could ever accept it, and Mercury saw it in Sent, so its person closes it.
+    p.c.act("card.decide", at(&card, json!({"choice": "accept"}))).unwrap();
+    assert_eq!(p.c.get(&card).text("state"), "done");
+}
+
+#[test]
+fn a_mail_that_is_not_in_sent_is_never_accepted_as_found_there() {
+    let p = post();
+    let sent = sent_mail(&p);
+    p.service.lock().unwrap().sent = false;
+    let (ada, _) = p.c.hire("Ada", json!({"model": FIXTURE, "shared": true}));
+    let card = asks_a_person(&p, &mail_on_a_board(&p, &sent, &[&ada], true));
+    assert!(card.text("why").contains("did not find it in Sent"), "{}", card.text("why"));
+    refused(422, p.c.act("card.decide", at(&card, json!({"choice": "accept"}))));
+    let after = p.c.get(&card);
+    assert!(!after.has("proof") && after.text("state") != "done", "{:?}", after.data);
+}
+
+#[test]
+fn a_check_that_cannot_start_after_a_look_asks_a_person_and_looks_once() {
+    let p = post();
+    let sent = sent_mail(&p);
+    // The lead may not pass work on, and has no model, so the check would go to the other agent.
+    let (ada, _) = p.c.hire("Ada", json!({"shared": true, "tools": []}));
+    let (nora, _) = p.c.hire("Nora", json!({"model": FIXTURE, "shared": true}));
+    let card = mail_on_a_board(&p, &sent, &[&ada, &nora], false);
+    let card = asks_a_person(&p, &card);
+    assert!(card.text("why").contains("Delegation is off"), "{}", card.text("why"));
+    let looks = p.calls().len();
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_millis(1100));
+        p.c.tick();
+    }
+    assert_eq!(p.calls().len(), looks, "{:?}", p.calls());
+}

@@ -358,7 +358,7 @@ impl<'a> Locks<'a> {
     pub(crate) fn withhold(&self, owner: &str, job: &mut Map<String, Value>) {
         let Some(why) = self.hidden(owner, job) else { return };
         // A plan's lines, what a task is given and a task another agent wrote are a model's words too.
-        let written = job.contains_key("planJob") || job.contains_key("handedBy");
+        let written = ["planJob", "boardRun", "handedBy"].iter().any(|key| job.contains_key(*key));
         let prompt = written.then_some("prompt");
         for key in ["result", "asked", "question", "partial", "given", "planTasks"].into_iter().chain(prompt) {
             if let Some(text) = job.get_mut(key).filter(|text| text.as_str().is_some_and(|t| !t.is_empty())) {

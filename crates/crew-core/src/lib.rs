@@ -14,6 +14,7 @@ pub mod attention;
 mod authority;
 mod beside;
 pub mod backup;
+pub mod board;
 pub mod calendar_link;
 pub mod brain;
 pub mod brain_draft;

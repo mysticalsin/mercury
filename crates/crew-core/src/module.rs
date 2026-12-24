@@ -310,6 +310,7 @@ pub static MODULES: &[&Module] = &[
     &crate::authority::MODULE,
     &crate::for_every::MODULE,
     &crate::beside::MODULE,
+    &crate::board::MODULE,
     &crate::room_guests::MODULE,
     &crate::room_rules::MODULE,
     &crate::ways::MODULE,
