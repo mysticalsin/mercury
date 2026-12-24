@@ -4,22 +4,27 @@ import {s,all,get,lead,mainThread,path,action,afterDraw,draw} from './state.js'
 import {api} from './api.js'
 import {$,h,on,button,toast} from './ui.js'
 import {date} from './time.js'
+import {pairs} from './staying-true.js'
+import {forgetButton} from './forget.js'
 
 const kinds={person:'Person',company:'Company',project:'Project'}
 const said={mention:'Mention',decision:'Decision',promise:'Promise',task:'Task',amount:'Amount',date:'Date',
   role:'Role',link:'Link',offer:'What we sell',customers:'Who we target',market:'Who we compete with'}
 // What was last read, and for which state of the workspace.
 let held=null, asked=''
+// The day a record's page is set to, and whose page that is. Empty is today.
+let day={sub:'',on:''}
+const on_=()=>day.sub===s.sub?day.on:''
 
 const wanted=()=>s.page==='brain'&&s.id==='records'
-const stamp=()=>[s.ws.id,s.ws.revision,s.sub].join('|')
+const stamp=()=>[s.ws.id,s.ws.revision,s.sub,on_()].join('|')
 
 async function read(){
   const now=stamp(), sub=s.sub
   asked=now
   let next
   try {
-    next=sub?{page:await api(path()+'/action/records.page',{id:sub})}:{list:await api(path()+'/action/records.list',{})}
+    next=sub?{page:await api(path()+'/action/records.page',{id:sub,...on_()?{on:on_()}:{}})}:{list:await api(path()+'/action/records.list',{})}
   } catch(error) {
     next={error:error.message}
   }
@@ -37,13 +42,15 @@ const opens={
 }
 function line(item,extra=''){
   const [cmd,key]=opens[item.store](item)
-  const about=[said[item.type]||item.type,item.speaker,item.value&&item.value!==item.text?item.value:'',item.by==='model'?'Found by a model':'']
+  const about=[said[item.type]||item.type,item.speaker,item.value&&item.value!==item.text?item.value:'',item.by==='model'?'Found by a model':'',item.old?'Old, may have changed':'',
+    item.confirmedOn>item.statedOn?'Confirmed '+date(item.confirmedOn):'',item.replacedBy?'Replaced by: '+item.replacedBy:'']
   return `<li class="stack">
     <q>${h(item.text)}</q>
     ${item.says?`<b>Concluded: ${h(item.says)}</b>`:''}
     <small>${h(about.filter(Boolean).join(' · '))}</small>
     <div class="flex wrap">${button(h(item.title),cmd,key,'link',`aria-label="Open the source: ${h(item.title)}"`)}
-      <small>${h(date(item.statedOn))}</small>${extra}</div></li>`
+      <small>${h(date(item.statedOn))}</small>
+      ${(item.also||[]).map(other=>button(h(other.title),...opens[other.store](other),'link',`aria-label="Also said in: ${h(other.title)}"`)).join('')}${extra}</div></li>`
 }
 const section=(title,items,empty)=>`<section class="brain-slot"><div class="line"><h3>${title}</h3><small>${items.length}</small></div>
   ${items.length?`<ul class="first-facts">${items.map(item=>line(item)).join('')}</ul>`:`<p class="upkeep-empty">${empty}</p>`}</section>`
@@ -64,7 +71,7 @@ function overview(list){
     <ul class="first-facts">${list.waiting.map(w=>line(w,`${button('Keep','records-review',w.id+'|1','btn',`aria-label="Keep: ${h(w.says)}"`)}${button('Not right','records-review',w.id+'|','quiet',`aria-label="Not right: ${h(w.says)}"`)}`)).join('')}</ul></section>`:''
   const concluded=list.concluded.length?section('Conclusions you kept',list.concluded,''):''
   const nothing=!list.concluded.length&&!list.records.length&&!list.decisions.length&&!list.promises.length&&!list.dates.length
-  return `${offers}${waiting}${concluded}
+  return `${pairs(list.disagreements,list.twice)}${offers}${waiting}${concluded}
     ${nothing?'<p class="upkeep-empty">Nothing yet. Save something that names a person, a date or an amount.</p>':''}
     ${records}
     ${section('Decisions',list.decisions,'No decision is written down yet.')}
@@ -74,14 +81,19 @@ function overview(list){
 function record(page){
   return `<div class="line"><h2>${h(page.name)}</h2><small>${kinds[page.kind]}</small></div>
     ${page.joined.length?`<div class="flex wrap"><small>Also:</small>${page.joined.map(j=>`<span class="flex">${h(j.key)}${button('Take apart','records-unjoin',j.key,'quiet',`aria-label="Take apart: ${h(j.key)}"`)}</span>`).join('')}</div>`:''}
-    <ul class="first-facts">${page.claims.map(item=>line(item)).join('')}</ul>`
+    <div class="flex wrap"><label class="flex">As known on <input type="date" data-known-on value="${h(page.on||'')}"></label>
+      ${page.on?button('Back to today','records-today','','quiet'):''}${forgetButton(page.name)}</div>
+    ${page.on?`<p><strong>As known on ${h(date(Date.parse(page.on+'T12:00:00')))}</strong></p>`:''}
+    <ul class="first-facts">${page.claims.map(item=>line(item)).join('')}</ul>
+    ${page.replaced?.length?`<section class="brain-slot"><h3>Replaced</h3><ul class="first-facts">${page.replaced.map(item=>line(item)).join('')}</ul></section>`:''}`
 }
 export function records(){
   const here=held&&held.wid===s.ws.id&&held.sub===s.sub?held:null
   const reading=all('job').some(job=>job.recordsRead&&['queued','running'].includes(job.status))
   const head=`<header class="brain-section"><h1>Records</h1><p>Who and what your sources speak of, each line with its source. Lines from your own notes are only yours.</p></header>
     <div class="flex wrap">${s.sub?button('All records','go','brain/records','quiet'):
-      canRead()?button(reading?'Mercury is reading':'Read with Mercury','records-read','','btn',reading?'disabled':''):''}</div>`
+      canRead()?button(reading?'Mercury is reading':'Read with Mercury','records-read','','btn',reading?'disabled':''):''}
+    ${s.sub?'':forgetButton()}</div>`
   const body=!here?'<div class="load" role="status">Reading your records…</div>':
     here.error?`<p class="danger" role="alert">${h(here.error)}</p>`:
     here.page?record(here.page):overview(here.list)
@@ -104,4 +116,20 @@ on('records-review',key=>{
 on('records-read',async()=>{
   await redo('records.read',{})
   toast('Mercury is reading. What it concludes waits here for your yes.')
+})
+on('claims-choose',key=>{
+  const [a,b,choice]=key.split('|')
+  return redo('claims.choose',{a,b,choice})
+})
+on('claims-join',key=>{
+  const [a,b,same]=key.split('|')
+  return redo('claims.join',{a,b,same:!!same})
+})
+const setDay=value=>{
+  day={sub:s.sub,on:value}
+  draw()
+}
+on('records-today',()=>setDay(''))
+document.addEventListener('change',event=>{
+  if(event.target.matches?.('[data-known-on]'))setDay(event.target.value)
 })

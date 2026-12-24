@@ -88,6 +88,7 @@ on('notch-review',async id=>{
   if(item?.kind==='boardCard')return fire('board',item.room)
   if(item?.kind==='todo')return fire('task-chat',id)
   if(item?.kind==='noteCheck')return fire('note-check',id)
+  if(item?.kind==='stillTrue')return fire('still-true',id)
   if(item?.kind==='decision')return fire('decision',id)
   if(item?.kind==='received')return fire('received',id)
   if(item)return fire(item.kind==='workflowProposal'?'flow-plan':'job',id)
@@ -112,8 +113,8 @@ function card(job,automatic=false,restore=false){
   const preview=job==='preview',plan=job?.kind==='workflowProposal'
   const a=preview?lead():get(job.lead||job.agent||job.maker)
   const notice=job?.kind==='notice'||job?.kind==='incoming'
-  const title=notice?'Needs you':job?.kind==='roomTask'?'Room task · '+job.state:job?.kind==='todo'||job?.kind==='boardCard'?'Needs you':job?.kind==='noteCheck'?'Out-of-date note':preview?'Test notification':plan?'Review workflow':job.agentName
-  const body=['todo','roomTask','notice','incoming','boardCard'].includes(job?.kind)?job.title:job?.kind==='noteCheck'?job.field:preview?'Review opens Canvas. No task has been created.':plan?job.spec.name:job.kind==='decision'?job.question:describeActivity(job)
+  const title=notice?'Needs you':job?.kind==='roomTask'?'Room task · '+job.state:job?.kind==='todo'||job?.kind==='boardCard'?'Needs you':job?.kind==='noteCheck'?'Out-of-date note':job?.kind==='stillTrue'?'Still true?':preview?'Test notification':plan?'Review workflow':job.agentName
+  const body=['todo','roomTask','notice','incoming','boardCard','stillTrue'].includes(job?.kind)?job.title:job?.kind==='noteCheck'?job.field:preview?'Review opens Canvas. No task has been created.':plan?job.spec.name:job.kind==='decision'?job.question:describeActivity(job)
   const label=preview||needsAction(job)?'Review':get(job.roomLink)?'Open room':'Open'
   const option=dismissible(job)?
     button(restore?'Restore':'Dismiss',restore?'notch-restore':'notch-dismiss',job.id+'|'+job.version,'quiet',

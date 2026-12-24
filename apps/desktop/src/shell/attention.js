@@ -3,6 +3,7 @@ import {roomTaskTicket} from './room-tasks.js'
 import {taskTicket,hiddenTasks,canClear} from './todos.js'
 import {movable} from './priority.js'
 import {noteTicket} from './note-checks.js'
+import {stillTicket} from './staying-true.js'
 import {receivedTicket} from './received.js'
 import {noticeTicket,moreButton,laterRows,refuseRow,advice,urgent,putAside,undoable} from './needs.js'
 import {s,waiting,get,runs,afterDraw,action,refresh,active,deferred} from './state.js'
@@ -19,6 +20,7 @@ export function ticket(j,stamp) {
   if(j.kind==='boardCard')return button(icon('ClipboardCheck',20)+`<span class="fill"><strong class="clip">${h(j.title)}</strong>
     <span class="clip">${h(get(j.room)?.name)} · ${h(j.decide?j.why:j.reason)}</span></span>`+icon('ChevronRight',14),'board',j.room,'ticket')
   if(j.kind==='noteCheck')return noteTicket(j)
+  if(j.kind==='stillTrue')return stillTicket(j)
   if(j.kind==='decision')return decisionTicket(j,face(get(j.agent),24),icon('ChevronRight',14))
   if(j.kind==='received')return receivedTicket(j)
   if(j.kind==='workflowProposal')return button(face(get(j.lead),24)+`<span class="fill"><strong>${h(get(j.room)?.name)} · Workflows</strong>

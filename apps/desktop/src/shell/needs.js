@@ -10,7 +10,7 @@ const zone=()=>s.ws.personal.zone==='Automatic'?Intl.DateTimeFormat().resolvedOp
 const closable=item=>['notice','roomTask','noteCheck'].includes(item.kind)
 export const pinned=id=>!!s.ws.inbox.marks?.pinned.includes(id)
 export const urgent=item=>pinned(item.id)||!(item.kind==='todo'&&item.type==='todo'||
-  ['roomTask','noteCheck','workflowProposal','received'].includes(item.kind))
+  ['roomTask','noteCheck','stillTrue','workflowProposal','received'].includes(item.kind))
 
 export function advice(item){
   if(item.kind==='notice')return {failed:'Retry the run, or open it to see what failed.',
@@ -20,6 +20,7 @@ export function advice(item){
   if(item.kind==='boardCard')return 'Decide about the card.'
   if(item.kind==='noteCheck')return 'Check which value is right.'
   if(item.kind==='decision')return 'Say yes or no for a colleague.'
+  if(item.kind==='stillTrue')return item.about==='disagree'?'Say which one is right.':'Say whether it still holds.'
   if(item.kind==='workflowProposal')return 'Decide on the workflow.'
   if(item.kind==='received')return 'Read it, then keep or dismiss it.'
   if(item.kind==='incoming')return 'Answer it, or put it aside.'
@@ -47,7 +48,7 @@ on('needs-open',id=>{
   if(item.kind==='notice')return item.about==='stopped'?fire('schedule',item.schedule):fire('job',item.job)
   if(item.kind==='incoming')return fire('incoming-open',id)
   const where={boardCard:['board',item.room],todo:['task-chat',id],roomTask:['room-task',id],noteCheck:['knowledge',item.note],
-    decision:['decision',id],workflowProposal:['flow-plan',id],received:['received',id]}[item.kind]||['job',id]
+    decision:['decision',id],stillTrue:['still-true',id],workflowProposal:['flow-plan',id],received:['received',id]}[item.kind]||['job',id]
   return fire(...where)
 })
 on('needs-menu',(id,el)=>{

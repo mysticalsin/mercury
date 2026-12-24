@@ -17,7 +17,7 @@ import {codingReading,codingStatus} from './coding-chats.js'
 import {face,icon} from './icons.js'
 
 // The menu bar, the app icon and the shortcuts follow the workspace.
-const title=item=>item.kind==='roomTask'||item.kind==='todo'?item.title:item.kind==='noteCheck'?item.field:
+const title=item=>item.kind==='roomTask'||item.kind==='todo'?item.title:item.kind==='noteCheck'?item.field:item.kind==='stillTrue'?item.title:
   item.kind==='workflowProposal'?item.spec.name:item.agentName+' · '+(item.question||item.prompt)
 export function desk() {
   const p=s.ws?.personal
@@ -78,7 +78,7 @@ async function openLink({kind,id}) {
     if(item?.kind==='agent'||item?.kind==='room')return navigate('agents/'+item.id)
   }else if(kind==='page'){
     if(item?.kind==='page')return navigate('pages/'+item.id)
-  }else if(['job','todo','roomTask','noteCheck','workflowProposal','decision'].includes(item?.kind))return fire(noticeTarget(item),id)
+  }else if(['job','todo','roomTask','noteCheck','stillTrue','workflowProposal','decision'].includes(item?.kind))return fire(noticeTarget(item),id)
   toast('This is no longer here.',true)
 }
 function presenting({mirrored,fullScreen}) {
