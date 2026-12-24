@@ -86,6 +86,7 @@ export function Recorder({ dictating, onSetupSpeech, say }: Props) {
   const listening = phase === "recording" || phase === "paused";
 
   useEffect(() => onPage(), []);
+  useEffect(() => void recorder.adopt(), []);
   useEffect(() => {
     if (phase !== "recording") return;
     const timer = window.setInterval(() => tick((n) => n + 1), 1000);
@@ -186,6 +187,25 @@ export function Recorder({ dictating, onSetupSpeech, say }: Props) {
         </div>
       ) : null}
 
+      {listening ? (
+        <div className="recorder-row">
+          {(state.computer ? (["Your microphone", "The computer"] as const) : (["Your microphone"] as const)).map((side, i) => (
+            <label key={side} className="recorder-row">
+              {side}
+              <meter aria-label={`Level of ${side.toLowerCase()}`} min={0} max={1} value={state.levels[i]} />
+            </label>
+          ))}
+        </div>
+      ) : null}
+      {phase === "recording"
+        ? ["your microphone", "the computer"].map((side, i) =>
+            state.quiet[i] ? (
+              <div key={side} role="alert" className="recorder-row recorder-problem">
+                Nothing heard from {side} for 30 seconds.
+              </div>
+            ) : null,
+          )
+        : null}
       {state.warnings.map((warning) => (
         <div key={warning} role="alert" className="recorder-row recorder-problem">
           {warning}

@@ -24,6 +24,8 @@ const FLUSH: Duration = Duration::from_secs(5);
 const SLEPT: Duration = Duration::from_secs(30);
 /// Below this much free room a recording may soon have nowhere to go.
 const LOW_DISK: u64 = 2_000_000_000;
+/// A side that was heard from and then stays silent this long is pointed out.
+const QUIET: u64 = 30 * 1000;
 /// How much new speech makes a new first version of the running sentence.
 const DRAFT: u64 = 2 * RATE as u64;
 
@@ -70,6 +72,10 @@ pub struct Options {
     pub department: Option<String>,
     /// The person said that everyone knows about the recording.
     pub consent: bool,
+    /// Started with no window (menu bar, notch, shortcut), so with the choices of the last recording.
+    /// A window says its own choices, and "automatic" there means automatic.
+    #[serde(skip)]
+    pub as_before: bool,
 }
 
 impl Default for Options {
@@ -83,6 +89,7 @@ impl Default for Options {
             attendees: vec![],
             department: None,
             consent: false,
+            as_before: false,
         }
     }
 }
@@ -154,6 +161,9 @@ pub struct State {
     pub keep_audio: bool,
     /// Loudness from 0 to 1 of the microphone and of the computer.
     pub levels: [f32; 2],
+    /// A side that sends sound in which nobody has been heard for half a minute.
+    #[serde(default, skip_deserializing)]
+    pub quiet: [bool; 2],
     pub lines: usize,
     /// Size of the recorded audio on disk. Zero after it was deleted.
     pub audio_bytes: u64,
@@ -305,6 +315,8 @@ struct Track {
     rest: Vec<f32>,
     /// Samples the transcript already covers.
     through: u64,
+    /// Position of the last voice on this side, in samples.
+    heard: u64,
 }
 
 impl Track {
@@ -322,6 +334,7 @@ impl Track {
             run: 0,
             rest: vec![],
             through: 0,
+            heard: samples,
         })
     }
 
@@ -373,9 +386,16 @@ impl Inner {
         self.state.audio_bytes = self.tracks.iter().map(|t| t.samples * 2).sum();
         if matches!(self.state.status, Status::Recording | Status::Paused) {
             // The clock covers a source that stopped sending anything at all.
-            self.state.silent = self.state.recorded.max(self.elapsed() as u64) - self.voice / PER_MS;
+            let now = self.state.recorded.max(self.elapsed() as u64);
+            self.state.silent = now - self.voice / PER_MS;
+            let recording = self.state.status == Status::Recording;
+            self.state.quiet = [0, 1].map(|side| {
+                let track = &self.tracks[side];
+                recording && track.samples > 0 && now.saturating_sub(track.heard / PER_MS) >= QUIET
+            });
         } else {
             self.state.levels = [0.0; 2];
+            self.state.quiet = [false; 2];
         }
     }
 }
@@ -529,6 +549,7 @@ impl Meeting {
             track.run = if track.detector.voiced(level(frame)) { track.run + 1 } else { 0 };
             if track.run >= ONSET {
                 inner.voice = inner.voice.max(at);
+                track.heard = track.heard.max(at);
             }
         }
         inner.state.levels[speaker as usize] = (1.0 + level(samples) / 60.0).clamp(0.0, 1.0);
@@ -907,6 +928,11 @@ impl Meetings {
             .any(|m| matches!(m.lock().state.status, Status::Recording | Status::Paused))
     }
 
+    /// The state of a recording under way, without its words.
+    pub fn state(&self, id: &str) -> Result<State> {
+        Ok(self.running(id)?.state())
+    }
+
     /// The window lost the microphone, or the computer slept, for this long.
     pub fn gap(&self, id: &str, seconds: u64, why: Silenced) -> Result<State> {
         let meeting = self.running(id)?;
@@ -969,6 +995,11 @@ impl Meetings {
         self.live(id).map_or_else(|| self.dir(id).and(Err(Error::Conflict("This recording has ended.".into()))), Ok)
     }
 
+    /// Whether this model is here and fits the language.
+    pub(crate) fn can_use(&self, model: &str, language: &str) -> bool {
+        self.engine.choose(Some(model), language).is_ok()
+    }
+
     pub fn start(&self, options: Options) -> Result<State> {
         check_language(&options.language)?;
         check_details(Some(&options.title), Some(&options.attendees), options.department.as_deref())?;
@@ -1000,6 +1031,7 @@ impl Meetings {
             stop_after_silence: options.stop_after_silence,
             keep_audio: options.keep_audio,
             levels: [0.0; 2],
+            quiet: [false; 2],
             lines: 0,
             audio_bytes: 0,
             ended_by: None,

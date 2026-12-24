@@ -33,6 +33,7 @@ pub mod voice_routes;
 
 pub use crew_core::proof::Identity;
 pub use guard::secrets as keychain;
+pub use voice::recorder;
 pub use workspace_core::privacy;
 
 use std::path::{Path, PathBuf};

@@ -9,6 +9,7 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "allow-surface",
+    "allow-record",
     "allow-let-go",
     "allow-show-main",
     "allow-displays",

@@ -319,6 +319,12 @@ pub async fn hear_computer(app: AppHandle, sound: Channel<InvokeResponseBody>) -
     .await
 }
 
+/// A press in the notch: `toggle`, `stop`, `pause` or `resume`. A start asks about consent first.
+#[tauri::command]
+pub fn record(app: AppHandle, action: String) {
+    crate::recording::act(&app, &action);
+}
+
 #[tauri::command]
 pub async fn stop_hearing(listening: State<'_, Listening>) -> Reply {
     listening.stop();

@@ -2,6 +2,7 @@
 //! text, so that a new title on either side loses nothing.
 
 use super::*;
+use crate::meetings::minutes;
 
 fn link(title: &str) -> String {
     format!("[[{title}]]")
@@ -42,7 +43,7 @@ impl WorkspaceVault {
                 body += &format!("\nDue, as it was said: {said}.");
             }
             made.push(self.save_task_held(TaskEdit {
-                title: Some(action.text.clone()),
+                title: Some(minutes::task_title(&action.text)),
                 body: Some(body),
                 assignee: action.owner.clone(),
                 due,
@@ -65,6 +66,39 @@ impl WorkspaceVault {
                 let action_of = Some((after.id.clone(), new.text.clone()));
                 let _ = self.save_task_held(TaskEdit { id: Some(task.id), due, action_of, ..Default::default() });
             }
+        }
+    }
+
+    /// An action that was ticked or reworded on the meeting takes its task along. A task is never
+    /// removed with its action.
+    pub(super) fn follow_edited(&self, before: &MeetingRecord, after: &MeetingRecord) {
+        let same_count = before.action_items.len() == after.action_items.len();
+        for (at, old) in before.action_items.iter().enumerate() {
+            let new = after.action_items.iter().find(|a| a.text == old.text).or_else(|| {
+                // In its place, with words no action had. A day that was confirmed is followed above.
+                let new = after.action_items.get(at).filter(|_| same_count)?;
+                let fresh = !before.action_items.iter().any(|a| a.text == new.text);
+                (fresh && !new.text.starts_with(&format!("{} (due ", old.text))).then_some(new)
+            });
+            let Some(new) = new.filter(|new| new.text != old.text || new.done != old.done) else { continue };
+            for task in self.load_tasks().into_iter().filter(|t| made_of(t, before, &old.text)) {
+                let renamed = task.title == minutes::task_title(&old.text) && new.text != old.text;
+                let status = (new.done != old.done).then(|| if new.done { "done" } else { "todo" }.to_string());
+                let title = renamed.then(|| minutes::task_title(&new.text));
+                let action_of = Some((after.id.clone(), new.text.clone()));
+                let _ = self.save_task_held(TaskEdit { id: Some(task.id), title, status, action_of, ..Default::default() });
+            }
+        }
+    }
+
+    /// Minutes that were accepted worded actions anew. Their tasks go with them, and keep their state.
+    pub(super) fn follow_accepted(&self, before: &MeetingRecord, reworded: &[(String, String)]) {
+        for task in self.load_tasks() {
+            let Some((old, new)) = reworded.iter().find(|(old, _)| made_of(&task, before, old)) else { continue };
+            // A title the person wrote stays.
+            let title = (task.title == minutes::task_title(old)).then(|| minutes::task_title(new));
+            let action_of = Some((before.id.clone(), new.clone()));
+            let _ = self.save_task_held(TaskEdit { id: Some(task.id), title, action_of, ..Default::default() });
         }
     }
 

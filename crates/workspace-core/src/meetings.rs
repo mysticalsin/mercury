@@ -12,6 +12,7 @@ use crate::format::{Extra, FormatError, fm_extra, fm_str, fm_str_list, render_ex
 use crate::slugify;
 use crate::transcript::{self, is_name, unstamp};
 
+pub mod minutes;
 mod rules;
 use rules::Kind;
 
@@ -51,6 +52,13 @@ pub struct MeetingOntologyCandidate {
     pub snippet: String,
 }
 
+/// A section of the meeting's template, as it stands on the note.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TemplateSection {
+    pub title: String,
+    pub lines: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeetingRecord {
@@ -78,6 +86,17 @@ pub struct MeetingRecord {
     pub version: String,
     #[serde(skip)]
     pub extra: Extra,
+    /// The model that wrote what is on the note. None for Mercury's own rules and for the person.
+    #[serde(default)]
+    pub written_by: Option<String>,
+    /// What the meeting was written up as, and the sections that came from it.
+    #[serde(default)]
+    pub template: Option<String>,
+    #[serde(skip)]
+    pub sections: Vec<String>,
+    /// What those sections hold now, to be shown. The note is where they are kept.
+    #[serde(default)]
+    pub template_sections: Vec<TemplateSection>,
     /// Text a person wrote above the first section, and sections Mercury does not use. Both
     /// are written back untouched.
     #[serde(skip)]
@@ -112,6 +131,12 @@ pub struct ActionEdit {
     pub done: bool,
 }
 
+impl From<ActionEdit> for MeetingActionItem {
+    fn from(edit: ActionEdit) -> Self {
+        Self::new(&edit.text, edit.done)
+    }
+}
+
 impl MeetingRecord {
     pub(crate) fn apply(&mut self, edit: MeetingEdit) -> Result<(), FormatError> {
         let lines = |items: Vec<String>| -> Vec<String> {
@@ -138,7 +163,12 @@ impl MeetingRecord {
             self.department = Some(department.trim().to_string()).filter(|d| !d.is_empty());
         }
         if let Some(summary) = edit.summary {
+            let before = self.summary.clone();
             self.summary = scrub_secrets(summary.trim()).redacted_text;
+            // Words a person changed are no longer the model's.
+            if self.summary != before {
+                self.written_by = None;
+            }
         }
         if let Some(attendees) = edit.attendees {
             self.attendees = lines(attendees);
@@ -356,6 +386,9 @@ fn clip_words(text: &str, max_chars: usize) -> String {
 }
 
 fn extract_owner(text: &str) -> Option<String> {
+    if let Some((named, _)) = text.split_once("(owner: ").and_then(|(_, rest)| rest.split_once(')')) {
+        return Some(named.trim().to_string());
+    }
     if let Some(idx) = text.find('@') {
         let rest = &text[idx + 1..];
         let token: String = rest
@@ -408,6 +441,18 @@ pub(crate) fn render_meeting_markdown(m: &MeetingRecord) -> String {
         }
     }
     out.push_str(&format!("summary: {}\n", esc(&m.summary)));
+    if let Some(model) = &m.written_by {
+        out.push_str(&format!("written_by: {}\n", esc(model)));
+    }
+    if let Some(template) = &m.template {
+        out.push_str(&format!("template: {}\n", esc(template)));
+    }
+    if !m.sections.is_empty() {
+        out.push_str("template_sections:\n");
+        for section in &m.sections {
+            out.push_str(&format!("  - {}\n", esc(section)));
+        }
+    }
     out.push_str(&format!("created: {}\n", esc(&m.created)));
     out.push_str(&format!("updated: {}\n", esc(&m.updated)));
     out.push_str(&render_extra(&m.extra));
@@ -459,6 +504,7 @@ pub(crate) fn render_meeting_markdown(m: &MeetingRecord) -> String {
 
 const KNOWN: &[&str] = &[
     "id", "type", "title", "date", "duration_minutes", "department", "pushed_to", "attendees", "summary", "created", "updated",
+    "written_by", "template", "template_sections",
 ];
 
 const SECTIONS: &[&str] = &["summary", "decisions", "action items", "risks", "questions", "transcript"];
@@ -518,6 +564,15 @@ pub(crate) fn parse_meeting(rel: &str, raw: &str, created_at: &str, changed_at: 
             seen.push(known);
         }
     }
+    let names = fm_str_list(&fm, "template_sections");
+    let template_sections = parts
+        .iter()
+        .filter(|(name, _)| written && names.iter().any(|known| known.eq_ignore_ascii_case(name)))
+        .map(|(name, text)| TemplateSection {
+            title: (*name).to_string(),
+            lines: text.lines().map(item).filter(|line| !line.is_empty()).map(String::from).collect(),
+        })
+        .collect();
     let created = fm_str(&fm, "created").unwrap_or_else(|| created_at.to_string());
     let date = fm_str(&fm, "date").unwrap_or_else(|| created.chars().take(10).collect());
     dated(&mut action_items, &date);
@@ -540,6 +595,10 @@ pub(crate) fn parse_meeting(rel: &str, raw: &str, created_at: &str, changed_at: 
         updated: fm_str(&fm, "updated").unwrap_or_else(|| changed_at.to_string()),
         created,
         version: version_of(raw.as_bytes()),
+        written_by: fm_str(&fm, "written_by"),
+        template: fm_str(&fm, "template"),
+        sections: names,
+        template_sections,
         extra: fm_extra(&fm, KNOWN),
         intro,
         other: other.join("\n\n"),
@@ -616,25 +675,22 @@ pub(crate) fn new_meeting(input: CreateMeetingInput, now: &str) -> Result<Meetin
         created: now.to_string(),
         updated: now.to_string(),
         version: String::new(),
+        written_by: None,
+        template: None,
+        sections: vec![],
+        template_sections: vec![],
         extra: Default::default(),
         intro: String::new(),
         other: String::new(),
     })
 }
 
-/// Words that start a decision, an action or a risk when a colon follows.
-const LABELS: [&str; 15] = [
-    "Decision:", "Agreed:", "Approved:", "Action:", "Todo:", "Next step:", "Risk:", "Blocker:", "Question:", "Décision:",
-    "Décision :", "Action :", "Risque:", "Risque :", "Blocage :",
-];
-
 /// A line in parts, each from the label that starts it. A label counts only where a sentence begins.
+/// The labels are those of the rules, in any case.
 fn labelled(line: &str) -> Vec<&str> {
     let starts = |at: &usize| {
         let before = line[..*at].trim_end();
-        before.len() < *at
-            && before.ends_with(['.', '!', '?', ';'])
-            && LABELS.iter().any(|label| line[*at..].starts_with(label))
+        before.len() < *at && before.ends_with(['.', '!', '?', ';', '…']) && rules::labelled_at(&line[*at..])
     };
     let mut parts = Vec::new();
     let mut from = 0;
@@ -693,6 +749,22 @@ Risk: The legal review could slip.
         let actions: Vec<_> = m.action_items.iter().map(|a| (a.owner.as_deref(), a.due.as_deref())).collect();
         assert_eq!(actions, [(Some("mira"), Some("2027-01-10"))]);
         assert_eq!(m.risks, ["late icons."]);
+    }
+
+    #[test]
+    fn a_label_begins_an_entry_inside_a_paragraph_however_it_is_typed() {
+        let said = "Decision: a. Action: b. Risk: c.";
+        let m = new_meeting(input(said), "2026-12-20T10:00:00Z").unwrap();
+        assert_eq!((m.decisions, m.action_items.len(), m.risks), (vec!["a.".to_string()], 1, vec!["c.".to_string()]));
+        let typed = "decision: Ship it. ACTION: Mira writes the notes. À faire\u{a0}: call Ben. Risque : late icons… risk: none.";
+        let m = new_meeting(input(typed), "2026-12-20T10:00:00Z").unwrap();
+        assert_eq!((m.decisions.len(), m.action_items.len(), m.risks.len()), (1, 2, 2), "{:?}", m.action_items);
+    }
+
+    #[test]
+    fn a_paragraph_of_a_recording_gives_one_entry_for_each_label() {
+        let m = new_meeting(input("[00:05] You: Decision: a. Action: b. Risk: c."), "2026-12-20T10:00:00Z").unwrap();
+        assert_eq!((m.decisions.len(), m.action_items.len(), m.risks.len()), (1, 1, 1), "{:?} {:?} {:?}", m.decisions, m.action_items, m.risks);
     }
 
     #[test]

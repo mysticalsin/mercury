@@ -8,6 +8,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
+use crate::recording::{self, Tape};
 use crate::server::Running;
 use crate::shell::{Desk, Item, MAIN, Signal, shell, signal};
 use crate::{look, windows};
@@ -39,7 +40,7 @@ fn status(desk: &Desk) -> String {
     }
 }
 
-fn lines(desk: &Desk) -> Vec<Line> {
+fn lines(desk: &Desk, tape: &Tape) -> Vec<Line> {
     let mut lines = vec![Line::Text(status(desk))];
     for (heading, items) in [("Needs you", &desk.waiting), ("Working", &desk.working)] {
         if items.is_empty() {
@@ -52,6 +53,15 @@ fn lines(desk: &Desk) -> Vec<Line> {
         }
     }
     lines.extend([Line::Gap, action("open", "Open Mercury", None), action("ask", "Ask Mercury", None), action("talk", "Talk to Mercury", None), Line::Gap]);
+    if tape.on {
+        lines.push(Line::Text(if tape.paused { "Recording paused" } else { "Recording" }.into()));
+        lines.extend(tape.notes.iter().map(|note| Line::Text(note.clone())));
+        lines.push(action("record:stop", "Stop recording", None));
+        let (id, title) = if tape.paused { ("record:resume", "Resume recording") } else { ("record:pause", "Pause recording") };
+        lines.extend([action(id, title, None), Line::Gap]);
+    } else if tape.available {
+        lines.extend([action("record:toggle", "Record a meeting…", None), Line::Gap]);
+    }
     lines.push(if desk.paused { action("pause:off", "Resume notifications", None) } else { Line::Pause });
     lines.push(action("settings", "Settings", Some("CmdOrCtrl+,")));
     lines.extend([Line::Gap, action("quit", "Quit Mercury", Some("CmdOrCtrl+Q"))]);
@@ -65,9 +75,16 @@ fn plain(title: &str) -> String {
     format!("{}{more}", short.replace('&', "&&"))
 }
 
+/// Beside the icon: the running time of a recording, then how much waits.
+pub fn title(desk: &Desk, tape: &Tape) -> String {
+    let badge = if desk.badge == 0 { String::new() } else { desk.badge.to_string() };
+    let time = if tape.on { tape.time() } else { String::new() };
+    [time, badge].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
 fn menu(app: &AppHandle, desk: &Desk) -> tauri::Result<Menu<Wry>> {
     let mut menu = MenuBuilder::new(app);
-    for line in lines(desk) {
+    for line in lines(desk, &recording::tape(app)) {
         menu = match line {
             Line::Text(text) => menu.item(&MenuItemBuilder::new(plain(&text)).enabled(false).build(app)?),
             Line::Action { id, title, keys } => {
@@ -113,7 +130,7 @@ pub fn update(app: &AppHandle, desk: &Desk) -> tauri::Result<()> {
     }
     if let Some(tray) = app.tray_by_id(TRAY) {
         tray.set_menu(Some(menu(app, desk)?))?;
-        tray.set_title(Some(if desk.badge == 0 { String::new() } else { desk.badge.to_string() }))?;
+        tray.set_title(Some(title(desk, &recording::tape(app))))?;
     }
     if let Some(main) = app.get_webview_window(MAIN).filter(|_| cfg!(target_os = "macos")) {
         main.set_badge_count((desk.badge > 0).then_some(i64::from(desk.badge)))?;
@@ -168,6 +185,7 @@ fn chosen(app: &AppHandle, id: &str) {
         ("ask", _) => crate::report("quick ask", windows::toggle_ask(app, false)),
         // Forward, so that a refusal or a permission question is seen.
         ("talk", _) => tell(app, Signal::Talk),
+        ("record", what) => recording::act(app, what),
         ("settings", _) => tell(app, Signal::Go { route: "settings".into() }),
         ("item", id) => tell(app, Signal::Show { id: id.into() }),
         ("pause", until) => {
@@ -272,7 +290,7 @@ mod tests {
     }
 
     fn actions(desk: &Desk) -> Vec<String> {
-        lines(desk)
+        lines(desk, &Tape::default())
             .into_iter()
             .filter_map(|line| if let Line::Action { id, .. } = line { Some(id) } else { None })
             .collect()
@@ -298,10 +316,28 @@ mod tests {
             actions(&desk),
             ["item:w1", "item:r1", "item:r2", "item:r3", "item:r4", "item:r5", "item:r6", "open", "open", "ask", "talk", "settings", "quit"]
         );
-        assert!(lines(&desk).contains(&Line::Pause));
+        assert!(lines(&desk, &Tape::default()).contains(&Line::Pause));
         let paused = Desk { paused: true, ..desk };
-        assert!(!lines(&paused).contains(&Line::Pause));
+        assert!(!lines(&paused, &Tape::default()).contains(&Line::Pause));
         assert!(actions(&paused).contains(&"pause:off".into()));
+    }
+
+    #[test]
+    fn recording_is_one_press_away_and_shows_its_time() {
+        let desk = Desk { badge: 2, ..Desk::default() };
+        let records = |tape: &Tape| -> Vec<String> {
+            let ids = lines(&desk, tape).into_iter().filter_map(|l| if let Line::Action { id, .. } = l { Some(id) } else { None });
+            ids.filter(|id| id.starts_with("record:")).collect()
+        };
+        assert!(records(&Tape::default()).is_empty());
+        let idle = Tape { available: true, ..Tape::default() };
+        assert_eq!(records(&idle), ["record:toggle"]);
+        assert_eq!(title(&desk, &idle), "2");
+        let on = Tape { on: true, seconds: 65, notes: vec!["Only your microphone is being recorded".into()], ..idle };
+        assert_eq!(records(&on), ["record:stop", "record:pause"]);
+        assert!(lines(&desk, &on).contains(&Line::Text("Only your microphone is being recorded".into())));
+        assert_eq!(title(&desk, &on), "01:05 · 2");
+        assert_eq!(records(&Tape { paused: true, ..on }), ["record:stop", "record:resume"]);
     }
 
     #[test]

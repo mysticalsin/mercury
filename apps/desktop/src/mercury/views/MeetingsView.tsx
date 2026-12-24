@@ -24,6 +24,7 @@ import { files, recorder, useRecorder } from "../recorder";
 import { count, plain } from "../words";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 import { MeetingEdit } from "./MeetingEdit";
+import { Minutes } from "./Minutes";
 import { Recorder } from "./Recorder";
 
 const TEXT_FILE = /\.(txt|md|vtt|srt|docx)$/i;
@@ -513,6 +514,8 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
               </div>
             </div>
 
+            <Minutes key={active.id} meeting={active} say={say} onSaved={onRefresh} />
+
             <div className="item-row" style={{ flexDirection: "column", gap: 6, padding: "12px 14px" }}>
               <span style={{ fontSize: 12, fontWeight: 600, color: "var(--ink-secondary)" }}>
                 Summary
@@ -591,6 +594,17 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 </ul>
               </div>
             ) : null}
+
+            {active.templateSections?.map((section) => (
+              <div key={section.title} className="panel-card" style={{ padding: 12, gap: 8 }} role="group" aria-label={section.title}>
+                <span style={{ fontSize: 13, fontWeight: 600 }}>{section.title}</span>
+                <ul className="item-list">
+                  {section.lines.map((line, i) => (
+                    <li key={i} className="item-row" style={{ fontSize: 12.5 }}>{line}</li>
+                  ))}
+                </ul>
+              </div>
+            ))}
 
             {active.ontologyCandidates.length > 0 ? (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>

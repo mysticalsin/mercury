@@ -9,6 +9,7 @@ mod links;
 mod look;
 mod moving;
 mod notices;
+mod recording;
 mod server;
 mod shell;
 mod shortcuts;
@@ -122,6 +123,7 @@ pub fn run() {
             commands::displays,
             commands::hear_computer,
             commands::stop_hearing,
+            commands::record,
             commands::quit,
             commands::tap,
             commands::keep_open,
@@ -227,12 +229,18 @@ fn finish(app: &AppHandle, home: server::Home, running: server::Running) -> Resu
 fn watch(app: &AppHandle) {
     let mut displays = String::new();
     let mut slow = Instant::now();
+    let mut second = Instant::now();
     loop {
         let floating = OVERLAYS.iter().any(|label| app.get_webview_window(label).is_some());
         // Twenty times a second is as slow as a hover can be without feeling late.
         std::thread::sleep(Duration::from_millis(if floating { 50 } else { 500 }));
         if shell::on_main(app, windows::follow_pointer).is_err() {
             return;
+        }
+        // The running time of a recording moves once a second.
+        if second.elapsed() >= Duration::from_secs(1) {
+            second = Instant::now();
+            recording::tick(app);
         }
         if slow.elapsed() < Duration::from_secs(3) {
             continue;

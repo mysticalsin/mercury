@@ -5,6 +5,7 @@ mod events;
 pub(crate) mod guard;
 pub mod hover;
 pub(crate) mod meetings;
+pub(crate) mod minutes;
 pub mod identity;
 pub mod launch;
 pub mod models;

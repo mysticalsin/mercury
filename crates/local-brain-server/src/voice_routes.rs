@@ -59,6 +59,8 @@ where
         .route("/api/voice/meetings/{id}/details", post(describe))
         .route("/api/voice/meetings/{id}/gap", post(gap))
         .route("/api/voice/words", get(words).put(set_words))
+        .route("/api/voice/recorder", get(recorder))
+        .route("/api/voice/recorder/{action}", post(record))
         .route_layer(from_fn(only_from_the_app))
 }
 
@@ -218,6 +220,23 @@ async fn cancel_dictation(State(voice): Speech, Path(id): Path<String>) -> Answe
 
 async fn meetings(State(voice): Speech) -> Answer {
     blocking(move || Ok(json!({ "meetings": voice.meetings.list() }))).await
+}
+
+/// The recording Mercury makes itself, which no window has to stay open for.
+async fn recorder(State(voice): Speech) -> Answer {
+    blocking(move || Ok(voice.recorder.status())).await
+}
+
+async fn record(State(voice): Speech, Path(action): Path<String>, bytes: Body) -> Answer {
+    let options: Options = if action == "start" { body(bytes)? } else { Options::default() };
+    blocking(move || match action.as_str() {
+        "start" => voice.recorder.start(options),
+        "pause" => voice.recorder.pause(),
+        "resume" => voice.recorder.resume(),
+        "stop" => voice.recorder.stop(),
+        _ => Err(Error::Missing("There is nothing like that to do with a recording.".into())),
+    })
+    .await
 }
 
 async fn start_meeting(State(voice): Speech, bytes: Body) -> Answer {

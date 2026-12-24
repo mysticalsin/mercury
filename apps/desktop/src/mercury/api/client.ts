@@ -89,6 +89,45 @@ export interface MeetingActionItem {
   dueDay?: string | null;
 }
 
+/** One thing a model found, with where the transcript says it. */
+export interface MinutesPoint {
+  text: string;
+  at?: string | null;
+  quote: string;
+  owner?: string | null;
+  due?: string | null;
+}
+
+export interface MinutesSection {
+  title: string;
+  points: MinutesPoint[];
+}
+
+export type MinutesList = "summary" | "decisions" | "actions" | "questions" | "risks";
+
+export interface MinutesDraft {
+  model: string;
+  template: string;
+  minutes: Record<MinutesList, MinutesPoint[]> & { sections: MinutesSection[] };
+  /** Entries left out because the transcript does not say them. */
+  dropped: number;
+  problem: string;
+  cut: boolean;
+}
+
+export interface MinutesLook {
+  draft: MinutesDraft | null;
+  templates: string[];
+  template: string;
+  /** Empty when no model can be asked. */
+  model: string;
+  /** The words leave this computer for that model. */
+  leaves: boolean;
+  unavailable: string;
+  /** Being written now. */
+  busy: boolean;
+}
+
 export interface MeetingOntologyCandidate {
   typeId: string;
   title: string;
@@ -109,6 +148,10 @@ export interface MeetingRecord {
   actionItems: MeetingActionItem[];
   risks: string[];
   ontologyCandidates: MeetingOntologyCandidate[];
+  /** The model that wrote what is on the note. Null when Mercury's own rules or the person did. */
+  writtenBy?: string | null;
+  /** The sections of its template, as they stand on the note. */
+  templateSections?: { title: string; lines: string[] }[];
   transcript: string;
   pushedTo?: string | null;
   created: string;
@@ -799,6 +842,12 @@ export const client = {
       method: "PATCH",
       body: JSON.stringify(edit),
     }),
+  minutes: (id: string) => apiReq<MinutesLook>(`/api/meetings/${encodeURIComponent(id)}/minutes`),
+  writeMinutes: (id: string, template: string) =>
+    apiReq<{ draft: MinutesDraft }>(`/api/meetings/${encodeURIComponent(id)}/minutes`, { method: "POST", body: JSON.stringify({ template }) }),
+  skipMinutes: (id: string) => apiReq<{ ok: boolean }>(`/api/meetings/${encodeURIComponent(id)}/minutes`, { method: "DELETE" }),
+  acceptMinutes: (id: string, sheet: Record<MinutesList, MinutesPoint[]> & { sections: MinutesSection[]; toTasks: boolean; version?: string }) =>
+    apiReq<{ ok: boolean; tasks: number }>(`/api/meetings/${encodeURIComponent(id)}/minutes/accept`, { method: "POST", body: JSON.stringify(sheet) }),
   /** The note the program made of a recording. Null when nothing was said. */
   noteOfRecording: (id: string) =>
     apiReq<{ ok: boolean; meeting: MeetingRecord | null }>(`/api/meetings/from-recording/${encodeURIComponent(id)}`, { method: "POST" }),

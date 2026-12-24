@@ -29,6 +29,7 @@ pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/meetings/from-recording/{id}", post(from_recording))
         .route("/api/meetings/words", post(words).layer(DefaultBodyLimit::max(DOCUMENT)))
+        .merge(super::minutes::router())
 }
 
 /// The note of a recording, made now if the program has not made it yet. Null when nothing was said.
@@ -36,6 +37,7 @@ async fn from_recording(State(app): State<AppState>, Path(id): Path<String>) -> 
     let (meeting, new) = make(&app, id, true).await?;
     if let Some(meeting) = meeting.as_ref().filter(|_| new) {
         app.announce("meeting.created", &meeting.id);
+        write_up(app.clone(), meeting.id.clone());
     }
     Ok(Json(json!({ "ok": true, "meeting": meeting })))
 }
@@ -126,6 +128,7 @@ fn write(vault: &WorkspaceVault, state: &voice::State, lines: &[Line]) -> Result
         model: state.model.clone(),
         consent_at: state.consent_at.map(|millis| at(millis).to_rfc3339_opts(SecondsFormat::Secs, true)),
         speakers: speakers.iter().enumerate().map(|(n, name)| (format!("s{}", n + 1), name.to_string())).collect(),
+        draft: None,
     };
     let times = said.iter().filter_map(|s| {
         let (start, end) = (s.start?, s.end?);
@@ -175,6 +178,11 @@ pub(crate) fn connect(app: &AppState) {
         // The folder is made with the first recording.
         recordings.ancestors().find(|folder| folder.is_dir()).and_then(crew_core::storage::free_space)
     }));
+    let vault = app.vault.clone();
+    app.voice.recorder.allowed_is(Arc::new(move || {
+        let root = vault.read().expect("vault lock").root().to_path_buf();
+        Policy::current(Some(&root)).dictation().map_err(|refused| refused.to_string())
+    }));
 }
 
 /// Makes the note of every recording that ends, and at the start of those that have none.
@@ -193,11 +201,24 @@ pub(crate) async fn watch(app: AppState, mut ended: Receiver<Event>) {
 
 async fn finish(app: &AppState, id: String) {
     match make(app, id, false).await {
-        Ok((Some(meeting), true)) => app.announce("meeting.created", &meeting.id),
+        Ok((Some(meeting), true)) => {
+            app.announce("meeting.created", &meeting.id);
+            write_up(app.clone(), meeting.id);
+        }
         Ok(_) => {}
         // It stays under Unfinished recordings, where the person is told why.
         Err(why) => tracing::info!("a meeting note was not made: {why:?}"),
     }
+}
+
+/// Right after a meeting a model on this computer writes the minutes, for the person to look over.
+/// Words go to another computer only on their press.
+fn write_up(app: AppState, id: String) {
+    tokio::spawn(async move {
+        if let Err(why) = super::minutes::run(&app, &id, None, false).await {
+            tracing::info!("no minutes were written: {why:?}");
+        }
+    });
 }
 
 async fn sweep(app: &AppState) {
