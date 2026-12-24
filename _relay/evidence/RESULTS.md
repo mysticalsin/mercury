@@ -71,3 +71,23 @@ No way to lose the text of a note was found.
 
 `tools/scripted_model.py` is the scripted model: it pretends to be LM Studio and answers what a message asks for, so
 agents can be tried without a real model. `tools/client.py` makes the same calls as the page.
+
+## Two people on one server, on this Mac (24 December, 01:25 to 01:58 Toronto)
+
+A real server (`local-brain server`, builds `e52ecb2`, `689295d` and `8b9b660`) with two made-up people in two separate browsers,
+and a pretend model beside the server that repeats what it is asked. Everything was done in the windows, as the two people.
+
+| Tried | Seen |
+|---|---|
+| The first person opens the one-time link, sets a password and makes a workspace | works, setup in seven steps |
+| Inviting a second person with a one-time link | they join, are a member, get their own setup |
+| The company's own model beside the server, named with `--inside` | saved after the password was asked, used by all |
+| A shared room | appears in the other window without a reload; a private agent does not |
+| An answer in the shared room | grows in both windows (before `8b9b660` only in the window of the person who asked) |
+| "Stop all agents" while a colleague's run is under way | the run ends, its words stay, the reason is given; new questions are refused until it is lifted |
+| A limit of 3 runs a day for each person | the fourth is refused with "You have started all of your runs for today on this server." |
+| One fact for the workspace, one only for its writer | both find the first; the second is in no search and in nothing the other window receives |
+| A schedule for 01:55, all windows closed, the server restarted at 01:51 | ran at 01:55:00 |
+| Switching the second person off while their window is open | the window goes to the sign-in page, the old session gets 401 |
+
+Not tried: two computers, a full day, a real cloud model, a restore by the guide.
