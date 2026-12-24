@@ -47,6 +47,7 @@ import { locate, markNext, takeMark } from "../../mark";
 import { linked, matches, type InText } from "../smart";
 import { preview as previewText } from "../words";
 import { EnterprisePushModal } from "./EnterprisePushModal";
+import { hasDepartmentServer } from "../department";
 
 interface NotesStudioProps {
   overview: VaultOverview;
@@ -1016,7 +1017,7 @@ export function NotesStudio({
                   >
                     <Save size={13} /> {saving ? "Saving…" : "Save"}
                   </button>
-              {sealed ? null : (
+              {sealed || !hasDepartmentServer(enterprise) ? null : (
                   <button
                     type="button"
                     className="btn ghost sm"

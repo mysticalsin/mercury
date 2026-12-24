@@ -28,6 +28,7 @@ import { SourceChip } from "../components/SourceChip";
 import { markNext } from "../../mark";
 import { useKept } from "../kept";
 import type { Place } from "../places";
+import { canConnectCompany, connectCompany, hasDepartmentServer } from "../department";
 import { count, plain } from "../words";
 
 interface MindHomeViewProps {
@@ -759,19 +760,27 @@ export function MindHomeView({
             <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 600 }}>
               <Shield size={14} /> Privacy
             </span>
-            <span className={`chip ${enterprise?.connected ? "pousse" : ""}`}>
-              {enterprise?.connected ? count(enterprise.targets.length, "department") : "Not connected"}
-            </span>
+            {hasDepartmentServer(enterprise) ? (
+              <span className={`chip ${enterprise?.connected ? "pousse" : ""}`}>
+                {enterprise?.connected ? count(enterprise.targets.length, "department") : "Not connected"}
+              </span>
+            ) : null}
           </div>
           <p style={{ margin: 0, fontSize: 12, color: "var(--ink-muted)", lineHeight: 1.45 }}>
             Your notes, meetings and tasks are saved on this computer.
-            {privacy.modelMode === "on_device_only" ? "" : " A cloud model you choose receives the parts it needs to answer."}{" "}
-            No note or meeting goes to a department until you check it and confirm.
+            {privacy.modelMode === "on_device_only" ? "" : " A cloud model you choose receives the parts it needs to answer."}
+            {hasDepartmentServer(enterprise) ? " No note or meeting goes to a department until you check it and confirm." : ""}
           </p>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            <button type="button" className="btn sm pousse" onClick={() => onNavigate("gateway")}>
-              <Building2 size={12} /> Enterprise Brain
-            </button>
+            {hasDepartmentServer(enterprise) ? (
+              <button type="button" className="btn sm pousse" onClick={() => onNavigate("gateway")}>
+                <Building2 size={12} /> Enterprise Brain
+              </button>
+            ) : canConnectCompany() ? (
+              <button type="button" className="btn sm pousse" onClick={connectCompany}>
+                <Building2 size={12} /> Connect to a company
+              </button>
+            ) : null}
             <button type="button" className="btn sm" onClick={() => onNavigate("connections")}>
               Connections
             </button>

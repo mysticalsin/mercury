@@ -76,8 +76,13 @@ fn plain(title: &str) -> String {
 }
 
 /// Beside the icon: the running time of a recording, then how much waits.
-pub fn title(desk: &Desk, tape: &Tape) -> String {
-    let badge = if desk.badge == 0 { String::new() } else { desk.badge.to_string() };
+/// What waits for the person, here and on the servers this Mac is connected to.
+pub fn badge(app: &AppHandle, desk: &Desk) -> u32 {
+    desk.badge.saturating_add(crate::company::waiting(app))
+}
+
+pub fn title(badge: u32, tape: &Tape) -> String {
+    let badge = if badge == 0 { String::new() } else { badge.to_string() };
     let time = if tape.on { tape.time() } else { String::new() };
     [time, badge].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
 }
@@ -128,12 +133,13 @@ pub fn update(app: &AppHandle, desk: &Desk) -> tauri::Result<()> {
     if let Some(item) = app.try_state::<NotchItem>() {
         item.0.set_checked(desk.notch_shown)?;
     }
+    let badge = badge(app, desk);
     if let Some(tray) = app.tray_by_id(TRAY) {
         tray.set_menu(Some(menu(app, desk)?))?;
-        tray.set_title(Some(title(desk, &recording::tape(app))))?;
+        tray.set_title(Some(title(badge, &recording::tape(app))))?;
     }
     if let Some(main) = app.get_webview_window(MAIN).filter(|_| cfg!(target_os = "macos")) {
-        main.set_badge_count((desk.badge > 0).then_some(i64::from(desk.badge)))?;
+        main.set_badge_count((badge > 0).then_some(i64::from(badge)))?;
     }
     Ok(())
 }
@@ -333,11 +339,11 @@ mod tests {
         assert!(records(&Tape::default()).is_empty());
         let idle = Tape { available: true, ..Tape::default() };
         assert_eq!(records(&idle), ["record:toggle"]);
-        assert_eq!(title(&desk, &idle), "2");
+        assert_eq!(title(desk.badge, &idle), "2");
         let on = Tape { on: true, seconds: 65, notes: vec!["Only your microphone is being recorded".into()], ..idle };
         assert_eq!(records(&on), ["record:stop", "record:pause"]);
         assert!(lines(&desk, &on).contains(&Line::Text("Only your microphone is being recorded".into())));
-        assert_eq!(title(&desk, &on), "01:05 · 2");
+        assert_eq!(title(desk.badge, &on), "01:05 · 2");
         assert_eq!(records(&Tape { paused: true, ..on }), ["record:stop", "record:resume"]);
     }
 

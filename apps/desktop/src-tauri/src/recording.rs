@@ -190,7 +190,7 @@ fn show(app: &AppHandle, before: &Tape, now: &Tape) -> tauri::Result<()> {
         }
     }
     if let Some(tray) = app.tray_by_id(tray::TRAY) {
-        tray.set_title(Some(tray::title(&desk, now)))?;
+        tray.set_title(Some(tray::title(tray::badge(app, &desk), now)))?;
     }
     Ok(())
 }

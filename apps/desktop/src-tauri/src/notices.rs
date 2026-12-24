@@ -7,7 +7,10 @@ use crate::tray::tell;
 
 fn opened(app: &AppHandle, id: String) {
     let handle = app.clone();
-    let _ = app.run_on_main_thread(move || tell(&handle, Signal::Show { id }));
+    let _ = app.run_on_main_thread(move || match crate::company::window_of(&id) {
+        Some(window) => crate::company::show(&handle, window),
+        None => tell(&handle, Signal::Show { id }),
+    });
 }
 
 #[cfg(not(target_os = "linux"))]

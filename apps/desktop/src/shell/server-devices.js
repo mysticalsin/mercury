@@ -31,7 +31,7 @@ export function serverDevices(){
   return block('Signed in on',rows+(error?`<p role="alert" class="danger">${h(error)}</p>`:''),
     onServer().name,button(loading?'Checking…':error?'Retry':'Refresh','check-devices','','quiet',loading?'disabled':''))+
     block('This account',
-      setting('Another device','Get a code that signs in a phone or another computer as you.',open('Get a code','device-code'))+
+      setting('Another device','Get a code that signs in a phone or another computer as you, or connects Mercury on a Mac.',open('Get a code','device-code'))+
       setting('Password','A new password signs out every other device and ends links and codes made for you.',open('Change password','new-password')))
 }
 on('check-devices',()=>load())
@@ -59,7 +59,7 @@ on('new-password',()=>{
 })
 on('device-code',async()=>{
   const {code,until:end}=await api('door/device-code',{})
-  dialog('Sign in another device',`<p class="dialog-hint">On the other device, open ${h(location.origin)}/sign-in, choose to use a code and type this one. It works once, until ${h(until(end))}.</p>
+  dialog('Sign in another device',`<p class="dialog-hint">On the other device, open ${h(location.origin)}/sign-in, choose to use a code and type this one. In Mercury on a Mac, choose Connect to a company in the list of workspaces instead, with the address ${h(location.origin)} and this code. It works once, until ${h(until(end))}.</p>
     <label class="field">Code<input readonly value="${h(code)}" data-code></label>
     <div class="form-end">${button('Close','dismiss','','quiet')}${button('Copy','copy-code','','primary')}</div>`,{form:false,width:460})
 })

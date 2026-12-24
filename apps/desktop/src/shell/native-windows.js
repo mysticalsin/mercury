@@ -47,6 +47,8 @@ function tell() {
   return sending=send(next)
 }
 async function send(next) {
+  // A company's window has only this number to say.
+  await mac.badge(next.badge)
   const taken=await mac.sync(next)
   if(taken===mac.unavailable||taken.join()===(s.taken||[]).join())return
   // Settings marks these until macOS accepts them.

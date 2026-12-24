@@ -30,6 +30,9 @@ const COMMANDS: &[&str] = &[
     "keep_open",
     "reopen",
     "try_server",
+    "company_window",
+    "company_forget",
+    "badge",
 ];
 
 fn main() {

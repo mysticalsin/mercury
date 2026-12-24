@@ -1,3 +1,4 @@
+use std::fs;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
@@ -178,9 +179,25 @@ async fn signing_in_keeps_the_token_sealed() {
     assert!(query_enterprise_memory(&root, "mast").await.is_err());
 
     mercury.post("/api/enterprise/disconnect", Value::Null).await;
-    assert!(!config_path(&root).exists());
+    // The address stays, so that the person can sign in again. The token and who it was are gone.
+    let status = load_enterprise_status(&root);
+    assert_eq!((status.server_url.as_deref(), status.connected, status.email, status.problem), (Some(url.as_str()), false, None, None));
+    let kept = fs::read_to_string(config_path(&root)).unwrap();
+    assert!(!kept.contains("keychain:") && !kept.contains("kim@example.org"), "{kept}");
+    assert!(query_enterprise_memory(&root, "mast").await.is_err());
     let page = mercury.post("/api/enterprise/browser-connect/start", json!({ "serverUrl": "https://brain.example/bridge", "openBrowser": false })).await;
     assert_eq!((page["pairingUrl"].as_str(), page["launchedBrowser"].as_bool()), (Some("https://brain.example/settings"), Some(false)));
+}
+
+#[tokio::test]
+async fn the_address_the_organisation_names_counts_before_any_sign_in() {
+    let mercury = Mercury::open().await;
+    let root = mercury.vault().root().to_path_buf();
+    let named = "https://brain.example/bridge";
+    let policy = guard::policy::Policy { enterprise_server: Some(named.into()), ..Default::default() };
+    guard::policy::set_for_test(&root, policy);
+    let status = mercury.ask(Method::GET, "/api/enterprise/status", Value::Null).await.1;
+    assert_eq!((status["serverUrl"].as_str(), status["connected"].as_bool()), (Some(named), Some(false)), "{status}");
 }
 
 #[tokio::test]

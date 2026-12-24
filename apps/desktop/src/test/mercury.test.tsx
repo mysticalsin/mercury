@@ -603,7 +603,9 @@ describe("Mercury section", () => {
     localStorage.clear();
     keep("meeting.form", "");
     vi.spyOn(window, "open").mockImplementation(() => null);
+    // The department server's screens show only where an address is set.
     let enterpriseState: Record<string, unknown> = {
+      serverUrl: "https://old.corp.example/bridge",
       connected: false,
       targets: [],
       recentPushes: [],
@@ -1074,9 +1076,9 @@ describe("Mercury section", () => {
     expect(await screen.findByTestId("lb-local-firewall-sandbox")).toBeInTheDocument();
     expect(await screen.findByText(/Blocked secrets: anthropic_key/i)).toBeInTheDocument();
 
-    // No address is built in: the person types their company's.
+    // The address already set here; the person can type another.
     const address = screen.getByPlaceholderText("https://your-company-server/bridge");
-    expect(address).toHaveValue("");
+    expect(address).toHaveValue("https://old.corp.example/bridge");
     fireEvent.change(address, { target: { value: "https://brain.corp.example/bridge" } });
     fireEvent.change(screen.getByLabelText("Access token"), {
       target: { value: `sec_pat_demo.${"a".repeat(48)}` },

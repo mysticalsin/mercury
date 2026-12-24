@@ -25,7 +25,11 @@ export type Ability =
   | "glass"
   | "reopen"
   | "quit"
-  | "tryServer";
+  | "tryServer"
+  | "companies"
+  /** This is a company's window: the page is its server's, and the Mac sends it nothing. */
+  | "company"
+  | "badge";
 
 export type View = "main" | "dock" | "notch" | "ask" | "browser";
 export type Permission = "microphone" | "screenRecording" | "accessibility" | "fullDiskAccess" | "notifications";
@@ -170,7 +174,7 @@ async function call<T>(allowed: boolean, command: string, args?: Record<string, 
 
 /** Messages from the Mac app to this window. Returns a function that stops them. */
 export function onSignal(handle: (signal: Signal) => void): () => void {
-  if (!about) return () => {};
+  if (!about || can("company")) return () => {};
   const listening = listen<Signal>("mercury", (event) => handle(event.payload), {
     target: { kind: "WebviewWindow", label: about.label ?? view },
   });
@@ -248,6 +252,13 @@ export const tap = () => call<null>(floating && can("haptics"), "tap");
 export const keepOpen = (keep: boolean) => call<null>(view === "ask", "keep_open", { keep });
 /** Closes Mercury and opens it again. */
 export const reopen = () => call<null>(can("reopen"), "reopen");
+
+/** The number on the app icon, in a company's window. */
+export const badge = (count: number) => call<null>(can("badge"), "badge", { count });
+/** Opens the window of a company whose connection was just checked. */
+export const companyWindow = (id: string) => call<null>(can("companies"), "company_window", { id });
+/** Closes that window and removes what it stored. */
+export const companyForget = (id: string) => call<null>(can("companies"), "company_forget", { id });
 
 export interface TriedServer {
   address: string;

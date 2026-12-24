@@ -104,6 +104,21 @@ describe("in the Mac app", () => {
   });
 });
 
+describe("in a company's window", () => {
+  const theirs = { ...mac, abilities: ["company", "links", "notifications", "badge"], company: true };
+
+  it("says banners and the number on the icon, and asks the Mac for nothing else", async () => {
+    const native = await load(theirs);
+    native.onSignal(() => {})();
+    expect(await native.sync({} as never)).toBe("unavailable");
+    expect(await native.companyWindow("a1")).toBe("unavailable");
+    expect(await native.pickFolder()).toBe("unavailable");
+    await native.badge(3);
+    await native.notify({ id: "a", title: "b", body: "c" });
+    expect(calls).toEqual([["badge", { count: 3 }], ["notify", { id: "a", title: "b", body: "c" }]]);
+  });
+});
+
 describe("banners of the Mac app", () => {
   it("can be asked for the way a page asks for them", async () => {
     await load(mac);

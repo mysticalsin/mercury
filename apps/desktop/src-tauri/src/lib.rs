@@ -4,6 +4,7 @@
 pub mod assistant;
 mod browser;
 mod commands;
+mod company;
 mod instance;
 mod links;
 mod look;
@@ -41,7 +42,7 @@ fn abilities(label: &str, apart: bool) -> Vec<&'static str> {
     }
     let mut abilities = vec![
         "dock", "notch", "ask", "menuBar", "shortcuts", "openAtLogin", "links", "reveal", "pickFolder", "browser", "quit",
-        "tryServer",
+        "tryServer", "companies",
     ];
     if mac || cfg!(target_os = "linux") {
         abilities.push("notifications");
@@ -101,6 +102,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(commands::Listening::default())
         .manage(try_server::Trial::default())
+        .manage(company::Open::default())
         .invoke_handler(tauri::generate_handler![
             commands::sync,
             commands::surface,
@@ -132,6 +134,9 @@ pub fn run() {
             commands::keep_open,
             commands::reopen,
             commands::try_server,
+            commands::company_window,
+            commands::company_forget,
+            commands::badge,
         ])
         .setup(move |app| {
             if let Some(apart) = apart {
@@ -328,7 +333,7 @@ mod tests {
     fn the_workspace_reaches_its_commands_and_floating_windows_only_theirs() {
         let app = app();
         let (main, dock) = (window(&app, "main"), window(&app, "dock"));
-        for command in ["sync", "notify", "pick_folder", "browse", "confirm", "quit", "open_link"] {
+        for command in ["sync", "notify", "pick_folder", "browse", "confirm", "quit", "open_link", "company_window", "company_forget"] {
             assert_eq!(call(&main, OWN, command), Ok(()), "{command}");
         }
         for command in ["surface", "let_go", "show_main", "open_link", "reveal"] {
@@ -362,6 +367,30 @@ mod tests {
     }
 
     #[test]
+    fn a_companys_window_reaches_no_command_but_a_banner_a_link_and_the_number() {
+        const THEIRS: &str = "https://mercury.example.com/#agents";
+        let app = app();
+        app.add_capability(company::capability(&THEIRS.parse().unwrap(), "abc")).unwrap();
+        let theirs = window(&app, &company::label("abc"));
+        let plugins = ["plugin:event|listen", "plugin:event|emit", "plugin:window|close", "plugin:dialog|open", "plugin:opener|open_path", "plugin:autostart|enable", "plugin:global-shortcut|register", "plugin:webview|create_webview_window"];
+        let all = commands().into_iter().chain(plugins.map(String::from));
+        for command in all {
+            let granted = ["notify", "withdraw", "open_link", "badge"].contains(&command.as_str());
+            assert_eq!(call(&theirs, THEIRS, &command).is_ok(), granted, "{command}");
+            // Neither a page from elsewhere in that window, nor that address in another window.
+            for page in ["https://mercury.example.com:8443/", "https://mercury.example.com.example.org/", "http://mercury.example.com/", "https://example.org/", OWN] {
+                assert!(call(&theirs, page, &command).is_err(), "{command} from {page}");
+            }
+        }
+        for label in ["main", "dock", "company-other"] {
+            let other = window(&app, label);
+            for command in commands() {
+                assert!(call(&other, THEIRS, &command).is_err(), "{command} in {label}");
+            }
+        }
+    }
+
+    #[test]
     fn quitting_before_mercury_started_is_harmless() {
         let app = mock_builder().build(tauri::generate_context!(test = true)).unwrap();
         put_away(app.handle());
@@ -388,7 +417,8 @@ mod tests {
 
     #[test]
     fn every_command_is_granted_to_some_window() {
-        let granted = CAPABILITIES.join("");
+        // Each company's window gets a copy of its file when it opens.
+        let granted = CAPABILITIES.join("") + include_str!("../capabilities/company.json");
         for command in commands() {
             assert!(granted.contains(&format!("\"allow-{}\"", command.replace('_', "-"))), "{command}");
         }

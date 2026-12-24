@@ -13,8 +13,8 @@ use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
 use crate::instance::Apart;
-use crate::shell::{Desk, KeepAwake, MAIN, NOTCH, Shell, Signal, on_main, signal};
-use crate::{browser, links, look, notices, shortcuts, tray, try_server, windows};
+use crate::shell::{Desk, KeepAwake, MAIN, NOTCH, Shell, Signal, on_main, shell, signal};
+use crate::{browser, company, links, look, notices, shortcuts, tray, try_server, windows};
 
 type Reply<T = ()> = Result<T, String>;
 
@@ -88,13 +88,41 @@ pub fn test_card(app: AppHandle) {
 }
 
 #[tauri::command]
-pub async fn notify(id: String, title: String, body: String) -> Reply {
+pub async fn notify(app: AppHandle, window: WebviewWindow, id: String, title: String, body: String) -> Reply {
+    if company::quiet(window.label(), shell(&app).desk().paused) {
+        return Ok(());
+    }
+    // A company's banner says whose it is.
+    let (id, title) = match company::is(window.label()) {
+        true => company::banner(&app, window.label(), &id, &title),
+        false => (id, title),
+    };
     patiently(move || notices::show(&id, &title, &body)).await
 }
 
 #[tauri::command]
-pub async fn withdraw(id: String) -> Reply {
+pub async fn withdraw(window: WebviewWindow, id: String) -> Reply {
+    let id = if company::is(window.label()) { company::banner_id(window.label(), &id) } else { id };
     patiently(move || notices::withdraw(&id)).await
+}
+
+/// The number of things that wait in a company's window.
+#[tauri::command]
+pub async fn badge(app: AppHandle, window: WebviewWindow, count: u32) -> Reply {
+    on_main(&app, move |app| company::count(app, window.label(), count))?
+}
+
+/// Opens the window of a company whose connection was just checked.
+#[tauri::command]
+pub async fn company_window(app: AppHandle, id: String) -> Reply {
+    let opening = local_brain_server::company_link::take(&id).ok_or("Open it from the list of workspaces.")?;
+    patiently(move || company::open(&app, opening)).await
+}
+
+/// Closes a company's window and removes what it stored.
+#[tauri::command]
+pub async fn company_forget(app: AppHandle, id: String) -> Reply {
+    company::forget(&app, &id).await
 }
 
 #[tauri::command]

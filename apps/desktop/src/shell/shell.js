@@ -2,6 +2,7 @@ import {reading,discoveryStatus} from './discovery.js'
 import {codingReading,codingStatus} from './coding-chats.js'
 import './invitations.js'
 import './report.js'
+import {companyRows} from './company-connect.js'
 import {atPosition} from './roster.js'
 import {offered,onServer,runsTheCompany} from '../place.ts'
 import {settingEntries} from './settings-search.js'
@@ -125,11 +126,11 @@ on('new-workspace',()=>{
   })
 })
 on('switcher',async (_,el)=>{
-  const session=await api('session')
+  const session=await api('session'), companies=await companyRows()
   if (!el.isConnected) return
   s.session=session
-  menu(el,`<small>Workspaces</small>${session.workspaces.map(w=>row('Building2',w.name,'workspace',w.id,w.id===s.ws.id?icon('Check'):'' )).join('')}<hr>
-    ${row('Plus','New workspace','new-workspace')}${onServer()?row('Mail','Invitations','invites','',String(session.invitations.length)):row('Mail','Invite or join','hosting','','needs a server')}
+  menu(el,`<small>${companies?'This Mac':'Workspaces'}</small>${session.workspaces.map(w=>row('Building2',w.name,'workspace',w.id,w.id===s.ws.id?icon('Check'):'' )).join('')}<hr>
+    ${row('Plus','New workspace','new-workspace')}${onServer()?row('Mail','Invitations','invites','',String(session.invitations.length)):row('Mail','Invite or join','hosting','','needs a server')}${companies}
     ${row('Settings','Workspace settings','go','settings/workspace')}`,{width:256})
 })
 on('status',(_,el)=>{
