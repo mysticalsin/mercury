@@ -54,7 +54,7 @@ enum Task {
         #[command(flatten)]
         data: Data,
     },
-    /// End every session, or every session of one person
+    /// End every session. With an address: sign that person out everywhere and ask for a new password
     SignOutAll {
         email: Option<String>,
         #[command(flatten)]
@@ -126,7 +126,13 @@ fn answer(task: Task) -> Result<String> {
         }
         Task::SignOutAll { email, data } => {
             let ended = accounts(&data.data, false)?.end_sessions(email.as_deref(), now())?;
-            format!("Sessions ended: {ended}")
+            match email {
+                None => format!("Sessions ended: {ended}"),
+                Some(email) => {
+                    let email = email.trim().to_lowercase();
+                    format!("Sessions ended: {ended}\n{email} has to choose a new password: run admin link {email}.")
+                }
+            }
         }
     })
 }

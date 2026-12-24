@@ -45,6 +45,11 @@ pub const LINK_FOR: i64 = workspaces::INVITED_FOR;
 pub const UNUSED_FOR: i64 = 14 * DAY;
 /// And after this long in any case.
 pub const SESSION_FOR: i64 = 90 * DAY;
+/// How long a short code for connecting a Mac works, and how often it may be typed wrong.
+pub const DEVICE_CODE_FOR: i64 = 10 * 60_000;
+const DEVICE_TRIES: u32 = 5;
+/// The letters of such a code. 0, O, 1 and I are left out, so that nothing is misread.
+const LETTERS: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 /// Last use is written down at most this often.
 const NOTED_EVERY: i64 = 60_000;
 
@@ -65,6 +70,7 @@ const NO_LINK: &str = "This link has been used or has run out. Ask for a new one
 const SIGNED_OUT: &str = "Sign in to continue.";
 const SWITCHED_OFF: &str = "This person is switched off.";
 const UNKNOWN: &str = "No account with that email.";
+const NO_CODE: &str = "That code doesn’t work. Make a new one on a device that is signed in.";
 
 /// One lifetime of one account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -451,6 +457,50 @@ impl Accounts {
         })
     }
 
+    /// A short code, such as `K7QM-2HXP`, for somebody who is signed in to type on a Mac. It takes the
+    /// place of their earlier one and lasts no longer than the session that made it.
+    pub fn device_code(&self, token: &str, now: i64) -> Result<String> {
+        let session = self.session(token, now)?;
+        // 32 letters, so each random byte picks one of them evenly.
+        let code: String = random()?[..8].iter().map(|b| char::from(LETTERS[usize::from(b % 32)])).collect();
+        let (id, secret) = code.split_at(4);
+        let hash = hmac::sign(&key("device"), secret.as_bytes()).as_ref().to_vec();
+        self.store.write(|db| {
+            let sql = "DELETE FROM device_codes WHERE account=? OR ends<=?";
+            db.execute(sql, params![session.person.account, now])?;
+            let sql = "INSERT INTO device_codes VALUES(?,?,?,?,?,0)";
+            db.execute(sql, params![id, hash, session.person.account, session.id, now + DEVICE_CODE_FOR])?;
+            record(db, &session.person.address, "sign-in code", "Code made", now)
+        })?;
+        Ok(format!("{id}-{secret}"))
+    }
+
+    /// Signs a Mac in with such a code, once. The first half of a code finds it and the second half is
+    /// the secret: after five wrong ones the code is gone.
+    pub fn use_device_code(&self, code: &str, device: &str, now: i64) -> Result<Signed> {
+        let code: String = code.chars().filter(char::is_ascii_alphanumeric).take(9).collect();
+        let code = code.to_ascii_uppercase();
+        let (id, secret) = code.split_at_checked(4).unwrap_or_default();
+        // A wrong try has to stay written down, so refusing comes after the transaction.
+        let signed = self.store.write(|db| {
+            let sql = "SELECT d.hash,d.account FROM device_codes d JOIN sessions s ON s.id=d.session \
+                       WHERE d.id=? AND d.ends>?";
+            let found: Option<(Vec<u8>, String)> =
+                db.query_row(sql, params![id, now], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            let Some((hash, account_id)) = found else {
+                return Ok(None);
+            };
+            if !fits("device", secret, &hash) {
+                db.execute("UPDATE device_codes SET tries=tries+1 WHERE id=?", [id])?;
+                db.execute("DELETE FROM device_codes WHERE id=? AND tries>=?", params![id, DEVICE_TRIES])?;
+                return Ok(None);
+            }
+            db.execute("DELETE FROM device_codes WHERE id=?", [id])?;
+            open_session(db, &account_id, device, now).map(Some)
+        })?;
+        signed.ok_or_else(|| Error::new(404, NO_CODE))
+    }
+
     /// Who holds this token, while the session lasts. Ask again for anything that stays open.
     pub fn session(&self, token: &str, now: i64) -> Result<Session> {
         let (id, secret) = token.split_once('.').unwrap_or_default();
@@ -501,26 +551,34 @@ impl Accounts {
         })
     }
 
-    /// Ends every session of one person, or of everybody, and says how many there were.
+    /// Ends the sessions of one person, or of everybody, and says how many there were. For one person
+    /// this is "sign out everywhere", after a lost device: their unused links end too and their
+    /// password stops working, so they choose a new one with a new link.
     pub fn end_sessions(&self, address: Option<&str>, now: i64) -> Result<usize> {
         let address = address.map(typed);
         self.store.write(|db| {
-            if let Some(address) = &address {
-                require(account(db, address)?.is_some(), 404, UNKNOWN)?;
-            }
+            let of_one = match &address {
+                Some(address) => Some(account(db, address)?.ok_or_else(|| Error::new(404, UNKNOWN))?.0),
+                None => None,
+            };
             // Those that had run out already are not ended by this, nor counted.
             forget_ended(db, now)?;
-            let sql = "SELECT DISTINCT a.address FROM sessions s JOIN accounts a ON a.instance=s.account \
-                       WHERE ?1 IS NULL OR a.address=?1";
+            let sql = "SELECT DISTINCT a.address FROM accounts a LEFT JOIN sessions s ON s.account=a.instance \
+                       WHERE CASE WHEN ?1 IS NULL THEN s.id IS NOT NULL ELSE a.instance=?1 END";
             let people = db
                 .prepare(sql)?
-                .query_map([&address], |r| r.get::<_, String>(0))?
+                .query_map([&of_one], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let mut ended = 0;
             for who in people {
                 let sql = "DELETE FROM sessions WHERE account=(SELECT instance FROM accounts WHERE address=?)";
                 ended += db.execute(sql, [&who])?;
                 record(db, &who, "sign-out", "Signed out everywhere", now)?;
+            }
+            if let Some(account_id) = &of_one {
+                db.execute("DELETE FROM join_codes WHERE account=?", [account_id])?;
+                let sql = "UPDATE credentials SET method='',rounds=0,salt=NULL,hash=NULL WHERE account=?";
+                db.execute(sql, [account_id])?;
             }
             Ok(ended)
         })

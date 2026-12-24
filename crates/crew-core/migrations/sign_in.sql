@@ -25,6 +25,15 @@ CREATE TABLE join_codes (
     account TEXT NOT NULL,
     ends INTEGER NOT NULL
 );
+-- Short codes for connecting a Mac, each tied to the session that made it.
+CREATE TABLE device_codes (
+    id TEXT PRIMARY KEY,
+    hash BLOB NOT NULL,
+    account TEXT NOT NULL,
+    session TEXT NOT NULL,
+    ends INTEGER NOT NULL,
+    tries INTEGER NOT NULL
+);
 CREATE TABLE server_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 -- Failed tries, by a hash of the typed address, of where the request came from, or of both.
 CREATE TABLE sign_in_waits (
@@ -40,5 +49,6 @@ BEGIN
     DELETE FROM credentials WHERE account=OLD.instance;
     DELETE FROM sessions WHERE account=OLD.instance;
     DELETE FROM join_codes WHERE account=OLD.instance;
+    DELETE FROM device_codes WHERE account=OLD.instance;
     DELETE FROM server_settings WHERE key='owner' AND value=OLD.instance;
 END;

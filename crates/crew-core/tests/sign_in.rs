@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crew_core::account_removal::{self, Confirmation};
-use crew_core::sign_in::{Accounts, Joining, LINK_FOR, OWNER_LINK_FOR, ROUNDS, SESSION_FOR, Signed, UNUSED_FOR, link_address};
+use crew_core::sign_in::{
+    Accounts, DEVICE_CODE_FOR, Joining, LINK_FOR, OWNER_LINK_FOR, ROUNDS, SESSION_FOR, Signed, UNUSED_FOR, link_address,
+};
 use crew_core::{Config, Result, Store};
 
 const OWNER: &str = "owner@example.invalid";
@@ -249,6 +251,75 @@ fn a_person_sees_their_devices_and_can_end_them() {
 }
 
 #[test]
+fn a_code_from_a_signed_in_device_connects_a_mac_once_and_for_ten_minutes() {
+    let server = Server::new();
+    let phone = server.join(PAT, NOW).token;
+    refused(401, server.accounts.device_code("x.y", NOW));
+    let late = server.accounts.device_code(&phone, NOW).unwrap();
+    refused(404, server.accounts.use_device_code(&late, "Mac", NOW + DEVICE_CODE_FOR));
+    let replaced = server.accounts.device_code(&phone, NOW).unwrap();
+    let code = server.accounts.device_code(&phone, NOW).unwrap();
+    assert_eq!(code.len(), 9, "{code}");
+    refused(404, server.accounts.use_device_code(&replaced, "Mac", NOW));
+    // Typed the way people type: small letters, spaces instead of the line.
+    let typed = format!(" {} ", code.to_lowercase().replace('-', " "));
+    let mac = server.accounts.use_device_code(&typed, "Mac", NOW + DEVICE_CODE_FOR - 1).unwrap();
+    assert_eq!(mac.person.address, PAT);
+    assert!(server.accounts.session(&mac.token, NOW + DEVICE_CODE_FOR).is_ok());
+    refused(404, server.accounts.use_device_code(&code, "Mac", NOW));
+    for nonsense in ["", "ABCD", "ééééé", "ABCD-EFGH-JKLM"] {
+        refused(404, server.accounts.use_device_code(nonsense, "Mac", NOW));
+    }
+}
+
+#[test]
+fn a_code_for_a_mac_is_gone_after_five_wrong_tries() {
+    let server = Server::new();
+    let phone = server.join(PAT, NOW).token;
+    let wrong = |code: &str| {
+        let last = if code.ends_with('2') { "3" } else { "2" };
+        format!("{}{last}", &code[..code.len() - 1])
+    };
+    let code = server.accounts.device_code(&phone, NOW).unwrap();
+    for _ in 0..4 {
+        refused(404, server.accounts.use_device_code(&wrong(&code), "Mac", NOW));
+    }
+    assert!(server.accounts.use_device_code(&code, "Mac", NOW).is_ok());
+    let code = server.accounts.device_code(&phone, NOW).unwrap();
+    for _ in 0..5 {
+        refused(404, server.accounts.use_device_code(&wrong(&code), "Mac", NOW));
+    }
+    refused(404, server.accounts.use_device_code(&code, "Mac", NOW));
+}
+
+#[test]
+fn a_code_for_a_mac_ends_with_the_session_that_made_it() {
+    let server = Server::new();
+    let phone = server.join(PAT, NOW);
+    let code = server.accounts.device_code(&phone.token, NOW).unwrap();
+    let session = server.accounts.session(&phone.token, NOW).unwrap();
+    server.accounts.end_session(&phone.person, &session.id, NOW).unwrap();
+    refused(404, server.accounts.use_device_code(&code, "Mac", NOW));
+}
+
+#[test]
+fn signing_out_everywhere_ends_links_and_asks_for_a_new_password() {
+    let server = Server::new();
+    let token = server.join(PAT, NOW).token;
+    server.join(OWNER, NOW);
+    let code = server.accounts.link_code(PAT, NOW).unwrap();
+    assert_eq!(server.accounts.end_sessions(Some(PAT), NOW).unwrap(), 1);
+    refused(401, server.accounts.session(&token, NOW));
+    refused(404, server.use_code(&code, PASSWORD, NOW));
+    assert_eq!(refused(401, server.sign_in(PAT, PASSWORD, NOW)), WRONG);
+    // Ending everybody's sessions takes nobody's password away.
+    server.accounts.end_sessions(None, NOW).unwrap();
+    assert!(server.sign_in(OWNER, PASSWORD, NOW).is_ok());
+    let code = server.accounts.link_code(PAT, NOW).unwrap();
+    assert!(server.use_code(&code, "a brand new password", NOW).is_ok());
+}
+
+#[test]
 fn a_person_who_is_switched_off_gets_in_nowhere() {
     let server = Server::new();
     let owner = server.owner();
@@ -401,6 +472,7 @@ fn nothing_secret_can_be_read_in_the_database() {
     let code = server.accounts.link_code(PAT, NOW).unwrap();
     let unused = server.accounts.link_code(OWNER, NOW).unwrap();
     let token = server.use_code(&code, PASSWORD, NOW).unwrap().token;
+    let short = server.accounts.device_code(&token, NOW).unwrap();
     // Somebody typed a password where the address goes.
     refused(401, server.sign_in("hunter2hunter2hunter2", "", NOW));
     let mut stored = fs::read(server.path()).unwrap();
@@ -408,7 +480,7 @@ fn nothing_secret_can_be_read_in_the_database() {
     let holds = |secret: &str| stored.windows(secret.len()).any(|at| at == secret.as_bytes());
     assert!(holds(PAT), "the check reads the right file");
     let secret = |whole: &str| whole.split_once('.').unwrap().1.to_string();
-    for hidden in [PASSWORD.to_string(), secret(&code), secret(&unused), secret(&token), "hunter2hunter2".into()] {
+    for hidden in [PASSWORD.to_string(), secret(&code), secret(&unused), secret(&token), "hunter2hunter2".into(), short.replace('-', ""), short] {
         assert!(!holds(&hidden), "{hidden}");
     }
 }
@@ -438,7 +510,7 @@ fn a_database_from_before_accounts_opens_with_everything_in_it() {
                  INSERT INTO workspaces(id,name,created) VALUES('w','Studio',1); \
                  INSERT INTO members(workspace,address,role) VALUES('w','pat@example.invalid','owner'); \
                  INSERT INTO entries VALUES('n','w','note','pat@example.invalid','private','{\"title\":\"Kept\"}',1,1,1); \
-                 DROP TRIGGER sign_in_forgets; DROP TABLE credentials; DROP TABLE sessions; DROP TABLE join_codes; \
+                 DROP TRIGGER sign_in_forgets; DROP TABLE credentials; DROP TABLE sessions; DROP TABLE join_codes; DROP TABLE device_codes; \
                  DROP TABLE server_settings; DROP TABLE sign_in_waits; DELETE FROM module_migrations WHERE name='sign_in';",
             )?;
             Ok(())
@@ -472,8 +544,9 @@ fn an_account_that_was_removed_and_made_again_inherits_nothing() {
     };
     let old = server.join(PAT, NOW);
     let unused = server.accounts.link_code(PAT, NOW).unwrap();
+    server.accounts.device_code(&old.token, NOW).unwrap();
     remove(PAT);
-    for table in ["credentials", "sessions", "join_codes"] {
+    for table in ["credentials", "sessions", "join_codes", "device_codes"] {
         let sql = format!("SELECT COUNT(*) FROM {table} WHERE account='{}'", old.person.account);
         assert_eq!(server.number(&sql), 0, "{table}");
     }

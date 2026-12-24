@@ -81,4 +81,9 @@ fn whoever_runs_the_server_makes_the_owner_and_looks_after_people() {
 
     assert_eq!(admin(data, &["enable", "pat@example.invalid"]), (true, "pat@example.invalid can sign in again.".into()));
     assert!(admin(data, &["people"]).1.ends_with("pat\tsigned in on 0"));
+
+    // Sign out everywhere for one person also takes the password, and says how to give a new one.
+    let (ok, said) = admin(data, &["sign-out-all", "pat@example.invalid"]);
+    assert!(ok && said.contains("admin link pat@example.invalid"), "{said}");
+    assert!(admin(data, &["people"]).1.ends_with("pat\tno password yet"));
 }
