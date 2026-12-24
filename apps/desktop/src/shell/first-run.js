@@ -41,6 +41,7 @@ function forget(){
 function saved(){
   try{return JSON.parse(localStorage.getItem(saveKey()))||{}}catch{return {}}
 }
+const savedApps=()=>s.ws.member.apps?.length?s.ws.member.apps:all('welcome')[0]?.apps||[]
 function begin(repeat=false){
   const initial=lead(), past=repeat?{}:saved()
   // Someone who joins a workspace is not asked about its website, and sees what was learned if anything was.
@@ -55,7 +56,8 @@ function begin(repeat=false){
     readWith:typeof past.readWith==='string'?past.readWith:null,
     reread:past.reread===true,
     missing:[],
-    apps:listed(past.apps,s.catalog.apps),templates:listed(past.templates,s.catalog.agents),
+    // A repeat starts with the apps chosen before. Setup from before they were kept left them on its card.
+    apps:listed(repeat?savedApps():past.apps,s.catalog.apps),templates:listed(past.templates,s.catalog.agents),
     work:listed(past.work,s.catalog.agents.map(a=>({name:a.group}))),
     // Null until the person edits it, so the suggestion follows their choices.
     task:typeof past.task==='string'?past.task:null,
@@ -308,6 +310,7 @@ function bind(box,key){
         read.checked?'Your agents can use each page after review.':'Only the link will be saved.')
     }
     url.oninput=()=>{if(read)read.checked=false;check()}
+    url.onchange=check
     if(read)read.onchange=check
     check()
   }
@@ -549,6 +552,10 @@ async function apply(choice){
     await action('agent.change',{id:mercury.id,version:choice.leadVersion,changes:{model:choice.model}})
   }
   if(moved())return
+  const apps=[...choice.apps], before=s.ws.member.apps||[]
+  if(apps.length!==before.length||apps.some(name=>!before.includes(name))){
+    await action('settings',{group:'member',values:{apps},previous:{}})
+  }
   if(choice.website&&choice.website!==choice.previousSite){
     await action('settings',{group:'workspace',values:{website:choice.website},previous:{website:choice.previousSite}})
     choice.previousSite=choice.website

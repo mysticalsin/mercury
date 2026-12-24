@@ -86,6 +86,21 @@ document.addEventListener('input',event=>{
   const el=event.target
   if(el.matches('[type=range][data-preference]'))el.nextElementSibling.textContent=el.value+'%'
 })
+// The same picture, small enough to keep. A PNG stays a PNG, for its transparency, when that fits.
+function smaller(image,type){
+  const canvas=document.createElement('canvas')
+  for(const format of type==='image/png'?['image/png','image/jpeg']:['image/jpeg']){
+    for(const side of [512,256]){
+      const scale=Math.min(1,side/Math.max(image.naturalWidth,image.naturalHeight))
+      canvas.width=Math.max(1,Math.round(image.naturalWidth*scale))
+      canvas.height=Math.max(1,Math.round(image.naturalHeight*scale))
+      canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height)
+      const data=canvas.toDataURL(format,.85)
+      if(data.length<=286000)return data
+    }
+  }
+  throw new ApiError('This picture couldn’t be made small enough. Choose another one.',422)
+}
 export function imageInput(key,group='personal'){
   const wid=s.ws.id,expected={[key]:s.ws[group][key]}
   const input=document.createElement('input')
@@ -94,8 +109,8 @@ export function imageInput(key,group='personal'){
   input.onchange=guard(async()=>{
     const f=input.files[0]
     if(!f)return
-    if(f.size>215000 || !input.accept.split(',').includes(f.type))
-      throw new ApiError('Use a PNG, JPEG or WebP file up to 215 KB.',422)
+    if(!input.accept.split(',').includes(f.type))throw new ApiError('Choose a PNG, JPEG or WebP picture.',422)
+    if(f.size>30e6)throw new ApiError('Choose a picture under 30 MB.',422)
     const data=await new Promise((resolve,reject)=>{
       const r=new FileReader()
       r.onerror=()=>reject(new ApiError('The image couldn’t be read.',422))
@@ -105,7 +120,8 @@ export function imageInput(key,group='personal'){
     const image=new Image()
     image.src=data
     try{await image.decode()}catch{throw new ApiError('Choose a valid image.',422)}
-    if(s.ws?.id===wid)await change(group,{[key]:data},expected)
+    const saved=f.size>215000?smaller(image,f.type):data
+    if(s.ws?.id===wid)await change(group,{[key]:saved},expected)
   })
   input.click()
 }

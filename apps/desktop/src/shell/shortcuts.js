@@ -82,7 +82,7 @@ on('key-change',name=>{
     event.stopPropagation()
     if(event.repeat||Object.hasOwn(symbols,event.key))return
     next=keyName(event)
-    if(/^(Control|Meta)\+[KN1-9]$/.test(next)){
+    if(/^(Control|Meta)\+[JKN1-9]$/.test(next)){
       display.textContent='This key already opens a workspace command.'
       next=''
     }else display.textContent=next?describeKey(next):'Use a modifier with a letter, number or Space.'
@@ -92,7 +92,7 @@ on('key-change',name=>{
 on('shortcuts',()=>{
   const p=s.ws.personal
   const keys=[
-    ['Search or ask Mercury','⌘ K'],['Hire an agent','⌘ N'],['Mercury','⌘ 1'],['Specialists in sidebar order','⌘ 2 – 9'],
+    ['Search or ask Mercury','⌘ K'],['Quick capture','⌘ N'],['Hire an agent','⌘ J'],['Mercury','⌘ 1'],['Specialists in sidebar order','⌘ 2 – 9'],
     ['Hide or show sidebar','⌘ \\'],['Settings','⌘ ,'],['Shortcuts','⌘ /'],
     ...(outside?[['Ask Mercury from any app',askKey(p)?describeKey(askKey(p)):'Off',askKey(p)],
       ['Quick capture from any app',captureKey(p)?describeKey(captureKey(p)):'Off',captureKey(p)]]:[]),

@@ -31,11 +31,12 @@ if(sight) {
   sight.addEventListener('scroll',fit)
 }
 
-// Quick capture, as the small window of the Mac does it, with the camera of the phone.
+// Quick capture, as the small window of the Mac does it, with the camera of the phone. Command N opens it too.
 on('phone-capture',()=>dialog('Quick capture',
   `<label class="field">What to keep<textarea name="words" rows="4" placeholder="Write or paste anything"></textarea></label>
   <label class="field">Take a photo<input type="file" name="photo" accept="image/*" capture="environment"></label>
-  <label class="field">Or choose files<input type="file" name="files" multiple></label>${footer('Save')}`,{
+  <label class="field">Or choose files<input type="file" name="files" multiple></label>
+  <label class="field">Folder<input name="folder" placeholder="Inbox" autocomplete="off"></label>${footer('Save')}`,{
     submit:async(_,form)=>{
       const words=form.elements.words, text=words.value.trim()
       const files=[...form.elements.photo.files,...form.elements.files.files]
@@ -46,13 +47,13 @@ on('phone-capture',()=>dialog('Quick capture',
       words.readOnly=true
       try {
         if(text) {
-          messages.push(await keepText(text,''))
+          messages.push(await keepText(text,form.elements.folder.value.trim()))
           // Kept once. Trying a file again must not keep the words a second time.
           words.value=''
           kept=true
         }
         for(const file of files) {
-          const saved=await sendFile(file,'')
+          const saved=await sendFile(file,form.elements.folder.value.trim())
           if(saved.notes.length||saved.already) {
             messages.push(saved.message)
             kept=true

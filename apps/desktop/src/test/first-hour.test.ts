@@ -40,9 +40,11 @@ function act(name: string, data: any) {
   }
   if (name === "catalog.hire") return { id: "new2", version: 1, model: "Local tools" };
   if (name === "job.send") return { id: "asked" };
+  if (name === "settings") return { previous: {}, saved: {} };
   return {};
 }
 
+let found: any[] = [];
 const q = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const dialog = () => q<HTMLDialogElement>("#dialog");
 const step = (title: string) => waitFor(() => expect(q("#dialog.first-run h2")).toHaveTextContent(title));
@@ -73,7 +75,7 @@ beforeAll(async () => {
     if (path === "w/studio/revision") {
       return Response.json({ workspace: workspace.revision, user: workspace.userRevision, archive: { state: "none" }, listener: 1 });
     }
-    if (path.startsWith("search?q=")) return Response.json({ results: [] });
+    if (path.startsWith("search?q=")) return Response.json({ results: found });
     if (path.startsWith("w/studio/action/")) {
       return Response.json(act(path.split("/").at(-1)!, JSON.parse(String(init?.body))));
     }
@@ -247,4 +249,148 @@ it("leaves pipes in ordinary text and code alone", async () => {
   expect(prose("```\n| a |\n|---|\n- [ ] x\n```")).toBe("<pre>| a |\n|---|\n- [ ] x</pre>");
   const wide = "|" + " a |".repeat(33) + "\n|" + "---|".repeat(33);
   expect(prose(wide)).not.toContain("<table");
+});
+
+const shell = (name: string) => import(`../shell/${name}.js`);
+const run = async (cmd: string, key = "") => (await shell("ui")).fire(cmd, key);
+const field = <T extends HTMLElement = HTMLInputElement>(name: string) => q<T>(`#dialog [name="${name}"]`);
+const close = async () => (await shell("ui")).dismiss();
+
+it("says that notes are shared where a workspace is made, chosen and deleted", async () => {
+  await run("new-workspace");
+  expect(dialog()).toHaveTextContent("every workspace on this computer shows the same ones");
+  expect(dialog()).not.toHaveTextContent("Brain stay separate");
+  // Typing replaces the suggested name.
+  const name = field("name");
+  expect([name.selectionStart, name.selectionEnd]).toEqual([0, name.value.length]);
+  await run("delete-workspace");
+  expect(dialog()).toHaveTextContent("Notes, tasks and meetings are not part of a workspace and are not deleted.");
+  // The caret is in the field, not on Close.
+  expect(document.activeElement).toBe(field("name"));
+  await close();
+});
+
+it("keeps a dialog open when a file picker inside it is cancelled", async () => {
+  await run("support");
+  await waitFor(() => expect(q("#dialog input[type=file]")).not.toBeNull());
+  q("#dialog input[type=file]").dispatchEvent(new Event("cancel", { bubbles: true }));
+  expect(dialog().open).toBe(true);
+  await close();
+});
+
+it("adds https:// to a website typed without it", async () => {
+  await run("site-url");
+  fireEvent.change(field("website"), { target: { value: "www.nordlys-advisory.com" } });
+  expect(field("website").value).toBe("https://www.nordlys-advisory.com");
+  await close();
+});
+
+it("puts a name match before chat messages, however many there are", async () => {
+  for (let n = 0; n < 45; n++) {
+    entries.push({ id: "run" + n, kind: "job", prompt: `message ${n} about fjordbank`, result: "", created: 1, version: 1, status: "done" });
+  }
+  changed();
+  await (await shell("state")).refresh();
+  found = [{ kind: "note", id: "n1", title: "Fjordbank kickoff", passage: "" }];
+  const { rows } = await palette("fjordbank");
+  await waitFor(() => expect(rows()[0]).toHaveTextContent("Fjordbank kickoff"));
+  found = [];
+  await close();
+  entries.splice(entries.findIndex((e) => e.id === "run0"), 45);
+  changed();
+  await (await shell("state")).refresh();
+});
+
+it("finds reporting a problem, renaming the workspace and setup in Command K", async () => {
+  for (const [term, label] of [["report", "Report a problem"], ["rename", "Rename workspace"], ["setup", "Run setup again"]]) {
+    const { rows } = await palette(term);
+    expect(rows().map((row) => row.textContent).join("|")).toContain(label);
+    await close();
+  }
+});
+
+it("opens quick capture with Command N and hiring with Command J", async () => {
+  fireEvent.keyDown(document.body, { key: "n", metaKey: true });
+  await waitFor(() => expect(dialog()).toHaveTextContent("Quick capture"));
+  expect(field("folder")).not.toBeNull();
+  await close();
+  fireEvent.keyDown(document.body, { key: "j", metaKey: true });
+  await waitFor(() => expect(dialog()).toHaveTextContent(/hire|New agent/i));
+  await close();
+});
+
+it("splits a team role at a hyphen, a dash, a colon or a tab", async () => {
+  await run("team-custom");
+  field("name").value = "Bid team";
+  field<HTMLTextAreaElement>("purpose").value = "Bids";
+  field<HTMLTextAreaElement>("roles").value = "Bid lead - runs the plan\nWriter: drafts\nCo-author\tedits\nChecker \u2013 checks";
+  next();
+  await waitFor(() => expect(dialog()).toHaveTextContent("Who fills each role"));
+  expect([0, 1, 2, 3].map((n) => field("name" + n).value)).toEqual(["Bid lead", "Writer", "Co-author", "Checker"]);
+  await close();
+});
+
+it("names the model a proposed team will think with", async () => {
+  const { s } = await shell("state");
+  s.catalog.teams.push({ name: "Sales team", purpose: "Sell.", apps: [], schedules: [], agents: [] });
+  const shared = s.ws.workspace.model;
+  s.ws.workspace.model = "LM Studio \u00b7 test";
+  const { proposalCard } = await shell("teams");
+  expect(proposalCard({ id: "j", teamProposal: "Sales team" })).toContain("LM Studio \u00b7 test \u00b7 Ask me first");
+  s.ws.workspace.model = shared;
+  s.catalog.teams.pop();
+});
+
+it("makes a large picture smaller instead of refusing it", async () => {
+  sent.length = 0;
+  let input!: HTMLInputElement;
+  const click = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(function (this: HTMLInputElement) {
+    input = this;
+  });
+  HTMLImageElement.prototype.decode = async () => {};
+  const size = vi.spyOn(HTMLImageElement.prototype, "naturalWidth", "get").mockReturnValue(3000);
+  const tall = vi.spyOn(HTMLImageElement.prototype, "naturalHeight", "get").mockReturnValue(2000);
+  const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage() {} } as any);
+  const shrunk = vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,c21hbGw=");
+  const { imageInput } = await shell("settings-ui");
+  imageInput("photo");
+  Object.defineProperty(input, "files", { value: [new File([new Uint8Array(2_400_000)], "me.png", { type: "image/png" })] });
+  await input.onchange!(new Event("change"));
+  await waitFor(() => expect(body("settings")?.values).toEqual({ photo: "data:image/png;base64,c21hbGw=" }));
+  for (const spy of [click, size, tall, context, shrunk]) spy.mockRestore();
+});
+
+it("starts a repeated setup with the apps chosen before and keeps the new choice", async () => {
+  sent.length = 0;
+  const { s } = await shell("state");
+  s.ws.member.apps = ["Gmail"];
+  await run("setup-again");
+  for (const title of ["About you", "Your company", "Here is what I learned", "How agents think"]) {
+    await step(title);
+    next();
+  }
+  await step("Apps");
+  const gmail = q<HTMLInputElement>('#dialog input[value="Gmail"]');
+  expect(gmail.checked).toBe(true);
+  fireEvent.click(gmail);
+  for (const title of ["Apps", "Your first agents", "Your first task"]) {
+    await step(title);
+    next();
+  }
+  await waitFor(() => expect(dialog().open).toBe(false));
+  expect(body("settings")).toEqual({ group: "member", values: { apps: [] }, previous: {} });
+});
+
+it("shows the list of agents where it was after hiding it", async () => {
+  location.hash = "#agents";
+  const { draw, s } = await shell("state");
+  await waitFor(() => expect(q(".roster")).not.toBeNull());
+  q(".roster").scrollTop = 120;
+  const collapsed = s.ws.member.collapsed;
+  s.ws.member.collapsed = true;
+  draw();
+  expect(q(".roster")).toBeNull();
+  s.ws.member.collapsed = collapsed;
+  draw();
+  expect(q(".roster").scrollTop).toBe(120);
 });

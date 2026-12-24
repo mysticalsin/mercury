@@ -7,7 +7,7 @@ Every row needs evidence before it counts as done. `open` means not yet proven o
 | Frame | #agents | Window, top bar, workspace mark and name, chevron, search and keycap, status bar | code only |  |
 | Nav | #agents | Bot, grid, brain, geometric library and storefront icons, selected background, adjacent tooltip, bug, settings, profile | code only |  |
 | Search | #search | ⌘K opens Ask first, matches agents, rooms, chats, pages, schedules, settings and actions, Enter selects | partly | Ask Mercury is the last row (Command Return), not first. Enter opens the first match |
-| Shortcuts | #settings/profile | ⌘/ help, ⌘N hire, ⌘1 Mercury, ⌘2–9 agents, ⌘, settings, Ctrl elsewhere | done | settings.test.ts: "opens help, hiring, settings and agents from the keyboard" |
+| Shortcuts | #settings/profile | ⌘/ help, ⌘J hire, ⌘N quick capture, ⌘1 Mercury, ⌘2–9 agents, ⌘, settings, Ctrl elsewhere | done | settings.test.ts: "opens help, hiring, settings and agents from the keyboard" |
 | Status | #agents | 0 to 1 working counter, attention and plan usage, filter list on count | partly | no plan usage in the status bar |
 | Offline | all | Loading, empty, reconnect, stale edit conflict, error, retry and focus return | code only |  |
 | FirstRun | #setup | Once per person, website, apps, thinking provider, Skip step, Esc, first-agent recommendations | partly | `apps/desktop/src/test/first-run.test.ts` "says what each way of thinking needs", "suggests first agents", "skips one step, and Escape"; once per person is in `crates/crew-core/tests/people/first_run.rs` (not run in this change) |

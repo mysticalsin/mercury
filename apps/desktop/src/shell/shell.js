@@ -126,8 +126,12 @@ export function welcome() {
     ${onServer()?'':`<small>To join somebody’s workspace, Mercury has to run on a server. ${button('How','hosting','','link')}</small>`}
     ${s.session.user.prefs.setup?button('Delete account…','delete-account','','quiet'):''}</section></main>`
 }
+// Notes belong to the notes folder, and on a server to the person, never to one workspace.
+const sharedNotes=()=>onServer()?'Your notes, tasks and meetings are not separate: the same ones show in every workspace you use here.':
+  'Notes, tasks and meetings are not separate: every workspace on this computer shows the same ones, and its agents can read them.'
 on('new-workspace',()=>{
-  dialog('Create a workspace',`${field('name','Workspace name','My Workspace','required maxlength="80" autofocus')}<p class="dialog-hint">Your agents, conversations, files and Brain stay separate from other workspaces.</p>${footer('Create workspace')}`,{
+  dialog('Create a workspace',`${field('name','Workspace name','My Workspace','required maxlength="80" autofocus')}<p class="dialog-hint">A new workspace has its own agents, chats and files. ${sharedNotes()}</p>${footer('Create workspace')}`,{
+    init:box=>$('input',box).select(),
     submit:async ({name})=>{
       const {id}=await api('workspaces',{name})
       await switchWorkspace(id)
@@ -140,7 +144,8 @@ on('switcher',async (_,el)=>{
   s.session=session
   menu(el,`<small>${companies?'This Mac':'Workspaces'}</small>${session.workspaces.map(w=>row('Building2',w.name,'workspace',w.id,w.id===s.ws.id?icon('Check'):'' )).join('')}<hr>
     ${row('Plus','New workspace','new-workspace')}${onServer()?row('Mail','Invitations','invites','',String(session.invitations.length)):row('Mail','Invite or join','hosting','','needs a server')}${companies}
-    ${row('Settings','Workspace settings','go','settings/workspace')}`,{width:256})
+    ${row('Settings','Workspace settings','go','settings/workspace')}
+    <small>Notes, tasks and meetings are the same in every ${onServer()?'workspace of yours':'workspace on this computer'}.</small>`,{width:256})
 })
 on('status',(_,el)=>{
   const jobs=working().map(j=>row('Activity',j.agentName+' · '+j.status,'job',j.id)).join('')
@@ -161,6 +166,8 @@ function searchable(q) {
     ...Object.entries(mindViews).map(([k,v])=>[v.label,'go','mind/'+k,v.icon,'Mercury mind','Mercury mind']),
     ...Object.values(shownSettings()).flatMap(group=>Object.entries(group).map(([k,v])=>[v,'go','settings/'+k,'Settings'])),
     ['New room','room-form','','Plus'],['New agent','hire','','Plus','Hire an agent'],
+    ['Quick capture','phone-capture','','Camera'],['Report a problem','support','','CircleHelp'],['Run setup again','setup-again','','Sparkles'],
+    ...(s.ws.admin?[['Rename workspace','go','settings/workspace','Building2']]:[]),
     ...(s.ws.admin&&onServer()?[['Invite people','invite','','UserPlus','Invite a teammate']]:[]),
     ...(offered('talk')?[['Talk to Mercury','go','settings/mercury','Mic','Voice input']]:[]),
     ['Add knowledge','brain-new','','Brain'],['New workspace','new-workspace','','Plus'],
@@ -188,11 +195,17 @@ on('search',()=>{
   function match(keep=false){
     const q=input.value.toLocaleLowerCase().trim()
     const targets=searchable(q)
-    // Matches on a name come before matches on contents.
     const found=targets.filter(([name,,,,context])=>(name+' '+(context||'')).toLocaleLowerCase().includes(q))
-    const inName=([name])=>name.toLocaleLowerCase().includes(q)
     const known=new Set(found.map(([,cmd,id])=>cmd+'|'+id))
-    const matches=[...found.filter(inName),...found.filter(t=>!inName(t)),...vaultHits(q).filter(([,cmd,id])=>!known.has(cmd+'|'+id))]
+    // How well the name fits decides, whatever kind of thing it is. Then matches on contents, and words in
+    // chat messages last: the name shown for one of those is only the start of the message.
+    const fit=([name,cmd])=>{
+      const n=name.toLocaleLowerCase()
+      if(cmd==='job')return 5
+      return n===q?0:n.startsWith(q)?1:n.includes(' '+q)?2:n.includes(q)?3:4
+    }
+    const all=[...found,...vaultHits(q).filter(([,cmd,id])=>!known.has(cmd+'|'+id))]
+    const matches=q?all.sort((a,b)=>fit(a)-fit(b)):all
     // The first match leads, so Enter opens it. Asking is the last row and stays in view.
     const html=matches.slice(0,40).map(([label,cmd,id,glyph,,hint])=>row(glyph,label,cmd,id,hint?'<small>'+h(hint)+'</small>':'')).join('')+
       (q?row('Sparkles','Ask Mercury about “'+input.value.slice(0,100)+'”','ask-search','<small>⌘↵</small>'):'')+
@@ -264,7 +277,7 @@ document.addEventListener('keydown',e=>{
   const mod=e.metaKey || e.ctrlKey
   if (!mod || e.altKey || e.shiftKey || (e.metaKey && e.ctrlKey) || e.isComposing) return
   const key=e.key.toLowerCase()
-  const match={k:['search'],n:['hire'],',':['go','settings/profile'],'/':['shortcuts'],'\\':['toggle-list']}[key]
+  const match={k:['search'],n:['phone-capture'],j:['hire'],',':['go','settings/profile'],'/':['shortcuts'],'\\':['toggle-list']}[key]
   const agent=/^[1-9]$/.test(key) && atPosition(Number(key))
   if (match || agent) {
     e.preventDefault()

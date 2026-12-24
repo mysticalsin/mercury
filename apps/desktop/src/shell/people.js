@@ -39,7 +39,7 @@ export function workspaceSettings(){
     (w.invitations.length?block('Invitations',w.invitations.map(i=>setting(i.address,invited(i),
       w.role==='owner'||i.role==='member'?`<div class="flex">${!onServer()?'':(makesLinks()?open('New link','new-link',i.address):'')+(i.expired?open('Renew','renew-invite',i.address):open('Change','invite',i.address))}${open('Cancel','revoke',i.address)}</div>`:'')).join('')):'')+
     companySettings()+sendingSettings()+tryServerSetting()+
-    block('Danger zone',setting('Delete workspace','Permanently remove agents, chats, files, schedules and Brain records.',
+    block('Danger zone',setting('Delete workspace','Permanently remove agents, chats, files, schedules and Brain records. Notes, tasks and meetings stay.',
       w.role==='owner'?button('Delete workspace…','delete-workspace','','quiet danger'):muted('Owner only')))
 }
 on('logo',()=>imageInput('logo','workspace'))
@@ -193,7 +193,7 @@ on('group',id=>{
 on('group-delete',id=>confirmAction('Delete team?','What was shared with this team goes back to its owner alone, and work that relies on it stops. Members keep their workspace access.','Delete',()=>action('group.delete',rev(get(id))),true))
 on('delete-workspace',()=>{
   const w=s.ws
-  const form=dialog('Delete workspace?',`<p>Everyone will lose access to ${h(w.name)}. This permanently deletes its conversations, files and settings.</p>
+  const form=dialog('Delete workspace?',`<p>Everyone will lose access to ${h(w.name)}. This permanently deletes its conversations, files and settings. Notes, tasks and meetings are not part of a workspace and are not deleted.</p>
     ${field('name','Type '+w.name+' to confirm','','required autocomplete="off"')}
     ${footer('Delete workspace','Cancel','disabled')}`,{
       submit:async ({name})=>{
