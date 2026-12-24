@@ -4,6 +4,7 @@ import {s,all,get,lead,mainThread,path,action,afterDraw,draw} from './state.js'
 import {api} from './api.js'
 import {$,h,on,button,toast} from './ui.js'
 import {icon} from './icons.js'
+import './ready.js'
 import {summary} from './brain-data.js'
 import {date} from './time.js'
 
@@ -79,7 +80,8 @@ export function records(){
   const here=held&&held.wid===s.ws.id&&held.sub===s.sub?held:null
   const reading=all('job').some(job=>job.recordsRead&&['queued','running'].includes(job.status))
   const head=s.sub?button(icon('ChevronLeft',14)+'Records','go','brain/records','quiet')+
-      (here?.page?summary(here.page.name,kinds[here.page.kind]):''):
+      (here?.page?summary(here.page.name,kinds[here.page.kind])+
+        `<div class="flex">${button('Are we ready?','ready-open',s.sub,'btn')}</div>`:''):
     summary('Records','Who and what your sources speak of, each line with its source. Lines from your own notes are only yours.')+
       (canRead()?`<div class="flex">${button(reading?'Mercury is reading':'Read with Mercury','records-read','','btn',reading?'disabled':'')}</div>`:'')
   const body=!here?'<div class="load" role="status">Reading your records…</div>':

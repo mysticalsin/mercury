@@ -563,7 +563,7 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
         }
         Outcome::Failed(EngineError::Provider { .. } | EngineError::Limit { .. })
             if matches!(last, Some(Last { stop: Stop::End | Stop::MaxTokens, text: false, .. }))
-                && !["leadCalls", "planTasks", "handed", "batch", "threads", "screen"].iter().any(|key| job.has(key)) =>
+                && !["leadCalls", "planTasks", "handed", "batch", "threads", "screen", "ready"].iter().any(|key| job.has(key)) =>
         {
             return Err(Error::new(422, "The model returned an empty reply. Retry or choose another model."));
         }

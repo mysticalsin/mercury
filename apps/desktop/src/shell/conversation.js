@@ -13,6 +13,7 @@ import {requestCard} from './decisions.js'
 import {repeatable,everyProgress,threadLines} from './for-every.js'
 import {mailDone,mailHeld} from './mail-card.js'
 import {screenCard} from './screen-card.js'
+import {readyCard} from './ready.js'
 import {outcomeLines,heldLine,hasStanding} from './appcall.js'
 import {tray} from './tray.js'
 import {waitingToGo,commandCards} from './computer.js'
@@ -242,7 +243,7 @@ function runCard(j,kind) {
   const showSteps=j.steps.length>0 && (expanded.has(j.id) || s.ws.personal.steps || !plan && (!running || j.steps.length>2))
   const thread=get(j.thread)
   const canReply=thread?.type==='main' && !get(thread.target)?.archived
-  const response=j.result?`<div class="bubble response ${failed?'danger':''}">${responseText(j)}${plan?planLink(j,compact):''}</div>`:''
+  const response=j.result?`${j.ready&&!failed?'<small>Mercury’s words. The answer is the list above.</small>':''}<div class="bubble response ${failed?'danger':''}">${responseText(j)}${plan?planLink(j,compact):''}</div>`:''
   return `<article class="turn${plan?' file-plan':''}" data-job="${j.id}" data-focus="turn-${kind}-${j.id}" tabindex="-1" aria-label="${h(j.agentName)} · ${j.status}">
     ${j.todo&&get(j.todo)?button(icon('ListChecks',14)+h(get(j.todo).title),'task-chat',j.todo,'link'):''}
     ${j.inboxReport?button('Open Needs you','attention-list','all','link'):''}
@@ -262,6 +263,7 @@ function runCard(j,kind) {
     ${waitingToGo(j)}${commandCards(j)}
     ${j.status==='waiting'?(asleep(j)?sleepCard(j):requestCard(j)):''}
     ${screenCard(j)}
+    ${readyCard(j)}
     ${j.blocked?stopCard(j):response}
     ${failed&&!j.blocked&&mine(j)?connectButton():''}
     ${outcomeLines(j)}

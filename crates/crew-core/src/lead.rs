@@ -47,7 +47,7 @@ pub static MODULE: Module = Module {
 };
 
 /// The lead agent, talking with its owner alone, about nothing that came from elsewhere.
-fn private(ctx: &Ctx, agent: &Entry, job: &Entry) -> bool {
+pub(crate) fn private(ctx: &Ctx, agent: &Entry, job: &Entry) -> bool {
     let elsewhere =
         ["room", "schedule", "delegatedBy", "parentJob", "planJob", "folderEvent", "handoff", "attachments", "skill",
             "pageTarget"];
@@ -322,7 +322,7 @@ fn model(ctx: &Ctx, wanted: &str) -> Result<String> {
 
 /// The person's time zone. "Automatic" is the zone of this computer, and on a server that of the
 /// window the person last used.
-fn zone(ctx: &Ctx) -> Result<Option<String>> {
+pub(crate) fn zone(ctx: &Ctx) -> Result<Option<String>> {
     let prefs = settings::personal(ctx)?;
     let none = Value::Null;
     let chosen = prefs.get("zone").unwrap_or(&none);
