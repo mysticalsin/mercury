@@ -1,7 +1,6 @@
 //! The speech routes over a real socket, with a real model.
 
-#[path = "../../voice/tests/common/mod.rs"]
-mod common;
+use crate::speech as common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

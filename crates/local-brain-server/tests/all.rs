@@ -1,6 +1,9 @@
 //! The test files of this crate as one program. A program for each would take over 100 MB and a
 //! link of its own. A file that is missing here fails tests/programs.rs in workspace-core.
 
+#[path = "../../voice/tests/common/mod.rs"]
+mod speech;
+
 mod admin;
 mod brain_mcp;
 mod meeting_notes;

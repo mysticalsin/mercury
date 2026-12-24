@@ -1,8 +1,7 @@
 //! The note of a meeting is made by the program, over a real socket, with invented sound and a
 //! stand-in for the model.
 
-#[path = "../../voice/tests/common/mod.rs"]
-mod common;
+use crate::speech as common;
 
 use std::io::Write;
 use std::path::PathBuf;
