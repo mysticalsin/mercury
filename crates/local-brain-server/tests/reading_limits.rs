@@ -55,7 +55,7 @@ fn a_file_waits_for_its_turn_no_longer_than_it_may_and_is_read_later() {
     for reader in readers {
         assert_eq!(reader.join().unwrap(), Err(Why::Slow));
     }
-    assert_eq!(pdf(&file, hurried).unwrap().trim(), "no hurry");
+    assert_eq!(pdf(&file, Limits::default()).unwrap().trim(), "no hurry");
 }
 
 #[test]

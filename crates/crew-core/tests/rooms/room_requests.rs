@@ -1,6 +1,6 @@
 //! Room approval cards authorize one exact room change.
 
-use crew_core::{Entry, jobs};
+use crew_core::{Entry, jobs, now};
 use serde_json::{Value, json};
 
 use crate::case::{ADMIN, OTHER, OWNER};
@@ -217,6 +217,26 @@ fn sharing_needs_current_history_eligible_agents_and_current_members() {
     assert_eq!(run.fresh(&room).strings("members"), [OTHER]);
     run.advance(&yes(&run, &ask(&run, "/change-room Notes | private")));
     crate::case::denied(404, run.try_get(OTHER, &room.id));
+}
+
+/// The board looks at its cards once a second. What it notes there is nobody's change of the room.
+#[test]
+fn a_room_is_deleted_and_shared_also_when_the_board_has_just_followed_a_task() {
+    let run = Run::new();
+    run.join(OTHER, "member");
+    let leader = run.shared_hire("Reviewer");
+    let room = run.does(OWNER, "room.save", json!({"name": "Monthly", "agents": [leader.id]}));
+    run.worker.tick(now()).unwrap();
+    for (request, choice, more) in [
+        (format!("/change-room Monthly | share | invite {OTHER}"), "approve", json!({})),
+        ("/delete-room Monthly".into(), "delete-room", json!({"name": "Monthly"})),
+    ] {
+        run.act("room.assign", edit(&run.fresh(&room), json!({"title": "Check totals", "assignee": OWNER})));
+        let card = run.respond(OWNER, &ask(&run, &request), choice, more);
+        run.worker.tick(now() + 2_000).unwrap();
+        let done = run.advance(&card);
+        assert_eq!(done.text("status"), "completed", "{request}: {}", done.text("result"));
+    }
 }
 
 #[test]

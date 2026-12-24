@@ -10,7 +10,8 @@ use crate::{Ctx, Entry, Result, require, rooms, valid};
 /// Versions of every record in the room, without the job that asks.
 fn contents(ctx: &Ctx, room: &Entry, except: &str) -> Result<Map<String, Value>> {
     let mut statement = ctx.db.prepare_cached(
-        "SELECT id,version FROM entries WHERE scope='room' AND workspace=? AND id!=? \
+        // A card of the board follows its task by itself a second later. That is nobody's change.
+        "SELECT id,CASE kind WHEN 'boardCard' THEN 0 ELSE version END FROM entries WHERE scope='room' AND workspace=? AND id!=? \
          AND json_extract(data,'$.room')=?",
     )?;
     let rows = statement.query_map(params![ctx.wid, except, room.id], |r| {
