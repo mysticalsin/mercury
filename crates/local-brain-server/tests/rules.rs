@@ -101,8 +101,8 @@ fn the_steps_that_need_a_fresh_sign_in_are_real_actions() {
     }
 }
 
-/// Every change the Mac asks a proof of identity for needs a fresh sign-in on a server. A read cannot
-/// be marked as fresh, so a download behind that proof is closed there.
+/// Everything the Mac asks a proof of identity for, a change or a download, needs a fresh sign-in on
+/// a server, or is closed there.
 #[test]
 fn what_the_mac_asks_proof_for_is_not_open_to_an_old_sign_in() {
     let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/crew/identity.rs")).unwrap();
@@ -132,7 +132,7 @@ fn what_the_mac_asks_proof_for_is_not_open_to_an_old_sign_in() {
                     continue;
                 }
                 checked += 1;
-                let closed = if read { rule.read == Who::Never } else { rule.write == Who::Never || rule.fresh };
+                let closed = if read { rule.read == Who::Never || rule.fresh_read } else { rule.write == Who::Never || rule.fresh };
                 if !closed {
                     open.push(rule.path.to_string());
                 }

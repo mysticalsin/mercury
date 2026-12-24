@@ -46,7 +46,7 @@ Every call that changes something also needs `X-Mercury: local` and, from a brow
 | `GET /api/door/devices` | signed in | | `[{"id","name","since","used","here"}]` |
 | `POST /api/door/devices/{id}/end` | signed in | `{}` | `{}` |
 | `POST /api/door/device-code` | signed in, fresh | `{}` | `{"code","until"}` |
-| `POST /api/door/people/link` | an admin of `workspace`, for somebody invited there or a member there; the owner for everybody; fresh | `{"address","workspace"}` | `{"link","until"}` |
+| `POST /api/door/people/link` | the owner of the server; fresh. Whoever holds a link can sign in as that person, so no admin of a workspace makes one | `{"address","workspace"}` | `{"link","until"}` |
 | `GET /api/door/people` | owner | | `[{"address","name","owner","joined","disabled","sessions"}]` |
 | `POST /api/door/people/{off,on,sign-out}` | owner, fresh | `{"address"}` | `{}` |
 
@@ -69,4 +69,6 @@ Times are milliseconds since 1970, as everywhere in Mercury.
 
 ## The rules
 
-`local-brain-server/src/door/rules.rs`: one table, `RULES`, one line per path exactly as the routers write it. `read` is for GET and HEAD, `write` for everything else, `fresh` says that a write needs a fresh sign-in. Paths that are not in the table do not exist on a server. Operations under `/api/w/{wid}/action/{op}` that need a fresh sign-in are named in `FRESH_ACTIONS`.
+`local-brain-server/src/door/rules.rs`: one table, `RULES`, one line per path exactly as the routers write it. `read` is for GET and HEAD, `write` for everything else, `fresh` says that a write needs a fresh sign-in, `fresh_read` that a read does. Paths that are not in the table do not exist on a server. Operations under `/api/w/{wid}/action/{op}` that need a fresh sign-in are named in `FRESH_ACTIONS`.
+
+The three downloads of a person's own things (`/api/exports/{key}`, `/api/w/{wid}/export`, `/api/export/noura`) are marked `fresh_read`. Without a fresh sign-in they answer 403 with `"proof": "export your data"`. A download is a link, which can't ask anybody anything, so a window first calls `POST /api/identity/check` (members, fresh, changes nothing): it gets the same refusal, asks for the password and only then follows the link.

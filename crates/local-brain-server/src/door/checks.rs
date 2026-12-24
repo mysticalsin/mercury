@@ -202,7 +202,10 @@ fn step(door: &Inner, rule: &Rule, method: &Method, path: &str) -> Option<&'stat
         return Some(named);
     }
     let action = matches!(parts.as_slice(), ["", "api", "w", _, "action", op] if door.options.fresh_actions.contains(op));
-    (!reads(method) && (rule.fresh || action)).then_some("make this change")
+    if reads(method) {
+        return rule.fresh_read.then_some("see this");
+    }
+    (rule.fresh || action).then_some("make this change")
 }
 
 /// A request for a path of the table.
