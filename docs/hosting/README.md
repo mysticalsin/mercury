@@ -1,22 +1,63 @@
 # Running Mercury on a server
 
-On your Mac, Mercury works for one person on one computer. Some things need a copy that is always on and that other people can reach.
+On your Mac, Mercury works for one person on one computer. A server is a second copy that is always on and that other people can reach. You need one for:
 
-## What a server is for
+- inviting people, and rooms, files and knowledge that several people share
+- Mercury on your phone
+- schedules that run while your Mac sleeps
 
-- Inviting people, and joining a workspace somebody else made.
-- Rooms, files and knowledge that several people share.
-- Using Mercury from your phone.
-- Schedules that run while your Mac sleeps.
+Your Mac stays as it is. Nothing moves to the server unless you send it.
 
-## Try one on your Mac
+## Which way
 
-Open Settings, then Workspace, and press Start next to "Try a server on this Mac". Nothing else has to be installed. Only your Mac can reach it, it is kept apart from your own notes, agents and chats, and it stops when you quit Mercury. Open the one-time link to become its owner. To try two people, use a private window for the second.
+- **On your Mac.** Free, two minutes, for trying it out. Only your Mac can reach it.
+- **At a host, with Render.** About 10 US dollars a month, half an hour. For a first real server.
+- **At Fly, or on a machine of your own.** For somebody who has used a terminal before. The steps are in `other-hosts.md`, next to this page in the source.
 
-## Where it stands
+None of the hosts has been tried with Mercury yet. The files for them are written and checked against their documentation. Start with invented data, and put real company data on a server only after a restore has worked once (last part of this page).
 
-It is being built. The source has a `deploy` folder with files for Render, for Fly and for a machine of your own with Caddy. None of them has been tried on a host yet, so do not put real company data on one.
+## On your Mac
 
-## Backups
+1. Open Settings, Workspace. Press **Start** next to "Try a server on this Mac".
+2. Open the one-time link. It makes you the owner of that server.
+3. To try a second person, invite one and open their link in a private window.
 
-On the server, open Settings, then This server. A backup is made every night, and once a week the newest one is restored into an empty folder and counted. Press "Show the key once" and keep the key somewhere that is not the server: without it a backup cannot be opened. A new, empty server offers "Restore from a backup" on the page its owner link opens.
+It is kept apart from your own notes, agents and chats, and it stops when you quit Mercury.
+
+## At a host, with Render
+
+What you need: an account at render.com with a way to pay, and access to the source of Mercury on GitHub. Only you can do these two; nobody should do them for you.
+
+1. In Render, press **New**, then **Blueprint**, and connect the repository of Mercury.
+2. In **Blueprint Path**, write `deploy/render.yaml`. Leave the field for `MERCURY_PUBLIC_URL` empty. Press **Deploy Blueprint** and wait until the service is live.
+3. Open the service, then **Environment**. Copy the value of `MERCURY_SECRET_KEY` into your password manager. Without it, saved keys and sign-ins cannot be opened again.
+4. Open **Logs** and look for the line "Open this link within one hour to become the owner of this server". Open that link. If the hour is over, restart the service and a new link is written.
+5. Enter your email address, your name and a password of at least 12 characters, and press **Join**. Then press **Create workspace**.
+
+An address of your own, such as mercury.example.com: in Render, open **Settings**, **Custom Domains**, add it, and make the entry Render shows you at the company where you bought the name. When it is verified, set `MERCURY_PUBLIC_URL` to the full address under **Environment**, for example `https://mercury.example.com`.
+
+## The first hour on a new server
+
+1. **The backup key.** Open Settings, This server, and press **Show the key once**. Press **Copy** and keep it in your password manager or on paper, but not on the server. No backup can be opened without it.
+2. **Models.** Agents need one. Open Settings, Models and keys, and press **Add key** next to your provider, or **Add a server** for one of your own. A new server lets nothing leave it. For a provider in the cloud, press **Open** next to "Leaving the server", then switch off "Only use models on this server".
+3. **Limits.** On the same page, **Change limits** says how many runs a person and the whole server may start in a day, and how many at once. **Stop all agents** stops everything.
+4. **People.** Open Settings, Workspace, and press **Invite**. No mail is sent: you get a link that works once, and you send it yourself.
+5. **Your Mac.** On the server, open Settings, Devices, and press **Get a code**. On your Mac, open Settings, Workspace, press **Connect…**, and enter the address and the code. The company opens in a window of its own.
+6. **A copy at home.** On your Mac, in the same place, switch on the copy of the backups. Once a day your Mac fetches the newest one into a folder you choose.
+7. **Your phone.** Open the address in Safari, sign in, press Share, then Add to Home Screen.
+
+## New versions
+
+Nothing is updated by itself. When you want a new version:
+
+1. In Mercury, open Settings, This server, and press **Back up now**.
+2. In Render, press **Manual Deploy**, then **Deploy latest commit**. The server is away for less than a minute.
+3. If something is wrong, use **Rollback** on the Deploys page. That brings back the program, not the data. For the data, restore the backup from step 1.
+
+## Before real company data
+
+- Restore a backup once: make a second, empty server, open its owner link, press **Restore from a backup**, choose the file and enter the backup key. Everything comes back as it was, and everybody signs in again. Then delete the second server.
+- Go through `questions.md` with the person who looks after data protection at your company.
+- Decide who else can sign in at the host. Whoever can, can read everything on the disk.
+
+What to do when something goes wrong is on a page of its own, `what-to-do.md`.

@@ -1,0 +1,65 @@
+# When something is wrong
+
+## I cannot reach the server
+
+1. Look at the page of the host. Does it say the service runs? If not, restart it there and read the last lines of its log: a start that is refused says why, in a sentence.
+2. Is the disk full? Mercury says so under Settings, This server, before it is too late. Make the disk bigger at the host.
+3. Nothing helps: go to "The server is gone".
+
+## I forgot my password
+
+The owner opens Settings, This server, and presses **New link** next to your name. You choose a new password with it, and all your devices are signed out. If the owner forgot theirs: `local-brain admin link EMAIL --data /data` on the server.
+
+## I lost a phone or a laptop
+
+Open Settings, Devices, and press **Sign out** next to it. If you are not sure which one it is, press **Change password**: that signs out every other device.
+
+## Somebody leaves the company
+
+The owner opens Settings, This server, and presses **Switch off** next to their name. They are signed out at once, their runs and schedules stop, and their apps are disconnected. Their private things are deleted after 30 days. Their notes folder stays on the server until you delete it. Take them out of the workspace too: Settings, Workspace, the menu next to their name.
+
+## An agent does something I do not want
+
+Press Stop in its chat. For all of them at once, the owner opens Settings, Models and keys, and presses **Stop all agents**. Settings, Privacy shows what Mercury did.
+
+## It costs too much
+
+Settings, Models and keys, **Change limits**. Ask your model provider for a monthly limit on their side too: that one holds even if everything else fails.
+
+## Somebody may have seen something they should not
+
+1. The owner runs `local-brain admin sign-out-all --data /data` on the server. Everybody has to sign in again.
+2. Everybody changes their password.
+3. Make new keys at your model providers and connected services, and take back the old ones there.
+4. Keep the log of the host and a backup from before and after. Do not delete anything yet.
+5. Tell the person who looks after data protection the same day. In many countries there is a deadline of 72 hours.
+
+## The last backup is old, or its check failed
+
+Open Settings, This server. It says what happened. Press **Back up now**, then **Check now**. If it says there is too little room, make the disk bigger.
+
+## The server is gone
+
+You need the newest backup (from the folder your Mac copies them to, or one you downloaded) and the backup key.
+
+1. Make a new, empty server the way you made the first one.
+2. Open the link that makes you the owner and press **Restore from a backup**.
+3. Choose the file, enter the backup key and press **Restore**. The server starts again by itself.
+4. Sign in with your old password. Everybody else does the same. Links and codes made before do not work any more.
+5. Look at three things you know: a chat, a file, a note. Then connect your Mac again.
+
+What happened after that backup is lost. That is why it is made every night.
+
+## I lost the backup key
+
+As long as the server runs, open Settings, This server, and press **Make a new key**. Older backups can only be opened with the old key.
+
+## I lost the secret key of the server
+
+As long as the server runs, the host still has it: look under Environment. If it is lost with the server, a restore brings back people, chats, files and notes, and the keys of model providers and apps have to be entered again.
+
+## Regularly
+
+- **Every week:** look at Settings, This server. Is the last backup from last night? Is there room on the disk?
+- **Every three months:** restore a backup on a second, empty server, then delete that one. Look through the people: does everybody still need access?
+- **Every year:** go through `questions.md` again.
