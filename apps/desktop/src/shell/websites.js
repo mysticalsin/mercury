@@ -51,7 +51,7 @@ on('site-url',()=>{
   if(!s.ws.admin) return fire('audit-history')
   const previous=s.ws.workspace.website
   dialog('Company website',field('website','Website',previous,'type="url" placeholder="https://example.org"')+
-    `<p class="dialog-hint">Only public pages enabled on this computer are available. ${plan()?'Changing the website turns off its daily check.':''}</p>`+
+    `<p class="dialog-hint">Only public pages enabled on ${here()} are available. ${plan()?'Changing the website turns off its daily check.':''}</p>`+
     footer(),{submit:data=>action('settings',{group:'workspace',values:data,previous:{website:previous}})})
 })
 on('audit',async (_,el)=>{

@@ -5,13 +5,14 @@ import {action,get,mine,all,afterDraw,path,needsAction,asleep} from './state.js'
 import {sleepCard,sleepText} from './sleeping.js'
 import {icon,face} from './icons.js'
 import {$,on,fire,h,ib,button,row,dialog,dismiss,date,clock,disabled,rev,toast,confirmAction} from './ui.js'
+import {inLine} from '../place.ts'
 
 export const when=stamp=>stamp?date(stamp,{month:'short',day:'numeric'})+' · '+clock(stamp):'—'
 const busy=run=>run.status==='queued'||run.status==='running'
 // One set of words for how a schedule is doing, wherever it is shown.
 function latestState(item,runs){
   if(runs.some(run=>run.status==='running')||item.looking)return 'Working'
-  if(runs.some(run=>run.status==='queued'))return 'Waiting for this Mac'
+  if(runs.some(run=>run.status==='queued'))return inLine()
   const sleeping=runs.find(asleep)
   if(sleeping)return sleepText(sleeping)
   if(runs.some(needsAction))return 'Waiting for you'

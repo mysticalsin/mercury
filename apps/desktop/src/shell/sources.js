@@ -124,7 +124,7 @@ on('import-memories',()=>{
     <small role="status" data-count></small>
     ${select('area','Area',s.catalog.areas,'Learnings')}
     ${audience()}
-    <p class="dialog-hint">Duplicates are skipped. Imports continue on this computer after you close the window and wait in To review.</p>
+    <p class="dialog-hint">Duplicates are skipped. Imports continue after you close the window and wait in To review.</p>
     ${footer('Start import')}`,{width:576,cls:'side-sheet',init:wireAudience,submit:async vals=>{
       const memories=splitLines(vals.memories)
       if(!memories.length) throw new ValidationError('Paste at least one memory.')

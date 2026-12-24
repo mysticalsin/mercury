@@ -7,6 +7,7 @@ import {frame} from './shell.js'
 import {audience,wireAudience,readAudience,scopeLabel} from './records.js'
 import {folderNav,inFolder} from './page-tools.js'
 import './preview.js'
+import {here} from '../place.ts'
 
 export const fileIcons={'All':'Shapes','Pages':'CodeXml','Images':'Image','Video':'Video','Audio':'AudioLines','Documents':'FileText','Text and code':'Braces','Other':'File','Drafts':'Mail'}
 const filters=()=>s.filters.library??={kind:'All',maker:'Anyone',target:'',folder:'',q:'',found:null,search:false}
@@ -151,7 +152,7 @@ function uploadFiles(initial=[],target=''){
     $('.upload-list',form).innerHTML=pending.map(f=>`<li>${h(f.name)} <small>${(f.size/1000000).toFixed(2)} MB</small></li>`).join('')
   }
   dialog('Upload files',`<label class="field">Files<input type="file" name="files" multiple></label>
-    <ul class="upload-list"></ul><p class="dialog-hint">Up to 100 MB per file. Files stay on this computer.</p>
+    <ul class="upload-list"></ul><p class="dialog-hint">Up to 100 MB per file. Files stay on ${here()}.</p>
     ${audience(preset)}<p role="status" class="muted progress"></p>${footer('Upload')}`,{
     init:form=>{
       wireAudience(form)

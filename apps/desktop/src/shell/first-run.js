@@ -107,9 +107,9 @@ const builtIn='Local tools'
 function about(name){
   if(name===builtIn)return 'No AI model. Searches your notes, fills in drafts and saves files with commands that start with /.'
   const from=onComputer(name)?name.split(' · ')[0]:''
-  if(s.session.capabilities.onDevice?.includes(name))return 'A model on this computer'+(from?', offered by '+from:'')+'.'
-  if(from)return 'A model from '+from+'. It is not confirmed to run on this computer, so your words may leave it.'
-  return 'A model you set up with your own key or server. Your words may leave this computer, and the provider may bill you.'
+  if(s.session.capabilities.onDevice?.includes(name))return 'A model on '+here()+(from?', offered by '+from:'')+'.'
+  if(from)return 'A model from '+from+'. It is not confirmed to run on '+here()+', so your words may leave it.'
+  return 'A model you set up with your own key or server. Your words may leave '+here()+', and the provider may bill '+(onServer()?'the company':'you')+'.'
 }
 function chosenModel(){
   const models=s.session.capabilities.models

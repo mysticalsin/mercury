@@ -5,6 +5,7 @@ import {ownBrowser} from './agent-browser.js'
 import {can} from '../native.ts'
 import {icon} from './icons.js'
 import {$,on,fire,h,ib,button,dialog,dismiss,confirmAction,disabled,fields,guard,toast} from './ui.js'
+import {here} from '../place.ts'
 
 const sessionKey=id=>'browser-'+id
 const session=id=>s.filters[sessionKey(id)] ||= {url:'',entries:[],index:-1,busy:false,revision:0}
@@ -48,7 +49,7 @@ export function browser(a){
         <p class="form-error">${h(b.error)}</p>${button('Retry','browser-refresh',a.id,'btn')}${page?button('Return to page','reader-return',a.id,'quiet'):''}</div>`:
       page?article(page,a.id,b.index):task?.browser.pages.length?readProgress(task):
       `<div class="browser-empty">${icon('Globe',28,2)}<strong>${h(a.name)}’s browser</strong>
-        <p>Read public pages enabled on this computer. Each room and agent has a separate history in this window.</p>
+        <p>Read public pages enabled on ${here()}. Each room and agent has a separate history in this window.</p>
         <p class="muted">${can('browser')?'This reader has no sign-ins.':'Website sign-ins require an isolated native browser.'}</p></div>`}
     <div class="browser-foot"><small>On this computer</small>${button(can('browser')?'Clear reading history':'Clear browser data','browser-clear',a.id,'quiet')}</div>
   </div>`

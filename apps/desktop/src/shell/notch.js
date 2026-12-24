@@ -10,7 +10,7 @@ import {waitingToGo} from './computer.js'
 import {displayChoice} from './screens.js'
 import {testCard} from '../native.ts'
 import {paced} from './pace.js'
-import {offered} from '../place.ts'
+import {offered,inLine} from '../place.ts'
 
 function illustration(p){
   const screens=['A Mac with a notch','A Mac without one'].map((text,i)=>`<div>
@@ -105,7 +105,7 @@ function describeActivity(j){
     return [j.question||'Review request',body?.slice(0,64)].filter(Boolean).join(' · ')
   }
   const state=j.wait==='room'?'Run once?':j.wait==='question'?'Question':j.wait||
-    ({queued:'Waiting for this Mac',running:'Working'})[j.status]||j.status
+    ({queued:inLine(),running:'Working'})[j.status]||j.status
   return state+' · '+j.prompt.slice(0,56)
 }
 function card(job,automatic=false,restore=false){
@@ -181,7 +181,7 @@ function restingLabel(pending,work,recent){
     const agents=atWork(work),steps=work.flatMap(j=>j.steps.filter(step=>step.tool))
     if(agents.length>1)return `<span class="clip notch-line">${agents.length} agents · ${counted(steps.length,'step')}</span>`
     if(steps.length)return `<span class="clip notch-line">${h(paced(work[0].id,`${used(steps.at(-1))} · ${counted(steps.length,'step')}`,draw))}</span>`
-    else return '<span class="clip notch-line">'+(work.every(j=>j.status==='queued')?'Waiting for this Mac':'Working')+'</span>'
+    else return '<span class="clip notch-line">'+(work.every(j=>j.status==='queued')?inLine():'Working')+'</span>'
   }else if(recent){
     const message=recent.status==='failed'?recent.result:recent.status
     return `<span class="clip notch-line">${h(recent.agentName)} · ${h(message.slice(0,100))}</span>`

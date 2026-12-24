@@ -20,7 +20,7 @@ import {dayKey} from './time.js'
 import {chatLink} from './reader.js'
 import {listen} from '../mercury/audio.ts'
 import {speechSetup} from './speech.js'
-import {offered} from '../place.ts'
+import {offered,inLine} from '../place.ts'
 import {signalDraft} from './companion.js'
 import {workCards} from './workflows.js'
 import {ruleOffer} from './room-rules.js'
@@ -222,7 +222,7 @@ function progress(j){
     room:'Waiting for the room to finish its current work.',
     capacity:'Waiting for a local task to finish.',
     server:'Waiting for a free place on this server.'
-  })[j.queuedFor]||'Waiting for this Mac.'
+  })[j.queuedFor]||inLine()+'.'
 }
 // What a plan or another agent asked for was not typed by the person, and is not drawn as if it were.
 function asked(j){

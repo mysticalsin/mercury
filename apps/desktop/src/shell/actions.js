@@ -2,6 +2,7 @@
 import {api} from './api.js'
 import {$,button,clock,date,dialog,h,on,select,toast} from './ui.js'
 import {open,setting} from './settings-ui.js'
+import {here} from '../place.ts'
 
 export const recordSetting=()=>setting('Record of actions','What was approved, sent and changed on your behalf, and where it went.',open('Show record','action-record'))
 
@@ -34,7 +35,7 @@ async function load(more){
 function show(result=''){
   const options=keeps.some(([value])=>value===String(days))?keeps:keeps.concat([[String(days),days+' days']])
   dialog('Record of actions',
-    `<p class="dialog-hint">Kept on this computer. It holds no message text, passwords or file contents. Deleting chats or workspaces keeps this record. Deleting your account removes it.</p>
+    `<p class="dialog-hint">Kept on ${here()}. It holds no message text, passwords or file contents. Deleting chats or workspaces keeps this record. Deleting your account removes it.</p>
     <div class="line">${select('kind','Show',kinds,kind,'data-actions="kind"')}${select('days','Keep for',options,String(days),'data-actions="days"')}</div>
     <div role="status">${result}</div>
     <div class="stack">${shown.map(line).join('')||'<p class="dialog-hint">Nothing recorded yet.</p>'}</div>

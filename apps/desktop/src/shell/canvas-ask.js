@@ -3,9 +3,10 @@ import {s,action,get,lead,mainThread,draw,asleep} from './state.js'
 import {$,on,guard,fire,h,button,disabled} from './ui.js'
 import {prose} from './conversation.js'
 import {sleepText} from './sleeping.js'
+import {inLine} from '../place.ts'
 
 function answer(job){
-  const state=asleep(job)?sleepText(job):({queued:'Waiting for this Mac',running:'Working',
+  const state=asleep(job)?sleepText(job):({queued:inLine(),running:'Working',
     waiting:'Waiting for you. Open the chat to answer.'})[job.status]
   return `<div class="bubble sent">${h(job.prompt)}</div>`+(state?`<small role="status">${h(state)}</small>`:
     job.result?`<div class="bubble response">${prose(job.result)}</div>`:`<small>${h(job.status)}</small>`)

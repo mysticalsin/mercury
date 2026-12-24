@@ -2,6 +2,7 @@ import {s,all,get,mine,lead,action,navigate} from './state.js'
 import {byActivity} from './roster.js'
 import {face,icon} from './icons.js'
 import {$,$$,h,rev,on,dialog,area,footer,select,choices,checkbox,checked} from './ui.js'
+import {here} from '../place.ts'
 
 on('room-form',key=>{
   const plan=key?.startsWith('plan|')?get(key.slice(5)):null
@@ -27,7 +28,7 @@ on('room-form',key=>{
         ${select('location','Where it works',['Agent default','Local'],r?.location)}
         ${select('permission','Room access',r?.shared?['Ask me first','Read only']:['Ask me first','Read only','Just do it'],r?.permission)}
       </div>
-      <small>Local runs on this computer. When selected, other members need your approval for each run. Agent default uses each agent’s configured location.</small>
+      <small>Local runs on ${here()}. When selected, other members need your approval for each run. Agent default uses each agent’s configured location.</small>
       <details><summary>Hold an agent lower in this room</summary>
         <p class="dialog-hint">A room can only narrow what an agent may do, never widen it.</p>
         ${agentsList.map(a=>`<div data-access="${a.id}">${select('access-'+a.id,a.name,narrower(a),r?.access?.[a.id]||'')}</div>`).join('')}

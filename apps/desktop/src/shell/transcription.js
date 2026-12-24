@@ -3,6 +3,7 @@ import {s,get,path,action,afterDraw,refresh,who} from './state.js'
 import {api} from './api.js'
 import {ValidationError} from './validation.js'
 import {$,h,rev,dialog,dismiss,on,toast,footer,area,button} from './ui.js'
+import {here} from '../place.ts'
 
 const limit=250000
 export function readingButton(k,file){
@@ -41,7 +42,7 @@ on('read-text',key=>{
       </div>
       ${area('text','Text or description','','rows="10" maxlength="250000" placeholder="Add a description or correct the text here."')}
     </div>
-    <p class="dialog-hint">Read on this computer in English. Check for missing words or mistakes. ${pdf?'Open each page you want to include. ':''}Only the text you save goes to review. The file stays unchanged.</p>
+    <p class="dialog-hint">Read on ${here()} in English. Check for missing words or mistakes. ${pdf?'Open each page you want to include. ':''}Only the text you save goes to review. The file stays unchanged.</p>
     <div class="line wrap"><small class="scan-summary" aria-live="polite"></small>
     ${footer('Save for review','Cancel','disabled')}</div>`
   const combined=()=>Array.from(pages.keys()).sort((a,b)=>a-b)

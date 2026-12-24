@@ -65,7 +65,7 @@ pub fn refusal<R: Runtime>(app: &AppHandle<R>) -> String {
     let way = if guard::policy::Policy::current(folder.as_deref()).on_device_only {
         "Your organisation set this. Open the page in your own browser.".to_string()
     } else {
-        format!("Open the page in your own browser, or {}.", guard::policy::SWITCH)
+        format!("Open the page in your own browser, or {}.", guard::policy::switch())
     };
     format!("On-device only is on, so agent browser windows are off. {way}")
 }

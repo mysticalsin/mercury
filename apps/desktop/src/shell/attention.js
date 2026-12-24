@@ -9,6 +9,7 @@ import {s,waiting,get,runs,afterDraw,action,refresh,active,deferred} from './sta
 import {$,on,h,button,ib,row,empty,menu,dialog,clock,segment,toast,announce} from './ui.js'
 import {face,icon} from './icons.js'
 import {incomingTicket,staleLine,checkApps} from './inbox.js'
+import {inLine} from '../place.ts'
 
 export function ticket(j,stamp) {
   if(j.kind==='notice')return noticeTicket(j)
@@ -29,7 +30,7 @@ export function ticket(j,stamp) {
       ${ib('Ellipsis','Draft options','draft-options',j.id,'',15,'aria-haspopup="menu"')}</div>`
   }
   const review=!!j.schedule&&j.status==='waiting'
-  const state={queued:'Waiting for this Mac',running:'Working'}[j.status]||(j.wait==='sleep'?'Sleeping':j.wait||j.status)
+  const state={queued:inLine(),running:'Working'}[j.status]||(j.wait==='sleep'?'Sleeping':j.wait||j.status)
   return button(`${face(get(j.agent),24)}<span class="fill"><strong class="clip">${h(j.agentName)} · ${h(state)}</strong><span class="clip">${h(j.question&&j.status==='waiting'?j.question:j.prompt)}</span></span>
      <small>${review?'Review':clock(stamp??j.updated)}</small>${icon('ChevronRight',14)}`,review?'review-scheduled':active(j)?'job':'receipt',j.id,'ticket')
 }

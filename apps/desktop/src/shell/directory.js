@@ -74,7 +74,7 @@ function appRows(){
 /** A record that can no longer be read can only be removed. */
 const damagedRow=id=>setting('Damaged connection','Its settings can’t be read. Remove it and connect again.',
   button('Remove','conn-remove',id,'quiet danger'),'','Plug')
-on('conn-remove',id=>confirmAction('Remove the damaged connection?','What this computer keeps about it is deleted. Remove the access at the vendor too.','Remove',async()=>{
+on('conn-remove',id=>confirmAction('Remove the damaged connection?','What '+here()+' keeps about it is deleted. Remove the access at the vendor too.','Remove',async()=>{
   await api(`connections/${id}/disconnect`,{})
   await reload()
 },true))
@@ -324,7 +324,7 @@ on('conn-again',async id=>again(id?(await api('connections/'+id)).connection:sho
 on('conn-reconnect',id=>again(connected.connections.find(c=>c.id===id)))
 on('conn-disconnect',()=>{
   const c=shown.connection
-  confirmAction('Disconnect '+c.name+'?','Its keys and sign-in are deleted from this computer, running calls stop and agents lose its tools.','Disconnect',async()=>{
+  confirmAction('Disconnect '+c.name+'?','Its keys and sign-in are deleted from '+here()+', running calls stop and agents lose its tools.','Disconnect',async()=>{
     const done=await api(`connections/${c.id}/disconnect`,{})
     await reload()
     toast(done.revoked?`Disconnected. ${c.name} confirmed the access is gone.`:

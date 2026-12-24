@@ -2,6 +2,7 @@ import {all,get,action,agents} from './state.js'
 import {api} from './api.js'
 import {h,button,on,field,footer,dialog,confirmAction,rev} from './ui.js'
 import {block,setting,open} from './settings-ui.js'
+import {here} from '../place.ts'
 
 // Settings, Secrets. The value goes to Mercury once and never comes back to this window.
 const names=(ids,list)=>ids.map(id=>list.find(one=>one.id===id)?.name).filter(Boolean)
@@ -12,7 +13,7 @@ const used=secret=>{
   return secret.apps.length?'Used by '+who.join(', ')+'.':'No app may use it, so it cannot be used.'
 }
 const line=secret=>{
-  const missing=secret.here?'':' The value is not on this computer. Enter it again.'
+  const missing=secret.here?'':' The value is not on '+here()+'. Enter it again.'
   return setting(secret.name,`Only for ${secret.address}. ${used(secret)}${missing}`,
     open('Edit','secret-form',secret.id))
 }
@@ -38,7 +39,7 @@ on('secret-form',async id=>{
     ${field('address','Address it belongs to',secret?.address||'','type="url" required maxlength="2048" placeholder="https://api.example.com" autocomplete="off"')}
     ${boxes('Agents that may use it','agent',agents(),secret?.agents||[],'No agents yet.')}
     ${boxes('Connected apps it may be used with','app',connections,secret?.apps||[],'No connected apps yet. Connect one first.')}
-    <small>Kept in this computer’s keychain or locked store. It is not filled into website sign-in forms.</small>
+    <small>Kept locked on ${here()}. It is not filled into website sign-in forms.</small>
     ${secret?`<div class="line">${button('Delete','secret-delete',id,'quiet danger')}</div>`:''}
     ${footer('Save')}`,{submit:async(data,form)=>{
       const picked=key=>[...form.querySelectorAll(`input[name^="${key}:"]:checked`)].map(box=>box.name.slice(key.length+1))
@@ -46,5 +47,5 @@ on('secret-form',async id=>{
         address:data.address,agents:picked('agent'),apps:picked('app')})
     }})
 })
-on('secret-delete',id=>confirmAction('Delete this secret?','Agents can no longer use it, and its value is removed from this computer.','Delete',
+on('secret-delete',id=>confirmAction('Delete this secret?','Agents can no longer use it, and its value is removed from '+here()+'.','Delete',
   ()=>action('secret.remove',rev(get(id))),true))

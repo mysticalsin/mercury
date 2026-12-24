@@ -3,7 +3,7 @@ import {$,$$,on,h,dialog,footer,rev,disabled,button,segment} from './ui.js'
 import {icon} from './icons.js'
 import {findModels} from './models.js'
 import {offers,outUntil,limitLines,when} from './model-card.js'
-import {onServer,runsTheCompany} from '../place.ts'
+import {onServer,runsTheCompany,here} from '../place.ts'
 
 const BUILT_IN='Local tools'
 const GROUPS=[['mac','On this Mac'],['key','Your key'],['plan','Your plan'],['server','Another computer'],['other','Other models']]
@@ -45,7 +45,7 @@ on('model',key=>{
   const changed=()=>value!==obj.model||thread&&effort!==(obj.effort||'')
   const form=dialog(title,`<p class="dialog-hint">${detail}</p>
     ${can?'':'<p class="dialog-hint">Only the owner can change this selection.</p>'}
-    ${currentAvailable?'':`<p role="status" class="form-error">${h(value)} is no longer set up on this computer. Select another model.</p>`}
+    ${currentAvailable?'':`<p role="status" class="form-error">${h(value)} is no longer set up on ${here()}. Select another model.</p>`}
     <label class="search-field">${icon('Search',14)}<input autofocus placeholder="Search models" aria-label="Search models" type="search" aria-controls="model-choices"></label>
     <div class="models" id="model-choices" role="group" aria-label="Configured models"></div>
     <span role="status" class="sr"></span>
@@ -75,7 +75,8 @@ on('model',key=>{
     const matches=models.filter(found)
     const builtIn=choices.includes(BUILT_IN)&&found(BUILT_IN)
     let shown=0
-    const groups=GROUPS.map(([key,heading])=>{
+    const groups=GROUPS.map(([key,name])=>{
+      const heading=key==='mac'&&onServer()?'On the server':name
       const all=matches.filter(item=>payer(item)===key)
       if(!all.length)return ''
       const open=expanded.has(key)

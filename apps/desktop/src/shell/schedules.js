@@ -5,6 +5,7 @@ import {showThread} from './panes.js'
 import {$,$$,on,h,button,dialog,field,area,footer,rev,toast,checkbox,select,choices,fields} from './ui.js'
 import {changeRequest,parseSchedule,propose,days} from './schedule-language.js'
 import {cadence} from './schedule-details.js'
+import {here} from '../place.ts'
 export {scheduleState,when} from './schedule-details.js'
 
 const options=['Once','Hourly','Daily','Weekdays','Monthly']
@@ -142,7 +143,7 @@ export function scheduleEditor({existing,thread,prompt,name,finish,parsed,why,ti
     e.leadJob.disabled=!room||!!existing&&agent.id!==room.lead
     if(e.leadJob.disabled)e.leadJob.checked=false
     $('.schedule-scope',form).textContent=(room?'Everyone in '+room.name+' can see this schedule, instructions and answers.':originalAudience+'.')+
-      ' Runs on this computer under the agent’s permissions.'
+      ' Runs on '+here()+' under the agent’s permissions.'
     $('[type="submit"]',form).textContent=existing?'Save':room?.members.length?'Share and create':'Create schedule'
   }
   function update(event){

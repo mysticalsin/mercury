@@ -5,6 +5,7 @@ import {openDiscovery} from './discovery.js'
 import {readAgents,pasted,reviewLines,inspect,hasSensitive,usedApps,remedies,hiddenNote} from './import-reader.js'
 import {api} from './api.js'
 import {$,$$,h,field,area,button,checkbox,select,dialog,footer,guard,disabled,on} from './ui.js'
+import {here} from '../place.ts'
 
 function pick(){
   const form=dialog('Import agents',`<p class="dialog-hint">Review a local copy before hiring. Keep personal details, keys and account files out of the selection.</p>
@@ -111,7 +112,7 @@ function candidate(a,i,report) {
 }
 function review(report,file){
   if(!report.roles.length&&report.history){
-    const panel=dialog('Your AI history',`<p>This export has conversations. Find repeated topics on this computer before choosing an agent.</p>
+    const panel=dialog('Your AI history',`<p>This export has conversations. Find repeated topics on ${here()} before choosing an agent.</p>
       <div class="flex end">${button('Cancel','dismiss','','quiet')}<button class="primary" type="button">Find my agents</button></div>`,{form:false})
     $('.primary',panel).onclick=()=>openDiscovery(file)
     return
