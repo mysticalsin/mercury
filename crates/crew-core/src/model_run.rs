@@ -556,7 +556,7 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
         }
         Outcome::Failed(EngineError::Provider { .. } | EngineError::Limit { .. })
             if matches!(last, Some(Last { stop: Stop::End | Stop::MaxTokens, text: false, .. }))
-                && !["leadCalls", "planTasks", "handed"].iter().any(|key| job.has(key)) =>
+                && !["leadCalls", "planTasks", "handed", "batch", "threads"].iter().any(|key| job.has(key)) =>
         {
             return Err(Error::new(422, "The model returned an empty reply. Retry or choose another model."));
         }
@@ -591,6 +591,7 @@ pub fn received(ctx: &Ctx, job: &mut Entry, result: Result<Reply>) -> Result<Nex
     match hooks(job).iter().find_map(|h| h.reply) {
         _ if job.has("planTasks") => crate::work_plan::card(ctx, job, &reply)?,
         _ if job.has("leadCalls") => crate::lead::card(ctx, job, &reply)?,
+        _ if job.has("batch") => crate::for_every::card(ctx, job, &reply)?,
         Some(used) => used(ctx, job, &reply)?,
         None => jobs::finish(ctx, job, "completed", &crate::delegation::said(job, &reply))?,
     }

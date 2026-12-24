@@ -10,6 +10,7 @@ import {saveChoice} from './save-file.js'
 import {isScheduledAsk} from './schedule-language.js'
 import {showThread} from './panes.js'
 import {requestCard} from './decisions.js'
+import {repeatable,everyProgress,threadLines} from './for-every.js'
 import {mailDone,mailHeld} from './mail-card.js'
 import {outcomeLines,heldLine,hasStanding} from './appcall.js'
 import {tray} from './tray.js'
@@ -225,10 +226,11 @@ function progress(j){
 }
 // What a plan or another agent asked for was not typed by the person, and is not drawn as if it were.
 function asked(j){
+  const every=get(j.planJob)?.batch
   const by=j.handedBy||(j.planJob?get(get(j.planJob)?.agent)?.name||'A plan':'')
   if(!by)return `${j.room?`<small class="sender">${h(mine(j)?'You':j.owner)}</small>`:''}
     ${j.written?'':`<div class="bubble sent" title="${h(clock(j.created))}">${h(j.prompt)}</div>`}`
-  return `<small class="sender">${h(by===j.agentName?'From '+by+'’s plan':by+' asked '+j.agentName)}</small>
+  return `<small class="sender">${h(every?'For every one · '+j.batchItem:by===j.agentName&&!j.beside?'From '+by+'’s plan':j.beside&&by===j.agentName?'From '+by:by+' asked '+j.agentName)}</small>
     <div class="bubble" title="${h(clock(j.created))}">${h(j.prompt)}</div>`
 }
 function runCard(j,kind) {
@@ -261,6 +263,7 @@ function runCard(j,kind) {
     ${j.blocked?stopCard(j):response}
     ${failed&&!j.blocked&&mine(j)?connectButton():''}
     ${outcomeLines(j)}
+    ${everyProgress(j)}${threadLines(j)}
     ${invoiceCard(j,compact)}${invoiceReference(j)}
     ${deferred(j)?button('Restore draft','restore-decision',j.id+'|'+j.version,'btn'):''}
     ${plan?'':planLink(j,compact)}
@@ -269,9 +272,10 @@ function runCard(j,kind) {
     ${!running && !compact ?`<div class="run-actions flex">
       ${button(icon('ReceiptText',13)+' Receipt','receipt',j.id,'quiet')}
       ${canReply?button('Thread','job-thread',j.id,'quiet'):''}
+      ${canReply&&repeatable(j)?button('Do this for every…','every-begin',j.id,'quiet'):''}
       ${j.status==='completed' && canReply && !j.todo && !j.inboxReport && !j.roomRequest && !j.roomLink && !j.toolCall && !j.pageTarget && !j.folderTarget && !['remember','email','correct','forget'].includes(j.proposal?.tool)?button('Hand off','handoff',j.id,'quiet'):''}
       ${j.status==='waiting' && !asleep(j) && mine(j) && !mailHeld(j)?button('Stop','stop',j.id,'quiet'):''}
-      ${!j.blocked && !deferred(j) && !j.unconfirmed && !j.replacedBy && j.delivery?.state!=='unsure' && invoiceCanRetry(j) && ['failed','denied','cancelled'].includes(j.status) && mine(j)?
+      ${!j.blocked && !deferred(j) && !j.unconfirmed && !j.replacedBy && j.delivery?.state!=='unsure' && invoiceCanRetry(j) && !j.batch?.some(i=>i.job) && ['failed','denied','cancelled'].includes(j.status) && mine(j)?
         (j.toolCall&&get(j.toolCall.id)?.version!==j.toolCall.version?button('Review connections','go','settings/connections','quiet'):
           button(icon('RefreshCw',13)+' Retry','retry-job',j.id,'btn')):''}
       ${j.replacedBy && get(j.replacedBy)?button(j.invoiceRequest&&get(j.replacedBy).invoiceReport?'Latest invoice review':'Replacement request','job',j.replacedBy,'btn'):''}

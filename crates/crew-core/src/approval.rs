@@ -10,6 +10,7 @@ use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 
 use crate::actions::{self, Act};
+use crate::authority;
 use crate::module::Tool;
 use crate::{Ctx, Entry, Result, now, require};
 
@@ -45,7 +46,7 @@ impl Effect {
 }
 
 /// The words of a tool's own name, without the connection's prefix.
-fn words(name: &str) -> Vec<String> {
+pub(crate) fn words(name: &str) -> Vec<String> {
     split(name.rsplit("__").next().unwrap_or(name))
 }
 
@@ -110,6 +111,16 @@ pub fn effect(name: &str, input: &Value) -> Effect {
     // A step on this Mac is allowed one at a time, and a plan is only shown.
     if name.starts_with("mac_") {
         return if name == "mac_plan" { whole("Start", "Started") } else { whole("One time", "Done") };
+    }
+    // Mercury's own changes. A connected app's tool always carries its connection's name in front.
+    match name {
+        "save_page" => return whole("Save page", "Saved page"),
+        "save_draft" => return whole("Save draft", "Draft saved"),
+        "make_file" => return whole("Make the file", "Made the file"),
+        "remember" => return whole("Submit for review", "Submitted for review"),
+        "add_note" => return whole("Add note", "Added note"),
+        "add_task" => return whole("Add task", "Added task"),
+        _ => {}
     }
     if let Some((method, path)) = request(input) {
         return requested(method, path, input);
@@ -265,7 +276,7 @@ fn plain_key(key: &str) -> String {
 
 /// The one sum of money in the arguments: the number as written, its currency and whether the name
 /// says cents. Two different sums, or a quantity beside a price, are unknown.
-fn amount(input: &Value) -> Option<(String, Option<String>, bool)> {
+pub(crate) fn amount(input: &Value) -> Option<(String, Option<String>, bool)> {
     #[derive(Default)]
     struct Found {
         sums: Vec<(String, bool)>,
@@ -448,7 +459,8 @@ fn reaches(input: &Value) -> bool {
 /// their own private chat and on their own word. A request to an app's API can be anything, so it is
 /// always asked.
 pub fn may_remember(ctx: &Ctx, job: &Entry, tool: &Tool, input: &Value) -> bool {
-    let other = ["room", "schedule", "delegatedBy", "parentJob", "planJob", "pageTarget", "handoff", "folderEvent"]
+    let other = ["room", "schedule", "delegatedBy", "parentJob", "planJob", "pageTarget", "handoff", "folderEvent",
+        "beside", "handedBy"]
         .iter()
         .any(|key| job.has(key));
     app(tool)
@@ -461,6 +473,8 @@ pub fn may_remember(ctx: &Ctx, job: &Entry, tool: &Tool, input: &Value) -> bool 
         && job.scope == "private"
         && job.text("permission") != "Read only"
         && ctx.config.at_desk(&ctx.actor)
+        // What a rule gives to somebody is answered each time.
+        && matches!(authority::of_call(ctx, job, tool, input), Ok(None | Some(authority::Goes::Free)))
 }
 
 fn remembered(ctx: &Ctx, job: &Entry, tool: &Tool, input: &Value) -> Result<bool> {
@@ -528,6 +542,9 @@ pub fn judge(ctx: &Ctx, job: &Entry, tool: &Tool, input: &Value, verdict: Verdic
     }
     if went(job, &tool.spec.name, Some(input)) {
         return Ok(Verdict::Refuse(ALREADY.into()));
+    }
+    if matches!(authority::of_call(ctx, job, tool, input)?, Some(authority::Goes::To { .. })) {
+        return Ok(Verdict::Ask);
     }
     // And so does anything like what an earlier attempt already did.
     if effect(&tool.spec.name, input).always_asks() || went(job, &tool.spec.name, None) {

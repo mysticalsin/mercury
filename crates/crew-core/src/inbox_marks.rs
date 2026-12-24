@@ -237,7 +237,7 @@ fn notices(ctx: &Ctx, entries: &[Entry]) -> Result<Vec<Entry>> {
     }
     let stuck = |job: &&Entry| {
         job.text("status") == "running"
-            && job.text("phase") != "coordinate"
+            && !["coordinate", "every"].contains(&job.text("phase"))
             && !job.has("sendAt")
             && moved(job) < stamp - STUCK
     };

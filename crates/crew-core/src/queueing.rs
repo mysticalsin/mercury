@@ -34,7 +34,8 @@ struct Row {
 fn entries(db: &Connection, status: &str) -> Result<Vec<Row>> {
     let mut statement = db.prepare_cached(
         "SELECT j.id, j.owner, j.workspace, COALESCE(json_extract(j.data,'$.thread'),''), \
-         COALESCE(json_extract(j.data,'$.room'),''), COALESCE(json_extract(j.data,'$.phase'),''), \
+         CASE WHEN json_extract(j.data,'$.beside') THEN '' ELSE COALESCE(json_extract(j.data,'$.room'),'') END, \
+         COALESCE(json_extract(j.data,'$.phase'),''), \
          COALESCE(json_extract(j.data,'$.parentJob'),json_extract(j.data,'$.planJob'),''), \
          CASE WHEN json_extract(r.data,'$.location')='Local' AND json_extract(r.data,'$.shared') \
          THEN r.owner ELSE j.owner END, COALESCE(json_extract(w.options,'$.parallel'),3) \
@@ -83,10 +84,10 @@ impl Slots {
         // and review turns consume the slots, not the idle coordinator.
         let holder = if row.parent.is_empty() { &row.id } else { &row.parent };
         // A plan may wait days for a person, so only its tasks hold the room.
-        if row.phase != "team" {
+        if row.phase != "team" && row.phase != "every" {
             self.conversations.insert(row.place.clone(), holder.clone());
         }
-        if row.phase == "coordinate" || row.phase == "team" {
+        if matches!(row.phase.as_str(), "coordinate" | "team" | "every") {
             self.coordinators.insert(row.id.clone());
         } else {
             self.all += 1;
@@ -149,6 +150,7 @@ pub fn start(db: &Connection, config: &Arc<Config>, candidates: &HashSet<String>
         job.set("status", "running").set("started", started);
         let label = match job.text("phase") {
             "browser" => "Resuming public reading",
+            "every" => "Starting",
             _ if local_tools::is_call(&job) => "Preparing local read",
             "plan" => "Thinking",
             _ => "Checking before saving",

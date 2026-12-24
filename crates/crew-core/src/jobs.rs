@@ -156,7 +156,8 @@ fn needs(ctx: &Ctx, job: &Entry) -> Result<Option<String>> {
         return Ok(None);
     }
     let who = if job.text("wait") == "room" { job.text("roomApprover") } else { &job.owner };
-    if who != ctx.actor {
+    // One that a rule gives to somebody else is in their list, not in the owner's.
+    if who != ctx.actor || crate::authority::given_away(ctx, job)? {
         return Ok(None);
     }
     let label = match job.text("wait") {
@@ -551,6 +552,9 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
         job.set("answer", p.text).set("answerAt", now()).set("asked", asked).set("phase", "plan");
         step(&mut job, "Answer received", "");
     } else {
+        if p.choice != "edit" {
+            crate::authority::own_yes(ctx, &mut job)?;
+        }
         decide(ctx, &mut job, &p)?;
         if p.choice == "edit" {
             return Ok(job.view());
@@ -563,9 +567,14 @@ fn respond(ctx: &Ctx, data: Value) -> Result<Value> {
 
 /// Keeps each yes and no on the run, the same way for both. A card and its decision are cleared once
 /// the call has run, so this is what a room counts.
-fn decided(job: &mut Entry, yes: bool) {
+pub(crate) fn decided(job: &mut Entry, yes: bool) {
     let edited = job.has("edited");
-    job.push("decisions", json!({"at": now(), "yes": yes, "edited": edited}));
+    let mut kept = json!({"at": now(), "yes": yes, "edited": edited});
+    // What rules can be proposed from: the kind of thing and its size.
+    if job.has("ruled") {
+        kept["ruled"] = job.get("ruled").clone();
+    }
+    job.push("decisions", kept);
 }
 
 /// Writes down who decided what. The arguments are those of the call that waits, or the proposal.
@@ -586,7 +595,7 @@ pub(crate) fn record(ctx: &Ctx, job: &Entry, kind: &str, choice: &str) -> Result
 }
 
 /// Apply an approval or save an edited proposal. The worker performs the approved change later.
-fn decide(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
+pub(crate) fn decide(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
     let hooks = hooks(job);
     let special = hooks.iter().map(|h| h.choices).find(|c| !c.is_empty());
     valid(
@@ -622,7 +631,13 @@ fn decide(ctx: &Ctx, job: &mut Entry, p: &Respond) -> Result<()> {
     record(ctx, job, "approval", &p.choice)?;
     decided(job, true);
     job.set("decision", "approved").set("phase", "apply");
-    step(job, "Approved by the requester", "");
+    // Where a colleague decided under a rule, the step before this one already names them.
+    let colleague = job.has("modelCall")
+        && job.get("cleared")["call"] == job.get("modelCall")["id"]
+        && job.get("cleared")["by"] != job.owner.as_str();
+    if !colleague {
+        step(job, "Approved by the requester", "");
+    }
     for after in hooks.iter().filter_map(|h| h.approved) {
         after(ctx, job, p)?;
     }

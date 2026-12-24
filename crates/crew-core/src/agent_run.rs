@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+use crate::{authority, own_cards};
 use crate::entry::clip;
 use crate::fields::parse;
 use crate::jobs::{self, Respond, Scope, Target, step, validate_job, waiting};
@@ -59,8 +60,10 @@ pub fn offered(ctx: &Ctx, job: &Entry, agent: &Entry) -> Result<Vec<Tool>> {
         found.extend(list(ctx, agent, job)?);
     }
     let mut names = HashSet::from([ASK_USER.to_string(), SLEEP.to_string()]);
+    // The run that only looks for what there is changes nothing, whatever the agent may do elsewhere.
+    let permission = if job.has("batchFind") { "Read only" } else { job.text("permission") };
     found.retain(|tool| {
-        !matches!(verdict(job.text("permission"), tool.spec.risk), Verdict::Refuse(_))
+        !matches!(verdict(permission, tool.spec.risk), Verdict::Refuse(_))
             && names.insert(tool.spec.name.clone())
     });
     Ok(found)
@@ -107,13 +110,16 @@ pub fn ask_approval(ctx: &Ctx, job: &mut Entry, call: &ToolCall, system: &str, t
     let secret = shown != call.input
         || exact.as_ref().is_some_and(|e| approval::masked_text(&e.card) != e.card);
     let effect = approval::effect(&call.name, &call.input);
+    // What the rules of who decides what look at.
+    authority::note(job, &tool, &call.input);
+    let ruled = matches!(authority::of_call(ctx, job, &tool, &call.input)?, Some(authority::Goes::To { .. }));
     let offer = computer::may_grant(ctx, job) && !secret;
     // A connected app: only a change inside it that does not send, pay or delete.
     let remember = approval::may_remember(ctx, job, &tool, &call.input);
     let chat = remember || offer && exact.as_ref().is_some_and(|e| e.chat);
     let always = offer && exact.as_ref().is_some_and(|e| e.always.is_some());
     // What Allow all may answer: an ordinary change that is shown whole.
-    let bulk = !secret && !effect.grave() && tool.spec.risk == Risk::Write && exact.is_none()
+    let bulk = !secret && !ruled && !effect.grave() && tool.spec.risk == Risk::Write && exact.is_none()
         && approval::together(&tool, &call.input);
     // The app's own answer to a change is words from elsewhere too, and it does not end this yes.
     let note = if remember && effect.note.is_empty() {
@@ -124,15 +130,25 @@ pub fn ask_approval(ctx: &Ctx, job: &mut Entry, call: &ToolCall, system: &str, t
         effect.note
     };
     let view = approval::app(&tool).then(|| approval::layout(&shown));
-    let text = exact.map_or_else(|| written(&shown), |exact| approval::masked_text(&exact.card));
+    // Mercury's own changes read like a card, not like a list of fields.
+    let own = own_cards::card(&call.name, &shown).filter(|_| exact.is_none() && !approval::app(&tool));
+    let (ask, body, fields) = match own {
+        Some(card) => (Some(card.ask), Some(card.text), card.fields),
+        None => (None, None, Vec::new()),
+    };
+    let text = body.unwrap_or_else(|| {
+        exact.map_or_else(|| written(&shown), |exact| approval::masked_text(&exact.card))
+    });
     let label = tool.label;
+    let title = ask.clone().unwrap_or_else(|| format!("Allow {}?", label.to_lowercase()));
     job.set(
         "proposal",
         json!({"tool": call.name, "name": label, "text": text, "chat": chat, "always": always, "stop": remember,
-            "verb": effect.verb, "note": note, "secret": secret, "bulk": bulk, "view": view}),
+            "verb": effect.verb, "note": note, "secret": secret, "bulk": bulk, "view": view, "ask": ask,
+            "fields": fields}),
     );
     keep(job, system, transcript);
-    waiting(ctx, job, "approval", &format!("Allow {}?", label.to_lowercase()))?;
+    waiting(ctx, job, "approval", &title)?;
     Ok(Next::Rest)
 }
 
@@ -228,7 +244,11 @@ fn undo(ctx: &Ctx, data: Value) -> Result<Value> {
     job.set("decisions", decisions);
     job.set("decision", "");
     step(&mut job, "Undone before anything was sent", "");
-    let title = format!("Allow {}?", job.get("proposal")["name"].as_str().unwrap_or("this").to_lowercase());
+    let proposal = job.get("proposal");
+    let title = proposal["ask"].as_str().map_or_else(
+        || format!("Allow {}?", proposal["name"].as_str().unwrap_or("this").to_lowercase()),
+        str::to_owned,
+    );
     waiting(ctx, &mut job, "approval", &title)?;
     Ok(job.view())
 }
@@ -285,7 +305,13 @@ fn resume(ctx: &Ctx, job: &mut Entry) -> Result<Next> {
                 .is_ok_and(|exact| *seen != promise(&tool, exact.as_ref())),
             None => false,
         };
-        if changed {
+        // Who decides may have changed since the yes: then the new person is asked.
+        let tool = offered(ctx, job, &scope.agent)?.into_iter().find(|tool| tool.spec.name == call.name);
+        let uncleared = match tool {
+            Some(tool) => !authority::cleared(ctx, job, &tool, &call.input, &call.id)?,
+            None => false,
+        };
+        if changed || uncleared {
             job.remove("modelCall");
             job.set("decision", "").set("phase", "plan");
             let call = call.clone();
@@ -346,7 +372,7 @@ impl Host {
         let approved = self.approved.lock().unwrap_or_else(|held| held.into_inner()).take_if(|(id, _)| *id == call.id);
         let (seen, shown) = (approved.map(|(_, seen)| seen), tool.clone());
         let approved = seen.is_some();
-        let input = call.input.clone();
+        let (input, id) = (call.input.clone(), call.id.clone());
         // The last look before the effect: what was allowed, by a yes or a rule, and what the
         // call reads from elsewhere.
         let (pin, weight, lasts) = self
@@ -371,6 +397,9 @@ impl Host {
                     }
                     let allowed = seen.is_some() || judged == Verdict::Run;
                     require(allowed, 409, "This changed since it was allowed. Call it again to ask the person.")?;
+                    // The limit is checked here, where the effect happens.
+                    let cleared = authority::cleared(ctx, job, &shown, &input, &id)?;
+                    require(cleared, 409, "Somebody else has to say yes to this now. Call it again to ask them.")?;
                     if seen.is_some() && job.get("grant")["pin"] == approval::kind_key(&shown).as_str() {
                         lasts = job.remove("grant")["lasts"].as_str().map(str::to_owned);
                     }

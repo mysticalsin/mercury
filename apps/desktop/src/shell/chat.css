@@ -244,3 +244,5 @@ li.task {list-style:none}
 .stop-card {display:flex;flex-direction:column;gap:6px;align-items:flex-start;padding:12px 14px;overflow-wrap:anywhere}
 .stop-card p {margin:0;white-space:pre-wrap}
 .stop-again {color:var(--muted);font-size:.9rem}
+.every .every-list{max-height:320px;overflow:auto;align-items:stretch}
+.every .check .fill small{display:block}

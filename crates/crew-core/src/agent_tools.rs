@@ -368,11 +368,16 @@ impl<'a> Locks<'a> {
         if let Some(proposal) = job.get_mut("proposal") {
             *proposal = Value::Null;
         }
+        // So may a list made for "for every", and the one item a run was started for.
+        if job.contains_key("batch") {
+            job.insert("batch".into(), Value::Array(Vec::new()));
+        }
+        job.shift_remove("batchItem");
         // What went to a connected app may quote the note too.
         job.shift_remove("sent");
         job.shift_remove("plan");
         if let Some(Value::Array(steps)) = job.get_mut("steps") {
-            steps.retain(|step| step["tool"] != "Plan");
+            steps.retain(|step| step["tool"] != "Plan" && step["tool"] != "For every one");
         }
     }
 }

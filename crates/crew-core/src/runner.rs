@@ -258,7 +258,12 @@ fn prepare(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
         return plan(ctx, job);
     }
     let scope = validate_job(ctx, job)?;
-    let (mut tool, mut arg) = parse(job.text("prompt"), &scope.agent);
+    // A task a model wrote for a thread is work to do, never one of the person's shortcuts.
+    let shortcuts = !job.has("beside");
+    let (mut tool, mut arg) = match shortcuts {
+        true => parse(job.text("prompt"), &scope.agent),
+        false => ("chat".into(), job.text("prompt").into()),
+    };
     let unseen = scope.files.iter().any(|f| !f.has("text") && f.text("type") == "Images");
     if tool == "search" && !job.has("skill") && !unseen && let Some(read) = own_search(ctx, job, &scope, &arg) {
         job.set("phase", "searching");
@@ -280,7 +285,7 @@ fn prepare(_: &Arc<Store>, ctx: &Ctx, job: &mut Entry) -> Result<Next> {
             return run(ctx, job, &scope, &arg);
         }
         valid(job.text("model") != LOCAL, "This instruction skill needs a connected model.")?;
-    } else if tool == "chat" {
+    } else if tool == "chat" && shortcuts {
         for literal in module::all().filter_map(|m| m.literal) {
             let meant = literal(ctx, job, &scope.agent, &arg)?;
             if job.text("status") != "running" {

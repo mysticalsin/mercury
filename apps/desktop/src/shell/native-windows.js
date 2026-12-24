@@ -75,7 +75,7 @@ async function openLink({kind,id}) {
     if(item?.kind==='agent'||item?.kind==='room')return navigate('agents/'+item.id)
   }else if(kind==='page'){
     if(item?.kind==='page')return navigate('pages/'+item.id)
-  }else if(['job','todo','roomTask','noteCheck','workflowProposal'].includes(item?.kind))return fire(noticeTarget(item),id)
+  }else if(['job','todo','roomTask','noteCheck','workflowProposal','decision'].includes(item?.kind))return fire(noticeTarget(item),id)
   toast('This is no longer here.',true)
 }
 function presenting({mirrored,fullScreen}) {

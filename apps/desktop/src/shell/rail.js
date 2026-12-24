@@ -188,6 +188,14 @@ on('new-side',async id=>{
   openPanel('Side chat')
   focusComposer(thread.id,'side')
 })
+// A thread of a request opens beside the chat it came from.
+on('beside-open',id=>{
+  const thread=get(id)
+  if(!thread)return
+  if(thread.closed||s.extra.includes(thread.target))return showThread(thread)
+  s.branch=id
+  openPanel('Side chat')
+})
 on('side-branch',id=>{s.branch=id;draw();if(id)focusComposer(id,'side')})
 on('side-menu',(id,el)=>{
   const t=get(id)
