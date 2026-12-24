@@ -168,7 +168,9 @@ pub(crate) fn files(vault: &WorkspaceVault, person: &str) -> Vec<Doc> {
 /// "Claire Dubois <claire@acme.com>" is Claire Dubois. An address alone names nobody.
 fn attendee(written: &str) -> Option<Name> {
     let name = written.split(['<', '(']).next().unwrap_or("").trim().trim_matches('"');
-    (name.chars().count() >= 3 && !name.contains('@')).then(|| Name { kind: PERSON, name: name.into() })
+    // The recorder's words for the two sides of a call are nobody's name.
+    let side = matches!(name, "You" | "Others");
+    (!side && name.chars().count() >= 3 && !name.contains('@')).then(|| Name { kind: PERSON, name: name.into() })
 }
 
 /// The id of a record and whether it is new.
@@ -236,7 +238,7 @@ fn outcome(doc: &Doc, names: &[Name]) -> Vec<Found> {
     for item in &meeting.action_items {
         let who = item.owner.as_deref().and_then(attendee).map(|name| name.name).unwrap_or_default();
         let due = item.due_day.clone().or_else(|| item.due.clone()).unwrap_or_default();
-        let own = item.owner.is_none() && own_side(&item.text) && extract_claims::promised(&item.text).as_deref() == Some("me");
+        let own = item.owner.as_deref().is_none_or(|owner| owner == "You") && own_side(&item.text) && extract_claims::promised(&item.text).as_deref() == Some("me");
         let who = if own { "me".to_string() } else { who };
         let kind = if who.is_empty() { "task" } else { "promise" };
         add(kind, &item.text, if item.done { "done" } else { "open" }.into(), due, who);

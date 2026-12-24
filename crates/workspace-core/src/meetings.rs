@@ -62,6 +62,23 @@ fn dated(actions: &mut [MeetingActionItem], date: &str) {
     }
 }
 
+/// "I will" or "we will" with no name is a promise of the voice that said it.
+fn promised(actions: &mut [MeetingActionItem], transcript: &str) {
+    for action in actions.iter_mut().filter(|action| action.owner.is_none()) {
+        let (named, text) = transcript::speaker_of(&action.text);
+        if !rules::promises(text) {
+            continue;
+        }
+        let said = || {
+            let wanted = rules::lower(text);
+            let line = transcript.lines().map(|line| unstamp(line).map_or(line, |(_, said)| said));
+            line.filter(|line| rules::lower(line).contains(&wanted)).find_map(|line| transcript::speaker_of(line).0)
+        };
+        let voice = named.or_else(said).filter(|who| *who != "Others" && !who.starts_with("Speaker "));
+        action.owner = voice.map(String::from);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeetingOntologyCandidate {
@@ -255,6 +272,7 @@ impl MeetingRecord {
         }
         dated(&mut self.action_items, &self.date);
         named(&mut self.action_items, &self.attendees);
+        promised(&mut self.action_items, &self.transcript);
         Ok(())
     }
 }
@@ -341,6 +359,8 @@ pub fn analyze_transcript(raw_transcript: &str, explicit_attendees: &[String]) -
             }
             if rules::label(stripped).is_none()
                 && is_name(sp)
+                // "Monday 10:00" is a time, not somebody called "Monday 10".
+                && !(sp.ends_with(|c: char| c.is_ascii_digit()) && rest.starts_with(|c: char| c.is_ascii_digit()))
                 && !sp.strip_prefix("Speaker ").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
                 && !attendees.iter().any(|a| a.eq_ignore_ascii_case(sp))
             {
@@ -668,6 +688,7 @@ pub(crate) fn parse_meeting(rel: &str, raw: &str, created_at: &str, changed_at: 
     dated(&mut action_items, &date);
     let attendees = if fm.contains_key("attendees") { fm_str_list(&fm, "attendees") } else { found.attendees };
     named(&mut action_items, &attendees);
+    promised(&mut action_items, &transcript);
     let mut extra = fm_extra(&fm, KNOWN);
     if !written && !body.trim().is_empty() {
         extra.insert(BY_HAND.into(), serde_yaml_ng::Value::Bool(true));
@@ -754,6 +775,7 @@ pub(crate) fn new_meeting(input: CreateMeetingInput, now: &str) -> Result<Meetin
     let date = input.date.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string());
     dated(&mut found.actions, &date);
     named(&mut found.actions, &found.attendees);
+    promised(&mut found.actions, &transcript);
     Ok(MeetingRecord {
         series: None,
         id: format!("mtg_{}", &Uuid::new_v4().simple().to_string()[..8]),
@@ -835,7 +857,8 @@ Risk: The legal review could slip.
         assert!(m.attendees.is_empty(), "{:?}", m.attendees);
         assert_eq!(m.decisions, ["Ship on Monday."]);
         let owners: Vec<_> = m.action_items.iter().map(|a| a.owner.as_deref()).collect();
-        assert_eq!(owners, [None, Some("Marc"), Some("Lea")]);
+        // What the person said they will do is theirs.
+        assert_eq!(owners, [Some("You"), Some("Marc"), Some("Lea")]);
         assert_eq!(m.action_items[0].text, "I will send the deck by 2026-12-28.");
     }
 

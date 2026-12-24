@@ -926,6 +926,12 @@ export const client = {
     return res.blob();
   },
   upcoming: () => apiReq<Coming>("/api/meetings/upcoming"),
+  /** Keeps one file. A calendar file becomes the events that come up. */
+  captureFile: (name: string, contentBase64: string) =>
+    apiReq<{ message: string; refused?: string[] }>("/api/capture", {
+      method: "POST",
+      body: JSON.stringify({ name, contentBase64, folder: "Store" }),
+    }),
   briefWords: (title: string, lines: string[]) =>
     apiReq<{ text: string; model: string }>("/api/meetings/brief-words", { method: "POST", body: JSON.stringify({ title, lines }) }),
   exportMeeting: (id: string, format: "md" | "docx" | "pdf", transcript: boolean) =>

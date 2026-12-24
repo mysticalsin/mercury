@@ -281,6 +281,12 @@ pub(super) fn risky(line: &str) -> bool {
     says(line, |l| l.risky)
 }
 
+/// Whether whoever speaks takes it on: "I will", "we'll", "je vais".
+pub(super) fn promises(sentence: &str) -> bool {
+    let said = format!(" {}", lower(sentence));
+    [" i will ", " i'll ", " we will ", " we'll ", " je vais ", " nous allons "].iter().any(|words| said.contains(words))
+}
+
 /// Who does it, from "Marc will send", "Marc va envoyer" or "Marc: I will send".
 pub(super) fn owner(text: &str) -> Option<String> {
     let text = &text.replace('’', "'");

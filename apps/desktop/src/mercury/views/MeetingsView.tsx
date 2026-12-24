@@ -21,13 +21,13 @@ import { offered } from "../../place";
 import { keepOpen } from "../agenda";
 import { listen, type Listening } from "../audio";
 import { locate, takeMark } from "../../mark";
-import { useKept } from "../kept";
+import { dropGone, useKept } from "../kept";
 import { files, recorder, useRecorder } from "../recorder";
 import { count, plain } from "../words";
 import { EnterprisePushModal } from "./EnterprisePushModal";
 import { hasDepartmentServer } from "../department";
 import { SendToCompany } from "../components/SendToCompany";
-import { MeetingEdit } from "./MeetingEdit";
+import { draftOf, MeetingEdit } from "./MeetingEdit";
 import { AfterCall, SharedLeft } from "./AfterCall";
 import { BeforeCall } from "./BeforeCall";
 import { filtered, MeetingFilters, NO_FILTERS, Promises, Series } from "./MeetingLists";
@@ -102,7 +102,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
   const [saving, setSaving] = useState(false);
   const [showTranscript, setShowTranscript] = useState(true);
   const [pushTarget, setPushTarget] = useState<MeetingRecord | null>(null);
-  const [editing, setEditing] = useState("");
+  const detail = useRef<HTMLElement>(null);
 
   const dictation = useRef<Listening | null>(null);
   const starting = useRef(false);
@@ -161,6 +161,8 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
   const open = (id: string) => {
     setCreating(false);
     choose(id);
+    // In a narrow window the note stands below the list.
+    requestAnimationFrame(() => detail.current?.scrollIntoView?.({ block: "start" }));
   };
   const correctSeries = async (of: MeetingRecord, series: string) => {
     try {
@@ -172,6 +174,12 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
   };
 
   const active = overview.meetings.find((m) => m.id === selectedId) ?? overview.meetings[0] ?? null;
+
+  const [draft, setDraft] = useKept(`meeting.edit.${active?.id ?? ""}`);
+  // What was typed for a meeting that is locked or gone is not kept.
+  useEffect(() => {
+    dropGone("meeting.edit.", overview.meetings.map((m) => m.id));
+  }, [overview.meetings]);
 
   // A citation that opened this meeting: its passage is marked wherever its lines stand.
   const [cited, setCited] = useState<{ id: string; passage: string } | null>(null);
@@ -235,8 +243,17 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
       const text = /\.docx$/i.test(file.name)
         ? (await client.wordsOfDocument(new Uint8Array(await file.arrayBuffer()))).text
         : await file.text();
-      dictated.current = 0;
-      setTranscript(text);
+      if (!text.trim()) return say(`${file.name} has no words in it`);
+      // Captions are only read as captions at the top, so they cannot follow typed notes.
+      if (transcript.trim() && /^\uFEFF?WEBVTT|-->/.test(text)) {
+        return say("Save or empty your typed notes first. A caption file has to be added on its own.");
+      }
+      // Into an empty box it comes as it is. Otherwise it goes below what is there.
+      if (transcript.trim()) addWords(text.trimEnd());
+      else {
+        dictated.current = 0;
+        setTranscript(text);
+      }
       if (!title.trim()) setTitle(file.name.replace(/\.[^.]+$/, ""));
       say(`Loaded transcript from ${file.name}`);
     } catch {
@@ -267,6 +284,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
   };
 
   const loadSample = () => {
+    if (transcript.trim()) return say("Save or empty your typed notes first, then try the sample.");
     dictated.current = 0;
     setTitle("Sample: office move");
     setDepartment("Operations");
@@ -413,7 +431,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
       </aside>
 
       {/* Right pane: Composer OR Structured Intelligence Detail */}
-      <section className="panel-card" style={{ padding: 18 }}>
+      <section ref={detail} className="panel-card" style={{ padding: 18 }}>
         {offered("dictation") ? <Recorder dictating={recording} onSetupSpeech={onSetupSpeech} say={say} /> : null}
         {creating || !active ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 14, flex: "1 0 auto" }}>
@@ -539,14 +557,16 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
               </button>
             </div>
           </div>
-        ) : editing === active.id ? (
+        ) : draft ? (
           <MeetingEdit
             key={active.id}
             meeting={active}
+            draft={draft}
+            onDraft={setDraft}
             say={say}
-            onCancel={() => setEditing("")}
+            onCancel={() => setDraft("")}
             onSaved={() => {
-              setEditing("");
+              setDraft("");
               onRefresh();
             }}
           />
@@ -585,7 +605,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                     onRefresh();
                   }}
                 />
-                <button type="button" className="btn sm" onClick={() => setEditing(active.id)}>
+                <button type="button" className="btn sm" onClick={() => setDraft(draftOf(active))}>
                   Edit
                 </button>
                 <SendToCompany
@@ -612,7 +632,7 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                 <ReadAloud
                   key={active.id}
                   say={say}
-                  text={[active.title, active.summary, ...active.decisions.map((d) => `Decision: ${d}`), ...active.actionItems.map((a) => `To do: ${a.text}`)].join("\n")}
+                  text={[active.title, active.summary, ...active.decisions.map((d) => `Decision: ${d}`), ...active.actionItems.map((a) => `${a.done ? "Done" : "To do"}: ${a.text}`)].join("\n")}
                 />
                 <button
                   type="button"
@@ -682,10 +702,11 @@ export function MeetingsView({ overview, enterprise, onSetupSpeech, openId = nul
                     {active.actionItems.map((a, i) => (
                       <li key={i} className="item-row" style={{ fontSize: 12.5, flexDirection: "column", gap: 5 }}>
                         <span>{marked(a.text)}</span>
-                        <div style={{ display: "flex", gap: 6 }}>
-                          {a.owner ? <span className="chip pousse">@{a.owner}</span> : null}
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          {a.owner ? <span className="chip pousse">{a.owner === "You" ? "Yours" : `@${a.owner}`}</span> : null}
                           {a.due ? <span className="chip">due {a.due}</span> : null}
-                          {a.dueDay ? (
+                          {a.done ? <span className="chip">done</span> : null}
+                          {a.dueDay && !a.done ? (
                             <button type="button" className="btn ghost sm" onClick={() => void confirmDay(active, i)}>
                               Confirm {a.dueDay}
                             </button>
