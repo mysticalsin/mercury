@@ -109,6 +109,14 @@ describe("a folder as a person has it", () => {
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 
+  it("lists the files that cannot be read, with the reason", () => {
+    const problems = [{ path: "Notes/old.md", reason: "This file is not written as UTF-8 text." }];
+    render(<VaultView overview={{ ...overview([]), problems }} onRefresh={vi.fn()} say={vi.fn()} />);
+    expect(screen.getByRole("region", { name: "Files that cannot be read" }).textContent).toContain(
+      "Notes/old.md: This file is not written as UTF-8 text.",
+    );
+  });
+
   it("reads a note whole before it shows one of which only the beginning is here", async () => {
     const cut = note("a", { partial: true, body: "the beginning" });
     replies["GET /api/notes/a"] = { note: note("a", { body: "the beginning and sentinel at the end" }) };

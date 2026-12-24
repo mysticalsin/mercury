@@ -822,22 +822,45 @@
 
 @container mind (max-width: 860px) {
   .mind .apple-notes-3pane {
-    grid-template: 168px minmax(0, 1fr) / 240px minmax(0, 1fr);
+    grid-template: minmax(168px, 56%) minmax(0, 1fr) / 240px minmax(0, 1fr);
   }
   .mind .apple-pane-editor {
     grid-area: 1 / 2 / 3 / 3;
   }
 }
 
+.mind .library-toggle {
+  display: none;
+}
+
 @container mind (max-width: 560px) {
   .mind .apple-notes-3pane {
-    grid-template: 168px 220px minmax(520px, 1fr) / minmax(0, 1fr);
+    grid-template: auto 220px minmax(520px, 1fr) / minmax(0, 1fr);
     height: auto;
     min-height: 100%;
   }
   .mind .apple-pane-editor {
     grid-area: auto;
   }
+  .mind .library-toggle {
+    display: inline-flex;
+  }
+  /* Some of them set their own display. */
+  .mind .apple-pane-folders:not(.open) > :not(:first-child) {
+    display: none !important;
+  }
+}
+
+.mind .folder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mind .folder-actions p {
+  margin: 0;
+  width: 100%;
+  font-size: 12px;
 }
 
 .mind .apple-pane-folders,

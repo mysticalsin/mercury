@@ -1761,6 +1761,9 @@ describe("Mercury section", () => {
     }
     visit("notes");
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Note title" })).toHaveValue("New in A"));
+    // Drafts outlive the page: this one is dropped so that the tests after it start on a saved note.
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    fireEvent.click(screen.getByRole("button", { name: "Yes, discard it" }));
   });
 
   it("keeps a typed link and the owner and date of a new task while another page is open", async () => {
