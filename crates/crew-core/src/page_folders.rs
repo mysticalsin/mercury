@@ -1,4 +1,4 @@
-//! A person's own folders for pages. They are only an order: they never change who can see a page.
+//! A person's own folders for pages and files. They are only an order: they never change who can see one.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -105,7 +105,6 @@ struct Put {
 
 fn put(ctx: &Ctx, p: Put) -> Result<()> {
     let page = ctx.get(&p.page, "artifact")?;
-    valid(page.text("type") == "Pages", "Only pages go into folders.")?;
     known(ctx, &p.folder)?;
     for mut folder in own(ctx)? {
         let mut pages = folder.strings("pages");

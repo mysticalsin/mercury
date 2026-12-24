@@ -217,6 +217,16 @@ impl Row {
 
 static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$").expect("id"));
 
+/// French, Brazilian and other spreadsheets separate columns with semicolons and write decimals with
+/// a comma. Read as they are, their figures could come out wrong, so the person is told what to save.
+pub(crate) fn commas(header: &[String]) -> Result<()> {
+    valid(
+        !(header.len() == 1 && header[0].contains(';')),
+        "This file separates its columns with semicolons. Save it with commas between columns and a dot for \
+         decimals, such as 1250.50, then attach it again.",
+    )
+}
+
 /// Every row of the one attached CSV with exactly the columns `fields`, checked in file order and
 /// handed to `each`. `id`, `amount`, `currency` and `status` are among the columns.
 pub fn records(files: &[Entry], fields: &str, limit: usize, mut each: impl FnMut(Row) -> Result<()>) -> Result<()> {
@@ -229,6 +239,7 @@ pub fn records(files: &[Entry], fields: &str, limit: usize, mut each: impl FnMut
     };
     let header = reader.record().map_err(|_| broken(reader.line + 1))?.unwrap_or_default();
     let header: Vec<String> = header.iter().map(|key| key.trim().to_lowercase()).collect();
+    commas(&header)?;
     let mut found: Vec<&str> = header.iter().map(String::as_str).collect();
     let mut wanted: Vec<&str> = fields.split(',').collect();
     found.sort_unstable();
@@ -256,7 +267,7 @@ pub fn records(files: &[Entry], fields: &str, limit: usize, mut each: impl FnMut
         row.status = row.text("status").to_lowercase();
         let amount = Amount::parse(row.text("amount"));
         row.amount = amount.ok_or_else(|| {
-            let why = format!("Use a nonnegative amount with up to four decimal places on row {line}.");
+            let why = format!("Use a nonnegative amount with a dot for decimals and up to four places on row {line}.");
             crate::Error::new(422, why)
         })?;
         each(row)?;

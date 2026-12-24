@@ -162,7 +162,8 @@ async fn brain_uploads_work_as_the_interface_sends_them() {
     for (details, field, value) in
         [(details, "slot", "s".repeat(100)), (folder, "folder", "Reports".into()), (own, "text", "A red door".into())]
     {
-        let reply = upload(&me, &wid, "plan.md", b"walnut plan", &details.to_string()).await;
+        // Each its own words: the very same file would be the one already there.
+        let reply = upload(&me, &wid, "plan.md", format!("walnut plan {field}").as_bytes(), &details.to_string()).await;
         assert_eq!(reply.status(), 200, "{field}");
         let made: Value = reply.json().await.unwrap();
         let note = me.get(&format!("/api/w/{wid}/item/{}", made["knowledge"].as_str().unwrap())).await;
@@ -192,4 +193,33 @@ async fn a_file_of_an_unknown_kind_past_the_old_limit_is_kept() {
     let reply = me.try_get(&format!("/api/w/{wid}/files/{key}?inline=true")).await;
     assert_eq!(reply.headers()["content-type"], "application/octet-stream");
     assert!(reply.headers()["content-disposition"].to_str().unwrap().starts_with("attachment"));
+}
+
+#[tokio::test]
+async fn the_same_file_added_again_uses_the_one_that_is_there() {
+    let case = Case::new();
+    let (me, wid) = case.studio().await;
+    let add = |name: &'static str, data: &'static [u8], details: &'static str| {
+        let (me, wid) = (&me, &wid);
+        async move {
+            let reply = upload(me, wid, name, data, details).await;
+            assert_eq!(reply.status(), 200);
+            reply.json::<Value>().await.unwrap()
+        }
+    };
+    let chat = r#"{"purpose":"chat"}"#;
+    let first = add("payments.csv", b"amount\n1\n", chat).await;
+    let again = add("payments.csv", b"amount\n1\n", chat).await;
+    assert_eq!((&again["id"], &again["existing"]), (&first["id"], &json!(true)));
+    let other = add("payments.csv", b"amount\n2\n", chat).await;
+    assert_ne!(other["id"], first["id"]);
+    let brain = r#"{"purpose":"brain"}"#;
+    let note = add("call.txt", b"Nordlys wants a plan.", brain).await;
+    let repeat = add("call copy.txt", b"Nordlys wants a plan.", brain).await;
+    assert_eq!((&repeat["knowledge"], &repeat["existing"]), (&note["knowledge"], &json!(true)));
+    assert_eq!(case.open(&wid, OWNER, |ctx| ctx.all("source")).len(), 1);
+    assert_eq!(case.open(&wid, OWNER, |ctx| ctx.all("artifact")).len(), 3);
+    // Words typed about the same picture are not thrown away: they make their own entry.
+    let described = add("call.txt", b"Nordlys wants a plan.", r#"{"purpose":"brain","text":"A red door"}"#).await;
+    assert_ne!(described["knowledge"], note["knowledge"]);
 }

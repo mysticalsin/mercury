@@ -149,12 +149,19 @@ on('brain-new',key=>{
           if(s.ws?.id===wid && form.isConnected)navigate('brain/website/'+plan.id)
           return
         }
-        await api(path()+'/webpage',{...request,sourceType:'Webpage'})
-        if(s.ws?.id===wid){await refresh();navigate('brain/review')}
+        const made=await api(path()+'/webpage',{...request,sourceType:'Webpage'})
+        if(s.ws?.id!==wid)return
+        await refresh()
+        if(made.added==='same'){
+          toast('This page is already a source. Nothing new was added.')
+          return navigate('brain/sources')
+        }
+        if(made.added==='changed')toast('This page is already a source. Its new words wait in To review.')
+        navigate('brain/review')
       }else{
         const list=pending[tab]
         if(!list.length) throw new ValidationError('Select at least one file.')
-        const refused=[],unread=[]
+        const refused=[],unread=[],known=[]
         let added=0
         try{
           for(const file of [...list]){
@@ -164,8 +171,11 @@ on('brain-new',key=>{
             $('.upload-progress',form).textContent='Adding '+file.name+'…'
             try{
               const made=await upload(wid,file,{...opts,purpose:'brain',text:tab==='Image'?opts.description:''})
-              if(made?.unread) unread.push(file.name+': '+made.unread)
-              added++
+              if(made?.existing) known.push(file.name+' is already in the Brain.')
+              else{
+                if(made?.unread) unread.push(file.name+': '+made.unread)
+                added++
+              }
               list.splice(list.indexOf(file),1)
               selectedFiles(form,tab,list)
             }catch(error){
@@ -177,14 +187,15 @@ on('brain-new',key=>{
           if(s.ws?.id===wid) await refresh()
         }
         if(!form.isConnected) return
-        if(!refused.length && !unread.length) return navigate('brain/review')
-        if(!added) throw new ValidationError(refused.join(' '))
-        // The others are in. What was refused or not read stays on screen until the person has read it.
+        if(!refused.length && !unread.length && !known.length) return navigate('brain/review')
+        if(!added && !known.length) throw new ValidationError(refused.join(' '))
+        // The others are in. What was refused, not read or there before stays until the person has read it.
         list.length=0
+        const told=[[refused,'refused'],[unread,'kept without their words']].filter(([list])=>list.length)
+          .map(([list,what],i)=>`<b>${i?'':added+' added. '}${list.length} ${what}:</b><ul>${list.map(why=>`<li>${h(why)}</li>`).join('')}</ul>`)
         $(`.add-drop[data-type="${tab}"] .pending-files`,form).innerHTML=
-          `<div class="refused-files" role="alert">${[[refused,'refused'],[unread,'kept without their words']].filter(([list])=>list.length)
-            .map(([list,what],i)=>`<b>${i?'':added+' added. '}${list.length} ${what}:</b><ul>${list.map(why=>`<li>${h(why)}</li>`).join('')}</ul>`)
-            .join('')}${button('To review','go','brain/review','btn')}</div>`
+          `<div class="refused-files" role="alert">${told.join('')||(added?`<b>${added} added.</b>`:'')}
+            ${known.map(why=>`<p>${h(why)}</p>`).join('')}${button('To review','go','brain/review','btn')}</div>`
         $('[type=submit]',form).disabled=true
         return false
       }

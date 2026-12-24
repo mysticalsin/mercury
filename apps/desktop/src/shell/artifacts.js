@@ -60,14 +60,14 @@ function tile(f){
     <small class="clip">${h(f.type)} · ${h(maker)} · ${relative(f.updated)}${f.working?' · Working file':''}</small>
     <small class="clip file-audience">${h(scopeLabel(f))}</small></span>`
   const origin=get(f.job)?ib('MessageCircle','From '+maker,'job',f.job):''
-  return `<article class="file-tile"${f.type==='Pages'?` draggable="true" data-page-id="${h(f.id)}"`:''}>${button(`<span class="file-art">${art}</span>${meta}`,'preview',f.id,'file-open')}${origin}</article>`
+  return `<article class="file-tile" draggable="true" data-page-id="${h(f.id)}">${button(`<span class="file-art">${art}</span>${meta}`,'preview',f.id,'file-open')}${origin}</article>`
 }
 function content(){
   const f=filters(),files=libraryFiles()
   if(f.error) return empty('CircleAlert','Search unavailable',f.error,button('Retry','find-file','retry','btn'))
   if(f.q.trim()&&!f.found) return '<div role="status" class="load">Searching…</div>'
   if(files.length) return `<div class="file-results ${s.ws.member.fileView.toLowerCase()}">${files.map(tile).join('')}</div>`
-  if(get(f.folder)&&!f.q.trim()) return empty('Folder','This folder is empty','Drag a page onto it, or use Move to folder on the page.')
+  if(get(f.folder)&&!f.q.trim()) return empty('Folder','This folder is empty','Drag a file onto it, or use Move to folder on the file.')
   const filtered=f.q.trim()||f.kind!=='All'||f.maker!=='Anyone'||f.target
   return filtered ? empty('FileSearch','No matching files','Try a different search or clear your filters.',button('Clear filters','file-reset','','btn')) :
     empty('Shapes','Nothing here yet','Files you upload, documents you write and everything your agents make land here.')
@@ -162,18 +162,33 @@ function uploadFiles(initial=[],target=''){
     submit:async(vals,form)=>{
       const opts=readAudience(vals)
       if(!pending.length) throw new ValidationError('Choose at least one file.')
+      // Each file goes on its own, so that one the upload refuses does not stop the others.
+      const refused=[]
+      let added=0
       try{
-        while(pending.length && form.isConnected && wid===s.ws?.id){
-          $('.progress',form).textContent='Uploading '+pending[0].name+'…'
-          await upload(wid,pending[0],opts)
-          pending.shift()
-          render(form)
+        for(const file of [...pending]){
+          if(!form.isConnected || wid!==s.ws?.id) break
+          $('.progress',form).textContent='Uploading '+file.name+'…'
+          try{
+            await upload(wid,file,opts)
+            added++
+            pending.splice(pending.indexOf(file),1)
+            render(form)
+          }catch(error){
+            refused.push(file.name+': '+error.message)
+          }
         }
       }finally{
         $('.progress',form).textContent=''
         if(wid===s.ws?.id) await refresh()
       }
-      if(form.isConnected) toast('Files added to Artifacts')
+      if(!form.isConnected) return
+      if(!refused.length) return toast('Files added to Artifacts')
+      pending=[]
+      form.elements.files.value=''
+      $('.upload-list',form).innerHTML=`<li class="refused-files" role="alert"><b>${added} added. ${refused.length} refused:</b>
+        <ul>${refused.map(why=>`<li>${h(why)}</li>`).join('')}</ul></li>`
+      return false
     }
   })
 }

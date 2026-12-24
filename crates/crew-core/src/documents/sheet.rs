@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use chrono::NaiveDate;
 use regex::Regex;
 
-use super::formula::{self, Formula};
+use super::formula::{self, Formula, Value};
 use super::{content_types, relations, xml, zipped};
 use crate::error::{Result, valid};
 
@@ -59,10 +59,14 @@ fn column_name(index: usize) -> String {
     format!("{first}{}", char::from(b'A' + (index % 26) as u8))
 }
 
-/// The formulas that can be written. One that reads itself, directly or through others, would make
-/// the spreadsheet complain, so it stays words.
-fn formulas(rows: &[Vec<String>]) -> HashMap<(usize, usize), Formula> {
+/// Formulas by row and column.
+type Formulas = HashMap<(usize, usize), Formula>;
+
+/// The formulas that can be written, and an order in which each comes after what it reads. One that
+/// reads itself, directly or through others, would make the spreadsheet complain, so it stays words.
+fn formulas(rows: &[Vec<String>]) -> (Formulas, Vec<(usize, usize)>) {
     let mut found = HashMap::new();
+    let mut order = vec![];
     for (row, cells) in rows.iter().enumerate() {
         for (column, cell) in cells.iter().enumerate() {
             if let Some(formula) = formula::read(cell.trim()) {
@@ -90,17 +94,46 @@ fn formulas(rows: &[Vec<String>]) -> HashMap<(usize, usize), Formula> {
             // Everything it reads was looked at. What is still open is in a loop, or reads one.
             if inside(&open, column, row).is_none() {
                 open.remove(&(column, row));
+                order.push((row, column));
             }
             stack.pop();
         }
     }
     found.retain(|(row, column), _| !open.contains(&(*column, *row)));
-    found
+    (found, order)
+}
+
+/// What each formula works out to, so that a preview shows it before any spreadsheet has run. `None`
+/// where there is no answer, such as a division by nothing.
+fn values(
+    sheet: &Sheet,
+    formulas: &HashMap<(usize, usize), Formula>,
+    order: &[(usize, usize)],
+) -> HashMap<(usize, usize), Option<Value>> {
+    let mut known: HashMap<(usize, usize), Option<Value>> = HashMap::new();
+    for &at in order {
+        let cell = |row: usize, column: usize| {
+            if formulas.contains_key(&(row, column)) {
+                return known.get(&(row, column)).cloned().flatten();
+            }
+            let text = sheet.rows.get(row).and_then(|cells| cells.get(column)).map_or("", String::as_str);
+            let heading = sheet.heading && row == 0;
+            Some(match number(text.trim()).filter(|_| !heading) {
+                Some((value, _)) => Value::Number(value),
+                None if text.is_empty() => Value::Empty,
+                None => Value::Words(text.strip_prefix('\'').unwrap_or(text).into()),
+            })
+        };
+        let value = formula::value(&formulas[&at].expr, &cell, sheet.rows.len());
+        known.insert(at, value);
+    }
+    known
 }
 
 /// The sheet's XML, and how many cells that start with `=` stayed words.
 fn page(sheet: &Sheet) -> (String, usize) {
-    let formulas = formulas(&sheet.rows);
+    let (formulas, order) = formulas(&sheet.rows);
+    let values = values(sheet, &formulas, &order);
     let columns = sheet.rows.iter().map(Vec::len).max().unwrap_or(0);
     let mut kept = 0;
     let mut data = String::new();
@@ -114,7 +147,13 @@ fn page(sheet: &Sheet) -> (String, usize) {
             }
             if let Some(formula) = formulas.get(&(row, column)) {
                 let style = if heading { BOLD } else { 0 };
-                let _ = write!(data, "<c r=\"{at}\" s=\"{style}\"><f>{}</f></c>", xml(&formula.text));
+                let (kind, value) = match values.get(&(row, column)).cloned().flatten() {
+                    Some(Value::Number(value)) => ("", format!("<v>{value}</v>")),
+                    Some(Value::Words(words)) => (" t=\"str\"", format!("<v>{}</v>", xml(&words))),
+                    Some(Value::Truth(truth)) => (" t=\"b\"", format!("<v>{}</v>", u8::from(truth))),
+                    Some(Value::Empty) | None => ("", String::new()),
+                };
+                let _ = write!(data, "<c r=\"{at}\" s=\"{style}\"{kind}><f>{}</f>{value}</c>", xml(&formula.text));
                 continue;
             }
             if let Some((value, style)) = number(cell.trim()).filter(|_| !heading) {
@@ -201,7 +240,7 @@ pub(crate) fn workbook(sheets: &[Sheet]) -> Result<(Vec<u8>, usize)> {
         names.push(name);
     }
     links.push(("styles", "styles.xml".into()));
-    // Formulas are stored without results, so the spreadsheet works them out when it opens.
+    // Each formula holds what Mercury worked out, and the spreadsheet works it out again when it opens.
     let workbook = format!(
         "<workbook xmlns=\"{MAIN}\" xmlns:r=\"{LINK}\"><sheets>{list}</sheets><calcPr fullCalcOnLoad=\"1\"/></workbook>"
     );

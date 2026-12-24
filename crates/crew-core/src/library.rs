@@ -3,8 +3,9 @@
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use workspace_core::search::fold;
 
-use crate::extract::{Details, TEXT_LIMIT, filename};
+use crate::extract::{Details, TEXT_LIMIT, extension, filename};
 use crate::fields::{Edit, Id, Line, List, Raw, Text, Version, Whole, parse};
 use crate::store::exists;
 use crate::{Action, Ctx, Entry, Error, Module, Result, agents, allow, brain, documents, mail, public_links, stale, tables, valid};
@@ -71,6 +72,30 @@ pub fn store_upload(
     let item = ctx.create("artifact", fields, &audience.scope)?;
     ctx.db.execute("INSERT INTO binaries VALUES(?,?)", params![item.id, data])?;
     Ok(item)
+}
+
+/// The person's own files that hold exactly these bytes and have this audience. A copy of a folder
+/// on disk is not one of them, as it changes with the folder.
+pub fn same_files(ctx: &Ctx, audience: &Audience, data: &[u8]) -> Result<Vec<Entry>> {
+    check_audience(ctx, audience)?;
+    let sql = "SELECT b.entry FROM binaries b JOIN entries e ON e.id=b.entry WHERE e.workspace=?1 AND e.owner=?2 \
+               AND e.kind='artifact' AND length(b.content)=length(?3) AND b.content=?3 ORDER BY e.rowid";
+    let found = ctx
+        .db
+        .prepare_cached(sql)?
+        .query_map(params![ctx.wid, ctx.actor, data], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut files = vec![];
+    for id in found {
+        let file = ctx.find(&id)?;
+        let same = file.scope == audience.scope
+            && file.text("room") == audience.room
+            && file.text("agent") == audience.agent;
+        if same && !file.has("folderId") && !file.has("folderCopy") {
+            files.push(file);
+        }
+    }
+    Ok(files)
 }
 
 /// The bytes of an uploaded file.
@@ -211,10 +236,10 @@ struct Sharing {
 
 fn share(ctx: &Ctx, p: Sharing) -> Result<Entry> {
     let mut item = ctx.own_at(&p.id, "artifact", p.version.0)?;
-    let page = item.text("type") == "Pages" && !item.has("room") && p.scope != Share::Room;
-    valid(page, "Only personal and workspace pages can be shared here.")?;
+    let ours = ["room", "mail", "folderId", "folderCopy"].iter().all(|key| !item.has(key));
+    valid(ours && p.scope != Share::Room, "Only your own pages and files can be shared here.")?;
     let source = is_source(ctx, &item.id)?;
-    valid(!source, "This page is a Brain source. Make a separate copy to change its audience.")?;
+    valid(!source, "The Brain reads this one. Make a separate copy to change who sees it.")?;
     if item.scope == p.scope.name() {
         return Ok(item);
     }
@@ -240,8 +265,8 @@ pub(crate) fn detach(ctx: &Ctx, item: &mut Entry) -> Result<()> {
 
 /// Ids of visible files whose name or text contains `query`.
 pub fn matches(ctx: &Ctx, query: &str) -> Result<Vec<String>> {
-    let needle = query.to_lowercase();
-    let found = |item: &Entry| ["name", "text"].iter().any(|key| item.text(key).to_lowercase().contains(&needle));
+    let needle = fold(query);
+    let found = |item: &Entry| ["name", "text"].iter().any(|key| fold(item.text(key)).contains(&needle));
     Ok(ctx.all("artifact")?.into_iter().filter(found).map(|item| item.id).collect())
 }
 
@@ -259,10 +284,24 @@ struct Revise {
     table: Option<Table>,
 }
 
+/// A new name for an uploaded file keeps the ending that opens it. A file of words may change its
+/// ending on purpose.
+fn keeping_ending(item: &Entry, name: String) -> Result<String> {
+    let Some((_, ending)) = item.text("name").rsplit_once('.').filter(|_| item.has("uploaded")) else {
+        return Ok(name);
+    };
+    let new = extension(&name);
+    if new == ending.to_lowercase() || (item.text("type") == "Text and code" && !new.is_empty()) {
+        return Ok(name);
+    }
+    filename(&format!("{name}.{ending}"))
+}
+
 fn edit(ctx: &Ctx, p: Revise) -> Result<Entry> {
     let mut item = ctx.own_at(&p.id, "artifact", p.version.0)?;
     valid(!item.has("folderId"), "Rename this file in the original folder.")?;
-    item.set("name", filename(&p.name)?).set("working", p.working);
+    let name = keeping_ending(&item, filename(&p.name)?)?;
+    item.set("name", name).set("working", p.working);
     item.remove("lastEdit");
     if let Some(Raw(text)) = p.text {
         valid(!item.has("uploaded"), "Create an editable copy first.")?;
@@ -275,6 +314,7 @@ fn edit(ctx: &Ctx, p: Revise) -> Result<Entry> {
         valid(item.has("table"), "This page is not a table.")?;
         item.set("table", serde_json::to_value(table)?);
     }
+    ctx.wrote(&mut item);
     ctx.save_with_history(&mut item)?;
     Ok(item)
 }
@@ -297,6 +337,7 @@ fn promote(ctx: &Ctx, p: Edit) -> Result<Entry> {
         return Ok(made);
     }
     item.set("type", "Pages");
+    ctx.wrote(&mut item);
     ctx.save_with_history(&mut item)?;
     Ok(item)
 }
@@ -333,7 +374,8 @@ fn copy(ctx: &Ctx, p: Copy) -> Result<Entry> {
             ..Details::default()
         };
         let more = if item.has("folderCopy") { json!({"folderCopy": true}) } else { Value::Null };
-        return store_upload(ctx, &audience, &p.name, &content(ctx, &item.id)?, &details, more);
+        let name = keeping_ending(&item, filename(&p.name)?)?;
+        return store_upload(ctx, &audience, &name, &content(ctx, &item.id)?, &details, more);
     }
     let page = Page {
         scope: audience.scope,
@@ -383,6 +425,7 @@ fn present(ctx: &Ctx, items: &mut [Value]) -> Result<()> {
         fields.shift_remove("lastEdit");
         fields.shift_remove("sharingChanged");
         fields.shift_remove("writtenBy");
+        fields.shift_remove("written");
         for key in ["job", "thread", "maker", "agent"] {
             let id = fields.get(key).and_then(Value::as_str).unwrap_or("");
             let known = !id.is_empty() && ctx.load(id)?.map_or(Ok(false), |entry| ctx.visible(&entry))?;
@@ -400,16 +443,27 @@ pub fn versions(ctx: &Ctx, id: &str) -> Result<Vec<Value>> {
     allow(item.owner == ctx.actor)?;
     let kept = ["agent", "artifact", "knowledge", "skill", "source"].contains(&item.kind.as_str());
     valid(kept, "No revisions.")?;
-    let sql = "SELECT version,saved,actor,data FROM revisions WHERE entry=? ORDER BY version DESC";
+    let sql = "SELECT version,data FROM revisions WHERE entry=? ORDER BY version DESC";
     let rows = ctx
         .db
         .prepare_cached(sql)?
-        .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))?
+        .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     rows.into_iter()
-        .map(|(version, saved, actor, data)| {
-            let values: Value = serde_json::from_str(&data)?;
-            Ok(json!({"version": version, "saved": saved, "actor": actor, "values": values}))
+        .map(|(version, data)| {
+            let mut values: Value = serde_json::from_str(&data)?;
+            let noted = values.as_object_mut().and_then(|values| values.shift_remove("written"));
+            // Who wrote these words and when. The first version of anything is its maker's. Where a
+            // later one was kept before this was noted, nothing is said.
+            let written = noted.unwrap_or_else(|| {
+                if version != 1 {
+                    return Value::Null;
+                }
+                let maker = values["maker"].as_str().filter(|maker| !maker.is_empty());
+                let by_hand = values["inferred"] != true && values["job"].as_str().is_none_or(str::is_empty);
+                json!({"at": item.created, "by": maker.or(by_hand.then_some(item.owner.as_str()))})
+            });
+            Ok(json!({"version": version, "saved": written["at"], "actor": written["by"], "values": values}))
         })
         .collect()
 }
@@ -457,6 +511,7 @@ fn restore(ctx: &Ctx, p: Restore) -> Result<Entry> {
     if item.kind == "artifact" {
         item.remove("lastEdit");
     }
+    ctx.wrote(&mut item);
     ctx.save_with_history(&mut item)?;
     if item.kind == "skill" {
         agents::skill_rewritten(ctx, &item.id)?;
@@ -498,9 +553,14 @@ pub fn export(ctx: &Ctx, item: &Entry, format: &str) -> Result<Export> {
         }
         "docx" => {
             let mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-            made(format!("{name}.docx"), mime, documents::word(name, text)?)
+            // A page leaves as it reads. Code and other text keeps every mark.
+            let write = if item.text("type") == "Pages" { documents::page_word } else { documents::word };
+            made(format!("{name}.docx"), mime, write(name, text)?)
         }
-        "pdf" => made(format!("{name}.pdf"), "application/pdf", documents::pdf(name, text)?),
+        "pdf" => {
+            let write = if item.text("type") == "Pages" { documents::page_pdf } else { documents::pdf };
+            made(format!("{name}.pdf"), "application/pdf", write(name, text)?)
+        }
         _ => Err(Error::new(422, "Choose a supported export format.")),
     }
 }

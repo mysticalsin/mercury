@@ -131,6 +131,18 @@ async fn upload(State(state): State<CrewState>, Path(wid): Path<String>, form: M
         .edit(wid, move |ctx| {
             let audience =
                 Audience { scope: p.scope.name().into(), room: p.room.into_string(), agent: p.agent.into_string() };
+            // The same thing added again to a chat or to the Brain is the one already there.
+            if purpose == Purpose::Chat {
+                let held = library::same_files(ctx, &audience, &data)?;
+                if let Some(file) = held.into_iter().find(|file| file.text("name") == name) {
+                    return Ok(json!({"id": file.id, "existing": true}));
+                }
+            }
+            if purpose == Purpose::Brain
+                && let Some((file, knowledge)) = brain::same_document(ctx, &audience, &data, &p.text.0)?
+            {
+                return Ok(json!({"id": file, "knowledge": knowledge, "existing": true}));
+            }
             let file = library::store_upload(ctx, &audience, &name, &data, &details, Value::Null)?;
             if purpose != Purpose::Brain {
                 return Ok(json!({"id": file.id, "unread": unread}));

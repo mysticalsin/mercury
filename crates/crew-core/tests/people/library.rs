@@ -240,12 +240,13 @@ fn small_files_that_would_fill_the_memory_are_cut() {
 }
 
 #[test]
-fn a_page_with_other_letters_still_becomes_a_pdf_and_says_what_is_missing() {
+fn a_page_with_other_letters_is_not_made_into_a_pdf_with_holes() {
     let c = Case::new();
     let page = c.made("artifact.create", json!({"name": "Plan", "text": "Go → 東京"}));
-    let file = c.open(OWNER, |ctx| export(ctx, &page, "pdf")).unwrap();
-    let text = read("Plan.pdf", &file.data, Purpose::Library).unwrap().text;
-    assert!(text.contains("Go ? ??") && text.contains("question mark"), "{text}");
+    let refused = c.open(OWNER, |ctx| export(ctx, &page, "pdf")).unwrap_err();
+    assert!(refused.message.contains("東 ") || refused.message.contains("東."), "{}", refused.message);
+    assert!(refused.message.contains("京") && refused.message.contains("Word"), "{}", refused.message);
+    assert!(c.open(OWNER, |ctx| export(ctx, &page, "docx")).is_ok());
 }
 
 #[test]

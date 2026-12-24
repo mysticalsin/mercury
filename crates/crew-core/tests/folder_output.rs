@@ -209,8 +209,19 @@ fn word_pdf_and_text_files_are_written_complete() {
     assert_eq!(&head[..2], b"PK");
     assert_eq!(f.read("plan.md"), "Budget review");
     let done = f.approved(&f.asked_to_save("symbols.pdf", "Snow \u{2603}"));
-    assert!(done.text("result").contains("PDF font"));
+    let why = done.text("result");
+    assert!(why.contains("\u{2603}") && why.contains("Word"), "{why}");
     assert_eq!(f.entries(), 3);
+}
+
+#[test]
+fn a_document_saved_to_a_folder_reads_as_a_document() {
+    let f = setup();
+    let done = f.approved(&f.asked_to_save("report.docx", "# Report\n\n**Budget** review"));
+    assert_eq!(done.text("status"), "completed", "{}", done.text("result"));
+    let data = fs::read(f.root.join("report.docx")).unwrap();
+    let text = crew_core::extract::inspect("report.docx", &data, crew_core::extract::Purpose::Library).unwrap().text;
+    assert!(text.contains("Budget review") && !text.contains('#') && !text.contains("**"), "{text}");
 }
 
 #[test]

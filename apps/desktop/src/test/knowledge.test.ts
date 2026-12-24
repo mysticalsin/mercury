@@ -164,6 +164,17 @@ it("says in the window that a document was kept without its words, and why", asy
   expect(q("#dialog .refused-files")).toHaveTextContent("offer.pdf: This file is protected by a password.");
 });
 
+it("says when a document is already in the Brain", async () => {
+  extra = { "w/studio/upload": { id: "a1", knowledge: "k1", existing: true } };
+  await go("brain");
+  await click(q('[data-cmd="source-picker"]'));
+  await click(dialog().getByRole("button", { name: /Files and notes/ }));
+  await click(dialog().getByRole("button", { name: "Document" }));
+  fireEvent.drop(q("#dialog fieldset:not([disabled]) .add-drop"), { dataTransfer: { files: [new File(["x"], "call.txt")], getData: () => "" } });
+  fireEvent.submit(q("#dialog form"));
+  await waitFor(() => expect(q("#dialog .refused-files")).toHaveTextContent("call.txt is already in the Brain."));
+});
+
 it("restores deleted knowledge and names the agent that handles a contact", async () => {
   await go("brain/review", [record("deletedKnowledge", "gone", { title: "Opening", area: "Business", until: 1 })]);
   await click(app().getByRole("button", { name: "Restore" }));

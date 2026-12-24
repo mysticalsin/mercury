@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Params, Row, params};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
 
 use crate::backup;
@@ -928,9 +928,22 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
+    /// Says that the person asking wrote what is about to be saved, for the list of earlier versions.
+    pub fn wrote(&self, entry: &mut Entry) {
+        entry.set("written", json!({"by": self.actor}));
+    }
+
     /// [`Ctx::save`] that keeps the previous contents in `revisions`.
     pub fn save_with_history(&self, entry: &mut Entry) -> Result<()> {
         let before = self.at(&entry.id, &entry.kind, entry.version)?;
+        // When these words were written, and by whom where that is known: an agent that edited the
+        // page, or the person as [`Ctx::wrote`] says. What Mercury wrote on its own names nobody.
+        if ["agent", "artifact", "knowledge", "skill", "source"].contains(&entry.kind.as_str()) {
+            let changed = |key: &str| (entry.get(key) != before.get(key)).then(|| entry.get(key).clone());
+            let agent = changed("lastEdit").map(|edit| edit["agent"].clone()).filter(Value::is_string);
+            let by = agent.or_else(|| changed("written").map(|written| written["by"].clone()));
+            entry.set("written", json!({"at": now(), "by": by}));
+        }
         self.db.prepare_cached("INSERT INTO revisions VALUES(?,?,?,?,?)")?.execute(params![
             entry.id, entry.version, now(), self.actor, serde_json::to_string(&before.data)?
         ])?;

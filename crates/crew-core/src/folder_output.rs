@@ -102,13 +102,9 @@ fn encoded(name: &str, text: &str) -> Result<Vec<u8>> {
     valid(size > 0 && size <= LIMIT && !text.contains('\0'), "Check the file contents.")?;
     let (title, ending) = name.rsplit_once('.').unwrap_or((name, ""));
     match ending.to_lowercase().as_str() {
-        "docx" => documents::word(title, text),
-        "pdf" => {
-            let shown = |c: char| matches!(c, '\n' | '\r' | '\t' | ' '..='\u{ff}');
-            let fits = title.chars().chain(text.chars()).all(shown);
-            valid(fits, "This PDF font cannot display some characters. Try Word or plain text.")?;
-            documents::pdf(title, text)
-        }
+        // What an agent writes for a document reads as one, as a page does.
+        "docx" => documents::page_word(title, text),
+        "pdf" => documents::page_pdf(title, text),
         _ => Ok(text.as_bytes().to_vec()),
     }
 }

@@ -40,11 +40,11 @@ function previewBody(f) {
     default: return f.text?`<pre>${h(f.text)}</pre>`:'<p class="muted">No text could be read from this file. Download it to open it in another app.</p>'
   }
 }
-const saveLink=(f,fmt,label)=>`<a class="btn" download href="${resource(s.ws.id,f.id,fmt,false)}">${icon('Download',15)}${label}</a>`
+const saveLink=(f,fmt,label,more='')=>`<a class="btn" download${more} href="${resource(s.ws.id,f.id,fmt,false)}">${icon('Download',15)}${label}</a>`
 export function toolbar(f,here=false){
   const edit=mine(f)
   const page=f.type==='Pages'
-  const scope=edit&&page&&!f.room?button(icon(f.scope==='workspace'?'UsersRound':'Lock',14)+h(scopeLabel(f))+icon('ChevronDown',13),'file-sharing',f.id,'btn'):`<span class="pill">${h(scopeLabel(f))}</span>`
+  const scope=edit&&!f.room&&!f.folderId&&!f.folderCopy&&!f.mail?button(icon(f.scope==='workspace'?'UsersRound':'Lock',14)+h(scopeLabel(f))+icon('ChevronDown',13),'file-sharing',f.id,'btn'):`<span class="pill">${h(scopeLabel(f))}</span>`
   const agent=get(f.lastEdit?.agent)
   const edited=edit&&page&&f.lastEdit?`<span class="page-edited flex">Edited by ${h(agent?.name||get(f.lastEdit.job)?.agentName||'agent')}
     ${button('Undo','undo-page',[f.id,f.version,f.lastEdit.revision].join('|'),'link')}</span>`:''
@@ -52,7 +52,7 @@ export function toolbar(f,here=false){
     ${f.folderId?button(icon('Folder',14)+'Synced file','go','brain/folder/'+f.folderId,'btn'):
       !edit?`<span class="pill">Read-only</span>`:here?'':button(icon('Pencil',14)+(f.uploaded?'Rename':'Edit'),'file-editor',f.id,'btn')}
     ${edit&&page?button(f.template?'Remove from templates':'Save as template','template-toggle',f.id,'quiet'):''}
-    ${page?button(icon('Folder',14)+'Move to folder','page-move',f.id,'quiet','aria-haspopup="menu"'):''}
+    ${button(icon('Folder',14)+'Move to folder','page-move',f.id,'quiet','aria-haspopup="menu"')}
     ${edit&&tableSource(f)?button('Make an editable table','make-table',f.id,'btn'):''}
     ${edit&&documentSource(f)?button('Make an editable page','make-document',f.id,'btn'):''}
     ${edit&&f.type==='Drafts'?button(f.mail?'Copy body to a page':'Save as page','file-promote',f.id,'btn'):''}
@@ -142,7 +142,16 @@ on('file-export', (key,el)=>{
   const f=get(key)
   if(f.table)return menu(el,row('Download','CSV, values only','table-export',key)+saveLink(f,'xlsx','Excel, with formulas'),
     {width:210,label:'Export'})
-  menu(el,[['md','Markdown'],['txt','Plain text'],['pdf','PDF'],['docx','Word']].map(([fmt,label])=>saveLink(f,fmt,label)).join(''),{width:186,label:'Export'})
+  menu(el,[['md','Markdown'],['txt','Plain text'],['pdf','PDF'],['docx','Word']].map(([fmt,label])=>
+    saveLink(f,fmt,label,fmt==='pdf'?` data-cmd="pdf-export" data-key="${h(f.id)}"`:'')).join(''),{width:186,label:'Export'})
+})
+// A PDF can be refused, for letters it has no font for. It is fetched first, so that the reason is
+// read on the screen instead of being saved as the file.
+on('pdf-export',async(key,el,event)=>{
+  event.preventDefault()
+  const f=get(key),response=await fetch(resource(s.ws.id,key,'pdf',false))
+  if(!response.ok)throw new ValidationError((await response.json().catch(()=>({}))).detail||'This PDF could not be made.')
+  download(f.name+'.pdf',await response.blob(),'application/pdf')
 })
 on('file-copy',key=>{
   const f=get(key)
@@ -161,12 +170,15 @@ on('file-sharing',(key,el)=>{
   // With a team chosen, "Just me" takes the team away.
   const opts=['private','workspace'].map(v=>row(v==='private'?'Lock':'UsersRound',v==='private'?'Just me':'Everyone in the workspace',
     v==='private'&&f.sharedTeam?'team-share':'file-share',key+'|'+(v==='private'&&f.sharedTeam?'':v),v===f.scope&&!f.sharedTeam?icon('Check'):''))
-  menu(el,opts.join('')+teamRows(f),{width:275,label:'Who can see this page?'})
+  menu(el,opts.join('')+teamRows(f),{width:275,label:`Who can see this ${noun(f)}?`})
 })
+const noun=f=>f.type==='Pages'?'page':'file'
 on('file-share',value=>{
   const [key,scope]=value.split('|'),f=get(key)
   if(scope===f.scope) return
-  confirmAction('Change access?',scope==='workspace'?'Everyone in the workspace can read and export this page. Private conversations stay private.':'Other members will lose access to this page. Copies already downloaded will remain.','Change access',async()=>{
+  const after=scope==='workspace'?`Everyone in the workspace can ${f.type==='Pages'?'read and export':'open and download'} this ${noun(f)}. Private conversations stay private.`:
+    `Other members will lose access to this ${noun(f)}. Copies already downloaded will remain.`
+  confirmAction('Change access?',after,'Change access',async()=>{
     await action('artifact.share',{...rev(f),scope})
     if(s.page!=='pages'||s.id!==key)await fire('preview',key)
   })

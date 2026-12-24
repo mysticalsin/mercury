@@ -14,7 +14,7 @@ use crate::entry::clip;
 use crate::error::{Error, Result, allow, require, valid};
 use crate::extract::TEXT_LIMIT;
 use crate::fields::{Line, Text};
-use crate::library::Share;
+use crate::library::{Audience, Share, check_audience};
 use crate::markup::{Token, tokens};
 use crate::store::{Config, Ctx, now};
 use crate::{Entry, brain};
@@ -382,8 +382,30 @@ pub struct ImportPage {
     pub cadence: Cadence,
 }
 
-/// Adds a read page to the Brain, where it waits for review.
+/// A page the person adds. One they already have is used again, and its changed words wait for
+/// review as a new version of the same source. `added` says which happened.
 pub fn webpage(ctx: &Ctx, p: &ImportPage, page: &Page) -> Result<Entry> {
+    let audience =
+        Audience { scope: p.scope.name().into(), room: p.room.to_string(), agent: p.agent.to_string() };
+    check_audience(ctx, &audience)?;
+    let same = |source: &Entry| source.text("type") == "Webpage" && source.text("url") == &*p.url;
+    let Some((mut source, mut item)) = brain::already(ctx, &audience, same)? else {
+        return new_webpage(ctx, p, page);
+    };
+    valid(page.indexable && !page.text.trim().is_empty(), "This page does not allow indexing.")?;
+    let changed = source.text("original") != page.text;
+    if changed {
+        item.update(json!({"text": page.text, "inferred": true, "state": "pending", "reviewed": 0, "reviewer": ""}));
+        ctx.save_with_history(&mut item)?;
+        source.set("original", page.text.as_str()).set("notice", truncation_notice(page)).set("checked", now());
+        ctx.save_with_history(&mut source)?;
+    }
+    item.set("added", if changed { "changed" } else { "same" });
+    Ok(item)
+}
+
+/// Adds a read page to the Brain, where it waits for review.
+pub(crate) fn new_webpage(ctx: &Ctx, p: &ImportPage, page: &Page) -> Result<Entry> {
     let web = p.source_type == brain::SourceType::Webpage;
     valid(web && p.artifact.is_empty(), "Choose a webpage.")?;
     valid(page.indexable, "This page does not allow indexing.")?;
