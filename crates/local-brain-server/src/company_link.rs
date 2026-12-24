@@ -49,8 +49,12 @@ fn bad(why: impl Into<String>) -> Fault {
 pub fn address(typed: &str) -> std::result::Result<String, &'static str> {
     let wrong = "Type your company’s address, such as https://mercury.example.com.";
     let typed = typed.trim();
-    let full = if typed.contains("://") { typed.to_string() } else { format!("https://{typed}") };
-    let url = Url::parse(&full).map_err(|_| wrong)?;
+    let with = |scheme: &str| if typed.contains("://") { typed.to_string() } else { format!("{scheme}://{typed}") };
+    let mut url = Url::parse(&with("https")).map_err(|_| wrong)?;
+    // A server tried on this computer has no certificate.
+    if url.host_str().is_some_and(here) {
+        url = Url::parse(&with("http")).map_err(|_| wrong)?;
+    }
     let host = url.host_str().unwrap_or_default();
     // Nothing that a window's permissions would read as a pattern.
     let plain = !host.is_empty() && host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
@@ -462,6 +466,8 @@ mod tests {
             ("https://example.com:8443/sign-in", "https://example.com:8443"),
             ("http://127.0.0.1:47300", "http://127.0.0.1:47300"),
             ("http://localhost:47300/", "http://localhost:47300"),
+            ("localhost:47300", "http://localhost:47300"),
+            ("https://localhost:47300", "https://localhost:47300"),
         ] {
             assert_eq!(address(typed).as_deref(), Ok(meant), "{typed}");
         }
