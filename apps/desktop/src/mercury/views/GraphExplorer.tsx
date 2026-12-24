@@ -687,9 +687,9 @@ export function GraphExplorer({
                   <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-secondary)", lineHeight: 1.5 }}>
                     {mm.summary}
                   </p>
-                  {mm.contradictions.length > 0 ? (
+                  {mm.openRisks.length > 0 ? (
                     <div style={{ display: "flex", flexDirection: "column", gap: 4, width: "100%" }}>
-                      {mm.contradictions.map((c, idx) => (
+                      {mm.openRisks.map((c, idx) => (
                         <span key={idx} className="chip eclaircie" style={{ whiteSpace: "normal", maxWidth: "100%" }}>
                           <AlertTriangle size={11} style={{ flexShrink: 0 }} /> {c}
                         </span>

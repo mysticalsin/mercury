@@ -192,7 +192,7 @@ export function BrainStudioView({
         }
       }
     }
-    return out.slice(0, 8);
+    return out;
   }, [selected, allNodes, allLinks]);
 
   const selectedFullNote = useMemo(() => {
@@ -200,13 +200,34 @@ export function BrainStudioView({
     return overview.notes.find((n) => n.id === selected.sourceId) ?? null;
   }, [selected, overview.notes]);
 
-  const unlockedNotes = useMemo(
-    () => overview.notes.filter((n) => !n.locked),
-    [overview.notes],
-  );
-  const orbitTotalPages = Math.max(1, Math.ceil(unlockedNotes.length / 4));
+  const orbitTotalPages = Math.max(1, Math.ceil(filtered.nodes.length / 4));
   const safeOrbitPage = orbitPage % orbitTotalPages;
-  const orbitSlice = unlockedNotes.slice(safeOrbitPage * 4, safeOrbitPage * 4 + 4);
+  const orbitSlice = filtered.nodes.slice(safeOrbitPage * 4, safeOrbitPage * 4 + 4);
+  const orbitCard = (at: number) => {
+    const node = orbitSlice[at];
+    if (!node) return <div />;
+    const note = node.kind === "note" ? overview.notes.find((n) => n.id === node.sourceId) : undefined;
+    return (
+      <button
+        type="button"
+        className="brain-orbit-card"
+        style={{ gridColumn: at % 2 ? 3 : 1, gridRow: at < 2 ? 1 : 2 }}
+        onClick={() => {
+          if (note) onOpenNote(note.id);
+          else {
+            setSelected(node);
+            setMode("neural");
+          }
+        }}
+      >
+        <span className={`chip ${at === 0 || at === 3 ? "pousse" : ""}`} style={{ alignSelf: "flex-start" }}>{note ? note.folder : plain(node.kind)}</span>
+        <strong style={{ fontSize: 14 }}>{node.label}</strong>
+        <span style={{ fontSize: 12, color: "#9bb0b7", lineHeight: 1.45 }}>
+          {cleanMarkdownPreview(note && !note.locked ? note.body : node.subtitle, 118)}
+        </span>
+      </button>
+    );
+  };
 
   return (
     <div className="brain-studio" data-testid="lb-brain-studio">
@@ -259,8 +280,7 @@ export function BrainStudioView({
             </button>
           </div>
 
-          {mode !== "orbit" ? (
-            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
               {(
                 [
                   ["all", "All"],
@@ -286,8 +306,7 @@ export function BrainStudioView({
                   {label}
                 </button>
               ))}
-            </div>
-          ) : null}
+          </div>
 
           <label className="motion-field">
             Motion
@@ -409,6 +428,7 @@ export function BrainStudioView({
                   lineHeight: 1.55,
                   color: "#d4e0e3",
                   maxHeight: 200,
+                  flexShrink: 0,
                   overflowY: "auto",
                   whiteSpace: "pre-wrap",
                 }}
@@ -509,38 +529,11 @@ export function BrainStudioView({
           ) : null}
         </div>
       ) : mode === "orbit" ? (
-        /* Orbit: the sphere with four note cards around it */
+        /* Orbit: the sphere with four cards around it */
         <div className="brain-orbit-stage">
           <div className="brain-orbit-grid">
-            {orbitSlice[0] ? (
-              <button
-                type="button"
-                className="brain-orbit-card"
-                style={{ gridColumn: 1, gridRow: 1 }}
-                onClick={() => onOpenNote(orbitSlice[0].id)}
-              >
-                <span className="chip pousse" style={{ alignSelf: "flex-start" }}>{orbitSlice[0].folder}</span>
-                <strong style={{ fontSize: 14 }}>{orbitSlice[0].title}</strong>
-                <span style={{ fontSize: 12, color: "#9bb0b7", lineHeight: 1.45 }}>
-                  {cleanMarkdownPreview(orbitSlice[0].body, 118)}
-                </span>
-              </button>
-            ) : <div />}
-
-            {orbitSlice[1] ? (
-              <button
-                type="button"
-                className="brain-orbit-card"
-                style={{ gridColumn: 3, gridRow: 1 }}
-                onClick={() => onOpenNote(orbitSlice[1].id)}
-              >
-                <span className="chip" style={{ alignSelf: "flex-start" }}>{orbitSlice[1].folder}</span>
-                <strong style={{ fontSize: 14 }}>{orbitSlice[1].title}</strong>
-                <span style={{ fontSize: 12, color: "#9bb0b7", lineHeight: 1.45 }}>
-                  {cleanMarkdownPreview(orbitSlice[1].body, 118)}
-                </span>
-              </button>
-            ) : <div />}
+            {orbitCard(0)}
+            {orbitCard(1)}
 
             <div className="brain-orbit-center">
               <div style={{ width: 250, height: 250, borderRadius: "50%", overflow: "hidden" }}>
@@ -552,7 +545,7 @@ export function BrainStudioView({
                   className="btn sm"
                   style={{ background: "rgba(233,238,234,0.08)", color: "#edf2ef", borderColor: "rgba(233,238,234,0.14)" }}
                   onClick={() => setOrbitPage((p) => (p - 1 + orbitTotalPages) % orbitTotalPages)}
-                  aria-label="Previous notes"
+                  aria-label="Previous items"
                 >
                   <ChevronLeft size={14} />
                 </button>
@@ -564,42 +557,15 @@ export function BrainStudioView({
                   className="btn sm"
                   style={{ background: "rgba(233,238,234,0.08)", color: "#edf2ef", borderColor: "rgba(233,238,234,0.14)" }}
                   onClick={() => setOrbitPage((p) => (p + 1) % orbitTotalPages)}
-                  aria-label="Next notes"
+                  aria-label="Next items"
                 >
                   <ChevronRight size={14} />
                 </button>
               </div>
             </div>
 
-            {orbitSlice[2] ? (
-              <button
-                type="button"
-                className="brain-orbit-card"
-                style={{ gridColumn: 1, gridRow: 2 }}
-                onClick={() => onOpenNote(orbitSlice[2].id)}
-              >
-                <span className="chip" style={{ alignSelf: "flex-start" }}>{orbitSlice[2].folder}</span>
-                <strong style={{ fontSize: 14 }}>{orbitSlice[2].title}</strong>
-                <span style={{ fontSize: 12, color: "#9bb0b7", lineHeight: 1.45 }}>
-                  {cleanMarkdownPreview(orbitSlice[2].body, 118)}
-                </span>
-              </button>
-            ) : <div />}
-
-            {orbitSlice[3] ? (
-              <button
-                type="button"
-                className="brain-orbit-card"
-                style={{ gridColumn: 3, gridRow: 2 }}
-                onClick={() => onOpenNote(orbitSlice[3].id)}
-              >
-                <span className="chip pousse" style={{ alignSelf: "flex-start" }}>{orbitSlice[3].folder}</span>
-                <strong style={{ fontSize: 14 }}>{orbitSlice[3].title}</strong>
-                <span style={{ fontSize: 12, color: "#9bb0b7", lineHeight: 1.45 }}>
-                  {cleanMarkdownPreview(orbitSlice[3].body, 118)}
-                </span>
-              </button>
-            ) : <div />}
+            {orbitCard(2)}
+            {orbitCard(3)}
           </div>
         </div>
       ) : (

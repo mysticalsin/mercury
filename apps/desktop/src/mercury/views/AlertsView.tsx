@@ -167,6 +167,11 @@ export function AlertsView({
                 >
                   {alert.actionLabel}
                 </button>
+                {alert.category === "task_due" ? (
+                  <button type="button" className="btn sm" disabled={busy} onClick={() => onExecute({ ...alert, actionKind: "open_task" })}>
+                    Open task
+                  </button>
+                ) : null}
                 <button type="button" className="btn ghost sm" disabled={busy} onClick={() => onSnooze(alert)}>
                   <Clock size={12} /> Snooze for 4 hours
                 </button>

@@ -112,6 +112,15 @@ export function GenUiStudio({
     }
   };
 
+  const removeView = async (id: string) => {
+    try {
+      await client.deleteView(id);
+      onRefresh();
+    } catch (ex) {
+      say(ex instanceof Error ? ex.message : "The view could not be removed. Try again.");
+    }
+  };
+
   const linkOneMention = async (m: MentionRecord) => {
     const key = `${m.source_note_id}:${m.target_note_id}`;
     setLinkingKey(key);
@@ -422,11 +431,11 @@ export function GenUiStudio({
           <ul className="item-list">
             {notes.map((n) => (
               <li key={n.id} className="item-row">
-                <div>
+                <div style={{ minWidth: 0, flex: 1 }}>
                   <button
                     type="button"
                     className="btn ghost sm"
-                    style={{ padding: 0, height: "auto", fontWeight: 600, color: "var(--ink)" }}
+                    style={{ padding: 0, height: "auto", fontWeight: 600, color: "var(--ink)", whiteSpace: "normal", textAlign: "left", overflowWrap: "anywhere" }}
                     onClick={() => onOpenNote(n.id)}
                   >
                     {n.title}
@@ -553,10 +562,10 @@ export function GenUiStudio({
             </button>
           ))}
           {overview.saved_views
-            .filter((sv) => !lenses.some((q) => q.prompt === sv.prompt))
+            .filter((sv) => sv.lens !== "brief" && !lenses.some((q) => q.prompt === sv.prompt))
             .map((sv) => (
+              <span key={sv.id} style={{ display: "inline-flex", alignItems: "center" }}>
               <button
-                key={sv.id}
                 type="button"
                 className={`lens-pill${prompt === sv.prompt ? " active" : ""}`}
                 onClick={() => {
@@ -566,6 +575,10 @@ export function GenUiStudio({
               >
                 Pinned: {sv.title}
               </button>
+              <button type="button" className="btn ghost sm" aria-label={`Remove pinned view ${sv.title}`} onClick={() => void removeView(sv.id)}>
+                ×
+              </button>
+              </span>
             ))}
         </div>
       </section>
