@@ -1,0 +1,84 @@
+// Folders kept the same on this Mac and a company's server: one place that says what is in step,
+// since when, and what waits for you.
+import {api} from './api.js'
+import {block,setting} from './settings-ui.js'
+import {$,button,clock,confirmAction,date,dialog,h,on,toast} from './ui.js'
+
+let company='',page=null
+
+const address=(more='')=>'company/'+encodeURIComponent(company)+'/step'+more
+const when=stamp=>date(Date.parse(stamp))+' at '+clock(Date.parse(stamp))
+const names=list=>list.slice(0,10).map(h).join(', ')+(list.length>10?` and ${list.length-10} more`:'')
+
+function status(folder) {
+  if(folder.problem)return folder.problem
+  if(folder.waiting.here.length||folder.waiting.there.length)return 'Waiting for your answer'
+  if(folder.since)return 'In step since '+when(folder.since)
+  if(folder.last)return 'Not in step yet. Last tried '+when(folder.last)
+  return 'Not tried yet'
+}
+
+/** The deletions that wait, for one side. */
+const waits=(folder,list,where)=>list.length?
+  `<p role="alert">${list.length} files would be deleted ${h(where)}: ${names(list)}</p>`:''
+
+function chosen(folder) {
+  const {here,there}=folder.waiting
+  const skipped=Object.entries(folder.skipped)
+  return setting(folder.folder,status(folder),button('Stop','step-stop',folder.folder,'quiet',`aria-label="Stop keeping ${h(folder.folder)} in step"`))+
+    (here.length||there.length?`<div class="setting-row"><div class="fill">${waits(folder,here,'on this Mac')}${waits(folder,there,'on '+page.name)}</div>
+      <div class="flex">${button('Delete them','step-delete',folder.folder,'btn')}${button('Keep them','step-bring',folder.folder,'quiet')}</div></div>`:'')+
+    (folder.copies.length?`<p class="dialog-hint">Both sides had changed, so your copy is saved beside the other: ${names(folder.copies)}</p>`:'')+
+    (folder.stays?.length?`<p class="dialog-hint">${folder.stays.length} files stay on this Mac, because a note was locked elsewhere and they hold its words in the open.</p>`:'')+
+    skipped.slice(0,10).map(([path,why])=>`<p class="dialog-hint">Left as it is: ${h(path)}. ${h(why)}</p>`).join('')
+}
+
+function draw() {
+  const taken=new Set(page.folders.map(f=>f.folder))
+  const free=[...new Set([...page.here,...page.there])].filter(folder=>!taken.has(folder)).sort()
+  const options=list=>list.map(value=>`<option value="${h(value)}"></option>`).join('')
+  const folders=page.folders.map(chosen).join('')
+  const kept=page.keep.map(path=>setting(path,'Stays on this Mac. What is on the server already stays there as it is.',
+    button('Remove','step-unkeep',path,'quiet',`aria-label="Send ${h(path)} again"`))).join('')
+  dialog('Notes in step with '+page.name,`<p class="dialog-hint">A folder you choose here is kept the same on this Mac, on ${h(page.name)} and on your other Macs that choose it. Nothing is sent for a folder until you choose it. Locked notes travel locked.</p>
+    ${folders?block('Kept in step',folders):''}
+    <div class="flex"><label class="field fill">Folder to keep in step<input name="folder" list="step-folders" autocomplete="off" spellcheck="false"></label>
+      <datalist id="step-folders">${options(free)}</datalist>${button('Keep in step…','step-choose','','btn')}</div>
+    ${page.folders.length?`${kept?block('Kept on this Mac',kept):''}
+    <div class="flex"><label class="field fill">Note or folder to keep on this Mac<input name="keep" list="step-keepable" autocomplete="off" spellcheck="false"></label>
+      <datalist id="step-keepable">${options(page.keepable)}</datalist>${button('Keep on this Mac','step-keep','','btn')}</div>`:''}
+    <div class="form-end">${button('Close','dismiss','','quiet')}${page.folders.length?button('Check now','step-now','','primary'):''}</div>`,
+    {form:false,width:600})
+}
+
+/** Sends one change and shows the page as it is then. */
+async function send(more,body) {
+  page=await api(address(more),body)
+  draw()
+}
+
+on('in-step',async id=>{
+  company=id
+  page=await api(address())
+  draw()
+})
+on('step-choose',()=>{
+  const folder=$('#dialog [name=folder]').value.trim()
+  if(!folder)return toast('Choose a folder first.',true)
+  confirmAction('Keep “'+folder+'” in step?',
+    'Its files are sent to '+page.name+' and kept the same from now on: a change or a deletion on one side happens on the other. Deleted files go to the trash. You can stop at any time.',
+    'Keep in step',()=>send('',{folder,on:true}))
+})
+on('step-stop',folder=>confirmAction('Stop keeping “'+folder+'” in step?',
+  'Nothing is deleted. This Mac and '+page.name+' keep the files they have now.','Stop',()=>send('',{folder,on:false})))
+on('step-delete',folder=>confirmAction('Delete these files?',
+  'They are moved to the trash on the side that still has them, and can be brought back from there.',
+  'Delete them',()=>send('/answer',{folder,delete:true}),true))
+on('step-bring',folder=>send('/answer',{folder,delete:false}))
+on('step-keep',()=>{
+  const path=$('#dialog [name=keep]').value.trim()
+  if(!path)return toast('Choose a note or a folder first.',true)
+  return send('/keep',{path,on:true})
+})
+on('step-unkeep',path=>send('/keep',{path,on:false}))
+on('step-now',()=>send('/now',{}))

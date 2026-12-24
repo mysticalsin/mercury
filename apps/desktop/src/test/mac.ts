@@ -52,6 +52,7 @@ function answer(path: string): unknown {
     return { discoveryRules: [], agents: [], teams: [], skills: [], apps: [], areas: {}, kinds: [], faces: [] };
   if (path === "session") return session;
   if (path === "company") return answers.company ?? { companies: [] };
+  if (path.endsWith("/step")) return answers[path];
   if (path === "alerts") return answers.alerts;
   if (path === "import") return answers.import;
   if (path === "diagnostics") return answers.diagnostics;
