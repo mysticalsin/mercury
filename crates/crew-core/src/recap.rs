@@ -55,14 +55,14 @@ pub static MODULE: Module = Module {
 /// One line of a page. `store` and `source` say what opens when it is pressed.
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Row {
-    key: String,
-    text: String,
-    store: String,
-    source: String,
-    source_title: String,
+pub(crate) struct Row {
+    pub(crate) key: String,
+    pub(crate) text: String,
+    pub(crate) store: String,
+    pub(crate) source: String,
+    pub(crate) source_title: String,
     /// A day, `YYYY-MM-DD`, or empty.
-    date: String,
+    pub(crate) date: String,
     /// The one next step: `decide`, `finish`, `ask` or `add`.
     #[serde(skip_serializing_if = "str::is_empty")]
     step: &'static str,
@@ -107,9 +107,9 @@ fn parsed(day: &str) -> Option<NaiveDate> {
 }
 
 /// A promise, made by the person or to them.
-struct Promise {
-    line: Row,
-    by_me: bool,
+pub(crate) struct Promise {
+    pub(crate) line: Row,
+    pub(crate) by_me: bool,
 }
 
 /// The words of a line, without its list mark and its box.
@@ -120,7 +120,7 @@ fn said(line: &str) -> &str {
 
 /// Promises from to-dos and from what the sources say, each once. A note that has a to-do of its
 /// promise is spoken for by the to-do, also once that is handled.
-fn promises(ctx: &Ctx, claims: &[Claim], today: NaiveDate) -> Result<Vec<Promise>> {
+pub(crate) fn promises(ctx: &Ctx, claims: &[Claim], today: NaiveDate) -> Result<Vec<Promise>> {
     let asks: HashMap<String, String> = ctx
         .db
         .prepare_cached("SELECT key,day FROM today_asks WHERE workspace=? AND person=?")?
@@ -184,7 +184,7 @@ fn words(text: &str) -> HashSet<String> {
 }
 
 /// Dates that are near, that no open task, to-do or promise is about.
-fn unattended(claims: &[Claim], open: &[&Task], today: NaiveDate) -> Vec<Row> {
+pub(crate) fn unattended(claims: &[Claim], open: &[&Task], today: NaiveDate) -> Vec<Row> {
     let until = today.checked_add_days(Days::new(AHEAD)).unwrap_or(today);
     let handled: HashSet<(&str, i64)> = claims
         .iter()

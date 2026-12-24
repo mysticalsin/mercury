@@ -74,7 +74,7 @@ function pane(target,thread,split=false) {
       ${compact?ib('Maximize2','Open on its own','open-alone',target.id)+ib('X','Close pane','close-pane',target.id):''}
       ${thread && !['main','page'].includes(thread.type)?ib('Ellipsis','Chat options','thread-actions',thread.id):''}
       ${side?ib('X','Back to main chat','back-main',target.id):''}
-      ${room && !split?ib('Activity','Status','room-status',target.id)+ib('UsersRound','Members','room-details',target.id)+ib('ListChecks','Workflows','flows',target.id)+ib('ClipboardCheck','Board','board',target.id):''}
+      ${room && !split?ib('Activity','Status','room-status',target.id)+ib('UsersRound','Members','room-details',target.id)+ib('ListChecks','Workflows','flows',target.id)+ib('ClipboardCheck','Board','board',target.id)+ib('BadgeCheck','Are we ready?','ready-open',target.id):''}
       ${!split?ib('PanelRight','Toggle panel','toggle-panel','',selected(s.rail),16):''}
     </div>
     ${room&&thread?.type==='main'?roomBar(target):''}

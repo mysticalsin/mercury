@@ -87,6 +87,7 @@ pub mod proof;
 pub mod public_links;
 pub mod queueing;
 pub mod read_markers;
+mod ready;
 pub mod recall;
 mod record_reading;
 pub mod records;

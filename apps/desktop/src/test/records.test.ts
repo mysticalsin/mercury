@@ -79,6 +79,7 @@ it("opens a record with all that is known, and the note a line comes from", asyn
   await waitFor(() => expect(q(".records h1")?.textContent).toBe("Acme"));
   expect(last("records.page")).toEqual({ id: "r1" });
   expect(q(".records").textContent).toContain("40 EUR");
+  expect(q('.records [data-cmd="ready-open"]').dataset.key).toBe("r1");
   press("Take apart: acme sas");
   await waitFor(() => expect(last("records.unjoin")).toEqual({ key: "acme sas" }));
   await waitFor(() => expect(q('[aria-label="Open the source: Call with Acme"]')).not.toBeNull());

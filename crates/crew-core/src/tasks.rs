@@ -46,6 +46,9 @@ pub(crate) struct Task {
     /// The note or meeting that says it, and its words there.
     #[serde(skip)]
     pub written: Option<(String, String)>,
+    /// A meeting's action that names nobody.
+    #[serde(skip)]
+    pub unowned: bool,
 }
 
 /// Whether the person's own name is meant.
@@ -85,6 +88,7 @@ pub(crate) fn all(ctx: &Ctx) -> Result<Vec<Task>> {
             version: item.version.to_string(),
             fixed: item.text("type") == "theirs",
             written: None,
+            unowned: false,
         });
     }
     Ok(out)
@@ -98,6 +102,7 @@ fn from_files(ctx: &Ctx, vault: &WorkspaceVault, out: &mut Vec<Task>) {
     for task in vault.load_tasks().into_iter().filter(|t| t.status != "cancelled") {
         out.push(Task {
             written: actions.remove(&task.id),
+            unowned: false,
             fixed: false,
             key: format!("task:{}", task.id),
             from: "task",
@@ -115,6 +120,7 @@ fn from_files(ctx: &Ctx, vault: &WorkspaceVault, out: &mut Vec<Task>) {
     for found in vault.note_boxes().into_iter().filter(|b| !b.done || recent(&b.updated)) {
         out.push(Task {
             written: Some((found.note.clone(), found.text.clone())),
+            unowned: false,
             fixed: false,
             key: format!("note:{}:{}", found.note, found.place),
             from: "note",
@@ -132,6 +138,7 @@ fn from_files(ctx: &Ctx, vault: &WorkspaceVault, out: &mut Vec<Task>) {
     for found in vault.loose_actions().into_iter().filter(|a| !a.done || recent(&a.updated)) {
         out.push(Task {
             written: Some((found.meeting.clone(), found.text.clone())),
+            unowned: found.owner.is_none(),
             fixed: false,
             key: format!("meeting:{}:{}", found.meeting, found.place),
             from: "meeting",
