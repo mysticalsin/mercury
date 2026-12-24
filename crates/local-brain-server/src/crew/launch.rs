@@ -95,7 +95,7 @@ pub(super) fn named_models() -> Option<String> {
 
 const KEEP_FREE: u64 = 2_000_000_000;
 
-fn models() -> Vec<String> {
+pub(crate) fn models() -> Vec<String> {
     model_status::labels(named_models().unwrap_or_default().split(','))
 }
 
@@ -335,7 +335,7 @@ pub async fn run(flags: Flags, vault: Option<PathBuf>) -> Outcome {
     Mercury { app, state: Some(state), providers, voice: None, notes: None, token }.serve_process(listener).await
 }
 
-async fn stopped() {
+pub(crate) async fn stopped() {
     let interrupt = async {
         if tokio::signal::ctrl_c().await.is_err() {
             std::future::pending::<()>().await;

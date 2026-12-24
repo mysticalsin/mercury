@@ -127,6 +127,14 @@ fn fits(request: &Request) -> std::result::Result<(), Refusal> {
     Ok(())
 }
 
+/// [`fits`] for routes that are served without [`check`].
+pub(crate) async fn sized(request: Request, next: Next) -> Response {
+    match fits(&request) {
+        Ok(()) => next.run(request).await,
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
 /// `GET /?k=<token>` trades the token for a cookie, so it leaves the address bar.
 pub(super) fn enter(expected: &Token, port: u16, request: &Request) -> Option<Response> {
     let query = request.uri().query().filter(|_| request.uri().path() == "/" && request.method() == Method::GET)?;
@@ -153,7 +161,7 @@ pub async fn check(State(state): State<CrewState>, mut request: Request, next: N
     response
 }
 
-pub(super) fn harden(response: &mut Response) {
+pub(crate) fn harden(response: &mut Response) {
     for (name, value) in HEADERS {
         response.headers_mut().insert(*name, HeaderValue::from_static(value));
     }

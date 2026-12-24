@@ -24,7 +24,10 @@ use crate::workspaces;
 
 pub static MODULE: Module = Module {
     name: "sign_in",
-    migrations: &[("sign_in", include_str!("../migrations/sign_in.sql"))],
+    migrations: &[
+        ("sign_in", include_str!("../migrations/sign_in.sql")),
+        ("sign_in_proofs", include_str!("../migrations/sign_in_proofs.sql")),
+    ],
     ..Module::NONE
 };
 
@@ -344,6 +347,17 @@ impl Accounts {
         })
     }
 
+    /// Whose link this is, without using it up. `None` is the link for the first owner.
+    pub fn link_for(&self, code: &str, now: i64) -> Result<Option<Person>> {
+        self.store.read(|db| {
+            let (_, account) = link_of(db, code, now)?;
+            if account.is_empty() {
+                return Ok(None);
+            }
+            person(db, &account).map(Some)
+        })
+    }
+
     /// Uses a link once: sets the password, ends every earlier session of that person and signs in.
     pub fn use_code(&self, code: &str, joining: Joining, device: &str, now: i64) -> Result<Signed> {
         let (_, account_of_link) = self.store.read(|db| link_of(db, code, now))?;
@@ -351,13 +365,9 @@ impl Accounts {
         let first = account_of_link.is_empty();
         let address = if first { workspaces::address(joining.address)? } else { String::new() };
         let password = joining.password;
-        let long = password.chars().count() >= SHORTEST && password.len() <= LONGEST;
-        valid(long, "Choose a password of 12 characters or more.")?;
         let name = joining.name.trim();
         valid(name.chars().count() <= 80, "Choose a name of up to 80 characters.")?;
-        let salt = random()?;
-        let mut hash = [0; 32];
-        pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, self.rounds, &salt, password.as_bytes(), &mut hash);
+        let (salt, hash) = self.hashed(password)?;
 
         self.store.write(|db| {
             // Again, because somebody may have used it while the password was hashed.
@@ -410,6 +420,59 @@ impl Accounts {
     /// caller can trust what it was told. Give it whenever it is known: without it, anybody who knows
     /// an address can keep that person waiting.
     pub fn sign_in(&self, address: &str, password: &str, source: Option<&str>, device: &str, now: i64) -> Result<Signed> {
+        self.proven(address, password, source, now, |db, account| open_session(db, account, device, now))
+    }
+
+    /// Asks whoever holds `token` for their password again and makes their session fresh. Wrong tries
+    /// wait like those of a sign-in.
+    pub fn confirm(&self, token: &str, password: &str, source: Option<&str>, now: i64) -> Result<()> {
+        let session = self.session(token, now)?;
+        self.proven(&session.person.address, password, source, now, |db, account| {
+            let same = account == session.person.account
+                && exists(db, "SELECT 1 FROM sessions WHERE id=?", [&session.id])?;
+            require(same, 401, SIGNED_OUT)?;
+            db.execute("INSERT OR REPLACE INTO session_proofs VALUES(?,?)", params![session.id, now])?;
+            record(db, &session.person.address, "sign-in", "Confirmed who they are", now)
+        })
+    }
+
+    /// A new password for whoever holds `token`. Their other sessions, unused links and codes end.
+    pub fn set_password(&self, token: &str, password: &str, now: i64) -> Result<()> {
+        let session = self.session(token, now)?;
+        let (salt, hash) = self.hashed(password)?;
+        self.store.write(|db| {
+            require(exists(db, "SELECT 1 FROM sessions WHERE id=?", [&session.id])?, 401, SIGNED_OUT)?;
+            let account = &session.person.account;
+            db.execute(
+                "INSERT OR REPLACE INTO credentials VALUES(?,?,?,?,?,0)",
+                params![account, METHOD, self.rounds.get(), salt.as_slice(), hash.as_slice()],
+            )?;
+            db.execute("DELETE FROM sessions WHERE account=? AND id!=?", params![account, session.id])?;
+            db.execute("DELETE FROM join_codes WHERE account=?", [account])?;
+            db.execute("DELETE FROM device_codes WHERE account=?", [account])?;
+            db.execute("DELETE FROM sign_in_waits WHERE about=?", [subject("account", &session.person.address)])?;
+            record(db, &session.person.address, "password", "Password changed", now)
+        })
+    }
+
+    fn hashed(&self, password: &str) -> Result<([u8; 32], [u8; 32])> {
+        let long = password.chars().count() >= SHORTEST && password.len() <= LONGEST;
+        valid(long, "Choose a password of 12 characters or more.")?;
+        let salt = random()?;
+        let mut hash = [0; 32];
+        pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, self.rounds, &salt, password.as_bytes(), &mut hash);
+        Ok((salt, hash))
+    }
+
+    /// Checks a password and, when it is right, does `then` in the transaction that clears the waits.
+    fn proven<T>(
+        &self,
+        address: &str,
+        password: &str,
+        source: Option<&str>,
+        now: i64,
+        then: impl FnOnce(&Connection, &str) -> Result<T>,
+    ) -> Result<T> {
         let address = typed(address);
         let before = self.take_turn(&address, source, now)?;
         let found = self.store.read(|db| {
@@ -453,7 +516,7 @@ impl Accounts {
                 db.execute(sql, params![failed, until, subject])?;
                 db.execute("DELETE FROM sign_in_waits WHERE subject=? AND failures=0", [subject])?;
             }
-            open_session(db, &account_id, device, now)
+            then(db, &account_id)
         })
     }
 
@@ -505,7 +568,8 @@ impl Accounts {
     pub fn session(&self, token: &str, now: i64) -> Result<Session> {
         let (id, secret) = token.split_once('.').unwrap_or_default();
         let (session, used) = self.store.read(|db| {
-            let sql = "SELECT s.hash,s.account,s.created,s.used FROM sessions s \
+            let sql = "SELECT s.hash,s.account,coalesce(p.at,s.created),s.used FROM sessions s \
+                       LEFT JOIN session_proofs p ON p.session=s.id \
                        JOIN accounts a ON a.instance=s.account \
                        LEFT JOIN credentials c ON c.account=s.account \
                        WHERE s.id=? AND s.created>? AND s.used>? AND coalesce(c.disabled,0)=0";
@@ -525,6 +589,16 @@ impl Accounts {
             })?;
         }
         Ok(session)
+    }
+
+    /// Whether the session with this id still counts. Asks nothing of a token and notes no use.
+    pub fn alive(&self, id: &str, now: i64) -> Result<bool> {
+        self.store.read(|db| {
+            let sql = "SELECT 1 FROM sessions s JOIN accounts a ON a.instance=s.account \
+                       LEFT JOIN credentials c ON c.account=s.account \
+                       WHERE s.id=? AND s.created>? AND s.used>? AND coalesce(c.disabled,0)=0";
+            exists(db, sql, params![id, now - SESSION_FOR, now - UNUSED_FOR])
+        })
     }
 
     /// The live sessions of one account, the latest used first.

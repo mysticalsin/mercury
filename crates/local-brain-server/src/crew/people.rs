@@ -8,7 +8,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use crew_core::actions::{self, Act};
 use crew_core::account_removal::{self, Confirmation};
 use crew_core::backup;
@@ -25,6 +25,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{Body, CrewState, Reply, computer};
+use crate::door::Visit;
 
 pub fn routes() -> Router<CrewState> {
     Router::new()
@@ -59,9 +60,9 @@ fn add_offers(config: &Config, into: &mut Value) {
     }
 }
 
-async fn session(State(state): State<CrewState>) -> Reply {
+async fn session(State(state): State<CrewState>, visit: Option<Extension<Visit>>) -> Reply {
     state.touch().await?;
-    let session = state.read(|db, s| {
+    let session = state.read(move |db, s| {
         let config = &s.store.config;
         let mut result = workspaces::session(db, &s.actor)?;
         result.insert("local".into(), serde_json::to_value(&s.client)?);
@@ -71,10 +72,17 @@ async fn session(State(state): State<CrewState>) -> Reply {
             "localTools": !config.tool_urls.is_empty(),
             "meaningSearch": crew_core::recall::model(config).is_some(),
             "pictureModels": crew_core::pictures::models(config),
+            // Whether what needs the person's own computer is there.
+            "desk": config.at_desk(&s.actor),
         });
         add_offers(config, &mut capabilities);
         result.insert("capabilities".into(), capabilities);
         result.insert("archive".into(), exports::status(db, &s.actor, now())?);
+        // Through a server's door the window belongs to a sign-in, not to a process on this computer.
+        if let Some(Extension(visit)) = visit {
+            result.insert("server".into(), json!({"name": visit.server, "owner": visit.owner}));
+            result.insert("local".into(), json!({"id": visit.session, "epoch": visit.session, "port": null}));
+        }
         Ok(Json(result.into()))
     });
     session.await

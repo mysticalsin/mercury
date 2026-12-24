@@ -39,7 +39,7 @@ pub fn key_change(view: &ProviderView, address: Option<&str>, key: Option<&str>)
 }
 
 /// What the prompt says Mercury is about to do, for the changes that always need a proof.
-fn sensitive(method: &Method, parts: &[&str]) -> Option<&'static str> {
+pub(crate) fn sensitive(method: &Method, parts: &[&str]) -> Option<&'static str> {
     let read = matches!(*method, Method::GET | Method::HEAD);
     Some(match (method, parts) {
         (&Method::POST, ["", "api", "w", _, "action", "workspace.delete"]) => "delete a workspace",

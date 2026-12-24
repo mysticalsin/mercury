@@ -5,7 +5,7 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use crew_core::actions::{self, Act};
 use guard::policy::Policy;
 use reqwest::Url;
@@ -23,6 +23,7 @@ use crate::AppState;
 use crate::agent::{AskMindRequest, ask_mind, delete_thread, hide_now_locked, list_threads, resolve_draft};
 use crate::cloud_sync::{purge_oauth_synced_notes, retry_copy, sync_oauth_provider};
 use crate::custom_mcp::{AddCustomMcpRequest, add_custom_mcp_server, delete_custom_mcp_server, list_custom_mcp_servers, open_server};
+use crate::door::Visit;
 use crate::enterprise::{
     BatchPushRequest, batch_push_to_enterprise, fetch_enterprise_ontologies, load_enterprise_status, pull_enterprise_skills, query_enterprise_memory,
     sign_in_page,
@@ -197,49 +198,65 @@ fn may_choose(root: &std::path::Path, model_mode: &str) -> Result<(), Fault> {
 }
 
 async fn privacy(State(app): App) -> Answer {
-    app.work(|v| Ok(Json(privacy_in_force(v.root())))).await
+    let held = app.clone();
+    app.work(move |v| Ok(Json(privacy_in_force(&held.settings_root(v))))).await
+}
+
+/// On a server the setting is everybody's, so only its owner changes it. On a Mac nobody is asked.
+fn may_set(visit: Option<&Extension<Visit>>) -> Result<(), Fault> {
+    match visit {
+        Some(visit) if !visit.owner => {
+            Err(Fault::new(StatusCode::FORBIDDEN, "Only the owner of this server can do this."))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Without `modelMode` nothing is said about where models may run: the folder's own value and the
 /// yes on this Mac both stay as they are.
-async fn set_privacy(State(app): App, Json(asked): Json<Value>) -> Answer {
+async fn set_privacy(State(app): App, visit: Option<Extension<Visit>>, Json(asked): Json<Value>) -> Answer {
+    may_set(visit.as_ref())?;
     let says_where = asked.get("modelMode").is_some();
     let mut settings: PrivacySettings = serde_json::from_value(asked)
         .map_err(|e| Fault::new(StatusCode::UNPROCESSABLE_ENTITY, format!("Those settings could not be read: {e}")))?;
+    let held = app.clone();
     app.work(move |v| {
+        let root = held.settings_root(v);
         if says_where {
-            may_choose(v.root(), &settings.model_mode)?;
-            choose(v.root(), settings)?;
+            may_choose(&root, &settings.model_mode)?;
+            choose(&root, v.root(), settings)?;
         } else {
-            settings.model_mode = in_folder(v.root()).model_mode;
-            save_privacy_settings(v.root(), settings)?;
-            privacy_recorded(v.root());
+            settings.model_mode = in_folder(&root).model_mode;
+            save_privacy_settings(&root, settings)?;
+            privacy_recorded(&root, v.root());
         }
-        Ok(Json(json!({ "ok": true, "privacy": privacy_in_force(v.root()) })))
+        Ok(Json(json!({ "ok": true, "privacy": privacy_in_force(&root) })))
     })
     .await
 }
 
-/// Saves what the person chose here, in the folder and as their yes on this Mac.
-fn choose(root: &std::path::Path, settings: PrivacySettings) -> Result<(), Fault> {
+/// Saves what the person chose here, in the folder and as their yes on this Mac. `record` is the vault
+/// of whoever chose.
+fn choose(root: &std::path::Path, record: &std::path::Path, settings: PrivacySettings) -> Result<(), Fault> {
     let saved = save_privacy_settings(root, settings)?;
     remember_cloud_yes(root, saved.model_mode == "cloud_enabled")?;
-    privacy_recorded(root);
+    privacy_recorded(root, record);
     Ok(())
 }
 
 /// Where models may run is a protection, so a change of it goes into the record of actions.
-fn privacy_recorded(root: &std::path::Path) {
+fn privacy_recorded(root: &std::path::Path, record: &std::path::Path) {
     let cloud = load_privacy_settings(root).model_mode == "cloud_enabled";
     let outcome = if cloud { "Cloud models allowed" } else { "On this computer only" };
-    actions::noted(root, &Act { kind: "setting", destination: "Where models run", outcome, ..Act::default() });
+    actions::noted(record, &Act { kind: "setting", destination: "Where models run", outcome, ..Act::default() });
 }
 
 // ---- What the organisation set ----
 
 async fn policy(State(app): App) -> Answer {
-    app.work(|v| {
-        let policy = Policy::current(Some(v.root()));
+    let held = app.clone();
+    app.work(move |v| {
+        let policy = Policy::current(Some(&held.settings_root(v)));
         Ok(Json(json!({
             "onDeviceOnly": policy.on_device_only,
             "allowCustomServers": !policy.no_custom_servers,
@@ -662,14 +679,20 @@ struct Finished {
     selected_posture: Option<String>,
 }
 
-async fn complete_onboarding(State(app): App, body: Option<Json<Finished>>) -> Answer {
+async fn complete_onboarding(State(app): App, visit: Option<Extension<Visit>>, body: Option<Json<Finished>>) -> Answer {
     let done = body.map(|b| b.0).unwrap_or_default();
+    // Anybody finishes setup. Saying where models run is the part that may be somebody else's.
+    if done.selected_posture.is_some() {
+        may_set(visit.as_ref())?;
+    }
+    let held = app.clone();
     app.work(move |v| {
         let mode = done.selected_posture.as_deref();
         if let Some(mode) = mode.filter(|m| matches!(*m, "on_device_only" | "cloud_enabled")) {
-            may_choose(v.root(), mode)?;
-            let settings = PrivacySettings { model_mode: mode.into(), ..load_privacy_settings(v.root()) };
-            choose(v.root(), settings)?;
+            let root = held.settings_root(v);
+            may_choose(&root, mode)?;
+            let settings = PrivacySettings { model_mode: mode.into(), ..load_privacy_settings(&root) };
+            choose(&root, v.root(), settings)?;
         }
         Ok(Json(json!({ "ok": true, "onboarding": save_onboarding_state(v.root(), true, done.skipped, mode)? })))
     })

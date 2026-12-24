@@ -69,6 +69,8 @@ pub struct AppState {
     pub binary_path: String,
     pub public_url: String,
     registry: OpenRegistry,
+    /// On a server: the company's folder, whose privacy setting counts instead of the vault's own.
+    company_settings: Arc<OnceLock<PathBuf>>,
     pub pending_oauth: PendingOAuthStore,
     clock: Arc<Once>,
     pub voice: Arc<voice::Voice>,
@@ -92,6 +94,7 @@ impl AppState {
             binary_path,
             public_url,
             registry: Arc::default(),
+            company_settings: Arc::default(),
             pending_oauth: new_pending_oauth_store(),
             clock: Arc::new(Once::new()),
             voice: voice::Voice::open(voice_routes::folder()),
@@ -100,6 +103,22 @@ impl AppState {
             asked: Arc::default(),
             company: Arc::default(),
         }
+    }
+
+    /// Uses these providers for the open vault instead of reading its own: a server has the company's.
+    pub(crate) fn use_registry(&self, registry: Arc<Registry>) {
+        let root = self.current_vault().root().to_owned();
+        *self.registry.lock().expect("registry lock") = Some((root, registry));
+    }
+
+    /// Reads and saves the privacy setting in this folder: a server has one for the company.
+    pub(crate) fn use_settings(&self, folder: PathBuf) {
+        let _ = self.company_settings.set(folder);
+    }
+
+    /// Where the privacy setting of this vault lives.
+    pub(crate) fn settings_root(&self, vault: &WorkspaceVault) -> PathBuf {
+        self.company_settings.get().cloned().unwrap_or_else(|| vault.root().to_owned())
     }
 
     /// Lets keys that cover the company Brain reach this workspace, as `actor`.
@@ -183,7 +202,20 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
             drop(runtime.spawn(background::run(app)));
         });
     }
-    let api = Router::new()
+    let api = api_router(state);
+    let app = match static_dir.filter(|d| d.exists()) {
+        Some(dir) => {
+            let index = dir.join("index.html");
+            api.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)))
+        }
+        None => api,
+    };
+    app.layer(middleware::from_fn(hand::by_hand)).layer(middleware::from_fn(security::local_security_middleware))
+}
+
+/// The routes alone: no clock, and nothing yet that asks who is calling.
+pub(crate) fn api_router(state: AppState) -> Router {
+    Router::new()
         .route("/api/health", get(api_health))
         .route("/api/overview", get(api_overview))
         .route("/api/vault/switch", post(api_switch_vault))
@@ -208,15 +240,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
                 // Outermost, so that only the app is ever asked a question.
                 .route_layer(middleware::from_fn(voice_routes::only_from_the_app)),
         )
-        .with_state(state);
-    let app = match static_dir.filter(|d| d.exists()) {
-        Some(dir) => {
-            let index = dir.join("index.html");
-            api.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)))
-        }
-        None => api,
-    };
-    app.layer(middleware::from_fn(hand::by_hand)).layer(middleware::from_fn(security::local_security_middleware))
+        .with_state(state)
 }
 
 /// Settings and conversations are files in the vault too.

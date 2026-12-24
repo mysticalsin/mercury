@@ -1,6 +1,7 @@
 //! `local-brain` CLI:
 //! - `local-brain serve`   : Start Mercury: the interface, its API and MCP over HTTP
 //! - `local-brain crew`    : Start the agent workspace on loopback
+//! - `local-brain server`  : Start a server for a company, with its own sign-in
 //! - `local-brain mcp`     : Start the zero-config stdio MCP server for Claude Desktop, Claude Code & Cursor
 //! - `local-brain brain-mcp` : Let a local client read one workspace's approved shared knowledge and skills
 //! - `local-brain init`    : Create a vault in any folder
@@ -12,7 +13,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use crew_core::brain_mcp::BrainServer;
-use local_brain_server::admin;
+use local_brain_server::{admin, door};
 use local_brain_server::crew::launch::{self, Mercury};
 use mcp_server::connect::{detect_clients, install_client_config};
 use workspace_core::WorkspaceVault;
@@ -74,6 +75,8 @@ enum Commands {
     },
     /// Print vault diagnostics, detected MCP clients, and local Ollama / LM Studio availability
     Doctor,
+    /// Start a server that several people sign in to. Prints one JSON line with its address
+    Server(door::Flags),
     /// Accounts of a server you run: first owner, links, people and sessions
     Admin(admin::Admin),
 }
@@ -111,6 +114,7 @@ async fn main() -> launch::Outcome {
             log_to_stderr();
             launch::run(flags, vault).await?;
         }
+        Commands::Server(flags) => door::run(flags).await?,
         Commands::Admin(task) => {
             if let Err(why) = admin::run(task) {
                 eprintln!("{why}");
@@ -186,6 +190,12 @@ async fn main() -> launch::Outcome {
             }
         }
         Commands::Serve { host, port, ui_dir } => {
+            // This door asks for no account, so only this computer may reach it. `server` is for others.
+            let here = host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|at| at.is_loopback());
+            if !here {
+                eprintln!("`serve` only listens on this computer. To let others in, use `local-brain server`.");
+                std::process::exit(2);
+            }
             log_to_stderr();
             let vault = open("Mercury")?;
             let static_dir = ui_dir.or_else(|| {
