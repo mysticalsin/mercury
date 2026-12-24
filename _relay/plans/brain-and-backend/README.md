@@ -81,11 +81,11 @@ State on 23 December 2026, 21:18 Toronto: "joined" means it is in the joined cod
 | N1 | The first model reaches every agent | M | | `truth` | joined |
 | N2 | Drafting in the Brain is real | S | | `truth` | joined |
 | N3 | Outside agents can be added | M | | `truth` | joined |
-| N4 | Own AI apps in rooms | M | | `keys` | runs |
+| N4 | Own AI apps in rooms | M | | `keys` | joined |
 | N5 | Rows without effect go | S | | `truth` | joined |
-| N6 | Automations that think | M | `schedules` | `keys` | runs |
+| N6 | Automations that think | M | `schedules` | `keys` | joined |
 | N7 | Old department screens lead to the new connection | S | C1 | `connect` | runs |
-| N8 | Secrets an agent may use | M | | `keys` | runs |
+| N8 | Secrets an agent may use | M | | `keys` | joined |
 | B1 | Your folder, as it is | M | | `folder` | joined |
 | B2 | One search and an honest Ask | L | `brain` | `find` | joined |
 | B3 | Anything goes in | M | | `capture` | runs |
