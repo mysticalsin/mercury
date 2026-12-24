@@ -153,6 +153,8 @@ export function dialog(title,html,{cls='',width=460,submit,init,form=true,close=
     }
   })
   dlg.oncancel=event=>{
+    // A file field in the dialog also says cancel, when its picker is closed. That is not about the dialog.
+    if (event.target!==dlg) return
     event.preventDefault()
     if ($('#popover')) closeMenu(true)
     else if (close) dismiss()
@@ -160,10 +162,17 @@ export function dialog(title,html,{cls='',width=460,submit,init,form=true,close=
   if (!dlg.open) dlg.showModal()
   dlg.scrollTop=0
   init?.(box)
-  const focus=$('[autofocus]',box)||$('input:not([type=hidden]),textarea,select,button',box)
+  // A field before any button: the first button is Close.
+  const focus=$('[autofocus]',box)||$('input:not([type=hidden]):not([type=file]),textarea,select',box)||$('button',box)
   focus?.focus({preventScroll:true})
   return box
 }
+// A website typed without https:// gets it, before the browser or Mercury refuses the address.
+document.addEventListener('change',event=>{
+  const el=event.target
+  if(el.matches?.('input[type=url][name=website]') && /^[\p{L}\p{N}_-]+(\.[\p{L}\p{N}_-]+)+(:\d+)?([/?#]\S*)?$/u.test(el.value.trim()))
+    el.value='https://'+el.value.trim()
+},true)
 export function dismiss() {
   closeMenu()
   const dlg=$('#dialog')

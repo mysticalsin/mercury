@@ -23,6 +23,11 @@ const planText=team=>team.schedules.map(plan=>h(plan.name)+' · '+plan.at+' · '
 function appsList(apps){
   return apps.map(name=>button(appIcons([name])+h(name),'app-detail',name,'btn')).join('')
 }
+// What a new agent will think with: the workspace's model, or else this member's own.
+function newModel(){
+  const shared=s.ws.workspace.model, own=s.ws.member.ownModel
+  return shared==='Local tools'&&(s.session.capabilities.models||[]).includes(own)?own:shared
+}
 export function proposalCard(job){
   const team=getTeam(job.teamProposal)
   if(!team) return ''
@@ -33,7 +38,7 @@ export function proposalCard(job){
     ${teamFaces(team,30)}
     ${team.agents.map(role=>`<div class="line"><span>${h(role.name)}</span><small>${existing(role.name)?'Yours':'New'}</small></div>`).join('')}
     ${team.schedules.length?`<small>${planText(team)}</small>`:''}
-    <p class="dialog-hint">${hired?'Hired':'Local tools · Ask me first · No app access yet'}</p>
+    <p class="dialog-hint">${hired?'Hired':h(newModel())+' · Ask me first · No app access yet'}</p>
     <div class="flex end">
     ${button('See the team','team-detail',team.name,'btn')}
     ${hired?room?button('Open '+h(room.name),'agent',room.id,'primary'):'<small>Room unavailable</small>':button('Hire team','team-start',job.id,'primary')}
@@ -181,12 +186,14 @@ on('team-start',key=>{
 on('team-custom',()=>{
   dialog('Build a team',`${field('name','Team name','','maxlength="90" required autofocus')}
     ${area('purpose','What does the team do?','','maxlength="1800" rows="3" required')}
-    ${area('roles','Roles, one per line','','placeholder="Lead — coordinate the work&#10;Writer — edit the brief" rows="7" required')}
-    <small>The first role becomes lead. Use an em dash to add each job. You can review and change roles before hiring.</small>
+    ${area('roles','Roles, one per line','','placeholder="Lead: coordinate the work&#10;Writer: edit the brief" rows="7" required')}
+    <small>The first role becomes lead. Put a colon or a hyphen after each name to add its job. You can review and change roles before hiring.</small>
     ${footer('Review roles')}`,{width:520,submit:({name,purpose,roles})=>{
       const members=roles.split('\n').map(r=>r.trim()).filter(Boolean).map((line,i)=>{
-        const [title,...parts]=line.split('—')
-        return {name:title.trim(),purpose:parts.join('—').trim()||purpose,face:s.catalog.faces[i+1],apps:[]}
+        // A colon, a dash, a tab, or a hyphen with spaces around it. A hyphen inside a word stays.
+        const at=/\s*[:\u2013\u2014\t]\s*|\s+-\s+/.exec(line)
+        const title=at?line.slice(0,at.index):line, job=at?line.slice(at.index+at[0].length):''
+        return {name:title.trim(),purpose:job.trim()||purpose,face:s.catalog.faces[i+1],apps:[]}
       })
       if(!members.length||members.length>12||members.some(r=>!r.name||r.name.length>64)) throw new ValidationError('Enter 1 to 12 roles with names up to 64 characters.')
       if(new Set(members.map(m=>m.name.toLowerCase())).size!==members.length) throw new ValidationError('Choose distinct role names.')

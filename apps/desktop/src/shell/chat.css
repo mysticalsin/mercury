@@ -246,3 +246,4 @@ li.task {list-style:none}
 .stop-again {color:var(--muted);font-size:.9rem}
 .every .every-list{max-height:320px;overflow:auto;align-items:stretch}
 .every .check .fill small{display:block}
+.history>.connect-model {align-self:flex-start;margin-top:12px}

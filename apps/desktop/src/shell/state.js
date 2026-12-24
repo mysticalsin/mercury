@@ -64,6 +64,7 @@ function redrawAround(old,next,live,slot) {
   kept.after(...nodes.slice(at+1))
   redrawAround(kept,twin,live,slot)
 }
+let roster
 export function draw(reset=false) {
   if (!renderer) return
   const app=$('#app')
@@ -73,11 +74,13 @@ export function draw(reset=false) {
   const key=focus?.dataset.cmd
   const value=focus?.dataset.key
   const start=focus?.selectionStart, end=focus?.selectionEnd
-  const scroll=new Map()
+  // The list of agents can be hidden and shown again, and comes back where it was.
+  const scroll=new Map(roster?[['roster',roster]]:[])
   for (const el of $$('[data-scroll]',app)) {
     const bottom=el.matches('[data-bottom]') && el.scrollTop+el.clientHeight>=el.scrollHeight-65
     scroll.set(el.dataset.scroll,[bottom?Infinity:el.scrollTop,el.scrollLeft])
   }
+  roster=scroll.get('roster')
   $('#tip').hidden=true
   paint(app,renderer())
   s.renders++
