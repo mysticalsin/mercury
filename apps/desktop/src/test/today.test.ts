@@ -39,6 +39,9 @@ function answer(path: string): unknown {
   if (path === "w/studio/action/today.read") return day;
   if (path === "w/studio/action/today.week") return week;
   if (path === "w/studio/action/tasks.list") return { tasks: day.tasks };
+  if (path === "w/studio/action/records.list") {
+    return { records: [], offers: [], waiting: [], concluded: [], decisions: [], promises: [], dates: [], disagreements: [], twice: [], replaced: [] };
+  }
   return {};
 }
 
