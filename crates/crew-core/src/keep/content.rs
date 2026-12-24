@@ -12,6 +12,7 @@ use rusqlite::{Connection, OpenFlags, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use workspace_core::files::Reader;
+use workspace_core::sync::folder::MOST_PATH;
 use zip::write::{SimpleFileOptions, ZipWriter};
 use zip::{CompressionMethod, ZipArchive};
 
@@ -24,6 +25,9 @@ pub const LIST: &str = "contents.json";
 /// The notes folder inside.
 pub const NOTES: &str = "notes/";
 pub const DATABASE: &str = "workspace.sqlite";
+/// Why a server's backup, or a restore of one, leaves something with a long path out.
+pub(super) const TOO_LONG_HERE: &str =
+    "A path in it is too long to be kept. Shorter names, or fewer folders inside one another, bring it back.";
 const FORMAT: u32 = 1;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -340,6 +344,12 @@ pub fn folder_as(pack: &mut Pack, root: &Path, under: &str, own: &[PathBuf], pla
             let rel = format!("{folder}{name}");
             let path = entry.path();
             if name == ".DS_Store" || passing(&rel) || own.iter().any(|at| path.starts_with(at)) {
+                continue;
+            }
+            // A server's backup is unpacked in a deeper folder than it was read from, where such a
+            // path could not be made. A folder goes with all that is in it.
+            if seal.is_some() && rel.len() > MOST_PATH {
+                pack.lose(rel, TOO_LONG_HERE);
                 continue;
             }
             if let Some(away) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".icloud")) {

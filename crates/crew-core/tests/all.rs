@@ -57,6 +57,7 @@ mod screens;
 mod seats;
 mod sent;
 mod server_backup;
+mod server_restore_check;
 mod sign_in;
 mod skills_in_runs;
 mod staying;

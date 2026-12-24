@@ -204,9 +204,10 @@ async fn restore(State(door): Door, request: Request) -> Answer {
     let (code, key) = (text("x-owner-code"), text("x-backup-key"));
     drop(text);
     let body = request.into_body();
+    let asked = code.clone();
     let empty = door.run(move |door| {
         door.keeping()?;
-        if door.accounts.has_owner()? || door.accounts.link_for(&code, door.now())?.is_some() {
+        if door.accounts.has_owner()? || door.accounts.link_for(&asked, door.now())?.is_some() {
             let why = "A backup can only be restored here on a new, empty server, with the link for its first owner.";
             return Err(Error::new(409, why));
         }
@@ -245,14 +246,19 @@ async fn restore(State(door): Door, request: Request) -> Answer {
             let upload = upload.clone();
             door.run(move |door| {
                 let (data, secret) = door.keeping()?;
-                server::prepare(&data, &secret, &upload, &key, door.now())
+                // Asked again at the end: the file may have taken an hour to arrive.
+                let restored = server::prepare_if(&data, &secret, &upload, &key, door.now(), |mark| {
+                    door.accounts.use_for_restore(&code, door.now(), mark)
+                })?;
+                // What is ready is taken into use at the next start, which this asks for. Here, so
+                // that it happens also when the browser has gone.
+                door.again.cancel();
+                Ok(restored)
             })
             .await
         }
     };
     let _ = fs::remove_file(&upload);
     let restored = done.map_err(said)?;
-    // What is ready is taken into use at the next start, which this asks for.
-    door.again.cancel();
     Ok(Json(json!(restored)).into_response())
 }

@@ -264,7 +264,8 @@ for the two folders above. Keychain items are not in a copy of those folders.
 - The account: Settings, Privacy, "Delete account". It removes the profile, private chats, files and agents from the
   database and its backups, erases Hover's data, forgets the folders and tool addresses chosen for agents and disconnects the apps under Settings, Connections. It does **not**
   remove the notes folder, downloaded copies, recordings, logs, account sign-ins made under Mercury mind, Connections
-  (disconnect those there first) or anything at an outside service.
+  (disconnect those there first) or anything at an outside service. On a server it does remove the person's notes
+  folder there; backups of the server made before still hold it.
 - Everything: turn off "open at login", quit Mercury, then delete the app, the notes folder,
   `~/Library/Application Support/dev.rain.mercury`, the folders named `dev.rain.mercury` under `~/Library/WebKit` and
   `~/Library/Caches`, and the Keychain items named `dev.rain.mercury`. Remove Mercury's access at each connected

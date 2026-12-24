@@ -236,12 +236,23 @@ fn put_back(restore: Restore) -> Result<String> {
     workspace_core::state::use_dir(restore.data.join("state"));
     let restored = server::prepare(&restore.data, &secret, &restore.file, &backup_key()?, now())?;
     server::apply(&restore.data)?;
-    Ok(format!(
+    let mut said = format!(
         "Restored. {}. Left out because it was deleted since: {}.\nEverybody signs in again. Public pages and web \
          addresses for schedules do not come back. What was there before is in before-restore/.",
         count_line(&restored.counts),
         restored.deleted
-    ))
+    );
+    if restored.older_passwords {
+        said.push_str(
+            "\nSome passwords are those of the day of the backup, so one that was changed or taken back since works \
+             again. Send that person a new link: local-brain admin link EMAIL.",
+        );
+    }
+    for line in &restored.missing {
+        said.push_str("\nNot brought back: ");
+        said.push_str(line);
+    }
+    Ok(said)
 }
 
 pub fn backup(backup: Backup) -> std::result::Result<(), String> {

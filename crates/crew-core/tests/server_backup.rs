@@ -469,3 +469,211 @@ fn what_could_not_be_taken_is_said_without_the_names_of_somebodys_notes() {
         assert!(!said.contains("Private title"), "{said}");
     }
 }
+
+const SAM: &str = "sam@example.invalid";
+
+fn join(store: &Arc<Store>, address: &str) {
+    let accounts = accounts(store);
+    let code = accounts.link_code(address, NOW).unwrap();
+    accounts.use_code(&code, Joining { password: PASSWORD, ..Joining::default() }, "Desk", NOW).unwrap();
+}
+
+fn make_entry(store: &Arc<Store>, address: &str, kind: &str, data: serde_json::Value, scope: &str) -> String {
+    store.edit("w1", address, |ctx| ctx.create(kind, data, scope)).unwrap().id
+}
+
+fn daily(store: &Arc<Store>, address: &str, scope: &str) -> String {
+    let data = json!({
+        "agent": "a", "room": "", "prompt": "/today", "name": "Morning", "enabled": true, "notify": true,
+        "ask": false, "zone": "UTC", "at": "09:00", "frequency": "Every day", "days": [0], "monthDay": 1,
+        "onDate": "", "interval": 1, "endHour": 0, "skipWeekends": false, "away": "Skip", "leadJob": false,
+        "thread": "t", "next": NOW + DAY, "reason": "", "last": "", "skipped": 0, "rules": "",
+    });
+    make_entry(store, address, "schedule", data, scope)
+}
+
+fn enabled(store: &Arc<Store>, id: &str) -> bool {
+    number(store, &format!("SELECT json_extract(data,'$.enabled') FROM entries WHERE id='{id}'")) != 0
+}
+
+#[test]
+fn who_was_removed_or_switched_off_since_is_removed_and_switched_off_again_as_by_hand() {
+    let dir = filled();
+    let data = dir.path();
+    let store = open(data);
+    join(&store, SAM);
+    change(&store, &format!(
+        "INSERT INTO workspaces(id,name,created) VALUES('w1','Project',1); \
+         INSERT INTO members(workspace,address,role) VALUES('w1','{OWNER}','owner'),('w1','{PAT}','member'), \
+         ('w1','{SAM}','member')"
+    ));
+    let room = json!({"name": "Team", "members": [OWNER], "shared": true});
+    let room = make_entry(&store, PAT, "room", room, "private");
+    let chat = make_entry(&store, PAT, "thread", json!({"room": room, "name": "Main chat"}), "room");
+    let shared = daily(&store, PAT, "workspace");
+    let own = daily(&store, SAM, "private");
+    server::make(data, FIRST, NOW).unwrap();
+    let (file, key) = file_of(data);
+
+    store
+        .edit("w1", OWNER, |ctx| crew_core::handover::remove(ctx, serde_json::from_value(json!({"address": PAT}))?))
+        .unwrap();
+    accounts(&store).disable(SAM, NOW + 1).unwrap();
+    store.release();
+    drop(store);
+
+    server::prepare(data, FIRST, &file, &key, NOW + DAY).unwrap();
+    assert!(server::apply(data).unwrap());
+    let store = open(data);
+    let count = |sql: String| number(&store, &sql);
+    assert_eq!(count(format!("SELECT COUNT(*) FROM members WHERE address='{PAT}'")), 0);
+    for id in [&room, &chat] {
+        assert_eq!(count(format!("SELECT COUNT(*) FROM entries WHERE id='{id}' AND owner='{OWNER}'")), 1, "the shared room");
+    }
+    assert!(!enabled(&store, &shared), "what {PAT} shared runs again");
+    assert!(!enabled(&store, &own), "what {SAM} scheduled runs again");
+    for address in [PAT, SAM] {
+        let due = format!("SELECT COUNT(*) FROM departures WHERE workspace='w1' AND address='{address}'");
+        assert_eq!(count(due), 1, "{address} is not down for the 30 days");
+    }
+    assert_eq!(accounts(&store).switched_off().unwrap(), [SAM]);
+}
+
+#[test]
+fn a_password_taken_back_or_changed_since_the_backup_does_not_work_again() {
+    let dir = filled();
+    let data = dir.path();
+    let store = open(data);
+    server::make(data, FIRST, NOW).unwrap();
+    let (file, key) = file_of(data);
+    accounts(&store).end_sessions(Some(PAT), NOW + 1).unwrap();
+    let code = accounts(&store).link_code(OWNER, NOW + 1).unwrap();
+    let changed = Joining { password: "another long password", ..Joining::default() };
+    accounts(&store).use_code(&code, changed, "Laptop", NOW + 1).unwrap();
+    store.release();
+    drop(store);
+
+    server::prepare(data, FIRST, &file, &key, NOW + DAY).unwrap();
+    assert!(server::apply(data).unwrap());
+    let store = open(data);
+    let signs_in = |address: &str, password: &str| {
+        accounts(&store).sign_in(address, password, None, "Laptop", NOW + DAY).is_ok()
+    };
+    assert!(!signs_in(PAT, PASSWORD), "signed out everywhere, and the password works again");
+    assert!(!signs_in(OWNER, PASSWORD), "the old password works again");
+    assert!(signs_in(OWNER, "another long password"));
+}
+
+/// The record of a connected app, as the server keeps it.
+fn app(data: &Path, id: &str, owner: &str) -> PathBuf {
+    let folder = data.join(".rain/connections");
+    fs::create_dir_all(&folder).unwrap();
+    let record = json!({"connection": {"id": id, "owner": owner, "name": "Tracker"}, "values": {}, "secret": null});
+    fs::write(folder.join(format!("{id}.json")), record.to_string()).unwrap();
+    folder.join(format!("{id}.json"))
+}
+
+fn settings(file: &Path) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
+}
+
+#[test]
+fn an_app_disconnected_and_the_apps_of_a_deleted_account_do_not_come_back() {
+    let dir = filled();
+    let data = dir.path();
+    let store = open(data);
+    join(&store, SAM);
+    let (gone, kept, deleted) = (app(data, "c1", PAT), app(data, "c2", OWNER), app(data, "c3", SAM));
+    let of_pat = data.join("people").join(instance(&store, PAT)).join("notes/.rain");
+    fs::create_dir_all(&of_pat).unwrap();
+    let token = seal_under(FIRST, "token").unwrap();
+    let (oauth, mcp, company) = (of_pat.join("oauth_connections.json"), of_pat.join("custom_mcp.json"), of_pat.join("enterprise.json"));
+    let both = json!({"google": {"connected": true, "accessTokenSealed": token}, "microsoft": {"connected": true}});
+    fs::write(&oauth, both.to_string()).unwrap();
+    fs::write(&mcp, json!([{"id": "a", "name": "A"}, {"id": "b", "name": "B"}]).to_string()).unwrap();
+    let linked = json!({"serverUrl": "https://company.example.invalid", "token": token, "tokenHint": "en"});
+    fs::write(&company, linked.to_string()).unwrap();
+    server::make(data, FIRST, NOW).unwrap();
+    let (file, key) = file_of(data);
+
+    // On another server nothing is known of what was disconnected, so everything comes.
+    let other = tempfile::tempdir().unwrap();
+    server::prepare(other.path(), SECOND, &file, &key, NOW + DAY).unwrap();
+    assert!(server::apply(other.path()).unwrap());
+    for id in ["c1", "c2", "c3"] {
+        assert!(other.path().join(".rain/connections").join(format!("{id}.json")).exists(), "{id}");
+    }
+
+    fs::remove_file(&gone).unwrap();
+    fs::write(&oauth, json!({"microsoft": {"connected": true}}).to_string()).unwrap();
+    fs::write(&mcp, json!([{"id": "b", "name": "B"}]).to_string()).unwrap();
+    let unlinked = json!({"serverUrl": "https://company.example.invalid", "token": ""});
+    fs::write(&company, unlinked.to_string()).unwrap();
+    store
+        .write(|db| {
+            let review = account_removal::preview(db, SAM)?;
+            let confirmed: Confirmation = serde_json::from_value(json!({"email": SAM, "review": review}))?;
+            account_removal::remove(db, &Arc::new(Config::default()), SAM, &confirmed)
+        })
+        .unwrap();
+    store.release();
+    drop(store);
+
+    server::prepare(data, FIRST, &file, &key, NOW + DAY).unwrap();
+    assert!(server::apply(data).unwrap());
+    assert!(!gone.exists(), "a disconnected app is connected again");
+    assert!(!deleted.exists(), "the app of a deleted account is back");
+    assert!(kept.exists());
+    assert_eq!(settings(&oauth).as_object().unwrap().keys().collect::<Vec<_>>(), ["microsoft"]);
+    assert_eq!(settings(&mcp).as_array().unwrap().len(), 1);
+    assert_eq!(settings(&mcp)[0]["id"], "b");
+    assert_eq!(settings(&company)["token"], "");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_too_long_to_unpack_is_left_out_and_named_and_the_rest_comes_back() {
+    let dir = filled();
+    let data = dir.path();
+    let store = open(data);
+    let notes = data.join("people").join(instance(&store, PAT)).join("notes");
+    // Nearly as long as the disk takes: the folder a backup is unpacked in is longer still.
+    let mut long = notes.clone();
+    while long.as_os_str().len() < 900 {
+        long = long.join("d".repeat(90));
+    }
+    long = long.join("e".repeat(1000 - long.as_os_str().len()));
+    fs::create_dir_all(&long).unwrap();
+    fs::write(long.join("n.md"), "Deep down.\n").unwrap();
+    fs::create_dir_all(long.with_file_name("f")).unwrap();
+    store.release();
+    drop(store);
+
+    let made = server::make(data, FIRST, NOW).unwrap();
+    server::verify(data, FIRST, None, NOW).unwrap();
+    let said = made.missing.join(" ");
+    assert!(said.contains(&format!("notes of {PAT}")) && said.contains("too long"), "{said}");
+    assert!(!said.contains("ddddd"), "{said}");
+    let (file, key) = file_of(data);
+    server::prepare(data, FIRST, &file, &key, NOW + DAY).unwrap();
+    assert!(server::apply(data).unwrap());
+    assert!(all_notes(data).iter().any(|n| n.contains("Only Pat")));
+}
+
+#[test]
+fn no_later_backup_holds_the_notes_of_a_deleted_account() {
+    let dir = filled();
+    let data = dir.path();
+    let store = open(data);
+    // Both folders hold the same number of notes.
+    let both = server::make(data, FIRST, NOW).unwrap().counts.notes;
+    store
+        .write(|db| {
+            let review = account_removal::preview(db, PAT)?;
+            let confirmed: Confirmation = serde_json::from_value(json!({"email": PAT, "review": review}))?;
+            account_removal::remove(db, &Arc::new(Config::default()), PAT, &confirmed)
+        })
+        .unwrap();
+    // Even where the folder is still there.
+    assert_eq!(server::make(data, FIRST, NOW + DAY).unwrap().counts.notes, both / 2);
+}

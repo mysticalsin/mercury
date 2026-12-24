@@ -16,7 +16,7 @@ use crew_core::catalog::CATALOG;
 use crew_core::fields::{Line, List, Text};
 use crew_core::model_run::Models;
 use crew_core::outside::{self, Card, Message};
-use crew_core::{Config, Ctx, Entry, Error, Result, attention, execute, exports, local_sessions, model_status, module};
+use crew_core::{Config, Ctx, Entry, Error, Host, Result, attention, execute, exports, local_sessions, model_status, module};
 use crew_core::{notch, now, org, settings, storage, valid, workspaces};
 use futures::stream::try_unfold;
 use regex::Regex;
@@ -119,7 +119,12 @@ async fn remove_account(State(state): State<CrewState>, Body(request): Body<Conf
     let cleared = state
         .run(|s| {
             let db = s.store.path();
-            backup::finish_forgetting(db).and_then(|()| backup::copy(db, backup::Kind::Daily)).map(drop)
+            backup::finish_forgetting(db)?;
+            // On a server the person's notes folder goes too.
+            if let (Host::Shared { .. }, Some(data)) = (&s.store.config.host, db.parent()) {
+                crew_core::keep::server::drop_deleted(data)?;
+            }
+            backup::copy(db, backup::Kind::Daily).map(drop)
         })
         .await;
     // The account is gone, so are its sign-ins and keys.
