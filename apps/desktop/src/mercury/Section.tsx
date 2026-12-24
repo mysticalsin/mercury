@@ -23,7 +23,7 @@ import { ModelsView } from "./views/ModelsView";
 import { NotesStudio } from "./views/NotesStudio";
 import { OrbsConsole } from "./views/OrbsConsole";
 import { SignInView } from "./views/SignInView";
-import { TasksBoard } from "./views/TasksBoard";
+import { TasksBoard, type OneTask } from "./views/TasksBoard";
 import { VaultView } from "./views/VaultView";
 
 /** What the shell lends the section. */
@@ -38,6 +38,10 @@ export interface Host {
   /** The agents' schedules, which Automations lists beside its own. */
   schedules?: () => { id: string; name: string; who: string; state: string }[];
   openSchedule?: (id: string) => void;
+  /** Every task wherever it is written, and a change to one, written where it is. */
+  tasks?: () => Promise<OneTask[]>;
+  setTask?: (change: { key: string; version: string; status?: string; due?: string }) => Promise<unknown>;
+  openTodo?: (id: string) => void;
   /** Opens a new schedule of an agent with these words. `done` runs once it is saved and says whether it is on. */
   handOver?: (plan: { name: string; prompt: string; timing: string }, done: (enabled: boolean) => Promise<void> | void) => void;
 }
@@ -225,7 +229,7 @@ export function Section({ view, sub, host }: { view: string; sub: string; host: 
           />
         );
       case "tasks":
-        return <TasksBoard {...shared} />;
+        return <TasksBoard {...shared} host={host} />;
       case "graph":
         return <GraphExplorer {...shared} motionMode={motion} onOpenNote={openNote} go={host.go} />;
       case "graph/brain":

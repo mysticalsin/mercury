@@ -412,7 +412,7 @@ fn extract_owner(text: &str) -> Option<String> {
     rules::owner(text)
 }
 
-fn extract_due_hint(text: &str) -> Option<String> {
+pub(crate) fn extract_due_hint(text: &str) -> Option<String> {
     for token in text.split_whitespace() {
         let cleaned = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
         if cleaned.len() == 10

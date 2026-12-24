@@ -67,6 +67,8 @@ macro_rules! all {
 
 // After the macro, which they use.
 mod actions;
+mod boxes;
+pub use boxes::{LooseAction, NoteBox, without_day};
 mod canvas;
 mod folders;
 mod header;

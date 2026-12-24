@@ -1,0 +1,167 @@
+// Today and the week, as the server makes them by rules from what is there. Every line opens where it
+// comes from. Nothing is sent from here: a message to somebody is copied by the person.
+import {s,all,get,waiting,action,afterDraw,draw,navigate,openJob} from './state.js'
+import {api} from './api.js'
+import {$,on,fire,h,button,empty,dialog,footer,segment,toast} from './ui.js'
+import {frame} from './shell.js'
+import {ticket} from './attention.js'
+import {date} from './time.js'
+import {here} from '../place.ts'
+
+let held=null, asked=''
+const SHOWN=6
+
+const zone=()=>s.ws.personal.zone==='Automatic'?Intl.DateTimeFormat().resolvedOptions().timeZone:s.ws.personal.zone
+const week=()=>s.id==='week'
+const stamp=()=>[s.ws.id,s.ws.revision,week()].join('|')
+
+async function read(){
+  const now=stamp(), wantsWeek=week()
+  asked=now
+  let next
+  try {next={page:await action(wantsWeek?'today.week':'today.read',{zone:zone()},{reload:false})}}
+  catch(error) {next={error:error.message}}
+  if(asked!==now)return
+  held={...next,wid:s.ws.id,week:wantsWeek}
+  if(s.page==='today')draw()
+}
+afterDraw(()=>{
+  if(!s.ws)return
+  // Read again when the page is opened and when something changed. Nothing is asked from elsewhere.
+  if(s.page!=='today')asked=''
+  else if(asked!==stamp())read()
+})
+window.addEventListener('workspace-changing',()=>{held=null;asked=''})
+
+// A line stands for what it says, so a button finds it again after the page was read anew.
+const lines=new Map()
+const named=line=>{lines.set(line.key,line);return line.key}
+const act=(label,cmd,line,cls='quiet',about=label)=>button(label,cmd,named(line),cls,`aria-label="${h(about+': '+(line.text||line.title))}"`)
+const source=line=>button(h(line.sourceTitle||line.source),'today-open',named(line),'link',`aria-label="${h('Open the source: '+(line.text||line.title))}"`)
+const section=(title,body,none)=>`<section class="brain-slot"><h3>${title}</h3>${body?`<ul class="first-facts">${body}</ul>`:`<p class="upkeep-empty">${none}</p>`}</section>`
+const plain=(line,extra='')=>`<li class="stack"><span>${h(line.text)}</span>
+  <div class="flex wrap">${source(line)}${line.date?`<small>${h(line.date)}</small>`:''}${extra}</div></li>`
+
+function step(line){
+  if(line.step==='decide'){
+    const item=get(line.source)
+    return item?ticket(item):''
+  }
+  if(line.step==='ask')return act('Write to them','today-draft',line,'btn')
+  if(line.step==='add')return act('Add a task','today-add',line,'btn')
+  return line.store==='todo'?act('Open the to-do','today-open',line,'btn'):act('Mark done','today-done',line,'btn')
+}
+const first=line=>`<li class="stack"><strong>${h(line.text)}</strong>
+  <div class="flex wrap">${line.step==='decide'?'':source(line)}${line.date?`<small>${h(line.date)}</small>`:''}</div>
+  <div class="flex wrap">${step(line)}${act('Not today','today-aside',line)}</div></li>`
+const task=t=>`<li class="stack"><span>${h(t.title)}</span>
+  <div class="flex wrap">${act('Mark done','today-done',t,'btn')}
+    <input type="date" data-today-due="${h(named(t))}" value="${h(t.due)}" aria-label="${h('Due day: '+t.title)}">
+    ${source(t)}</div></li>`
+const theirs=line=>plain(line,`<label><small>Ask again</small>
+    <input type="date" data-today-ask="${h(named(line))}" value="${h(line.askOn)}" aria-label="${h('Ask again: '+line.text)}"></label>
+  ${act('Write to them','today-draft',line)}`)
+
+function today(page){
+  const needs=waiting()
+  return `${section('First',page.first.map(first).join(''),'Nothing is pressing.')}
+    ${section('Needs you',needs.slice(0,SHOWN).map(item=>`<li>${ticket(item)}</li>`).join(''),'Nothing waits for your answer.')}
+    ${needs.length>SHOWN?`<p>${button(`All ${needs.length} on Canvas`,'go','canvas','link')}</p>`:''}
+    ${section('Meetings today',page.meetings.map(line=>plain(line)).join(''),'No meeting is written down for today.')}
+    ${section('Tasks',page.tasks.map(t=>task({...t,key:t.key,text:t.title})).join(''),'No task is due today or without a day.')}
+    ${page.moreTasks?`<p>${button(`${page.moreTasks} more in Tasks`,'go','mind/tasks','link')}</p>`:''}
+    ${section('Promised to you',page.theirs.map(theirs).join(''),'Nobody owes you anything that is written down.')}
+    ${page.unattended.length?section('Dates nobody is on',page.unattended.map(line=>plain(line,act('Add a task','today-add',line,'btn'))).join(''),''):''}
+    ${section('What changed',page.changed.map(line=>plain(line)).join(''),'Nothing changed in the last day.')}
+    ${habits(page.learning)}`
+}
+const habits=({on:learning})=>`<section class="brain-slot"><h3>Learning</h3>
+  <p class="dialog-hint">${learning?`Mercury notes what you open and set aside here, to order the first things. The notes stay on ${h(here())}.`:
+    'Mercury learns nothing about what you open. A line you set aside is still kept until Clear history, so that it stays off the first things.'}</p>
+  <div class="flex wrap">${button(learning?'Stop learning':'Start learning','today-learning',learning?'':'on','btn')}
+    ${button('Clear history','today-clear','','quiet')}</div></section>`
+function weekly(page){
+  const part=(title,list,none)=>section(title,list.map(line=>plain(line)).join(''),none)
+  return `<p><small>${h(page.from)} to ${h(page.to)}</small></p>
+    ${part('Decided',page.decided,'No decision is written down this week.')}
+    ${part('Promised by you',page.byYou,'No open promise of yours is written down.')}
+    ${part('Promised to you',page.toYou,'Nobody owes you anything that is written down.')}
+    ${part('Late',page.late,'Nothing is late.')}
+    ${part('New this week',page.new,'Nothing new this week.')}`
+}
+export function todayPage(){
+  const now=held&&held.wid===s.ws.id&&held.week===week()?held:null
+  lines.clear()
+  const body=!now?'<div class="load" role="status">Reading your day…</div>':
+    now.error?empty('WifiOff','Couldn’t read your day',now.error,button('Retry','today-retry','','btn')):
+    week()?weekly(now.page):today(now.page)
+  return frame('',`<header class="page-title"><h4>Today</h4><span class="fill"></span>
+    ${segment([['today','Day'],['today/week','Week']],week()?'today/week':'today','go','Today or the week')}</header>
+    <div class="canvas-body brain-directory" data-scroll="today">${body}</div>`,'today-page')
+}
+
+// Read again although nothing in the workspace moved: a file changed, or the person asked.
+const again=()=>{asked='';draw()}
+on('today-retry',again)
+const about=line=>line.store+':'+line.source
+const opens={
+  note:id=>navigate('mind/notes/open:'+encodeURIComponent(id)),
+  meeting:id=>navigate('mind/meetings/open:'+encodeURIComponent(id)),
+  task:()=>navigate('mind/tasks'),
+  knowledge:(id,el)=>fire('knowledge',id,el),
+  todo:id=>openJob(get(id)),
+  needs:()=>navigate('canvas'),
+}
+on('today-open',async(key,el)=>{
+  const line=lines.get(key)
+  if(!line)return
+  await action('today.opened',{about:about(line)},{reload:false})
+  await opens[line.store]?.(line.source,el)
+})
+async function set(line,change){
+  const found=line.version?line:(await action('tasks.list',{},{reload:false})).tasks.find(t=>t.key===line.key)
+  if(!found)return toast('This task changed. Look again.',true)
+  try {await action('tasks.set',{key:found.key,version:found.version,zone:zone(),...change})}
+  finally {again()}
+}
+on('today-done',async key=>{
+  const line=lines.get(key)
+  if(!line)return
+  await set(line,{status:'done'})
+  toast('Done')
+})
+on('today-aside',async key=>{
+  const line=lines.get(key)
+  if(line)await action('today.aside',{key:line.key,about:about(line),zone:zone()})
+})
+on('today-add',async key=>{
+  const line=lines.get(key)
+  if(!line)return
+  await api('tasks',{title:line.text.slice(0,160),due:line.date||undefined})
+  toast('Task added')
+  again()
+})
+on('today-draft',key=>{
+  const line=lines.get(key)
+  if(!line?.draft)return
+  dialog('A message to send yourself',`<p class="dialog-hint">Nothing is sent from here. Copy the words and send them the way you usually do.</p>
+    <textarea name="draft" rows="6" aria-label="Message">${h(line.draft)}</textarea>${footer('Copy','Close')}`,{
+    submit:async values=>{
+      await navigator.clipboard.writeText(values.draft)
+      toast('Copied')
+    }
+  })
+})
+on('today-learning',value=>action('today.learning',{on:!!value}))
+on('today-clear',async()=>{
+  await action('today.clear',{})
+  toast('History cleared')
+})
+document.addEventListener('change',e=>{
+  const due=e.target.dataset?.todayDue, ask=e.target.dataset?.todayAsk
+  const line=lines.get(due??ask)
+  // A date field reports years such as 0002 while a year is typed.
+  if(!line||e.target.value&&e.target.value<'1970')return
+  if(due!==undefined)set(line,{due:e.target.value}).catch(error=>toast(error.message,true))
+  else if(e.target.value)action('today.ask',{key:line.key,day:e.target.value}).catch(error=>toast(error.message,true))
+})

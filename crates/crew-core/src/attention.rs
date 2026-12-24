@@ -97,6 +97,13 @@ fn order<'e>(ctx: &Ctx, entries: &'e [Entry], policy: &Policy, stamp: i64) -> Re
     Ok(pending)
 }
 
+/// What waits for this person, most important first, each with its label.
+pub(crate) fn waiting(ctx: &Ctx) -> Result<Vec<(Entry, String)>> {
+    let entries = entries(ctx)?;
+    let pending = order(ctx, &entries, &state(ctx)?, now())?;
+    Ok(pending.into_iter().map(|(item, label)| (item.clone(), label)).collect())
+}
+
 /// The `inbox` part of a workspace snapshot. `entries` includes [`notices`].
 pub fn summary(ctx: &Ctx, entries: &[Entry]) -> Result<Value> {
     let (policy, stamp) = (state(ctx)?, now());

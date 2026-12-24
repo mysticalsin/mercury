@@ -74,6 +74,7 @@ function navigation() {
       return ib(glyph,name,'go',key,selected(chosen),18,chosen?'aria-current="page"':'')
     }).join('')}
     ${ib('Waypoints','Mercury mind','go','mind',selected(s.page==='mind'),18,s.page==='mind'?'aria-current="page"':'')}
+    ${ib('Sun','Today','go','today',selected(s.page==='today'),18,s.page==='today'?'aria-current="page"':'')}
     <div class="fill"></div>
     ${ib('Bug','Report a problem','support','','',17)}
     ${ib('Settings','Settings','go','settings/profile',selected(s.page==='settings'),17)}
@@ -148,7 +149,7 @@ on('diagnostics',async ()=>{
 })
 function searchable(q) {
   const targets=[
-    ...destinations.map((v,i)=>[v,'go',v.toLowerCase(),nav[i][0]]),
+    ['Today','go','today','Sun'],...destinations.map((v,i)=>[v,'go',v.toLowerCase(),nav[i][0]]),
     ...Object.entries(mindViews).map(([k,v])=>[v.label,'go','mind/'+k,v.icon,'Mercury mind','Mercury mind']),
     ...Object.values(shownSettings()).flatMap(group=>Object.entries(group).map(([k,v])=>[v,'go','settings/'+k,'Settings'])),
     ['New room','room-form','','Plus'],['New agent','hire','','Plus','Hire an agent'],

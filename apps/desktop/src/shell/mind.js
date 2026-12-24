@@ -1,6 +1,6 @@
 // The Mercury section. The shell draws its frame, list and tabs. React draws the body.
 import {api} from './api.js'
-import {s,all,get,afterDraw,draw,navigate} from './state.js'
+import {s,all,get,action,afterDraw,draw,navigate,openJob} from './state.js'
 import {$,button,empty,fire,h,on,segment,selected,toast} from './ui.js'
 import {scheduleEditor} from './schedules.js'
 import {scheduleWord} from './schedule-details.js'
@@ -27,6 +27,10 @@ const host={
   say:toast,
   alerts:showAlerts,
   speechSetup,
+  // Every task, wherever it is written: the same list Today shows.
+  tasks:async()=>(await action('tasks.list',{},{reload:false})).tasks,
+  setTask:data=>action('tasks.set',{zone:Intl.DateTimeFormat().resolvedOptions().timeZone,...data}),
+  openTodo:id=>openJob(get(id)),
   // Automations lists the agents' schedules too, and can hand one of its own to an agent.
   schedules:()=>all('schedule').map(item=>({id:item.id,name:item.name,who:get(item.agent)?.name||'Unavailable agent',state:scheduleWord(item)})),
   openSchedule:id=>fire('schedule',id),
