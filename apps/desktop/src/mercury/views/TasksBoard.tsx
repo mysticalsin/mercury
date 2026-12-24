@@ -1,6 +1,7 @@
 import { Plus, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { client, type TaskItem, type VaultOverview } from "../api/client";
+import { dayTyped } from "../../typed";
 import { useKept } from "../kept";
 import { preview } from "../words";
 import type { Host } from "../Section";
@@ -36,8 +37,10 @@ const COLUMNS: { key: TaskItem["status"]; label: string }[] = [
 
 type TaskFilter = "all" | "urgent" | "orb" | "meeting";
 
-/** A date field reports years such as 0002 while a year is typed. An empty one takes the day away. */
-const wholeYear = (day: string) => day === "" || day >= "1970";
+const RANK = { urgent: 0, high: 1, medium: 2, low: 3 };
+/** The earliest due first, those without a day last, and the more urgent of one day first. */
+const byDay = (a: TaskItem, b: TaskItem) =>
+  (a.due || "9999").localeCompare(b.due || "9999") || RANK[a.priority] - RANK[b.priority];
 
 export function TasksBoard({ overview, onRefresh, say, host }: TasksBoardProps) {
   const [title, setTitle] = useKept("task");
@@ -206,7 +209,8 @@ export function TasksBoard({ overview, onRefresh, say, host }: TasksBoardProps) 
 
       <div className="kanban-grid">
         {COLUMNS.map((col) => {
-          const items = visibleTasks.filter((t) => t.status === col.key);
+          const items = visibleTasks.filter((t) => t.status === col.key).sort(byDay);
+          const today = new Date().toLocaleDateString("en-CA");
           const others = elsewhere.filter(
             (t) => t.status === col.key && (filter === "all" || (filter === "meeting" && t.from === "meeting")),
           );
@@ -238,7 +242,11 @@ export function TasksBoard({ overview, onRefresh, say, host }: TasksBoardProps) 
                         >
                           {tk.priority}
                         </span>
-                        {tk.due ? <span className="chip">due {tk.due}</span> : null}
+                        {!tk.due ? null : col.key !== "done" && tk.due < today ? (
+                          <span className="chip eclaircie">overdue {tk.due}</span>
+                        ) : (
+                          <span className="chip">due {tk.due}</span>
+                        )}
                         {tk.assignee ? (
                           <span className="chip">
                             <span className="rainmaker-dot" /> {tk.assignee}
@@ -257,6 +265,21 @@ export function TasksBoard({ overview, onRefresh, say, host }: TasksBoardProps) 
                             → {dest.label}
                           </button>
                         ))}
+                        {host?.editTask ? (
+                          <button
+                            type="button"
+                            className="btn sm"
+                            aria-label={`Edit ${tk.title}`}
+                            onClick={() =>
+                              host.editTask!(
+                                { id: tk.id, version: tk.version, title: tk.title, due: tk.due ?? "", owner: tk.assignee ?? "", priority: tk.priority },
+                                onRefresh,
+                              )
+                            }
+                          >
+                            Edit
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className="btn ghost sm icon-only"
@@ -283,14 +306,17 @@ export function TasksBoard({ overview, onRefresh, say, host }: TasksBoardProps) 
                         {tk.title}
                       </label>
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-                        {/* Not controlled: each year on the way to the typed one must stay in the field. */}
+                        {/* Not controlled, and left alone while it has the focus: what is typed must stay in it. */}
                         <input
-                          key={`${read}:${tk.version}:${tk.due}`}
+                          ref={(field) => {
+                            if (field && field !== document.activeElement) field.value = field.defaultValue = tk.due;
+                          }}
                           type="date"
                           className="input"
                           aria-label={`Due day: ${tk.title}`}
-                          defaultValue={tk.due}
-                          onChange={(e) => wholeYear(e.target.value) && void change(tk, { due: e.target.value })}
+                          onKeyDown={(e) => dayTyped("keydown", e.currentTarget, e.key, (due) => void change(tk, { due }))}
+                          onChange={(e) => dayTyped("change", e.currentTarget, undefined, (due) => void change(tk, { due }))}
+                          onBlur={(e) => dayTyped("focusout", e.currentTarget, undefined, (due) => void change(tk, { due }))}
                         />
                         {tk.owner ? <span className="chip">{tk.owner}</span> : null}
                         <button type="button" className="btn ghost sm" onClick={() => open(tk)}>

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use workspace_core::brief::{earlier, related_notes, same_person};
+use workspace_core::brief::{closed_notes, earlier, related_notes, same_person};
 
 use crate::fields::{Line, List, Text, parse};
 use crate::records::{self, Claim};
@@ -40,6 +40,13 @@ fn brief(ctx: &Ctx, data: Value) -> Result<Value> {
     let before = earlier(&vault, &title, &people);
     let notes = related_notes(&vault, &title, &people);
 
+    // What is closed to agents stays out of the brief, which the person may have a model word. It is
+    // counted, and so are the locked notes, which nobody can look into.
+    let closed = vault.closed_ids();
+    let shut = |claim: &Claim| claim.store == "note" && closed.as_ref().is_none_or(|closed| closed.contains(&claim.source));
+    let mut left_out: HashSet<String> = closed_notes(&vault, &title, &people).into_iter().collect();
+    let locked = vault.load_notes().iter().filter(|note| note.locked).count();
+
     records::fresh(ctx)?;
     let claims = records::visible(ctx)?;
     let there = |name: &str| people.iter().any(|person| same_person(person, name));
@@ -48,8 +55,10 @@ fn brief(ctx: &Ctx, data: Value) -> Result<Value> {
     let open = |claim: &&Claim| claim.kind == "promise" && claim.value != "done";
     let mine = |claim: &Claim| claim.speaker == "me" && claim.owner == ctx.actor || same_person(&claim.speaker, &ctx.name);
     let kept = || claims.iter().filter(|claim| claim.state == "kept");
-    let lines = |found: Vec<&Claim>| -> Vec<Value> {
+    let mut lines = |found: Vec<&Claim>| -> Vec<Value> {
         let mut seen = HashSet::new();
+        let (kept_out, found): (Vec<&Claim>, Vec<&Claim>) = found.into_iter().partition(|claim| shut(claim));
+        left_out.extend(kept_out.into_iter().map(|claim| claim.source.clone()));
         found
             .into_iter()
             .filter(|claim| seen.insert((claim.source.clone(), claim.text.clone())))
@@ -60,11 +69,9 @@ fn brief(ctx: &Ctx, data: Value) -> Result<Value> {
             })
             .collect()
     };
-    Ok(json!({
-        "earlier": before,
-        "mine": lines(kept().filter(open).filter(|c| mine(c) && (about(c) || among(c) || there(&c.speaker))).collect()),
-        "theirs": lines(kept().filter(open).filter(|c| !mine(c) && !matches!(c.speaker.as_str(), "me" | "us") && (among(c) || there(&c.speaker))).collect()),
-        "decisions": lines(kept().filter(|c| c.kind == "decision" && (among(c) || about(c))).collect()),
-        "notes": notes,
-    }))
+    let owed = lines(kept().filter(open).filter(|c| mine(c) && (about(c) || among(c) || there(&c.speaker))).collect());
+    let due = lines(kept().filter(open).filter(|c| !mine(c) && !matches!(c.speaker.as_str(), "me" | "us") && (among(c) || there(&c.speaker))).collect());
+    let decided = lines(kept().filter(|c| c.kind == "decision" && (among(c) || about(c))).collect());
+    Ok(json!({"earlier": before, "mine": owed, "theirs": due, "decisions": decided, "notes": notes,
+        "leftOut": {"closed": left_out.len(), "locked": locked}}))
 }

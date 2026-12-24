@@ -431,7 +431,7 @@ export function NotesStudio({
     setBlank({
       ...BLANK,
       folder: filter.kind === "folder" ? filter.name : "Notes",
-      body: from ?? "- [ ] First checklist item\n",
+      body: from ?? "",
     });
     setMentions(null);
   };

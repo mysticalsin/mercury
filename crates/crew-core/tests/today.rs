@@ -365,3 +365,105 @@ fn a_half_typed_year_is_not_written() {
     }
     assert!(!vault.note(&note).unwrap().body.contains("0202"));
 }
+
+/// What the person wrote down, and what they would find on Today and in "/today".
+#[test]
+fn a_date_is_not_covered_by_an_unrelated_task_of_the_same_day() {
+    let (c, vault) = with_notes();
+    write(&vault, "Contract", &format!("The contract renews on {}.", day(3)));
+    vault.save_task(TaskEdit { title: Some("Order the welcome kit".into()), due: Some(day(3)), ..TaskEdit::default() }).unwrap();
+    let page = read(&c);
+    assert!(json!(page["unattended"]).to_string().contains("contract renews"), "{page}");
+}
+
+#[test]
+fn late_work_given_to_others_and_an_own_late_promise_stand_on_today_once() {
+    let (c, vault) = with_notes();
+    let give = |title: &str, owner: &str, due: String| {
+        let edit = TaskEdit { title: Some(title.into()), assignee: Some(owner.into()), due: Some(due), ..TaskEdit::default() };
+        vault.save_task(edit).unwrap();
+    };
+    give("Collect references", "Priya", day(-1));
+    give("Send the signed NDA", "Maria", day(0));
+    give("Book the room", "Marc", day(5));
+    write(&vault, "Call", &format!("I will send the revised price by {}.", day(-2)));
+    let page = read(&c);
+    let given: Vec<&str> = page["given"].as_array().unwrap().iter().map(|t| t["title"].as_str().unwrap()).collect();
+    assert_eq!(given, ["Collect references", "Send the signed NDA"], "{page}");
+    assert_eq!(page["given"][0]["owner"], "Priya");
+    assert_eq!(page["given"][0]["priority"], "medium");
+    assert_eq!(holding(&page["byYou"], "revised price"), 1, "{page}");
+    assert_eq!(holding(&page["first"], "revised price"), 1, "{page}");
+}
+
+#[test]
+fn a_meeting_of_a_calendar_today_is_listed_once() {
+    let (c, vault) = with_notes();
+    let event = |title: &str| {
+        let body = format!("**Starts:** {} 17:00 UTC\n", day(0));
+        let edit = NoteEdit {
+            title: Some(title.into()),
+            body: Some(body),
+            category: Some("calendar".into()),
+            source_app: Some("calendar_file".into()),
+            ..NoteEdit::default()
+        };
+        vault.save_note(edit).unwrap();
+    };
+    event("Northwind quarterly review");
+    event("Review");
+    meeting(&vault, "Review", &[]);
+    // Meeting notes are dated by this computer's clock.
+    vault.update_meeting(&vault.load_meetings()[0].id, MeetingEdit { date: Some(day(0)), ..MeetingEdit::default() }).unwrap();
+    let page = read(&c);
+    assert_eq!(holding(&page["meetings"], "17:00 · Northwind quarterly review"), 1, "{page}");
+    assert_eq!(holding(&page["meetings"], "Review"), 1, "the event with a meeting note is not listed again: {page}");
+    // The line that says when it starts is not a date that nobody is on.
+    assert_eq!(holding(&page["unattended"], "Starts"), 0, "{page}");
+}
+
+#[test]
+fn the_briefing_says_what_the_today_page_says() {
+    let (c, vault) = with_notes();
+    vault.save_task(TaskEdit { title: Some("Call the sponsor".into()), due: Some(day(-1)), ..TaskEdit::default() }).unwrap();
+    meeting(&vault, "Steering", &[]);
+    vault.update_meeting(&vault.load_meetings()[0].id, MeetingEdit { date: Some(day(0)), ..MeetingEdit::default() }).unwrap();
+    let closed = write(&vault, "Pay", "- [ ] Raise the pay of Kim");
+    vault.set_note_closed(&closed, true).unwrap();
+    let said = |c: &Crew| c.settle(&c.send("Brief me on today")).text("result").to_string();
+    let first = said(&c);
+    for part in ["Most pressing", "Call the sponsor", "Meetings today", "Steering"] {
+        assert!(first.contains(part), "{first}");
+    }
+    // A chat may be read by a model later, so nothing of a note closed to agents goes into it.
+    assert!(!first.contains("Raise the pay"), "{first}");
+    let second = said(&c);
+    assert!(!second.contains("• Brief me on today"), "{second}");
+}
+
+#[test]
+fn a_meeting_action_that_names_an_attendee_is_theirs() {
+    let (c, vault) = with_notes();
+    let actions = ["Jonas to update the staffing plan", "Élodie réserve la salle avant vendredi", "Email to the client"];
+    let made = meeting(&vault, "Staffing", &actions);
+    let attendees = vec!["Jonas Berg".into(), "Élodie".into()];
+    vault.update_meeting(&made, MeetingEdit { attendees: Some(attendees), ..MeetingEdit::default() }).unwrap();
+    assert_eq!(find(&c, "Jonas to update the staffing plan")["owner"], "Jonas Berg");
+    let french: Vec<Value> = tasks(&c).into_iter().filter(|t| t["title"].as_str().unwrap().starts_with("Élodie")).collect();
+    assert_eq!(french[0]["owner"], "Élodie", "{french:?}");
+    assert_eq!(find(&c, "Email to the client")["owner"], "");
+}
+
+#[test]
+fn the_brief_before_a_meeting_counts_what_it_leaves_out() {
+    let (c, vault) = with_notes();
+    write(&vault, "Open", "Claire Dubois likes short decks.");
+    let closed = write(&vault, "Closed", "Claire Dubois asked for a raise.");
+    vault.set_note_closed(&closed, true).unwrap();
+    let locked = write(&vault, "Locked", "Private.");
+    vault.lock_note(&locked, "a long passphrase").unwrap();
+    let brief = c.act("meeting.brief", json!({"title": "", "people": ["Claire Dubois"]})).unwrap();
+    assert_eq!(brief["leftOut"], json!({"closed": 1, "locked": 1}), "{brief}");
+    assert_eq!(brief["notes"].as_array().unwrap().len(), 1, "{brief}");
+    assert!(!brief.to_string().contains("raise"), "{brief}");
+}

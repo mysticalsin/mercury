@@ -42,6 +42,17 @@ impl MeetingActionItem {
     }
 }
 
+/// Gives an action that names nobody to the attendee it begins with: "Jonas to update the plan".
+/// Only somebody who was there counts, so "Email to the client" names nobody.
+fn named(actions: &mut [MeetingActionItem], attendees: &[String]) {
+    for action in actions.iter_mut().filter(|a| a.owner.is_none()) {
+        let said = rules::lower(&action.text);
+        let begins = |name: &str| !name.is_empty() && said.strip_prefix(&rules::lower(name)).is_some_and(|rest| rest.starts_with(' '));
+        let found = attendees.iter().find(|a| begins(a)).or_else(|| attendees.iter().find(|a| begins(a.split(' ').next().unwrap_or(""))));
+        action.owner = found.cloned();
+    }
+}
+
 /// Counts every phrase such as "by Friday" from the day of the meeting.
 fn dated(actions: &mut [MeetingActionItem], date: &str) {
     let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok();
@@ -243,6 +254,7 @@ impl MeetingRecord {
             self.action_items = texts.iter().zip(done).map(|(text, done)| MeetingActionItem::new(text, done)).collect();
         }
         dated(&mut self.action_items, &self.date);
+        named(&mut self.action_items, &self.attendees);
         Ok(())
     }
 }
@@ -654,6 +666,8 @@ pub(crate) fn parse_meeting(rel: &str, raw: &str, created_at: &str, changed_at: 
     let created = fm_str(&fm, "created").unwrap_or_else(|| created_at.to_string());
     let date = fm_str(&fm, "date").unwrap_or_else(|| created.chars().take(10).collect());
     dated(&mut action_items, &date);
+    let attendees = if fm.contains_key("attendees") { fm_str_list(&fm, "attendees") } else { found.attendees };
+    named(&mut action_items, &attendees);
     let mut extra = fm_extra(&fm, KNOWN);
     if !written && !body.trim().is_empty() {
         extra.insert(BY_HAND.into(), serde_yaml_ng::Value::Bool(true));
@@ -666,7 +680,7 @@ pub(crate) fn parse_meeting(rel: &str, raw: &str, created_at: &str, changed_at: 
         date,
         duration_minutes: fm_str(&fm, "duration_minutes").and_then(|s| s.parse().ok()),
         department: fm_str(&fm, "department"),
-        attendees: if fm.contains_key("attendees") { fm_str_list(&fm, "attendees") } else { found.attendees },
+        attendees,
         summary: part("Summary").filter(|_| written).map(String::from).or_else(|| fm_str(&fm, "summary")).unwrap_or(found.summary),
         decisions,
         action_items,
@@ -739,6 +753,7 @@ pub(crate) fn new_meeting(input: CreateMeetingInput, now: &str) -> Result<Meetin
     let mut found = analyze_transcript(&transcript, &attendees);
     let date = input.date.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string());
     dated(&mut found.actions, &date);
+    named(&mut found.actions, &found.attendees);
     Ok(MeetingRecord {
         series: None,
         id: format!("mtg_{}", &Uuid::new_v4().simple().to_string()[..8]),

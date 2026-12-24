@@ -1,6 +1,8 @@
 // Only a recognized cadence becomes an editable suggestion. No text here
 // creates a job, authorizes a write or selects a room automatically.
 export const days=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday']
+// The two things a schedule can do about a time it missed.
+export const awayWords=away=>away==='Skip'?'Wait until the next time is due':'Run it once when Mercury is back'
 const timing=/^at\s+(\d{1,2})(?::(\d{2}))?(?:\s*(am|pm)\b)?(?=$|[,\s])/i
 function readTime(input){
   const found=input.match(timing)
@@ -19,6 +21,22 @@ function daily(label){
   if(label==='weekday'||label==='weeknight')return {frequency:'Weekdays',days:[0,1,2,3,4]}
   const order=days.findIndex(day=>day.toLowerCase()===label)
   if(order!==-1)return {frequency:'Weekdays',days:[order]}
+}
+const plainWords=text=>text.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase()
+// "(Europe/Paris)", "Europe/Paris" or "Paris time", right after the time.
+function readZone(input){
+  const zones=Intl.supportedValuesOf?.('timeZone')||[]
+  const rest=input.replace(/^[\s,]+/,'')
+  const named=rest.match(/^\(?([A-Za-z]+(?:\/[A-Za-z_+-]+)+)\)?(?=$|[\s,.;])/)
+  if(named){
+    const zone=zones.find(z=>z.toLowerCase()===named[1].toLowerCase())
+    return zone&&{zone,rest:rest.slice(named[0].length)}
+  }
+  for(const zone of zones){
+    const city=zone.split('/').at(-1).replaceAll('_',' ')
+    const found=rest.slice(0,city.length+7).match(/^\(?(.+?) time\)?(?=$|[\s,.;])/i)
+    if(found&&plainWords(found[1])===plainWords(city))return {zone,rest:rest.slice(found[0].length)}
+  }
 }
 export function parseSchedule(input){
   const text=input.trim()
@@ -42,6 +60,11 @@ export function parseSchedule(input){
     if(!time)return
     settings.at=time.at
     rest=time.rest
+    const zoned=readZone(rest)
+    if(zoned){
+      settings.zone=zoned.zone
+      rest=zoned.rest
+    }
   }
   const prompt=rest.replace(/^[\s,]+/,'')
   return {settings,prompt}
@@ -86,13 +109,20 @@ export function propose(sentence,{agent,agents,models,folders,zone}){
   const news=/\b(new|news|changes?|changed|updates?|updated|since)\b/i.test(text)
   const look=news&&!!sources.length&&timing.frequency!=='Once'
   const ask=/\b(ask( me)? (first|before)|check with me|my (approval|yes))\b/i.test(text)
-  const values={...timing,name:task.split(/\s+/).slice(0,7).join(' ').replace(/[.,;:!?]+$/,'').slice(0,80),prompt:task,
-    agent:worker.id,model,look,sources,ask,perDay:0,zone}
+  const values={zone,...timing,name:task.split(/\s+/).slice(0,7).join(' ').replace(/[.,;:!?]+$/,'').slice(0,80),prompt:task,
+    agent:worker.id,model,look,sources,ask,perDay:0}
+  // Words that speak of a time or a place for it, and were not read, are never passed over in silence.
+  const unreadZone=found&&!found.settings.zone&&(/^\(?[\p{Lu}][\p{L}/_]*( [\p{Lu}][\p{L}]*)? time\b/u.test(task)||/^\(?(CET|CEST|EST|EDT|PST|PDT|GMT|UTC|BST)\b/.test(task))
+  const unreadTime=!found&&/\b(every|daily|weekly|monthly|tous les|toutes les|chaque|tomorrow|demain|noon|midnight)\b|\bat \d|\b\d{1,2}\s*(h\d{0,2}|am|pm)\b|\b\d{1,2}:\d{2}\b/i.test(text)
+  const when=unreadTime?'I could not read the time in your sentence, so this is a starting point. Choose it below.':
+    !found?'You named no time, so this is a starting point.':
+    found.settings.zone?'The time and the zone you wrote.':
+    unreadZone?'I could not read the time zone you wrote, so this is yours. Choose it below.':'The time you wrote, in your time zone.'
   const used=model||worker.model
   const why=[
     ['Name',values.name,'The first words of the task.'],
     ['Instructions',task,found?'Your sentence without the time.':'Your sentence as written.'],
-    ['Time',timing.frequency+' at '+timing.at+', '+zone,found?'The time you wrote, in your time zone.':'You named no time, so this is a starting point.'],
+    ['Time',timing.frequency+' at '+timing.at+', '+values.zone,when],
     ['Agent',worker.name,named?'You named it.':'The agent you are setting this up with.'],
     ['Model',used,model?'You named it.':'The agent’s own, as you named no other.'],
     ['Look first',look?'On':'Off',look?'You asked about what is new, and named where to look.':

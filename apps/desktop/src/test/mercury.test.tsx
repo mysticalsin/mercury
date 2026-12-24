@@ -1468,6 +1468,13 @@ describe("Mercury section", () => {
       expect(await form.findByRole("alert")).toHaveTextContent("Notes/Plan 2.md");
     });
 
+    it("starts a new note empty, with no task of its own in it", async () => {
+      open("notes");
+      await screen.findByTestId("lb-notes-studio");
+      fireEvent.click(screen.getByTestId("lb-new-note-btn"));
+      expect(page()).toHaveValue("");
+    });
+
     it("keeps the words typed while it is being saved", async () => {
       let finish = () => {};
       answer({
@@ -2129,6 +2136,8 @@ describe("Mercury section", () => {
       });
       open("notes");
       const push = await screen.findByTestId("lb-notes-push-enterprise-btn");
+      // An empty note cannot be sent, and an earlier test may have left a new one open.
+      fireEvent.change(screen.getByPlaceholderText(/Write here/), { target: { value: "Words to send" } });
       const dialog = await waitFor(() => {
         fireEvent.click(push);
         return screen.getByTestId("lb-enterprise-push-modal");

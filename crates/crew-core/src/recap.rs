@@ -5,10 +5,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Days, NaiveDate};
+use chrono::{DateTime, Days, Local, NaiveDate, NaiveDateTime, NaiveTime};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use workspace_core::brief;
 use workspace_core::embed::sha256_hex;
 use workspace_core::search::fold;
 use workspace_core::without_day;
@@ -17,7 +18,7 @@ use crate::fields::{Line, parse};
 use crate::records::Claim;
 use crate::retrieval::millis;
 use crate::tasks::{self, Task};
-use crate::{Action, Ctx, Module, Result, attention, now, records, staying, todos, valid};
+use crate::{Action, Ctx, Entry, Module, Result, agent_tools, attention, now, readers, records, staying, todos, valid};
 
 const DAY: i64 = 86_400_000;
 /// How far ahead a date that nobody works on is shown.
@@ -63,7 +64,7 @@ pub(crate) struct Row {
     pub(crate) source_title: String,
     /// A day, `YYYY-MM-DD`, or empty.
     pub(crate) date: String,
-    /// The one next step: `decide`, `finish`, `ask` or `add`.
+    /// The one next step: `decide`, `finish`, `ask`, `add` or `open`.
     #[serde(skip_serializing_if = "str::is_empty")]
     step: &'static str,
     /// The words of a message to somebody else. The person sends it, or nobody does.
@@ -202,7 +203,8 @@ pub(crate) fn unattended(claims: &[Claim], open: &[&Task], today: NaiveDate) -> 
         let said = words(&claim.text);
         let name = claim.record.as_ref().map(|r| words(&r.2)).unwrap_or_default();
         let covered = open.iter().zip(&titles).any(|(task, title)| {
-            parsed(&task.due) == Some(day) || title.intersection(&said).count() >= 2 || !name.is_empty() && name.is_subset(title)
+            // The same day alone says nothing: it takes a word of the line too.
+            parsed(&task.due) == Some(day) && !title.is_disjoint(&said) || title.intersection(&said).count() >= 2 || !name.is_empty() && name.is_subset(title)
         });
         if !covered {
             let text = claim.text.trim_start_matches(['-', '*', '#', ' ']);
@@ -261,19 +263,37 @@ fn about(line: &Row) -> String {
 }
 
 fn read(ctx: &Ctx, zone: Zone) -> Result<Value> {
-    let today = day_of(ctx, now(), &zone)?;
+    let tz = todos::clock(ctx, zone.zone.as_deref().unwrap_or("UTC"))?;
+    page(ctx, &|at| DateTime::from_timestamp_millis(at).unwrap_or_default().with_timezone(&tz).naive_local())
+}
+
+/// The page of the day that `local` says it is, where the person is.
+fn page(ctx: &Ctx, local: &dyn Fn(i64) -> NaiveDateTime) -> Result<Value> {
+    let today = local(now()).date();
     let day = today.to_string();
     records::fresh(ctx)?;
     let claims = records::visible(ctx)?;
     let all = tasks::all(ctx)?;
     let open: Vec<&Task> = all.iter().filter(|t| !t.done).collect();
     let promises = promises(ctx, &claims, today)?;
-    let dates = unattended(&claims, &open, today);
+    let mut dates = unattended(&claims, &open, today);
+    drop_event_days(ctx, &mut dates);
 
     let mut own: Vec<&Task> = open.iter().copied().filter(|t| t.owner.is_empty()).collect();
     own.retain(|t| t.due.is_empty() || t.due.as_str() <= day.as_str());
     own.sort_by_key(|t| (t.due.is_empty(), t.due.clone(), fold(&t.title)));
     let theirs: Vec<Row> = promises.iter().filter(|p| !p.by_me).map(|p| p.line.clone()).collect();
+    // What the person gave to others and is due. One that is also a promise is listed as the promise.
+    let promised: HashSet<(&str, String)> = theirs.iter().map(|t| (t.source.as_str(), without_day(&t.text))).collect();
+    let mut given: Vec<&Task> = open.iter().copied().filter(|t| !t.owner.is_empty() && t.from != "todo").collect();
+    given.retain(|t| !t.due.is_empty() && t.due.as_str() <= day.as_str());
+    given.retain(|t| t.written.as_ref().is_none_or(|(source, words)| !promised.contains(&(source.as_str(), without_day(words)))));
+    given.sort_by_key(|t| (t.due.clone(), fold(&t.title)));
+    // The person's own promises that are due. A to-do or a task of one is listed as that.
+    let filed = filed(&all);
+    let due = |p: &&Promise| p.by_me && parsed(&p.line.date).is_some_and(|d| d <= today);
+    let apart = |p: &&Promise| p.line.store != "todo" && !filed.contains(&(p.line.source.as_str(), without_day(&p.line.text)));
+    let by_you: Vec<Row> = promises.iter().filter(due).filter(apart).map(|p| p.line.clone()).collect();
 
     // At most three first things, the most pressing kind first. Among equals, what the person
     // opens more often comes first, and then the older date.
@@ -296,6 +316,9 @@ fn read(ctx: &Ctx, zone: Zone) -> Result<Value> {
     for task in own.iter().filter(|t| !t.due.is_empty()) {
         first.push((if task.due.as_str() < day.as_str() { 1 } else { 3 }, Row { step: "finish", ..of_task(task) }));
     }
+    for line in &by_you {
+        first.push((if line.date.as_str() < day.as_str() { 1 } else { 3 }, Row { step: "open", ..line.clone() }));
+    }
     for line in theirs.iter().filter(|t| t.ask_on.as_str() <= day.as_str()) {
         first.push((4, Row { step: "ask", ..line.clone() }));
     }
@@ -310,8 +333,7 @@ fn read(ctx: &Ctx, zone: Zone) -> Result<Value> {
     first.retain(|(_, line)| !put_aside.contains(&line.key) && seen.insert(line.key.clone()));
     first.sort_by_key(|(rank, line)| (*rank, -weights.get(&about(line)).copied().unwrap_or(0), line.date.clone()));
 
-    let meetings = ctx.config.notes_of(&ctx.actor).filter(|v| v.present().is_ok()).map(|v| v.load_meetings()).unwrap_or_default();
-    let meetings: Vec<Row> = meetings.iter().filter(|m| m.date == day).map(|m| row("meeting", &m.id, "Meeting", &m.title, &m.date)).collect();
+    let meetings = meetings_of(ctx, today, local);
     let changed: Vec<Row> = written(ctx, now() - DAY, false)?.into_iter().take(8).map(|(_, line)| line).collect();
     let tasks: Vec<&&Task> = own.iter().take(LISTED).collect();
     Ok(json!({
@@ -320,11 +342,106 @@ fn read(ctx: &Ctx, zone: Zone) -> Result<Value> {
         "meetings": meetings,
         "tasks": tasks,
         "moreTasks": own.len().saturating_sub(LISTED),
+        "given": given,
+        "byYou": by_you,
         "theirs": theirs,
         "unattended": dates,
         "changed": changed,
         "learning": {"on": learns(ctx)?, "remembered": weights.len()},
     }))
+}
+
+/// The notes and meeting actions that a task or a box already stands for, by where and in which words.
+fn filed(all: &[Task]) -> HashSet<(&str, String)> {
+    all.iter().filter_map(|t| t.written.as_ref().map(|(source, words)| (source.as_str(), without_day(words)))).collect()
+}
+
+/// The day of an event of a calendar is a meeting, and not a date that nobody is on.
+fn drop_event_days(ctx: &Ctx, dates: &mut Vec<Row>) {
+    let said = |line: &Row| line.text.starts_with("Starts:") || line.text.starts_with("Ends:");
+    let Some(vault) = ctx.config.notes_of(&ctx.actor).filter(|_| dates.iter().any(said)) else { return };
+    let notes = vault.load_notes().into_iter();
+    let copies: HashSet<String> = notes
+        .filter(|n| n.source_app.is_some() && matches!(n.category.as_str(), "calendar" | "event"))
+        .map(|n| n.id)
+        .collect();
+    dates.retain(|line| !said(line) || !copies.contains(&line.source));
+}
+
+/// The meetings of the day: those with a note, then what the calendars have for it.
+fn meetings_of(ctx: &Ctx, today: NaiveDate, local: &dyn Fn(i64) -> NaiveDateTime) -> Vec<Row> {
+    let Some(vault) = ctx.config.notes_of(&ctx.actor).filter(|v| v.present().is_ok()) else { return Vec::new() };
+    let day = today.to_string();
+    let mut written = vault.load_meetings();
+    written.retain(|m| m.date == day);
+    let mut out: Vec<Row> = written.iter().map(|m| row("meeting", &m.id, "Meeting", &m.title, &m.date)).collect();
+    // What comes up is listed from an hour before the moment given, so this asks from 01:00.
+    let midnight = now() - local(now()).time().signed_duration_since(NaiveTime::MIN).num_milliseconds();
+    for event in brief::upcoming(&vault, ctx.config.at_desk(&ctx.actor), midnight + 3_600_000).events {
+        let at = local(event.start);
+        let on = match event.all_day {
+            true => DateTime::from_timestamp_millis(event.start).map(|at| at.with_timezone(&Local).date_naive()),
+            false => Some(at.date()),
+        };
+        if on != Some(today) || written.iter().any(|m| fold(&m.title) == fold(&event.title)) {
+            continue;
+        }
+        let text = match event.all_day {
+            true => event.title,
+            false => format!("{} · {}", at.format("%H:%M"), event.title),
+        };
+        // An event of the Mac's calendar has nothing of Mercury's to open.
+        let (store, source) = event.note.map_or(("calendar", String::new()), |id| ("note", id));
+        let mut line = row(store, &source, &event.from, &text, "");
+        line.key = format!("event:{}:{text}", event.start);
+        out.push(line);
+    }
+    out
+}
+
+/// The page as `/today` says it in a chat. A model may read a chat later, so nothing of a note that
+/// is closed to agents goes in, and the run is noted as a reader of the notes that do.
+pub(crate) fn spoken(ctx: &Ctx, job: &mut Entry, local: &dyn Fn(i64) -> NaiveDateTime) -> Result<Vec<String>> {
+    let page = page(ctx, local)?;
+    let closed = ctx.config.run_vault(&job.owner).map_or_else(|| Some(HashSet::new()), |vault| vault.closed_ids());
+    let may = |line: &&Value| line["store"] != "note" || closed.as_ref().is_some_and(|c| !c.contains(line["source"].as_str().unwrap_or("")));
+    let mut out = Vec::new();
+    let mut notes = Vec::new();
+    for (heading, list) in [
+        ("Most pressing", "first"),
+        ("Meetings today", "meetings"),
+        ("Tasks", "tasks"),
+        ("Given to others", "given"),
+        ("Promised by you", "byYou"),
+        ("Promised to you", "theirs"),
+        ("Dates nobody is on", "unattended"),
+    ] {
+        let lines: Vec<&Value> = page[list].as_array().into_iter().flatten().filter(may).collect();
+        if lines.is_empty() {
+            continue;
+        }
+        out.push(heading.to_string());
+        for line in lines {
+            if line["store"] == "note" {
+                notes.extend(line["source"].as_str().map(String::from));
+            }
+            let text = line["text"].as_str().or(line["title"].as_str()).unwrap_or("");
+            let mut said = format!("• {}", crate::entry::clip(text, 160));
+            if let Some(owner) = line["owner"].as_str().filter(|o| !o.is_empty()) {
+                said += &format!(" · {owner}");
+            }
+            if let Some(day) = line["date"].as_str().or(line["due"].as_str()).filter(|d| !d.is_empty()) {
+                said += &format!(" · {day}");
+            }
+            out.push(said);
+        }
+        out.push(String::new());
+    }
+    notes.sort();
+    notes.dedup();
+    readers::seen(ctx, job, "note", &notes)?;
+    agent_tools::note_read(job, notes);
+    Ok(out)
 }
 
 /// The words of a line without the sign of its list.
@@ -352,10 +469,7 @@ fn week(ctx: &Ctx, zone: Zone) -> Result<Value> {
     let overdue = |date: &str| !date.is_empty() && date < day.as_str();
     let mut late: Vec<Row> = all.iter().filter(|t| !t.done && overdue(&t.due)).map(of_task).collect();
     // A promise that is also a task is listed as the task, which says whether it is done and when.
-    let filed: HashSet<(&str, String)> = all
-        .iter()
-        .filter_map(|t| t.written.as_ref().map(|(source, words)| (source.as_str(), without_day(words))))
-        .collect();
+    let filed = filed(&all);
     let apart = |p: &&Row| p.store != "todo" && !filed.contains(&(p.source.as_str(), without_day(&p.text)));
     late.extend(by_you.iter().chain(&to_you).filter(|p| overdue(&p.date)).filter(apart).cloned());
     late.sort_by(|a, b| a.date.cmp(&b.date));

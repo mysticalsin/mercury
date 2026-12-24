@@ -42,6 +42,8 @@ export interface Host {
   tasks?: () => Promise<OneTask[]>;
   setTask?: (change: { key: string; version: string; status?: string; due?: string }) => Promise<unknown>;
   openTodo?: (id: string) => void;
+  /** The small form of a task of the Tasks page. `saved` runs after each change. */
+  editTask?: (task: { id: string; version?: string; title: string; due: string; owner: string; priority: string }, saved: () => void) => void;
   /** Opens a new schedule of an agent with these words. `done` runs once it is saved and says whether it is on. */
   /** One thing asked about a meeting: `brief`, `followup`, `preview`, `share` and the like. */
   meeting?: (op: string, data: unknown) => Promise<unknown>;

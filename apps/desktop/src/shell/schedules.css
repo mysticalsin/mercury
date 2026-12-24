@@ -9,6 +9,8 @@
 .schedule-editor .check {padding-right:8px}
 .schedule-editor [data-for="Weekdays"] {gap:10px 2px}
 .schedule-scope {line-height:1.5}
+.schedule-describe>.field {flex:1;min-width:0}
+.schedule-why small {display:block}
 .schedule-delta {background:var(--base);padding:14px;border-radius:10px;line-height:1.5}
 .schedule-delta p {margin-top:5px;font-size:.93rem}
 .schedule-delta del {color:var(--muted)}

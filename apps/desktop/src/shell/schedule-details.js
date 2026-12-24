@@ -1,8 +1,8 @@
-import {days} from './schedule-language.js'
+import {days,awayWords} from './schedule-language.js'
 import {hookLine} from './outside-links.js'
 import {api} from './api.js'
 import {observeRequests,requestCard} from './decisions.js'
-import {action,get,mine,all,afterDraw,path,needsAction,asleep} from './state.js'
+import {action,get,mine,all,afterDraw,path,needsAction,asleep,who} from './state.js'
 import {sleepCard,sleepText} from './sleeping.js'
 import {icon,face} from './icons.js'
 import {$,on,fire,h,ib,button,row,dialog,dismiss,date,clock,disabled,rev,toast,confirmAction} from './ui.js'
@@ -89,10 +89,10 @@ function attributes(item,agent){
     ${item.summary?'':detail('Looks first at',item.look?(item.sources||[]).map(source=>source.address||get(source.id)?.name||
       (source.kind==='notes'?'Your notes':source.kind==='knowledge'?'Saved knowledge':'Unavailable')).join(', '):'Nothing, every time runs')}
     ${item.perDay?detail('Runs a day at most',item.perDay):''}
-    ${detail('Where','Local server')}${detail('Owner',item.owner)}
+    ${detail('Where','Local server')}${detail('Owner',who(item.owner))}
     ${detail('Who sees it',audience)}
     ${item.leadJob?detail('Each time','Starts a job in the room for its lead, on your behalf') : ''}
-    ${detail('While away',item.away==='Skip'?'Skip missed runs':'Wait until the next time is due')}
+    ${detail('While away',awayWords(item.away))}
     ${item.summary?'':detail('Before saving',rule+' · room and tool restrictions apply')}
     ${detail('Daily credit limit','Mercury uses no credits')}
     ${options?`<div class="line">Notify me ${toggle('Notify me',item.id,'schedule-notify',item.notify!==false)}</div>
