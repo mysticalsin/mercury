@@ -23,7 +23,7 @@ use crate::jobs::{self, Send, Submit, step, submit};
 use crate::{beside, history};
 use crate::model_run::screened;
 use crate::module::{Hook, Module, Tool, ToolContext, ToolOutput};
-use crate::{Ctx, Entry, Error, Result, history, require, valid, work_plan};
+use crate::{Ctx, Entry, Error, Result, require, valid, work_plan};
 
 pub const HAND_OVER: &str = "hand_over";
 pub const HELPERS: &str = "start_helpers";
