@@ -14,35 +14,41 @@ const LISTS = [
   ["questions", "Open questions, one per line"],
 ] as const;
 
+const formOf = (from: MeetingRecord) => ({
+  title: from.title,
+  date: from.date,
+  department: from.department ?? "",
+  attendees: from.attendees.join(", "),
+  summary: from.summary,
+  decisions: from.decisions.join("\n"),
+  actions: from.actionItems.map((a) => `${a.done ? "[x] " : ""}${a.text}`).join("\n"),
+  risks: from.risks.join("\n"),
+  questions: (from.questions ?? []).join("\n"),
+  transcript: from.transcript,
+});
+
+/** An editor just opened. It holds the meeting it was made from, so a later change is noticed. */
+export const draftOf = (from: MeetingRecord) => JSON.stringify({ from, form: formOf(from) });
+
 interface Props {
   meeting: MeetingRecord;
+  /** What is typed, kept by the page until it is saved or thrown away. */
+  draft: string;
+  onDraft: (draft: string) => void;
   onSaved: () => void;
   onCancel: () => void;
   say: (message: string) => void;
 }
 
 /** Every part of a meeting note. A save names the version it was made from. */
-export function MeetingEdit({ meeting, onSaved, onCancel, say }: Props) {
-  // Taken once, so that a change made elsewhere is noticed at the save and not typed over.
-  const [from] = useState(meeting);
-  const [form, setForm] = useState(() => ({
-    title: from.title,
-    date: from.date,
-    department: from.department ?? "",
-    attendees: from.attendees.join(", "),
-    summary: from.summary,
-    decisions: from.decisions.join("\n"),
-    actions: from.actionItems.map((a) => `${a.done ? "[x] " : ""}${a.text}`).join("\n"),
-    risks: from.risks.join("\n"),
-    questions: (from.questions ?? []).join("\n"),
-    transcript: from.transcript,
-  }));
+export function MeetingEdit({ draft, onDraft, onSaved, onCancel, say }: Props) {
+  const { from, form } = JSON.parse(draft) as { from: MeetingRecord; form: ReturnType<typeof formOf> };
   const [saving, setSaving] = useState(false);
   const field = (key: keyof typeof form) => ({
     value: form[key],
     onChange: (e: { target: { value: string } }) => {
       const value = e.target.value;
-      setForm((all) => ({ ...all, [key]: value }));
+      onDraft(JSON.stringify({ from, form: { ...form, [key]: value } }));
     },
   });
 

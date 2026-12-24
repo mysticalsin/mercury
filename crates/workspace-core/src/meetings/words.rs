@@ -24,11 +24,15 @@ pub const USUAL: [Part; 4] = [Part::Summary, Part::Decisions, Part::Actions, Par
 pub fn text_of(meeting: &MeetingRecord, parts: &[Part], marks: bool) -> String {
     let actions = meeting.action_items.iter().map(|action| {
         let mut line = action.text.clone();
-        if let Some(owner) = action.owner.as_deref().filter(|owner| !line.contains(owner)) {
+        // "You" is whoever sends these words, so a reader is not told "owner: You".
+        if let Some(owner) = action.owner.as_deref().filter(|owner| *owner != "You" && !line.contains(owner)) {
             line += &format!(" (owner: {owner})");
         }
         if let Some(due) = action.due.as_deref().filter(|due| !line.to_lowercase().contains(&due.to_lowercase())) {
             line += &format!(" (due {due})");
+        }
+        if action.done {
+            line += " (done)";
         }
         line
     });

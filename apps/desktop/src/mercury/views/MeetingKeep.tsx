@@ -83,10 +83,12 @@ interface PassphraseProps {
   /** A new passphrase is typed twice: one that is lost loses the meeting. */
   twice?: boolean;
   onSubmit: (passphrase: string) => Promise<void>;
+  /** Closes the form, by the button or with Escape. */
+  onCancel?: () => void;
   children?: ReactNode;
 }
 
-function Passphrase({ label, action, twice = false, onSubmit, children }: PassphraseProps) {
+function Passphrase({ label, action, twice = false, onSubmit, onCancel, children }: PassphraseProps) {
   const [passphrase, setPassphrase] = useState("");
   const [repeated, setRepeated] = useState("");
   const ready = passphrase.length >= 12 && (!twice || passphrase === repeated);
@@ -95,6 +97,7 @@ function Passphrase({ label, action, twice = false, onSubmit, children }: Passph
     <form
       className="meeting-series"
       aria-label={label}
+      onKeyDown={(e) => e.key === "Escape" && onCancel?.()}
       onSubmit={(e) => {
         e.preventDefault();
         if (!ready) return;
@@ -105,8 +108,9 @@ function Passphrase({ label, action, twice = false, onSubmit, children }: Passph
       {children}
       <label className="field">
         <span className="field-label">Passphrase</span>
-        <input className="input" type="password" autoComplete="off" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />
+        <input className="input" type="password" autoComplete="off" autoFocus={!!onCancel} value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />
       </label>
+      {twice ? <p className="mind-note">At least 12 characters.</p> : null}
       {twice ? (
         <>
           <label className="field">
@@ -121,6 +125,11 @@ function Passphrase({ label, action, twice = false, onSubmit, children }: Passph
       <button type="submit" className="btn sm" disabled={busy || !ready}>
         {action}
       </button>
+      {onCancel ? (
+        <button type="button" className="btn ghost sm" onClick={onCancel}>
+          Cancel
+        </button>
+      ) : null}
     </form>
   );
 }
@@ -138,6 +147,7 @@ export function LockMeeting({ meeting, say, onDone }: { meeting: MeetingRecord; 
       label="Lock this meeting"
       action="Lock meeting"
       twice
+      onCancel={() => setOpen(false)}
       onSubmit={(passphrase) =>
         client.lockMeeting(meeting.id, passphrase).then(
           () => {

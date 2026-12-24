@@ -16,6 +16,8 @@ export function closeLocalSession(signedOut=false,broadcast=true){
   if(user)try{
     localStorage.removeItem('workspace-'+user.address)
     for(const key of Object.keys(localStorage))if(key.startsWith('setup-'+user.address+'/'))localStorage.removeItem(key)
+    // Signing out also clears what was typed for meetings. The chosen language and model stay.
+    if(signedOut)for(const key of Object.keys(localStorage))if(key.startsWith('mercury.kept/')&&!/meeting\.(language|model)$/.test(key))localStorage.removeItem(key)
   }catch{}
   s.drafts.clear()
   if(window.mercuryCompanion)return window.mercuryCompanion.close()

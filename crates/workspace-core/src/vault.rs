@@ -499,9 +499,7 @@ impl WorkspaceVault {
     }
 
     pub fn load_meetings(&self) -> Vec<MeetingRecord> {
-        let mut meetings = self.files().meetings();
-        meetings::series::mark(&mut meetings);
-        meetings
+        self.files().meetings()
     }
 
     pub fn load_orbs(&self) -> (Vec<OrbItem>, Vec<OrbRunItem>) {
@@ -1477,6 +1475,8 @@ impl Files {
     pub(crate) fn meetings(&self) -> Vec<MeetingRecord> {
         let mut out: Vec<MeetingRecord> = all!(self, Meeting).map(|m| (**m).clone()).collect();
         out.sort_by(|a, b| b.date.cmp(&a.date).then(b.created.cmp(&a.created)));
+        // Every reader sees the same series: the overview, the list, the page and the search.
+        meetings::series::mark(&mut out);
         out
     }
 

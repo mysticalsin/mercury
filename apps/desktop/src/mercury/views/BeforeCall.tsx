@@ -18,6 +18,12 @@ interface Props {
   say: (message: string) => void;
 }
 
+const base64 = (bytes: Uint8Array) => {
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 32768) binary += String.fromCharCode(...bytes.subarray(at, at + 32768));
+  return btoa(binary);
+};
+
 const why = (ex: unknown, or: string) => (ex instanceof Error ? ex.message : or);
 
 const when = (event: Upcoming) =>
@@ -37,12 +43,25 @@ export function BeforeCall({ title, people, onTitle, onPerson, onMeeting, host, 
   const [worded, setWorded] = useState<{ text: string; model: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
+  const look = () =>
     client.upcoming().then(
       (answer) => setComing(Array.isArray(answer?.events) ? answer : null),
       () => setComing(null),
     );
-  }, []);
+  useEffect(() => void look(), []);
+
+  const addCalendar = async (input: HTMLInputElement) => {
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const saved = await client.captureFile(file.name, base64(new Uint8Array(await file.arrayBuffer())));
+      say(saved.refused?.[0] ?? saved.message);
+      await look();
+    } catch (ex) {
+      say(why(ex, "Could not add the calendar file"));
+    }
+    input.value = "";
+  };
 
   const added = new Set(people.map((name) => name.toLowerCase()));
   const offered = invited.filter((name) => !added.has(name.toLowerCase()));
@@ -136,6 +155,14 @@ export function BeforeCall({ title, people, onTitle, onPerson, onMeeting, host, 
         </div>
       ) : null}
       {coming?.problem ? <p role="alert">{coming.problem}</p> : null}
+      {coming && (!coming.mac || coming.problem) ? (
+        <div>
+          <label className="btn sm" style={{ cursor: "pointer" }}>
+            Add a calendar file
+            <input type="file" accept=".ics" className="file-input" onChange={(e) => void addCalendar(e.target)} />
+          </label>
+        </div>
+      ) : null}
 
       {offered.length ? (
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", fontSize: 12.5 }}>

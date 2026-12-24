@@ -383,3 +383,50 @@ fn what_people_say_in_plain_words_becomes_decisions_actions_and_open_questions()
     let nothing = add(&vault, "2026-12-24", nothing);
     assert_eq!((nothing.decisions.len(), nothing.action_items.len(), nothing.questions.len()), (0, 0, 0), "{:?} {:?}", nothing.decisions, nothing.action_items);
 }
+
+#[test]
+fn a_series_the_person_named_is_on_the_overview_too() {
+    let (_dir, vault) = vault();
+    for title in ["Status", "Stand-up"] {
+        let meeting = with(&vault, title, "2026-12-21", &[]);
+        let edit: MeetingEdit = serde_json::from_value(serde_json::json!({ "series": "Billing migration", "version": meeting.version })).unwrap();
+        vault.update_meeting(&meeting.id, edit).unwrap();
+    }
+    let seen: Vec<_> = vault.overview(false).meetings.into_iter().map(|m| m.series).collect();
+    assert_eq!(seen, vec![Some("Billing migration".to_string()); 2]);
+}
+
+#[test]
+fn a_clock_time_makes_no_person() {
+    let (_dir, vault) = vault();
+    let meeting = add(&vault, "2026-12-21", "We start at 10:00 on Monday.\nAnna Dupont 0:03\nHello.\nPeter Novak 0:15\nHello Anna.");
+    assert!(meeting.attendees.is_empty(), "{:?}", meeting.attendees);
+}
+
+#[test]
+fn a_promise_belongs_to_the_voice_that_made_it() {
+    let (_dir, vault) = vault();
+    let meeting = add(
+        &vault,
+        "2026-12-21",
+        "You: Great, I will send the budget to Marc.\nSophie: We will send you the case study.\nWe will call the client.\nOthers: I will book the room.",
+    );
+    let owners: Vec<_> = meeting.action_items.iter().map(|a| (a.text.as_str(), a.owner.as_deref())).collect();
+    let owner = |part: &str| owners.iter().find(|(text, _)| text.contains(part)).unwrap_or_else(|| panic!("{part}: {owners:?}")).1;
+    assert_eq!(owner("budget"), Some("You"), "{owners:?}");
+    assert_eq!(owner("case study"), Some("Sophie"), "{owners:?}");
+    assert_eq!(owner("client"), None, "{owners:?}");
+    // It is still so when the note is read back from its file.
+    let read = vault.meeting(&meeting.id).unwrap();
+    assert!(read.action_items.iter().any(|a| a.owner.as_deref() == Some("You")), "{:?}", read.action_items);
+    let sent = words::document(&read, &words::USUAL, false);
+    assert!(!sent.contains("owner: You"), "{sent}");
+}
+
+#[test]
+fn a_finished_action_is_marked_in_what_goes_out() {
+    let (_dir, vault) = vault();
+    let meeting = add(&vault, "2026-12-21", "- [x] Book the follow-up\n- [ ] Send the plan");
+    let sent = words::document(&meeting, &words::USUAL, false);
+    assert!(sent.contains("- Book the follow-up (done)\n") && !sent.contains("plan (done)"), "{sent}");
+}

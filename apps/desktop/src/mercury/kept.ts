@@ -10,11 +10,46 @@ export const openedFolder = () => folder;
 
 const slot = (key: string, at: string) => `${at}\n${key}`;
 
-export const keptText = (key: string, at = folder) => kept.get(slot(key, at)) ?? "";
+/** What is typed for a meeting also stays after a reload, with the chosen language and speech model. */
+const lasting = (key: string) => key.startsWith("meeting.");
+const STORED = "mercury.kept/";
+
+export function keptText(key: string, at = folder) {
+  const now = kept.get(slot(key, at));
+  if (now !== undefined || !lasting(key)) return now ?? "";
+  try {
+    return localStorage.getItem(STORED + slot(key, at)) ?? "";
+  } catch {
+    return "";
+  }
+}
 
 export function keep(key: string, value: string, at = folder) {
   kept.set(slot(key, at), value);
+  if (lasting(key))
+    try {
+      if (value) localStorage.setItem(STORED + slot(key, at), value);
+      else localStorage.removeItem(STORED + slot(key, at));
+    } catch {
+      // A full or closed store: the text still stays while the window is open.
+    }
   watchers.forEach((tell) => tell());
+}
+
+/** Throws away what was typed under `prefix` for anything that is no longer among `ids`. */
+export function dropGone(prefix: string, ids: string[]) {
+  const start = slot(prefix, folder);
+  const there = new Set(ids.map((id) => start + id));
+  try {
+    const slots = [...kept.keys(), ...Object.keys(localStorage).map((key) => key.slice(STORED.length))];
+    for (const one of slots) {
+      if (!one.startsWith(start) || there.has(one)) continue;
+      kept.delete(one);
+      localStorage.removeItem(STORED + one);
+    }
+  } catch {
+    // Without a store there is nothing to throw away.
+  }
 }
 
 const watch = (tell: () => void) => {
